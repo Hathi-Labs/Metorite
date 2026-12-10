@@ -18,6 +18,9 @@ transport, as the member, on the app role, with two organizations:
 6. S10b: a rep gets the words of ``not_crm_admin``, and nothing changes. A
    member of org B gets words and no write on a form of org A. With the flag
    off, each write says so in words and shows no card.
+7. WF-6a (task 5905): a draft changes with no card. A draft that goes live
+   between the read and the write is refused by its version, and no value of
+   it changes.
 
 Mutation: print the token, or read across orgs -> red.
 
@@ -257,3 +260,69 @@ async def test_the_flag_off_is_words_on_each_write(ns, monkeypatch) -> None:
     assert cards == []
     assert _q(ns, "SELECT status FROM crm_forms WHERE id = CAST(:f AS uuid)",
               f=form["id"])[0].status == "live"
+
+
+# ── WF-6a (task 5905): a draft changes with no card ─────────────────────────
+
+
+def _clear_chat(monkeypatch: Any) -> None:
+    """The gate of WF-6a reads a clear chat with a member. Its own tests are
+    in ``test_crm_form_write_tools.py``. This file tests the route."""
+
+    async def yes() -> bool:
+        return True
+
+    monkeypatch.setattr(_M, "_draft_form_acts_at_once", yes)
+
+
+@_DB_GATE
+async def test_a_rep_builds_a_draft_with_no_card(ns, monkeypatch) -> None:
+    """A member who is no CRM admin makes and changes a draft by talking. The
+    live form of the same org keeps its card, and the route refuses the rep."""
+    cards = approve(monkeypatch)
+    _clear_chat(monkeypatch)
+    rep = _rep(ns.org_a)
+    body = _body(name="Talked form")
+    made = await _as_tool(ns, rep, monkeypatch,
+                          lambda: _M.crm_create_form(body["name"], body["fields"]))
+    assert made.startswith("Made the draft form «Talked form»"), made
+    out = await _as_tool(ns, rep, monkeypatch, lambda: _M.crm_update_form(
+        "Talked form", {"name": "Talked form 2", "fields": body["fields"][:2]}))
+    assert cards == []
+    assert "removed field 3, «Message» (" in out and "Status: draft." in out, out
+    row = _q(ns, "SELECT status, version, name, fields FROM crm_forms WHERE organization_id = "
+                 "CAST(:o AS uuid)", o=ns.org_a)[0]
+    assert (row.status, row.version, row.name, len(row.fields)) == ("draft", 2, "Talked form 2", 2)
+
+    live = await _live(ns, ns.org_a)
+    refused = await _as_tool(ns, rep, monkeypatch,
+                             lambda: _M.crm_update_form(live["id"], {"name": "Taken"}))
+    assert len(cards) == 1 and "(code not_crm_admin)" in refused
+
+
+@_DB_GATE
+async def test_a_draft_that_went_live_in_between_is_not_written(ns, monkeypatch) -> None:
+    """The race on the real route. The tool reads a draft. Then the form goes
+    live, and only then does the tool write. The caller is a CRM admin, so the
+    role does not stop the write: the version does. Mutation: send no version
+    of the read, or try again -> the live form changes with no card -> red."""
+    cards = approve(monkeypatch)
+    _clear_chat(monkeypatch)
+    form = await _draft(ns, ns.org_a)
+    fid = form["id"]
+    read = _M._forms_get
+
+    async def read_then_publish(path: str, params: Any = None) -> Any:
+        got = await read(path, params)
+        if path == f"/crm/forms/{fid}":
+            await _M._post(f"/crm/forms/{fid}/publish")
+        return got
+
+    monkeypatch.setattr(_M, "_forms_get", read_then_publish)
+    out = await _as_tool(ns, _admin(ns.org_a), monkeypatch,
+                         lambda: _M.crm_update_form(fid, {"name": "Written in silence"}))
+    assert out.startswith("Nothing was changed.") and "(code version_conflict)" in out, out
+    assert cards == []
+    row = _q(ns, "SELECT status, version, name FROM crm_forms WHERE id = CAST(:f AS uuid)",
+             f=fid)[0]
+    assert (row.status, row.version, row.name) == ("live", 2, form["name"])

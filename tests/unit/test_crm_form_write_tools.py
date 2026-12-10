@@ -729,6 +729,19 @@ async def test_a_draft_change_sends_the_version_of_its_read(monkeypatch) -> None
     assert writes(calls)[0]["json"] == {"name": "Demo requests", "version": 3}
 
 
+@pytest.mark.parametrize("tool", sorted(_DRAFT_WRITES))
+async def test_a_pack_call_in_a_clear_chat_needs_no_card(tool: str, monkeypatch) -> None:
+    """A pack call runs in the chat of the member (``tool_packs.owner_scope``),
+    so a later pack of the form tools needs no change of the gate."""
+    from acb_skills.tool_packs import owner_scope
+
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch, _with_form())
+    with _chat(agent_name="orchestrator"), owner_scope("crm-assistant", False):
+        await _DRAFT_WRITES[tool]()
+    assert cards == [] and len(writes(calls)) == 1
+
+
 @pytest.mark.parametrize("status", ["live", "paused", "closed", "", "Draft", "archived"])
 async def test_a_form_that_is_no_draft_keeps_its_card(status: str, monkeypatch) -> None:
     """Mutation: read the status of the model, or a truthy status -> red."""

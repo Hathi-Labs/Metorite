@@ -1287,7 +1287,14 @@ The owner said yes to the S10b proposal (answer a235d46f on task 4943). Point 3 
 
 #### WF-6a build notes (task 5905, 2026-12-10)
 
-The owner asked on 2026-12-10: "ensure that we can do all of this creation from the chat as well, where we can use the chat interface to build whatever we want, similar to how we do the AI studio". Before this slice, each change of a draft showed a card. Tier: HIGH, because it changes the write gate of chat tools. No migration and no route change.
+The owner asked on 2026-12-10, in these words:
+
+```text
+ensure that we can do all of this creation from the chat as well, where we can
+use the chat interface to build whatever we want, similar to how we do the AI studio
+```
+
+Before this slice, each change of a draft showed a card. Tier: HIGH, because it changes the write gate of chat tools. No migration and no route change.
 
 **A draft is free.** `crm_create_form`, and `crm_update_form` of a form with the status `draft`, write at once. The precedent is `studio_save`, which saves the draft of an app with no card. A draft takes no public post, so the change reaches no outside person. The publish is the gate, and it keeps its card. The manifest class of each route stays B.
 
