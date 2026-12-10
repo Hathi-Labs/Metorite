@@ -308,6 +308,7 @@ import inspect
 import json
 import math
 import re
+import unicodedata
 import uuid
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -1313,6 +1314,13 @@ _SYSTEM_GET_SQL = (
     "AND owner_email = :owner AND slug = :owner"
 )
 
+#: The id of the anchor row, for a read that needs no manifest (CRX-1a). No lock.
+_SYSTEM_ID_SQL = (
+    "SELECT id::text FROM apps "
+    f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
+    "AND owner_email = :owner AND slug = :owner"
+)
+
 #: A new system manifest replaces the stored one. The caller holds the row.
 _SYSTEM_UPDATE_SQL = (
     "UPDATE apps SET manifest = CAST(:manifest AS jsonb), updated_at = now() "
@@ -1334,6 +1342,78 @@ def system_owner(package: str) -> str:
     return f"{SYSTEM_OWNER_PREFIX}{package}"
 
 
+#: CRX-1a (task 2734). The first letters of the name of an object that an org
+#: made for itself in a system package. No object of :data:`SYSTEM_MANIFESTS`
+#: starts with it, so the name alone tells the two apart. Fence:
+#: ``test_crm_own_modules.py::test_no_code_object_takes_the_prefix_of_an_org``.
+ORG_OBJECT_PREFIX = "m_"
+#: The most objects that one org adds to one system package.
+MAX_ORG_OBJECTS = 20
+#: The part of :data:`MAX_MANIFEST_BYTES` that the objects of an org never take,
+#: so the code objects of a later release still fit beside them.
+ORG_MANIFEST_ROOM = 32 * 1024
+
+
+class OrgObjectRefused(PackageStoreError):
+    """The object that an org adds is not valid. ``errors`` says why."""
+
+
+class OrgObjectTaken(PackageStoreError):
+    """The org has an object with this label in the system package already."""
+
+
+class OrgObjectsFull(PackageStoreError):
+    """The org has no room for one more object in the system package."""
+
+
+def is_org_object(name: object) -> bool:
+    """True for the name of an object that an org made (CRX-1a)."""
+    return isinstance(name, str) and name.startswith(ORG_OBJECT_PREFIX)
+
+
+def org_label_key(label: object) -> str:
+    """*label* in one form, so "Event  sign-up" and "event sign-up" are one."""
+    return unicodedata.normalize("NFKC", " ".join(str(label or "").split())).casefold()
+
+
+def _objects_of(doc: Mapping[str, Any]) -> list[Any]:
+    objects = doc.get("objects")
+    return list(objects) if isinstance(objects, list | tuple) else []
+
+
+def _org_objects(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The objects that the org made, from the stored manifest *doc*."""
+    return [dict(o) for o in _objects_of(doc)
+            if isinstance(o, Mapping) and is_org_object(o.get("name"))]
+
+
+def _code_hash(doc: Mapping[str, Any]) -> str:
+    """The hash of *doc* with no object of the org: the part that the code owns."""
+    code = [o for o in _objects_of(doc)
+            if not (isinstance(o, Mapping) and is_org_object(o.get("name")))]
+    return manifest_hash({**doc, "objects": code})
+
+
+def _system_manifest(package: object) -> dict[str, Any]:
+    manifest = SYSTEM_MANIFESTS.get(package) if isinstance(package, str) else None
+    if manifest is None:
+        raise PackageStoreError("No system package of that id holds Studio objects.")
+    return dict(manifest)
+
+
+async def read_system_package(db: Any, package: str) -> SystemPackage | None:
+    """The anchor row of *package* in the bound org, or None (CRX-1a).
+
+    A read with no lock and no write, so a path that only reads, or that
+    holds the org lock already, calls it in place of
+    :func:`ensure_system_package`. Raises :class:`PackageStoreError` for an
+    unknown package."""
+    _system_manifest(package)
+    owner = system_owner(package)
+    row = (await db.execute(text(_SYSTEM_ID_SQL), {"owner": owner})).first()
+    return None if row is None else SystemPackage(id=str(row[0]), owner=owner)
+
+
 async def ensure_system_package(db: Any, package: str) -> SystemPackage:
     """Make sure that the bound org holds the anchor row of the system
     package *package* and its objects, as :data:`SYSTEM_MANIFESTS` says.
@@ -1342,29 +1422,100 @@ async def ensure_system_package(db: Any, package: str) -> SystemPackage:
     org comes from that session, never from the caller. Each call is safe to
     repeat: two calls give one row and one set of objects.
 
-    **The fast path.** A read of the row with no lock. When the stored
-    manifest has the hash of the system manifest, the objects are in sync:
-    only this function writes the row, and it writes the manifest and the
-    sync in one transaction. Then it answers with no lock and no write.
+    **The objects of the org** (CRX-1a). An org can hold objects of its own in
+    the same row (:func:`add_org_object`). This function keeps each one: the
+    sync gets the code objects and then the objects of the org. The flag that
+    lets an org make one is not read here, so a flip to off drops nothing.
 
-    **The slow path** (a new org, or a new system manifest). The INSERT with
-    ``ON CONFLICT DO NOTHING``, then the row again ``FOR UPDATE``, a new
-    manifest when it differs, then ``objects_store.sync_objects``. That is
-    the one lock order of a publish: the ``apps`` row, then the org lock. A
-    concurrent call waits for the row at most :data:`ROW_LOCK_WAIT_MS`, and
-    then ``objects_store.StoreBusy`` raises. A refusal of the sync raises
-    ``objects_store.ObjectsOutOfSync``, and the caller's transaction rolls
-    back, so no row stays.
+    **The fast path.** A read of the row with no lock. When the code part of
+    the stored manifest has the hash of the system manifest, the objects are
+    in sync: only this module writes the row, and it writes the manifest and
+    the sync in one transaction. Then it answers with no lock and no write.
+
+    **The slow path** (a new org, or a new system manifest) is
+    :func:`_sync_system`. A concurrent call waits for the row at most
+    :data:`ROW_LOCK_WAIT_MS`, and then ``objects_store.StoreBusy`` raises. A
+    refusal of the sync raises ``objects_store.ObjectsOutOfSync``, and the
+    caller's transaction rolls back, so no row stays.
 
     Raises :class:`PackageStoreError` for an unknown package."""
-    manifest = SYSTEM_MANIFESTS.get(package) if isinstance(package, str) else None
-    if manifest is None:
-        raise PackageStoreError("No system package of that id holds Studio objects.")
+    manifest = _system_manifest(package)
     owner = system_owner(package)
-    want = manifest_hash(dict(manifest))
     row = (await db.execute(text(_SYSTEM_GET_SQL), {"owner": owner})).first()
-    if row is not None and manifest_hash(_json_doc(row[1])) == want:
+    if row is not None and _code_hash(_json_doc(row[1])) == _code_hash(manifest):
         return SystemPackage(id=str(row[0]), owner=owner)
+    return await _sync_system(db, package, manifest)
+
+
+async def add_org_object(db: Any, actor: str, package: str,
+                         entry: Mapping[str, Any]) -> tuple[SystemPackage, str]:
+    """Add the object *entry* to the system package *package*, for the bound
+    org only (CRX-1a, task 2734). Answers the anchor row and the name of the
+    new object.
+
+    *entry* holds ``label`` and ``fields``, and it may hold ``rules``. Its name
+    is never from the caller: the server makes ``m_<12 hex digits>``. *actor* is the member of the session, and ``created_by`` of the
+    object names the member.
+
+    **The lock order** is the one of a publish: the ``apps`` row ``FOR
+    UPDATE``, then the org lock of the sync. The cap
+    :data:`MAX_ORG_OBJECTS` and the check of the label read the row under that
+    lock, so two calls at once run one after the other, and none is lost.
+
+    Raises :class:`OrgObjectRefused` for an entry that is not valid, before
+    any statement. Raises :class:`OrgObjectTaken` for a label that the org
+    uses already, in any case, and :class:`OrgObjectsFull` at a cap. The
+    refusals of :func:`ensure_system_package` raise too. The write and the
+    sync sit in one SAVEPOINT, so no refusal leaves a half of them."""
+    manifest = _system_manifest(package)
+    made = {**entry, "name": f"{ORG_OBJECT_PREFIX}{uuid.uuid4().hex[:12]}"}
+    try:
+        check_manifest({**manifest, "objects": [made]})
+    except PackageStoreError as exc:
+        raise OrgObjectRefused(str(exc), exc.errors) from None
+    # The code objects first, as the system owner makes them.
+    await ensure_system_package(db, package)
+    anchor = await _sync_system(db, package, manifest, add=made, actor=actor)
+    return anchor, str(made["name"])
+
+
+def _check_org_room(own: Sequence[Mapping[str, Any]], add: Mapping[str, Any]) -> None:
+    """The label and the cap of a new object of an org. The caller holds the row."""
+    key = org_label_key(add.get("label"))
+    if any(org_label_key(o.get("label")) == key for o in own):
+        raise OrgObjectTaken("The organization has an object with this name.")
+    if len(own) >= MAX_ORG_OBJECTS:
+        raise OrgObjectsFull(f"An organization makes at most {MAX_ORG_OBJECTS} of them.")
+
+
+def _merged_text(doc: dict[str, Any], stored: Mapping[str, Any], *, adding: bool) -> str:
+    """The JSON text of the manifest *doc*. With *adding*, a refusal is
+    :class:`OrgObjectsFull`: the new object passed alone, so only a cap of the
+    whole manifest is left to refuse it."""
+    try:
+        encoded = check_manifest(doc, held=held_targets(stored))
+    except PackageStoreError:
+        if adding:
+            raise OrgObjectsFull("The objects of the organization have no room left.") from None
+        raise
+    if adding and len(encoded.encode("utf-8")) > MAX_MANIFEST_BYTES - ORG_MANIFEST_ROOM:
+        raise OrgObjectsFull("The objects of the organization have no room left.")
+    return encoded
+
+
+async def _sync_system(db: Any, package: str, manifest: dict[str, Any], *,
+                       add: Mapping[str, Any] | None = None,
+                       actor: str | None = None) -> SystemPackage:
+    """Bring the anchor row of *package* to *manifest* plus the objects of the
+    org, and the stored objects to both. The one writer of that row.
+
+    The INSERT with ``ON CONFLICT DO NOTHING``, then the row again ``FOR
+    UPDATE``, a new manifest when it differs, then
+    ``objects_store.sync_objects``. That is the one lock order of a publish:
+    the ``apps`` row, then the org lock. The objects of the org come from the
+    row that this call holds, never from an earlier read, so no other call
+    loses one. *add* is one more object of the org."""
+    owner = system_owner(package)
     encoded = check_manifest(dict(manifest))
     async with objects_store.bounded_wait(db, ROW_LOCK_WAIT_MS):
         await db.execute(text(_SYSTEM_INSERT_SQL), {
@@ -1375,10 +1526,19 @@ async def ensure_system_package(db: Any, package: str) -> SystemPackage:
         # so this is never a row of another org.
         raise PackageStoreError("The org holds another app with the slug of a system package.")
     pid = str(row[0])
-    if manifest_hash(_json_doc(row[1])) != want:
-        await db.execute(text(_SYSTEM_UPDATE_SQL), {"owner": owner, "id": pid, "manifest": encoded})
-    await objects_store.sync_objects(db, owner, package_id=pid,
-                                     objects=list(manifest.get("objects") or []))
+    stored = _json_doc(row[1])
+    own = _org_objects(stored)
+    if add is not None:
+        _check_org_room(own, add)
+        own.append(dict(add))
+    doc = {**manifest, "objects": [*_objects_of(manifest), *own]}
+    async with db.begin_nested():
+        if manifest_hash(stored) != manifest_hash(doc):
+            encoded = _merged_text(doc, stored, adding=add is not None)
+            await db.execute(text(_SYSTEM_UPDATE_SQL),
+                             {"owner": owner, "id": pid, "manifest": encoded})
+        await objects_store.sync_objects(db, actor or owner, package_id=pid,
+                                         objects=doc["objects"])
     return SystemPackage(id=pid, owner=owner)
 
 
