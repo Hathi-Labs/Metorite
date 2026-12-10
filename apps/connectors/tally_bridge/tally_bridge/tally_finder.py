@@ -68,12 +68,12 @@ def _real_registry(hive: str, view: str) -> list[tuple[str, str]]:  # pragma: no
     import winreg
 
     root = winreg.HKEY_LOCAL_MACHINE if hive == "HKLM" else winreg.HKEY_CURRENT_USER
-    access = winreg.KEY_READ
+    flags = winreg.KEY_READ
     if hive == "HKLM":
-        access |= winreg.KEY_WOW64_32KEY if view == "32" else winreg.KEY_WOW64_64KEY
+        flags |= winreg.KEY_WOW64_32KEY if view == "32" else winreg.KEY_WOW64_64KEY
     found: list[tuple[str, str]] = []
     try:
-        base = winreg.OpenKey(root, _UNINSTALL_KEY, 0, access)
+        base = winreg.OpenKey(root, _UNINSTALL_KEY, 0, flags)
     except OSError:
         return found
     with base:
@@ -85,7 +85,7 @@ def _real_registry(hive: str, view: str) -> list[tuple[str, str]]:  # pragma: no
                 break
             index += 1
             try:
-                with winreg.OpenKey(base, sub, 0, access) as key:
+                with winreg.OpenKey(base, sub, 0, flags) as key:
                     name = str(winreg.QueryValueEx(key, "DisplayName")[0])
                     location = str(winreg.QueryValueEx(key, "InstallLocation")[0])
             except OSError:
