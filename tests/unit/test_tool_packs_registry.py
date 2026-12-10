@@ -110,7 +110,7 @@ def test_both_email_families_name_the_email_assistant_as_owner() -> None:
         "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
         "studio-views", "studio-code", "studio-look", "studio-logo", "studio-share", "org-admin", "people",
         "calendar-connections", "notes",
-        "chat-threads", "chat-files", "agent-registry",
+        "chat-threads", "chat-files", "agent-registry", "crm-modules",
     )
     for slug in ("email", "email-setup"):
         assert sf.SKILL_FAMILIES[slug]["owner"] == EA
@@ -259,7 +259,8 @@ def test_packs_on_needs_the_org_on_the_list(_flag) -> None:
     """Mutation: the reader ignores ``TOOL_PACKS_ORGS``, or an empty org
     matches ``*``."""
     _flag("*", ORG_A)
-    every = frozenset(sf.pack_slugs())
+    # CRX-1b: the dark ``crm-modules`` is on only for an org on CRM_MODULES_ORGS.
+    every = frozenset(sf.pack_slugs()) - {"crm-modules"}
     assert tp.packs_on(ORG_A) == every
     assert tp.packs_on(ORG_A.upper()) == every
     assert tp.packs_on(ORG_B) == frozenset()
@@ -317,7 +318,7 @@ def test_a_following_pack_is_off_without_its_parent(_flag) -> None:
         _flag(alone, ORG_A)
         assert tp.packs_on(ORG_A) == frozenset({alone})
     _flag("*", ORG_A)
-    assert tp.packs_on(ORG_A) == frozenset(sf.pack_slugs())
+    assert tp.packs_on(ORG_A) == frozenset(sf.pack_slugs()) - {"crm-modules"}
 
 
 def test_each_following_pack_has_a_parent_of_its_own_owner() -> None:

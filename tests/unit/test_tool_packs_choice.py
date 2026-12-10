@@ -1571,7 +1571,7 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
     # WS-STU LOOK-4c-1 (task 5074): studio-look, the look check, sits after studio-code.
     # WF-6a (task 5905): crm-forms, the other pack of the CRM assistant, sits after crm-records.
     # STU-LOGO (task 5588): studio-logo, the app logo, sits after studio-look.
-    assert list(tp.PACKS)[-33:] == [
+    assert list(tp.PACKS)[-34:] == [
         "crm-records", "crm-forms", "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
         "projects-waiting", "calendar-day", "mail-tasks", "calendar-day-state", "settings",
@@ -1579,7 +1579,7 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
         "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
         "studio-views", "studio-code", "studio-look", "studio-logo", "studio-share",
         "org-admin", "people", "calendar-connections", "notes", "chat-threads",
-        "chat-files", "agent-registry"]
+        "chat-files", "agent-registry", "crm-modules"]  # CRX-1b: the dark module pack is last
     assert list(tp.PACKS).index("crm-records") > list(tp.PACKS).index("email-setup")
     # Email 31 and CRM 9 beside a base of 75 is over 110: the CRM pack leaves,
     # and the email pack stays.

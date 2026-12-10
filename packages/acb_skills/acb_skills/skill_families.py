@@ -511,32 +511,6 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
-    # CRX-1b (task 2734): the two tools of the modules that a company makes. A dark pack:
-    # no surface, not in FOLLOWS. ``tool_packs.packs_on`` adds it only for an org on
-    # CRM_MODULES_ORGS that already has ``crm-records``, so a company off the flag gets
-    # no tool, no pack and no words.
-    "crm-modules": {
-        "label": "CRM modules",
-        "summary": (
-            "The modules that a company makes in the CRM: make a module, and add "
-            "a record to one."
-        ),
-        "description": (
-            "A tool pack: the CRM Assistant's two tools for the modules of the "
-            "company. One makes a module, with its stages and fields, and asks "
-            "the member first. The other adds a record to a module of the company, "
-            "and asks first too. The pack is on only for a company on the modules "
-            "switch."
-        ),
-        "tools": (
-            "crm_add_module_record",
-            "crm_create_module",
-        ),
-        "owner": "crm-assistant",
-        "core": False,
-        "scope_governed": True,
-        "dynamic": False,
-    },
     # WS-67 OA-8b (one_assistant_context.md §4.3.3): the Projects assistant's
     # 120 own tools in four packs. Each holds 35 tools or fewer. The core pack
     # holds 23, so that it fits beside the 31 email tools and the measured
@@ -1791,6 +1765,32 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_registry_dismiss_mutation",
         ),
         "owner": "org-admin",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # CRX-1b (task 2734): the two tools of the modules that a company makes. A dark pack:
+    # no surface, not in FOLLOWS. ``tool_packs.packs_on`` adds it only for an org on
+    # CRM_MODULES_ORGS that already has ``crm-records``, so a company off the flag gets
+    # no tool, no pack and no words.
+    "crm-modules": {
+        "label": "CRM modules",
+        "summary": (
+            "The modules that a company makes in the CRM: make a module, and add "
+            "a record to one."
+        ),
+        "description": (
+            "A tool pack: the CRM Assistant's two tools for the modules of the "
+            "company. One makes a module, with its stages and fields, and asks "
+            "the member first. The other adds a record to a module of the company, "
+            "and asks first too. A run loads a pack only where tool packs are on, and "
+            "this one only for a company on the modules switch."
+        ),
+        "tools": (
+            "crm_add_module_record",
+            "crm_create_module",
+        ),
+        "owner": "crm-assistant",
         "core": False,
         "scope_governed": True,
         "dynamic": False,

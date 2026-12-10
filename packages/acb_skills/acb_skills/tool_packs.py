@@ -2581,19 +2581,6 @@ PACKS: dict[str, Pack] = {
         handoff_swap=(_CRM_NO_AGENT_LINE, _CRM_NO_AGENT_LINE),
         loader_route=_CRM_RECORDS_LOAD_LINE,
     ),
-    # CRX-1b (task 2734): the two module tools. DARK: no surface, not in FOLLOWS, and
-    # ``packs_on`` adds it only for an org on CRM_MODULES_ORGS. Off the flag, no tool, no
-    # pack and no word of it reaches a turn.
-    "crm-modules": Pack(
-        slug="crm-modules",
-        when="Load to make a module of the company's own in the CRM, or to add a record to one.",
-        rules=_CRM_MODULES_RULES,
-        references=(_MODULE_ACT, _MODULE_RECORD),
-        words=("crm module", "crm modules", "my own module", "our own module", "custom crm module"),
-        delegation_refusal=_CRM_DELEGATION_REFUSED,
-        handoff_swap=(_CRM_NO_AGENT_LINE, _CRM_NO_AGENT_LINE),
-        loader_route=_CRM_RECORDS_LOAD_LINE,
-    ),
     # The Projects packs (WS-67 OA-8b) come after the CRM pack. When a request
     # is over the cap, ``choose`` drops the last new pack that replaces its
     # specialist first, so the core pack outlasts the three others.
@@ -2976,6 +2963,19 @@ PACKS: dict[str, Pack] = {
         rules=_AGENT_REGISTRY_RULES,
         words=_AGENT_REGISTRY_WORDS,
         delegation_refusal=_AGENT_REGISTRY_DELEGATION_REFUSED,
+    ),
+    # CRX-1b (task 2734): the two module tools. DARK: no surface, not in FOLLOWS, and
+    # ``packs_on`` adds it only for an org on CRM_MODULES_ORGS. Off the flag, no tool, no
+    # pack and no word of it reaches a turn.
+    "crm-modules": Pack(
+        slug="crm-modules",
+        when="Load to make a module of the company's own in the CRM, or to add a record to one.",
+        rules=_CRM_MODULES_RULES,
+        references=(_MODULE_ACT, _MODULE_RECORD),
+        words=("crm module", "crm modules", "my own module", "our own module", "custom crm module"),
+        delegation_refusal=_CRM_DELEGATION_REFUSED,
+        handoff_swap=(_CRM_NO_AGENT_LINE, _CRM_NO_AGENT_LINE),
+        loader_route=_CRM_RECORDS_LOAD_LINE,
     ),
 }
 
