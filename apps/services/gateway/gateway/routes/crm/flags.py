@@ -754,6 +754,16 @@ async def require_crm_forms(
         raise HTTPException(status_code=404, detail="Not Found")
 
 
+async def require_form_landing(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the forms of the caller's organization may be a landing page
+    (CRM-FORMS WF-4). It is a dependency of the upload of a picture, after
+    :func:`require_crm_forms`, so a dark org gets the same 404."""
+    if not form_landing_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
 async def require_crm_products(
     user: Annotated[UserContext, Depends(get_current_user)],
 ) -> None:

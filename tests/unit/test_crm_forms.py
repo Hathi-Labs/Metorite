@@ -80,12 +80,14 @@ S13B_ROUTES = {("POST", "/crm/forms/{form_id}/confirmation-mail/approve")}
 UX4_ROUTES = {("POST", "/crm/forms/{form_id}/test")}
 #: WF-1a (task 5891): the preview of edits that are not saved.
 WF1A_ROUTES = {("POST", "/crm/forms/preview")}
+#: WF-4 LP-3 (task 5900): the picture of a landing page, in ``form_pictures.py``.
+LP3_ROUTES = {("POST", "/crm/forms/pictures")}
 
 
 def test_the_router_serves_the_routes_of_each_slice_and_no_other() -> None:
     served = {(m, r.path) for r in _form_routes() for m in r.methods if m not in ("HEAD",)}
     assert served == (S2_ROUTES | S3_ROUTES | S6_ROUTES | S13B_ROUTES | UX4_ROUTES
-                      | WF1A_ROUTES)
+                      | WF1A_ROUTES | LP3_ROUTES)
 
 
 def test_the_targets_route_comes_before_the_form_id_route() -> None:

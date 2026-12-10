@@ -107,7 +107,9 @@ KEPT = ("crm_settings", "crm_views", "crm_sync_runs", "crm_auto_lead_cursors",
         "crm_form_mails",
         "crm_consents",
         # The submissions go first in the clean-up, because each names its form.
-        "crm_form_submissions", "crm_forms")
+        "crm_form_submissions", "crm_forms",
+        # CRM-FORMS WF-4 LP-3: the pictures of the pages of those forms.
+        "crm_form_pictures")
 ALL = EMPTIED + KEPT
 
 

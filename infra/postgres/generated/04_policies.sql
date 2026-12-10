@@ -2072,3 +2072,10 @@ DROP POLICY IF EXISTS studio_package_logos_tenant_isolation ON studio_package_lo
 CREATE POLICY studio_package_logos_tenant_isolation ON studio_package_logos
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE crm_form_pictures ENABLE ROW LEVEL SECURITY;
+ALTER TABLE crm_form_pictures FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS crm_form_pictures_tenant_isolation ON crm_form_pictures;
+CREATE POLICY crm_form_pictures_tenant_isolation ON crm_form_pictures
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);

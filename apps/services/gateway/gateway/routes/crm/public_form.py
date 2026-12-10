@@ -226,6 +226,7 @@ from gateway.routes.crm import (
     form_landing,
     form_mail,
     form_page,
+    form_pictures,
     form_routing,
     form_seen,
 )
@@ -956,12 +957,14 @@ class FormSurface:
         if design.get("logo"):
             logo = await form_design.read_logo(db, org, await form_consent.org_name(db, org),
                                                design)
+        landing = await _landing(db, org, form, embedded)
         page = _page(form_page.render_form(form.name, fields, nonce, config,
                                            notice=wording.notice, box=box, design=design,
                                            embedded=embedded,
-                                           landing=await _landing(db, org, form, embedded),
+                                           landing=landing,
                                            logo=logo),
-                     form_page.page_csp(nonce, origins, script=True, image=logo is not None))
+                     form_page.page_csp(nonce, origins, script=True,
+                                        image=logo is not None or _has_pictures(landing)))
         # UX-5: last, so a sighting holds the form row for the commit only.
         await form_seen.record(req, form)
         return page
@@ -1010,7 +1013,13 @@ async def _landing(db: Any, org: str, form: Any, embedded: bool) -> form_landing
     landing = form_landing.shown(getattr(form, "landing", None), org, embedded=embedded)
     if landing is None:
         return None
-    return form_landing.Page(landing, await form_consent.org_name(db, org))
+    return form_landing.Page(landing, await form_consent.org_name(db, org),
+                             await form_pictures.read(db, org, landing))
+
+
+def _has_pictures(landing: form_landing.Page | None) -> bool:
+    """True when the page draws a picture, so its CSP lets a ``data:`` image in."""
+    return landing is not None and bool(landing.pictures)
 
 
 def _version_ok(consent: Any, wording: form_consent.Rendered) -> bool:

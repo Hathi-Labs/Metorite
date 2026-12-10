@@ -3930,6 +3930,8 @@ RESET_KEEPS: tuple[str, ...] = (
     # CRM-FORMS S13b (task 5349): the thank-you mail queue names the forms and
     # the submissions above, so it stays with them.
     "crm_form_mails",
+    # CRM-FORMS WF-4 LP-3 (task 5900): the pictures of the pages of those forms.
+    "crm_form_pictures",
 )
 
 
