@@ -206,10 +206,21 @@
   --shadow-2: 0 8px 24px -12px rgba(23, 33, 28, 0.1);
   --lift: 0 8px 24px -12px rgba(23, 33, 28, 0.16), 0 0 0 1px var(--border-strong);
 }
-/* Type (§4): Geist Sans. `layout.tsx` loads it through next/font, and sets
-   its variable on <html> only for this brand. */
+/* Type (§4): Geist Sans. The console hosts the file itself
+   (`fonts/Geist-Variable.woff2`, SIL Open Font License, `fonts/OFL.txt`).
+   A browser gets a font file only when a rule that matches an element names
+   its family. Only the rule below names it, and that rule needs the brand.
+   So a Metorite page never gets the file, and its markup is the markup of
+   main: `layout.tsx` loads no font (next/font adds two tags to each page). */
+@font-face {
+  font-family: "Aroh Geist";
+  src: url("./fonts/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
 :root[data-brand="aroh"] body {
-  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: "Aroh Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 /* BRAND-LAYER-END */
 
