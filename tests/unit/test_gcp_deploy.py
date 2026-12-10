@@ -123,6 +123,9 @@ def test_every_staging_off_switch_is_off_here():
     # A switch that names a render var is OFF when the var is OFF by default
     # (AROH-8, task 5001: EMAIL_OTP_ENABLED from the metadata key
     # aroh-email-otp). Only the vars in RENDER_OFF_BY_DEFAULT may stand in.
+    # Task 5935 adds EMAIL_SYNC_ENABLED of the app file, from the metadata
+    # key aroh-gmail-connect-members.
+    app = {k: RENDER_OFF_BY_DEFAULT.get(v, v) for k, v in app.items()}
     wb = {k: RENDER_OFF_BY_DEFAULT.get(v, v) for k, v in wb.items()}
     bad = [f"{k}={app.get(k)}" for k, v in app_off.items() if app.get(k) != v]
     bad += [f"{k}={wb.get(k)}" for k, v in wb_off.items() if wb.get(k) != v]
@@ -131,7 +134,10 @@ def test_every_staging_off_switch_is_off_here():
 
 # A render var that stands in for an OFF switch, and the OFF value that the
 # render writes when the metadata does not name it.
-RENDER_OFF_BY_DEFAULT = {"{{var:EMAIL_OTP_ENABLED}}": "false"}
+RENDER_OFF_BY_DEFAULT = {
+    "{{var:EMAIL_OTP_ENABLED}}": "false",
+    "{{var:EMAIL_SYNC_ENABLED}}": "false",
+}
 
 
 def test_email_sign_in_is_off_unless_the_metadata_says_on():
@@ -716,8 +722,12 @@ def test_the_app_env_sets_the_tenancy_switches_of_production():
     for name in ("IDENTITY_CUTOVER", "ACB_GRAPH_TENANT_BIND"):
         assert prod.get(name) == "true", name
         assert app.get(name) == "true", name
-    # The same section of the doc keeps these two off.
-    assert app["EMAIL_SYNC_ENABLED"] == "false" and app["WORKFLOW_SCHEDULER_ENABLED"] == "false"
+    # The same section of the doc keeps these two off before the RLS
+    # promotion. db_init.sh step 5 runs that promotion once, before the
+    # gateway starts. EMAIL_SYNC_ENABLED is now a render var (task 5935),
+    # and it is OFF unless the metadata names a Gmail member.
+    sync = RENDER_OFF_BY_DEFAULT.get(app["EMAIL_SYNC_ENABLED"], app["EMAIL_SYNC_ENABLED"])
+    assert sync == "false" and app["WORKFLOW_SCHEDULER_ENABLED"] == "false"
 
 
 # ── AROH-7 (task 4257): the production stack in the project aroh-prod ────────
@@ -1194,3 +1204,137 @@ def test_the_build_heap_scales_with_the_box():
     assert builds and all("NODE_OPTIONS=--max-old-space-size=$heap_mb" in ln for ln in builds)
     assert "heap_mb=$(( mem_mb * 6 / 10 ))" in deploy
     assert '[ "$heap_mb" -ge 3072 ] || heap_mb=3072' in deploy and '[ "$heap_mb" -le 8192 ] || heap_mb=8192' in deploy
+
+
+# ── Task 5935: the Gmail connect, for listed members only ────────────────────
+# The live test of EM-G7b on the Aroh stack. The metadata key
+# aroh-gmail-connect-members names the members. No list keeps Gmail OFF, and
+# no path of deploy/gcp turns it on for every member.
+
+
+def test_gmail_connect_secrets_are_operator_secrets():
+    infra = _read(GCP / "infra.sh")
+    for sid in ("gmail-oauth-id", "gmail-oauth-secret"):
+        assert f'"{sid}:operator"' in infra, f"{sid} must be an operator secret, never generated"
+    readme = _read(GCP / "README.md")
+    assert "| `gmail-oauth-id` | operator, optional |" in readme
+    assert "| `gmail-oauth-secret` | operator, optional |" in readme
+    assert "https://app.<base>/api/email/oauth/gmail/callback" in readme
+    assert "`gmail.modify`" in readme and "`gmail.settings.basic`" in readme
+    assert "| `aroh-gmail-connect-members` | `none` (always written) |" in readme
+
+
+def test_gmail_connect_template_lines():
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    # The names that the gateway reads (acb_common settings, app_credentials.py).
+    assert app["GMAIL_OAUTH_CLIENT_ID"] == "{{secret?:gmail-oauth-id}}"
+    assert app["GMAIL_OAUTH_CLIENT_SECRET"] == "{{secret?:gmail-oauth-secret}}"
+    assert app["EMAIL_GMAIL_CONNECT"] == "{{var:EMAIL_GMAIL_CONNECT}}"
+    assert app["EMAIL_GMAIL_CONNECT_MEMBERS"] == "{{var:EMAIL_GMAIL_CONNECT_MEMBERS}}"
+    assert app["EMAIL_SYNC_ENABLED"] == "{{var:EMAIL_SYNC_ENABLED}}"
+    # The dead name stays OFF, as on staging.
+    assert app["EMAIL_BACKGROUND_SYNC_ENABLED"] == "false"
+
+
+def test_gmail_connect_is_on_only_with_a_list():
+    """The render turns the flag and the sync sweep on only when the list
+    names a member. An empty list never reaches the gateway with the flag
+    on, because the gateway reads that as every member."""
+    render = _read(GCP / "render_env.sh")
+    assert 'gmail_members="$(gmail_connect_members)" || exit 1' in render
+    assert 'if [ -n "$gmail_members" ]; then gmail_connect=true; else gmail_connect=false; fi' in render
+    assert '[EMAIL_GMAIL_CONNECT]="$gmail_connect"' in render
+    assert '[EMAIL_GMAIL_CONNECT_MEMBERS]="$gmail_members"' in render
+    assert '[EMAIL_SYNC_ENABLED]="$gmail_connect"' in render
+    assert render.index("gmail_members=") < render.index("\ndeclare -A var=(")
+    lib = _read(GCP / "lib.sh")
+    body = lib[lib.index("gmail_connect_members() {"):]
+    assert 'a="$(md_key instance/attributes/aroh-gmail-connect-members)" || exit 1' in body
+
+
+def _members(value: str) -> subprocess.CompletedProcess[str]:
+    """Run gmail_connect_members of lib.sh with md_key stubbed to *value*."""
+    script = (f'. "{(GCP / "lib.sh").as_posix()}"\n'
+              'md_key() { printf "%s" "$VAL"; }\n'
+              "gmail_connect_members\n")
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, encoding="utf-8",
+                          env={**os.environ, "VAL": value}, timeout=30)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(("value", "want"), [
+    ("", ""),
+    ("none", ""),
+    ("a@x.in", "a@x.in"),
+    ("a@x.in;B.c+d@y.co", "a@x.in,B.c+d@y.co"),
+])
+def test_gmail_connect_members_maps_the_metadata(value: str, want: str):
+    r = _members(value)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == want
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("value", ["not-an-address", "a@x.in;$(id)", "a@x.in;none"])
+def test_gmail_connect_members_refuses_a_bad_address(value: str):
+    r = _members(value)
+    assert r.returncode != 0 and r.stdout == ""
+    assert "aroh-gmail-connect-members holds" in r.stderr
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("conf", ["gcp.prod.conf", "gcp.conf"])
+def test_gmail_connect_list_is_none_in_the_metadata_by_default(tmp_path: Path, conf: str):
+    """Neither settings file names a member, and an exported
+    AROH_GMAIL_CONNECT_MEMBERS never reaches the metadata. The key is always
+    written, so `none` clears an old list (add-metadata removes no key)."""
+    bin_dir = _fake_gcloud(tmp_path)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
+           "AROH_GMAIL_CONNECT_MEMBERS": "someone@evil.example"}
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    out = r.stdout.replace("\\,", ",").replace(r"\;", ";")  # printf %q escapes both
+    assert "aroh-gmail-connect-members=none" in out
+    assert "evil.example" not in out
+
+
+def test_the_prod_gmail_list_is_empty_and_test_has_none():
+    assert _prod_env()["AROH_GMAIL_CONNECT_MEMBERS"] == ""
+    assert "AROH_GMAIL_CONNECT_MEMBERS" not in _gcp_env()
+    line = next(ln for ln in _read(GCP / "gcp.prod.conf").splitlines()
+                if ln.startswith("AROH_GMAIL_CONNECT_MEMBERS="))
+    assert "@" not in line
+
+
+def _infra_copy(tmp_path: Path, members: str) -> Path:
+    """infra.sh and gcp.conf in *tmp_path*, with a Gmail list added to the conf."""
+    d = tmp_path / "gcp"
+    d.mkdir()
+    shutil.copy(GCP / "infra.sh", d / "infra.sh")
+    conf = _read(GCP / "gcp.conf") + f"\nAROH_GMAIL_CONNECT_MEMBERS='{members}'\n"
+    (d / "gcp.conf").write_text(conf, encoding="utf-8")
+    return d / "infra.sh"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_a_gmail_list_with_a_comma_is_refused(tmp_path: Path):
+    bin_dir = _fake_gcloud(tmp_path)
+    infra = _infra_copy(tmp_path, "a@x.in,b@y.in")
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    r = subprocess.run(["bash", str(infra), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode != 0 and "holds a comma" in r.stderr
+    assert not (bin_dir / "calls").exists()
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_a_gmail_list_reaches_the_metadata(tmp_path: Path):
+    bin_dir = _fake_gcloud(tmp_path)
+    infra = _infra_copy(tmp_path, "a@x.in;b@y.in")
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    r = subprocess.run(["bash", str(infra), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    out = r.stdout.replace("\\,", ",").replace(r"\;", ";")
+    assert "aroh-gmail-connect-members=a@x.in;b@y.in" in out
