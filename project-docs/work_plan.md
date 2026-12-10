@@ -7334,6 +7334,22 @@ This does not give a login. The Google admin gives the rights in `aroh-prod`.
 
 Owning doc: **`deploy/gcp/README.md`** §12a. Task 6020. Fence: advisory. No check can see who approves an act in Google Cloud. **Re-check this number at merge.**
 
+### D271 — The AI chat reads the company's WhatsApp groups, and only the people that the owner names read a group (DECIDED, owner, 2026-12-10)
+
+D271 (2026-12-10, owner, in chat, recorded on task 6030). Owning spec: **`specs/team_chats.md`**. It widens D251 and fixes the store that D241.11 left open.
+
+```text
+"The AI chat should be able to have a backup over all the chats or the WhatsApp group and use that also as another source of information about what is happening inside the company."
+"only people I name can read"
+```
+
+1. **A source for the chat.** A member may search and ask about the groups that the member reads, in the member's own run. D251 gave only a summary.
+2. **Who reads.** Only the people that the admin names for the group. An owner or an admin who is not named reads no message. This keeps the answer `d3653868`.
+3. **What stays.** Memory, Knowledge, the graph and a profile keep no group message. Each post to a group stays under `specs/whatsapp_assistant_channel.md` §19.
+4. **The store.** One new table keyed on `team_channels`. It replaces "FO-46 adds no table".
+
+Fence: `tests/unit/test_team_chats_r8.py` (planned, TC-2). Until TC-2 lands, the rule is advisory (R7). **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
