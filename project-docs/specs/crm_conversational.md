@@ -752,11 +752,12 @@ A `form` value needs a migration on the `source` CHECK of four tables (`crm_comp
 - `allowed_origins`: https origins with no path and no wildcard. Example: `https://www.shop.example`.
 - `thank_you`, `show_marketing_box` (default true), `source_tags`, `daily_cap` (default 500), `privacy_contact`, `campaign_id` (null for now) and `closes_at`.
 - `design`: the words and the look of the page (see "WF-1a and UX-6 build notes").
+- `landing`: the parts of a landing page, or null for a plain form (see "WF-4 build notes").
 - `routing`: the rules that pick the pipeline of an answer, or null for one place (see "WF-2a and WF-2b build notes").
 
 A `field_key` of the `lead` target is a lead column, for example `email`, or `custom.<key>` for a `crm_field_defs` field. A `field_key` of the `deal` target names the record first: `contact.email`, `company.name`, `deal.amount`, `deal.custom.<key>`.
 
-`Form` is `FormIn` plus `{id, status, version, token (live only), submissions_total, created_by, created_at, updated_at}`. A save gives 422 with a code: `invalid_field_spec` (with `problems`), `unknown_target`, `unknown_field_key`, `pipeline_not_found`, `stage_not_in_pipeline`, `bad_origin`, `bad_redirect` or `owner_not_member`. The owner list comes from the existing CRM owners list. `GET /crm/mode` carries `forms: true` while the org is on `CRM_FORMS_ORGS`.
+`Form` is `FormIn` plus `{id, status, version, token (live only), submissions_total, created_by, created_at, updated_at}`. A save gives 422 with a code: `invalid_field_spec` (with `problems`), `unknown_target`, `unknown_field_key`, `pipeline_not_found`, `stage_not_in_pipeline`, `bad_origin`, `bad_redirect` or `owner_not_member`. The owner list comes from the existing CRM owners list. `GET /crm/mode` carries `forms: true` while the org is on `CRM_FORMS_ORGS`, and `form_landing: true` while the org is on `CRM_FORM_LANDING_ORGS` too.
 
 **The built client.** S9 (task 4942) moved the client to these shapes. See "The builder (UI)" below. S6 (task 4939) serves `/f/embed.js` from `public/embed/form.js`.
 
