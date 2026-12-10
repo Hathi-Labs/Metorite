@@ -742,7 +742,7 @@ class TestTargetHermetic:
         order = [source.index(s) for s in (
             "agent_notices_allowed(", "NOTICE_AGENT_REFUSAL", "_target_id(",
             "notice_body(", "_tenant_session()", "resolve_visibility(",
-            "_candidates_sql(", "_LOCK_MANY_SQL", "_clock(", "_REPLAY_MANY_SQL",
+            "_candidates_sql(", "_REPLAY_MANY_SQL", "_LOCK_MANY_SQL", "_clock(",
             "_RECENT_MANY_SQL", "_INSERT_MANY_SQL")]
         assert order == sorted(order)
 
@@ -773,7 +773,8 @@ class TestTargetHermetic:
                 "idempotency_key": "k"})
 
     def test_the_lock_is_in_the_order_of_the_id(self) -> None:
-        assert "ORDER BY id FOR UPDATE" in agent_notices._LOCK_MANY_SQL
+        # EOS-3b: NO KEY UPDATE, so a claim's KEY SHARE on another run never waits.
+        assert "ORDER BY id FOR NO KEY UPDATE" in agent_notices._LOCK_MANY_SQL
         assert "status = ANY(:open)" in agent_notices._LOCK_MANY_SQL
 
 
@@ -789,7 +790,7 @@ class TestTargetDoneWhen:
         assert got.status_code == 201, got.text
         out = got.json()
         assert out["written"] == 3 and out["replayed"] == 0
-        assert out["skipped"] == {"not_steerable": 0, "capped": 0, "key_reused": 0}
+        assert out["skipped"] == {"not_steerable": 0, "capped": 0, "key_reused": 0, "over_limit": 0}
         by_run = {x["run_id"]: x["id"] for x in out["notices"]}
         assert set(by_run) == set(runs)
         assert all(x["created"] is True for x in out["notices"])
@@ -823,7 +824,7 @@ class TestTargetDoneWhen:
             mine = await _fan(call, n.named_admin, "mine")
         assert got.status_code == 201, got.text
         assert got.json()["written"] == 1
-        assert got.json()["skipped"] == {"not_steerable": 0, "capped": 0, "key_reused": 0}
+        assert got.json()["skipped"] == {"not_steerable": 0, "capped": 0, "key_reused": 0, "over_limit": 0}
         assert [x["run_id"] for x in got.json()["notices"]] == [run]
         assert _of_run(n, hidden) == 0
         assert mine.status_code == 200, mine.text
@@ -852,7 +853,7 @@ class TestTargetDoneWhen:
             run = await _fan(call, n.b_admin, "run", runs[0])
         assert mine.status_code == 200, mine.text
         assert mine.json() == {"written": 0, "replayed": 0, "skipped": {
-            "not_steerable": 0, "capped": 0, "key_reused": 0}, "notices": []}
+            "not_steerable": 0, "capped": 0, "key_reused": 0, "over_limit": 0}, "notices": []}
         assert project.status_code == 404, project.text
         assert run.status_code == 404, run.text
         assert _count(n, "SELECT count(*) FROM pm_agent_run_notices") == 0
@@ -950,7 +951,7 @@ class TestTargetDoneWhen:
             got = await _fan(call, n.manager, "project", n.proj["id"])
         assert got.status_code == 200, got.text
         assert got.json() == {"written": 0, "replayed": 0, "skipped": {
-            "not_steerable": 3, "capped": 0, "key_reused": 0}, "notices": []}
+            "not_steerable": 3, "capped": 0, "key_reused": 0, "over_limit": 0}, "notices": []}
         assert _count(n, "SELECT count(*) FROM pm_agent_run_notices") == 0
 
 
@@ -1034,6 +1035,113 @@ class TestTargetKinds:
         assert fan.json()["written"] + fan.json()["replayed"] == 3
         for run in runs:
             assert _of_run(n, run) == 1, run
+
+
+
+class TestNoticeLocks:
+    """EOS-3b (task 5756): the cap of a call, the lock of a many-run call, the
+    replay of an ended run, and the visibility rule of the private task."""
+
+    async def test_a_call_handles_the_cap_and_a_retry_reaches_the_rest(
+            self, t3, monkeypatch) -> None:
+        """Item 1. With the cap at two, three open runs take two notices in
+        the first call and the third in the retry with the same key."""
+        n = t3
+        monkeypatch.setattr(agent_notices, "NOTICE_RUNS_MAX", 2)
+        async with _session(n.p) as call:
+            runs = [await _open_on(n, call, t) for t in (n.task, n.task2, n.task3)]
+            key = _key()
+            first = await _fan(call, n.member, "project", n.proj["id"], key=key)
+            again = await _fan(call, n.member, "project", n.proj["id"], key=key)
+        assert first.status_code == 201, first.text
+        assert first.json()["written"] == 2
+        assert first.json()["skipped"]["over_limit"] == 1
+        assert again.status_code == 201, again.text
+        assert again.json()["written"] == 1 and again.json()["replayed"] == 1
+        assert again.json()["skipped"]["over_limit"] == 1
+        assert all(_of_run(n, r) <= 1 for r in runs)
+        assert sum(_of_run(n, r) for r in runs) == 3
+
+    async def test_a_retry_returns_the_notice_of_a_run_that_ended(self, t3) -> None:
+        """Item 3. The first call writes. The run ends. The retry returns the
+        notice with ``created`` false, and writes nothing."""
+        n = t3
+        async with _session(n.p) as call:
+            run = await _open_on(n, call, n.task)
+            key = _key()
+            first = await _fan(call, n.member, "project", n.proj["id"], key=key)
+            _set_status(n, run, "completed")
+            again = await _fan(call, n.member, "project", n.proj["id"], key=key)
+            other = await _fan(call, n.member, "project", n.proj["id"], key=_key())
+        assert first.status_code == 201, first.text
+        assert again.status_code == 200, again.text
+        assert again.json()["written"] == 0 and again.json()["replayed"] == 1
+        assert [x["run_id"] for x in again.json()["notices"]] == [run]
+        assert again.json()["notices"][0]["created"] is False
+        # Another key on the same ended run is no target: nothing comes back.
+        assert other.json()["written"] == 0 and other.json()["replayed"] == 0
+
+    async def test_the_lock_of_many_runs_never_deadlocks_a_claim(self, t3) -> None:
+        """Item 2. A claim holds its own run and then takes ``FOR KEY SHARE`` on
+        the run that dispatched it. A many-run call holds the first run by id
+        and then waits for the second. With ``FOR UPDATE`` the two wait on each
+        other (40P01). With ``FOR NO KEY UPDATE`` the claim goes through."""
+        import threading
+
+        n = t3
+        a, b2 = sorted([b.run(n.p, n.org, n.task, EOS3_OTHER, "in_progress"),
+                        b.run(n.p, n.org, n.task2, EOS3_OTHER, "in_progress")])
+        open_ = sorted(agent_notices.NOTICE_STATUSES)
+        errors: list[BaseException] = []
+        claim = n.p.admin_engine.connect()
+        many = n.p.admin_engine.connect()
+        trx_claim = claim.begin()
+        claim.execute(text("SELECT id FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"
+                           " FOR UPDATE"), {"r": b2})
+
+        def lock_many() -> None:
+            try:
+                with many.begin():
+                    many.execute(text(agent_notices._LOCK_MANY_SQL),
+                                 {"ids": [a, b2], "open": open_})
+            except BaseException as exc:  # noqa: BLE001 - the test reports it
+                errors.append(exc)
+
+        worker = threading.Thread(target=lock_many)
+        worker.start()
+        try:
+            for _ in range(100):  # wait until the many-run call holds A and waits for B
+                waiting = claim.execute(text(
+                    "SELECT count(*) FROM pg_locks WHERE NOT granted"
+                    " AND locktype = 'transactionid'")).scalar_one()
+                if waiting:
+                    break
+                worker.join(0.05)
+            claim.execute(text("SET LOCAL lock_timeout = '5s'"))
+            claim.execute(text("SELECT 1 FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"
+                               " FOR KEY SHARE"), {"r": a})
+            trx_claim.commit()
+        finally:
+            if trx_claim.is_active:
+                trx_claim.rollback()
+            worker.join(15)
+            claim.close()
+            many.close()
+        assert not worker.is_alive()
+        assert errors == [], errors
+
+    async def test_a_private_task_of_the_senders_own_run_is_never_written(self, t3) -> None:
+        """Item 4. An admin has an OPEN run of their own on the member's
+        private task. ``mine`` must not write or count it: the visibility
+        clause is the only thing that leaves it out."""
+        n = t3
+        lost = b.run(n.p, n.org, n.task_hidden, n.named_admin.email, "in_progress")
+        async with _session(n.p) as call:
+            got = await _fan(call, n.named_admin, "mine")
+        assert got.status_code == 200, got.text
+        assert got.json()["written"] == 0
+        assert sum(got.json()["skipped"].values()) == 0
+        assert _of_run(n, lost) == 0
 
 
 # ═══════════════════════════════════════════════════════════════════════════

@@ -325,6 +325,12 @@ TARGET_KINDS: tuple[str, ...] = ("run", "project", "mine")
 SKIP_NOT_STEERABLE = "not_steerable"
 SKIP_CAPPED = "capped"
 SKIP_KEY_REUSED = "key_reused"
+SKIP_OVER_LIMIT = "over_limit"
+#: The most runs that one call of the target route handles (EOS-3b, task 5756).
+#: One call locks and writes at most this many runs in one transaction. A
+#: run that has no notice of the key comes first, so a retry with the same
+#: key reaches the next runs. ``skipped.over_limit`` counts the rest.
+NOTICE_RUNS_MAX = 200
 
 
 class NoticeTarget(BaseModel):
@@ -344,7 +350,7 @@ class TargetNoticeIn(NoticeIn):
     target: NoticeTarget
 
 
-def _candidates_sql(vis: Any, target: str) -> str:
+def _candidates_sql(vis: Any, target: str, *, open_runs: bool = True) -> str:
     """The candidates of a target: each OPEN task run that the caller can
     see, with the steer test of a person as a column. The visibility is
     ``core.task_visibility_clause`` and the steer test is
@@ -353,7 +359,8 @@ def _candidates_sql(vis: Any, target: str) -> str:
     return (
         f"SELECT r.id, {person_may_steer_sql('r')} AS may_steer"
         "  FROM pm_agent_runs r JOIN pm_tasks t ON t.id = r.task_id"
-        " WHERE r.task_id IS NOT NULL AND r.status = ANY(:open)"
+        " WHERE r.task_id IS NOT NULL AND "
+        + ("r.status = ANY(:open)" if open_runs else "NOT (r.status = ANY(:open))") +
         f"   AND {task_visibility_clause(vis, 't')}"
         f"   AND {target}"
         " ORDER BY r.id"
@@ -370,15 +377,32 @@ _TARGET_SQL: dict[str, str] = {
 #: The lock of the steerable runs, in the order of the id, so two calls never
 #: wait on each other in a cycle. Postgres reads the status again after a
 #: wait, so a run that ended in the meantime drops out.
+#:
+#: ``FOR NO KEY UPDATE``, never ``FOR UPDATE`` (EOS-3b, task 5756). A claim
+#: that sets ``dispatched_by_run_id`` takes ``FOR KEY SHARE`` on another run
+#: for the foreign key, while it holds its own run. ``FOR UPDATE`` on that
+#: other run would wait on the claim, and the claim on it: a deadlock (40P01).
+#: ``FOR NO KEY UPDATE`` still keeps two notice calls, and the agent writes
+#: (``FOR UPDATE``), in line on one run, and it never blocks ``KEY SHARE``.
+#: No column of the key changes in this route. Fence: ``TestNoticeLocks`` in
+#: ``tests/unit/test_agent_notices_r8.py``.
 _LOCK_MANY_SQL = (
     "SELECT id FROM pm_agent_runs"
     " WHERE id = ANY(CAST(:ids AS uuid[])) AND task_id IS NOT NULL"
     "   AND status = ANY(:open)"
-    " ORDER BY id FOR UPDATE"
+    " ORDER BY id FOR NO KEY UPDATE"
 )
 _REPLAY_MANY_SQL = (
     "SELECT * FROM pm_agent_run_notices"
     " WHERE run_id = ANY(CAST(:ids AS uuid[])) AND idempotency_key = :key"
+)
+#: The notice of the same sender and key on a run that is no longer open
+#: (EOS-3b). A retry returns it. It is a read, and no lock is needed.
+_REPLAY_ENDED_SQL = (
+    "SELECT n.* FROM pm_agent_run_notices n"
+    " WHERE n.run_id = ANY(CAST(:ids AS uuid[])) AND n.idempotency_key = :key"
+    "   AND n.sender_email = :me"
+    " ORDER BY n.run_id LIMIT :lim"
 )
 _RECENT_MANY_SQL = (
     "SELECT run_id, count(*) AS n FROM pm_agent_run_notices"
@@ -425,8 +449,10 @@ async def post_agent_notices(
     written and each replayed notice, with ``created``. ``skipped`` counts
     only open task runs that the sender can see, so a count never shows that
     a hidden run exists. 404 with the flag off, and for a project or a run
-    that the sender cannot see. 403 for a signed agent, before any read. No
-    limit holds the number of runs of one call.
+    that the sender cannot see. 403 for a signed agent, before any read. One
+    call handles :data:`NOTICE_RUNS_MAX` runs at most (EOS-3b): ``over_limit``
+    counts the rest, and a retry with the same key reaches them. A retry also
+    returns the notice of a run that ended after the first call.
     """
     if not agent_notices_allowed(getattr(user, "organization_id", None)):
         raise HTTPException(status_code=404, detail="Not Found")
@@ -437,7 +463,7 @@ async def post_agent_notices(
     me = _member(user)
     key = payload.idempotency_key
     open_ = sorted(NOTICE_STATUSES)
-    skipped = {SKIP_NOT_STEERABLE: 0, SKIP_CAPPED: 0, SKIP_KEY_REUSED: 0}
+    skipped = {SKIP_NOT_STEERABLE: 0, SKIP_CAPPED: 0, SKIP_KEY_REUSED: 0, SKIP_OVER_LIMIT: 0}
     written: list[Any] = []
     replayed: list[Any] = []
     async with _tenant_session() as db:
@@ -454,17 +480,30 @@ async def post_agent_notices(
         role = holds_steer_role(user)
         steerable = [str(r.id) for r in rows if role or r.may_steer]
         skipped[SKIP_NOT_STEERABLE] = len(rows) - len(steerable)
+        # EOS-3b item 1: a run with no notice of this key comes first, and the
+        # call handles NOTICE_RUNS_MAX runs at most. A retry then reaches the
+        # next ones. A read, with no lock.
+        pre: dict[str, Any] = {}
         if steerable:
+            pre = {str(r.run_id): r for r in (await db.execute(
+                text(_REPLAY_MANY_SQL), {"ids": steerable, "key": key})).fetchall()}
+        ordered = ([i for i in steerable if i not in pre]
+                   + [i for i in steerable if i in pre])
+        kept = ordered[:NOTICE_RUNS_MAX]
+        skipped[SKIP_OVER_LIMIT] = len(ordered) - len(kept)
+        if kept:
+            to_lock = [i for i in kept if i not in pre]
             locked = [str(r.id) for r in (await db.execute(
-                text(_LOCK_MANY_SQL), {"ids": steerable, "open": open_})).fetchall()]
+                text(_LOCK_MANY_SQL), {"ids": to_lock, "open": open_})).fetchall()] \
+                if to_lock else []
             now = await _clock(db)
-            old = {str(r.run_id): r for r in (await db.execute(
-                text(_REPLAY_MANY_SQL), {"ids": locked, "key": key})).fetchall()}
+            old = {**pre, **{str(r.run_id): r for r in (await db.execute(
+                text(_REPLAY_MANY_SQL), {"ids": locked, "key": key})).fetchall()}}
             recent = {str(r.run_id): int(r.n) for r in (await db.execute(
                 text(_RECENT_MANY_SQL),
                 {"ids": locked, "now": now, "window": NOTICE_WINDOW_S})).fetchall()}
             fresh: list[str] = []
-            for rid in locked:
+            for rid in [i for i in kept if i in pre] + locked:
                 hit = old.get(rid)
                 if hit is not None:
                     if str(hit.sender_email or "") == me:
@@ -480,6 +519,16 @@ async def post_agent_notices(
                     "ids": fresh, "kind": payload.kind, "body": body, "me": me,
                     "key": key, "now": now,
                 })).fetchall())
+        # EOS-3b item 3: a run that ended after the first call is no target,
+        # but a retry returns its notice of this key, and counts it as replayed.
+        ended = [str(r.id) for r in (await db.execute(
+            text(_candidates_sql(vis, _TARGET_SQL[payload.target.kind], open_runs=False)),
+            {**vis.params, "open": open_, "me": me, "lead_runs": lead_runs_param(user),
+             "target": target_id},
+        )).fetchall()]
+        if ended:
+            replayed.extend((await db.execute(text(_REPLAY_ENDED_SQL), {
+                "ids": ended, "key": key, "me": me, "lim": NOTICE_RUNS_MAX})).fetchall())
     response.status_code = 201 if written else 200
     notices = sorted(
         [{**notice_out(r), "created": True} for r in written]
