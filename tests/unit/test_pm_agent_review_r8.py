@@ -2844,3 +2844,100 @@ class TestACloseOfManyTasksLocksInOneOrder:
         assert done.status_code == 200, done.text
         for name in ("high", "low"):
             assert _bell_states(live, tasks[name][0]) == [(REVIEWER, False)]
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SW-18h (task 6006): the archive of an area and a merge keep the bell true
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+@pytest.mark.usefixtures("review_on", "seeded")
+class TestAnAreaArchiveAndAMergeKeepTheBellTrue:
+    """SW-18h. The archive of a personal area stamps only the area row, but a
+    decision on a task in an archived project is refused, so the archive
+    closes the bell of each waiting task directly in the area. The restore
+    (``tree.unarchive_node``) sends it again. A merge archives its source, so
+    the source closes its bell before ``_move_satellites`` moves the rows to
+    the survivor. The mutations:
+
+    * A1. ``G/personal.py``: ``remove_my_area`` drops its close.
+      ``test_an_area_archive_closes_the_bell_and_the_restore_sends_it_again``.
+    * M1. ``G/merge.py``: ``merge_tasks`` drops its close.
+      ``test_a_merge_leaves_no_unread_bell_on_a_survivor_that_does_not_wait``
+      and ``test_a_merge_keeps_the_own_bell_of_a_survivor_that_waits``.
+    * F1. ``G/agent_review.py``: ``restore_review_bell`` ignores ``review_on()``.
+      ``test_with_the_flag_off_a_restore_of_an_area_sends_no_bell``.
+    """
+
+    pytestmark = _DB_GATE
+
+    async def _area_with_wait(self, live, name: str) -> tuple[str, str]:
+        made = await _person(live, MEMBER, "POST", "/projects/my/areas",
+                             body={"name": _fresh_title(name)[:40]})
+        assert made.status_code == 201, made.text
+        area = made.json()["id"]
+        root = live.seeder.one("SELECT parent_project_id FROM pm_projects"
+                              " WHERE id = CAST(:a AS uuid)", a=area)
+        # The area inherits the lanes of the root of the member.
+        status = live.seeder.one(
+            "SELECT id FROM pm_task_statuses WHERE project_id = CAST(:r AS uuid)"
+            " ORDER BY position LIMIT 1", r=str(root))
+        task = _waiting_with_bell(live, area, str(status), name)
+        # A private area has no reader but its owner, so the owner is the
+        # reviewer. The bell of a restore has the stamp ``agent:review``, so
+        # the owner who restores still gets it.
+        live.seeder.one("UPDATE pm_tasks SET agent_reviewer = :m WHERE id = CAST(:t AS uuid)"
+                        " RETURNING id", m=MEMBER, t=task)
+        live.seeder.one("UPDATE pm_notifications SET recipient = :m"
+                        " WHERE task_id = CAST(:t AS uuid) RETURNING id", m=MEMBER, t=task)
+        return area, task
+
+    async def test_an_area_archive_closes_the_bell_and_the_restore_sends_it_again(self, live):
+        """Mutation A1 -> the bell stays unread after the archive -> red."""
+        area, task = await self._area_with_wait(live, "sw18h area")
+        gone = await _person(live, MEMBER, "DELETE", f"/projects/my/areas/{area}")
+        assert gone.status_code == 200, gone.text
+        assert gone.json()["outcome"] == "archived"
+        assert _row(live, task).agent_review_requested_at is not None
+        assert _bell_states(live, task) == [(MEMBER, False)]
+        back = await _person(live, MEMBER, "POST", f"/projects/nodes/{area}/unarchive")
+        assert back.status_code == 200, back.text
+        assert _bell_states(live, task) == [(MEMBER, False), (MEMBER, True)]
+
+    async def test_with_the_flag_off_a_restore_of_an_area_sends_no_bell(
+            self, live, monkeypatch):
+        """Mutation F1 -> a bell with the flag off -> red."""
+        area, task = await self._area_with_wait(live, "sw18h flag")
+        gone = await _person(live, MEMBER, "DELETE", f"/projects/my/areas/{area}")
+        assert gone.status_code == 200, gone.text
+        monkeypatch.setattr(get_settings(), "agent_review_enabled", False)
+        back = await _person(live, MEMBER, "POST", f"/projects/nodes/{area}/unarchive")
+        assert back.status_code == 200, back.text
+        assert _bell_states(live, task) == [(MEMBER, False)]
+
+    async def _merge(self, live, target: str, source: str) -> None:
+        done = await _person(live, MEMBER, "POST", f"/projects/tasks/{target}/merge",
+                             body={"sources": [source]})
+        assert done.status_code == 200, done.text
+
+    async def test_a_merge_leaves_no_unread_bell_on_a_survivor_that_does_not_wait(self, live):
+        """Mutation M1 -> the unread bell moves to the survivor -> red."""
+        src = _fresh(live, _fresh_title("sw18h merge one"))
+        source = _waiting_with_bell(live, src.id, src.review, "sw18h source")
+        target = live.task(src.id, src.doing, _fresh_title("sw18h target"))
+        live.seeder.one("UPDATE pm_tasks SET created_by = :m WHERE id = CAST(:t AS uuid)"
+                        " RETURNING id", m=MEMBER, t=target)
+        await self._merge(live, target, source)
+        assert _unread(live, target) == 0
+        assert _unread(live, source) == 0
+        assert _row(live, source).agent_review_requested_at is not None
+
+    async def test_a_merge_keeps_the_own_bell_of_a_survivor_that_waits(self, live):
+        """Mutation M1 -> the survivor holds two unread bells -> red."""
+        src = _fresh(live, _fresh_title("sw18h merge two"))
+        source = _waiting_with_bell(live, src.id, src.review, "sw18h source two")
+        target = _waiting_with_bell(live, src.id, src.review, "sw18h target two")
+        await self._merge(live, target, source)
+        # The read bell of the source moves to the survivor, beside its own.
+        assert _bell_states(live, target) == [(REVIEWER, False), (REVIEWER, True)]
+        assert _unread(live, source) == 0

@@ -89,8 +89,8 @@ because every mail prints it again. The token of a standing door is not a
 secret. The value ``u`` of each link is the secret
 (``gateway/mail_suppression.py``).
 
-**No cookie.** The door never reads a cookie: a handler gets no headers and
-no cookies. :func:`finish` strips every ``Set-Cookie`` from a door answer,
+**No cookie.** The door never reads a cookie: a handler gets no cookie and
+the three headers of :class:`DoorRequest` only. :func:`finish` strips every ``Set-Cookie`` from a door answer,
 and sets ``Cache-Control: no-store``.
 
 **The client address.** The proxy (Caddy) sets ``X-Real-IP`` to the socket
@@ -407,14 +407,18 @@ def door_allowed(organization_id: str | None) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class DoorRequest:
-    """What a surface handler gets. It holds no header and no cookie.
+    """What a surface handler gets. It holds no cookie, and the three headers
+    below only.
 
     ``db`` is the ``tenant_session`` of the org of the door. ``body`` is the
     raw post body (at most 16 KiB), empty for a page read. ``query`` is the
     query string. ``origin`` is the ``Origin`` header, already checked.
     ``address`` is the hashed client address. ``path`` is the URL path of
     the request (``/f/<token>``, plus ``/submit`` for a post), so a page with
-    no script can post to its own door (CRM-FORMS S13a)."""
+    no script can post to its own door (CRM-FORMS S13a). ``referer`` and
+    ``fetch_dest`` are the ``Referer`` and the ``Sec-Fetch-Dest`` headers,
+    NOT checked: a client can send any value. A form reads them to show a
+    member which website loads it, and for nothing else (CRM-M10-UX-5)."""
 
     door: Door
     action: str
@@ -424,6 +428,8 @@ class DoorRequest:
     origin: str | None
     address: str
     path: str = ""
+    referer: str | None = None
+    fetch_dest: str | None = None
 
 
 class SurfaceHandler(Protocol):
@@ -627,7 +633,8 @@ async def serve(request: Request, token: str, action: str) -> Response:
             req = DoorRequest(
                 door=door, action=action, db=db, body=body,
                 query=dict(request.query_params), origin=origin, address=addr,
-                path=request.url.path)
+                path=request.url.path, referer=request.headers.get("referer"),
+                fetch_dest=request.headers.get("sec-fetch-dest"))
             if action == SUBMIT:
                 resp = await handler.submit(req)
             else:

@@ -111,6 +111,13 @@ if [ -n "$gmail_members" ]; then gmail_connect=true; else gmail_connect=false; f
 # and each AI call fails as it does with the hop off.
 router_serving="$(md_key instance/attributes/aroh-router-serving)" || exit 1
 case "${router_serving:-off}" in on) router_serving=true ;; off) router_serving=false ;; *) fail "aroh-router-serving must be on or off" ;; esac
+# CRM and Knowledge (task 5936): ON only for the org ids that the metadata
+# names. No list is OFF. The gateway reads "*" as every org, and org_ids
+# refuses it, so this path never turns either on for every org.
+crm_orgs="$(org_ids aroh-crm-orgs)" || exit 1
+if [ -n "$crm_orgs" ]; then crm_enabled=true; else crm_enabled=false; fi
+knowledge_orgs="$(org_ids aroh-knowledge-orgs)" || exit 1
+if [ -n "$knowledge_orgs" ]; then knowledge_enabled=true; else knowledge_enabled=false; fi
 label="$(deployment_label)"
 env_name="$(acb_env)"
 declare -A var=(
@@ -135,6 +142,10 @@ declare -A var=(
   [EMAIL_GMAIL_CONNECT_MEMBERS]="$gmail_members"
   [EMAIL_SYNC_ENABLED]="$gmail_connect"
   [ROUTER_SERVING_ENABLED]="$router_serving"
+  [CRM_ENABLED]="$crm_enabled"
+  [CRM_ORGS]="$crm_orgs"
+  [KNOWLEDGE_ENABLED]="$knowledge_enabled"
+  [KNOWLEDGE_ORGS]="$knowledge_orgs"
 )
 
 # render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.

@@ -370,3 +370,88 @@ def test_deleting_the_chat_closes_its_questions(as_app, flag_on):
     assert pending_ask.read_ask(w.org_a, rid) is None
     waiting = pending_ask.waiting_asks(w.org_a, actor_email=_ALICE)
     assert tid not in {r["thread_id"] for r in waiting}
+
+
+# ---------------------------------------------------------------------------
+# ASK-1b (task 5887): the proof that a card waits no more
+# ---------------------------------------------------------------------------
+
+def test_the_proof_names_only_the_members_own_settled_rows(as_app):
+    """``settled_asks`` on the real database, as the NOBYPASSRLS app role. An
+    open and a parked row, an id with no row, a row of another member, of
+    another thread and of another org prove nothing."""
+    w = as_app
+    answered, closed, parked = (_ask(w.org_a, w.t_alice) for _ in range(3))
+    still_open = _ask(w.org_a, w.t_alice)
+    other_thread = _ask(w.org_a, f"pa-else-{uuid.uuid4().hex[:8]}")
+    other_member = _ask_kind(w.org_a, w.t_alice, "confirmation", actor="bob@pa-a.test")
+    carol = _ask_kind(w.org_b, w.t_carol, "confirmation", actor=_CAROL)
+    for rid in (answered, other_thread):
+        pending_ask.move_ask(w.org_a, rid, to="answered", from_states=("open",), answer="APPROVE")
+    pending_ask.move_ask(w.org_a, other_member, to="answered", from_states=("parked",), answer="APPROVE")
+    pending_ask.move_ask(w.org_b, carol, to="answered", from_states=("parked",), answer="APPROVE")
+    pending_ask.move_ask(w.org_a, closed, to="closed", from_states=("open",))
+    pending_ask.move_ask(w.org_a, parked, to="parked", from_states=("open",))
+    ids = [answered, closed, parked, still_open, other_thread, other_member, carol, uuid.uuid4().hex]
+
+    proven = pending_ask.settled_asks(
+        w.org_a, thread_id=w.t_alice, actor_email="Alice@PA-A.test ", request_ids=ids)
+    assert sorted(proven) == sorted([answered, closed])
+    # Org B, with every id of org A, sees only its own row.
+    assert pending_ask.settled_asks(
+        w.org_b, thread_id=w.t_carol, actor_email=_CAROL, request_ids=ids) == [carol]
+    for empty in ({"actor_email": ""}, {"thread_id": ""}, {"request_ids": []}):
+        assert pending_ask.settled_asks(w.org_a, **{
+            "thread_id": w.t_alice, "actor_email": _ALICE, "request_ids": ids, **empty}) == []
+
+
+# ---------------------------------------------------------------------------
+# ASK-1 (task 5887): a typed message closes the PARKED question cards
+# ---------------------------------------------------------------------------
+
+def _ask_kind(org: str, tid: str, kind: str, actor: str = _ALICE) -> str:
+    rid = uuid.uuid4().hex
+    assert pending_ask.insert_ask(org, {
+        "request_id": rid, "thread_id": tid, "actor_email": actor,
+        "kind": kind, "question": _QUESTION,
+        "payload": {"request_id": rid, "question": _QUESTION},
+    })
+    pending_ask.move_ask(org, rid, to="parked", from_states=("open",))
+    return rid
+
+
+def test_a_typed_message_closes_only_the_members_parked_questions(as_app):
+    """The member's message starts a new run, which reads the words. Each of
+    their parked question cards closes once, so a late answer finds nothing.
+    An approval card, another member's card, an open card and a card of
+    another org stay as they were."""
+    w = as_app
+    q = _ask_kind(w.org_a, w.t_alice, "questions")
+    u = _ask_kind(w.org_a, w.t_alice, "ask_user")
+    g = _ask_kind(w.org_a, w.t_alice, "generative_ui")
+    approval = _ask_kind(w.org_a, w.t_alice, "confirmation")
+    other = _ask_kind(w.org_a, w.t_alice, "questions", actor="bob@pa-a.test")
+    open_rid = uuid.uuid4().hex
+    assert pending_ask.insert_ask(w.org_a, {
+        "request_id": open_rid, "thread_id": w.t_alice, "actor_email": _ALICE,
+        "kind": "questions", "question": _QUESTION, "payload": {}})
+    carol = _ask_kind(w.org_b, w.t_carol, "questions", actor=_CAROL)
+
+    closed = pending_ask.close_parked_questions(w.org_a, w.t_alice, "Alice@PA-A.test ")
+    assert sorted(closed) == sorted([q, u, g])
+    for rid in (q, u, g):
+        assert _admin_row(w, w.org_a, rid).state == "closed"
+        assert pending_ask.read_ask(w.org_a, rid) is None
+        assert pending_ask.move_ask(
+            w.org_a, rid, to="answered", from_states=pending_ask.WAITING, answer="Home",
+        ) is None, "a closed card is never answered twice"
+    assert _admin_row(w, w.org_a, approval).state == "parked"
+    assert _admin_row(w, w.org_a, other).state == "parked"
+    assert _admin_row(w, w.org_a, open_rid).state == "open"
+    assert _admin_row(w, w.org_b, carol).state == "parked"
+    # A second message closes nothing more.
+    assert pending_ask.close_parked_questions(w.org_a, w.t_alice, _ALICE) == []
+    # Org B cannot close org A's rows by naming the thread.
+    rid2 = _ask_kind(w.org_a, w.t_alice, "questions")
+    assert pending_ask.close_parked_questions(w.org_b, w.t_alice, _ALICE) == []
+    assert _admin_row(w, w.org_a, rid2).state == "parked"

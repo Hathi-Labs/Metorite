@@ -14,6 +14,7 @@ import FormsList, { FORMS_EMPTY } from "./FormsList";
 import LookCard, { NO_HEADLINE, NO_LOGO } from "./LookCard";
 import { LOOKS } from "../../lib/forms/design";
 import FormsSection, { GATE_LINES } from "./FormsSection";
+import NewerVersionNotice, { NEWER_WORDS } from "./NewerVersionNotice";
 import { DEFAULT_VIEW } from "../../lib/urlState";
 
 const lists: FormsLists = { pipelines: PIPELINES, owners: OWNERS, targets: TARGETS };
@@ -48,6 +49,19 @@ describe("FormsList", () => {
   });
   it("shows a loading state while the rows are unknown", () => {
     expect(html(createElement(FormsList, { ...listProps, forms: null, loading: true }))).toContain("Loading forms");
+  });
+});
+
+describe("FormEditor start side (narrow pane)", () => {
+  const side = (startOn?: "settings" | "preview") =>
+    html(createElement(FormEditor, { ...editor, form: of("draft"), startOn }));
+  const settingsHidden = (out: string) => out.includes('class="@container hidden @4xl:block"');
+  const active = (out: string) => /aria-selected="true"[^>]*>[^<]*<\/button>/.exec(out.slice(out.indexOf("Settings</button>") - 400))?.[0] ?? "";
+  it("opens on the Settings by default and on the Preview when asked", () => {
+    expect(settingsHidden(side())).toBe(false);
+    expect(active(side())).toContain(">Settings<");
+    expect(settingsHidden(side("preview"))).toBe(true);
+    expect(active(side("preview"))).toContain(">Preview<");
   });
 });
 
@@ -301,6 +315,16 @@ describe("ChipsInput", () => {
     const out = html(createElement(ChipsInput, { label: "Tags", listLabel: "Source tags", values: ["x"], onChange: noop, take: takeTags, placeholder: "", hint: "h" }));
     expect(out).toContain('aria-label="Source tags"');
     expect(out).toContain('aria-label="Remove x"');
+  });
+});
+
+describe("NewerVersionNotice", () => {
+  it("says what happened in plain words and offers both ways", () => {
+    const out = html(createElement(NewerVersionNotice, { onShow: noop, onKeep: noop }));
+    for (const w of [NEWER_WORDS, "Show the new version", "Keep mine", 'role="status"']) expect(out).toContain(w);
+  });
+  it("is not on a form that has no newer version", () => {
+    expect(html(createElement(FormEditor, { ...editor, form: of("draft") }))).not.toContain("data-forms-newer");
   });
 });
 

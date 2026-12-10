@@ -55,7 +55,7 @@ export default function FieldRow({
   ];
   return (
     <li className="rounded-lg border border-border bg-background p-3" data-forms-field={field.key}>
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3 @md:grid-cols-2">
         <div className="space-y-1">
           <label htmlFor={`${uid}-label`} className="block text-xs font-medium text-foreground">Label</label>
           <Input
@@ -78,7 +78,7 @@ export default function FieldRow({
             widthClass="w-full"
           />
         </div>
-        <div className="space-y-1 sm:col-span-2">
+        <div className="space-y-1 @md:col-span-2">
           <label htmlFor={`${uid}-map`} className="block text-xs font-medium text-foreground">Saves to (CRM field)</label>
           <SelectButton
             id={`${uid}-map`}
@@ -101,7 +101,7 @@ export default function FieldRow({
           </div>
         ) : null}
         {field.type === "select" ? (
-          <div className="space-y-1 sm:col-span-2">
+          <div className="space-y-1 @md:col-span-2">
             <label htmlFor={`${uid}-opts`} className="block text-xs font-medium text-foreground">Options (one on each line)</label>
             <Textarea
               id={`${uid}-opts`}

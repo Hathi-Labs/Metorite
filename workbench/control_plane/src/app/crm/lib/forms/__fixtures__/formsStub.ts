@@ -283,6 +283,8 @@ export function createFormsStub(options: StubOptions = {}) {
     target: x.target,
     status: x.status,
     submissions_7d: Math.min(x.submissions_total, 12),
+    submissions_total: x.submissions_total,
+    seen_host: x.seen_on?.[0]?.host ?? null,
     updated_at: x.updated_at,
   });
 
@@ -412,10 +414,14 @@ export function createFormsStub(options: StubOptions = {}) {
       if (action === "rotate-token") {
         if (form.status === "draft") return refuse(409, "form_not_live");
         const token = `${tokenOf(form.id)}_${++rotations}`;
+        form.seen_on = [];
         if (form.status === "live") form.token = token;
         return json(200, { token });
       }
       if (action === "publish") {
+        // WF-6a: a publish names the version that its confirm showed. No body publishes the newest one.
+        const shown = (body as { version?: number } | undefined)?.version;
+        if (shown !== undefined && shown !== form.version) return refuse(409, "version_conflict", { version: form.version });
         if (form.status === "live") return answer(200, form);
         if (form.target === "deal") {
           // CRM-FORMS S7 (B2): a deal form needs its pipeline and an open stage.
