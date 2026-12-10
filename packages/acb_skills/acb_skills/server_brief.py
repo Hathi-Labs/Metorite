@@ -451,6 +451,21 @@ def source_rule(line: str) -> str:
     return f"  When you answer from this system, end the answer with this line: {line}"
 
 
+#: LCJ-1f (task 5998): the key of the offer line among the reason lines. A
+#: server name holds ``a-z``, ``0-9`` and ``-`` only, so no server takes it,
+#: and the ``~`` puts the line after each server line.
+TALLY_OFFER_KEY = "~connect-tally"
+#: LCJ-1f: the one line that tells the model how to answer a question about
+#: Tally books while the org has no Tally computer. It names no server, no
+#: tool route and no port. A pinned text.
+TALLY_OFFER_LINE = (
+    "- TallyPrime: No computer with TallyPrime is connected to this organization. "
+    "When the member asks about Tally books, tell the member this. "
+    "Then offer to start the guide integrations.connect-tally. "
+    "It opens Connect Tally, where the member can connect a computer."
+)
+
+
 def reason_line(label: str, name: str, reason: str, detail: Unanswered | None = None,
                 *, reads_granted: bool = False, link: LinkNote | None = None) -> str:
     """One line for a server that is out of reach: its label and the fixed text of
