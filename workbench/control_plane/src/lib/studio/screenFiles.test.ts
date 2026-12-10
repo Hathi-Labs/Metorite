@@ -22,7 +22,7 @@ import { describe, expect, it } from "vitest";
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
 import { compileWithEsbuild } from "./screenCompile";
 import {
-  SCREEN_READ_FAILED, type HeldScreen, type ScreenLoad, liveScreenVersion, loadScreen, nextScreen, screenCacheKey, screenSource, screenText, screenUrl,
+  SCREEN_APP_PAUSED, SCREEN_READ_FAILED, type HeldScreen, type ScreenLoad, liveScreenVersion, loadScreen, nextScreen, screenCacheKey, screenSource, screenText, screenUrl,
 } from "./screenFiles";
 
 const FILES = {
@@ -64,8 +64,8 @@ function fake(status: number, body: unknown, seen: string[] = []): typeof fetch 
 
 describe("screenCacheKey", () => {
   it("changes with the draft files sha, so a screen written after the mount reads again", () => {
-    expect(screenCacheKey("p1", "owner", "main", "aa")).not.toBe(screenCacheKey("p1", "owner", "main", "bb"));
-    expect(screenCacheKey("p1", "owner", "main", null)).toBe(screenCacheKey("p1", "owner", "main"));
+    expect(screenCacheKey("p1", "draft", "main", "aa")).not.toBe(screenCacheKey("p1", "draft", "main", "bb"));
+    expect(screenCacheKey("p1", "draft", "main", null)).toBe(screenCacheKey("p1", "draft", "main"));
   });
 });
 
@@ -74,10 +74,10 @@ describe("the screen of a live app after a publish", () => {
   const step = (prev: HeldScreen | null, load: ScreenLoad | undefined, of = "owner:p1:app") => nextScreen(prev, of, load, screenText(load));
 
   it("has one cache key for each published version, and none of them is the key of a draft", () => {
-    const key = (v: number | undefined) => screenCacheKey("p1", "owner", "app", liveScreenVersion(v));
+    const key = (v: number | undefined) => screenCacheKey("p1", "live", "app", liveScreenVersion(v));
     expect(key(2)).not.toBe(key(3));
     expect(key(2)).toBe(key(2));
-    expect(key(undefined)).toBe(screenCacheKey("p1", "owner", "app", null));
+    expect(key(undefined)).toBe(screenCacheKey("p1", "live", "app", null));
   });
 
   it("keeps the screen that shows while the files of the new version load, and when they fail", () => {
@@ -102,9 +102,10 @@ describe("the screen of a live app after a publish", () => {
 });
 
 describe("screenUrl", () => {
-  it("a viewer reads /screen, and the owner reads the draft files of G8a", () => {
-    expect(screenUrl("p 1", "viewer")).toBe("/api/studio/packages/p%201/screen");
-    expect(screenUrl("p1", "owner")).toBe("/api/studio/packages/p1/files");
+  // STU-RUN-2 (task 6019). Mutation: let "live" read `/files`. The page of an app then runs the draft. Red.
+  it("a live place reads /screen for each member, and only a draft place reads the draft files of G8a", () => {
+    expect(screenUrl("p 1", "live")).toBe("/api/studio/packages/p%201/screen");
+    expect(screenUrl("p1", "draft")).toBe("/api/studio/packages/p1/files");
   });
 });
 
@@ -140,7 +141,7 @@ describe("screenSource", () => {
 
 describe("the Mira fixture of L1b-2 D9", () => {
   it("the viewer read of the fixture loads, and its map compiles and mounts its default export", async () => {
-    const got = await loadScreen("p1", "viewer", MIRA.screen, fake(200, { files: MIRA_SEEN, files_sha256: "a".repeat(64) }));
+    const got = await loadScreen("p1", "live", MIRA.screen, fake(200, { files: MIRA_SEEN, files_sha256: "a".repeat(64) }));
     expect(got).toEqual({ kind: "ok", files: MIRA_SEEN, entry: "screens/App.tsx" });
     if (got.kind !== "ok") return;
     const r = await compileWithEsbuild(node, got.files, got.entry);
@@ -161,34 +162,39 @@ describe("the Mira fixture of L1b-2 D9", () => {
   });
 
   it("the draft read of the owner holds AGENTS.md, and the map leaves it out", async () => {
-    const got = await loadScreen("p1", "owner", MIRA.screen, fake(200, { files: MIRA.files, draft_files_sha256: null }));
+    const got = await loadScreen("p1", "draft", MIRA.screen, fake(200, { files: MIRA.files, draft_files_sha256: null }));
     expect(got).toEqual({ kind: "ok", files: MIRA_SEEN, entry: "screens/App.tsx" });
   });
 });
 
 describe("loadScreen", () => {
-  it("reads the route of the access, and gives the files of the screen", async () => {
+  it("reads the route of the place, and gives the files of the screen", async () => {
     const seen: string[] = [];
-    const got = await loadScreen("p1", "viewer", "kiosk", fake(200, { files: FILES, files_sha256: "a".repeat(64) }, seen));
+    const got = await loadScreen("p1", "live", "kiosk", fake(200, { files: FILES, files_sha256: "a".repeat(64) }, seen));
     expect(seen).toEqual(["/api/studio/packages/p1/screen"]);
     expect(got).toEqual({ kind: "ok", files: MAP, entry: "screens/kiosk/index.tsx" });
     const owner: string[] = [];
-    await loadScreen("p1", "owner", "kiosk", fake(200, { files: FILES, draft_files_sha256: null }, owner));
+    await loadScreen("p1", "draft", "kiosk", fake(200, { files: FILES, draft_files_sha256: null }, owner));
     expect(owner).toEqual(["/api/studio/packages/p1/files"]);
   });
 
   it("a version with no file of the screen is missing", async () => {
-    expect(await loadScreen("p1", "viewer", "nope", fake(200, { files: FILES }))).toEqual({ kind: "missing" });
+    expect(await loadScreen("p1", "live", "nope", fake(200, { files: FILES }))).toEqual({ kind: "missing" });
+  });
+
+  it("says that the app is paused on a 423, and draws no file", async () => {
+    expect(await loadScreen("p1", "live", "kiosk", fake(423, { detail: { code: "package_paused" } })))
+      .toEqual({ kind: "failed", message: SCREEN_APP_PAUSED });
   });
 
   it("maps the 404, the two refusals and a failed read", async () => {
-    expect(await loadScreen("p1", "viewer", "kiosk", fake(404, { detail: "Not found" }))).toEqual({ kind: "off" });
-    expect(await loadScreen("p1", "viewer", "kiosk", fake(403, { detail: { code: "code_paused" } })))
+    expect(await loadScreen("p1", "live", "kiosk", fake(404, { detail: "Not found" }))).toEqual({ kind: "off" });
+    expect(await loadScreen("p1", "live", "kiosk", fake(403, { detail: { code: "code_paused" } })))
       .toEqual({ kind: "refused", code: "code_paused", message: STUDIO_CODE_ERRORS.code_paused });
-    expect(await loadScreen("p1", "viewer", "kiosk", fake(403, { detail: { code: "not_approved" } })))
+    expect(await loadScreen("p1", "live", "kiosk", fake(403, { detail: { code: "not_approved" } })))
       .toEqual({ kind: "refused", code: "not_approved", message: STUDIO_CODE_ERRORS.not_approved });
-    expect(await loadScreen("p1", "viewer", "kiosk", fake(503, {}))).toEqual({ kind: "failed", message: SCREEN_READ_FAILED });
+    expect(await loadScreen("p1", "live", "kiosk", fake(503, {}))).toEqual({ kind: "failed", message: SCREEN_READ_FAILED });
     const thrown = (async () => { throw new Error("offline"); }) as unknown as typeof fetch;
-    expect(await loadScreen("p1", "viewer", "kiosk", thrown)).toEqual({ kind: "failed", message: SCREEN_READ_FAILED });
+    expect(await loadScreen("p1", "live", "kiosk", thrown)).toEqual({ kind: "failed", message: SCREEN_READ_FAILED });
   });
 });

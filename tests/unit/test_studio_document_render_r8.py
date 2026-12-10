@@ -488,15 +488,18 @@ def test_r8_a_render_with_no_live_version_is_409_not_published(world) -> None:
 
     pid, rid, (status, detail) = _run(world, go)
     assert (status, detail["code"]) == (409, "not_published"), detail
-    assert detail["message"] == invoke.NO_LIVE_VERSION_TEXT
+    # STU-RUN-2: the check of the door refuses first, for each action.
+    assert detail["message"] == invoke.NOT_PUBLISHED_TEXT
     assert not world.rendered.is_set() and _files(world, rid) == []
     last = _audits(world, pid)[-1]
     assert (last["outcome"], last["reason"]) == ("refused", "not_published")
 
 
-def test_r8_a_live_version_without_the_object_is_409_not_published(world) -> None:
+def test_r8_a_render_action_of_the_draft_only_is_403_not_declared(world) -> None:
     """Version 1 holds ``memo`` only. The draft adds ``invoice`` and the
-    render action, and no publish follows."""
+    render action, and no publish follows. STU-RUN-2 (task 6019): the door runs
+    version 1, so the render action is not there. The 409 of a version that
+    declares the render and not the object stays in the hermetic twin."""
     def memo(mid: str, *, invoice: bool) -> dict[str, Any]:
         m = _manifest(mid)
         objects = [{"name": "memo", "fields": [{"key": "title", "type": "text"}]}]
@@ -520,10 +523,10 @@ def test_r8_a_live_version_without_the_object_is_409_not_published(world) -> Non
         return pid, rid, await _render(world.a, OWEN, pid, rid)
 
     pid, rid, (status, detail) = _run(world, go)
-    assert (status, detail["code"]) == (409, "not_published"), detail
-    assert detail["message"] == invoke.NO_LIVE_OBJECT_TEXT
+    assert (status, detail["code"]) == (403, "not_declared"), detail
+    assert detail["message"] == invoke.DRAFT_ONLY_TEXT
     assert not world.rendered.is_set() and _files(world, rid) == []
-    assert _audits(world, pid)[-1]["reason"] == "not_published"
+    assert _audits(world, pid)[-1]["reason"] == "not_declared"
 
 
 # ── d. A render and a publish never deadlock ───────────────────────────────

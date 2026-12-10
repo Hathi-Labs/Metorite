@@ -79,6 +79,7 @@ from sqlalchemy import event, text
 
 from tests.unit import _r8_lists as r8_lists
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.test_studio_draft_live_r8 import go_live
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -224,6 +225,7 @@ def world(promoted, monkeypatch):  # noqa: F811
         for key, org in (("pkg", w.a), ("pkg2", w.a), ("pkg_b", w.b)):
             async with tenant_session(org) as db:
                 made = await packages_store.create_package(db, OWNER, _manifest(mid), author=packages_store.NO_HISTORY)
+                await go_live(db, OWNER, made.id)
             setattr(w, key, made.id)
         w.site = await _define(w.a, w.pkg, "site", SITE_FIELDS, [SITE_TREE], SITE_ACCESS)
         w.lot = await _define(w.a, w.pkg, "lot", LOT_FIELDS, [SITE_TREE])

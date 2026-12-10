@@ -11,6 +11,8 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``GET /packages``                        the packages of the caller, no manifest
 ``GET /packages/{id}``                   one package, its manifest and objects;
                                          a viewer reads the installed version
+                                         and ``?live=1`` gives the owner the
+                                         published version (STU-RUN-2)
 ``PUT /packages/{id}/draft``             replace the draft manifest
 ``GET /packages/{id}/tree``              the draft as a folder (ONE-3)
 ``PUT /packages/{id}/tree``              save changed files of the folder
@@ -19,7 +21,7 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``POST /folder/check``                   check a whole folder, write nothing
 ``POST /packages/{id}/versions``         publish the draft, project its objects
 ``GET /packages/{id}/versions``          a page of 100 versions, no manifest
-``GET /packages/{id}/versions/{n}``      one version, its manifest and hash
+``GET /packages/{id}/versions/{n}``      one version, its manifest and hashes
 ``GET /packages/{id}/revisions``         a page of 100 draft revisions (G17)
 ``GET /packages/{id}/revisions/{seq}``   one revision, its manifest and diff
 ``POST .../revisions/{seq}/revert``      revert the draft to a revision (G17)
@@ -1192,12 +1194,51 @@ def _viewer_out(app: viewer.InstalledApp) -> dict[str, Any]:
             "manifest_hash": manifest_hash(app.manifest)}
 
 
+def _live_out(package: store.Package, app: viewer.InstalledApp,
+              files_sha256: str | None) -> dict[str, Any]:
+    """The app as its owner RUNS it (STU-RUN-2, task 6019): the manifest of the
+    published version, with no sample rows. ``live`` is True, so a client never
+    takes the answer of an older gateway, the draft, for the live app. The two
+    hashes are those of the version."""
+    return {"id": app.id, "name": app.name or package.name, "description": app.description,
+            "access": "owner", "live": True, "status": package.status,
+            "version": app.version, "live_version": app.version,
+            "manifest": _without_samples(app.manifest),
+            "manifest_hash": manifest_hash(app.manifest), "files_sha256": files_sha256}
+
+
+async def _live_package(db: Any, user: UserContext,
+                        package: store.Package) -> dict[str, Any] | None:
+    """The answer of ``?live=1`` for the owner of *package*, or None when no
+    version is published. The number comes from the ``apps`` row
+    (``host_resolve.live_version``), never from the request (R5). The objects are
+    those that the version declares, with its fields and its rules, as a viewer
+    of that version reads them."""
+    live = await host_resolve.live_version(db, app_id=package.id)
+    app = (None if live is None
+           else viewer.version_app(package.id, live.version, live.manifest))
+    if app is None:
+        return None
+    sha = await store.version_files_sha256(db, user.email, package.id, app.version)
+    names = app.object_names
+    shown = [app.project(o) for o in await objects_store.list_objects(db, package.id)
+             if o.name in names]
+    return {"package": _live_out(package, app, sha), "objects": [_object_out(o) for o in shown]}
+
+
 @router.get("/packages/{package_id}")
 async def get_package(
     package_id: str,
     user: UserContext = Depends(get_current_user),
+    live: str | None = None,
 ) -> dict[str, Any]:
     """One package of the caller, with its draft manifest and its object rows.
+
+    STU-RUN-2 (task 6019): with ``?live=1``, the owner reads the PUBLISHED
+    version instead (:func:`_live_package`), which is the version that each real
+    door runs. An app with no published version answers the draft, with
+    ``live_version`` null. ``live`` names no version, so any other value of it
+    changes nothing. A viewer gets the same answer with it or without it.
 
     J2a: a member who does not own the package reads the installed version
     that the member sees (``package_host/viewer.py``), while
@@ -1218,6 +1259,10 @@ async def get_package(
             shown = [app.project(o) for o in await objects_store.list_objects(db, pid)
                      if o.name in names]
             return {"package": _viewer_out(app), "objects": [_object_out(o) for o in shown]}
+        if live == "1":
+            found = await _live_package(db, user, package)
+            if found is not None:
+                return found
         objects = await objects_store.list_objects(db, pid)
     return {"package": _package_out(package), "objects": [_object_out(o) for o in objects]}
 
@@ -1302,12 +1347,39 @@ def _screen_refused(code: str) -> HTTPException:
     return HTTPException(status_code=403, detail={"code": code, "message": ERROR_CODES[code]})
 
 
+async def _owner_screen(db: Any, user: UserContext, owned: store.Package) -> dict[str, Any]:
+    """The screen files of the published version of *owned*, for its owner
+    (STU-RUN-2). See :func:`get_screen_files`."""
+    if owned.paused_at is not None:
+        raise HTTPException(status_code=PAUSED_STATUS, detail={
+            "code": PACKAGE_PAUSED, "message": PAUSED_TEXT})
+    if await store.screen_paused(db):
+        raise _screen_refused(SCREEN_PAUSED)
+    try:
+        found = await store.owner_screen_files(db, user.email, owned.id)
+    except store.ScreenRejected:
+        raise _screen_refused(SCREEN_NOT_APPROVED) from None
+    if found is None:
+        raise _not_found()
+    return {"files": found.files, "files_sha256": found.files_sha256}
+
+
 @router.get("/packages/{package_id}/screen")
 async def get_screen_files(
     package_id: str,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """The screen files of the installed version that the caller sees (L1b D4).
+    """The screen files of the version that the caller runs (L1b D4): the
+    installed version of a viewer, or the PUBLISHED version of the owner
+    (STU-RUN-2, task 6019). The draft files never leave here. The owner reads
+    them from ``GET /packages/{id}/files``, for the Draft of the Studio IDE.
+
+    **The owner.** No install and no approval is necessary, because the code
+    runs for its author only. A paused app is 423 ``package_paused``, as at the
+    door. A paused org is 403 ``code_paused``, and a version that an admin
+    rejected is 403 ``not_approved``, as for a viewer.
+
+    **A viewer.**
 
     The answer is ``{"files": {...}, "files_sha256": "<hex>"}``: the paths of
     ``store.is_screen_source`` only (L1b-2 D9: each ``.ts`` and ``.tsx`` file
@@ -1320,12 +1392,17 @@ async def get_screen_files(
     ``code_refusal``, because a viewer is not a writer."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
-    if not flags.code_screens_allowed(user.organization_id):
-        raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
-    if not package_host_allowed(user.organization_id):
-        raise _not_found()
+    # The two switches open the read of a viewer. The owner read the screen of
+    # their own app before them, so they do not bind the owner (STU-RUN-2).
+    org = user.organization_id
+    viewers = flags.code_screens_allowed(org) and package_host_allowed(org)
     async with _tenant_session() as db:
+        owned = await store.get_package(db, user.email, pid)
+        if owned is not None:
+            return await _owner_screen(db, user, owned)
+        if not viewers:
+            raise _not_found()
         app = await viewer.installed_app(db, viewer=user.email, app_id=pid)
         if app is None:
             raise _not_found()
@@ -2102,10 +2179,15 @@ async def get_version(
         found = await store.get_version(db, user.email, pid, int(version))
         held = (await store.version_files(db, user.email, pid, int(version))
                 if files == "1" and found is not None else None)
+        sha = (None if found is None
+               else await store.version_files_sha256(db, user.email, pid, int(version)))
     if found is None or found.manifest is None:
         raise _not_found()
     out: dict[str, Any] = {"version": {**_version_out(found), "manifest": found.manifest},
-                           "manifest_hash": manifest_hash(found.manifest)}
+                           "manifest_hash": manifest_hash(found.manifest),
+                           # STU-RUN-2: with the hash above, what the Studio IDE compares with
+                           # the draft to say that the draft differs from the live version.
+                           "files_sha256": sha}
     if held is not None:
         out["files"] = held
     return out

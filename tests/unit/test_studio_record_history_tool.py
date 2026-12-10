@@ -155,7 +155,7 @@ async def test_a_key_that_the_door_left_out_is_not_added(gw) -> None:
     out = await st.studio_record_list(PID, "visit", history_of=RID)
     assert _history(out)[1]["changes"] == {}
     # No other call: the tool never reads the record to fill a key.
-    assert all(c[0] != "GET" or c[1] == f"/studio/packages/{PID}" for c in gw.calls)
+    assert all(c[0] != "GET" or c[1] == f"/studio/packages/{PID}?live=1" for c in gw.calls)
 
 
 async def test_a_key_outside_the_grammar_is_dropped(gw) -> None:

@@ -44,7 +44,7 @@ import { type Row, type StudioDataDoor, type StudioSource, rowsMeta, stableJson,
 import { fieldSpecs, tableFields } from "./packagePreview";
 import {
   type DeclaredAction, type ObjectRow, type PackageDetail, PackageReadError, SIGN_IN_SENTENCE, StudioOff, createRealDoor,
-  getPackage, readActions, verbMap,
+  getLivePackage, readActions, verbMap,
 } from "./realDoor";
 
 /** The read tool whose call draws a card. */
@@ -172,7 +172,8 @@ export const packageKey = (packageId: string): string => `studio:records-card:pk
  */
 export async function readCardPackage(packageId: string, fetchImpl?: typeof fetch): Promise<PackageDetail | null> {
   try {
-    return await getPackage(packageId, fetchImpl);
+    // STU-RUN-2: the rows come from the real door, which runs the published version.
+    return await getLivePackage(packageId, fetchImpl);
   } catch (err) {
     if (err instanceof StudioOff) return null;
     if (err instanceof PackageReadError && err.status === 403) return null;

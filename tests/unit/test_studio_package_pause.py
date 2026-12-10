@@ -344,8 +344,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     async def audit(**kw: Any) -> None:
         w.audits.append(kw)
 
+    async def live(db: Any, owned: Any) -> Any:
+        # STU-RUN-2: the published version of this package equals its draft.
+        return owned
+
     monkeypatch.setattr(invoke, "_tenant_session", session)
     monkeypatch.setattr(packages_store, "get_package", get_package)
+    monkeypatch.setattr(invoke, "live_package", live)
     monkeypatch.setattr(viewer, "installed_app", installed_app)
     monkeypatch.setattr(objects_store, "get_object_by_name", by_name)
     monkeypatch.setattr(objects_store, "query_records", query)

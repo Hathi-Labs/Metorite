@@ -107,7 +107,14 @@ export function pageDoorFor(
   pkg: string, detail: Pick<PackageDetail, "draft" | "draftHash" | "manifest">, real: () => StudioDataDoor,
 ): StudioDataDoor {
   if (!detail.draft) return real();
+  return draftDoorFor(pkg, detail, true);
+}
+
+/** The preview door of a draft: the app's own sample rows, and no call to the gateway. */
+export function draftDoorFor(
+  pkg: string, detail: Pick<PackageDetail, "draftHash" | "manifest">, codeFirst: boolean,
+): StudioDataDoor {
   return makeRefusingDoor(`${pkg}:${detail.draftHash ?? "draft"}`, frameDoorFields(detail.manifest), {
-    samples: frameDoorSamples(detail.manifest), actions: frameDoorActions(detail.manifest), codeFirst: true,
+    samples: frameDoorSamples(detail.manifest), actions: frameDoorActions(detail.manifest), codeFirst,
   });
 }

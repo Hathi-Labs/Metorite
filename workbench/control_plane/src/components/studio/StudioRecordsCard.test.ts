@@ -107,7 +107,8 @@ function gateway(opts: {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
     calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
-    if (url === `/api/studio/packages/${PKG}`) {
+    // STU-RUN-2: the card reads the app as it runs, the published version.
+    if (url === `/api/studio/packages/${PKG}?live=1`) {
       if (opts.status) return json({ detail: "Not found" }, opts.status);
       return json({
         package: { id: PKG, name: "Field visits", manifest: { actions: opts.actions ?? ACTIONS }, ...(opts.pkg ?? {}) },

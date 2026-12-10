@@ -34,7 +34,7 @@ describe("the cell of a code view", () => {
       kind: "ok", entry: "screens/App.tsx",
       files: { "screens/App.tsx": "export default () => null", "lib/helpers.ts": "export const a = 1" },
     };
-    const html = renderToStaticMarkup(createElement(CodeScreenCell, { pkg: "p1", access: "viewer", screen: "app", door: {} as StudioDataDoor }));
+    const html = renderToStaticMarkup(createElement(CodeScreenCell, { pkg: "p1", access: "viewer", from: "live", screen: "app", door: {} as StudioDataDoor }));
     expect(html).toContain('data-entry="screens/App.tsx"');
     expect(html).toContain('data-paths="lib/helpers.ts,screens/App.tsx"');
   });

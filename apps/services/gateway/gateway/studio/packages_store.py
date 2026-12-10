@@ -441,6 +441,17 @@ _LIST_SQL = (
     "AND owner_email = :m ORDER BY updated_at DESC, id"
 )
 
+#: STU-RUN-2 (task 6019). The packages of the member that have a published
+#: version, with the manifest of THAT version in the place of the draft.
+_LIVE_LIST_SQL = (
+    "SELECT a.id::text, a.slug, a.name, a.description, a.owner_email, a.visibility, a.status, "
+    "v.manifest, a.live_version, a.created_at, a.updated_at, a.paused_at, a.paused_by "
+    "FROM apps a JOIN app_versions v ON v.organization_id = a.organization_id "
+    "AND v.app_id = a.id AND v.version = a.live_version "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND a.format = 'manifest' "
+    "AND a.owner_email = :m ORDER BY a.updated_at DESC, a.id"
+)
+
 #: The summary of A5: no manifest, so a list of 100 packages never loads 100
 #: manifests. ``manifest_id`` is the id inside the manifest.
 _SUMMARY_SQL = (
@@ -1423,6 +1434,15 @@ async def get_package(db: Any, member: str, package_id: str, *,
 async def list_packages(db: Any, member: str) -> list[Package]:
     """The packages that *member* owns in the bound org, newest change first."""
     rows = (await db.execute(text(_LIST_SQL), {"m": _member(member)})).all()
+    return [_package(r) for r in rows]
+
+
+async def list_live_packages(db: Any, member: str) -> list[Package]:
+    """The packages of *member* that have a published version, newest change
+    first, each with the manifest of that version (STU-RUN-2). A caller that
+    reads real records for an owner takes the manifest from here, never from
+    the draft of :func:`list_packages`."""
+    rows = (await db.execute(text(_LIVE_LIST_SQL), {"m": _member(member)})).all()
     return [_package(r) for r in rows]
 
 
@@ -3765,6 +3785,19 @@ async def tool_version_for_review(db: Any, package_id: str, version: int,
 
 # --- the viewer read of a screen (L1b) ----------------------------------------
 
+#: STU-RUN-2 (task 6019). The files, the stored hash and the review state of
+#: the LIVE version of a package of the member. The statement takes the number
+#: from ``a.live_version``, so no caller names a version. A paused or an
+#: archived package, a package of another member or org, and a package with no
+#: published version give no row. A read only: no lock.
+_OWNER_SCREEN_SQL = (
+    "SELECT v.files, v.files_sha256, v.review_status "
+    "FROM app_versions v JOIN apps a ON a.id = v.app_id AND v.version = a.live_version "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND a.status <> 'archived' AND a.paused_at IS NULL "
+    "AND a.owner_email = :m AND a.id = CAST(:id AS uuid)"
+)
+
 #: L1b D4. The files and the stored hash of ONE approved version of a package
 #: of the bound org. Like :data:`_REVIEW_VERSION_SQL`, it does not filter on
 #: the member, because a viewer is not the owner. RLS and the bound org scope
@@ -3795,6 +3828,43 @@ class ScreenFiles:
     files_sha256: str | None
 
 
+class ScreenRejected(Exception):
+    """An admin rejected the live version, so its code runs for nobody. The
+    route answers 403 ``not_approved``, as for a viewer (STU-RUN-2)."""
+
+
+def _screen_files(files: object, sha: object) -> ScreenFiles | None:
+    """The :class:`ScreenFiles` of the stored *files* of one version, or None
+    when it holds no screen file. A value that is not text never shows. A tool
+    version (:func:`is_tool_version`) is never a screen, even when it holds
+    ``screens/`` paths, because its approve takes no files hash."""
+    found = _loaded(files)
+    if not isinstance(found, dict) or is_tool_version(found):
+        return None
+    shown = {k: t for k, t in found.items() if is_screen_source(k) and isinstance(t, str)}
+    if not shown:
+        return None
+    return ScreenFiles(files=shown, files_sha256=None if sha is None else str(sha))
+
+
+async def owner_screen_files(db: Any, member: str, package_id: str) -> ScreenFiles | None:
+    """The screen files of the LIVE version of the package *package_id* of
+    *member* (STU-RUN-2, task 6019).
+
+    The owner runs their own published version with no approval, as the owner
+    of a stored tool does (:func:`runnable_tool_files`). A version that an admin
+    rejected raises :class:`ScreenRejected`. None for a package of another
+    member or org, a paused or an archived package, no published version, and a
+    version with no screen file. The draft files never leave here."""
+    row = (await db.execute(text(_OWNER_SCREEN_SQL), {
+        "m": _member(member), "id": _package_id(package_id)})).first()
+    if row is None:
+        return None
+    if str(row[2]) == "rejected":
+        raise ScreenRejected
+    return _screen_files(row[0], row[1])
+
+
 async def screen_paused(db: Any) -> bool:
     """True when the code switch of the bound org is paused, for the viewer
     read of a screen (L1b D4). A fault of the read answers True too, so the
@@ -3813,22 +3883,11 @@ async def approved_screen_files(db: Any, package_id: str, version: int) -> Scree
     *db* is a session that the caller opened with ``tenant_session()``. The
     caller checks first that the viewer sees an install of this version.
     Answers None when the bound org holds no such approved version, or when
-    the version holds no screen file (:func:`is_screen_source`). A value that
-    is not text never shows.
-    A tool version (:func:`is_tool_version`) is never a screen, even when it
-    holds ``screens/`` paths, because its approve takes no files hash."""
+    the version holds no screen file (:func:`_screen_files`)."""
     pid = _package_id(package_id)
     v = _version_number(version)
     row = (await db.execute(text(_APPROVED_SCREEN_SQL), {"id": pid, "v": v})).first()
-    if row is None:
-        return None
-    files = _loaded(row[0])
-    if not isinstance(files, dict) or is_tool_version(files):
-        return None
-    shown = {k: t for k, t in files.items() if is_screen_source(k) and isinstance(t, str)}
-    if not shown:
-        return None
-    return ScreenFiles(files=shown, files_sha256=None if row[1] is None else str(row[1]))
+    return None if row is None else _screen_files(row[0], row[1])
 
 
 # --- the save history of a draft (WS-STU G17) --------------------------------

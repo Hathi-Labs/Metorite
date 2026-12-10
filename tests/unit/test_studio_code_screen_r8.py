@@ -51,6 +51,7 @@ from acb_common.studio_access import Viewer
 from fastapi import HTTPException, Response
 from fastapi.responses import JSONResponse
 from gateway import app_requests
+from gateway.package_host import store as host_store
 from gateway.routes.studio import invoke, packages
 from gateway.routes.studio.actions import NOT_FOUND
 from gateway.studio import code_right, objects_store
@@ -281,17 +282,26 @@ def test_r8_a_paused_org_gives_403_code_paused_and_names_no_writer_code(
 def test_r8_an_auto_or_pending_installed_version_gives_403_not_approved(
         world, flags_on) -> None:  # noqa: F811
     ana = _user("ana", world.a, publish_right=True)
+    bob = _user("bob", world.a)
 
     async def go() -> Any:
         pid = await _screen_package(ana, SCREEN)
-        auto = await _screen(ana, pid)
+        # A viewer sees an install of this version. The org install needs an
+        # approval, so Bob gets a private install of his own.
+        async with _tenant_session(world.a) as db:
+            await host_store.install(
+                db, app_id=pid, version=1, scope_subject=bob.email, scope_kind="private",
+                installed_by=bob.email, ends_at=None, contributions=())
+        auto = await _screen(bob, pid)
         asked = await _ask(ana, pid)
         assert not isinstance(asked, HTTPException), asked.detail
-        pending = await _screen(ana, pid)
-        return pid, auto, pending
+        pending = await _screen(bob, pid)
+        # STU-RUN-2 (task 6019): the owner runs their own published version.
+        return pid, auto, pending, await _screen(ana, pid)
 
-    pid, auto, pending = _run(world, go)
+    pid, auto, pending, owner = _run(world, go)
     assert _versions(world, pid)[0][3] == "pending"
+    assert owner == {"files": SCREEN, "files_sha256": _sha(SCREEN)}
     for got in (auto, pending):
         assert _is_http(got, 403, "not_approved"), got
         assert got.detail == {"code": "not_approved",

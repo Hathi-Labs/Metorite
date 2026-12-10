@@ -61,6 +61,7 @@ checks it by eye.
 | J3 | The app comes first in the navigation and on the page. An admin view is one click away, never the landing view | the app first, the admin second | P1 | advisory |
 | J4 | The assistant's words are plain. It names what it did and what the member sees next, with no tool, field or model name | AI copy is plain | P1 | advisory |
 | J5 | One thing has one name on each screen. A screen adds no new term when a known one fits | few terms | P2 | advisory |
+| J6 | A place that shows a test copy and the real thing says which one is on the screen, in words and with a mark, and never by colour alone | the owner, 2026-12-10: "What is a mockup? What is the actual app?" (task 6019) | P1 | advisory |
 
 ## The ranks
 

@@ -23,6 +23,11 @@
  * STU-I11b names the one exception. The caller may wrap the refusing door in `createLivePreviewDoor`,
  * which sends only a declared `mcp:` read, with `?preview=1`. This frame does not know the difference.
  *
+ * STU-RUN-2 (task 6019). With `embedded`, the frame is the Live view of the Studio IDE: the PUBLISHED app on the
+ * real door of the caller. It draws inside the IDE, so it has no owner verbs and no bar that leads away. Each part
+ * that reads live data mounts, as on the app page. A code view draws the published files, unless the frame draws a
+ * draft (`draft`, or an app that was never published).
+ *
  * LOOK-4b-3. In the hidden frame of the layout probe, `?layout_probe=empty` gives the one empty pass:
  * the frame reads through `emptyDoor`, so each view draws its own empty state with no rows, and each
  * view gets a `data-probe-view` mark. A page at the top of the window ignores the key.
@@ -120,6 +125,8 @@ export interface AppFrameProps {
   draft?: boolean;
   /** The `sha` of the draft files (draft only). A `code` view reads its screen again when it changes. */
   filesKey?: string | null;
+  /** STU-RUN-2: the Live view of the Studio IDE. The published app on its real data, inside the IDE (see the header). */
+  embedded?: boolean;
   /** Task 6001: the Studio IDE names the app in its own bar, so a one-page frame draws no bar of its own. */
   untitled?: boolean;
 }
@@ -316,7 +323,7 @@ function HeaderCount({ object, label, door }: { object: string; label: string; d
 export const framedNow = (): boolean => window.top !== window;
 const noSubscribe = () => () => {};
 
-export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDeleted, above: setupCard, draft = false, filesKey = null, untitled = false }: AppFrameProps) {
+export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDeleted, above: setupCard, draft = false, embedded = false, filesKey = null, untitled = false }: AppFrameProps) {
   const params = useSearchParams();
   const pageParam = params.get("page");
   const search = params.toString();
@@ -327,7 +334,9 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
   // STU-D23a: the parts of the frame for the floor view, or for the usual view.
   // ONE-2: the draft drops each part that reads or writes live data of the package.
   const usualParts = floorView(isFloor(search));
-  const parts = draft ? { ...usualParts, ownerBar: false, lifetime: false, setupCard: false } : usualParts;
+  const parts = draft ? { ...usualParts, ownerBar: false, lifetime: false, setupCard: false }
+    : embedded ? { ...usualParts, ownerBar: false, lifetime: false } : usualParts;
+  const inside = draft || embedded;
   const above = parts.setupCard ? setupCard : undefined;
   const manifest = useMemo(() => ({
     views: detail.views, pages: detail.pages, actions: detail.actions, objects: detail.objects,
@@ -698,7 +707,7 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
         if (!CODE_SCREENS_ON) return null;
         return (
           <div className={PANEL} data-code-view={view!.id}>
-            <CodeScreenCell pkg={pkg} access={detail.access} screen={model.screen} door={door} version={draft ? filesKey : liveScreenVersion(detail.liveVersion)}
+            <CodeScreenCell pkg={pkg} access={detail.access} from={draft || detail.draft ? "draft" : "live"} screen={model.screen} door={door} version={draft ? filesKey : liveScreenVersion(detail.liveVersion)}
               pickWords={pickWordsOf(detail.name, detail.objects)} />
           </div>
         );
@@ -742,8 +751,8 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
       return node == null ? node : <div data-probe-view={id} className="contents">{node}</div>;
     }
     : renderView;
-  // ONE-2: each cell of the draft holds its own error. A save (a new door scope) tries the cell again.
-  const drawCell = draft
+  // ONE-2: inside the IDE, each cell holds its own error. A save (a new door scope) tries the cell again.
+  const drawCell = inside
     ? (id: string) => {
       let node: React.ReactNode = null;
       try {
@@ -807,8 +816,8 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
 
   return (
     <StudioDataContext.Provider value={door}>
-      <StudioAppFrame title={detail.name.trim() || "App"} back={draft ? undefined : { href: "/studio", label: "Back to Studio" }}
-        contained={draft} untitled={untitled}
+      <StudioAppFrame title={detail.name.trim() || "App"} back={inside ? undefined : { href: "/studio", label: "Back to Studio" }}
+        contained={inside} untitled={untitled}
         actions={isMobile ? undefined : ownerBar}
         floor={parts.floor} subtitle={floorSubtitle(parts, session?.user)}
         rail={railed && parts.rail ? { sections, activePage: built.page.id, onPick: setPage, counts } : undefined}>

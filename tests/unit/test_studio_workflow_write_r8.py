@@ -702,8 +702,11 @@ async def _make_package(org: str, member: str) -> tuple[str, str]:
     from gateway.db import tenant_session
     from gateway.studio import objects_store, packages_store
 
+    from tests.unit.test_studio_draft_live_r8 import go_live
+
     async with tenant_session(org) as db:
         made = await packages_store.create_package(db, member, _manifest(), author=packages_store.NO_HISTORY)
+        await go_live(db, member, made.id)
         obj = await objects_store.define_object(db, member, package_id=made.id,
                                                 name="visit", fields=_FIELDS)
         assert obj is not None
@@ -1349,20 +1352,22 @@ class TestTheStudioWriteOfAWorkflowNodeOnARealDatabase:
         assert [(a["outcome"], a["reason"]) for a in _audit(w)] == [
             ("refused", invoke.WORKFLOW_MISMATCH)]
 
-    def test_a_draft_manifest_change_after_the_park_writes_nothing(self, w):
+    def test_a_published_manifest_change_after_the_park_writes_nothing(self, w):
+        """The write runs the published version of the owner's app (STU-RUN-2), so
+        the change that stops it is a change of that version."""
         run_id, made = _park(w)
         with w.admin_engine.begin() as c:
             c.execute(text(
-                "UPDATE apps SET manifest = jsonb_set(manifest, '{actions,0,uses}', "
-                "'\"object:visit.delete\"') WHERE id = CAST(:p AS uuid)"), {"p": w.pkg_a})
+                "UPDATE app_versions SET manifest = jsonb_set(manifest, '{actions,0,uses}', "
+                "'\"object:visit.delete\"') WHERE app_id = CAST(:p AS uuid)"), {"p": w.pkg_a})
         try:
             _answer(w, w.org_a, OWNER_A, str(made.id), "yes")
             assert _scan(w) == 1
         finally:
             with w.admin_engine.begin() as c:
                 c.execute(text(
-                    "UPDATE apps SET manifest = jsonb_set(manifest, '{actions,0,uses}', "
-                    "'\"object:visit.create\"') WHERE id = CAST(:p AS uuid)"), {"p": w.pkg_a})
+                    "UPDATE app_versions SET manifest = jsonb_set(manifest, '{actions,0,uses}', "
+                    "'\"object:visit.create\"') WHERE app_id = CAST(:p AS uuid)"), {"p": w.pkg_a})
         assert _run(w, run_id).status == "failed"
         assert f"({invoke.WORKFLOW_MISMATCH})" in _error_of(w, run_id)
         assert _records(w, w.obj_a) == 0

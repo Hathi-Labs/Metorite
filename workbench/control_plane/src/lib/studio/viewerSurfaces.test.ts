@@ -114,9 +114,12 @@ const OWNER_ROUTES = /^\/(objects\/\$\{[^}]+\}\/files\?field=|draft\?|files$|fil
  */
 const VIEWER_ROUTES = /^\/(install\/run-as\/consent$|views(\?object=|\/\$\{[^}]+\}$|$)|objects\/\$\{[^}]+\}\/records\/\$\{[^}]+\}\/files\/\$\{[^}]+\}$|screen$|logo\?size=\$\{[^}]+\}&v=\$\{[^}]+\}$)/;
 
+/** STU-RUN-2 (task 6019): the route itself, as the app runs: the published version, for the owner too. */
+const LIVE = "?live=1";
+
 describe("each workbench caller of a package path", () => {
   it("each reader of the route reads packageAccess", () => {
-    const readers = [...packagePaths()].filter(([, tails]) => tails.includes("")).map(([f]) => f).sort();
+    const readers = [...packagePaths()].filter(([, tails]) => tails.includes("") || tails.includes(LIVE)).map(([f]) => f).sort();
     // packageDelete.ts sends the DELETE of the route, an owner route (404 for a viewer).
     expect(readers).toEqual(["lib/studio/packageDelete.ts", "lib/studio/packageDraft.ts", "lib/studio/realDoor.ts"]);
     for (const file of ["lib/studio/packageDraft.ts", "lib/studio/realDoor.ts"]) {
@@ -128,7 +131,7 @@ describe("each workbench caller of a package path", () => {
   });
   it("each other package path is an owner route", () => {
     for (const [file, tails] of packagePaths()) {
-      for (const tail of tails.filter((t) => t !== "" && !VIEWER_ROUTES.test(t))) expect(tail, file).toMatch(OWNER_ROUTES);
+      for (const tail of tails.filter((t) => t !== "" && t !== LIVE && !VIEWER_ROUTES.test(t))) expect(tail, file).toMatch(OWNER_ROUTES);
     }
   });
   it("only the views door, the file link of the recordPdf block, the run_as consent, the screen read and the logo picture send a route that a viewer reaches", () => {

@@ -22,7 +22,7 @@
  *   pass `languageOf` with the flag off. The ONE-1a fences below turn red.
  * Fix round 1: add `addCommand(` to `CodeEditor`, drop `key={editorKey}`, use a bare `Input` for a label, or call `onRevert` with no question. The fences of P1-b to P2-a turn red.
  * STU-I11b: import `createRealDoor`, `createDoorKeeper` or `getPackage` into a part, call `createLivePreviewDoor(`
- *   twice, or drop `?preview=1` from it. "the app pane reaches the network only through createLivePreviewDoor" turns red.
+ *   twice, or drop `?preview=1` from it. Or mount `LiveApp` with no check of the view. "the app pane reaches the network only through createLivePreviewDoor" turns red.
  */
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -89,7 +89,15 @@ describe("/studio/build", () => {
 
   it("the app pane reaches the network only through createLivePreviewDoor", () => {
     // STU-I11b. The one exception to "no tab calls the network": a declared mcp read, with preview=1.
-    expect(all).not.toMatch(/\b(?:createRealDoor|createDoorKeeper|getPackage)\b/);
+    // STU-RUN-2 (task 6019): the Live view is the one other exception. It draws the published app on its real door.
+    const liveApp = read("components/LiveApp.tsx");
+    const others = [page, ...parts.filter((x) => x !== liveApp)].join("\n");
+    expect(others).not.toMatch(/\b(?:createRealDoor|createDoorKeeper|getPackage|getLivePackage)\b/);
+    expect(liveApp).not.toMatch(/\b(?:createRealDoor|getPackage)\b/);
+    expect(liveApp.match(/getLivePackage\(/g)).toHaveLength(1);
+    // Only the stage mounts it, and only under the Live view.
+    expect(parts.filter((x) => x.includes("<LiveApp "))).toHaveLength(1);
+    expect(read("components/Stage.tsx")).toMatch(/\{live \? \([\s\S]*?<LiveApp [\s\S]*?\) : null\}/);
     const pane = read("components/AppPreview.tsx");
     expect(pane.match(/createLivePreviewDoor\(/g)).toHaveLength(1);
     const door = readFileSync(new URL("../../../lib/studio/realDoor.ts", here), "utf8").replace(/\r\n/g, "\n");
@@ -473,9 +481,10 @@ describe("/studio/build: the one IDE and its leaves (STU-CF-R2)", () => {
   // F1. Mutation: call router.push from the menu with no question.
   it("asks before a menu item leaves the page", () => {
     expect(page).toContain("if (mayLeave(editor.dirty || files.dirty)) router.push(previewHref(pkg, object ?? undefined));");
-    // Each move of the page, by name: Off (no app), after a delete, the same page with a new object, and "Open app".
+    // Each move of the page, by name: Off (no app), after a delete, the same page with a new object, the same page
+    // after a change of the Draft / Live switch (STU-RUN-2), and "Open app".
     expect(page.match(/router\.(?:push|replace)\([^;]*/g)?.map((m) => m.split("(")[1].split(/[,)]/)[0])).toEqual(
-      ['"/studio"', '"/studio"', "buildHref", "previewHref"],
+      ['"/studio"', '"/studio"', "buildHref", "`/studio/build?${qs}`", "previewHref"],
     );
     for (const part of parts) expect(part).not.toMatch(/router\.(?:push|replace)\(|location\.(?:assign|href\s*=)/);
   });

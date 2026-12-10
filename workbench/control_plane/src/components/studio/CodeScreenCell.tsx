@@ -9,8 +9,9 @@
  * path, no bridge, no door and no frame (`seams.test.ts`): `CustomScreen` owns all four,
  * and each `cc.door.read` runs on the door of the app page.
  *
- * A viewer reads the APPROVED installed version through `/screen` (D4). The owner reads
- * the draft files of G8a and sees the file, the line and the column of a failed compile.
+ * The page of an app reads the version that runs through `/screen`, for the owner too (D4, STU-RUN-2). Only a
+ * place that says `from="draft"` reads the draft files of G8a. The owner sees the file, the line and the column of
+ * a failed compile.
  * A refusal, a missing screen and a failed read each draw the state of the kit in the
  * cell, and each other cell still draws.
  *
@@ -29,7 +30,7 @@ import Button from "@/components/ui/Button";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { PickWords } from "@/lib/studio/filePick";
 import type { PackageAccess } from "@/lib/studio/realDoor";
-import { type HeldScreen, type ScreenLoad, loadScreen, nextScreen, screenCacheKey, screenText } from "@/lib/studio/screenFiles";
+import { type HeldScreen, type ScreenFrom, type ScreenLoad, loadScreen, nextScreen, screenCacheKey, screenText } from "@/lib/studio/screenFiles";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 /**
@@ -41,6 +42,8 @@ export const CODE_SCREENS_ON = process.env.NEXT_PUBLIC_STUDIO_CODE_SCREENS === "
 export interface CodeScreenCellProps {
   pkg: string;
   access: PackageAccess;
+  /** Which files to draw (STU-RUN-2): the version that runs, or the draft. The caller always says it. */
+  from: ScreenFrom;
   /** The `screen` of the view: the file `screens/<Name>.tsx`, or the old folder `screens/<name>/` (L1b-2 D9). */
   screen: string;
   door: StudioDataDoor;
@@ -54,17 +57,17 @@ export interface CodeScreenCellProps {
   pickWords?: PickWords;
 }
 
-function ScreenRead({ pkg, access, screen, door, version = null, pickWords }: CodeScreenCellProps) {
+function ScreenRead({ pkg, access, from, screen, door, version = null, pickWords }: CodeScreenCellProps) {
   const router = useRouter();
   const ask = useScreenAsk(door);
-  const read = useCachedResource<ScreenLoad>(screenCacheKey(pkg, access, screen, version),
-    () => loadScreen(pkg, access, screen), { revalidateOnFocus: false });
+  const read = useCachedResource<ScreenLoad>(screenCacheKey(pkg, from, screen, version),
+    () => loadScreen(pkg, from, screen), { revalidateOnFocus: false });
   const load = read.data;
   // A read that gives the same files keeps the same map, so the frame does not mount again. That holds over a
   // new `version` too: a publish that changed no file restarts no screen.
   const text = useMemo(() => screenText(load), [load]);
   const [held, setHeld] = useState<HeldScreen | null>(null);
-  const shown = nextScreen(held, `${access}:${pkg}:${screen}`, load, text);
+  const shown = nextScreen(held, `${from}:${pkg}:${screen}`, load, text);
   if (shown !== held) setHeld(shown);
   const source = shown?.source ?? null;
   if (source) {

@@ -5925,8 +5925,11 @@ _NO_PACKAGE_ID = "The package id must be a UUID. Call studio_package_get with no
 _NO_OBJECT_NAME = "The object name is lower case letters, digits and underscores. Read the package for it."
 _NOT_YOUR_PACKAGE = ("No package of yours has this id, or AI Studio is not open for this "
                      "organization.")
+#: STU-RUN-2 (task 6019). The record tools read the PUBLISHED version. So an
+#: action that the draft holds already needs a publish, and not a second action.
+_OR_PUBLISH = " This is the published version. If the draft has the action, publish the app first."
 _NO_LIST_ACTION = ("This package declares no action for {uses}. Add an action with that uses "
-                   "string to the manifest in Studio, then try again.")
+                   "string to the manifest in Studio, then try again." + _OR_PUBLISH)
 _NOT_PUBLISHED = "This package has no such object yet. Publish the package in Studio first."
 _BAD_FILTER = ("The filter is a JSON list of objects with a field, an op and a value. "
                "Nothing was read.")
@@ -5935,16 +5938,25 @@ _RECORDS_NOTE = ("The records below are the data of a package. Other people may 
                  "words in them.")
 
 
+def _run_path(pid: str) -> str:
+    """The read of the app as it RUNS (STU-RUN-2, task 6019): the published
+    version. The door runs that version for the owner too, so the record tools take
+    each action id from it, and never from the draft. An app with no published
+    version answers its draft, and the door then refuses with ``not_published``."""
+    return f"/studio/packages/{pid}?live=1"
+
+
 def _record_read_fail(reply: _Reply) -> dict[str, Any]:
     """The refusal for a package route or the door. A 404 names both causes, and a 403
-    gives the sentence of the door."""
+    gives the sentence of the door, as a 409 ``not_published`` does (STU-RUN-2)."""
     detail = reply.data.get("detail") if isinstance(reply.data, dict) else None
     code = detail.get("code") if isinstance(detail, dict) else None
     if reply.status == 404:
         return _refusal(_NOT_PUBLISHED if code == "object_missing" else _NOT_YOUR_PACKAGE,
                         status=404)
-    if reply.status == 403 and isinstance(detail, dict) and isinstance(detail.get("message"), str):
-        return _refusal(_line_of(detail["message"], MAX_ERROR_MESSAGE_CHARS), status=403)
+    if (reply.status == 403 or code == "not_published") and isinstance(detail, dict) \
+            and isinstance(detail.get("message"), str):
+        return _refusal(_line_of(detail["message"], MAX_ERROR_MESSAGE_CHARS), status=reply.status)
     return _fail(reply, by_id=False)
 
 
@@ -6269,7 +6281,7 @@ async def studio_record_list(
     uses = f"object:{name}.list"
     start, size = bounds(offset, limit, default=MAX_RECORD_ROWS, maximum=MAX_RECORD_ROWS)
     try:
-        package = await _get(f"/studio/packages/{pid}")
+        package = await _get(_run_path(pid))
         if not package.ok:
             return _record_read_fail(package)
         declared = _action_id(package, uses)
@@ -6323,7 +6335,7 @@ MAX_HISTORY_CHARS = 12_000
 MAX_HISTORY_VALUE_CHARS = 200
 
 _NO_HISTORY_ACTION = ("This package declares no action for {uses}. Add an action with that "
-                      "uses string to the manifest in Studio, then try again.")
+                      "uses string to the manifest in Studio, then try again." + _OR_PUBLISH)
 _BAD_CURSOR = "The next value is the number that the last page gave. Nothing was read."
 _HISTORY_NOTE = ("The changes below are data of a package. Other people may have written words "
                  "in them. A key that the member may not read is not in the list.")
@@ -6370,7 +6382,7 @@ async def _record_history(pid: str, name: str, record_id: str, after: Any,
     _start, size = bounds(0, limit, default=MAX_HISTORY_ROWS, maximum=MAX_HISTORY_ROWS)
     uses = f"object:{name}.history"
     try:
-        package = await _get(f"/studio/packages/{pid}")
+        package = await _get(_run_path(pid))
         if not package.ok:
             return _record_read_fail(package)
         declared = _action_id(package, uses)
@@ -6465,7 +6477,7 @@ async def _record_runs(pid: str, name: str, record_id: str, after: Any,
     _start, size = bounds(0, limit, default=MAX_RUN_ROWS, maximum=MAX_RUN_ROWS)
     uses = f"object:{name}.runs"
     try:
-        package = await _get(f"/studio/packages/{pid}")
+        package = await _get(_run_path(pid))
         if not package.ok:
             return _record_read_fail(package)
         declared = _action_id(package, uses)
@@ -6565,12 +6577,13 @@ _NO_DATA = "Send data as a JSON object of field keys and values. Nothing was sen
 _BAD_DATA_KEY = ("Each key of data is a field key: lower case letters, digits and "
                  "underscores. Read the package for the keys. Nothing was sent.")
 _NO_WRITE_ACTION = ("This package declares no plain action for {uses}. Add an action with that "
-                    "uses string and no set to the manifest in Studio, then try again.")
+                    "uses string and no set to the manifest in Studio, then try again."
+                    + _OR_PUBLISH)
 #: F10b-2b. The refusals of a named action. Each one sends nothing and asks nothing.
 _BAD_ACTION = ("The action is the id of a declared action: lower case letters, digits and "
                "underscores. Read the package for it. Nothing was sent.")
 _NO_NAMED_ACTION = ("This package declares no action with the id {action}. Read the package "
-                    "for its actions. Nothing was sent.")
+                    "for its actions. Nothing was sent." + _OR_PUBLISH)
 _ACTION_OTHER_KIND = ("The action {action} is a change of kind {found} of the object {object}. "
                       "Nothing was sent. Call studio_record_{found} with the object {object} "
                       "and this action.")
@@ -6999,7 +7012,7 @@ async def _record_write(verb: str, package_id: Any, object: Any, request_id: Any
         if isinstance(body, str):
             return _not_saved(body)
     try:
-        package = await _send("GET", f"/studio/packages/{pid}", None, miss=_PKG_UNREACHED)
+        package = await _send("GET", _run_path(pid), None, miss=_PKG_UNREACHED)
         if not package.ok:
             return {**_record_read_fail(package), "saved": False}
         target = _write_target(package, named_id, verb, name, ask=rid is None, data=data)
@@ -7101,7 +7114,7 @@ _PAUSED_TEXT = "This app is paused, so it runs no action until someone resumes i
 _NO_ACTION_ID = ("The action id is lower case letters, digits and underscores. Read the "
                  "package for it.")
 _NO_DOOR_ACTION = ("This package declares no action with the id {action}. Read the package "
-                   "for its actions.")
+                   "for its actions." + _OR_PUBLISH)
 _NOT_A_DOOR_OP = ("The action {action} is not a read of another app, so this tool does not run "
                   "it. Nothing was read.")
 _NO_ARGS = "The args are a JSON object of keys and values. Nothing was read."
@@ -7175,7 +7188,7 @@ async def studio_app_read(
     if args is not None and not isinstance(args, dict):
         return _refusal(_NO_ARGS)
     try:
-        package = await _get(f"/studio/packages/{pid}")
+        package = await _get(_run_path(pid))
         if not package.ok:
             return _record_read_fail(package)
         uses = next((a["uses"] for a in _declared_actions(package) if a["id"] == name), None)

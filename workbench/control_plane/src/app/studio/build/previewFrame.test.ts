@@ -560,8 +560,10 @@ describe("the phone frame draws the phone layout (ONE-2 fix round)", () => {
   it("a dialog of the phone frame draws in the frame, and every other dialog at the end of the body", () => {
     const modal = src("../../../components/ui/Modal.tsx");
     expect(modal).toContain("<Dialog.Portal container={container ?? undefined}>");
-    const pane = src("./components/AppPreview.tsx");
+    // The frame of both views, Draft and Live (STU-RUN-2).
+    const pane = src("./components/DeviceFrame.tsx");
     expect(pane).toContain("<ModalContainerContext.Provider value={phone ? phoneBox : null}>");
     expect(pane).toContain('contain: "layout paint"');
+    for (const view of ["./components/AppPreview.tsx", "./components/LiveApp.tsx"]) expect(src(view)).toContain("<DeviceFrame device={device}>");
   });
 });

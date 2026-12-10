@@ -238,9 +238,12 @@ async def _make_package(org: str, member: str, *, access: bool) -> SimpleNamespa
     from gateway.db import tenant_session
     from gateway.studio import objects_store, packages_store
 
+    from tests.unit.test_studio_draft_live_r8 import go_live
+
     async with tenant_session(org) as db:
         made = await packages_store.create_package(db, member, _manifest(),
                                                    author=packages_store.NO_HISTORY)
+        await go_live(db, member, made.id)
         obj = await objects_store.define_object(db, member, package_id=made.id,
                                                 name="visit", fields=_FIELDS)
         assert obj is not None

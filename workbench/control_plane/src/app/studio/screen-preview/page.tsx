@@ -16,8 +16,9 @@
  * With `?pkg=<id>` (G16b-2, task 5072, `ai_studio_rows/G16.md`), the page is the
  * author compile of the draft. It reads the draft files once (`loadFiles`, the
  * same GET as the Files tab), and draws one cell for each `screens/<Name>.tsx`
- * (`draftScreens.ts`). Each cell compiles its screen in this browser over the
- * real door of the package, as the member. No fixture and no repo screen draws.
+ * (`draftScreens.ts`). Each cell compiles its screen in this browser, on the
+ * SAMPLE rows of the draft (`draftDoorFor`, the door of the IDE's check). STU-RUN-2
+ * (task 6019): a draft never runs on real records. No fixture and no repo screen draws.
  * Only the owner gets a screen: a viewer runs an approved version only (L1b), so
  * a viewer reads no file. `code_paused` stops the compile. Each compile gives
  * one result for its read hash.
@@ -48,7 +49,8 @@ import {
   dueChecks, keepCheck, keptRead, mayReadDraftFiles, mayStoreChecks, offerCheck, RENDER_WAIT_MS, screenCheck, screenName, sentKey, startDraftPoll,
   withRender,
 } from "@/lib/studio/draftScreens";
-import { createDoorKeeper, getPackage } from "@/lib/studio/realDoor";
+import { draftDoorFor } from "@/lib/studio/draftFrame";
+import { getPackage } from "@/lib/studio/realDoor";
 import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import { SAMPLE_ROWS, makeSampleDoor, sampleAggregate } from "@/lib/studio/sampleDoor";
 import type { ScreenCompileOutcome, ScreenFiles } from "@/lib/studio/screenCompile";
@@ -231,7 +233,7 @@ function DraftCell({ entry, sha, map, door, onNavigate, show, record }: DraftCel
 
 /**
  * The author compile of the draft (G16b-2). The owner reads the draft files once,
- * and each `screens/<Name>.tsx` compiles in its own cell over the real door.
+ * and each `screens/<Name>.tsx` compiles in its own cell, on the sample rows of the draft.
  */
 function DraftPreview({ pkg }: { pkg: string }) {
   const router = useRouter();
@@ -243,7 +245,11 @@ function DraftPreview({ pkg }: { pkg: string }) {
   // G16c-2: a failed read after a good one keeps the good one (`keptRead`), so the read each 10 s never flickers.
   const lastRead = useRef<LoadResult | undefined>(undefined);
   const read = useCachedResource(mayReadDraftFiles(pkgRead) ? `studio:screen-preview:files:${pkg}` : null, () => loadFiles(pkg).then((r) => keptRead(lastRead.current, r)));
-  const [keeper] = useState(() => createDoorKeeper());
+  // STU-RUN-2: the preview door of the draft. It makes no call to the gateway.
+  const found = detail.data;
+  const door = useMemo(() => (found ? draftDoorFor(pkg, found, codeFirst) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the hash stands for the manifest, so a focus read keeps the door.
+    [pkg, found?.draftHash, found === undefined, codeFirst]);
   const navigate = useCallback((href: string) => router.push(href), [router]);
   const state = draftPageState(pkgRead, read.data, codeFirst);
   const loaded = read.data?.kind === "ok" ? read.data.loaded : null;
@@ -353,11 +359,10 @@ function DraftPreview({ pkg }: { pkg: string }) {
       body = <Notice icon="Code" message={state.message} />;
       break;
     case "screens": {
-      if (!held || !detail.data) {
+      if (!held || !door) {
         body = <Loading />;
         break;
       }
-      const door = keeper(pkg, detail.data.actions, codeFirst);
       const { map, sha } = held;
       body = (
         <div className="grid gap-3 sm:gap-4 lg:grid-cols-2" data-read={sha ?? ""}>
@@ -393,7 +398,7 @@ function DraftPreview({ pkg }: { pkg: string }) {
     <div className="pb-askbar flex flex-1 flex-col gap-3 overflow-y-auto p-3 sm:gap-4 sm:p-4">
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <Badge tone="warning" icon="FlaskConical">Preview</Badge>
-        <span>{`Each draft screen compiles in this browser, and reads the records of ${detail.data?.name || "the package"} as you.`}</span>
+        <span>{`Each draft screen of ${detail.data?.name || "the app"} compiles in this browser, on test data. Nothing is saved.`}</span>
       </div>
       {body}
     </div>

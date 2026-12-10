@@ -129,8 +129,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def audit(db: Any, **kw: Any) -> None:
         w.audits.append(kw)
 
+    async def live(db: Any, owned: Any) -> Any:
+        # STU-RUN-2: the published version of this package equals its draft.
+        return owned
+
     monkeypatch.setattr(route, "_tenant_session", session)
     monkeypatch.setattr(route.packages_store, "get_package", get_package)
+    monkeypatch.setattr(route, "live_package", live)
     monkeypatch.setattr(route.objects_store, "get_object_by_name", get_object)
     monkeypatch.setattr(route.batch_store, "open_batch", open_batch)
     monkeypatch.setattr(route.batch_store, "run_chunk", run_chunk)

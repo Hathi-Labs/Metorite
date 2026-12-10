@@ -118,7 +118,17 @@ test.describe("the layout report of a Studio app", () => {
     test.setTimeout(120_000);
     const hash = "a".repeat(64);
     const sent: { method: string; body: { based_on: string; report: Record<string, unknown> } }[] = [];
-    await open(page, { ...PACKAGE, package: { name: "Visits", manifest: MANIFEST, manifest_hash: hash, live_version: null } });
+    await open(page, { ...PACKAGE, package: { name: "Visits", manifest: MANIFEST, manifest_hash: hash, live_version: 2 } });
+    // STU-RUN-2 (task 6019): the page draws the published version, and the report is about the draft. So the hidden
+    // frames draw the draft, and the report names the hash of the draft and never the hash of the live version.
+    const reads: string[] = [];
+    await page.route((u) => u.pathname === `/api/studio/packages/${PKG}`, (route) => {
+      const live = new URL(route.request().url()).searchParams.get("live") === "1";
+      reads.push(live ? "live" : "draft");
+      return route.fulfill({ json: live
+        ? { ...PACKAGE, package: { name: "Visits", access: "owner", live: true, version: 2, manifest: MANIFEST, manifest_hash: "b".repeat(64) } }
+        : { ...PACKAGE, package: { name: "Visits", manifest: MANIFEST, manifest_hash: hash, live_version: 2 } } });
+    });
     await page.route(`**/api/studio/packages/${PKG}/layout-report`, async (route) => {
       sent.push({ method: route.request().method(), body: route.request().postDataJSON() });
       await route.fulfill({ status: 409, json: { detail: { code: "draft_changed" } } });
@@ -130,6 +140,8 @@ test.describe("the layout report of a Studio app", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].method).toBe("PUT");
     expect(sent[0].body.based_on).toBe(hash);
+    expect(reads).toContain("live");
+    expect(reads).toContain("draft");
     expect(sent[0].body.report).toEqual(await page.evaluate(() => (window as unknown as { __studioLayoutReport: unknown }).__studioLayoutReport));
     expect(await page.evaluate(() => "__studioLayoutReportError" in window)).toBe(false);
   });

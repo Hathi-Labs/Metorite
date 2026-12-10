@@ -222,7 +222,7 @@ async def test_the_door_call_uses_the_long_limit_and_the_package_read_the_short(
 async def test_the_call_sends_one_get_and_one_post_to_the_declared_action(gw: Gateway) -> None:
     await st.studio_app_read(PID, "spaces", {"limit": 5})
     assert [(c[0], c[1]) for c in gw.calls] == [
-        ("GET", f"/studio/packages/{PID}"), ("POST", f"/studio/apps/{PID}/actions/spaces")]
+        ("GET", f"/studio/packages/{PID}?live=1"), ("POST", f"/studio/apps/{PID}/actions/spaces")]
     assert gw.sent("POST")[0][2] == {"limit": 5}
 
 

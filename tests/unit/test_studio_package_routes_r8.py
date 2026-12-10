@@ -355,7 +355,8 @@ def test_r8_a_member_creates_publishes_and_the_object_rows_exist(world) -> None:
 
 def test_r8_the_door_lists_the_object_after_the_publish(world) -> None:
     """The live failure that A5 closes: a manifest that names an object with no
-    row answered 404 ``object_missing``."""
+    row answered 404 ``object_missing``. STU-RUN-2 (task 6019): a draft runs on
+    no real door, so the answer before the publish is 409 ``not_published``."""
     async def door(pid: str) -> tuple[int, Any]:
         token = bind_tenant(world.a)
         try:
@@ -374,8 +375,8 @@ def test_r8_the_door_lists_the_object_after_the_publish(world) -> None:
         return before, await door(pid)
 
     before, after = _run(world, go)
-    assert before == (404, {"code": "object_missing", "message": invoke.NO_OBJECT})
-    assert "publish the package" in invoke.NO_OBJECT
+    assert before == (409, {"code": "not_published", "message": invoke.NOT_PUBLISHED_TEXT})
+    assert "publish it first" in invoke.NOT_PUBLISHED_TEXT
     assert after[0] == 200, after
 
 

@@ -57,6 +57,7 @@ from gateway.studio.logic import apply as logic_apply
 from ingestion import event_hooks
 from sqlalchemy import text
 
+from tests.unit.test_studio_draft_live_r8 import go_live
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -115,6 +116,7 @@ async def _package(org: str, member: str, mid: str, objects: tuple[str, ...]) ->
     ids: dict[str, str] = {}
     async with tenant_session(org) as db:
         made = await packages_store.create_package(db, member, _manifest(mid), author=packages_store.NO_HISTORY)
+        await go_live(db, member, made.id)
         for name in objects:
             obj = await objects_store.define_object(
                 db, member, package_id=made.id, name=name, fields=_FIELDS)

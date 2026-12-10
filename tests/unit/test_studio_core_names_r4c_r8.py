@@ -115,6 +115,7 @@ from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.test_studio_draft_live_r8 import go_live
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -274,6 +275,7 @@ async def world(seeded, monkeypatch):
         async with tenant_session(w.a) as db:
             w.pkg = (await packages_store.create_package(
                 db, OWEN, _manifest(w.mid), author=packages_store.NO_HISTORY)).id
+            await go_live(db, OWEN, w.pkg)
             obj = await objects_store.define_object(db, OWEN, package_id=w.pkg, name="visit",
                                                     fields=FIELDS)
             assert obj is not None
