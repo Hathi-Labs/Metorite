@@ -8362,12 +8362,15 @@ async def _resume_prologue(
 
 def _plan_of_result(name: str, result: Any) -> tuple[Any, Any]:
     """*result* with no plan, and the plan that the member approved, or None (task 6012). Only a tool of
-    ``late_approve.BUILD_TOOLS`` holds one, under ``manifest``."""
+    ``late_approve.BUILD_TOOLS`` holds one, under ``manifest``. It counts only with the ``decision``
+    ``approved``, or with ``approved_already`` (``studio_tools._plan_not_needed``: the plan is on record). The
+    note says that the member approved it, so any other answer hands over none."""
     from acb_skills.late_approve import BUILD_TOOLS
 
     if name not in BUILD_TOOLS or not isinstance(result, dict) or not isinstance(result.get("manifest"), dict):
         return result, None
-    return {k: v for k, v in result.items() if k != "manifest"}, result["manifest"]
+    approved = result.get("decision") == "approved" or result.get("approved_already") is True
+    return {k: v for k, v in result.items() if k != "manifest"}, result["manifest"] if approved else None
 
 
 def _set_run_note(event_payload: dict[str, Any], note: str) -> None:

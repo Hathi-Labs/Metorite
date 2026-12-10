@@ -1263,7 +1263,7 @@ async def studio_plan(manifest: dict[str, Any],
     in the chat), stopped, or no_card (the chat shows no card). After "stopped", write nothing and call no more
     patch. An invalid manifest shows no card. The text of the card is in
     "context", for a chat that cannot show cards. After "approved", go on with
-    the build. An answer with no "decision" showed no card, because the app is
+    the build. An ok answer with no "decision" showed no card, because the app is
     live or its plan is approved already: go on. When the check added
     record actions, the result holds the completed manifest. Save that
     manifest with studio_save before you publish.
@@ -1334,12 +1334,12 @@ async def studio_plan(manifest: dict[str, Any],
     answer = await ask_tools.request_confirmation(
         title, detail, context, non_interactive_default="deny", close_on_steer=True,
         responder=_current_user_email() or None, fenced=True, **sections)
-    decision = _plan_decision(answer)
+    decision, resuming = _plan_decision(answer), stored_call.resuming_now()
     if decision == "approved":
         # STU-G1c: the proof that studio_publish reads. Only this branch writes it, so revised, stopped
         # and no_card leave no record.
         # Task 6012: the run of a late yes did not make this plan, so its first save must be this manifest.
-        resumed = first and stored_call.resuming_now()
+        resumed = first and resuming
         bound = (resumed or ask_tools.last_card_was_late()) and not card.saved
         kept = await _record_plan(doc, pid=pid, files=files_hash, custom=custom_kinds(pieces), first=first,
                                   **({"late": True} if bound else {}))
@@ -1351,8 +1351,11 @@ async def studio_plan(manifest: dict[str, Any],
         # The member turned this plan down. An older approval of the same app
         # must not publish it (review round 1).
         notes = [await _withdrawn_note(doc, first)] if decision in ("revised", "stopped") else []
-    notes += [_PLAN_ADDED_SAVE] if added else []
-    notes += [_PLAN_DRAFT_MOVED] if card.moved else []
+    # An answer with no yes hands over no plan: the run of a late answer would read it as the plan to
+    # build, and so would any run whose card showed a draft that moved. A revised card keeps its draft.
+    closed = decision != "approved" and (resuming or (card.moved and decision != "revised"))
+    notes += [_PLAN_ADDED_SAVE] if added and not closed else []
+    notes += [_PLAN_DRAFT_MOVED] if card.moved and not closed else []
     # The text of the card is for a chat that drew none. A late yes drew none, and says so itself.
     late = decision == "approved" and ask_tools.last_card_was_late()
     shown: dict[str, Any] = {} if late else {"detail": detail, "context": context}
@@ -1362,11 +1365,11 @@ async def studio_plan(manifest: dict[str, Any],
     if pid is not None or (resumed and at):
         extra["package_id"] = pid or at
     # With added actions, the approval holds THIS manifest, so it comes back.
-    out = _result(True, [], [], doc if added or card.moved or resumed else None, title=title, **shown,
-                  decision=decision, **extra, **_record_extra(added, skipped))
-    # The run of a late yes reads a cut of the result, so what to do comes first. It gets the manifest
-    # apart, and whole (``executor._plan_of_result``).
-    return {"note": extra["note"], **out} if late or resumed else out
+    out = _result(True, [], [], doc if (added or card.moved or resumed) and not closed else None, title=title,
+                  **shown, decision=decision, **extra, **_record_extra(added, skipped))
+    # The run of a late answer reads a cut of the result, so the decision and what to do come first. It
+    # gets an approved manifest apart, and whole (``executor._plan_of_result``).
+    return {**{k: out[k] for k in ("decision", "note") if k in out}, **out} if late or resuming else out
 
 
 def _plan_decision(answer: Any) -> str:
@@ -4360,25 +4363,30 @@ async def _plan_not_needed(pid: str | None, doc: dict[str, Any]) -> tuple[dict[s
         found, live, same = await _app_of_plan(pid, doc)
         if found is False:
             return None, None  # the refusals of :func:`_plan_files`
-        plan = None if live else await _approved_plan(doc)
+        plan = await (_late_plan(doc) if live else _approved_plan(doc))
         # With no package known, the approval on record is the approval of the draft with this manifest id,
         # so no second card shows. A plan opens no publish, so that is safe.
         # A late yes is for one plan alone (:func:`_late_plan`), so another plan shows its card.
-        held = plan is not None and (plan.pid is None or found is None or plan.pid == found) and (
-            not plan.late or plan.hash == manifest_hash(doc))
+        other = plan is not None and plan.late and plan.hash != manifest_hash(doc)
+        held = not live and plan is not None and not other and (
+            plan.pid is None or found is None or plan.pid == found)
         started = not live and not held and same is not None and await _holds_files(same)
     except _Refused:
         return None, pid
     if found is None and (live or started):
         return _refusal(_PLAN_WHICH_APP, code=_PACKAGE_EXISTS), None
-    if not (live or held or started):
+    # ``studio_save`` refuses that other plan and sends Mira here. So its card shows, also for an app that
+    # is live or holds files.
+    if other or not (live or held or started):
         return None, same
-    extra = {"package_id": found} if found else {}
+    extra: dict[str, Any] = {"package_id": found} if found else {}
     note = _PLAN_APP_LIVE if live else _PLAN_HELD_ALREADY if held else _PLAN_APP_STARTED
     from acb_skills.stored_call import resuming_now
 
     # The run of a late yes holds no plan, so it gets the one that the member approved.
     again = held and resuming_now() and plan is not None and plan.hash == manifest_hash(doc)
+    if again:
+        extra["approved_already"] = True  # the mark that ``executor._plan_of_result`` reads
     return _result(True, [], [], doc if again else None, note=note, **extra), same
 
 
@@ -4588,7 +4596,9 @@ async def _build_card(at: str | None, doc: dict[str, Any], added: list[dict[str,
         return plain
     last, closed = read
     if closed and (why := _turned_down(doc)):
-        return _refusal(why, decision="stopped", **({"package_id": at} if at else {}))
+        # "stopped" tells Mira to build nothing and end. The soft refusal asks her to read and to call again.
+        end = {"decision": "stopped"} if why == _PLAN_CLOSED else {}
+        return _refusal(why, **end, **({"package_id": at} if at else {}))
     draft: Any = None
     if at:
         try:

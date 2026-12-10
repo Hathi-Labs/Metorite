@@ -386,6 +386,10 @@ def test_r8_a_draft_that_moved_shows_a_new_card(stage) -> None:
         assert cards[0]["plan"]["notes"] == []
         assert cards[1]["plan"]["notes"] == ["Changed since the last card:", "Visits: new field Crew"]
         assert await _plan_of(stage, m) is None, "the late yes approved nothing"
+        # That card got a Not now. So the note of the run hands over no plan, and says the decision.
+        [note] = resume.NOTES
+        assert "'decision': 'stopped'" in note and "<<<approved-plan>>>" not in note, note
+        assert "crew" not in note and st._PLAN_DRAFT_MOVED not in note, note
         assert _app_row(stage, pid)[0] is None
 
     _run(stage, go)

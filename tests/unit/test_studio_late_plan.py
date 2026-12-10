@@ -21,6 +21,10 @@ R7, each with the mutation that turns it red:
   ``test_no_file_is_saved_before_the_approved_plan`` - drop ``late`` from the plan record (review of PR 4302).
 * ``test_the_plan_reaches_the_run_whole`` - quote the plan in the 4,000 characters of the result.
 * ``test_any_message_opens_the_plan_again`` - read ``member_sent`` in ``_turned_down``.
+* ``test_a_card_of_the_late_run_hands_over_a_plan_only_with_a_yes`` - drop the ``decision`` from
+  ``executor._plan_of_result``, or keep ``_PLAN_DRAFT_MOVED`` after a no (round 2 of the review).
+* ``test_thanks_shows_no_card`` - give the soft refusal the decision ``stopped``.
+* ``test_a_late_plan_of_a_started_app_is_no_dead_end`` - drop ``other`` from ``_plan_not_needed``.
 """
 
 from __future__ import annotations
@@ -203,6 +207,28 @@ async def test_another_plan_with_the_same_id_shows_its_card(gw, card, redis) -> 
     assert (await st.studio_save(_other(m)))["ok"], "the member approved this one live"
 
 
+@pytest.mark.parametrize("state", ["live", "holds files"])
+async def test_a_late_plan_of_a_started_app_is_no_dead_end(gw, card, redis, state) -> None:  # noqa: F811
+    """Round 2 of the review of PR 4302. After the late yes, the app goes live or gets files by another way.
+    ``studio_save`` refuses another manifest, and sends Mira to ``studio_plan``. So that shows the card, and
+    does not say that the build needs none. After the yes, the save runs."""
+    m = _visit()
+    await _late_with_no_package(card, m)
+    pid = _app(gw, m, files=None if state == "holds files" else {})
+    if state == "live":
+        gw.packages[pid].update(live_version=1, status="live")
+    based = st.manifest_hash(m)
+    assert _msg(await st.studio_save(_other(m), pid, based)) == st._SAVE_NOT_APPROVED
+    same = await st.studio_plan(copy.deepcopy(m), GAP, pid)
+    assert same["ok"] and "decision" not in same and card.shown == [], "the approved plan needs no card"
+    out = await st.studio_plan(_other(m), GAP, pid)
+    assert out["decision"] == "approved" and len(card.shown) == 1, out
+    saved = await st.studio_save(_other(m), pid, based)
+    assert saved["ok"], saved
+    again = await st.studio_plan(m, GAP, pid)
+    assert "decision" not in again and len(card.shown) == 1, "an update needs no plan card, as before"
+
+
 async def test_another_id_shows_its_card(gw, card, redis) -> None:  # noqa: F811
     await _late_with_no_package(card, _visit())
     other = _visit("other-app")
@@ -299,11 +325,67 @@ def test_only_a_build_tool_hands_over_a_plan() -> None:
     pytest.importorskip("agent_framework", reason="MAF not installed")
     from orchestrator.executor import _plan_of_result
 
-    out = {"ok": True, "manifest": {"id": "x"}, "note": "n"}
-    assert _plan_of_result("studio_plan", out) == ({"ok": True, "note": "n"}, {"id": "x"})
-    for name, result in (("update_task", out), ("studio_plan", {"ok": True}), ("studio_plan", "text"),
-                         ("studio_plan", {"manifest": "x"})):
+    out = {"decision": "approved", "manifest": {"id": "x"}, "note": "n"}
+    assert _plan_of_result("studio_plan", out) == ({"decision": "approved", "note": "n"}, {"id": "x"})
+    held = {"ok": True, "manifest": {"id": "x"}, "approved_already": True}
+    assert _plan_of_result("studio_plan", held)[1] == {"id": "x"}, "the plan is on record"
+    for name, result in (("update_task", out), ("studio_plan", {"decision": "approved"}), ("studio_plan", "text"),
+                         ("studio_plan", {"decision": "approved", "manifest": "x"})):
         assert _plan_of_result(name, result) == (result, None)
+    # The note says "the plan that the member approved". So no other answer hands one over.
+    for said in ({}, {"ok": True}, {"decision": "stopped"}, {"decision": "revised"}, {"decision": "no_card"},
+                 {"decision": None}, {"decision": True}, {"approved_already": "yes"}):
+        assert _plan_of_result("studio_plan", {**said, "manifest": {"id": "x"}}) == (said, None), said
+
+
+@pytest.mark.parametrize("press", ["Build it", "Not now", "a message", "no card"])
+async def test_a_card_of_the_late_run_hands_over_a_plan_only_with_a_yes(gw, card, redis, press) -> None:  # noqa: F811
+    """Round 2 of the review of PR 4302. The draft moved, so the late yes does not count and a new card shows.
+    Only a "Build it" to THAT card gives the model a plan. Any other answer gives it no plan, no word to go on
+    from the draft, and the decision first, because the note cuts the result."""
+    pytest.importorskip("agent_framework", reason="MAF not installed")
+    from gateway import chat_recovery as cr
+    from orchestrator.executor import _plan_of_result
+
+    m = _visit()
+    pid = _app(gw, m, files={})
+    act = await _park(card, m, pid)
+    now = copy.deepcopy(m)
+    now["objects"][0]["fields"].append({"key": "crew", "type": "text", "label": "Crew"})
+    now["actions"] = []  # the check adds them, so the result has a second reason to hold the manifest
+    gw.packages[pid]["manifest"] = now
+    card.answer = {"Build it": True, "a message": ask_tools.REVISED}.get(press, False)
+    card.open = press != "no card"
+    out = await _late(card, act, m, pid)
+    assert len(card.shown) == 2, "a new card"
+    rest, plan = _plan_of_result("studio_plan", out)
+    note = cr.compose_resumed_call_note("Build «x»?", str(rest), cr.RESUMED_CHANGED, plan=plan)
+    if press == "Build it":
+        assert plan is not None and plan["objects"][0]["fields"][-1]["key"] == "crew"
+        assert st._PLAN_DRAFT_MOVED in out["note"] and cr._PLAN_OPEN in note
+        return
+    decision = {"Not now": "stopped", "a message": "revised", "no card": "no_card"}[press]
+    assert out["decision"] == decision and plan is None and "manifest" not in out, out
+    assert cr._PLAN_OPEN not in note and "member approved, whole" not in note
+    assert st._PLAN_DRAFT_MOVED not in note and st._PLAN_ADDED_SAVE not in note
+    assert str(rest).startswith("{'decision': '" + decision + "'"), "the cut keeps it"
+    assert await st._approved_plan(m) is None and await st._approved_plan(now) is None
+
+
+async def test_a_not_now_to_a_moved_draft_hands_over_no_plan_in_a_chat(gw, card, redis) -> None:  # noqa: F811
+    """The same, with no late answer. A member who wrote what to change still gets the draft as the base."""
+    m = _visit()
+    pid = _app(gw, m, files={})
+    await _park(card, m, pid)
+    now = copy.deepcopy(m)
+    now["objects"][0]["fields"].append({"key": "crew", "type": "text", "label": "Crew"})
+    gw.packages[pid]["manifest"] = now
+    card.answer = ask_tools.REVISED
+    out = await st.studio_plan(copy.deepcopy(m), GAP, pid)
+    assert out["decision"] == "revised" and st._PLAN_DRAFT_MOVED in out["note"] and out["manifest"] == now, out
+    card.answer = False
+    out = await st.studio_plan(copy.deepcopy(m), GAP, pid)
+    assert out["decision"] == "stopped" and st._PLAN_DRAFT_MOVED not in out["note"] and "manifest" not in out, out
 
 
 async def test_a_plan_that_is_too_big_takes_no_late_yes_and_says_so(gw, card, redis, monkeypatch) -> None:  # noqa: F811
@@ -589,7 +671,9 @@ async def test_thanks_shows_no_card(gw, card, redis, monkeypatch) -> None:  # no
         monkeypatch.setattr(st, "_run_scope", lambda run=run: run)
         before = len(card.shown)
         with member_typed("thanks", sent="thanks"):
-            assert _msg(await st.studio_plan(m, GAP)) == st._PLAN_CLOSED_ASK and len(card.shown) == before
+            out = await st.studio_plan(m, GAP)
+            assert out["ok"] is False and _msg(out) == st._PLAN_CLOSED_ASK and len(card.shown) == before
+            assert "decision" not in out, "``stopped`` tells Mira to build nothing, and this asks for one more call"
             assert (await st.studio_plan(m, GAP))["decision"] == "approved" and len(card.shown) == before + 1
 
 
