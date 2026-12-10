@@ -510,7 +510,8 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
         "zoho_push_attempts": 0, "zoho_push_error": None,
         "zoho_next_attempt_at": None,
     },
-    "crm_status_changes": {},
+    # Migration 692 (CRX 4a): a row that names no event is a move.
+    "crm_status_changes": {"event": "move"},
     # Migration 145 (WS-26b). `zoho_dirty` defaults false on the four record
     # tables too — see `_ZOHO_TRACKED` below, which cannot live here because
     # those tables already have entries.

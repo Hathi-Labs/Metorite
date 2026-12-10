@@ -26,10 +26,12 @@ migration: every number is a query over what ``crm_status_changes``,
 Four facts about the DATA decide the shape of every query below, and each was
 established by reading the rows rather than the prose.
 
-1. **``crm_status_changes`` logs TRANSITIONS only.** ``records.create_record``
-   writes no row and ``import_zoho`` writes none either, so all 551 imported
-   deals have zero log rows and a deal's FIRST stage never appears as a
-   ``to_status``. The funnel's "entered" is therefore a VISITED-SET union —
+1. **``crm_status_changes`` logs TRANSITIONS only, for this report.**
+   ``import_zoho`` writes no row, so all 551 imported deals have zero log rows
+   and a deal's FIRST stage never appears as a ``to_status``. A record made
+   since CRX 4a, in an org on ``CRM_JOURNEY_LOG_ORGS``, also has one
+   ``entered`` row. It is a visit with no departure: it counts in the visited
+   set, and never as a transition, a dwell sample or an unmatched mention. The funnel's "entered" is therefore a VISITED-SET union —
    every ``from_status``, every ``to_status``, and the deal's CURRENT stage name
    — not a count of ``to_status`` rows, which would report an empty funnel for
    the entire live board.
@@ -81,6 +83,7 @@ from acb_auth import UserContext, get_current_user
 from fastapi import Depends
 from gateway.routes.crm.core import (
     CLOSING_TYPES,
+    EVENT_ENTERED,
     WEIGHTED_SQL,
     WEIGHTED_TYPES,
     StatusModel,
@@ -465,7 +468,7 @@ async def funnel_report(
         )).fetchall()
         changes = (await db.execute(
             text(
-                "SELECT entity_id, from_status, to_status, dwell_seconds "
+                "SELECT entity_id, from_status, to_status, dwell_seconds, event "
                 "FROM crm_status_changes WHERE entity_type = :entity_type"
             ),
             {"entity_type": DEAL_ENTITY_TYPE},
@@ -478,16 +481,24 @@ async def funnel_report(
         # downstream pass, is what keeps "considered" one set rather than three.
         owned = [c for c in changes if str(c.entity_id) in visited]
         _union_transitions(owned, visited)
-        dwell = _dwell_by_departure(owned)
+        # CRX 4a: an `entered` row is a visit with no departure. The visited
+        # set above takes it, and each number of MOVES below leaves it out.
+        moves = [c for c in owned if not _is_entry(c)]
+        dwell = _dwell_by_departure(moves)
 
         return FunnelReport(
             stages=[
                 _funnel_stage(lane, visited, positions, dwell) for lane in lanes
             ],
             deals=len(visited),
-            transitions=len(owned),
-            unmatched=_unmatched(owned, set(positions)),
+            transitions=len(moves),
+            unmatched=_unmatched(moves, set(positions)),
         )
+
+
+def _is_entry(change: Any) -> bool:
+    """Is this row of the log the birth of a record, and not a move?"""
+    return getattr(change, "event", None) == EVENT_ENTERED
 
 
 def _visited_sets(deals: list[Any], names: dict[str, str]) -> dict[str, set[str]]:
