@@ -7,7 +7,7 @@ import { signInErrorMessage } from "../signin/errorCopy";
 import SignUpForm from "./SignUpForm";
 import { productName } from "@/lib/brand";
 import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
-import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { onboardingFrameOn } from "@/lib/designRefresh";
 
 /**
  * The self-serve signup page — the FORM over CP-2a's provision API (CP-2c
@@ -39,9 +39,14 @@ export const dynamic = "force-dynamic";
  */
 function SignupOff() {
   // AROH-8 (task 4947): the design refresh, stage 8a. Off, the card below.
-  if (DESIGN_REFRESH) {
+  if (onboardingFrameOn()) {
     return (
-      <OnboardingFrame full heading="Signup is off here" lead="Ask your admin to invite you, then sign in." />
+      <OnboardingFrame
+        full
+        scene="welcome"
+        heading="Signup is off here"
+        lead="Ask your admin to invite you, then sign in."
+      />
     );
   }
   return (

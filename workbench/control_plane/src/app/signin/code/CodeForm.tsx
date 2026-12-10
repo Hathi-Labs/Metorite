@@ -3,7 +3,6 @@
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 
-import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import {
   EMAIL_OTP_PROVIDER_ID,
@@ -13,8 +12,9 @@ import {
 } from "@/lib/emailOtp";
 
 import { signInErrorMessage } from "../errorCopy";
+import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
 import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
-import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { onboardingFrameOn } from "@/lib/designRefresh";
 
 /**
  * Type the code Resend just emailed (CP-2d slice 2, clause 14).
@@ -149,9 +149,7 @@ function Form() {
           value={code}
           onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
         />
-        <Button type="submit" size="lg" className="w-full">
-          Verify code
-        </Button>
+        <OnboardingAct type="submit">Verify code</OnboardingAct>
       </form>
 
       <p className="mt-4 text-xs text-muted-foreground">
@@ -164,10 +162,11 @@ function Form() {
     </>
   );
 
-  if (DESIGN_REFRESH) {
+  if (onboardingFrameOn()) {
     return (
       <OnboardingFrame
         full
+        scene="signin"
         heading="Check your email"
         lead={
           known

@@ -4,9 +4,9 @@
  */
 import { readFileSync } from "node:fs";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { DESIGN_REFRESH, refreshForcesLight } from "./designRefresh";
+import { DESIGN_REFRESH, arohOnboarding, onboardingFrameOn, refreshForcesLight } from "./designRefresh";
 
 describe("the design refresh flag", () => {
   it("is off when NEXT_PUBLIC_DESIGN_REFRESH is unset", () => {
@@ -27,11 +27,25 @@ describe("the design refresh flag", () => {
     for (const p of ["/", "/signinx", "/settings", "/my-day"]) expect(refreshForcesLight(p, true)).toBe(false);
   });
 
+  it("with the default brand and the flag off, onboarding keeps the classic card", () => {
+    expect(arohOnboarding()).toBe(false);
+    expect(onboardingFrameOn()).toBe(false);
+  });
+
+  it("an Aroh build forces no route to light: its onboarding has a dark form", () => {
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
+    expect(onboardingFrameOn()).toBe(true);
+    for (const p of ["/signin", "/signin/code", "/signup"]) expect(refreshForcesLight(p)).toBe(false);
+    vi.unstubAllEnvs();
+  });
+
   it("each onboarding screen keeps its classic markup behind the flag", () => {
     // The refresh branch returns early; the classic return stays below it.
     for (const f of ["../app/signin/SignInForm.tsx", "../app/signin/code/CodeForm.tsx", "../app/signup/SignUpForm.tsx", "../components/AccessGate.tsx"]) {
       const src = readFileSync(new URL(f, import.meta.url), "utf8");
-      const gate = src.indexOf("if (DESIGN_REFRESH)");
+      // AROH-10f (task 6050): the gate is `onboardingFrameOn()`, the flag or
+      // an Aroh build. The sign-up form reads it once, as `frame`.
+      const gate = Math.max(src.indexOf("if (onboardingFrameOn())"), src.indexOf("if (frame) {\n    return ("));
       expect(gate, f).toBeGreaterThan(-1);
       expect(src.indexOf("return (", gate + 1), f).toBeGreaterThan(gate);
     }

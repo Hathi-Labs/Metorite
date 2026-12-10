@@ -719,6 +719,287 @@ html[data-refresh][data-brand="aroh"] [data-mode-preview="dark"] {
   --foreground: #e3f4e5;
   --muted-foreground: #b4d2b7;
 }
+/* AROH-ONBOARDING-START ── The Aroh onboarding frame (AROH-10f, task 6050) ──
+   `aroh_look.md` §8.3, decision 11: sign-in, the first-run welcome and the
+   organisation set-up take the look of aroh.si. `ArohOnboardingFrame.tsx`
+   renders the `ao-` classes, only in a build with BRAND=aroh. Each rule here
+   starts with `html[data-brand="aroh"]`, so a Metorite page matches nothing.
+
+   The values are copies. Nothing links aroh.si at run time.
+   • Photographs: `public/onboarding/aroh/`, from aroh-web `brand/backgrounds/`.
+     The component passes the two paths of the scene as `--ao-photo-light`
+     and `--ao-photo-dark`. Light shows the sky, the meadow or the aura. Dark
+     shows the night field, mirrored, so the moon glow sits behind the card.
+   • Glass card, light: the access form of aroh.si (`src/styles/site.css`,
+     `.form`). Dark: the same blur and edge on the dark surface.
+   • Buttons: aroh-web `brand/components/buttons.css`. The main act is the
+     forest pill with the lime seed that holds the arrow. The second act is
+     the ghost pill. One main act in a view.
+   • Text on a photograph: the veil keeps it at 4.5 : 1 or more.
+
+   The block sets no accent token, so a member's accent still colours the
+   focus ring. Fences: `components/onboarding/arohOnboarding.test.tsx` (the
+   contrast on the real pixels, the scope and the tokens) and
+   `lib/brandLayer.test.ts`. */
+html[data-brand="aroh"] .ao-frame {
+  --ao-ground: #151f11;
+  --ao-on-photo: #f1f5f2;
+  --ao-veil: linear-gradient(90deg, rgba(5, 12, 5, 0.45), rgba(5, 12, 5, 0.25) 70%);
+  --ao-veil-phone: linear-gradient(180deg, rgba(5, 12, 5, 0.62), rgba(5, 12, 5, 0.42) 55%);
+  --ao-glass: linear-gradient(160deg, rgba(17, 27, 23, 0.92), rgba(17, 27, 23, 0.88));
+  --ao-glass-edge: inset 0 1px 0 color-mix(in srgb, #fff 16%, transparent), inset 0 0 0 1px color-mix(in srgb, #fff 8%, transparent);
+  --ao-glass-shadow: 0 40px 70px -40px rgba(5, 12, 5, 0.6);
+  --ao-ink: #f1f5f2;
+  --ao-ink-2: #a3b3aa;
+  --ao-line: #263b30;
+  --ao-field: #1b2a22;
+  --ao-pill: #35d68a;
+  --ao-pill-ink: #080e0c;
+  --ao-pill-hover: color-mix(in srgb, #35d68a 86%, #fff);
+  --ao-pill-shadow: 0 1px 2px rgba(5, 12, 5, 0.4), 0 10px 24px -12px rgba(5, 12, 5, 0.7);
+  --ao-seed: #080e0c;
+  --ao-seed-ink: #35d68a;
+  --ao-ghost: color-mix(in srgb, #fff 6%, transparent);
+  --ao-ghost-hover: color-mix(in srgb, #fff 12%, transparent);
+  --ao-ghost-ink: #f1f5f2;
+  --ao-ghost-line: color-mix(in srgb, #f1f5f2 28%, transparent);
+  --ao-off: #1b2a22;
+  --ao-off-ink: #a3b3aa;
+  --ao-off-line: #263b30;
+  --ao-off-seed: #263b30;
+}
+html[data-brand="aroh"].light .ao-frame {
+  --ao-ground: #7ccce4;
+  --ao-on-photo: #050c05;
+  --ao-veil: linear-gradient(90deg, rgba(245, 242, 232, 0.66), rgba(245, 242, 232, 0) 62%);
+  --ao-veil-phone: linear-gradient(180deg, rgba(245, 242, 232, 0.6), rgba(245, 242, 232, 0) 70%);
+  --ao-glass: linear-gradient(160deg, rgba(252, 250, 244, 0.86), rgba(252, 250, 244, 0.66));
+  --ao-glass-edge: inset 0 1px 0 color-mix(in srgb, #fff 75%, transparent), inset 0 0 0 1px color-mix(in srgb, #fff 45%, transparent);
+  --ao-glass-shadow: 0 40px 70px -40px rgba(5, 12, 5, 0.6);
+  --ao-ink: #050c05;
+  /* Forest-900, and not the ink-2 of aroh.si: that one measures 4.36 on the
+     glass where the card covers the dark trees of the sky photograph. */
+  --ao-ink-2: #263123;
+  --ao-line: #ccc9c0;
+  --ao-field: #fcfaf4;
+  --ao-pill: #254619;
+  --ao-pill-ink: #fff;
+  --ao-pill-hover: #263123;
+  --ao-pill-shadow: 0 1px 2px rgba(5, 12, 5, 0.22), 0 10px 24px -12px rgba(37, 70, 25, 0.6);
+  --ao-seed: #f5fe83;
+  --ao-seed-ink: #254619;
+  --ao-ghost: rgba(252, 250, 244, 0.6);
+  --ao-ghost-hover: #e1ded4;
+  --ao-ghost-ink: #050c05;
+  --ao-ghost-line: #b0aea6;
+  --ao-off: #e1ded4;
+  --ao-off-ink: #47683d;
+  --ao-off-line: #ccc9c0;
+  --ao-off-seed: #ccc9c0;
+}
+/* The ground: one photograph, a veil for the text, and the grid on top. */
+html[data-brand="aroh"] .ao-frame {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  overflow: hidden;
+  container-type: inline-size;
+  color: var(--ao-on-photo);
+  background: var(--ao-ground);
+}
+html[data-brand="aroh"] .ao-photo {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background: var(--ao-photo-dark) center / cover no-repeat;
+  transform: scaleX(-1);
+}
+html[data-brand="aroh"].light .ao-photo {
+  background-image: var(--ao-photo-light);
+  background-position: center bottom;
+  transform: none;
+}
+html[data-brand="aroh"] .ao-veil {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--ao-veil-phone);
+}
+html[data-brand="aroh"] .ao-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 1.5rem;
+  padding: 1.25rem 1.25rem 2.5rem;
+}
+html[data-brand="aroh"] .ao-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  font-size: 1.25rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+html[data-brand="aroh"] .ao-copy {
+  max-width: 34rem;
+  padding-top: 1rem;
+}
+html[data-brand="aroh"] .ao-display {
+  font-size: clamp(1.875rem, 6cqi, 3.25rem);
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 1.06;
+  text-wrap: balance;
+}
+html[data-brand="aroh"] .ao-lead {
+  max-width: 44ch;
+  margin-top: 0.75rem;
+  font-size: 1.0625rem;
+  line-height: 1.5;
+}
+/* The glass card. Inside it, the shared tokens take the card's inks, so a
+   field, a label and a note of the form follow with no class of their own. */
+html[data-brand="aroh"] .ao-card {
+  --foreground: var(--ao-ink);
+  --card-foreground: var(--ao-ink);
+  --muted-foreground: var(--ao-ink-2);
+  --border: var(--ao-line);
+  --background: var(--ao-field);
+  justify-self: center;
+  width: 100%;
+  max-width: 30rem;
+  padding: clamp(1.375rem, 3cqi, 2rem);
+  border-radius: 1.75rem;
+  color: var(--ao-ink);
+  background: var(--ao-glass);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  backdrop-filter: blur(22px) saturate(170%);
+  box-shadow: var(--ao-glass-edge), var(--ao-glass-shadow);
+}
+html[data-brand="aroh"] .ao-card a:not(.cc-button) {
+  color: var(--ao-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+html[data-brand="aroh"] .ao-card input.cc-control,
+html[data-brand="aroh"] .ao-card select.cc-control {
+  height: 3.125rem;
+  border-color: var(--ao-line);
+  border-radius: 0.875rem;
+  font-size: 1rem;
+  color: var(--ao-ink);
+  background: var(--ao-field);
+}
+html[data-brand="aroh"] .ao-card input.cc-control::placeholder {
+  color: var(--ao-ink-2);
+}
+/* The acts. A full-width button of the card is a pill, 52 px tall. The main
+   act (`data-variant="primary"`) is the forest pill with the seed. Each other
+   act is the ghost pill. A small (sm, 12 px) button keeps the app's shape. */
+html[data-brand="aroh"] .ao-card .cc-button.w-full:not(.text-\[12px\]) {
+  --button-radius: 999px;
+  gap: 0.75rem;
+  height: 3.25rem;
+  padding: 0 1.5rem;
+  border: 0;
+  font-size: 1rem;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--ao-ghost-ink);
+  background: var(--ao-ghost);
+  box-shadow: inset 0 0 0 1px var(--ao-ghost-line);
+  transition:
+    transform 0.5s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.5s cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 0.3s,
+    color 0.3s;
+}
+html[data-brand="aroh"] .ao-card .cc-button.w-full:not(.text-\[12px\]):hover:not(:disabled) {
+  opacity: 1;
+  color: var(--ao-ghost-ink);
+  background: var(--ao-ghost-hover);
+}
+html[data-brand="aroh"] .ao-card .cc-button.w-full:not(.text-\[12px\]):active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
+}
+html[data-brand="aroh"] .ao-card .cc-button.w-full[data-variant="primary"]:not(.text-\[12px\]) {
+  justify-content: space-between;
+  padding: 0 0.5rem 0 1.5rem;
+  color: var(--ao-pill-ink);
+  background: var(--ao-pill);
+  box-shadow: var(--ao-pill-shadow);
+}
+html[data-brand="aroh"] .ao-card .cc-button.w-full[data-variant="primary"]:not(.text-\[12px\]):hover:not(:disabled) {
+  color: var(--ao-pill-ink);
+  background: var(--ao-pill-hover);
+}
+html[data-brand="aroh"] .ao-card .cc-button.w-full:not(.text-\[12px\]):disabled {
+  opacity: 1;
+  color: var(--ao-off-ink);
+  background: var(--ao-off);
+  box-shadow: inset 0 0 0 1px var(--ao-off-line);
+}
+html[data-brand="aroh"] .ao-act-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html[data-brand="aroh"] .ao-seed {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  margin-left: auto;
+  border-radius: 50%;
+  color: var(--ao-seed-ink);
+  background: var(--ao-seed);
+}
+html[data-brand="aroh"] .ao-seed svg {
+  transition: transform 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+}
+html[data-brand="aroh"] .ao-card .cc-button:hover:not(:disabled) .ao-seed svg {
+  transform: translateX(3px);
+}
+html[data-brand="aroh"] .ao-card .cc-button:disabled .ao-seed {
+  color: var(--ao-off-ink);
+  background: var(--ao-off-seed);
+}
+/* Wide: the text sits on the photograph at the left, and the card at the
+   right, as the access section of aroh.si. The frame is the container, so
+   the page inside the app shell follows its own width. */
+@container (min-width: 60rem) {
+  html[data-brand="aroh"] .ao-veil {
+    background: var(--ao-veil);
+  }
+  html[data-brand="aroh"] .ao-grid {
+    grid-template-columns: minmax(0, 6fr) minmax(0, 5fr);
+    grid-template-rows: auto 1fr;
+    align-content: stretch;
+    align-items: center;
+    column-gap: clamp(2rem, 6cqi, 6rem);
+    padding: 1.75rem clamp(2rem, 5cqi, 4.5rem) 3.5rem;
+  }
+  html[data-brand="aroh"] .ao-brand {
+    grid-column: 1 / -1;
+  }
+  html[data-brand="aroh"] .ao-copy {
+    padding-top: 0;
+  }
+  html[data-brand="aroh"] .ao-card {
+    justify-self: end;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-brand="aroh"] .ao-card .cc-button.w-full:not(.text-\[12px\]),
+  html[data-brand="aroh"] .ao-seed svg {
+    transition: none;
+  }
+  html[data-brand="aroh"] .ao-card .cc-button.w-full:not(.text-\[12px\]):active:not(:disabled),
+  html[data-brand="aroh"] .ao-card .cc-button:hover:not(:disabled) .ao-seed svg {
+    transform: none;
+  }
+}
+/* AROH-ONBOARDING-END */
 /* BRAND-LAYER-END */
 
 /* The variant: `glass:<class>` applies only under the attribute. Under

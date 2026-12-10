@@ -5,15 +5,15 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 
 import type { ConfiguredProvider } from "@/authPosture";
-import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import SignOutNotice from "@/components/SignOutNotice";
 import { OTP_EMAIL_STORAGE_KEY, canonicalOtpIdentifier } from "@/lib/emailOtp";
 
 import { signInErrorMessage } from "./errorCopy";
 import { productName } from "@/lib/brand";
+import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
 import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
-import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { onboardingFrameOn } from "@/lib/designRefresh";
 
 function Form({ providers }: { providers: ConfiguredProvider[] }) {
   const searchParams = useSearchParams();
@@ -51,7 +51,10 @@ function Form({ providers }: { providers: ConfiguredProvider[] }) {
         </p>
       ) : (
         <div className="mt-6 flex flex-col gap-2">
-          {providers.map((p) =>
+          {/* AROH-10f (task 6050): a view has one main act. In an Aroh build the
+              first provider is the main act, and each other one is a second
+              act. With the default brand the rank changes nothing. */}
+          {providers.map((p, i) =>
             p.kind === "email" ? (
               <form
                 key={p.id}
@@ -97,21 +100,19 @@ function Form({ providers }: { providers: ConfiguredProvider[] }) {
                   onChange={(e) => setEmail(e.target.value)}
                   disabled={pending !== null}
                 />
-                <Button
+                <OnboardingAct
                   type="submit"
-                  size="lg"
-                  className="w-full"
+                  rank={i === 0 ? "main" : "second"}
                   loading={pending === p.id}
                   disabled={pending !== null || email.trim() === ""}
                 >
                   {p.label}
-                </Button>
+                </OnboardingAct>
               </form>
             ) : (
-              <Button
+              <OnboardingAct
                 key={p.id}
-                size="lg"
-                className="w-full"
+                rank={i === 0 ? "main" : "second"}
                 loading={pending === p.id}
                 disabled={pending !== null}
                 onClick={() => {
@@ -123,7 +124,7 @@ function Form({ providers }: { providers: ConfiguredProvider[] }) {
                 }}
               >
                 {p.label}
-              </Button>
+              </OnboardingAct>
             ),
           )}
         </div>
@@ -144,10 +145,11 @@ function Form({ providers }: { providers: ConfiguredProvider[] }) {
     </>
   );
 
-  if (DESIGN_REFRESH) {
+  if (onboardingFrameOn()) {
     return (
       <OnboardingFrame
         full
+        scene="signin"
         heading={adding ? "Add an account" : `Welcome to ${productName()}`}
         lead={adding ? "Your other accounts stay signed in." : "Sign in with your work account."}
       >

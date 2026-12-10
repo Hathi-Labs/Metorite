@@ -22,13 +22,20 @@
  * The frame is a `div`: the app shell already gives the page its `main`.
  * The frame is light (`useForceLight`), and the member's own mode is kept for
  * every other screen.
+ *
+ * ⚠️ An Aroh build draws `ArohOnboardingFrame` in its place (AROH-10f, task
+ * 6050, `aroh_look.md` §8.3): the photographs, the glass card and the pill
+ * buttons of aroh.si. This file stays the one frame that a page imports.
+ * `scene` picks the photograph there. The layout below does not read it.
  */
 import Image from "next/image";
 import type { ReactNode } from "react";
 
 import { ProductMark } from "@/components/ProductMark";
+import { ArohOnboardingFrame, type OnboardingScene } from "@/components/onboarding/ArohOnboardingFrame";
 import { useForceLight } from "@/components/onboarding/ForcedLight";
 import { brand, productName } from "@/lib/brand";
+import { arohOnboarding } from "@/lib/designRefresh";
 
 /** The picture of each brand, under `public/onboarding/`. */
 export function onboardingPicture(key: string): string {
@@ -51,14 +58,25 @@ export function OnboardingFrame({
   lead,
   children,
   full = false,
+  scene = "signin",
 }: {
   heading: ReactNode;
   lead?: ReactNode;
   children?: ReactNode;
   /** Fill the viewport. False inside the app shell, which sizes the page. */
   full?: boolean;
+  /** The moment of onboarding. Only the Aroh look reads it, for its photograph. */
+  scene?: OnboardingScene;
 }) {
+  // A no-op in an Aroh build, so the hook order is the same for both brands.
   useForceLight();
+  if (arohOnboarding()) {
+    return (
+      <ArohOnboardingFrame heading={heading} lead={lead} full={full} scene={scene}>
+        {children}
+      </ArohOnboardingFrame>
+    );
+  }
   const name = productName();
   const picture = onboardingPicture(brand().key);
   return (

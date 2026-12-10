@@ -21,7 +21,7 @@ import OrgLinkGate from "@/components/OrgLinkGate";
 import { OrglessAccounts } from "@/components/AccountSwitcher";
 import { productName } from "@/lib/brand";
 import { OrglessWelcome } from "@/components/onboarding/OrglessWelcome";
-import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { onboardingFrameOn } from "@/lib/designRefresh";
 
 /**
  * An org-aware link (`?org=`) is settled FIRST, before the org-less arm and
@@ -64,7 +64,8 @@ function RouteGate({ children }: { children: React.ReactNode }) {
   // sign-in activates them on both planes, D50.3.)
   if (isOrgless(access)) {
     // AROH-8 (task 4947): the design refresh, stage 8a. Off, the card below.
-    if (DESIGN_REFRESH) {
+    // AROH-10f (task 6050): an Aroh build takes the frame with no flag.
+    if (onboardingFrameOn()) {
       return <OrglessWelcome email={access.email ?? ""} onCheckAgain={() => void refresh()} />;
     }
     return (

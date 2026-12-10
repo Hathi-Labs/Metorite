@@ -15,25 +15,29 @@
  *
  * With the flag off, `forcedTheme` is undefined, which is the next-themes
  * default, so nothing changes.
+ *
+ * An Aroh build forces nothing (AROH-10f, task 6050). Its onboarding has a
+ * light and a dark form, and it follows the member's mode.
  */
 import { usePathname } from "next/navigation";
 import { ThemeProvider } from "next-themes";
 import type { ComponentProps, ReactNode } from "react";
 import { createContext, useContext, useLayoutEffect, useState } from "react";
 
-import { DESIGN_REFRESH, refreshForcesLight } from "@/lib/designRefresh";
+import { DESIGN_REFRESH, arohOnboarding, refreshForcesLight } from "@/lib/designRefresh";
 
 const ForceLightContext = createContext<(on: boolean) => void>(() => {});
 
 /**
- * Light while the caller is mounted. A no-op with the flag off. A layout
+ * Light while the caller is mounted. A no-op with the flag off, and in an
+ * Aroh build. A layout
  * effect, so the client-only "no organization" card never paints in the
  * member's dark mode first.
  */
 export function useForceLight(): void {
   const set = useContext(ForceLightContext);
   useLayoutEffect(() => {
-    if (!DESIGN_REFRESH) return;
+    if (!DESIGN_REFRESH || arohOnboarding()) return;
     set(true);
     return () => set(false);
   }, [set]);

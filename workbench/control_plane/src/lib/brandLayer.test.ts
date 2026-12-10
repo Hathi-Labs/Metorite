@@ -49,6 +49,14 @@ const PREVIEW_HEADS = {
 };
 const PREVIEW_BLOCK_RE = /html\[data-refresh\]\[data-brand="aroh"\] \[data-mode-preview="(?:light|dark)"\] \{[^}]*\}/g;
 
+/**
+ * The Aroh onboarding block of the layer (AROH-10f, task 6050). It sets its
+ * own `--ao-*` values and, inside the glass card, five surface tokens.
+ * `components/onboarding/arohOnboarding.test.tsx` fences it: each rule starts
+ * with the brand attribute, and it sets no accent token.
+ */
+const ONBOARDING_BLOCK_RE = /AROH-ONBOARDING-START[\s\S]*?AROH-ONBOARDING-END/g;
+
 /** The text between the markers, and the text with that span taken out. */
 function split(css: string): { layer: string; rest: string } {
   const a = css.indexOf(START);
@@ -164,7 +172,12 @@ describe("the brand layer holds the brand colours", () => {
   it("sets only the accent tokens, outside the refresh frame block", () => {
     // AROH-8 (task 4947): the refresh frame block may set surface tokens too,
     // and only inside `.rf-frame`. The test below fences it.
-    const accentLayer = CP.layer.replace(REFRESH_BLOCK_RE, "").replace(SHELL_BLOCK_RE, "").replace(PREVIEW_BLOCK_RE, "");
+    // AROH-10f (task 6050): the onboarding block is fenced by its own test.
+    const accentLayer = CP.layer
+      .replace(ONBOARDING_BLOCK_RE, "")
+      .replace(REFRESH_BLOCK_RE, "")
+      .replace(SHELL_BLOCK_RE, "")
+      .replace(PREVIEW_BLOCK_RE, "");
     const cpTokens = new Set([...accentLayer.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
     expect([...cpTokens].sort()).toEqual(
       [
