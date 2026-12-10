@@ -151,29 +151,10 @@ export function missingWaitingCards(
 /**
  * The chat signal of the stream loops: the run wrote model output after these
  * questions (`noteRunMoved`). Never saved on a message, and never a server
- * event.
+ * event. It proves nothing alone: the chat asks the server about each id
+ * (`fetchSettledAsks`), and only an id that the server proves settles.
  */
 export const QUESTION_MOVED = "question_moved";
 
 /** The same signal for an approval card. Only the replay of a run sends it. */
 export const APPROVAL_MOVED = "approval_moved";
-
-/**
- * The cards that the chat settles as answered, of those the run moved
- * past (owner report, 2026-12-10). An approval card takes the same rule
- * (ASK-1b, chat 20951cdb): only the server's list closes it, and it closes
- * with no answer sent. A card answered before ASK-1 has no
- * `question_resolved` in its stream, so an attach after a reload drew it as
- * waiting at the foot of a later turn. The server's row is the truth: a
- * question the server's REAL list does not hold no longer waits. A parked
- * card is on the list, so it stays open. An unknown list (`null`, a failed
- * read) settles nothing.
- */
-export function questionsToSettle(
-  moved: readonly string[],
-  asks: readonly { requestId: string }[] | null,
-): string[] {
-  if (asks === null) return [];
-  const waits = new Set(asks.map((a) => a.requestId));
-  return moved.filter((id) => id && !waits.has(id));
-}

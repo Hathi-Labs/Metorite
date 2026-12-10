@@ -182,7 +182,9 @@ export function formattedAnswers(answers: ElicitationAnswers): string {
 
 /**
  * The answer a BLOCKING `ask_questions` card posts. One question sends its
- * typed text, else its picks; more than one sends the formatted blocks.
+ * typed text, else its picks; more than one sends the formatted blocks. One
+ * question with several choices sends its block when the member ticked options
+ * AND typed words, so neither is lost (review of PR 4282, P1-3).
  */
 export function blockingAnswer(
   questions: readonly ElicitationQuestion[],
@@ -194,7 +196,11 @@ export function blockingAnswer(
   const a = answers[firstHeader] ?? {};
   const freeform = a.freeform?.trim();
   const selectedJoined = (a.selected ?? []).join(", ");
-  const answer = single ? (freeform || selectedJoined || formatted) : formatted;
+  // Several choices: the typed words are one MORE answer beside the ticks, so
+  // both go, in the block that a card of several questions sends. With one
+  // choice the words take the place of the pick, as before.
+  const both = single && !!questions[0].multiSelect && !!freeform && !!selectedJoined;
+  const answer = single && !both ? (freeform || selectedJoined || formatted) : formatted;
   const wasFreeform = single && !!freeform && !selectedJoined;
   return { answer, wasFreeform };
 }
@@ -220,11 +226,14 @@ export function answerSummary(
   questions: readonly ElicitationQuestion[],
   answers: ElicitationAnswers,
 ): string {
-  if (questions.length === 1) return blockingAnswer(questions, answers).answer;
   const one = (h: string) => {
     const a = answers[h] ?? {};
     return [...(a.selected ?? []), a.freeform?.trim() ?? ""].filter(Boolean).join(", ");
   };
+  // The ticks and the words of a question with several choices: both went.
+  if (questions.length === 1) {
+    return questions[0].multiSelect ? one(questions[0].header) : blockingAnswer(questions, answers).answer;
+  }
   return questions
     .map((q) => {
       const said = one(q.header);

@@ -36,8 +36,12 @@ export interface Srv {
   state: "none" | "running" | "needs_input";
   live: boolean;
   runId: string;
-  /** The rows of `/api/chat/pending-asks`, or `fail` for a 503. */
+  /** The rows of `/api/chat/pending-asks`, or `fail` for a 500. */
   asks: Row[] | "fail";
+  /** The cards that the server PROVES to wait no more: an answered or closed row. */
+  settled: string[];
+  /** How many times the chat asked for a proof. */
+  proofs: number;
   threadId: string | null;
   userId?: string;
   replyId?: string;
@@ -99,6 +103,31 @@ export const PARK_STEPS: Step[] = [
   { ev: { type: "done", parked: true } },
 ];
 
+/** The cards of PR 4257: the short plan card ("Build it") and the publish card. */
+export const FIRST_PLAN = {
+  name: "Quote Tracker", icon: "Boxes", purpose: "Track each quote.", first: true,
+  screens: [{ name: "Quotes", line: "Each quote and its state" }], data: [{ name: "Quote", fields: ["Customer", "Total"] }],
+  actions: ["Add a quote"], parts: 4,
+};
+export const PUBLISH = {
+  kind: "publish", app: "Quote Tracker", version: 3, replaces: 2, since: [], notes: "",
+  groups: [{ id: "pages", title: "Pages and views", rows: [{ text: "New page: Price history" }] }],
+  effect: "This replaces version 2.",
+};
+
+/** The owner's run, with one of those cards in the place of the plain approval. */
+export const withPlan = (plan: unknown): Step[] => OWNER_STEPS.map((s) =>
+  ("ev" in s && s.ev.name === "confirmation_requested"
+    ? custom("confirmation_requested", { ...confirmation(PLAN), plan }) : s));
+
+/** Two cards that wait at once, in one model turn. `first` names the one that came first. */
+export const bothWait = (first: "approval" | "question"): Step[] => {
+  const approval = [tool("t-plan", "studio_plan"), custom("confirmation_requested", confirmation(PLAN))];
+  const question = [tool("t-ask", "ask_questions"), custom("elicitation_requested", { request_id: ASK, questions: THREE })];
+  return [...said("m-1", "Two things."), ...(first === "approval" ? [...approval, ...question] : [...question, ...approval]),
+    { wait: "never" }];
+};
+
 /** The run parks on the three questions. */
 export const PARK_ASK_STEPS: Step[] = [
   ...said("m-1", "I have a few questions first."),
@@ -131,7 +160,8 @@ export async function install(page: Page, initial: Partial<Srv> & { steps: Step[
     if (!raw.call(localStorage, KEY)) {
       localStorage.clear();
       localStorage.setItem(KEY, JSON.stringify({
-        answers: [], state: "none", live: true, runId: "run-1", asks: [], threadId: null, startedAt: 0, ...initial,
+        answers: [], state: "none", live: true, runId: "run-1", asks: [], settled: [], proofs: 0,
+        threadId: null, startedAt: 0, ...initial,
       }));
     }
     const read = () => JSON.parse(raw.call(localStorage, KEY) || "{}");
@@ -190,7 +220,12 @@ export async function install(page: Page, initial: Partial<Srv> & { steps: Step[
           runId: s.live ? s.runId : null, askKind: s.state === "needs_input" ? "confirmation" : null, lastStep: null,
         }]);
       }
-      if (url.includes("/api/chat/pending-asks")) return s.asks === "fail" ? json({ error: "down" }, 503) : json(s.asks);
+      if (url.includes("/api/chat/pending-asks")) {
+        const ids = (new URL(url, location.href).searchParams.get("ids") ?? "").split(",").filter(Boolean);
+        if (ids.length) write({ proofs: (s.proofs ?? 0) + 1 });
+        if (s.asks === "fail") return json({ error: "down" }, 500);
+        return json([...s.asks, ...ids.filter((i) => s.settled.includes(i)).map((requestId) => ({ requestId, state: "settled" }))]);
+      }
       if (url.includes("/api/auth/me/shell")) {
         return json({
           preset: "engineer", answered: "answered", pins: [], known: [], cardOrder: null, newOrder: null,
@@ -222,6 +257,11 @@ export async function install(page: Page, initial: Partial<Srv> & { steps: Step[
         const body = JSON.parse(String(init?.body ?? "{}"));
         if (body.steerFollowUp) return json({ steered: false, followUp: false, reason: "nothing_pending" }, 202);
         if (body.reconnect) return s.threadId ? sse(init?.signal) : json({}, 404);
+        ((w.__chat ??= []) as unknown[]).push(body);
+        if (s.threadId) {
+          // A message while the run works is a steer. It starts no second stream.
+          return json({ steered: true, delivered: true, pendingReplay: false, reason: "folded_into_live_run" }, 202);
+        }
         if (!s.threadId) {
           write({
             threadId: body.threadId, userId: body.userMessageId, replyId: body.assistantMessageId,
@@ -239,7 +279,13 @@ export async function install(page: Page, initial: Partial<Srv> & { steps: Step[
   await page.route("**/api/memory/**", (r) => r.fulfill({ json: [] }));
 }
 
-type Win = { __srv: { read: () => Srv; write: (p: Partial<Srv>) => void }; __respond: Record<string, unknown>[] };
+type Win = {
+  __srv: { read: () => Srv; write: (p: Partial<Srv>) => void };
+  __respond: Record<string, unknown>[];
+  __chat?: Record<string, unknown>[];
+};
+/** The messages that the chat sent: the first one starts the run, and each later one steers it. */
+export const sends = (page: Page) => page.evaluate(() => (window as unknown as Win).__chat ?? []);
 export const setSrv = (page: Page, patch: Partial<Srv>) =>
   page.evaluate((p) => (window as unknown as Win).__srv.write(p), patch as Partial<Srv>);
 export const srv = (page: Page) => page.evaluate(() => (window as unknown as Win).__srv.read());

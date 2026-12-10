@@ -11,7 +11,7 @@ import { planCardRedraw } from "@/lib/cardReplay";
 import { getCardLog, noteCardAnswered, noteCardEvent } from "@/lib/chatStore";
 import { resendPlan } from "@/lib/cardAnswer";
 import {
-  answeredAfter, cardInTurn, cardSlot, foldedCardDrawsTurn, newestShown, stepsAfter, turnPlaceOf,
+  answeredAfter, cardInTurn, cardsInOrder, cardSlot, foldedCardDrawsTurn, newestShown, stepsAfter, turnPlaceOf,
 } from "@/lib/cardSlots";
 
 describe("cardSlot (task 5535)", () => {
@@ -128,6 +128,14 @@ describe("an answered card stands where the run asked it (ASK-1b)", () => {
     // A card that waits never moves, and neither does one whose reply is gone.
     expect(cardInTurn({ ...card, waits: true }, messages, true)).toBeNull();
     expect(cardInTurn({ ...card, replyId: "gone" }, messages, true)).toBeNull();
+  });
+
+  it("in one slot an answered card stands first, then the cards that wait, as they came", () => {
+    const answered = { waits: false, came: 2, id: "q1" };
+    const approval = { waits: true, came: 1, id: "c1" };
+    const question = { waits: true, came: 3, id: "q2" };
+    expect(cardsInOrder([question, approval, answered]).map((c) => c.id)).toEqual(["q1", "c1", "q2"]);
+    expect(cardsInOrder([{ ...question, came: 0 }, approval]).map((c) => c.id)).toEqual(["q2", "c1"]);
   });
 
   it("the card log keeps the place, so a new mount of the chat draws the card there", () => {

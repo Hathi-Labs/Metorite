@@ -64,6 +64,15 @@ export function cardSlot(card: SlotCard | null | undefined, shownIds: readonly s
 }
 
 /**
+ * ASK-1b (task 5887): the order of the cards in one slot. An answered card
+ * stands above a card that waits, and the cards that wait stand in the order
+ * that they came. `came` is the arrival of the card in the stream.
+ */
+export function cardsInOrder<T extends { waits: boolean; came: number }>(cards: readonly T[]): T[] {
+  return [...cards].sort((a, b) => Number(a.waits) - Number(b.waits) || a.came - b.came);
+}
+
+/**
  * Task 5535 item 5 (owner, 2026-12-07): a late answer is not an error. When
  * the run stopped waiting (it parked after `CHAT_ASK_PARK_SECONDS`), the
  * answer goes as the next message of the same thread, and the card stays

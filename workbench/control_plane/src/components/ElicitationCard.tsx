@@ -169,12 +169,6 @@ interface ElicitationCardProps {
    * chat sends them with words that the member writes in the message box.
    */
   onPicksChange?: (answers: ElicitationAnswers) => void;
-  /**
-   * ASK-2: the chat picks an option by its number from the message box
-   * (keys 1 to 9 while the box is empty). The card sets the function. It
-   * returns true when the number named an option of a card of one question.
-   */
-  pickRef?: { current: ((n: number) => boolean) | null };
   /** ASK-2: the chat sends a one-choice card on the tap. Other hosts keep Submit. */
   tapToAnswer?: boolean;
 }
@@ -192,7 +186,6 @@ export default function ElicitationCard({
   retryToken = 0,
   initial,
   onPicksChange,
-  pickRef,
   tapToAnswer = false,
 }: ElicitationCardProps) {
   const [answers, setAnswers] = useState<ElicitationAnswers>(() => initial ?? {});
@@ -262,17 +255,6 @@ export default function ElicitationCard({
       ?.querySelector<HTMLElement>("[data-elicitation-unanswered] :is(button, input, textarea)")
       ?.focus();
   };
-  useEffect(() => {
-    if (!pickRef) return;
-    pickRef.current = closed || questions.length !== 1 ? null : (n: number) => {
-      const opt = questions[0].options?.[n - 1];
-      if (!opt) return false;
-      if (oneTap) tapAnswer(opt.label);
-      else toggleOption(questions[0].header, opt.label, !!questions[0].multiSelect);
-      return true;
-    };
-    return () => { pickRef.current = null; };
-  });
 
   const unanswered = unansweredQuestions(questions, answers, freeformTexts);
   const canSubmit = unanswered.length === 0;

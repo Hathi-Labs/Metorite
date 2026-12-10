@@ -104,6 +104,28 @@ test.describe("every question takes a typed answer", () => {
     expect(await sent(page)).not.toContain("half a thought");
   });
 
+  // Review of PR 4282, P1-3: the ticks were lost as soon as the member typed.
+  for (const where of ["the card", "the message box"] as const) {
+    test(`one question with several choices: the ticks and the words of ${where} both go`, async ({ page }) => {
+      const topics = { header: "Topics", question: "Which topics? Who approves a quote?", multiSelect: true, allowFreeformInput: true,
+        options: [{ label: "Prices" }, { label: "Dates" }, { label: "Staff" }] };
+      await open(page, OWNER_STEPS.map((s) => ("ev" in s && s.ev.name === "elicitation_requested"
+        ? { ev: { ...s.ev, value: { request_id: ASK, questions: [topics] } } } : s)));
+      await question(page, 0).getByRole("button", { name: "Prices" }).click();
+      await question(page, 0).getByRole("button", { name: "Staff" }).click();
+      if (where === "the card") {
+        await other(page, 0).click();
+        await line(page, 0).fill("the new office hours");
+        await submit(page).click();
+      } else {
+        await page.getByRole("textbox", { name: /^Message / }).fill("the new office hours");
+        await page.getByRole("button", { name: "Answer", exact: true }).click();
+      }
+      expect(await sent(page)).toBe("[Topics]\nSelected: Prices, Staff\nAnswer: the new office hours");
+      await expect(page.locator('[data-elicitation-card="answered"]')).toContainText("Prices, Staff, the new office hours");
+    });
+  }
+
   test("a CRM question keeps its picks only, beside a question that takes words", async ({ page }) => {
     const crm = { ...THREE[0], crm_question: "lead_source", allowFreeformInput: false };
     const steps = OWNER_STEPS.map((s) => ("ev" in s && s.ev.name === "elicitation_requested"

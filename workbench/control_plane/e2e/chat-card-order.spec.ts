@@ -1,8 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import {
-  ASK, NEXT_STEPS, OLD, OLD_STEPS, OWNER_STEPS, PARK_ASK_STEPS, PARK_STEPS, PLAN, THREE, WORK_STEPS,
-  askRow, install, responds, setSrv, srv, startTurn,
+  ASK, FIRST_PLAN, NEXT_STEPS, OLD, OLD_STEPS, OWNER_STEPS, PARK_ASK_STEPS, PARK_STEPS, PLAN, PUBLISH, THREE, WORK_STEPS,
+  askRow, bothWait, install, responds, sends, setSrv, srv, startTurn, withPlan,
 } from "./chat-card-order-fixture";
 
 /**
@@ -14,8 +14,9 @@ import {
  * 1. The order. A card that came first stands above a card that came later,
  *    and an answered row stays where it happened: in the live run, after a
  *    reload, and in a second tab.
- * 2. An approval card that was answered never comes back as waiting. The
- *    server's pending list is the truth, and a failed read settles nothing.
+ * 2. An approval card that was answered never comes back as waiting. It goes
+ *    only when the server PROVES that its row is answered or closed. A card
+ *    that no list names, and a failed read, prove nothing.
  */
 
 const answeredRow = (page: Page) => page.locator('[data-elicitation-card="answered"]');
@@ -42,6 +43,19 @@ async function afterItsStep(page: Page) {
   expect(at).toBeGreaterThan(await top(trail.locator("[data-trail-body]").getByText("Asked you a question").first()));
   expect(at).toBeLessThan(await top(trail.locator("[data-trail-body]").getByText(/the plan/).first()));
 }
+
+/** Count the matches of one selector from now on: the fewest and the most at one time. */
+async function watchCount(page: Page, selector: string) {
+  await page.evaluate((sel) => {
+    const w = window as unknown as { __counts: number[] };
+    w.__counts = [document.querySelectorAll(sel).length];
+    new MutationObserver(() => w.__counts.push(document.querySelectorAll(sel).length))
+      .observe(document.body, { childList: true, subtree: true, attributes: true });
+  }, selector);
+}
+const counts = (page: Page) => page.evaluate(() => (window as unknown as { __counts: number[] }).__counts);
+const fewest = async (page: Page) => Math.min(...(await counts(page)));
+const most = async (page: Page) => Math.max(...(await counts(page)));
 
 async function answerThree(page: Page) {
   const card = openCard(page);
@@ -138,7 +152,7 @@ test.describe("an approval card that was answered never comes back as waiting", 
     // The phone answers. The next run asks for a new plan.
     await setSrv(page, {
       steps: NEXT_STEPS, state: "needs_input", live: true, runId: "run-2",
-      replyId: "reply-2", asks: [askRow(PLAN, "run", "New plan")],
+      replyId: "reply-2", asks: [askRow(PLAN, "run", "New plan")], settled: [OLD],
     });
     // Two cards in the queue draw one at a time, with a pager.
     await expect(approvals(page)).toContainText("New plan", { timeout: 30_000 });
@@ -158,22 +172,24 @@ test.describe("an approval card that was answered never comes back as waiting", 
     await page.waitForTimeout(7_000);
     // The list holds the card, so it stays, and nothing that the member picks is lost.
     await expect(openCard(page)).toHaveCount(1);
-    await setSrv(page, { steps: WORK_STEPS, state: "running", live: true, runId: "run-2", replyId: "reply-2", asks: [] });
+    await setSrv(page, { steps: WORK_STEPS, state: "running", live: true, runId: "run-2", replyId: "reply-2", asks: [], settled: [ASK] });
     await expect(page.getByText("Thanks. I build the app now.").first()).toBeVisible({ timeout: 30_000 });
     await expect(openCard(page)).toHaveCount(0, { timeout: 15_000 });
     expect(await responds(page)).toEqual([]);
   });
 
-  for (const [name, asks, stays] of [
-    ["the server does not list it: it leaves", [], false],
-    ["the server lists it: it stays", [askRow(OLD, "run", "Old plan")], true],
-    ["the read fails: it stays", "fail", true],
+  for (const [name, asks, settled, stays] of [
+    ["the server proves that it is answered: it leaves", [], [OLD], false],
+    // Review of PR 4282, P1-2: the insert of its row failed, or is slow.
+    ["no list names it, and nothing proves it: it stays", [], [], true],
+    ["the server lists it: it stays", [askRow(OLD, "run", "Old plan")], [], true],
+    ["the read fails: it stays", "fail", [OLD], true],
   ] as const) {
     test(`a replay after a reload draws it again. ${name}`, async ({ page }) => {
       await install(page, { steps: OLD_STEPS });
       await startTurn(page);
       await expect(oldCard(page)).toHaveCount(1, { timeout: 20_000 });
-      await setSrv(page, { answers: ["go"], asks: asks as never });
+      await setSrv(page, { answers: ["go"], asks: asks as never, settled: [...settled] });
       await page.reload();
       await expect(page.getByText("I build the app now.").first()).toBeVisible({ timeout: 30_000 });
       // The run list names the run, and the chat attaches and replays it.
@@ -181,6 +197,103 @@ test.describe("an approval card that was answered never comes back as waiting", 
       await expect(oldCard(page)).toHaveCount(stays ? 1 : 0);
       expect(await responds(page)).toEqual([]);
       expect((await srv(page)).answers).toEqual(["go"]);
+    });
+  }
+
+  // Review of PR 4282, P1-2. The thread waits (another row of it is listed),
+  // and the row of THIS card never reached the database. The card waits live.
+  test("a live approval card whose row was never written stays, however long the run waits", async ({ page }) => {
+    await install(page, { steps: OWNER_STEPS, state: "needs_input", asks: [askRow(OLD, "run", "Another card")] });
+    await startTurn(page);
+    await answerThree(page);
+    await expect(approvals(page)).toHaveCount(1, { timeout: 20_000 });
+    await watchCount(page, "[data-confirmation-card]");
+    await expect.poll(async () => (await srv(page)).proofs, { timeout: 30_000 }).toBeGreaterThan(0);
+    await page.waitForTimeout(6_000);
+    expect(await fewest(page)).toBe(1);
+    await expect(approvals(page)).toContainText("Quote Tracker");
+  });
+
+  // Review of PR 4282, P2: the run list said "waits", and the pending list did
+  // not. The check took the card away, and the chat drew it again, every 4 s.
+  for (const proven of [false, true]) {
+    test(`a run list that disagrees with the pending list never makes a question flicker${proven ? ", not even one that is proven answered" : ""}`, async ({ page }) => {
+      await install(page, { steps: PARK_ASK_STEPS.slice(0, -1).concat({ wait: "never" }), state: "needs_input", live: true, asks: [] });
+      await startTurn(page);
+      await expect(openCard(page)).toHaveCount(1, { timeout: 20_000 });
+      if (!proven) {
+        await watchCount(page, '[data-elicitation-card="open"]');
+        await page.waitForTimeout(16_000);
+        expect(await fewest(page)).toBe(1);
+        return;
+      }
+      // The proof comes with the next run, and the run list still says "waits".
+      await setSrv(page, { settled: [ASK], runId: "run-2" });
+      await expect(openCard(page)).toHaveCount(0, { timeout: 25_000 });
+      await watchCount(page, '[data-elicitation-card="open"]');
+      await page.waitForTimeout(12_000);
+      expect(await most(page)).toBe(0);
+    });
+  }
+});
+
+// Review of PR 4282: the cards of PR 4257, and two cards that wait at once.
+test.describe("the order holds for every card of a Studio build", () => {
+  test.describe.configure({ timeout: 180_000 });
+
+  for (const [name, plan, button] of [
+    ["the short plan card", FIRST_PLAN, "Build it"],
+    ["the publish card", PUBLISH, "Publish"],
+  ] as const) {
+    test(`${name} stands below the answered questions, and typed words never approve it`, async ({ page, context }) => {
+      await install(page, { steps: withPlan(plan) });
+      await startTurn(page);
+      await answerThree(page);
+      await inOrder(page);
+      const press = approvals(page).getByRole("button", { name: button, exact: true });
+      await expect(press).toBeVisible();
+
+      await page.getByRole("textbox", { name: /^Message / }).fill("yes, go on");
+      await page.locator('[data-chat-primary="send"]').click();
+      await expect.poll(async () => (await sends(page)).length).toBe(2);
+      // The words went as a message. Nothing approved the card.
+      expect((await responds(page)).map((r) => r.request_id)).toEqual([ASK]);
+      await expect(press).toBeVisible();
+
+      const second = await context.newPage();
+      await install(second, { steps: withPlan(plan) });
+      await second.goto("/chat");
+      await setSrv(second, { state: "needs_input", asks: [askRow(PLAN, "run")] });
+      await inOrder(second);
+
+      await press.click();
+      await expect.poll(async () => (await responds(page)).at(-1)).toMatchObject({ request_id: PLAN, answer: "APPROVE" });
+    });
+  }
+
+  for (const first of ["approval", "question"] as const) {
+    test(`an approval and a question wait at once, the ${first} came first: it stands above, in a second tab too`, async ({ page, context }) => {
+      const rightOrder = async (p: Page) => {
+        await expect(openCard(p)).toHaveCount(1, { timeout: 25_000 });
+        await expect(approvals(p)).toHaveCount(1, { timeout: 25_000 });
+        await expect.poll(async () => {
+          const [a, q] = [await top(approvals(p)), await top(openCard(p))];
+          return first === "approval" ? a < q : q < a;
+        }).toBe(true);
+        // The approval that came first is inside the step trail. The question stands outside it.
+        expect(await p.locator("[data-trail-waiting] [data-confirmation-card]").count()).toBe(first === "approval" ? 1 : 0);
+        expect(await p.locator('[data-trail-coding] [data-elicitation-card="open"]').count()).toBe(0);
+      };
+      await install(page, { steps: bothWait(first) });
+      await startTurn(page);
+      await rightOrder(page);
+      await setSrv(page, { state: "needs_input", asks: [askRow(PLAN, "run")] });
+      const second = await context.newPage();
+      await install(second, { steps: bothWait(first) });
+      await second.goto("/chat");
+      await rightOrder(second);
+      await page.reload();
+      await rightOrder(page);
     });
   }
 });

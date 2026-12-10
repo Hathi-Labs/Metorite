@@ -94,6 +94,10 @@ async function install(page: Page, card: Card, old: Old = {}) {
       }
       if (url.includes("/api/chat/active-sessions")) return json([]);
       if (url.includes("/api/chat/pending-asks")) {
+        // The proof that a card waits no more: its row reads answered.
+        if (new URL(url, location.href).searchParams.get("ids")) {
+          return json(old.stillWaits ? [] : [{ requestId: card.rid, state: "settled" }]);
+        }
         return json(old.stillWaits ? [{
           requestId: card.rid, kind: "elicitation", event: "elicitation_requested",
           payload: { request_id: card.rid, questions: card.questions }, askedAt: null, answerBy: "new_run",
@@ -379,16 +383,19 @@ test.describe("words typed while a question card waits never sit unread", () => 
       }
     });
 
-    test("a number key in the empty box picks the option, and the focus stays in the box", async ({ page }) => {
+    // Review of PR 4282, P1-4: a digit picked an option and sent it at once,
+    // so a member who began to type "2 weeks" answered with option 2.
+    test("a digit in the message box is text: it picks nothing and sends nothing", async ({ page }) => {
       await install(page, ROOM);
       const box = await startTurn(page);
       await expect(page.locator('[data-elicitation-card="open"]')).toContainText("Which room", { timeout: 15_000 });
       await box.focus();
-      await page.keyboard.press("2");
+      await page.keyboard.type("2 weeks");
+      await expect(box).toHaveValue("2 weeks");
+      expect(await respondBodies(page)).toEqual([]);
+      await page.keyboard.press("Enter");
       await expect.poll(async () => (await respondBodies(page)).length).toBe(1);
-      expect((await respondBodies(page))[0]).toMatchObject({ answer: "Green" });
-      await expect(box).toBeFocused();
-      await expect(box).toHaveValue("");
+      expect((await respondBodies(page))[0]).toMatchObject({ answer: "2 weeks", was_freeform: true });
     });
 
     test("Something else opens one line in the card, and Enter sends it", async ({ page }) => {

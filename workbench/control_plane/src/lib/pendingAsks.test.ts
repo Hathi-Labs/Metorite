@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { cardsToRestore, cardsToSettle, fetchPendingAsksOrNull as fetchPendingAsks, type PendingAsk } from "./pendingAsks";
+import { cardsToRestore, cardsToSettle, fetchPendingAsksOrNull as fetchPendingAsks, fetchSettledAsks, type PendingAsk } from "./pendingAsks";
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 
@@ -94,6 +94,57 @@ describe("the read", () => {
   it("a body that is no list keeps every shown card", async () => {
     const f = vi.fn(async () => new Response('{"error":"x"}', { status: 200 }));
     expect(await settled(f)).toEqual([]);
+  });
+});
+
+// Review of PR 4282, P1-2: "not on the list" read as "answered", so a live
+// approval card could go while the server still waited on it.
+describe("the proof that a card waits no more (ASK-1b)", () => {
+  const A = "a".repeat(32);
+  const B = "b".repeat(32);
+  const settled = (body: unknown, status = 200) =>
+    fetchSettledAsks("t 1", [A, B], vi.fn(async () =>
+      new Response(typeof body === "string" ? body : JSON.stringify(body), { status })) as unknown as typeof fetch);
+
+  it("asks about the ids, and takes only the ones that the server proves", async () => {
+    const f = vi.fn(async () => new Response(JSON.stringify([
+      ask({ requestId: "c".repeat(32) }), { requestId: A, state: "settled" },
+    ]), { status: 200 }));
+    expect(await fetchSettledAsks("t 1", [A, B], f as unknown as typeof fetch)).toEqual([A]);
+    expect(f).toHaveBeenCalledWith(`/api/chat/pending-asks?threadId=t%201&ids=${A}%2C${B}`, { cache: "no-store" });
+  });
+
+  // Mutation: settle an id that no list names, and this fails.
+  it("an id that no list names proves nothing: the insert of its row failed, or comes late", async () => {
+    expect(await settled([])).toEqual([]);
+    expect(await settled([ask({ requestId: B })])).toEqual([]);
+    expect(await settled([{ requestId: A, state: "open" }, { requestId: B }])).toEqual([]);
+  });
+
+  it("a proof about a card that the chat does not show settles nothing", async () => {
+    expect(await settled([{ requestId: "d".repeat(32), state: "settled" }])).toEqual([]);
+  });
+
+  it.each([500, 503, 403, 404])("a %i settles nothing", async (status) => {
+    expect(await settled([{ requestId: A, state: "settled" }], status)).toEqual([]);
+  });
+
+  it("a thrown fetch, and a body that is no list, settle nothing", async () => {
+    const thrown = vi.fn(async () => { throw new Error("offline"); });
+    expect(await fetchSettledAsks("t", [A], thrown as unknown as typeof fetch)).toEqual([]);
+    expect(await settled('{"error":"x"}')).toEqual([]);
+  });
+
+  it("no id sends no request", async () => {
+    const f = vi.fn();
+    expect(await fetchSettledAsks("t", [], f as unknown as typeof fetch)).toEqual([]);
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  // The old read never takes a proof row for a card that waits.
+  it("a proof row is no card that waits", async () => {
+    const f = vi.fn(async () => new Response(JSON.stringify([{ requestId: A, state: "settled" }]), { status: 200 }));
+    expect(await fetchPendingAsks("t", f as unknown as typeof fetch)).toEqual([]);
   });
 });
 

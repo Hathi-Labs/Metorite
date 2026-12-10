@@ -153,12 +153,21 @@ export function questionResolvedFold(answer: unknown): "answered" | "declined" |
   return null;
 }
 
-/** The card answers that typed text makes, in the shape the card submits. */
+/**
+ * The card answers that typed text makes, in the shape the card submits. The
+ * text answers beside what the member already put on the card (`picks`): the
+ * ticks of a question with several choices, and the words of its own text
+ * line. A pick of a question with one choice gives way to the text.
+ */
 export function typedAnswers(
   target: Exclude<TypedAnswerTarget, null>,
   text: string,
   questions: readonly ElicitationQuestion[] = [],
+  picks?: ElicitationAnswers | null,
 ): ElicitationAnswers {
   const header = target === "userInput" ? ASK_USER_HEADER : (questions[0]?.header ?? ASK_USER_HEADER);
-  return { [header]: { freeform: text.trim() } };
+  const made = target === "elicitation" ? picks?.[header] : undefined;
+  const ticks = questions[0]?.multiSelect ? made?.selected ?? [] : [];
+  const freeform = [made?.freeform?.trim(), text.trim()].filter(Boolean).join("\n");
+  return { [header]: { ...(ticks.length ? { selected: [...ticks] } : {}), freeform } };
 }

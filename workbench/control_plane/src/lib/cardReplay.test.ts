@@ -20,7 +20,7 @@ import {
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
-  CARD_ANSWERED, QUESTION_MOVED, knownCardIds, missingWaitingCards, planCardRedraw, questionsToSettle,
+  CARD_ANSWERED, QUESTION_MOVED, knownCardIds, missingWaitingCards, planCardRedraw,
   statusWaitsWithNoCard, type CardLogEntry,
 } from "./cardReplay";
 import { cardsToRestore, cardsToSettle, type PendingAsk } from "./pendingAsks";
@@ -170,7 +170,7 @@ describe("a waiting status with no card draws the card (task 5535 item 7)", () =
   it("AgentChat draws them when the status waits and no card waits", () => {
     const chat = readFileSync(fileURLToPath(new URL("../components/AgentChat.tsx", import.meta.url)), "utf8");
     expect(chat).toContain("const noCardShows = statusWaitsWithNoCard(run.phase, cardWaits);");
-    expect(chat).toContain("for (const c of missingWaitingCards(log, known)) {");
+    expect(chat).toContain("for (const c of missingWaitingCards(log, new Set([...known, ...settledRef.current]))) {");
     expect(chat).toContain("cardsToRestore(asks ?? [], known, true)");
   });
 });
@@ -207,23 +207,12 @@ describe("a question that the run moved past (ASK-1b, owner report 2026-12-10)",
     clearCardLog(t);
   });
 
-  it("settles each moved question that the server's real list does not hold", () => {
-    const live = (id: string) => ({ requestId: id });
-    // A card answered before ASK-1: its row reads answered, so it is off the list.
-    expect(questionsToSettle(["ce0af8"], [])).toEqual(["ce0af8"]);
-    // A parked card is on the list: it stays open.
-    expect(questionsToSettle(["ce0af8"], [live("ce0af8")])).toEqual([]);
-    expect(questionsToSettle(["a", "b"], [live("b")])).toEqual(["a"]);
-    // A failed read settles nothing.
-    expect(questionsToSettle(["ce0af8"], null)).toEqual([]);
-  });
-
   it("the stream loops send the signal, and AgentChat folds through the one fold", () => {
     const hook = readFileSync(fileURLToPath(new URL("../hooks/useAgentChat.ts", import.meta.url)), "utf8");
     expect(hook.match(/name: QUESTION_MOVED, value: \{ request_ids: moved \}/g)?.length).toBe(2);
     const chat = readFileSync(fileURLToPath(new URL("../components/AgentChat.tsx", import.meta.url)), "utf8");
     expect(chat).toContain("name === QUESTION_MOVED");
-    expect(chat).toContain("questionsToSettle(moved, asks)");
+    expect(chat).toContain("fetchSettledAsks(threadId, moved)");
     // One fold for both events, and it keeps the card's place (task 5535).
     expect(chat.match(/foldQuestion\(/g)?.length).toBe(2);
     expect(chat).toContain("const foldQuestion = (");
@@ -264,15 +253,16 @@ describe("an approval card that was answered never comes back as waiting (ASK-1b
     expect(hook().match(/name: APPROVAL_MOVED/g)?.length).toBe(1);
   });
 
-  it("the one way out asks the server's list, and it sends no answer (typed words never approve)", () => {
+  it("the one way out asks the server for proof, and it sends no answer (typed words never approve)", () => {
     const src = chat();
     const body = src.slice(src.indexOf("const settleCards = "), src.indexOf("// Subscribe to agent events"));
-    expect(body).toContain("fetchPendingAsksOrNull(threadId)");
-    expect(body).toContain("questionsToSettle(ids, asks)");
-    expect(body).toContain('dispatchConfirmation({ type: "resolved", requestId: id })');
+    expect(body).toContain("fetchSettledAsks(threadId, ids)");
+    // Never by absence from the list, and never remembered as resolved.
+    expect(body).not.toContain("fetchPendingAsksOrNull");
+    expect(body).toContain('dispatchConfirmation({ type: "settled", requestId: id })');
+    expect(body).not.toContain('"resolved"');
     expect(body).not.toMatch(/postRespondInput|submitText|answerConfirmation|APPROVE/);
-    // A room can show the card of another member, so nothing settles there.
-    expect(src).toContain("if (!shownCards || !listKeptRef.current || isRoom) return;");
-    expect(src).toContain('if (name === APPROVAL_MOVED && value && typeof value === "object" && threadId && !isRoom) {');
+    // A card that the server proved never draws again from the log, so it never flickers.
+    expect(src).toContain("new Set([...known, ...settledRef.current])");
   });
 });

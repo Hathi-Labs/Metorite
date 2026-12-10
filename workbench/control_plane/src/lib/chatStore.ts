@@ -337,7 +337,7 @@ export function noteCardAnswered(
  *  question asked before it is answered: it never redraws as waiting.
  *  Returns the request ids of the questions that this event moved past for
  *  the first time (ASK-1b: the chat then asks the server whether each still
- *  waits, `questionsToSettle` in `lib/cardReplay.ts`). An approval card is
+ *  waits, `fetchSettledAsks` in `lib/pendingAsks.ts`). An approval card is
  *  never in this list: `approvalsMoved` below. */
 export function noteRunMoved(threadId: string, type: string): string[] {
   if (!MOVE_EVENTS.has(type)) return [];

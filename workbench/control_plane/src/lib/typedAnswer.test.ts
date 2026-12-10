@@ -45,6 +45,27 @@ describe("typedAnswerTarget", () => {
   });
 });
 
+describe("typedAnswers beside what is on the card (review of PR 4282, P1-3)", () => {
+  const several = [{ header: "Topics", question: "Which?", multiSelect: true, options: [{ label: "Prices" }, { label: "Dates" }] }];
+  const onePick = [{ header: "Room", question: "Which?", options: [{ label: "Blue" }] }];
+
+  it("the ticks of a question with several choices go with the words", () => {
+    const got = typedAnswers("elicitation", "and hours", several, { Topics: { selected: ["Prices"] } });
+    expect(got).toEqual({ Topics: { selected: ["Prices"], freeform: "and hours" } });
+    expect(blockingAnswer(several, got).answer).toBe("[Topics]\nSelected: Prices\nAnswer: and hours");
+  });
+
+  it("the words of the card's own line go too", () => {
+    expect(typedAnswers("elicitation", "by Friday", onePick, { Room: { selected: [], freeform: "the big hall" } }))
+      .toEqual({ Room: { freeform: "the big hall\nby Friday" } });
+  });
+
+  it("a pick of a question with one choice gives way to the words", () => {
+    expect(typedAnswers("elicitation", "the big hall", onePick, { Room: { selected: ["Blue"] } }))
+      .toEqual({ Room: { freeform: "the big hall" } });
+  });
+});
+
 describe("typedAnswers", () => {
   it("makes the same wire answer as the card's own typed text", () => {
     expect(userInputAnswer(typedAnswers("userInput", " Veena is the name "))).toEqual({
@@ -142,6 +163,10 @@ describe("answeringCaption (ASK-2, task 5888)", () => {
     // Typing hands the row to the steer caption ("Answers the question above").
     expect(chat).toContain(": answering && !input.trim() ? (");
     expect(chat.match(/tapToAnswer\n/g)?.length).toBe(2);
-    expect(chat).toContain("cardPickRef.current?.(Number(e.key))");
+    // Review of PR 4282, P1-4: a digit in the message box is text. It picked an
+    // option at once, so a member who began to type "2 weeks" sent option 2.
+    expect(chat).not.toMatch(/\[1-9\]|cardPickRef|Number\(e\.key\)/);
+    // The words go with the ticks of the card (P1-3).
+    expect(chat).toContain('typedAnswers("elicitation", text, elicitation?.questions, cardPicksNow())');
   });
 });

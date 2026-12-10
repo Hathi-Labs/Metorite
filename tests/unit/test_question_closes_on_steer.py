@@ -432,18 +432,58 @@ def test_the_parked_close_goes_onto_the_stream(monkeypatch):
         return "1-0"
 
     monkeypatch.setattr(stream_relay, "push_event", _push)
+    closes = _closes(monkeypatch, route, ["a" * 32])
 
     async def gen():
+        assert closes == []  # nothing closes before the run starts
         yield "data: RUN_STARTED"
         assert len(pushed) == 1  # pushed after the run start, before the next
         yield "data: TEXT"
 
     async def run():
-        return [e async for e in route._after_first_event(gen(), ["a" * 32], THREAD, "org-1")]
+        return [e async for e in route._after_first_event(gen(), "jane@x.test", THREAD, "org-1")]
 
     assert asyncio.run(run()) == ["data: RUN_STARTED", "data: TEXT"]
+    assert closes == [("org-1", THREAD, "jane@x.test")]
     assert pushed == [(THREAD, at.question_resolved_event("a" * 32, at.QUESTION_CLOSED_BY_MESSAGE),
                        "org-1")]
+
+
+def _closes(monkeypatch, route, closed: list[str]) -> list[tuple]:
+    """Stand in for the close of the parked rows. It records each call."""
+    calls: list[tuple] = []
+
+    async def _close(organization_id, thread_id, actor):
+        calls.append((organization_id, thread_id, actor))
+        return closed
+
+    monkeypatch.setattr(route, "_close_parked_questions", _close)
+    return calls
+
+
+def test_a_refused_start_closes_no_question(monkeypatch):
+    """Review of PR 4282, P3. ``start_detached`` can refuse the run as its last
+    step (another run took the thread). The generator then never runs, so the
+    member's parked card stays open.
+
+    Mutation caught: the close goes back before the start of the run."""
+    import inspect
+
+    from gateway.routes import agent as route
+
+    closes = _closes(monkeypatch, route, ["a" * 32])
+
+    async def gen():
+        yield "data: RUN_STARTED"
+
+    async def run():
+        agen = route._after_first_event(gen(), "jane@x.test", THREAD, "org-1")
+        await agen.aclose()  # the refusal: the run never started
+
+    asyncio.run(run())
+    assert closes == []
+    # The one caller is the wrapper, which closes after the first event.
+    assert inspect.getsource(route).count("await _close_parked_questions(") == 1
 
 
 def test_the_client_stop_words_equal_the_server_stop_words():

@@ -584,14 +584,19 @@ async def _close_parked_questions(
         return []
 
 
-async def _after_first_event(agen: Any, closed: list[str], thread_id: str,
+async def _after_first_event(agen: Any, actor: str, thread_id: str,
                              organization_id: str | None) -> Any:
-    """Pass the run's events through, and after the first one (the run start,
-    which resets the thread's stream) push one ``question_resolved`` for each
-    card in *closed* onto the run's stream with ``stream_relay.push_event``.
-    Each tab and a replay then close the card (ASK-1). The events go to the
-    stream itself, because the detached drain does not tee the lines that
-    this generator yields. A failed push never stops the run."""
+    """Pass the run's events through. After the first one (the run start,
+    which resets the thread's stream), close the parked question cards of
+    *actor* (:func:`_close_parked_questions`), and push one
+    ``question_resolved`` for each of them onto the run's stream with
+    ``stream_relay.push_event``. Each tab and a replay then close the card
+    (ASK-1). The events go to the stream itself, because the detached drain
+    does not tee the lines that this generator yields. A failed push never
+    stops the run.
+
+    The close is HERE, and not before the start, so a start that is refused
+    (another run took the thread) leaves each card open."""
     from acb_skills.ask_tools import (  # noqa: PLC0415
         QUESTION_CLOSED_BY_MESSAGE,
         question_resolved_event,
@@ -604,7 +609,8 @@ async def _after_first_event(agen: Any, closed: list[str], thread_id: str,
             yield evt
             if first:
                 first = False
-                for rid in closed:
+                for rid in await _close_parked_questions(
+                        organization_id, thread_id, actor):
                     try:
                         await push_event(
                             thread_id,
@@ -4298,12 +4304,9 @@ async def run_agent_stream_endpoint(
     if (_decision.route.name == "ENGAGE" and thread_id and _card_answer is None
             and not _resume and not _followup and _resume_launch is None
             and _sent_words.strip()):
-        _closed_asks = await _close_parked_questions(
-            _organization_id, thread_id, _actor)
-        if _closed_asks:
-            agent_gen = _after_first_event(
-                agent_gen, _closed_asks, thread_id,
-                str(_organization_id) if _organization_id else None)
+        agent_gen = _after_first_event(
+            agent_gen, _actor, thread_id,
+            str(_organization_id) if _organization_id else None)
 
     # The roster this run's authority intersection is folded over, recorded so a
     # mid-run steer can be checked against the floor the turn is actually
