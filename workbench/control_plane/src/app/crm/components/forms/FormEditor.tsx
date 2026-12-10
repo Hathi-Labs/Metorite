@@ -121,6 +121,7 @@ export default function FormEditor({
   onRotate,
   onApproveMail,
   onBack,
+  onSeen,
   contactRefused = false,
   startOn = "settings",
 }: {
@@ -140,6 +141,8 @@ export default function FormEditor({
   /** Approve the saved thank-you mail (S13d). It answers the form after it. */
   onApproveMail?: (version: number) => Promise<Form>;
   onBack: () => void;
+  /** The Share tab read which websites loaded the form (UX-5). */
+  onSeen?: (id: string, seen: NonNullable<Form["seen_on"]>) => void;
   /** A publish from the list got 422 `privacy_contact_required`. Open at the field. */
   contactRefused?: boolean;
   /** The side of a narrow pane that the editor opens on. It is read once, so it never moves under a member who types. */
@@ -720,7 +723,17 @@ export default function FormEditor({
       {tab === "embed" && saved ? (
         <div className="@container min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-3xl">
-            <EmbedTab form={saved} dirty={dirty} onRotate={() => act(onRotate)} lists={lists} />
+            <EmbedTab
+              form={saved}
+              dirty={dirty}
+              onRotate={() => act(onRotate)}
+              lists={lists}
+              // Only what the server saw changes. The model and the version stay (UX-5).
+              onSeen={(seen_on) => {
+                setSaved((f) => (f ? { ...f, seen_on } : f));
+                onSeen?.(saved.id, seen_on);
+              }}
+            />
           </div>
         </div>
       ) : tab === "results" && saved ? (
