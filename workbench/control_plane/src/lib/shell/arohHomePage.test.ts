@@ -140,7 +140,7 @@ describe("/ in an Aroh build", () => {
     access.is_admin = false;
     const html = await renderHome("aroh");
     expect(html).toContain('data-testid="needs-you"');
-    expect(html).not.toContain('data-app-card="/approvals"');
+    expect(html).not.toContain("Nothing is enabled");
     // The agent card stays: a Projects agent run is the member's too. It has no link to Chat.
     expect(html).toContain('data-testid="aroh-agents"');
     expect(html).not.toContain("Open Chat");
@@ -279,7 +279,21 @@ describe("the seams of the Aroh Home", () => {
     expect(attrs).toEqual(["[data-activity-row", "[data-home-card", "[data-needs-list", "[data-solo"]);
   });
 
+  it("does not tell a member with only an Admin app that nothing is enabled", async () => {
+    access.features = ["approvals"];
+    access.is_admin = false;
+    const html = await renderHome("aroh");
+    expect(html).not.toContain("Nothing is enabled");
+    // Home holds no Admin card. The sidebar is the door to Approvals.
+    expect(html).not.toContain('data-app-card="/approvals"');
+    expect(html).toContain('data-testid="aroh-agents"');
+  });
+
   it("gives the three work cards the card surface, not the raised one, so all cards are one tone", () => {
+    // The section is unlayered: every brace before it is closed, so it stands in
+    // no `@layer` and no at-rule. A layered rule would lose to `glass-raised`.
+    const before = css.slice(0, start).replace(/\/\*[\s\S]*?\*\//g, "").replace(/"[^"\n]*"|'[^'\n]*'/g, "");
+    expect(before.split("{").length).toBe(before.split("}").length);
     const rules = section.replace(/\/\*[\s\S]*?\*\//g, "");
     expect(rules).toMatch(/\.ah-home \{[^}]*--ah-surface: var\(--card\);/);
     expect(rules).toMatch(/\.ah-home \[data-home-card\] \{\s*--card: var\(--ah-surface\);\s*\}/);

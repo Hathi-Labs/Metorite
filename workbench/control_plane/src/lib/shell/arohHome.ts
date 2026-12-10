@@ -64,10 +64,14 @@ export function launcherNote(pane: Pick<NavPane, "note" | "blurb">): string {
 }
 
 /**
- * True when the launcher holds no app that a grant opens. A pane with no
+ * True when the member holds no app that a grant opens. A pane with no
  * `feature` (My Profile) is open to every member, so a member with no grant
  * at all still has a launcher. Home then explains itself in the place of
  * "Needs you", and does not draw a work section that can only be empty.
+ *
+ * Give it the sidebar's list (`visibleSections`), with Admin. A grant that
+ * opens only an Admin app, such as Approvals, is still a grant, and Home
+ * must not tell that member that nothing is enabled.
  */
 export function holdsNoApp(sections: readonly NavSection[]): boolean {
   return sections.every((section) => section.items.every((pane) => !pane.feature));

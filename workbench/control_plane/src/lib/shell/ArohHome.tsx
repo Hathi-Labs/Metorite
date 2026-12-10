@@ -75,15 +75,20 @@ export default function ArohHome() {
   const cards = cardsFor(loading ? [] : access.features, access.is_admin);
   const needs = useNeedsYou(!loading && cards.needs, seesApprovals(access.features, access.is_admin));
   const today = useTodayItems(!loading && cards.today, now);
-  const sections = launcherSections(visibleSections(loading ? null : access.features, access.is_admin));
+  const visible = visibleSections(loading ? null : access.features, access.is_admin);
+  const sections = launcherSections(visible);
   // A member with no grant at all gets one card that explains itself, in the
   // place of "Needs you". The launcher still shows what every member holds.
-  const none = !loading && !cards.needs && !cards.today && holdsNoApp(sections);
+  // The test reads the sidebar's own list, Admin too: a grant that opens only
+  // an Admin app is still a grant.
+  const none = !loading && !cards.needs && !cards.today && holdsNoApp(visible);
+  // The name is not known yet: the session loads, or the chosen name does.
+  const namePending = status === "loading" || (!name && profileOn && address.loading);
 
   return (
     <div className="ah-home" data-testid="aroh-home">
       <div className="ah-page aroh-page-in">
-        <ArohBanner name={name} pending={status === "loading"} />
+        <ArohBanner name={name} pending={namePending} />
 
         {loading ? (
           <div className="ah-section" aria-hidden>
@@ -150,8 +155,9 @@ export default function ArohHome() {
  * the text never sits on their strong part.
  *
  * `pending` is true while the session loads, on the server and at the first
- * client render. The banner then keeps the line of the name, empty, so it
- * does not grow and push the page down when the name arrives.
+ * client render, and while the chosen name loads for a member with no session
+ * name. The banner then keeps the line of the name, empty, so it does not
+ * grow and push the page down when the name arrives.
  */
 function ArohBanner({ name, pending }: { name: string | null; pending: boolean }) {
   const named = Boolean(name) || pending;

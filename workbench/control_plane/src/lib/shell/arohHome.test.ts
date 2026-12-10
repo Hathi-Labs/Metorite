@@ -91,8 +91,16 @@ describe("holdsNoApp", () => {
 
   it("is false as soon as one grant opens one app", () => {
     for (const feature of ["email", "projects", "chat"]) {
-      expect(holdsNoApp(launcherSections(visibleSections([feature], false))), feature).toBe(false);
+      expect(holdsNoApp(visibleSections([feature], false)), feature).toBe(false);
     }
-    expect(holdsNoApp(launcherSections(visibleSections(EVERY_FEATURE, true)))).toBe(false);
+    expect(holdsNoApp(visibleSections(EVERY_FEATURE, true))).toBe(false);
+  });
+
+  it("counts a grant that opens only an Admin app: the caller gives the sidebar's list", () => {
+    const visible = visibleSections(["approvals"], false);
+    // The sidebar shows Approvals to this member, and the launcher does not.
+    expect(visible.flatMap((s) => s.items.map((p) => p.href))).toContain("/approvals");
+    expect(launcherSections(visible).flatMap((s) => s.items.map((p) => p.href))).not.toContain("/approvals");
+    expect(holdsNoApp(visible)).toBe(false);
   });
 });
