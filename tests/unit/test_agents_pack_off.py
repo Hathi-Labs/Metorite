@@ -22,6 +22,7 @@ change them. This file holds the rest.
   ``test_the_projects_agent_holds_none_of_the_tools_while_the_flag_is_off``.
 * N5. ``hidden_packs``: a fault reads as on.
   ``test_a_fault_in_the_flag_hides_the_pack``.
+* N1 also turns ``test_the_request_of_a_turn_is_mains_while_the_flag_is_off`` red.
 """
 
 from __future__ import annotations
@@ -41,7 +42,9 @@ from acb_common.db import bind_tenant, release_tenant
 from acb_skills import skill_families as sf
 from acb_skills import tool_packs as tp
 
+from tests.unit import test_specialists_retired as rsa
 from tests.unit import test_studio_split_matrix as matrix
+from tests.unit._egress_mark_store import install_memory_mark_store
 from tests.unit._projects_agent_fakes import AGENT_DIR
 from tests.unit.test_pack_requests import REQUESTS
 
@@ -71,9 +74,13 @@ def _on(monkeypatch: pytest.MonkeyPatch, value: str = ORG) -> None:
 
 
 def _drop_the_pack(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The code of main: no such pack and no such family."""
-    monkeypatch.delitem(tp.PACKS, tp.AGENTS_PACK)
-    monkeypatch.delitem(sf.SKILL_FAMILIES, tp.AGENTS_PACK)
+    """The code of main: no such pack and no such family. Each register is a copy,
+    because an entry that comes back into a dict goes to its end, and the order of
+    the packs is the order of the cap."""
+    families = {s: f for s, f in sf.SKILL_FAMILIES.items() if s != tp.AGENTS_PACK}
+    monkeypatch.setattr(tp, "PACKS", {s: p for s, p in tp.PACKS.items() if s != tp.AGENTS_PACK})
+    monkeypatch.setattr(sf, "SKILL_FAMILIES", families)
+    monkeypatch.setattr(tp, "SKILL_FAMILIES", families)
 
 
 def _turn(words: str) -> tp.PackTurn:
@@ -185,6 +192,64 @@ def test_a_fault_in_the_flag_hides_the_pack(monkeypatch, org) -> None:
     _on(monkeypatch, "*")
     monkeypatch.setattr(flag, "agent_chat_start_on", broken)
     assert tp.hidden_packs(org) == {tp.AGENTS_PACK}
+
+
+# ── The request of a real apply ─────────────────────────────────────────────
+
+
+@pytest.fixture
+def store(monkeypatch: pytest.MonkeyPatch) -> Any:
+    return install_memory_mark_store(monkeypatch)
+
+
+async def _request(monkeypatch: pytest.MonkeyPatch, words: str) -> dict[str, Any]:
+    """What one turn of the main assistant holds after the real apply of its packs:
+    each tool with its description, the system text, and the record of the run."""
+    from orchestrator import _tool_injection as ti
+
+    for owner in ("email-assistant", PA):
+        names = [n for slug in sf.pack_slugs() if sf.SKILL_FAMILIES[slug]["owner"] == owner
+                 for n in sf.SKILL_FAMILIES[slug]["tools"]]
+        monkeypatch.setitem(
+            ti._PACK_OWNER_MODULES, owner,
+            SimpleNamespace(_agent_tools=lambda n=tuple(names): [rsa._probe(x) for x in n]))
+    agents = rsa._agents()
+    applied = await rsa._apply(agents, words, allowed=tp.packs_on(rsa.ORG))
+    assert applied is not None
+    record = applied.record
+    held = [getattr(p, "loader", None) or getattr(p, "finder", None)
+            for p in getattr(agents[0], "context_providers", None) or []]
+    extra = [(h.tool.name, h.tool.description) for h in held if h is not None]
+    return {
+        "tools": [(ti._tool_name(t), getattr(t, "description", "") or t.__doc__)
+                  for t in agents[0].default_options["tools"]],
+        "system": agents[0].default_options["instructions"],
+        "offers": extra,
+        "packs": record.slugs, "refusals": dict(record.refusals),
+        "replaced": record.replaced, "via": record.via_loader,
+        "named": set(record.named) - {tp.AGENTS_PACK},
+    }
+
+
+@pytest.mark.parametrize("search", ["", "*"])
+@pytest.mark.parametrize("words", [
+    "start a coding agent on the extruder task", "stop the agent and wait for his reply",
+    "show my tasks"])
+async def test_the_request_of_a_turn_is_mains_while_the_flag_is_off(
+        store, monkeypatch, words, search) -> None:
+    """The whole seam: ``_apply_tool_packs`` with the real main assistant, with the
+    tool search off and on. The words name a coding agent, and the request is the
+    one of the code with no such pack. With the flag on, it is another one."""
+    monkeypatch.setattr(get_settings(), "tool_search_orgs", search)
+    mine = await _request(monkeypatch, words)
+    assert tp.LOAD_TOOL in dict(mine["offers"]), "non-vacuity: the text that lists the packs"
+    with monkeypatch.context() as mp:
+        _drop_the_pack(mp)
+        assert mine == await _request(mp, words)
+    if "coding agent" in words:
+        _on(monkeypatch, "*")
+        on = await _request(monkeypatch, words)
+        assert tp.AGENTS_PACK in on["packs"] and "start_agent" in dict(on["tools"])
 
 
 # ── The flag on ─────────────────────────────────────────────────────────────

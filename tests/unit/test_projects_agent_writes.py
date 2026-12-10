@@ -566,6 +566,8 @@ def _ea18d_answers(call: dict) -> Any:
     return None
 
 
+#: FORGE-W4: an open task that no agent holds.
+FREE_TASK_ID = "a7e9fad5-d9cb-469f-a165-70867728950e"
 #: FORGE-W4: one open agent session of the member, on the task UUID.
 SESSION_RUN_ID = "e6f9fad5-d9cb-469f-a165-70867728950e"
 
@@ -573,7 +575,9 @@ SESSION_RUN_ID = "e6f9fad5-d9cb-469f-a165-70867728950e"
 def _forgew4_answers(call: dict) -> Any:
     """FORGE-W4: a task with no agent, the start, one session and its stop."""
     path, method = call["path"], call["method"]
-    if path == f"/projects/tasks/{OTHER}/agent-runs" and method == "GET":
+    if path == f"/projects/tasks/{FREE_TASK_ID}" and method == "GET":
+        return {**OTHER_TASK, "id": FREE_TASK_ID, "archived_at": None}
+    if path == f"/projects/tasks/{FREE_TASK_ID}/agent-runs" and method == "GET":
         return {"rows": []}
     if path.endswith("/agent-runs") and method == "POST":
         return {"run": {"id": SESSION_RUN_ID, "status": "created"}, "created": True}
@@ -1065,7 +1069,7 @@ _WRITES: dict[str, list[dict[str, Any]]] = {
     "answer_agent_question": [{"run_id": ASK_RUN_ID, "answer": "Use the staging box"}],
     # FORGE-W4: a start on a task, a start that makes the task, and a stop.
     "start_agent": [
-        {"instruction": "Find the cause", "task": OTHER},
+        {"instruction": "Find the cause", "task": FREE_TASK_ID},
         {"instruction": "Build it", "new_task_title": "Fix the extruder", "project": UUID},
     ],
     "stop_agent": [{"run_id": SESSION_RUN_ID}],

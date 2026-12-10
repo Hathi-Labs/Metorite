@@ -715,7 +715,8 @@ def _all_tools() -> list[tuple[str, str]]:
 
 def _chosen(words: str) -> tuple[str, ...]:
     turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (), words, True, surface="")
-    return tp.choose(turn, allowed=EVERY, base_tools=BASE).slugs
+    # FORGE-W4: with the pack that AGENT_CHAT_START_ORGS hides, as an org on it has.
+    return tp.choose(turn, allowed=EVERY | {tp.AGENTS_PACK}, base_tools=BASE).slugs
 
 
 def holders(tool: str) -> set[str]:

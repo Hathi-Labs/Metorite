@@ -61,6 +61,7 @@ pytest.importorskip("sqlalchemy")
 pytest.importorskip("skill_projects", reason="skill-projects not installed")
 
 from acb_common import get_settings
+from skill_projects.agent_starts import SENT_FIRST
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
@@ -69,8 +70,6 @@ from tests.unit import test_mcp_edge_writes as w
 from tests.unit._projects_agent_fakes import approve, deny
 
 pytestmark = w._DB_GATE
-
-from skill_projects.agent_starts import SENT_FIRST
 
 MEMBER = w.MEMBER
 _APP_ROLE = "acb_app_forgew4"

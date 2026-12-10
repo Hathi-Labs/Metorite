@@ -391,7 +391,7 @@ _BASE: dict[str, dict[str, Any]] = {
     # WS-55 EA-18d: the member answers an agent question (the fake holds one open run).
     "answer_agent_question": {"run_id": UUID, "answer": "Use the staging box"},
     # FORGE-W4: the member starts an agent on a task that no agent holds.
-    "start_agent": {"instruction": "Find the cause", "task": OTHER},
+    "start_agent": {"instruction": "Find the cause", "task": tw.FREE_TASK_ID},
     "agent_places": {},
     "agent_sessions": {},
     # SW-121c: the member names one admin of the fake org, with an end date.
