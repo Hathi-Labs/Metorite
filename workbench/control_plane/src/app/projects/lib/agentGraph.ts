@@ -344,6 +344,8 @@ export const GRAPH_X = { root: 0, person: 166, orch: 388, session: 626, rail: 12
  * label of a line ("hands off to") fits in it, clear of both cards.
  * AMR-23: the gap after the person is 48 (it was 16), so the lines that leave
  * the person card have room for their own turns, and no line bundles in it.
+ * AMR-27: the gap after a person, a machine and an agent is 64 here and in `TREE_X`.
+ * `GRAPH_X` below is the scoped map of one person, and it keeps its own gaps.
  */
 export const TREE_X_BY_MACHINE = { root: 0, person: 166, machine: 436, orch: 706, session: 1014, sub: 1342, rail: 1694 } as const;
 /** How far the card columns move left when the machine column is gone. */
@@ -1757,7 +1759,8 @@ function routeCards(graph: Graph, u: number): void {
       const ahead = list.filter((l) => l.to === "left" && l.end.x - sx >= (tree ? END_RUN : o)).map((l) => l.end.x - END_RUN);
       const nearest = ahead.length > 0 ? Math.min(...ahead) : sx + 3 * o;
       // AMR-27: the trunk stands 26 right of its card, so the turn of its stem has room to curve.
-      const first = tree ? Math.min(sx + TRUNK_OFF * u, Math.max(nearest, sx + 4)) : sx + TRUNK_OFF * u;
+      // A narrow gap (the scoped map, a row, a ring) keeps the old stand of o/2, and never puts the trunk in a card.
+      const first = tree ? Math.min(sx + TRUNK_OFF * u, Math.max(nearest, sx + 4)) : Math.max(sx + o / 2, Math.min(sx + TRUNK_OFF * u, nearest));
       // Two dispatch trunks never take one lane. A tree trunk shares an x only with a trunk that stands wholly
       // above or below it, so no two trunks run beside each other in one lane.
       const ends = [sy, ...list.map((l) => l.end.y)];

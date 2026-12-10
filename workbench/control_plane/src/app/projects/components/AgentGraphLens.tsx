@@ -1032,7 +1032,7 @@ export function hitLines(graph: Pick<Graph, "edges">): HitLine[] {
 }
 
 /**
- * AMR-26: the tree lines that draw the stub and the trunk of their card: the one
+ * AMR-26: the tree lines that draw the stub and the trunk of their card (AMR-27: a dispatch trunk too, so its stem never doubles): the one
  * whose branch leaves highest and the one whose branch leaves lowest. The colour
  * of a tree line is partly transparent, so ten strokes on one run would draw it
  * near black. Each other line of the trunk draws its branch only.
@@ -1040,7 +1040,7 @@ export function hitLines(graph: Pick<Graph, "edges">): HitLine[] {
 function trunkCarriers(edges: readonly GraphEdge[]): ReadonlySet<string> {
   const ends = new Map<string, [GraphEdge, GraphEdge]>();
   for (const e of edges) {
-    if (e.kind !== "tree" || !e.route?.fan || !e.route.dot) continue;
+    if ((e.kind !== "tree" && e.kind !== "dispatch") || !e.route?.fan || !e.route.dot) continue;
     const [top, low] = ends.get(e.route.fan) ?? [e, e];
     ends.set(e.route.fan, [e.route.dot.y < top.route!.dot!.y ? e : top, e.route.dot.y > low.route!.dot!.y ? e : low]);
   }
@@ -1073,7 +1073,7 @@ export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> 
     const route = edge.route;
     const custom = Boolean(edge.label || edge.loop || route);
     // AMR-26: a tree trunk draws one time. A lit line still draws its whole route, from the card.
-    const branchOnly = edge.kind === "tree" && route?.fan && route.dot && !on && !carriers.has(edge.id);
+    const branchOnly = (edge.kind === "tree" || edge.kind === "dispatch") && route?.fan && route.dot && !on && !carriers.has(edge.id);
     // AMR-27: a branch peels off its trunk with the same curve. A tree line with level ends draws straight.
     const peeled = branchOnly ? branchFromTrunk(route.points, route.dot!, CURVE_R) : null;
     const points = peeled ? peeled.points : route ? (edge.kind === "tree" ? levelEnds(route.points) : route.points) : null;
