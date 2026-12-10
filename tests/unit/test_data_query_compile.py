@@ -351,11 +351,11 @@ def test_6_the_framed_answer_is_capped_and_cleaned() -> None:
     body = {"dataset": _HANDLE, "matched": 20, "rows": rows, "more": False}
     text = data_tools.answer_text(body)
     assert len(text.encode("utf-8")) <= data_tools.MAX_ANSWER_BYTES
-    assert "TOOL DATA" in text and "​" not in text and "y" * 300 not in text
+    assert "TOOL DATA" in text and "​" not in text and "y" * 2100 not in text
     assert "[cut: 5001 characters in all]" in text  # "x" and 5000 "y", the hidden one gone
 
 
-@pytest.mark.parametrize("value", ["y" * 400, "é" * 400, "日" * 400])
+@pytest.mark.parametrize("value", ["y" * 2500, "é" * 2500, "日" * 2500])
 def test_6_one_huge_row_keeps_its_row_with_the_values_cut(value: str) -> None:
     from orchestrator import data_tools
 

@@ -233,6 +233,12 @@ ALLOWED: dict[str, str] = {
         'The stat tiles of a report CARD. The report text the model reads (report_render) prints every section.',
     'packages/acb_skills/acb_skills/code_tools.py::_cap::text[:half]':
         'Text: the head of a long command output. The cut is marked.',
+    'apps/agents/agent-crm/agents.py::get_timeline::text[:_TIMELINE_RESULT_MAX - len(mark)]':
+        'Text: the whole page cut at 56,000 characters, with a mark that says how to read the rest (CTX-2, task 5890).',
+    'apps/skills/skill-projects/skill_projects/reads.py::_whole::text[:RESULT_MAX - len(mark)]':
+        'Text: one task read cut at 56,000 characters, with a mark (CTX-2, task 5890).',
+    "packages/acb_skills/acb_skills/notes_read_tools.py::notes_meeting::body['transcript'][:max(1, len(body['transcript']) * 3 // 4)]":
+        'The page gives up its last segments to fit 56,000 characters, and transcript_page names the offset to go on (CTX-2, task 5890).',
     'packages/acb_skills/acb_skills/history_tools.py::query_history::val[:_CONTENT_CAP]':
         "Text: one message body, cut and marked '...'.",
     'packages/acb_skills/acb_skills/sandbox_tools.py::_long_line::text[:FILE_READ_CHARS]':
@@ -376,7 +382,7 @@ ALLOWED: dict[str, str] = {
 #: Task 4902 (G16c-1) added one: the error lines of studio_check_screen, at most 20
 #: with a last line that counts the rest (101).
 #: IN-10b added one: the names on the disconnect card, with 'and K more.' (102).
-ALLOWED_CEILING = 103  # PERM-1 (task 5527): the skipped-call line
+ALLOWED_CEILING = 106  # CTX-2 (task 5890) added three: 56,000-character cuts with a mark
 
 
 def _stringy(node: ast.AST) -> bool:
@@ -1541,6 +1547,19 @@ def test_query_history_says_the_last_page_and_past_the_end(history: dict[str, An
     # One page that holds everything stays a bare JSON array.
     history["rows"] = [_said(k) for k in range(3)]
     assert json.loads(run(query_history()))[2]["content"] == "message 2"
+
+
+def test_query_history_trims_a_page_to_the_whole_result_bound(history: dict[str, Any]) -> None:
+    """CTX-2 (task 5890): 50 messages of 2,000 characters, one answer, 56,000 or less."""
+    from acb_skills.history_tools import query_history
+
+    history["rows"] = [("user", "x" * 5000, "2026-10-01", "t1", "orchestrator", "T")
+                       for _ in range(60)]
+    out = run(query_history(limit=50))
+    rows, line = _history_rows(out)
+    assert 0 < len(rows) < 50 and len(out) <= 56_000
+    assert all(len(r["content"]) == 2003 for r in rows)
+    assert "More messages exist" in line and f"offset={len(rows)}" in line
 
 
 def _notes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str) -> Any:

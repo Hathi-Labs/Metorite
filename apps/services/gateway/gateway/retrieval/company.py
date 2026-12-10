@@ -208,8 +208,8 @@ TOTAL_BUDGET_S = 4.0
 MIN_CHARS = 2
 MAX_CHARS = 300
 #: Hits for each app.
-DEFAULT_K = 5
-MAX_K = 10
+DEFAULT_K = 10
+MAX_K = 20
 
 #: Seconds the one query embed of a turn may take (KR-ZERO). The task starts
 #: with the route, so the door gets most of the first pass, while each source

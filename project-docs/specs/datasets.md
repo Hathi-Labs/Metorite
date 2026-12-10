@@ -4,6 +4,10 @@
 principle in chat on 2026-12-06: rows never pass through the model. The owner
 questions of §15 stay open, and each one has a default.
 
+**Caps raised (2026-12-10, task 5890, owner).** Models have 1M-token windows now. The spill
+size is 60,000 characters, and one tool result stays at 56,000 characters or less. The rows of
+§11.2 that name these caps hold the new numbers.
+
 Seven slices are built, dark behind `DATASETS_ORGS`. DATA-2a (task 5408, migration 646) is the
 store. DATA-2b (task 5409) is the fetch and the chat tool `data_fetch`.
 DATA-2c (task 5410) is the query and the chat tool `data_query`. DATA-2d
@@ -476,8 +480,8 @@ dataset store adds a compiler for the shape, and no new grammar.
   T1 too. The code disproved the older text, which said that the source
   decides the frame. The gate of `api_read` frames each answer of a live read
   of any template (`_maf_mcp._note_server_answer`), so the dataset keeps that
-  rule. `strip_hidden` cleans each value, a text value is cut at 200
-  characters, and the answer is at most 32 KiB.
+  rule. `strip_hidden` cleans each value, a text value is cut at 2,000
+  characters, and the answer is at most 56,000 bytes (owner 2026-12-10, task 5890).
 
 ---
 
@@ -769,15 +773,15 @@ reason, or name the slice of §17 that removes them.
 | 11 | The older-mail load reads 300 mails, no page token | `em/agents.py:1266` | Platform | DATA-7a: a page token |
 | 12 | Mail sync window 180 days | `ing/import_window.py:73`, `cm/settings.py:1894` | Platform | Stays. The member's window choice is on in production |
 | 13 | Priority list 100, reply-zero 200, no offset | `em/agents.py:2955`, `:2300` | Model | DATA-7a: an offset and totals in SQL |
-| 14 | CRM tools: 50 rows, 8 totals, 20 reads | `sk/crm_tools.py:125`, `:445` | Model | CAPS-4 (task 5431): 500 rows, 50 totals, 200 reads. One answer stays at 24,000 characters, with a CUT line. The CRM totals and its file are server-side |
+| 14 | CRM tools: 50 rows, 8 totals, 20 reads | `sk/crm_tools.py:125`, `:445` | Model | CAPS-4 (task 5431): 500 rows, 50 totals, 200 reads. One answer stays at 56,000 characters, with a CUT line (owner 2026-12-10, task 5890). The CRM totals and its file are server-side |
 | 15 | Spreadsheet: 5,000 inline rows, 10,000 rows of a `crm` or `tasks` source, 200,000 rows of a `stored` source (cut at the bound) | `sk/spreadsheets.py:37`, `gw/xlsx_export.py:53` | Platform | DATA-2e built the source `dataset` (§7). DATA-7b adds the source `mail` |
 | 16 | Report and document tables, 6 columns by 20 rows | `sk/write_artifact.py:1450`, `sk/documents.py`, `sk/whatsapp_render.py:65`, `gw/pdf_render.py:1175` | Model | CAPS-4 (task 5431): a typed table holds 15 columns by 500 rows. A PDF page draws 6 by 20 and says so. Every row goes to an Excel file of the same name. DATA-2g: a table that binds a dataset query, drawn by the server (§7a) |
 | 17 | One answer, 32,000 output tokens | `orch/executor.py:12916` | Model | Stays |
-| 18 | Sub-agent result, 24,000 characters | `orch/executor.py:3907` | Model | Stays |
+| 18 | Sub-agent result, 56,000 characters | `orch/executor.py:3907` | Model | Raised from 24,000 on owner 2026-12-10, task 5890 (1M windows) |
 | 19 | Attachments: PDF 100 pages, XLSX 5,000 rows a sheet, OCR 15 pages | `sk/attachment_text.py:146`, `sk/attachment_ocr.py:137` | Model | CAPS-4 (task 5431): PDF 1,000 pages, XLSX 200,000 rows a sheet and 250,000 cells. OCR stays at 15 pages: its 20 s stop ends a read first. DATA-5b for CSV and XLSX |
 | 20 | Narrowing: 200 candidates, 25 reads | `sk/narrowing.py:121`, `:143` | Model | Stays |
 | 21 | 40 tool rounds (library default) | `agent_framework` | Model | Stays |
-| 22 | Spill: 24,000 characters, pages of 16,000 through the model | `sk/tool_result_spill.py:88` to `:100` | Model | Stays. DATA-5c turns a spilled list into a dataset |
+| 22 | Spill: 60,000 characters, pages of 48,000 through the model | `sk/tool_result_spill.py:88` to `:100` | Model | Raised from 24,000 and 16,000 on owner 2026-12-10, task 5890. One tool result stays at 56,000 characters or less. DATA-5c turns a spilled list into a dataset |
 | 23 | `query_inbox` 100 with offset, `search_emails` 10 with no offset | `em/agents.py:2655`, `:1663` | Model | DATA-7a: an offset on `search_emails` |
 | 24 | Daily budget, `per_day // 2` | `gw/connections/api/call.py:428` | Platform | Stays. The fetch spends it (§13) |
 | 25 | 3 packs, 110 request tools | `sk/tool_packs.py:3242` | Model | Stays. This spec adds two tools |
@@ -790,7 +794,7 @@ reason, or name the slice of §17 that removes them.
 | Cap | Value | file:line | Side | After this spec |
 |---|---|---|---|---|
 | Guard read cap | 64 KiB, ceiling 8 MiB | `gw/outbound_guard.py:90`, `:93` | Platform | The fetch asks its own wire cap (bounds table below) |
-| Spill preview | 4,000 characters | `cm/settings.py:366` | Model | Stays |
+| Spill preview | 16,000 characters | `cm/settings.py:366` | Model | Raised from 4,000 on owner 2026-12-10, task 5890 |
 | Spill entries | 512 a process | `sk/tool_result_spill.py:81` | Platform | Stays. `one_assistant_context.md` §7.1 says 128. A finding |
 | Stream cut of a tool result | 2,000 characters | `orch/event_translator.py:56` | UI | Stays |
 | MCP live read | 5 pages, 1 MiB, 50 rows | `gw/connections/mcp_tools.py:187`, `:193`, `:1060` | Platform | Stays for the live read |

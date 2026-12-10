@@ -294,10 +294,14 @@ async def delete_storage_row(
 #: The 502 detail of a completion with no text (task 1128).
 EMPTY_AI_ANSWER = "The model returned no text. Try again."
 
+#: The most messages one app chat call sends: the NEWEST ones (CTX-2, task 5890).
+#: The first 50 were kept before, so a long chat lost its latest turns.
+MAX_CHAT_MESSAGES = 200
+
 def _build_messages(body: AiCompleteRequest) -> list[dict[str, Any]]:
     if body.messages:
         msgs: list[dict[str, Any]] = []
-        for m in body.messages[:50]:
+        for m in body.messages[-MAX_CHAT_MESSAGES:]:
             role = str(m.get("role") or "user")
             if role not in ("system", "user", "assistant"):
                 role = "user"

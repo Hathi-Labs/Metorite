@@ -2125,7 +2125,7 @@ async def my_tasks_detail(item_id: str, comments_offset: int = 0) -> str:
         comments = _rows(timeline)
         for c in comments:
             who = c.get("created_by") or "?"
-            lines.append(f"  comment ({who}): {_data(str(c.get('body', ''))[:160])}")
+            lines.append(f"  comment ({who}): {_data(str(c.get('body', ''))[:4000])}")
         total = int((timeline or {}).get("total") or len(comments)) \
             if isinstance(timeline, dict) else len(comments)
         more = page_line(total, start, len(comments), noun="comments",

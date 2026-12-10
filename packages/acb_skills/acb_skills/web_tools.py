@@ -325,7 +325,7 @@ FRAME_LABEL = "WEB PAGE"
 #: The fewest characters that a caller can ask for, the default and the most.
 #: The ceiling keeps the frame's pass over the text short on the event loop.
 MIN_CHARS = 500
-DEFAULT_CHARS = 8000
+DEFAULT_CHARS = 40_000
 MAX_CHARS = 100_000
 #: The most bytes of HTML that the direct read decodes and strips. The strip
 #: runs on the event loop, so this bound is the bound of its stall.

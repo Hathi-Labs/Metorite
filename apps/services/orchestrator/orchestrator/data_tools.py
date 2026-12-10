@@ -76,10 +76,10 @@ FETCH_TOOL = "data_fetch"
 TOOL_NAMES = (QUERY_TOOL, FETCH_TOOL)
 
 #: The most bytes of one answer, in UTF-8.
-MAX_ANSWER_BYTES = 32 * 1024
+MAX_ANSWER_BYTES = 56_000
 #: The longest text value of an answer, in characters. A longer one is cut,
 #: and the cut names the full length.
-MAX_VALUE_CHARS = 200
+MAX_VALUE_CHARS = 2000
 #: The risk note of the tool: it reads rows that Metorite keeps, and sends
 #: nothing off the platform (H-236).
 _LOCAL_READ_RISK = {"read_only": True, "destructive": False, "idempotent": True,

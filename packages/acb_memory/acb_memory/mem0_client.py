@@ -206,7 +206,7 @@ class MemoryClient:
     # Public async API
     # ------------------------------------------------------------------
 
-    async def search(self, user_id: str, query: str, limit: int = 8) -> list[dict]:
+    async def search(self, user_id: str, query: str, limit: int = 20) -> list[dict]:
         """Return memories relevant to *query* for *user_id*.
 
         Returns [] on any error (graceful degradation).

@@ -946,6 +946,8 @@ def _email_line(thread: dict[str, Any]) -> str:
 #: ``gateway/routes/crm/activities.py``. A copy, because an agent does not
 #: import gateway code. ``test_read_tool_paging.py`` holds the two equal.
 _TIMELINE_OFFSET_MAX = 5000
+#: The most characters of one timeline read (CTX-2, task 5890).
+_TIMELINE_RESULT_MAX = 56_000
 
 
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
@@ -1027,13 +1029,20 @@ async def get_timeline(entity: str, record_id: str, limit: int = 20,
             f"{subject}"
             # HRD-2: the id that crm_update_task takes.
             + (f" (activity id {act['id']})" if act.get("id") else "")
-            # One text value cut to 160 characters, fenced for a form note.
-            + (f" — {_fenced(f'{body:.160}') if fence else f'{body:.160}'}" if body else "")
+            # One text value cut to 4000 characters (CTX-2, task 5890), fenced
+            # for a form note.
+            + (f" — {_fenced(f'{body:.4000}') if fence else f'{body:.4000}'}" if body else "")
             + (f" (by {act['created_by']})" if act.get("created_by") else "")
         )
     if line:
         out.append(line)
-    return "\n".join(out)
+    text = "\n".join(out)
+    if len(text) > _TIMELINE_RESULT_MAX:
+        # CTX-2 (task 5890): the whole read stays under the spill size.
+        mark = (f"\n[cut: this page is longer than {_TIMELINE_RESULT_MAX} characters. "
+                f"Call again with a smaller limit to read the rest.]")
+        text = text[: _TIMELINE_RESULT_MAX - len(mark)] + mark
+    return text
 
 
 # ── Write tools (WS-26d-write) ───────────────────────────────────────────────

@@ -361,9 +361,9 @@ class Settings(FlagRegistry):
     # grant `enforcement-flip`. Fence: tests/unit/test_tool_result_spill.py.
     tool_result_spill: str = "off"
     # A result longer than this many characters spills (mode `on`).
-    tool_result_spill_chars: int = 24000
+    tool_result_spill_chars: int = 60000
     # The preview keeps about this many characters of the head of a result.
-    tool_result_preview_chars: int = 4000
+    tool_result_preview_chars: int = 16000
 
     # ── The My Day loop (WS-58 MD-5b, 2026-10-14) ───────────────────────────
     #
@@ -2585,9 +2585,9 @@ def _positive_int(name: str, default: int) -> int:
 
 def tool_result_spill_chars() -> int:
     """``TOOL_RESULT_SPILL_CHARS``: the size above which a result spills."""
-    return _positive_int("tool_result_spill_chars", 24000)
+    return _positive_int("tool_result_spill_chars", 60000)
 
 
 def tool_result_preview_chars() -> int:
     """``TOOL_RESULT_PREVIEW_CHARS``: the head of a result that stays in the prompt."""
-    return _positive_int("tool_result_preview_chars", 4000)
+    return _positive_int("tool_result_preview_chars", 16000)

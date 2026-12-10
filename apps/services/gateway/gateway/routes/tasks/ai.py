@@ -1828,7 +1828,7 @@ async def _llm_atomize(
         'Return STRICT JSON only: {"items": [{"title": str, '
         '"duplicate_of": int|null, "same": "yes"|"maybe"|"no"}]}'
     )
-    user = f"MIND-DUMP:\n{text_.strip()[:4000]}\n\nEXISTING OPEN ITEMS:\n{numbered or '(none)'}"
+    user = f"MIND-DUMP:\n{text_.strip()[:40_000]}\n\nEXISTING OPEN ITEMS:\n{numbered or '(none)'}"
     try:
         resp, _used = await acompletion_with_fallback(
             model=model,
