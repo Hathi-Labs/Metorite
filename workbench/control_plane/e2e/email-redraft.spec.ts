@@ -86,6 +86,8 @@ interface StubOptions {
   answerFailsOnce?: boolean;
   /** A plain message at rest: its run replies and stays open. */
   restMessage?: string;
+  /** The formatted view that the gateway gives. Default: none. */
+  previewHtml?: string;
 }
 
 const stubCard = (id: string, title: string, reply: unknown): StubCard => ({ request_id: id, title, reply });
@@ -259,7 +261,8 @@ async function install(page: Page, firstCards: StubCard[], newCards: StubCard[],
   await page.route("**/api/memory/**", (r) => r.fulfill({ json: [] }));
   // Task 5536: the card asks the gateway for its formatted view. An empty
   // answer draws the text as written, with no work on the dev server.
-  await page.route("**/api/email/markdown/preview", (r) => r.fulfill({ json: {} }));
+  await page.route("**/api/email/markdown/preview", (r) =>
+    r.fulfill({ json: options.previewHtml ? { html: options.previewHtml } : {} }));
 }
 
 async function openCard(page: Page, firstCards: StubCard[], newCards: StubCard[], options: StubOptions = {}) {
@@ -647,6 +650,31 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     await expect.poll(() => answersOf(page).then((a) => a.length)).toBe(1);
     const [answer] = await answersOf(page);
     expect(carries(answer, want)).toBe(true);
+  });
+
+  test("task 5909: a click on a link of the formatted email opens the link, not the text box", async ({ page }) => {
+    const marked = "See the [plan](https://example.com/plan) for May.";
+    const html = '<p>See the <a href="https://example.com/plan">plan</a> for May.</p>';
+    await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(marked))], [], { previewHtml: html });
+    await page.evaluate(() => {
+      const w = window as unknown as { __opened: string[]; open: (u?: string) => null };
+      w.__opened = [];
+      w.open = (u?: string) => { w.__opened.push(String(u)); return null; };
+    });
+    const link = page.locator('[role="textbox"][aria-label="Email text"] a', { hasText: "plan" });
+    await expect(link).toBeVisible({ timeout: 15_000 });
+    // The chat composer holds the focus at the start. Its blur moves the
+    // layout, and that drops a click that starts on it (a composer matter,
+    // not this card). Blur it first, as a member who reads the card does.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.waitForTimeout(300);
+    await link.click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __opened: string[] }).__opened)).toEqual(["https://example.com/plan"]);
+    // The preview stays, so the text shows once and no box opened.
+    await expect(page.locator('textarea[aria-label="Email text"]')).toHaveCount(0);
+    // A click on the words opens the box.
+    await page.locator('[role="textbox"][aria-label="Email text"]').click({ position: { x: 4, y: 4 } });
+    await expect(page.locator('textarea[aria-label="Email text"]')).toBeVisible();
   });
 
   test("a failed Send brings the card back with the edits, and the next Send does not name Geo", async ({ page }) => {

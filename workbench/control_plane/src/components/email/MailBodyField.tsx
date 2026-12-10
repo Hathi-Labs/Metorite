@@ -238,6 +238,7 @@ export default function MailBodyField({
   };
 
   // A click, a tap or Tab on the preview opens the box in its place.
+  const onLink = (t: EventTarget | null) => t instanceof Element && t.closest("a") !== null;
   const openBox = () => {
     if (disabled) return;
     focusBox.current = true;
@@ -269,7 +270,10 @@ export default function MailBodyField({
       data-mail-body=""
       data-max-length={maxLength}
       data-mail-held={held ? "" : undefined}
-      onFocus={() => setFocused(true)}
+      // A link of the preview takes the focus on a mouse press. That focus
+      // must not open the box, or the preview unmounts before the click
+      // reaches the link (verify of #4235).
+      onFocus={(e) => { if (!onLink(e.target)) setFocused(true); }}
       onBlur={(e) => {
         // The focus left the whole field: the formatted view comes back.
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false);
@@ -307,7 +311,7 @@ export default function MailBodyField({
             if ((e.target as HTMLElement).closest("a")) openLinkApart(e);
             else openBox();
           }}
-          onFocus={openBox}
+          onFocus={(e) => { if (!onLink(e.target)) openBox(); }}
         >
           {shown}
         </div>
