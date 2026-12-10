@@ -162,7 +162,10 @@ def studio(gw: Gateway, card: Card, api: SimpleNamespace,  # noqa: F811
 
 
 async def _approved_plan(studio: SimpleNamespace) -> None:
+    """The plan of a NEW app. A draft that holds files shows no plan card."""
+    files, studio.gw.files = studio.gw.files, {}
     out = await st.studio_plan(studio.app, [GAP], PID)
+    studio.gw.files = files
     assert out["ok"] and out["decision"] == "approved", out
 
 
@@ -189,7 +192,8 @@ async def test_a_plan_a_screen_an_error_a_patch_then_ok(
 
     await _approved_plan(studio)
     assert len(shown) == 1 and GAP["gap"] in shown[0]["context"], shown
-    assert LIST in shown[0]["context"], "the plan card names the files of the draft"
+    again = await st.studio_plan(studio.app, [GAP], PID)
+    assert again["ok"] and "decision" not in again and len(shown) == 1, "one plan card for an app in progress"
 
     first = await st.studio_file_save(PID, read["based_on"], _write(BROKEN))
     assert first["ok"] and "decision" not in first, first
