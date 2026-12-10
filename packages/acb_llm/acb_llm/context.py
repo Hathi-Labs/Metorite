@@ -124,6 +124,11 @@ def context_window_for(model: str) -> int:
     """Best-effort *input*-token budget for ``model`` (a tier alias or a
     concrete litellm model id).
 
+    With routing on, a tier's window is the Router's: the least window over
+    the live chain that serves the tier (task 5883,
+    ``acb_llm.model_limits._router_limits``). Without it, or before the first
+    read:
+
     For tier aliases (``tier-fast`` / ``tier-balanced`` / ``tier-powerful``)
     the backing model is resolved dynamically via ``resolve_underlying_model``,
     which reads ``acb_llm.client._TIER_MODEL``.  ``_TIER_MODEL`` is populated

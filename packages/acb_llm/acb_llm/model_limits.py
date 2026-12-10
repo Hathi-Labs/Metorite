@@ -77,9 +77,10 @@ DEFAULT_MAX_OUTPUT = 8_192
 # private endpoints, legacy non-gateway aliases).
 #
 # Gateway tier aliases (tier-fast / tier-balanced / tier-powerful) are
-# intentionally ABSENT: they resolve through ``_TIER_MODEL`` at call time so the
-# window tracks whatever the Settings UI currently points the tier at. Pinning
-# them here would go stale the moment a tier is re-assigned.
+# intentionally ABSENT: with routing on, the Router's table answers them
+# (task 5883, below), and else they resolve through ``_TIER_MODEL`` at call
+# time, so the window tracks whatever the Settings UI currently points the
+# tier at. Pinning them here would go stale the moment a tier is re-assigned.
 FALLBACK_CONTEXT_WINDOWS: dict[str, int] = {
     "tier1-local-qwen3": 32_768,   # local Qwen3 via vLLM (not in litellm)
     "tier2-sonnet": 200_000,       # legacy alias for Claude Sonnet tiers
