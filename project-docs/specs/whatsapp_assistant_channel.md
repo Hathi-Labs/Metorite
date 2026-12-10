@@ -2645,11 +2645,11 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
    - The name of the step in this spec stays `channel.post`. The step is no tool, so it is not in `destructive_action_names()`.
 3. **The reader.** The reader is `package_install.run_as` for a workflow of an installed package. Else it is `workflows.owner_email`. No column links a workflow to an install today, so each workflow reads as its owner until a link exists. The step refuses when the reader is not an active member of the org (`park._owner_in_org`). The reader feeds `open_channel_run` (D-CHT-2).
 4. **The refs.** The argument `refs` is a list of `(kind, id)` pairs. The step puts each pair into `pin.returned` of the run. The step adds one line for each ref, with its Metorite record URL, below the text. So `send_check` types each ref, and it reads each one again under `channel_read_scope`. A ref that fails comes out of the post (D-CHT-3).
-5. **The text.** Owner question Q4 on task 2443 is OPEN. Default, the owner may change it:
+5. **The text.** The owner decided Q4 on task 2443 on 2026-12-10 (answer 4830ab69): literal text and typed refs only.
    - The step takes only the literal text of the author from the published version, plus the typed refs.
    - The channel id, the text and the refs are literal, as the config of `studio_write` is. The gateway refuses a `{{ref}}` in any of them, at publish and at run time. So no output of an agent node reaches the text.
    - An agent node read with the full rights of the reader. Its free text could hold a record outside the policy, and the send check filters only typed refs.
-   - CH-TEAM-3 (the standup) needs a text from a step. It needs its own rule, and the owner's answer to Q4 may change this line.
+   - CH-TEAM-3 (the standup) needs a text from a step. It needs its own spec, with a digest that reads inside the channel scope.
 6. **The stores.**
    - **The post ledger.** A new tenant-scoped table with FORCE RLS (R5). It holds one row for each post. A row holds the org, the channel, the workflow, the run, the node and the reader. It also holds the digest, the state and the time. It gives the daily count, the audit row of `front_office_apps.md` §2.7 rule 9, and one send for each `(run, node)` on resume. It is a migration. Book the number at build time (R1). This spec names no number.
    - **The states.** `sending`, `sent`, `refused` and `failed`. A parked post has no row until it resumes.
