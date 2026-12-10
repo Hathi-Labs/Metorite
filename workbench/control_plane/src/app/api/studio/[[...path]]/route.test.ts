@@ -37,6 +37,7 @@ vi.mock("@/lib/gateway", async (importActual) => ({
 }));
 
 import { DELETE, GET, PATCH, POST, PUT } from "./route";
+import { LOGO_PENDING, LOGO_PENDING_CODE } from "@/lib/studio/logoApi";
 
 const ctx = (path?: string[]) => ({ params: Promise.resolve({ path }) });
 const req = (url: string, init?: ConstructorParameters<typeof NextRequest>[1]) => new NextRequest(url, init);
@@ -497,5 +498,52 @@ POST
     expect(res.headers.get("content-type")).toContain("application/json");
     expect(res.headers.get("retry-after")).toBe("3");
     expect(res.headers.get("x-other")).toBeNull();
+  });
+});
+
+describe("the logo of an app (STU-LOGO)", () => {
+  it("sends the bytes of a PUT to packages/<id>/logo as they are", async () => {
+    const bytes = new Uint8Array([137, 80, 78, 71, 1, 2, 3]);
+    await PUT(req("http://x/api/studio/packages/p/logo", { method: "PUT", body: bytes }), ctx(["packages", "p", "logo"]));
+    const sent = seen[0].init;
+    expect(new Uint8Array(sent.body as ArrayBuffer)).toEqual(bytes);
+    expect((sent.headers as Record<string, string>)["Content-Type"]).toBe("application/octet-stream");
+  });
+  it("keeps a PUT to another path JSON", async () => {
+    await PUT(req("http://x/api/studio/packages/p/draft", { method: "PUT", body: "{\"a\":1}" }), ctx(["packages", "p", "draft"]));
+    expect(seen[0].init.body).toBe('{"a":1}');
+  });
+  it("passes a PNG answer through as bytes, with a short private cache", async () => {
+    reply = () => new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { "Content-Type": "image/png", "Set-Cookie": "x=1" } });
+    const res = await GET(req("http://x/api/studio/packages/p/logo?size=64"), ctx(["packages", "p", "logo"]));
+    expect(res.headers.get("Content-Type")).toBe("image/png");
+    expect(res.headers.get("Cache-Control")).toBe("private, max-age=300");
+    expect(res.headers.get("Set-Cookie")).toBeNull();
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array([137, 80, 78, 71]));
+  });
+  it("lets a PNG from any other path fall to the JSON path", async () => {
+    reply = () => new Response(new Uint8Array([1]), { status: 200, headers: { "Content-Type": "image/png" } });
+    const res = await GET(req("http://x/api/studio/skills"), ctx(["skills"]));
+    expect(res.headers.get("Content-Type")).toMatch(/json/);
+  });
+  // PR 4187 re-review: Node's fetch stops at 300 s with no headers, and the gateway still makes the logo.
+  it("answers logo_pending when the fetch of a logo POST gives up after it was sent", async () => {
+    reply = () => { throw new TypeError("fetch failed", { cause: { code: "UND_ERR_HEADERS_TIMEOUT" } }); };
+    const res = await POST(req("http://x/api/studio/packages/p/logo", { method: "POST", body: "{}" }), ctx(["packages", "p", "logo"]));
+    expect(res.status).toBe(504);
+    expect(await res.json()).toEqual({ detail: { code: LOGO_PENDING_CODE, message: LOGO_PENDING } });
+  });
+  it("keeps the plain failure for a logo POST that never reached the gateway, and for any other call", async () => {
+    reply = () => { throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } }); };
+    const refused = await POST(req("http://x/api/studio/packages/p/logo", { method: "POST", body: "{}" }), ctx(["packages", "p", "logo"]));
+    expect(refused.status).toBe(502);
+    expect(await refused.json()).not.toHaveProperty("detail");
+    reply = () => { throw new TypeError("fetch failed", { cause: { code: "UND_ERR_HEADERS_TIMEOUT" } }); };
+    const other = await POST(req("http://x/api/studio/packages/p/draft", { method: "POST", body: "{}" }), ctx(["packages", "p", "draft"]));
+    expect(other.status).toBe(502);
+  });
+  it("waits longer for the picture of a logo than for any other call", () => {
+    const src = readFileSync(new URL("./route.ts", import.meta.url), "utf8");
+    expect(src).toMatch(/method === "POST" && isLogoPath\(path\) \? 780_000 : 60_000/);
   });
 });

@@ -1738,6 +1738,26 @@ Epic: task 4790. §6.6.8 holds the ladder and the demo of each rung. CE-2 is the
 
 Epic: task 5271. §6.7 holds the slices ONE-0 to ONE-8, Demo A and Demo B, with the task, the tier, the needs and the fence of each. They have no row files.
 
+### Group LOGO — The logo of an app (task 5588)
+
+**STU-LOGO.** 🔨 **BUILT**, dark behind `STUDIO_ORGS` and `STUDIO_LOGO_ORGS` (task 5588, STU-LAND task 5554). An app gets a logo from the Console tier `tier-image`, which bills one picture.
+
+- **Store.** The gateway keeps a 256 px and a 64 px PNG in `studio_package_logos` (migration 672). The table is tenant-scoped with FORCE RLS. Migration 672 also adds the partial index `app_audit_logo_generates` on `app_audit (at)`, for the daily cap.
+- **Manifest.** The optional key `logo` holds a 12-digit stamp. It never holds a URL. `manifest_hash` leaves the key out, so a logo voids no plan card. A save of the manifest or of the folder that names no logo keeps the stamp. A revert and a rollback keep the stamp of the draft (`packages_store._keep_logo`), because the store holds only the logo of now.
+- **Routes.** `GET`, `POST` and `PUT` on `/studio/packages/{id}/logo` (`routes/studio/logo.py`). Only the owner writes.
+- **The bounds of a generate** (PR 4187 review).
+  - The owner check comes before the one picture call.
+  - One generate of a package runs at a time, and a cooldown of 15 s follows it. After an outage or a timeout the cooldown starts again, because the Console can have billed the picture. Only a refusal of the Console, which billed nothing, clears it.
+  - A member makes at most 20 logos in 24 h in one org (`DAILY_GENERATE_CAP`). The cap counts the `app_audit` rows with the op `package.logo.generate` of the member in the org, for each package, also a deleted one. The route takes an advisory lock of the member first, then counts, then writes one row, in one transaction before the picture call.
+  - The client waits 750 s (`console_resolve.IMAGES_TIMEOUT_SECONDS`), longer than the worst case of the Console: 3 steps, 2 tries each, 120 s each.
+  - The fetch of the BFF stops at 300 s with no headers. Then the BFF answers `logo_pending`, the menu says "Still making the logo. It shows here when it is ready.", and the draft poll shows the new logo.
+  - A refusal shows words, never the text of the Console. A 402 says that the org is out of AI credits. Each other refusal says that the logo could not be made now.
+- **Tool.** `studio_logo` is the one tool of the dark pack `studio-logo`. The pack follows no other pack, because a Studio turn is at its tool budget. The owner adds `studio-logo` to `TOOL_PACKS` to turn it on.
+- **Flag.** `STUDIO_LOGO_ORGS` is empty by default. Off, each logo route answers 404, and the run drops the pack and its tool (`_tool_injection._without_closed_logo`). The reader is `gateway.routes.studio.flags.logo_allowed`. The shell read answers it as `studio_logo` (`routes/admin/me.py`), and the IDE bar shows the logo menu only when it is true.
+- **Screens.** The IDE bar logo opens a menu to generate, regenerate or upload. Regenerate, and an upload over a logo, ask first in `ConfirmDialog`, because the old logo cannot come back. Regenerate also names its cost. While a write runs, a spinner and its verb show beside the logo. The package card shows the logo, the name on two lines and the purpose on two lines. `PackageLogo` is the one component that draws a logo.
+- **Fences.** `test_studio_logo.py`, `test_studio_logo_tool.py` and `test_studio_logo_r8.py` (R8).
+- **Open gap.** Production needs the Console binding of `tier-image` and a vendor key. The Console refuses an org with no credits only when `CUSTOMER_CONSOLE_SPEND_GATE` is set. The owner sets it before the flip of `STUDIO_LOGO_ORGS`.
+
 ### Group O — Apps for the outside world, and apps over any system (§20)
 
 | Id | Status | Tier | Gate | Row |
