@@ -17,7 +17,8 @@ import { useState } from "react";
 
 import Modal from "@/components/ui/Modal";
 import SaveMark from "@/components/ui/SaveMark";
-import Tabs, { type TabDef } from "@/components/Tabs";
+import RailTabs from "@/components/RailTabs";
+import type { TabDef } from "@/components/Tabs";
 import { useAction } from "@/lib/useAction";
 import type { TaskSettings } from "@/app/tasks/lib/api";
 
@@ -79,22 +80,20 @@ export function CalendarSettings({
       size="4xl"
       closeLabel="Close calendar settings"
       headerEnd={<SaveMark action={save} className="w-24 sm:w-48" />}
-      // The active tab takes the focus, not the X. A blue ring on the X reads like an alarm.
+      // The window takes the focus, with no ring (it has outline-none). The first Tab key press then reaches
+      // the selected tab, with the normal ring. A ring on the X or on a tab at open reads like an alarm.
       initialFocus={() =>
-        document.querySelector<HTMLElement>('nav[aria-label="Calendar settings"] [role="tab"][aria-selected="true"]')
+        document.querySelector<HTMLElement>('nav[aria-label="Calendar settings"]')?.closest<HTMLElement>('[role="dialog"]') ?? true
       }
       // 600 px on a PC, the same on each tab, so a change of tab moves nothing.
       className="sm:h-[min(600px,calc(100dvh-2rem))] max-sm:h-[calc(100dvh-var(--phone-nav-h,0px)-2rem)] max-sm:max-h-[calc(100dvh-var(--phone-nav-h,0px)-2rem)]"
     >
       <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
         <nav aria-label="Calendar settings" className="shrink-0 border-b border-border px-2 pt-1 sm:w-56 sm:border-b-0 sm:border-r sm:p-2">
-          <Tabs
+          <RailTabs
             tabs={tabs}
             activeTab={tab}
             onTabChange={(id) => setTab(id as SettingsTabId)}
-            variant="underline"
-            chrome="inline"
-            rail
             panelId={PANEL_ID}
           />
         </nav>

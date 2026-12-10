@@ -81,12 +81,13 @@ describe("the window", () => {
   });
 
   const src = read("./CalendarSettings.tsx");
-  it("is one Modal with the shared Tabs, a SaveMark, and opens on Calendars", () => {
+  it("is one Modal with the shared RailTabs, a SaveMark, and opens on Calendars", () => {
     expect(src).toContain('import Modal from "@/components/ui/Modal"');
-    expect(src).toContain('import Tabs');
+    expect(src).toContain('import RailTabs from "@/components/RailTabs"');
+    // The window takes the focus, not a tab and not the X, so no ring shows at open.
+    expect(src).toContain('closest<HTMLElement>(\'[role="dialog"]\')');
     expect(src).toContain('import SaveMark from "@/components/ui/SaveMark"');
     expect(src).toContain('useState<SettingsTabId>("calendars")');
-    expect(src).toContain("rail");
   });
 
   it("is mounted only while open, so a connect return (?settings=1, ?calendar_connected=) lands on Calendars", () => {
