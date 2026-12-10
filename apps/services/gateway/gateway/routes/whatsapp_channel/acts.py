@@ -35,7 +35,7 @@ settles the act with the member's NEXT message, before any run.
     pending act and writes nothing.
   - "Cancel": the act closes ``cancelled``.
   - Any other message: the act closes ``void``, and the message runs as a
-    normal message.
+    normal message. A forward is one (task 4715), with any words in it.
 
 * **The run of the stored call** (:func:`_run`). No model runs. The same tool
   gets the same arguments, as the link's member (``_bind_memory_user_id``),
@@ -453,12 +453,18 @@ async def offered(act_id: str, out_wamid: str) -> None:
 # ── Settle ──────────────────────────────────────────────────────────────────
 
 
-async def settle(req: RunRequest, message: str) -> str | Approved | None:
+async def settle(req: RunRequest, message: str, *,
+                 forwarded: bool = False) -> str | Approved | None:
     """The reply to a Confirm or a Cancel of a pending act, or None.
 
     None: no pending act, or any other message, which voids the act and
     runs as a normal message (§14.3 item 4). :class:`Approved`: the Confirm
     of a WAC-P4 act passed every check, and ``bot_run`` runs the model.
+
+    *forwarded* (task 4715): another person wrote *message*, so it is never
+    the member's Confirm, Cancel, YES or NO. It is "any other message" and
+    voids the act. A forward that only skipped this settle would leave the
+    act live, and the member's next "Confirm" would then run a stale one.
     """
     from acb_skills.whatsapp_acts import CANCEL, CONFIRM, is_word
 
@@ -468,12 +474,14 @@ async def settle(req: RunRequest, message: str) -> str | Approved | None:
     act_id = str(act["id"])
     if act.get("confirm_code_hash"):
         # H-391: an email act. The member's reply code answers it.
-        return await _settle_code(req, act, message)
-    confirm, cancel = is_word(message, CONFIRM), is_word(message, CANCEL)
+        return await _settle_code(req, act, message, forwarded=forwarded)
+    confirm = not forwarded and is_word(message, CONFIRM)
+    cancel = not forwarded and is_word(message, CANCEL)
     if not act["offered"] or not (confirm or cancel):
         # The member never saw this card, or moved on: the act ends, and the
         # message runs as a normal message (§14.3 item 4).
-        reason = "unoffered" if not act["offered"] else "other"
+        reason = ("unoffered" if not act["offered"]
+                  else "forwarded" if forwarded else "other")
         await _close(act_id, "pending", "void" if act["live"] else "expired", reason)
         _log.info("whatsapp_channel.act.voided", act_id=act_id, reason=reason)
         return None
@@ -579,8 +587,8 @@ def _no_act_reply(message: str) -> str | None:
     return REPLY_NO_ACT if answer is not None and answer.yes and answer.code else None
 
 
-async def _settle_code(req: RunRequest, act: dict[str, Any],
-                       message: str) -> str | Approved | None:
+async def _settle_code(req: RunRequest, act: dict[str, Any], message: str, *,
+                       forwarded: bool = False) -> str | Approved | None:
     """Settle an email act with the member's reply (spec §18.3).
 
     Only this phone's act in this thread is read, so a reply from another
@@ -588,7 +596,11 @@ async def _settle_code(req: RunRequest, act: dict[str, Any],
     code matches, the act lives, the link row is still current and each
     WITH or WITHOUT number names a line of the summary. A wrong code, a reply
     with no code, a quoted reply and a reply that is not plain write nothing
-    and leave the act. Any other message voids the act and runs as before."""
+    and leave the act. Any other message voids the act and runs as before.
+
+    A *forwarded* message (task 4715) is never a "YES" or a "NO". One that
+    holds the code still gets :data:`REPLY_NOT_PLAIN`, and any other one
+    voids the act."""
     from acb_skills.whatsapp_acts import (
         choice_problem,
         code_tokens,
@@ -597,7 +609,7 @@ async def _settle_code(req: RunRequest, act: dict[str, Any],
     )
 
     act_id, stored = str(act["id"]), act.get("confirm_code_hash")
-    answer = parse_code_answer(message)
+    answer = None if forwarded else parse_code_answer(message)
     if not act["offered"]:
         await _close(act_id, "pending", "void" if act["live"] else "expired", "unoffered")
         _log.info("whatsapp_channel.act.voided", act_id=act_id, reason="unoffered")
@@ -607,8 +619,9 @@ async def _settle_code(req: RunRequest, act: dict[str, Any],
             # The code in a longer text: a pasted or forwarded summary.
             _log.info("whatsapp_channel.act.code_refused", act_id=act_id, reason="not_plain")
             return REPLY_NOT_PLAIN
-        await _close(act_id, "pending", "void" if act["live"] else "expired", "other")
-        _log.info("whatsapp_channel.act.voided", act_id=act_id, reason="other")
+        reason = "forwarded" if forwarded else "other"
+        await _close(act_id, "pending", "void" if act["live"] else "expired", reason)
+        _log.info("whatsapp_channel.act.voided", act_id=act_id, reason=reason)
         return None
     if act.get("tap_of"):
         _log.info("whatsapp_channel.act.code_refused", act_id=act_id, reason="quoted")
