@@ -403,7 +403,14 @@ export const GRAPH_H = {
 } as const;
 export const ROOT_ID = "root";
 /** The space between the agents and the next column. */
-export const COLUMN_GAP = 64;
+export const COLUMN_GAP = 32;
+/**
+ * AMR-27: the gap right of a person, a machine and an agent holds a trunk 26 right of its card and a round
+ * turn, so it is at least 64. Rows and rings of a team keep COLUMN_GAP.
+ */
+export const CURVE_GAP = 64;
+/** AMR-27: how far right of its card a trunk stands. */
+export const TRUNK_OFF = 26;
 /** How far below the top of what it holds a node may sit, so the first view holds it. */
 const ROOT_LOWEST = 140;
 const GAP = 10;
@@ -557,7 +564,7 @@ export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
   const plans = planMap(model, options);
   const orchX = GRAPH_X.orch;
   const sessionX = GRAPH_X.session;
-  const subX = (sessionX + GRAPH_W.session + COLUMN_GAP) * u;
+  const subX = (sessionX + GRAPH_W.session + CURVE_GAP) * u;
   /** Session id to the node that draws it, or that stands for it. */
   const rep = new Map<string, string>();
   /** The sessions that draw their own card. */
@@ -1749,7 +1756,8 @@ function routeCards(graph: Graph, u: number): void {
       // AMR-26: a tree trunk stays left of every target, also in the narrow gap after the root.
       const ahead = list.filter((l) => l.to === "left" && l.end.x - sx >= (tree ? END_RUN : o)).map((l) => l.end.x - END_RUN);
       const nearest = ahead.length > 0 ? Math.min(...ahead) : sx + 3 * o;
-      const first = tree ? Math.min(sx + o / 2, Math.max(nearest, sx + 4)) : sx + o / 2;
+      // AMR-27: the trunk stands 26 right of its card, so the turn of its stem has room to curve.
+      const first = tree ? Math.min(sx + TRUNK_OFF * u, Math.max(nearest, sx + 4)) : sx + TRUNK_OFF * u;
       // Two dispatch trunks never take one lane. A tree trunk shares an x only with a trunk that stands wholly
       // above or below it, so no two trunks run beside each other in one lane.
       const ends = [sy, ...list.map((l) => l.end.y)];
