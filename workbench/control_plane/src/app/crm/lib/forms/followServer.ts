@@ -31,6 +31,21 @@ export function takeRead(read: Form): Held {
   return { saved: read, baseline: model, model };
 }
 
+/**
+ * The answer of a save, a status change or a mail approval that came after the member kept typing.
+ * `started` is the model when the call began, `now` is the model on screen when the answer came.
+ * A key that the member did not touch takes the server's value. A key that they touched keeps theirs,
+ * so it stays unsaved. The saved form and its version are the answer's, so the next save goes through.
+ */
+export function landAnswer(started: FormModel, now: FormModel, answer: Form): Held {
+  const server = modelOf(answer);
+  const model = { ...server } as Record<string, unknown>;
+  for (const key of Object.keys(now) as (keyof FormModel)[]) {
+    if (JSON.stringify(started[key]) !== JSON.stringify(now[key])) model[key] = now[key];
+  }
+  return { saved: answer, baseline: server, model: model as FormModel };
+}
+
 /** Keep the edits over the read. The next save sends the version of the read, so it goes through. */
 export function keepEdits(held: Held, read: Form): Held {
   return { saved: read, baseline: modelOf(read), model: held.model };

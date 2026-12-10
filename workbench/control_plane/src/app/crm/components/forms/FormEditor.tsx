@@ -13,7 +13,7 @@
  * The rules are in `lib/forms/editorState.ts`. This file only draws them.
  */
 
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import UnsavedMark from "@/components/UnsavedMark";
 import { StatusChip } from "@/components/StatusChip";
@@ -60,7 +60,7 @@ import {
 } from "../../lib/forms/editorState";
 import { addSwitchQuestion, asksBeforeMove, followChoices, moveWords, retarget, routingIssues, rulesSentence } from "../../lib/forms/routing";
 import { codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
-import { followRead, keepEdits, takeRead, type Held } from "../../lib/forms/followServer";
+import { followRead, keepEdits, landAnswer, takeRead, type Held } from "../../lib/forms/followServer";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
 import { publishAsks, publishWords } from "../../lib/forms/publishWords";
@@ -204,6 +204,20 @@ export default function FormEditor({
   }, [dirty]);
   // Browser Back from an edited form is not guarded. A router-level leave guard is a later slice.
 
+  // The model on screen now, for an answer that comes after more typing (the save race).
+  const latest = useRef(model);
+  latest.current = model;
+
+  /** Take the answer of a call that began with `started`. Words typed since then stay, and show as unsaved. */
+  function land(started: FormModel, out: Form) {
+    const held = landAnswer(started, latest.current, out);
+    hold(held);
+    if (!isDirty(held.model, held.baseline)) setGeneration((n) => n + 1);
+    setTried(false);
+    setError(null);
+    setContactAsk(0);
+  }
+
   function hold(next: Held) {
     setSaved(next.saved);
     setBaseline(next.baseline);
@@ -236,7 +250,8 @@ export default function FormEditor({
     if (!moveAgreed && asksBeforeMove(saved, model, baseline)) return setAsking("move");
     setSaving(true);
     try {
-      replace(await onSave(toInput(model), saved?.version ?? null));
+      const started = model;
+      land(started, await onSave(toInput(model), saved?.version ?? null));
     } catch (e) {
       if (codeOfError(e) === "version_conflict") setConflict(true);
       else setError(formsErrorMessage(e, "The form was not saved."));
@@ -274,7 +289,8 @@ export default function FormEditor({
     setStatusError(null);
     setChanging(true);
     try {
-      replace(await run());
+      const started = model;
+      land(started, await run());
       if (ask === "publish") {
         try {
           window.localStorage.setItem(LIVE_ACK_KEY, "1");
@@ -596,7 +612,8 @@ export default function FormEditor({
         onChange={(confirmation_mail) => set({ confirmation_mail })}
         onApprove={async (version) => {
           if (!onApproveMail) return;
-          replace(await onApproveMail(version));
+          const started = model;
+          land(started, await onApproveMail(version));
         }}
         onUnavailable={() => setMailOff(true)}
       />
