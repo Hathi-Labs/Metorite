@@ -176,7 +176,7 @@ class _OwnedAttachment:
     ``pending`` is the read of a file of an IMAP mailbox, which is still to
     come (task 6029). ⚠️ Each caller gives the answer to
     ``imap_files.read_pending``, after its session has closed. Fence:
-    ``test_email_imap_files.py::test_each_caller_of_the_owned_fetch_reads_what_is_due``.
+    ``tests/unit/test_email_imap_files_source.py``.
     """
 
     row: Any
@@ -233,7 +233,7 @@ async def _fetch_owned_attachment(
             """SELECT ea.id, ea.filename, ea.mime_type, ea.size_bytes,
                       ea.provider_attachment_id, ea.storage_path,
                       em.provider_message_id, em.account_id, p.provider,
-                      em.id AS message_id
+                      em.id AS message_id, em.received_at
                FROM email_attachments ea
                JOIN email_messages em ON ea.message_id = em.id
                JOIN email_accounts p ON em.account_id = p.id
@@ -341,7 +341,7 @@ _ACCOUNT_FILE_SQL = text(
     """SELECT ea.id, ea.filename, ea.mime_type, ea.size_bytes,
               ea.provider_attachment_id, ea.storage_path,
               em.provider_message_id, em.account_id, p.provider,
-              em.id AS message_id
+              em.id AS message_id, em.received_at
        FROM email_attachments ea
        JOIN email_messages em ON ea.message_id = em.id
        JOIN email_accounts p ON em.account_id = p.id

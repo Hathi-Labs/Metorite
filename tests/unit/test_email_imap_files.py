@@ -24,12 +24,12 @@ from __future__ import annotations
 import asyncio
 import email.policy
 import imaplib
-import re
 import threading
 import uuid
+import zlib
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -155,8 +155,15 @@ MAILS: dict[str, tuple[Any, list[tuple[str, bytes]]]] = {
 # ── The server and the gateway ──────────────────────────────────────────────
 
 
+def _arrival(mail: bytes) -> str:
+    """The INTERNALDATE of a mail. It goes with the mail into each folder, and
+    another mail has another one."""
+    at = datetime(2026, 12, 1, tzinfo=UTC) + timedelta(seconds=zlib.crc32(mail) % 900_000)
+    return at.strftime("%d-%b-%Y %H:%M:%S +0000")
+
+
 class _Server(FakeImap):
-    """``FakeImap`` with ``RFC822.SIZE`` and ``SEARCH HEADER``."""
+    """``FakeImap`` with ``RFC822.SIZE``, ``INTERNALDATE`` and ``SEARCH HEADER``."""
 
     def __init__(self, folders: dict[str, list[tuple[bytes, set[str]]]]) -> None:
         super().__init__(folders)
@@ -164,6 +171,8 @@ class _Server(FakeImap):
         #: The form of an answer: ``other`` names the items in lower case, the
         #: size in a tuple and no UID at all.
         self.shape = "usual"
+        #: The arrival of a mail that a test sets.
+        self.arrivals: dict[bytes, str] = {}
         #: Called at each fetch of a whole mail.
         self.on_fetch: Any = lambda: None
 
@@ -191,7 +200,17 @@ class _Server(FakeImap):
                           for n, u, size in sizes] or [None]
         if self.shape == "other" and "BODY.PEEK[]" in items and hits:
             return "OK", [(b"1 (BODY[]<0> {9}", box[hits[0]][0]), b" flags (x))"]
-        return super()._fetch(box, cmd, uid_set, items)
+
+        def _date(mail: bytes) -> bytes:
+            return f'INTERNALDATE "{self.arrivals.get(mail, _arrival(mail))}"'.encode()
+
+        if items == "(UID INTERNALDATE)":
+            return "OK", [b"1 (UID %d %s)" % (u, _date(box[u][0])) for u in hits] or [None]
+        typ, data = super()._fetch(box, cmd, uid_set, items)
+        if "INTERNALDATE" in items:
+            data = [(d[0].replace(b"BODY[]", _date(d[1]) + b" BODY[]"), d[1])
+                    if isinstance(d, tuple) else d for d in data]
+        return typ, data
 
     def whole_reads(self) -> int:
         return sum("BODY.PEEK[]" in line for line in self.log)
@@ -263,6 +282,7 @@ class _Mailbox:
             size_bytes=a.size_bytes, provider_attachment_id=a.provider_attachment_id,
             storage_path=None, provider_message_id=msg.provider_message_id,
             account_id="acct-1", provider="imap", stored_id=msg.internet_message_id,
+            received_at=msg.received_at,
             message_id=f"mail-{msg.provider_message_id}") for a in msg.attachments]
         self.stored += rows
         return rows
@@ -464,11 +484,51 @@ async def test_a_crafted_mail_in_spam_is_never_read(monkeypatch, flag) -> None:
     assert (await box.refused(row)).status_code == 404
 
 
-async def test_two_mails_with_one_message_id_are_both_refused(monkeypatch) -> None:
+def _twin(n: int) -> tuple[bytes, set[str]]:
+    """A mail of a stranger like :func:`_crafted`, with the SIZE of the mail A
+    too."""
+    msg = _mail()
+    msg.add_alternative("<p>The body.</p>", subtype="html")
+    return _add(msg, "quote.pdf", bytes([n]) + PDF[1:]).as_bytes(), set()
+
+
+@pytest.mark.parametrize(("folder", "served"), [
+    ("Archive", True), (None, False), ("Trash", False), ("INBOX", True),
+    ("Papierkorb", True),
+], ids=["moved", "deleted", "in-trash", "with-five-twins", "in-a-german-trash"])
+async def test_a_twin_of_a_moved_mail_is_never_read(monkeypatch, folder, served) -> None:
+    """The twins have the Message-ID, the size, the file name and the file
+    size of the mail A. Only their arrival date is not its date, and a sender
+    cannot write that one. So the read gives the file of A, or none."""
     box = _Mailbox(monkeypatch, _nested())
     [row] = await box.rows()
-    box.server.boxes["Work"][7] = box.server.boxes["INBOX"].pop(1)
-    box.server.boxes["Archive"][3] = _crafted()
+    box.server.boxes.setdefault("Papierkorb", {})  # a name with no flag
+    mail = box.server.boxes["INBOX"].pop(1)
+    for n in range(5):
+        box.server.boxes["INBOX"][20 + n] = _twin(n)
+        assert len(_twin(n)[0]) == len(mail[0])
+    if folder:
+        box.server.boxes[folder][10] = mail
+    if served:
+        assert await box.download(row) == PDF
+    else:
+        assert (await box.refused(row)).status_code == 404
+
+
+async def test_a_moved_mail_with_no_stored_date_is_refused(monkeypatch) -> None:
+    box = _Mailbox(monkeypatch, _nested())
+    [row] = await box.rows()
+    row.received_at = None
+    box.server.boxes["Archive"][7] = box.server.boxes["INBOX"].pop(1)
+    assert (await box.refused(row)).status_code == 404
+
+
+async def test_two_mails_of_one_second_are_both_refused(monkeypatch) -> None:
+    box = _Mailbox(monkeypatch, _nested())
+    [row] = await box.rows()
+    box.server.boxes["Work"][7] = mail = box.server.boxes["INBOX"].pop(1)
+    box.server.boxes["Archive"][3] = twin = _crafted()
+    box.server.arrivals[twin[0]] = _arrival(mail[0])
     with structlog.testing.capture_logs() as logs:
         err = await box.refused(row)
     assert err.status_code == 404
@@ -477,26 +537,44 @@ async def test_two_mails_with_one_message_id_are_both_refused(monkeypatch) -> No
         "several_mails"]
 
 
-async def test_a_slow_search_ends_and_its_refusal_is_kept(monkeypatch) -> None:
+async def test_a_refusal_is_kept_and_holds_no_mail(monkeypatch) -> None:
     box = _Mailbox(monkeypatch, _nested())
     [row] = await box.rows()
     box.server.boxes["INBOX"].clear()
-    monkeypatch.setattr(imap_mod, "FILE_SEARCH_S", -1.0)
     with structlog.testing.capture_logs() as logs:
         assert (await box.refused(row)).status_code == 404
-        searches = sum("UID SEARCH HEADER" in line for line in box.server.log)
-        assert searches == 1, "the search went on after its time"
         box.server.log.clear()
         assert (await box.refused(row)).status_code == 404
     assert box.server.log == [], "the next open asked the server again"
     [line] = [x for x in logs if x["event"] == "email.imap_file_refused"]
-    assert line["reason"] == "search_failed"
+    assert line["reason"] == "moved_uid_gone"
     assert "quote.pdf" not in str(logs) and "@" not in str(logs)
+    # A traceback keeps the frames of the read, and so the whole parsed mail.
+    [(_until, kept)] = f._REFUSED.values()
+    assert kept.__traceback__ is None and kept.__context__ is None
 
     now = f.time.monotonic()
     monkeypatch.setattr(f, "_clock", lambda: now + f.REFUSAL_KEEP_S + 60)
     await box.refused(row)
     assert box.server.log, "the refusal never ends"
+
+
+async def test_a_search_that_does_not_finish_is_503_and_is_not_kept(monkeypatch) -> None:
+    """The mail can be there, so no answer says that it is gone. The Insights
+    job then reads the file later."""
+    box = _Mailbox(monkeypatch, _nested())
+    [row] = await box.rows()
+    box.server.boxes["Archive"][7] = box.server.boxes["INBOX"].pop(1)
+    with monkeypatch.context() as patch, structlog.testing.capture_logs() as logs:
+        patch.setattr(imap_mod, "FILE_SEARCH_S", -1.0)
+        err = await box.refused(row)
+        searches = sum("UID SEARCH HEADER" in line for line in box.server.log)
+    assert searches == 1, "the search went on after its time"
+    assert (err.status_code, "search took too long" in err.detail) == (503, True)
+    assert not insights_job._file_gone(err)
+    assert [x["reason"] for x in logs if x["event"] == "email.imap_file_refused"] == [
+        "search_failed"]
+    assert await box.download(row) == PDF, "the refusal is kept"
 
 
 async def test_a_mail_over_the_cap_is_413_and_is_never_fetched(monkeypatch) -> None:
@@ -645,23 +723,6 @@ async def test_a_read_that_waits_too_long_is_503_and_the_turn_comes_back(
     assert await box.download(b) == b"\x00" * 4000
 
 
-def test_each_caller_of_the_owned_fetch_reads_what_is_due() -> None:
-    """A file of an IMAP mailbox comes back ``pending``. A module that forgets
-    ``read_pending`` reads it as a file with no bytes."""
-    root = Path(m.__file__).parents[1]
-    sources = {p.name: p.read_text(encoding="utf-8") for p in root.rglob("*.py")}
-    callers = {name for name, src in sources.items() if re.search(
-        r"await (_fetch_owned_attachment|fetch_attachment_for_account)\(", src)}
-    # forward.py refuses the files of an IMAP mailbox before its fetch (422).
-    assert callers == {"attachments.py", "draft_files.py", "forward.py",
-                       "held_card.py", "insights_job.py"}
-    assert "_IMAP_FILES" in sources["forward.py"]
-    for name in callers - {"forward.py"}:
-        assert "read_pending(" in sources[name], name
-    # One owned fetch, one read: each call of the routes and of the send.
-    assert sources["attachments.py"].count("read_pending(") == 4
-
-
 # ── R8: the SQL on a real database ──────────────────────────────────────────
 
 
@@ -686,9 +747,9 @@ class TestOnARealDatabase:
         asked: list[Any] = []
         real = IMAPProvider.get_files
 
-        async def _get_files(self: Any, pmid: str, wanted: Any, *, message_id: Any) -> Any:
-            asked.append((pmid, len(wanted), message_id))
-            return await real(self, pmid, wanted, message_id=message_id)
+        async def _get_files(self: Any, pmid: str, wanted: Any, **kw: Any) -> Any:
+            asked.append((pmid, len(wanted), kw["message_id"], kw["received_at"]))
+            return await real(self, pmid, wanted, **kw)
 
         monkeypatch.setattr(IMAPProvider, "get_files", _get_files)
         with promoted.admin_engine.begin() as c:
@@ -698,10 +759,10 @@ class TestOnARealDatabase:
                 "CAST(:o AS uuid)) RETURNING id"), {"u": member, "o": org}).scalar_one())
             mid = str(c.execute(text(
                 "INSERT INTO email_messages (account_id, provider_message_id, thread_id, "
-                "folder, from_address, to_addresses, subject, body_text, organization_id) "
-                "VALUES (CAST(:a AS uuid), '1', '<A@test>', 'inbox', '{}'::jsonb, "
-                "'[]'::jsonb, 's', 'b', CAST(:o AS uuid)) RETURNING id"),
-                {"a": acc, "o": org}).scalar_one())
+                "folder, from_address, to_addresses, subject, body_text, received_at, "
+                "organization_id) VALUES (CAST(:a AS uuid), '1', '<A@test>', 'inbox', "
+                "'{}'::jsonb, '[]'::jsonb, 's', 'b', :r, CAST(:o AS uuid)) RETURNING id"),
+                {"a": acc, "o": org, "r": rows[0].received_at}).scalar_one())
             for r in rows:
                 c.execute(text(
                     "INSERT INTO email_attachments (id, message_id, filename, mime_type, "
@@ -719,7 +780,8 @@ class TestOnARealDatabase:
                     with pytest.raises(HTTPException) as err:
                         await m.download_attachment(rows[3].id, _user("other@x.test", org))
                     assert err.value.status_code == 404
-            assert asked == [("1", 6, "<A@test>")]
+            assert rows[0].received_at is not None
+            assert asked == [("1", 6, "<A@test>", rows[0].received_at)]
             assert len(redis.store) == 6
         finally:
             _purge(promoted.admin_engine, [acc])

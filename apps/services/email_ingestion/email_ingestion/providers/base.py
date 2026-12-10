@@ -254,8 +254,8 @@ class ProviderFileRefused(Exception):
 
     ``reason`` is a sentence for the member, with no name and no address. The
     gateway answers it with ``status``: 404 when the mailbox no longer holds
-    that file, and 413 when its mail is too large to read. ``code`` is one
-    word for the log line."""
+    that file, 413 when its mail is too large to read, and 503 when the search
+    for it did not finish. ``code`` is one word for the log line."""
 
     def __init__(self, code: str, reason: str, status: int = 404) -> None:
         self.code = code

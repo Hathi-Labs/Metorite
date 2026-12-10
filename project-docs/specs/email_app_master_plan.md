@@ -5341,13 +5341,13 @@ summarise a PDF that came in a mail. Each chat must quote the file.
 **A file of an IMAP mailbox (task 6029, 2026-12-10).** The text route and the download route read it as each other file. Before this, no file of an IMAP mailbox could be read, and a download gave the bytes of another part, still in base64.
 
 1. **The id.** The import numbers the files of a mail in `imap._file_parts`: the parts of `walk()` whose Content-Disposition holds "attachment", from 1. The read walks the mail with the same function, so the two never drift.
-2. **The guard.** The part at the ordinal must have the stored name and size. Else the one part that has both is the file. With none or several, the route answers 404 with words, and never gives another file.
+2. **The guard.** The part at the ordinal must have the stored name and size. Else the one part that has both is the file. With none or several, the route answers 404 with words. A sender can copy a name and a size, so these two prove no file alone. Points 4 and 5 prove the mail first.
 3. **The size.** The import decodes a mail as UTF-8. So a file with raw 8-bit bytes has a wrong stored size. The read compares in that view, and it gives the bytes of a second parse.
-4. **The mail.** The mail at the UID must have the stored Message-ID. The read compares it in the parse of the import, so each shape of the header agrees. `core._stored_message_id_before_trash` gives the stored value.
-5. **A moved mail.** Else the read looks for that Message-ID in the other folders, for 15 s at most. It leaves out Junk, Trash and Drafts. Two mails of different sizes with that id are both refused. With no such mail it answers 404, "This mail moved or was deleted".
+4. **The mail.** The mail at the UID must have the stored Message-ID. The read compares it in the parse of the import, so each shape of the header agrees. `core._stored_message_id_before_trash` gives the stored value. A row with no stored id has only the guard of point 2.
+5. **A moved mail.** Else the read looks in the other folders, for 15 s at most. The mail must have that Message-ID and the stored arrival date (INTERNALDATE), to the second. A sender can write the id and not the date. The search leaves out Junk, Trash and Drafts, and it refuses two such mails of different sizes. With no such mail it answers 404, "This mail moved or was deleted".
 6. **The cap.** The read asks `RFC822.SIZE` first. A mail over 35 MB (`FILE_MAIL_MAX_BYTES`) answers 413, and is never fetched.
 7. **The cost.** A read fetches a whole mail, and a pane asks for each picture at once. So `transport/imap_files.py` reads a mail once for all its files, and caches each one. No database session is open across the mail server.
-8. **The gate.** Two reads run at once in the process, and one for each member. Another read waits 20 s, and then answers 503. A refusal is kept for 5 minutes.
+8. **The gate.** Two reads run at once in the process, and one for each member. Another read waits 20 s, and then answers 503. A refusal is kept for 5 minutes. A search that does not finish answers 503, and is not kept.
 9. **The cache.** The bytes have the namespace `email-att-imap`, so the old encoded bytes in `email-att` are never served.
 10. **The log.** `email.imap_file_refused` gives the reason: `moved_uid_gone`, `moved_other_mail`, `several_mails`, `search_failed`, `mismatch`, `ambiguous`, `too_large` or `busy`. It holds no name and no address. `email.imap_files_read` is a read that worked, and `email.imap_file_failed` is a fault of the server.
 

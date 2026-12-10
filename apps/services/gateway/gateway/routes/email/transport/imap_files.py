@@ -78,6 +78,8 @@ class PendingRead:
     account_id: str
     provider_message_id: str
     message_id: str | None
+    #: The INTERNALDATE of the mail, as the import stored it.
+    received_at: Any
     #: The stored files of the mail: ``(row id, what the read checks)``.
     files: list[tuple[str, FileWanted]]
     org_id: Any
@@ -130,6 +132,7 @@ async def prepare(
         provider=provider, account_id=account_id,
         provider_message_id=row.provider_message_id,
         message_id=await _stored_message_id_before_trash(db, mid),
+        received_at=row.received_at,
         files=[(str(f.id), FileWanted(f.provider_attachment_id, f.filename, f.size_bytes))
                for f in files],
         org_id=org_id, member=f"{org_id or ''}:{(user_email or account_id).lower()}",
@@ -210,9 +213,10 @@ async def _read_mail(pending: PendingRead) -> dict[str, bytes | ProviderFileRefu
                     status_code=401, detail="Email account authentication failed")
             found = await provider.get_files(
                 pending.provider_message_id, [want for _id, want in pending.files],
-                message_id=pending.message_id)
+                message_id=pending.message_id, received_at=pending.received_at)
     except ProviderFileRefused as exc:  # the whole mail
-        found = [exc] * len(pending.files)
+        # A new one: the traceback of `exc` keeps the whole parsed mail.
+        found = [ProviderFileRefused(exc.code, exc.reason, exc.status)] * len(pending.files)
     except (HTTPException, ProviderSignInUnchecked):
         raise
     except Exception as exc:
@@ -234,6 +238,8 @@ async def _read_mail(pending: PendingRead) -> dict[str, bytes | ProviderFileRefu
         _REFUSED.clear()
     for row_id, answer in answers.items():
         if isinstance(answer, ProviderFileRefused):
+            if answer.status == 503:
+                continue  # the search did not finish, so the next open tries again
             _REFUSED[row_id] = (_clock() + REFUSAL_KEEP_S, answer)
         else:
             await _remember(pending.org_id, row_id, answer)
