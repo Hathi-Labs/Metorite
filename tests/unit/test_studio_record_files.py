@@ -1211,22 +1211,82 @@ def test_the_stream_slot_goes_back_when_the_answer_is_never_read(world, store) -
     world.reach = _viewer()
     got = _call()
     assert got[0] == 200 and files._STREAMS_IN_FLIGHT == {ORG: 1}
-    assert world.reader_held == 1
     del got
     gc.collect()
     assert files._STREAMS_IN_FLIGHT == {} and world.reader_held == 0
 
 
-def test_a_viewer_keeps_the_reader_slot_until_the_stream_ends(world, store) -> None:
-    """STU-FILE Q7. A viewer holds the slot of ``invoke._reader_slot`` for the
-    whole stream. Mutation: close the reader slot with the session, and this
-    goes red."""
+def test_a_viewer_gives_the_reader_slot_back_before_the_stream_starts(world, store) -> None:
+    """The review of PR 4219. The reader slot bounds the database sessions of
+    the viewers, and a stream holds none. Three slow downloads must not refuse
+    each read of the org. Mutation: hold the reader slot until the stream
+    ends, and this goes red."""
     world.reach = _viewer()
     _, resp = _call()
-    assert world.reader_held == 1
+    assert world.reader_held == 0 and files._STREAMS_IN_FLIGHT == {ORG: 1}
     _drain(resp)
-    assert [held for _, _, held in store.during] == [1] * len(UPLOAD_BYTES)
-    assert world.reader_held == 0 and world.slots == [(ORG, True)]
+    assert [held for _, _, held in store.during] == [0] * len(UPLOAD_BYTES)
+    assert world.slots == [(ORG, True)] and files._STREAMS_IN_FLIGHT == {}
+
+
+def test_a_client_that_leaves_a_slow_read_keeps_the_stream_slot_until_the_read_ends(
+        world, monkeypatch) -> None:
+    """The review of PR 4219. The client leaves while a thread reads from a
+    slow store. The event loop goes on, and the slot goes back only when the
+    read ends, so clients that leave never pass the cap. Mutation: release the
+    slot in ``_HeldStream.aclose`` at once, and this goes red."""
+    import threading
+
+    from acb_common import object_store
+
+    reading, go_on, lock = threading.Event(), threading.Event(), threading.Lock()
+
+    class _SlowBody:
+        closes = 0
+
+        def read(self, n: int) -> bytes:
+            with lock:
+                reading.set()
+                go_on.wait(10)
+            return b""
+
+        def close(self) -> None:
+            with lock:  # as the buffer of http.client does
+                self.closes += 1
+
+    body = _SlowBody()
+
+    async def _iter_chunks(key: str, *, organization_id: str | None = None) -> Any:
+        return object_store.Chunks(body, 4)
+
+    monkeypatch.setattr(files.object_store, "iter_chunks", _iter_chunks)
+    world.reach, world.file = _owner(), _upload()
+    _, resp = _call()
+
+    async def go() -> None:
+        async def receive() -> Any:
+            while not reading.is_set():
+                await asyncio.sleep(0.01)
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, Any]) -> None:
+            return None
+
+        scope = {"type": "http", "asgi": {"spec_version": "2.3"}, "method": "GET"}
+        # The answer ends while the read is stuck: the loop never waits on it.
+        await asyncio.wait_for(resp(scope, receive, send), timeout=5)
+        assert body.closes == 0 and files._STREAMS_IN_FLIGHT == {ORG: 1}
+        go_on.set()
+        for _ in range(200):
+            if not files._STREAMS_IN_FLIGHT:
+                break
+            await asyncio.sleep(0.01)
+        assert body.closes == 1 and files._STREAMS_IN_FLIGHT == {}
+
+    try:
+        asyncio.run(go())
+    finally:
+        go_on.set()
 
 
 def test_a_stream_past_the_cap_is_503_and_opens_nothing(world, store, monkeypatch) -> None:

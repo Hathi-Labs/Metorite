@@ -81,11 +81,14 @@ so it tells no one of a file that they cannot read.
 and :data:`STREAMS_TOTAL`, in the shape of ``invoke._slot``, past the cap
 503 ``store_busy``. The kind of a row is known only after the read, so the
 route takes the slot after the session closes and before it opens the
-object, and a render row takes none (row deviation, task 5772). The slot,
-and the reader slot of a viewer, stay taken until the last chunk.
-:class:`_HeldStream` gives them back once: at the end of the stream, when the
-client stops reading, at a fault of the store, and when the answer is
-dropped unread.
+object, and a render row takes none (row deviation, task 5772). The slot
+stays taken until the body of the store is closed. :class:`_HeldStream` gives
+it back once: at the end of the stream, when the client stops reading, at a
+fault of the store, and when the answer is dropped unread. A read that is
+still in flight keeps the slot, so clients that leave a slow store never pass
+the cap. The reader slot of a viewer bounds the database sessions, so it goes
+back when the session closes. A slow download then never takes the reads of
+the other members of the org.
 
 The org and the member come from the session, never from the path or a body.
 """
@@ -241,13 +244,19 @@ class _HeldStream:
             raise
 
     async def aclose(self) -> None:
-        """Close the chunks of the store, and give the slots back."""
+        """Close the chunks of the store, and give the slots back once the
+        body is closed. A cancel can end the wait while a read is in flight,
+        and the slots then go back when the thread of the close ends."""
         try:
             close = getattr(self._chunks, "aclose", None)
             if close is not None:
                 await close()
         finally:
-            self.release()
+            closing = getattr(self._chunks, "closing", None)
+            if closing is None or closing.done():
+                self.release()
+            else:
+                closing.add_done_callback(lambda _done: self.release())
 
 
 class _UploadResponse(StreamingResponse):
@@ -279,31 +288,31 @@ async def get_record_file(
     pid, rid, fid = _uuid(package_id), _uuid(record_id), _uuid(file_id)
     if not _NAME.fullmatch(object_name or ""):
         raise _not_found()
-    with contextlib.ExitStack() as slots:
-        async with _tenant_session() as db:
-            reached = await reach_package(db, user.email, org, pid)
-            if reached is None:
-                raise _not_found()
-            if reached.paused:
-                raise HTTPException(status_code=PAUSED_STATUS, detail={
-                    "code": PACKAGE_PAUSED, "message": PAUSED_TEXT})
-            package = reached.package
-            admitted = slots.enter_context(_reader_slot(str(org or ""), reached.app is not None))
+    async with _tenant_session() as db:
+        reached = await reach_package(db, user.email, org, pid)
+        if reached is None:
+            raise _not_found()
+        if reached.paused:
+            raise HTTPException(status_code=PAUSED_STATUS, detail={
+                "code": PACKAGE_PAUSED, "message": PAUSED_TEXT})
+        package = reached.package
+        with _reader_slot(str(org or ""), reached.app is not None) as admitted:
             if reached.app is not None and not admitted:
                 raise _busy()
             found = await _read(db, user, package, reached.app is not None,
                                 object_name, pid, rid, fid)
-        # The session is closed. No byte of an upload is read while it is open.
-        if found is None:
+    # The session is closed. No byte of an upload is read while it is open.
+    if found is None:
+        raise _not_found()
+    if found.object_key is None:
+        if found.content is None:
             raise _not_found()
-        if found.object_key is None:
-            if found.content is None:
-                raise _not_found()
-            return Response(content=found.content, media_type=found.mime, headers={
-                "Content-Disposition": disposition(found.mime, found.name),
-                "X-Content-Type-Options": "nosniff",
-                "Cache-Control": "private, no-store",
-            })
+        return Response(content=found.content, media_type=found.mime, headers={
+            "Content-Disposition": disposition(found.mime, found.name),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        })
+    with contextlib.ExitStack() as slots:
         chunks = await _open(found, str(org or ""), slots)
         stream = _HeldStream(chunks, slots.pop_all())
     return _UploadResponse(stream, media_type=found.mime, headers={

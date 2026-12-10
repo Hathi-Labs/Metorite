@@ -18,6 +18,7 @@ a missing key and delete against the real protocol.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import io
@@ -237,6 +238,51 @@ async def test_a_close_that_raises_is_logged_once_and_never_fails_the_stream(
     gc.collect()
     assert opened[0].closes == 1
     assert logged == [("object_store.close_failed", {"code": "OSError"})]
+
+
+async def test_a_cancel_during_a_slow_read_never_stops_the_event_loop(opened) -> None:
+    """The review of PR 4219. A close waits for the lock that a read in flight
+    holds. A client that leaves cancels the read, and the close must not run
+    on the event loop, because the gateway has one worker and each org would
+    wait. Mutation: call the close, or the finalizer, in ``aclose`` on a
+    cancel, and this goes red."""
+    import threading
+    import time
+
+    lock, reading, go_on = threading.Lock(), threading.Event(), threading.Event()
+    chunks = await store.iter_chunks(store.new_key("studio-files"))
+    body = opened[0]
+    on_loop = threading.get_ident()
+    closed_by: list[int] = []
+
+    def _read(n: int) -> bytes:
+        with lock:
+            reading.set()
+            go_on.wait(5)
+        return b""
+
+    def _close() -> None:
+        with lock:
+            closed_by.append(threading.get_ident())
+
+    body.read, body.close = _read, _close  # type: ignore[method-assign]
+    task = asyncio.create_task(chunks.__anext__())
+    while not reading.is_set():
+        await asyncio.sleep(0.01)
+    # A cancel, and a second one, as anyio repeats it.
+    began = time.monotonic()
+    task.cancel()
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert time.monotonic() - began < 1.0
+    assert chunks.closed and closed_by == []
+    assert chunks.closing is not None and not chunks.closing.done()
+    go_on.set()
+    await asyncio.wait_for(chunks.closing, timeout=5)
+    assert len(closed_by) == 1 and closed_by[0] != on_loop
 
 
 async def test_the_chunks_close_the_body_when_dropped_unread(opened) -> None:
