@@ -78,7 +78,7 @@ describe("FormEditor", () => {
       "Save form",
       "Discard",
       "Save the form to publish it.",
-      "Save the form first. Then the Embed tab opens.",
+      "Save the form first. Then the Share and Results tabs open.",
       PREVIEW_LOADING,
       "Desktop",
       "Phone",

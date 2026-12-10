@@ -3,7 +3,7 @@
 /**
  * The editor of one form (CRM-M10, tasks 4934 and 4942).
  *
- * Two tabs, Edit and Embed. Edit has the settings on the left and the preview
+ * Three tabs, Edit, Share (the url key is `embed`) and Results. Edit has the settings on the left and the preview
  * on the right (a Settings and Preview switch on a phone). A Save bar pins to
  * the bottom with Save and Discard and a mark for edits not saved.
  *
@@ -66,6 +66,8 @@ import { Card } from "../SettingsCards";
 import ConsentWordingView from "./ConsentWordingView";
 import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInput";
 import EmbedTab from "./EmbedTab";
+import LeadPipelinePicker, { PLACE_LOCKED } from "./LeadPipelinePicker";
+import ResultsTab from "./ResultsTab";
 import FieldRow from "./FieldRow";
 import FormPreview from "./FormPreview";
 import LookCard from "./LookCard";
@@ -256,6 +258,8 @@ export default function FormEditor({
   const dealTargetDef = lists.targets.some((t) => t.target_id === "deal");
   const pipelines = [...lists.pipelines].sort((a, b) => a.position - b.position);
   const stages = openStages(pipelines.find((p) => p.id === model.deal_pipeline_id));
+  // The route answers 409 `form_live` to a move of the target or the pipeline once the form is not a draft or has answers.
+  const placeLocked = !!saved && (saved.status !== "draft" || saved.submissions_total > 0);
 
   const staleContact = (model.privacy_contact?.trim() || null) !== (saved?.privacy_contact ?? null);
 
@@ -293,18 +297,28 @@ export default function FormEditor({
         <div className="space-y-3 p-4">
           <Tabs
             tabs={[
-              { id: "lead", label: "Lead" },
-              { id: "deal", label: "Deal", disabled: !dealTargetDef },
+              { id: "lead", label: "Lead", disabled: placeLocked },
+              { id: "deal", label: "Deal", disabled: !dealTargetDef || placeLocked },
             ]}
             activeTab={model.target}
             onTabChange={(id) => {
-              if (id === "deal" && !dealTargetDef) return;
+              if (placeLocked || (id === "deal" && !dealTargetDef)) return;
               setModel((m) => setTarget(m, id, lists));
             }}
             variant="segmented"
             chrome="inline"
           />
           {!dealTargetDef ? <p className="text-xs text-muted-foreground">Deals are not available for forms yet.</p> : null}
+          {model.target === "lead" ? (
+            <LeadPipelinePicker
+              id={`${uid}-leadpipe`}
+              pipelines={lists.leadPipelines ?? []}
+              value={model.lead_pipeline_id}
+              locked={placeLocked}
+              onChange={(v) => set({ lead_pipeline_id: v })}
+            />
+          ) : null}
+          {placeLocked ? <p className="text-xs text-muted-foreground">{PLACE_LOCKED}</p> : null}
           {model.target === "deal" ? (
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
@@ -315,6 +329,7 @@ export default function FormEditor({
                   value={model.deal_pipeline_id ?? ""}
                   options={pipelines.map((p) => ({ value: p.id, label: p.name }))}
                   onChange={(v) => set(dealPlace(lists, v))}
+                  disabled={placeLocked}
                   widthClass="w-full"
                 />
               </div>
@@ -326,6 +341,7 @@ export default function FormEditor({
                   value={model.deal_stage_id ?? ""}
                   options={stages.map((s) => ({ value: s.id, label: s.name }))}
                   onChange={(v) => set({ deal_stage_id: v })}
+                  disabled={placeLocked}
                   widthClass="w-full"
                 />
               </div>
@@ -462,7 +478,7 @@ export default function FormEditor({
             onChange={(source_tags) => set({ source_tags })}
             take={takeTags}
             placeholder="poster"
-            hint="The Embed tab gives a link and a QR code for each tag."
+            hint="The Share tab gives a link and a QR code for each tag."
           />
           <IssueLines issues={bySection("tags")} />
         </div>
@@ -615,23 +631,30 @@ export default function FormEditor({
         <Tabs
           tabs={[
             { id: "edit", label: "Edit" },
-            { id: "embed", label: "Embed", disabled: !saved, note: saved ? undefined : "Save the form first" },
+            { id: "embed", label: "Share", disabled: !saved, note: saved ? undefined : "Save the form first" },
+            { id: "results", label: "Results", disabled: !saved, note: saved ? undefined : "Save the form first" },
           ]}
           activeTab={tab}
           onTabChange={(id) => {
-            if (id === "embed" && !saved) return;
+            if ((id === "embed" || id === "results") && !saved) return;
             onTab(id as FormTab);
           }}
           variant="underline"
           chrome="inline"
         />
-        {!saved ? <p className="pb-2 text-xs text-muted-foreground">Save the form first. Then the Embed tab opens.</p> : null}
+        {!saved ? <p className="pb-2 text-xs text-muted-foreground">Save the form first. Then the Share and Results tabs open.</p> : null}
       </div>
 
       {tab === "embed" && saved ? (
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-3xl">
-            <EmbedTab form={saved} dirty={dirty} onRotate={() => act(onRotate)} />
+            <EmbedTab form={saved} dirty={dirty} onRotate={() => act(onRotate)} lists={lists} />
+          </div>
+        </div>
+      ) : tab === "results" && saved ? (
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          <div className="mx-auto max-w-3xl">
+            <ResultsTab form={saved} onShare={() => onTab("embed")} />
           </div>
         </div>
       ) : (

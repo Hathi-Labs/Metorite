@@ -140,8 +140,49 @@ export type FormEmbed = {
   qr: { tag: string | null; svg_url: string }[];
 };
 
+/** One stored answer of a form, from `GET /crm/forms/{id}/submissions?detail=1`. */
+export type Submission = {
+  id: string;
+  created_at: string;
+  /** `created`, `linked`, `duplicate`, `retrying`, `failed` or `needs_fix`. A new word may come. */
+  outcome: string;
+  tag: string | null;
+  utm: Record<string, unknown> | null;
+  /** The lead, deal or contact that the answer made or matched. */
+  record: { kind: string; id: string } | null;
+  /** Outside data. Draw it as text only. */
+  page_url?: string | null;
+  /** The answers by field key. Outside data. Draw it as text only. */
+  answers?: Record<string, unknown>;
+};
+
+/** The count of the whole form, never of one page. */
+export type SubmissionCounts = { total: number; by_tag: { tag: string | null; count: number }[] };
+
+export type SubmissionPage = { items: Submission[]; next_cursor: string | null; counts?: SubmissionCounts };
+
+/** The body of `POST /crm/forms/{id}/test`. */
+export type FormTestBody = { fields: Record<string, unknown>; marketing?: true };
+
+/** The answer of `POST /crm/forms/{id}/test` (`routes/crm/form_test.py`). Nothing was saved. */
+export type FormTestResult = {
+  outcome: string;
+  record_kind: string | null;
+  /** Set for a new lead or deal. */
+  record: { values: Record<string, unknown>; owner_email: string | null } | null;
+  /** An email, `match_owner`, or null. */
+  task_to: string | null;
+  consent: unknown[];
+  mail: unknown;
+  mail_on: boolean;
+  /** `open`, `draft`, `paused`, `full_today` or `door_off`. */
+  door: string;
+};
+
 export type FormsLists = {
   pipelines: DealPipeline[];
+  /** The lead pipelines of the org. Absent in an older fixture. */
+  leadPipelines?: DealPipeline[];
   owners: CrmOwner[];
   targets: FormTargetDef[];
 };
@@ -160,6 +201,10 @@ export interface FormsApi {
   embed(id: string): Promise<FormEmbed>;
   /** The page of unsaved edits, as HTML. Show it in a sandboxed frame only. */
   preview(input: FormPreviewIn, signal?: AbortSignal): Promise<string>;
+  /** One page of the answers, newest first, with the counts of the whole form. */
+  submissions(id: string, cursor?: string | null): Promise<SubmissionPage>;
+  /** Run the write of a real answer and keep nothing. A CRM admin only. */
+  test(id: string, body: FormTestBody): Promise<FormTestResult>;
   /** The BFF address of the QR image of one source tag. */
   qrUrl(id: string, tag: string | null): string;
   lists(): Promise<FormsLists>;

@@ -28,7 +28,7 @@ export type RowAction = "edit" | "embed" | "publish" | "pause" | "close" | "dele
  */
 export function rowActions(status: FormStatus): { id: RowAction; label: string }[] {
   const edit = { id: "edit", label: "Edit" } as const;
-  const embed = { id: "embed", label: "Embed" } as const;
+  const embed = { id: "embed", label: "Share" } as const;
   const close = { id: "close", label: "Close" } as const;
   const del = { id: "delete", label: "Delete" } as const;
   if (status === "draft") return [edit, { id: "publish", label: "Publish" }, del];
