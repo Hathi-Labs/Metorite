@@ -39,6 +39,8 @@ The door kind skips `PUBLIC_DOOR_ORGS` and the `CRM_FORMS_*` flags (B7). `flag_r
 
 **Tasks 5891 and 5016 (CRM-FORMS slices WF-1a and CRM-M10-UX-6) are built in part (2026-12-10, in review, migration 679). It follows `CRM_FORMS_ORGS`, which is on for each organization (D266).** A form has a look and its own words for a visitor. The editor shows the page of the server for edits that are not saved. See "WF-1a and UX-6 build notes" under CRM-M10.
 
+**Task 2734 (CRM-FORMS slice CRX-1b) is built (2026-12-11, in review, no migration, dark behind `CRM_MODULES_ORGS`).** A CRM admin makes a module with a dialog or from the chat. Each member adds a record, opens it, edits it and drags it on a board. The chat adds a record too. See "CRX-1b build notes" under CRM-M10.
+
 **Task 2734 (CRM-FORMS slice CRX-1a) is built (2026-12-10, in review, no migration, dark behind `CRM_MODULES_ORGS`).** A CRM admin makes a module of the company, and each CRM member reads and writes its records. It is server only. See "Modules, the build rows" and "CRX-1a build notes" under CRM-M10.
 
 **Tasks 5894 and 5895 (CRM-FORMS slices WF-2a and WF-2b) are merged (2026-12-10, PR 4272, migration 685). They follow `CRM_FORMS_ORGS`, which is on for each organization (D266).** A CRM admin changes where the answers of a live form go. One dropdown question of a form can pick the pipeline, the stage and the owner of each answer. See "WF-2a and WF-2b build notes" under CRM-M10.
@@ -1969,6 +1971,30 @@ A see-through page shows the website of the customer. The server cannot see that
 
 Fences: `test_crm_own_modules.py` and `test_crm_own_modules_r8.py` (R8).
 
+#### CRX-1b build notes (task 2734, 2026-12-11)
+
+**Status: BUILT 2026-12-11, in review, no migration, dark behind `CRM_MODULES_ORGS`.** With the flag off, nothing shows: the rail has no "New module" row, and the route answers 404.
+
+**What a person does.**
+
+1. **Makes a module.** A CRM admin of a Native CRM sees "New module" in the rail, in the group "More modules". The group opens by itself while the company has no module. The dialog asks for a name. It asks for the stages as chips (New, In progress and Done to start). It asks for the fields as rows, with a name and a type in plain words. Before Create, it says that stages and fields stay for good. The sentence is one constant: `NO_TAKING_AWAY` in `lib/ownModules.ts`, and `MODULE_NO_TAKING_AWAY` in `agents.py` for the card. A refusal of the server shows beside the part that it names.
+2. **Uses the list.** The list sorts by name, stage and added date, and it searches by name. Its filters are the stage and the owner. The sorts "Owner" and "Modified" give 422 on this module, and so does the date range. So the list does not offer them. The New button (also in the app bar) opens a dialog. The dialog asks for the name, the stage, the owner and each field. A record opens in the side card. Each field edits there, with the owner and the contact (`ModuleEditRow`).
+3. **Sees the board.** The layout switch of the list view bar has a Board. The lanes are the stages. It is the Studio Board (`StudioBoard`) with a small door adapter (`moveDoor`). A drop sends one `PATCH` of `fields.stage`. The keyboard (Space and the arrows) and the "Move to" menu of a phone make the same move. A refusal puts the card back and shows its words. The board reads at most 100 cards, and says so when the module holds more.
+4. **Reads an empty state that helps.** "No records yet. Add one, or let a web form fill this in." A search with no hit offers "Clear filters".
+5. **Uses the chat.** "Make a module for event sign-ups with company size and city" calls `crm_create_module`. Its card names the module, each stage and each field. The card has the sentence of item 1. "Add Asha to Event sign-ups" calls `crm_add_module_record`. Its card names the module, the stage and each value. Both are in the pack `crm-forms` (15 tools now). `crm_list_modules` names the company's own modules as its own. It gives them a block of their own, and it never calls them Zoho modules. A company with no module of its own gets the old answer, byte for byte.
+
+**Server changes.** `GET /crm/mode` gets the key `modules`, true for a Native org on `CRM_MODULES_ORGS`. The screen reads it for "New module". Each module route checks the flag again.
+
+**The place of Delete.** The record card has a menu (`OwnRecordMenu`). It draws nothing until `onDelete` is passed to the record sheet. The slice that adds the DELETE of a record passes it.
+
+**Types.** The dialog offers Text, Long text, Number, Date, Yes or no, Email, Phone and Web link. Money, Date and time, Person and Rating are left out, because the shared editor does not round-trip them yet. A dropdown stays out, as `own_modules.py` says.
+
+**The pack grew.** `crm-forms` holds 15 tools. In the four turns of `studio_split_matrix.json` that already hold 98 tools, the loader no longer offers the CRM packs, because 15 tools do not fit. Both goldens are written again, and their diff shows nothing else.
+
+**A held chat drops both writes** (no owner decision keeps them), as it drops the seven form writes.
+
+Fences: `crmModules.test.ts`, `test_crm_own_module_tools.py` and `test_crm_own_modules_ui.py`.
+
 #### WF-2a and WF-2b build notes (tasks 5894 and 5895, 2026-12-10)
 
 **The move (WF-2a).** A CRM admin changes the target, the pipeline, the stage or the rules of a form in each state but closed. The token stays, and each old record stays as it is. The next answer goes to the new place.
@@ -2463,7 +2489,7 @@ Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4
 | WF-2a | 5894 | 2 | HIGH | A live form changes where answers go. MERGED 2026-12-10 (PR 4272) |
 | WF-2b | 5895 | 2 | HIGH | "Depends on an answer". MERGED 2026-12-10 (PR 4272) |
 | CRX-1a | 2734 | 2 | HIGH | The module store. BUILT 2026-12-10, in review. See "Modules, the build rows" |
-| CRX-1b | 2734 | 2 | STANDARD | Modules on the screen and in the chat. See "Modules, the build rows" |
+| CRX-1b | 2734 | 2 | STANDARD | Modules on the screen and in the chat. BUILT 2026-12-11, in review. See "CRX-1b build notes" |
 | WF-2c | 5896 | 2 | HIGH | Every module is a destination. See "Modules, the build rows" |
 | WF-2d | 5897 | 2 | HIGH | A new module from a form. See "Modules, the build rows" |
 | WF-3 | 5899 | 3 | HIGH | The start box, the editor on the page, the looks, the draft. To be cut after the Rung 1 demo |
