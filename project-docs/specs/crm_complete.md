@@ -171,13 +171,16 @@ Today the stage editor is not merged (`PipelineSettings.tsx:546`). Rename, add a
 a stage work (`pipelines.py:1096,1133,1232`). Create is behind `CRM_PIPELINES_ORGS`
 (`flag_registry.py:1192`). The Fracktal org has it on.
 
-### 3a. Tidy the stages. STANDARD, no migration
+### 3a. Tidy the stages. STANDARD, no migration. BUILT 2026-12-11 (task 6057, branch `crm-tidy-stages`, awaiting review)
 - **Why:** Re-Evaluate (Lost) is column 1. "Rejected" holds 602 leads and is not Lost.
 - **A member can then:** see won and lost at the end of the board as drop targets, and fix lookalike stages in one click.
 - **Today:** the stage order is the `position` of `crm_deal_statuses` and `crm_lead_statuses` (`144_crm.sql:185-206`), members in `crm_pipeline_stages` (`247:90`) and `crm_lead_pipeline_stages` (`386`). Board code: `KanbanBoard.tsx`, `lib/boardShape.ts`.
 - **Change:** the board draws open stages in order, then won and lost apart. A setup check lists proposals ("Rejected holds 602 leads and is not marked Lost", "New Lead and New Leads look the same"). The admin decides each. A proposal writes through the existing stage routes, and each write goes to the change log with Undo (CRM-M1). The check never writes alone.
 - **Flag:** none (reads and proposals). **Fence:** `tests/unit/test_crm_stage_card_order_r8.py` (extend) and `crmM3.test.ts`.
 - **Done when:** the Fracktal board shows Won and Lost last and the phone opens on the first open stage.
+- **Built:** the board draws Won and Lost in one narrow lane at the end, for leads and deals. The Board option "Keep Won and Lost in the saved order" turns it off. The old option "Won and lost in one lane" is gone, because its lane is now the default.
+- **Setup check:** `StageTidyCard.tsx` in CRM settings shows it, to an admin of a Native CRM. It writes only through `PATCH /crm/statuses/{kind}/{id}`. No route moves records in bulk, so two lookalike stages get "Rename one". No figure of a lead reads its status type, so a lead proposal claims no count change.
+- **Fences:** `crmTidy3a.test.ts` and `crmX8b.test.ts`.
 - **Owner says:** each applied fix on the Fracktal org writes a live org. The admin member of that org clicks it. A session does not click it.
 
 ### 3b. Colour by stage kind. STANDARD, no migration. BUILT 2026-12-11 (task 6054, branch `crm-clean`, awaiting merge)
