@@ -480,9 +480,9 @@ function receiptPlaceNow(threadId: string): { afterId: string | null; cutoff?: n
   };
 }
 
-/** ASK-1b: how long an approval card that shows waits before the chat asks the
- *  server whether it still waits. */
-const SETTLE_APPROVALS_MS = 4_000;
+/** ASK-1b: how long a card that shows waits before the chat asks the server
+ *  whether it still waits. */
+const SETTLE_CARDS_MS = 4_000;
 
 /** The place of an answer, without the message it draws under. */
 const turnPlaceFrom = ({ replyId, cutoff, step, answeredAt }: TurnPlace): TurnPlace =>
@@ -1420,15 +1420,20 @@ export default function AgentChat({
   // locked (`lib/askAnswers.ts`, review round 1 P2-c).
   const [askAnswers, setAskAnswers] = useState<ReadonlyMap<string, string>>(() => new Map());
 
-  // ASK-1b: ask the server which of these approval cards still wait, and close
-  // each one that its REAL list does not hold (`questionsToSettle`). A failed
-  // read closes nothing. It sends no answer to any run, so nothing is ever
+  // ASK-1b: ask the server which of these cards still wait, and take away each
+  // one that its REAL list does not hold (`questionsToSettle`). A failed read
+  // takes nothing away. It sends no answer to any run, so nothing is ever
   // approved here.
-  const settleApprovals = (threadId: string, ids: readonly string[]) => {
+  const settleCards = (threadId: string, ids: readonly string[]) => {
     if (!ids.length) return;
     void fetchPendingAsksOrNull(threadId).then((asks) => {
       if (sessionIdRef.current !== threadId) return;
-      for (const id of questionsToSettle(ids, asks)) dispatchConfirmation({ type: "resolved", requestId: id });
+      for (const id of questionsToSettle(ids, asks)) {
+        dispatchConfirmation({ type: "resolved", requestId: id });
+        // A question goes as in RESUME-3a step 7: the turn of its answer says it.
+        setElicitation((prev) => (prev?.requestId === id && prev.answered === undefined && !prev.declined ? null : prev));
+        setUserInput((prev) => (prev?.requestId === id && prev.answered === undefined && !prev.declined ? null : prev));
+      }
     });
   };
 
@@ -1541,7 +1546,7 @@ export default function AgentChat({
       // words never approve it.
       if (name === APPROVAL_MOVED && value && typeof value === "object" && threadId) {
         const ids = (value as { request_ids?: unknown }).request_ids;
-        settleApprovals(threadId, Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : []);
+        settleCards(threadId, Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : []);
       }
       if (name === "elicitation_requested" && value && typeof value === "object") {
         const v = value as Record<string, unknown>;
@@ -3087,12 +3092,12 @@ export default function AgentChat({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the cards are read when the status and the chat disagree, not watched
   }, [sessionId, noCardShows]);
 
-  // ASK-1b (task 5887, owner report 2026-12-10): an approval card that was
-  // answered on another device stayed here as waiting while the next run
-  // worked, beside the card of that run. The check above (RESUME-3a step 7)
+  // ASK-1b (task 5887, owner report 2026-12-10): an approval card or a question
+  // that was answered on another device stayed here as waiting while the next
+  // run worked, beside the card of that run. The check above (RESUME-3a step 7)
   // waits until the run rests, and a run that asks again never rests. So each
   // time the run or the server's list changes, the chat asks the server about
-  // each approval card that shows, and a card that its list does not hold
+  // each card that shows as waiting, and a card that its list does not hold
   // leaves. `threadNeedsInput` is the proof that the server keeps the list
   // (`CHAT_DURABLE_ASKS`) and that the member of this tab is the one asked.
   // The wait lets a new card's row reach the list, and lets the run that goes
@@ -3100,20 +3105,23 @@ export default function AgentChat({
   // the one asked, so nothing settles there.
   const listKeptRef = useRef(false);
   useEffect(() => { listKeptRef.current = false; }, [sessionId]);
-  const shownApprovals = confirmations.cards
-    .flatMap((c) => (c.requestId && !c.redraft ? [c.requestId] : [])).join(" ");
+  const shownCards = [
+    ...confirmations.cards.flatMap((c) => (c.requestId && !c.redraft ? [c.requestId] : [])),
+    ...(elicitationWaits && elicitation?.requestId ? [elicitation.requestId] : []),
+    ...(userInputWaits && userInput ? [userInput.requestId] : []),
+  ].join(" ");
   useEffect(() => {
     if (threadNeedsInput) listKeptRef.current = true;
-    if (!shownApprovals || !listKeptRef.current || isRoom) return;
-    const ids = shownApprovals.split(" ");
+    if (!shownCards || !listKeptRef.current || isRoom) return;
+    const ids = shownCards.split(" ");
     // The server lists this thread as parked, and one card shows: it is that
     // card. A check here can only race the run that goes on.
     if (threadNeedsInput && run.phase === "parked" && ids.length === 1) return;
     const forSession = sessionId;
-    const t = setTimeout(() => settleApprovals(forSession, ids), SETTLE_APPROVALS_MS);
+    const t = setTimeout(() => settleCards(forSession, ids), SETTLE_CARDS_MS);
     return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `settleApprovals` is made again on each render
-  }, [sessionId, threadNeedsInput, run.phase, run.runKey, shownApprovals, isRoom]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `settleCards` is made again on each render
+  }, [sessionId, threadNeedsInput, run.phase, run.runKey, shownCards, isRoom]);
 
   // The transcript's cards, for the roll-up (`lib/cardRollup.ts`): which one
   // is the newest, and which ones wait. Keyed on the targets' text, so the

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import {
-  ASK, NEXT_STEPS, OLD, OLD_STEPS, OWNER_STEPS, PARK_STEPS, PLAN,
+  ASK, NEXT_STEPS, OLD, OLD_STEPS, OWNER_STEPS, PARK_ASK_STEPS, PARK_STEPS, PLAN, THREE, WORK_STEPS,
   askRow, install, responds, setSrv, srv, startTurn,
 } from "./chat-card-order-fixture";
 
@@ -145,6 +145,22 @@ test.describe("an approval card that was answered never comes back as waiting", 
     await expect(oldCard(page)).toHaveCount(0);
     await expect(page.locator("[data-confirmation-pager]")).toHaveCount(0);
     // It left with no answer sent.
+    expect(await responds(page)).toEqual([]);
+  });
+
+  test("questions that another device answered leave too, while the next run still works", async ({ page }) => {
+    const row = { requestId: ASK, kind: "questions", event: "elicitation_requested",
+      payload: { request_id: ASK, questions: THREE }, askedAt: null, answerBy: "new_run" };
+    await install(page, { steps: PARK_ASK_STEPS, state: "needs_input", live: true, asks: [row] });
+    await startTurn(page);
+    await expect(openCard(page)).toHaveCount(1, { timeout: 20_000 });
+    await setSrv(page, { live: false });
+    await page.waitForTimeout(7_000);
+    // The list holds the card, so it stays, and nothing that the member picks is lost.
+    await expect(openCard(page)).toHaveCount(1);
+    await setSrv(page, { steps: WORK_STEPS, state: "running", live: true, runId: "run-2", replyId: "reply-2", asks: [] });
+    await expect(page.getByText("Thanks. I build the app now.").first()).toBeVisible({ timeout: 30_000 });
+    await expect(openCard(page)).toHaveCount(0, { timeout: 15_000 });
     expect(await responds(page)).toEqual([]);
   });
 

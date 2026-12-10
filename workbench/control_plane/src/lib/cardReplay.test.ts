@@ -266,12 +266,12 @@ describe("an approval card that was answered never comes back as waiting (ASK-1b
 
   it("the one way out asks the server's list, and it sends no answer (typed words never approve)", () => {
     const src = chat();
-    const body = src.slice(src.indexOf("const settleApprovals = "), src.indexOf("// Subscribe to agent events"));
+    const body = src.slice(src.indexOf("const settleCards = "), src.indexOf("// Subscribe to agent events"));
     expect(body).toContain("fetchPendingAsksOrNull(threadId)");
     expect(body).toContain("questionsToSettle(ids, asks)");
     expect(body).toContain('dispatchConfirmation({ type: "resolved", requestId: id })');
     expect(body).not.toMatch(/postRespondInput|submitText|answerConfirmation|APPROVE/);
     // A room can show the card of another member, so nothing settles there.
-    expect(src).toContain("if (!shownApprovals || !listKeptRef.current || isRoom) return;");
+    expect(src).toContain("if (!shownCards || !listKeptRef.current || isRoom) return;");
   });
 });

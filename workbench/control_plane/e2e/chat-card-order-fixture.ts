@@ -99,6 +99,21 @@ export const PARK_STEPS: Step[] = [
   { ev: { type: "done", parked: true } },
 ];
 
+/** The run parks on the three questions. */
+export const PARK_ASK_STEPS: Step[] = [
+  ...said("m-1", "I have a few questions first."),
+  tool("t-ask", "ask_questions"),
+  custom("elicitation_requested", { request_id: ASK, questions: THREE }),
+  { ev: { type: "done", parked: true } },
+];
+
+/** The run after it works on, and it asks nothing. */
+export const WORK_STEPS: Step[] = [
+  ...said("n-1", "Thanks. I build the app now."),
+  tool("t-save", "studio_save"),
+  { wait: "never" },
+];
+
 /** The run after it, which another device started with its answer. */
 export const NEXT_STEPS: Step[] = [
   ...said("n-1", "Thanks. I changed the plan."),
