@@ -464,7 +464,8 @@ async def send_email(
 
 
 class PlainSendNotStarted(Exception):
-    """The send call of :func:`send_plain_as_owner` never started.
+    """The send call of :func:`send_plain_as_owner` (or of
+    :func:`send_plain_to_many_as_owner`) never started.
 
     The mailbox did not load, or it did not sign in. No mail went, so the
     caller may try again later. ``code`` is a short code for the row."""
@@ -507,6 +508,41 @@ async def send_plain_as_owner(
             with _mail_too_large(), _mail_server_refused(sess.provider):
                 return await sess.provider.send_message(
                     to=[to], subject=subject, body_text=body_text, body_html=None)
+    except Exception as exc:
+        if started:
+            raise
+        raise PlainSendNotStarted(_not_started_code(exc)) from exc
+
+
+async def send_plain_to_many_as_owner(
+    db: object, owner: str, account_id: str, to: list[str], subject: str, body_text: str,
+) -> str:
+    """Send one plain-text mail to each address of *to*, from the private
+    mailbox of *owner*.
+
+    CH-TEAM-2a (task 6007, ``whatsapp_assistant_channel.md`` §19.3). The email
+    adapter of a team channel (``team_channels/email_adapter.py``) is the one
+    caller. It keeps each rule of :func:`send_plain_as_owner`: all addresses
+    go in ``to``, with no Cc, no Bcc, no attachment, no signature and no HTML.
+
+    It opens :func:`provider_session` with *owner*, never with no user (B1).
+    A failure before the send call raises :class:`PlainSendNotStarted`. A
+    raise after the send call starts goes up as it is, and no code tries the
+    send again (B8). Returns the provider id of the sent mail."""
+    if not str(owner or "").strip():
+        raise ValueError("a plain send needs the mailbox owner")
+    addresses = [str(a).strip() for a in to if str(a or "").strip()]
+    if not addresses:
+        raise ValueError("a plain send needs one address or more")
+    from gateway.routes.email.automation.drafting import _mail_too_large
+
+    started = False
+    try:
+        async with provider_session(db, owner, account_id=account_id) as sess:
+            started = True
+            with _mail_too_large(), _mail_server_refused(sess.provider):
+                return await sess.provider.send_message(
+                    to=addresses, subject=subject, body_text=body_text, body_html=None)
     except Exception as exc:
         if started:
             raise

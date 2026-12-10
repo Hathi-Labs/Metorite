@@ -5,9 +5,12 @@ org. Empty opens none, and that is the default. :func:`team_channels_allowed`
 is the one reader. It reads the value on each call, so a reload of the
 settings (SIGHUP, ``docs/flag_reload.md``) applies with no restart.
 
-The flag gates the routes of ``routes/admin/team_channel_policy.py`` only.
-The gate of a group write (``routes/admin/_common.assert_group_rule_gate``)
-reads a stored policy whatever the flag says. A flip on a box is gate
+The flag gates the routes of ``routes/admin/team_channel_policy.py``. It
+also gates the run path: ``run_tools.open_channel_run`` opens no run, and
+``adapters.send_to_channel`` and the email adapter (``email_adapter.py``)
+send nothing, while the flag does not hold the org. The gate of a group
+write (``routes/admin/_common.assert_group_rule_gate``) reads a stored
+policy whatever the flag says. A flip on a box is gate
 ``enforcement-flip``, after the owner approves it (D-CHT-6).
 """
 
