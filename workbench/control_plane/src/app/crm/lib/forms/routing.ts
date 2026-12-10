@@ -178,19 +178,10 @@ function spotWords(target: string, pipelineId: string | null, stageId: string | 
 const ownWords = (m: FormModel, lists: Pipelines): string =>
   spotWords(m.target, ownPipeline(m), m.target === "deal" ? m.deal_stage_id : null, lists);
 
-/** Where new answers go: "Sales, at New enquiry". With rules, each choice with its place. */
-export function placeWords(m: FormModel, lists: Pipelines): string {
-  const rules = m.routing?.rules ?? [];
-  if (!rules.length) return ownWords(m, lists);
-  const each = rules.map((r) => `${spotWords(m.target, r.pipeline_id, r.stage_id, lists)} for "${r.choice}"`);
-  return [...each, `${ownWords(m, lists)} for anything else`].join("; ");
-}
-
-/** The sentence under the rules. */
+/** The sentence under the rules. The rows above it say each place. */
 export function rulesSentence(m: FormModel, lists: Pipelines): string {
   const becomes = m.target === "deal" ? "Each submission finds or makes the contact and the company, then opens a Deal." : "Each submission becomes a Lead.";
-  const each = (m.routing?.rules ?? []).map((r) => `"${r.choice}" goes to ${spotWords(m.target, r.pipeline_id, r.stage_id, lists)}.`);
-  return [becomes, `The answer to "${questionName(switchQuestion(m))}" picks the place.`, ...each, `${ANYTHING_ELSE} goes to ${ownWords(m, lists)}.`].join(" ");
+  return `${becomes} The answer to "${questionName(switchQuestion(m))}" picks the place. Any other answer goes to ${ownWords(m, lists)}.`;
 }
 
 // ── The move of a form that is in use (WF-2a) ──────────────────────────────
@@ -211,9 +202,15 @@ export function asksBeforeMove(saved: Pick<Form, "status" | "submissions_total">
   return inUse && isDirty(model, baseline) && movesAnswers(model, baseline);
 }
 
-/** The words of the confirm. The chat card says the same (`agents.py`, `_form_move_words`). */
+/**
+ * The words of the confirm, with one line for each rule. The chat card says
+ * the same (`agents.py`, `_form_move_words`).
+ */
 export function moveWords(m: FormModel, lists: Pipelines, answers: number): string {
   const stay =
     answers === 0 ? "This form has no answers yet." : answers === 1 ? "The 1 answer you have stays where it is." : `The ${answers} answers you have stay where they are.`;
-  return `New answers go to ${placeWords(m, lists)}. ${stay}`;
+  const rules = m.routing?.rules ?? [];
+  if (!rules.length) return `New answers go to ${ownWords(m, lists)}. ${stay}`;
+  const each = rules.map((r) => `"${r.choice}": ${spotWords(m.target, r.pipeline_id, r.stage_id, lists)}`);
+  return ["New answers go to:", ...each, `${ANYTHING_ELSE}: ${ownWords(m, lists)}`, "", stay].join("\n");
 }

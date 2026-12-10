@@ -11,7 +11,6 @@ import {
   movesAnswers,
   moveWords,
   pipelinesFor,
-  placeWords,
   retarget,
   routingIssues,
   ruleRows,
@@ -183,17 +182,24 @@ describe("the move of a form that is in use (WF-2a)", () => {
     expect(moveWords(moved(deal()), lists, 1)).toBe("New answers go to Enterprise, at Intro call. The 1 answer you have stays where it is.");
     expect(moveWords(moved(deal()), lists, 0)).toBe("New answers go to Enterprise, at Intro call. This form has no answers yet.");
     const lead = modelOf(of("live"));
-    expect(placeWords({ ...lead, lead_pipeline_id: "lp-fair" }, lists)).toBe("Trade fair");
-    expect(placeWords(lead, lists)).toBe("your leads, with no pipeline");
+    expect(moveWords({ ...lead, lead_pipeline_id: "lp-fair" }, lists, 2)).toContain("New answers go to Trade fair. The 2");
+    expect(moveWords(lead, lists, 2)).toContain("New answers go to your leads, with no pipeline. The 2");
   });
   it("names each rule", () => {
     const m = { ...split(), routing: setRule(split().routing!, "1 to 10", { pipeline_id: "pl-ent", stage_id: "en-intro" }) };
-    expect(moveWords(m, lists, 2)).toBe(
-      'New answers go to Enterprise, at Intro call for "1 to 10"; Sales pipeline, at New enquiry for "11 to 50"; Sales pipeline, at New enquiry for anything else. The 2 answers you have stay where they are.',
-    );
+    expect(moveWords(m, lists, 2).split("\n")).toEqual([
+      "New answers go to:",
+      '"1 to 10": Enterprise, at Intro call',
+      '"11 to 50": Sales pipeline, at New enquiry',
+      "Anything else: Sales pipeline, at New enquiry",
+      "",
+      "The 2 answers you have stay where they are.",
+    ]);
     expect(rulesSentence(m, lists)).toBe(
-      'Each submission finds or makes the contact and the company, then opens a Deal. The answer to "Team size" picks the place. "1 to 10" goes to Enterprise, at Intro call. "11 to 50" goes to Sales pipeline, at New enquiry. Anything else goes to Sales pipeline, at New enquiry.',
+      'Each submission finds or makes the contact and the company, then opens a Deal. The answer to "Team size" picks the place. Any other answer goes to Sales pipeline, at New enquiry.',
     );
+    const lead = retarget(setTarget(m, "lead", lists), lists);
+    expect(rulesSentence({ ...lead, lead_pipeline_id: "lp-fair" }, lists)).toContain("Each submission becomes a Lead. The answer to");
   });
 });
 

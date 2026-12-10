@@ -53,10 +53,10 @@ describe("RoutingRules", () => {
     expect(out).toContain("Web leads");
     expect(out).not.toContain(">Stage<");
   });
-  it("draws a choice with no rule as the same place as Anything else", () => {
+  it("draws a choice with no rule as Anything else", () => {
     const m = split();
     const out = draw({ ...m, routing: { ...m.routing!, rules: m.routing!.rules.slice(0, 1) } });
-    expect(out).toContain("Same as &quot;Anything else&quot;");
+    expect(out.match(/>Anything else</g)).toHaveLength(2);
     expect(out.match(/>Owner</g)).toHaveLength(1);
   });
   it("says at once which rule has no choice, with one button", () => {

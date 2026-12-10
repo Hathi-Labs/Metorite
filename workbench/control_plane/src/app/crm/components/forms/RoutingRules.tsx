@@ -32,7 +32,6 @@ export const NO_DROPDOWN = "A dropdown question picks the pipeline, and this for
 export const ADD_DROPDOWN = "Add a dropdown question";
 export const NO_PIPELINE_YET = "Your company has no lead pipeline yet, so there is nothing to pick from.";
 export const OWNER_OF_FORM = "Owner of the form";
-const SAME = `Same as "${ANYTHING_ELSE}"`;
 const LABEL = "block text-xs font-medium text-foreground";
 
 /** One line for a company with one pipeline. With no lead pipeline, the picker says so. */
@@ -91,7 +90,7 @@ function Rule({
               label={`Pipeline for "${choice}"`}
               value={rule?.pipeline_id ?? ""}
               defaultValue=""
-              options={[{ value: "", label: SAME }, ...pipelines.map((p) => ({ value: p.id, label: p.name }))]}
+              options={[{ value: "", label: ANYTHING_ELSE }, ...pipelines.map((p) => ({ value: p.id, label: p.name }))]}
               onChange={(v) => onChange(v ? spotIn(v, target, lists) : null)}
               prompt="Pick a pipeline"
               disabled={locked}

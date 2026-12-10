@@ -228,7 +228,7 @@ async def place_for(db: Any, form: Any, fields: Sequence[Mapping[str, Any]],
             return Place(rule.pipeline_id, rule.stage_id, choice=rule.choice,
                          owner=rule.owner_rule.email if rule.owner_rule else None)
         return Place(own.pipeline_id, own.stage_id, note=(
-            f'This form sends "{rule.choice}" to a pipeline or a stage that is gone or closed. '
+            f'This form sends "{rule.choice}" to a pipeline or a stage that is gone, closed or empty. '
             'So this answer went to "Anything else". Open the form and pick another place.'))
     # The deal target says the same of its own place (``form_deal.deal_place``).
     if target == "lead" and own.pipeline_id and not await _usable(db, target, own.pipeline_id, None):
