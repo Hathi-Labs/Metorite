@@ -2472,7 +2472,7 @@ class FlagRegistry(BaseSettings):
     # 🔴 OWNER-ONLY on a box: any value other than empty (`work_plan.md` §6
     # D4). It moves which tools a sub-agent holds.
     # Fences: tests/unit/test_spawn_api_tools.py,
-    # tests/unit/test_spawn_api_tools_r8.py.
+    # tests/unit/test_data_query_r8.py (R8), tests/unit/test_flag_reload.py.
     subagent_data_tools_orgs: str = ""
 
     # ── Task vectors (WS-SF SF-1, task 4307, software_factory.md §3.1) ──────
