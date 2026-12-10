@@ -31,7 +31,7 @@ export function sandbox({ allow = true } = {}) {
   for (const d of [home, work, bin]) fs.mkdirSync(d);
   installFake(bin, 'claude', 'fake-claude.cjs');
   installFake(bin, 'codex', 'fake-codex.cjs');
-  const env = { ...process.env, FOREMAN_HOME: home, PATH: bin + path.delimiter + process.env.PATH, FAKE_RECORD: path.join(root, 'record.jsonl') };
+  const env = { ...process.env, FOREMAN_HOME: home, PATH: bin + path.delimiter + process.env.PATH, FAKE_RECORD: path.join(root, 'record.jsonl'), FOREMAN_STALE_MS: '4000' };
   if (WIN) env.Path = env.PATH;
   const sb = {
     root, home, work, bin, env,

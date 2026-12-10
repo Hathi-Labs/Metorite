@@ -9,11 +9,11 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { readJson, writeJson } from './store.mjs';
 import { getAdapter } from './adapters.mjs';
-import { scrubEnv } from './safety.mjs';
+import { scrubEnv, validSessionId } from './safety.mjs';
 
 const dir = process.argv[2];
 const spec = readJson(path.join(dir, 'spec.json'), null);
@@ -44,11 +44,11 @@ function emit(text) {
   written += buf.length;
 }
 
-const res = { sessionId: spec.session || null, text: '', error: null, limit: null, question: null, done: false };
+const res = { sessionId: validSessionId(spec.session) ? spec.session : null, text: '', error: null, limit: null, question: null, done: false };
 let midChunk = false;
 /** @param {import('./adapters.mjs').Event} ev */
 function onEvent(ev) {
-  if (ev.sessionId) res.sessionId = ev.sessionId;
+  if (validSessionId(ev.sessionId)) res.sessionId = ev.sessionId;
   if (ev.limit) res.limit = ev.limit;
   if (ev.question) { res.question = ev.question; emit(`\n[question] ${ev.question}\n`); }
   if (ev.error) { res.error = ev.error; emit(`\n[error] ${ev.error}\n`); }
@@ -112,6 +112,27 @@ function finish(code, spawnError) {
   process.exit(0);
 }
 
+/** End the child and everything below it. The child is ours, so its pid is safe to use. */
+function killChildTree() {
+  if (!child || child.exitCode !== null) return;
+  try {
+    if (process.platform === 'win32') {
+      const root = process.env.SystemRoot || 'C:\\Windows';
+      spawnSync(path.join(root, 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, shell: false, timeout: 15000, stdio: 'ignore' });
+    } else process.kill(-child.pid, 'SIGKILL');
+  } catch { /* gone */ }
+}
+
+// The heartbeat tells `foreman` that this supervisor lives. The stop request is a file.
+const hbFile = path.join(dir, 'heartbeat');
+const beat = () => { try { fs.writeFileSync(hbFile, String(Date.now()), { mode: 0o600 }); } catch { /* disk */ } };
+beat();
+const stopFile = path.join(dir, 'stop.req');
+setInterval(() => {
+  beat();
+  if (fs.existsSync(stopFile)) { killChildTree(); setTimeout(() => finish(-1), 2000).unref(); }
+}, 250);
+
 let child;
 try {
   child = spawn(spec.command, spec.args, {
@@ -131,11 +152,4 @@ if (child) {
   child.on('close', (code) => finish(code ?? -1));
   // A grandchild can hold the pipes open. Wait a moment after exit, then end.
   child.on('exit', (code) => setTimeout(() => finish(code ?? -1), 500).unref());
-  // A stop request on POSIX arrives as a signal, and a Windows stop kills us.
-  for (const sig of ['SIGTERM', 'SIGINT']) {
-    process.on(sig, () => {
-      try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL'); else child.kill(); } catch { /* gone */ }
-      setTimeout(() => finish(-1), 300);
-    });
-  }
 }

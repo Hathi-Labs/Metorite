@@ -6,40 +6,43 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getAdapter, allAdapters, expand } from './adapters.mjs';
 import { findProgram, launchable, runShort } from './resolve.mjs';
-import { requireAllowed, requirePlainValue } from './safety.mjs';
-import { allowedFolders, jobDir, listJobIds, newJobId, readJson, resolveId, settings, writeJson, writeFileAtomic } from './store.mjs';
+import { requireAllowed, requirePlainValue, validSessionId } from './safety.mjs';
+import { allowedFolders, jobDir, listJobIds, newJobId, readJson, resolveId, settings, staleMs, withLock, writeJson, writeFileAtomic } from './store.mjs';
 
 const SUPERVISOR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'supervisor.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** @param {number} pid */
-export function alive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+/**
+ * Does the supervisor of this job live? It does when its heartbeat file is fresh.
+ * A pid is never used for this: a dead job's pid may belong to another process now.
+ * A job that has just started has a grace period before its first heartbeat.
+ */
+export function supervisorLives(dir, job) {
+  try {
+    return Date.now() - fs.statSync(path.join(dir, 'heartbeat')).mtimeMs < staleMs();
+  } catch {
+    return Date.now() - Date.parse(job.turnStartedAt || job.startedAt) < 15000;
+  }
 }
 
-/** Read job.json, and mark a job whose supervisor died as lost. */
+/** Read job.json, and mark a job whose supervisor is gone as lost. */
 export function loadJob(id) {
   const dir = jobDir(id);
   const job = readJson(path.join(dir, 'job.json'), null);
   if (!job) throw new Error(`The job "${id}" has no state. Remove its folder or start a new job.`);
-  if (job.status === 'running' || job.status === 'starting') {
-    const age = Date.now() - Date.parse(job.turnStartedAt || job.startedAt);
-    const dead = job.supervisorPid ? !alive(job.supervisorPid) : age > 15000;
-    if (dead) {
-      const fresh = readJson(path.join(dir, 'job.json'), job);
-      if (fresh.status === 'running' || fresh.status === 'starting') {
-        const stopped = fs.existsSync(path.join(dir, 'stop.req'));
-        const patch = { status: stopped ? 'stopped' : 'lost', endedAt: new Date().toISOString() };
-        writeJson(path.join(dir, 'job.json'), { ...fresh, ...patch });
-        return { ...fresh, ...patch };
-      }
-      return fresh;
+  if ((job.status === 'running' || job.status === 'starting') && !supervisorLives(dir, job)) {
+    const fresh = readJson(path.join(dir, 'job.json'), job);
+    if (fresh.status === 'running' || fresh.status === 'starting') {
+      const stopped = fs.existsSync(path.join(dir, 'stop.req'));
+      const patch = { status: stopped ? 'stopped' : 'lost', endedAt: new Date().toISOString() };
+      writeJson(path.join(dir, 'job.json'), { ...fresh, ...patch });
+      return { ...fresh, ...patch };
     }
+    return fresh;
   }
   return job;
 }
@@ -61,9 +64,18 @@ function launchTurn(id, job, adapter, launch, vars) {
     agent: adapter.id, command, args, cwd: job.folder, stdin: launch.stdin ? vars.job : '', session: vars.session || null,
     limits: { maxLogBytes: cfg.maxLogBytes, maxLineBytes: cfg.maxLineBytes },
   }));
-  try { fs.unlinkSync(path.join(dir, 'stop.req')); } catch { /* none */ }
+  for (const f of ['stop.req', 'heartbeat']) { try { fs.unlinkSync(path.join(dir, f)); } catch { /* none */ } }
   const child = spawn(process.execPath, [SUPERVISOR, dir], { detached: true, stdio: 'ignore', windowsHide: true, shell: false, cwd: dir });
   child.unref();
+}
+
+/** Refuse when the running limit is reached. Call it inside the lock. */
+function checkLimit() {
+  const cap = settings().maxRunning;
+  const n = runningCount();
+  // A pause for the race test only. It makes the window of an unlocked check wide.
+  if (process.env.FOREMAN_TEST_PAUSE_MS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FOREMAN_TEST_PAUSE_MS));
+  if (n >= cap) throw new Error(`${cap} jobs are already running, which is the limit. Wait for one or run: foreman stop <id>`);
 }
 
 /**
@@ -77,17 +89,20 @@ export function startJob(o) {
   requirePlainValue('name', o.name);
   if (!o.job || !String(o.job).trim()) throw new Error('The job text is empty. Give it with --job "text", or on stdin.');
   const real = requireAllowed(o.folder, allowedFolders());
-  const cap = settings().maxRunning;
-  if (runningCount() >= cap) throw new Error(`${cap} jobs are already running, which is the limit. Wait for one or run: foreman stop <id>`);
-  const id = newJobId();
-  const dir = jobDir(id);
-  fs.mkdirSync(dir, { mode: 0o700 });
   const session = adapter.newSessionId ? crypto.randomUUID() : undefined;
-  const job = {
-    id, agent: adapter.id, name: o.name || null, model: o.model || null, task: o.task != null ? String(o.task) : null,
-    folder: real, status: 'starting', turn: 1, sessionId: session || null, startedAt: new Date().toISOString(), turnStartedAt: new Date().toISOString(),
-  };
-  writeJson(path.join(dir, 'job.json'), job);
+  // The count and the new record are one step. Two starts at once cannot both pass the limit.
+  const { id, job } = withLock(() => {
+    checkLimit();
+    const id = newJobId();
+    fs.mkdirSync(jobDir(id), { mode: 0o700 });
+    const job = {
+      id, agent: adapter.id, name: o.name || null, model: o.model || null, task: o.task != null ? String(o.task) : null,
+      folder: real, status: 'starting', turn: 1, sessionId: session || null, startedAt: new Date().toISOString(), turnStartedAt: new Date().toISOString(),
+    };
+    writeJson(path.join(jobDir(id), 'job.json'), job);
+    return { id, job };
+  });
+  const dir = jobDir(id);
   try {
     launchTurn(id, job, adapter, adapter.start, { job: o.job, folder: real, model: o.model, session });
   } catch (e) {
@@ -100,19 +115,23 @@ export function startJob(o) {
 /** Send a follow-up turn into the same conversation. */
 export function tellJob(idText, text) {
   const id = resolveId(idText);
-  const job = loadJob(id);
-  const adapter = getAdapter(job.agent);
-  if (!adapter.resume) throw new Error(`The agent "${job.agent}" cannot continue a conversation. Start a new job instead.`);
-  if (job.status === 'running' || job.status === 'starting') throw new Error(`The job ${id} is still running. Run: foreman wait ${id}, then tell it again.`);
-  if (!job.sessionId) throw new Error(`The job ${id} has no session id to resume. Start a new job instead.`);
+  const first = loadJob(id);
+  const adapter = getAdapter(first.agent);
+  if (!adapter.resume) throw new Error(`The agent "${first.agent}" cannot continue a conversation. Start a new job instead.`);
   if (!text || !String(text).trim()) throw new Error('The follow-up text is empty. Give the text after the job id.');
-  const real = requireAllowed(job.folder, allowedFolders());
-  const cap = settings().maxRunning;
-  if (runningCount() >= cap) throw new Error(`${cap} jobs are already running, which is the limit. Wait for one or run: foreman stop <id>`);
-  const next = { ...job, status: 'starting', turn: (job.turn || 1) + 1, turnStartedAt: new Date().toISOString(), supervisorPid: undefined, childPid: undefined, endedAt: undefined };
-  writeJson(path.join(jobDir(id), 'job.json'), next);
+  const next = withLock(() => {
+    const job = loadJob(id);
+    if (job.status === 'running' || job.status === 'starting') throw new Error(`The job ${id} is still running. Run: foreman wait ${id}, then tell it again.`);
+    if (!job.sessionId) throw new Error(`The job ${id} has no session id to resume. Start a new job instead.`);
+    if (!validSessionId(job.sessionId)) throw new Error(`The job ${id} has a session id that is not a valid session id. Start a new job instead.`);
+    requireAllowed(job.folder, allowedFolders());
+    checkLimit();
+    const n = { ...job, status: 'starting', turn: (job.turn || 1) + 1, turnStartedAt: new Date().toISOString(), supervisorPid: undefined, childPid: undefined, endedAt: undefined };
+    writeJson(path.join(jobDir(id), 'job.json'), n);
+    return n;
+  });
   fs.appendFileSync(path.join(jobDir(id), 'out.log'), `\n--- turn ${next.turn} ---\n`, { mode: 0o600 });
-  launchTurn(id, next, adapter, adapter.resume, { job: text, folder: real, model: job.model || undefined, session: job.sessionId });
+  launchTurn(id, next, adapter, adapter.resume, { job: text, folder: next.folder, model: next.model || undefined, session: next.sessionId });
   return next;
 }
 
@@ -168,39 +187,26 @@ export async function waitJobs(ids, timeoutSec = 600) {
   }
 }
 
-/** End a whole process tree. */
-function killTree(pid, group) {
-  if (!Number.isInteger(pid) || pid <= 0) return;
-  if (process.platform === 'win32') {
-    const root = process.env.SystemRoot || 'C:\\Windows';
-    spawnSync(path.join(root, 'System32', 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { windowsHide: true, shell: false, timeout: 15000, stdio: 'ignore' });
-    return;
-  }
-  try { process.kill(group ? -pid : pid, 'SIGKILL'); } catch { /* gone */ }
-}
-
-/** @param {string} idText */
+/**
+ * Ask the supervisor of a job to stop, by a file in the job folder.
+ * The supervisor ends its own child tree. Foreman never signals a pid from a job record.
+ * @param {string} idText
+ */
 export async function stopJob(idText) {
   const id = resolveId(idText);
   const dir = jobDir(id);
   const job = loadJob(id);
-  if (job.status !== 'running' && job.status !== 'starting') return job;
+  if (job.status !== 'running' && job.status !== 'starting') {
+    return job.status === 'lost' ? { ...job, note: `The job ${id} is not running, so it has no supervisor. Nothing was stopped.` } : job;
+  }
   fs.writeFileSync(path.join(dir, 'stop.req'), String(Date.now()), { mode: 0o600 });
-  // Check the supervisor still lives before each kill. A dead pid may be reused.
-  if (alive(job.childPid)) killTree(job.childPid, true);
-  if (alive(job.supervisorPid)) killTree(job.supervisorPid, false);
-  for (let i = 0; i < 40; i++) {
-    if (!alive(job.supervisorPid) && !alive(job.childPid)) break;
+  const end = Date.now() + (Number(process.env.FOREMAN_STOP_WAIT_MS) || 15000);
+  while (Date.now() < end) {
+    const j = loadJob(id);
+    if (j.status !== 'running' && j.status !== 'starting') return j;
     await sleep(100);
   }
-  const fresh = readJson(path.join(dir, 'job.json'), job);
-  if (fresh.status === 'running' || fresh.status === 'starting') {
-    const done = { ...fresh, status: 'stopped', endedAt: new Date().toISOString() };
-    writeJson(path.join(dir, 'job.json'), done);
-    writeJson(path.join(dir, 'result.json'), { status: 'stopped', exitCode: null, text: '', sessionId: fresh.sessionId, error: null, limit: null, question: null });
-    return done;
-  }
-  return fresh;
+  return { ...loadJob(id), note: `The job ${id} did not confirm the stop yet. Run: foreman stop ${id} again.` };
 }
 
 export async function stopAll() {

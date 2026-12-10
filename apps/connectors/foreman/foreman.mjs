@@ -80,7 +80,7 @@ export async function main(argv) {
       if (values.all) { const l = await stopAll(); out({ stopped: l }, l.length ? l.map(line).join('\n') : 'No job is running.'); return 0; }
       if (!rest[0]) throw new Error('Give the job id, or use --all.');
       const j = await stopJob(rest[0]);
-      out(j, line(j));
+      out(j, line(j) + (j.note ? `\n${j.note}` : ''));
       return 0;
     }
     case 'config': {

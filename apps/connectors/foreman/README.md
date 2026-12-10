@@ -42,13 +42,13 @@ The supervisor starts the agent with an argument list and never with a shell. It
 - `out.log`: the readable text of the agent. It stops at `maxLogBytes`.
 - `result.json`: the short result, with the final text, the session id, an error, a limit and a question.
 
-`foreman stop` ends the whole process tree. It uses `taskkill /T /F` on Windows and the process group on Linux.
-A job whose supervisor died reads as `lost`, and it holds no slot.
+`foreman stop` writes a stop request file in the job folder. The supervisor sees it and ends its own child tree, with `taskkill /T /F` on Windows and the process group on Linux. Foreman never signals a pid that it reads from a job record.
+The supervisor refreshes a `heartbeat` file. A job with a stale heartbeat reads as `lost`. It holds no slot, and `foreman stop` kills nothing and says so.
 
 ## The rules that Foreman enforces
 
 1. No shell. The job text goes by stdin or as one argument. A Windows `.cmd` shim is resolved to the real `.exe` or `.js`.
-2. No flag that skips permissions, such as `--yolo` or `--dangerously-*`. A custom entry that has one is refused unless it sets `"allowUnsafe": true`.
+2. No flag that skips permissions, such as `--yolo` or `--dangerously-*`. A custom entry that has one is refused unless it sets `"allowUnsafe": true`. The scanner is a help and not a wall. You own `agents.json`, so you can write a flag that the scanner does not know.
 3. A job starts only inside an allowed folder. Foreman follows links first, so `..` and a symlink cannot escape.
 4. At most 4 jobs run at once. Change it with `foreman config maxRunning <n>`.
 5. Foreman never opens a login file and never prints an environment value. It removes `CLAUDECODE` and `CLAUDE_CODE_ENTRYPOINT` from the child.
@@ -75,7 +75,7 @@ Add your own agent in `~/.metorite/foreman/agents.json`:
 { "agents": { "mycli": { "program": "mycli", "args": ["--run", "{job}", { "if": "model", "args": ["--model", "{model}"] }] } } }
 ```
 
-A placeholder (`{job}`, `{folder}`, `{model}`, `{session}`) must be a whole argument. Set `"stdin": true` to send the job text on stdin.
+A placeholder (`{job}`, `{folder}`, `{model}`, `{session}`) must be a whole argument. Foreman always starts the `{job}` argument with the line `Task:`, so a CLI never reads the job text as an option. A session id must match `[A-Za-z0-9][A-Za-z0-9._:-]*`. Set `"stdin": true` to send the job text on stdin.
 Add `"resume": [...]` to let `foreman tell` continue a conversation. A custom agent output is read as plain text lines.
 
 ## Agent Client Protocol (ACP)

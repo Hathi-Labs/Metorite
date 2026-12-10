@@ -10,9 +10,13 @@ import path from 'node:path';
 const WIN = process.platform === 'win32';
 
 /** A flag name that skips a permission check, whatever the vendor calls it. */
-const UNSAFE_FLAG = /^-{1,2}(?:dangerously[\w-]*|yolo|y|full-auto|bypass[\w-]*|allow-all(?:-tools|-paths|-urls)?|skip-permissions?[\w-]*|no-sandbox|always-proceed|trust-all[\w-]*|auto-approve[\w-]*|approve-all[\w-]*)$/i;
+const UNSAFE_FLAG = /^-{1,2}(?:dangerously[\w-]*|yolo|y|full-auto|bypass[\w-]*|allow-all(?:-tools|-paths|-urls)?|skip-permissions?[\w-]*|no-sandbox|always-proceed|trust-all[\w-]*|auto-approve[\w-]*|approve-all[\w-]*|no-confirm[\w-]*|force|assume-yes|trust-all[\w-]*)$/i;
 /** A value that turns a safe flag into an unsafe one. */
-const UNSAFE_VALUE = /^(?:bypassPermissions|bypass|danger-full-access|yolo|dangerously[\w-]*|always-proceed|full-access)$/i;
+const UNSAFE_VALUE = /^(?:bypassPermissions|bypass|danger-full-access|yolo|dangerously[\w-]*|always-proceed|full-access|allow-all)$/i;
+/** A flag whose value, when "never", turns off the approval step. */
+const APPROVAL_FLAG = /approv|ask-for|confirm|permission-?prompt|^-a$/i;
+/** A flag whose value, when "*", allows every tool. */
+const ALLOW_FLAG = /allow|tools?$|trust|permit/i;
 
 /**
  * Find the first argument that skips a permission check.
@@ -26,12 +30,18 @@ export function findUnsafeArg(template) {
     if (typeof item === 'string') flat.push(item);
     else if (item && Array.isArray(item.args)) flat.push(...item.args.map(String));
   }
-  for (const raw of flat) {
+  for (let i = 0; i < flat.length; i++) {
+    const raw = flat[i];
+    const prev = i > 0 ? flat[i - 1] : '';
+    if (/^never$/i.test(raw) && prev.startsWith('-') && APPROVAL_FLAG.test(prev)) return `${prev} ${raw}`;
+    if (raw === '*' && prev.startsWith('-') && ALLOW_FLAG.test(prev)) return `${prev} ${raw}`;
     const eq = raw.indexOf('=');
     const name = eq > 0 && raw.startsWith('-') ? raw.slice(0, eq) : raw;
     const value = eq > 0 && raw.startsWith('-') ? raw.slice(eq + 1) : null;
     if (raw.startsWith('-') && UNSAFE_FLAG.test(name)) return raw;
     if (value !== null && UNSAFE_VALUE.test(value)) return raw;
+    if (value !== null && /^never$/i.test(value) && APPROVAL_FLAG.test(name)) return raw;
+    if (value === '*' && ALLOW_FLAG.test(name)) return raw;
     if (!raw.startsWith('-') && UNSAFE_VALUE.test(raw)) return raw;
   }
   return null;
@@ -105,3 +115,8 @@ export function requirePlainValue(label, value) {
     throw new Error(`The ${label} value is not valid. Give a plain name that does not start with "-".`);
   }
 }
+
+/** A session id from a CLI or a file. It must not be able to read as an option. */
+export const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+/** @param {unknown} v */
+export const validSessionId = (v) => typeof v === 'string' && SESSION_ID.test(v);

@@ -28,7 +28,7 @@
  */
 import path from 'node:path';
 import { homeDir, readJson } from './store.mjs';
-import { findUnsafeArg } from './safety.mjs';
+import { findUnsafeArg, validSessionId } from './safety.mjs';
 
 const LIMIT = /(usage|rate|quota|credit)[ _-]?limit|limit reached|too many requests|\b429\b/i;
 
@@ -149,7 +149,7 @@ export const ADAPTERS = [
     newSessionId: true, parse: parseClaude,
     proof: { start: 'live', resume: 'docs', parse: 'live' },
     source: { url: 'https://code.claude.com/docs/en/headless', date: '2026-12-10' },
-    notes: 'acceptEdits lets it edit files and refuses other asks. The line shapes were seen in one live call.',
+    notes: 'acceptEdits lets it edit files and refuses other asks. The line shapes were seen in one live call. The --session-id flag is in `claude --help` (2.1.333), and it is not on the cited page.',
   },
   {
     id: 'codex', label: 'OpenAI Codex CLI', programs: ['codex'], versionArgs: ['--version'],
@@ -167,8 +167,8 @@ export const ADAPTERS = [
     resume: { stdin: false, args: ['--output-format', 'stream-json', '--approval-mode', 'auto_edit', '-r', '{session}', model('-m'), '-p', '{job}'] },
     newSessionId: false, parse: parseGemini,
     proof: { start: 'docs', resume: 'docs', parse: 'untested' },
-    source: { url: 'https://geminicli.com/docs/cli/headless/', date: '2026-12-10' },
-    notes: 'Flags from the CLI reference on GitHub. The page names the events but not their fields, so the field names are a guess.',
+    source: { url: 'https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/cli-reference.md', date: '2026-12-10' },
+    notes: 'The flags are on the cited CLI reference. The event names are on https://geminicli.com/docs/cli/headless/, which does not show the flags or the event fields, so the field names are a guess.',
   },
   {
     id: 'antigravity', label: 'Google Antigravity CLI', programs: ['agy', 'antigravity'], versionArgs: ['--version'], status: null,
@@ -249,10 +249,12 @@ export function getAdapter(id) {
  * @returns {string[]}
  */
 export function expand(template, v) {
+  if (v.session !== undefined && !validSessionId(v.session)) throw new Error('The session id is not a valid session id. Start a new job instead.');
   const out = [];
   const put = (s) => {
     const m = /^\{(job|folder|model|session)\}$/.exec(s);
-    out.push(m ? String(v[m[1]]) : s);
+    // The job text always starts with a fixed line, so no CLI reads it as an option.
+    out.push(m ? (m[1] === 'job' ? `Task:\n${v.job}` : String(v[m[1]])) : s);
   };
   for (const item of template) {
     if (typeof item === 'string') {

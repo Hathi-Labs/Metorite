@@ -56,7 +56,7 @@ test('model and name values may not look like flags', () => {
 
 test('placeholders are whole arguments, and the job text is one argument', () => {
   const argv = expand(['-p', '{job}', { if: 'model', args: ['--model', '{model}'] }], { job: 'a b "c" --yolo; rm -rf /' });
-  assert.deepEqual(argv, ['-p', 'a b "c" --yolo; rm -rf /']);
+  assert.deepEqual(argv, ['-p', 'Task:\na b "c" --yolo; rm -rf /']);
 });
 
 // ---- Rule 3: allowed folders ----

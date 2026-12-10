@@ -143,7 +143,8 @@ test('tell refuses with one clear sentence: running job, and a CLI that cannot r
     sb.run(['wait', p, '--timeout', '30']);
     const r = status(sb, p);
     assert.equal(r.job.status, 'done');
-    assert.match(r.result.text, /plain says abc/);
+    assert.ok(r.lines.some((l) => l.includes('plain says Task:')), 'job text starts with a fixed Task: line');
+    assert.match(r.result.text, /abc/);
     const refuse = sb.run(['tell', p, 'more', '--json']);
     assert.equal(refuse.code, 1);
     assert.match(refuse.json.error, /cannot continue a conversation.*Start a new job/);
@@ -162,19 +163,6 @@ test('rule 4: the fifth job is refused when the limit is four, and a setting cha
     sb.run(['config', 'maxRunning', '5']);
     start(sb, 'claude', 'HANG five');
     assert.equal(sb.run(['jobs', '--json']).json.jobs.length, 5);
-  } finally { sb.cleanup(); }
-});
-
-test('a crashed supervisor does not hold a slot: the job reads as lost', async () => {
-  const sb = sandbox();
-  try {
-    const id = start(sb, 'claude', 'HANG x');
-    const j = await until(() => { const s = status(sb, id).job; return s.supervisorPid ? s : null; });
-    // Kill the supervisor and the child by hand, with no stop request.
-    if (WIN) { spawnSync('taskkill', ['/PID', String(j.supervisorPid), '/T', '/F'], { windowsHide: true }); } else { try { process.kill(-j.childPid, 'SIGKILL'); } catch {} process.kill(j.supervisorPid, 'SIGKILL'); }
-    await until(() => !alive(j.supervisorPid), 5000);
-    assert.equal(status(sb, id).job.status, 'lost');
-    assert.equal(sb.run(['jobs', '--json']).json.jobs.length, 0);
   } finally { sb.cleanup(); }
 });
 

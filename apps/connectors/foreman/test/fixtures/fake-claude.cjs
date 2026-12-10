@@ -12,7 +12,7 @@ process.stdin.on('end', run);
 const out = (o) => fs.writeSync(1, JSON.stringify(o) + '\n');
 function run() {
   if (process.env.FAKE_RECORD) fs.appendFileSync(process.env.FAKE_RECORD, JSON.stringify({ argv: a, prompt, hasMarker: 'CLAUDECODE' in process.env || 'CLAUDE_CODE_ENTRYPOINT' in process.env, cwd: process.cwd() }) + '\n');
-  const sid = val('--resume') || val('--session-id') || 'sess-new';
+  const sid = /BADSESSION/.test(prompt) ? '--evil' : (val('--resume') || val('--session-id') || 'sess-new');
   out({ type: 'system', subtype: 'init', session_id: sid });
   const m = /GRANDCHILD (\S+)/.exec(prompt);
   if (m) {
