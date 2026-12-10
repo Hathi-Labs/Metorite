@@ -29,6 +29,7 @@ export const holdsSlot = (status) => status === 'running' || status === 'startin
  */
 export function computeState(dir, job) {
   if (FINAL.has(job.status)) return job.status;
+  if (fs.existsSync(path.join(dir, `gone.${job.turn || 1}`))) return 'gone';
   let age;
   let grace = 0;
   try {
@@ -37,15 +38,28 @@ export function computeState(dir, job) {
     age = Date.now() - Date.parse(job.turnStartedAt || job.startedAt);
     grace = 15000; // time for the supervisor to write its first heartbeat
   }
+  // A heartbeat ahead of the clock (the clock went back) is stale. A live beat rewrites it.
+  if (age < -5000) age = Math.abs(age);
   if (age < Math.max(staleMs(), grace)) return job.status === 'starting' ? 'starting' : 'running';
   return age < lostMs() ? 'not answering' : 'lost';
+}
+
+/**
+ * A job whose job.json cannot be read still has its turn files. Work from those:
+ * the newest turn, and a state from its heartbeat. It holds a slot while it answers.
+ */
+function folderJob(id, dir) {
+  let names;
+  try { names = fs.readdirSync(dir); } catch { throw new Error(`The job "${id}" has no folder. Run: foreman jobs --all`); }
+  const turns = names.map((n) => /^(?:heartbeat|stop|gone|pause)\.(\d+)/.exec(n)).filter(Boolean).map((m) => Number(m[1]));
+  const at = fs.statSync(dir).mtime.toISOString();
+  return { id, agent: null, folder: null, status: 'running', turn: turns.length ? Math.max(...turns) : 1, startedAt: at, turnStartedAt: at, unreadable: true };
 }
 
 /** Read job.json and attach the computed state as `status`. */
 export function loadJob(id) {
   const dir = jobDir(id);
-  const job = readJson(path.join(dir, 'job.json'), null);
-  if (!job) throw new Error(`The job "${id}" has no state. Remove its folder or start a new job.`);
+  const job = readJson(path.join(dir, 'job.json'), null) || folderJob(id, dir);
   return { ...job, status: computeState(dir, job) };
 }
 
@@ -117,6 +131,7 @@ export function startJob(o) {
 export function tellJob(idText, text) {
   const id = resolveId(idText);
   const first = loadJob(id);
+  if (first.unreadable) throw new Error(`The state file of job ${id} cannot be read. Start a new job instead.`);
   const adapter = getAdapter(first.agent);
   if (!adapter.resume) throw new Error(`The agent "${first.agent}" cannot continue a conversation. Start a new job instead.`);
   if (!text || !String(text).trim()) throw new Error('The follow-up text is empty. Give the text after the job id.');
@@ -124,7 +139,7 @@ export function tellJob(idText, text) {
     const job = loadJob(id);
     if (holdsSlot(job.status)) throw new Error(`The job ${id} is still running or not answering. Run: foreman wait ${id}, or foreman stop ${id}, then tell it again.`);
     // A lost job may wake later. Its old turn gets its own stop request first.
-    if (job.status === 'lost') fs.writeFileSync(path.join(jobDir(id), `stop.${job.turn || 1}.req`), String(Date.now()), { mode: 0o600 });
+    if (job.status === 'lost' || job.status === 'gone') fs.writeFileSync(path.join(jobDir(id), `stop.${job.turn || 1}.req`), String(Date.now()), { mode: 0o600 });
     if (!job.sessionId) throw new Error(`The job ${id} has no session id to resume. Start a new job instead.`);
     if (!validSessionId(job.sessionId)) throw new Error(`The job ${id} has a session id that is not a valid session id. Start a new job instead.`);
     requireAllowed(job.folder, allowedFolders());
@@ -197,19 +212,31 @@ export async function waitJobs(ids, timeoutSec = 600) {
  * Foreman never signals a pid from a job record.
  * @param {string} idText
  */
-export async function stopJob(idText) {
+export async function stopJob(idText, opts = {}) {
   const id = resolveId(idText);
   const dir = jobDir(id);
   const job = loadJob(id);
   if (FINAL.has(job.status)) return job;
-  fs.writeFileSync(path.join(dir, `stop.${job.turn || 1}.req`), String(Date.now()), { mode: 0o600 });
+  const turn = job.turn || 1;
+  if (opts.force && (job.status === 'running' || job.status === 'starting')) {
+    throw new Error(`The job ${id} still answers, so --force is refused. Run: foreman stop ${id} without --force.`);
+  }
+  fs.writeFileSync(path.join(dir, `stop.${turn}.req`), String(Date.now()), { mode: 0o600 });
   const end = Date.now() + stopWaitMs();
   while (Date.now() < end) {
     const j = loadJob(id);
     if (FINAL.has(j.status)) return j;
     await sleep(100);
   }
-  return { ...loadJob(id), note: `The stop request for job ${id} is saved, and the job stops when it wakes.` };
+  const j = loadJob(id);
+  if (FINAL.has(j.status)) return j;
+  if (opts.force) {
+    // The heartbeat stayed stale for the whole wait. The person ends the job: the slot is free.
+    if (j.status === 'running' || j.status === 'starting') return { ...j, note: `The job ${id} woke while Foreman waited, and it ends by its stop request.` };
+    fs.writeFileSync(path.join(dir, `gone.${turn}`), String(Date.now()), { mode: 0o600 });
+    return { ...loadJob(id), note: `The job ${id} is marked gone and its slot is free. If its supervisor wakes, it ends by its stop request.` };
+  }
+  return { ...j, note: `The stop request for job ${id} is saved, and the job stops when it wakes. Run: foreman stop ${id} --force to free its slot now.` };
 }
 
 export async function stopAll() {

@@ -25,8 +25,38 @@ const resultFile = path.join(dir, 'result.json');
 const errFile = path.join(dir, 'err.log');
 const turn = spec.turn;
 /** Write job.json only while this turn is the current turn. An old turn that wakes late writes nothing. */
-const current = () => (readJson(jobFile, {}) || {}).turn === turn;
-const update = (patch) => { if (current()) writeJson(jobFile, { ...(readJson(jobFile, {}) || {}), ...patch }); };
+const current = () => { const j = readJson(jobFile, null); return j === null || j.turn === turn; };
+const update = (patch) => { if (current()) writeJson(jobFile, { ...(readJson(jobFile, {}) || {}), turn, ...patch }); };
+
+/** A test can make a write fail, to prove that the retry works. Only with FOREMAN_TEST=1. */
+function hook(name) {
+  if (!testOn()) return;
+  const f = path.join(dir, `fail.${turn}.${name}`);
+  let n = 0;
+  try { n = Number(fs.readFileSync(f, 'utf8')); } catch { return; }
+  if (n > 0) { fs.writeFileSync(f, String(n - 1)); throw Object.assign(new Error('test failure'), { code: 'EIO' }); }
+}
+const pauseMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+/** Try a write a few times. Returns true when it worked. A failure never throws. */
+function retry(fn) {
+  for (let i = 0; i < 4; i++) {
+    try { fn(); return true; } catch { pauseMs(100); }
+  }
+  return false;
+}
+
+// Output of an old turn must not land after the marker of a newer turn.
+let superseded = false;
+let checkedAt = 0;
+function isCurrentTurn() {
+  if (superseded) return false;
+  if (Date.now() - checkedAt > 300) {
+    checkedAt = Date.now();
+    const j = readJson(jobFile, null);
+    if (j !== null && j.turn !== turn) superseded = true;
+  }
+  return !superseded;
+}
 
 const adapter = getAdapter(spec.agent);
 const { maxLogBytes, maxLineBytes } = spec.limits;
@@ -35,7 +65,11 @@ let written = 0;
 let truncated = false;
 /** Append to out.log until the cap, then keep draining and drop. */
 function emit(text) {
-  if (truncated) return;
+  if (truncated || !isCurrentTurn()) return;
+  try { emitWrite(text); } catch { /* a failed log write never stops the job */ }
+}
+function emitWrite(text) {
+  hook('log');
   const buf = Buffer.from(text);
   if (written + buf.length > maxLogBytes) {
     const room = Math.max(0, maxLogBytes - written);
@@ -92,7 +126,7 @@ let errWritten = 0;
 function onErr(chunk) {
   const s = chunk.toString('utf8');
   errTail = (errTail + s).slice(-2000);
-  if (errWritten < 64 * 1024) { fs.appendFileSync(errFile, s.slice(0, 64 * 1024 - errWritten), { mode: 0o600 }); errWritten += s.length; }
+  if (errWritten < 64 * 1024) { try { fs.appendFileSync(errFile, s.slice(0, 64 * 1024 - errWritten), { mode: 0o600 }); } catch { /* disk */ } errWritten += s.length; }
 }
 
 let ended = false;
@@ -109,10 +143,11 @@ function finish(code, spawnError) {
     status = 'failed';
     error = error || (errTail.trim().split(/\r?\n/).pop() || '').slice(0, 300) || `The agent ended with exit code ${code}.`;
   }
-  if (current()) writeJson(resultFile, {
-    status, exitCode: code, text: res.text, sessionId: res.sessionId, error, limit: res.limit, question: res.question,
-  });
-  update({ status, endedAt: new Date().toISOString(), exitCode: code, sessionId: res.sessionId });
+  // Each part has its own retry. A failed result.json does not stop job.json.
+  if (current()) {
+    retry(() => { hook('result'); writeJson(resultFile, { status, exitCode: code, text: res.text, sessionId: res.sessionId, error, limit: res.limit, question: res.question }); });
+  }
+  retry(() => { hook('job'); update({ status, endedAt: new Date().toISOString(), exitCode: code, sessionId: res.sessionId }); });
   process.exit(0);
 }
 

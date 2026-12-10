@@ -25,6 +25,7 @@ function run() {
     for (let i = 0; i < 100000; i++) fs.writeSync(1, line);
   }
   if (/ASK/.test(prompt)) out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'AskUserQuestion', input: { questions: [{ question: 'Which folder?' }] } }] } });
+  if (/LATE/.test(prompt)) setInterval(() => out({ type: 'assistant', message: { content: [{ type: 'text', text: 'late-output' }] } }), 150);
   if (/HANG/.test(prompt) || m) { setInterval(() => {}, 1000); return; }
   const ms = (/SLEEP (\d+)/.exec(prompt) || [0, 0])[1];
   setTimeout(() => {

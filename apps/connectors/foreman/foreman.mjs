@@ -18,7 +18,7 @@ foreman jobs [--all]                    List running jobs, or all jobs.
 foreman read <id> [--tail N]            Show the last lines and the result of a job.
 foreman wait <id...> [--timeout s]      Wait until each job ends.
 foreman tell <id> <text>                Send a follow-up turn into the same conversation.
-foreman stop <id> | --all               End a job and all its processes.
+foreman stop <id> [--force] | --all     End a job and all its processes. --force frees the slot of a job that does not answer.
 foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes.
 Add --json to any command for machine output.`;
 
@@ -35,7 +35,7 @@ export async function main(argv) {
   const { values, positionals } = parseArgs({
     args: argv, allowPositionals: true, strict: false,
     options: {
-      json: { type: 'boolean' }, all: { type: 'boolean' }, list: { type: 'boolean' }, agent: { type: 'string' }, folder: { type: 'string' },
+      json: { type: 'boolean' }, force: { type: 'boolean' }, all: { type: 'boolean' }, list: { type: 'boolean' }, agent: { type: 'string' }, folder: { type: 'string' },
       name: { type: 'string' }, model: { type: 'string' }, task: { type: 'string' }, job: { type: 'string' }, tail: { type: 'string' }, timeout: { type: 'string' },
     },
   });
@@ -87,7 +87,7 @@ export async function main(argv) {
     case 'stop': {
       if (values.all) { const l = await stopAll(); out({ stopped: l }, l.length ? l.map(line).join('\n') : 'No job is running.'); return 0; }
       if (!rest[0]) throw new Error('Give the job id, or use --all.');
-      const j = await stopJob(rest[0]);
+      const j = await stopJob(rest[0], { force: values.force });
       out(j, line(j) + (j.note ? `\n${j.note}` : ''));
       return 0;
     }
