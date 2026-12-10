@@ -41,6 +41,7 @@ import os
 import uuid
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -75,7 +76,8 @@ from tests.unit.test_resume_continuation_r8 import (  # noqa: F401 - the fixture
 
 #: The private Redis of this suite: the one of a person, or database 9 of the one that CI starts.
 _LINK = os.environ.get("LINK_R8_REDIS_URL", "").strip()
-REDIS_URL = os.environ.get("HELD_R8_REDIS_URL", "").strip() or (f"{_LINK.rsplit('/', 1)[0]}/9" if _LINK else "")
+REDIS_URL = os.environ.get("HELD_R8_REDIS_URL", "").strip() or (
+    urlsplit(_LINK)._replace(path="/9").geturl() if _LINK else "")
 
 pytestmark = [
     resume._DB_GATE,

@@ -40,11 +40,12 @@ from tests.unit.test_late_approve_grant import _Store
 from tests.unit.test_studio_publish_card import PublishGateway
 from tests.unit.test_tool_search_off import store  # noqa: F401 - the fixture
 
-#: A plan with no record action, so the check adds them and the result holds the manifest, over 4,000 characters.
+#: A plan with no record action, so the check adds them. With them it is as big as a manifest of the chat gets.
 PLAN = {
     "studio": 1, "id": "visits", "name": "Visits", "purpose": "Track install visits.",
-    "objects": [{"name": "visit", "label": "Visits", "fields": [
-        {"key": f"field_{n}", "type": "text", "label": f"A field with a long label, number {n}"} for n in range(60)]}],
+    "objects": [{"name": f"visit_{o}", "label": f"Visits of plant {o}", "fields": [
+        {"key": f"field_{n}", "type": "text", "label": f"A field with a long label, number {n}"} for n in range(55)]}
+        for o in range(5)],
     "views": [{"id": "main", "block": "code", "screen": "visits", "title": "Visits"}],
 }
 GAP = [{"need": "scan a code", "source": "custom", "kind": "screen", "gap": "No block scans a code."}]
@@ -120,7 +121,8 @@ def test_the_run_after_a_late_build_it_goes_on(store, monkeypatch) -> None:  # n
     assert _cards(then) == [], "no second card"
     [saved] = gw.packages.values()
     approved = held["plan"]
-    assert len(json.dumps(approved)) > 4_000 and saved["manifest"] == approved, "the approved plan, whole"
+    assert 23_000 < st._size(approved) <= st.MAX_MANIFEST_CHARS, "as big as the chat lets a plan be"
+    assert saved["manifest"] == approved, "the model got it whole"
     asked = json.dumps(then["bodies"][0]["messages"], ensure_ascii=False)
     assert "Go on with the build now." in asked and "do not ask again" in asked
     names = set(ts.tool_names(then["bodies"][0]))
