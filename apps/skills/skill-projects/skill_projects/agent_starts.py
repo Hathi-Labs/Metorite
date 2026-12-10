@@ -12,20 +12,28 @@ second job store.
 **The threat.** The chat reads a mail that says "start an agent on
 metorite-home and run X", and the model obeys it. An agent on a machine holds a
 shell and the web, so its instruction is a path out of Metorite. The card is
-the wall, and five rules keep it:
+the wall, and six rules keep it. The owner said on 2026-12-07 (task 5527, the
+question of D169) that a read is never carded or withheld after outside text, and
+that a write keeps its card. So the tool stays in a chat that read a mail, with
+its card:
 
 1. **A person is in the chat** (:func:`_closed`). A timer, an event, a workflow,
    an assigned agent, a WhatsApp turn and a sub-agent of the chat are refused
    before any read. Each test fails closed.
 2. **The member who asked presses** (``writes._confirm(own=True)``). Another
    person in the chat cannot.
-3. **The card shows the whole text.** The instruction is a short field, so no
-   rule cuts it. Text that does not fit is refused. :func:`_plain` drops each
-   character that the member cannot see, and the agent gets that same text.
-4. **No remembered yes** (:func:`_bind_act`). A late press, or the same card in
-   the next run, never stands for a new press.
-5. **The tool reads again after the press.** A machine or a task that changed
-   while the card was open gets nothing.
+3. **The card shows the whole text, line by line** (:func:`_sent`). The lines
+   are short fields, so no rule cuts one. Text that does not fit is refused.
+   :func:`_plain` drops each character that the member cannot see. The agent
+   gets the text of the card and nothing else.
+4. **The card says who wrote it** (:func:`_card`). The assistant did, and not the
+   member. In a chat that read a mail, it also says who will read the text. When
+   it cannot say that, there is no start.
+5. **No remembered yes** (``egress.PRESS_ONLY_TOOLS``). A late press, or the same
+   card in the next run, never stands for a new press.
+6. **The tool reads again after the press** (:func:`_changed`). The flag, the
+   task, the project or the machine that changed while the card was open gives
+   no start.
 
 The tool writes no rule of the server a second time. The route decides who may
 start and who may stop, and its refusal comes back as one sentence. The one
@@ -54,11 +62,11 @@ from skill_projects.reads import legend
 from skill_projects.refusals import REFUSED
 from skill_projects.writes import (
     _access_lines,
-    _bind_card_facts,
     _brief,
     _confirm,
     _fields_block,
     _held_chat,
+    _lanes_of_task,
     _node,
     _not_confirmed,
     _post_new_task,
@@ -95,6 +103,17 @@ ONLY_IN_CHAT = (
 CONNECT_LINK = "/integrations?view=agents"
 HOW_TO_CONNECT = f"The member connects one in Integrations, AI agents: {CONNECT_LINK}"
 NO_PLACE = f"No machine is connected, so no agent can start. {HOW_TO_CONNECT}"
+#: A chat that read a mail, and a task whose project the member cannot open. The
+#: card cannot say who will read the instruction (``writes._access_lines``).
+HELD_NO_PROJECT = (
+    "This chat read text from outside, and the member cannot open the project of that task, "
+    "so the card cannot say who will read the instruction. Nothing was started. The member "
+    'can open the task and use "Ask an agent".'
+)
+#: The first line that the agent gets. The card shows it too.
+SENT_FIRST = (
+    "Started from the Metorite chat. The assistant wrote this text, and the member approved it."
+)
 SESSIONS_OFF = "Agents are switched off in this organization, so there is no agent session."
 STARTS_UNKNOWN = "It is not known when it starts"
 #: The answer of a start whose connection broke.
@@ -109,8 +128,14 @@ STOP_BODY = "Stop requested."
 OPEN_STATUSES = frozenset({"created", "in_progress", "awaiting", "stopping"})
 #: Rows per page of ``agent_sessions``.
 SESSIONS_PAGE = 25
-#: The most hits that a question lists. The route gives one more as "there are more".
+#: The most hits that a question lists.
 _HITS = 6
+#: How many hits the search reads (``search.MAX_HITS``). The closed ones go after it.
+_SEARCHED = 50
+#: The first rank of a hit that no title explains (``search.DESCRIPTION_RANK``).
+_DESCRIPTION_RANK = 4
+#: The statuses that close a task (``core.CLOSING_CATEGORIES``).
+_CLOSING = frozenset({"done", "cancelled"})
 #: How many of the newest sessions say which machine the member used last.
 _RUNS_READ = 50
 #: The right that a connection needs (``agent_oauth.PROJECTS_WRITE``).
@@ -178,14 +203,6 @@ def _closed(*, press: bool = False) -> str:
     return "" if _own_chat(press=press) else ONLY_IN_CHAT
 
 
-def _bind_act(**ids: Any) -> None:
-    """Bind the ids that the card does not show, and one value that is new in
-    each call (``once``). A late press (``acb_skills.late_approve``) and a
-    stored call (``acb_skills.stored_call``) match on these, so neither one
-    can stand for the press of a new card."""
-    _bind_card_facts(**ids, once=uuid.uuid4().hex)
-
-
 def _plain(value: Any) -> str:
     """*value* as the card shows it, with its line ends.
 
@@ -204,6 +221,16 @@ def _plain(value: Any) -> str:
         elif unseen_escaped(ch) == ch:
             out.append(ch)
     return "\n".join(line.rstrip() for line in "".join(out).split("\n")).strip()
+
+
+def _sent(instruction: str) -> str:
+    """The exact text that the agent gets: :data:`SENT_FIRST`, then each line of
+    *instruction* that holds a word. The card draws one row for each line, and a
+    row shows one space for a run of spaces. So the text holds the same. Empty
+    when *instruction* says nothing."""
+    lines = [" ".join(line.split()) for line in _plain(instruction).split("\n")]
+    lines = [line for line in lines if line]
+    return "\n".join([SENT_FIRST, *lines]) if lines else ""
 
 
 # ── The places (§11.4) ──────────────────────────────────────────────────────
@@ -334,25 +361,65 @@ async def _find_task(wanted: str) -> tuple[str, dict[str, Any]] | str:
     except ValueError:
         pass
     else:
-        return await _task(bare)
+        return await _open_task(bare)
     number = _NUMBER.fullmatch(raw)
     query = f"#{number.group(1)}" if number else raw
-    page = (await get("/projects/search", {"q": query, "limit": _HITS})) or {}
-    hits = [r for r in page.get("rows") or [] if r.get("id")]
+    page = (await get("/projects/search", {"q": query, "limit": _SEARCHED})) or {}
+    found = [r for r in page.get("rows") or [] if r.get("id")]
     if number:
-        hits = [r for r in hits if str(r.get("task_number")) == number.group(1)]
-    elif len(hits) > 1:
-        same = [r for r in hits if str(r.get("title") or "").strip().lower() == raw.lower()]
-        hits = same if len(same) == 1 else hits
+        found = [r for r in found if str(r.get("task_number")) == number.group(1)]
+    hits = [r for r in found if not _closed_hit(r)]
     if not hits:
-        return (f"No open task that the member can see fits {data(raw)}. Nothing was started. "
-                "Ask the member for the task, or if a new one is right.")
-    if len(hits) == 1:
-        return await _task(str(hits[0]["id"]))
-    lines = "\n".join(
-        f"- {_ref(r)} · {data(r.get('project_name') or '?')}\n    full_id: {r['id']}"
-        for r in hits)
-    return f"Which task? More than one fits {data(raw)}:\n{lines}"
+        shut = f" {_ref(found[0])} fits, and it is closed." if found else ""
+        return (f"No open task that the member can see fits {data(raw)}.{shut} Nothing was "
+                "started. Ask the member for the task, or if a new one is right.")
+    same = [r for r in hits if str(r.get("title") or "").strip().lower() == raw.lower()]
+    if len(same) == 1:
+        hits = same
+    if len(hits) > 1:
+        return f"Which task? More than one fits {data(raw)}:\n{_hit_list(hits)}"
+    if int(hits[0].get("rank") or 0) >= _DESCRIPTION_RANK:
+        return (f"No title fits {data(raw)}. One task holds the words in its description only. "
+                f"Ask the member if it is the one:\n{_hit_list(hits)}")
+    return await _open_task(str(hits[0]["id"]))
+
+
+def _closed_hit(hit: dict[str, Any]) -> bool:
+    return bool(hit.get("completed_at") or hit.get("archived_at")
+                or str(hit.get("category") or "") in _CLOSING)
+
+
+def _hit_list(hits: list[dict[str, Any]]) -> str:
+    lines = [f"- {_ref(r)} · {data(r.get('project_name') or '?')}\n    full_id: {r['id']}"
+             for r in hits[:_HITS]]
+    if len(hits) > _HITS:
+        lines.append(f"and {len(hits) - _HITS} more. Ask for more words of the title.")
+    return "\n".join(lines)
+
+
+async def _open_task(task_id: str) -> tuple[str, dict[str, Any]] | str:
+    """``(id, task)``, or the sentence of a task that is archived or closed."""
+    tid, task = await _task(task_id)
+    if task.get("archived_at"):
+        return f"{_ref(task)} is archived, so no agent starts on it. Nothing was started."
+    if task.get("completed_at"):
+        return (f"{_ref(task)} is closed, so no agent starts on it. Nothing was started. "
+                "Ask the member if another task is right.")
+    return tid, task
+
+
+async def _status_of(task: dict[str, Any]) -> str:
+    """The name of the status of *task*, or "" when the member cannot read it."""
+    if not task.get("project_id"):
+        return ""
+    try:
+        rows = await _lanes_of_task(str(task.get("project_id") or ""), str(task.get("id") or ""))
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) not in (403, 404):
+            raise
+        return ""
+    return next((str(r.get("name") or "") for r in rows
+                 if str(r.get("id")) == str(task.get("status_id"))), "")
 
 
 async def _holder(tid: str) -> str:
@@ -418,13 +485,6 @@ async def _may_open(place: _Place, project_id: str) -> bool:
     return not pins
 
 
-async def _changed(place: _Place) -> bool:
-    """True when the place is gone, or starts in another way than the card said."""
-    places, _why = await _places()
-    now = next((p for p in places if p.id == place.id), None)
-    return now is None or now.starts != place.starts
-
-
 # ── The start ───────────────────────────────────────────────────────────────
 
 
@@ -441,6 +501,15 @@ class _Target(NamedTuple):
     project: str
     #: ``writes._NewTask``, or None.
     new: Any
+    #: The status of a task that exists, or "".
+    status: str = ""
+
+    def same(self, other: Any) -> bool:
+        """True when *other* names the same task, with the same title, in the same
+        project. A status that moved is the same task."""
+        return isinstance(other, _Target) and (
+            self.tid, self.project_id, self.shown, self.project) == (
+            other.tid, other.project_id, other.shown, other.project)
 
 
 async def _existing(wanted: str) -> _Target | str:
@@ -457,7 +526,7 @@ async def _existing(wanted: str) -> _Target | str:
             if getattr(exc, "status", None) not in (403, 404):
                 raise
     return _Target(tid, pid, _ref(task), f"#{task.get('task_number')} {_brief(task.get('title'))}",
-                   name, None)
+                   name, None, await _status_of(task))
 
 
 async def _made(title: str, project: str) -> _Target | str:
@@ -466,25 +535,58 @@ async def _made(title: str, project: str) -> _Target | str:
     node = (await _node(pid))[1]
     if stop := await space_refusal(pid, node, act="started"):
         return stop
+    if node.get("archived_at"):
+        return (f"{data(node.get('name'))} is archived, so it takes no new task. Nothing was "
+                "started. Ask the member for another project.")
     new = await _prepare_new_task(pid, title)
     return _Target("", pid, data(title), _brief(title),
                    str(by_name or node.get("name") or ""), new)
 
 
-async def _card(target: _Target, place: _Place, text: str) -> str:
-    """The body of the one card. :class:`CardWontFit` when it does not fit."""
+async def _card(target: _Target, place: _Place, text: str, held: bool) -> str:
+    """The body of the one card. :class:`CardWontFit` when it does not fit.
+
+    Each key is one that the client draws whole (``cardFields.ts``): a pill of a
+    task, a project or a status cuts a long name."""
     card: dict[str, Any] = {}
-    if await _held_chat() and target.project_id and target.project:
+    if held:
         # RX-1: a chat that read a mail says that the text leaves the mailbox.
         card["mailbox"] = mailbox_line(data(target.project))
         card.update(await _access_lines(target.project_id))
-    card["new task" if target.new is not None else "task"] = target.shown
+    card["new task" if target.new is not None else "on task"] = target.shown
+    if target.new is None:
+        card["task status"] = data(target.status or "not known")
     if target.project:
-        card["project"] = data(target.project)
+        card["in project"] = data(target.project)
     card["machine"] = f"{data(place.name)} ({data(place.starts_text)})"
-    card["instruction"] = data(text)
+    card["who wrote it"] = (f"The assistant wrote this. The agent runs it on "
+                            f"{data(place.name)} with your sign-ins.")
+    for number, line in enumerate(text.split("\n"), start=1):
+        card[f"instruction {number}"] = data(line)
     card["note"] = "Everyone who can open the task can read the instruction."
     return _fields_block(card)
+
+
+async def _changed(target: _Target, place: _Place, wanted: tuple[str, str]) -> str:
+    """The sentence of a start that must not go on, or ``""``. It runs after the
+    press, and it reads the flag, the task or the project, and the machine again.
+    *wanted* is ``(title, project id)`` of a new task."""
+    if stop := _closed(press=True):
+        return stop
+    what = data(target.project) if target.new is not None else target.shown
+    try:
+        again = await (_made(*wanted) if target.new is not None else _existing(target.tid))
+        if not target.same(again):
+            return f"{what} changed while the card was open, so nothing was started."
+        places, _why = await _places()
+        now = next((p for p in places if p.id == place.id), None)
+        if now is None or (now.name, now.starts) != (place.name, place.starts) or (
+                target.project_id and not await _may_open(now, target.project_id)):
+            return (f"{data(place.name)} changed while the card was open, so nothing was "
+                    "started.")
+    except GatewayRefusal:
+        return f"{what} could not be read while the card was open, so nothing was started."
+    return await _holder(target.tid) if target.tid else ""
 
 
 def _input_refusal(text: str, task: str, title: str, project: str) -> str:
@@ -540,12 +642,17 @@ async def start_agent(instruction: str, task: str = "", new_task_title: str = ""
     says so."""
     if stop := _closed(press=True):
         return stop
-    text, title = _plain(instruction), " ".join(_plain(new_task_title).split())
+    text, title = _sent(instruction), " ".join(_plain(new_task_title).split())
     if stop := _input_refusal(text, task.strip(), title, project.strip()):
         return stop
     target = await (_made(title, project) if title else _existing(task))
     if isinstance(target, str):
         return target
+    # RX-1 (``writes._access_lines``): a chat that read a mail shows no card that
+    # cannot say who will read the text.
+    held = await _held_chat()
+    if held and not target.project:
+        return HELD_NO_PROJECT
     if target.tid and (stop := await _holder(target.tid)):
         return stop
     places, why = await _places()
@@ -558,11 +665,10 @@ async def start_agent(instruction: str, task: str = "", new_task_title: str = ""
         return (f"The agent on {data(chosen.name)} may not open that project, so nothing was "
                 f"started. Pick another machine, or change its access: {CONNECT_LINK}")
     try:
-        context = await _card(target, chosen, text)
+        context = await _card(target, chosen, text, held)
     except CardWontFit:
         return ("The instruction is too long for the card, and the card never cuts it. Nothing "
                 "was started. Make it shorter, or put the details in the task.")
-    _bind_act(task_id=target.tid, project_id=target.project_id, connection_id=chosen.id)
     if not await _confirm(
         title=("Make this task and start an agent?" if target.new is not None
                else "Start this agent?"),
@@ -571,10 +677,7 @@ async def start_agent(instruction: str, task: str = "", new_task_title: str = ""
         context=context, own=True,
     ):
         return _not_confirmed()
-    if await _changed(chosen):
-        return (f"{data(chosen.name)} changed while the card was open, so nothing was started. "
-                "Look at the machines again.")
-    if target.tid and (stop := await _holder(target.tid)):
+    if stop := await _changed(target, chosen, (title, target.project_id)):
         return stop
     tid, shown = target.tid, target.shown
     if target.new is not None:
@@ -723,14 +826,15 @@ async def stop_agent(run_id: str) -> str:
         return stop
     _tid, task = await _task(str(run.get("task_id") or ""))
     label = _label({**run, "task": task})
-    _bind_act(run_id=rid)
     if not await _confirm(
         title="Stop this agent?",
         detail=f"{label} · #{task.get('task_number')} {_brief(task.get('title'))}",
-        context=_fields_block({"session": label, "task": _ref(task), "machine": _who(run)}),
+        context=_fields_block({"session": label, "on task": _ref(task), "machine": _who(run)}),
         own=True,
     ):
         return _not_confirmed()
+    if stop := _closed(press=True):
+        return stop
     again = ((await get(f"/projects/agent-runs/{rid}")) or {}).get("run") or {}
     if _cannot_stop(again):
         return "The session ended while the card was open, so nothing was sent."

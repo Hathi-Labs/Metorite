@@ -220,12 +220,14 @@ def card_text_of(title: str, detail: str, context: str,
 
 def _granted_tools() -> frozenset[str]:
     """The names that an act key may carry: the first-party writes that stay
-    in Metorite (``egress.HELD_CARD_WRITE_TOOLS``). A fault gives none."""
+    in Metorite (``egress.HELD_CARD_WRITE_TOOLS``), less the ones that each time
+    need a press of their own (``egress.PRESS_ONLY_TOOLS``, FORGE-W4). A fault
+    gives none."""
     try:
-        from acb_skills.egress import HELD_CARD_WRITE_TOOLS
+        from acb_skills.egress import HELD_CARD_WRITE_TOOLS, PRESS_ONLY_TOOLS
     except Exception:
         return frozenset()
-    return frozenset(HELD_CARD_WRITE_TOOLS)
+    return frozenset(HELD_CARD_WRITE_TOOLS) - PRESS_ONLY_TOOLS
 
 
 def _tool_may_skip(tool: Any) -> bool:

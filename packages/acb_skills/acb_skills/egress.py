@@ -2314,7 +2314,9 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     # instruction leaves Metorite for a machine that holds a shell. So a covered
     # run never holds it. In a held chat the one card is the wall: it shows the
     # whole instruction, it counts the press of the member who asked, and no
-    # late press stands for it (``skill_projects.agent_starts``).
+    # late press stands for it (:data:`PRESS_ONLY_TOOLS`). The owner said on
+    # 2026-12-07 (task 5527) that a write keeps its card after outside text, so
+    # the tool stays in a held chat.
     "start_agent": _pin("instruction task new_task_title project place"),
     "stop_agent": _pin("run_id"),
     "assign": _pin("task_id assignees"),
@@ -2601,6 +2603,15 @@ def is_held_card_write(item: Any) -> bool:
     return _passes_card_write_tests(item, _held_write_pin) and held_card_writes_on()
 
 
+#: FORGE-W4 (metorite_forge.md §11.5). Writes of :data:`HELD_CARD_WRITE_TOOLS`
+#: that each time need a press of their own card. A start runs words that the
+#: assistant wrote on a machine with a shell, so no late approve
+#: (``acb_skills.late_approve``) and no stored call (``acb_skills.stored_call``)
+#: stands for the press. A held chat still keeps them. Fence:
+#: ``tests/unit/test_start_agent_tool.py``.
+PRESS_ONLY_TOOLS: frozenset[str] = frozenset({"start_agent", "stop_agent"})
+
+
 def is_card_write_tool(item: Any) -> bool:
     """The three tests of :func:`is_held_card_write`, with no org switch.
 
@@ -2612,9 +2623,12 @@ def is_card_write_tool(item: Any) -> bool:
 
     WT-6a: a tool of :data:`HELD_CLASS_C_TOOLS` never passes here, so an
     archive never skips its card on a grant and is never resumed. Only
-    :func:`is_held_card_write` reads that table.
+    :func:`is_held_card_write` reads that table. FORGE-W4: a tool of
+    :data:`PRESS_ONLY_TOOLS` never passes either.
     """
-    return _passes_card_write_tests(item, HELD_CARD_WRITE_TOOLS.get)
+    name = item if isinstance(item, str) else tool_name(item)
+    return name not in PRESS_ONLY_TOOLS and _passes_card_write_tests(
+        item, HELD_CARD_WRITE_TOOLS.get)
 
 
 def _passes_card_write_tests(

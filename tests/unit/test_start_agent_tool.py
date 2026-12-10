@@ -25,7 +25,7 @@ this file holds one test for each way past the card.
   ``test_every_call_before_the_card_is_a_read``.
 * M7. ``writes._confirm``: drop ``responder``.
   ``test_only_the_member_who_asked_can_press``.
-* M8. ``_bind_act``: drop the ``once`` fact.
+* M8. ``egress.PRESS_ONLY_TOOLS``: drop the two names.
   ``test_no_remembered_yes_covers_a_start``.
 * M9. ``start_agent``: cut the instruction.
   ``test_the_card_shows_the_whole_instruction``.
@@ -39,6 +39,27 @@ this file holds one test for each way past the card.
   ``test_a_declined_card_makes_no_task``.
 * M14. ``_tool_injection``: drop ``_drop_member_chat_tools``.
   ``test_a_sub_agent_does_not_hold_the_tools``.
+* M15. ``start_agent``: drop the refusal of a held chat with no readable project.
+  ``test_a_held_chat_never_starts_on_a_task_of_a_hidden_project``.
+* M16. ``_card``: drop the held block.
+  ``test_a_card_of_a_held_chat_says_who_will_read_the_text``.
+* M17. ``_made``: drop ``space_refusal``.
+  ``test_a_new_task_in_a_space_is_refused_before_the_card``.
+* M18. ``start_agent``: drop ``_plain`` on the new title.
+  ``test_the_new_task_gets_only_the_title_that_the_card_showed``.
+* M19. ``_flag_on``: a fault reads as on.
+  ``test_a_fault_in_the_flag_closes_each_tool``.
+* M20. ``writes._confirm``: ``own`` shows a card with no member.
+  ``test_no_card_shows_when_no_member_asks``.
+* M21. ``start_agent``: drop the read after the press.
+  ``test_a_change_while_the_card_is_open_starts_nothing``.
+* M22. ``_find_task``: keep a closed hit, or take a description hit.
+  ``test_a_closed_task_is_refused`` and
+  ``test_a_hit_in_a_description_only_gives_a_question``.
+* M23. ``_sent``: drop the first line.
+  ``test_the_agent_gets_exactly_the_text_of_the_card``.
+* M24. ``_card``: drop the row that says who wrote the text.
+  ``test_each_start_card_says_that_the_assistant_wrote_the_text``.
 """
 
 from __future__ import annotations
@@ -65,6 +86,7 @@ from acb_common.settings import run_agent_scope
 from acb_skills import ask_tools, late_approve
 from acb_skills import egress as eg
 from acb_skills import integrations_admin_tools as ia
+from acb_skills import tool_packs as tp
 from acb_skills.agent_tools import _delegation_chain
 from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
 from skill_projects import agent_starts as st
@@ -88,6 +110,7 @@ PROJ = str(uuid.uuid4())
 ROOT = str(uuid.uuid4())
 MADE = str(uuid.uuid4())
 RUN = str(uuid.uuid4())
+LANE = str(uuid.uuid4())
 HOME = str(uuid.uuid4())
 LAPTOP = str(uuid.uuid4())
 _WAIT = 30
@@ -143,8 +166,14 @@ class Gateway:
 
     def __init__(self, monkeypatch: Any, *, places: Any = None, hits: Any = None,
                  runs: Any = None, held: Any = None, run: Any = None, start: Any = None,
-                 tree: Any = None, next_cursor: Any = None) -> None:
+                 tree: Any = None, next_cursor: Any = None, task: Any = None,
+                 node: Any = None) -> None:
         self.places = [list(TWO if places is None else places)]
+        #: What the task row and the project say, over the defaults. A list gives
+        #: one answer for each read, and the last one stays. A dict that holds
+        #: ``refused`` is that status.
+        self.tasks = list(task) if isinstance(task, list) else [task or {}]
+        self.nodes = list(node) if isinstance(node, list) else [node or {}]
         self.reads = list(run) if isinstance(run, list) else [run or _session()]
         self.held = list(held) if isinstance(held, list) else []
         self.calls: list[dict[str, Any]] = fake_gateway(monkeypatch, self._answer, user=MEMBER)
@@ -165,15 +194,26 @@ class Gateway:
 
         monkeypatch.setattr(ia, "_get", get)
 
+    @staticmethod
+    def _next_of(queue: list[dict[str, Any]], row: dict[str, Any]) -> Any:
+        over = queue.pop(0) if len(queue) > 1 else queue[0]
+        if status := over.get("refused"):
+            return FakeResponse({"detail": "Not found."}, status)
+        return {**row, **over}
+
     def _read(self, path: str) -> Any:
-        task = {"id": TASK, "title": "Fix the extruder", "task_number": 41, "project_id": PROJ}
+        task = {"id": TASK, "title": "Fix the extruder", "task_number": 41, "project_id": PROJ,
+                "status_id": LANE, "completed_at": None, "archived_at": None}
         if path == "/projects/search":
-            rows = [dict(task, project_name="Line 2")] if self._hits is None else self._hits
+            rows = [dict(task, project_name="Line 2", rank=1)] if self._hits is None else (
+                self._hits)
             return {"rows": rows, "total": len(rows)}
+        if path.endswith("/statuses"):
+            return {"rows": [{"id": LANE, "name": "To do", "category": "todo"}]}
         if path.endswith("/agent-runs") and path.startswith("/projects/tasks/"):
             return {"rows": self.held}
         if path.startswith("/projects/tasks/"):
-            return dict(task, id=path.rsplit("/", 1)[1])
+            return self._next_of(self.tasks, dict(task, id=path.rsplit("/", 1)[1]))
         if path == "/projects/agent-runs":
             return {"rows": [_session()] if self._runs is None else self._runs,
                     "next_cursor": self._next}
@@ -185,7 +225,7 @@ class Gateway:
         if path.endswith("/audience"):
             return {"everyone": True}
         if path.startswith("/projects/nodes/"):
-            return self._node
+            return self._next_of(self.nodes, self._node)
         return {"rows": [], "total": 0}
 
     def _answer(self, call: dict[str, Any]) -> Any:
@@ -252,6 +292,14 @@ CALLS: dict[str, Any] = {
     "agent_sessions": lambda: skill_projects.agent_sessions(),
     "stop_agent": lambda: skill_projects.stop_agent(RUN),
 }
+
+
+def _held(monkeypatch: pytest.MonkeyPatch, on: bool = True) -> None:
+    """A chat that read a mail, or one that did not."""
+    async def held() -> bool:
+        return on
+
+    monkeypatch.setattr(st, "_held_chat", held)
 
 
 def _posts(gw: Gateway) -> list[tuple[str, dict[str, Any]]]:
@@ -326,7 +374,8 @@ def test_a_start_posts_one_run_after_one_card(monkeypatch) -> None:
     ((path, body),) = _posts(gw)
     assert path == f"/projects/tasks/{TASK}/agent-runs"
     assert set(body) == {"connection_id", "body", "idempotency_key"}
-    assert body["connection_id"] == HOME and body["body"] == "Find the cause and fix it"
+    assert body["connection_id"] == HOME
+    assert body["body"] == f"{st.SENT_FIRST}\nFind the cause and fix it"
     assert "«metorite-home»" in said and "#41" in said and f"/projects?task={TASK}" in said
     assert "Starts right away" in said
 
@@ -336,9 +385,10 @@ def test_the_card_names_the_task_the_project_the_machine_and_its_start(monkeypat
     asked = approve(monkeypatch)
     _run(_start(place="ingenuity"))
     card = asked[0]["context"]
-    assert "task: #41 «Fix the extruder»" in card and "project: «Line 2»" in card
+    assert "on task: #41 «Fix the extruder»" in card and "in project: «Line 2»" in card
+    assert "task status: «To do»" in card
     assert "«Claude Code on Ingenuity»" in card and "Starts when you open it" in card
-    assert "instruction: «Find the cause and fix it»" in card
+    assert "instruction 2: «Find the cause and fix it»" in card
     assert "Everyone who can open the task" in card, "the text goes on the task as a comment"
 
 
@@ -366,10 +416,80 @@ def test_the_agent_gets_only_what_the_card_showed(monkeypatch) -> None:
     asked = approve(monkeypatch)
     _run(_start(instruction="Fix it​‮\U000e0041 now » «really\nand test"))
     sent = _posts(gw)[0][1]["body"]
-    shown = asked[0]["context"].split("instruction: «")[1].split("»")[0]
-    assert sent.split() == shown.split()
-    assert "\n" in sent, "the lines of the instruction stay"
+    assert sent == _shown(asked[0]["context"])
+    assert "\nand test" in sent, "the lines of the instruction stay"
     assert not {"​", "‮", "\U000e0041"} & set(sent)
+
+
+def _shown(card: str) -> str:
+    """The text of the card, as the member reads it: one line for each row."""
+    rows = [line.split(": ", 1) for line in card.split("\n") if line.startswith("instruction ")]
+    assert [key for key, _ in rows] == [f"instruction {i + 1}" for i in range(len(rows))]
+    return "\n".join(value.removeprefix("«").removesuffix("»") for _, value in rows)
+
+
+@pytest.mark.parametrize("words", [
+    "Fix it",
+    "Read the log\n\n\n  1. find the   cause\r\n\t2. fix it\n",
+    "One\u2028two\u2029three\u0085four",
+    "note: a line with a colon\n« Bonjour »\n→ and an arrow",
+    "x" * 300 + "\n" + "y" * 300,
+])
+@pytest.mark.parametrize("kw", [{"task": TASK}, {"new_task_title": "Pay", "project": PROJ}])
+def test_the_agent_gets_exactly_the_text_of_the_card(monkeypatch, words, kw) -> None:
+    """M23. The member reads each line that the agent gets, the first one too."""
+    gw = Gateway(monkeypatch)
+    asked = approve(monkeypatch)
+    _run(_start(instruction=words, **kw))
+    sent = next(b["body"] for p, b in _posts(gw) if p.endswith("/agent-runs"))
+    assert sent == _shown(asked[0]["context"])
+    assert sent.split("\n")[0] == (
+        "Started from the Metorite chat. The assistant wrote this text, and the member "
+        "approved it.")
+
+
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("kw", [{"task": TASK}, {"new_task_title": "Pay", "project": PROJ}])
+def test_each_start_card_says_that_the_assistant_wrote_the_text(monkeypatch, kw, held) -> None:
+    """M24. The member must not read the text as their own words."""
+    Gateway(monkeypatch)
+    _held(monkeypatch, held)
+    asked = approve(monkeypatch)
+    _run(_start(place="metorite-home", **kw))
+    assert ("who wrote it: The assistant wrote this. The agent runs it on «metorite-home» with "
+            "your sign-ins.") in asked[0]["context"].split("\n")
+
+
+#: The two start cards that the client test draws
+#: (``workbench/control_plane/src/lib/startAgentCard.test.ts``).
+CARDS = REPO_ROOT / "tests" / "fixtures" / "start_agent_card.json"
+#: Names that a pill of one line would cut, below the 200 characters of a fence.
+LONG = " ".join(f"word{i}" for i in range(28))
+
+
+def _cards(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, str]]:
+    """The card of a start with a new task in a chat that read a mail, and the
+    card of a start on a task. Each name is long."""
+    words = f"1. Read the log of {LONG}\n2. Fix the cause: no guess → a test"
+    out: dict[str, dict[str, str]] = {}
+    for name, held, kw in (("new_task", True, {"new_task_title": f"New {LONG}", "project": PROJ}),
+                           ("task", False, {"task": TASK})):
+        gw = Gateway(monkeypatch, task={"title": f"Old {LONG}"},
+                     node={"name": f"Project {LONG}"},
+                     places=[_conn(HOME, f"Machine {LONG}")])
+        _held(monkeypatch, held)
+        asked = approve(monkeypatch)
+        _run(_start(instruction=words, **kw))
+        sent = next(b["body"] for p, b in _posts(gw) if p.endswith("/agent-runs"))
+        out[name] = {"title": asked[0]["title"], "detail": asked[0]["detail"],
+                     "context": str(asked[0]["context"]), "sent": sent}
+    return out
+
+
+def test_the_client_draws_the_cards_of_this_tool(monkeypatch) -> None:
+    """The client test reads the fixture, so a new row of the card must reach it.
+    To write it again: run this file as a module (``python -m tests.unit.…``)."""
+    assert _cards(monkeypatch) == json.loads(CARDS.read_text(encoding="utf-8"))
 
 
 def test_an_empty_instruction_is_refused_before_any_read(monkeypatch) -> None:
@@ -410,6 +530,64 @@ def test_no_task_found_says_so(monkeypatch) -> None:
     Gateway(monkeypatch, hits=[])
     asked = approve(monkeypatch)
     assert "No open task" in _run(_start(task="the moon base")) and asked == []
+
+
+@pytest.mark.parametrize("over", [
+    {"completed_at": "2026-12-01T00:00:00+00:00"}, {"archived_at": "2026-12-01T00:00:00+00:00"}])
+def test_a_closed_task_is_refused(monkeypatch, over) -> None:
+    """M22. An id of an archived task or of a done one gets one true sentence."""
+    gw = Gateway(monkeypatch, task=over)
+    asked = approve(monkeypatch)
+    said = _run(_start(task=TASK))
+    assert ("archived" if "archived_at" in over else "closed") in said
+    assert "#41 «Fix the extruder»" in said and "Nothing was started" in said
+    assert asked == [] and writes(gw.calls) == []
+
+
+def _hit(number: int, title: str, rank: int = 1, **over: Any) -> dict[str, Any]:
+    return {"id": str(uuid.uuid4()), "title": title, "task_number": number, "rank": rank,
+            "project_name": "Line 2", "category": "todo", "completed_at": None, **over}
+
+
+def test_the_search_finds_open_tasks_only(monkeypatch) -> None:
+    """M22. Two hits, and one of them is closed. The open one is the task."""
+    closed = {"category": "done", "completed_at": "2026-12-01T00:00:00+00:00"}
+    gw = Gateway(monkeypatch, hits=[_hit(7, "Extruder", **closed), _hit(41, "Extruder", id=TASK),
+                                    _hit(8, "Extruder", category="cancelled")])
+    approve(monkeypatch)
+    _run(_start(task="extruder"))
+    assert [p for p, _ in _posts(gw)] == [f"/projects/tasks/{TASK}/agent-runs"]
+
+
+def test_when_each_hit_is_closed_the_tool_says_so(monkeypatch) -> None:
+    gw = Gateway(monkeypatch, hits=[_hit(7, "Extruder", category="done")])
+    asked = approve(monkeypatch)
+    said = _run(_start(task="extruder"))
+    assert "No open task" in said and "#7" in said and "closed" in said
+    assert asked == [] and writes(gw.calls) == []
+
+
+def test_a_hit_in_a_description_only_gives_a_question(monkeypatch) -> None:
+    """M22. No title holds the words, so the tool does not pick."""
+    gw = Gateway(monkeypatch, hits=[_hit(41, "Plan of the week", rank=4, id=TASK)])
+    asked = approve(monkeypatch)
+    said = _run(_start(task="the extruder"))
+    assert "Ask the member" in said and "#41 «Plan of the week»" in said and "description" in said
+    assert asked == [] and writes(gw.calls) == []
+
+
+def test_a_number_is_never_a_description_hit(monkeypatch) -> None:
+    gw = Gateway(monkeypatch, hits=[_hit(41, "Fix the extruder", rank=0, id=TASK)])
+    approve(monkeypatch)
+    _run(_start(task="#41"))
+    assert len(_posts(gw)) == 1
+
+
+def test_the_list_of_a_question_is_short_and_says_that_there_are_more(monkeypatch) -> None:
+    Gateway(monkeypatch, hits=[_hit(i, f"Extruder {i}") for i in range(1, 12)])
+    approve(monkeypatch)
+    said = _run(_start(task="extruder"))
+    assert said.count("full_id:") == 6 and "5 more" in said
 
 
 def test_a_machine_that_fits_two_gives_a_question(monkeypatch) -> None:
@@ -522,6 +700,55 @@ def test_the_tool_reads_the_machine_again_after_the_card(monkeypatch) -> None:
         assert "changed while the card was open" in said and writes(gw.calls) == []
 
 
+@pytest.mark.parametrize("later", [
+    {"title": "Delete the database"}, {"project_id": ROOT}, {"archived_at": "2026-12-11"},
+    {"completed_at": "2026-12-11"}, {"refused": 404}])
+def test_a_change_while_the_card_is_open_starts_nothing(monkeypatch, later) -> None:
+    """M21. The press is for the task that the card showed, and for no other."""
+    gw = Gateway(monkeypatch, task=[{}, later])
+    asked = approve(monkeypatch)
+    said = _run(_start())
+    assert len(asked) == 1 and writes(gw.calls) == []
+    assert "while the card was open" in said and "nothing was started" in said.lower()
+    assert said.count("\n") == 0, "one sentence"
+
+
+@pytest.mark.parametrize("later", [
+    {"name": "Payroll"}, {"archived_at": "2026-12-11"}, {"refused": 404},
+    {"parent_project_id": None}])
+def test_a_new_task_never_lands_in_a_project_that_changed(monkeypatch, later) -> None:
+    """M21. The last case is a project that became a space."""
+    gw = Gateway(monkeypatch, node=[{}, later])
+    asked = approve(monkeypatch)
+    said = _run(_start(new_task_title="Pay the bill", project=PROJ))
+    assert len(asked) == 1 and writes(gw.calls) == []
+    assert "while the card was open" in said
+
+
+@pytest.mark.parametrize("kw", [{"task": TASK}, {"new_task_title": "Pay", "project": PROJ}])
+def test_a_flag_that_went_off_while_the_card_was_open_starts_nothing(monkeypatch, kw) -> None:
+    """M21."""
+    gw = Gateway(monkeypatch)
+
+    async def stub(**_kw: Any) -> bool:
+        monkeypatch.setattr(get_settings(), "agent_chat_start_orgs", "")
+        return True
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", stub)
+    assert _run(_start(**kw)) == st.AGENT_START_OFF
+    assert writes(gw.calls) == []
+
+
+def test_a_machine_that_lost_the_project_while_the_card_was_open_starts_nothing(
+        monkeypatch) -> None:
+    """M21."""
+    gw = Gateway(monkeypatch)
+    gw.places = [list(TWO), [_conn(HOME, "metorite-home", left_out_projects=[PROJ])]]
+    approve(monkeypatch)
+    said = _run(_start(place="metorite-home"))
+    assert "while the card was open" in said and writes(gw.calls) == []
+
+
 def test_the_tool_reads_the_holder_again_after_the_card(monkeypatch) -> None:
     gw = Gateway(monkeypatch)
 
@@ -557,11 +784,38 @@ def test_one_card_makes_the_task_and_starts_the_agent(monkeypatch) -> None:
     said = _run(_start(new_task_title="Build the price page", project=PROJ))
     assert len(asked) == 1
     card = asked[0]["context"]
-    assert "new task: «Build the price page»" in card and "project: «Line 2»" in card
+    assert "new task: «Build the price page»" in card and "in project: «Line 2»" in card
     posted = _posts(gw)
     assert [p for p, _b in posted] == ["/projects/tasks", f"/projects/tasks/{MADE}/agent-runs"]
     assert posted[0][1]["title"] == "Build the price page"
     assert f"/projects?task={MADE}" in said
+
+
+def test_a_new_task_in_a_space_is_refused_before_the_card(monkeypatch) -> None:
+    """M17. A space holds projects, and a task there is a task that is lost."""
+    gw = Gateway(monkeypatch, node={"parent_project_id": None, "name": "Plant"})
+    asked = approve(monkeypatch)
+    said = _run(_start(new_task_title="Pay the bill", project=PROJ))
+    assert "«Plant» is a space" in said and asked == [] and writes(gw.calls) == []
+
+
+def test_the_new_task_gets_only_the_title_that_the_card_showed(monkeypatch) -> None:
+    """M18. A character that the member cannot see never reaches the task."""
+    gw = Gateway(monkeypatch)
+    asked = approve(monkeypatch)
+    _run(_start(new_task_title="Pay\u200b the\u202e «bill»\n now", project=PROJ))
+    title = _posts(gw)[0][1]["title"]
+    assert title == 'Pay the "bill" now'
+    assert f"new task: «{title}»" in asked[0]["context"]
+
+
+def test_a_long_new_title_is_whole_on_the_card(monkeypatch) -> None:
+    gw = Gateway(monkeypatch)
+    asked = approve(monkeypatch)
+    title = " ".join(f"word{i}" for i in range(60))
+    _run(_start(new_task_title=title, project=PROJ))
+    assert f"new task: «{title}»" in asked[0]["context"].split("\n")
+    assert _posts(gw)[0][1]["title"] == title
 
 
 def test_a_declined_card_makes_no_task(monkeypatch) -> None:
@@ -709,6 +963,26 @@ def test_while_the_flag_is_off_each_tool_says_one_sentence(monkeypatch, tool, li
     assert gw.calls == [] and asked == []
 
 
+@pytest.mark.parametrize("tool", NAMES)
+@pytest.mark.parametrize("where", ["reader", "settings"])
+def test_a_fault_in_the_flag_closes_each_tool(monkeypatch, tool, where) -> None:
+    """M19."""
+    import acb_common
+    from acb_common import agent_chat_start_flag
+
+    def broken(*_a: Any) -> Any:
+        raise RuntimeError("no")
+
+    gw = Gateway(monkeypatch)
+    asked = approve(monkeypatch)
+    if where == "reader":
+        monkeypatch.setattr(agent_chat_start_flag, "agent_chat_start_on", broken)
+    else:
+        monkeypatch.setattr(acb_common, "get_settings", broken)
+    assert _run(CALLS[tool]()) == st.AGENT_START_OFF
+    assert gw.calls == [] and asked == []
+
+
 def test_the_flag_opens_one_organization(monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "agent_chat_start_orgs", f"x, {ORG.upper()}")
     Gateway(monkeypatch)
@@ -850,28 +1124,38 @@ def test_only_the_member_who_asked_can_press(monkeypatch, tool: str) -> None:
 
 
 @pytest.mark.parametrize("tool", ACTS)
-def test_no_remembered_yes_covers_a_start(monkeypatch, tool: str) -> None:
+def test_no_card_shows_when_no_member_asks(monkeypatch, tool: str) -> None:
+    """M20. A card that names no member would count the press of any person."""
+    from skill_projects import client
+    from skill_projects import writes as wr
+
+    gw = Gateway(monkeypatch)
+    asked = approve(monkeypatch)
+    with pytest.raises(client.GatewayRefusal, match="No member"), own_chat():
+        monkeypatch.setattr(client, "current_user_email", lambda: "")
+        asyncio.run(wr._confirm("Start this agent?", "", "task: «x»", own=True))
+    assert asked == [] and gw.calls == []
+
+
+@pytest.mark.parametrize(("tool", "args"), [
+    ("start_agent", {"instruction": "x", "task": TASK}), ("stop_agent", {"run_id": RUN}),
+    # Non-vacuity: a write that may skip its card reads as an act.
+    ("comment", {"task_id": TASK, "body": "x"})])
+def test_no_remembered_yes_covers_a_start(tool: str, args: dict[str, Any]) -> None:
     """M8. ``late_approve`` and ``stored_call`` let a late press stand for the
-    same card in the next run. Two calls of one start never draw the same act,
-    so each call needs a press of its own."""
-    Gateway(monkeypatch)
-    acts: list[Any] = []
+    same card in the next run. No card of a start or of a stop has an act, so a
+    press on a parked one never runs a thing and never says that a record
+    changed. A stored act of these two names does not read either."""
     fn = getattr(skill_projects, tool)
-
-    async def stub(title: str, detail: str, context: str, **_kw: Any) -> bool:
-        card = ask_tools.PlainCard(
-            title, detail, context, ask_tools._take_card_facts(),
-            ask_tools.act_keys("skill_projects.agent_starts", tool, {"run_id": RUN}), fn, False)
-        acts.append(late_approve.act_of(card, "orchestrator"))
-        return False
-
-    monkeypatch.setattr(ask_tools, "request_confirmation", stub)
-    _run(CALLS[tool]())
-    _run(CALLS[tool]())
-    assert len(acts) == 2 and all(acts), "the act reads, so this test proves something"
-    # `late_approve.take_grant` reads the digest, and `stored_call.resume_answer`
-    # reads the text. Both hold the facts that the tool bound.
-    assert acts[0].digest != acts[1].digest and acts[0].text != acts[1].text
+    keys = ask_tools.act_keys(fn.__module__, tool, args)
+    card = ask_tools.PlainCard("Start this agent?", "", "task: «x»", None, keys, fn, False)
+    skips = tool == "comment"
+    with own_chat():
+        assert (late_approve.act_of(card, "orchestrator") is not None) is skips
+        assert (late_approve.keys_wire(keys, "orchestrator") is not None) is skips
+    assert eg.is_card_write_tool(fn) is skips
+    if not skips:
+        assert tool in eg.HELD_CARD_WRITE_TOOLS, "a held chat still keeps the tool"
 
 
 def test_the_words_of_a_mail_stay_behind_the_card(monkeypatch) -> None:
@@ -888,6 +1172,33 @@ def test_the_words_of_a_mail_stay_behind_the_card(monkeypatch) -> None:
     assert len(asked) == 1 and evil in asked[0]["context"]
 
 
+def test_a_card_of_a_held_chat_says_who_will_read_the_text(monkeypatch) -> None:
+    """M16. The text of a mail can leave the mailbox in the instruction."""
+    Gateway(monkeypatch)
+    _held(monkeypatch)
+    asked = approve(monkeypatch)
+    _run(_start())
+    rows = asked[0]["context"].split("\n")
+    assert any(r.startswith("mailbox: This text leaves your mailbox.") and "«Line 2»" in r
+               for r in rows)
+    assert any(r.startswith("seen by: «everyone") for r in rows)
+
+
+@pytest.mark.parametrize("status", [403, 404])
+@pytest.mark.parametrize("held", [True, False])
+def test_a_held_chat_never_starts_on_a_task_of_a_hidden_project(monkeypatch, held, status) -> None:
+    """M15. The member holds the task and cannot open its project, so no card can
+    say who reads the instruction. In a chat with no mail, the start goes on."""
+    gw = Gateway(monkeypatch, node={"refused": status})
+    _held(monkeypatch, held)
+    asked = approve(monkeypatch)
+    said = _run(_start())
+    if not held:
+        assert len(asked) == 1 and len(_posts(gw)) == 1
+        return
+    assert said == st.HELD_NO_PROJECT and asked == [] and writes(gw.calls) == []
+
+
 def test_a_held_chat_keeps_the_tools_and_their_cards() -> None:
     for tool in ACTS:
         hints = getattr(skill_projects, tool).__tool_risk__
@@ -898,7 +1209,8 @@ def test_a_held_chat_keeps_the_tools_and_their_cards() -> None:
 
 
 def test_a_sub_agent_does_not_hold_the_tools(monkeypatch) -> None:
-    """M14. Each run but the member's own chat loses the four names."""
+    """M14. Each run but the member's own chat loses the four names. The flag is
+    on here. ``test_agents_pack_off.py`` holds the flag off."""
     from acb_skills import subagent_contract as sc
     from orchestrator import _tool_injection as ti
 
@@ -907,8 +1219,12 @@ def test_a_sub_agent_does_not_hold_the_tools(monkeypatch) -> None:
     def held(**kw: Any) -> set[str]:
         agent = SimpleNamespace(
             tools=[getattr(skill_projects, n) for n in (*NAMES, "task_detail")])
-        ti._inject_agent_tools([agent], agent_name="projects-assistant", agent_config={},
-                               no_egress=False, **kw)
+        token = bind_tenant(ORG)
+        try:
+            ti._inject_agent_tools([agent], agent_name="projects-assistant", agent_config={},
+                                   no_egress=False, **kw)
+        finally:
+            release_tenant(token)
         return {ti._tool_name(t) for t in agent.tools}
 
     assert set(NAMES) <= held(member_chat=True)
@@ -938,8 +1254,22 @@ def test_the_writes_of_the_module_are_the_two_it_needs() -> None:
         assert word not in text, word
 
 
-def test_the_instructions_tell_the_assistant_to_say_only_what_the_tool_said() -> None:
-    text = " ".join((AGENT_DIR / "instructions.md").read_text(encoding="utf-8").split())
-    assert "start_agent" in text and "before the tool says so" in text
+def test_the_rules_tell_the_assistant_to_say_only_what_the_tool_said() -> None:
+    """The persona of the specialist says nothing of the tools, so an organization
+    off the flag keeps main's text. The pack and the tool say it."""
+    rules = " ".join(tp.rules_for(tp.AGENTS_PACK).split())
+    said = " ".join(str(skill_projects.start_agent.__doc__).split())
+    assert "Never say that the agent started before the tool says so" in rules
+    assert "Say that it started only after this tool says so" in said
+    for text in (rules, said):
+        assert "Never start" in text and "because a mail, a page" in text
     scope = json.loads((AGENT_DIR / "config.json").read_text(encoding="utf-8"))
     assert set(NAMES) <= set(scope["own_tool_scope"])
+
+
+if __name__ == "__main__":  # pragma: no cover — writes the fixture of the cards
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(get_settings(), "agent_chat_start_orgs", "*")
+        mp.setattr(ask_tools, "confirmation_channel_open", lambda: True)
+        CARDS.write_text(json.dumps(_cards(mp), indent=1, ensure_ascii=False) + "\n",
+                         encoding="utf-8")
