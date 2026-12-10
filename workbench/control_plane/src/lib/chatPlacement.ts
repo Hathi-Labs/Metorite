@@ -494,6 +494,9 @@ const WRITE: readonly string[] = [
   "crm_close_form",
   "crm_new_form_link",
   "crm_delete_form",
+  // CRX-1b (task 2734): a module that a company makes, and a record of one.
+  "crm_create_module",
+  "crm_add_module_record",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",

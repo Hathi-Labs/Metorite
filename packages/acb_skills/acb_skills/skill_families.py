@@ -487,13 +487,17 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "CRM, for the main assistant to load when a turn needs them. It holds "
             "the tools to list, read, make, change, test, publish, pause, close "
             "and delete a form, to give it a new link, and to read its "
-            "submissions and its embed state. A draft form saves at once. Each "
+            "submissions and its embed state. It also holds the two tools of the "
+            "modules that a company makes: make a module, and add a record to "
+            "one. A draft form saves at once. Each "
             "other write asks the member first. A run loads a pack only where "
             "tool packs are on, so until then this switch has no effect."
         ),
         "tools": (
+            "crm_add_module_record",
             "crm_close_form",
             "crm_create_form",
+            "crm_create_module",
             "crm_delete_form",
             "crm_form_embed",
             "crm_form_submissions",
