@@ -113,9 +113,12 @@ world('a job that a person forced to end frees its run', { extraEnv: { FAKE_MODE
   assert.equal(once(f).json.started.length, 0);
   const gone = path.join(f.home, 'jobs', asks(f)[0].id, 'gone.1');
   fs.writeFileSync(gone, ''); // what `foreman stop --force` leaves
-  assert.equal(once(f).json.started.length, 1);
-  fs.unlinkSync(gone);
-  f.run(['stop', '--all']);
+  try {
+    assert.equal(once(f).json.started.length, 1);
+  } finally {
+    fs.unlinkSync(gone); // with that file, `stop --all` would leave the fake job alive
+    f.run(['stop', '--all']);
+  }
 });
 
 world('a lost job blocks its run until the watcher saw it as lost for a time', { extraEnv: { FOREMAN_LOST_SEEN_MS: '1500' } }, async (f) => {
