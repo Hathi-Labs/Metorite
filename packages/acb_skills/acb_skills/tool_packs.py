@@ -2961,6 +2961,28 @@ def _pack_owners() -> frozenset[str]:
     return frozenset(str(SKILL_FAMILIES[slug].get("owner")) for slug in PACKS if is_pack(slug))
 
 
+#: STU-FILE Q10 (task 5776). The file rule of the code-first pack, for an org that is also on
+#: ``STUDIO_FILE_UPLOAD_ORGS`` (:func:`pack_rules`). Each other org reads no name of a file part,
+#: because the frame of its screens has no file method.
+_STUDIO_FILE_RULES = """
+- FILES. A file field holds {id}. Use FileField of @cc/ui/blocks: the member picks the file, and it gives {id}.
+  Save that {id} with door.run create or update. Show a file with FileView. Never put a File
+  in door.run args. FileDrop only picks files that the screen reads.
+  FileField({door,object,field,value,onChange,accept,label}). FileView({door,object,record,field,value}).
+"""
+
+
+def _file_upload_on(org: object) -> bool:
+    """True when *org* is on ``STUDIO_FILE_UPLOAD_ORGS`` too. It asks
+    ``acb_common.studio_flags.file_upload_on``, the one reader, and fails closed."""
+    try:
+        from acb_common.studio_flags import file_upload_on as _on
+
+        return bool(_on(str(org or "").strip() or None))
+    except Exception:  # never teach a part that the frame may not have
+        return False
+
+
 #: STU-LAND (task 5554): the rules of a pack for an org on ``STUDIO_CODE_FIRST_ORGS``
 #: (:func:`pack_rules`). Each other org reads :attr:`Pack.rules`, the text of before.
 CODE_FIRST_RULES: dict[str, str] = {
@@ -2982,7 +3004,10 @@ def pack_rules(found: Pack) -> str:
         except Exception:  # no binding reads as no org
             org = None
         if org and code_first_on(org):
-            return CODE_FIRST_RULES[found.slug]
+            rules = CODE_FIRST_RULES[found.slug]
+            if found.slug == "studio-code" and _file_upload_on(org):
+                return rules.rstrip() + _STUDIO_FILE_RULES
+            return rules
     return found.rules
 
 

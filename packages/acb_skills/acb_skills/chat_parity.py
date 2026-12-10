@@ -1272,6 +1272,12 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "download",
         "The source of an approved Studio screen that the sandbox frame loads. It is code, not an act.",
     ),
+    # STU-FILE Q6 (task 5774): the upload of a file for a file field of a record. The parent page opens
+    # the picker and sends the bytes. The chat saves the {id} with the write that names it.
+    "POST /api/studio/packages/{}/objects/{}/files": (
+        "file-upload",
+        "The member picks a file on the device for a file field of a Studio record. A model cannot hold the bytes.",
+    ),
     "GET /api/studio/packages/{}/objects/{}/records/{}/files/{}": (
         "download",
         "The bytes of a stored file of a Studio record, opened in a new tab. The chat reads the record.",

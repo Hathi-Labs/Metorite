@@ -11,6 +11,7 @@
  */
 import { text } from "@/lib/genUiText";
 import { type RelationNames, fieldGrid, parseFields } from "./blocks";
+import type { FileBytes, FileRef, PickedFile, PickRequest, UploadedFile } from "./fileRef";
 import type { ScreenMe } from "./screenMe";
 
 /** One row of a source. The block reads the keys it needs. */
@@ -162,6 +163,27 @@ export interface StudioDataDoor {
   me?: ScreenMe;
   /** The image address of a file, for the Gallery. Optional: a door with none draws no image. */
   fileAddress?: FileAddress;
+  /**
+   * STU-FILE Q6 (task 5774). Post the bytes of one picked file to the upload route, and get the staged row.
+   * Only the PARENT page calls it, from `door.pickFile` of a screen. The frame never holds it. A door with
+   * none (the preview) sends no byte. ⚠️ The parent picked the file, so the name and the bytes agree.
+   */
+  upload?(object: string, field: string, file: Blob & { name?: string }): Promise<UploadedFile>;
+  /**
+   * STU-FILE Q6 and Q7. The bytes of one file of a record, through the serve route and its door order.
+   * The real door refuses an answer with no `Content-Disposition`, and a file over `MAX_FILE_BYTES`.
+   */
+  file?(ref: FileRef): Promise<FileBytes>;
+  /** STU-FILE Q6. The serve URL of one file of a record. Each part passed its grammar (`fileRef.ts`). */
+  fileUrl?(ref: FileRef): string;
+  /**
+   * STU-FILE Q6 (task 5775). The door of a SCREEN FRAME only: ask the parent to open its picker for one file
+   * field. The parent reads and uploads the file, and the frame gets `{id, name, mime, size, preview}`, or null
+   * when the member cancels. No byte goes from the frame to the parent.
+   */
+  pickFile?(req: PickRequest): Promise<PickedFile | null>;
+  /** STU-FILE Q6. The door of a screen frame only: ask the parent to save the file to the disk of the member. */
+  download?(ref: FileRef): Promise<boolean>;
   /**
    * Run a typed action. ⚠️ `action` and `args` are written by a model.
    * The server side of the door (B2) must refuse an id that the package did

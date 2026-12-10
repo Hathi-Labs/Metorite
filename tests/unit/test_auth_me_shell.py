@@ -1163,7 +1163,8 @@ class TestTheWrite:
                               "chat_topics": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
-                              "app_home": False, "studio_code_first": False}
+                              "app_home": False, "studio_code_first": False,
+                              "studio_file_upload": False}
         [(sql, params)] = _writes(fake)
         assert sql.startswith("UPDATE user_settings SET shell_prefs = NULL")
         assert params == {"uid": "ana@alpha.example"}
@@ -1211,7 +1212,8 @@ class TestTheRead:
                               "chat_topics": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
-                              "app_home": False, "studio_code_first": False}
+                              "app_home": False, "studio_code_first": False,
+                              "studio_file_upload": False}
 
     def test_a_failed_read_is_503_never_the_empty_layout(self, fake: _FakeDB) -> None:
         fake.fail = True
@@ -1231,7 +1233,8 @@ class TestTheRead:
                         "chat_topics": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
-                              "app_home": False, "studio_code_first": False}
+                              "app_home": False, "studio_code_first": False,
+                              "studio_file_upload": False}
 
     def test_a_stale_known_entry_is_dropped_not_refused(self, fake: _FakeDB) -> None:
         fake.stored = json.dumps({"answered": "answered", "preset": "engineer",
@@ -1362,3 +1365,36 @@ class TestTheStudioCodeFirstFact:
         assert "studio_code_first" in me.READ_ONLY_ANSWER_KEYS
         with pytest.raises(ValidationError, match="studio_code_first"):
             me.ShellPrefs.model_validate({"studio_code_first": True})
+
+
+class TestTheStudioFileUploadFact:
+    """STU-FILE Q10: the shell read says `studio_file_upload: true` only for an org on
+    STUDIO_FILE_UPLOAD_ORGS and on STUDIO_CODE_FIRST_ORGS. Mutation (2026-12-10): drop the
+    code-first test of `acb_common.studio_flags.file_upload_on`, or answer True always -> red."""
+
+    @pytest.mark.parametrize(("raw", "first", "org", "on"), [
+        ("*", "*", "org-a", True),
+        ("org-b, ORG-A", "org-a", "org-a", True),
+        ("org-b", "*", "org-a", False),
+        ("", "*", "org-a", False),
+        ("*", "", "org-a", False),
+        ("*", "*", None, False),
+    ])
+    def test_the_read_needs_both_flags(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch, raw: str, first: str,
+        org: str | None, on: bool,
+    ) -> None:
+        from acb_common import get_settings
+
+        _code_first_orgs(monkeypatch, first)
+        # ``__dict__``, so the case runs also before slice 2 registers the setting.
+        monkeypatch.setitem(get_settings().__dict__, "studio_file_upload_orgs", raw)
+        body = _client(_in_org(org)).get("/auth/me/shell").json()
+        assert body["studio_file_upload"] is on
+
+    def test_the_layout_model_refuses_the_key(self) -> None:
+        from pydantic import ValidationError
+
+        assert "studio_file_upload" in me.READ_ONLY_ANSWER_KEYS
+        with pytest.raises(ValidationError, match="studio_file_upload"):
+            me.ShellPrefs.model_validate({"studio_file_upload": True})

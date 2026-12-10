@@ -41,6 +41,14 @@ LIMITS = MappingProxyType(
                 "input_bytes": 1 * MIB,
                 "output_bytes": 4 * MIB,
                 "door_calls_per_second": 20,
+                # STU-FILE Q6 (task 5775): the file of one pick. The parent and the BFF refuse
+                # a larger file before they read it. It equals the input cap of the upload
+                # route (``signature_image.MAX_CAPTURE_UPLOAD_BYTES``).
+                "upload_bytes": 15 * MIB,
+                # The wait for the member and the upload of one pick.
+                "pick_seconds": 300,
+                # The picks of one mount of a screen frame.
+                "uploads_per_mount": 20,
             }
         ),
         "server": MappingProxyType(

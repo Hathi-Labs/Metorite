@@ -2,17 +2,29 @@
  * The app parts of the studio kit (STU-CF-R1): AppShell, PageHeader, StatTile, EmptyState and
  * FileDrop. They give a small app its frame: a left list of pages, a header, number tiles, an
  * empty page and a place to drop files. Each draws with the parts and tokens of the app.
+ *
+ * STU-FILE Q10 (task 5776): FileField and FileView, the parts of a `file` field of a record. Each takes the
+ * door as a prop, as StudioForm does. FileDrop stays a picker of files that the screen reads itself.
  */
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DragEvent, ReactElement, ReactNode } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import RailRow from "@/components/ui/RailRow";
 
+import type { StudioDataDoor } from "@/lib/studio/dataDoor";
+import type { FileBytes } from "@/lib/studio/fileRef";
+import { HEAD_BYTES, imageSize } from "@/lib/studio/fileThumb";
+
 import { cx, useControllable } from "./cx";
 import "./utilities";
 import { filesFrom } from "./fileDropModel";
+import {
+  NO_PICK_LINE, NO_READ_LINE, PREVIEW_FILE_LINE, canPick, pickInto, refOf, sizeText, typeText, viewKind,
+  type FileFieldState,
+} from "./fileFieldModel";
+import { linkId } from "./links";
 import { formatMoney, isMoney } from "./format";
 import type { MoneyValue } from "./format";
 import { itemOf, kitItems, kitProps } from "./kitProps";
@@ -241,7 +253,10 @@ export function EmptyState(raw: KitEmptyStateProps): ReactElement {
 }
 
 export interface FileDropProps {
-  /** The types that the box takes, as on an input: ".csv,image/*". */
+  /**
+   * The types that the box takes, as on an input: ".csv,image/*". FileDrop gives `File` objects to the
+   * screen and uploads nothing. For a file of a record, use FileField.
+   */
   accept?: string;
   /** More than one file. On by default. */
   multiple?: boolean;
@@ -321,6 +336,236 @@ export function FileDrop({
             </li>
           ))}
         </ul>
+      ) : null}
+    </div>
+  );
+}
+
+/** A `blob:` URL of `bytes` while the part is mounted, freed when the bytes change or the part goes. */
+function useBlobUrl(bytes: ArrayBuffer | null | undefined, type: string): string | null {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!bytes || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+      setUrl(null);
+      return;
+    }
+    const made = URL.createObjectURL(new Blob([bytes], { type }));
+    setUrl(made);
+    return () => URL.revokeObjectURL(made);
+  }, [bytes, type]);
+  return url;
+}
+
+export interface FileFieldProps {
+  /** The door of the screen: `door` of `export default function Screen({ door })`. */
+  door: StudioDataDoor;
+  /** The object of the record, as `expense`. */
+  object: string;
+  /** The key of the file field, as `receipt`. */
+  field: string;
+  /** The value of the field: `{ id }`, or null. */
+  value?: { id: string } | null;
+  /** Gets `{ id }` of the uploaded file, or null when the member clears it. Save it with door.run. */
+  onChange?: (value: { id: string } | null) => void;
+  /** The types that the picker offers, as ".pdf,image/*". */
+  accept?: string;
+  label?: string;
+  disabled?: boolean;
+  className?: string;
+}
+
+const FILE_FIELD: PartSpec = {
+  known: ["door", "object", "field", "value", "onChange", "accept", "label", "disabled", "className"],
+  aliases: { fieldKey: "field", name: "field", objectName: "object", title: "label", onValueChange: "onChange" },
+  hint: "Use door, object, field, value ({id}), onChange({id}), accept and label.",
+};
+
+/**
+ * The input of a `file` field. Its button asks the door to pick a file: the PARENT opens its picker, reads the
+ * file and uploads it. Then the part shows the thumbnail and the name, and calls `onChange({id})`. The screen
+ * saves that value with door.run. In the draft preview the file stays in memory only, and the part says so.
+ */
+export function FileField(raw: FileFieldProps): ReactElement {
+  const { door, object, field, value, onChange, accept, label, disabled, className } = kitProps("FileField", raw, FILE_FIELD);
+  const [state, setState] = useState<FileFieldState>({ kind: "idle" });
+  const picked = state.kind === "picked" ? state.file : null;
+  const thumb = useBlobUrl(picked?.preview ?? null, "image/jpeg");
+  const can = canPick(door);
+  const busy = state.kind === "busy";
+  const has = !!picked || !!linkId(value);
+  const choose = () => {
+    if (!can || busy || disabled) return;
+    setState({ kind: "busy" });
+    // No wait before the door call: the click of the member must reach the parent at once.
+    void pickInto(door, { object, field, ...(accept ? { accept } : {}) }).then((next) => {
+      setState(next);
+      if (next.kind === "picked" && next.file.id) onChange?.({ id: next.file.id });
+    });
+  };
+  const clear = () => {
+    setState({ kind: "idle" });
+    onChange?.(null);
+  };
+  return (
+    <FileFieldView state={state} thumb={thumb} label={label} has={has} can={can} disabled={!!disabled}
+      onChoose={choose} onClear={onChange ? clear : undefined} className={className} />
+  );
+}
+
+/** What {@link FileFieldView} draws. */
+export interface FileFieldViewProps {
+  state: FileFieldState;
+  /** The `blob:` URL of the thumbnail, or null. */
+  thumb: string | null;
+  label?: string;
+  /** The field holds a file: a pick of now, or a saved value. */
+  has: boolean;
+  /** The door can pick a file. */
+  can: boolean;
+  disabled: boolean;
+  onChoose: () => void;
+  onClear?: () => void;
+  className?: string;
+}
+
+/** The look of {@link FileField} for one state. Pure, so a test draws each state. */
+export function FileFieldView({ state, thumb, label, has, can, disabled, onChoose, onClear, className }: FileFieldViewProps): ReactElement {
+  const picked = state.kind === "picked" ? state.file : null;
+  const busy = state.kind === "busy";
+  const name = picked?.name ?? (has ? "A file is attached." : "No file yet.");
+  const meta = picked ? [typeText(picked.mime), sizeText(picked.size)].filter(Boolean).join(" · ") : null;
+  return (
+    <div data-kit-file-field="" className={cx("flex min-w-0 flex-col gap-2 rounded-xl border border-border bg-card p-3", className)}>
+      {label ? <div className="text-sm font-medium text-foreground">{label}</div> : null}
+      {/* At a narrow width the buttons wrap under the file, so the name keeps its room. */}
+      <div className="flex min-w-0 flex-wrap items-center gap-3">
+        {thumb ? (
+          <img src={thumb} alt={picked?.name ?? ""} className="h-14 w-14 shrink-0 rounded-lg border border-border object-cover" />
+        ) : (
+          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
+            <Icon name={picked && viewKind(picked.mime) === "document" ? "FileText" : "Paperclip"} size={18} />
+          </div>
+        )}
+        <div className="min-w-32 flex-1">
+          <div className={cx("truncate text-sm", picked ? "text-foreground" : "text-muted-foreground")}>{name}</div>
+          {meta ? <div className="truncate text-xs text-muted-foreground">{meta}</div> : null}
+        </div>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {has && onClear ? (
+            <Button variant="ghost" size="sm" disabled={busy || disabled} onClick={onClear}>Remove</Button>
+          ) : null}
+          <Button variant="secondary" size="sm" icon="Paperclip" loading={busy} disabled={!can || busy || disabled} onClick={onChoose}>
+            {has ? "Replace" : "Choose a file"}
+          </Button>
+        </div>
+      </div>
+      {picked && picked.id === null ? <p data-kit-file-preview="" className="text-xs text-muted-foreground">{PREVIEW_FILE_LINE}</p> : null}
+      {state.kind === "error" ? <p role="alert" className="text-xs text-destructive">{state.message}</p> : null}
+      {!can ? <p className="text-xs text-muted-foreground">{NO_PICK_LINE}</p> : null}
+    </div>
+  );
+}
+
+export interface FileViewProps {
+  door: StudioDataDoor;
+  object: string;
+  /** The id of the record that holds the file. */
+  record: string;
+  field: string;
+  /** The value of the field: `{ id }`, or null. */
+  value?: { id: string } | null;
+  className?: string;
+}
+
+const FILE_VIEW: PartSpec = {
+  known: ["door", "object", "record", "field", "value", "className"],
+  aliases: { recordId: "record", fieldKey: "field", name: "field", objectName: "object" },
+  hint: "Use door, object, record (the record id), field and value ({id}).",
+};
+
+export type FileViewState = { kind: "none" } | { kind: "loading" } | { kind: "ready"; file: FileBytes } | { kind: "error"; message: string };
+
+/**
+ * One file of a record. It reads the bytes through the door, which passes the door order of the serve route.
+ * An image draws from a `blob:` URL, freed when the part goes. A PDF shows its name and a Download button:
+ * the parent saves the file, because the frame cannot.
+ */
+export function FileView(raw: FileViewProps): ReactElement {
+  const { door, object, record, field, value, className } = kitProps("FileView", raw, FILE_VIEW);
+  const id = linkId(value);
+  const [state, setState] = useState<FileViewState>({ kind: id && record ? "loading" : "none" });
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    const ref = refOf(object, record, field, id);
+    if (!ref) {
+      setState({ kind: "none" });
+      return;
+    }
+    if (typeof door?.file !== "function") {
+      setState({ kind: "error", message: NO_READ_LINE });
+      return;
+    }
+    let live = true;
+    setState({ kind: "loading" });
+    door.file(ref).then(
+      (file) => { if (live) setState({ kind: "ready", file }); },
+      (err: unknown) => {
+        const m = err && typeof err === "object" ? (err as { message?: unknown }).message : undefined;
+        if (live) setState({ kind: "error", message: typeof m === "string" && m ? m : "The file did not open. Try again." });
+      },
+    );
+    return () => { live = false; };
+  }, [door, object, record, field, id]);
+  const ready = state.kind === "ready" ? state.file : null;
+  const image = ready && viewKind(ready.mime) === "image" ? ready : null;
+  const url = useBlobUrl(image?.bytes ?? null, image?.mime ?? "image/jpeg");
+  const save = () => {
+    const ref = refOf(object, record, field, id);
+    if (!ref || typeof door?.download !== "function" || saving) return;
+    setSaving(true);
+    door.download(ref).catch(() => undefined).finally(() => setSaving(false));
+  };
+  return <FileViewBody state={state} url={url} canSave={typeof door?.download === "function"} saving={saving} onSave={save} className={className} />;
+}
+
+/** What {@link FileViewBody} draws. */
+export interface FileViewBodyProps {
+  state: FileViewState;
+  /** The `blob:` URL of an image, or null. */
+  url: string | null;
+  canSave: boolean;
+  saving: boolean;
+  onSave: () => void;
+  className?: string;
+}
+
+/** The look of {@link FileView} for one state. Pure, so a test draws each state. */
+export function FileViewBody({ state, url, canSave, saving, onSave, className }: FileViewBodyProps): ReactElement {
+  const file = state.kind === "ready" ? state.file : null;
+  const image = file && viewKind(file.mime) === "image" ? file : null;
+  // The size in pixels from the header, with no decode: the width and the height keep the room of the image.
+  const dims = image ? imageSize(new Uint8Array(image.bytes, 0, Math.min(image.bytes.byteLength, HEAD_BYTES))) : null;
+  return (
+    <div data-kit-file-view="" className={cx("flex min-w-0 flex-col gap-2", className)}>
+      {state.kind === "none" ? <p className="text-sm text-muted-foreground">No file.</p> : null}
+      {state.kind === "loading" ? <div className="h-24 w-full motion-safe:animate-pulse rounded-lg bg-secondary" aria-label="Loading the file" /> : null}
+      {state.kind === "error" ? <p role="alert" className="text-xs text-destructive">{state.message}</p> : null}
+      {/* The width and the height keep the room of the image, so nothing moves when it draws (UI gate G8). */}
+      {image && url ? (
+        <img src={url} alt={image.name} width={dims?.width} height={dims?.height}
+          className="h-auto max-h-72 w-auto max-w-full self-start rounded-lg border border-border object-contain" />
+      ) : null}
+      {file ? (
+        <div className="flex min-w-0 items-center gap-3 rounded-lg border border-border bg-card px-3 py-2">
+          <Icon name={image ? "Image" : "FileText"} size={16} className="shrink-0 text-muted-foreground" />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm text-foreground">{file.name}</div>
+            <div className="text-xs text-muted-foreground">{[typeText(file.mime), sizeText(file.size)].filter(Boolean).join(" · ")}</div>
+          </div>
+          {canSave ? (
+            <Button variant="secondary" size="sm" icon="Download" loading={saving} onClick={onSave}>Download</Button>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );
