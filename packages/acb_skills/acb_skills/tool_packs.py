@@ -1200,9 +1200,68 @@ _STUDIO_CODE_FIRST_INTERVIEW = """  states. Ask at most five questions before th
   each. Never repeat that round. A later choice that the plan did not settle goes
   on one new question card with a recommended option.
 """
-if _STUDIO_RULES.count(_STUDIO_INTERVIEW_RULES) != 1:  # pragma: no cover - a guard on the text
-    raise RuntimeError("the interview of _STUDIO_RULES moved")
-_STUDIO_FIRST_RULES = _STUDIO_RULES.replace(_STUDIO_INTERVIEW_RULES, _STUDIO_CODE_FIRST_INTERVIEW)
+#: The plan and the publish of the core rules for an org on ``STUDIO_CODE_FIRST_ORGS``: the plan
+#: card shows once, for a new app, and each publish shows its own card (``studio_publish_card``).
+#: Each pair is the text of :data:`_STUDIO_RULES` and the text that takes its place.
+_STUDIO_CODE_FIRST_SWAPS: tuple[tuple[str, str], ...] = (
+    (_STUDIO_INTERVIEW_RULES, _STUDIO_CODE_FIRST_INTERVIEW),
+    ("""- THE PLAN CARD. When the manifest is valid, call studio_plan once. It shows
+  one card with the objects, views, workflows, skill, connections and actions.
+""", """- THE PLAN CARD, FOR A NEW APP ONLY. When the manifest of a new app is valid, call
+  studio_plan once, before the build. It shows one card with the objects, views,
+  workflows, skill, connections and actions. Approve starts the build and publishes
+  nothing. Never show it again, and never for an app that is live.
+"""),
+    ("""- studio_publish makes the stored draft live: its objects become tables. Call
+  it only after the member approved the plan card of this same manifest, and
+  after studio_save stored it. A manifest that changed after the plan card
+  needs a new plan card. In a clear chat, a save and a publish show no card,
+  because the plan card was the approval. In a chat that read outside mail,
+  each shows one card first.
+""", """- PUBLISH LAST, AND ASK ONCE. Finish ALL the edits, save them and check them. Then
+  call studio_publish once. It shows the member one card with what changed since the
+  live version, waits, and makes the draft live: its objects become tables. Do not
+  ask for the publish in words, and show no plan card before it. A change after the
+  card needs a new card, so make no edit between. A save shows no card. In a chat
+  that read outside mail, studio_save shows one card first.
+- For "approved", the app is live. For "revised", the member wrote in the chat: do
+  what the message asks, check it, then call studio_publish again. For "stopped",
+  nothing was published: say so, and publish only when the member asks. For
+  "no_card", nothing was published: ask the member to publish it in Studio.
+"""),
+    ("""  Fix the manifest with studio_patch, save it, show the plan card again with
+  studio_plan, then publish. When a save or a publish may have worked, call
+  the same tool once more with the same values.
+""", """  Fix the manifest with studio_patch, save it, then publish again. When a save or
+  a publish may have worked, call the same tool once more with the same values.
+"""),
+    ("""- ONE ID, ONE CARD. A draft that no one published keeps its manifest id. studio_save sets it, so
+  you need not copy it. Never change an id to fix an error. A save that kept the id keeps the
+  approved plan. Call studio_plan once for each app, and never plan again for an id change.
+""", """- ONE ID. A draft that no one published keeps its manifest id. studio_save sets it, so
+  you need not copy it. Never change an id to fix an error.
+"""),
+    ("""- When the member stops or revises a plan card, an older approval of that app
+  is gone. Show a new plan card before you publish. When a save or a publish
+  says that the draft changed, read the result of the other save, and save or
+  plan again.
+""", """- When a save or a publish says that the draft changed, read the result of the
+  other save. Then save, or publish, again.
+"""),
+)
+
+
+def _swapped(text: str, swaps: tuple[tuple[str, str], ...]) -> str:
+    """*text* with each pair of *swaps* in place. Each first text must occur once, so an edit of
+    the rules of before can never leave a rule of both flows in one block."""
+    for before, after in swaps:
+        if text.count(before) != 1:  # pragma: no cover - a guard on the text
+            raise RuntimeError(f"a rule of _STUDIO_RULES moved: {before[:60]}")
+        text = text.replace(before, after)
+    return text
+
+
+_STUDIO_FIRST_RULES = _swapped(_STUDIO_RULES, _STUDIO_CODE_FIRST_SWAPS)
 
 _STUDIO_MORE_RULES = """STUDIO SKILL, RECORD AND WORKFLOW TOOLS. You hold more tools of AI Studio. Use them yourself.
 - DELETE AN APP. studio_delete_package deletes an app for good: its tables,
@@ -1522,15 +1581,17 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   screen in screens/<name>/index.tsx on the kit, and add a view {"id": "main",
   "block": "code", "screen": "<name>"}. Use ready-made views only when the member
   asks for a quick start.
+- NAME. Name the app for its thing: "Cat feeding", not the member's words.
 - ORDER. 1 Keep the interview first: group 2 to 4 questions on one card, each
   with a recommended option (set its recommended flag; never write
   "(Recommended)" in a label). 2 Draft the manifest with the objects and the code
-  view, then save it: the draft gets its package id. 3 Show the plan card once,
-  with the package id and one piece {need, source "custom", kind "screen", gap}.
-  A manifest change after it needs a new card. 4 Save
+  view, then save it: the draft gets its package id. 3 For a NEW app, show the
+  plan card once, with the package id and one piece {need, source "custom", kind
+  "screen", gap}. 4 Save
   the screen. 5 Check it, fix each error with a patch, and check again. Say done
   only when the answer is ok. Never say built, live or published before ok:
-  ok means the screen drew with data and threw no error.
+  ok means the screen drew with data and threw no error. 6 Publish last, once all
+  the edits are done.
 - ASK, NEVER GUESS. When a build step needs a product choice that the plan did
   not settle (a field, a rule, who sees what, a calculation), ask it on a
   question card with a recommended option. Group open choices on one card. Never
@@ -1589,8 +1650,7 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   FilterBar. KPIs are StatTile. Lists are DataTable. Charts are
   BarChartCard, LineChartCard, AreaChartCard or DonutChartCard; for another
   chart, import recharts and take colours from chartTheme(). Dates use
-  CalendarMonth. Empty states use EmptyState. StudioTable, StudioBoard, StudioForm and StudioDetail stay for quick
-  data views.
+  CalendarMonth. Empty states use EmptyState. StudioTable, StudioBoard, StudioForm and StudioDetail stay for quick data views.
 - NO CEILING. The kit is where you start, not a limit. When the app needs
   something that the kit lacks, write any layout or component yourself.
 - DESIGN BAR. Use the tokens only: bg-card, text-muted-foreground, border-border,
@@ -1626,17 +1686,16 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
 - studio_file_save takes the package id, based_on and a list of changes. A
   change is write (path and whole text), patch (path, unique find, replace) or
   delete (path). Send the based_on of your last read or save. If the files
-  changed, read again and redo the change. A save shows no card, and it writes a
-  draft revision that the member can undo.
+  changed, read again and redo the change. A save shows no card, but after outside
+  mail the first save of a live app does. It writes a draft revision that the
+  member can undo.
 - When writable is false, or code is off or paused, tell the member what the
   answer says. Do not try again.
 - studio_check_screen gives the result of the browser of the member, which
   compiles and runs each saved screen. Never say that a screen works unless its
   answer is ok. For unchecked, ask the member to open the app in Studio. For
   errors, fix and check again. With 0 rounds left, tell the member the errors.
-- Before a publish of a draft with files, show the plan card again with the
-  package id. The card names each file. Publish only after the member approves
-  it.
+- ASK ONCE TO PUBLISH. Show no plan card before a publish, and none for an update.
 - Never name a tool to the member. Say what it does in product words.
 """
 
@@ -2997,6 +3056,29 @@ def _pack_owners() -> frozenset[str]:
     return frozenset(str(SKILL_FAMILIES[slug].get("owner")) for slug in PACKS if is_pack(slug))
 
 
+#: STU-FILE Q10 (task 5776). The file rule of the code-first pack, for an org that is also on
+#: ``STUDIO_FILE_UPLOAD_ORGS`` (:func:`pack_rules`). Each other org reads no name of a file part,
+#: because the frame of its screens has no file method.
+_STUDIO_FILE_RULES = """
+- FILES. A file field holds {id}. Use FileField of @cc/ui/blocks: the member picks the file, and it gives {id}.
+  Save that {id} with door.run create or update. Show a file with FileView. Never put a File
+  in door.run args. FileDrop only picks files that the screen reads.
+  FileField({door,object,field,record,value,onChange,accept,label}). FileView({door,object,record,field,value}).
+  Give FileField the id of the record that the form edits, so another record starts with no picked file.
+"""
+
+
+def _file_upload_on(org: object) -> bool:
+    """True when *org* is on ``STUDIO_FILE_UPLOAD_ORGS`` too. It asks
+    ``acb_common.studio_flags.file_upload_on``, the one reader, and fails closed."""
+    try:
+        from acb_common.studio_flags import file_upload_on as _on
+
+        return bool(_on(str(org or "").strip() or None))
+    except Exception:  # never teach a part that the frame may not have
+        return False
+
+
 #: STU-LAND (task 5554): the rules of a pack for an org on ``STUDIO_CODE_FIRST_ORGS``
 #: (:func:`pack_rules`). Each other org reads :attr:`Pack.rules`, the text of before.
 CODE_FIRST_RULES: dict[str, str] = {
@@ -3018,7 +3100,10 @@ def pack_rules(found: Pack) -> str:
         except Exception:  # no binding reads as no org
             org = None
         if org and code_first_on(org):
-            return CODE_FIRST_RULES[found.slug]
+            rules = CODE_FIRST_RULES[found.slug]
+            if found.slug == "studio-code" and _file_upload_on(org):
+                return rules.rstrip() + _STUDIO_FILE_RULES
+            return rules
     return found.rules
 
 

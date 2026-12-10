@@ -481,6 +481,12 @@ async def _act_on_one(
         # the lane in the activity, which is what keeps the history readable
         # once the status stops implying the outcome.
         await update_row(db, "pm_tasks", task_id, {"archived_at": now()})
+        # WS-MCP SW-18e (task 5932): an archived task's review bell asks no
+        # more, as `tasks.archive_task_in` does. Imported here for the reason
+        # of `cascade.archive_subtree`.
+        from gateway.routes.projects.agent_review import close_review_bells
+
+        await close_review_bells(db, task_id)
         await record_activity(
             db, activity_type="system", created_by=by, task_id=task_id,
             body=archive_note(

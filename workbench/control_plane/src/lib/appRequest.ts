@@ -36,12 +36,50 @@ export interface AppRequestCall {
   if_match?: string | null;
 }
 
+/**
+ * STU-FILE Q3 (slice 9, task 5777). One file of a Studio write, as the gateway describes it (`invoke._ask_files`):
+ * the key of its field and its change. `add` holds the name of the staged upload, the name of the file that the
+ * member picked, so the card shows it as a value under the mark, never in the title. `keep` is a file that the
+ * record already holds, `remove` a file that the write takes out, and `unknown` an id that the claim refuses.
+ * No entry holds an id.
+ */
+export interface AppRequestFile {
+  field: string;
+  change: "add" | "keep" | "remove" | "unknown";
+  name?: string;
+  /** The key of the lines field and the place of the line from 1, for a file of a line of the save (review P2-2). */
+  list?: string;
+  line?: number;
+}
+
+/** STU-FILE Q3 (D8 rule 1). The server words of each change of a file that is not an added file. */
+export const FILE_CHANGE_WORDS: Readonly<Record<Exclude<AppRequestFile["change"], "add">, string>> = Object.freeze({
+  keep: "A file that the record holds",
+  remove: "Removes a file",
+  unknown: "A file that you did not upload to this field. The change will be refused",
+});
+/** STU-FILE Q3 (verifier P2-B). The word before the name of a removed file. */
+export const REMOVES_WORD = "Removes";
+/** STU-FILE Q3 (verifier P2-B). The line of a card whose change the gateway will refuse, shown before Approve. */
+export const REFUSED_FILE_LINE = "This change will be refused: it names a file that you did not upload to this field.";
+
+/**
+ * STU-FILE Q3 (verifier P2-B). One bullet of a file row. `words` are server words, drawn muted. `name` is the name
+ * of a file, a value that the member picked, drawn as a value.
+ */
+export interface FileItem {
+  words?: string;
+  name?: string;
+}
+
 /** The server's words for the card. */
 export interface AppRequestCardWords {
   app_name?: string;
   title?: string;
   class_line?: string;
   client?: string;
+  /** STU-FILE Q3. The files that the write attaches. Absent on each other card. */
+  files?: AppRequestFile[];
 }
 
 /** One request, as `GET /agent-access/requests` gives it. */
@@ -96,6 +134,8 @@ export interface PayloadRow {
   key: string;
   label: string;
   value: string;
+  /** STU-FILE Q3. The bullets of a file row: one for each file. `value` holds the same lines as text. */
+  items?: FileItem[];
 }
 
 /**
@@ -128,6 +168,76 @@ function fieldLabel(rawKey: string): string {
   return FRAME_LABELS.has(label.trim().toLowerCase()) ? `Field "${key}"` : label;
 }
 
+/** STU-FILE Q3. The files of a card that have the right shape. Any other entry is dropped. */
+export function cardFiles(files: unknown): AppRequestFile[] {
+  if (!Array.isArray(files)) return [];
+  return files.filter((f): f is AppRequestFile => {
+    if (!f || typeof f !== "object") return false;
+    const e = f as AppRequestFile;
+    if (typeof e.field !== "string") return false;
+    // A file of a line names both parts, or the entry has no place to show.
+    if ((e.list === undefined) !== (e.line === undefined)) return false;
+    if (e.list !== undefined && (typeof e.list !== "string" || !Number.isInteger(e.line) || (e.line as number) < 1)) return false;
+    if (e.change === "add") return typeof e.name === "string";
+    return e.change === "keep" || e.change === "remove" || e.change === "unknown";
+  });
+}
+
+/** STU-FILE Q3 (D8 rule 1, verifier P2-B). One bullet for each file of a field. */
+export function fileItems(files: readonly AppRequestFile[]): FileItem[] {
+  return files.map((f): FileItem => {
+    if (f.change === "add") return { name: withoutBidi(f.name ?? "") };
+    if (f.change === "remove" && typeof f.name === "string" && f.name) return { words: REMOVES_WORD, name: withoutBidi(f.name) };
+    return { words: FILE_CHANGE_WORDS[f.change] };
+  });
+}
+
+/** The bullets as text, one line each. */
+function itemsText(items: readonly FileItem[]): string {
+  return items.map((i) => [i.words, i.name].filter(Boolean).join(" ")).join("\n");
+}
+
+/** STU-FILE Q3 (verifier P2-B). True when the card names a file that the claim will refuse. */
+export function refusedFiles(request: Pick<AppRequest, "card">): boolean {
+  return cardFiles(request.card.files).some((f) => f.change === "unknown");
+}
+
+/** `data` with each key of `drop` taken out. */
+function without(data: Record<string, unknown>, drop: ReadonlySet<string>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(data).filter(([k]) => !drop.has(k)));
+}
+
+/** STU-FILE Q3 (review P2-2). `data` with no file value of the lines that `named` holds: each shows as a row of its own. */
+function withoutLineFiles(data: Record<string, unknown>, named: readonly AppRequestFile[]): Record<string, unknown> {
+  const out = { ...data };
+  for (const f of named) {
+    if (f.list === undefined || f.line === undefined || !Object.hasOwn(out, f.list)) continue;
+    const list = out[f.list];
+    if (!Array.isArray(list)) continue;
+    out[f.list] = list.map((line: unknown, i: number): unknown => {
+      const inner = line && typeof line === "object" ? (line as { data?: unknown }).data : undefined;
+      if (i !== (f.line as number) - 1 || !inner || typeof inner !== "object" || Array.isArray(inner)) return line;
+      return { ...(line as object), data: without(inner as Record<string, unknown>, new Set([f.field])) };
+    });
+  }
+  return out;
+}
+
+/** The files of a card by their row: one row for each field of the record, and one for each field of a line. */
+function fileRows(named: readonly AppRequestFile[]): PayloadRow[] {
+  const groups = new Map<string, AppRequestFile[]>();
+  for (const f of named) {
+    const key = f.list === undefined ? `file:${withoutBidi(f.field)}` : `file:${withoutBidi(f.list)}:${f.line}:${withoutBidi(f.field)}`;
+    groups.set(key, [...(groups.get(key) ?? []), f]);
+  }
+  return [...groups].map(([key, files]) => {
+    const { field, list, line } = files[0];
+    const items = fileItems(files);
+    const label = list === undefined ? fieldLabel(field) : `${fieldLabel(list)}, line ${line}: ${fieldLabel(field)}`;
+    return { key, label, value: itemsText(items), items };
+  });
+}
+
 /**
  * The rows of the call, in a fixed order: the target, each query pair, the
  * version, then each field of the body. Every value shows, whole.
@@ -135,8 +245,19 @@ function fieldLabel(rawKey: string): string {
  * Each row of the agent has a key of its own kind (`query:<key>`,
  * `body:<key>`), so no field can share the key of the `target` or `if_match`
  * row of the frame (review P3-3).
+ *
+ * STU-FILE Q3 (slice 9, D8 rule 1). With `files`, each file field of the write keeps a row of its own,
+ * `file:<field>`, with the label of the field. Its value has one line for each file: the name of an added
+ * file, "A file that the record holds", "Removes a file", or the words of a file that the claim refuses. So the
+ * member sees each change, and never a file id. The value of the field leaves the `data` row. A `data` row that
+ * holds nothing else goes. A file of a line of the save (C13, review P2-2) has the row
+ * `file:<list>:<place>:<field>`, and its value leaves that line of the `data` row.
  */
-export function payloadRows(call: AppRequestCall): PayloadRow[] {
+export function payloadRows(
+  call: AppRequestCall, files?: readonly AppRequestFile[] | null, opts: { version?: boolean } = {},
+): PayloadRow[] {
+  const named = cardFiles(files);
+  const fileFields = new Set(named.filter((f) => f.list === undefined).map((f) => f.field));
   const rows: PayloadRow[] = [];
   if (call.path) {
     rows.push({ key: "target", label: "Target", value: valueText(`${call.method ?? ""} ${call.path}`.trim()) });
@@ -144,16 +265,23 @@ export function payloadRows(call: AppRequestCall): PayloadRow[] {
   for (const [key, value] of call.query ?? []) {
     rows.push({ key: `query:${withoutBidi(key)}`, label: fieldLabel(key), value: valueText(value) });
   }
-  if (call.if_match) rows.push({ key: "if_match", label: "Version", value: valueText(call.if_match) });
+  // STU-FILE (coordinator decision 2): a Studio card hides its `if_match`. It is the stamp of the record that the
+  // ask read, and the spend checks it. A member cannot act on it. The stored call keeps it.
+  if (call.if_match && opts.version !== false) rows.push({ key: "if_match", label: "Version", value: valueText(call.if_match) });
   const body = call.body;
   if (body && typeof body === "object" && !Array.isArray(body)) {
-    for (const [key, value] of Object.entries(body as Record<string, unknown>)) {
+    for (const [key, raw] of Object.entries(body as Record<string, unknown>)) {
+      let value = raw;
+      if (key === "data" && named.length && raw && typeof raw === "object" && !Array.isArray(raw)) {
+        value = withoutLineFiles(without(raw as Record<string, unknown>, fileFields), named);
+        if (Object.keys(value as Record<string, unknown>).length === 0) continue;
+      }
       rows.push({ key: `body:${withoutBidi(key)}`, label: fieldLabel(key), value: valueText(value) });
     }
   } else if (body !== undefined && body !== null) {
     rows.push({ key: "body", label: "Body", value: valueText(body) });
   }
-  return rows;
+  return [...rows, ...fileRows(named)];
 }
 
 /** The host of a client stamp, `mcp:claude.ai:claude-code` → `claude.ai`.

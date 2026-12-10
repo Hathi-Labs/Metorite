@@ -8,6 +8,21 @@ import { refuseUnsafePath } from "@/lib/gatewayPath";
 
 export const dynamic = "force-dynamic";
 
+/**
+ * The gateway's `Retry-After` and its refusal marker, passed on (task 5635).
+ * Only a 503 with `X-Refusal: room_check` is a room check that
+ * could not answer, and the chat waits for its Retry-After before its one
+ * automatic retry. Any other 503 stays an app update.
+ */
+function retryAfterOf(res: Response): HeadersInit | undefined {
+  const out: Record<string, string> = {};
+  const v = res.headers.get("retry-after");
+  if (v) out["Retry-After"] = v;
+  const marker = res.headers.get("x-refusal");
+  if (marker) out["X-Refusal"] = marker;
+  return Object.keys(out).length ? out : undefined;
+}
+
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ sessionId: string }> },
@@ -36,7 +51,7 @@ export async function GET(
       },
     );
     const data = await res.json();
-    return NextResponse.json(data, { status: res.status });
+    return NextResponse.json(data, { status: res.status, headers: retryAfterOf(res) });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 503 });
   }
@@ -60,7 +75,7 @@ export async function POST(
       signal: AbortSignal.timeout(10_000),
     });
     const data = await res.json();
-    return NextResponse.json(data, { status: res.status });
+    return NextResponse.json(data, { status: res.status, headers: retryAfterOf(res) });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 503 });
   }

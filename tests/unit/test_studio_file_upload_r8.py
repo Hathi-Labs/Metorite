@@ -3,19 +3,19 @@
 Row: ``project-docs/specs/ai_studio_rows/STU-FILE.md``. Code:
 ``gateway/studio/files_store.py`` (slice 1), ``gateway/studio/objects_store.py``
 (``_apply_write``, the claim and the release, slice 3) and
-``gateway/routes/studio/files.py`` (the serve route, slice 4), over the
-migrations that add the upload columns and the rate index (673 and 674 at
+``gateway/routes/studio/files.py`` (the upload route, slice 2, and the serve
+route, slice 4), over the migrations that add the upload columns and the rate index (673 and 674 at
 build), found by CONTENT, never by number (R1). The hermetic twins are
 ``tests/unit/test_studio_record_files.py`` and
 ``tests/unit/test_studio_file_field_check.py``.
 
 Each case runs on a phase-4 promoted scratch database, as the app role with
 NOBYPASSRLS, so FORCE RLS binds each statement. Org A has Owen (the owner of
-the packages), Ana and Ben. Org B has Zed. The upload route (slice 2) is not
-built, so a staged row comes from ``files_store.stage_file`` directly, with a
-key in the shape of the store and no put. The serve cases of slice 4 read the
-bytes from a fake of the seam (``object_store.iter_chunks``), because no CI
-job runs a real S3 server (row: "Which fence runs where").
+the packages), Ana and Ben. Org B has Zed. In the cases of slices 1, 3 and 4,
+a staged row comes from ``files_store.stage_file`` directly, with a key in the
+shape of the store and no put. The cases of slices 2 and 4 run on a fake of the
+seam (``object_store.put_bytes`` and ``iter_chunks``), because no CI job runs a
+real S3 server (row: "Which fence runs where").
 
 **Slice 1 (task 5769).**
 
@@ -57,6 +57,15 @@ k. An upload row streams to the owner with ``attachment``, ``Content-Security-
    viewer. A missing object is the one 404. The real seam, off as it ships,
    gives 503 ``files_off`` only after the door passed.
 
+**Slice 2 (task 5770).**
+
+l. The upload route, with the real door and the real locks. A staged row and
+   its audit row commit together, and a write then claims the row. A refusal
+   commits its audit row and writes no file row. A viewer and a member of
+   another org upload nothing. Two uploads past the org total give one
+   refusal. The 31st upload in a minute is refused, also after a loop of
+   claims, replaces and sweeps. An upload and a package delete never deadlock.
+
 Run (a PRIVATE ladder database, one R8 suite at a time, because the
 ``promoted`` fixture drops ``<db>_h3rls``)::
 
@@ -85,15 +94,16 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_auth import UserContext, UserRole, build_access, direct_proof
-from acb_common import get_settings
+from acb_auth import app_requests as request_store
+from acb_common import get_settings, object_store
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_common.studio_access import Viewer
 from acb_common.studio_fields import FieldError
 from fastapi import HTTPException, Response
 from fastapi.responses import JSONResponse
-from gateway import app_requests
+from gateway import app_requests, signature_image
 from gateway.routes.studio import files, invoke, packages
-from gateway.studio import files_store, objects_store
+from gateway.studio import files_store, objects_store, packages_store
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 
@@ -140,9 +150,10 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"\x00\x01\xfe\xff" * 40
 
 
 def _manifest(mid: str, *, hide_receipt: bool = False) -> dict[str, Any]:
-    """Three objects. ``invoice`` holds one file field, a ``many`` file field and
-    a second file field. ``log`` is append-only. The role ``staff`` hides
-    ``receipt`` when *hide_receipt*."""
+    """Five objects. ``invoice`` holds one file field, a ``many`` file field and
+    a second file field. ``log`` is append-only. ``claim`` holds its lines (C13)
+    in ``claim_line``, and each line holds a file field and a ``many`` file field.
+    The role ``staff`` hides ``receipt`` when *hide_receipt*."""
     access = [{"role": "staff", "read": "all", "write": "all",
                **({"hide": ["receipt"]} if hide_receipt else {})}]
     return {
@@ -156,11 +167,20 @@ def _manifest(mid: str, *, hide_receipt: bool = False) -> dict[str, Any]:
             {"name": "ticket", "fields": [{"key": "att", "type": "file"}]},
             {"name": "log", "append_only": True, "fields": [
                 {"key": "note", "type": "text"}, {"key": "att", "type": "file"}]},
+            {"name": "claim", "fields": [
+                {"key": "title", "type": "text"}, {"key": "cover", "type": "file"},
+                {"key": "items", "type": "relation", "to": "claim_line", "lines": "claim"}]},
+            {"name": "claim_line", "fields": [
+                {"key": "claim", "type": "relation", "to": "claim", "hot": True},
+                {"key": "what", "type": "text"}, {"key": "receipt", "type": "file"},
+                {"key": "photos", "type": "file", "many": True}]},
         ],
         "actions": [{"id": "show", "uses": "object:invoice.get"},
                     {"id": "add", "uses": "object:invoice.create"},
                     {"id": "change", "uses": "object:invoice.update"},
-                    {"id": "write_log", "uses": "object:log.create"}],
+                    {"id": "write_log", "uses": "object:log.create"},
+                    {"id": "change_claim", "uses": "object:claim.update"},
+                    {"id": "add_claim", "uses": "object:claim.create"}],
     }
 
 
@@ -1166,6 +1186,364 @@ def test_r8_a_card_claims_only_an_upload_of_the_member_who_spends_it(world, card
     assert [(a["files_claimed"], a["files_released"]) for a in spends] == [(1, 0)]
 
 
+# ── j3. The card names the file (slice 9, task 5777) ───────────────────────
+#
+# The title of the card holds server words only: the type and the size of the
+# staged rows. The names go in ``request.card.files``, as values. The digest
+# covers the call and the binding only.
+
+
+def _stored_request(world: Any, rid: str) -> dict[str, Any]:
+    """The stored request of one ask, with its digest and its binding."""
+    rows = _admin(world, "SELECT content_metadata->'request' AS r FROM pm_agent_run_activities "
+                         "WHERE id = CAST(:rid AS uuid)", rid=rid)
+    got = rows[0][0]
+    return got if isinstance(got, dict) else json.loads(got)
+
+
+async def _ask_only(world: Any, email: str, payload: Any) -> tuple[int, Any]:
+    invoke._IN_FLIGHT.clear()
+    return await _delegated(world, email, "change", payload)
+
+
+def test_r8_the_card_names_each_staged_file_and_the_spend_claims_those(world, cards, monkeypatch) -> None:
+    """STU-FILE Q3, slice 9. Owen stages a PDF and asks a card for a change that
+    names it. The title holds the server words "Attach 1 file (PDF, 5 KB).", and
+    ``card.files`` holds the field and the name. No part of the card holds the
+    file id. The ask reads no byte: each read of the store fails the test. The
+    digest equals the digest of the same call and binding, with no file text.
+    After Approve, the spend claims exactly the files that the card showed.
+    Mutation (2026-12-09): drop the ``files`` of ``_open_or_find`` -> red."""
+    def no_bytes(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the ask read the bytes of a file")
+    monkeypatch.setattr(object_store, "iter_chunks", no_bytes)
+    monkeypatch.setattr(object_store, "get_bytes", no_bytes)
+    payload: dict[str, Any] = {}
+
+    async def go() -> dict[str, Any]:
+        mine = await _stage(world.a, OWEN, world.pid, world.inv, "pdf", name="Receipt März.pdf")
+        payload.update({"id": world.r1, "data": {"title": "One", "pdf": {"id": mine}}})
+        status, asked = await _ask_only(world, OWEN, payload)
+        assert status == 202, asked
+        rid = str(asked["request_id"])
+        async with tenant_session(world.a) as db:
+            seen = await app_requests.read_request(db, org=world.a, member=OWEN, request_id=rid)
+            await app_requests.decide(db, org=world.a, member=OWEN, request_id=rid,
+                                      decision="approve", idempotency_key=uuid.uuid4().hex)
+        invoke._IN_FLIGHT.clear()
+        spent = await _delegated(world, OWEN, "change", None, rid)
+        return {"mine": mine, "rid": rid, "seen": seen, "spent": spent}
+
+    got = _run(world, go)
+    card = got["seen"]["card"]
+    assert card["title"] == f"Change a record of invoice. Attach 1 file (PDF, {invoke.size_words(len(PDF))})."
+    assert card["files"] == [{"field": "pdf", "change": "add", "name": "Receipt März.pdf"}]
+    assert got["mine"] not in json.dumps(card)
+    stored = _stored_request(world, got["rid"])
+    # Verifier P2-A: the stored call holds the stamp of the record that the ask read, and no file text.
+    assert stored["call"]["if_match"]
+    plain = request_store.call_digest(
+        invoke._door_call(world.pid, "change", "object:invoice.update", payload,
+                          if_match=stored["call"]["if_match"]),
+        request_store.studio_binding(OWEN, invoke.REQUEST_APP, world.pid))
+    assert stored["digest"] == plain
+    status, answer = got["spent"]
+    assert status == 200, answer
+    claimed = _admin(world, "SELECT field_key, name FROM studio_record_files "
+                            "WHERE record_id = CAST(:r AS uuid) AND source = 'upload' ORDER BY created_at",
+                     r=world.r1)
+    assert [{"field": r[0], "name": r[1]} for r in claimed] == [
+        {"field": e["field"], "name": e["name"]} for e in card["files"] if e["change"] == "add"]
+
+
+def test_r8_a_file_of_another_member_or_field_adds_nothing_to_the_card(world, cards) -> None:
+    """STU-FILE Q3, slice 9. The card names only a staged upload of the member
+    who asks, in the field that the write names. A file of Ben, and a file of
+    Owen that the write puts in another field, add no name and no words to the
+    title. Each one shows as ``unknown``, a file that the claim refuses, with
+    no id. Mutation (2026-12-09): drop the member bind of ``_DESCRIBE_SQL`` ->
+    red."""
+    async def go() -> dict[str, Any]:
+        bens = await _stage(world.a, BEN, world.pid, world.inv, "receipt", name="Ben.pdf")
+        other = await _stage(world.a, OWEN, world.pid, world.inv, "pdf", name="Other field.pdf")
+        status, asked = await _ask_only(world, OWEN, {"id": world.r2, "data": {
+            "receipt": {"id": bens}, "photos": [{"id": other}]}})
+        assert status == 202, asked
+        async with tenant_session(world.a) as db:
+            return await app_requests.read_request(db, org=world.a, member=OWEN,
+                                                   request_id=str(asked["request_id"]))
+
+    card = _run(world, go)["card"]
+    assert card["title"] == "Change a record of invoice."
+    assert card["files"] == [{"field": "receipt", "change": "unknown"},
+                             {"field": "photos", "change": "unknown"}]
+
+
+def test_r8_the_card_names_each_file_that_the_claim_takes_in_any_case_of_the_id(world, cards) -> None:
+    """Verifier P1 of slice 9. ``studio_fields._file`` takes an upper-case id
+    and stores the canonical one, and the claim binds the canonical id. So the
+    card canonicalises each id too. A ``many`` field with one lower-case and one
+    upper-case id names both files, and Approve claims exactly those two. Then
+    a write that keeps one and takes the other out shows ``keep`` and
+    ``remove``, with no id, and the title says "Remove 1 file."
+    Mutation (2026-12-09): compare the raw id in ``_ask_files`` -> red."""
+    async def go() -> dict[str, Any]:
+        one = await _stage(world.a, OWEN, world.pid, world.inv, "photos", name="Front.pdf")
+        two = await _stage(world.a, OWEN, world.pid, world.inv, "photos", name="Back.pdf")
+        status, asked = await _ask_only(world, OWEN, {"id": world.r1, "data": {
+            "photos": [{"id": one}, {"id": two.upper()}]}})
+        assert status == 202, asked
+        rid = str(asked["request_id"])
+        async with tenant_session(world.a) as db:
+            seen = await app_requests.read_request(db, org=world.a, member=OWEN, request_id=rid)
+            await app_requests.decide(db, org=world.a, member=OWEN, request_id=rid,
+                                      decision="approve", idempotency_key=uuid.uuid4().hex)
+        invoke._IN_FLIGHT.clear()
+        spent = await _delegated(world, OWEN, "change", None, rid)
+        status2, asked2 = await _ask_only(world, OWEN, {"id": world.r1, "data": {
+            "photos": [{"id": "{" + one.upper() + "}"}]}})
+        assert status2 == 202, asked2
+        async with tenant_session(world.a) as db:
+            later = await app_requests.read_request(db, org=world.a, member=OWEN,
+                                                    request_id=str(asked2["request_id"]))
+        return {"one": one, "two": two, "seen": seen, "spent": spent, "later": later}
+
+    got = _run(world, go)
+    card = got["seen"]["card"]
+    assert card["files"] == [{"field": "photos", "change": "add", "name": "Front.pdf"},
+                             {"field": "photos", "change": "add", "name": "Back.pdf"}]
+    assert card["title"] == (
+        f"Change a record of invoice. Attach 2 files (PDF, {invoke.size_words(2 * len(PDF))}).")
+    status, answer = got["spent"]
+    assert status == 200, answer
+    claimed = _admin(world, "SELECT id::text FROM studio_record_files WHERE record_id = CAST(:r AS uuid) "
+                            "AND field_key = 'photos' AND source = 'upload'", r=world.r1)
+    assert sorted(r[0] for r in claimed) == sorted([got["one"], got["two"]])
+    later = got["later"]["card"]
+    assert later["files"] == [{"field": "photos", "change": "keep"},
+                              {"field": "photos", "change": "remove", "name": "Back.pdf"}]
+    assert later["title"] == "Change a record of invoice. Remove 1 file."
+    assert got["one"] not in json.dumps(later) and got["two"] not in json.dumps(card)
+
+
+def test_r8_a_write_between_the_ask_and_approve_refuses_the_spend(world, cards) -> None:
+    """Verifier P2-A of slice 9. The card of Owen keeps the one photo that
+    record 2 holds. Then a direct update adds Extra.pdf to the field. The
+    stored body names only the first photo, so a spend would release Extra.pdf,
+    and the sweep would delete its bytes. The stored call holds the stamp of
+    the record at the ask, so the spend refuses with 409 ``record_changed`` and
+    a plain sentence. Extra.pdf stays claimed and not released, and the field
+    keeps both files. Mutation (2026-12-09): drop the ``_record_unmoved`` call
+    of ``_run_spend`` -> red."""
+    async def go() -> dict[str, Any]:
+        first = await _stage(world.a, OWEN, world.pid, world.inv, "photos", name="First.pdf")
+        extra = await _stage(world.a, OWEN, world.pid, world.inv, "photos", name="Extra.pdf")
+        return {"first": first, "extra": extra}
+
+    ids = _run(world, go)
+    held = _write(world, "update", {"photos": [{"id": ids["first"]}]}, rid=world.r2)
+    assert not isinstance(held, Exception), held
+
+    async def ask() -> dict[str, Any]:
+        status, asked = await _ask_only(world, OWEN, {"id": world.r2, "data": {
+            "title": "Two, checked", "photos": [{"id": ids["first"]}]}})
+        assert status == 202, asked
+        return asked
+
+    asked = _run(world, ask)
+    stored = _stored_request(world, str(asked["request_id"]))
+    assert stored["call"]["if_match"], stored["call"]
+    assert stored["card"]["files"] == [{"field": "photos", "change": "keep"}]
+    # The race: a direct write adds a file after the card was made.
+    moved = _write(world, "update", {"photos": [{"id": ids["first"]}, {"id": ids["extra"]}]}, rid=world.r2)
+    assert not isinstance(moved, Exception), moved
+
+    async def spend() -> tuple[int, Any]:
+        rid = str(asked["request_id"])
+        async with tenant_session(world.a) as db:
+            await app_requests.decide(db, org=world.a, member=OWEN, request_id=rid,
+                                      decision="approve", idempotency_key=uuid.uuid4().hex)
+        invoke._IN_FLIGHT.clear()
+        return await _delegated(world, OWEN, "change", None, rid)
+
+    status, detail = _run(world, spend)
+    assert (status, detail["code"]) == (409, "record_changed"), detail
+    assert detail["message"] == invoke.RECORD_MOVED_TEXT
+    row = _row(world, ids["extra"])
+    assert row["record_id"] == world.r2 and row["released_at"] is None
+    assert _data(world, world.r2)["photos"] == [{"id": ids["first"]}, {"id": ids["extra"]}]
+    assert _data(world, world.r2).get("title") == "Two"
+
+
+def test_r8_a_card_with_too_many_files_is_refused_with_422(world, cards) -> None:
+    """Verifier P3-1 of slice 9. A ``many`` file field with more than
+    ``MAX_FILES_PER_FIELD`` ids gets the 422 of the store at the ask, with the
+    words of the store, and no card. It was a 500 before. Mutation
+    (2026-12-09): drop the cap of ``_ask_files`` -> red."""
+    many = [{"id": str(uuid.uuid4())} for _ in range(objects_store.MAX_FILES_PER_FIELD + 1)]
+
+    async def go() -> tuple[int, Any]:
+        return await _ask_only(world, OWEN, {"id": world.r1, "data": {"photos": many}})
+
+    status, detail = _run(world, go)
+    assert status == 422, detail
+    assert detail["code"] == "field_invalid"
+    assert detail["fieldErrors"] == [{"field": "photos", "message": (
+        f"Field `photos` holds at most {objects_store.MAX_FILES_PER_FIELD} files.")}]
+    runs = _admin(world, "SELECT count(*) FROM pm_agent_runs WHERE app = 'studio' AND member_email = :e",
+                  e=OWEN.lower())
+    assert runs[0][0] == 0
+
+
+# ── j4. The files of the lines of a save, and a busy store (review of PR 4227) ─
+
+
+async def _approve(world: Any, email: str, rid: str) -> None:
+    async with tenant_session(world.a) as db:
+        await app_requests.decide(db, org=world.a, member=email, request_id=rid,
+                                  decision="approve", idempotency_key=uuid.uuid4().hex)
+    invoke._IN_FLIGHT.clear()
+
+
+async def _claim_with_a_line(world: Any) -> dict[str, str]:
+    """One ``claim`` of Owen with one line, whose ``photos`` hold First.pdf."""
+    line_oid = await _oid(world.a, world.pid, "claim_line")
+    rid = await _record(world.a, OWEN, world.pid, "claim", {"title": "March"})
+    first = await _stage(world.a, OWEN, world.pid, line_oid, "photos", name="First.pdf")
+    lid = await _record(world.a, OWEN, world.pid, "claim_line", {
+        "claim": {"id": rid}, "what": "Taxi", "photos": [{"id": first}]})
+    return {"rid": rid, "lid": lid, "first": first, "line_oid": line_oid}
+
+
+def test_r8_the_card_names_the_files_of_each_line_and_the_spend_claims_those(world, cards) -> None:
+    """Review P2-2 of PR 4227. A save carries its lines (C13), and the claim takes
+    the files of each line. Owen asks for a change with a new line that attaches
+    Taxi.pdf, and a changed line that swaps First.pdf for Second.pdf. The card
+    names each file, with the lines field and the place of the line, and no id.
+    The title counts them. The stored call holds the stamp of the record and the
+    stamp of the changed line. After Approve, the spend claims exactly those
+    files. Mutation (2026-12-10): drop the lines of ``_file_places`` -> red."""
+    async def go() -> dict[str, Any]:
+        ids = await _claim_with_a_line(world)
+        taxi = await _stage(world.a, OWEN, world.pid, ids["line_oid"], "receipt", name="Taxi.pdf")
+        second = await _stage(world.a, OWEN, world.pid, ids["line_oid"], "photos", name="Second.pdf")
+        invoke._IN_FLIGHT.clear()
+        status, asked = await _delegated(world, OWEN, "change_claim", {"id": ids["rid"], "data": {
+            "title": "March, checked", "items": [
+                {"data": {"what": "Cab", "receipt": {"id": taxi}}},
+                {"id": ids["lid"].upper(), "data": {"photos": [{"id": second}]}}]}})
+        assert status == 202, asked
+        rid = str(asked["request_id"])
+        async with tenant_session(world.a) as db:
+            seen = await app_requests.read_request(db, org=world.a, member=OWEN, request_id=rid)
+        await _approve(world, OWEN, rid)
+        spent = await _delegated(world, OWEN, "change_claim", None, rid)
+        return {**ids, "taxi": taxi, "second": second, "seen": seen, "spent": spent, "ask": rid}
+
+    got = _run(world, go)
+    card = got["seen"]["card"]
+    assert card["files"] == [
+        {"field": "receipt", "change": "add", "name": "Taxi.pdf", "list": "items", "line": 1},
+        {"field": "photos", "change": "add", "name": "Second.pdf", "list": "items", "line": 2},
+        {"field": "photos", "change": "remove", "name": "First.pdf", "list": "items", "line": 2}]
+    assert card["title"] == ("Change a record of claim. Attach 2 files (PDF, "
+                             f"{invoke.size_words(2 * len(PDF))}). Remove 1 file.")
+    for fid in (got["taxi"], got["second"], got["first"]):
+        assert fid not in json.dumps(card)
+    stamps = invoke._stamps(_stored_request(world, got["ask"])["call"]["if_match"])
+    assert set(stamps) == {invoke.RECORD_STAMP, got["lid"]}
+    status, answer = got["spent"]
+    assert status == 200, answer
+    assert _row(world, got["second"])["record_id"] == got["lid"]
+    assert _row(world, got["taxi"])["record_id"] not in (None, got["lid"])
+    assert _row(world, got["first"])["released_at"] is not None
+
+
+def test_r8_a_line_that_changed_after_the_ask_refuses_the_spend(world, cards) -> None:
+    """Review P2-2 of PR 4227. The card keeps the one photo of a line. Then a
+    direct update adds Extra.pdf to the line. The record itself did not move. The
+    stored body would take Extra.pdf out, so the spend refuses with 409, and
+    Extra.pdf stays. Mutation (2026-12-10): drop the lines of ``_record_unmoved``
+    -> red."""
+    async def ask() -> dict[str, Any]:
+        ids = await _claim_with_a_line(world)
+        extra = await _stage(world.a, OWEN, world.pid, ids["line_oid"], "photos", name="Extra.pdf")
+        invoke._IN_FLIGHT.clear()
+        status, asked = await _delegated(world, OWEN, "change_claim", {"id": ids["rid"], "data": {
+            "items": [{"id": ids["lid"], "data": {"photos": [{"id": ids["first"]}]}}]}})
+        assert status == 202, asked
+        return {**ids, "extra": extra, "ask": str(asked["request_id"])}
+
+    got = _run(world, ask)
+    assert _stored_request(world, got["ask"])["card"]["files"] == [
+        {"field": "photos", "change": "keep", "list": "items", "line": 1}]
+
+    async def move_and_spend() -> tuple[int, Any]:
+        async with tenant_session(world.a) as db:
+            await objects_store.update_record(
+                db, OWEN, got["line_oid"], got["lid"],
+                {"photos": [{"id": got["first"]}, {"id": got["extra"]}]},
+                package_id=world.pid, viewer=Viewer(OWEN))
+        await _approve(world, OWEN, got["ask"])
+        return await _delegated(world, OWEN, "change_claim", None, got["ask"])
+
+    status, detail = _run(world, move_and_spend)
+    assert (status, detail["code"]) == (409, "record_changed"), detail
+    row = _row(world, got["extra"])
+    assert row["record_id"] == got["lid"] and row["released_at"] is None
+
+
+def test_r8_a_line_with_too_many_files_opens_no_card(world, cards) -> None:
+    """Review P2-2 of PR 4227. The cap of a ``many`` field binds a line too, and
+    the refusal names the line. Mutation (2026-12-10): drop the lines of
+    ``_file_places`` -> red."""
+    many = [{"id": str(uuid.uuid4())} for _ in range(objects_store.MAX_FILES_PER_FIELD + 1)]
+
+    async def go() -> tuple[int, Any]:
+        invoke._IN_FLIGHT.clear()
+        return await _delegated(world, OWEN, "add_claim", {"data": {
+            "title": "April", "items": [{"data": {"photos": many}}]}})
+
+    status, detail = _run(world, go)
+    assert (status, detail["code"]) == (422, "field_invalid"), detail
+    assert detail["message"].startswith("Line 1 of `items`:")
+
+
+def test_r8_a_busy_store_at_the_stamp_check_writes_nothing_and_keeps_the_request(
+        world, cards, monkeypatch) -> None:
+    """Review P2-1 of PR 4227. ``StoreBusy`` is a subclass of ``ObjectStoreError``.
+    A busy store did not compare the stamp, so the spend answers 503 and writes
+    nothing. The request stays approved, and the next spend runs. Mutation
+    (2026-12-10): drop the ``StoreBusy`` branch of ``_record_unmoved`` -> red."""
+    async def ask() -> dict[str, Any]:
+        mine = await _stage(world.a, OWEN, world.pid, world.inv, "receipt", name="Busy.pdf")
+        status, asked = await _ask_only(world, OWEN, {"id": world.r1, "data": {
+            "title": "One, busy", "receipt": {"id": mine}}})
+        assert status == 202, asked
+        await _approve(world, OWEN, str(asked["request_id"]))
+        return {"mine": mine, "ask": str(asked["request_id"])}
+
+    got = _run(world, ask)
+    real = objects_store.lock_record
+
+    async def busy(*_a: Any, **_k: Any) -> Any:
+        raise objects_store.StoreBusy("busy")
+
+    async def spend() -> tuple[int, Any]:
+        invoke._IN_FLIGHT.clear()
+        return await _delegated(world, OWEN, "change", None, got["ask"])
+
+    monkeypatch.setattr(objects_store, "lock_record", busy)
+    status, detail = _run(world, spend)
+    assert (status, detail["code"]) == (503, "store_busy"), detail
+    assert _data(world, world.r1)["title"] == "One"
+    assert _row(world, got["mine"])["record_id"] is None
+    monkeypatch.setattr(objects_store, "lock_record", real)
+    status, answer = _run(world, spend)
+    assert status == 200, answer
+    assert _row(world, got["mine"])["record_id"] == world.r1
+
+
 # ── k. The serve route for both kinds of row (slice 4) ─────────────────────
 #
 # CI runs no S3 server, so the bytes come from a fake of the seam: a dict of
@@ -1175,8 +1553,6 @@ def test_r8_a_card_claims_only_an_upload_of_the_member_who_spends_it(world, card
 @pytest.fixture
 def store(monkeypatch) -> dict[str, bytes]:
     """The objects of the fake store, by key."""
-    from acb_common import object_store
-
     objects: dict[str, bytes] = {}
 
     async def _chunks(data: bytes) -> Any:
@@ -1389,3 +1765,366 @@ def test_r8_the_real_seam_off_is_503_files_off_only_after_the_door(world, monkey
     assert off[0] == 503 and off[1]["code"] == "files_off"
     assert hidden == (404, NOT_FOUND)
     assert files._STREAMS_IN_FLIGHT == {}
+
+
+# ── l. The upload route (slice 2) ──────────────────────────────────────────
+#
+# The real handler, door, locks and SQL. The put is a fake of the seam that
+# makes its key with the real ``new_key``, so the tenant check of the seam and
+# the CHECKs of the table both bind the key.
+
+
+class _UploadRequest:
+    def __init__(self, data: bytes) -> None:
+        self._data, self.headers = data, {"content-length": str(len(data))}
+
+    async def stream(self) -> Any:
+        yield self._data
+
+
+@pytest.fixture
+def uploads(world, monkeypatch) -> Any:
+    """Uploads open for each org. ``objects`` holds each put, by key. ``on_put``
+    is awaited in each put, where no session is open."""
+    w = SimpleNamespace(objects={}, on_put=None)
+    monkeypatch.setattr(get_settings(), "studio_file_upload_orgs", "*")
+
+    async def _put(app: str, data: bytes, *, content_type: str,
+                   organization_id: str | None = None) -> object_store.StoredObject:
+        key = object_store.new_key(app, organization_id=organization_id)
+        w.objects[key] = data
+        if w.on_put is not None:
+            await w.on_put()
+        return object_store.StoredObject(key, len(data), content_type,
+                                         hashlib.sha256(data).hexdigest())
+
+    monkeypatch.setattr(files.object_store, "enabled", lambda: True)
+    monkeypatch.setattr(files.object_store, "put_bytes", _put)
+    yield w
+    assert files._UPLOADS_IN_FLIGHT == {} and files._MEMBER_UPLOADS == {}
+
+
+async def _send(world: Any, email: str = OWEN, data: bytes = PDF, *, org: str | None = None,
+                pid: str | None = None, field: str = "pdf", obj: str = "invoice",
+                name: str = "Receipt 1.pdf") -> tuple[int, Any, dict[str, str]]:
+    """The real upload route."""
+    token = bind_tenant(org or world.a)
+    try:
+        got = await files.upload_record_file(
+            pid or world.pid, obj, _UploadRequest(data), field=field,  # type: ignore[arg-type]
+            name=name, user=_user(org or world.a, email))
+    except HTTPException as exc:
+        return exc.status_code, exc.detail, dict(exc.headers or {})
+    finally:
+        release_tenant(token)
+    return 201, got, {}
+
+
+def _uploads_of(world: Any, pid: str | None = None) -> list[dict[str, Any]]:
+    """The upload rows of ``app_audit``, with the member."""
+    rows = _admin(world, "SELECT detail, user_email, organization_id::text FROM app_audit "
+                         "WHERE app_id = CAST(:p AS uuid) AND detail->>'op' = 'upload' "
+                         "ORDER BY id", p=pid or world.pid)
+    return [{**r[0], "user_email": r[1], "org": r[2]} for r in rows]
+
+
+def _files_of(world: Any, pid: str | None = None) -> int:
+    return int(_admin(world, "SELECT count(*) FROM studio_record_files "
+                             "WHERE package_id = CAST(:p AS uuid)", p=pid or world.pid)[0][0])
+
+
+def test_r8_an_upload_stages_a_row_with_its_audit_row_and_a_write_claims_it(
+        world, uploads) -> None:
+    """The whole path. The row is a staged upload of the member, its key is in
+    the prefix of the org, and the audit row counts for the rate."""
+    # The session spells the address in capitals, and the audit row does not.
+    status, got, _ = _run(world, lambda: _send(world, f" {OWEN.upper()} "))
+    assert status == 201, got
+    assert got == {"id": got["id"], "name": "Receipt 1.pdf", "mime": "application/pdf",
+                   "size_bytes": len(PDF)}
+    row = _row(world, got["id"])
+    [key] = uploads.objects
+    digest = hashlib.sha256(PDF).hexdigest()
+    assert row is not None and row["record_id"] is None and row["no_content"] is True
+    assert (row["source"], row["object_key"], row["sha256"]) == ("upload", key, digest)
+    assert key.startswith(f"{world.a}/studio-files/")
+    [audit] = _uploads_of(world)
+    assert audit == {"op": "upload", "outcome": "ok", "object": "invoice", "field": "pdf",
+                     "file_id": got["id"], "size_bytes": len(PDF), "mime": "application/pdf",
+                     "sha256": digest, "key": key.removeprefix(f"{world.a}/studio-files/"),
+                     "user_email": OWEN, "org": world.a}
+
+    async def rate() -> Any:
+        async with tenant_session(world.a) as db:
+            return await files_store.upload_rate(db, f" {OWEN.upper()}", package_id=world.pid)
+
+    assert _run(world, rate) == (1, 1)
+    status, _ = _door(world, "change", {"id": world.r1, "data": {"pdf": {"id": got["id"]}}})
+    assert status == 200 and _row(world, got["id"])["record_id"] == world.r1
+
+
+def test_r8_a_refused_upload_commits_its_audit_row_and_writes_no_file_row(
+        world, uploads) -> None:
+    """Session A and session B. An ``HTTPException`` inside the block would
+    roll the audit row back. Mutation: raise inside the session, and this goes
+    red."""
+    assert _run(world, lambda: _send(world, OWEN, field="title"))[0] == 422
+    assert _run(world, lambda: _send(world, OWEN, obj="ticket"))[0] == 403
+    assert _run(world, lambda: _send(world, OWEN, b"<svg/>"))[0] == 415
+    assert [a["reason"] for a in _uploads_of(world)] == [
+        "field_invalid", "not_declared", "file_type"]
+    assert uploads.objects == {} and _files_of(world) == 0
+
+    async def change() -> None:
+        # The app pauses while the bytes move.
+        await asyncio.to_thread(
+            _admin, world, "UPDATE apps SET paused_at = now(), paused_by = owner_email "
+                           "WHERE id = CAST(:p AS uuid)", p=world.pid)
+
+    uploads.on_put = change
+    status, detail, _ = _run(world, lambda: _send(world, OWEN))
+    assert (status, detail["code"]) == (423, "package_paused")
+    assert len(uploads.objects) == 1 and _files_of(world) == 0
+    assert _uploads_of(world)[-1]["reason"] == "package_paused"
+    assert all(a["outcome"] != "ok" for a in _uploads_of(world))
+
+
+def test_r8_a_viewer_and_another_org_upload_nothing(installed, uploads) -> None:
+    """Ana reads the app through an install. Zed is in org B. Neither stages a
+    file in the app of Owen, and the refused row of Ana holds her address in
+    lower case. Zed still uploads to the app of Zed."""
+    world = installed
+    status, detail, _ = _run(world, lambda: _send(world, ANA))
+    assert (status, detail["code"]) == (403, "read_only")
+    assert _run(world, lambda: _send(world, ZED, org=world.b))[:2] == (404, "Not found")
+    assert uploads.objects == {} and _files_of(world) == 0
+    [audit] = _uploads_of(world)
+    assert (audit["user_email"], audit["reason"]) == (ANA_LOW, "read_only")
+    status, got, _ = _run(world, lambda: _send(world, ZED, org=world.b, pid=world.pid_b))
+    assert status == 201, got
+    [key] = uploads.objects
+    assert key.startswith(f"{world.b}/studio-files/")
+    owner = _admin(world, "SELECT organization_id::text FROM studio_record_files "
+                          "WHERE id = CAST(:f AS uuid)", f=got["id"])
+    assert owner == [(world.b,)]
+    assert [a["org"] for a in _uploads_of(world, world.pid_b)] == [world.b]
+
+
+def _barrier(count: int) -> Callable[[], Awaitable[None]]:
+    """Each caller waits until *count* callers are here."""
+    here = {"n": 0}
+    opened = asyncio.Event()
+
+    async def wait() -> None:
+        here["n"] += 1
+        if here["n"] >= count:
+            opened.set()
+        await asyncio.wait_for(opened.wait(), 20)
+
+    return wait
+
+
+def _slow_stage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hold each session B open after its INSERT, so a second one that takes no
+    lock reads the limits before the first one commits."""
+    real = files_store.stage_file
+
+    async def _stage_slow(*args: Any, **kw: Any) -> str:
+        fid = await real(*args, **kw)
+        await asyncio.sleep(0.4)
+        return fid
+
+    monkeypatch.setattr(files.files_store, "stage_file", _stage_slow)
+
+
+@pytest.mark.parametrize(("limit", "code"), [
+    ("total", "storage_quota_exhausted"), ("staged", "too_many_staged"),
+    ("rate", "upload_rate")])
+def test_r8_two_uploads_past_a_limit_give_one_refusal(
+        world, uploads, monkeypatch, limit, code) -> None:
+    """STU-FILE Q5. The room of the limit is for one file. Both uploads pass
+    session A, and the org lock of session B lets one through. Mutation: skip
+    ``lock_package``, and both answer 201."""
+    async def held() -> int:
+        async with tenant_session(world.a) as db:
+            return await files_store.org_bytes(db)
+
+    if limit == "total":
+        monkeypatch.setattr(files, "ORG_FILE_BYTES", _run(world, held) + len(PDF))
+    else:
+        monkeypatch.setattr(files, "MAX_STAGED" if limit == "staged" else "UPLOADS_PER_MINUTE", 1)
+    _slow_stage(monkeypatch)
+
+    async def go() -> Any:
+        uploads.on_put = _barrier(2)
+        return await asyncio.gather(_send(world), _send(world))
+
+    got = sorted(_run(world, go), key=lambda g: g[0])
+    assert [g[0] for g in got] == [201, 429], got
+    assert got[1][1]["code"] == code
+    assert len(uploads.objects) == 2, "the refused object waits for the sweep"
+    assert _files_of(world) == 1
+    assert sorted(a["outcome"] for a in _uploads_of(world)) == ["ok", "refused"]
+
+
+def test_r8_the_31st_upload_in_a_minute_is_429_also_after_claims_and_replaces(
+        world, uploads) -> None:
+    """STU-FILE Q5. Each upload is claimed by the same field, so it releases
+    the one before it, and a sweep then deletes the released rows. The audit
+    rows stay, so the 31st upload is refused. Mutation: count the live rows,
+    and this goes red."""
+    async def loop() -> list[int]:
+        seen = []
+        for _ in range(30):
+            invoke._IN_FLIGHT.clear()
+            status, got, _ = await _send(world)
+            seen.append(status)
+            async with tenant_session(world.a) as db:
+                assert await objects_store.update_record(
+                    db, OWEN, world.inv, world.r1, {"pdf": {"id": got["id"]}},
+                    package_id=world.pid, viewer=Viewer(OWEN)) is not None
+        async with tenant_session(world.a) as db:
+            assert await files_store.drop_released(
+                db, cutoff=datetime.now(UTC) + timedelta(minutes=1)) == 29
+        return seen
+
+    assert _run(world, loop) == [201] * 30
+    assert _files_of(world) == 1
+    status, detail, headers = _run(world, lambda: _send(world))
+    assert (status, detail["code"], headers) == (429, "upload_rate", {"Retry-After": "60"})
+    # A refused upload does not count, and the rate is for one package.
+    assert _run(world, lambda: _send(world, pid=world.pid2))[0] == 201
+    _admin(world, "UPDATE app_audit SET at = at - interval '2 minutes' "
+                  "WHERE app_id = CAST(:p AS uuid)", p=world.pid)
+    assert _run(world, lambda: _send(world))[0] == 201
+    # The day: 31 uploads so far, and 469 more make 500.
+    _admin(world, "INSERT INTO app_audit (organization_id, app_id, user_email, kind, detail, at) "
+                  "SELECT CAST(:o AS uuid), CAST(:p AS uuid), :e, 'action', "
+                  "CAST(:d AS jsonb), now() - interval '2 hours' FROM generate_series(1, 469)",
+           o=world.a, p=world.pid, e=OWEN, d=json.dumps({"op": "upload", "outcome": "ok"}))
+    status, detail, _ = _run(world, lambda: _send(world))
+    assert (status, detail["code"]) == (429, "upload_rate") and "in a day" in detail["message"]
+
+
+def test_r8_refused_photos_count_toward_the_rate(world, uploads, monkeypatch) -> None:
+    """The review of PR 4249. A photo that the encoder refuses writes no file row,
+    but its audit row counts. A refusal that never reached the encoder does not.
+    Mutation: count only ``ok`` in ``UPLOAD_RATE_SQL``, and the loop never ends."""
+    async def refuse(data: bytes) -> Any:
+        raise signature_image.SignatureImageError("It may be damaged.", 400)
+
+    monkeypatch.setattr(signature_image, "encode_capture", refuse)
+    monkeypatch.setattr(files, "UPLOADS_PER_MINUTE", 3)
+    photo = b"\x89PNG\r\n\x1a\n broken"
+
+    async def go() -> list[tuple[int, Any, dict[str, str]]]:
+        # An SVG stops at the sniff, so it costs the encoder nothing.
+        svgs = [await _send(world, data=b"<svg/>", name="a.svg") for _ in range(3)]
+        return svgs + [await _send(world, data=photo, name="a.png") for _ in range(4)]
+
+    got = _run(world, go)
+    assert [g[0] for g in got] == [415, 415, 415, 400, 400, 400, 429]
+    assert got[-1][1]["code"] == "upload_rate"
+    assert [a.get("encoder") for a in _uploads_of(world)] == [None] * 3 + ["ran"] * 3 + [None]
+    # The rate is for one package, and a good file of it stops there too.
+    assert _run(world, lambda: _send(world))[0] == 429
+    assert _run(world, lambda: _send(world, pid=world.pid2))[0] == 201
+
+
+def test_r8_the_21st_staged_file_is_429_and_an_old_one_does_not_count(world, uploads) -> None:
+    async def fill() -> list[str]:
+        return [await _stage(world.a, OWEN, world.pid, world.inv) for _ in range(20)]
+
+    ids = _run(world, fill)
+    status, detail, _ = _run(world, lambda: _send(world))
+    assert (status, detail["code"]) == (429, "too_many_staged")
+    _admin(world, "UPDATE studio_record_files SET created_at = now() - interval '49 hours' "
+                  "WHERE id = CAST(:f AS uuid)", f=ids[0])
+    assert _run(world, lambda: _send(world))[0] == 201
+
+
+def _waiters(world: Any) -> int:
+    """The sessions of this database that wait for a lock now. The scratch server
+    holds the databases of other test workers too."""
+    return int(_admin(world, "SELECT count(*) FROM pg_stat_activity "
+                             "WHERE wait_event_type = 'Lock' "
+                             "AND datname = current_database()")[0][0])
+
+
+def test_r8_an_upload_that_waits_for_the_apps_row_holds_no_org_lock(world, uploads) -> None:
+    """The one lock order. The holder plays a package delete: the ``apps`` row
+    ``FOR UPDATE``, then the org lock. Session B of the upload starts between
+    the two, and it waits at the ``apps`` row. It must hold no org lock there,
+    so the holder gets that lock with no wait. Mutation: take the org lock
+    first in ``lock_package``, and the try-lock answers false."""
+    async def go() -> tuple[bool, Any]:
+        ready, go_on = asyncio.Event(), asyncio.Event()
+
+        async def put() -> None:
+            ready.set()
+            await go_on.wait()
+
+        uploads.on_put = put
+        task = asyncio.create_task(_send(world))
+        await asyncio.wait_for(ready.wait(), 20)
+        async with tenant_session(world.a) as hold:
+            assert await packages_store.get_package(hold, OWEN, world.pid, for_update=True)
+            go_on.set()
+            # The wait of the upload lasts 1 s at most, so look until it waits.
+            while not await asyncio.to_thread(_waiters, world):
+                assert not task.done(), "the upload never waited for the apps row"
+                await asyncio.sleep(0.01)
+            got = (await hold.execute(text(objects_store._ORG_LOCK_SQL.replace(
+                "pg_advisory_xact_lock", "pg_try_advisory_xact_lock")))).scalar_one()
+        return bool(got), await task
+
+    free, (status, detail, headers) = _run(world, go)
+    assert free is True
+    assert status in (201, 503), detail
+    if status == 503:
+        assert detail["code"] == "store_busy" and headers["Retry-After"] == "1"
+
+
+async def _delete_package(world: Any, pid: str) -> tuple[int, Any, dict[str, str]]:
+    """The real delete route, with the token of its own preview."""
+    token = bind_tenant(world.a)
+    response = Response()
+    try:
+        seen = await packages.delete_preview(package_id=pid, user=_user(world.a, OWEN))
+        got = await packages.delete_package(
+            package_id=pid, request=_Request({"confirm": seen["confirm"]}), response=response,
+            user=_user(world.a, OWEN))
+        return response.status_code or 200, got, {}
+    except HTTPException as exc:
+        return exc.status_code, exc.detail, dict(exc.headers or {})
+    finally:
+        release_tenant(token)
+
+
+def test_r8_an_upload_and_a_package_delete_never_deadlock(world, uploads) -> None:
+    """Six rounds. Two uploads and a delete of one package at once, on real
+    connections, with the delete before the uploads in each second round. A
+    racer may get 404 (the package went) or 503 ``store_busy`` (a bounded
+    wait). No racer raises 40P01, and no file row outlives its package."""
+    async def go() -> list[Any]:
+        rounds = []
+        for i in range(6):
+            pid = await _package(world.a, OWEN, f"stufile{TAG}-race{i}")
+            calls = [_send(world, pid=pid), _send(world, pid=pid), _delete_package(world, pid)]
+            if i % 2:
+                calls.reverse()
+            got = await asyncio.gather(*calls, return_exceptions=True)
+            if i % 2:
+                got.reverse()
+            rounds.append((pid, got))
+        return rounds
+
+    for pid, (one, two, gone) in _run(world, go):
+        for answer, ok in ((one, (201, 404)), (two, (201, 404)), (gone, (200, 202, 409))):
+            assert not isinstance(answer, BaseException), repr(answer)
+            assert answer[0] in (*ok, 503), answer
+            if answer[0] == 503:
+                assert answer[1]["code"] == "store_busy" and answer[2].get("Retry-After"), answer
+        left = _admin(world, "SELECT count(*) FROM apps WHERE id = CAST(:p AS uuid)", p=pid)
+        if left == [(0,)]:
+            assert _files_of(world, pid) == 0

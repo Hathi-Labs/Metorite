@@ -129,6 +129,34 @@ describe("an open question", () => {
   });
 });
 
+describe("a question that nobody can answer (SW-121e2)", () => {
+  it("draws the gone line in place of the read-only line, with no option and no field", () => {
+    for (const canAnswer of [false, true]) {
+      const html = draw({ canAnswer, addresseeGone: "Lena" });
+      expect(html).toContain('data-agent-question="readonly"');
+      expect(html).toContain("data-agent-question-gone");
+      expect(html).toContain("Lena can no longer open this task. The agent must ask again.");
+      expect(html).not.toContain("can answer this");
+      expect(html).not.toContain("<textarea");
+      expect(html).not.toContain('data-elicitation-card="open"');
+    }
+  });
+
+  it("draws as before with no prop", () => {
+    expect(draw({ canAnswer: false })).not.toContain("data-agent-question-gone");
+    expect(draw({ addresseeGone: null })).toContain('data-elicitation-card="open"');
+  });
+
+  it("is read by the run panel from the server's key only", () => {
+    const panel = readFileSync(
+      fileURLToPath(new URL("./AgentRunPanel.tsx", import.meta.url)),
+      "utf8",
+    );
+    expect(panel).toContain("goneAddressee(run.open_elicitation, elicitation, activities)");
+    expect(panel).toContain("addresseeGone={");
+  });
+});
+
 describe("a reader who may not answer", () => {
   const html = draw({ canAnswer: false });
 
