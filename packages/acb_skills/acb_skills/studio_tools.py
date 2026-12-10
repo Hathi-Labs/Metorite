@@ -11668,7 +11668,7 @@ async def _build_open(pid: str, manifest: dict[str, Any], live: Any) -> bool:
     member approved its plan, or its draft holds files already. So an update never asks for the plan card
     again. A save publishes nothing, and no other member sees it. But the app page of the OWNER draws the
     draft files, on the real records when the app is live. So a chat that read outside mail shows one card
-    for that app (:func:`_save_card`). The code right, the hash of the read and each check of the text stay
+    for that app (:func:`_file_save_card`). The code right, the hash of the read and each check of the text stay
     (:func:`_save_files`)."""
     if live:
         return True
@@ -12010,7 +12010,7 @@ def _files_not_done(decision: str, context: str, rows: list[tuple[str, str]]) ->
 
 def _code_first() -> bool:
     """True when the org of the run is on ``STUDIO_CODE_FIRST_ORGS`` (STU-CF-R2, dark by
-    STU-LAND, task 5554). Then a file save shows no card, but for :func:`_save_card`. The org is
+    STU-LAND, task 5554). Then a file save shows no card, but for :func:`_file_save_card`. The org is
     :func:`_run_org`, never an argument (R5). It fails closed, so a fault shows the card."""
     try:
         from acb_common.studio_flags import code_first_on
@@ -12071,13 +12071,13 @@ def _changes_hide_text(changes: list[dict[str, Any]]) -> bool:
                for key in ("text", "find", "replace"))
 
 
-#: The tenant-Redis namespace of the approval of :func:`_save_card`, and its life in seconds. Each save
+#: The tenant-Redis namespace of the approval of :func:`_file_save_card`, and its life in seconds. Each save
 #: gives it a new life, so a chat in use never asks twice. A chat that rests for a day asks again.
 CHAT_CODE_NAMESPACE = "studio_chat_code"
 CHAT_CODE_TTL_SECONDS = 24 * 60 * 60
 
 
-async def _save_card(
+async def _file_save_card(
     pid: str, app: _CodeApp, before: dict[str, str], after: dict[str, str], rows: list[dict[str, Any]],
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """The card of a file save: the answer of a refusal or None, and what the result adds.
@@ -12112,15 +12112,19 @@ async def _save_card(
     return None, {"decision": decision}
 
 
+def _chat_of_run() -> str:
+    """The chat of this run, from the binding of the run, or empty."""
+    from acb_skills.write_artifact import artifact_context
+
+    return str(artifact_context().get("session_id") or "").strip()
+
+
 async def _chat_code(pid: str, *, approved: bool = False) -> bool:
-    """True when the member approved code changes of the package *pid* in THIS chat (:func:`_save_card`).
+    """True when the member approved code changes of the package *pid* in THIS chat (:func:`_file_save_card`).
     With *approved*, write that approval. The key holds the org, the member, the package and the chat, each
     from the run binding and never from an argument of the model (R5). A frame with no chat, and a fault,
     read as no approval, so the card shows."""
-    from acb_skills.write_artifact import artifact_context
-
-    org, member = _run_org(), _member_part()
-    chat = str(artifact_context().get("session_id") or "").strip()
+    org, member, chat = _run_org(), _member_part(), _chat_of_run()
     if not (org and member and chat):
         return False
     part = hashlib.blake2b(f"{pid}|{chat}".encode("utf-8", "surrogatepass"), digest_size=16).hexdigest()
@@ -12144,7 +12148,7 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]],
     """Read the files, compare the hash, apply the changes, show the card,
     then send the PUT with the hash of the read. Raise
     :class:`_Refused` when the network fails. The plan check (G16b decision
-    D) comes before the read of the files. :func:`_save_card` says when a
+    D) comes before the read of the files. :func:`_file_save_card` says when a
     card shows."""
     app = await _code_plan(pid)
     if isinstance(app, dict):
@@ -12175,7 +12179,7 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]],
                        note=_FILES_SAME)
     if _holds_key(after, [r["path"] for r in rows]):
         return _refusal(_FILES_SECRET, status=422, package_id=pid)
-    refused, extra = await _save_card(pid, app, draft.files, after, rows)
+    refused, extra = await _file_save_card(pid, app, draft.files, after, rows)
     if refused is not None:
         return refused
     # The store compares the hash of this read under its row lock, so a save

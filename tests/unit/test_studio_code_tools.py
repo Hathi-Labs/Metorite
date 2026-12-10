@@ -54,6 +54,7 @@ and the code came back after each:
 """
 from __future__ import annotations
 
+import ast
 import copy
 import hashlib
 import inspect
@@ -1231,7 +1232,7 @@ async def test_a_held_chat_asks_once_before_it_changes_a_live_app(gw: Gateway, c
     """The owner's rule of 2026-12-07: after a chat read outside mail, writes keep their card. The owner's own
     page of a LIVE app runs the draft files on real records, so the first save shows ONE card for that app in
     that chat. The approval names no hash, so a later save shows none, though each save moves the files.
-    Mutations: drop the ``_must_ask`` test of ``_save_card`` -> red. Do not write the approval -> red."""
+    Mutations: drop the ``_must_ask`` test of ``_file_save_card`` -> red. Do not write the approval -> red."""
     gw.live_version, mark.held = 2, True
     _chat()
     one = await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write()])
@@ -1899,3 +1900,14 @@ def test_the_one_title_rule_names_the_app_name_and_one_search_box() -> None:
     assert "One search box per view" in one and "filterable" in one
     # Main's rules text stays as it was.
     assert "ONE TITLE" not in tp._STUDIO_CODE_RULES
+
+
+@pytest.mark.parametrize("module", [st, tp])
+def test_no_function_is_defined_twice(module) -> None:
+    """A second function of one name takes the place of the first, with no error. A card of the file save
+    once took the name of the card of a workflow act, so each rename and delete failed (PR 4257).
+    Mutation: name ``_file_save_card`` ``_save_card`` -> red."""
+    tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+    names = [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+    assert len(names) > 20, "non-vacuity"
+    assert sorted(n for n in set(names) if names.count(n) > 1) == []
