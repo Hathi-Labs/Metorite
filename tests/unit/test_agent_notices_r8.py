@@ -1112,8 +1112,9 @@ class TestNoticeLocks:
         try:
             for _ in range(100):  # wait until the many-run call holds A and waits for B
                 waiting = claim.execute(text(
-                    "SELECT count(*) FROM pg_locks WHERE NOT granted"
-                    " AND locktype = 'transactionid'")).scalar_one()
+                    "SELECT count(*) FROM pg_stat_activity"
+                    " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                    )).scalar_one()
                 if waiting:
                     break
                 worker.join(0.05)
