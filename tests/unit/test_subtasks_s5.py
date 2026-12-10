@@ -403,8 +403,9 @@ async def test_patch_into_done_without_the_flag_does_not_cascade(patch_door):
 
 @pytest.fixture
 def bells(monkeypatch):
-    """SW-18e (task 5932): ``archive_subtree`` closes the review bell of each
-    task that it shelves. A fake records the task ids, since ``db`` is None."""
+    """SW-18e (task 5932). A fake of the single close, since ``db`` is None.
+    SW-18f (task 5946): ``archive_subtree`` calls it for no task. Its caller
+    closes the bells of the whole archive once."""
     from gateway.routes.projects import agent_review
 
     closed: list[str] = []
@@ -441,9 +442,9 @@ async def test_archive_cascade_shelves_every_visible_descendant(subtree, shelf, 
     assert [w[0] for w in shelf if w[0] != "activity"] == got.ids
     assert ("activity", "great-1", {"cascade_from": "parent"}) in shelf
     assert [e[0] for e in got.events] == ["pm.task.archived"] * 4
-    # SW-18e (task 5932): each shelved task closes its review bell. Mutation:
-    # drop the call in ``cascade.archive_subtree`` and this line goes red.
-    assert bells == got.ids
+    # SW-18f (task 5946): the cascade closes no bell. Its caller closes the
+    # bells of the whole archive once (``test_archive_door_closes_the_bells_once``).
+    assert bells == []
 
 
 @pytest.fixture
@@ -477,7 +478,7 @@ async def test_archive_cascade_skips_a_subtask_in_a_filed_project(
 ):
     got = await cascade.archive_subtree(None, VIS, "parent", by="me@x.in")
     assert got.ids == ["child-1", "child-2"]
-    assert bells == got.ids  # a skipped subtask closes no bell
+    assert bells == []  # the caller closes the bells, once (SW-18f)
     assert proj_b_filed == ["proj-a", "proj-b"]
 
 
@@ -514,7 +515,20 @@ def archive_door(monkeypatch):
     monkeypatch.setattr(tasks, "emit", noop)
     monkeypatch.setattr(tasks, "emit_all", noop)
     monkeypatch.setattr(tasks, "row_to_dict", lambda row, model: {"id": row.id})
+
+    async def close_review_bells_many(db, task_ids):
+        seen.setdefault("bells", []).append(list(task_ids))
+        return []
+
+    monkeypatch.setattr(tasks, "close_review_bells_many", close_review_bells_many)
     return seen
+
+
+async def test_archive_door_closes_the_bells_once(archive_door):
+    """SW-18f (task 5946). One close for the task and the subtasks that it
+    shelved. Mutation: close task by task, or skip the call, and this goes red."""
+    await tasks.archive_task("parent", user=_user(), include_subtasks=True)
+    assert archive_door["bells"] == [["parent", "child-1", "grand-1", "great-1"]]
 
 
 async def test_archive_door_reports_the_count_and_the_ids(archive_door):
