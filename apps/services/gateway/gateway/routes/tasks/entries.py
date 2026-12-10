@@ -34,6 +34,13 @@ a body field or a query parameter (R5). The body model forbids extra keys, so
 in the transaction of the entry. Attendee input, invite cards and RSVP belong
 to CE-9.
 
+**A meeting with guests (MEET-1, §8.5).** With ``CALENDAR_SEND_INVITES_ORGS``
+on, the POST also takes ``guests``, ``connection_id`` and ``call``. The row and
+its guest rows save first, as ``pending``. After the commit, with no session
+open, ``calendar_sync.meetings.send`` makes ONE provider create, and Google or
+Microsoft sends the invites. With the flag off, a body that names one of the
+three is a 422, and no request goes. ``POST .../{id}/send`` is Try again.
+
 **Time.** A timed entry takes ``starts_at`` and ``ends_at`` WITH a UTC offset.
 A naive time is a 422, because it reads in the zone of the database session.
 An all-day entry takes ``start_date`` and ``end_date`` as dates, with no zone
@@ -57,9 +64,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_settings
+from acb_common.invite import address
 from acb_common.pg_text import storable
 from fastapi import Depends, HTTPException, Response
-from gateway.calendar_sync.flags import invites_allowed
+from gateway.calendar_sync import meetings
+from gateway.calendar_sync.flags import invites_allowed, send_invites_allowed
 from gateway.routes.tasks.core import _tenant_session, router
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
@@ -106,14 +115,29 @@ _ON = [Depends(_require_events_on)]
 # ── Models ─────────────────────────────────────────────────────────────────
 
 
+class GuestIn(BaseModel):
+    """One guest of a meeting (MEET-1). The address is checked by
+    ``acb_common.invite.address``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(max_length=320)
+    name: str | None = Field(None, max_length=200)
+
+
 class EntryIn(BaseModel):
     """A new event. A timed pair or an all-day pair, never both.
 
     ``extra="forbid"``: the server decides the owner, the kind and the
-    source, and CE-4 takes no attendees. A body that names one is a 422.
+    source. ``guests``, ``connection_id`` and ``call`` make a meeting that
+    the provider sends (MEET-1). Each needs ``CALENDAR_SEND_INVITES_ORGS``.
     """
 
     model_config = ConfigDict(extra="forbid")
+
+    guests: list[GuestIn] | None = Field(None, max_length=meetings.MAX_GUESTS)
+    connection_id: UUID | None = None
+    call: Literal["meet", "teams", "link", "none"] | None = None
 
     title: str
     notes: str | None = Field(None, max_length=NOTES_MAX)
@@ -206,6 +230,12 @@ class EntryModel(BaseModel):
     answer: Literal["here", "provider", "mail"] | None = None
     #: CE-19b. With ``answer`` = ``mail``, the address that my reply goes to.
     reply_to: str | None = None
+    #: MEET-1. On my own meeting that Metorite sends: ``pending``, ``sent`` or
+    #: ``failed``, and a short code for a failure. NULL for any other row.
+    invite_state: str | None = None
+    invite_error: str | None = None
+    #: MEET-1. ``meet``, ``teams`` or ``link`` on my own meeting, else NULL.
+    call: str | None = None
 
 
 def _answer_place(data: dict[str, Any]) -> str | None:
@@ -240,14 +270,21 @@ def _wire(value: Any) -> Any:
     return value
 
 
+_MEETING_FIELDS = ("invite_state", "invite_error", "call")
+
+
 def _out(row: Any, me: str) -> dict[str, Any]:
     data = {
         name: _wire(getattr(row, name, None))
         for name in EntryModel.model_fields
-        if name not in ("is_mine", "all_day")
+        if name not in ("is_mine", "all_day", *_MEETING_FIELDS)
     }
     data["is_mine"] = row.owner_email == me
     data["all_day"] = row.start_date is not None
+    if data["is_mine"] and getattr(row, "push_connection_id", None) is not None:
+        data["invite_state"] = getattr(row, "provider_sync_state", None)
+        data["invite_error"] = getattr(row, "provider_sync_error", None)
+        data["call"] = getattr(row, "call_kind", None)
     return EntryModel(**data).model_dump()
 
 
@@ -437,7 +474,8 @@ def _plain_fields(fields: dict[str, Any]) -> dict[str, Any]:
 MINE_SQL = "owner_email = :me AND kind = 'event'"
 
 _MINE_FOR_UPDATE_SQL = (
-    "SELECT id, starts_at, ends_at, start_date, end_date FROM calendar_entries "
+    "SELECT id, starts_at, ends_at, start_date, end_date, push_connection_id "
+    "FROM calendar_entries "
     f"WHERE id = CAST(:id AS uuid) AND {MINE_SQL} FOR UPDATE"
 )
 
@@ -831,6 +869,18 @@ async def _load_mine(db: Any, entry_id: UUID, me: str) -> Any:
     return row
 
 
+def _refuse_sent_meeting(stored: Any) -> None:
+    """Until MEET-3, a meeting that Metorite sends (or sent) is not changed or
+    deleted here: the guests would not hear of it, and a delete during the
+    send would leave a live invite that Metorite no longer tracks (audit
+    P1-3). It holds with the send flag off too."""
+    if getattr(stored, "push_connection_id", None) is None:
+        return
+    raise HTTPException(
+        status_code=409,
+        detail="Change or cancel a sent meeting in Google or Outlook for now.")
+
+
 async def _require_my_series(db: Any, series_id: str, me: str, *, entry_id: str | None) -> None:
     """``series_id`` names a master: one of MY events, not the entry itself,
     and not an instance of another series. An entry that is already the
@@ -910,28 +960,143 @@ async def choose_invite(
     return {"ok": True, "choice": payload.choice, "ids": ids}
 
 
+# ── A meeting with guests (MEET-1, §8.5) ───────────────────────────────────
+
+#: One answer for every account that is not mine, so the answer does not tell
+#: that a row of another member or another org exists (rule 2).
+NOT_MY_ACCOUNT = "connection_id names no calendar account of yours."
+
+
+def _is_meeting(payload: EntryIn) -> bool:
+    return (payload.guests is not None or payload.connection_id is not None
+            or payload.call is not None)
+
+
+def _require_person(user: Any) -> None:
+    """Rule 4: a guest comes from the member's own press. An outside agent, a
+    sandbox and a dispatched run send no invite."""
+    if (getattr(user, "agent", None) is not None or getattr(user, "sandbox", None) is not None
+            or getattr(user, "run_agent", None)):
+        raise HTTPException(
+            status_code=403, detail="Only the member can send a meeting, with a press.")
+
+
+def _guests(raw: list[GuestIn] | None, me: str) -> list[tuple[str, str | None]]:
+    """The guest list, checked, lower case, with no twin and without me."""
+    out: dict[str, str | None] = {}
+    for guest in raw or ():
+        email = address(guest.email)
+        if email is None:
+            raise HTTPException(status_code=422, detail=f"Not an email address: {guest.email!r}.")
+        if email == me or email in out:
+            continue
+        name = _text(guest.name)
+        out[email] = name[:200] if name else None
+    return list(out.items())
+
+
+def _check_call(call: str | None, guests: list[Any], values: dict[str, Any]) -> str | None:
+    """The call of the row: ``meet``, ``teams``, ``link`` or ``None``."""
+    if call in (None, "none"):
+        return None
+    if call == "link":
+        if not values.get("conference_url"):
+            raise HTTPException(status_code=422, detail="call link needs conference_url.")
+        return "link"
+    if values.get("conference_url"):
+        raise HTTPException(
+            status_code=422, detail="conference_url goes with call link only.")
+    return call
+
+
+async def _meeting_account(db: Any, org: str, me: str, connection_id: UUID) -> Any:
+    """A connected calendar account of *me* in this org, else 422 (rule 2)."""
+    from gateway.calendar_sync import connections
+
+    conn = await connections.get_connection(db, org, str(connection_id))
+    if (conn is None or (conn.member_email or "").strip().lower() != me
+            or conn.status != "connected"):
+        raise HTTPException(status_code=422, detail=NOT_MY_ACCOUNT)
+    return conn
+
+
+async def _check_limit(db: Any, org: str, me: str) -> None:
+    """Rule 5, under a lock of the member, so two fast requests cannot both
+    pass it."""
+    await db.execute(text(meetings.LIMIT_LOCK_SQL), {"key": f"calendar.meeting:{org}:{me}"})
+    sent = (await db.execute(text(meetings.COUNT_SQL), {"me": me})).scalar() or 0
+    if int(sent) >= meetings.DAILY_LIMIT:
+        raise HTTPException(
+            status_code=429,
+            detail=f"You can send {meetings.DAILY_LIMIT} meetings in 24 hours. Try again later.")
+
+
+_INSERT_GUEST_SQL = (
+    "INSERT INTO calendar_entry_attendees (entry_id, email, display_name, role, rsvp) "
+    "VALUES (CAST(:id AS uuid), :email, :name, 'attendee', 'needs_action')")
+
+
 @router.post("/calendar/entries", status_code=201, dependencies=_ON)
 async def create_entry(
     payload: EntryIn, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Make one event of kind ``event`` and source ``metorite``, and the
-    organizer row of the caller, in one transaction."""
+    organizer row of the caller, in one transaction.
+
+    With ``guests``, ``connection_id`` or ``call`` (MEET-1), the row and its
+    guest rows save as ``pending``, and after the commit the provider sends
+    the meeting once (§8.5 rule 6). No session is open during that call."""
     me = _member(user)
-    fields = payload.model_dump()
+    org = str(user.organization_id or "") or None
+    meeting = _is_meeting(payload)
+    if meeting:
+        if not send_invites_allowed(org, me):
+            raise HTTPException(
+                status_code=422,
+                detail="Sending invites is not on for this organization.")
+        _require_person(user)
+    fields = payload.model_dump(exclude={"guests", "connection_id", "call"})
     values = _plain_fields(fields)
     values.update(_time_pair(fields))
+    guests: list[tuple[str, str | None]] = []
+    call: str | None = None
+    if meeting:
+        guests = _guests(payload.guests, me)
+        call = _check_call(payload.call, guests, values)
+        if payload.connection_id is None:
+            raise HTTPException(
+                status_code=422, detail="A meeting needs connection_id: the account to send from.")
+        if values.get("recurrence") or values.get("series_id"):
+            raise HTTPException(
+                status_code=422, detail="A meeting that repeats cannot be sent yet.")
     columns = [c for c in _WRITE_COLUMNS if c in values]
     async with _tenant_session() as db:
+        push: dict[str, Any] = {}
+        if meeting:
+            assert org is not None and payload.connection_id is not None
+            conn = await _meeting_account(db, org, me, payload.connection_id)
+            word = meetings.PUSH_WORD.get(conn.provider)
+            if call in ("meet", "teams") and meetings.CALL_OF_PROVIDER.get(word or "") != call:
+                raise HTTPException(
+                    status_code=422,
+                    detail=("Google Meet needs a Google account, and Teams needs an "
+                            "Outlook account."))
+            await _check_limit(db, org, me)
+            push = {"push_to_provider": word, "provider_sync_state": "pending",
+                    "push_connection_id": conn.id, "call_kind": call}
         if values.get("series_id") is not None:
             await _require_my_series(db, values["series_id"], me, entry_id=None)
+        extra = list(push)
+        binds = [_bind(c) for c in columns] + [
+            "CAST(:push_connection_id AS uuid)" if c == "push_connection_id" else f":{c}"
+            for c in extra]
         row = (await db.execute(
             text(
                 f"INSERT INTO calendar_entries (owner_email, kind, source, "
-                f"{', '.join(columns)}) "
-                f"VALUES (:me, 'event', 'metorite', "
-                f"{', '.join(_bind(c) for c in columns)}) RETURNING id"
+                f"{', '.join([*columns, *extra])}) "
+                f"VALUES (:me, 'event', 'metorite', {', '.join(binds)}) RETURNING id"
             ),
-            {"me": me, **{c: values[c] for c in columns}},
+            {"me": me, **{c: values[c] for c in columns}, **push},
         )).fetchone()
         await db.execute(
             text(
@@ -940,7 +1105,37 @@ async def create_entry(
             ),
             {"id": str(row.id), "me": me},
         )
+        for email, name in guests:
+            await db.execute(text(_INSERT_GUEST_SQL), {"id": str(row.id), "email": email, "name": name})
+        if not meeting:
+            return await _read_one(db, row.id, me)
+    # The commit is done, and no session is open: one provider create.
+    assert org is not None
+    await meetings.send(org, str(row.id), me)
+    async with _tenant_session() as db:
         return await _read_one(db, row.id, me)
+
+
+@router.post("/calendar/entries/{entry_id}/send", dependencies=_ON)
+async def send_again(
+    entry_id: UUID, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Try again for one of my meetings that failed, or that waits with no
+    send (§8.5 rule 7). A sent meeting answers 409 and sends nothing. Google
+    reads the event first, so a lost answer never sends a second invite."""
+    me = _member(user)
+    org = str(user.organization_id or "") or None
+    if not send_invites_allowed(org, me):
+        raise HTTPException(status_code=404, detail="Not Found")
+    _require_person(user)
+    assert org is not None
+    async with _tenant_session() as db:
+        await _load_mine(db, entry_id, me)
+        if not await meetings.claim_retry(db, org, str(entry_id), me):
+            raise HTTPException(status_code=409, detail="This meeting is not waiting to send.")
+    await meetings.send(org, str(entry_id), me, retry=True)
+    async with _tenant_session() as db:
+        return await _read_one(db, entry_id, me)
 
 
 @router.patch("/calendar/entries/{entry_id}", dependencies=_ON)
@@ -965,6 +1160,7 @@ async def update_entry(
     sent = [k for k in (*_TIMED, *_DAYS) if k in changes]
     async with _tenant_session() as db:
         stored = await _load_mine(db, entry_id, me)
+        _refuse_sent_meeting(stored)
         if sent:
             merged: dict[str, Any] = {k: getattr(stored, k) for k in (*_TIMED, *_DAYS)}
             new_timed = any(changes.get(k) is not None for k in _TIMED)
@@ -1002,7 +1198,7 @@ async def delete_entry(
     """
     me = _member(user)
     async with _tenant_session() as db:
-        await _load_mine(db, entry_id, me)
+        _refuse_sent_meeting(await _load_mine(db, entry_id, me))
         await db.execute(
             text(f"DELETE FROM calendar_entries WHERE id = CAST(:id AS uuid) AND {MINE_SQL}"),
             {"id": str(entry_id), "me": me},

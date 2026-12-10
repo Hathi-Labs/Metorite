@@ -7393,6 +7393,17 @@ and one thing that cannot be written until a second person exists.
 
 ### 6.1 The acts themselves
 
+> **MEET — a meeting from Metorite (epic 5914, task 5915).** Two acts stay the
+> owner's in every window (CLAUDE.md §3a rule 3). An invite reaches a real
+> person.
+
+> 1. A value of `CALENDAR_SEND_INVITES_ORGS` on any box. The flag is in
+>    `OWNER_ONLY_FLAGS`.
+> 2. The scope `calendar.events.owned` on the Google consent screen, and
+>    Google's review of it.
+
+> `specs/calendar_events_reminders.md` §8.5 owns the rest.
+
 > **CRM-FORMS S13 — the thank-you mail of a web form (tasks 5348 to 5351).**
 > Two acts stay the owner's in every window (CLAUDE.md §3a rule 3). The
 > `enforcement-flip` grant does not open them.

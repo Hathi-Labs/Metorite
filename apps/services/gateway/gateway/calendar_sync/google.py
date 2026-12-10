@@ -49,6 +49,7 @@ from gateway.calendar_sync.provider import (
     CursorExpired,
     NeedsReconnect,
     OutEvent,
+    OutMeeting,
     OutResult,
     ProviderError,
     RateLimited,
@@ -65,11 +66,22 @@ SOURCE = "google"
 SCOPE_READ = "https://www.googleapis.com/auth/calendar.readonly"
 SCOPE_APP = "https://www.googleapis.com/auth/calendar.app.created"
 SCOPES: tuple[str, ...] = ("openid", "email", SCOPE_READ, SCOPE_APP)
+#: MEET-1 (§8.5 rule 8). Write events to the calendars that the member OWNS,
+#: so a meeting goes out of the member's own calendar and not "Metorite". The
+#: connect asks it only for an org that ``CALENDAR_SEND_INVITES_ORGS`` names.
+SCOPE_SEND = "https://www.googleapis.com/auth/calendar.events.owned"
+#: Any of these lets Metorite write a meeting to the primary calendar. The
+#: two wider ones come from another app of the same Google client.
+SEND_SCOPES: frozenset[str] = frozenset({
+    SCOPE_SEND,
+    "https://www.googleapis.com/auth/calendar.events",
+    "https://www.googleapis.com/auth/calendar",
+})
 
 #: The scopes a calendar grant is expected to carry. The check refuses a grant
 #: only for a missing read scope or refresh token (D215 point 1 allows more).
 ALLOWED_SCOPES: frozenset[str] = frozenset({
-    SCOPE_READ, SCOPE_APP, "openid", "email", "profile",
+    SCOPE_READ, SCOPE_APP, SCOPE_SEND, "openid", "email", "profile",
     "https://www.googleapis.com/auth/userinfo.email",
     "https://www.googleapis.com/auth/userinfo.profile",
 })
@@ -106,6 +118,11 @@ class _FormShim:
 
     async def post(self, url: str, *, form: Mapping[str, str], headers: Any = None) -> Any:
         return await self._http.post_form(url, form=form, headers=headers)
+
+
+def can_send(scopes: Any) -> bool:
+    """True when a grant may write a meeting to the member's own calendar."""
+    return bool(SEND_SCOPES & {str(x) for x in (scopes or ())})
 
 
 def grant_refusal(cred: SourceCredential) -> str | None:
@@ -248,6 +265,52 @@ def _out_body(event: OutEvent) -> dict[str, Any]:
     return body
 
 
+#: MEET-1. A meeting goes to the member's own main calendar.
+MEETING_CALENDAR = "primary"
+
+
+def _meeting_body(meeting: OutMeeting) -> dict[str, Any]:
+    """The Google body of a meeting. The member's own link goes into the
+    place and the notes, because Google has no field for a link of another
+    service."""
+    notes = meeting.notes or ""
+    location = meeting.location
+    if meeting.call == "link" and meeting.link:
+        notes = f"{notes}\n\nJoin: {meeting.link}".strip()
+        location = location or meeting.link
+    body = _out_body(OutEvent(
+        title=meeting.title, notes=notes or None, location=location,
+        starts_at=meeting.starts_at, ends_at=meeting.ends_at,
+        start_date=meeting.start_date, end_date=meeting.end_date, tz=meeting.tz,
+        busy=meeting.busy))
+    body["id"] = meeting.client_id
+    if meeting.guests:
+        body["attendees"] = [
+            {"email": g.email, **({"displayName": g.name} if g.name else {})}
+            for g in meeting.guests]
+    if meeting.call == "meet":
+        body["conferenceData"] = {"createRequest": {
+            "requestId": meeting.client_id,
+            "conferenceSolutionKey": {"type": "hangoutsMeet"}}}
+    return body
+
+
+def _meeting_result(answer: Any, wants_call: bool) -> OutResult:
+    if not isinstance(answer, Mapping) or not answer.get("id"):
+        raise ProviderError("no_event_id")
+    link = _conference(answer)
+    status = ""
+    data = answer.get("conferenceData")
+    if isinstance(data, Mapping):
+        req = data.get("createRequest")
+        if isinstance(req, Mapping) and isinstance(req.get("status"), Mapping):
+            status = str(req["status"].get("statusCode") or "")
+    return OutResult(
+        external_id=str(answer["id"]), etag=_text(answer.get("etag"), 200),
+        url=_text(answer.get("htmlLink"), 2000), conference_url=link,
+        call_pending=wants_call and link is None and status == "pending")
+
+
 # ── The provider ────────────────────────────────────────────────────────────
 
 
@@ -264,12 +327,16 @@ class GoogleCalendar:
 
     # OAuth
 
-    def consent_url(self, *, state: str, login_hint: str | None = None) -> str:
+    def consent_url(
+        self, *, state: str, login_hint: str | None = None, send: bool = False,
+    ) -> str:
+        """The consent URL. *send* adds ``calendar.events.owned`` (MEET-1). The
+        route passes it only for an org that the send flag names."""
         params = {
             "client_id": self._client.client_id,
             "redirect_uri": self._client.redirect_uri,
             "response_type": "code",
-            "scope": " ".join(SCOPES),
+            "scope": " ".join((*SCOPES, SCOPE_SEND) if send else SCOPES),
             "access_type": "offline",
             "prompt": "consent",  # a new refresh token on each consent
             "include_granted_scopes": "true",
@@ -439,6 +506,53 @@ class GoogleCalendar:
             raise ProviderError("no_event_id")
         return OutResult(external_id=new_id, etag=_text(body.get("etag"), 200),
                          url=_text(body.get("htmlLink"), 2000))
+
+    # Meetings (MEET-1, §8.5 rules 7 and 8)
+
+    async def create_meeting(self, cred: SourceCredential, meeting: OutMeeting) -> OutResult:
+        """Write *meeting* to the calendar ``primary`` of the account, never to
+        "Metorite", and let Google send each invite (``sendUpdates=all``).
+
+        The event id is ``meeting.client_id``. A 409 means an earlier create
+        landed and its answer was lost: the event is read and adopted, and no
+        second invite goes."""
+        if not can_send(cred.scopes):
+            raise ProviderError("needs_permission")
+        body = _meeting_body(meeting)
+        try:
+            answer = await self._call(
+                cred, "POST", f"calendars/{MEETING_CALENDAR}/events",
+                params={"conferenceDataVersion": "1", "sendUpdates": "all"}, body=body)
+        except ProviderError as exc:
+            if exc.code != "exists":
+                raise
+            found = await self.find_meeting(cred, meeting.client_id)
+            if found is None:
+                raise
+            return found
+        return _meeting_result(answer, meeting.call == "meet")
+
+    async def find_meeting(self, cred: SourceCredential, event_id: str) -> OutResult | None:
+        """The event with *event_id* on the calendar ``primary``, or ``None``.
+        A Try again reads it before any create (§8.5 rule 7)."""
+        if not can_send(cred.scopes):
+            raise ProviderError("needs_permission")
+        try:
+            answer = await self._call(
+                cred, "GET",
+                f"calendars/{MEETING_CALENDAR}/events/{quote(event_id, safe='')}",
+                params={"conferenceDataVersion": "1"})
+        except ProviderError as exc:
+            if exc.code == "not_found":
+                return None
+            raise
+        except CursorExpired:  # 410: the id is gone
+            return None
+        if isinstance(answer, Mapping) and answer.get("status") == "cancelled":
+            # The member deleted it at Google. Never adopt it as sent, and
+            # never make it again: the id is taken (audit P2-1).
+            raise ProviderError("deleted_at_provider")
+        return _meeting_result(answer, True)
 
     async def delete_event(
         self, cred: SourceCredential, calendar_id: str, external_id: str,

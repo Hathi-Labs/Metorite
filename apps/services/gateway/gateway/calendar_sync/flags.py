@@ -65,6 +65,16 @@ def rsvp_allowed(org: str | None, member: str | None = None) -> bool:
             and read_allowed(org, member))
 
 
+def send_invites_allowed(org: str | None, member: str | None = None) -> bool:
+    """True when ``CALENDAR_SEND_INVITES_ORGS`` names the org (MEET-1, §8.5)
+    and the read sync runs for the member, because only the read flag gives a
+    connection. Off, no guest, account or call is taken, no invite goes, and
+    the Google connect asks no new scope: an invite reaches a real person. It
+    does not need ``CALENDAR_SYNC_WRITE``, which writes task blocks."""
+    return (_named(get_settings().calendar_send_invites_orgs, org)
+            and read_allowed(org, member))
+
+
 def invites_allowed(org: str | None) -> bool:
     """True when ``CALENDAR_INVITES_ORGS`` names the org (CE-16, CE-17).
 

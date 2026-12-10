@@ -68,12 +68,17 @@ _DELETE_EXTERNAL_SQL = (
     "DELETE FROM calendar_entries WHERE organization_id = CAST(:org AS uuid) "
     "AND connection_id = CAST(:id AS uuid) AND kind = 'external'")
 
+#: Step 2 of §8.1 item 3. A meeting that waits to send names the account in
+#: ``push_connection_id`` only (MEET-1, migration 675), so the step also
+#: matches it, and clears it (§8.5 rule 12).
 _CLEAR_OWN_SQL = (
     "UPDATE calendar_entries SET connection_id = NULL, external_id = NULL, "
     "etag = NULL, external_url = NULL, push_to_provider = NULL, "
-    "provider_sync_state = NULL, provider_sync_error = NULL, updated_at = now() "
+    "provider_sync_state = NULL, provider_sync_error = NULL, "
+    "push_connection_id = NULL, call_kind = NULL, updated_at = now() "
     "WHERE organization_id = CAST(:org AS uuid) "
-    "AND connection_id = CAST(:id AS uuid) AND kind <> 'external'")
+    "AND (connection_id = CAST(:id AS uuid) OR push_connection_id = CAST(:id AS uuid)) "
+    "AND kind <> 'external'")
 
 _COUNT_SQL = (
     "SELECT connection_id, count(*) AS n FROM calendar_entries "

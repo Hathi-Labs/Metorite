@@ -160,6 +160,47 @@ class OutResult:
     external_id: str
     etag: str | None = None
     url: str | None = None
+    #: MEET-1. The join link that the provider made, when it gave one.
+    conference_url: str | None = None
+    #: MEET-1. True when the provider is still making the call link (Google
+    #: answers a Meet request with the status ``pending``). Read it again.
+    call_pending: bool = False
+
+
+#: MEET-1 (§8.5). The calls that a meeting can carry.
+CALLS: tuple[str, ...] = ("meet", "teams", "link")
+
+
+@dataclass(frozen=True)
+class Guest:
+    email: str
+    name: str | None = None
+
+
+@dataclass(frozen=True)
+class OutMeeting:
+    """A meeting that Metorite sends (MEET-1, §8.5). The provider sends the
+    invite to each guest, from the member's own account.
+
+    ``client_id`` is stable for one entry on one account. Google takes it as
+    the event id, and Outlook as the ``transactionId``, so a repeat after a
+    lost answer never makes a second event and never sends a second invite.
+    ``call`` is ``meet``, ``teams``, ``link`` or ``None``. ``link`` is the
+    member's own join link, for ``call == "link"``."""
+
+    title: str
+    client_id: str
+    guests: tuple[Guest, ...] = ()
+    call: str | None = None
+    link: str | None = None
+    notes: str | None = None
+    location: str | None = None
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    tz: str | None = None
+    busy: bool = True
 
 
 class CalendarProvider(Protocol):
@@ -215,8 +256,11 @@ __all__ = [
     "AccountIdentity",
     "CalendarInfo",
     "CalendarProvider",
+    "CALLS",
     "CursorExpired",
+    "Guest",
     "NeedsReconnect",
+    "OutMeeting",
     "OutEvent",
     "OutResult",
     "ProviderError",

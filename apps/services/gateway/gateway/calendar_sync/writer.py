@@ -41,7 +41,14 @@ _COLS = ("title", "notes", "location", "starts_at", "ends_at", "start_date",
          "external_series_id", "original_start", "original_start_date")
 _KEEP = ", ".join(
     f"{c} = CASE WHEN calendar_entries.kind = 'external' "
-    f"THEN EXCLUDED.{c} ELSE calendar_entries.{c} END" for c in _COLS)
+    f"THEN EXCLUDED.{c} ELSE calendar_entries.{c} END" for c in _COLS
+    if c != "conference_url")
+#: MEET-1 (§8.5 rules 8 and 10). A meeting that Metorite sent keeps its own
+#: fields, but an EMPTY link takes the provider's: Google can make a Meet link
+#: a moment after the create.
+_KEEP += (", conference_url = CASE WHEN calendar_entries.kind = 'external' "
+          "THEN EXCLUDED.conference_url "
+          "ELSE COALESCE(calendar_entries.conference_url, EXCLUDED.conference_url) END")
 
 #: CE-17. The identity of the event across sources. A copy of a provider event
 #: takes the new value, and a Metorite row keeps its own. A null never clears a
