@@ -12,7 +12,13 @@
  * LOOK-2 (task 3362) builds the card list on this tile, and the Studio
  * renderer wraps it. Do not add a second card tile.
  *
- * Fence: `components/appHome/appHome.test.tsx`.
+ * `shape="row"` (AROH-10g, `aroh_look.md` §8.4) draws the same tile as one
+ * row: the glyph on a tinted tile, the name over the line, and a chevron at
+ * the end. The Settings area of an Aroh build uses it. The default shape is
+ * as before, so a caller that passes no `shape` gets the same markup.
+ *
+ * Fences: `components/appHome/appHome.test.tsx` and
+ * `lib/shell/settingsArea.test.ts` (the row shape).
  */
 import Link from "next/link";
 import type { ReactNode } from "react";
@@ -30,15 +36,34 @@ export interface CardTileProps {
   icon?: string;
   /** A small part that the app draws under the line. */
   detail?: ReactNode;
+  /** `row` draws the tile as one row with a chevron. Default `stack`. */
+  shape?: "stack" | "row";
 }
 
-export function CardTile({ href, title, line, icon, detail }: CardTileProps) {
+/** The surface of the tile, one spelling for both shapes. */
+const TILE_SURFACE =
+  "rounded-xl border border-border bg-card p-3 hover:border-primary/40 hover:bg-muted/40 tech-transition glass:rounded-[10px] glass:border-transparent glass:bg-secondary";
+
+export function CardTile({ href, title, line, icon, detail, shape = "stack" }: CardTileProps) {
+  if (shape === "row") {
+    return (
+      <Link href={href} data-card-tile="row" className={`cc-link flex min-w-0 items-center gap-3 ${TILE_SURFACE}`}>
+        {icon ? (
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary" aria-hidden>
+            <Icon name={icon} size={18} />
+          </span>
+        ) : null}
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="min-w-0 truncate text-sm font-medium text-foreground">{title}</span>
+          {line ? <span className="min-w-0 break-words text-xs text-muted-foreground">{line}</span> : null}
+          {detail ? <div className="min-w-0">{detail}</div> : null}
+        </div>
+        <Icon name="ChevronRight" size={16} className="shrink-0 text-muted-foreground" aria-hidden />
+      </Link>
+    );
+  }
   return (
-    <Link
-      href={href}
-      data-card-tile=""
-      className="cc-link flex min-w-0 flex-col gap-1.5 rounded-xl border border-border bg-card p-3 hover:border-primary/40 hover:bg-muted/40 tech-transition glass:rounded-[10px] glass:border-transparent glass:bg-secondary"
-    >
+    <Link href={href} data-card-tile="" className={`cc-link flex min-w-0 flex-col gap-1.5 ${TILE_SURFACE}`}>
       <span className="flex min-w-0 items-center gap-2">
         {icon ? <Icon name={icon} size={16} className="shrink-0 text-muted-foreground" aria-hidden /> : null}
         <span className="min-w-0 truncate text-sm font-medium text-foreground">{title}</span>
