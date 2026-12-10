@@ -77,7 +77,7 @@ import type { LiveObject } from "@/lib/studio/draftEdit";
 import { applyRestored, filesBasedOnFor } from "@/lib/studio/revisions";
 import { useDraftWatch } from "@/lib/studio/draftWatch";
 import { useLandedChange } from "@/lib/studio/useLandedChange";
-import { publishBlock } from "@/lib/studio/publish";
+import { filesSeenFor, publishBlock } from "@/lib/studio/publish";
 import { ideFacts } from "@/lib/studio/ideFacts";
 import { cleanAppName, isEmptyHint, versionsOffLine } from "@/lib/studio/ideShell";
 import { clearFoldMark, foldMarked, foldOnOpen, markFolded, restoreOnLeave } from "@/lib/studio/ideFold";
@@ -375,9 +375,11 @@ function Ide({ pkg }: { pkg: string }) {
     if (isMobile) setPhoneTab("editor");
   };
   const live = draft.liveVersion !== null;
+  const filesSeen = filesSeenFor(FILES_ON, files.state.load, files.state.loaded);
   const block = publishBlock({
-    dirty: editor.dirty, saving: editor.state.saving, undoing: change.undoing, fault: editor.state.fault !== null,
+    dirty: editor.dirty || files.dirty, saving: editor.state.saving || files.state.saving, undoing: change.undoing, fault: editor.state.fault !== null,
     errors: checked.filter((x) => x.severity === "error").length, hash: draft.manifestHash,
+    filesUnknown: !filesSeen.known,
   });
   const actions = (
     <>
@@ -481,7 +483,7 @@ function Ide({ pkg }: { pkg: string }) {
   // STU-LAND (task 5554): only for an org on STUDIO_CODE_FIRST_ORGS. Off, no hidden check runs, as on main.
   const checker = CODE_SCREENS_ON && codeFirst ? <DraftScreenChecker pkg={pkg} /> : null;
   const dialog = (
-    <PublishDialog open={publishOpen} pkg={pkg} name={draft.name} manifest={draft.manifest} hash={draft.manifestHash}
+    <PublishDialog open={publishOpen} pkg={pkg} name={draft.name} manifest={draft.manifest} hash={draft.manifestHash} files={filesSeen}
       liveVersion={draft.liveVersion} onClose={() => setPublishOpen(false)} onPublished={watch.refresh}
       onProblems={(ps) => { setPublishProblems(ps); setProblemsOpen(true); setPhoneProblemsOpen(true); }} onReload={editor.reload} />
   );

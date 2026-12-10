@@ -19,7 +19,10 @@ describe("G5 wiring", () => {
     expect(page).toMatch(/adopt: \(next: PackageDraft\) => \{ markOwn\("you", next\.manifestHash\); rawWatch\.adopt\(next\); \}/);
   });
   it("sends the notes and the frozen hash to the one publish call", () => {
-    expect(dialog).toMatch(/publishDraft\(pkg, notes, seen\.hash\)/);
+    expect(dialog).toMatch(/publishDraft\(pkg, notes, seen\.hash, seen\.files\.sha\)/);
+    // STU-IDE-PUB: the page names the code files that it shows, and never reads a newer hash at the click.
+    expect(page).toMatch(/files=\{filesSeen\}/);
+    expect(dialog).toMatch(/setSnap\(\{ hash: p\.hash, manifest: p\.manifest, liveVersion, files: p\.files \}\)/);
     expect(dialog).toMatch(/value=\{notes\}/);
   });
   it("closes the dialog only when no publish runs", () => {
