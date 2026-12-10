@@ -31,9 +31,10 @@ established by reading the rows rather than the prose.
    and a deal's FIRST stage never appears as a ``to_status``. A record made
    since CRX 4a, in an org on ``CRM_JOURNEY_LOG_ORGS``, also has one
    ``entered`` row. It is a visit with no departure: it counts in the visited
-   set, and never as a transition, a dwell sample or an unmatched mention. The funnel's "entered" is therefore a VISITED-SET union —
-   every ``from_status``, every ``to_status``, and the deal's CURRENT stage name
-   — not a count of ``to_status`` rows, which would report an empty funnel for
+   set, and never as a transition, a dwell sample or an unmatched mention.
+   The funnel's "entered" is therefore a VISITED-SET union — every
+   ``from_status``, every ``to_status``, and the deal's CURRENT stage name —
+   not a count of ``to_status`` rows, which would report an empty funnel for
    the entire live board.
 2. **The log stores status NAMES, not ids**, deliberately (migration 144: "an
    analytics row that stops meaning anything when somebody tidies the pipeline

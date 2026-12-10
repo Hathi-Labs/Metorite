@@ -690,11 +690,10 @@ ENTITIES: dict[str, Entity] = {
     e.slug: e for e in (LEADS, DEALS, CONTACTS, ORGANIZATIONS)
 }
 
-#: ``crm_status_changes.event`` of a stage move. The column default (migration
-#: 692, CRX 4a), so a writer that names no event writes a move.
-EVENT_MOVE = "move"
-#: ``crm_status_changes.event`` of the birth of a record in its first stage.
-#: It is no stage change, so each reader of moves leaves it out.
+#: ``crm_status_changes.event`` of the birth of a record in its first stage
+#: (CRX 4a, migration 692). It is no stage change, so each reader of moves
+#: leaves it out. The other event is ``move``, the column default, so a writer
+#: that names no event writes a move.
 EVENT_ENTERED = "entered"
 
 #: Activity target column → the table whose recency that target drives.
