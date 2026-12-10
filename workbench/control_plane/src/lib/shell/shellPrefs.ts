@@ -105,6 +105,8 @@ onClear(() => {
   setAppHome(false);
   // A new member: Studio code first is off until their own read says so (STU-LAND).
   setStudioCodeFirst(false);
+  // A new member: the Studio logo menu is off until their own read says so (STU-LOGO).
+  setStudioLogo(false);
   // A new member: the file upload of a Studio screen is off until their own read says so (STU-FILE).
   setStudioFileUpload(false);
 });
@@ -547,6 +549,56 @@ export function __setStudioCodeFirstForTests(on: boolean): void {
   setStudioCodeFirst(on);
 }
 
+// ── Studio logo (STU-LOGO, task 5588, dark by STU-LAND, task 5554) ─────────
+//
+// `studio_logo` is a fact of the server, as `studio_code_first` is:
+// `STUDIO_LOGO_ORGS` and `STUDIO_ORGS` on the gateway both hold the member's
+// org. The bar of the Studio IDE shows the logo menu (Generate, Upload) only
+// when it is true. Off, the bar is main's. The shell read is the one writer.
+// Before the read answers, after a member change, and after a FAILED read,
+// it reads as off: a failed read never offers a logo that buys a picture.
+
+let studioLogoHere = false;
+const studioLogoListeners = new Set<() => void>();
+
+function setStudioLogo(on: boolean): void {
+  if (studioLogoHere === on) return;
+  studioLogoHere = on;
+  studioLogoListeners.forEach((l) => l());
+}
+
+/**
+ * The Studio logo switch in an answer: true only when the gateway says
+ * `studio_logo: true`. A missing field, as from an older gateway, is off.
+ */
+export function studioLogoOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { studio_logo?: unknown }).studio_logo === true;
+}
+
+/** What the last shell read of this page said about the Studio logo. */
+export function studioLogoAllowed(): boolean {
+  return studioLogoHere;
+}
+
+/** Live: whether the bar of the Studio IDE shows the logo menu (STU-LOGO). */
+export function useStudioLogoOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      studioLogoListeners.add(l);
+      return () => {
+        studioLogoListeners.delete(l);
+      };
+    },
+    studioLogoAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the Studio logo. */
+export function __setStudioLogoForTests(on: boolean): void {
+  setStudioLogo(on);
+}
+
 // ── The file upload of a Studio screen (STU-FILE, `ai_studio_rows/STU-FILE.md` Q10) ──
 //
 // `studio_file_upload` is a fact of the server, as `studio_code_first` is:
@@ -638,6 +690,7 @@ export async function readShellPrefs(): Promise<StoredShell> {
     // A failed read is the flag off (AH-1): never open a Home on a guess.
     setAppHome(false);
     setStudioCodeFirst(false);
+    setStudioLogo(false);
     setStudioFileUpload(false);
     throw new Error(`shell layout ${res.status}`);
   }
@@ -646,6 +699,7 @@ export async function readShellPrefs(): Promise<StoredShell> {
   if (!layout) {
     setAppHome(false);
     setStudioCodeFirst(false);
+    setStudioLogo(false);
     setStudioFileUpload(false);
     throw new Error("shell layout: not a layout");
   }
@@ -672,6 +726,8 @@ export async function readShellPrefs(): Promise<StoredShell> {
   setAppHome(appHomeOn(body));
   // And it tells the Studio surfaces whether they take their code-first shape (STU-LAND).
   setStudioCodeFirst(studioCodeFirstOn(body));
+  // And it tells the bar of the Studio IDE whether it shows the logo menu (STU-LOGO).
+  setStudioLogo(studioLogoOn(body));
   // And it tells the frame of a Studio screen whether it may take a file (STU-FILE).
   setStudioFileUpload(studioFileUploadOn(body));
   return layout;

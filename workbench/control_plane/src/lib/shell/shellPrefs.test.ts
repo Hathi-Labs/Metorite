@@ -54,6 +54,8 @@ import {
   appHomeOn,
   studioCodeFirstAllowed,
   studioCodeFirstOn,
+  studioLogoAllowed,
+  studioLogoOn,
   studioFileUploadAllowed,
   studioFileUploadOn,
   openOnOf,
@@ -281,6 +283,7 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
       integrations_catalog?: boolean;
       app_home?: boolean;
       studio_code_first?: boolean;
+      studio_logo?: boolean;
       studio_file_upload?: boolean;
     },
   ) =>
@@ -518,6 +521,25 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
     await expect(readShellPrefs()).rejects.toThrow();
     expect(studioCodeFirstAllowed()).toBe(false);
+  });
+
+  it("the read sets the Studio logo, a new member resets it, and a failed read is off (STU-LOGO)", async () => {
+    expect(studioLogoOn({ ...NEVER, studio_logo: true })).toBe(true);
+    expect(studioLogoOn({ ...NEVER, studio_logo: "true" })).toBe(false);
+    expect(studioLogoOn({ ...NEVER, studio_code_first: true })).toBe(false);
+    expect(studioLogoOn(null)).toBe(false);
+    vi.stubGlobal("fetch", server({ ...NEVER, studio_logo: true }));
+    await readShellPrefs();
+    expect(studioLogoAllowed()).toBe(true);
+    clearAll();
+    expect(studioLogoAllowed()).toBe(false);
+    expect(asLayout({ ...NEVER, studio_logo: true })).not.toHaveProperty("studio_logo");
+    // On, then a read that fails: the flag reads off, so no Generate shows by a guess.
+    await readShellPrefs();
+    expect(studioLogoAllowed()).toBe(true);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
+    await expect(readShellPrefs()).rejects.toThrow();
+    expect(studioLogoAllowed()).toBe(false);
   });
 
   it("Open on: Home is the default, and the save sends the one app's choice alone (AH-1, §4.6.5)", async () => {

@@ -34,7 +34,7 @@ from gateway.integrations_catalog_flag import integrations_catalog_allowed
 from gateway.module_runs import module_runs_allowed
 from gateway.package_host.flags import package_host_allowed
 from gateway.routes.admin._common import _tenant_session, get_org_id
-from gateway.routes.studio.flags import skill_offer_allowed, studio_allowed
+from gateway.routes.studio.flags import logo_allowed, skill_offer_allowed, studio_allowed
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -638,7 +638,7 @@ _SET_BY_MODE = {
 #: PUT drops these before it validates, and never stores them.
 READ_ONLY_ANSWER_KEYS: tuple[str, ...] = (
     "guide", "module_runs", "skill_offer", "chat_pin", "chat_topics",
-    "agent_lenses", "integrations_catalog", "app_home", "studio_code_first",
+    "agent_lenses", "integrations_catalog", "app_home", "studio_code_first", "studio_logo",
     "studio_file_upload")
 
 
@@ -699,7 +699,7 @@ def stored_shell(raw: Any, installs: bool = False) -> dict[str, Any]:
 
 
 def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
-    """The layout, and ten facts of the server about the session's org.
+    """The layout, and eleven facts of the server about the session's org.
 
     ``guide`` is true when ``GUIDE_ORGS`` holds it (WS-OB GD-5a).
     ``module_runs`` is true when ``MODULE_RUN_ORGS`` holds it (WS-STU
@@ -720,10 +720,14 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
     ``studio_code_first`` is true when ``STUDIO_CODE_FIRST_ORGS`` holds it
     (STU-LAND, task 5554), and the Studio screens, the frame of a screen and
     the Studio cards take their code-first shape only then. Off, each is
-    main's. ``studio_file_upload`` is true when ``STUDIO_FILE_UPLOAD_ORGS``
-    holds it too (STU-FILE), and the frame of a screen has its file methods
-    only then. None of the ten is a fact of the layout, so ``ShellPrefs``
-    refuses each in a body."""
+    main's. ``studio_logo`` is true when ``STUDIO_LOGO_ORGS`` and
+    ``STUDIO_ORGS`` both hold it (STU-LOGO, task 5588), and the bar of the
+    Studio IDE shows the logo menu only then. Off, the bar is main's, with no
+    Generate and no Upload. ``studio_file_upload`` is true when
+    ``STUDIO_FILE_UPLOAD_ORGS`` and ``STUDIO_CODE_FIRST_ORGS`` both hold it
+    (STU-FILE), and the frame of a screen has its file methods only then. None
+    of the eleven is a fact of the layout, so ``ShellPrefs`` refuses each in a
+    body."""
     org = getattr(user, "organization_id", None)
     bound = str(org) if org else None
     return {
@@ -737,6 +741,7 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
         "integrations_catalog": integrations_catalog_allowed(bound),
         "app_home": app_home_allowed(bound),
         "studio_code_first": code_first_on(bound),
+        "studio_logo": logo_allowed(bound),
         "studio_file_upload": file_upload_on(bound),
     }
 
