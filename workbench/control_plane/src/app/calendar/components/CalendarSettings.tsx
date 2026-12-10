@@ -78,7 +78,13 @@ export function CalendarSettings({
       icon="Settings2"
       size="4xl"
       closeLabel="Close calendar settings"
-      className="h-[80vh] max-sm:h-[calc(100dvh-var(--phone-nav-h,0px)-2rem)] max-sm:max-h-[calc(100dvh-var(--phone-nav-h,0px)-2rem)]"
+      headerEnd={<SaveMark action={save} className="w-24 sm:w-48" />}
+      // The active tab takes the focus, not the X. A blue ring on the X reads like an alarm.
+      initialFocus={() =>
+        document.querySelector<HTMLElement>('nav[aria-label="Calendar settings"] [role="tab"][aria-selected="true"]')
+      }
+      // 600 px on a PC, the same on each tab, so a change of tab moves nothing.
+      className="sm:h-[min(600px,calc(100dvh-2rem))] max-sm:h-[calc(100dvh-var(--phone-nav-h,0px)-2rem)] max-sm:max-h-[calc(100dvh-var(--phone-nav-h,0px)-2rem)]"
     >
       <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
         <nav aria-label="Calendar settings" className="shrink-0 border-b border-border px-2 pt-1 sm:w-56 sm:border-b-0 sm:border-r sm:p-2">
@@ -109,9 +115,6 @@ export function CalendarSettings({
             {tab === "hours" && <WorkingHoursTab settings={settings} onChange={change} />}
             {tab === "focus" && <FocusTab settings={settings} onChange={change} />}
             {tab === "planner" && <PlannerTab settings={settings} onChange={change} />}
-          </div>
-          <div className="flex shrink-0 justify-end border-t border-border px-4 py-1.5 sm:px-6">
-            <SaveMark action={save} />
           </div>
         </div>
       </div>

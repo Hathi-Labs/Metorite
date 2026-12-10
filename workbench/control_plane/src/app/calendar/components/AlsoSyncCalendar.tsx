@@ -34,6 +34,7 @@ import {
   type MailboxOffer,
 } from "../lib/calendarConnections";
 import { useCalendarConnections, useConnect } from "../lib/useCalendarConnect";
+import { ProviderMark } from "./ProviderMark";
 
 export interface AlsoSyncViewProps {
   list: ConnectionsList | null | undefined;
@@ -54,15 +55,16 @@ export function AlsoSyncView({ list, activeAddress, busy, error, onSync, classNa
   if (offers.length === 0) return null;
   if (quiet) {
     return (
-      <section aria-label="Mailboxes whose calendar is not synced" className={className}>
-        <p className="mb-1 text-xs text-muted-foreground">Mailboxes whose calendar is not synced</p>
+      <section aria-label="Add the calendars of your mailboxes" className={className}>
+        <p className="mb-1 text-sm font-medium text-foreground">Add the calendars of your mailboxes</p>
         <ul>
           {offers.map((o) => (
-            <li key={`${o.provider}:${o.address}`} className="flex items-center gap-2 border-t border-border py-1.5 text-sm">
-              <span className="min-w-0 flex-1 break-words text-muted-foreground">{o.address}</span>
+            <li key={`${o.provider}:${o.address}`} className="flex items-center gap-2 border-t border-border py-2 text-sm">
+              <ProviderMark provider={o.provider} small />
+              <span className="min-w-0 flex-1 break-words text-foreground">{o.address}</span>
               <Button
                 type="button"
-                variant="text"
+                variant="secondary"
                 size="sm"
                 aria-label={offerButtonLabel(o)}
                 loading={busy && activeAddress === o.address}

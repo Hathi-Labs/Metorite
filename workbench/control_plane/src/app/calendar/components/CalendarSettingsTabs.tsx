@@ -57,12 +57,15 @@ export function Field({
   );
 }
 
-function SectionHead({ title, onAdd, addLabel }: { title: string; onAdd?: () => void; addLabel?: string }) {
+function SectionHead({ title, help, onAdd, addLabel }: { title: string; help: string; onAdd?: () => void; addLabel?: string }) {
   return (
-    <div className="mb-1 mt-4 flex items-center justify-between">
-      <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{title}</h3>
+    <div className="mb-2 mt-4 flex items-start justify-between gap-2">
+      <div className="min-w-0">
+        <h3 className="text-sm font-medium text-foreground">{title}</h3>
+        <p className="text-xs text-muted-foreground">{help}</p>
+      </div>
       {onAdd ? (
-        <Button type="button" variant="text" size="sm" icon="Plus" onClick={onAdd}>
+        <Button type="button" variant="secondary" size="sm" icon="Plus" onClick={onAdd}>
           {addLabel ?? "Add"}
         </Button>
       ) : null}
@@ -185,16 +188,12 @@ function WindowList({
   return (
     <>
       <SectionHead
-        title={isBlock ? "Blocked time" : "Focus windows"}
+        title={isBlock ? "Blocked time" : "Time kept for one kind of work"}
+        help={isBlock ? "Time with no tasks, such as gym or school run." : "Calls, deep work or meetings."}
         addLabel="Add"
         onAdd={() => set([...all, { days: [], start_hour: 12, end_hour: 13, kind, label: "", theme: "" }])}
       />
-      <p className="mb-2 text-xs text-muted-foreground">
-        {isBlock ? "Time with no tasks, such as gym or school run." : "Time kept for one kind of work, such as calls."}
-      </p>
-      {mine.length === 0 ? (
-        <p className="text-xs text-muted-foreground">None yet.</p>
-      ) : (
+      {mine.length > 0 && (
         <ul className="flex flex-col gap-2">
           {mine.map(({ t, index: i }) => (
             <li key={i} className="rounded-md border border-border bg-background/50 p-3">
@@ -205,7 +204,7 @@ function WindowList({
                   value={t.label}
                   onChange={(e) => patch(i, { label: e.target.value })}
                   placeholder={isBlock ? "Gym, school run" : "Deep work"}
-                  className="min-w-0 flex-1"
+                  className="min-w-[8rem] flex-1"
                 />
                 {!isBlock && (
                   <Input
@@ -214,7 +213,7 @@ function WindowList({
                     value={t.theme}
                     onChange={(e) => patch(i, { theme: e.target.value })}
                     placeholder="Calls, writing"
-                    className="min-w-0 flex-1"
+                    className="min-w-[8rem] flex-1"
                   />
                 )}
                 <HourRange
@@ -362,9 +361,9 @@ export function FocusTab({ settings, onChange }: { settings: TaskSettings; onCha
           onChange={(v) => onChange({ breakMins: num(v, 10) })}
         />
       </Field>
-      <Field label="Gap between blocks" help="Free minutes the planner leaves between two tasks.">
+      <Field label="Gap between tasks" help="Free minutes the planner leaves between two tasks.">
         <NumberField
-          label="Gap between blocks"
+          label="Gap between tasks"
           value={settings.bufferMins}
           min={0}
           max={60}
@@ -375,15 +374,11 @@ export function FocusTab({ settings, onChange }: { settings: TaskSettings; onCha
       </Field>
 
       <SectionHead
-        title="Energy windows"
+        title="When you are sharp"
+        help="The planner puts hard work here."
         onAdd={() => onChange({ energyWindows: [...wins, { start_hour: 9, end_hour: 12, energy: "high" }] })}
       />
-      <p className="mb-2 text-xs text-muted-foreground">
-        The planner puts hard work in your high-energy hours and admin in low ones.
-      </p>
-      {wins.length === 0 ? (
-        <p className="text-xs text-muted-foreground">None yet.</p>
-      ) : (
+      {wins.length > 0 && (
         <ul className="flex flex-col gap-2">
           {wins.map((w, i) => (
             <li key={i} className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background/50 p-3">

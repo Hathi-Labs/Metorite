@@ -125,7 +125,8 @@ describe("the Connected calendars section", () => {
     expect(html).toContain("Choose calendars (1 of 2)");
     expect(html.indexOf("Ada")).toBeLessThan(html.indexOf("Team"));
     expect(html).toContain("Main");
-    expect(html).toContain("Its events leave your calendar at the next sync.");
+    // The note shows only after the member unticks one, and then only for that calendar.
+    expect(html).not.toContain("its events leave");
     // One checked box (Ada) and one unchecked (Team).
     expect(html.match(/type="checkbox"/g)?.length).toBe(2);
     expect(html.match(/checked=""/g)?.length).toBe(1);
@@ -299,5 +300,12 @@ describe("the task switch of a row (CE-10c follow-up)", () => {
     const src = readFileSync(new URL("./CalendarConnections.tsx", import.meta.url), "utf8");
     expect(src).toContain("if (pushInFlight.current) return;");
     expect(src).toContain("setPushLocal(row.id, !next);");
+  });
+});
+
+describe("the note under the tick list", () => {
+  it("names the calendar whose events leave", async () => {
+    const { calendarOffNote } = await import("../lib/calendarConnections");
+    expect(calendarOffNote("Team")).toBe("Team: its events leave at the next sync.");
   });
 });

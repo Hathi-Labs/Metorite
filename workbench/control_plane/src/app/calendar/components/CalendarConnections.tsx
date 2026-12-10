@@ -29,11 +29,12 @@ import Switch from "@/components/ui/Switch";
 import Checkbox from "@/components/ui/Checkbox";
 import { CollapsibleSection } from "@/components/ui/Collapsible";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
-import SelectButton from "@/components/ui/SelectButton";
 import { useToast } from "@/components/ui/Toast";
 import { peek, put } from "@/lib/dataCache";
 
 import AlsoSyncCalendar from "./AlsoSyncCalendar";
+import { ProviderMark } from "./ProviderMark";
+import CardMenu from "@/components/studio/CardMenu";
 import { useCalendarConnections, useConnect } from "../lib/useCalendarConnect";
 
 export { useCalendarConnections, useConnect };
@@ -51,7 +52,7 @@ import {
   pushSwitchLabel,
   setPushTasks,
   setCalendarTick,
-  CALENDAR_OFF_NOTE,
+  calendarOffNote,
   CONNECTED_LINE,
   accountStatusLine,
   chooseCalendarsLabel,
@@ -292,18 +293,6 @@ function AdminConsent() {
   return <AdminConsentView link={link} />;
 }
 
-/** The mark of a provider: one letter in a tile. */
-function ProviderMark({ provider }: { provider: Provider }) {
-  return (
-    <span
-      aria-hidden
-      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-secondary text-sm font-semibold text-foreground"
-    >
-      {PROVIDER_NAME[provider].charAt(0)}
-    </span>
-  );
-}
-
 /** The props of one account card. 5925 (several accounts of one provider) draws one card per row. */
 export interface AccountCardProps {
   row: CalendarConnection;
@@ -348,13 +337,20 @@ export function AccountCard({
   const menu =
     state === "needs_reconnect"
       ? [
-          { value: "reconnect", label: "Reconnect" },
-          { value: "disconnect", label: "Disconnect" },
+          { label: "Reconnect", icon: "RefreshCw", onSelect: () => onConnect(row.provider) },
+          { label: "Disconnect", icon: "Unplug", danger: true, onSelect: () => onAskDisconnect(row) },
         ]
       : [
-          { value: "sync", label: syncing ? "Syncing…" : "Sync now" },
-          { value: "disconnect", label: "Disconnect" },
+          { label: syncing ? "Syncing…" : "Sync now", icon: "RefreshCw", onSelect: () => onSync(row) },
+          { label: "Disconnect", icon: "Unplug", danger: true, onSelect: () => onAskDisconnect(row) },
         ];
+  // The name of the calendar the member unticked here. Its note shows for that one only.
+  const [unticked, setUnticked] = useState<string | null>(null);
+  const tick = (calendarId: string, on: boolean) => {
+    const cal = row.calendars.find((c) => c.id === calendarId);
+    setUnticked(on ? null : cal?.name ?? null);
+    onToggleCalendar?.(row, calendarId, on);
+  };
   return (
     <li aria-label={row.account_email} className="mb-3 rounded-lg border border-border bg-background/60 p-3">
       <div className="flex items-start gap-3">
@@ -377,20 +373,7 @@ export function AccountCard({
             Reconnect
           </Button>
         )}
-        <SelectButton
-          label={`More for ${row.account_email}`}
-          value=""
-          prompt="…"
-          options={menu}
-          onChange={(v) => {
-            if (v === "sync") onSync(row);
-            else if (v === "reconnect") onConnect(row.provider);
-            else if (v === "disconnect") onAskDisconnect(row);
-          }}
-          widthClass="w-16"
-          layer="top"
-          align="end"
-        />
+        <CardMenu name={row.account_email} items={menu} />
       </div>
       {justConnected && (
         <p role="status" className="mt-2 text-xs text-success">
@@ -420,7 +403,7 @@ export function AccountCard({
                     size="sm"
                     checked={cal.on}
                     disabled={ticking || !onToggleCalendar}
-                    onChange={(e) => onToggleCalendar?.(row, cal.id, e.currentTarget.checked)}
+                    onChange={(e) => tick(cal.id, e.currentTarget.checked)}
                   />
                   <label htmlFor={boxId} className="min-w-0 truncate text-foreground" title={cal.name}>
                     {cal.name}
@@ -430,7 +413,9 @@ export function AccountCard({
               );
             })}
           </ul>
-          {row.calendars.some((c) => !c.on) && <p className="mt-1 text-xs text-muted-foreground">{CALENDAR_OFF_NOTE}</p>}
+          {unticked && !tickLine && row.calendars.some((c) => c.name === unticked && !c.on) && (
+            <p className="mt-1 text-xs text-muted-foreground">{calendarOffNote(unticked)}</p>
+          )}
         </CollapsibleSection>
       )}
       {[line, pushLine, tickLine].map(
@@ -457,18 +442,11 @@ export function AddCalendarMenu({
 }) {
   if (providers.length === 0) return null;
   return (
-    <SelectButton
+    <CardMenu
+      name="Add a calendar"
       label="Add a calendar"
-      value=""
-      prompt="Add a calendar"
-      options={providers.map((p) => ({ value: p, label: PROVIDER_NAME[p] }))}
-      onChange={(v) => {
-        const p = providers.find((x) => x === v);
-        if (p) onConnect(p);
-      }}
-      disabled={connecting !== null}
-      widthClass="w-48"
-      layer="top"
+      busy={connecting !== null}
+      items={providers.map((p) => ({ label: PROVIDER_NAME[p], icon: "Calendar", onSelect: () => onConnect(p) }))}
     />
   );
 }

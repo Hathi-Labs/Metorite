@@ -46,7 +46,8 @@ export interface CalendarChoice {
 /** The title above the tick list. */
 export const CALENDARS_TITLE = "Calendars to show";
 /** The line under an unticked calendar. */
-export const CALENDAR_OFF_NOTE = "Its events leave your calendar at the next sync.";
+/** The note under the tick list, for the one calendar the member just unticked. */
+export const calendarOffNote = (name: string) => `${name}: its events leave at the next sync.`;
 export const CALENDAR_TICK_FAILED_LINE = "The change did not save. Try again.";
 
 function parseChoices(v: unknown): CalendarChoice[] {
