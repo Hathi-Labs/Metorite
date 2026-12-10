@@ -9735,7 +9735,7 @@ async def forward_email(
     return (
         f"Forwarded \"{_one_line(res.get('subject') or subject, 120)}\" to "
         f"{', '.join(_not_refused(to, res)) or 'nobody in To'} from {sender}{files_note} "
-        f"(id={res.get('id', '')}).{_refused_text(res)}"
+        f"(id={res.get('id', '')}).{_refused_people_text(res)}"
     )
 
 
@@ -10051,10 +10051,10 @@ def _held_sent_text(res: dict[str, Any], lead: str) -> str:
     left = int(res.get("left_out") or 0)
     tail = (f" The member left {left} row(s) unticked, and those did not go."
             if left else "")
-    return f"{lead}: {'; '.join(parts)}.{tail}{_refused_text(res)}"
+    return f"{lead}: {'; '.join(parts)}.{tail}{_refused_people_text(res)}"
 
 
-def _refused_text(res: dict[str, Any]) -> str:
+def _refused_people_text(res: dict[str, Any]) -> str:
     """The people that the mail server refused, or "". They got nothing."""
     gone = res.get("refused")
     return (f" The mail server refused {_addr_text(gone)}, so they got nothing."
