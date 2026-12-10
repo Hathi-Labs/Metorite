@@ -16,7 +16,9 @@ seats), ``acb_skills.integrations_admin_tools`` (PAR-6a) and
 ``acb_skills.people_tools`` (P-5b-1 and P-5b-5, the pack ``people``) and
 ``acb_skills.notes_read_tools`` (tasks 3963 and 4271, the pack ``notes``), with its four
 writes in ``acb_skills.notes_write_tools`` (task 4117) and its seven meeting
-writes in ``acb_skills.notes_meeting_write_tools`` (task 4345), and
+writes in ``acb_skills.notes_meeting_write_tools`` (task 4345) and its four
+lifecycle writes in ``acb_skills.notes_meeting_lifecycle_tools`` (task 4645) and its
+AI question in ``acb_skills.notes_ai_tools`` (task 4727), and
 ``acb_skills.agent_registry_tools`` (task 3970, the pack ``agent-registry``). The four tools
 of the dark pack ``chat-files`` are in ``acb_skills.chat_workspace_tools``
 (PAR-11 part c, task 4014). The one act of
@@ -48,6 +50,8 @@ from acb_skills.chat_room_tools import CHAT_ROOM_TOOLS
 from acb_skills.chat_thread_tools import CHAT_THREAD_TOOLS
 from acb_skills.chat_workspace_tools import CHAT_WORKSPACE_TOOLS
 from acb_skills.integrations_admin_tools import INTEGRATIONS_ADMIN_TOOLS
+from acb_skills.notes_ai_tools import NOTES_AI_TOOLS
+from acb_skills.notes_meeting_lifecycle_tools import NOTES_MEETING_LIFECYCLE_TOOLS
 from acb_skills.notes_meeting_write_tools import NOTES_MEETING_WRITE_TOOLS
 from acb_skills.notes_read_tools import NOTES_READ_TOOLS
 from acb_skills.notes_write_tools import NOTES_WRITE_TOOLS
@@ -78,7 +82,7 @@ except ImportError:
 
 _TOOLS = [*ORG_ADMIN_TOOLS, *ORG_ADMIN_MORE_TOOLS, *ORG_ADMIN_SEAT_TOOLS, *PEOPLE_TOOLS,
           *_CALENDAR_CONNECTION_TOOLS, *NOTES_READ_TOOLS, *NOTES_WRITE_TOOLS,
-          *NOTES_MEETING_WRITE_TOOLS,
+          *NOTES_MEETING_WRITE_TOOLS, *NOTES_MEETING_LIFECYCLE_TOOLS, *NOTES_AI_TOOLS,
           *CHAT_THREAD_TOOLS, *CHAT_ROOM_TOOLS, *CHAT_WORKSPACE_TOOLS,
           *AGENT_REGISTRY_TOOLS, *INTEGRATIONS_ADMIN_TOOLS]
 

@@ -447,7 +447,7 @@ def test_every_crm_card_answers_a_steer_apart_from_its_decline():
     cards = [fn for fn in ast.walk(tree) if isinstance(fn, ast.AsyncFunctionDef)
              and any(isinstance(n, ast.Call) and getattr(n.func, "id", "") == "request_confirmation"
                      for n in ast.walk(fn))]
-    # 38: 7 before, crm_edit_status and crm_edit_lost_reason of CRM-M2e (task 3951),
+    # 48: 7 before, crm_edit_status and crm_edit_lost_reason of CRM-M2e (task 3951),
     # crm_decide_suggestion and crm_rerun_analysis (task 3954), the four writes of
     # the Field map and its plan (task 3953), the three writes of the setup
     # questions (task 3955), the two deletes and the order of the set-up (task
@@ -455,9 +455,11 @@ def test_every_crm_card_answers_a_steer_apart_from_its_decline():
     # answer in use (P-3e, task 3955), and the six writes of the Field studio and
     # the lead conversion map (task 3952), and the four writes of the business
     # rules and the saved views (P-3f, task 3956), and the four writes of the
-    # records (P-3g, task 3957).
-    # 7 + 2 + 2 + 4 + 3 + 3 + 3 + 6 + 4 + 4 = 38.
-    assert len(cards) == 38, [fn.name for fn in cards]
+    # records (P-3g, task 3957), and Sync now and the hold of a module (P-3h,
+    # task 3958), and the rename of a record type (P-3i, task 3959), and the
+    # seven form write tools of CRM-FORMS S10b (task 5352).
+    # 7 + 2 + 2 + 4 + 3 + 3 + 3 + 6 + 4 + 4 + 2 + 1 + 7 = 48.
+    assert len(cards) == 48, [fn.name for fn in cards]
     for fn in cards:
         declines = [n for n in ast.walk(fn) if isinstance(n, ast.If)
                     and isinstance(n.test, ast.UnaryOp) and isinstance(n.test.op, ast.Not)

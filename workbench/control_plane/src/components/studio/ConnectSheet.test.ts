@@ -11,9 +11,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { connectLines, type ConnectionRow } from "@/lib/studio/connect";
+import { askAdmin, connectLines, parseConnections, withdrawAsk, type ConnectionRow } from "@/lib/studio/connect";
 
 import { ConnectLines } from "./ConnectSheet";
 
@@ -89,10 +89,23 @@ describe("the lines", () => {
     expect(out).toContain(">Connect<");
   });
 
-  it("a member who may not connect sees the one sentence and no button", () => {
+  it("a broken own connection reads Reconnect on the button and its label (I10a-3)", () => {
+    const cal = { name: "google_calendar", label: "Google Calendar", setupHref: "/calendar?settings=1" };
+    const out = html([row({ ...cal, as: "member", reason: "broken" })]);
+    expect(out).toContain("Reconnect Google Calendar: your connection stopped working.");
+    expect(out).toContain('aria-label="Reconnect Google Calendar"');
+    expect(out).toContain(">Reconnect<");
+    expect(out).not.toContain(">Connect<");
+    // The member `reconnect` row keeps Connect in this slice.
+    const scopes = html([row({ ...cal, as: "member", reason: "reconnect" })]);
+    expect(scopes).toContain(">Connect<");
+    expect(scopes).not.toContain(">Reconnect<");
+  });
+
+  it("a member who may not connect sees the one sentence and Ask an admin, never Connect (I8b-2)", () => {
     const out = html([row({ canConnect: false })]);
     expect(out).toContain("An admin must connect Zoho CRM. Ask one, then come back.");
-    expect(out).not.toContain("<button");
+    expect(out).not.toContain(">Connect<");
   });
 
   it("a met line reads connected, with no button", () => {
@@ -134,5 +147,71 @@ describe("the lines", () => {
     expect(out).toContain("Apollo.io cannot be connected from Studio yet. This app will not run while the draft names it.");
     expect(out).toContain("Remove the name until Metorite can check it.");
     expect(out).not.toContain("<button");
+  });
+});
+
+// WS-STU I8b-2: Ask an admin and Withdraw. The runner has no DOM, so the press is the call that the
+// button makes (`askAdmin`, `withdrawAsk`) and the line is its markup. The server decides who may ask.
+// R7: M1, show Ask an admin for a row with canConnect true. "only where the server says" goes red.
+// M2, drop the `asked` key of `parseConnections`. "the line reads Asked" goes red.
+describe("Ask an admin", () => {
+  const html = (rows: ConnectionRow[]) =>
+    renderToStaticMarkup(createElement(ConnectLines, { lines: connectLines(rows, PKG) }));
+
+  it("shows Ask an admin only where the server says the member may not connect", () => {
+    const may = html([row({ canConnect: true })]);
+    expect(may).not.toContain("Ask an admin");
+    const may_not = html([row({ canConnect: false })]);
+    expect(may_not).toContain(">Ask an admin<");
+    expect(may_not).toContain('aria-label="Ask an admin to connect Zoho CRM"');
+    expect(may_not).toContain("Admins see your name and the name of this app.");
+  });
+
+  it("after the ask the line reads 'You asked an admin to connect X' with Withdraw", () => {
+    const out = html([row({ canConnect: false, asked: true })]);
+    expect(out).toContain("You asked an admin to connect Zoho CRM.");
+    expect(out).toContain(">Withdraw<");
+    expect(out).not.toContain(">Ask an admin<");
+    expect(out).not.toContain("Admins see your name");
+  });
+
+  it("reads `asked` from the gateway, and an older gateway reads as not asked", () => {
+    const rows = parseConnections({ connections: [
+      { name: "zoho", label: "Zoho CRM", met: false, can_connect: false, asked: true },
+      { name: "slack", label: "Slack", met: false, can_connect: false },
+    ] });
+    expect(rows.map((r) => r.asked)).toEqual([true, false]);
+  });
+
+  it("the press posts the name to the ask route, and Withdraw deletes it", async () => {
+    const calls: Array<[string, RequestInit | undefined]> = [];
+    const ok = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push([url, init]);
+      return new Response(JSON.stringify({ asked: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+    expect(await askAdmin(PKG, "zoho", ok)).toEqual({ ok: true });
+    expect(calls[0][0]).toBe(`/api/studio/packages/${PKG}/connections/ask`);
+    expect(calls[0][1]?.method).toBe("POST");
+    expect(JSON.parse(String(calls[0][1]?.body))).toEqual({ name: "zoho" });
+    expect(await withdrawAsk(PKG, "zoho", ok)).toEqual({ ok: true });
+    expect(calls[1][0]).toBe(`/api/studio/packages/${PKG}/connections/ask?name=zoho`);
+    expect(calls[1][1]?.method).toBe("DELETE");
+  });
+
+  it("a refusal gives the words of the gateway, and a dead network gives the plain failure", async () => {
+    const refused = (async () =>
+      new Response(JSON.stringify({ detail: { code: "can_connect", message: "You can connect it yourself." } }),
+        { status: 409 })) as unknown as typeof fetch;
+    expect(await askAdmin(PKG, "zoho", refused)).toEqual({ ok: false, message: "You can connect it yourself." });
+    const dead = (async () => { throw new Error("down"); }) as unknown as typeof fetch;
+    const out = await askAdmin(PKG, "zoho", dead);
+    expect(out.ok).toBe(false);
+  });
+
+  it("the client never decides: no ask unless the line kind is `ask`, and the org comes from the session", () => {
+    const sheet = read("components/studio/ConnectSheet.tsx");
+    expect(sheet).toMatch(/line\.kind === "ask"/);
+    const model = read("lib/studio/connect.ts");
+    expect(model).not.toMatch(/organization|org_id|member_email/);
   });
 });

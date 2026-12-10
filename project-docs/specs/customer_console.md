@@ -14,6 +14,11 @@ are dark behind `DECIDE_ENABLED`.
 CP-13h, Jev through the AI/ML API reseller, is BUILT on branch `cp13-aimlapi`
 (2026-09-24). CP-13e to CP-13g are SPEC ONLY. **§6A.14** is the contract.
 
+🆕 **§6A.17d, the tier window read, is BUILT on branch
+`ctx1-tier-window-5883` (task 5883, 2026-12-10).** `POST /v1/tiers/windows`
+tells a box the live chat chain of each tier and the least window over it. It
+has no flag, and it bills nothing. **§6A.17d** is the contract.
+
 🆕 **CP-EMB, the embedding door, is BUILT on branch `console-embed-door`
 (2026-10-17).** `POST /v1/embeddings` serves `tier-embed` on the AI/ML API
 account, and `kb_index` moves onto it. Migration 037 seeds the binding.
@@ -995,6 +1000,31 @@ this spec does not decide them.
 logs it. Under this spec the Router returns **400** for a non-tier model id. Silent
 coercion was correct for a personal application where the operator was the user; it
 is wrong for a platform, where it hides a misconfigured agent behind a bill.
+
+**A schema has a size budget (task 4367, BUILT).** The Router counts the JSON
+size of each tool schema and each response schema, with each `$ref` resolved.
+The cap is 1,000,000 bytes for one request. Above the cap, `POST
+/v1/chat/completions` answers 400 after the gates and before any provider
+call. The 400 names the rule and the cap, and quotes nothing from the request.
+It writes no usage row, and it gives the credit hold back.
+
+The count runs once, on a worker thread, and never on the event loop. It reads
+the schema as Bedrock sees it and as Gemini sees it after its passes. A count
+that fails refuses the request.
+
+The count is a prediction, and the bound is the guarantee. `main` replaces
+each litellm resolver of a `$ref` at each binding with a bounded copy. These
+are `unpack_defs` and OCI's `resolve_oci_schema_refs`. Each
+expansion runs with a byte budget and is measured, and past the cap no body
+is sent. `packages/acb_schema_budget` holds both, and
+`tests/unit/test_router_schema_budget.py` is the fence.
+
+**The tenant side gets the bound too (task 4949, BUILT).** The gateway `/v1`
+door and the direct arms of `acb_llm` call litellm with no Console in the
+process. So the count and the bound moved, unchanged, into
+`packages/acb_schema_budget`, a package with no dependency. The Console and
+`acb_llm` both depend on it. `acb_llm` installs the bound when it loads.
+Fence: `tests/unit/test_schema_budget_tenant_bound.py`.
 
 ### 4.3 Identity and attribution
 
@@ -3589,6 +3619,11 @@ features" are struck from clause 7's deployment side.
    `tests/unit/test_db_engine_seam.py` — the failure mode is a *new* import,
    which no runtime assertion sees until the container is built.
    Fence: `test_no_tenant_module_imports_customer_console`.
+
+   *Edge note (task 4949, 2026-12-04).* Both sides use the schema budget of
+   §4.2, so it lives in `packages/acb_schema_budget` and not in the Console.
+   The gateway reaches it through `acb_llm`, and no tenant module imports
+   `customer_console` for it. The two fences above still pass unchanged.
 
 Both are **ratchets** in the established style of `test_db_engine_seam.py`, so
 they pass on day one — that is the point, and it is not evidence they work.
@@ -11419,6 +11454,117 @@ deployment key needs `serve`.
 
 **Fences.** `test_provider_alerts.py` and `test_provider_balance.py`.
 `test_console_dependency_boundary.py` admits the one new client.
+
+### 6A.17c The sandbox meter doors — SBX-7a BUILT, dark (task 3806). Not used in the mode `included` (task 5511, 2026-12-06)
+
+`agent_sandbox.md` §12.9 owns the design of SBX-7. This section owns the two
+Console routes. Sandbox time is AI work, so it meters through the one usage
+ledger. The gateway cannot use `POST /usage/record`, because that door takes
+the Internal token of the Router only.
+
+- **The key.** Both doors take a deployment key with the capability
+  `sandbox_meter` (`auth.SANDBOX_METER_CAPABILITY`), through
+  `deployment_or_operator`. It goes on a key of its own. A key without it is
+  403. An org key and the Internal token are 401. The operator arm is 403.
+- **The org.** The member and the proof are the headers `X-CC-Member` and
+  `X-CC-Member-Proven`, as on the Router door. `auth._caller_for_member`
+  derives the org at the admit, the same helper as the Router door. The
+  record reads the org from the hold. The body never names an org: an extra
+  field is 422.
+- **`POST /sandbox/steps/admit`.** The body is `kind` (`build`, `run` or
+  `compute`), an optional `run_id` and `budget_s` (1 to 3,600). The door
+  reads the card `(tier-sandbox, sandbox)`. With no card in effect, an
+  `unpriced` card or a unit that is not `seconds`, it answers 409
+  `sandbox_unpriced` and writes nothing. Then it runs `_spend_refusal`, also
+  with `CUSTOMER_CONSOLE_SPEND_GATE` off. Then it holds the price of
+  `budget_s` plus 60 seconds. It answers `request_id`
+  (`sbx-<kind>-<uuid4>`), `organization_id`, `organization_slug` and
+  `hold_credits`.
+- **`POST /sandbox/steps/record`.** The body is `request_id`, `kind`,
+  `seconds` (0 to 3,660) and `outcome`. It has no `run_id`. The door prices
+  the step with `credits.sandbox_step_credits`: `floor_charge(seconds x
+  rate)`. The bill is never more than the hold of the same `request_id`.
+  `store.record_usage` writes the row (task `sandbox`, unit `seconds`), the
+  draw and the release in one transaction. A replay draws nothing and
+  answers the first figure (`store.usage_billed`).
+- **The step row decides the record.** The admit writes one `sandbox_step`
+  row (migration 039) with the org, the box, the member and the run. The
+  record reads them with `store.sandbox_step`, and applies no lifecycle or
+  seat gate again. The key must hold `sandbox_meter`, and the member must be
+  proven. With no row, a key of another box or another member, the record
+  answers 409 `sandbox_no_admit` and writes nothing.
+- **The hold lives as long as the step.** The sweeper frees a sandbox hold
+  only after `SANDBOX_HOLD_SWEEP_OLDER_THAN_SECONDS` (6,060 s). When the
+  sweeper freed it first, the record bills no more than the balance, under
+  the lock of the org row. The record releases the hold before it draws, so
+  a sweep in between cannot go unseen.
+- **The refusals.** A 402 or a 403 of the cap writes one refusal row through
+  `_raise_spend_refusal`. A 409 writes only the log line.
+- **The log lines** are `sandbox.meter.admit`, `sandbox.meter.record` and
+  `sandbox.meter.refused`. They hold the org, the kind, the seconds, the
+  outcome and the reason, and never a secret. The fields are in the text, as
+  `key=value`. The refusal is WARNING, so it reaches the journal. The admit
+  and the record are INFO, and plain uvicorn shows no Console INFO line.
+- **The migration.** Console migration 039 seeds the task and the hidden
+  tier, and no rate row. It creates the table `sandbox_step`. The price is the owner's act (SBX-G6).
+
+**Dark by construction.** No key holds `sandbox_meter` until the owner mints
+one (O-b, §8 gate 7). **Fences.** `test_customer_console_sandbox_meter.py`
+(R8), `test_customer_console_sql.py::TestTheSandboxTask` (R8) and
+`test_customer_console_resolve.py`.
+
+**Not used in the mode `included` (task 5511, 2026-12-06).** The owner said on
+2026-12-06: "sandbox is part of everyones subscription. only the AI usage is
+mirrored". So the gateway setting `sandbox_meter_mode` has a third value,
+`included`. In that mode the gateway calls neither door, the sandbox card
+`(tier-sandbox, sandbox)` is not read, and no `sandbox_step` row is written.
+The doors and the card stay as they are, for the mode `on`.
+`agent_sandbox.md` §12.9 decision 9 owns the rule.
+
+### 6A.17d The tier window read — BUILT, no flag (task 5883, 2026-12-10)
+
+**Why.** The Router picks the model of a tier from its own chain. The box
+budgets each prompt, so it must know the window of the tier. Before this door
+the box read a stale tier map of its own (`acb_llm.client._TIER_MODEL`).
+Measured on production, 2026-12-10: the Router served `tier-balanced` from
+Claude Sonnet 5.5 with a 1,000,000-token window, and the box budgeted it at
+131,072 tokens. The owner asked for the full window of the served model.
+
+**The door.** `POST /v1/tiers/windows`, with an empty body. It answers
+`{"task": "chat", "tiers": {<tier>: {"models", "context_window",
+"max_output", "partial", "unprofiled"}}}`.
+
+- `router.tier_windows` reads the live chain of each chat tier through
+  `router.resolve_chain`, so the newest set, the tombstone and a future date
+  apply as they apply when the Router serves.
+- `context_window` is the LEAST `model_profile.context_window` over the whole
+  chain, because a failover step can serve the call. `max_output` follows the
+  same rule.
+- A step with no profile window is left out of the minimum, the tier says
+  `partial: true`, and `unprofiled` names the model. The box then takes
+  litellm's window for that model, or 128,000 tokens, into the minimum. It
+  logs `model_limits.router_tier_partial` once for each model.
+- A tier with no known window is left out. The box never puts an empty table
+  over a good one.
+
+**The credential.** The credential that the box presents to the Router: an
+organization key with `can_use_ai`, or a deployment key with `serve`
+(`auth.router_reader`). It takes no member, because the answer names no
+organization. The door refuses an operator token. The route reads only. It writes no
+usage row and no refusal row.
+
+**The reader.** `acb_llm.model_limits` is the one reader on the box, through
+`routed.router_tier_windows`. The gateway reads the door once at the start,
+with a timeout of 3 seconds, and then a daemon thread reads it every 5
+minutes, or every 30 seconds until the first good read. A failed read keeps
+the last good table. Before the first good read,
+the old path answers and `model_limits.router_tiers_cold` logs once. With
+routing on, `get_limits` answers a tier with the source `router`, and an
+`ACB_LIMITS__<ALIAS>__*` override still wins.
+
+**Fences.** `tests/unit/test_router_tier_windows_r8.py` (R8) holds the chain
+minimum, the live set, the tombstone and the door's credential.
+`tests/unit/test_router_tier_limits.py` holds the box side.
 
 ### 6A.18 Model setup in one step (MS) — MS-1 BUILT, MS-2 BUILT, MS-3 AND MS-4 SPEC ONLY (2026-11-09, Metorite epic task 2458)
 

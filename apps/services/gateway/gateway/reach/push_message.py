@@ -31,7 +31,17 @@ so it has no reminder id and stays out of :data:`KINDS`. The title gives the
 counts and the body gives the first title. With the details hidden, the body
 is the org name: a count says nothing about a task.
 
-Fence: ``tests/unit/test_reach_push_message.py``.
+**An interrupt** (PUSH-ASK, task 4960, ``calendar_events_reminders.md``
+§10.5). :func:`build_interrupt` makes the push of one bell row of an interrupt
+kind: an agent question, a decision, an assignment or a mention. The title is
+the task title. The body is a fixed phrase of the bell kind and the org name.
+No comment text, no question text and no actor name is in the payload. With
+the details hidden, the title is :data:`HIDDEN_INTERRUPT_TITLE`. A tap opens
+the task (:func:`task_url`). It is no reminder, so it has no reminder id and
+stays out of :data:`KINDS`.
+
+Fence: ``tests/unit/test_reach_push_message.py`` and
+``tests/unit/test_interrupt_push.py``.
 """
 
 from __future__ import annotations
@@ -78,15 +88,45 @@ DUE_TAG = "due-summary"
 MY_DAY_URL = "/"
 
 
+#: The outbox kind of an interrupt push (PUSH-ASK). The CHECK of migration
+#: 266 already allows it, and the WhatsApp reads name ``channel =
+#: 'whatsapp'``, so a push row of this kind never counts in their budget.
+INTERRUPT = "interrupt"
+#: Seconds that an interrupt push stays useful. A question that waits longer
+#: is in the bell and in Needs you.
+INTERRUPT_TTL_S = 4 * 3600
+#: The title when the member hides the details on the lock screen.
+HIDDEN_INTERRUPT_TITLE = branded("Metorite: something needs you")
+#: The fixed phrase of each bell kind that sends an interrupt push. It names
+#: what happened and never quotes the task, the comment or the actor.
+INTERRUPT_WORDS: dict[str, str] = {
+    "agent_question": "An agent asked you a question",
+    "decision": "A decision waits on you",
+    "assigned": "You were assigned this task",
+    "mention": "You were mentioned on this task",
+}
+
+
 def ttl_of(kind: str) -> int:
     """The time to live of *kind*, in seconds. The send step of RE-9b skips a
     planned row older than this (``reach/push_channel.py``), so a late retry
     never sends a push that the push service would already drop."""
     if kind == DUE_SUMMARY:
         return DUE_TTL_S
+    if kind == INTERRUPT:
+        return INTERRUPT_TTL_S
     if kind not in _KINDS:
         raise KeyError(kind)
     return _KINDS[kind][1]
+
+
+def task_url(task_id: str, org_id: str | None) -> str:
+    """The tap target of an interrupt: the task, as the bell opens it. ``org=``
+    names its organization, because the tap can land while another account of
+    the browser is active (MT-1k, "Org-aware links"). With no *org_id*, the
+    link has no ``org``."""
+    url = f"/projects?task={quote(str(task_id), safe='')}"
+    return f"{url}&org={quote(str(org_id), safe='')}" if org_id else url
 
 
 def reminder_url(reminder_id: str) -> str:
@@ -171,3 +211,25 @@ def build_due(*, due_today: int, overdue: int, first_title: str, org_name: str,
     return PushMessage(title=due_title(due_today, overdue, capped=capped), body=body,
                        url=MY_DAY_URL, tag=DUE_TAG, urgency="normal", ttl=DUE_TTL_S,
                        renotify=True)
+
+
+def build_interrupt(bell_kind: str, *, notification_id: str, task_id: str,
+                    task_title: str, org_name: str, hide_details: bool,
+                    org_id: str | None) -> PushMessage:
+    """The push of one interrupt bell row (PUSH-ASK). The title is the task
+    title, and the body is the phrase of *bell_kind* and the org name. The tag
+    is the bell row, so two questions stay two notifications. With the details
+    hidden, no task text is in the payload."""
+    if bell_kind not in INTERRUPT_WORDS:
+        raise KeyError(bell_kind)
+    org = (org_name or "").strip() or branded("Metorite")
+    if hide_details:
+        title, body = HIDDEN_INTERRUPT_TITLE, org
+    else:
+        title = " ".join(str(task_title or "").split()) or "A task"
+        if len(title) > TITLE_CLIP:
+            title = title[: TITLE_CLIP - 1].rstrip() + "…"
+        body = f"{INTERRUPT_WORDS[bell_kind]} · {org}"
+    return PushMessage(title=title, body=body, url=task_url(task_id, org_id),
+                       tag=f"interrupt-{notification_id}", urgency="high",
+                       ttl=INTERRUPT_TTL_S, renotify=True)

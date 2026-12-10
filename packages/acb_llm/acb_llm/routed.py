@@ -58,6 +58,8 @@ __all__ = [
     "completion_on_router",
     "direct_arm_allowed",
     "refuse_direct_arm",
+    "router_tier",
+    "router_tier_windows",
     "router_wired",
     "routing_is_on",
     "run_attribution",
@@ -306,7 +308,7 @@ def run_attribution(*, module_slug: str | None = None) -> dict[str, Any]:
         agent = attributed_agent(ctx, module)
     except Exception:
         agent = ctx.get("agent") or None
-    return {
+    out: dict[str, Any] = {
         "member": member or None,
         # H-73: only the SESSION's member may decide a cap. This call runs in
         # the gateway's own process, so there is no header to sign: the run
@@ -316,6 +318,18 @@ def run_attribution(*, module_slug: str | None = None) -> dict[str, Any]:
         "module_slug": module,
         "run_id": ctx.get("run_id") or None,
     }
+    # STU-J3b-2a: the build key of a Studio turn, only when the executor's
+    # `build_scope` bound one. ⚠️ Added only with a value, because callers
+    # splat this dict into a function that may not take `build_id`.
+    try:
+        from acb_llm.attribution import current_build
+
+        build = current_build()
+    except Exception:
+        build = None
+    if build:
+        out["build_id"] = build
+    return out
 
 
 #: The old private name. Kept so an older import does not break.
@@ -341,6 +355,24 @@ def router_tier(tier: str) -> str:
 
     legacy = {v: k for k, v in _TIER_ALIAS_MAP.items()}
     return legacy.get(tier) or PICKER_WIRE_IDS.get(tier) or tier
+
+
+def router_tier_windows(timeout: float) -> dict[str, dict[str, Any]]:
+    """The Router's window of each chat tier. A BLOCKING call, for a thread.
+
+    Task 5883. ``{tier: {context_window, max_output, models, partial}}``, read
+    with the Router credential through
+    ``acb_auth.console_resolve.router_tier_windows_on_console``. That module is
+    the one Console client, and this module is its allowed reader in
+    ``acb_llm``. :mod:`acb_llm.model_limits` is the one caller. It calls this
+    on its own refresh thread, never on an event loop: ``asyncio.run`` raises
+    on a thread whose loop runs.
+
+    Raises whatever the read raises. The caller keeps its last good value.
+    """
+    from acb_auth.console_resolve import router_tier_windows_on_console
+
+    return asyncio.run(router_tier_windows_on_console(timeout))
 
 
 #: The chat picker's three wire ids, and the slate name each one means.

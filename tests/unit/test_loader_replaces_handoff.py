@@ -361,7 +361,7 @@ async def test_beside_an_mcp_server_the_specialist_stays(
         name="notion", enabled=True, agent_scope=("*",), transport="http-sse",
         url="https://notion.example/mcp")] if servers == "one" else []
 
-    async def list_servers(_org: str) -> list[Any]:
+    async def list_servers(_org: str, **_k: Any) -> list[Any]:
         if servers == "fault":
             raise RuntimeError("registry down")
         return rows
@@ -402,7 +402,7 @@ async def test_the_mcp_lookahead_reads_the_rule_of_the_injection(
     base = {"name": "notion", "enabled": True, "agent_scope": ("*",),
             "transport": "http-sse", "url": "https://notion.example/mcp"}
 
-    async def list_servers(_org: str) -> list[Any]:
+    async def list_servers(_org: str, **_k: Any) -> list[Any]:
         return [types.SimpleNamespace(**{**base, **row})]
 
     monkeypatch.setattr(mcp_registry, "enabled_meta", list_servers)
@@ -431,7 +431,7 @@ async def test_the_mcp_lookahead_is_false_where_the_injection_adds_no_server(
 
     monkeypatch.setattr(_maf_mcp, "maf_mcp_org_allowed", lambda _org: org_on)
 
-    async def boom(_org: str) -> list[Any]:
+    async def boom(_org: str, **_k: Any) -> list[Any]:
         raise AssertionError("the registry must not be read")
 
     monkeypatch.setattr(mcp_registry, "enabled_meta", boom)

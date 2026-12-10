@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "./api";
+import { GRANT_REFUSED, GRANT_CHANGED_CODE } from "./connections";
 
 function stub(status: number, body: unknown) {
   const fn = vi.fn(async () => new Response(JSON.stringify(body), { status }));
@@ -20,9 +21,13 @@ describe("getConnections", () => {
     stub(404, { detail: "Not Found" });
     expect(await api.getConnections()).toBeNull();
   });
-  it("throws on a 403 with the server's words", async () => {
+  it("throws on a 403 of a permission check with plain words (task 5189)", async () => {
     stub(403, { detail: "Forbidden" });
-    await expect(api.getConnections()).rejects.toMatchObject({ status: 403, message: "Forbidden" });
+    await expect(api.getConnections()).rejects.toMatchObject({
+      status: 403,
+      code: GRANT_CHANGED_CODE,
+      message: GRANT_REFUSED,
+    });
   });
 });
 
@@ -78,5 +83,22 @@ describe("cancelBooksBeacon", () => {
   it("never throws when the browser has no beacon", () => {
     vi.stubGlobal("navigator", {});
     expect(() => api.cancelBooksBeacon("abcdefghijklmnop1234")).not.toThrow();
+  });
+});
+
+describe("getIntegrationAccessState (LNK-4)", () => {
+  it("reads 200, 404 and 403 as on, off and no_manage", async () => {
+    stub(200, { services: [] });
+    expect(await api.getIntegrationAccessState()).toBe("on");
+    stub(404, { detail: "Not Found" });
+    expect(await api.getIntegrationAccessState()).toBe("off");
+    stub(403, { detail: "Forbidden" });
+    expect(await api.getIntegrationAccessState()).toBe("no_manage");
+  });
+  it("throws on a 5xx, so a failed read never becomes off", async () => {
+    stub(500, { detail: "boom" });
+    await expect(api.getIntegrationAccessState()).rejects.toMatchObject({ status: 500 });
+    stub(502, {});
+    await expect(api.getIntegrationAccessState()).rejects.toMatchObject({ status: 502 });
   });
 });

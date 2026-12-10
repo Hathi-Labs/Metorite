@@ -151,7 +151,7 @@ class TestTheTableUnderForceRls:
                 "WHERE oid = 'email_signature_settings'::regclass")).one()
             policies = c.execute(text(
                 "SELECT policyname FROM pg_policies "
-                "WHERE tablename = 'email_signature_settings'")).scalars().all()
+                "WHERE policyname <> 'r8_owner_parity' AND tablename = 'email_signature_settings'")).scalars().all()
         assert tuple(row) == (True, True)
         assert policies == ["email_signature_settings_tenant_isolation"]
 

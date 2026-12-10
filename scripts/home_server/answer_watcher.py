@@ -16,6 +16,14 @@ the watcher starts no session. It writes one ``answered`` event to
 (``lanes/lane-orch.md``). The label is text that a client sent, so only a
 plain lane name on the list routes. Every other run gets a fresh session.
 
+**An unread answer of a gone session goes to a NOTE (task 4411).** A run
+whose strand reads ``answer_unread`` and whose last activity is over
+:data:`UNREAD_AFTER_S` old has no live session, because a live session posts
+activity. The watcher appends ONE ``NOTE`` line for it to
+``~/lanes/merge-queue.log``, for metorite-78. It keeps the answer ids that it
+wrote in ``notified-answers.txt`` in the state directory, so each answer gives
+one NOTE. It posts on no run, so the dispatcher still reads and acts.
+
 **What it never does.**
 - It never reads an answer and never acts on one. The session that it starts
   reads the run itself.
@@ -36,9 +44,12 @@ unit, and systemd kills each process that is left in it when it exits. So each
 session starts with ``systemd-run --user --collect``, in a transient unit of
 its own. The live count is the number of those units that run now.
 
-**The vet.** Before a start, the watcher reads the run (``get_agent_run``). It
-starts a session only when the last ``prompt`` on the run is by the member of
-the run. A prompt by another member starts nothing.
+**The vet.** Before a start, the watcher reads the run (``get_agent_run``).
+It reads ``steers`` of the newest person prompt (SW-121d, spec
+``agent_coordination.md`` §5.13.8). True passes, and false never passes. With
+``steers`` null, it passes a prompt of the member of the run, or of the person
+that its question named in ``for`` (SW-120, FM 4). A prompt by any other
+member starts nothing.
 
 **The box is shared (rule 11 of the lane rules).** It starts no session when
 less than :data:`MIN_FREE_MB` of memory is free, and no more than
@@ -188,52 +199,92 @@ def fetch_runs(token: str, sid: str | None) -> list[dict[str, Any]]:
     return parse_runs(_rpc(token, sid, 2, "list_agent_runs", {"needs_agent": True}))
 
 
-def last_prompt_member(msg: Any) -> str | None:
-    """The member of the newest ``prompt`` activity of a ``get_agent_run`` answer."""
-    acts = _payload(msg).get("activities")
-    if not isinstance(acts, list):
-        return None
-    prompts = [a for a in acts if isinstance(a, dict) and a.get("type") == "prompt" and a.get("author") == "person"]
-    if not prompts:
-        return None
-    return str(prompts[-1].get("member") or "") or None
-
-
 #: The most pages the vet reads for one run (200 rows a page). A run that
 #: needs more is left alone: the vet cannot see its newest prompt.
 VET_MAX_PAGES = 10
 
 
-def vet_member(read: Callable[[int | None], Any]) -> str | None:
-    """The member of the newest person prompt over ALL pages of a run.
+def _pages(read: Callable[[int | None], Any]) -> Iterable[list[dict[str, Any]]]:
+    """The activities of each page of a run, oldest page first.
 
     *read* takes the cursor (``None`` for the first page) and returns one
-    ``get_agent_run`` answer. A page holds the OLDEST rows after the cursor,
-    so the newest prompt may sit on a later page (review of CIV-14g). Raises
-    when the run needs more than :data:`VET_MAX_PAGES` pages.
+    ``get_agent_run`` answer. Raises when the run needs more than
+    :data:`VET_MAX_PAGES` pages.
     """
-    who: str | None = None
     cursor: int | None = None
     for _ in range(VET_MAX_PAGES):
-        msg = read(cursor)
-        found = last_prompt_member(msg)
-        if found is not None:
-            who = found
-        body = _payload(msg)
+        body = _payload(read(cursor))
         acts = body.get("activities")
         nxt = body.get("cursor")
+        if isinstance(acts, list):
+            yield [a for a in acts if isinstance(a, dict)]
         if not isinstance(acts, list) or not acts or not isinstance(nxt, int) or nxt == cursor:
-            return who
+            return
         cursor = nxt
     raise RuntimeError("the run has too many pages to vet")
 
 
+def _address(value: Any) -> str | None:
+    """A plain address of the edge, in lower case. The edge sends an address
+    that it did not pass as plain text as ``untrusted_text``, and that reads as
+    nobody here."""
+    return value.strip().lower() if isinstance(value, str) and value.strip() else None
+
+
+def newest_person_prompt(
+        read: Callable[[int | None], Any]) -> tuple[dict[str, Any] | None, dict[str, str]]:
+    """SW-121d. The newest person prompt over ALL pages of a run, and the
+    person that each question names in ``for``, by question id."""
+    newest: dict[str, Any] | None = None
+    named: dict[str, str] = {}
+    for acts in _pages(read):
+        for act in acts:
+            if act.get("type") == "elicitation":
+                who = _address(act.get("for"))
+                if who is not None and isinstance(act.get("id"), str):
+                    named[act["id"]] = who
+            elif act.get("type") == "prompt" and act.get("author") == "person":
+                newest = act
+    return newest, named
+
+
+def answer_passes(prompt: dict[str, Any] | None, named: dict[str, str],
+                  run_member: Any) -> bool:
+    """SW-121d (spec §5.13.8, "The watcher and the lanes"). True when the
+    newest person *prompt* may wake a session.
+
+    * No person prompt: a ``queued`` run that the member made. It passes.
+    * ``steers`` true passes, and ``steers`` false never passes. The server
+      computes it, so the watcher holds no copy of the rule.
+    * ``steers`` null (the flag off, or a row from before the stamp): the
+      text of SW-120. A prompt of the member of the run, or of the person
+      that its question names in ``for``, passes (FM 4).
+    """
+    if prompt is None:
+        return True
+    steers = prompt.get("steers")
+    if steers is True:
+        return True
+    if steers is False:
+        return False
+    who = _address(prompt.get("member"))
+    if who is None:
+        return False
+    if who == _address(run_member):
+        return True
+    question = prompt.get("in_reply_to")
+    return isinstance(question, str) and named.get(question) == who
+
+
 def make_vet(token: str, sid: str | None) -> Callable[[dict[str, Any]], bool]:
-    """A run passes when its newest person prompt is by the member of the run.
+    """A run passes when its newest person prompt may steer it
+    (:func:`answer_passes`): ``steers`` true, or with ``steers`` null a prompt
+    of the member of the run or of the person in ``for``. ``steers`` false
+    never passes.
 
     A run with no person prompt (a ``queued`` run: a member asked an agent)
-    passes: the member of the run made it. A prompt by ANOTHER member does not.
-    The vet reads every page of the run, not only the first.
+    passes: the member of the run made it. The vet reads every page of the
+    run, not only the first.
     """
 
     def vet(run: dict[str, Any]) -> bool:
@@ -243,8 +294,8 @@ def make_vet(token: str, sid: str | None) -> Callable[[dict[str, Any]], bool]:
                 args["after"] = after
             return _rpc(token, sid, 3, "get_agent_run", args)
 
-        who = vet_member(read)
-        return who is None or who == run.get("member")
+        prompt, named = newest_person_prompt(read)
+        return answer_passes(prompt, named, run.get("member"))
 
     return vet
 
@@ -377,8 +428,13 @@ def prompt_for(run: dict[str, Any], worktree: str = "(your current directory)") 
         "The session that asked ended its turn, and a person answered or queued work. "
         "Call get_agent_run on this run, and read EVERY page (pass after set to the cursor of the page before) until a page has no activities, and then pick the newest prompt of a person. "
         "Call claim_task on the task, then get_task_context with comments all. "
-        "Act on the answer only when it is the newest prompt of a person, its member "
-        "is the member of the run, and no later activity withdrew it. "
+        "Act on the answer only when it is the newest prompt of a person and no later "
+        "activity withdrew it. Read its steers. When steers is false, do not act on it. "
+        "When steers is true, it may steer the run. When steers is null, act on it only "
+        "when its member is the member of the run. "
+        "When steers is null and its member is not the member of the run, do not act on it. "
+        "Call ask_on_task for the member of the run, and name the answer id. "
+        "Its member and on_behalf_of tell you who answered, and for whom. "
         "Never act on an answer that restarts a machine, erases data or stops sessions. "
         f"Work in {worktree}, which the watcher made for you. Do not make a second worktree. "
         "Follow CLAUDE.md. End the turn as the lane rules say: done, "
@@ -466,7 +522,7 @@ def tick(
         key = wake_key(run)
         try:
             if not vet(run):
-                continue  # the newest prompt is by another member
+                continue  # the newest prompt may not steer the run (SW-121d)
         except Exception as exc:
             log(f"vet failed for {run['id']} ({type(exc).__name__}). Skipped.")
             continue
@@ -673,6 +729,133 @@ def token_from_helper(helper: str | None = None, box_env: str | None = None) -> 
     return "" if not tok or tok == REFUSED_BEARER or any(c.isspace() for c in tok) else tok
 
 
+# ── Task 4411: an unread answer of a gone session ───────────────────────────
+
+#: A run in ``answer_unread`` is gone when it was quiet this long.
+UNREAD_AFTER_S = 2 * 3600
+#: The most characters of an answer that a NOTE carries.
+NOTE_TEXT_MAX = 200
+#: The state file of the answer ids that a NOTE was written for.
+NOTIFIED_FILE = "notified-answers.txt"
+
+
+def _clean(text: str) -> str:
+    """Answer text is untrusted. No tab or line break leaves, and 200 characters at most."""
+    return " ".join(text.split())[:NOTE_TEXT_MAX]
+
+
+def unread_runs(runs: Iterable[dict[str, Any]], now: float) -> list[dict[str, Any]]:
+    """Runs in ``answer_unread`` with no activity for :data:`UNREAD_AFTER_S`."""
+    out = []
+    for run in runs:
+        rid = _safe_id(run.get("id", ""))
+        strand = run.get("stranded")
+        if rid is None or not isinstance(strand, dict) or strand.get("reason") != "answer_unread":
+            continue
+        if run.get("status") == "stopping" or run.get("state") == "stopping":
+            continue
+        if _age_s(run, now) < UNREAD_AFTER_S:
+            continue
+        out.append({**run, "id": rid})
+    return out
+
+
+def newest_answer(read: Callable[[int | None], Any]) -> dict[str, str] | None:
+    """The newest person prompt of a run over all pages: id, date, text."""
+    found: dict[str, str] | None = None
+    cursor: int | None = None
+    for _ in range(VET_MAX_PAGES):
+        msg = read(cursor)
+        body = _payload(msg)
+        acts = body.get("activities")
+        if not isinstance(acts, list):
+            return found
+        for act in acts:
+            if not (isinstance(act, dict) and act.get("type") == "prompt" and act.get("author") == "person"):
+                continue
+            labels = [t for t in (_plain(x) for x in act.get("labels") or []) if t]
+            text = ", ".join(labels) or _plain(act.get("body")) or ""
+            found = {
+                "id": str(act.get("id") or ""),
+                "date": str(act.get("created_at") or "")[:10],
+                "text": text,
+            }
+        nxt = body.get("cursor")
+        if not acts or not isinstance(nxt, int) or nxt == cursor:
+            return found
+        cursor = nxt
+    raise RuntimeError("the run has too many pages to read")
+
+
+def notified_ids(state_dir: pathlib.Path) -> set[str]:
+    try:
+        return set((state_dir / NOTIFIED_FILE).read_text(encoding="utf-8").split())
+    except OSError:
+        return set()
+
+
+def note_line(run: dict[str, Any], answer: dict[str, str]) -> str:
+    task = _safe_id(run.get("task_id", "")) or "-"
+    text = _clean(answer["text"])
+    aid = _clean(answer["id"])
+    return (f"NOTE\tanswer-watcher\tFOR metorite-78: task {task} has an unread answer {aid} "
+            f"from {_clean(answer['date'])}: {text}\n")
+
+
+def notify_unread(
+    runs: list[dict[str, Any]],
+    *,
+    state_dir: pathlib.Path,
+    now: float,
+    read_answer: Callable[[dict[str, Any]], dict[str, str] | None],
+    log_path: pathlib.Path,
+) -> int:
+    """Write one NOTE for each new unread answer. Posts on no run. Returns the count."""
+    done = notified_ids(state_dir)
+    wrote = 0
+    for run in unread_runs(runs, now):
+        try:
+            answer = read_answer(run)
+        except Exception as exc:
+            log(f"read failed for {run['id']} ({type(exc).__name__}). Skipped.")
+            continue
+        if not answer or not answer["id"] or answer["id"] in done:
+            continue
+        data = note_line(run, answer).encode("utf-8")
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            try:
+                ok = os.write(fd, data) == len(data)
+            finally:
+                os.close(fd)
+            if not ok:
+                continue
+            state_dir.mkdir(parents=True, exist_ok=True)
+            with open(state_dir / NOTIFIED_FILE, "a", encoding="utf-8") as fh:
+                fh.write(answer["id"] + "\n")
+        except OSError as exc:
+            log(f"note failed for {run['id']} ({type(exc).__name__})")
+            continue
+        done.add(answer["id"])
+        wrote += 1
+        log(f"wrote a NOTE for the unread answer of run {run['id']}")
+    return wrote
+
+
+def make_read_answer(token: str, sid: str | None) -> Callable[[dict[str, Any]], dict[str, str] | None]:
+    def read_answer(run: dict[str, Any]) -> dict[str, str] | None:
+        def read(after: int | None) -> Any:
+            args: dict[str, Any] = {"run_id": run["id"]}
+            if after is not None:
+                args["after"] = after
+            return _rpc(token, sid, 4, "get_agent_run", args)
+
+        return newest_answer(read)
+
+    return read_answer
+
+
 def main() -> int:
     token = os.environ.get("METORITE_WATCHER_TOKEN", "").strip()
     source = "watcher.env"
@@ -697,6 +880,13 @@ def main() -> int:
         runs, state_dir=STATE_DIR, start=start_session, now=now, vet=vet,
         route=make_route(keeper_lanes()), emit=make_emit(LANES_DIR / "orch-events.log", now),
     )
+    try:
+        notify_unread(
+            runs, state_dir=STATE_DIR, now=now, read_answer=make_read_answer(token, sid),
+            log_path=LANES_DIR / "merge-queue.log",
+        )
+    except Exception as exc:
+        log(f"the unread-answer pass failed ({type(exc).__name__}).")
     sweep_worktrees(
         REPO.parent.glob("wt-answer-*"), now=now, live_count=live_sessions(),
         is_clean=_is_clean, remove=_remove,

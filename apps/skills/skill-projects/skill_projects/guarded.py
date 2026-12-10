@@ -2721,6 +2721,12 @@ ANSWER_READ = "The agent already has your answer. Send a comment instead."
 #: SW-43b. The second step of a costly option on the run card (``agentRuns.ts``
 #: ``ARE_YOU_SURE``). A pin test holds the copy.
 ARE_YOU_SURE = "Are you sure?"
+#: SW-120. The tool text when the live answer is the answer of the person
+#: that the question named (``for``), not the member's.
+ANSWER_NOT_YOURS = (
+    "The answer on {name} came from the person that the question named, not from you."
+    " Only that person's answer stands."
+)
 #: The tool text when the new answer is the answer that already stands.
 ANSWER_SAME = "That is already your answer. Nothing was changed."
 #: The tool text when one call both takes the answer back and gives a new one.
@@ -2782,6 +2788,21 @@ def _option_list(options: list[dict[str, Any]]) -> str:
     return ", ".join(f"{data(o.get('label'))} (id {data(o.get('id'))})" for o in options)
 
 
+async def _answered_by_another(run: dict[str, Any], me: str) -> bool:
+    """SW-120. True when the live answer of *run* is a prompt of another
+    person: the person that the question named in ``for``. That answer is the
+    run's answer, and only its author's words stand, so the member's tool
+    says so and never says "the agent already has your answer"."""
+    rid = uuid_of(run.get("id"), "run_id")
+    aid = str((run.get("answer") or {}).get("id") or "").lower()
+    got = (await get(f"/projects/agent-runs/{rid}")) or {}
+    for act in got.get("activities") or []:
+        if isinstance(act, dict) and str(act.get("id")).lower() == aid:
+            by = str(act.get("actor") or "").strip().lower()
+            return bool(by) and by != me
+    return False
+
+
 async def _live_answer(task_id: str) -> _LiveAnswer | str:
     """The member's live answer on *task_id*, or the one sentence that says
     why no change can go. Every call here is a read, and a read of a member
@@ -2809,6 +2830,8 @@ async def _live_answer(task_id: str) -> _LiveAnswer | str:
         )
     run = next((r for r in mine if r["answer"].get("changeable") is True), None)
     if run is None:
+        if await _answered_by_another(mine[0], me):
+            return f"{REFUSED} {ANSWER_NOT_YOURS.format(name=name)} Nothing was changed."
         return f"{REFUSED} {ANSWER_READ} Nothing was changed."
     rid = uuid_of(run.get("id"), "run_id")
     aid = uuid_of(run["answer"].get("id"), "answer_id")
@@ -3015,6 +3038,166 @@ async def change_agent_answer(
         return _change_refusal(exc)
     tid = uuid_of(live.task_id, "task_id")
     return f"{card.receipt}\n  link: /projects?task={tid}\n  full_id: {tid}"
+
+
+# ── A person accepts agent work (SW-18c, agent_coordination.md SW-18c) ──────
+#
+# The route of SW-18a and SW-18b decides: `POST /projects/tasks/{id}/agent-review`.
+# The tool reads the wait from the task (`agent_review`, G1), refuses before
+# the card where the read says no, shows ONE card, and quotes the route after
+# it. No run input: the route picks the run. No key: the conditional clear of
+# the route lets one decision through, and a second gets 409 `not_waiting`.
+
+#: The two decisions of the route (``agent_review.AgentReviewIn``).
+REVIEW_APPROVE = "approve"
+REVIEW_REQUEST_CHANGES = "request_changes"
+#: The longest comment, after the trim (``agent_review.MAX_CHANGES_COMMENT``).
+#: A pin test holds the copy.
+REVIEW_COMMENT_MAX = 4_000
+#: The tool text while ``agent_review_enabled`` is off. The route then answers
+#: 404 "Not Found", and the task read has no ``agent_review`` key.
+REVIEW_OFF = "Agent review is not on in this organization. Nothing was changed."
+#: The words of the 403 of the route (``authority.AGENT_REVIEW_REFUSED``). A
+#: pin test holds the copy.
+REVIEW_REFUSED = "Only the reviewer of this task or the project lead can approve the agent's work."
+#: The run statuses that an approve closes while the agent still works (G5).
+_REVIEW_LIVE_RUN = frozenset({"in_progress", "awaiting"})
+#: One sentence for each plain 409 code of the route. A 409 of SW-18b carries
+#: its own ``message``, and the tool quotes it.
+_REVIEW_CODES = {
+    "not_waiting": (
+        "The task no longer waits for review. A person decided it, or moved it."
+    ),
+    "no_done_status": (
+        "The statuses of this task have no done status. Ask a project lead to add one."
+    ),
+}
+
+
+def _review_refusal(exc: GatewayRefusal) -> str:
+    """One plain sentence for each refusal of the review route, after the
+    card. A 5xx is raised again for the shared wrapper."""
+    status = getattr(exc, "status", None)
+    said = str(getattr(exc, "detail", "") or "").strip()
+    if status == 404 and said.lower() == "not found":
+        return REVIEW_OFF
+    if status == 404:
+        return f"{REFUSED} The server found no such task. Nothing was changed."
+    if status == 412:
+        return (f"{REFUSED} The task changed after the card. Read it again. "
+                "Nothing was changed.")
+    if status == 403:
+        why = data(said) if said else REVIEW_REFUSED
+        return f"{REFUSED} {why} Nothing was changed."
+    if status == 409:
+        why = _REVIEW_CODES.get(said) or (data(said) if said else "The server refused it.")
+        return f"{REFUSED} {why} Nothing was changed."
+    if status == 422:
+        return (f"{REFUSED} The server refused the decision or the comment. "
+                "Nothing was changed.")
+    raise exc
+
+
+def _review_args(decision: str, comment: str) -> tuple[str, str] | str:
+    """``(decision, comment)`` as the route takes them, or the refusal."""
+    chosen = str(decision or "").strip().lower().replace(" ", "_")
+    if chosen not in (REVIEW_APPROVE, REVIEW_REQUEST_CHANGES):
+        return "decision must be approve or request_changes. Nothing was changed."
+    words = str(comment or "").replace("\x00", "").strip()
+    if chosen == REVIEW_APPROVE and words:
+        return ("An approve takes no comment. To send the work back with a comment, "
+                "use request_changes. Nothing was changed.")
+    if chosen == REVIEW_REQUEST_CHANGES and not words:
+        return ("A request for changes needs a comment that tells the agent what to "
+                "change. Nothing was changed.")
+    if len(words) > REVIEW_COMMENT_MAX:
+        return (f"The comment holds at most {REVIEW_COMMENT_MAX} characters. "
+                "Nothing was changed.")
+    return chosen, words
+
+
+async def _live_review_run(task_id: str) -> bool:
+    """True when the open run of the task still works (G5). A 404 of the read
+    means that agent runs are off, so no run line shows."""
+    tid = uuid_of(task_id, "task_id")
+    try:
+        page = (await get(f"/projects/tasks/{tid}/agent-runs")) or {}
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) == 404:
+            return False
+        raise
+    return any(
+        isinstance(r, dict) and str(r.get("status") or "") in _REVIEW_LIVE_RUN
+        for r in page.get("rows") or []
+    )
+
+
+@_annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
+async def approve_agent_work(task_id: str, decision: str, comment: str = "") -> str:
+    """Decide the agent work that waits for review on ONE task: approve it, or
+    send it back with request_changes. decision is approve or
+    request_changes. comment is required for request_changes: it tells the
+    agent what to change. An approve takes no comment. Only the reviewer of
+    the task or a project lead decides. A run that no person watches cannot
+    decide, and the tool refuses it before any read. The card shows the task,
+    the decision and the comment. An approve closes the agent run, so the
+    card says "Are you sure?" while that run still works."""
+    if no_person_present():
+        return f"{REFUSED} {NO_PERSON_TEXT} Nothing was changed."
+    if _many(task_id):
+        return f"approve_agent_work {ONE_ACT.replace('id', 'task_id')}"
+    args = _review_args(decision, comment)
+    if isinstance(args, str):
+        return args
+    chosen, words = args
+    tid, task = await _task(task_id)
+    name = _ref(task)
+    wait = task.get("agent_review")
+    if not isinstance(wait, dict):
+        return (f"{name} does not wait for a person to review agent work, or agent "
+                "review is not on. Nothing was changed.")
+    if wait.get("can_decide") is not True:
+        return f"{REFUSED} {REVIEW_REFUSED} Nothing was changed."
+    live = chosen == REVIEW_APPROVE and await _live_review_run(tid)
+    rows: dict[str, Any] = {"task": name}
+    if chosen == REVIEW_APPROVE:
+        rows["decision"] = "approve"
+        impact = ("1 task moves to done, and the open agent run of the task closes. "
+                  "The chat cannot undo it")
+        title = "Approve the agent's work?"
+        if live:
+            rows["note"] = (f"{ARE_YOU_SURE} The agent run of this task still works. "
+                            "Approve closes it.")
+            title = f"{ARE_YOU_SURE} {title}"
+    else:
+        rows["decision"] = "request changes"
+        rows["comment"] = data(words)
+        impact = ("1 task goes back to a work status, and the agent reads the comment "
+                  "on its run")
+        title = "Send the work back to the agent?"
+    if wait.get("reviewer"):
+        rows["reviewer"] = data(wait.get("reviewer"))
+    if not await _confirm(title=title, detail=f"{name} · {rows['decision']}",
+                          context=_guard_card(impact, rows)):
+        return _not_confirmed()
+    body: dict[str, Any] = {"decision": chosen}
+    if chosen == REVIEW_REQUEST_CHANGES:
+        body["comment"] = words
+    version = str(task.get("updated_at") or "").strip()
+    try:
+        got = (await post(f"/projects/tasks/{tid}/agent-review", body,
+                          headers={"If-Match": version} if version else None)) or {}
+    except GatewayRefusal as exc:
+        return _review_refusal(exc)
+    if chosen == REVIEW_APPROVE:
+        said = f"Approved the agent's work on {name}. The task is done."
+    elif got.get("woken"):
+        said = (f"Sent the work on {name} back to the agent. The agent reads your "
+                "comment on its run.")
+    else:
+        said = (f"Sent the work on {name} back to a work status. No agent run woke, so "
+                "your comment is on the task.")
+    return f"{said}\n  link: /projects?task={tid}\n  full_id: {tid}"
 
 
 # ── One person asks one person (WS-AP AP-10a, waiting_on_me.md §7.2) ─────────
@@ -3486,6 +3669,7 @@ __all__ = [  # noqa: RUF022 — grouped by what they act on
     "delete_project_update",
     "answer_decision",
     "change_agent_answer",
+    "approve_agent_work",
     "ask_person",
     "withdraw_ask",
     "add_report_recipient",

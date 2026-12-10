@@ -1,0 +1,192 @@
+// ── The lead capture forms contract (CRM-M10, tasks 4934 and 4942) ─────────
+//
+// The shapes of the member routes under `/crm/forms`, as the spec states them
+// (`project-docs/specs/crm_conversational.md`, CRM-M10, "Routes"). The server
+// shapes win. A change of the spec changes this file, and the compiler then
+// lists each use.
+//
+// A form stands alone (no campaign). Its target is a Lead (default) or a Deal.
+// The token of a live form is PUBLIC, not a secret.
+
+import type { CrmOwner } from "../filterBar";
+import type { DealPipeline } from "../types";
+
+/** What a visitor types into one input. */
+export type FormFieldType = "text" | "email" | "phone" | "textarea" | "select" | "checkbox" | "number" | "date";
+
+/** Where the answer of a field goes: a field of a registered target. */
+export type FieldMapping = {
+  target_id: string;
+  /** A lead column or `custom.<key>`. For a deal: `contact.email`, `deal.custom.<key>`. */
+  field_key: string;
+};
+
+export type FormField = {
+  /** A stable key inside the form (`studio_fields` name rule), never shown. */
+  key: string;
+  label: string;
+  type: FormFieldType;
+  required: boolean;
+  placeholder?: string | null;
+  /** For `select`: the choices, in order. */
+  options?: string[] | null;
+  /** Null: the answer stays on the submission and goes to no CRM field. */
+  maps_to: FieldMapping | null;
+};
+
+export type OwnerRule =
+  | { kind: "member"; email: string }
+  | { kind: "round_robin"; emails: string[] };
+
+export type ThankYou =
+  | { kind: "message"; text: string }
+  | { kind: "redirect"; url: string };
+
+export type FormStatus = "draft" | "live" | "paused" | "closed";
+
+/** The keys a member sends. */
+export type FormIn = {
+  name: string;
+  /** A registered `target_id`: `lead` or `deal`. */
+  target: string;
+  lead_pipeline_id: string | null;
+  deal_pipeline_id: string | null;
+  deal_stage_id: string | null;
+  fields: FormField[];
+  owner_rule: OwnerRule;
+  /** https origins with no path and no wildcard. Empty: any site. */
+  allowed_origins: string[];
+  thank_you: ThankYou;
+  show_marketing_box: boolean;
+  source_tags: string[];
+  daily_cap: number;
+  privacy_contact: string | null;
+  campaign_id: string | null;
+  closes_at: string | null;
+};
+
+/** The consent texts of a form, for members only (`form_consent.wording_out`). */
+export type ConsentWording = {
+  version: string;
+  /** "Not read by a lawyer". A visitor never sees it. */
+  note: string;
+  /** Null while the saved form has no privacy contact. */
+  notice: string | null;
+  box: string;
+};
+
+export type Form = FormIn & {
+  consent_wording?: ConsentWording | null;
+  id: string;
+  status: FormStatus;
+  version: number;
+  /** Only on a live form. */
+  token?: string | null;
+  submissions_total: number;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+};
+
+/** One row of the list. */
+export type FormSummary = {
+  id: string;
+  name: string;
+  target: string;
+  status: FormStatus;
+  submissions_7d: number;
+  updated_at: string;
+};
+
+export type FormPage = { items: FormSummary[]; next_cursor: string | null };
+
+/** One field of a target that a form field may map to. */
+export type TargetField = {
+  field_key: string;
+  label: string;
+  types: FormFieldType[];
+  required: boolean;
+};
+
+/** One registered target, from `GET /crm/forms/targets`. */
+export type FormTargetDef = { target_id: string; label: string; fields: TargetField[] };
+
+/** The answer of `GET /crm/forms/{id}/embed` (S6). The server builds each code. */
+export type FormEmbed = {
+  hosted_url: string;
+  script_snippet: string;
+  iframe_snippet: string;
+  links: { tag: string | null; url: string }[];
+  qr: { tag: string | null; svg_url: string }[];
+};
+
+/** One stored answer of a form, from `GET /crm/forms/{id}/submissions?detail=1`. */
+export type Submission = {
+  id: string;
+  created_at: string;
+  /** `created`, `linked`, `duplicate`, `retrying`, `failed` or `needs_fix`. A new word may come. */
+  outcome: string;
+  tag: string | null;
+  utm: Record<string, unknown> | null;
+  /** The lead, deal or contact that the answer made or matched. */
+  record: { kind: string; id: string } | null;
+  /** Outside data. Draw it as text only. */
+  page_url?: string | null;
+  /** The answers by field key. Outside data. Draw it as text only. */
+  answers?: Record<string, unknown>;
+};
+
+/** The count of the whole form, never of one page. */
+export type SubmissionCounts = { total: number; by_tag: { tag: string | null; count: number }[] };
+
+export type SubmissionPage = { items: Submission[]; next_cursor: string | null; counts?: SubmissionCounts };
+
+/** The body of `POST /crm/forms/{id}/test`. */
+export type FormTestBody = { fields: Record<string, unknown>; marketing?: true };
+
+/** The answer of `POST /crm/forms/{id}/test` (`routes/crm/form_test.py`). Nothing was saved. */
+export type FormTestResult = {
+  outcome: string;
+  record_kind: string | null;
+  /** Set for a new lead or deal. */
+  record: { values: Record<string, unknown>; owner_email: string | null } | null;
+  /** An email, `match_owner`, or null. */
+  task_to: string | null;
+  consent: unknown[];
+  mail: unknown;
+  mail_on: boolean;
+  /** `open`, `draft`, `paused`, `full_today` or `door_off`. */
+  door: string;
+};
+
+export type FormsLists = {
+  pipelines: DealPipeline[];
+  /** The lead pipelines of the org. Absent in an older fixture. */
+  leadPipelines?: DealPipeline[];
+  owners: CrmOwner[];
+  targets: FormTargetDef[];
+};
+
+/** The API the UI uses. The gateway client implements it. */
+export interface FormsApi {
+  list(cursor?: string | null): Promise<FormPage>;
+  get(id: string): Promise<Form>;
+  create(input: FormIn): Promise<Form>;
+  update(id: string, input: FormIn, version: number): Promise<Form>;
+  publish(id: string): Promise<Form>;
+  pause(id: string): Promise<Form>;
+  close(id: string): Promise<Form>;
+  rotateToken(id: string): Promise<{ token: string }>;
+  remove(id: string): Promise<void>;
+  embed(id: string): Promise<FormEmbed>;
+  /** One page of the answers, newest first, with the counts of the whole form. */
+  submissions(id: string, cursor?: string | null): Promise<SubmissionPage>;
+  /** Run the write of a real answer and keep nothing. A CRM admin only. */
+  test(id: string, body: FormTestBody): Promise<FormTestResult>;
+  /** The BFF address of the QR image of one source tag. */
+  qrUrl(id: string, tag: string | null): string;
+  lists(): Promise<FormsLists>;
+}
+
+/** The messages between the hosted page and the embed script. Both sides check `event.origin`. */
+export type EmbedMessage = { type: "form:resize"; token: string; height: number } | { type: "form:done"; token: string; height: number };

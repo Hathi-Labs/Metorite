@@ -1,10 +1,344 @@
 """Shared fixtures for the tests/ tree (CI runs `pytest tests/unit/`)."""
 from __future__ import annotations
 
+import functools
 import os
+import re
+import secrets
 import signal
+import time
+import uuid
 
 import pytest
+
+# ── CIV-4e-2 (task 4499): a test id never holds a random value ──────────────
+#
+# Under pytest-xdist each worker collects the tree, and every worker must find
+# the same test ids. An id made from a uuid4() at import differs in each
+# worker, and the shard stops with "Different tests were collected between
+# gw1 and gw0" (PR 3176, 2026-11-30). A serial run cannot see that.
+#
+# So the run records the values that uuid.uuid1, uuid.uuid4,
+# secrets.token_hex and secrets.token_urlsafe return from the import of this
+# file to the end of the collection. After the collection, it fails when a
+# test id holds such a value.
+#
+# * A hex value matches as a whole or as a prefix of 8 or more characters
+#   (`uuid4().hex[:8]`), without case and without dashes. The match is exact
+#   on a run of hex text in the id, never on any 8 characters. Ids hold many
+#   fixed hashes, and a loose match would fail a good run by chance.
+# * A token_urlsafe value matches on any 8 characters of it, with case.
+# * A match that is literal text in the test file is a fixed value, not a
+#   random one, and passes.
+#
+# The check runs in a serial run too, so a local run and the PC lane (`-n 0`)
+# catch the id before pr-check does. Repair: give the parameter fixed values,
+# or an `ids=` list that holds no random text. The wrappers stay for the whole
+# process, because `from uuid import uuid4` keeps the function it found.
+# After the collection they only pass the value on.
+#
+# ADVISORY (R7), not fenced: an id made from `random`, `os.urandom`, the
+# clock or a set order. The workers see a different value, and this check
+# does not. pr-check puts PYTHONHASHSEED=0 on its pytest command, so a set
+# or dict of strings has the same order in each worker. A value from `random` or the
+# clock still fails the run with "Different tests were collected".
+# Fence: tests/unit/test_collection_ids_are_stable.py.
+
+#: The shortest prefix of a hex value that counts as a match.
+RANDOM_ID_MIN = 8
+#: Each recorded hex value and each prefix of it, lower case, with no dashes.
+_random_hex: set[str] = set()
+#: Each 8-character window of each token_urlsafe value, as made.
+_random_text_windows: set[str] = set()
+#: On from the import of this file. pytest_collection turns it off at its end.
+_recording_random = True
+_HEX_RUN = re.compile(r"[0-9a-f]+(?:-[0-9a-f]+)*")
+
+
+def _record_hex(text: str) -> None:
+    if _recording_random:
+        value = text.lower().replace("-", "")
+        _random_hex.update(value[:k] for k in range(RANDOM_ID_MIN, len(value) + 1))
+
+
+def _record_text(text: str) -> None:
+    if _recording_random:
+        _random_text_windows.update(
+            text[i:i + RANDOM_ID_MIN] for i in range(len(text) - RANDOM_ID_MIN + 1))
+
+
+def _recorded(fn, record, as_text):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        value = fn(*args, **kwargs)
+        record(as_text(value))
+        return value
+
+    wrapper._acb_records_random = True  # type: ignore[attr-defined]
+    return wrapper
+
+
+if not getattr(uuid.uuid4, "_acb_records_random", False):
+    uuid.uuid4 = _recorded(uuid.uuid4, _record_hex, lambda u: u.hex)
+    uuid.uuid1 = _recorded(uuid.uuid1, _record_hex, lambda u: u.hex)
+    secrets.token_hex = _recorded(secrets.token_hex, _record_hex, str)
+    secrets.token_urlsafe = _recorded(secrets.token_urlsafe, _record_text, str)
+
+
+def random_text_in_id(nodeid: str, hex_values=None, text_windows=None) -> str | None:
+    """The recorded random text that the parameters of *nodeid* hold, or None.
+
+    A hex match is a span of whole dash-separated parts of a hex run, so the
+    five parts of a uuid match after "-find" joins the run.
+    """
+    hex_values = _random_hex if hex_values is None else hex_values
+    text_windows = _random_text_windows if text_windows is None else text_windows
+    at = nodeid.find("[")
+    if at < 0:
+        return None
+    params = nodeid[at:]
+    for run in _HEX_RUN.findall(params.lower()):
+        parts = run.split("-")
+        for i in range(len(parts)):
+            span = ""
+            for part in parts[i:]:
+                span += part
+                if len(span) > 64:
+                    break
+                if len(span) >= RANDOM_ID_MIN and span in hex_values:
+                    return span
+    if text_windows:
+        for i in range(len(params) - RANDOM_ID_MIN + 1):
+            if params[i:i + RANDOM_ID_MIN] in text_windows:
+                return params[i:i + RANDOM_ID_MIN]
+    return None
+
+
+def _literal_in_source(path, text: str, cache: dict) -> bool:
+    """True when *text* is written in the file at *path*: a fixed value."""
+    if path not in cache:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                source = fh.read()
+        except OSError:
+            source = ""
+        cache[path] = (source, source.lower().replace("-", ""))
+    raw, flat = cache[path]
+    return text in raw or text in flat
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_collection(session):
+    """Record the random values that the collection makes."""
+    global _recording_random
+    _recording_random = True
+    try:
+        return (yield)
+    finally:
+        _recording_random = False
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_collection_modifyitems(session, config, items):
+    """Fail the collection on a test id that holds a random value.
+
+    A wrapper, so it sees every item before pytest-split deselects any.
+    """
+    cache: dict = {}
+    random_ids = []
+    for item in items:
+        text = random_text_in_id(item.nodeid)
+        if text and not _literal_in_source(item.path, text, cache):
+            random_ids.append(item.nodeid)
+    if random_ids:
+        shown = "\n  ".join(random_ids)
+        message = (
+            f"{len(random_ids)} test id(s) hold a random value (uuid1, uuid4, "
+            "token_hex or token_urlsafe, made at collection). pytest-xdist "
+            "workers would collect different ids. Give each parameter fixed "
+            f"values or a fixed `ids=` (CIV-4e-2):\n  {shown}"
+        )
+        if not os.environ.get("PYTEST_XDIST_WORKER"):
+            raise pytest.UsageError(message)
+        _fail_random_ids_in_a_worker(items, set(random_ids), message)
+    return (yield)
+
+
+def _fail_random_ids_in_a_worker(items, random_ids: set[str], message: str) -> None:
+    """Under pytest-xdist, give each random id a fixed name and make it fail.
+
+    A raise here does not reach the log in a worker. pytest still sends the
+    worker's ids to the controller (collection_finish runs in a finally), the
+    random ids differ, and "Different tests were collected" hid this message
+    (pr-check run 46686432616). So the worker names the n-th random id
+    ``[random-id-n]``, which is the same in each worker, and the test fails with
+    the message when it runs. ``pytest_runtest_makereport`` below makes the
+    failure win over a skip, a skipif, an xfail and a skip in a fixture.
+    """
+    n = 0
+    for item in items:
+        if item.nodeid not in random_ids:
+            continue
+        base = item.nodeid[:item.nodeid.index("[")]
+        item._nodeid = f"{base}[random-id-{n}]"
+        item._acb_random_id_message = message
+        n += 1
+
+        def _refuse(*_args, **_kwargs) -> None:
+            pytest.fail(message, pytrace=False)
+
+        item.runtest = _refuse
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_makereport(item, call):
+    """A renamed random id fails in setup or call, whatever its markers say.
+
+    The skipping plugin turns a skip, a skipif, an xfail (strict or not, or
+    run=False) and a ``pytest.skip()`` in a fixture into "skipped" around the
+    call, so a swap of ``runtest`` alone let such a test pass the shard. This
+    wrapper runs outside that plugin and turns each skipped outcome into a
+    failure. A setup that passed stays passed, so the call runs and fails.
+    """
+    report = yield
+    message = getattr(item, "_acb_random_id_message", None)
+    if message and report.when in ("setup", "call") and report.outcome == "skipped":
+        report.outcome = "failed"
+        report.longrepr = message
+        if hasattr(report, "wasxfail"):
+            del report.wasxfail
+    return report
+
+
+# ── CIV-4e-2 (task 4499): one database pair for each pytest-xdist worker ────
+#
+# pr-check runs each unit shard under pytest-xdist (`-n 4 --dist loadfile`).
+# The R8 suites build their schema in the databases of
+# TENANT_LADDER_DATABASE_URL and CUSTOMER_CONSOLE_DATABASE_URL, and the files
+# share those two databases one after the other. Four workers on ONE pair
+# would run four files at once on the same rows, and a session sweep of one
+# worker would delete the organizations of another.
+#
+# So each worker gets its own pair on the same server: the database name plus
+# `_<worker id>`, for example `acb_tenant_gw0`. `loadfile` keeps each file on
+# one worker, so a worker sees what a serial run of its own files sees. A
+# dedicated database of a suite takes its name from the worker database, so it
+# is private to the worker too.
+#
+# The rewrite runs at import, before the launch snapshots below and before any
+# test module reads a DSN. A run with no worker, or with no DSN, changes
+# nothing. A failed CREATE stops the worker: a worker that quietly kept the
+# shared pair would race the other workers.
+# Fence: tests/unit/test_xdist_worker_databases.py.
+
+#: The ids that pytest-xdist gives its workers. Anything else is refused,
+#: because the id becomes part of a database name.
+_XDIST_WORKER_ID = re.compile(r"^gw\d{1,3}$")
+#: The R8 variables that get a database for each worker.
+XDIST_DATABASE_VARS = ("TENANT_LADDER_DATABASE_URL", "CUSTOMER_CONSOLE_DATABASE_URL")
+#: Set to the worker id after the rewrite. A second import of this file, or a
+#: pytest that a test starts in a subprocess, then keeps the worker's pair and
+#: does not add a second suffix.
+XDIST_DONE = "_ACB_XDIST_WORKER_DATABASES"
+#: SQLSTATE 42P04 and 55006.
+_DUPLICATE_DATABASE = "42P04"
+_OBJECT_IN_USE = "55006"
+
+
+def worker_database_urls(environ) -> dict[str, str]:
+    """The DSN of each R8 variable for this pytest-xdist worker.
+
+    Empty outside a worker, after the rewrite, and for each variable that is
+    unset. The server, the user and the driver stay. Only the name changes.
+    """
+    worker = environ.get("PYTEST_XDIST_WORKER", "").strip()
+    if not worker or environ.get(XDIST_DONE, "") == worker:
+        return {}
+    if not _XDIST_WORKER_ID.match(worker):
+        raise RuntimeError(
+            f"PYTEST_XDIST_WORKER is {worker!r}, not a pytest-xdist id like 'gw0'. "
+            "The id names a database, so the R8 setup refuses it (CIV-4e-2)."
+        )
+    from sqlalchemy.engine import make_url
+
+    urls: dict[str, str] = {}
+    for var in XDIST_DATABASE_VARS:
+        dsn = environ.get(var, "").strip()
+        if not dsn:
+            continue
+        url = make_url(dsn)
+        if not url.database or '"' in url.database:
+            raise RuntimeError(f"{var} names no usable database (CIV-4e-2)")
+        urls[var] = url.set(database=f"{url.database}_{worker}").render_as_string(
+            hide_password=False
+        )
+    return urls
+
+
+def create_worker_database(base_dsn: str, dsn: str, *, tries: int = 5) -> None:
+    """CREATE the database of *dsn* on the server of *base_dsn*, if it is missing.
+
+    It connects to the base database, which exists. A database that is already
+    there stays, as the base database stays between two local runs. Another
+    run that creates the same name first is not an error. "template1 is in
+    use" (55006) gets another try after one second.
+    """
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.exc import DBAPIError
+    from sqlalchemy.pool import NullPool
+
+    base = make_url(base_dsn)
+    if base.drivername == "postgresql+asyncpg":
+        base = base.set(drivername="postgresql+psycopg")
+    name = make_url(dsn).database
+    eng = create_engine(base, isolation_level="AUTOCOMMIT", poolclass=NullPool)
+    try:
+        with eng.connect() as c:
+            for attempt in range(tries):
+                if c.execute(
+                    text("SELECT 1 FROM pg_database WHERE datname = :d"), {"d": name}
+                ).first():
+                    return
+                try:
+                    c.execute(text(f'CREATE DATABASE "{name}"'))
+                    return
+                except DBAPIError as exc:
+                    # psycopg 3 names it sqlstate, and psycopg2 pgcode.
+                    state = (getattr(exc.orig, "sqlstate", None)
+                             or getattr(exc.orig, "pgcode", None))
+                    if state == _DUPLICATE_DATABASE:
+                        return
+                    if state != _OBJECT_IN_USE or attempt == tries - 1:
+                        raise
+                time.sleep(1)
+    finally:
+        eng.dispose()
+
+
+def point_the_worker_at_its_own_databases(environ=os.environ, create=create_worker_database):
+    """Give this pytest-xdist worker its own R8 databases. Return the new DSNs.
+
+    Every CREATE runs before the first variable changes, so a failure leaves
+    the environment as it was.
+    """
+    urls = worker_database_urls(environ)
+    for var, dsn in urls.items():
+        create(environ[var], dsn)
+    for var, dsn in urls.items():
+        environ[var] = dsn
+    if "TENANT_LADDER_DATABASE_URL" in urls:
+        # The controller took this snapshot of the SHARED database before it
+        # started the worker, and the worker inherits it. The setdefault below
+        # would keep it, so the worker sets its own.
+        environ["_ACB_TENANT_LADDER_URL_AT_LAUNCH"] = urls["TENANT_LADDER_DATABASE_URL"]
+    worker = environ.get("PYTEST_XDIST_WORKER", "").strip()
+    if worker:
+        environ[XDIST_DONE] = worker
+    return urls
+
+
+point_the_worker_at_its_own_databases()
 
 # Snapshot DATABASE_URL before any test module imports. `import litellm`
 # (reached through acb_llm by several test modules) calls load_dotenv() at
@@ -393,6 +727,47 @@ def _restore_the_database_url():
         os.environ["DATABASE_URL"] = before
 
 
+# ── The tier rule of R8 scale and timing cases (task 5372) ───────────────────
+#
+# The owner's rule (answer 31e0f78e, 2026-12-06): a scale or timing case of an
+# R8 file carries ``@pytest.mark.r8_scale``. It SKIPS when the R8 database has
+# under ``R8_SCALE_MIN_VCPU`` vCPU, and it runs everywhere else.
+#
+# ``scripts/aroh/sql_test.sh r8`` exports ``R8_DB_VCPU`` and ``R8_DB_TIER`` for
+# the Cloud SQL test tier. CI and the local slots set neither, so they run each
+# case in full. ``cmd_summary`` counts these skips apart. Measured on
+# db-custom-1-3840: the 20 000-row seed of test_email_fts_column_r8 takes 88 s,
+# and its filled-or-NULL case needs over 410 s (200 s on CI).
+#
+# Mark a case only for its size or its clock, never for a defect.
+# Fence: tests/unit/test_r8_scale_rule.py.
+R8_SCALE_MIN_VCPU = 2
+
+
+def r8_scale_skip_reason(environ) -> str | None:
+    """The skip reason of an ``r8_scale`` case, or None when it must run.
+
+    It skips only on a whole number of vCPU under the minimum. A value that is
+    not a whole number runs the case, so a typo never hides a test.
+    """
+    raw = (environ.get("R8_DB_VCPU") or "").strip()
+    if not raw.isdigit() or int(raw) >= R8_SCALE_MIN_VCPU:
+        return None
+    tier = (environ.get("R8_DB_TIER") or "").strip() or "unnamed"
+    return (f"r8_scale: the R8 database has {int(raw)} vCPU (tier {tier}), under "
+            f"{R8_SCALE_MIN_VCPU}. Scale and timing cases run on CI (task 5372).")
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """Skip a marked case before its fixtures, so its seed never runs."""
+    if item.get_closest_marker("r8_scale") is None:
+        return
+    reason = r8_scale_skip_reason(os.environ)
+    if reason:
+        pytest.skip(reason)
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
     # CIV-15b (task 2187). pyproject.toml sets ``timeout_method = "signal"``,
@@ -406,6 +781,11 @@ def pytest_configure(config):
         "markers",
         "direct_arm_guard: the test runs the real guard of the direct AI arm "
         "(task 3554), so _allow_the_direct_ai_arm does not replace it",
+    )
+    config.addinivalue_line(
+        "markers",
+        "sandbox_meter_guard: the test runs the real production rule of the "
+        "sandbox meter (SBX-7b), so _the_sandbox_meter_reads_dev does not replace it",
     )
 
 
@@ -440,6 +820,31 @@ def _allow_the_direct_ai_arm(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _the_sandbox_meter_reads_dev(request, monkeypatch):
+    """Let a sandbox step run with the meter off, as before SBX-7b (task 3806).
+
+    ``acb_skills.sandbox_meter.metered_step`` refuses each step outside
+    ``ACB_ENV=dev`` while ``SANDBOX_METER_MODE`` is off, and the suite runs as
+    production. The tests of the broker and the step engine stub the broker
+    and predate the meter, so this fixture makes the meter read dev. It does
+    NOT set ``ACB_ENV=dev``, for the reason of ``_allow_the_direct_ai_arm``.
+
+    A test that proves the production refusal carries the
+    ``sandbox_meter_guard`` marker. Fence: tests/unit/test_sandbox_metering.py.
+    """
+    if request.node.get_closest_marker("sandbox_meter_guard") is not None:
+        yield
+        return
+    try:
+        from acb_skills import sandbox_meter
+    except ImportError:  # acb_skills unavailable: no meter to relax
+        yield
+        return
+    monkeypatch.setattr(sandbox_meter, "_production", lambda: False)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _reset_agent_repo_refresh_clock():
     """The loader pulls a repo at most once per TTL. That clock is module
     state, so one test's pull would make the next test skip its own."""
@@ -449,6 +854,50 @@ def _reset_agent_repo_refresh_clock():
     if loader is not None:
         loader._REFRESHED_AT.clear()
     yield
+
+
+# ── CIV-4e-2 (task 4499): no structlog logger is cached under test ──────────
+#
+# `acb_common.configure_logging` sets `cache_logger_on_first_use=True`, and
+# each gateway lifespan (`with TestClient(app)`) calls it. A module logger
+# that is first used after that keeps the processor list of that moment. A
+# later lifespan installs a NEW list, and `capture_logs` edits the new list
+# only. So the cached logger writes past the capture, and the test reads [].
+#
+# pr-check run 46452458615 (shard 5, worker gw3) met it under xdist: 21
+# capture tests of test_mcp_oauth_refresh.py and test_mcp_tool_autoload.py
+# read nothing. The serial order hid it. So under test every configure turns
+# the cache off, and each log call reads the configuration of its own moment.
+# Fence: tests/unit/test_structlog_cache_off.py.
+
+
+def _never_caches(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        kwargs["cache_logger_on_first_use"] = False
+        return fn(*args, **kwargs)
+
+    wrapper._acb_never_caches = True  # type: ignore[attr-defined]
+    return wrapper
+
+
+def _turn_off_the_structlog_cache() -> None:
+    try:
+        import structlog
+        import structlog._config as structlog_config
+    except ImportError:
+        # A minimal env has no structlog: the Windows job of the Tally bridge
+        # installs the bridge and pytest only. No logger to cache, so no patch.
+        return
+
+    if not getattr(structlog.configure, "_acb_never_caches", False):
+        # Both names: `configure_once` calls the one in structlog._config.
+        structlog_config.configure = _never_caches(structlog_config.configure)
+        structlog.configure = structlog_config.configure
+    structlog_config._CONFIG.cache_logger_on_first_use = False
+
+
+_turn_off_the_structlog_cache()
 
 
 @pytest.fixture(autouse=True)

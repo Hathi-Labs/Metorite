@@ -59,11 +59,11 @@ describe("REL-R1: the title rule, shared with the gateway", () => {
   // title at 160 characters, and the client does not, so no case holds a longer one.
   const table = JSON.parse(
     readFileSync(new URL("../../../../../tests/fixtures/studio_title_rule.json", import.meta.url), "utf8"),
-  ) as { cases: { name: string; fields: FieldSpec[]; data: Record<string, unknown>; key: string | null; title: string | null }[] };
+  ) as { cases: { name: string; fields: FieldSpec[]; data: Record<string, unknown>; key: string | null; title: string | null; client?: string }[] };
   for (const c of table.cases) {
     it(c.name, () => {
       expect(titleKeyOf(c.fields)).toBe(c.key);
-      expect(recordTitle(c.fields, { id: "the-id", ...c.data })).toBe(c.title ?? "the-id");
+      expect(recordTitle(c.fields, { id: "the-id", ...c.data })).toBe(c.client ?? c.title ?? "the-id");
     });
   }
 });

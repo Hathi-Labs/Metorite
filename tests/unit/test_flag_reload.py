@@ -32,7 +32,10 @@ from gateway import flag_reload as fr
 from gateway.routes.crm import flags as crm_flags
 
 _ROOT = Path(__file__).resolve().parents[2]
-_START = {"CRM_ORGS": "acme", "CRM_ENABLED": "true", "DATABASE_URL": "postgresql://a/b"}
+#: ``STUDIO_ORGS`` holds acme, because the reader of ``STUDIO_CORE_NAMES_ORGS``
+#: also needs ``studio_allowed`` (REL-R4a). The org globex stays off both lists.
+_START = {"CRM_ORGS": "acme", "CRM_ENABLED": "true", "DATABASE_URL": "postgresql://a/b",
+          "STUDIO_ORGS": "acme"}
 
 
 @pytest.fixture
@@ -88,6 +91,69 @@ def test_agent_questions_orgs_reloads_and_its_reader_follows(env, monkeypatch) -
     assert fr.reload_flags().applied == ("AGENT_QUESTIONS_ORGS",)
     assert agent_questions_allowed("acme")
     assert not agent_questions_allowed("globex")
+
+
+def test_agent_answer_addressee_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """WS-MCP SW-121, agent_coordination.md §5.13.8. The reload list holds the
+    key, and the one reader sees a change with no restart. It acts only where
+    ``AGENT_QUESTIONS_ORGS`` also names the org."""
+    from gateway.routes.projects.filters import answer_addressee_only
+
+    assert fr.reloadable("AGENT_ANSWER_ADDRESSEE_ORGS")
+    # `setenv` records each key, so the teardown takes out what the reload writes.
+    monkeypatch.setenv("AGENT_ANSWER_ADDRESSEE_ORGS", "")
+    monkeypatch.setenv("AGENT_QUESTIONS_ORGS", "")
+    get_settings.cache_clear()
+    assert not answer_addressee_only("acme")
+    env(**{**_START, "AGENT_ANSWER_ADDRESSEE_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("AGENT_ANSWER_ADDRESSEE_ORGS",)
+    # The questions flag is still off, so the rule stays off.
+    assert not answer_addressee_only("acme")
+    env(**{**_START, "AGENT_ANSWER_ADDRESSEE_ORGS": "acme", "AGENT_QUESTIONS_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("AGENT_QUESTIONS_ORGS",)
+    assert answer_addressee_only("acme")
+    assert not answer_addressee_only("globex")
+
+
+def test_agent_answer_stand_ins_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """WS-MCP SW-121a, agent_coordination.md §5.13.8. The reload list holds the
+    key, and the one reader sees a change with no restart. It acts only where
+    ``AGENT_ANSWER_ADDRESSEE_ORGS`` (and so ``AGENT_QUESTIONS_ORGS``) also
+    names the org."""
+    from gateway.routes.projects.filters import answer_stand_ins_on
+
+    assert fr.reloadable("AGENT_ANSWER_STAND_INS_ORGS")
+    # `setenv` records each key, so the teardown takes out what the reload writes.
+    for key in ("AGENT_ANSWER_STAND_INS_ORGS", "AGENT_ANSWER_ADDRESSEE_ORGS",
+                "AGENT_QUESTIONS_ORGS"):
+        monkeypatch.setenv(key, "")
+    get_settings.cache_clear()
+    assert not answer_stand_ins_on("acme")
+    env(**{**_START, "AGENT_ANSWER_STAND_INS_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("AGENT_ANSWER_STAND_INS_ORGS",)
+    # The addressee flag is still off, so the stand-ins stay off.
+    assert not answer_stand_ins_on("acme")
+    env(**{**_START, "AGENT_ANSWER_STAND_INS_ORGS": "acme",
+           "AGENT_ANSWER_ADDRESSEE_ORGS": "acme", "AGENT_QUESTIONS_ORGS": "acme"})
+    fr.reload_flags()
+    assert answer_stand_ins_on("acme")
+    assert not answer_stand_ins_on("globex")
+
+
+def test_agent_notices_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """WS-MCP SW-64, agent_coordination.md §3.11.1. The reload list holds the
+    key, and the one reader sees a change with no restart."""
+    from gateway.routes.projects.filters import agent_notices_allowed
+
+    assert fr.reloadable("AGENT_NOTICES_ORGS")
+    # `setenv` records the key, so the teardown takes out what the reload writes.
+    monkeypatch.setenv("AGENT_NOTICES_ORGS", "")
+    get_settings.cache_clear()
+    assert not agent_notices_allowed("acme")
+    env(**{**_START, "AGENT_NOTICES_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("AGENT_NOTICES_ORGS",)
+    assert agent_notices_allowed("acme")
+    assert not agent_notices_allowed("globex")
 
 
 def test_tool_search_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
@@ -196,36 +262,84 @@ def test_github_app_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> Non
 # CIV-HS slice 3 (task 3284): one line for each flag whose reader is `reader(org) -> bool`.
 # Keep the lines SORTED by flag name. A new flag adds one line here, at its sorted place.
 _READERS = {
+    "AGENT_BLOCKER_NUDGE_ORGS": (
+        "gateway.routes.projects.filters", "blocker_nudge_allowed",
+    ),
     "AGENT_BULK_RELEASE_ORGS": (
         "gateway.routes.projects.agent_summary", "agent_bulk_release_allowed",
     ),
+    "AGENT_PERSON_REVIEW_ORGS": (
+        "gateway.routes.projects.agent_summary", "agent_person_review_allowed",
+    ),
+    "AGENT_WRITE_FENCE_ORGS": (
+        "gateway.routes.projects.write_fence", "fence_on",
+    ),
     "API_CHAT_ORGS": ("acb_common.api_connections_flag", "api_chat_allowed"),
+    "API_DISCOVERY_ORGS": ("acb_common.api_connections_flag", "api_discovery_allowed"),
+    "APP_HOME_ORGS": ("gateway.app_home_flag", "app_home_allowed"),
     "APP_LEAD_RUNS_ORGS": ("gateway.routes.projects.filters", "app_lead_runs_allowed"),
+    "ASSISTANT_PROFILE_CHAT_DELETES_ORGS": ("acb_common.assistant_profile", "chat_deletes_for"),
     "ASSISTANT_PROFILE_CONCERNS_ORGS": ("acb_common.assistant_profile", "concerns_for"),
+    "CALENDAR_INVITES_ORGS": ("gateway.calendar_sync.flags", "invites_allowed"),
     "CHAT_CONTINUE_ORGS": ("acb_common.chat_continue_flag", "continue_allowed"),
     "CHAT_GLOSSARY_ORGS": ("gateway.routes.notes.glossary", "chat_glossary_allowed"),
     "CHAT_GUIDANCE_ORGS": ("gateway.routes.agent_guidance", "chat_guidance_allowed"),
+    "CONNECT_GUIDE_ORGS": (
+        "gateway.routes.integrations_connections", "connect_guide_allowed",
+    ),
     "CORE_EVENTS_ORGS": ("gateway.core_events", "core_events_allowed"),
     "CRM_CORE_FILTER_WORDS_ORGS": ("gateway.routes.crm.flags", "core_filter_words_allowed"),
+    "CRM_FORMS_ORGS": ("gateway.routes.crm.flags", "forms_allowed"),
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
     "CRM_TAX_ID_TERM_ORGS": ("gateway.routes.crm.flags", "tax_id_term_allowed"),
     "GITHUB_WRITEBACK_ORGS": ("gateway.github_writeback", "writeback_org_listed"),
     "GRAPH_CONNECTION_ORGS": ("gateway.kb_entities.graph_connections", "connection_allowed"),
     "GRAPH_KEYS_ORGS": ("gateway.kb_entities.graph", "keys_allowed"),
+    "GRAPH_NAME_MATCH_ORGS": ("gateway.kb_entities.graph", "name_match_allowed"),
     "GRAPH_REVIEW_ORGS": ("gateway.kb_entities.graph", "review_allowed"),
     "GRAPH_SEARCH_ORGS": ("gateway.kb_entities.graph", "search_allowed"),
+    "MCP_URL_MASK_ONLY_ORGS": ("gateway.connections.mcp", "mcp_url_mask_only_listed"),
+    "MCP_URL_SEALED_ORGS": ("gateway.connections.mcp", "mcp_url_sealed_allowed"),
     "MEMBER_ACTIONS_ORGS": ("acb_common.member_actions", "enabled_for"),
+    "NOTES_AUTO_DISPATCH_ORGS": ("gateway.routes.notes.dispatch", "auto_dispatch_allowed"),
+    "OPS_APPS_ORGS": ("gateway.routes.studio.flags", "ops_apps_allowed"),
+    "PERM_READ_GRANT_ORGS": ("acb_skills.permission_policy", "read_grant_on"),
     "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),
-    "SEAMLESS_TOOLS_ORGS": ("acb_skills.tool_packs", "seamless_on"),
+    "PUBLIC_DOOR_ORGS": ("gateway.public_door", "door_allowed"),
+    "SANDBOX_DOOR_API_ORGS": ("acb_common.api_connections_flag", "sandbox_door_api_allowed"),
+    "SEAMLESS_TOOLS_ORGS": ("acb_common.seamless_tools_flag", "seamless_tools_on"),
     "SIMILAR_TASKS_ORGS": ("gateway.routes.projects.flags", "similar_tasks_allowed"),
+    "STUDIO_APP_SKILL_VIEWER_ORGS": ("gateway.routes.studio.flags", "app_skill_viewer_allowed"),
+    "STUDIO_CODE_FIRST_ORGS": ("acb_common.studio_flags", "code_first_on"),
+    "STUDIO_CODE_OPEN_ORGS": ("gateway.routes.studio.flags", "code_open_allowed"),
+    "STUDIO_CORE_NAMES_ORGS": ("gateway.routes.studio.flags", "core_names_allowed"),
+    "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
+    "STUDIO_FOLDER_ORGS": ("gateway.routes.studio.flags", "folder_allowed"),
+    "STUDIO_INSTALL_WORDS_ORGS": ("acb_common.studio_flags", "install_words_on"),
     "STUDIO_LOGIC_ORGS": ("gateway.routes.studio.flags", "logic_allowed"),
     "STUDIO_NUM_F8_ORGS": ("acb_common.studio_flags", "num_f8_allowed"),
+    "STUDIO_PRESS_ORGS": ("gateway.routes.studio.flags", "press_allowed"),
+    "STUDIO_REVISIONS_ORGS": ("gateway.routes.studio.flags", "revisions_allowed"),
+    "STUDIO_RUN_AS_CONSENT_ORGS": ("gateway.routes.studio.flags", "run_as_consent_allowed"),
     "STUDIO_SEARCH_ORGS": ("gateway.routes.studio.flags", "search_allowed"),
+    "STUDIO_TIMER_BELL_ORGS": ("gateway.routes.studio.flags", "timer_bell_allowed"),
     "TASK_VECTORS_ORGS": ("gateway.routes.projects.flags", "task_vectors_allowed"),
     "TEAMS_ORGS": ("gateway.routes.projects.team_scope", "teams_allowed"),
+    "TEAM_CHANNELS_ORGS": ("gateway.team_channels.flags", "team_channels_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
+    "WAIT_SHARE_ORGS": ("gateway.wait_share_flag", "wait_share_allowed"),
     "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
+    "WHATSAPP_CHANNEL_EVENTS_ORGS": (
+        "gateway.routes.whatsapp.org_events", "channel_events_enabled",
+    ),
+    "WHATSAPP_FORWARD_GUARD_ORGS": (
+        "gateway.routes.whatsapp_channel.flags", "forward_guard_on",
+    ),
+    "WHATSAPP_GROUP_READBACK_ORGS": (
+        "gateway.routes.whatsapp_channel.flags", "group_readback_on",
+    ),
+    "WORKFLOW_STOP_ORGS": ("gateway.routes.workflows.stop_flag", "stop_on"),
     "WORKFLOW_STUDIO_GATE_ORGS": ("gateway.routes.workflows.core", "author_gate_on"),
 }
 
@@ -249,8 +363,40 @@ def test_a_flag_reloads_and_its_reader_follows(env, monkeypatch, flag) -> None:
     assert not reader("globex")
 
 
+def test_sandbox_door_api_orgs_second_reader_follows_a_reload(env, monkeypatch) -> None:
+    """SBX-2d. ``SANDBOX_DOOR_API_ORGS`` has two readers. ``_READERS`` holds the
+    check of the door gate. The body cap reads ``sandbox_door_api_on``, which
+    takes no org, so it has its own test here."""
+    from acb_common.api_connections_flag import sandbox_door_api_on
+
+    monkeypatch.setenv("SANDBOX_DOOR_API_ORGS", "")
+    get_settings.cache_clear()
+    assert not sandbox_door_api_on()
+    env(**{**_START, "SANDBOX_DOOR_API_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("SANDBOX_DOOR_API_ORGS",)
+    assert sandbox_door_api_on()
+
+
 def test_the_reader_table_is_sorted_by_flag_name() -> None:
     assert list(_READERS) == sorted(_READERS), "put a new line at its sorted place"
+
+
+def test_fleet_playbook_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """FLEET-10a. The reader takes an organization id, so it is not in the
+    table above. It needs PLAYBOOK_ORGS too."""
+    from acb_auth.agent_oauth import fleet_playbook_allowed
+
+    org = "00000000-0000-4000-8000-00000000000a"
+    other = "00000000-0000-4000-8000-00000000000b"
+    assert fr.reloadable("FLEET_PLAYBOOK_ORGS")
+    monkeypatch.setenv("FLEET_PLAYBOOK_ORGS", "")
+    monkeypatch.setenv("PLAYBOOK_ORGS", "*")
+    get_settings.cache_clear()
+    assert not fleet_playbook_allowed(org)
+    env(**{**_START, "PLAYBOOK_ORGS": "*", "FLEET_PLAYBOOK_ORGS": org})
+    assert "FLEET_PLAYBOOK_ORGS" in fr.reload_flags().applied
+    assert fleet_playbook_allowed(org)
+    assert not fleet_playbook_allowed(other)
 
 
 def test_chat_no_shrink_orgs_reload_and_their_reader_follows(env, monkeypatch) -> None:
@@ -326,6 +472,79 @@ def test_compute_run_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> No
     assert compute_enabled("acme")
     assert not compute_enabled("globex")
     assert not compute_enabled(None)
+
+
+def test_user_tool_disabled_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """SBX-6a, agent_sandbox.md §12.7 decision 2. The reload list holds the
+    deny list, and the one reader of the tools gate sees a change with no
+    restart. Mutation: tools_enabled skips the deny list -> the second
+    ``acme`` assert fails."""
+    from orchestrator.sandbox_broker import tools_enabled
+
+    assert fr.reloadable("USER_TOOL_DISABLED_ORGS")
+    monkeypatch.setenv("USER_TOOL_DISABLED_ORGS", "")
+    monkeypatch.setenv("SELF_SERVE_SIGNUP_ENABLED", "")
+    monkeypatch.setenv("MAF_CODING_SCOPE", "tools:acme,tools:globex")
+    get_settings.cache_clear()
+    assert tools_enabled("acme")
+    env(**{**_START, "USER_TOOL_DISABLED_ORGS": "ACME"})
+    assert fr.reload_flags().applied == ("USER_TOOL_DISABLED_ORGS",)
+    assert not tools_enabled("acme")
+    assert tools_enabled("globex")
+    env(**{**_START, "USER_TOOL_DISABLED_ORGS": "*"})
+    fr.reload_flags()
+    assert not tools_enabled("globex")
+
+
+def test_user_tool_share_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """SBX-6b, agent_sandbox.md §12.7 decision 6. The reload list holds the
+    share allow list, and its one reader sees a change with no restart. A
+    ``*`` reads as off while signup is on. Mutations: tool_share_open
+    ignores the list -> the first ``acme`` assert fails. It honours ``*``
+    while signup is on -> the signup assert fails."""
+    from gateway.studio.packages_store import tool_share_open
+
+    assert fr.reloadable("USER_TOOL_SHARE_ORGS")
+    monkeypatch.setenv("USER_TOOL_SHARE_ORGS", "")
+    monkeypatch.setenv("SELF_SERVE_SIGNUP_ENABLED", "")
+    get_settings.cache_clear()
+    assert not tool_share_open("acme")
+    env(**{**_START, "USER_TOOL_SHARE_ORGS": "ACME"})
+    assert fr.reload_flags().applied == ("USER_TOOL_SHARE_ORGS",)
+    assert tool_share_open("acme")
+    assert not tool_share_open("globex")
+    assert not tool_share_open(None) and not tool_share_open("*")
+    env(**{**_START, "USER_TOOL_SHARE_ORGS": "*"})
+    fr.reload_flags()
+    assert tool_share_open("globex")
+    monkeypatch.setattr(get_settings(), "self_serve_signup_enabled", "true")
+    assert not tool_share_open("globex"), "a * is off while signup is on"
+    assert tool_share_open("acme") is False, "the * entry alone opened acme"
+
+
+def test_user_tool_inline_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """SBX-20b, agent_sandbox.md §12.8 decision 9 (done-when 17). The reload
+    list holds the key, and the one reader of the inline build sees a change
+    with no restart. It reads the bound tenant only. Mutation: inline_on
+    reads a value cached at import -> the second assert fails."""
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_skills.user_tool_build import inline_on
+
+    assert fr.reloadable("USER_TOOL_INLINE_ORGS")
+    monkeypatch.setenv("USER_TOOL_INLINE_ORGS", "")
+    get_settings.cache_clear()
+    token = bind_tenant("acme")
+    try:
+        assert not inline_on("acme")
+        env(**{**_START, "USER_TOOL_INLINE_ORGS": "ACME"})
+        assert fr.reload_flags().applied == ("USER_TOOL_INLINE_ORGS",)
+        assert inline_on("acme")
+        assert not inline_on("globex"), "another org than the bound tenant reads as off"
+        env(**{**_START, "USER_TOOL_INLINE_ORGS": ""})
+        fr.reload_flags()
+        assert not inline_on("acme")
+    finally:
+        release_tenant(token)
 
 
 def test_chat_card_record_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
@@ -623,6 +842,22 @@ def test_mcp_oauth_own_client_orgs_reloads_and_its_reader_follows(env, monkeypat
     assert not own_client_allowed(None)
 
 
+def test_mcp_test_state_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """INT-WALK-2, integrations_console.md §3.5. The reload list holds the
+    key, and the one reader of the flag sees a change with no restart."""
+    from gateway.routes.integrations_connections import mcp_test_state_allowed
+
+    assert fr.reloadable("MCP_TEST_STATE_ORGS")
+    monkeypatch.setenv("MCP_TEST_STATE_ORGS", "")
+    get_settings.cache_clear()
+    assert not mcp_test_state_allowed("acme")
+    env(**{**_START, "MCP_TEST_STATE_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("MCP_TEST_STATE_ORGS",)
+    assert mcp_test_state_allowed("ACME ")
+    assert not mcp_test_state_allowed("globex")
+    assert not mcp_test_state_allowed(None)
+
+
 def test_integration_access_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """ACC-1, integrations_console.md §3.9.4. The reload list holds the key,
     and the one reader of the switch of the two rule routes sees a change
@@ -753,7 +988,8 @@ def test_a_changed_flag_reaches_the_settings_and_its_reader(env) -> None:
 
 
 def test_a_removed_flag_takes_its_default_again(env) -> None:
-    env(CRM_ENABLED="true", DATABASE_URL="postgresql://a/b")
+    # Only CRM_ORGS leaves the file. STUDIO_ORGS stays, as `_START` holds it.
+    env(CRM_ENABLED="true", DATABASE_URL="postgresql://a/b", STUDIO_ORGS="acme")
     assert fr.reload_flags().applied == ("CRM_ORGS",)
     assert "CRM_ORGS" not in os.environ
     assert get_settings().crm_orgs == Settings.model_fields["crm_orgs"].default

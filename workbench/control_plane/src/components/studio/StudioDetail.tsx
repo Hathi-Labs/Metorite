@@ -6,19 +6,23 @@
  * A select draws as a chip (`Badge`), an address as a link only when it
  * passes the same check as the server (`safeHref`), and a missing value as a
  * dash. A value reads as the Table reads it: the words come from
- * `displayValue`, and a select or person draws through `ValueElement`, as a
+ * `displayValue`, and a select or person draws through `ValueChip`, as a
  * Table cell does. The sheet is generic. A caller adds its own actions beside it.
+ *
+ * The kit of a custom screen holds this block (task 4884). So it imports no
+ * chat module, and its Markdown comes through `./detailMarkdown`, which the
+ * kit build swaps. Fence: `lib/studio/studioKitClosure.test.ts`.
  */
-import { ValueElement } from "@/components/CardFieldValue";
-import { MarkdownBody } from "@/components/MarkdownMessage";
+import ValueChip from "@/components/ValueChip";
+import { MarkdownBody } from "@/components/studio/detailMarkdown";
 import { accentForHue } from "@/lib/statusAccent";
-import { FLAG_HUE, displayValue, labelOf, quantityReading, safeHref } from "@/lib/studio/blocks";
+import { type RelationNames, FLAG_HUE, displayValue, labelOf, quantityReading, safeHref } from "@/lib/studio/blocks";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { fileLabel } from "@/lib/studio/recordPageModel";
 
-export function Value({ field, value }: { field: FieldSpec; value: unknown }) {
+export function Value({ field, value, names }: { field: FieldSpec; value: unknown; names?: RelationNames }) {
   // A file holds an attachment id. The sheet says that a file is there, and never shows the id (STU-AF5).
-  const text = field.type === "file" ? fileLabel(value) : displayValue(field, value);
+  const text = field.type === "file" ? fileLabel(value) : displayValue(field, value, names);
   if (text === "") return <span className="text-muted-foreground">—</span>;
   const items = Array.isArray(value) ? value : [value];
   switch (field.type) {
@@ -26,7 +30,7 @@ export function Value({ field, value }: { field: FieldSpec; value: unknown }) {
     case "multiSelect":
       return (
         <span className="inline-flex flex-wrap gap-1">
-          {items.map((v, i) => <ValueElement key={i} item={{ text: String(v), named: true }} kind="tag" />)}
+          {items.map((v, i) => <ValueChip key={i} item={{ text: String(v), named: true }} kind="tag" />)}
         </span>
       );
     case "url":
@@ -44,7 +48,7 @@ export function Value({ field, value }: { field: FieldSpec; value: unknown }) {
     case "person":
       return (
         <span className="inline-flex flex-wrap gap-1">
-          {items.map((v, i) => <ValueElement key={i} item={{ text: String(v), named: true }} kind="person" />)}
+          {items.map((v, i) => <ValueChip key={i} item={{ text: String(v), named: true }} kind="person" />)}
         </span>
       );
     case "email":
@@ -90,9 +94,11 @@ export interface StudioDetailProps {
   fields: readonly FieldSpec[];
   record: Record<string, unknown>;
   title?: string;
+  /** The names of the linked records of the read (REL-R2). */
+  names?: RelationNames;
 }
 
-export function StudioDetail({ fields, record, title }: StudioDetailProps) {
+export function StudioDetail({ fields, record, title, names }: StudioDetailProps) {
   return (
     <section aria-label={title ?? "Record"} className="space-y-2">
       {title && <h2 className="text-sm font-semibold text-foreground">{title}</h2>}
@@ -101,7 +107,7 @@ export function StudioDetail({ fields, record, title }: StudioDetailProps) {
           <div key={f.key} data-field={f.key} data-type={f.type}
             className="grid grid-cols-subgrid gap-y-0.5 sm:col-span-2">
             <dt className="font-medium text-muted-foreground">{labelOf(f)}</dt>
-            <dd className="min-w-0 text-foreground"><Value field={f} value={record[f.key]} /></dd>
+            <dd className="min-w-0 text-foreground"><Value field={f} value={record[f.key]} names={names} /></dd>
           </div>
         ))}
       </dl>

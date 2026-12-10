@@ -154,6 +154,17 @@ class _Rows:
         return next(iter(self._rows[0].values()))
 
 
+class _TupleRows:
+    """A result whose first row is a tuple, the way ``package_host/store``
+    reads the bound org and the isolation level (``bound[0], bound[1]``)."""
+
+    def __init__(self, row: tuple[Any, ...]) -> None:
+        self._row = row
+
+    def first(self) -> tuple[Any, ...]:
+        return self._row
+
+
 class _FakeDB:
     """In-memory ``app_user`` / ``org_role`` / ``user_role`` / ``access_request``.
 
@@ -255,6 +266,14 @@ class _FakeDB:
         self.groups: dict[str, dict[str, Any]] = {}
         #: ``org_group_member`` — (group_id, user_id) → row.
         self.group_members: dict[tuple[str, str], dict[str, Any]] = {}
+        #: FO-43b: the org that the caller's row bound, as the request binds
+        #: it. The channel case of the group gates reads in it.
+        self.bound_org: str | None = None
+        #: FO-43b: ``(org, group:<slug>)`` to the titles of the active team
+        #: channels whose policy binds it. Empty unless a test seeds one.
+        self.channel_bindings: dict[tuple[str | None, str], list[str]] = {}
+        #: Each row lock of the channel case, as its SQL text.
+        self.group_locks: list[str] = []
         #: ``user_permission_override`` — (user_id, permission) → row.
         self.overrides: dict[tuple[str, str], dict[str, Any]] = {}
         #: Does the deployment have an ``organization`` row at all? Only
@@ -289,6 +308,12 @@ class _FakeDB:
         #: WS-63 PZ-33a: the clears of the chat summaries by a purge, with
         #: the address each one names.
         self.summary_clears: list[tuple[str, str]] = []
+        #: WS-STU B6b: the reads of the installs that run as the leaver, with
+        #: the address each one names.
+        self.run_as_reads: list[tuple[str, str]] = []
+        #: STU-B6c-1: the keys of the org lock of ``package_install`` that a
+        #: purge took, in order.
+        self.install_locks: list[str] = []
         #: Audit calls, in order, as ``(action, target)``. Ordered because the
         #: purge must record BEFORE it commits, and a set cannot show that.
         self.audit: list[tuple[str, str]] = []
@@ -536,6 +561,9 @@ class _FakeDB:
             if row is None or row.get("status") != "active":
                 return _Rows([])
             org = row.get("organization_id")
+            # The request binds the tenant from this same row (`acb_auth`), so
+            # the fake keeps it as the bound org of the session.
+            self.bound_org = org
             return _Rows([{"organization_id": org}] if org else [])
 
         if "FROM organization LIMIT 1" in s:
@@ -570,6 +598,26 @@ class _FakeDB:
                     for u in sorted(rows, key=lambda u: u["email"])
                 ]
             )
+
+        # FO-43b: the channel case of the group gates (`team_channels.policy`).
+        # The package names the BOUND org, never an argument, so the fake
+        # answers for the org that the caller's row bound above.
+        if s.startswith("SELECT id::text AS id FROM org_group WHERE organization_id = CAST("
+                        "NULLIF(current_setting('app.tenant_id', true)"):
+            self.group_locks.append(s)
+            row = next(
+                (
+                    g
+                    for g in self.groups.values()
+                    if g["slug"] == p["slug"] and g["organization_id"] == self.bound_org
+                ),
+                None,
+            )
+            return _Rows([{"id": row["id"]}] if row else [])
+
+        if "FROM team_channel_policies p JOIN team_channels c" in s:
+            titles = self.channel_bindings.get((self.bound_org, p["subject"]), [])
+            return _Rows([{"title": t} for t in titles])
 
         if "FROM org_group" in s and "AND slug = :slug" in s:
             # `groups._get_group` — by slug WITHIN one organization.
@@ -957,6 +1005,22 @@ class _FakeDB:
         if s.startswith("UPDATE chat_session AS s SET member_summary"):
             self.summary_clears.append((s, str(p.get("member") or "")))
             return _Rows([], rowcount=0)
+
+        # STU-B6c-1: the clear takes the org lock of `package_install` before
+        # its first read, also when no install names the member. The fake
+        # answers the bound org (`ORG`) at read committed, and records the key.
+        if s.startswith("SELECT CAST(CAST(NULLIF(current_setting('app.tenant_id'"):
+            return _TupleRows((ORG, "read committed"))  # type: ignore[return-value]
+        if s.startswith("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"):
+            self.install_locks.append(str(p.get("key") or ""))
+            return _Rows([])
+        # WS-STU B6b: a purge reads the installs whose `run_as` names the
+        # member. The fake records the read and answers no install, so no
+        # clear runs here. The clear, its lock and its audit rows are proven
+        # on a real Postgres in `test_studio_run_as_r8.py` (R8).
+        if "FROM package_install" in s and "run_as = :member" in s:
+            self.run_as_reads.append((s, str(p.get("member") or "")))
+            return _Rows([])
 
         raise AssertionError(f"unhandled SQL in fake: {s}")
 

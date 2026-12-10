@@ -1,8 +1,8 @@
 """WS-STU D13b-2 — the store checks each file id that a write sets, on a real database (R8).
 
 Spec: ``project-docs/specs/ai_studio.md`` §14, row ``ai_studio_rows/D13b-2.md``.
-Code: ``objects_store._apply_write`` (``_refuse_files_on_create`` and
-``_check_files``) over ``files_store.held_files``. The hermetic twin is
+Code: ``objects_store._apply_write`` (``_claim_files`` and ``_check_files``)
+over ``files_store.held_files`` and ``files_store.claim_staged``. The hermetic twin is
 ``tests/unit/test_studio_file_field_check.py``.
 
 The store and the door run on a phase-4 promoted scratch database, as the app
@@ -18,7 +18,10 @@ a. An update that names a file of the same org, package, object, record and
 b. Each of these is refused with one sentence, as a ``FieldError`` on the key,
    and the batch writes nothing: a file of org B, of another record, of
    another field, of another package, of another object, an id that names no
-   row, any id on a create, and one bad id in a ``many`` list.
+   row, a held or unknown id on a create, and one bad id in a ``many`` list.
+   STU-FILE slice 3 (task 5771) replaces the refusal of each id on a create
+   with the claim of a staged upload, and gives each refusal the one sentence
+   of the claim. ``test_studio_file_upload_r8.py`` runs the claim.
 c. An update that does not name the file key passes over an old id that names
    no row. An update that sends the old id again passes too.
 d. ``held_files`` binds each of the five columns on its own.
@@ -38,9 +41,10 @@ not a pass.
 * M1. ``_apply_write``: remove the ``_check_files`` call. Red: the ten update
   refusal cases here (the door case too), and the hermetic
   ``test_apply_write_calls_the_check_on_the_update_path``.
-* M2. ``_apply_write``: remove the ``_refuse_files_on_create`` call. Red:
-  ``test_r8_a_create_that_names_a_file_id_is_refused`` and the hermetic
-  ``test_apply_write_calls_the_check_on_the_create_path``.
+* M2. ``_apply_write``: remove the ``_claim_files`` call of the create path
+  (STU-FILE slice 3). Red:
+  ``test_r8_a_create_that_names_a_held_or_unknown_file_id_is_refused`` and the
+  hermetic ``test_apply_write_claims_on_the_create_path_after_the_insert``.
 * M3. ``files_store._HELD_SQL``: drop the pair test of the field key. Red:
   ``test_r8_held_files_binds_each_column`` and the hermetic
   ``test_the_sql_lives_in_files_store_and_binds_each_column``.
@@ -90,10 +94,9 @@ _SLUG_LIKE = f"d13b2{TAG}-%"
 STUDIO = ("feature:studio",)
 PDF = b"%PDF-1.4\n\x00\xff binary\n%%EOF"
 DIRECT_KEY = "r8-direct-key-" + "k" * 30
-NOT_HELD = ("Field `{key}` takes the id of a file that this field of this record holds. "
-            "This record holds no such file.")
-ON_CREATE = ("Field `{key}` takes no file id on a new record. Save the record first, "
-             "then add the file.")
+#: STU-FILE Q3: the one sentence of each refused file id, on a create and on
+#: an update. It replaces the two sentences of D13b-2.
+NOT_HELD = "Field `{key}` takes a file that you uploaded to this field. Upload it again."
 
 
 def _manifest(mid: str) -> dict[str, Any]:
@@ -193,7 +196,7 @@ async def _file(org: str, member: str, pid: str, oid: str, rid: str, key: str) -
     async with tenant_session(org) as db:
         return await files_store.put_file(
             db, member, package_id=pid, object_id=oid, record_id=rid, field_key=key,
-            name=f"{key}.pdf", mime="application/pdf", content=PDF)
+            name=f"{key}.pdf", mime="application/pdf", content=PDF, app_version=None)
 
 
 @pytest.fixture
@@ -317,7 +320,11 @@ def test_r8_one_bad_id_in_a_many_list_is_refused(world) -> None:
     assert _data(world, world.r1) == before
 
 
-def test_r8_a_create_that_names_a_file_id_is_refused(world) -> None:
+def test_r8_a_create_that_names_a_held_or_unknown_file_id_is_refused(world) -> None:
+    """STU-FILE Q3 replaces the refusal of D13b-2 with the claim. A create may
+    name a staged upload of the member (``test_studio_file_upload_r8.py``).
+    A file that a record holds, or an id that names no row, is refused with
+    the one sentence, and the create writes no record."""
     count = int(_admin(world, "SELECT count(*) FROM studio_records WHERE object_id = "
                               "CAST(:o AS uuid)", o=world.inv)[0][0])
 
@@ -337,7 +344,7 @@ def test_r8_a_create_that_names_a_file_id_is_refused(world) -> None:
 
     got = _run(world, go)
     assert [(g.field, g.message) for g in got] == [
-        (k, ON_CREATE.format(key=k)) for k in ("pdf", "photos", "other")]
+        (k, NOT_HELD.format(key=k)) for k in ("pdf", "photos", "other")]
     assert int(_admin(world, "SELECT count(*) FROM studio_records WHERE object_id = "
                              "CAST(:o AS uuid)", o=world.inv)[0][0]) == count
 

@@ -22,8 +22,9 @@
 
 import { OFFLINE_ACCESS, READ_SCOPE, scopeRows, type ScopeRow } from "@/app/connect/authorize/consent";
 
-import type { AgentConnection } from "./agents";
-import { productName } from "@/lib/brand";
+import { MCP_URL, type AgentConnection } from "./agents";
+import { brand, DEFAULT_BRAND, productName, type Brand } from "@/lib/brand";
+import { MACHINE_HEALTH_MAC_LOGS, MACHINE_HEALTH_WIN_DIR, MACHINE_HEALTH_WIN_TASK } from "@/lib/machineHealthNames";
 
 /** The default and the largest lifetime of a box token, in days (§10.9 q. 4). */
 export const BOX_DAYS_DEFAULT = 90;
@@ -33,10 +34,109 @@ export const BOX_NAME_MAX = 100;
 /** The line the page shows when the flag is off (the 404 of check or mint). */
 export const BOX_OFF_MESSAGE = "Box tokens are not turned on for your organization.";
 
-/** The connect command. EA-19e builds the script. It asks for the token in a hidden prompt. */
-export const BOX_CONNECT_COMMAND = "bash scripts/box_connect.sh";
-export const BOX_CONNECT_HINT = "The script asks for the token in a hidden prompt. Paste the token there.";
 export const BOX_TOKEN_WARNING = "Copy the token now. It cannot be shown again.";
+export const BOX_TOKEN_CARE = "Do not paste the token into a chat or a screenshot.";
+/**
+ * Step 4. On a box with no Claude Code the script asks to install it BEFORE it
+ * asks for the token, and that answer is hidden too. A member who pastes the
+ * token at the first question loses it, so the step says where to paste.
+ */
+export const BOX_PASTE_NOTE =
+  "Nothing shows while you paste. On a box with no Claude Code, the script first asks to install it. " +
+  "Type y there. Paste the token only at the second prompt.";
+export const BOX_NAME_HINT = "This name is the machine name on the Agents map.";
+
+// ── The steps for a fresh box (BOX-ON-0, task 4779) ────────────────────────
+
+/** The path that serves the connect script (`app/connect-box.sh/route.ts`). */
+export const BOX_SCRIPT_PATH = "/connect-box.sh";
+
+/**
+ * The MCP address that the connect script of brand `b` writes, or `null`.
+ *
+ * ⚠️ The brand table holds no MCP host. The app knows one MCP address,
+ * `MCP_URL`, and it is the address of the default brand. So another brand has
+ * no connect script until somebody gives it an MCP host. Do not guess one: a
+ * member of another brand must never connect an agent to our server.
+ */
+export function boxMcpUrl(b: Brand = brand()): string | null {
+  return b.key === DEFAULT_BRAND && b.app_host ? MCP_URL : null;
+}
+
+/**
+ * The one command of a box, from the host of the BUILD brand. A rotation needs
+ * `--replace`, because the box holds an entry already.
+ *
+ * ⚠️ IT HOLDS NO BOX NAME AND NO TOKEN. A member runs this text in a shell, and
+ * a name is free text. `bash <(curl …)` and not a pipe: the input of the script
+ * stays the terminal.
+ */
+export function boxConnectCommand(host: string, rotate: boolean = false): string {
+  return `bash <(curl -fsSL https://${host}${BOX_SCRIPT_PATH})${rotate ? " --replace" : ""}`;
+}
+
+/** The command of this build, or `null` when the brand has no connect script. */
+export function buildBoxCommand(rotate: boolean = false, b: Brand = brand()): string | null {
+  return boxMcpUrl(b) ? boxConnectCommand(b.app_host, rotate) : null;
+}
+
+/** One command of a step, with the name that its copy button reads out. */
+export interface BoxStepCommand {
+  command: string;
+  label: string;
+}
+
+/** One step of the connect list. The token is never part of a command. */
+export interface BoxStep {
+  id: "sign-in" | "tools" | "connect" | "paste" | "check";
+  title: string;
+  commands: readonly BoxStepCommand[];
+  note?: string;
+}
+
+/** The five steps. `command` is `null` while the brand has no connect script. */
+export function boxSteps(command: string | null, rotate: boolean = false): readonly BoxStep[] {
+  return [
+    {
+      id: "sign-in",
+      title: "Sign in to the box as the user who runs the agents.",
+      commands: [{ command: "ssh you@your-box", label: "Copy the sign-in command" }],
+      note: "Put your user name and the address of your box in place of the example.",
+    },
+    {
+      id: "tools",
+      title: "Install Claude Code if it is missing, and check Python 3.",
+      commands: [
+        { command: "curl -fsSL https://claude.ai/install.sh | bash", label: "Copy the install command" },
+        { command: "python3 --version", label: "Copy the Python check" },
+      ],
+    },
+    {
+      id: "connect",
+      title: "Run the connect command.",
+      commands: command ? [{ command, label: "Copy the connect command" }] : [],
+      note: !command
+        ? `This ${productName()} address has no connect command yet. Ask your administrator.`
+        : rotate
+          ? "--replace puts the new token in place of the old one."
+          : "Add --replace if this box signed in before.",
+    },
+    {
+      id: "paste",
+      title: "Paste the token at the hidden prompt.",
+      commands: [],
+      note: BOX_PASTE_NOTE,
+    },
+    {
+      id: "check",
+      title: "Check the result.",
+      commands: [],
+      note:
+        "The script ends with Connected. The box shows on the Agents map under its name " +
+        "when its first agent starts work.",
+    },
+  ];
+}
 
 export const WRITE_SCOPE = "projects:write";
 
@@ -75,6 +175,10 @@ export interface BoxForm {
   scopes: readonly string[];
   days: number;
   includePersonal: boolean;
+  /** MCAP-5a: a machine reporter token. It holds `box:runner` and no other scope. */
+  runner: boolean;
+  /** What the member had chosen before the runner switch went on. The switch off puts it back. */
+  before: { scopes: readonly string[]; includePersonal: boolean };
 }
 
 export const EMPTY_BOX_FORM: BoxForm = {
@@ -82,7 +186,56 @@ export const EMPTY_BOX_FORM: BoxForm = {
   scopes: DEFAULT_BOX_SCOPES,
   days: BOX_DAYS_DEFAULT,
   includePersonal: false,
+  runner: false,
+  before: { scopes: DEFAULT_BOX_SCOPES, includePersonal: false },
 };
+
+// ── The machine reporter (MCAP-5a, task 5122) ──────────────────────────────
+
+/** The one scope of a runner token. The gateway refuses it beside any other (422 `box_runner_alone`). */
+export const RUNNER_SCOPE = "box:runner";
+export const RUNNER_LABEL = "Machine reporter";
+export const RUNNER_DETAIL = "This machine reports its health and its Claude limits to the Agents map.";
+export const MACHINE_HISTORY_NOTE =
+  "Your shell may keep this command in its history. Clear it after the run if other people use this account.";
+export const RUNNER_ALONE_NOTE = "A runner token holds this one scope. The other choices are off.";
+
+/**
+ * Turn the machine reporter on or off. On: the scopes and the personal switch
+ * clear, because a runner token stands alone. Off: the usual start returns.
+ */
+export function setRunner(form: BoxForm, on: boolean): BoxForm {
+  if (on === form.runner) return form;
+  return on
+    ? {
+        ...form,
+        runner: true,
+        scopes: [],
+        includePersonal: false,
+        before: { scopes: form.scopes, includePersonal: form.includePersonal },
+      }
+    : { ...form, runner: false, scopes: form.before.scopes, includePersonal: form.before.includePersonal };
+}
+
+/** The reporter needs the box-health flag of the org and an MCP address for the brand. */
+export function runnerAvailable(flagOn: boolean, b: Brand = brand()): boolean {
+  return flagOn && boxMcpUrl(b) !== null;
+}
+
+/**
+ * Is the box-health flag on for this org? The proxy of the Agents map answers
+ * 404 while `AGENT_BOX_HEALTH_ORGS` leaves the org out (`app/api/agent-machines`).
+ * Only a good answer says "on". A 404, any other status and a network error
+ * all say "off", so the switch never offers a token that the server refuses.
+ */
+export async function probeMachineReporter(fetcher: typeof fetch = fetch): Promise<boolean> {
+  try {
+    const res = await fetcher("/api/agent-machines", { cache: "no-store" });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
 
 /** The first thing wrong with a name, or `null`. The gateway checks it again. */
 export function nameProblem(name: string): string | null {
@@ -104,7 +257,7 @@ export function formProblem(form: BoxForm): string | null {
   return (
     nameProblem(form.name) ??
     daysProblem(form.days) ??
-    (form.scopes.includes(READ_SCOPE) ? null : "Choose a scope.")
+    (form.runner || form.scopes.includes(READ_SCOPE) ? null : "Choose a scope.")
   );
 }
 
@@ -112,9 +265,138 @@ export function formProblem(form: BoxForm): string | null {
 export function boxBody(form: BoxForm) {
   return {
     name: form.name.trim(),
-    scopes: [...form.scopes],
+    // A runner token sends `box:runner` and nothing else, whatever the other state holds.
+    scopes: form.runner ? [RUNNER_SCOPE] : [...form.scopes],
     days: form.days,
-    include_personal: form.includePersonal,
+    include_personal: form.runner ? false : form.includePersonal,
+  };
+}
+
+// ── The copy command of a machine reporter ─────────────────────────────────
+
+/**
+ * Where a box fetches `machine_health_report.py` and its timer files, below the
+ * app host of the build brand.
+ *
+ * `app/machine-health/[name]/route.ts` serves it: five fixed names, baked from
+ * `scripts/machine_health_report.py` and `scripts/machine_health/` at build
+ * time (`lib/machineHealthNames.ts`). `proxy.ts` opens exactly those paths.
+ * Fence: `lib/machineHealthFiles.test.ts`.
+ */
+export const MACHINE_HEALTH_SOURCE_PATH = "/machine-health";
+
+export type MachineOs = "linux" | "macos" | "windows";
+export const MACHINE_OS_LABELS: Record<MachineOs, string> = {
+  linux: "Linux",
+  macos: "macOS",
+  windows: "Windows",
+};
+export const MACHINE_OS_ORDER: readonly MachineOs[] = ["linux", "macos", "windows"];
+
+/** A box token is `token_urlsafe` text. Anything else never goes into a shell line. */
+const RUNNER_TOKEN_RE = /^[A-Za-z0-9._~-]{16,200}$/;
+
+/**
+ * The label of the machine for the env file: the box name with each character
+ * outside letters, digits, space, dot, dash and underscore dropped. A name is
+ * free text and the command is shell text, so no quote or `$` may pass.
+ */
+export function machineLabel(name: string): string {
+  const clean = name.replace(/[^A-Za-z0-9 ._-]/g, "").replace(/\s+/g, " ").trim().slice(0, 64);
+  return clean || "this-machine";
+}
+
+export interface MachineCommandInput {
+  /** The MCP address of the brand (`boxMcpUrl`). */
+  mcpUrl: string;
+  /** The raw runner token. It goes into the env file, and into no argument. */
+  token: string;
+  /** The box name, cleaned by `machineLabel`. */
+  label: string;
+  /** The folder that serves the script and the unit files, with no end slash. */
+  sourceBase: string;
+}
+
+/**
+ * One command for one OS, or `null` when the token or the address would not be
+ * safe in a shell line. The token sits in a quoted here-document, so it is in
+ * no process argument. The env file is made under umask 077 (Windows: an ACL
+ * for the user alone) BEFORE the token is written to it. Each step follows the
+ * install notes in `scripts/machine_health/`.
+ */
+export function machineHealthCommand(os: MachineOs, input: MachineCommandInput): string | null {
+  const { mcpUrl, token, sourceBase } = input;
+  const label = machineLabel(input.label);
+  if (!RUNNER_TOKEN_RE.test(token)) return null;
+  if (!/^https:\/\/[A-Za-z0-9.\-:]+(\/[A-Za-z0-9._~\-/]*)?$/.test(mcpUrl)) return null;
+  if (!/^https:\/\/[A-Za-z0-9.\-:]+(\/[A-Za-z0-9._~\-/]*)?$/.test(sourceBase)) return null;
+  const env = [
+    "METORITE_MCP_URL=" + mcpUrl,
+    "METORITE_BOX_TOKEN=" + token,
+    "MACHINE_LABEL=" + label,
+  ];
+  if (os === "windows") {
+    return [
+      `$d="$env:APPDATA\\${MACHINE_HEALTH_WIN_DIR}"; $l="$env:LOCALAPPDATA\\${MACHINE_HEALTH_WIN_DIR}"`,
+      "New-Item -ItemType Directory -Force $d,$l | Out-Null",
+      'icacls $d /inheritance:r /grant:r "${env:USERDOMAIN}\\${env:USERNAME}:(OI)(CI)F" | Out-Null',
+      `[IO.File]::WriteAllText("$d\\machine-health.env", (${env.map((l) => `'${l}'`).join(",")}) -join "\`n", (New-Object Text.UTF8Encoding $false))`,
+      "$env:PIP_USER=1; py -3 -m pip install psutil",
+      `Invoke-WebRequest ${sourceBase}/machine_health_report.py -OutFile "$l\\machine_health_report.py"`,
+      `$x=(Invoke-WebRequest ${sourceBase}/metorite-machine-health.xml).Content.Replace('METORITE_CURRENT_USER',"$env:USERDOMAIN\\$env:USERNAME")`,
+      `Register-ScheduledTask -TaskName "${MACHINE_HEALTH_WIN_TASK}" -Xml $x -Force`,
+      'py -3 "$l\\machine_health_report.py"',
+    ].join("\n");
+  }
+  const lines = [
+    "(",
+    "set -e; umask 077",
+    'e="$HOME/.config/metorite"; b="$HOME/.local/lib/metorite"',
+    'mkdir -p "$e" "$b"',
+    // The token goes into the shell history of this user, as into the mode-600
+    // env file. Its scope is box:runner only, so it reads no project.
+    'cat > "$e/machine-health.env" <<\'METORITE_ENV\'',
+    ...env,
+    "METORITE_ENV",
+    `curl -fsSL ${sourceBase}/machine_health_report.py -o "$b/machine_health_report.py"`,
+  ];
+  if (os === "linux") {
+    lines.push(
+      'u="$HOME/.config/systemd/user"; mkdir -p "$u"',
+      `curl -fsSL ${sourceBase}/metorite-machine-health.service -o "$u/metorite-machine-health.service"`,
+      `curl -fsSL ${sourceBase}/metorite-machine-health.timer -o "$u/metorite-machine-health.timer"`,
+      "systemctl --user daemon-reload",
+      'loginctl enable-linger "$USER" 2>/dev/null || echo "Run: sudo loginctl enable-linger $USER, so the reporter runs after you log out."',
+      "systemctl --user enable --now metorite-machine-health.timer",
+      'python3 "$b/machine_health_report.py"',
+    );
+  } else {
+    lines.push(
+      "PIP_USER=1 /usr/bin/python3 -m pip install psutil",
+      `mkdir -p "$HOME/${MACHINE_HEALTH_MAC_LOGS}" "$HOME/Library/LaunchAgents"`,
+      `curl -fsSL ${sourceBase}/com.metorite.machine-health.plist | sed "s#METORITE_HOME#$HOME#g" > "$HOME/Library/LaunchAgents/com.metorite.machine-health.plist"`,
+      'launchctl unload "$HOME/Library/LaunchAgents/com.metorite.machine-health.plist" 2>/dev/null || true',
+      'launchctl load "$HOME/Library/LaunchAgents/com.metorite.machine-health.plist"',
+      '/usr/bin/python3 "$b/machine_health_report.py"',
+    );
+  }
+  lines.push(")");
+  return lines.join("\n");
+}
+
+/** The three commands of one new runner token, or `null` when this brand has no MCP address. */
+export function buildMachineCommands(
+  token: string,
+  name: string,
+  b: Brand = brand(),
+): Record<MachineOs, string | null> | null {
+  const mcp = boxMcpUrl(b);
+  if (!mcp) return null;
+  const input = { mcpUrl: mcp, token, label: name, sourceBase: `https://${b.app_host}${MACHINE_HEALTH_SOURCE_PATH}` };
+  return {
+    linux: machineHealthCommand("linux", input),
+    macos: machineHealthCommand("macos", input),
+    windows: machineHealthCommand("windows", input),
   };
 }
 

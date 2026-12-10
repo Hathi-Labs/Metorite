@@ -41,8 +41,8 @@ from gateway.connections.api.template import (
     MAX_PAGE_SIZE,
     MAX_PER_DAY,
     MAX_PER_MINUTE,
-    MAX_TOTAL_PAGES,
     PATH_PROBES,
+    WALK_MAX_ROWS,
     Limits,
     Operation,
     Paging,
@@ -120,7 +120,12 @@ def test_no_op_has_a_free_path():
 
 
 def test_the_answer_cap_is_the_cap_of_the_guard():
-    assert MAX_ANSWER_CAP == outbound_guard.MAX_ANSWER_BYTES
+    """API-10c-P (owner task 5428): the answer cap of an op is 1 MiB raw. The
+    guard keeps its 64 KiB default for each other caller, and the one egress
+    seam passes the op's cap as ``max_bytes``, under the guard's ceiling."""
+    assert MAX_ANSWER_CAP == 1024 * 1024
+    assert outbound_guard.MAX_ANSWER_BYTES == 64 * 1024
+    assert MAX_ANSWER_CAP <= outbound_guard.MAX_ANSWER_CEILING
 
 
 # ── Zoho Books ──────────────────────────────────────────────────────────────
@@ -158,7 +163,7 @@ def test_zoho_books_marks_the_invoice_amount_for_the_total():
     assert op is not None and op.total == Total(items="invoices", field="total",
                                            currency="currency_code")
     assert op.paging is not None and op.paging.size <= MAX_PAGE_SIZE
-    assert op.total.max_pages == MAX_TOTAL_PAGES
+    assert op.total.max_rows == WALK_MAX_ROWS
 
 
 def test_an_argument_that_names_a_context_key_is_refused():
@@ -174,9 +179,16 @@ def test_the_query_keys_of_an_op_are_a_closed_list():
     call = build(ZOHO_BOOKS, "list_invoices", {"status": "unpaid", "page": 2, "per_page": 40})
     assert call.path == "/books/v3/invoices"
     assert call.query == (("page", "2"), ("per_page", "40"), ("status", "unpaid"))
+    # API-10c-2 takes ``search_text`` on the invoices. ``item_name`` is a key
+    # of invoices.yml that the template does not take (a change on purpose).
+    with pytest.raises(BadCall) as caught:
+        build(ZOHO_BOOKS, "list_invoices", {"item_name": "acme"})
+    assert (caught.value.name, caught.value.why) == ("item_name", "unknown")
+    # API-10c-P: ``filter_by`` is a choice key now. The chat sends a word,
+    # and a value with a dot never passes the closed shape.
     with pytest.raises(BadCall) as caught:
         build(ZOHO_BOOKS, "list_invoices", {"filter_by": "Status.All"})
-    assert (caught.value.name, caught.value.why) == ("filter_by", "unknown")
+    assert (caught.value.name, caught.value.why) == ("filter_by", "shape")
     with pytest.raises(BadCall) as caught:
         build(ZOHO_BOOKS, "list_invoices", {"status": "unpaid&x=1"})
     assert caught.value.why == "shape"
@@ -207,14 +219,20 @@ def test_list_contacts_is_a_paged_class_a_read_with_no_total():
     validate(ZOHO_BOOKS, CLIENT_HOSTS)
 
 
-def test_list_contacts_takes_the_page_keys_only():
+def test_list_contacts_takes_the_page_keys_and_the_closed_filters():
+    """API-10c-2 (task 5219): the contacts take the name filters of
+    ``contacts.yml``. A ``filter_by`` value holds a dot, and an email holds
+    ``@`` and a dot, so the closed grammar keeps both out."""
     op = ZOHO_BOOKS.op("list_contacts")
-    assert [k for k, _ in op.query] == ["page", "per_page"]
+    assert [k for k, _ in op.query] == [
+        "page", "per_page", "contact_type", "contact_name", "contact_name_startswith",
+        "contact_name_contains", "company_name", "company_name_startswith",
+        "company_name_contains", "search_text", "sort_column"]
     call = build(ZOHO_BOOKS, "list_contacts", {"page": 3, "per_page": op.paging.size})
     assert call.method == "GET" and call.path == "/books/v3/contacts"
     assert call.query == (("page", "3"), ("per_page", str(op.paging.size)))
     assert build(ZOHO_BOOKS, "list_contacts", {}).query == ()
-    for key in ("contact_name", "search_text", "filter_by", "email", "contact_id"):
+    for key in ("filter_by", "email", "contact_id", "phone"):
         with pytest.raises(BadCall) as caught:
             build(ZOHO_BOOKS, "list_contacts", {key: "x"})
         assert (caught.value.name, caught.value.why) == (key, "unknown")
@@ -434,7 +452,7 @@ def test_a_read_that_is_not_a_get_fails_by_name():
      "paging": Paging("page", "per_page", MAX_PAGE_SIZE + 1)},
     {"query": (("page", r"[0-9]{1,4}"), ("per_page", r"[1-4]{0,1}[0-9]{1}")),
      "paging": Paging("page", "per_page", 50),
-     "total": Total("items", "amount", max_pages=MAX_TOTAL_PAGES + 1)},
+     "total": Total("items", "amount", max_rows=WALK_MAX_ROWS + 1)},
 ])
 def test_an_op_over_a_cap_fails_by_name(changes):
     assert _rule(_with_op(_op(**changes))) == "over_cap"
@@ -520,7 +538,7 @@ def test_build_refuses_a_size_above_the_page_size():
         assert (caught.value.name, caught.value.why) == ("per_page", "size")
     assert build(tpl, "list_loose", {"per_page": 50}).query == (("per_page", "50"),)
     with pytest.raises(BadCall) as caught:
-        build(ZOHO_BOOKS, "list_invoices", {"per_page": 51})
+        build(ZOHO_BOOKS, "list_invoices", {"per_page": 201})
     assert caught.value.why == "size"
 
 
@@ -790,3 +808,271 @@ def test_client_credentials_names_a_plain_token_path(token_path):
 
 def test_only_client_credentials_names_a_token_path():
     assert _rule(_with(sign_in=dataclasses.replace(ZOHO_BOOKS.sign_in, token_path="/oauth/token"))) == "sign_in"
+
+
+# ── API-8a S3a: the sign-in none, the presets and the org rules (task 4738) ──
+#
+# Mutations, measured on 2026-12-01. Each one broke the tests named:
+# - ``_check_sign_in`` lets ``none`` name a header: the ``none`` test.
+# - ``validate_org`` skips the header list: the header and scheme tests.
+# - it skips the preset check of the path or the query: the preset test.
+# - ``preset_operation`` drops the bound of ``page_size``: the 0 and 50 test.
+# - it skips GET only, one host, or the kinds of an org: their tests.
+
+import sys  # noqa: E402
+
+from gateway.connections.api.template import (  # noqa: E402
+    ORG_KEY_HEADERS,
+    ORG_KEY_SCHEMES,
+    PATH_PRESETS,
+    SHAPE_PRESETS,
+    SIGN_INS,
+    preset_operation,
+    validate_org,
+)
+
+from tests.unit import _api_call_fakes as _fakes  # noqa: E402
+
+#: The module, not the function ``template`` that the package exports.
+_tpl = sys.modules["gateway.connections.api.template"]
+
+
+def _org(kind: str = "none", **changes) -> object:
+    return _fakes.org_template(kind, **changes)
+
+
+def _org_rule(tpl: object) -> str:
+    with pytest.raises(TemplateError) as caught:
+        validate_org(tpl, CLIENT_HOSTS)
+    return caught.value.rule
+
+
+def _org_op(**changes) -> Operation:
+    base = preset_operation("read_thing", "/v1/things", "Read the things.", {}, {})
+    return dataclasses.replace(base, **changes)
+
+
+def test_none_is_a_sign_in_of_the_closed_list():
+    assert SIGN_INS == ("oauth_code", "key_header", "key_query", "basic",
+                        "client_credentials", "none")
+
+
+@pytest.mark.parametrize("kind", ["none", "key_header"])
+def test_an_org_template_of_each_kind_passes_the_org_rules(kind):
+    validate_org(_org(kind), CLIENT_HOSTS)
+    validate(_org(kind), CLIENT_HOSTS)
+
+
+@pytest.mark.parametrize("sign_in", [
+    SignIn(kind="none", header="Authorization"),
+    SignIn(kind="none", scheme="Bearer"),
+    SignIn(kind="none", query_key="api_key"),
+    SignIn(kind="none", client="zoho"),
+    SignIn(kind="none", token_path="/oauth/token"),
+])
+def test_sign_in_none_names_no_header_scheme_client_or_key(sign_in):
+    assert _rule(_org("none", sign_in=sign_in)) == "sign_in"
+
+
+def test_the_t1_templates_pass_validate_and_fail_the_org_rules():
+    for one in TEMPLATES.values():
+        validate(one, CLIENT_HOSTS)
+        assert _org_rule(one) in ("sign_in", "http_host")
+
+
+# The header list (§2.14, E4)
+
+
+def test_the_closed_header_and_scheme_lists_are_pinned():
+    assert ORG_KEY_HEADERS == ("Authorization", "X-API-Key", "Api-Key")
+    assert ORG_KEY_SCHEMES == ("", "Bearer", "Token")
+
+
+@pytest.mark.parametrize("header", ORG_KEY_HEADERS)
+@pytest.mark.parametrize("scheme", ORG_KEY_SCHEMES)
+def test_each_header_and_scheme_of_the_lists_passes(header, scheme):
+    validate_org(_org("key_header", header=header, scheme=scheme), CLIENT_HOSTS)
+
+
+@pytest.mark.parametrize("header", ["Host", "Transfer-Encoding", "Content-Length",
+                                    "X-Forwarded-For", "X-Custom", "Origin"])
+def test_a_header_outside_the_list_fails_the_org_rules(header):
+    tpl = _org("key_header", header=header, scheme="")
+    validate(tpl, CLIENT_HOSTS)  # the grammar of a T1 header lets it in
+    assert _org_rule(tpl) == "sign_in"
+
+
+@pytest.mark.parametrize("header", ["Cookie", "authorization", "x-api-key", "X-Api-Key-2"])
+def test_a_header_word_outside_the_list_fails_too(header):
+    assert _org_rule(_org("key_header", header=header, scheme="")) in ("sign_in", "secret_in_field")
+
+
+@pytest.mark.parametrize("scheme", ["Basic", "Zoho-oauthtoken", "Digest", "Key"])
+def test_a_scheme_off_the_list_fails_the_org_rules(scheme):
+    tpl = _org("key_header", header="Authorization", scheme=scheme)
+    validate(tpl, CLIENT_HOSTS)
+    assert _org_rule(tpl) == "sign_in"
+
+
+@pytest.mark.parametrize("kind", ["oauth_code", "key_query", "basic", "client_credentials"])
+def test_an_org_template_signs_in_with_none_or_key_header_only(kind):
+    sign_in = {
+        "oauth_code": SignIn(kind="oauth_code", header="Authorization", scheme="Bearer"),
+        "key_query": SignIn(kind="key_query", query_key="api_key"),
+        "basic": SignIn(kind="basic"),
+        "client_credentials": SignIn(kind="client_credentials", header="Authorization",
+                                     scheme="Bearer", token_path="/oauth/token"),
+    }[kind]
+    assert _org_rule(_org(kind, sign_in=sign_in)) in ("sign_in", "http_host")
+
+
+# The presets (§2.14, E1)
+
+
+def test_the_presets_are_the_patterns_of_the_spec():
+    assert dict(SHAPE_PRESETS) == {
+        "id": r"[A-Za-z0-9_\-]{1,64}",
+        "number": r"[0-9]{1,9}",
+        "page_size": r"[1-4]{0,1}[0-9]{1}",
+        "word": r"[a-z_]{1,32}",
+        "search_word": r"[A-Za-z0-9_\-]{2,64}",
+        "date": r"[0-9]{4}-[0-9]{2}-[0-9]{2}",
+    }
+    assert frozenset({"id", "number"}) == PATH_PRESETS
+    assert len(set(SHAPE_PRESETS.values())) == len(SHAPE_PRESETS)
+
+
+@pytest.mark.parametrize("name", sorted(SHAPE_PRESETS))
+def test_each_preset_passes_the_closed_grammar_of_its_place(name):
+    pattern = SHAPE_PRESETS[name]
+    assert query_shape_is_closed(pattern), name
+    if name in PATH_PRESETS:
+        assert path_shape_is_closed(pattern), name
+
+
+def test_the_page_size_preset_is_the_salesforce_count():
+    from gateway.connections.api import salesforce
+
+    assert SHAPE_PRESETS["page_size"] == salesforce._COUNT
+    assert _tpl.PAGE_SIZE_MOST == salesforce._MOST == 49
+
+
+@pytest.mark.parametrize("size", ["0", "00", "50", "99", "100"])
+def test_a_page_size_key_refuses_0_and_50(size):
+    with pytest.raises(BadCall):
+        build(_org(), "list_posts", {"limit": size})
+
+
+@pytest.mark.parametrize("size", ["1", "9", "49"])
+def test_a_page_size_key_takes_1_to_49(size):
+    assert build(_org(), "list_posts", {"limit": size}).query == (("limit", size),)
+
+
+def test_a_preset_operation_is_a_get_of_class_a_with_the_bound_of_each_page_size_key():
+    op = preset_operation("list_posts", "/posts", "List the posts.", {},
+                          {"limit": "page_size", "after": "page_size", "q": "search_word"})
+    assert (op.method, op.cls) == ("GET", "A")
+    assert op.query == (("after", SHAPE_PRESETS["page_size"]), ("limit", SHAPE_PRESETS["page_size"]),
+                        ("q", SHAPE_PRESETS["search_word"]))
+    assert op.bounds == (("after", 49), ("limit", 49))
+
+
+@pytest.mark.parametrize(("path_keys", "query_keys"), [
+    ({"post_id": "word"}, {}),
+    ({"post_id": "date"}, {}),
+    ({"post_id": "page_size"}, {}),
+    ({"post_id": "SENTINEL-PATTERN-[a-z]{1,9}"}, {}),
+    ({}, {"q": "free_text"}),
+    ({}, {"q": r"[a-z]{1,9}"}),
+    ({}, {"q": None}),
+    ([], {}),
+])
+def test_a_name_that_is_not_a_preset_of_its_place_fails_by_name(path_keys, query_keys):
+    with pytest.raises(TemplateError) as caught:
+        preset_operation("get_post", "/posts/{post_id}", "Read one post.", path_keys, query_keys)
+    assert caught.value.rule == "preset"
+    assert "SENTINEL" not in str(caught.value) and "post_id" not in str(caught.value)
+
+
+# The org rules (§2.14, OT6)
+
+
+@pytest.mark.parametrize("op", [
+    _org_op(path="/v1/things/{thing}", path_shapes=(("thing", r"[a-z]{1,9}"),)),
+    _org_op(path="/v1/things/{thing}", path_shapes=(("thing", SHAPE_PRESETS["word"]),)),
+    _org_op(query=(("q", r"[a-z]{1,9}"),)),
+    _org_op(query=(("q", r"[A-Za-z0-9]{1,64}"),)),
+    _org_op(query=(("limit", SHAPE_PRESETS["page_size"]),)),
+], ids=["path_pattern", "query_preset_in_path", "query_pattern", "near_preset",
+        "page_size_with_no_bound"])
+def test_a_pattern_in_place_of_a_preset_fails_the_org_rules(op):
+    tpl = _org(operations=(op,))
+    validate(tpl, CLIENT_HOSTS)
+    assert _org_rule(tpl) == "preset"
+
+
+def test_a_client_fails_the_org_rules():
+    from gateway.crm_sources.zoho.auth import API_HOSTS
+
+    host = f"https://{sorted(API_HOSTS)[0]}"
+    tpl = _org(hosts=(("in", host),), sign_in=SignIn(
+        kind="oauth_code", header="Authorization", scheme="Bearer", client="zoho"))
+    validate(tpl, CLIENT_HOSTS)
+    assert _org_rule(tpl) == "sign_in"
+    with pytest.raises(TemplateError) as caught:
+        _tpl._check_org_sign_in(_org("key_header", sign_in=SignIn(
+            kind="key_header", header="Authorization", scheme="Bearer", client="zoho")))
+    assert caught.value.rule == "foreign_host"
+
+
+@pytest.mark.parametrize("op", [
+    _org_op(method="POST", cls="B", always_confirm=True),
+    _org_op(method="DELETE", cls="C", always_confirm=True),
+    _org_op(cls="B", always_confirm=True),
+], ids=["post", "delete", "get_of_class_b"])
+def test_a_method_other_than_get_or_a_write_fails_the_org_rules(op):
+    tpl = _org(operations=(op,))
+    validate(tpl, CLIENT_HOSTS)
+    assert _org_rule(tpl) == "method"
+
+
+@pytest.mark.parametrize(("changes", "rule"), [
+    ({"hosts": (("main", _fakes.ORG_HOST), ("eu", "https://eu.example.com"))}, "http_host"),
+    ({"hosts": (), "host_suffix": ".my.salesforce.com"}, "http_host"),
+    ({"context": ("account_id",)}, "context"),
+], ids=["two_hosts", "host_suffix", "context"])
+def test_two_hosts_a_suffix_or_a_context_key_fail_the_org_rules(changes, rule):
+    tpl = _org("key_header", **changes)
+    validate(tpl, CLIENT_HOSTS)
+    assert _org_rule(tpl) == rule
+
+
+@pytest.mark.parametrize("changes", [
+    {"shape_read": True},
+    {"secret_fields": ("token",)},
+    {"query": (("page", SHAPE_PRESETS["number"]), ("limit", SHAPE_PRESETS["page_size"])),
+     "bounds": (("limit", 49),), "paging": Paging(page_key="page", size_key="limit", size=49)},
+], ids=["shape_read", "secret_fields", "paging"])
+def test_an_op_with_a_mark_that_s3_does_not_take_fails_the_org_rules(changes):
+    tpl = _org(operations=(_org_op(**changes),))
+    validate(tpl, CLIENT_HOSTS)
+    assert _org_rule(tpl) == "org_op"
+
+
+def test_too_many_ops_or_query_keys_fail_the_org_rules():
+    ops = tuple(_org_op(name=f"read_{i}") for i in range(_tpl.MAX_ORG_OPS + 1))
+    assert _org_rule(_org(operations=ops)) == "over_cap"
+    validate_org(_org(operations=ops[:-1]), CLIENT_HOSTS)
+    keys = {f"k{i}": "number" for i in range(_tpl.MAX_ORG_QUERY_KEYS + 1)}
+    wide = preset_operation("read_wide", "/v1/things", "Read the things.", {}, keys)
+    assert _org_rule(_org(operations=(wide,))) == "over_cap"
+    keys.pop("k0")
+    narrow = preset_operation("read_wide", "/v1/things", "Read the things.", {}, keys)
+    validate_org(_org(operations=(narrow,)), CLIENT_HOSTS)
+
+
+@pytest.mark.parametrize("host", ["https://printer.local", "https://xn--80ak6aa92e.com",
+                                  "https://10.0.0.1", "http://api.example.com",
+                                  "https://api.example.com:8443"])
+def test_a_private_ip_port_or_http_host_fails_validate_for_an_org_template(host):
+    assert _org_rule(_org(host=host)) in ("http_host", "private_host")

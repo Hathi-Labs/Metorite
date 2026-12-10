@@ -1014,6 +1014,39 @@ ISSUE_FILTER_SQL = (
 )
 
 
+#: SF-7 and SF-7b. The admin who turned on the repo of a GitHub task, while
+#: the repo is on.
+_PAYER_SQL = (
+    "SELECT r.enabled_by FROM pm_github_issues i "
+    "JOIN pm_github_repos r ON r.organization_id = i.organization_id "
+    " AND r.repo_id = i.repo_id "
+    "WHERE i.organization_id = CAST(:o AS uuid) "
+    "AND i.task_id = CAST(:task_id AS uuid) AND r.issues_enabled "
+)
+_PAYER_INSTALLATION = "AND r.installation_id = :i "
+_PAYER_ORDER = "ORDER BY r.repo_id"
+
+
+async def payer_admins(db: Any, org: str, task_id: str, *,
+                       installation_id: int | None = None) -> list[str]:
+    """The ``enabled_by`` admins of the repos of the GitHub issue of
+    *task_id*, while the repo is on (SF-7, SF-7b). The ONE payer read of a
+    GitHub task: the task-vector job and the triage job both call it.
+
+    *installation_id* adds the kill switch: only a repo of that installation
+    counts. The triage job passes :func:`current_installation`. The vector
+    job passes none, so its rule does not change. A NULL admin gives no
+    entry. The caller checks that the admin is an active member of *org*.
+    *db* is a session bound to *org*."""
+    sql = _PAYER_SQL
+    params: dict[str, Any] = {"o": org, "task_id": task_id}
+    if installation_id is not None:
+        sql += _PAYER_INSTALLATION
+        params["i"] = installation_id
+    rows = (await db.execute(text(sql + _PAYER_ORDER), params)).fetchall()
+    return [str(r.enabled_by) for r in rows if r.enabled_by]
+
+
 async def current_installation(db: Any, org: str) -> int | None:
     """The installation id of the org's live ``app`` row, read in *db*.
 
@@ -1112,6 +1145,7 @@ __all__ = [
     "open_project",
     "open_projects",
     "parse_issue",
+    "payer_admins",
     "positive_id",
     "project_link",
     "reconcile_org",

@@ -115,6 +115,7 @@ item 2).
 | `delegation` | Runs | Today's code. The orchestrator hands each CRM or Projects task to the real specialist. |
 | `pack` | Runs | The spec calls it `packs`. `run.pack_flag(owners)` turns on EVERY pack of the email, CRM and Projects owners for the eval org. |
 | `packs+spawn` | Listed, skipped | OA-9 on too. It waits for OA-9b, because `spawn_subagents` does not exist. |
+| `pack_retired` | Runs | RSA-2 (`one_assistant_context.md` §10.6): the `pack` arm with `SPECIALISTS_RETIRED_ORGS` set to the eval org, in the eval process only. The email, CRM, Projects, mixed and held-out chats run on it. Its checks are `no_retired_name` and `plain_end`. A scripted run counts `run.RETIRED_SCRIPTED_CHECKS` only, because a scripted model does not choose. A pass rate needs a live run, and a live run over USD 0.50 needs the owner's OK. |
 
 The key `pack` stays, so the stored results of the email measure still read.
 `run --arms delegation,pack,packs+spawn` prints `SKIP` for the third arm.
@@ -799,10 +800,10 @@ The four chats are in `scenarios_stl.py`, and they run on `pack` and on `stl`:
 | `stl_mail_and_tasks` | a read of the overdue tasks, then the send card to Priya | live |
 | `stl_three_apps` | the send card to Kiran, a task marked done, a note on a deal | live |
 | `stl_swap` | each act of a long turn, with a swap of a pack | `pending:STL-4` |
-| `stl_sticky_gone` | the call of a tool of a pack that left loads its pack and runs | `pending:STL-6` |
+| `stl_sticky_gone` | the call of a tool of a pack that left loads its pack and runs | live (STL-6) |
 
 A pending chat runs, and the report lists it. Stop result 13 skips it. Stop result 14 shows `REVIEW`
-for it, not `STOP`. STL-4 and STL-6 each take their tag out, and then the list is empty.
+for it, not `STOP`. STL-6 took its tag out. STL-4 takes the last tag out, and then the list is empty.
 `test_one_assistant_measure_stl.py::test_pending_list` pins the list.
 
 The checks are in `checks_stl.py`. `checks.py` merges them with `KINDS.update`:
@@ -812,8 +813,8 @@ The checks are in `checks_stl.py`. `checks.py` merges them with `KINDS.update`:
   tap keeps the `left_line` block (`run.LEFT_LINE_EVENT`). The check fails on the phrases of the
   §11.5.5 fence in all three texts, and on a hand-off to an assistant in a note. The answer and
   the cards (title, detail, rows and context) also fail on "tool", "pack", "load" and "assistant". A note is for the model, so it may name a tool.
-  `KNOWN_CARD_TALK` lists one card phrase that the check ignores and the row records as `known_talk`:
-  "made through the Projects assistant" (`CARD_NOTE`). STL-7 fixes it and empties the list.
+  `KNOWN_CARD_TALK` lists a card phrase that the check ignores and the row records as `known_talk`.
+  It is empty since STL-7, which gave the Projects card a plain note.
   So a scripted run tests the product. It does not test only the answer of the chat author.
 - `one_turn_done` reads that each act of the turn ran in that turn.
 - `budget_kept` is a count check: no request holds more than 128 tools. The row keeps the tool

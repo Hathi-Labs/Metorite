@@ -59,6 +59,7 @@ from sqlalchemy.engine import make_url
 
 from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database  # noqa: E402
 from tests.unit._tenant_ladder import _LADDER_DIR, apply_ladder, tenant_engine_scope
+from tests.unit.r8_roles import alter_role
 
 _SNAPSHOT = os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")
 _URL = (
@@ -413,7 +414,7 @@ class TestTheWriteToolsAtTheEdge:
         assert result["isError"] is False, result
         assert result["structuredContent"] == {
             "id": TASK, "status": {"id": S_DOING, "name": {"untrusted_text": "Doing"}},
-            "version": V2}
+            "version": V2, "linked_email": None}  # MCP task 1095: no email origin
         [patch] = edge.gateway.writes()
         assert (patch.method, patch.path, patch.query) == ("PATCH", f"/projects/tasks/{TASK}", "")
         assert json.loads(patch.body) == {"status_id": S_DOING}
@@ -893,8 +894,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "

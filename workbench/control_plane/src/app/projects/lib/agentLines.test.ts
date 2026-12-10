@@ -37,6 +37,7 @@ import {
   handlePoint,
   headBox,
   legsClose,
+  linesAt,
   nearBoxes,
   nodeHandles,
   roundedPath,
@@ -418,8 +419,8 @@ describe("the sides of a line by where its target stands (AMR-12 b)", () => {
           e.id,
         ).toEqual([]);
       }
+      // AMR-23: a tree line ends in the one head too, so it counts here.
       const heads = routed
-        .filter((e) => e.kind !== "tree")
         .map((e) => ({
           id: e.id,
           end: e.route!.points[e.route!.points.length - 1],
@@ -439,12 +440,16 @@ describe("the sides of a line by where its target stands (AMR-12 b)", () => {
             expect(overlap(a.box, b.box), `${a.id} and ${b.id}`).toBe(false);
         }
       // D1: a line never leaves from the point where another line ends, or where another leaves.
+      // AMR-25: the lines of one trunk leave from its one exit point.
       const pts = new Map<string, string>();
+      const fanAt = new Map<string, string>();
       for (const e of routed) {
         const p = e.route!.points;
         const start = `${p[0].x},${p[0].y}`;
-        expect(pts.has(start), `${e.id} starts at ${pts.get(start)}`).toBe(false);
+        const shares = e.route!.fan !== undefined && fanAt.get(start) === e.route!.fan;
+        expect(pts.has(start) && !shares, `${e.id} starts at ${pts.get(start)}`).toBe(false);
         pts.set(start, `start of ${e.id}`);
+        if (e.route!.fan) fanAt.set(start, e.route!.fan);
       }
       for (const e of routed) {
         const p = e.route!.points;
@@ -458,7 +463,9 @@ describe("the sides of a line by where its target stands (AMR-12 b)", () => {
           const q = f.route!.points[f.route!.points.length - 1];
           return Math.abs(q.x - p.x) < 0.01 && Math.abs(q.y - p.y) < 0.01;
         });
-        return shared.length > 1 ? `join:${p.x},${p.y}` : e.id;
+        // AMR-23: the tree lines that leave one node are one bus. AMR-25: so are the lines of one trunk.
+        if (e.route!.fan) return e.route!.fan;
+        return shared.length > 1 ? `join:${p.x},${p.y}` : e.kind === "tree" ? `tree:${e.from}` : e.id;
       };
       for (const e of routed) {
         const others = routed.filter((f) => f !== e).flatMap((f) => routeRuns(f.route!.points, groupOf(f)));
@@ -670,5 +677,30 @@ describe("the review fixes of AMR-12 (D1 to D5)", () => {
         expect(nearBoxes(points, others, CLEAR), `${name}: ${e.id}`).toEqual([]);
       }
     }
+  });
+});
+
+describe("linesAt (AMR-25)", () => {
+  // One trunk at x 10. Lines a and b leave it at one dot and share a run to x 40, then part.
+  const dot = { x: 10, y: 50 };
+  const stub = [{ x: 0, y: 0 }, { x: 10, y: 0 }];
+  const fan = [
+    { id: "a", fan: "f", dot, points: [...stub, dot, { x: 40, y: 50 }, { x: 40, y: 80 }, { x: 60, y: 80 }] },
+    { id: "b", fan: "f", dot, points: [...stub, dot, { x: 40, y: 50 }, { x: 40, y: 20 }, { x: 60, y: 20 }] },
+    { id: "lone", fan: "lone", points: [{ x: 100, y: 0 }, { x: 100, y: 90 }] },
+    { id: "tree", fan: "tree", inert: true, points: [{ x: 120, y: 0 }, { x: 120, y: 90 }] },
+  ];
+  it("lights the whole trunk on the stub and the trunk", () => {
+    expect(linesAt(fan, { x: 10, y: 30 }, 2).sort()).toEqual(["a", "b"]);
+  });
+  it("lights both branches on a run they share, and one branch where they part", () => {
+    expect(linesAt(fan, { x: 25, y: 50 }, 2).sort()).toEqual(["a", "b"]);
+    expect(linesAt(fan, { x: 50, y: 80 }, 2)).toEqual(["a"]);
+    expect(linesAt(fan, { x: 50, y: 20 }, 2)).toEqual(["b"]);
+  });
+  it("lights a lone line as itself, and nothing on an inert line", () => {
+    expect(linesAt(fan, { x: 101, y: 40 }, 2)).toEqual(["lone"]);
+    expect(linesAt(fan, { x: 119, y: 40 }, 2)).toEqual([]);
+    expect(linesAt(fan, { x: 300, y: 300 }, 2)).toEqual([]);
   });
 });

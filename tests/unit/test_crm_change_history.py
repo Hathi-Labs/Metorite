@@ -141,6 +141,14 @@ PENDING: dict[str, str] = {
     # chances. The legacy import makes stages (import_zoho.ensure_status).
     "POST /crm/import/zoho/stages": "the Zoho stage import: apply=true writes the stages",
     "POST /crm/import/zoho": "the legacy Zoho import: it makes stages (ensure_status)",
+    "POST /crm/forms": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
+    "PATCH /crm/forms/{form_id}": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
+    "DELETE /crm/forms/{form_id}": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
+    "POST /crm/forms/{form_id}/publish": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
+    "POST /crm/forms/{form_id}/pause": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
+    "POST /crm/forms/{form_id}/close": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
+    "POST /crm/forms/{form_id}/rotate-token": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
+    "POST /crm/forms/{form_id}/confirmation-mail/approve": "web forms (task 5349): CRM-M10-UX-7, task 5017, logs them (FX-55)",
 }
 
 #: Write routes that CRM-M1 never logs, each with the reason.
@@ -152,6 +160,7 @@ OUT: dict[str, str] = {
     "POST /crm/connection/disconnect": "the connection, not a set-up value",
     "POST /crm/sync/zoho": "starts a sync run; it changes no set-up value",
     "POST /crm/mapping/preview": "a READ ONLY preview; it writes nothing",
+    "POST /crm/forms/{form_id}/test": "the test submit of a form (task 5014): it rolls its savepoint back and keeps nothing",
     "POST /crm/verified-queries/match": "a READ that uses POST so the member's words stay out of URLs; it writes nothing (SEM-8)",
     "POST /crm/rules/propose": "holds a rule in Redis; it saves nothing",
     "POST /crm/leads": "a record write",
@@ -780,10 +789,20 @@ async def test_the_undo_of_an_added_pipeline_stage_that_moved_since_is_refused(
 
 
 async def _until_it_waits(p: Any, call: asyncio.Task) -> None:
-    """Wait until a statement of the cluster waits on a lock, or *call* ends."""
+    """Wait until a statement of this database waits on a lock, or *call* ends.
+
+    CIV-4e-2: the probe names this database. Under pytest-xdist another
+    worker's database shares the server, and its waiter must not end the wait.
+    It reads pg_stat_activity, not pg_locks: a row-lock wait is a
+    `transactionid` lock, and pg_locks gives that lock no database.
+    """
     for _ in range(150):
         with p.admin_engine.begin() as c:
-            if c.execute(text("SELECT count(*) FROM pg_locks WHERE NOT granted")).scalar():
+            if c.execute(text(
+                "SELECT count(*) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND wait_event_type = 'Lock' "
+                "AND pid <> pg_backend_pid()",
+            )).scalar():
                 return
         if call.done():
             return

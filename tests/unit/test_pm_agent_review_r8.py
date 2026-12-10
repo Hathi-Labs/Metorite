@@ -87,6 +87,21 @@ cases below the SW-18b banner hold one case for each row of G2.
   ``test_an_archive_that_commits_while_the_claim_waits_refuses``.
 * B8. ``G/agent_runs.py``: ``_REVIEW_RUN_SQL`` drops the open run from its
   ``ORDER BY``. ``test_the_open_run_wins_over_a_newer_ended_run``.
+
+**SW-18c, the bell of the reviewer and the wait on the task read**
+(``agent_coordination.md`` SW-18c, G1 and G4).
+
+* C1. ``G/agent_review.py``: ``record_request`` skips ``_bell_reviewer``.
+  ``test_one_bell_for_each_wait``.
+* C2. ``G/agent_review.py``: ``_bell_reviewer`` calls ``notify`` also when the
+  wait was there before (move it above the ``started`` test).
+  ``test_one_bell_for_each_wait``.
+* C3. ``G/agent_review.py``: ``_bell_reviewer`` skips the lead.
+  ``test_with_no_reviewer_the_lead_gets_the_bell``.
+* C4. ``G/agent_review.py``: ``_bell_reviewer`` sets ``actor_id`` to the
+  member's email. ``test_the_member_of_the_agent_gets_the_bell_as_the_reviewer``.
+* C5. ``G/agent_review.py``: ``attach_review_wait`` ignores ``review_on()``.
+  ``test_the_task_read_shows_the_wait_only_under_the_flag``.
 """
 from __future__ import annotations
 
@@ -100,6 +115,8 @@ from typing import Any
 
 import httpx
 import pytest
+
+from tests.unit.r8_roles import alter_role
 
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("skill_projects", reason="skill-projects not installed")
@@ -165,7 +182,8 @@ class TestTheRecords:
         rows = {(r.method, r.path): r for r in m.MANIFEST}
         assert rows[("POST", APPROVE)].cls == "C"
         assert rows[("POST", APPROVE)].tool == "approve_agent_work"
-        assert "approve_agent_work" in m.PLANNED
+        # SW-18c built the chat tool. It stays off the MCP edge.
+        assert "approve_agent_work" not in m.PLANNED
         assert ("POST", APPROVE) not in agent_oauth.MCP_ROUTES
         assert ("POST", APPROVE) not in agent_oauth.MCP_WRITE_ROUTES
 
@@ -370,8 +388,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
@@ -1135,10 +1153,13 @@ class TestTheChangesBody:
         assert agent_review.CHANGES_PROMPT.endswith("The reviewer wrote:")
 
     def test_the_field_is_recorded_for_the_chat(self):
+        """SW-18c built the chat tool, so the chat sends each field now."""
         key = ("POST", APPROVE)
-        assert "comment" in m.FIELD_EXEMPT[key]
-        assert "SW-18c" in m.FIELD_EXEMPT[key]["comment"]
-        assert "SW-18c" in m.PLANNED["approve_agent_work"]
+        assert key not in m.FIELD_EXEMPT
+        assert m.SENDS[key] == {"decision": "approve_agent_work.decision",
+                                "comment": "approve_agent_work.comment",
+                                "If-Match": "approve_agent_work"}
+        assert "approve_agent_work" not in m.PLANNED
 
     def test_the_rule_never_reads_started_by(self):
         """G1: a member start writes the member's email into ``started_by``,
@@ -1770,3 +1791,169 @@ class TestTheRequestForChangesRaces:
         body = got.json()
         assert (body["run_id"], body["woken"], body["wake_skipped"]) == (open_run, True, None)
         assert len(_prompts(live, open_run)) == 1 and _prompts(live, ended) == []
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SW-18c: the bell of the reviewer, and the wait on the task read
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _review_bells(live, task: str) -> list[Any]:
+    """The ``agent_review`` bell rows of *task*, read by the admin."""
+    with live.admin.begin() as c:
+        return c.execute(text(
+            "SELECT recipient, actor, activity_id, organization_id FROM pm_notifications"
+            " WHERE task_id = CAST(:t AS uuid) AND kind = 'agent_review'"
+            " ORDER BY created_at, id"), {"t": task}).fetchall()
+
+
+def _bells_as_tenant(live, task: str, org: str) -> int:
+    """How many bell rows of *task* the app role reads with *org* bound. The
+    role is NOBYPASSRLS, so FORCE RLS binds the read (R5)."""
+    app = create_engine(live.app_dsn, future=True)
+    try:
+        with app.begin() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
+            return int(c.execute(text(
+                "SELECT count(*) FROM pm_notifications WHERE task_id = CAST(:t AS uuid)"),
+                {"t": task}).scalar() or 0)
+    finally:
+        app.dispose()
+
+
+def _other_org(live) -> str:
+    with live.admin.begin() as c:
+        return str(c.execute(text(
+            "SELECT organization_id FROM pm_tasks WHERE id = CAST(:t AS uuid)"),
+            {"t": live.b_task}).scalar())
+
+
+class TestTheBellRecords:
+    def test_the_kind_is_in_the_tuple_and_out_of_the_push(self):
+        from gateway.routes.projects import agent_review, notifications
+
+        assert agent_review.BELL_KIND == "agent_review"
+        assert "agent_review" in notifications.NOTIFICATION_KINDS
+        assert "agent_review" not in notifications._PUSHED_KINDS
+
+    def test_the_migration_widens_the_check(self):
+        """Found by CONTENT, never by number (R1)."""
+        found = [p for p in sorted((_ROOT / "infra" / "postgres").glob("*.sql"))
+                 if "'agent_review'" in p.read_text(encoding="utf-8")
+                 and "pm_notifications_kind_check" in p.read_text(encoding="utf-8")]
+        assert len(found) == 1, found
+        body = found[0].read_text(encoding="utf-8")
+        assert "lock_timeout" in body and "NOT VALID" in body
+        assert "VALIDATE CONSTRAINT pm_notifications_kind_check" in body
+
+
+@pytest.mark.usefixtures("review_on", "seeded")
+class TestTheBellOnARealDatabase:
+    pytestmark = _DB_GATE
+
+    async def test_one_bell_for_each_wait(self, live):
+        """Done-when 2: an agent's done that starts a wait writes ONE bell to
+        the reviewer. A second done keeps the wait, so it writes none."""
+        task = live.task(live.team, live.s.doing, "sw18c one bell")
+        await _agent_done(live, task, live.s.done)
+        [bell] = _review_bells(live, task)
+        assert bell.recipient == REVIEWER
+        assert str(bell.actor).startswith("mcp:")
+        assert str(bell.organization_id) == live.org
+        lines = [r for r in _timeline(live, task, "system")
+                 if (r.meta or {}).get("agent_review") == "review_requested"]
+        assert len(lines) == 1 and bell.activity_id is not None
+        await _agent_done(live, task, live.s.done)
+        assert len(_review_bells(live, task)) == 1
+        # The reviewer reads it in the bell, under the real route.
+        got = await _person(live, REVIEWER, "GET", "/projects/notifications")
+        assert got.status_code == 200, got.text
+        mine = [r for r in got.json()["rows"] if r["task_id"] == task]
+        assert [r["kind"] for r in mine] == ["agent_review"]
+
+    async def test_a_new_wait_after_a_decision_rings_again(self, live):
+        task = live.task(live.team, live.s.doing, "sw18c bell again")
+        await _agent_done(live, task, live.s.done)
+        moved = await _person(live, REVIEWER, "PATCH", f"/projects/tasks/{task}",
+                              body={"status_id": live.s.doing},
+                              headers={"If-Match": _version(live, task)})
+        assert moved.status_code == 200, moved.text
+        assert _row(live, task).agent_review_requested_at is None
+        await _agent_done(live, task, live.s.done)
+        assert [b.recipient for b in _review_bells(live, task)] == [REVIEWER, REVIEWER]
+
+    async def test_with_no_reviewer_the_lead_gets_the_bell(self, live):
+        """"Open" has no reviewer, so the nearest lead (of the space) hears it."""
+        task = live.task(live.open, live.s.n_doing, "sw18c lead bell")
+        await _agent_done(live, task, live.s.n_done)
+        assert _row(live, task).agent_reviewer is None
+        assert [b.recipient for b in _review_bells(live, task)] == [LEAD]
+
+    async def test_the_member_of_the_agent_gets_the_bell_as_the_reviewer(self, live):
+        """G4: the actor is the agent's stamp, not the member's email. So the
+        member who reviews the work of the member's own agent gets the bell."""
+        board = _fresh(live, "sw18c own agent")
+        await _save(live, LEAD, _policy("review_required", "project", board.id, True))
+        await _save(live, LEAD, _policy("review_reviewer", "project", board.id, MEMBER))
+        task = live.task(board.id, board.doing, "sw18c own agent task")
+        await _agent_done(live, task, board.done)
+        assert _row(live, task).agent_reviewer == MEMBER
+        [bell] = _review_bells(live, task)
+        assert bell.recipient == MEMBER and bell.actor != MEMBER
+
+    async def test_a_lead_who_cannot_open_the_task_gets_no_row(self, live):
+        """Rule 3 of ``notify``: a recipient who cannot open the task gets no
+        row. Here the lead is not a member of the tenant at all."""
+        board = _fresh(live, "sw18c hidden lead")
+        await _save(live, LEAD, _policy("review_required", "project", board.id, True))
+        live.seeder.one("UPDATE pm_projects SET lead = :l WHERE id = CAST(:p AS uuid)"
+                        " RETURNING id", l=STRANGER, p=board.space)
+        task = live.task(board.id, board.doing, "sw18c hidden lead task")
+        await _agent_done(live, task, board.done)
+        row = _row(live, task)
+        assert row.agent_review_requested_at is not None and row.agent_reviewer is None
+        assert _review_bells(live, task) == []
+
+    async def test_another_tenant_reads_no_bell(self, live):
+        """R5: the bell row takes the org of the session. The app role reads it
+        with org A bound, and reads nothing with org B bound."""
+        task = live.task(live.team, live.s.doing, "sw18c tenant bell")
+        await _agent_done(live, task, live.s.done)
+        assert _bells_as_tenant(live, task, live.org) == 1
+        assert _bells_as_tenant(live, task, _other_org(live)) == 0
+
+    async def test_with_the_flag_off_no_bell_goes_out(self, live, monkeypatch):
+        """Done-when 3: the flag off, no redirect, so no wait and no bell."""
+        monkeypatch.setattr(get_settings(), "agent_review_enabled", False)
+        task = live.task(live.team, live.s.doing, "sw18c flag off")
+        await _agent_done(live, task, live.s.done)
+        assert str(_row(live, task).status_id) == live.s.done
+        assert _review_bells(live, task) == []
+
+    async def test_a_person_done_rings_no_bell(self, live):
+        task = live.task(live.team, live.s.doing, "sw18c person done")
+        got = await _person(live, MEMBER, "PATCH", f"/projects/tasks/{task}",
+                            body={"status_id": live.s.done},
+                            headers={"If-Match": _version(live, task)})
+        assert got.status_code == 200, got.text
+        assert _review_bells(live, task) == []
+
+    async def test_the_task_read_shows_the_wait_only_under_the_flag(self, live, monkeypatch):
+        """G1: ``agent_review`` on ``GET /projects/tasks/{id}`` while a wait
+        holds and the flag is on. ``can_decide`` is the rule of the route."""
+        task = live.task(live.team, live.s.doing, "sw18c task read")
+        before = await _person(live, REVIEWER, "GET", f"/projects/tasks/{task}")
+        assert before.status_code == 200 and "agent_review" not in before.json()
+        await _agent_done(live, task, live.s.done)
+        seen = {}
+        for who in (REVIEWER, LEAD, OTHER):
+            got = await _person(live, who, "GET", f"/projects/tasks/{task}")
+            assert got.status_code == 200, got.text
+            seen[who] = got.json()["agent_review"]
+        assert seen[REVIEWER]["reviewer"] == REVIEWER
+        assert seen[REVIEWER]["waiting_since"]
+        assert {w: v["can_decide"] for w, v in seen.items()} == {
+            REVIEWER: True, LEAD: True, OTHER: False}
+        monkeypatch.setattr(get_settings(), "agent_review_enabled", False)
+        off = await _person(live, REVIEWER, "GET", f"/projects/tasks/{task}")
+        assert off.status_code == 200 and "agent_review" not in off.json()

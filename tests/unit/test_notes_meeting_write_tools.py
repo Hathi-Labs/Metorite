@@ -290,6 +290,10 @@ async def test_a_list_card_shows_the_rows_now_after_and_removed(gw, card) -> Non
     assert "Attendees now (2):" in body and "Attendees after the save (1):" in body
     assert "This save removes 1 of the rows now: name «Ana», address «ana@acme.test»" in body
     assert "auto-dispatch of emails" in body
+    # Task 4728: a background dispatch only drafts. Task 4778: a click sends
+    # only to an address on the list or to the owner.
+    assert "Notes only puts a draft in your mailbox" in body
+    assert "no further approval" not in body
 
 
 async def test_the_agenda_card_shows_the_removed_item(gw, card) -> None:
@@ -427,7 +431,8 @@ def test_the_7_meeting_write_rows_are_covered() -> None:
     for key, tool in rows.items():
         assert cp.COVERED[key] == tool and key not in cp.DEBT, key
     assert {fn.__name__ for fn in mw.NOTES_MEETING_WRITE_TOOLS} == set(rows.values())
-    for key in ("DELETE /api/notes/meetings/{}", "POST /api/notes/meetings/{}/summarize",
+    # Task 4645 paid the DELETE. These rows stay debt.
+    for key in ("POST /api/notes/meetings/{}/summarize",
                 "POST /api/notes/meetings/{}/share/email/draft"):
         assert cp.DEBT[key] == "P-4", key
 

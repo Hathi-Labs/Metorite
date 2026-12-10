@@ -74,6 +74,8 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 
 from acb_auth import agent_signing, agent_tokens
@@ -503,8 +505,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
@@ -887,9 +889,11 @@ class TestAnAgentMayMoveATaskToDone:
 
 async def _gateway_unscoped(world, method: str, path: str, *, body: dict[str, Any],
                             signed: str | None = "write",
-                            if_match: str | None = None) -> httpx.Response:
+                            if_match: str | None = None,
+                            session: str | None = None) -> httpx.Response:
     """One request to the gateway app, as ``tw._send`` makes it. The caller
-    holds the engine scope, so two requests can run at the same time."""
+    holds the engine scope, so two requests can run at the same time.
+    Task 5019: *session* is the signed ``X-Agent-Session`` of SW-7."""
     from gateway.main import app as gateway_app
 
     raw = json.dumps(body).encode()
@@ -897,7 +901,7 @@ async def _gateway_unscoped(world, method: str, path: str, *, body: dict[str, An
     if signed is not None:
         sent.update(agent_signing.signed_headers(
             KEY, organization_id=world.org, connection_id=world.c[signed], actor_via=R8_VIA,
-            method=method, path=path, query="", body=raw))
+            method=method, path=path, query="", body=raw, session=session))
     else:
         sent.update({"Authorization": f"Bearer {tw.INTERNAL}", "X-User-Email": MEMBER})
     if if_match is not None:
@@ -920,6 +924,16 @@ def _consistent(world, task: str) -> bool:
 #: The runs of each race test (fix round 3). No barrier: the two requests
 #: start together, and the database decides who goes first.
 RACE_RUNS = 10
+
+
+def _race_key(kind: str, n: int) -> str:
+    """An idempotency key that is new for each run of a test (CIV-4e-2).
+
+    pytest-rerunfailures runs a failed test again on the same module database.
+    A fixed key from the first try then names a run of another task, and the
+    start answers 409 "This idempotency_key started another run". Made when the
+    test runs, never at import, so no test id holds it."""
+    return f"race-{kind}-{n}-{uuid.uuid4().hex[:12]}"
 
 
 async def _together(world, *calls: tuple[str, str, dict[str, Any], str | None, str | None],
@@ -1435,7 +1449,7 @@ class TestTheClaimRaceWithRuns(TestTheClaimRace):
                 live,
                 ("POST", f"/projects/tasks/{task}/claim", {}, "write", None),
                 ("POST", f"/projects/tasks/{task}/agent-runs",
-                 {"idempotency_key": f"race-start-{n}"}, "write", None),
+                 {"idempotency_key": _race_key("start", n)}, "write", None),
                 errors=True)
             for answer in (claim, start):
                 assert "deadlock" not in str(answer).lower(), (n, answer)
@@ -1459,7 +1473,7 @@ class TestTheClaimRaceWithRuns(TestTheClaimRace):
                 ("POST", f"/projects/tasks/{task}/claim", {}, "write", None),
                 ("POST", f"/projects/tasks/{task}/agent-runs",
                  {"connection_id": live.c["write"], "body": "Fix it.",
-                  "idempotency_key": f"race-member-{n}"}, None, None),
+                  "idempotency_key": _race_key("member", n)}, None, None),
                 errors=True)
             for answer in (claim, start):
                 assert "deadlock" not in str(answer).lower(), (n, answer)
@@ -1471,6 +1485,41 @@ class TestTheClaimRaceWithRuns(TestTheClaimRace):
             assert len(_runs(live, task)) == 1, n
             assert _consistent(live, task), n
 
+    async def test_a_member_start_between_the_gate_reads_is_the_own_run(
+            self, live, monkeypatch):
+        """Task 4994. The member's start commits after the claim read "no own
+        run" and before it reads the holder. The holder is then the run of
+        the claim's own connection, so the claim takes it.
+
+        Mutation O-M4994: ``_gate_task`` raises ``task_held`` with no second
+        read of the own run. The claim then answers 409."""
+        from gateway.routes.projects import agent_runs
+
+        task = _task(live, live.team, live.s.todo, "start between the gate reads")
+        real = agent_runs._own_run
+        between: list[httpx.Response] = []
+
+        async def start_after_the_first_read(db, args, session):
+            own = await real(db, args, session)
+            if args["cid"] is not None and not between:
+                assert own is None
+                between.append(await asyncio.create_task(_gateway_unscoped(
+                    live, "POST", f"/projects/tasks/{task}/agent-runs",
+                    body={"connection_id": live.c["write"], "body": "Fix it.",
+                          "idempotency_key": _race_key("between", 0)},
+                    signed=None)))
+            return own
+
+        monkeypatch.setattr(agent_runs, "_own_run", start_after_the_first_read)
+        [claim] = await _together(
+            live, ("POST", f"/projects/tasks/{task}/claim", {}, "write", None))
+        [start] = between
+        assert start.status_code == 201, start.text
+        assert claim.status_code == 200, claim.text
+        [run] = _runs(live, task)
+        assert claim.json()["agent_run_id"] == str(run.id)
+        assert start.json()["run"]["id"] == str(run.id)
+
     async def test_a_claim_and_an_archive_request_never_deadlock(self, live):
         for n in range(RACE_RUNS):
             task = _task(live, live.team, live.s.doing, f"claim vs archive {n}")
@@ -1478,7 +1527,7 @@ class TestTheClaimRaceWithRuns(TestTheClaimRace):
                 live,
                 ("POST", f"/projects/tasks/{task}/claim", {}, "write", None),
                 ("POST", f"/projects/tasks/{task}/archive-request",
-                 {"idempotency_key": f"race-archive-{n}"}, "write", None),
+                 {"idempotency_key": _race_key("archive", n)}, "write", None),
                 errors=True)
             for answer in (claim, ask):
                 assert "deadlock" not in str(answer).lower(), (n, answer)
@@ -1487,3 +1536,376 @@ class TestTheClaimRaceWithRuns(TestTheClaimRace):
             assert claim.status_code == 200, (n, claim.text)
             assert ask.status_code in (200, 201), (n, ask.text)
             assert len(_runs(live, task)) == 1, n
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Task 4996: a claim of a dead connection opens no run
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _new_connection(world, name: str) -> str:
+    """A fresh live connection of the member, signed as *name*. Each test
+    kills its own connection, so no other test loses the shared one."""
+    cid, raw = world.seeder.connection(scopes=w.WRITE_SCOPES)
+    world.c[name], world.tok[name] = cid, raw
+    return cid
+
+
+def _kill(world, cid: str, how: str) -> None:
+    """Revoke the connection *cid*, or move its expiry into the past. The
+    write commits at once in a session of its own, as a revoke from the
+    Agent Access page would."""
+    change = ("revoked_at = now()" if how == "revoked"
+              else "expires_at = now() - interval '1 hour'")
+    with world.admin.begin() as c:
+        c.execute(text("SET LOCAL lock_timeout = '5s'"))
+        c.execute(text(f"UPDATE agent_connection SET {change} WHERE id = CAST(:c AS uuid)"),
+                  {"c": cid})
+
+
+def _claim_as(name: str, task: str) -> tuple[str, str, dict[str, Any], str | None, str | None]:
+    return ("POST", f"/projects/tasks/{task}/claim", {}, name, None)
+
+
+class TestAClaimOfADeadConnection:
+    """Task 4996. Branch 0 signs the request in on a live connection. Then the
+    connection is revoked or expires before the claim writes its run. The
+    claim must answer the 401 of branch 0 and write nothing: no new run, and
+    no takeover of the caller's own run or of any other run.
+
+    Each test forces the order: it wraps one step of the claim and kills the
+    connection there, in a session that commits at once.
+
+    The mutations (R7). ``G`` is ``apps/services/gateway/gateway/routes/projects``.
+
+    * O-M4996a. ``G/agent_runs.py`` ``_gate_task``: no check of the caller's
+      own connection (``_refuse_dead_connection``). The first six tests. In
+      the two tests of a late revoke, the insert writes no row, but the
+      second gate then returns None, and the claim answers 200.
+    * O-M4996a2. Repair round 1: the check runs only before a takeover and
+      before ``return None``, not before ``task_held``.
+      ``test_a_dead_connection_gets_the_401_and_not_task_held`` (409).
+    * O-M4996b. ``G/agent_runs.py`` ``_INSERT_RUN_SQL``: no live arm, a
+      ``WHERE true``. ``test_a_revoke_after_the_gate_opens_no_run`` and
+      ``test_a_revoke_before_the_takeover_keeps_the_other_run_open``.
+    * O-M4996c. ``G/agent_runs.py`` ``start_agent_run`` binds ``"own": None``.
+      ``test_a_revoke_after_the_gate_opens_no_run_on_start`` (201).
+    """
+
+    pytestmark = _DB_GATE
+
+    @pytest.fixture(autouse=True)
+    def _flag(self, runs_on):
+        return None
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_dead_connection_before_the_gate_does_not_take_over_its_run(
+            self, live, monkeypatch, how):
+        """The defect of task 4996. The caller holds its own run. Its
+        connection dies after the sign-in and before the gate. The own-run
+        read then skips the run, the holder read finds it free, and the old
+        gate took it over and opened a new run on the dead connection."""
+        from gateway.routes.projects import agent_runs
+
+        name = f"dead-own-{how}"
+        cid = _new_connection(live, name)
+        task = _task(live, live.team, live.s.todo, f"dead own run {how}")
+        [first] = await _together(live, _claim_as(name, task))
+        assert first.status_code == 200, first.text
+        [mine] = _runs(live, task)
+
+        real = agent_runs._gate_task
+
+        async def kill_then_gate(db, task_id, me, **kw):
+            if kw.get("connection") == cid:
+                _kill(live, cid, how)
+            return await real(db, task_id, me, **kw)
+
+        monkeypatch.setattr(agent_runs, "_gate_task", kill_then_gate)
+        [claim] = await _together(live, _claim_as(name, task))
+        assert claim.status_code == 401, claim.text
+        assert claim.json()["detail"] == "Authentication required"
+        [after] = _runs(live, task)
+        assert str(after.id) == str(mine.id)
+        assert after.status == "in_progress"
+        assert _run_activities(live, task) == 0
+
+    async def test_a_dead_connection_before_the_gate_opens_no_run(self, live, monkeypatch):
+        from gateway.routes.projects import agent_runs
+
+        name = "dead-no-run"
+        cid = _new_connection(live, name)
+        task = _task(live, live.team, live.s.todo, "dead connection no run")
+        real = agent_runs._gate_task
+
+        async def kill_then_gate(db, task_id, me, **kw):
+            if kw.get("connection") == cid:
+                _kill(live, cid, "revoked")
+            return await real(db, task_id, me, **kw)
+
+        monkeypatch.setattr(agent_runs, "_gate_task", kill_then_gate)
+        [claim] = await _together(live, _claim_as(name, task))
+        assert claim.status_code == 401, claim.text
+        assert _runs(live, task) == []
+        assert _assignees(live, task) == []
+
+    async def test_a_revoke_after_the_gate_opens_no_run(self, live, monkeypatch):
+        """The revoke commits after the gate said "free" and before the
+        insert. The insert itself reads the connection, so it writes no row,
+        and the second gate answers 401."""
+        from gateway.routes.projects import agent_runs
+
+        name = "dead-after-gate"
+        cid = _new_connection(live, name)
+        task = _task(live, live.team, live.s.todo, "revoke after the gate")
+        real = agent_runs._session_place
+
+        async def kill_then_place(db, user, place, *, via, child=False):
+            if agent_runs._agent_connection(user) == cid:
+                _kill(live, cid, "revoked")
+            return await real(db, user, place, via=via, child=child)
+
+        monkeypatch.setattr(agent_runs, "_session_place", kill_then_place)
+        [claim] = await _together(live, _claim_as(name, task))
+        assert claim.status_code == 401, claim.text
+        assert _runs(live, task) == []
+
+    async def test_a_revoke_before_the_takeover_keeps_the_other_run_open(
+            self, live, monkeypatch):
+        """Another connection of the member holds the task, and that
+        connection is revoked, so its run is free. The caller's own
+        connection is live at the gate's check and dies right before the
+        takeover. The takeover then writes, but the insert writes no row,
+        and the 401 rolls the takeover back."""
+        from gateway.routes.projects import agent_runs
+
+        other, name = "dead-holder", "dead-before-takeover"
+        held_by = _new_connection(live, other)
+        cid = _new_connection(live, name)
+        task = _task(live, live.team, live.s.todo, "revoke before the takeover")
+        [first] = await _together(live, _claim_as(other, task))
+        assert first.status_code == 200, first.text
+        [holder] = _runs(live, task)
+        assert str(holder.connection_id) == held_by
+        _kill(live, held_by, "revoked")
+        real = agent_runs._take_over
+
+        async def kill_then_take_over(db, run, *, me, via):
+            _kill(live, cid, "revoked")
+            return await real(db, run, me=me, via=via)
+
+        monkeypatch.setattr(agent_runs, "_take_over", kill_then_take_over)
+        [claim] = await _together(live, _claim_as(name, task))
+        assert claim.status_code == 401, claim.text
+        [after] = _runs(live, task)
+        assert str(after.id) == str(holder.id)
+        assert after.status == "in_progress"
+        assert _run_activities(live, task) == 0
+
+    async def test_an_agent_start_of_a_dead_connection_opens_no_run(self, live, monkeypatch):
+        """``start_agent_run`` goes through the same gate and insert."""
+        from gateway.routes.projects import agent_runs
+
+        name = "dead-start"
+        cid = _new_connection(live, name)
+        task = _task(live, live.team, live.s.todo, "dead connection start")
+        real = agent_runs._gate_task
+
+        async def kill_then_gate(db, task_id, me, **kw):
+            if kw.get("connection") == cid:
+                _kill(live, cid, "revoked")
+            return await real(db, task_id, me, **kw)
+
+        monkeypatch.setattr(agent_runs, "_gate_task", kill_then_gate)
+        [start] = await _together(live, (
+            "POST", f"/projects/tasks/{task}/agent-runs",
+            {"idempotency_key": _race_key("dead-start", 0)}, name, None))
+        assert start.status_code == 401, start.text
+        assert _runs(live, task) == []
+
+    async def test_a_dead_connection_gets_the_401_and_not_task_held(self, live, monkeypatch):
+        """Repair round 1 (P3). Another member's live run holds the task. The
+        caller's connection dies after the sign-in. The claim gets the 401 of
+        a dead connection, not ``task_held``, and the other run stays as it
+        was."""
+        from gateway.routes.projects import agent_runs
+
+        name = "dead-vs-live-holder"
+        cid = _new_connection(live, name)
+        task = _task(live, live.team, live.s.todo, "dead connection, live holder")
+        held = str(live.seeder.one(
+            "INSERT INTO pm_agent_runs (organization_id, task_id, member_email, client_via,"
+            " status, started_by, started_at, last_activity_at, last_agent_activity_at)"
+            " VALUES (CAST(:o AS uuid), CAST(:t AS uuid), :m, :via, 'in_progress', :via,"
+            " now(), now(), now()) RETURNING id",
+            o=live.org, t=task, m=OTHER, via=R8_VIA))
+        [before] = _runs(live, task)
+        real = agent_runs._gate_task
+
+        async def kill_then_gate(db, task_id, me, **kw):
+            if kw.get("connection") == cid:
+                _kill(live, cid, "revoked")
+            return await real(db, task_id, me, **kw)
+
+        monkeypatch.setattr(agent_runs, "_gate_task", kill_then_gate)
+        [claim] = await _together(live, _claim_as(name, task))
+        assert claim.status_code == 401, claim.text
+        assert claim.json()["detail"] == "Authentication required"
+        [after] = _runs(live, task)
+        assert str(after.id) == held
+        assert (after.status, after.member_email, after.last_activity_at, after.ended_at) == (
+            before.status, before.member_email, before.last_activity_at, before.ended_at)
+        assert _run_activities(live, task) == 0
+        assert _assignees(live, task) == []
+
+    async def test_a_revoke_after_the_gate_opens_no_run_on_start(self, live, monkeypatch):
+        """Repair round 1 (P3). ``start_agent_run``: the revoke commits after
+        the gate said "free" and before the insert. The insert's live arm
+        writes no row, and the second gate answers 401.
+
+        Mutation O-M4996c: ``start_agent_run`` binds ``"own": None``. The
+        start then answers 201 with a run on the dead connection."""
+        from gateway.routes.projects import agent_runs
+
+        name = "dead-start-after-gate"
+        cid = _new_connection(live, name)
+        task = _task(live, live.team, live.s.todo, "revoke after the gate on start")
+        real = agent_runs._session_place
+
+        async def kill_then_place(db, user, place, *, via, child=False):
+            if agent_runs._agent_connection(user) == cid:
+                _kill(live, cid, "revoked")
+            return await real(db, user, place, via=via, child=child)
+
+        monkeypatch.setattr(agent_runs, "_session_place", kill_then_place)
+        [start] = await _together(live, (
+            "POST", f"/projects/tasks/{task}/agent-runs",
+            {"idempotency_key": _race_key("dead-start-after", 0)}, name, None))
+        assert start.status_code == 401, start.text
+        assert _runs(live, task) == []
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Task 5019: an adoption of a dead connection writes no session key
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+class _KillAtAdopt:
+    """The session of the gate, with one change: it kills the connection
+    right before the adoption (``agent_runs._ADOPT_SQL``) runs. Every other
+    statement goes through as it is."""
+
+    def __init__(self, db: Any, kill: Any) -> None:
+        self._db, self._kill = db, kill
+
+    async def execute(self, statement: Any, *args: Any, **kw: Any) -> Any:
+        from gateway.routes.projects import agent_runs
+
+        if str(statement).strip() == agent_runs._ADOPT_SQL.strip():
+            self._kill()
+        return await self._db.execute(statement, *args, **kw)
+
+
+async def _claim_in_session(world, name: str, task: str, session: str) -> httpx.Response:
+    async def go() -> httpx.Response:
+        return await _gateway_unscoped(world, "POST", f"/projects/tasks/{task}/claim",
+                                       body={}, signed=name, session=session)
+    return await tw._in_scope(world, go)
+
+
+class TestAnAdoptionOfADeadConnection:
+    """Task 5019. SW-7: the first session of a connection adopts its own run
+    with no session key. The sign-in reads the connection live, but a revoke
+    can commit after that read. Then the adoption must write no key, and the
+    claim must answer the 401 of branch 0, not ``task_held``.
+
+    Each test forces the order: it wraps ``_own_run`` and kills the
+    connection right before the adoption.
+
+    The mutations (R7). ``G`` is ``apps/services/gateway/gateway/routes/projects``.
+
+    * O-M5019j. ``G/agent_runs.py`` ``_ADOPT_SQL``: no live arm (``own``
+      bound NULL).
+      ``test_a_revoke_before_the_second_adoption_gets_the_401_not_task_held``
+      (409).
+    * O-M5019k. ``G/agent_runs.py`` ``_own_run``: no check of the connection
+      after an adoption that wrote no row. The same test (409).
+    * The first adoption needs neither: the read after it skips a run of a
+      dead connection, and the gate then answers the 401.
+      ``test_a_revoke_before_the_first_adoption_writes_no_key`` pins that.
+    """
+
+    pytestmark = _DB_GATE
+
+    @pytest.fixture(autouse=True)
+    def _flag(self, runs_on):
+        return None
+
+    async def test_a_revoke_before_the_first_adoption_writes_no_key(self, live, monkeypatch):
+        """The run of a claim with no session has no key. A claim of the
+        same connection in a session finds that run as its own and adopts
+        it. The connection dies right before the adoption."""
+        from gateway.routes.projects import agent_runs
+
+        name = "dead-adopt-first"
+        cid = _new_connection(live, name)
+        task = _task(live, live.team, live.s.todo, "revoke before the adoption")
+        [first] = await _together(live, _claim_as(name, task))
+        assert first.status_code == 200, first.text
+        [mine] = _runs(live, task)
+        assert mine.session_key is None
+        real = agent_runs._own_run
+
+        async def kill_at_adopt(db, args, session):
+            if args["cid"] == cid:
+                db = _KillAtAdopt(db, lambda: _kill(live, cid, "revoked"))
+            return await real(db, args, session)
+
+        monkeypatch.setattr(agent_runs, "_own_run", kill_at_adopt)
+        claim = await _claim_in_session(live, name, task, "A" * 22)
+        assert claim.status_code == 401, claim.text
+        assert claim.json()["detail"] == "Authentication required"
+        [after] = _runs(live, task)
+        assert (str(after.id), after.status, after.session_key) == (
+            str(mine.id), "in_progress", None)
+
+    async def test_a_revoke_before_the_second_adoption_gets_the_401_not_task_held(
+            self, live, monkeypatch):
+        """Task 4994's order: the member's start on the caller's connection
+        commits between the claim's first read of its own run and the read
+        of the holder. The holder is then the caller's own run, and the
+        second read adopts it. The connection dies right before that
+        adoption. Before task 5019 the adoption wrote the key, the read
+        after it skipped the run, and the claim answered ``task_held``."""
+        from gateway.routes.projects import agent_runs
+
+        name = "dead-adopt-second"
+        cid = _new_connection(live, name)
+        task = _task(live, live.team, live.s.todo, "revoke before the second adoption")
+        real = agent_runs._own_run
+        between: list[httpx.Response] = []
+
+        async def start_then_kill_at_adopt(db, args, session):
+            if args["cid"] != cid:
+                return await real(db, args, session)
+            if between:
+                return await real(_KillAtAdopt(db, lambda: _kill(live, cid, "revoked")),
+                                  args, session)
+            own = await real(db, args, session)
+            assert own is None
+            between.append(await asyncio.create_task(_gateway_unscoped(
+                live, "POST", f"/projects/tasks/{task}/agent-runs",
+                body={"connection_id": cid, "body": "Fix it.",
+                      "idempotency_key": _race_key("adopt", 0)},
+                signed=None)))
+            return own
+
+        monkeypatch.setattr(agent_runs, "_own_run", start_then_kill_at_adopt)
+        claim = await _claim_in_session(live, name, task, "B" * 22)
+        [start] = between
+        assert start.status_code == 201, start.text
+        assert claim.status_code == 401, claim.text
+        assert claim.json()["detail"] == "Authentication required"
+        [after] = _runs(live, task)
+        assert after.session_key is None
+        assert _assignees(live, task) == []

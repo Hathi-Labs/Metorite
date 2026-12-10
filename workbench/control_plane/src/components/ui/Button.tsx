@@ -139,7 +139,9 @@ const GLASS_CAPSULE = "glass:[--button-radius:9999px]";
  * are emitted after `disabled:opacity-50` with the same specificity, so they
  * must exclude a disabled button themselves (GL-2 review).
  */
-const GLASS_PRIMARY_HOVER = "glass:not-disabled:hover:opacity-100 glass:not-disabled:hover:brightness-110";
+// Task 4788: the hover darkens the FILL only. A filter or an opacity also dims
+// the ink, and white ink then drops under 4.5 : 1.
+const GLASS_PRIMARY_HOVER = "glass:not-disabled:hover:opacity-100 glass:not-disabled:hover:bg-primary-hover";
 /** A filled glass variant swaps its fill on `selected`, so each state has its own set. */
 const GLASS_VARIANTS: Record<ButtonVariant, string> = {
   primary: GLASS_PRIMARY_HOVER,
@@ -305,6 +307,9 @@ export default function Button({
     ariaPressed: rest["aria-pressed"],
   });
   const classes = `cc-control ${radius === "theme" ? "cc-button" : ""} ${layout} disabled:cursor-not-allowed disabled:opacity-50 ${VARIANTS[variant]} ${selected ? SELECTED[variant] : ""} ${SIZES[size]} ${glassButtonClasses({ variant, size, selected, radius })} ${className}`;
+  // `data-variant` is the one stable mark of the variant in the DOM. The UX
+  // lint counts `data-variant="primary"` for rule U7 (one primary in a view).
+  // The class list is not stable: it changes with the look. Task 5593.
   const content = (
     <>
       {loading ? (
@@ -316,8 +321,17 @@ export default function Button({
     </>
   );
   if (href !== undefined && !disabled && !loading) {
+    // A download is a plain <a>. A Next <Link> prefetches its address, so it would fetch the
+    // file each time the page opens (ONE-6, the Studio app kit and the agent kit of KIT-4b).
+    if (rest.download !== undefined) {
+      return (
+        <a {...anchorAttributes(rest)} href={href} className={classes} data-variant={variant}>
+          {content}
+        </a>
+      );
+    }
     return (
-      <Link {...anchorAttributes(rest)} href={href} className={classes}>
+      <Link {...anchorAttributes(rest)} href={href} className={classes} data-variant={variant}>
         {content}
       </Link>
     );
@@ -325,7 +339,7 @@ export default function Button({
   const buttonRest: Record<string, unknown> = { ...rest };
   for (const key of LINK_ONLY) delete buttonRest[key];
   return (
-    <button {...(buttonRest as React.ButtonHTMLAttributes<HTMLButtonElement>)} aria-pressed={pressed} disabled={disabled || loading} className={classes}>
+    <button {...(buttonRest as React.ButtonHTMLAttributes<HTMLButtonElement>)} aria-pressed={pressed} disabled={disabled || loading} className={classes} data-variant={variant}>
       {content}
     </button>
   );

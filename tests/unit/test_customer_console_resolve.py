@@ -191,6 +191,10 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     # 2026-10-17, CP-EMB — the sixth serving door (§6A.16). It takes
     # `ServingCaller` too, so a `{resolve}` key meets the same 403.
     "/v1/embeddings": "serve",
+    # 2026-12-10, task 5883 — the tier window read of a box (§6A.17d). It
+    # takes an org key or a `serve` deployment key and NO member, so a
+    # `{resolve}` key meets the same 403 as the serving doors.
+    "/v1/tiers/windows": "serve",
     # 2026-09-28, H-152's billing half — the customer billing READS under the
     # deployment key, on the SIXTH capability. A `{resolve}` key is a valid
     # credential that may not read a bill, so it meets 403 here and never 401.
@@ -209,6 +213,10 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     "/registry/billing/orders": "billing_purchase",
     "/registry/billing/orders/{order_id}": "billing_purchase",
     "/registry/billing/orders/{order_id}/redeem": "billing_purchase",
+    # SBX-7a (2026-12-02) — the sandbox meter, on the EIGHTH capability. It
+    # goes on its own key, so neither `resolve` nor `serve` opens it.
+    "/sandbox/steps/admit": "sandbox_meter",
+    "/sandbox/steps/record": "sandbox_meter",
 }
 
 

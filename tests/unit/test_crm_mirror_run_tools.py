@@ -84,6 +84,41 @@ async def test_a_mirror_run_lacks_the_record_writes(monkeypatch) -> None:
     assert calls[0]["headers"]["X-User-Email"] == "rep@fracktal.in"
 
 
+#: P-3h (task 3958): the tools of the Zoho connection and the sync. Their
+#: routes serve Mirror mode only, so a Mirror run keeps all five.
+_SYNC_TOOLS = {"crm_zoho_connection", "crm_sync_status", "crm_sync_health",
+               "crm_sync_now", "crm_set_module_sync"}
+
+
+async def test_a_mirror_run_keeps_the_five_sync_tools(monkeypatch) -> None:
+    """Mutation: add a sync tool to ``MIRROR_RECORD_WRITES`` -> red."""
+    _gateway(monkeypatch, {"mode": "mirror"})
+    agents = _M.build_agents()
+    assert _names(agents) >= _SYNC_TOOLS, "non-vacuity: the agent holds the five"
+    await ti._drop_mirror_record_writes(agents)
+    assert _names(agents) >= _SYNC_TOOLS
+    assert not _SYNC_TOOLS & ti.MIRROR_RECORD_WRITES
+
+
+#: P-3i (task 3959): the tools of the cutover, the settings and the record
+#: names. A Mirror run keeps all five. The rename is a settings write, not a
+#: record write, so it is not in ``MIRROR_RECORD_WRITES``. The tool reads
+#: ``GET /crm/settings`` and refuses Mirror mode before its card
+#: (``test_crm_setup_admin_tools.py``).
+_SETUP_ADMIN_TOOLS = {"crm_cutover_preview", "crm_cutover_status", "crm_settings",
+                      "crm_record_counts", "crm_rename_records"}
+
+
+async def test_a_mirror_run_keeps_the_five_setup_admin_tools(monkeypatch) -> None:
+    """Mutation: add the rename to ``MIRROR_RECORD_WRITES`` -> red."""
+    _gateway(monkeypatch, {"mode": "mirror"})
+    agents = _M.build_agents()
+    assert _names(agents) >= _SETUP_ADMIN_TOOLS, "non-vacuity: the agent holds the five"
+    await ti._drop_mirror_record_writes(agents)
+    assert _names(agents) >= _SETUP_ADMIN_TOOLS
+    assert not _SETUP_ADMIN_TOOLS & ti.MIRROR_RECORD_WRITES
+
+
 async def test_a_native_run_keeps_every_tool(monkeypatch) -> None:
     _gateway(monkeypatch, {"mode": "native"})
     # CRM-M3a: an org on CRM_PIPELINES_ORGS keeps crm_create_pipeline too.

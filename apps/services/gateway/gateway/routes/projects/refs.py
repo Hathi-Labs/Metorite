@@ -62,6 +62,7 @@ from gateway.routes.projects.core import (
     wire,
 )
 from gateway.routes.projects.refs_classify import NAME_RE, Classified, RefRefused, classify
+from gateway.routes.projects.write_fence import check_task
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -116,7 +117,8 @@ def _via() -> str:
     value = ACTOR_VIA.get("")
     if value.startswith("mcp:") and len(value) > 4:
         return value
-    if value.startswith("chat"):
+    # H-444 gap 5: a dispatched run is the assistant at work, as a chat is.
+    if value.startswith(("chat", "dispatch:")):
         return "chat"
     return "ui"
 
@@ -720,6 +722,8 @@ async def add_ref(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         await load_visible_task(db, vis, task_id)
+        # SW-16b: the write fence, after the visibility load.
+        await check_task(db, user, task_id)
         await assert_task_id_project_open(db, task_id)
         row, made = await insert_ref(
             db, task_id, found, title=title, via=_via(), by=actor(user),

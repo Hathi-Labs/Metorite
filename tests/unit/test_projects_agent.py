@@ -220,6 +220,13 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     "intake_queue": [{"project_id": UUID}],
     # WS-SF SF-2: the tasks most like a report, by text and by a capture.
     "find_similar_tasks": [{"text": "Pump leaks at plant 7"}, {"task_id": UUID}],
+    # WS-SF SF-5b: the stored verdicts, of the queue and of one item.
+    "triage_verdict": [{}, {"project_id": UUID}, {"task_id": UUID}],
+    # WS-AGA AGA-11: the agents at work, and the runs of one outside agent.
+    "agents_list": [{}],
+    # SW-121c: who answers for the member, and with `candidates` the picker.
+    "answer_stand_ins": [{}, {"candidates": True}],
+    "agent_recent_runs": [{"agent_key": "external:mcp:abc"}, {"agent_key": "built_in:projects"}],
     "notifications": [{}],
     # S7a — team intelligence
     "team_capacity": [{"project_id": UUID, "horizon_days": 21}, {}],
@@ -798,13 +805,35 @@ async def test_a_non_uuid_id_is_refused_before_any_request(bad: str, monkeypatch
     assert calls == []
 
 
+@pytest.mark.parametrize(
+    "bad",
+    ["", "..", "../tasks", "built_in:../x", "org:a/b", "external:mcp:a/../b", "org:a%2f",
+     "external:mcp:A B", "projects", "org:" + "a" * 120, "built_in:.hidden", "external:other:x"],
+)
+def test_agent_key_of_refuses_a_path(bad: str) -> None:
+    """The path guard of an agent key (AGA-11). A key that could change the
+    path never passes. Mutation: accept any non-empty text -> red."""
+    with pytest.raises(client.GatewayRefusal):
+        client.agent_key_of(bad)
+
+
+def test_agent_key_of_keeps_each_key_of_the_overview() -> None:
+    for key in ("built_in:projects", "org:sales-bot_2.1", "external:mcp:abc",
+                "external:studio:x.y-z:1"):
+        assert client.agent_key_of(f" {key} ") == key
+        # agents_list prints the key fenced as data, and the guard cuts the fence.
+        assert client.agent_key_of(f"«{key}»") == key
+
+
 def test_uuid_of_canonicalises() -> None:
     assert client.uuid_of(UUID.upper()) == UUID
     assert client.uuid_of(UUID.replace("-", "")) == UUID
 
 
 def _canonical_names(fn: Any) -> set[str]:
-    """Names bound from `uuid_of(...)`, or unpacked first from `_task`/`_node`."""
+    """Names bound from `uuid_of(...)` or `agent_key_of(...)`, or unpacked
+    first from `_task`/`_node`. `agent_key_of` is the guard of an agent key
+    (AGA-11), and `test_agent_key_of_refuses_a_path` holds it."""
     import ast
 
     safe: set[str] = set()
@@ -816,7 +845,7 @@ def _canonical_names(fn: Any) -> set[str]:
         if not isinstance(call, ast.Call):
             continue
         callee = getattr(call.func, "id", "")
-        if callee == "uuid_of":
+        if callee in ("uuid_of", "agent_key_of"):
             safe.update(t.id for t in node.targets if isinstance(t, ast.Name))
         elif callee in ("_task", "_node"):
             # `tid, task = await _task(...)`: the first name is the

@@ -16,11 +16,21 @@ The steps, in the order of §2.3:
    through ``outbound_guard.request_https`` (:func:`_https`), with
    ``connect.auth_headers``.
 8. :func:`fetch` refuses a cut answer, removes the hidden characters and the
-   secret fields, and holds the row's cap.
+   secret fields, and holds the row's cap. API-10c-P: an op with a
+   projection reads up to its raw cap, and keeps only the projected fields
+   of each row BEFORE the clean and the size check.
 9. :func:`fetch` removes each credential form from the answer and from each
    error text.
 
 :func:`spend_day` is the one counter of the daily budget (§2.3a, decision c).
+
+**A key in a header and no sign-in (API-8a, §2.14).** For the kinds of
+:data:`STATIC_SIGN_INS`, :func:`ready` asks for no refresh, and
+:func:`refresher` gives a refresh that no caller runs. For ``none`` the
+sealed blob gives the host only, and no sign-in header goes. For
+``key_header`` the key is the sealed access token, and ``MIN_SECRET`` binds.
+For both, the sealed host must equal the plain column. :func:`test_read` runs
+the test read of an org template before the save, through :func:`fetch`.
 
 **Client credentials (API-11, §2.13).** :func:`client_token` asks the
 customer's host for a token, and :func:`revoke_client_token` revokes one.
@@ -43,6 +53,7 @@ reads no environment and imports no ``acb_skills.integrations``
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -59,7 +70,13 @@ from gateway import outbound_guard
 from gateway.connections import api as api_templates
 from gateway.connections import shared_token, store
 from gateway.connections.api import call, connect, salesforce
-from gateway.connections.api.template import Operation, Template, build
+from gateway.connections.api.template import (
+    Operation,
+    Template,
+    TemplateError,
+    build,
+    validate_org,
+)
 from gateway.crm_sources.base import (
     NeedsReconnect,
     SourceCredential,
@@ -84,11 +101,61 @@ API_NAMESPACE = "api-call"
 #: The namespace of the daily budget of each connection.
 BUDGET_NAMESPACE = "api-budget"
 
+#: The namespace of the share of each member of the daily budget of a
+#: connection (API-10c-P).
+MEMBER_BUDGET_NAMESPACE = "api-budget-member"
+
+# ── The limits of an API call (owner, task 5428) ────────────────────────────
+#
+# The limiter of ``mcp_tools._spend`` takes these values for the namespace
+# :data:`API_NAMESPACE` only, so the Studio live read and the API discovery
+# keep 10 and 60. A whole walk is ONE call.
+
+#: The calls of one member to the API connections in one minute.
+API_MEMBER_CALLS_PER_MINUTE = 60
+#: The calls of one org to the API connections in one minute.
+API_ORG_CALLS_PER_MINUTE = 300
+
+# ── The shares of the daily budget (API-10c-P, review P2) ────────────────────
+#
+# The daily budget of a connection is ``call.daily_budget`` (500 Zoho calls).
+# Each value below is a divisor of it, so a small budget keeps the same shape.
+
+#: The calls of members never use the last ``budget // ORG_READ_RESERVE`` of
+#: the day, which the nightly org read (``api_org_read``) keeps. It equals the
+#: share of that read.
+ORG_READ_RESERVE = 4
+#: One member spends at most ``budget // MEMBER_BUDGET_PART`` calls in a day.
+MEMBER_BUDGET_PART = 2
+#: One walk spends at most ``budget // WALK_BUDGET_PART`` calls.
+WALK_BUDGET_PART = 4
+
+
+def member_budget(template: Template) -> int:
+    """The most calls of the connection's day that one member spends."""
+    return max(1, call.daily_budget(template) // MEMBER_BUDGET_PART)
+
+
+def members_budget(template: Template) -> int:
+    """The most calls of the connection's day that the members spend in
+    all. The rest is the reserve of the org read."""
+    budget = call.daily_budget(template)
+    return max(1, budget - budget // ORG_READ_RESERVE)
+
+
+def walk_budget(template: Template) -> int:
+    """The most calls of the daily budget that one walk spends."""
+    return max(1, call.daily_budget(template) // WALK_BUDGET_PART)
+
 #: The most argument keys of one call.
 MAX_ARGS = 32
 
 #: The code of a refusal that the route answers as its one 404 "Not Found".
 NOT_FOUND = "not_found"
+
+#: The sign-ins whose credential never refreshes (API-8a, §2.14): no sign-in,
+#: and an API key in a header.
+STATIC_SIGN_INS: tuple[str, ...] = ("none", "key_header")
 
 _ARG_KEY = re.compile(ARG_KEY_PATTERN)
 
@@ -134,9 +201,17 @@ class Ready:
 # ── The seam that a test replaces ───────────────────────────────────────────
 
 
-async def _https(method: str, url: str, headers: dict[str, str]) -> outbound_guard.Answer:
-    """One request to a template host: https on 443 only, through the guard."""
-    return await outbound_guard.request_https(method, url, headers=headers)
+async def _https(method: str, url: str, headers: dict[str, str],
+                 max_bytes: int | None = None) -> outbound_guard.Answer:
+    """One request to a template host: https on 443 only, through the guard.
+
+    *max_bytes* is the raw cap of the op (API-10c-P): its ``answer_cap``, or
+    the larger ``Projection.raw_cap``. An op whose cap is the 64 KiB of the
+    guard passes none. This file is on the allow list of the cap fence
+    (``tests/unit/test_outbound_guard_cap.py``)."""
+    if max_bytes is None:
+        return await outbound_guard.request_https(method, url, headers=headers)
+    return await outbound_guard.request_https(method, url, headers=headers, max_bytes=max_bytes)
 
 
 async def _post_form(url: str, body: bytes) -> outbound_guard.Answer:
@@ -161,6 +236,12 @@ async def spend_day(org: str, redis: Callable[[], tenant_redis.TenantRedis], now
     *cap* raises :class:`Refused` 429 *code*. *redis* gives the client
     inside the guard, so a fault of the client too raises 503
     ``budget_unavailable`` (fail closed).
+
+    API-10c-P (fix round 2): a refused call gives its count back
+    (:func:`refund_day`), so a refused call never shrinks a budget, such as
+    the reserve of the nightly org read. Two callers that race at the cap
+    can both be refused for a moment, and then both counts go back: the
+    count never ends above the calls that went.
     """
     day, ends_at, left = call.utc_day(now)
     try:
@@ -176,7 +257,22 @@ async def spend_day(org: str, redis: Callable[[], tenant_redis.TenantRedis], now
         _log.warning("api.budget_unavailable", error=type(exc).__name__)
         raise Refused(503, "budget_unavailable") from None
     if count > cap:
+        await refund_day(org, redis, now, namespace=namespace, counter=counter)
         raise Refused(429, code, retry_after=left)
+
+
+async def refund_day(org: str, redis: Callable[[], tenant_redis.TenantRedis], now: datetime,
+                     *, namespace: str, counter: str) -> None:
+    """Give one call of the daily counter *counter* back: a call that
+    :func:`spend_day` counted, and that did not go. Best effort: a fault
+    logs its class only, and the call stays counted (the safe side)."""
+    day, _ends_at, _left = call.utc_day(now)
+    try:
+        with tenant_redis.organization_scope(org):
+            client = redis()
+            await client.decrby(client.key(namespace, counter, day), 1)
+    except Exception as exc:  # the class only
+        _log.warning("api.budget_refund_failed", error=type(exc).__name__)
 
 
 # ── Step 5: the arguments ───────────────────────────────────────────────────
@@ -270,12 +366,26 @@ async def revoke_client_token(template: Template, credential: SourceCredential |
     return await _revoke_at(template, str(origin), credential.access_token)
 
 
+def _never_due(credential: SourceCredential, now: datetime) -> bool:
+    """A credential of :data:`STATIC_SIGN_INS` never needs a refresh."""
+    return False
+
+
 def refresher(template: Template) -> Callable[[SourceCredential], Awaitable[SourceCredential]]:
     """The refresh of the template's client (§2.3a, decision i).
 
     API-11: for ``client_credentials``, a new token with the sealed client id
     and secret, at the sealed host. A plain column never names that host.
+
+    API-8a: for :data:`STATIC_SIGN_INS`, a refresh that raises
+    :class:`SourceError` if a caller runs it. :func:`ready` calls this
+    function at once, so it must not raise for these kinds. Nothing runs the
+    refresh, because :func:`ready` passes :func:`_never_due`.
     """
+    if template.sign_in.kind in STATIC_SIGN_INS:
+        async def _static(credential: SourceCredential) -> SourceCredential:
+            raise SourceError("This sign-in never refreshes")
+        return _static
     if template.sign_in.kind == "client_credentials":
         async def _client(credential: SourceCredential) -> SourceCredential:
             meta = credential.provider_meta
@@ -296,12 +406,23 @@ def refresher(template: Template) -> Callable[[SourceCredential], Awaitable[Sour
 
 
 async def ready(org: str, template: Template, row: store.Connection, op: Operation) -> Ready:
-    """Steps 6 and 7: a fresh credential of the row, and the checked host."""
+    """Steps 6 and 7: a fresh credential of the row, and the checked host.
+
+    API-10c: an op whose scope the row's consent lacks answers 409
+    ``needs_reconnect`` first, with no refresh and no request. The ops of the
+    held scopes still run (``connect.scope_missing``)."""
+    if connect.scope_missing(template, op, row.scopes):
+        raise Refused(409, "needs_reconnect")
     row_id = row.id
+    kind = template.sign_in.kind
+    static = kind in STATIC_SIGN_INS
     try:
         credential = await shared_token.fresh_credential(
             org, provider=template.provider, owning_app=OWNING_APP,
-            refresh=refresher(template), needs_refresh=auth.needs_refresh,
+            refresh=refresher(template),
+            # API-8a: auth.needs_refresh is True for an empty token, so a
+            # ``none`` row would ask for a refresh at each call.
+            needs_refresh=_never_due if static else auth.needs_refresh,
             now=auth.utcnow, accept=lambda found: found.id == row_id,
         )
     except NeedsReconnect:
@@ -315,14 +436,16 @@ async def ready(org: str, template: Template, row: store.Connection, op: Operati
         scheme=template.sign_in.scheme)
     # §2.3a: each secret is plain and at least call.MIN_SECRET long, so the
     # remover never takes a short value. An empty refresh token or client
-    # secret is absent, and passes.
-    if not call.token_is_plain(credential.access_token) or not all(
+    # secret is absent, and passes. API-8a: sign-in ``none`` has no token,
+    # so it skips the check of the access token, and no token goes.
+    token = "" if kind == "none" else credential.access_token
+    if (kind != "none" and not call.token_is_plain(token)) or not all(
             not value or call.token_is_plain(value)
             for value in (credential.refresh_token, credential.client_secret)):
         raise Refused(503, "credential_unusable")
-    if template.sign_in.kind == "client_credentials":
-        # API-11: the host of the sealed blob only. A plain column that names
-        # another host is refused, and no request goes.
+    if kind == "client_credentials" or static:
+        # API-11 and API-8a: the host of the sealed blob only. A plain column
+        # that names another host is refused, and no request goes.
         domain = credential.provider_meta.get(auth.META_API_DOMAIN)
         if row.provider_meta.get(auth.META_API_DOMAIN) != domain:
             raise Refused(502, "untrusted_host")
@@ -337,10 +460,16 @@ async def ready(org: str, template: Template, row: store.Connection, op: Operati
     except call.AnswerRefused as exc:
         raise Refused(409, exc.code) from None
     return Ready(template=template, row=row, op=op, host=host,
-                 token=credential.access_token, context=context, forms=forms)
+                 token=token, context=context, forms=forms)
 
 
 # ── Steps 7 to 9: one request ───────────────────────────────────────────────
+
+
+def raw_read_cap(op: Operation) -> int:
+    """The raw bytes that the guard reads for *op*: its answer cap, or the
+    larger raw cap of its projection (API-10c-P)."""
+    return max(op.answer_cap, op.projection.raw_cap if op.projection is not None else 0)
 
 
 def too_large(op: Operation) -> Refused:
@@ -349,17 +478,52 @@ def too_large(op: Operation) -> Refused:
     return Refused(422, "answer_too_large", page_argument=page)
 
 
+def _parse(body: bytes, op: Operation, exact: bool) -> Any:
+    """The JSON of *body*, with the projection of *op* when it has one. The
+    projection runs on the parsed answer, before the clean and the size
+    check, so the dropped fields cost no clean work."""
+    data = call.parse(body, exact=exact)
+    return call.project(data, op.projection) if op.projection is not None else data
+
+
+def _wire_cap_held(wire_cap: int) -> int:
+    """*wire_cap*, when it is a whole number from 1 to the ceiling of the
+    guard. Else ``ValueError``: a bad cap is a fault of the code. The range
+    rule is the one rule of the guard, ``outbound_guard.check_caps``. That
+    rule reads None as "keep the default", so None is refused here first."""
+    if wire_cap is None:
+        raise ValueError("the wire cap is 1 to the ceiling of the guard")
+    outbound_guard.check_caps(wire_cap, None)
+    return wire_cap
+
+
 async def fetch(ready_call: Ready, args: dict[str, Any], record: Record, *,
-                exact: bool = False) -> Any:
-    """Steps 7 to 9 for one request. Returns the cleaned JSON."""
+                exact: bool = False, wire_cap: int | None = None) -> Any:
+    """Steps 7 to 9 for one request. Returns the cleaned JSON.
+
+    API-10c-P: for an op with a projection, the guard reads up to its raw
+    cap, the gateway keeps only the projected fields of each row, and the
+    size check measures the columns and rows form (``call.table``) that the
+    chat gets. The return keeps each projected row as an object, so the
+    total, the summary and ``org_read`` read rows as before.
+
+    DATA-2b (``datasets.md`` §4.1): *wire_cap* is the cap of a fetch into a
+    dataset. The guard reads up to it, and the size check holds it, because
+    the rows go to the dataset and not to the model. Each other step is the
+    same. No other caller passes it."""
     op, template = ready_call.op, ready_call.template
     try:
         url = connect.call_url(ready_call.host, template, op.name, args, ready_call.context)
     except BadCall as exc:
         raise Refused(422, "bad_argument", why=exc.why) from None
     headers = connect.auth_headers(template, ready_call.token)
+    raw_cap = raw_read_cap(op) if wire_cap is None else _wire_cap_held(wire_cap)
+    answer_cap = op.answer_cap if wire_cap is None else raw_cap
     try:
-        answer = await _https(op.method, url, headers)
+        if raw_cap > outbound_guard.MAX_ANSWER_BYTES:
+            answer = await _https(op.method, url, headers, max_bytes=raw_cap)
+        else:
+            answer = await _https(op.method, url, headers)
     except outbound_guard.OutboundRefused as exc:
         raise Refused(502, "refused", reason=call.clean_text(
             exc.reason, ready_call.forms, strip_hidden)) from None
@@ -373,31 +537,105 @@ async def fetch(ready_call: Ready, args: dict[str, Any], record: Record, *,
         raise Refused(502, "upstream_error", status=answer.status_code,
                       message=call.error_message(answer.body, ready_call.forms, strip_hidden))
     try:
-        data = call.clean(call.parse(answer.body, exact=exact),
-                          secret_fields=op.secret_fields, forms=ready_call.forms,
+        if len(answer.body) > outbound_guard.MAX_ANSWER_BYTES:
+            # A large raw page parses off the event loop (API-10c-P).
+            parsed = await asyncio.to_thread(_parse, answer.body, op, exact)
+        else:
+            parsed = _parse(answer.body, op, exact)
+        data = call.clean(parsed, secret_fields=op.secret_fields, forms=ready_call.forms,
                           strip=strip_hidden)
     except call.AnswerRefused as exc:
         raise Refused(502, exc.code) from None
-    if call.size_of(data) > op.answer_cap:
+    measured = call.table(data, op.projection) if op.projection is not None else data
+    if call.size_of(measured) > answer_cap:
         raise too_large(op)
     return data
 
 
+# ── The test read of an org template (API-8a, §2.14) ────────────────────────
+
+
+async def test_read(template: Template, origin: str, key: str | None, op: str, *,
+                    record: Record | None = None) -> bool:
+    """One test read of an org template before the save (§2.14). True when it
+    succeeds.
+
+    The template must pass ``validate_org``, *origin* must be its host, and
+    *op* must be a class A op of it with no path key. For ``key_header``,
+    *key* must pass ``call.token_is_plain``. For ``none``, *key* must be
+    empty. Else this function answers False and sends nothing. The request
+    goes through :func:`fetch` with a :class:`Ready` in memory, so it takes
+    every step of the call route: the guard, the host check, the strips and
+    the remover. *record* gets the upstream status. The answer body never
+    leaves this function. The caller spends the limiter first.
+    """
+    try:
+        validate_org(template, api_templates.CLIENT_HOSTS)
+    except TemplateError:
+        return False
+    row_op = template.op(op) if isinstance(op, str) else None
+    if row_op is None or row_op.cls != "A" or row_op.path_shapes:
+        return False
+    if template.sign_in.kind == "none":
+        if key:
+            return False
+        token = ""
+    elif call.token_is_plain(key):
+        token = str(key)
+    else:
+        return False
+    try:
+        host = call.check_host(template, origin, api_templates.CLIENT_HOSTS)
+        context = call.context_values(template, {})
+    except (UntrustedHost, call.AnswerRefused):
+        return False
+    row = store.Connection(
+        id="", organization_id="", provider=template.provider, owning_app=OWNING_APP,
+        scope_kind=store.SCOPE_ORG, member_email=None, status="test",
+        provider_meta={auth.META_API_DOMAIN: host}, scopes=(), connected_by=None,
+        last_sync_at=None, last_error=None, created_at=None, updated_at=None)
+    in_memory = Ready(template=template, row=row, op=row_op, host=host, token=token,
+                      context=context,
+                      forms=call.secret_forms((token,), scheme=template.sign_in.scheme))
+    try:
+        await fetch(in_memory, {}, record if record is not None else Record())
+    except Refused:
+        return False
+    return True
+
+
+#: ``test_read`` is not a test, so pytest never collects it.
+test_read.__test__ = False  # type: ignore[attr-defined]
+
+
 __all__ = [
+    "API_MEMBER_CALLS_PER_MINUTE",
     "API_NAMESPACE",
+    "API_ORG_CALLS_PER_MINUTE",
     "BUDGET_NAMESPACE",
     "MAX_ARGS",
+    "MEMBER_BUDGET_NAMESPACE",
+    "MEMBER_BUDGET_PART",
     "NOT_FOUND",
+    "ORG_READ_RESERVE",
     "OWNING_APP",
+    "STATIC_SIGN_INS",
+    "WALK_BUDGET_PART",
     "Ready",
     "Record",
     "Refused",
     "check_args",
     "client_token",
     "fetch",
+    "member_budget",
+    "members_budget",
+    "raw_read_cap",
     "ready",
     "refresher",
+    "refund_day",
     "revoke_client_token",
     "spend_day",
+    "test_read",
     "too_large",
+    "walk_budget",
 ]

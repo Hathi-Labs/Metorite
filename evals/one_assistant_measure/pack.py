@@ -76,8 +76,10 @@ def studio_tool_names() -> frozenset[str]:
     ``owner_tool_names`` reads a ``config.json``, and this owner has none. The
     set holds the 23 tools of ``studio``, the two of ``studio-workflows``, the
     two of ``studio-repair``, the one of ``studio-share``, the six of
-    ``studio-apps`` (PAR-9), the four of ``studio-approvals`` and the one of
-    ``studio-views`` (AF-10b-3), so an unknown tool
+    ``studio-apps`` (PAR-9), the six of ``studio-approvals`` (J2b-3a, PAR-9b
+    and STU-I8b-2), the one of ``studio-views`` (AF-10b-3), the three of
+    ``studio-code`` (G16a, G16c-1) and the one of ``studio-look`` (LOOK-4c-1),
+    so an unknown tool
     of the family never maps to email."""
     from acb_skills.skill_families import SKILL_FAMILIES
 

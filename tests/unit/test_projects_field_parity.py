@@ -345,6 +345,12 @@ _BASE: dict[str, dict[str, Any]] = {
     "find_tasks": {"query": "extruder"},
     # WS-SF SF-2: a text search. The task_id witness is a call of its own (_CALL).
     "find_similar_tasks": {"text": "Pump leaks at plant 7"},
+    # WS-SF SF-5b: the verdict read of one item, and the card of its verdict.
+    "triage_verdict": {"task_id": UUID},
+    "check_known_bug": {"task_id": UUID},
+    # WS-AGA AGA-11: the agents at work, and the runs of one agent.
+    "agents_list": {},
+    "agent_recent_runs": {"agent_key": "external:mcp:abc"},
     "fit_for_task": {"title": "Weld the frame"},
     "intake_queue": {},
     "link_tasks": {"task_id": UUID, "other_task_id": OTHER},
@@ -383,6 +389,8 @@ _BASE: dict[str, dict[str, Any]] = {
     "list_reminders": {},
     # WS-55 EA-18d: the member answers an agent question (the fake holds one open run).
     "answer_agent_question": {"run_id": UUID, "answer": "Use the staging box"},
+    # SW-121c: the member names one admin of the fake org, with an end date.
+    "add_answer_stand_in": {"stand_in": "Ravi", "until": "2099-12-31"},
     "set_reminder": {"title": "Call the bank", "at": "2099-10-31 09:00"},
     "update_reminder": {"reminder_id": tw.REMINDER, "title": "Fix the extruder today"},
     "resolve_reminder": {"reminder_id": tw.REMINDER},
@@ -395,6 +403,10 @@ _BASE: dict[str, dict[str, Any]] = {
     # SW-43c: the fake run of `UUID` holds the member's live answer. A witness
     # names the argument that picks the route: `withdraw`, `option` or `answer`.
     "change_agent_answer": {"task_id": UUID},
+    # SW-18c: the fake task `tw.REVIEWED` waits for review. A request for
+    # changes sends each field: `decision`, `comment` and `If-Match`.
+    "approve_agent_work": {"task_id": tw.REVIEWED, "decision": "request_changes",
+                           "comment": "Add the tests"},
 }
 _SAMPLE: dict[str, Any] = {
     # SF-7a: a repository of the installation, as owner/name.

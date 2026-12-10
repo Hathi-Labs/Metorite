@@ -81,6 +81,8 @@ class _World:
     def __init__(self) -> None:
         self.route = "ENGAGE"
         self.payloads: list[dict[str, Any]] = []
+        #: The org that each edit gave ``settle_active_run`` (task 4831).
+        self.settled_orgs: list[str | None] = []
 
 
 @pytest.fixture
@@ -104,10 +106,10 @@ def world(monkeypatch):
     async def _noop(*_a, **_k):
         return None
 
-    async def _route(thread_id, actor, text_):
+    async def _route(thread_id, actor, text_, *, organization_id):
         return TurnDecision(getattr(Route, w.route), "test")
 
-    async def _apply(decision, req, agent_name, actor, room):
+    async def _apply(decision, req, agent_name, actor, room, *, organization_id):
         if decision.route is Route.ENGAGE:
             return None
         return JSONResponse(
@@ -132,7 +134,11 @@ def world(monkeypatch):
         yield {"type": "RUN_STARTED", "threadId": thread_id}
         yield {"type": "RUN_FINISHED", "threadId": thread_id}
 
-    async def _no_run(thread_id, actor):
+    async def _no_run(thread_id, actor, *, organization_id):
+        # Task 4831: the edit names the session's org, so `cancel_run` can
+        # refuse a run of another org. A keyword-only argument, not `**kw`:
+        # a call that leaves it out fails here.
+        w.settled_orgs.append(organization_id)
         return False
 
     monkeypatch.setattr(agent, "assert_can_run_agent_in_session", _noop)
@@ -150,6 +156,15 @@ def world(monkeypatch):
     monkeypatch.setattr(acb_memory, "get_session_memory", _no_memory)
     monkeypatch.setattr(acb_memory, "add_episode", _noop)
     monkeypatch.setattr(chat_supersede, "settle_active_run", _no_run)
+
+    # Task 4831: no live run on these threads. With no Redis, the run guard
+    # of a thread with no row (`rooms.refuse_run_of_another_org`) answers 503.
+    from orchestrator import run_liveness
+
+    async def _idle(_thread_id, _org):
+        return run_liveness.RUN_IDLE
+
+    monkeypatch.setattr(run_liveness, "run_control_verdict", _idle)
     return w
 
 
@@ -429,6 +444,9 @@ def test_an_edit_replaces_the_server_saved_prompt_with_no_orphan(graph_as_app, w
     edit = _run_body(sid, "u2", "Make two tasks", supersedes="u1")
     edit["payload"]["user_message_ts"] = _T0 + 10
     assert _send_and_close(alice, edit)[0] == 200
+    # Task 4831: the stream door's edit stops the old run with the org of
+    # the session.
+    assert world.settled_orgs == [a]
 
     rows = _rows(graph_as_app, sid)
     ids = [r.id for r in rows]
@@ -562,6 +580,69 @@ def test_the_history_from_the_store_leaves_out_the_current_turn(graph_as_app, wo
     history = world.payloads[0]["_history_loader"]()
     assert history == [{"role": "user", "content": "An earlier turn"}]
     assert [r.id for r in _user_rows(graph_as_app, sid)] == ["u0", "u1"]
+
+
+@_DB_GATE
+@pytest.mark.parametrize(("visibility", "reads_old"), [("since_join", False), ("full", True)])
+def test_a_late_joiners_run_reads_only_the_turns_they_may_read(
+    graph_as_app, world, visibility, reads_old,  # noqa: F811
+):
+    """Task 5883, the review's privacy finding. A run with no browser history
+    rebuilds it from the store. In a ``since_join`` room, the model must not
+    read the turns from before the caller joined, because its answer could
+    quote them. The ``full`` case proves that the room is the cause."""
+    from acb_llm.context import assemble_run_context
+
+    a = graph_as_app.org_a
+    sid = _sid()
+    alice, bob = _client(_user(_ALICE, a)), _client(_user(_BOB, a))
+    _new_session(alice, sid)
+    alice.post(f"/chat/sessions/{sid}/messages",
+               json=[_browser_row("u0", "The secret old plan", ts=_T0 - 1_000)])
+    alice.post(f"/chat/sessions/{sid}/messages",
+               json=[_browser_row("u1", "The new plan", ts=_T0 - 100)])
+    with graph_as_app.admin_engine.begin() as c:
+        c.execute(text("UPDATE chat_session SET history_visibility = :v WHERE id = :s"),
+                  {"v": visibility, "s": sid})
+        for who, role, joined in ((_ALICE, "owner", None), (_BOB, "member", _T0 - 500)):
+            c.execute(text(
+                "INSERT INTO chat_session_participant (session_id, subject, role, "
+                "join_message_ts, organization_id) VALUES (:s, :w, :r, :j, "
+                "CAST(:o AS uuid)) ON CONFLICT (session_id, subject) DO UPDATE "
+                "SET join_message_ts = EXCLUDED.join_message_ts"),
+                {"s": sid, "w": who, "r": role, "j": joined, "o": a})
+
+    code, first = _send_and_close(bob, _run_body(sid, "u2", "What is the plan?"))
+    assert code == 200, first
+    loader = world.payloads[0]["_history_loader"]
+    model_reads = [m["content"] for m in assemble_run_context(
+        current_message="What is the plan?", history_loader=loader)]
+
+    assert ("The secret old plan" in model_reads) is reads_old, model_reads
+    assert model_reads[-2:] == ["The new plan", "What is the plan?"]
+    # The same rows as the member's own read, the rule of every other door.
+    shown = [m["content"] for m in bob.get(f"/chat/sessions/{sid}/messages").json()]
+    assert [m["content"] for m in loader()] == [t for t in shown if t != "What is the plan?"]
+
+
+def test_the_stored_history_is_bounded_and_leaves_out_a_redacted_turn(monkeypatch):
+    from gateway.routes import agent as agent_routes
+    from gateway.routes import chat as chat_routes
+
+    asked: dict[str, Any] = {}
+
+    def _rows(session_id, user_id, limit=None, before=None, **kw):
+        asked.update(limit=limit, **kw)
+        return [{"id": "a", "role": "assistant", "content": "a notice", "redacted": True},
+                {"id": "b", "role": "user", "content": "hello"}]
+
+    monkeypatch.setattr(chat_routes, "_get_messages", _rows)
+    room = object()
+
+    out = agent_routes._stored_history("t", _ALICE, room=room, organization_id="o")
+
+    assert out == [{"role": "user", "content": "hello"}]
+    assert asked["limit"] == 200 and asked["room"] is room
 
 
 # ── A browser id that names an agent row ────────────────────────────────────
@@ -714,8 +795,9 @@ def test_a_run_the_cap_refuses_saves_no_prompt_and_mints_no_row(
 # * the clamp in ``prompt_to_save`` removed: the fast-clock cases go red;
 # * the mint stamped at the server clock alone, not after the prompt: the
 #   same-millisecond case goes red, because the ids then decide;
-# * the clamp of a browser save removed: the second-turn case and the
-#   browser-save-first case go red.
+# * the clamp of a browser save removed: no case here goes red. Its fence is
+#   ``test_rooms.py::test_the_reply_sorts_after_its_prompt_when_the_browser_clock_is_fast``;
+# * one stamp for every row that is ahead: the tie case goes red.
 
 def _now_ms() -> int:
     import time
@@ -754,6 +836,24 @@ def test_prompt_to_save_never_stamps_after_the_server_clock(monkeypatch):
     ok = dict(thread_id="t1", message_id="u1", text="Hi", actor=_ALICE, room=room)
     assert prompt_to_save(**ok, timestamp=now + 60_000).timestamp_ms == now
     assert prompt_to_save(**ok, timestamp=now - 5_000).timestamp_ms == now - 5_000
+
+
+def test_rows_that_are_ahead_in_one_save_keep_their_order():
+    """Task 4207. Two new rows of one body must not tie on the cap."""
+    from gateway.routes.chat import MessageRecord, _bounded_by_server_clock
+
+    now = 1_795_816_137_000
+
+    def _row(mid: str, ts: int) -> MessageRecord:
+        return MessageRecord(id=mid, role="user", content=mid, timestamp=ts)
+
+    out = _bounded_by_server_clock(
+        [_row("old", now - 5), _row("z", now + 100), _row("a", now + 200),
+         _row("b", now + 200)],
+        now_ms=now,
+    )
+    assert [m.id for m in out] == ["old", "z", "a", "b"]
+    assert [m.timestamp for m in out] == [now - 5, now - 2, now - 1, now]
 
 
 @_DB_GATE

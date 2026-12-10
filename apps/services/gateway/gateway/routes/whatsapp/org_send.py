@@ -68,6 +68,9 @@ BAD_REQUEST = "bad_request"
 DRIVER_UNSUPPORTED = "driver_unsupported"
 DRIVER_UNAVAILABLE = "driver_unavailable"
 RECORD_FAILED = "record_failed"
+#: A database fault in the read: the database is down, the pool is full or
+#: the bound tenant is bad. The function then calls no driver.
+READ_FAILED = "read_failed"
 # The driver failures come from `whatsapp_ingestion.providers.failure`:
 # `send_retry`, `send_refused` and `send_unsure`.
 
@@ -90,12 +93,26 @@ _CANONICAL_UUID = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 #: The longest wait of the write on a lock. After it the write fails, and
-#: the result says `record_failed`. It never hangs.
-WRITE_LOCK_TIMEOUT = "10s"
+#: the result says `record_failed`. It never hangs. A webhook batch of 15000
+#: statuses holds the outbound lock of its account for about 6.5 seconds, so
+#: 10 seconds left too small a margin. The large-batch test of
+#: `test_wa_send_function_r8.py` holds a send behind such a batch.
+WRITE_LOCK_TIMEOUT = "30s"
 _LOCK_TIMEOUT_SQL = "SELECT set_config('lock_timeout', :t, true)"
 
-#: The writes that go on after a cancel of their caller. A test awaits them.
-_PENDING_WRITES: set[asyncio.Task[Any]] = set()
+#: The writes that go on after a cancel of their caller, with the ids of
+#: each one for its log line. :func:`drain_pending_writes` awaits them at
+#: shutdown, and a test awaits them too.
+_PENDING_WRITES: dict[asyncio.Task[Any], dict[str, str]] = {}
+#: The longest wait of the shutdown drain for the writes to end, in seconds.
+#: A write takes some milliseconds. A longer wait waits only on a stalled
+#: database link, and the restart gap must stay inside the 25 s retry of the
+#: workbench (``test_gateway_drain.py``).
+DRAIN_TIMEOUT_S = 1.5
+#: The longest wait for the cancel of a late write to end, in seconds. A
+#: cancel on a stalled link can wait for ever on its rollback, so this wait
+#: has a bound too. Then the drain returns.
+DRAIN_GRACE_S = 0.5
 
 
 @dataclasses.dataclass(frozen=True)
@@ -251,6 +268,18 @@ async def _check(
 async def _read(chat_id: str, template: OrgTemplate | None) -> _Plan:
     """Read, check and build the driver in ONE short session of the bound
     tenant. The session closes before the caller reaches Meta."""
+    try:
+        return await _read_in_session(chat_id, template)
+    except Exception as exc:
+        # A database fault: the database is down, the pool is full, or the
+        # bound tenant is not one that the policy takes. The function raises
+        # only a cancel, so the fault becomes a code. No driver was called.
+        _log.warning("whatsapp.org_send.read_failed", chat_id=chat_id,
+                     error_class=type(exc).__name__)
+        return _Plan(refusal=READ_FAILED)
+
+
+async def _read_in_session(chat_id: str, template: OrgTemplate | None) -> _Plan:
     from gateway.routes.whatsapp import core
 
     async with tenant_session() as db:
@@ -334,6 +363,57 @@ async def _record_logged(**kwargs: Any) -> int | None:
     return early
 
 
+def _forget_write(task: asyncio.Task[Any]) -> None:
+    _PENDING_WRITES.pop(task, None)
+
+
+async def drain_pending_writes(
+    timeout: float = DRAIN_TIMEOUT_S, grace: float = DRAIN_GRACE_S,
+) -> int:
+    """Wait for each write that outlived a cancel of its caller. Returns the
+    count with no known commit.
+
+    The gateway calls this at shutdown, before the audit drain (``main.py``).
+    So the line ``record_continues`` of a cancelled caller is true: the write
+    ends, and it logs its own ``sent`` or ``record_failed``.
+
+    A write that does not end inside *timeout* is cancelled. The drain then
+    waits *grace* at most for each cancel to end. A cancel on a stalled link
+    can wait for ever on its rollback, so this wait has a bound too. Each late
+    write that did not end with its own log line gets a line ``record_failed``
+    with ``drain_timeout``, also when its cancel did not end. The drain never
+    says ``sent`` for it, and it never raises.
+
+    A write whose cancel did not end stays behind as a task. The final cancel
+    of ``asyncio.run`` cancels it again at loop shutdown, and a second cancel
+    ends a rollback that waits on a stalled link. A task that ignores each
+    cancel holds the loop until systemd kills the process (``TimeoutStopSec``).
+    The old unbounded drain held the lifespan in that case, before the audit
+    drain, so the bound only moves such a wait to after the audit drain.
+    """
+    pending = {t: ids for t, ids in list(_PENDING_WRITES.items()) if not t.done()}
+    if not pending:
+        return 0
+    _done, still = await asyncio.wait(set(pending), timeout=max(0.0, timeout))
+    late = list(still)
+    if not late:
+        return 0
+    for task in late:
+        task.cancel()
+    await asyncio.wait(late, timeout=max(0.0, grace))
+    unknown = 0
+    for task in late:
+        if task.done() and not task.cancelled() and task.exception() is None:
+            continue  # it ended and logged its own `sent` or `record_failed`
+        unknown += 1
+        ids = pending[task]
+        _log.error("whatsapp.org_send.record_failed", reason="drain_timeout",
+                   regime=ids.get("regime"),
+                   error_class="CancelledError" if task.done() else "cancel_not_done",
+                   account_id=ids.get("account_id"), chat_id=ids.get("chat_id"))
+    return unknown
+
+
 # ── The one function ────────────────────────────────────────────────────────
 
 
@@ -347,8 +427,9 @@ async def send_from_org_number(
     job record (``bind_tenant``), and it calls this with no open transaction
     of its own. The function opens one short session to read and one to
     write, and it holds none while Meta answers. A chat of another org reads
-    as ``not_found``. It never raises, except ``CancelledError``. §14.3
-    WB-1c lists the steps and the codes.
+    as ``not_found``. A database fault in the read gives ``read_failed``. It
+    never raises, except ``CancelledError``. §14.3 WB-1c lists the steps and
+    the codes.
     """
     from whatsapp_ingestion.providers.failure import SEND_UNSURE, send_failure
 
@@ -405,8 +486,8 @@ async def send_from_org_number(
         body=text_body if regime == "session" else f"[template: {template.name}]",
         reply_to=reply_to if regime == "session" else None, regime=regime,
         template_name=template.name if regime == "template" else None))
-    _PENDING_WRITES.add(write)
-    write.add_done_callback(_PENDING_WRITES.discard)
+    _PENDING_WRITES[write] = dict(ids, regime=regime)
+    write.add_done_callback(_forget_write)
     try:
         early = await asyncio.shield(write)
     except asyncio.CancelledError:

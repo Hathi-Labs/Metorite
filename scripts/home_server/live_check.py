@@ -10,6 +10,12 @@ It appends one line for each merge to ``<lanes>/live-check.tsv``.
 **What it never does.** It writes only that report file, its own clone, and
 one stderr line. It sends no credential. It does not touch the board.
 
+**Modes (LBB-1b).** ``off`` (the default) does nothing. ``dry`` and ``on``
+write the same report. In ``on``, the merger lane also moves the board
+(``lanes/lane-merge.md``). It calls ``--mode``, and ``--live <sha>...``,
+which reads ``/version`` once and prints the state of each named commit.
+A reverted commit reads ``REVERTED``, never ``LIVE``.
+
 **The deployed SHA** is ``applied_sha`` of ``GET <url>/version``. The field
 ``sha`` names the gateway checkout, so a failed web build could read LIVE.
 
@@ -46,6 +52,31 @@ def _git(src: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
+MODES = ("off", "dry", "on")
+
+
+def setting(key: str) -> str:
+    """*key* from the environment, else from the env file of the unit.
+
+    The timer gets its variables from systemd. The merger lane has none of
+    them, so ``--mode`` and ``--live`` read the same file as the unit.
+    """
+    value = _env(key)
+    if value:
+        return value
+    path = Path(_env("LIVE_CHECK_ENV_FILE",
+                     str(Path.home() / ".config" / "metorite" / "live-check.env")))
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    for line in text.splitlines():
+        name, sep, rest = line.partition("=")
+        if sep and name.strip() == key:
+            value = rest.strip().strip("\"'").strip()
+    return value
+
+
 def slots_between(start: int, now: int) -> int:
     """Count slot instants in (start, now], in epoch UTC seconds."""
     count = 0
@@ -79,7 +110,7 @@ def read_merges(lanes: Path) -> dict[tuple[str, str], str]:
     return merges
 
 
-def read_version() -> str | None:
+def read_version(url: str = "") -> str | None:
     """The ``applied_sha`` of /version, or None when it cannot be read."""
     cmd = _env("LIVE_CHECK_VERSION_CMD")
     try:
@@ -89,7 +120,7 @@ def read_version() -> str | None:
                 encoding="utf-8", timeout=60, check=True,
             ).stdout
         else:
-            url = _env("LIVE_CHECK_GATEWAY_URL")
+            url = url or _env("LIVE_CHECK_GATEWAY_URL")
             if not url:
                 return None
             with urllib.request.urlopen(url.rstrip("/") + "/version", timeout=20) as r:
@@ -136,7 +167,7 @@ def stamp(now: int) -> str:
 
 def run() -> int:
     mode = _env("LIVE_CHECK_MODE", "off").lower()
-    if mode != "dry":
+    if mode not in ("dry", "on"):
         if mode != "off":
             print(f"live_check: LIVE_CHECK_MODE={mode!r} reads as off", file=sys.stderr)
         return 0
@@ -181,5 +212,56 @@ def run() -> int:
     return 0
 
 
+def reverted(src: Path, full: str, deployed: str) -> bool | None:
+    """True when a commit of main or of the deployed SHA reverts *full*.
+
+    A reverted commit stays an ancestor, so ancestry alone reads it as live.
+    None means that git cannot say. The match is the line that ``git revert``
+    writes, which the automatic revert also writes.
+    """
+    out = _git(src, "log", "--format=%H", "-1", f"--grep=^This reverts commit {full[:12]}",
+               "refs/remotes/origin/main", deployed)
+    return bool(out.stdout.strip()) if out.returncode == 0 else None
+
+
+def live_states(shas: list[str]) -> int:
+    """Print ``<sha> LIVE|NOT_LIVE|REVERTED|UNKNOWN <deployed>`` for each commit.
+
+    It writes no report line. Only ``LIVE`` is a proof: a failed read, an
+    unknown commit and a short or odd name all give ``UNKNOWN``.
+    """
+    lanes = Path(_env("LIVE_CHECK_LANES", str(Path.home() / "lanes")))
+    src = Path(_env("LIVE_CHECK_SRC", str(lanes / "live-check-src")))
+    applied = read_version(setting("LIVE_CHECK_GATEWAY_URL"))
+    have = applied is not None and ensure_clone(src, [applied, *shas])
+    deployed = resolve(src, applied) if have else None
+    for sha in shas:
+        full = resolve(src, sha) if deployed and re.fullmatch(r"[0-9a-f]{40}", sha) else None
+        state = "UNKNOWN"
+        if full:
+            anc = _git(src, "merge-base", "--is-ancestor", full, deployed).returncode
+            state = {0: "LIVE", 1: "NOT_LIVE"}.get(anc, "UNKNOWN")
+            undone = reverted(src, full, deployed)
+            if undone is None:
+                state = "UNKNOWN"
+            elif undone:
+                state = "REVERTED"
+        print(f"{sha} {state} {deployed or '-'}")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if argv == ["--mode"]:  # a read only: no log, no network, no write
+        mode = setting("LIVE_CHECK_MODE").lower()
+        print(mode if mode in MODES else "off")
+        return 0
+    if len(argv) > 1 and argv[0] == "--live":
+        return live_states(argv[1:])
+    if argv:
+        print("usage: live_check.py [--mode | --live <sha>...]", file=sys.stderr)
+        return 2
+    return run()
+
+
 if __name__ == "__main__":
-    sys.exit(run())
+    sys.exit(main(sys.argv[1:]))

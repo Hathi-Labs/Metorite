@@ -9,6 +9,7 @@ import {
   addApiLabel,
   apiDisconnectCopy,
   chatLaterLine,
+  approveAgainLine,
   apiReturn,
   apiRowState,
   connectErrorText,
@@ -153,7 +154,6 @@ describe("the result card (IN-9)", () => {
     expect(view.title).toBe("Zoho Books is connected.");
     expect(view.lines).toEqual([
       "Connects the invoices and totals of your Zoho Books organization to Metorite.",
-      "No app or chat tool uses it yet.",
       "The chat cannot read Zoho Books yet. That comes in a later release.",
     ]);
     expect(view.lines.join(" ")).not.toContain("Mira can now");
@@ -181,11 +181,14 @@ describe("the result card (IN-9)", () => {
 });
 
 describe("the one switch, chat_reads (API-5 review, P1-B)", () => {
-  it("makes the dialog say that the chat cannot read Zoho Books yet", () => {
+  it("says the later-release line only for a row that the chat does not read", () => {
+    // Task 5230: the chat reads Zoho Books since API_CHAT_ORGS=* (2026-12-05).
     const books = connector(BOOKS_PROVIDER)!;
-    expect(books.chat_reads).toBe(false);
-    expect(chatLaterLine(books)).toBe("The chat cannot read Zoho Books yet. That comes in a later release.");
-    expect(books.unlocks).not.toMatch(/chat/i);
+    expect(books.chat_reads).toBe(true);
+    expect(chatLaterLine(books)).toBe("");
+    const salesforce = connector("api:salesforce")!;
+    expect(salesforce.chat_reads).toBe(false);
+    expect(chatLaterLine(salesforce)).toBe("The chat cannot read Salesforce yet. That comes in a later release.");
     expect(chatLaterLine({ label: "GitHub" })).toBe("");
   });
 });
@@ -317,5 +320,27 @@ describe("Salesforce: the switch, the status and the form", () => {
     expect(apiDisconnectCopy({ provider: SALESFORCE_PROVIDER, label: "Salesforce" }).body).toContain(
       "at Salesforce",
     );
+  });
+});
+
+describe("a template that gained ops (API-10a)", () => {
+  const changed = { connected: true, status: "connected", operations_changed: true };
+
+  it("asks the row to connect again, with one line", () => {
+    for (const status of [parseBooksStatus(changed), parseSalesforceStatus(changed)]) {
+      expect(apiRowState(status)).toBe("needs_reconnect");
+      expect(approveAgainLine(status, "Zoho Books")).toBe(
+        "Zoho Books has new reads. Connect again to approve them.",
+      );
+    }
+  });
+
+  it("says nothing when the ops did not change, or no connection holds", () => {
+    const same = parseBooksStatus({ ...changed, operations_changed: false });
+    expect(apiRowState(same)).toBe("connected");
+    expect(approveAgainLine(same, "Zoho Books")).toBe("");
+    expect(parseBooksStatus({ connected: true, operations_changed: "true" }).operations_changed).toBe(false);
+    expect(approveAgainLine(parseBooksStatus({ ...changed, connected: false }), "Zoho Books")).toBe("");
+    expect(approveAgainLine(null, "Zoho Books")).toBe("");
   });
 });

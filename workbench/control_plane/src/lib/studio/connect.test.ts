@@ -53,12 +53,14 @@ describe("the lines of the draft", () => {
     expect(line).toMatchObject({ text: "This app needs Zoho CRM.", href: `/crm?return=${BACK}` });
   });
 
-  it("a member who may not connect sees one sentence and no button", () => {
+  it("a member who may not connect sees one sentence and Ask an admin, never Connect", () => {
     const [line] = connectLines([row({ canConnect: false })], PKG);
     expect(line).toEqual({
       kind: "ask",
       row: row({ canConnect: false }),
       text: "An admin must connect Zoho CRM. Ask one, then come back.",
+      pkg: PKG,
+      asked: false,
     });
     expect("href" in line).toBe(false);
   });
@@ -273,8 +275,8 @@ describe("the read", () => {
       ],
     });
     expect(rows).toEqual([
-      { name: "zoho", label: "Zoho CRM", met: true, checkable: true, setupHref: "/crm", canConnect: false, as: "member", reason: "ok" },
-      { name: "mcp:tally", label: "mcp:tally", met: false, checkable: true, setupHref: null, canConnect: false, as: "member", reason: "missing" },
+      { name: "zoho", label: "Zoho CRM", met: true, checkable: true, setupHref: "/crm", canConnect: false, as: "member", reason: "ok", asked: false },
+      { name: "mcp:tally", label: "mcp:tally", met: false, checkable: true, setupHref: null, canConnect: false, as: "member", reason: "missing", asked: false },
     ]);
     expect(parseConnections({ connections: [{ name: "mailbox", checkable: false }] })[0].checkable).toBe(false);
     expect(parseConnections(null)).toEqual([]);
@@ -291,5 +293,52 @@ describe("the read", () => {
     expect(await getConnections(PKG, off as unknown as typeof fetch)).toEqual([]);
     const down = vi.fn(async () => new Response("{}", { status: 503 }));
     await expect(getConnections(PKG, down as unknown as typeof fetch)).rejects.toThrow(CONNECTIONS_READ_FAILED);
+  });
+});
+
+describe("the broken reason of an own connection (I10a-3)", () => {
+  const cal = (over: Partial<ConnectionRow> = {}): ConnectionRow =>
+    row({ name: "google_calendar", label: "Google Calendar", setupHref: "/calendar?settings=1",
+      as: "member", reason: "broken", ...over });
+
+  it("parses broken, and an older gateway with no broken reads as today", () => {
+    const rows = parseConnections({
+      connections: [
+        { name: "a", reason: "broken" },
+        { name: "b" },
+        { name: "c", met: true },
+      ],
+    });
+    expect(rows.map((r) => r.reason)).toEqual(["broken", "missing", "ok"]);
+  });
+
+  it("a member who may connect gets a Connect line that says Reconnect", () => {
+    const [line] = connectLines([cal()], PKG);
+    expect(line).toMatchObject({
+      kind: "connect",
+      text: "Reconnect Google Calendar: your connection stopped working.",
+    });
+    expect(line.kind === "connect" ? line.href : null)
+      .toBe(`/calendar?settings=1&return=${BACK}`);
+  });
+
+  it("a member who may not connect gets an ask line with the same words", () => {
+    const [line] = connectLines([cal({ canConnect: false })], PKG);
+    expect(line).toMatchObject({
+      kind: "ask",
+      text: "Reconnect Google Calendar: your connection stopped working.",
+    });
+  });
+
+  it("a met row and a blocked row ignore the reason", () => {
+    expect(connectLines([cal({ met: true })], PKG)[0].kind).toBe("met");
+    expect(connectLines([cal({ checkable: false })], PKG)[0].kind).toBe("blocked");
+  });
+
+  it("the sheet says Reconnect <label>, and every other reason keeps Connect", () => {
+    expect(sheetCopy(cal()).title).toBe("Reconnect Google Calendar");
+    expect(sheetCopy(cal()).action).toBe("Open the connect page");
+    expect(sheetCopy(cal({ reason: "reconnect" })).title).toBe("Connect Google Calendar");
+    expect(sheetCopy(cal({ reason: "missing" })).title).toBe("Connect Google Calendar");
   });
 });

@@ -322,6 +322,37 @@ async def delete_task_link(
     return True
 
 
+#: One link of a task, with its ends and its type (SW-16b). ``{far_end}`` is
+#: :data:`_FAR_END_VISIBLE_SQL` or empty, as for :data:`_DELETE_LINK_SQL`.
+_READ_LINK_SQL = (
+    "SELECT id, source_task_id, target_task_id, link_type FROM pm_task_links "
+    "WHERE id = CAST(:lid AS uuid) "
+    "AND (source_task_id = CAST(:tid AS uuid) "
+    "     OR target_task_id = CAST(:tid AS uuid)) "
+    "{far_end}"
+)
+
+
+async def read_task_link(
+    db: Any, task_id: str, link_id: str, *, far_end_vis: Any | None = None,
+) -> Any | None:
+    """One link of *task_id*, or ``None`` (SW-16b). It reads the row that
+    :func:`delete_task_link` would remove, with the same far-end rule. So a
+    link whose far end the caller cannot see reads as no link, and the route
+    still answers 404. It writes nothing."""
+    far_end = (
+        _FAR_END_VISIBLE_SQL.format(visible=task_visibility_clause(far_end_vis))
+        if far_end_vis is not None else ""
+    )
+    return (await db.execute(
+        text(_READ_LINK_SQL.format(far_end=far_end)),
+        {
+            "lid": link_id, "tid": task_id,
+            **(far_end_vis.params if far_end_vis is not None else {}),
+        },
+    )).fetchone()
+
+
 async def drop_unseen_link_targets(
     db: Any, vis: Any, activities: list[dict[str, Any]],
 ) -> None:
@@ -598,7 +629,7 @@ async def get_relations(
         # Only for the signed agent session that HOLDS the task: a person who
         # opens the panel, and an agent that only looks, marks nothing. The
         # task version stays put: no touch, and no activity.
-        held = _session_hold_binds(user)
+        held = session_hold_binds(user)
         if mark_read and held is not None:
             unread = [
                 link["link_id"] for link in links
@@ -611,7 +642,7 @@ async def get_relations(
                         "UPDATE pm_task_links SET note_read_at = now() "
                         " WHERE id = ANY(CAST(:ids AS uuid[])) "
                         "   AND note_read_at IS NULL "
-                        f"  AND EXISTS ({_held_run_sql('CAST(:tid AS uuid)')})"
+                        f"  AND EXISTS ({held_run_sql('CAST(:tid AS uuid)')})"
                     ),
                     {"ids": unread, "tid": task_id, **held},
                 )
@@ -638,26 +669,45 @@ async def get_relations(
 NOTES_MAX_ROWS = 50
 
 
-def _held_run_sql(task_col: str) -> str:
+#: The rule of a run that the CALLER's agent session holds (SW-25, SW-16b).
+#: The one copy: :func:`held_run_sql` and :func:`held_tasks_sql` both read it.
+#: It names the alias ``h`` of ``pm_agent_runs``.
+_HELD_RULE_SQL = (
+    "   AND h.member_email = :hme"
+    "   AND h.status = ANY(:hopen) AND h.client_via = :hvia"
+    "   AND h.connection_id = CAST(:hcid AS uuid)"
+    "   AND (h.session_key IS NULL OR h.session_key = CAST(:hsk AS text))"
+    f"  AND NOT {connection_gone_sql('h')}"
+)
+
+
+def held_run_sql(task_col: str) -> str:
     """The newest open run of the CALLER's agent session on the task
     *task_col* (SW-25). The rule of ``agent_runs._OPEN_RUN_SQL``: this member,
     this client stamp, this connection, and the session key of this session or
     no key yet (SW-7). A run on a revoked or expired connection holds nothing
-    (SW-13c). The binds come from :func:`_session_hold_binds`."""
+    (SW-13c). The binds come from :func:`session_hold_binds`."""
     return (
         "SELECT h.id FROM pm_agent_runs h"
         f" WHERE h.task_id = {task_col} AND h.task_id IS NOT NULL"
-        "   AND h.member_email = :hme"
-        "   AND h.status = ANY(:hopen) AND h.client_via = :hvia"
-        "   AND h.connection_id = CAST(:hcid AS uuid)"
-        "   AND (h.session_key IS NULL OR h.session_key = CAST(:hsk AS text))"
-        f"  AND NOT {connection_gone_sql('h')}"
+        + _HELD_RULE_SQL +
         " ORDER BY h.created_at DESC, h.id DESC LIMIT 1"
     )
 
 
-def _session_hold_binds(user: UserContext) -> dict[str, Any] | None:
-    """The binds of :func:`_held_run_sql`, from the SIGNED agent of *user*
+def held_tasks_sql() -> str:
+    """The ids of each task that the CALLER's agent session holds, by the
+    rule of :func:`held_run_sql` (SW-16b). One column, ``task_id``. The binds
+    come from :func:`session_hold_binds`."""
+    return (
+        "SELECT h.task_id FROM pm_agent_runs h"
+        " WHERE h.task_id IS NOT NULL"
+        + _HELD_RULE_SQL
+    )
+
+
+def session_hold_binds(user: UserContext) -> dict[str, Any] | None:
+    """The binds of :func:`held_run_sql`, from the SIGNED agent of *user*
     (branch 0 fills ``UserContext.agent``). Never from the request. ``None``
     for a person, and for an agent with no client stamp or no connection."""
     agent = getattr(user, "agent", None)
@@ -705,14 +755,14 @@ async def affects_notes(user: UserContext = Depends(get_current_user)) -> dict:
     notes here. It never marks a note read: ``get_relations`` does, for the
     session that holds the task and reads its context.
     """
-    held = _session_hold_binds(user)
+    held = session_hold_binds(user)
     if held is None:
         return {"notes": []}
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         rows = (await db.execute(
             text(_NOTES_SQL.format(
-                held=_held_run_sql("l.target_task_id"),
+                held=held_run_sql("l.target_task_id"),
                 visible_target=task_visibility_clause(vis, "t"),
                 visible_source=task_visibility_clause(vis, "s"),
             )),
@@ -743,11 +793,15 @@ __all__ = [
     "canonical_task_id",
     "delete_task_link",
     "drop_unseen_link_targets",
+    "held_run_sql",
+    "held_tasks_sql",
     "insert_task_link",
     "insert_task_link_row",
     "lock_block_graph",
+    "read_task_link",
     "report_count",
     "report_counts",
     "report_counts_sql",
+    "session_hold_binds",
     "subtask_progress",
 ]

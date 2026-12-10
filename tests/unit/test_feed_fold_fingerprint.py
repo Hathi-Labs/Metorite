@@ -54,6 +54,16 @@ NO_BUILDER = {
     "decision": f"tasks:{TID}",
     # AO-2: the AI vendor alert gives no feed signal. Its entity is the vendor.
     "provider_alert": "providers:anthropic",
+    # WS-STU I8b-1b: the connection ask gives no feed signal. Its entity is
+    # the provider.
+    "connection_ask": "integrations:ask:mcp:tally",
+    # STU-E9c-1: the timer bell gives no feed signal. Its entity is the record.
+    "timer_soon": "studio-timer:pkg-1:claim:sla:rec-1",
+    # WS-STU I10a-2b: the broken connection gives no feed signal. Its entity is
+    # the provider.
+    "connection_broken": "studio_connections:broken:mcp:tally",
+    # CRM-FORMS S8: the form bell gives no feed signal. Its entity is the record.
+    "form_record": "crm_forms:lead:l-1",
 }
 
 
@@ -159,6 +169,9 @@ def _signal_of(kind: str) -> shell.Signal:
             "activity_id": "a-1", "task_id": TID, "task_title": "T", "asked_at": NOW,
             "project_path": [{"id": "p", "name": "P"}], "agent_name": "Claude Code",
             "question": {"body": "Which?", "options": [{"id": "x", "label": "X"}]}}], 1)
+    if kind == "idle_work":
+        # IDLE-6d: the idle work of the machines, keyed on the day.
+        return feed._idle_work_signal(3, 1, NOW)
     real = _real(kind)
     if real is not None:
         return real

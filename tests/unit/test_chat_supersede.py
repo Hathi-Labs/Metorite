@@ -152,7 +152,8 @@ def test_the_route_deletes_only_after_every_refusal():
     route = src.index("_decision = await _route_incoming_turn(")
     no_steer = src.index('if _supersedes and _decision.route.name != "ENGAGE":')
     steer = src.index("_steered = await _apply_turn_decision(")
-    refuse = src.index("await _refuse_if_another_run_is_active(thread_id, _actor)")
+    refuse = src.index(
+        "await _refuse_if_another_run_is_active(\n            thread_id, _actor, organization_id=_room_org,")
     delete = src.index("supersede_rows, req.thread_id")
     assert check < route < no_steer < steer < refuse < delete
     assert "supersede_turn(" not in src
@@ -316,6 +317,7 @@ def test_a_missing_message_is_not_found():
 from tests.unit.test_chat_deploy_recovery import (  # noqa: E402,F401
     _DEAD,
     _LIVE_SIBLING,
+    _ORG,
     _record,
     _run,
     _seed_run,
@@ -328,9 +330,8 @@ _BOB = "bob@example.test"
 
 
 def _seed_actor(r, tid: str, actor: str) -> None:
-    from orchestrator import stream_relay
-
-    r.store[stream_relay._run_actor_key(tid)] = actor
+    """The run's actor under the org of the run (MT-1e slice 2b-2b)."""
+    r.store[f"cc:{_ORG}:runactor:{tid}"] = actor
 
 
 def test_an_edit_against_a_dead_run_proceeds(liveness, no_persist):
@@ -339,22 +340,45 @@ def test_an_edit_against_a_dead_run_proceeds(liveness, no_persist):
     tid = "t-edit-dead"
     _seed_run(liveness, tid, _DEAD, record=_record(tid))
     _seed_actor(liveness, tid, _BOB)   # a stale actor of another member
-    stopped = _run(settle_active_run(tid, _ME))
+    stopped = _run(settle_active_run(tid, _ME, organization_id=_ORG))
     assert stopped is False            # nothing was running any more
-    assert f"cc:active:{tid}" not in liveness.store
+    assert f"cc:{_ORG}:active:{tid}" not in liveness.store
 
 
 def test_a_live_run_of_another_member_still_refuses_the_edit(liveness):
     from gateway.chat_supersede import settle_active_run
 
     tid = "t-edit-live"
-    _seed_run(liveness, tid, _LIVE_SIBLING)
+    # The run record names the member's own org (task 4831), so the edit
+    # reaches the owner check.
+    _seed_run(liveness, tid, _LIVE_SIBLING, record=_record(tid))
     liveness.store[f"cc:instance:{_LIVE_SIBLING}"] = "1"
     _seed_actor(liveness, tid, _BOB)
     with pytest.raises(SupersedeRefused) as err:
-        _run(settle_active_run(tid, _ME))
+        _run(settle_active_run(tid, _ME, organization_id=_ORG))
     assert err.value.code == "run_in_progress"
-    assert liveness.store.get(f"cc:active:{tid}") == "1"
+    assert _BOB in err.value.message
+    assert liveness.store.get(f"cc:{_ORG}:active:{tid}") == "1"
+
+
+def test_a_live_run_of_another_org_refuses_the_edit_before_the_flag_read(liveness):  # noqa: F811
+    """MT-1e slice 2b-2b (task 4923). Org B reads no ACTIVE flag of org A's
+    run, so the flag read alone says "no run". The verdict (the holder of
+    design G) decides first: the edit of org B refuses with a 409 that names
+    nobody, and org A's run keeps its flag. Red when the verdict runs only
+    after the flag read."""
+    from gateway.chat_supersede import settle_active_run
+
+    tid = "t-edit-other-org"
+    org_b = "bbbbbbbb-0000-4000-8000-0000000000b2"
+    _seed_run(liveness, tid, _LIVE_SIBLING, record=_record(tid))
+    liveness.store[f"cc:instance:{_LIVE_SIBLING}"] = "1"
+    _seed_actor(liveness, tid, _BOB)
+    with pytest.raises(SupersedeRefused) as err:
+        _run(settle_active_run(tid, _ME, organization_id=org_b))
+    assert err.value.code == "run_in_progress"
+    assert _BOB not in err.value.message
+    assert liveness.store.get(f"cc:{_ORG}:active:{tid}") == "1"
 
 
 # ── The note keeps its steps when steers are quoted (review of #920, round 3) ─

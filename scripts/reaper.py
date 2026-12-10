@@ -827,6 +827,100 @@ def read_cwd(pid: int) -> str | None:
         return None
 
 
+def recheck_lane_process(
+    pid: int,
+    start: int,
+    sessions: set[int],
+    trees: list[str],
+    *,
+    procs: list[Proc] | None = None,
+    protect: set[int] = frozenset(),  # type: ignore[assignment]
+    uid: int | None = None,
+    start_of: Callable[[int], int | None] = proc_start,
+    cwd_of: Callable[[int], str | None] = read_cwd,
+    environ_of: Callable[[int], dict[str, str] | None] = read_environ,
+) -> tuple[bool, str]:
+    """LANE-LIFE-2: may the release of one lane stop this process now? (yes, why).
+
+    `recheck_process` lists only wait loops and test runs, so it cannot judge
+    a process of a lane. This function reads the machine again just before a
+    signal. `sessions` holds the pids of the live sessions of the lane, and
+    `trees` the paths of the worktrees of the lane that the release may free.
+    The answer is yes only when each of these holds:
+
+    - the pid has the same start time (`proc_start`), so it is the same process,
+    - it belongs to the user of the release (`uid`), and it is no `claude` process,
+    - it is not in `protect` (the release itself and its ancestors),
+    - its cwd is in one of `trees`,
+    - its parent chain reaches a session of the lane, and no other session.
+      A session under a session of the lane (a `claude -p` of the lane) counts
+      as the lane's. Or it is an orphan (only shells up to init) that no other live session
+      claims: CLAUDE_PID names no other session, and no other session works
+      in its worktree.
+
+    Any doubt keeps the process. Home Box section 3.11.4 step 5.
+    """
+    if start_of(pid) != start:
+        return False, "gone, or the pid names another process"
+    rows = _ps() if procs is None else procs
+    by_pid = {p.pid: p for p in rows}
+    p = by_pid.get(pid)
+    if p is None:
+        return False, "gone from ps"
+    me = uid if uid is not None else (os.getuid() if hasattr(os, "getuid") else None)
+    if me is None or p.uid != me:
+        return False, "a process of another user"
+    if pid in protect or pid <= 1:
+        return False, "the release itself, or an ancestor of it"
+    if is_claude(p.cmd):
+        return False, "a claude process"
+    cwd = cwd_of(pid)
+    if not cwd or not any(_contains(t, cwd) for t in trees):
+        return False, "its cwd is not in a worktree of the lane"
+    chain = _ancestors(by_pid, pid)
+    if chain is None:
+        return False, "a parent is missing from ps"
+    ours = _lane_sessions(by_pid, sessions)
+    roots = [a.pid for a in chain if is_claude_session(a.cmd)]
+    if roots:
+        if all(r in ours for r in roots):
+            return True, f"under session {roots[0]} of the lane, in {cwd}"
+        return False, "under a session of another lane"
+    if not all(_argv0(a.cmd) in WRAPPERS for a in chain):
+        return False, "a parent that is not a shell"
+    env = Env(procs=rows, uid=me, environ_of=environ_of, cwd_of=cwd_of)
+    claim = _other_claim(env, p, chain, ours, cwd)
+    if claim:
+        return False, claim
+    return True, f"an orphan in {cwd}"
+
+
+def _lane_sessions(by_pid: dict[int, Proc], sessions: set[int]) -> set[int]:
+    """The sessions of a lane, and each session under one (a `claude -p` of the lane)."""
+    ours = set(sessions)
+    for x in by_pid.values():
+        if is_claude_session(x.cmd) and any(a.pid in sessions for a in _ancestors(by_pid, x.pid) or []):
+            ours.add(x.pid)
+    return ours
+
+
+def _other_claim(env: Env, p: Proc, chain: list[Proc], ours: set[int], cwd: str) -> str:
+    """Why a session that is not of the lane claims the orphan `p`, or ""."""
+    by_pid = {x.pid: x for x in env.procs}
+    kids: dict[int, list[Proc]] = {}
+    for x in env.procs:
+        kids.setdefault(x.ppid, []).append(x)
+    cpid = _claude_pid(env, p, chain, kids)
+    if cpid is not None and cpid not in ours:
+        root = by_pid.get(cpid)
+        if root is not None and is_claude_session(root.cmd) and root.age + 5 >= p.age:
+            return f"an orphan of session {cpid}, which is not of the lane"
+    for s in env.procs:
+        if s.uid == env.uid and is_claude_session(s.cmd) and s.pid not in ours and _works_in(env, s, kids, cwd):
+            return f"an orphan in {cwd}, where session {s.pid} of another lane works"
+    return ""
+
+
 def collect_procs(env: Env, claude_dir: Path) -> None:
     """Fill the job-3 fields of `env`. On a host with no uid or no /proc it leaves them empty."""
     if not hasattr(os, "getuid") or not Path("/proc").is_dir():
@@ -868,9 +962,17 @@ def collect(home: Path, repo: Path, claude_dir: Path | None = None) -> Env:
     for wt in env.worktrees:
         if wt.branch in ("HEAD", "main") or wt.branch in env.merged_heads:
             continue
-        out = _run("gh", "pr", "list", "--head", wt.branch, "--state", "merged", "--json", "headRefOid", "--limit", "5", cwd=str(repo))
-        env.merged_heads[wt.branch] = {x["headRefOid"] for x in json.loads(out or "[]")}
+        env.merged_heads[wt.branch] = merged_heads_of(wt.branch, repo)
     return env
+
+
+def merged_heads_of(branch: str, repo: Path) -> set[str]:
+    """The head SHAs of the merged PRs of `branch`. Empty when `gh` fails."""
+    out = _run("gh", "pr", "list", "--head", branch, "--state", "merged", "--json", "headRefOid", "--limit", "5", cwd=str(repo))
+    try:
+        return {x["headRefOid"] for x in json.loads(out or "[]")}
+    except (ValueError, TypeError, KeyError):
+        return set()
 
 
 def counts(procs: list[Proc], uid: int) -> dict[str, int]:

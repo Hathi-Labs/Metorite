@@ -277,7 +277,8 @@ def test_a_resume_of_a_running_package_writes_nothing(moves: SimpleNamespace) ->
     assert db.log == ["row"] and moves.log == []
 
 
-@pytest.mark.parametrize("actor,pid", [("", PID), ("   ", PID), (ADA, "not-a-uuid")])
+@pytest.mark.parametrize("actor,pid", [("", PID), ("   ", PID), (ADA, "not-a-uuid")],
+                         ids=["empty-actor", "blank-actor", "bad-id"])
 def test_a_bad_actor_or_id_raises_before_any_statement(actor: str, pid: str) -> None:
     db = _StoreDb((None, 1))
     for fn in (packages_store.pause_package, packages_store.resume_package):

@@ -36,6 +36,11 @@ The checks here:
    runs no SQL, and calls ``met_connections`` once and ``met_providers``
    never. The handler reads the switch on its first line.
 7. The R8 twin is in the ``--must-run`` lists of both workflows.
+8. WS-STU I10a-3. A ``member`` line that reads ``missing`` reads ``broken``
+   when the caller's OWN row of the name stopped working. A connected row
+   with too few scopes stays ``reconnect``, and an ``org`` need stays
+   ``org_approval``. With no unmet ``member`` need, the read of the own rows
+   is never called.
 
 **R7.** M1: drop ``calendar`` from ``_SETUP_HREF``. Checks 1 and 2 go red.
 M2: return ``True`` from ``may_connect`` for every caller. Check 3 goes red.
@@ -204,6 +209,9 @@ class _World:
         #: I8b-1a: the reads of the asks, and the names that the caller asked for.
         self.asked_reads: list[tuple[str, list[str]]] = []
         self.asked: frozenset[str] = frozenset()
+        #: I10a-3: the reads of the own broken rows, and the names whose own row broke.
+        self.broken_reads: list[tuple[str, str, list[str]]] = []
+        self.broken: frozenset[str] = frozenset()
 
 
 def _package(manifest: dict[str, Any]) -> store.Package:
@@ -245,7 +253,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(connections, "_tenant_session", session)
     monkeypatch.setattr(connections.store, "get_package", get_package)
     monkeypatch.setattr(connections.host_resolve, "met_connections", met_connections)
+    async def own_broken_providers(db: Any, org: str, member: str,
+                                   providers: Any) -> frozenset[str]:
+        w.broken_reads.append((org, member, list(providers)))
+        return w.broken & frozenset(providers)
+
     monkeypatch.setattr(connections.attention, "asked_by", asked_by)
+    monkeypatch.setattr(connections.connections_store, "own_broken_providers",
+                        own_broken_providers)
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
     monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", "*")
     return w
@@ -617,6 +632,74 @@ def test_the_query_changes_nothing(world: _World) -> None:
     r = _client(_user()).get(PATH + "?member=" + BEN + "&org=" + str(uuid.uuid4()))
     assert r.status_code == 200
     assert world.met_reads == [OWEN]
+
+
+# ── 8. I10a-3: the broken reason ───────────────────────────────────────────
+
+
+def test_i10a3_an_own_broken_member_row_reads_broken(world: _World) -> None:
+    """The caller's own member row of ``google_calendar`` stopped working, so the
+    line reads ``broken``, not ``missing``. The read asks once, for the org and
+    member of the session, and only for the unmet checkable member names."""
+    world.names = [{"name": "google_calendar", "as": "member"},
+                   {"name": "google_drive", "as": "member"},
+                   {"name": "zoho", "as": "org"}]
+    world.broken = frozenset({"google_calendar"})
+    rows = _client(_user()).get(PATH).json()["connections"]
+    assert [(x["name"], x["met"], x["reason"]) for x in rows] == [
+        ("google_calendar", False, "broken"), ("google_drive", False, "missing"),
+        ("zoho", False, "org_approval")]
+    assert world.broken_reads == [(ORG, OWEN, ["google_calendar", "google_drive"])]
+
+
+def test_i10a3_a_connected_row_with_too_few_scopes_stays_reconnect(world: _World) -> None:
+    world.names = [{"name": "google_calendar", "as": "member", "scopes": ["a", "b"]}]
+    world.met_member = {"google_calendar": (frozenset({"a"}),)}
+    world.broken = frozenset({"google_calendar"})
+    rows = _client(_user()).get(PATH).json()["connections"]
+    assert [(x["met"], x["reason"]) for x in rows] == [(False, "reconnect")]
+    # No unmet member need reads `missing`, so the read of the own rows is never called.
+    assert world.broken_reads == []
+
+
+def test_i10a3_an_org_need_never_reads_broken(world: _World) -> None:
+    """I9b-1: an org need of a draft reads ``org_approval``, whatever the rows hold."""
+    world.names = [{"name": "zoho", "as": "org"}, {"name": "mcp:tally", "as": "org"}]
+    world.met_org = frozenset()
+    world.broken = frozenset({"zoho", "mcp:tally"})
+    rows = _client(_user()).get(PATH).json()["connections"]
+    assert [x["reason"] for x in rows] == ["org_approval", "org_approval"]
+    assert world.broken_reads == []
+
+
+def test_i10a3_the_pure_rows_upgrade_only_a_missing_member_line() -> None:
+    """``connection_rows`` gives ``broken`` only to a ``member`` line that reads
+    ``missing``. An org line and a met line ignore the set."""
+    needs = [("google_calendar", "member", ()), ("zoho", "org", ()),
+             ("google_drive", "member", ())]
+    met = Met(member=frozenset({"google_drive"}))
+    rows = connections.connection_rows(
+        needs, met, _user(), broken=frozenset({"google_calendar", "zoho", "google_drive"}))
+    assert [(x["met"], x["reason"]) for x in rows] == [
+        (False, "broken"), (False, "org_approval"), (True, "ok")]
+    assert connections.REASON_BROKEN == "broken"
+
+
+def test_i10a3_a_draft_with_no_unmet_member_need_sends_no_broken_read(world: _World) -> None:
+    world.names = [{"name": "google_calendar", "as": "member"}, {"name": "zoho", "as": "org"}]
+    world.met_member = frozenset({"google_calendar"})
+    rows = _client(_user()).get(PATH).json()["connections"]
+    assert [x["reason"] for x in rows] == ["ok", "org_approval"]
+    assert world.broken_reads == []
+
+
+def test_i10a3_an_unmet_member_need_off_the_registry_sends_no_broken_read(
+        world: _World) -> None:
+    """A ``mailbox`` lives outside the registry, so no own row of it can break."""
+    world.names = [{"name": "mailbox", "as": "member"}]
+    rows = _client(_user()).get(PATH).json()["connections"]
+    assert [x["reason"] for x in rows] == ["missing"]
+    assert world.broken_reads == []
 
 
 # ── 6. The source ──────────────────────────────────────────────────────────

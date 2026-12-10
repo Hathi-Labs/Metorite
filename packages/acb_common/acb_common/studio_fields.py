@@ -8,8 +8,9 @@ manifest validator (``studio_manifest.py``, A2) and the object store
 ``tests/unit/test_studio_fields.py`` fails when a second list appears.
 
 **Pure.** No gateway import and no I/O, so A2, the store and PKG-13 can each
-import it. ``app_manifests.base`` is the one other import, for the app id
-pattern of a relation target.
+import it. ``app_manifests.base`` is one other import, for the app id
+pattern of a relation target. ``app_manifests.crm_objects`` is the last, for
+the objects of a system package that a relation may name. Both are pure data.
 
 **Two checks.**
 
@@ -44,9 +45,11 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal, localcontext
+from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlsplit
 
+from acb_common.app_manifests import crm_objects
 from acb_common.app_manifests.base import APP_ID_PATTERN
 
 #: The field types of §3.1 and of C14, in camelCase as the genUI node types are.
@@ -88,8 +91,35 @@ HOT_TYPES: tuple[str, ...] = (
 
 #: A field key and an object name: lower-case, a letter first, at most 48.
 NAME_PATTERN = r"[a-z][a-z0-9_]{0,47}"
-#: A relation to an object of another app: ``<app>.<object>``.
+#: A relation to an object of another app: ``<app>.<object>``. Since REL-R4a a
+#: target of this shape passes A2 only when it is a core target, an alias, an
+#: object of a system package, or a held target (see :func:`off_list_target`).
 RELATION_TO_PATTERN = rf"{APP_ID_PATTERN}\.{NAME_PATTERN}"
+
+#: REL-R4a (``ai_studio.md`` §3.1, owner answer of 2026-11-15 on task 3385). The
+#: four CRM core targets. They equal the CRM kinds of
+#: ``studio_manifest.HOST_RECORD_KINDS``. That module imports this one, so the
+#: list cannot be built from it here, and
+#: ``test_studio_core_names.py::test_the_crm_targets_equal_the_crm_host_kinds`` holds the
+#: two equal.
+CORE_CRM_TARGETS: tuple[str, ...] = ("crm.lead", "crm.contact", "crm.company", "crm.deal")
+#: The bare core names. They keep the spelling of the owner. A bare name that
+#: matches a declared object of the same app means that object (see :func:`core_kind_of`).
+CORE_BARE_TARGETS: tuple[str, ...] = ("task", "project", "person")
+#: The closed list of the core targets of a relation. A2 refuses every other
+#: dotted target.
+CORE_RELATION_TARGETS: tuple[str, ...] = (*CORE_CRM_TARGETS, *CORE_BARE_TARGETS)
+#: A read-time alias of a core target. No migration changes a stored ``to`` (R6),
+#: so an old draft that holds ``crm.account`` saves, publishes and reads as a company.
+CORE_TARGET_ALIASES: Mapping[str, str] = MappingProxyType({"crm.account": "crm.company"})
+#: WS-OPS OPM-1 (``operations_apps.md`` §5.1, OPS-Q4). A relation may also name a
+#: Studio object of a system package, as ``crm.product``. It is no core target:
+#: :func:`core_kind_of` gives None for it, so the door gives it no CRM name. The
+#: list comes from the system manifest, and
+#: ``test_studio_core_names.py::test_the_system_objects_equal_the_system_manifests``
+#: holds it equal to ``packages_store.SYSTEM_MANIFESTS``.
+SYSTEM_OBJECT_TARGETS: tuple[str, ...] = tuple(
+    f"{crm_objects.PACKAGE}.{o['name']}" for o in crm_objects.MANIFEST["objects"])
 
 # --- the caps ---------------------------------------------------------------
 
@@ -118,8 +148,9 @@ MAX_OBJECTS_PER_ORG = 200
 MAX_RECORDS_PER_ORG = 1_000_000
 MAX_RECORD_BYTES_PER_ORG = 2 * 1024**3
 #: The index budget. The trigger ``studio_object_fields_hot_budget`` holds both.
-MAX_HOT_PER_OBJECT = 8
-MAX_HOT_PER_ORG = 24
+#: C10c (task 3094, owner 2026-12-01) raised 8 and 24 to 16 and 96 (migration 583).
+MAX_HOT_PER_OBJECT = 16
+MAX_HOT_PER_ORG = 96
 #: A field turns hot on an object of at most this many records (the C2 size).
 MAX_HOT_BACKFILL = 50_000
 #: C14. A rich text is markdown of at most the long-text size.
@@ -167,6 +198,11 @@ SPEC_PARTS: dict[str, tuple[str, ...]] = {
     "coded": ("system",),
 }
 
+#: D22b-1. The one value of ``fill`` that each type takes. The store fills the
+#: field on a create: a ``person`` with the session viewer, a ``datetime`` with
+#: the database clock. A caller never writes it.
+FILL_KINDS: dict[str, str] = {"person": "author", "datetime": "created"}
+
 #: C14. One sentence for each new type: what a caller sends. ``studio_describe fields``
 #: serves them, so a model sends basis points for a percent and not a fraction.
 VALUE_SHAPES: dict[str, str] = {
@@ -187,7 +223,7 @@ VALUE_SHAPES: dict[str, str] = {
 _SPEC_KEYS = frozenset({
     "key", "type", "label", "required", "many", "options", "to", "hot",
     "min", "max", "units", "format", "lines", "normal", "critical", "conversions",
-    "prefix", "pad", "reset", "system",
+    "prefix", "pad", "reset", "system", "fill",
 })
 
 _NAME_RE = re.compile(NAME_PATTERN, re.ASCII)
@@ -295,12 +331,15 @@ class FieldSpec:
     reset: str | None = None
     #: C23a. The code system of a coded field.
     system: str | None = None
+    #: D22b-1. What the store fills the field with on a create (:data:`FILL_KINDS`).
+    fill: str | None = None
 
     def stored_spec(self) -> dict[str, Any]:
         """The ``spec`` column: every part but the key, the type and ``hot``,
         which have their own columns."""
         out: dict[str, Any] = {"required": self.required, "many": self.many}
-        for name in ("label", "to", "min", "max", "format", "lines", "prefix", "pad", "reset", "system"):
+        for name in ("label", "to", "min", "max", "format", "lines", "prefix", "pad", "reset", "system",
+                     "fill"):
             if getattr(self, name) is not None:
                 out[name] = getattr(self, name)
         if self.options is not None:
@@ -330,6 +369,22 @@ def storable_text(value: str) -> bool:
     except UnicodeEncodeError:
         return False
     return True
+
+
+def is_code_system(value: Any) -> bool:
+    """C23a. True when *value* names a code system: 1 to
+    :data:`MAX_CODE_SYSTEM_CHARS` characters from ``A-Z a-z 0-9 . _ -``."""
+    return isinstance(value, str) and _CODE_SYSTEM_RE.fullmatch(value) is not None
+
+
+def is_code(value: Any) -> bool:
+    """C23a. True when *value* is a code: text of 1 to :data:`MAX_CODED_CHARS`
+    characters, with no control character and no space at either end. The
+    value check of a coded field and the code list store (C23b) share it."""
+    return (isinstance(value, str) and 1 <= len(value) <= MAX_CODED_CHARS
+            and storable_text(value)
+            and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in value)
+            and value == value.strip())
 
 
 def _type_list() -> str:
@@ -379,7 +434,7 @@ def _check_options(kind: str, options: Any, out: list[SpecProblem]) -> None:
 
 
 def _check_to(kind: str, to: Any, objects: Collection[str] | None,
-              out: list[SpecProblem]) -> None:
+              out: list[SpecProblem], held: str | None = None) -> None:
     if kind != "relation":
         if to is not None:
             out.append(SpecProblem("to", "Only a relation field takes `to`."))
@@ -391,8 +446,48 @@ def _check_to(kind: str, to: Any, objects: Collection[str] | None,
         out.append(SpecProblem("to", "A relation target is text."))
         return
     bare = _NAME_RE.fullmatch(to) is not None and (objects is None or to in objects)
-    if not bare and not _RELATION_TO_RE.fullmatch(to):
-        out.append(SpecProblem("to", "Not a declared object or an <app>.<object> target.", to))
+    if bare or core_kind_of(to) is not None or to in SYSTEM_OBJECT_TARGETS:
+        return
+    if held is not None and to == held and off_list_target(to):
+        return  # REL-R4a: the stored field holds this target from before the closed list
+    # REL-R4a: the list of core targets is closed. Each other dotted target is
+    # refused, but an object of a system package (OPM-1) passes.
+    out.append(SpecProblem("to", TARGET_REFUSED, to))
+
+
+#: The A2 refusal of a relation target (REL-R4a). It names each target that A2 takes.
+TARGET_REFUSED = (
+    "Not a declared object or a core target ("
+    + ", ".join((*CORE_RELATION_TARGETS, *CORE_TARGET_ALIASES, *SYSTEM_OBJECT_TARGETS))
+    + ").")
+
+
+def off_list_target(to: Any) -> bool:
+    """REL-R4a. True when *to* has the ``<app>.<object>`` shape and A2 takes it
+    for no other reason: no core target, no alias and no object of a system
+    package. Before REL-R4a, A2 took each such target. A stored app can still
+    hold one, so A2 takes it again at the same field when the caller says that
+    the stored app holds it (the *held* argument of :func:`validate_field_spec`).
+    Pure: it reads no store."""
+    return (isinstance(to, str) and _RELATION_TO_RE.fullmatch(to) is not None
+            and core_kind_of(to) is None and to not in SYSTEM_OBJECT_TARGETS)
+
+
+def core_kind_of(to: Any, objects: Collection[str] | None = None) -> str | None:
+    """REL-R4a. The core target that the relation target *to* names, or None.
+
+    An alias gives its target, so ``crm.account`` gives ``crm.company``. A bare
+    name of :data:`CORE_BARE_TARGETS` that is in *objects* (the declared objects of
+    the same app) means that object, so it gives None. Else it is the core target.
+    Each other value gives None. Pure: it reads no store."""
+    if not isinstance(to, str):
+        return None
+    target = CORE_TARGET_ALIASES.get(to, to)
+    if target not in CORE_RELATION_TARGETS:
+        return None
+    if target in CORE_BARE_TARGETS and objects is not None and target in objects:
+        return None
+    return target
 
 
 def _int(v: Any) -> bool:
@@ -561,6 +656,24 @@ def _check_extras(kind: str, spec: Mapping[str, Any], out: list[SpecProblem]) ->
             "format", f"A barcode field needs a `format`: {', '.join(BARCODE_FORMATS)}."))
 
 
+def _check_fill(kind: str, spec: Mapping[str, Any], out: list[SpecProblem]) -> None:
+    """D22b-1. ``fill`` names what the store writes on a create. A ``person``
+    takes ``author`` and a ``datetime`` takes ``created``. The store fills the
+    field, so it is never required and never a list."""
+    fill = spec.get("fill")
+    if fill is None:
+        return
+    if FILL_KINDS.get(kind) != fill:
+        out.append(SpecProblem(
+            "fill", 'Only a person field takes `"fill": "author"`, and only a datetime field '
+            'takes `"fill": "created"`.'))
+        return
+    for flag in ("required", "many"):
+        if spec.get(flag) is True:
+            out.append(SpecProblem(
+                flag, f"A filled field takes no `{flag}`. The store fills it."))
+
+
 def _check_flags(kind: str, spec: Mapping[str, Any], out: list[SpecProblem]) -> None:
     for flag in ("required", "many", "hot"):
         value = spec.get(flag, False)
@@ -633,6 +746,62 @@ def lines_problem(parent: str, field: FieldSpec, child: str | None,
     return None
 
 
+#: D22b-1. The four fields of a notes object, by key: the type, and the parts
+#: that each must hold. :func:`notes_problem` holds the rule.
+NOTES_FIELDS: dict[str, tuple[str, dict[str, Any]]] = {
+    "on": ("relation", {"hot": True, "required": True, "many": False, "lines": None}),
+    "body": ("longText", {"required": True, "many": False}),
+    "author": ("person", {"hot": True, "fill": "author", "many": False}),
+    "at": ("datetime", {"hot": True, "fill": "created", "many": False}),
+}
+
+
+def notes_problem(parent: str, fields: Sequence[FieldSpec]) -> str | None:
+    """The one shape rule of a notes object (D22b-1), or None. *parent* is the
+    object that ``notes_of`` names, and *fields* the parsed fields of the notes
+    object. It holds exactly the four fields of :data:`NOTES_FIELDS`, and
+    ``on`` is a relation to *parent* by its bare name. A2 calls it."""
+    by_key = {f.key: f for f in fields}
+    if set(by_key) != set(NOTES_FIELDS) or len(fields) != len(NOTES_FIELDS):
+        return ("A notes object holds exactly four fields: `on`, `body`, `author` and `at`. "
+                "Remove each other field.")
+    for key, (kind, parts) in NOTES_FIELDS.items():
+        f = by_key[key]
+        if f.type != kind or any(getattr(f, name) != want for name, want in parts.items()):
+            return f"Field `{key}` of a notes object must be {_NOTES_TEXT[key]}."
+    if by_key["on"].to != parent:
+        return f"Field `on` of a notes object must name `{parent}` by its name."
+    return None
+
+
+_NOTES_TEXT = {
+    "on": "a required hot relation to the parent, with no `many` and no `lines`",
+    "body": "a required longText, with no `many`",
+    "author": 'a hot person with `"fill": "author"`',
+    "at": 'a hot datetime with `"fill": "created"`',
+}
+
+
+def filled_fields(fields: Sequence[FieldSpec]) -> list[FieldSpec]:
+    """D22b-1. The fields of *fields* that the store fills, in order."""
+    return [f for f in fields if f.fill is not None]
+
+
+def notes_parent(fields: Sequence[FieldSpec]) -> str | None:
+    """D22b-1. The parent object of a stored notes object, or None. A2 lets
+    only a notes object hold a filled field, and a publish cannot change
+    ``fill``. So an object with a filled field is a notes object, and the
+    ``to`` of its ``on`` relation is its parent. The store reads it, so it
+    needs no column of its own. None also for a filled object whose ``on``
+    is not a bare relation, which A2 never lets through."""
+    if not filled_fields(fields):
+        return None
+    on = next((f for f in fields if f.key == "on"), None)
+    if on is None or on.type != "relation" or not isinstance(on.to, str) or "." in on.to:
+        return None
+    return on.to
+
+
 def check_can_be_hot(field: FieldSpec) -> None:
     """Raise :class:`FieldError` when *field* cannot turn hot. The store calls it
     when a stored field turns hot, so no other rule of the spec runs again."""
@@ -642,11 +811,20 @@ def check_can_be_hot(field: FieldSpec) -> None:
 
 
 def validate_field_spec(spec: Mapping[str, Any], *,
-                        objects: Collection[str] | None = None) -> list[SpecProblem]:
+                        objects: Collection[str] | None = None,
+                        held: str | None = None) -> list[SpecProblem]:
     """Every problem of one field spec. An empty list means the spec is valid.
 
     *objects* is the set of object names that a bare ``to`` may name. With
-    None, a bare name passes on its shape alone.
+    None, a bare name passes on its shape alone. A core target of
+    :data:`CORE_RELATION_TARGETS`, an alias of :data:`CORE_TARGET_ALIASES` and
+    an object of :data:`SYSTEM_OBJECT_TARGETS` always pass. Each other dotted
+    ``to`` is refused (REL-R4a).
+
+    *held* is the ``to`` that the stored app holds at the same field, or None.
+    A ``to`` equal to it passes when :func:`off_list_target` holds for it. So
+    an app that was stored before the closed list can be saved and published
+    again, and a new field or a changed ``to`` still gets the refusal.
     """
     out: list[SpecProblem] = []
     if not isinstance(spec, Mapping):
@@ -666,10 +844,11 @@ def validate_field_spec(spec: Mapping[str, Any], *,
                               or not storable_text(label)):
         out.append(SpecProblem("label", f"A label is text of at most {MAX_LABEL_CHARS} characters."))
     _check_options(kind, spec.get("options"), out)
-    _check_to(kind, spec.get("to"), objects, out)
+    _check_to(kind, spec.get("to"), objects, out, held)
     _check_extras(kind, spec, out)
     _check_flags(kind, spec, out)
     _check_lines(kind, spec, out)
+    _check_fill(kind, spec, out)
     return out
 
 
@@ -679,10 +858,11 @@ def _safe_key(key: Any) -> str:
 
 
 def parse_field_spec(spec: Mapping[str, Any], *,
-                     objects: Collection[str] | None = None) -> FieldSpec:
+                     objects: Collection[str] | None = None,
+                     held: str | None = None) -> FieldSpec:
     """One field spec as a :class:`FieldSpec`. Raises :class:`FieldError` on the
-    first problem of :func:`validate_field_spec`."""
-    problems = validate_field_spec(spec, objects=objects)
+    first problem of :func:`validate_field_spec`. *held* is as there."""
+    problems = validate_field_spec(spec, objects=objects, held=held)
     if problems:
         key = _safe_key(spec.get("key") if isinstance(spec, Mapping) else None)
         p = problems[0]
@@ -700,7 +880,7 @@ def parse_field_spec(spec: Mapping[str, Any], *,
         conversions=conversions_of(spec.get("conversions")),
         format=spec.get("format"), lines=spec.get("lines"),
         prefix=spec.get("prefix"), pad=spec.get("pad"), reset=spec.get("reset"),
-        system=spec.get("system"))
+        system=spec.get("system"), fill=spec.get("fill"))
 
 
 def stored_field(key: str, kind: str, spec: Mapping[str, Any], hot: bool) -> FieldSpec:
@@ -729,7 +909,8 @@ def stored_field(key: str, kind: str, spec: Mapping[str, Any], hot: bool) -> Fie
         prefix=spec["prefix"] if isinstance(spec.get("prefix"), str) else None,
         pad=spec["pad"] if _int(spec.get("pad")) else None,
         reset=spec["reset"] if isinstance(spec.get("reset"), str) else None,
-        system=spec["system"] if isinstance(spec.get("system"), str) else None)
+        system=spec["system"] if isinstance(spec.get("system"), str) else None,
+        fill=spec["fill"] if spec.get("fill") in FILL_KINDS.values() else None)
 
 
 # --- the values -------------------------------------------------------------
@@ -1026,8 +1207,7 @@ def _coded(f: FieldSpec, v: Any) -> dict[str, str]:
     if v["system"] != f.system:
         raise FieldError(f.key, f"Field `{f.key}` takes the code system `{f.system}`.")
     code = v["code"]
-    if (not isinstance(code, str) or not 1 <= len(code) <= MAX_CODED_CHARS or not storable_text(code)
-            or any(ord(c) < 0x20 or ord(c) == 0x7F for c in code) or code != code.strip()):
+    if not is_code(code):
         raise FieldError(
             f.key, f"Field `{f.key}` takes a code of 1 to {MAX_CODED_CHARS} characters, "
             "with no control character and no space at either end.")

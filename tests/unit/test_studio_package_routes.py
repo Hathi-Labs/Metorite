@@ -126,7 +126,8 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
     w = SimpleNamespace(
         packages={}, versions=[], objects={}, org=None, log=[], sessions=0, audits=[],
         sync_calls=[], sync_error=None, catalog_fail=False, catalog_ids=["x"],
-        publish_catalogs=[], version_reads=[], expected=[],
+        publish_catalogs=[], version_reads=[], expected=[], authors=[], held=[],
+        held_asks=[],
         clock=datetime(2026, 11, 3, tzinfo=UTC))
 
     def tick() -> datetime:
@@ -159,7 +160,12 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
             live_version=r["live_version"], created_at=r["created"], updated_at=r["updated"],
             manifest_id=r["manifest"]["id"]) for r in rows]
 
-    async def create_package(db, member, manifest):
+    async def create_package(db, member, manifest, *, author, open_keys=None):
+        # STU-LAND (task 5554): the route passes the flags of the session org (``_dark_keys_open``).
+        store.dark_key_errors(manifest, None, open_keys)
+        # G17: the author is the session member, or Mira on a chat stamp. Never a body field.
+        assert author in (store.member_author(member), store.MIRA_AUTHOR)
+        w.authors.append(("create", author))
         store.check_manifest(manifest)
         pid = str(uuid.uuid4())
         now = tick()
@@ -169,7 +175,10 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
             "live_version": None, "created": now, "updated": now}
         return _package(w.packages[pid])
 
-    async def update_manifest(db, member, pid, manifest, *, expected_hash=None):
+    async def update_manifest(db, member, pid, manifest, *, author, expected_hash=None, open_keys=None):
+        # G17: the author is the session member, or Mira on a chat stamp. Never a body field.
+        assert author in (store.member_author(member), store.MIRA_AUTHOR)
+        w.authors.append(("save", author))
         row = db.mine(member, pid)
         store.check_manifest(manifest)
         if row is None:
@@ -182,15 +191,19 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
         row["updated"] = tick()
         return _package(row)
 
-    async def publish_version(db, member, pid, notes, *, catalog, expected_hash=None):
+    async def publish_version(db, member, pid, notes, *, catalog, expected_hash=None,
+                              files_expected_hash=None, studio_held=None):
         w.log.append("publish")
         w.publish_catalogs.append(dict(catalog))
         w.expected.append(expected_hash)
+        w.held.append((files_expected_hash, studio_held))
         row = db.mine(member, pid)
         if row is None:
             return None
         note = store._notes(notes)
         store._expect(row["manifest"], expected_hash)
+        if row.get("files") and files_expected_hash is None:  # G8b review, P2
+            raise store.DraftFilesUnnamed(store.DRAFT_FILES_UNNAMED_TEXT)
         encoded = store._check_publishable(row["manifest"], catalog)
         number = 1 + max((v["version"] for v in w.versions if v["app"] == pid), default=0)
         entry = {"app": pid, "version": number, "manifest": copy.deepcopy(row["manifest"]),
@@ -234,7 +247,7 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
             fields=tuple(objects_store.parse_field_spec(f) for f in o.get("fields", [])))
             for o in w.objects.get(package_id, {}).values()]
 
-    async def catalog_rows():
+    async def catalog_rows(**_k):
         w.log.append("catalog")
         if w.catalog_fail:
             raise RuntimeError("the catalog is down")
@@ -243,8 +256,16 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
     async def audit(**kw: Any) -> None:
         w.audits.append(kw)
 
+    async def holding(members: Any, org: str) -> dict[str, bool]:
+        # G8b: the publish asks the resolver before its session (J7a).
+        w.log.append("held")
+        asked = [str(m).strip().lower() for m in members]
+        w.held_asks.append((asked, org, w.sessions))
+        return {who: True for who in asked}
+
     monkeypatch.setattr(packages, "_tenant_session", _session)
     monkeypatch.setattr(packages, "record_app_audit_bound", audit)
+    monkeypatch.setattr(packages, "members_holding_studio", holding)
     monkeypatch.setattr(actions, "catalog_rows", catalog_rows)
     for name, fn in (("get_package", get_package), ("list_summaries", list_summaries),
                      ("create_package", create_package), ("update_manifest", update_manifest),
@@ -314,7 +335,8 @@ def _six(c: TestClient, pid: str, body: bytes = _BAD) -> list[Any]:
 # ── The switch ─────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("value", ["", "other-org-id", f"{OTHER}"])
+@pytest.mark.parametrize("value", ["", "other-org-id", f"{OTHER}"],
+                         ids=["empty", "a-word", "other-org-id"])
 def test_a_org_outside_the_switch_is_404_on_each_route(world, monkeypatch, value):
     pid = _create(_client(world))
     monkeypatch.setattr(get_settings(), "studio_orgs", value)
@@ -526,7 +548,8 @@ def test_a_get_gives_the_hash_of_the_draft_that_a_save_needs(world):
     assert all("manifest_hash" not in p for p in c.get("/studio/packages").json()["packages"])
 
 
-@pytest.mark.parametrize("org,email", [(ORG, BEN), (OTHER, ANA)])
+@pytest.mark.parametrize("org,email", [(ORG, BEN), (OTHER, ANA)],
+                         ids=["same-org-other-member", "other-org"])
 def test_a_package_of_another_member_or_org_is_404_on_each_route(world, org, email):
     theirs = _create(_client(world, org=org, email=email))
     before = copy.deepcopy(world.packages[theirs])
@@ -574,6 +597,26 @@ def test_a_draft_save_replaces_the_manifest_and_writes_no_object(world):
     assert len(world.audits) == 1
 
 
+@pytest.mark.parametrize(("stamp", "mira"), [
+    (None, False), ("chat:studio", True), (" Chat:Studio ", True), ("chat studio!", False),
+    ("web", False), ("x" * 80, False)])
+def test_the_author_of_a_draft_write_follows_the_bound_stamp(world, stamp, mira):
+    """G17 review P1. ``capture_actor_via`` binds ``X-Actor-Via``. A ``chat:``
+    stamp makes Mira the author of the create and the save. No stamp, or a
+    malformed one, keeps the session member. The member argument is the
+    session member in each case. Mutation: drop the dependency on a route,
+    or read the raw header -> red."""
+    c = _client(world)
+    headers = {} if stamp is None else {"X-Actor-Via": stamp}
+    r = c.post("/studio/packages", json=_manifest(), headers=headers)
+    assert r.status_code == 201, r.text
+    pid = str(r.json()["package"]["id"])
+    assert c.put(f"/studio/packages/{pid}/draft", json=_manifest(name="Two"),
+                 headers=headers).status_code == 200
+    want = store.MIRA_AUTHOR if mira else store.member_author(ANA)
+    assert world.authors == [("create", want), ("save", want)]
+
+
 def test_a_draft_with_a_new_manifest_id_is_422(world):
     c = _client(world)
     pid = _create(c)
@@ -600,6 +643,23 @@ def test_a_non_owner_is_404_before_the_body_is_parsed(world):
     assert r.status_code == 404
     assert _client(world).put(f"/studio/packages/{pid}/draft", content=_BAD,
                               headers=_JSON).status_code == 422
+
+
+def test_a_file_body_past_the_cap_is_413_with_its_own_sentence(world):
+    """G8a. ``PUT .../files`` keeps the code ``body_too_large`` and gives a
+    sentence about files, not the manifest sentence. No session opens."""
+    pid = _create(_client(world))
+    opened = world.sessions
+    r = _client(world).put(f"/studio/packages/{pid}/files",
+                           content=b"x" * (packages.MAX_FILES_BODY_BYTES + 1), headers=_JSON)
+    assert r.status_code == 413, r.text
+    assert r.json()["detail"] == {"code": "body_too_large",
+                                  "message": packages.FILES_BODY_OVER_CAP}
+    assert "manifest" not in packages.FILES_BODY_OVER_CAP
+    assert world.sessions == opened
+    big = _client(world).put(f"/studio/packages/{pid}/draft",
+                             content=b"x" * (packages.MAX_BODY_BYTES + 1), headers=_JSON)
+    assert big.json()["detail"]["message"] == packages.BODY_OVER_CAP
 
 
 def _body_route(c: TestClient, route: str, pid: str, body: bytes) -> Any:
@@ -648,9 +708,35 @@ def test_a_publish_runs_the_publish_and_the_sync_in_one_session(world):
     pid = _create(c)
     world.log.clear()
     assert c.post(f"/studio/packages/{pid}/versions", json={}).status_code == 201
-    # owner read, catalog read, then ONE store session with both calls in it.
-    assert world.log == ["store-open", "store-close", "catalog",
+    # owner read, catalog read, the resolver of J7a outside any session (G8b),
+    # then ONE store session with both calls in it.
+    assert world.log == ["store-open", "store-close", "catalog", "held",
                          "store-open", "publish", "sync", "store-close"]
+
+
+def test_a_publish_passes_studio_held_and_files_based_on_to_the_store(world):
+    """G8b: ``_publish_draft`` asks the resolver for the caller BEFORE it opens
+    its session, and passes the answer as ``studio_held``. The body key
+    ``files_based_on`` reaches the store as ``files_expected_hash``. A value
+    that is not 64 hex digits is 422 at ``$.files_based_on``, before any
+    session. Mutation: drop either keyword in the call -> red."""
+    c = _client(world)
+    pid = _create(c)
+    sha = "c" * 64
+    assert c.post(f"/studio/packages/{pid}/versions",
+                  json={"files_based_on": sha.upper()}).status_code == 201
+    assert world.held[-1] == (sha, True)
+    assert world.held_asks[-1][:2] == ([ANA.lower()], ORG)
+    # The ask comes after the owner read closed and before the store session.
+    tail = world.log[world.log.index("held") - 1:world.log.index("held") + 2]
+    assert tail == ["catalog", "held", "store-open"]
+    assert c.post(f"/studio/packages/{pid}/versions", json={}).status_code == 201
+    assert world.held[-1] == (None, True)
+    before = list(world.log)
+    bad = c.post(f"/studio/packages/{pid}/versions", json={"files_based_on": "nope"})
+    assert bad.status_code == 422
+    assert bad.json()["detail"]["errors"][0]["path"] == "$.files_based_on"
+    assert "publish" not in world.log[len(before):]
 
 
 def test_the_catalog_is_passed_to_the_publish(world):
@@ -923,7 +1009,7 @@ def _handlers(tree: ast.Module) -> list[ast.AsyncFunctionDef]:
     return out
 
 
-def test_there_are_twenty_four_handlers():
+def test_there_are_thirty_three_handlers():
     """A5 holds six, A5c-1 adds the delete preview and the delete, WS-PKG PKG-8b
     adds the org and group install, and G5 adds one version read. STU-K1a adds the
     template list and the one-step create from a template. WS-PKG PKG-10d adds Keep
@@ -931,16 +1017,39 @@ def test_there_are_twenty_four_handlers():
     and group uninstall. WS-STU J2b-1 adds the ask, the list, the approve and the
     reject of the approval for the org. WS-STU J2b-2 adds the share with people.
     WS-STU B6a adds the member of a run with no viewer. WS-STU J2b-5 adds the
-    per-person unshare. WS-STU J6b-1 adds the consent read of an install."""
+    per-person unshare. WS-STU J6b-1 adds the consent read of an install. WS-STU
+    G8a adds the read and the save of the draft files. SBX-6c adds the
+    approver's read of one pending version. WS-STU B6c-2 adds the consent of
+    the member of a run with no viewer, and its withdraw. STU-B6c-3b adds the
+    list of the installs that name the session member. WS-STU I9b-2 adds the
+    approval of the org account. WS-STU G16c-1 adds the save and the read of
+    the compile results of the draft screens. STU-L1b adds the viewer read of
+    the screen files (``get_screen_files``). WS-STU LOOK-4c-1 adds the save
+    and the read of the layout report. WS-STU ONE-3 adds the read and the save
+    of the draft as a folder. The G17 routes (task 5293) add the revisions
+    list, the read of one revision and the revert. STU-ONE-5 (task 5277) adds
+    the two checks of a folder and the new draft from a folder."""
     names = sorted(h.name for h in _handlers(_tree()))
-    assert names == ["approve_approval", "create_from_template", "create_package",
-                     "delete_package", "delete_preview", "get_package", "get_version",
+    assert names == ["approve_account_approval", "approve_approval", "check_draft_tree", "check_folder",
+                     "consent_run_as", "create_from_template",
+                     "create_package", "create_package_from_folder",
+                     "delete_package", "delete_preview", "get_draft_files", "get_draft_revision",
+                     "get_draft_tree",
+                     "get_layout_report", "get_package",
+                     "get_screen_checks", "get_screen_files", "get_version",
                      "install_consent", "install_package", "keep_package",
                      "list_app_templates",
-                     "list_approvals", "list_packages", "list_versions",
-                     "package_lifetime", "publish", "reject_approval", "request_approval",
-                     "restore_package", "save_draft", "set_install_run_as",
-                     "share_package", "uninstall_package", "unshare_package"]
+                     "list_approvals", "list_draft_revisions", "list_packages",
+                     "list_run_as_consent", "list_versions",
+                     "package_lifetime", "publish", "read_approval", "reject_approval",
+                     "request_approval",
+                     "restore_package", "revert_draft_revision",
+                     "save_draft", "save_draft_files", "save_draft_tree",
+                     "save_layout_report",
+                     "save_screen_check",
+                     "set_install_run_as",
+                     "share_package", "uninstall_package", "unshare_package",
+                     "withdraw_run_as_consent"]
 
 
 def test_each_handler_checks_the_switch_first():
@@ -1125,6 +1234,22 @@ def test_a_publish_with_a_stale_based_on_is_409_draft_changed_and_writes_nothing
     assert r.json()["detail"] == {"code": packages.DRAFT_CHANGED,
                                   "message": store.DRAFT_CHANGED_TEXT}
     assert world.versions == [] and world.sync_calls == [] and world.audits[1:] == []
+
+
+def test_a_publish_of_draft_files_with_no_hash_is_409_with_its_reason(world):
+    """G16a, task 4887. The 409 ``draft_changed`` of a draft with files and no
+    ``files_based_on`` names the reason ``files_unnamed``, so a chat tool can
+    tell it from a race. Mutation: drop the ``isinstance`` branch of
+    ``_store_errors`` -> no reason -> red."""
+    c = _client(world)
+    pid = _create(c)
+    world.packages[pid]["files"] = True
+    r = c.post(f"/studio/packages/{pid}/versions", json={})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == {"code": packages.DRAFT_CHANGED,
+                                  "reason": packages.FILES_UNNAMED,
+                                  "message": store.DRAFT_FILES_UNNAMED_TEXT}
+    assert world.versions == [] and world.sync_calls == []
 
 
 def test_a_draft_save_with_a_stale_based_on_is_409_and_keeps_the_draft(world):

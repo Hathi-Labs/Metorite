@@ -1,0 +1,325 @@
+/**
+ * The rules of the Get started card (`onboarding.md` §6, OB-1b), as pure
+ * functions. `GetStartedCard.tsx` draws what these decide, because vitest
+ * here runs in `node` and cannot render a component. Fence:
+ * `getStartedModel.test.ts`.
+ *
+ * The state is the `setup` key of `user_settings.my_day_prefs` (§7.2). The
+ * server holds three fields. This file reads them leniently and writes them
+ * whole, because the server replaces the whole `setup` object.
+ */
+
+/** The answer of the server for one step (`gateway.setup_status`). */
+export type StepStatus = "done" | "open" | "skipped";
+
+export interface SetupStep {
+  id: string;
+  app: string;
+  status: StepStatus;
+  done_at: string | null;
+}
+
+/** The member's choices: the `setup` pref. */
+export interface SetupPref {
+  hidden_at: string | null;
+  done_seen_at: string | null;
+  skipped: Readonly<Record<string, string>>;
+}
+
+export const EMPTY_PREF: SetupPref = { hidden_at: null, done_seen_at: null, skipped: {} };
+
+/** The key of the pref, and the most open steps the card draws at once. */
+export const SETUP_KEY = "setup";
+export const MAX_OPEN = 4;
+
+/** What the card knows of a step: its words and its one act. */
+export interface StepCopy {
+  title: string;
+  why: string;
+  /** The label of the one button. */
+  act: string;
+  /** The real route of the act. */
+  href: string;
+  /** A Lucide name for the `Icon` component. */
+  icon: string;
+}
+
+/**
+ * The steps whose slice has shipped. A step id that the server sends and this
+ * table lacks stays out of the list. The `invite_team` act is the shared
+ * `InviteForm` in the card (OB-1c). Its `href` stays as the fallback place.
+ */
+export const STEP_COPY: Readonly<Record<string, StepCopy>> = {
+  connect_email: {
+    title: "Connect your email",
+    why: "Your assistant reads your mail to find what needs you.",
+    act: "Connect email",
+    href: "/email",
+    icon: "Mail",
+  },
+  invite_team: {
+    title: "Invite your team",
+    why: "Work moves faster when the people you work with are here.",
+    act: "Invite",
+    href: "/settings/organization",
+    icon: "UserPlus",
+  },
+  first_project: {
+    title: "Start your first project",
+    why: "A project holds the tasks of one piece of work.",
+    act: "New project",
+    href: "/projects",
+    icon: "FolderPlus",
+  },
+  ask_assistant: {
+    title: "Ask the assistant something",
+    why: "Ask in plain words. It answers from your own work.",
+    act: "Ask",
+    href: "/chat",
+    icon: "MessageCircle",
+  },
+  org_profile: {
+    title: "Add your logo and company details",
+    why: "Your team sees the name and logo of your company.",
+    act: "Add details",
+    href: "/settings/organization",
+    icon: "Building2",
+  },
+  phone_push: {
+    title: "Get notifications on your phone",
+    why: "Hear about what needs you when you are away from your desk.",
+    act: "Turn on",
+    href: "/people/me",
+    icon: "Smartphone",
+  },
+  know_me: {
+    title: "Tell the assistant how you work",
+    why: "It tunes its answers to the way you work.",
+    act: "Start",
+    href: "/settings/assistant",
+    icon: "Brain",
+  },
+};
+
+/**
+ * The order of the card (D-OB-5, the founder's order). `company_context` and
+ * `connect_surfaces` are not in the server registry yet. They hold their place
+ * for the day they land, and `STEP_COPY` keeps them out until then.
+ */
+export const STEP_ORDER: readonly string[] = [
+  "company_context",
+  "connect_email",
+  "connect_surfaces",
+  "invite_team",
+  "first_project",
+  "ask_assistant",
+  "org_profile",
+  "know_me",
+  "phone_push",
+];
+
+const rank = (id: string) => {
+  const i = STEP_ORDER.indexOf(id);
+  return i === -1 ? STEP_ORDER.length : i;
+};
+
+const isTime = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 64;
+
+/** The `setup` pref as the prefs read gave it. Lenient: a wrong shape is the empty pref. */
+export function parsePref(raw: unknown): SetupPref {
+  if (!raw || typeof raw !== "object") return EMPTY_PREF;
+  const r = raw as Record<string, unknown>;
+  const skipped: Record<string, string> = {};
+  if (r.skipped && typeof r.skipped === "object") {
+    for (const [k, v] of Object.entries(r.skipped as Record<string, unknown>)) {
+      if (isTime(v)) skipped[k] = v;
+    }
+  }
+  return {
+    hidden_at: isTime(r.hidden_at) ? r.hidden_at : null,
+    done_seen_at: isTime(r.done_seen_at) ? r.done_seen_at : null,
+    skipped,
+  };
+}
+
+/** The steps as `GET /api/shell/setup` gave them. Lenient: a bad row drops. */
+export function parseSteps(raw: unknown): SetupStep[] {
+  const rows = raw && typeof raw === "object" ? (raw as { steps?: unknown }).steps : null;
+  if (!Array.isArray(rows)) return [];
+  const out: SetupStep[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const r = row as Record<string, unknown>;
+    if (typeof r.id !== "string") continue;
+    if (r.status !== "done" && r.status !== "open" && r.status !== "skipped") continue;
+    out.push({
+      id: r.id,
+      app: typeof r.app === "string" ? r.app : "",
+      status: r.status,
+      done_at: typeof r.done_at === "string" ? r.done_at : null,
+    });
+  }
+  return out;
+}
+
+/** What the card draws. `null` means it draws nothing. */
+export interface CardView {
+  /** `steps`: the list. `set_up`: the one "You're set up" line. */
+  mode: "steps" | "set_up";
+  /** Steps done, over the steps that count (a skipped step does not count). */
+  done: number;
+  total: number;
+  /** The open steps in order, at most `MAX_OPEN`. */
+  shown: SetupStep[];
+  /** The open steps beyond `MAX_OPEN`, behind "More steps". */
+  more: SetupStep[];
+  /** The done steps, in order, for the foot. */
+  finished: SetupStep[];
+}
+
+/**
+ * The card for these steps and this pref, or null. A local skip counts at once,
+ * so the card does not wait for the server to confirm it. A step that was done
+ * is done, even if it was skipped before (the server rule, `setup_status`).
+ */
+export function cardView(steps: readonly SetupStep[], pref: SetupPref): CardView | null {
+  if (pref.hidden_at || pref.done_seen_at) return null;
+  const known = steps
+    .filter((s) => s.id in STEP_COPY)
+    .map((s) => (s.status === "open" && pref.skipped[s.id] ? { ...s, status: "skipped" as const } : s))
+    .sort((a, b) => rank(a.id) - rank(b.id));
+  const open = known.filter((s) => s.status === "open");
+  const finished = known.filter((s) => s.status === "done");
+  const total = open.length + finished.length;
+  if (open.length === 0) {
+    // Nothing is open. With no done step either, there was nothing to finish.
+    if (finished.length === 0) return null;
+    return { mode: "set_up", done: finished.length, total, shown: [], more: [], finished };
+  }
+  return {
+    mode: "steps",
+    done: finished.length,
+    total,
+    shown: open.slice(0, MAX_OPEN),
+    more: open.slice(MAX_OPEN),
+    finished,
+  };
+}
+
+/** The count in the header: "2 of 4". */
+export function countLabel(view: Pick<CardView, "done" | "total">): string {
+  return `${view.done} of ${view.total}`;
+}
+
+/** The pref after "Hide this list". */
+export function hide(pref: SetupPref, now: Date): SetupPref {
+  return { ...pref, hidden_at: now.toISOString() };
+}
+
+/** The pref after "Skip" on one step. */
+export function skip(pref: SetupPref, id: string, now: Date): SetupPref {
+  return { ...pref, skipped: { ...pref.skipped, [id]: now.toISOString() } };
+}
+
+/** The pref after the card said "You're set up". It never shows again. */
+export function markDoneSeen(pref: SetupPref, now: Date): SetupPref {
+  return { ...pref, done_seen_at: now.toISOString() };
+}
+
+/** The value of `PUT /api/shell/feed/prefs` for this pref. */
+export function putBody(pref: SetupPref): { key: string; value: SetupPref } {
+  return { key: SETUP_KEY, value: pref };
+}
+
+/** The words of the one toast after "Hide this list". */
+export const HIDE_TOAST = "Get started list hidden.";
+/** The label of the one action of that toast. It brings the card back. */
+export const UNDO_LABEL = "Undo";
+
+/** The pref after Undo on the hide toast: the card comes back. */
+export function unhide(pref: SetupPref): SetupPref {
+  return { ...pref, hidden_at: null };
+}
+
+const later = (a: string | null, b: string | null): string | null => {
+  if (!a) return b;
+  if (!b) return a;
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (Number.isNaN(ta)) return b;
+  if (Number.isNaN(tb)) return a;
+  return tb > ta ? b : a;
+};
+
+/**
+ * Join the state of this tab with a fresh read of the server (two tabs). The
+ * newest non-null `hidden_at` and `done_seen_at` win, and the skip marks join.
+ * A tab with a stale pref then cannot wipe what another tab saved.
+ */
+export function mergePref(local: SetupPref, remote: SetupPref): SetupPref {
+  const skipped: Record<string, string> = { ...remote.skipped };
+  for (const [id, at] of Object.entries(local.skipped)) {
+    skipped[id] = later(skipped[id] ?? null, at) as string;
+  }
+  return {
+    hidden_at: later(local.hidden_at, remote.hidden_at),
+    done_seen_at: later(local.done_seen_at, remote.done_seen_at),
+    skipped,
+  };
+}
+
+/**
+ * One queue for every save of the `setup` key. Each save sends the whole
+ * object, so two saves in parallel can land in the wrong order, and the older
+ * one then wipes the newer one (a Skip, then a Hide: the card returns after a
+ * reload). The queue starts each save only when the one before it has ended.
+ * It reads the LATEST state when a save starts, so no save sends a stale
+ * snapshot. A failed save does not stop the chain and does not throw.
+ * Fence: `getStartedModel.test.ts`, "the save queue".
+ */
+export function createSaveQueue(save: (value: SetupPref) => Promise<unknown>) {
+  let latest: SetupPref = EMPTY_PREF;
+  let tail: Promise<void> = Promise.resolve();
+  let pending = 0;
+  let started = 0;
+  return {
+    /** How many saves were queued so far. A read that starts at N is stale if this is not N when it answers. */
+    count: () => started,
+    /** True when no save waits or runs. A read of the server is safe to merge then. */
+    idle: () => pending === 0,
+    /** Note the new state and queue one save. The caller never waits on it. */
+    push(next: SetupPref): Promise<void> {
+      latest = next;
+      pending += 1;
+      started += 1;
+      tail = tail.then(
+        async () => {
+          try {
+            await save(latest);
+          } catch {
+            // A failed save keeps the screen as it is. The chain goes on.
+          } finally {
+            pending -= 1;
+          }
+        },
+      );
+      return tail;
+    },
+  };
+}
+
+/**
+ * Run one read of the server and give its pref to `apply`, only when it is
+ * still the newest word. A save that was queued while the read ran makes the
+ * read stale, even when that save has ended by the time the read answers.
+ */
+export async function readAndMerge(
+  queue: Pick<ReturnType<typeof createSaveQueue>, "idle" | "count">,
+  read: () => Promise<SetupPref | null>,
+  apply: (remote: SetupPref) => void,
+): Promise<void> {
+  const before = queue.count();
+  const remote = await read();
+  if (remote === null || !queue.idle() || queue.count() !== before) return;
+  apply(remote);
+}

@@ -23,7 +23,7 @@ import { FormView } from "@/components/studio/StudioForm";
 import { SelectButton } from "@/components/ui/SelectButton";
 import Button from "@/components/ui/Button";
 import { labelOf } from "@/lib/studio/blocks";
-import { moreLine, rowsMeta, withMeta, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
+import { joinPages, moreLine, rowsMeta, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { blurProblem, type Drafts } from "@/lib/studio/formModel";
 import { fieldSpecs, recordTitle } from "@/lib/studio/packagePreview";
@@ -339,18 +339,20 @@ function RecordPicker({
   const listSource = useMemo(() => recordListSource(object.name, offset), [object.name, offset]);
   const page = useCachedResource<Row[]>(recordReadKey(role, door, listSource), () => readThrough(door, listSource));
 
-  const loaded = useMemo(() => [...earlier, ...(page.data ?? [])], [earlier, page.data]);
+  // REL-R2. `joinPages` keeps the names of every page, so an earlier record keeps its title.
+  const loaded = useMemo(() => joinPages(earlier, page.data ?? []), [earlier, page.data]);
   const inList = loaded.some((r) => String(r.id) === recordId);
   const settled = page.data !== undefined || !!page.error;
   const getSource = canGet && isRecordId(recordId) && settled && !inList ? recordGetSource(object.name, recordId) : null;
   const getKey = recordReadKey(role, door, getSource);
   const saved = useCachedResource<Row[]>(getKey, () => readThrough(door, getSource));
   const savedState = savedRecordState({ key: getKey, data: saved.data, error: saved.error });
-  const savedTitle = savedState === "found" && saved.data ? recordTitle(fields, saved.data[0]) : null;
+  const savedTitle = savedState === "found" && saved.data
+    ? recordTitle(fields, saved.data[0], rowsMeta(saved.data)?.names) : null;
 
-  const options = recordOptions(fields, loaded, recordId, savedTitle);
+  const options = recordOptions(fields, loaded, recordId, savedTitle, rowsMeta(loaded)?.names);
   const more = page.data ? nextOffset(offset, page.data.length) : null;
-  const line = page.data ? moreLine(withMeta([...loaded], rowsMeta(page.data) ?? {})) : null;
+  const line = page.data ? moreLine(loaded) : null;
   const firstLoad = earlier.length === 0;
 
   return (

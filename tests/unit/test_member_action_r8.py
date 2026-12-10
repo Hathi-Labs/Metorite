@@ -147,7 +147,7 @@ def test_r8_the_table_has_enable_and_force_rls(world) -> None:
             "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
             "WHERE relname = 'member_action'")).one()
         policies = c.execute(text(
-            "SELECT policyname FROM pg_policies WHERE tablename = 'member_action'")
+            "SELECT policyname FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'member_action'")
         ).scalars().all()
         columns = c.execute(text(
             "SELECT column_name FROM information_schema.columns "

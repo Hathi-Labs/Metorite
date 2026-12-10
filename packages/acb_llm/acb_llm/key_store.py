@@ -391,6 +391,30 @@ class ProviderKeyStore:
         self._miss.pop((org, provider), None)
         _log.info("key_store.delete", provider=provider)
 
+    async def delete_custom_service(
+        self, service_id: str, *, organization_id: str,
+    ) -> None:
+        """Remove each ``custom:<service_id>:*`` key of ONE organization.
+
+        Bug 3766 (S1d). ``organization_id`` is required, and there is no
+        sole-organization fallback, so a call with no tenant removes nothing.
+        It decrypts no row.
+        """
+        if not organization_id:
+            raise ValueError("delete_custom_service requires an organization_id")
+        org = str(organization_id)
+        rows = await self._execute(
+            "DELETE FROM provider_keys "
+            " WHERE organization_id = :org_id AND starts_with(provider, :prefix) "
+            " RETURNING provider",
+            org_id=org,
+            prefix=f"custom:{service_id}:",
+        )
+        for row in rows:
+            self._cache.pop((org, row["provider"]), None)
+            self._miss.pop((org, row["provider"]), None)
+        _log.info("key_store.delete_custom_service", service=service_id, removed=len(rows))
+
     async def _decrypt_rows(self, org: str, rows: list[dict[str, Any]]) -> dict[str, str]:
         """Decrypt ``(provider, encrypted)`` rows, using and filling the cache.
 

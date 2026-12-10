@@ -9,6 +9,9 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { IntegrationStatus } from "@/app/api/integrations/status/route";
 import type { AgentEntry } from "@/app/api/agent/list/route";
 import GitHubAccountBadge from "@/components/GitHubAccountBadge";
+import GitHubRepoList from "@/components/GitHubRepoList";
+import type { GitHubAccount } from "@/lib/githubConnect";
+import { repoListReads } from "@/lib/githubRepos";
 import FilterPills from "@/components/FilterPills";
 import { Input } from "@/components/ui/Input";
 import { appConnection, orgKeyConfigured, rowsForTile, tileDrawn, type Connection } from "../lib/connections";
@@ -23,7 +26,8 @@ import { useSearchParams } from "next/navigation";
 import { ConnectApiModal } from "./ApiConnect";
 import ServiceLogo from "./ServiceLogo";
 import Modal from "@/components/ui/Modal";
-import { ONLY_A_MANAGER, autoPick, keysGate, writeFailureText, type KeysGate } from "../lib/honest";
+import { ONLY_A_MANAGER, autoPick, keyRowState, keysGate, needsNoKey, writeFailureText, type KeysGate } from "../lib/honest";
+import { emptyFieldNote } from "../lib/credentialForm";
 
 /**
  * API-5: the cache key of the Zoho Books status. It sits under `integrations:`,
@@ -55,7 +59,7 @@ interface DiscoveredDef {
   env_vars: { key: string; label: string; sensitive: boolean }[];
 }
 
-const CATEGORIES = [
+export const CATEGORIES = [
   { id: "all",           label: "All" },
   { id: "core",          label: "Core" },
   { id: "crm",           label: "CRM" },
@@ -65,6 +69,7 @@ const CATEGORIES = [
   { id: "analytics",     label: "Analytics" },
   { id: "payments",      label: "Payments" },
   { id: "communication", label: "Communication" },
+  { id: "email",         label: "Email" },
   { id: "custom",        label: "Custom" },
 ] as const;
 type CatId = (typeof CATEGORIES)[number]["id"];
@@ -115,7 +120,8 @@ function CategoryLogo({
   );
 }
 
-function ApiTile({ api, selected, showStatus, onClick }: { api: ApiEntry; selected: boolean; showStatus: boolean; onClick: () => void }) {
+export function ApiTile({ api, selected, showStatus, onClick }: { api: ApiEntry; selected: boolean; showStatus: boolean; onClick: () => void }) {
+  const state = keyRowState(api);
   return (
     <button onClick={onClick}
       className={`text-left w-full p-4 rounded-xl border transition-all ${
@@ -125,13 +131,13 @@ function ApiTile({ api, selected, showStatus, onClick }: { api: ApiEntry; select
       }`}>
       <div className="flex items-start justify-between mb-3">
         <CategoryLogo service={api.service} label={api.label} domain={api.domain} category={api.category} />
-        {showStatus ? <span className={`w-2 h-2 mt-1 rounded-full shrink-0 ${api.configured ? "bg-success" : "bg-muted"}`} /> : null}
+        {showStatus ? <span className={`w-2 h-2 mt-1 rounded-full shrink-0 ${state.connected ? "bg-success" : "bg-muted"}`} /> : null}
       </div>
       <div className="font-medium text-sm text-foreground leading-tight break-words">{api.label}</div>
       <div className="text-[10px] text-muted-foreground mt-0.5 capitalize">{api.category}</div>
       {showStatus ? (
-        <div className={`mt-2 text-[10px] font-medium ${api.configured ? "text-success" : "text-muted-foreground"}`}>
-          {api.configured ? "● Connected" : "○ Not set up"}
+        <div className={`mt-2 text-[10px] font-medium ${state.connected ? "text-success" : "text-muted-foreground"}`}>
+          {state.connected ? "●" : "○"} {state.tile}
         </div>
       ) : null}
     </button>
@@ -159,6 +165,8 @@ function CredentialForm({ api, onSaved }: {
   }, [api.env_vars]);
 
   const save = async () => {
+    const empty = emptyFieldNote(api.env_vars, values);
+    if (empty) { setErr(empty); return; }
     setSaving(true); setErr(null);
     try {
       const r = await fetch("/api/integrations/configure", {
@@ -333,6 +341,11 @@ export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
   const [mode, setMode]         = useState<"info" | "edit">(api.configured ? "info" : "edit");
   const [testing, setTesting]   = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; detail: string } | null>(null);
+  // SF-7a: a change of the GitHub connection reads the repositories again.
+  const [repoRead, setRepoRead] = useState(0);
+  // SF-7a repair 1: the card's account read. The repo list reads only when it
+  // says that the App is there, so a dark org sends no list read.
+  const [githubAccount, setGithubAccount] = useState<GitHubAccount | null>(null);
 
   useEffect(() => { setMode(api.configured ? "info" : "edit"); setTestResult(null); }, [api.service, api.configured]);
 
@@ -362,9 +375,9 @@ export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
             <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
               {gate.showStatus ? (
                 <>
-                  <span className={`w-1.5 h-1.5 rounded-full ${api.configured ? "bg-success" : "bg-muted"}`} />
-                  <span className={`text-xs ${api.configured ? "text-success" : "text-muted-foreground"}`}>
-                    {api.configured ? "Connected" : "Not configured"}
+                  <span className={`w-1.5 h-1.5 rounded-full ${keyRowState(api).connected ? "bg-success" : "bg-muted"}`} />
+                  <span className={`text-xs ${keyRowState(api).connected ? "text-success" : "text-muted-foreground"}`}>
+                    {keyRowState(api).panel}
                   </span>
                 </>
               ) : null}
@@ -422,7 +435,18 @@ export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
             {ONLY_A_MANAGER}
           </p>
         ) : api.service === "github" ? (
-          <GitHubAccountBadge integration={api} onRefresh={onRefresh} />
+          <>
+            <GitHubAccountBadge
+              integration={api}
+              onAccount={setGithubAccount}
+              onRefresh={() => {
+                // A disconnect changes the repositories, so they read again.
+                setRepoRead((n) => n + 1);
+                onRefresh();
+              }}
+            />
+            {repoListReads(githubAccount) ? <GitHubRepoList key={repoRead} /> : null}
+          </>
         ) : api.service === ZOHO_SERVICE ? (
           // Zoho connects inside the CRM app (D96). No customer OAuth app.
           <ZohoInCrm connected={api.configured} connection={api.appConnection ?? null} />
@@ -812,7 +836,7 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
           const rows = rowsForTile(orgRows, unavailable, a.service);
           return {
             ...base,
-            configured: orgKeyConfigured(rows, a.service, a.configured),
+            configured: needsNoKey(a) ? a.configured : orgKeyConfigured(rows, a.service, a.configured),
             appConnection: appConnection(rows, a.service),
           };
         }).filter((a) => tileDrawn(a.service, a.configured)),
@@ -849,7 +873,7 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
   });
 
   const selectedApi = selected ? (apis.find((a) => a.service === selected) ?? null) : null;
-  const connectedCount = apis.filter((a) => a.configured).length;
+  const connectedCount = apis.filter((a) => keyRowState(a).connected).length;
   const catCounts: Record<string, number> = { all: apis.length };
   for (const a of apis) catCounts[a.category] = (catCounts[a.category] ?? 0) + 1;
 
@@ -885,7 +909,7 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
           onChange={(id) => setCat(id as CatId)}
         />
         <div className="shrink-0 pr-4">
-          <Input icon="Search" inputSize="sm" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search…" className="w-28 sm:w-36" />
+          <Input icon="Search" inputSize="sm" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search…" className="w-32" />
         </div>
       </div>
 
@@ -906,7 +930,7 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
               ) : null}
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
+            <div className={`grid grid-cols-2 sm:grid-cols-3 gap-3 ${selectedApi ? "" : "lg:grid-cols-4 xl:grid-cols-5"}`}>
               {filtered.map((api) => (
                 <ApiTile key={api.service} api={api} selected={selected === api.service} showStatus={gate.showStatus} onClick={() => setSelected(api.service)} />
               ))}

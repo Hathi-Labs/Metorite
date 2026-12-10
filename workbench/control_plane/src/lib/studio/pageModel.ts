@@ -8,7 +8,8 @@
  * (STU-D11b) draws the page that `buildPage` returns.
  */
 
-import { LAYOUTS, PRESET_REGIONS, type LayoutName, type PageDef, type ViewDef } from "./manifest";
+import { codePointLength } from "./codePoints";
+import { LAYOUTS, MAX_BULK_ACTIONS, PRESET_REGIONS, type LayoutName, type PageDef, type ViewDef } from "./manifest";
 
 /** The caps of A2. `pageModel.test.ts` holds them equal to the `maxItems` of the schema file. */
 export const PAGE_CAPS = {
@@ -64,6 +65,8 @@ export interface PageModel {
   layout: LayoutName | null;
   /** The view ids of each region of a preset page. Empty when `layout` is `null`. */
   regions: Record<string, string[]>;
+  /** The action ids of the bulk bar of a table workspace (STU-LY-2b). Empty on every other page. */
+  bulk: string[];
 }
 
 /** The manifest parts that a page reads. `actions` and `objects` serve the default pages. */
@@ -95,7 +98,7 @@ function dashed(v: unknown): v is string {
 /** Text for a person: not blank, no control character, and within the cap. */
 function plain(v: unknown, max: number): v is string {
   // Count code points, as A2 does: a character outside the BMP is one, not two.
-  return typeof v === "string" && v.trim() !== "" && [...v].length <= max && !/[\u0000-\u001f\u007f-\u009f]/.test(v);
+  return typeof v === "string" && v.trim() !== "" && codePointLength(v) <= max && !/[\u0000-\u001f\u007f-\u009f]/.test(v);
 }
 
 const OBJECT_NAME = /^[a-z][a-z0-9_]{0,47}$/;
@@ -196,7 +199,17 @@ export function readPage(
     side: sideView,
     layout: null,
     regions: {},
+    bulk: [],
   };
+}
+
+const ACTION_ID = /^[a-z][a-z0-9_]{0,47}$/;
+
+/** The action ids of `bulk` (STU-LY-2b). A bad id, a repeated id and any past the cap are dropped. */
+function readBulk(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  const ids = v.filter((x): x is string => typeof x === "string" && ACTION_ID.test(x));
+  return [...new Set(ids)].slice(0, MAX_BULK_ACTIONS);
 }
 
 /**
@@ -231,6 +244,8 @@ function readLayoutPage(d: Record<string, unknown>, views: ReadonlySet<string> |
     side: null,
     layout,
     regions,
+    // A2 allows `bulk` on a table workspace only (STU-LY-2b).
+    bulk: layout === "table_workspace" ? readBulk(d.bulk) : [],
   };
 }
 
@@ -255,6 +270,7 @@ export function defaultPage(views: readonly Pick<ViewDef, "id">[] = []): PageMod
     side: null,
     layout: null,
     regions: {},
+    bulk: [],
   };
 }
 
@@ -310,11 +326,11 @@ export function defaultPages(manifest: {
   const pages: PageModel[] = [];
   for (const [name, ids] of byObject) {
     const label = manifest.objects?.find((o) => o.name === name)?.label;
-    pages.push({ id: name, title: label || name, header: null, cols: 1, tabs: [], cells: cells(ids), sections: [], side: null, layout: null, regions: {} });
+    pages.push({ id: name, title: label || name, header: null, cols: 1, tabs: [], cells: cells(ids), sections: [], side: null, layout: null, regions: {}, bulk: [] });
   }
   if (board.length > 0) {
     // An object that is named "dashboard" keeps its own page, and the dashboard takes the next id.
-    pages.push({ id: byObject.has("dashboard") ? "dashboard-2" : "dashboard", title: "Dashboard", header: null, cols: 2, tabs: [], cells: cells(board), sections: [], side: null, layout: null, regions: {} });
+    pages.push({ id: byObject.has("dashboard") ? "dashboard-2" : "dashboard", title: "Dashboard", header: null, cols: 2, tabs: [], cells: cells(board), sections: [], side: null, layout: null, regions: {}, bulk: [] });
   }
   return pages.slice(0, PAGE_CAPS.pages);
 }
@@ -333,10 +349,14 @@ export function buildPage(
   manifest: PageManifest,
   pageId?: string | null,
   tab?: string | null,
+  codeFirst = false,
 ): BuiltPage {
   const views = manifest.views ?? [];
   const ids = new Set(views.map((v) => v.id));
-  const wide = new Set(views.filter((v) => v.block === "calendar").map((v) => v.id));
+  // A calendar takes the full row. On the code-first fact (dark by STU-LAND, review P0c of PR 4156) a code
+  // screen does too: it is a whole app screen, and in half a row its frame is about 380 px wide, below the md
+  // breakpoint, so its sidebar stacks (task 5554, round 2). Off the fact a code view keeps main's cell.
+  const wide = new Set(views.filter((v) => v.block === "calendar" || (codeFirst && v.block === "code")).map((v) => v.id));
   const pages = (Array.isArray(manifest.pages) ? manifest.pages : [])
     .slice(0, PAGE_CAPS.pages)
     .map((p) => readPage(p, ids, wide))

@@ -27,7 +27,7 @@ import re
 from typing import Any
 
 from acb_common import get_logger
-from acb_common.brand import product_name
+from acb_common.brand import BRANDS, product_name
 from orchestrator.pending_ask import KIND_BY_EVENT as _KIND_BY_EVENT
 
 _log = get_logger("gateway.chat_recovery")
@@ -48,9 +48,13 @@ _RESUME_TAIL_CHARS = 1200
 _QUOTE_OPEN = "<<<earlier-reply>>>"
 _QUOTE_CLOSE = "<<<end-earlier-reply>>>"
 
+#: The platform tag of each brand (AROH-3d, task 4272). A forged "[Aroh" tag
+#: breaks in each brand, as a forged "[Metorite" tag does.
+_BRAND_TAGS = "|".join(sorted(re.escape(b.product_name.lower()) for b in BRANDS.values()))
+
 #: Text inside the quote that could pose as the platform or close the fence.
 _NEUTRALISE = re.compile(
-    r"<<<\s*(?:end-)?earlier-reply\s*>>>|\[\s*(?:platform note|metorite|steer from)",
+    r"<<<\s*(?:end-)?earlier-reply\s*>>>|\[\s*(?:platform note|" + _BRAND_TAGS + r"|steer from)",
     re.IGNORECASE,
 )
 
@@ -110,7 +114,7 @@ _ASKED_CLOSE = "<<<end-asked-question>>>"
 #: fence, or forge the member's answer.
 _NEUTRALISE_QUESTION = re.compile(
     r"<<<\s*(?:end-)?(?:earlier-reply|asked-question)\s*>>>"
-    r"|\[\s*(?:platform note|metorite|steer from)"
+    r"|\[\s*(?:platform note|" + _BRAND_TAGS + r"|steer from)"
     r"|\bmy\s+answer\s*:",
     re.IGNORECASE,
 )
@@ -750,7 +754,7 @@ async def persist_interrupted(records: list[dict[str, Any]]) -> int:
 
 
 async def recover_dead_run(
-    thread_id: str, *, why: str, hold: bool = False,
+    thread_id: str, *, why: str, hold: bool = False, organization_id: str | None,
 ) -> dict[str, Any] | None:
     """Close a dead run in a request's path, under the thread's claim.
 
@@ -763,6 +767,10 @@ async def recover_dead_run(
     *hold* keeps the claim after the close: the caller starts the next run,
     and that run releases the claim when it marks itself active. A request
     that would race it waits instead of starting a second run.
+
+    *organization_id* is the session's org, a required keyword (task 4348
+    slice 2b-2a). It goes to each run-key call. The keys do not move in this
+    slice.
     """
     from orchestrator.run_liveness import (
         claim_dead_run,
@@ -772,7 +780,8 @@ async def recover_dead_run(
 
     # The claim re-checks that the run is still dead and still the same run,
     # and renews itself while the fold runs (review of #797).
-    token = await claim_dead_run(thread_id)
+    org = organization_id
+    token = await claim_dead_run(thread_id, organization_id=org)
     if token is None:
         _log.info("chat.dead_run_recovery_taken", thread_id=thread_id[:12], why=why)
         return None
@@ -780,10 +789,11 @@ async def recover_dead_run(
         rec = await interrupt_run(
             thread_id, reason="restart",
             persist=lambda r: persist_interrupted([r]),
+            organization_id=org,
         )
     finally:
         if not hold:
-            await release_recovery(thread_id, token)
+            await release_recovery(thread_id, token, organization_id=org)
     _log.info(
         "chat.dead_run_recovered",
         thread_id=thread_id[:12], why=why,
@@ -794,6 +804,7 @@ async def recover_dead_run(
 
 async def card_answer_after_restart(
     thread_id: str, request_id: str, answer: str, *, delivery: str,
+    organization_id: str | None,
 ) -> CardResend | None:
     """The message to send in place of a card answer that reached no run.
 
@@ -801,22 +812,29 @@ async def card_answer_after_restart(
     alive): the route then keeps its old 409. When the run IS dead, it is
     closed here, and the answer comes back with the question it answers, read
     from the run's own stream, and with the display the chat draws.
+    *organization_id* is the session's org, a required keyword (task 4348
+    slice 2b-2a).
     """
     from orchestrator.run_liveness import run_liveness
     from orchestrator.stream_relay import replay_events
 
+    org = organization_id
     try:
-        events = await replay_events(thread_id, since_id="0-0", count=5000, drain=True)
+        events = await replay_events(
+            thread_id, since_id="0-0", count=5000, drain=True, organization_id=org,
+        )
     except Exception:
         events = []
     # A dead run needs its owner's heartbeat gone. *delivery* alone never
     # decides (see orchestrator.run_liveness).
     del delivery
-    liveness = await run_liveness(thread_id)
+    liveness = await run_liveness(thread_id, organization_id=org)
     if liveness == "dead":
         # The claim is released at once: the browser's resend arrives later,
         # and must not wait on a recovery that starts no run.
-        await recover_dead_run(thread_id, why="card_answer_undelivered")
+        await recover_dead_run(
+            thread_id, why="card_answer_undelivered", organization_id=org,
+        )
     elif not (liveness == "idle" and was_interrupted(events)):
         return None
     kind, value = find_card_event(events, request_id) or ("", {})
@@ -824,7 +842,7 @@ async def card_answer_after_restart(
 
 
 async def card_answer_from_ask(
-    thread_id: str, row: dict[str, Any], answer: str,
+    thread_id: str, row: dict[str, Any], answer: str, *, organization_id: str | None,
 ) -> CardResend | None:
     """The message to send for an answer to a card that has a durable row.
 
@@ -838,16 +856,21 @@ async def card_answer_from_ask(
       and the answer must reach its Future, not start a second run.
 
     The question comes from the row, never from the request.
+    *organization_id* is the session's org, a required keyword (task 4348
+    slice 2b-2a). The row was read under it.
     """
     from orchestrator.run_liveness import run_liveness
 
     if str(row.get("thread_id") or "") != thread_id:
         return None
+    org = organization_id
     state = str(row.get("state") or "")
     if state == "open":
-        liveness = await run_liveness(thread_id)
+        liveness = await run_liveness(thread_id, organization_id=org)
         if liveness == "dead":
-            await recover_dead_run(thread_id, why="card_answer_undelivered")
+            await recover_dead_run(
+                thread_id, why="card_answer_undelivered", organization_id=org,
+            )
         elif liveness != "idle":
             return None
     elif state != "parked":

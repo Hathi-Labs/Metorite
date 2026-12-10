@@ -15,9 +15,11 @@ import os
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.db import bind_tenant, release_tenant
 from fastapi import Depends, HTTPException
-from gateway.routes.notes.actions import task_ref
-from gateway.routes.notes.core import _get_db, _log, _tenant_session, load_owned_meeting, router
+from gateway.routes.notes.actions import HELD_MARKER, is_held, shown_error, task_ref
+from gateway.routes.notes.core import _log, _tenant_session, load_owned_meeting, router
+from gateway.routes.notes.live import job_meeting_org
 from gateway.routes.notes.templates import (
     build_system_prompt,
     get_template,
@@ -226,6 +228,114 @@ def _collect_refs(data: dict) -> set[int]:
     return refs
 
 
+async def _replace_action_items(
+    db, meeting_id: str, data: dict, idx_to_uuid: dict[int, str],
+) -> dict[str, int]:
+    """Replace the draft action items of a meeting with the extracted ones.
+
+    Runs inside the write block of ``generate_notes``, in its session.
+    Answers the count of held email items (task 4829). No item is dropped.
+    """
+    # Regenerate draft action items: drop prior drafts not yet turned
+    # into tasks; keep any already created/approved (HITL, slice 2).
+    # Task 4778: keep a claimed draft (`dispatch_ref` holds a claim).
+    # Its dispatch can be in flight, or its email can be out with no
+    # recorded result. The row is the only trace of that act.
+    # The UPDATE of the meeting above holds its row lock to the
+    # commit, so two regenerates of one meeting run this block one
+    # after the other.
+    await db.execute(
+        text(
+            "DELETE FROM action_item WHERE meeting_id=:id "
+            "AND status='draft' AND resulting_task_id IS NULL "
+            "AND dispatch_ref IS NULL"
+        ),
+        {"id": meeting_id},
+    )
+    # Task 4829: when an email of this meeting acted already (sent,
+    # drafted, claimed or UNSURE), a new email item is inserted HELD in
+    # three cases: its address is the stored address of an act, its
+    # recipient is not known, or an act has no provable address. The row
+    # carries `actions.HELD_MARKER`, and no path acts on it. The rule reads
+    # no text and no segment id (`dispatch.hold_email`). Task and document
+    # items are never held: a second task or a draft document reaches no
+    # person.
+    from gateway.routes.notes import dispatch as notes_dispatch
+
+    m = (
+        await db.execute(
+            text("SELECT attendees, owner_email FROM meeting WHERE id=:id"),
+            {"id": meeting_id},
+        )
+    ).fetchone()
+    attendees = notes_dispatch._attendees_list(m)
+    owner_email = m.owner_email if m is not None else None
+    acted = await notes_dispatch.acted_email_recipients(
+        db, meeting_id, attendees, owner_email
+    )
+    repeats = {"held": 0}
+    for a in data.get("action_items") or []:
+        if not isinstance(a, dict):
+            continue
+        desc = str(a.get("description") or "").strip()
+        if not desc:
+            continue
+        sids = [
+            idx_to_uuid[int(r)]
+            for r in (a.get("refs") or [])
+            if isinstance(r, int) and int(r) in idx_to_uuid
+        ]
+        try:
+            conf = max(0.0, min(1.0, float(a.get("confidence") or 0.0)))
+        except (TypeError, ValueError):
+            conf = 0.0
+        kind = str(a.get("kind") or "task").strip().lower()
+        if kind not in ("task", "email", "document"):
+            kind = "task"
+        payload: dict = {}
+        for key in ("owner_hint", "email_to"):
+            val = str(a.get(key) or "").strip()
+            if val:
+                payload[key] = val[:200]
+        held = kind == "email" and notes_dispatch.hold_email(
+            payload.get("email_to"), attendees, owner_email, acted)
+        if held:
+            repeats["held"] += 1
+        if kind == "email":
+            # Review rounds 4 and 5: True makes the claim check this row again
+            # at the click. False marks a first-generate row, which the claim
+            # does not check. A row with no key is a legacy row, and the claim
+            # checks it.
+            payload[notes_dispatch.REGEN] = acted is not None
+        await db.execute(
+            text(
+                "INSERT INTO action_item (meeting_id, description, "
+                "confidence, status, segment_ids, due_hint, kind, "
+                "payload, dispatch_error) VALUES "
+                "(:id, :desc, :conf, 'draft', CAST(:sids AS uuid[]), "
+                ":due, :kind, CAST(:payload AS JSONB), :held)"
+            ),
+            {
+                "id": meeting_id,
+                "desc": desc[:2000],
+                "conf": conf,
+                # Task 4778: a list, not a '{...}' text. asyncpg
+                # takes only a sequence for a uuid[] parameter, so
+                # the text form failed every item on a real database.
+                "sids": sids,
+                "due": (str(a.get("due_hint")).strip()[:200]
+                        if a.get("due_hint") else None),
+                "kind": kind,
+                "payload": json.dumps(payload),
+                "held": HELD_MARKER if held else None,
+            },
+        )
+    if repeats["held"]:
+        _log.info("notes.regenerate_repeats", meeting_id=meeting_id,
+                  **repeats)
+    return repeats
+
+
 async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> None:
     """Background job: transcript → notes. Never raises.
 
@@ -235,13 +345,27 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
     which can send mail from the owner's mailbox — so the dispatcher has to
     know who asked, and the answer must come from the request rather than from
     the row it is about.
+
+    Task 4778: the job binds the tenant of the meeting at its entry, through
+    ``live.job_meeting_org``, and every session below is ``_tenant_session()``.
+    A meeting that does not resolve, or an ambient tenant of another org,
+    writes nothing. No block commits by itself: a commit ends ``SET LOCAL``.
+
+    Task 4829: a regenerate never sends an email twice. When an email of
+    the meeting acted already, a new email item to the same or an unknown
+    recipient is inserted HELD (``dispatch.hold_email``), and no path acts
+    on it. The member sees it and decides.
+    ``auto_dispatch`` runs inside the binding. Since slice B2 it binds the
+    tenant of the meeting itself, and it is dark behind
+    ``NOTES_AUTO_DISPATCH_ORGS`` (fence:
+    ``tests/unit/test_notes_auto_dispatch_flag_r8.py``).
     """
+    org = await job_meeting_org(meeting_id, "summary")
+    if org is None:
+        return
+    token = bind_tenant(org)
     try:
-        # H4: background job (spawned via `enqueue_summary`) — no ambient
-        # tenant; derive it from the meeting row / `triggered_by` when H4
-        # threads an explicit tenant through. Applies to every `_get_db`
-        # block in this function.
-        async with await _get_db() as db:
+        async with _tenant_session() as db:
             m = (
                 await db.execute(
                     text(
@@ -267,7 +391,6 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
                 ),
                 {"id": run_id},
             )
-            await db.commit()
 
         if not segs:
             raise RuntimeError("no transcript segments to summarize")
@@ -278,12 +401,11 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
         model = _model("meeting_summary")
         total_chars = sum(len(_tag(s)) for s in segs)
         chunk_total = max(1, (total_chars // _PASS_CHARS) + 1)
-        async with await _get_db() as db:
+        async with _tenant_session() as db:
             await db.execute(
                 text("UPDATE summary_run SET chunk_total=:n WHERE id=:id"),
                 {"n": chunk_total, "id": run_id},
             )
-            await db.commit()
 
         if total_chars <= _PASS_CHARS:
             data = await _single_pass(segs, template, model, scratch, names)
@@ -295,7 +417,7 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
         idx_to_uuid = {s.idx: str(s.id) for s in segs}
         summary_md = render_markdown(data)
 
-        async with await _get_db() as db:
+        async with _tenant_session() as db:
             await db.execute(
                 text(
                     "UPDATE meeting SET summary_json=CAST(:j AS JSONB), "
@@ -319,58 +441,9 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
                 ),
                 {"id": meeting_id, "md": summary_md, "j": json.dumps(data)},
             )
-            # Regenerate draft action items: drop prior drafts not yet turned
-            # into tasks; keep any already created/approved (HITL, slice 2).
-            await db.execute(
-                text(
-                    "DELETE FROM action_item WHERE meeting_id=:id "
-                    "AND status='draft' AND resulting_task_id IS NULL"
-                ),
-                {"id": meeting_id},
+            repeats = await _replace_action_items(
+                db, meeting_id, data, idx_to_uuid
             )
-            for a in data.get("action_items") or []:
-                if not isinstance(a, dict):
-                    continue
-                desc = str(a.get("description") or "").strip()
-                if not desc:
-                    continue
-                sids = [
-                    idx_to_uuid[int(r)]
-                    for r in (a.get("refs") or [])
-                    if isinstance(r, int) and int(r) in idx_to_uuid
-                ]
-                arr = "{" + ",".join(sids) + "}"
-                try:
-                    conf = max(0.0, min(1.0, float(a.get("confidence") or 0.0)))
-                except (TypeError, ValueError):
-                    conf = 0.0
-                kind = str(a.get("kind") or "task").strip().lower()
-                if kind not in ("task", "email", "document"):
-                    kind = "task"
-                payload: dict = {}
-                for key in ("owner_hint", "email_to"):
-                    val = str(a.get(key) or "").strip()
-                    if val:
-                        payload[key] = val[:200]
-                await db.execute(
-                    text(
-                        "INSERT INTO action_item (meeting_id, description, "
-                        "confidence, status, segment_ids, due_hint, kind, "
-                        "payload) VALUES "
-                        "(:id, :desc, :conf, 'draft', CAST(:sids AS uuid[]), "
-                        ":due, :kind, CAST(:payload AS JSONB))"
-                    ),
-                    {
-                        "id": meeting_id,
-                        "desc": desc[:2000],
-                        "conf": conf,
-                        "sids": arr,
-                        "due": (str(a.get("due_hint")).strip()[:200]
-                                if a.get("due_hint") else None),
-                        "kind": kind,
-                        "payload": json.dumps(payload),
-                    },
-                )
             await db.execute(
                 text(
                     "UPDATE summary_run SET status='done', stage='done', "
@@ -384,16 +457,19 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
                         {
                             "action_items": len(data.get("action_items") or []),
                             "decisions": len(data.get("decisions") or []),
+                            # Task 4829: the email items held.
+                            "emails_held": repeats["held"],
                         }
                     ),
                 },
             )
-            await db.commit()
         _log.info("notes.summary_done", meeting_id=meeting_id, run_id=run_id)
 
-        # Auto-dispatch: confident action items become real work (a task,
-        # a sent email, a draft document) without another click, per the
-        # user's per-kind settings. After the summary commit, and never able
+        # Auto-dispatch: confident action items become real work (a task, a
+        # mailbox draft, a draft document) without another click, per the
+        # user's per-kind settings. A background run never sends an email.
+        # It only makes a draft (task 4728). It is dark behind
+        # NOTES_AUTO_DISPATCH_ORGS. After the summary commit, and never able
         # to fail it — notes exist even if dispatch has a bad day.
         try:
             from gateway.routes.notes import dispatch as notes_dispatch
@@ -407,7 +483,7 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
     except Exception as exc:
         _log.error("notes.summary_failed", meeting_id=meeting_id, error=str(exc))
         try:
-            async with await _get_db() as db:
+            async with _tenant_session() as db:
                 await db.execute(
                     text(
                         "UPDATE summary_run SET status='failed', "
@@ -415,9 +491,10 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
                     ),
                     {"id": run_id, "e": str(exc)[:2000]},
                 )
-                await db.commit()
         except Exception as exc2:
             _log.error("notes.summary_failure_unrecorded", error=str(exc2))
+    finally:
+        release_tenant(token)
 
 
 _ENQUEUE_SQL = (
@@ -437,21 +514,15 @@ async def enqueue_summary(
     question rather than inherit somebody else's authority.
 
     ``bound=True`` is ``POST /summarize``, which already checked the owner:
-    the run row lands in the tenant of the request (task 3966). The spawned
-    ``generate_notes`` job keeps its own H4 sessions.
+    the run row lands in the tenant of the request (task 3966). The other
+    caller is ``pipeline.run_transcription``, which bound the tenant of the
+    meeting at its entry (task 4778). So both open ``_tenant_session()``,
+    and the flag stays only to name the caller. With nothing bound the
+    session raises ``TenantUnbound``, and no run row is written. The spawned
+    ``generate_notes`` job binds the meeting's tenant itself.
     """
-    if bound:
-        async with _tenant_session() as db:
-            row = (await db.execute(text(_ENQUEUE_SQL), {"id": meeting_id})).fetchone()
-    else:
-        # H4: shared entry point also called from the background
-        # transcription pipeline (`pipeline.run_transcription`). A browser
-        # upload's task sees the member's bound tenant (`create_task` copies
-        # the context). The meeting-bot ingest's task has none. Derive it
-        # from the meeting row.
-        async with await _get_db() as db:
-            row = (await db.execute(text(_ENQUEUE_SQL), {"id": meeting_id})).fetchone()
-            await db.commit()
+    async with _tenant_session() as db:
+        row = (await db.execute(text(_ENQUEUE_SQL), {"id": meeting_id})).fetchone()
     run_id = str(row.id)
     _spawn(generate_notes(meeting_id, run_id, triggered_by))
     return run_id
@@ -476,6 +547,9 @@ class ActionItemModel(BaseModel):
     #: 'artifact:<agent>/<path>' — and why it failed, if it did.
     dispatch_ref: str | None = None
     dispatch_error: str | None = None
+    #: Task 4829: a regenerate held this email item as a possible repeat of
+    #: an email that went. No path acts on it.
+    held: bool = False
 
 
 class NoteDoc(BaseModel):
@@ -610,7 +684,9 @@ async def list_actions(
             kind=(r.kind if r.kind in ("task", "email", "document") else "task"),
             payload=(r.payload if isinstance(r.payload, dict) else {}),
             dispatch_ref=r.dispatch_ref,
-            dispatch_error=r.dispatch_error,
+            # Task 4829: a held row shows its text, not its token.
+            dispatch_error=shown_error(r.dispatch_error),
+            held=is_held(r.dispatch_error),
         )
         for r in rows
     ]

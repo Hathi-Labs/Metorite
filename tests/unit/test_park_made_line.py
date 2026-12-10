@@ -215,7 +215,7 @@ def _parked_run(tid: str, ask_db: Any, liveness: Any, monkeypatch: Any,
     """Run *body* as a chat run on thread *tid* that parks on its last card.
     Returns the events of the thread's stream."""
     monkeypatch.setattr(pending_ask, "park_after_seconds", lambda: 3600.0)
-    liveness.store[f"cc:runactor:{tid}"] = _ALICE
+    liveness.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
 
     async def the_run() -> None:
         executor._stream_relay_thread_id.set(tid)
@@ -1038,7 +1038,7 @@ def test_an_approved_plan_card_is_no_act(monkeypatch):
 
     _serve(monkeypatch)
 
-    async def kept(_doc: Any) -> bool:
+    async def kept(_doc: Any, **_g16b: Any) -> bool:  # G16b: pid, files, custom
         return True
 
     monkeypatch.setattr(st, "_record_plan", kept)

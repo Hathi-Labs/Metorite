@@ -45,6 +45,36 @@ export function autoPick(
   return (apis.find((a) => !a.configured) ?? apis[0]).service;
 }
 
+export const SAVED_NOT_IN_CHAT = "Saved, not in chat";
+
+export interface KeyRowState {
+  /** True only for a row that is set up and that the product can use. */
+  connected: boolean;
+  tile: string;
+  panel: string;
+}
+
+/**
+ * The word of one row of the API keys view (task 4772). A custom API that the
+ * chat cannot use (`chat_use.usable` false) never reads Connected, also when
+ * its keys are saved. The panel shows the gateway's note under the word.
+ */
+export function keyRowState(api: { configured: boolean; chat_use?: { usable: boolean } }): KeyRowState {
+  if (!api.configured) return { connected: false, tile: "Not set up", panel: "Not configured" };
+  if (api.chat_use && !api.chat_use.usable) {
+    return { connected: false, tile: SAVED_NOT_IN_CHAT, panel: SAVED_NOT_IN_CHAT };
+  }
+  return { connected: true, tile: "Connected", panel: "Connected" };
+}
+
+/**
+ * True for a custom API that needs no key (a public API). No key row can stand
+ * for it, so the server's `configured` stands for its tile.
+ */
+export function needsNoKey(api: { is_custom?: boolean; env_vars?: readonly unknown[] }): boolean {
+  return api.is_custom === true && (api.env_vars?.length ?? 0) === 0;
+}
+
 /** The words under the header fields when only one of the two is filled. */
 export function headerPairError(name: string, value: string): string | null {
   const hasName = Boolean(name.trim());
@@ -62,6 +92,16 @@ export function headerPairError(name: string, value: string): string | null {
 export function replacedServer(name: string, existing: readonly string[]): string | null {
   const wanted = name.trim();
   return wanted && existing.includes(wanted) ? wanted : null;
+}
+
+/**
+ * The names of the form's list, with the name that the gateway said is taken
+ * (task 5186). The list can be stale, so a 409 `name_taken` adds the name,
+ * and the form then shows the replace ask of task 4624. Null stays null.
+ */
+export function withTakenName(existing: readonly string[] | null, taken: string | null): readonly string[] | null {
+  if (existing === null || !taken || existing.includes(taken)) return existing;
+  return [...existing, taken];
 }
 
 export function replaceWarning(name: string): string {
@@ -93,7 +133,7 @@ export function addServerBlocked(opts: {
 }
 
 /** The permission checks of the gateway name roles and permissions. Not for a screen. */
-const ROLE_REFUSAL = /\brole '[^']*' is not allowed|Required: \[|missing permission/i;
+export const ROLE_REFUSAL = /\brole '[^']*' is not allowed|Required: \[|missing permission/i;
 
 const CHECK_THE_FIELDS = "Some fields are missing or wrong. Check them and try again.";
 

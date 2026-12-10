@@ -74,6 +74,12 @@ dev = [
     # 15-19 Oct, 18 were timing flakes or infrastructure, not the PR's code.
     "pytest-rerunfailures>=15.0",
     "pytest-timeout>=2.3",
+    "pytest-xdist>=3.6",
+    # BC-OP-2 (task 5605): the Business Central reader of the connector
+    # program signs in with NTLM or Negotiate and checks TLS against the
+    # system store. The root tests import it, so CI runs those tests with no skip.
+    "pyspnego>=0.11,<1",
+    "truststore>=0.10,<1",
 ]
 
 [tool.uv.workspace]
@@ -107,6 +113,7 @@ acb-skills     = { workspace = true }
 acb-memory     = { workspace = true }
 acb-auth       = { workspace = true }
 acb-playbook   = { workspace = true }
+acb-schema-budget = { workspace = true }
 gateway        = { workspace = true }
 orchestrator  = { workspace = true }
 ingestion     = { workspace = true }
@@ -170,4 +177,5 @@ markers = [
     "integration: requires docker-compose stack",
     "slow: long-running tests",
     "sandbox_docker: needs a Docker daemon, and builds and runs the coding sandbox image (WS-43)",
+    "r8_scale: a scale or timing case of an R8 file. It skips where R8_DB_VCPU is under 2 (task 5372, tests/conftest.py)",
 ]

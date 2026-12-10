@@ -21,6 +21,13 @@ class Ledger:
     group: str
     opening: Amount
     closing: Amount
+    # False when Tally sent CLOSINGBALANCE empty. R03 (2026-12-02, no period
+    # in the request) sent it empty for 3,390 of 4,012 ledgers, so an empty
+    # text is "not given", never a proven zero (TLR-6).
+    closing_given: bool = True
+    # False when Tally sent OPENINGBALANCE empty, or an old copy file holds no
+    # opening. The copy then gives no closing for the ledger (TLY-4b).
+    opening_given: bool = True
 
 
 def _text(el: ET.Element, tag: str) -> str:
@@ -32,16 +39,100 @@ def _name(el: ET.Element) -> str:
     return _text(el, "NAME") or (el.get("NAME") or "").strip()
 
 
+def object_count(root: ET.Element, tag: str) -> int | None:
+    """The count of *tag* objects that ``CMPINFO`` gives, or None.
+
+    Recorded R13 (2026-12-02) came back with an empty collection, while its
+    ``CMPINFO`` said ``<VOUCHER>342</VOUCHER>``. The local copy reads this
+    count to tell an empty book from a request that read nothing.
+    """
+    for info in root.iter("CMPINFO"):
+        el = info.find(tag)
+        if el is not None:
+            try:
+                return int((el.text or "").strip())
+            except ValueError:
+                return None
+    return None
+
+
+def _objects(root: ET.Element, tag: str) -> list[ET.Element]:
+    """Every *tag* element, except the counts in ``CMPINFO``.
+
+    A collection answer opens with ``DESC/CMPINFO``, which holds one count
+    for each object kind: ``<COMPANY>61</COMPANY>``, ``<VOUCHER>342</VOUCHER>``.
+    Those are numbers, not objects (recorded R02 and R13, 2026-12-02).
+    """
+    counts = {id(el) for info in root.iter("CMPINFO") for el in info.iter()}
+    return [el for el in root.iter(tag) if id(el) not in counts]
+
+
+@dataclass(frozen=True)
+class Company:
+    name: str
+    books_from: date | None
+
+
+def companies(root: ET.Element) -> list[Company]:
+    """The open companies with BOOKSFROM, from ``BridgeCompanies`` (R02).
+
+    Recorded R02 (2026-12-02): ``<BOOKSFROM TYPE="Date">20260401</BOOKSFROM>``.
+    The ``CMPINFO`` count ``<COMPANY>61</COMPANY>`` is not a company.
+    """
+    counts = {id(el) for info in root.iter("CMPINFO") for el in info.iter()}
+    out = []
+    for el in root.iter("COMPANY"):
+        if id(el) in counts:
+            continue
+        name = _name(el)
+        if not name:
+            continue
+        try:
+            start = from_tally_date(_text(el, "BOOKSFROM"))
+        except ValueError:
+            start = None
+        out.append(Company(name, start))
+    return out
+
+
+def voucher_types(root: ET.Element) -> dict[str, str]:
+    """``{voucher type name: parent name}``, from ``BridgeVoucherTypes``."""
+    out: dict[str, str] = {}
+    for el in _objects(root, "VOUCHERTYPE"):
+        name = _name(el)
+        if name:
+            out[name] = _text(el, "PARENT")
+    return out
+
+
+def types_under(types: dict[str, str], asked: str) -> set[str]:
+    """The casefolded names of *asked* and of every type under it, at any
+    depth. A loop in the parents ends the walk."""
+    want = asked.casefold()
+    parents = {k.casefold(): v.casefold() for k, v in types.items()}
+    found = {want}
+    for name in parents:
+        seen: set[str] = set()
+        at = name
+        while at and at not in seen:
+            if at == want:
+                found.add(name)
+                break
+            seen.add(at)
+            at = parents.get(at, "")
+    return found
+
+
 def company_names(root: ET.Element) -> list[str]:
     """The open companies, from the answer to ``BridgeCompanies`` (R02)."""
-    names = [_name(el) for el in root.iter("COMPANY")]
+    names = [_name(el) for el in _objects(root, "COMPANY")]
     return [n for n in names if n]
 
 
 def ledgers(root: ET.Element) -> list[Ledger]:
     """The ledgers, from the answer to ``BridgeLedgers`` (R03)."""
     out = []
-    for el in root.iter("LEDGER"):
+    for el in _objects(root, "LEDGER"):
         name = _name(el)
         if not name:
             continue
@@ -50,7 +141,17 @@ def ledgers(root: ET.Element) -> list[Ledger]:
             closing = parse_amount(_text(el, "CLOSINGBALANCE"))
         except ValueError as exc:
             raise TallyAnswerError(f"A balance of ledger {name!r} is not an amount.") from exc
-        out.append(Ledger(name, _text(el, "PARENT"), opening, closing))
+        given = bool(_text(el, "CLOSINGBALANCE"))
+        out.append(
+            Ledger(
+                name,
+                _text(el, "PARENT"),
+                opening,
+                closing,
+                given,
+                bool(_text(el, "OPENINGBALANCE")),
+            )
+        )
     return out
 
 
@@ -118,19 +219,39 @@ def trial_balance(root: ET.Element) -> list[GroupTotal]:
 class Line:
     name: str
     amount: Amount
+    # A detail row is a part of the group row above it, such as "Opening
+    # Stock" under "Cost of Sales". Its amount is already in that group, so
+    # the net counts group rows only.
+    detail: bool = False
+
+
+# The name tag and the amount tag of one row, with the amount's sub-amount tag.
+# Recorded R05 (2026-12-02): DSPACCNAME, then PLAMT with PLSUBAMT and BSMAINAMT.
+# The balance sheet shape BSNAME, BSAMT with BSSUBAMT stays readable too.
+_PL_ROWS = {"DSPACCNAME": ("PLAMT", "PLSUBAMT"), "BSNAME": ("BSAMT", "BSSUBAMT")}
 
 
 def profit_and_loss(root: ET.Element) -> list[Line]:
-    """Pairs of BSNAME and BSAMT (R05). The main amount wins over the sub-amount."""
+    """Pairs of a name and an amount (R05).
+
+    A row with a main amount, or with no amount, is a group row. A row with
+    only a sub-amount is a detail row of the group row above it.
+    """
     out: list[Line] = []
     name: str | None = None
+    want: tuple[str, str] | None = None
     for el in root:
-        if el.tag == "BSNAME":
-            name = _deep_text(el, "DSPACCNAME/DSPDISPNAME")
-        elif el.tag == "BSAMT" and name:
-            main = _amount(el, "BSMAINAMT")
-            out.append(Line(name, main if main.side else _amount(el, "BSSUBAMT")))
-            name = None
+        if el.tag in _PL_ROWS:
+            path = "DSPDISPNAME" if el.tag == "DSPACCNAME" else "DSPACCNAME/DSPDISPNAME"
+            name, want = _deep_text(el, path), _PL_ROWS[el.tag]
+        elif want and el.tag == want[0] and name:
+            main_text = _deep_text(el, "BSMAINAMT")
+            sub_text = _deep_text(el, want[1])
+            if not main_text and sub_text:
+                out.append(Line(name, _parse(sub_text, want[1]), detail=True))
+            else:
+                out.append(Line(name, _parse(main_text, "BSMAINAMT")))
+            name = want = None
     return out
 
 
@@ -195,16 +316,39 @@ class Bill:
     party: str
     amount: Amount
     due: date | None
+    # Days past the due date on the report date, as Tally counts them
+    # (BILLOVERDUE). None when the answer does not carry it.
+    overdue_days: int | None = None
+
+
+def _soft_date(text: str) -> date | None:
+    """A date, or None when the text is not a date form the bridge knows.
+
+    One bill with an odd date must not fail the whole report. The recorded
+    R07 and R08 (2026-12-02) hold a date text that the scrub replaced, so the
+    real form of BILLDATE is still to prove (RERECORD.md).
+    """
+    try:
+        return _date(text)
+    except TallyAnswerError:
+        return None
+
+
+def _days(text: str) -> int | None:
+    try:
+        return int(text.strip())
+    except ValueError:
+        return None
 
 
 def bills(root: ET.Element) -> list[Bill]:
-    """A run of BILLFIXED, BILLCL, BILLDUE per bill (R07 and R08)."""
+    """A run of BILLFIXED, BILLCL, BILLDUE, BILLOVERDUE per bill (R07 and R08)."""
     out: list[dict] = []
     for el in root:
         if el.tag == "BILLFIXED":
             out.append(
                 {
-                    "on": _date(_deep_text(el, "BILLDATE")),
+                    "on": _soft_date(_deep_text(el, "BILLDATE")),
                     "ref": _deep_text(el, "BILLREF"),
                     "party": _deep_text(el, "BILLPARTY"),
                 }
@@ -212,9 +356,18 @@ def bills(root: ET.Element) -> list[Bill]:
         elif out and el.tag == "BILLCL":
             out[-1]["amount"] = _parse((el.text or "").strip(), "BILLCL")
         elif out and el.tag == "BILLDUE":
-            out[-1]["due"] = _date(el.text or "")
+            out[-1]["due"] = _soft_date(el.text or "")
+        elif out and el.tag == "BILLOVERDUE":
+            out[-1]["overdue"] = _days(el.text or "")
     return [
-        Bill(b["on"], b["ref"], b["party"], b.get("amount", parse_amount("")), b.get("due"))
+        Bill(
+            b["on"],
+            b["ref"],
+            b["party"],
+            b.get("amount", parse_amount("")),
+            b.get("due"),
+            b.get("overdue"),
+        )
         for b in out
     ]
 
@@ -247,6 +400,9 @@ class Voucher:
     # the vouchers whose AlterID is above the last one it holds. 0 when the
     # answer does not carry it.
     alter_id: int = 0
+    # A cancelled or an optional voucher moves no balance in TallyPrime (TLY-4b).
+    cancelled: bool = False
+    optional: bool = False
 
     @property
     def amount(self) -> Amount:
@@ -264,6 +420,16 @@ def _voucher(el: ET.Element) -> Voucher:
         Entry(_deep_text(e, "LEDGERNAME"), _parse(_deep_text(e, "AMOUNT"), "AMOUNT"))
         for tag in ("ALLLEDGERENTRIES.LIST", "LEDGERENTRIES.LIST")
         for e in el.findall(tag)
+    ]
+    # An item invoice keeps its sales or purchase ledger rows inside the
+    # inventory rows (ACCOUNTINGALLOCATIONS.LIST). Without them the voucher
+    # does not sum to zero (TLY-4b).
+    entries += [
+        Entry(name, _parse(_deep_text(a, "AMOUNT"), "AMOUNT"))
+        for tag in ("ALLINVENTORYENTRIES.LIST", "INVENTORYENTRIES.LIST")
+        for inv in el.findall(tag)
+        for a in inv.findall("ACCOUNTINGALLOCATIONS.LIST")
+        if (name := _deep_text(a, "LEDGERNAME"))
     ]
     stock = [
         StockEntry(
@@ -285,6 +451,8 @@ def _voucher(el: ET.Element) -> Voucher:
         entries,
         stock,
         _alter_id(_deep_text(el, "ALTERID")),
+        _deep_text(el, "ISCANCELLED").lower() == "yes",
+        _deep_text(el, "ISOPTIONAL").lower() == "yes",
     )
 
 
@@ -297,7 +465,7 @@ def _alter_id(text: str) -> int:
 
 def vouchers(root: ET.Element) -> list[Voucher]:
     """Every VOUCHER element (R09 and R11)."""
-    return [_voucher(el) for el in root.iter("VOUCHER")]
+    return [_voucher(el) for el in _objects(root, "VOUCHER")]
 
 
 @dataclass(frozen=True)

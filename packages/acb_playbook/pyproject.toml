@@ -3,7 +3,7 @@ name = "acb-playbook"
 version = "0.0.1"
 description = "The orchestration playbook that Metorite ships to every organization (PB-1, D186)."
 requires-python = ">=3.12,<3.14"
-dependencies = []
+dependencies = ["acb-common"]
 
 [build-system]
 requires = ["hatchling"]
@@ -14,4 +14,6 @@ packages = ["acb_playbook"]
 include = [
   "acb_playbook/content/**/*.md",
   "acb_playbook/packs/**/*",
+  "acb_playbook/studio_kit/**/*",
+  "acb_playbook/studio_examples/**/*",
 ]

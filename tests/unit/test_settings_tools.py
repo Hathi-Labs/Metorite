@@ -93,7 +93,7 @@ def cards(monkeypatch: pytest.MonkeyPatch):
 # ── R5: no tool takes a member, an address or an org ──────────────────────
 
 
-@pytest.mark.parametrize("fn", [*st.SETTINGS_TOOLS, *pt.READ_TOOLS])
+@pytest.mark.parametrize("fn", [*st.SETTINGS_TOOLS, *pt.READ_TOOLS, *pt.DELETE_TOOLS])
 def test_no_tool_takes_a_member_or_an_org(fn) -> None:
     params = set(inspect.signature(fn).parameters)
     for bad in ("member", "email", "user", "org", "organization_id", "tenant"):
@@ -102,7 +102,7 @@ def test_no_tool_takes_a_member_or_an_org(fn) -> None:
 
 def test_each_tool_carries_its_risk() -> None:
     reads = {"settings_read", "profile_read"}
-    for fn in (*st.SETTINGS_TOOLS, *pt.READ_TOOLS):
+    for fn in (*st.SETTINGS_TOOLS, *pt.READ_TOOLS, *pt.DELETE_TOOLS):
         risk = fn.__tool_risk__
         assert risk["open_world"] is False, fn.__name__
         assert risk["read_only"] is (fn.__name__ in reads), fn.__name__
@@ -426,7 +426,9 @@ def test_the_pack_holds_the_owner_tools_and_is_dark() -> None:
     module = load_agent_module("apps/agents/agent-settings-keeper")
     names = tuple(fn.__name__ for fn in tp.owner_tools("settings", module))
     assert names == SKILL_FAMILIES["settings"]["tools"]
-    assert len(names) == 9 <= tp.MAX_PACK_TOOLS
+    # SW-31c (task 1531) added the read and the save of the agent guidance (9 to 11).
+    # PAR-14 (task 5117) added the delete of the profile (11 to 12).
+    assert len(names) == 12 <= tp.MAX_PACK_TOOLS
     found = tp.PACKS["settings"]
     assert found.owner == "settings-keeper" and found.surface_slugs == ()
     assert "settings" not in tp.FOLLOWS and "settings" not in tp.FOLLOWS.values()

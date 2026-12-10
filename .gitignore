@@ -70,6 +70,8 @@ out/
 # Data / runtime
 *.log
 data/
+# PUB-2a-3: the golden release folder holds data/ as app source, not runtime data.
+!tests/fixtures/app_release/folder/data/
 logs/
 .tmp/
 tmp/
@@ -172,3 +174,8 @@ evals/email_to_projects/results/
 
 # scripts/dev_up.sh: per-worktree state, logs and the local token
 .dev_up/
+
+# AROH-3d (task 4272): build.ps1 -Brand writes this file and removes it.
+# A stale copy must never reach a commit.
+apps/connectors/tally_bridge/tally_bridge/brand_default.txt
+apps/connectors/tally_bridge/tally_bridge/link_url_default.txt

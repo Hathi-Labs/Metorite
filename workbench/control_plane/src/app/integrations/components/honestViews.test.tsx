@@ -1,11 +1,13 @@
 // Task 4624: the screens show only what the member may do.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { keysGate } from "../lib/honest";
+import { keyRowState, keysGate, needsNoKey } from "../lib/honest";
 import { ReplaceServerNotice } from "./AddMcpModal";
-import { ApiSidePanel } from "./ApiKeysView";
+import { ApiSidePanel, ApiTile } from "./ApiKeysView";
 import PluginsView from "./PluginsView";
 
 const noop = () => {};
@@ -59,6 +61,47 @@ describe("the API key panel", () => {
 
   it("names its close button", () => {
     expect(panel(true, true)).toContain('aria-label="Close"');
+  });
+});
+
+describe("a custom API that the chat cannot use (task 4772)", () => {
+  const custom = {
+    ...API,
+    service: "weather",
+    label: "Weather",
+    configured: true,
+    chat_use: { usable: false, note: "The chat cannot use this API yet." },
+  } as typeof API;
+  const tile = (api: typeof API) =>
+    html(createElement(ApiTile, { api, selected: false, showStatus: true, onClick: noop }));
+
+  it("never reads Connected on its tile or in its panel", () => {
+    const panelHtml = html(
+      createElement(ApiSidePanel, { api: custom, agents: [], gate: keysGate(true, true), onClose: noop, onRefresh: noop }),
+    );
+    for (const out of [tile(custom), panelHtml]) {
+      expect(out).toContain("Saved, not in chat");
+      expect(out).not.toContain(">Connected<");
+      expect(out).not.toContain("● Connected");
+      expect(out).not.toContain("bg-success");
+    }
+    expect(panelHtml).toContain("The chat cannot use this API yet.");
+    expect(keyRowState(custom).connected).toBe(false);
+  });
+
+  it("keeps the server's word for a custom API that needs no key", () => {
+    expect(needsNoKey({ is_custom: true, env_vars: [] })).toBe(true);
+    expect(needsNoKey({ is_custom: true, env_vars: [{}] })).toBe(false);
+    expect(needsNoKey({ env_vars: [] })).toBe(false);
+    const view = readFileSync(join(__dirname, "ApiKeysView.tsx"), { encoding: "utf-8" });
+    expect(view).toContain("needsNoKey(a) ? a.configured : orgKeyConfigured(rows, a.service, a.configured)");
+  });
+
+  it("keeps the words of every other row", () => {
+    expect(keyRowState({ configured: true }).tile).toBe("Connected");
+    expect(keyRowState({ configured: true, chat_use: { usable: true } }).connected).toBe(true);
+    expect(keyRowState({ configured: false, chat_use: { usable: false } }).tile).toBe("Not set up");
+    expect(tile({ ...API, configured: true } as typeof API)).toContain("Connected");
   });
 });
 

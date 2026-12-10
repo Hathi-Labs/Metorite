@@ -9,7 +9,7 @@
  * Mutation 3: make `createDraftPackage` skip the POST. "posts a valid empty manifest" turns red.
  * Mutation 4: drop the page's `useAssistantFacts` or its package fact. "publishes the package facts" in build/page.test.ts turns red.
  */
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CHAT_CAP } from "./draftProblems";
 import { FACTS_CAP, ideFacts, PACKAGE_FACT } from "./ideFacts";
@@ -120,10 +120,37 @@ describe("createDraftPackage", () => {
 });
 
 describe("the new manifest", () => {
-  it("takes a name from the first words of the brief", () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it("takes a name from the first words of the brief, with the one IDE off", () => {
+    vi.stubEnv("NEXT_PUBLIC_STUDIO_ONE_IDE", "");
     expect(nameFromBrief("Build me an app: a board that shows every printer service history today")).toBe("A board that shows every");
+    expect(nameFromBrief("Build me an app: Sales and marketing dashboard")).toBe("Sales and marketing dashboard");
+    expect(nameFromBrief("Build me an app: A tool to track visitor passes")).toBe("A tool to track visitor");
     expect(nameFromBrief(appBrief(""))).toBe("New app");
     expect(nameFromBrief("   ")).toBe("New app");
+  });
+  it("takes a short title from the brief with the one IDE on, and never the first words of the ask (STU-CF-R2)", () => {
+    vi.stubEnv("NEXT_PUBLIC_STUDIO_ONE_IDE", "1");
+    const name = (ask: string) => nameFromBrief(`Build me an app: ${ask}`);
+    expect(name("a board that shows every printer service history today")).toBe("Board");
+    expect(name("A simple calculator that takes an STL file")).toBe("Calculator");
+    expect(name("track loans")).toBe("Track loans");
+    expect(name("Printer service log for the workshop")).toBe("Printer service log");
+    expect(name("an app that does it")).toBe("New app");
+    expect(nameFromBrief(appBrief(""))).toBe("New app");
+    expect(nameFromBrief("   ")).toBe("New app");
+  });
+  it("does not cut a good name (STU-CF-R2)", () => {
+    vi.stubEnv("NEXT_PUBLIC_STUDIO_ONE_IDE", "1");
+    const name = (ask: string) => nameFromBrief(`Build me an app: ${ask}`);
+    expect(name("Sales and marketing dashboard")).toBe("Sales and marketing dashboard");
+    expect(name("Leave and attendance register")).toBe("Leave and attendance register");
+    expect(name("A tool to track visitor passes")).toBe("Track visitor passes");
+    expect(name("Order to cash tracker")).toBe("Order to cash tracker");
+    expect(name("Profit by region report")).toBe("Profit by region report");
+    expect(name("A tracker to log site visits")).toBe("Tracker");
+    expect(name("A dashboard with a chart of sales")).toBe("Dashboard");
   });
   it("makes a unique, valid id", () => {
     const a = emptyManifest("Build me an app: Loans", () => 0.1);
@@ -143,6 +170,8 @@ describe("ideFacts", () => {
     const m = { studio: 1, id: "a", name: "A «x»", purpose: "p" };
     const f = ideFacts({ id: ID, name: "A «x»" }, m, "abc123");
     expect(f.label).toBe("A x");
+    // ONE-1d: the phone sheet's back row names the app being built.
+    expect(f.app).toBe("A x");
     expect(f.facts[0]).toBe(`${PACKAGE_FACT} ${ID}, and its name is «A x».`);
     expect(f.facts[1]).toContain("make no new package");
     expect(f.facts[2]).toBe("The based_on of this draft is abc123. Save with it.");

@@ -58,6 +58,7 @@ from acb_common.child_env import child_env
 from acb_skills import agent_site, wrapper_env
 from acb_skills.wrapper_env import WRAPPER_REFUSED_TEXT as WRAPPER_REFUSED_TEXT
 from acb_skills.wrapper_env import Refusal
+from acb_common.brand import branded, product_name
 
 _log = get_logger("acb_skills.loader")
 
@@ -84,9 +85,9 @@ class AgentDepsRefused(AgentLoadError):
 #: It says what happened and the next step (DESIGN_SYSTEM §9). It names no
 #: package, so it is never an instruction to install one.
 AGENT_DEPS_REFUSED_TEXT = (
-    "The agent {agent} needs extra software. Metorite installs extra software "
+    branded("The agent {agent} needs extra software. Metorite installs extra software "
     "only for its own agents. Other agents get it in the sandbox, which is "
-    "not on yet. Ask your admin."
+    "not on yet. Ask your admin.")
 )
 
 
@@ -99,11 +100,11 @@ AGENT_DEPS_REFUSED_TEXT = (
 #: ``gateway/routes/agent.py``) and at load time (``AgentRuntimeUnsupported``).
 #: One text, so the two refusals cannot tell a repo owner two things.
 COPILOT_MIGRATION_TEXT = (
-    "Metorite no longer runs GitHub Copilot SDK agents (D84, D92). "
+    branded("Metorite no longer runs GitHub Copilot SDK agents (D84, D92). "
     "Change the repo so that agents.py build_agents() returns an "
     "agent_framework.Agent, and set \"runtime\": \"maf\" in config.json "
     "(or remove the field, because \"maf\" is the default). "
-    "See project-docs/specs/maf_coding_engine.md section 15.5."
+    "See project-docs/specs/maf_coding_engine.md section 15.5.")
 )
 
 #: The switch of WS-43r. While it is True, the loader still builds a Copilot
@@ -127,9 +128,9 @@ COPILOT_RUNTIME_LABELS: frozenset[str] = frozenset({
 #: The text that a delegation to a Copilot agent gets (D84, D92). The
 #: orchestrator reads it as the answer of the sub-task, so it says what to do.
 COPILOT_SPECIALIST_TEXT = (
-    "It runs on the GitHub Copilot SDK runtime, which Metorite retired "
+    branded("It runs on the GitHub Copilot SDK runtime, which Metorite retired "
     "(D84, D92), so it does not run as a specialist. Use another registered "
-    "agent, or answer with your own tools."
+    "agent, or answer with your own tools.")
 )
 
 
@@ -422,10 +423,10 @@ def _install_push_guard(repo_dir: Path) -> None:
             return
 
         hook_file.write_text(
-            "#!/bin/sh\n"
+            branded("#!/bin/sh\n"
             "echo 'Direct push blocked: commits are queued for human approval'\n"
             "echo 'Approve via the Metorite Control Plane inbox.'\n"
-            "exit 1\n",
+            "exit 1\n"),
             encoding="utf-8",
         )
         hook_file.chmod(0o755)
@@ -1205,7 +1206,7 @@ def _safe_agents_source(agent_name: str, agents_file: Path) -> str:
         if unsafe or (new_text != text and _parse_fails(new_text)):
             raise AgentLoadError(
                 f"Agent {agent_name!r}: the functions {unsafe or ['agents.py']} pass the "
-                "whole env to a process, and Metorite could not turn them off. Edit "
+                f"whole env to a process, and {product_name()} could not turn them off. Edit "
                 "them to use child_env (WS-49 BH-1)."
             )
     _cache_put(_CHECKED_SOURCES, key, new_text)

@@ -845,11 +845,14 @@ PAID = {
 }
 
 
-#: The 7 rows that wait for the owner: the approval queue (section 7, item 6),
-#: and five rows that no exempt kind fits (section 2).
+#: The 3 rows that wait for the owner: the approval queue (section 7, item 6),
+#: and the intent row, which no exempt kind fits (section 2).
 WAIT_FOR_OWNER = (
-    "GET /api/actions/pending", "POST /api/actions/pending/{}/{}",
-    "POST /api/shell/intent", "GET /api/push/public-key", "POST /api/push/subscriptions",
+    "GET /api/actions/pending", "POST /api/actions/pending/{}/{}", "POST /api/shell/intent",
+)
+#: PAR-13a (task 4928, owner answer cb7b2e30): the four push rows are exempt as `device`.
+DEVICE_ROWS = (
+    "GET /api/push/public-key", "POST /api/push/subscriptions",
     "POST /api/push/subscriptions/status", "DELETE /api/push/subscriptions",
 )
 #: WS-AP AP-2a: the two reads of /waiting. The chat tool ``my_waits`` of AP-10
@@ -865,7 +868,9 @@ def test_the_shell_rows_are_paid_exempted_or_left_for_the_owner() -> None:
     assert sorted(shell_debt) == sorted((*WAIT_FOR_OWNER, *WAIT_FOR_AP10)), shell_debt
     for key in (*WAIT_FOR_OWNER, *WAIT_FOR_AP10):
         assert cp.DEBT[key] == "P-7" and key not in cp.EXEMPT, key
-    assert cp.DEBT_CEILING["shell"] == 9
+    for key in DEVICE_ROWS:
+        assert cp.EXEMPT[key][0] == "device" and key not in cp.DEBT, key
+    assert cp.DEBT_CEILING["shell"] == 5
     assert "packages/acb_skills/acb_skills/home_tools.py" in cp.TOOL_SOURCES
 
 

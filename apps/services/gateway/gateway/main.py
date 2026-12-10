@@ -274,6 +274,20 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.chat_tools_warm_skipped", error=str(exc)[:200])
 
+    # STL-2b (task 4906): measure the cost of each tool pack once, on a thread,
+    # so the first seamless turn reads kept rows and never builds an owner on
+    # the event loop. The thread reads SEAMLESS_TOOLS_ORGS on each round, so
+    # the start reads no flag and a SIGHUP flip is followed within a minute.
+    try:
+        import threading as _threading
+
+        from acb_skills import tool_packs as _tool_packs
+
+        _threading.Thread(target=_tool_packs.warm_pack_costs_when_on,
+                          name="pack-costs-warm", daemon=True).start()
+    except Exception as exc:
+        _log.warning("gateway.pack_costs_warm_skipped", error=str(exc)[:200])
+
     # Load the built-in integration credentials.
     #
     # Lifespan startup: there is no request, no session and no bound tenant.
@@ -372,6 +386,28 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.wa_event_sweep_skipped", error=str(exc))
 
+    # WS-WB WB-5b: the consumer of the WhatsApp hand-over (whatsapp_bots.md
+    # §14.3). Every 5 s it binds each org of WHATSAPP_BOTS_ORGS in turn. With
+    # the flag empty, a pass reads nothing.
+    try:
+        from gateway.routes.whatsapp.org_handover import (
+            start_consumer as start_wa_handover_consumer,
+        )
+        await start_wa_handover_consumer()
+    except Exception as exc:
+        _log.warning("gateway.wa_handover_consumer_skipped", error=str(exc))
+
+    # WS-WB WB-1d-1: the media fetch of the org numbers (whatsapp_bots.md
+    # §14.3). Every 30 s it binds each org of WHATSAPP_BOTS_ORGS in turn. With
+    # the flag empty, a pass reads nothing and calls no driver.
+    try:
+        from gateway.routes.whatsapp.org_media import (
+            start_fetch as start_wa_media_fetch,
+        )
+        await start_wa_media_fetch()
+    except Exception as exc:
+        _log.warning("gateway.wa_media_fetch_skipped", error=str(exc))
+
     # Workflow scheduling subsystem — the orphan-run reconcile sweep and the
     # cron schedule scanner. Both carry a default-ON launch-defang kill-switch
     # (WORKFLOW_SCHEDULER_ENABLED) INSIDE their own functions (WS-29); one flag
@@ -412,6 +448,30 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.console_bootstrap_skipped", error=str(exc))
 
+    # Task 5883: the window of each chat tier comes from the Router's live
+    # chain, not from the stale tier map of this box. One warm read with a
+    # short timeout, on a worker thread so the loop never waits on the
+    # network, then the daemon refresh thread (every 5 minutes, and every 30
+    # seconds until the first good read). Both do nothing with routing off.
+    # TWO try blocks on purpose: a warm that times out must not stop the
+    # thread, or the box would keep the old limits until the next restart.
+    # Fence: tests/unit/test_router_tier_limits.py.
+    try:
+        from acb_llm import model_limits as _model_limits
+
+        await _asyncio.wait_for(
+            _asyncio.to_thread(_model_limits.warm_router_tiers),
+            timeout=_model_limits.ROUTER_WARM_TIMEOUT_SECONDS + 2.0,
+        )
+    except Exception as exc:
+        _log.warning("gateway.router_tiers_warm_skipped", error=type(exc).__name__)
+    try:
+        from acb_llm.model_limits import start_router_tier_refresh
+
+        start_router_tier_refresh()
+    except Exception as exc:
+        _log.warning("gateway.router_tiers_skipped", error=type(exc).__name__)
+
     # Start the ingestion event-bus consumer — drains ingestion:{zoho,
     # gmail} through the same event-sink registry the receivers emit to
     # (FOUNDATION_BUILDOUT_CHECKLIST.md §BO-20, BO-20a; §BO-20.0 Option A: the
@@ -448,6 +508,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         _log.info("gateway.crm_mirror_sync", started=crm_mirror_started)
     except Exception as exc:
         _log.warning("gateway.crm_mirror_sync_skipped", error=str(exc))
+
+    # Start the Salesforce mirror loop (gateway/crm_sync/salesforce_scheduler.py;
+    # spec crm_connectors.md §7.5, WS-MIR MIR-1c). It READS Salesforce into the
+    # mirror and writes nothing back. It is its own loop, apart from the Zoho
+    # loop. It always starts, and each tick reads SALESFORCE_MIRROR_ORGS, so a
+    # reload applies. With the flag empty a tick makes no DB or HTTP call.
+    try:
+        from gateway.crm_sync.salesforce_scheduler import start_salesforce_mirror_sync
+        sf_mirror_started = await start_salesforce_mirror_sync()
+        _log.info("gateway.salesforce_mirror_sync", started=sf_mirror_started)
+    except Exception as exc:
+        _log.warning("gateway.salesforce_mirror_sync_skipped", error=str(exc))
 
     # Start the Knowledge sync loop (gateway/kb_sync/scheduler.py; spec
     # knowledge_curation.md §7.2 and §22, WS-61 KC-3). It READS the Drive
@@ -541,6 +613,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.email_send_later_loop_skipped", error=str(exc))
 
+    # Start the thank-you mail job of the web forms (routes/crm/form_mail_job.py;
+    # spec crm_conversational.md "S13c build notes" N1). It starts with no
+    # condition. Each tick checks CRM_FORMS_MAIL_ORGS first, so with the flag
+    # empty it reads nothing and sends nothing. Fence: test_crm_thank_you_send.py.
+    try:
+        from gateway.routes.crm.form_mail_job import start_form_mail_loop
+        _log.info("gateway.crm_form_mail_loop", started=await start_form_mail_loop())
+    except Exception as exc:
+        _log.warning("gateway.crm_form_mail_loop_skipped", error=str(exc))
+
     # Start the reminder loop (gateway/reminders/loop.py; spec
     # calendar_events_reminders.md §5.4, WS-66 RM-2). Every 60 s it fires the
     # reminders that are due, checks back, and reschedules. Dark by default:
@@ -592,6 +674,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.align_jobs_skipped", error=str(exc))
     try:
+        # The kind `crm.form_retry` registers at import (CRM-FORMS UX-1b,
+        # gateway/routes/crm/form_retry.py). Dark: the door queues a job only
+        # while JOB_QUEUE is on. Its own try, for the reason above.
+        from gateway.routes.crm import form_retry as _crm_form_retry  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.crm_form_retry_jobs_skipped", error=type(exc).__name__)
+    try:
         # The task vector kind and its prune hook register at import (WS-SF
         # SF-1, gateway/routes/projects/task_vectors.py). Dark: the enqueue and
         # the reconcile need TASK_VECTORS_ORGS. Its own try, for the reason above.
@@ -628,6 +717,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.graph_connection_jobs_skipped", error=type(exc).__name__)
     try:
+        # The profile of a connection (WS-SEM SEM-13e-3,
+        # gateway/connections/profile_job.py) registers its detached kind and
+        # its weekly seed hook at import. Dark: each start needs
+        # CONNECTION_MODEL_ORGS. Its own try, as above.
+        from gateway.connections import profile_job as _profile_job  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.profile_jobs_skipped", error=type(exc).__name__)
+    try:
         # The failure sync kind, its seed hook and its prune hook register at
         # import (WS-TOF TOF-2e, gateway/failures/sync.py). Dark: each needs
         # TOOL_FAILURE_TASKS and the three ids. Its own try, for the reason above.
@@ -641,6 +738,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         from gateway import provider_alerts as _provider_alerts  # noqa: F401
     except Exception as exc:
         _log.warning("gateway.provider_alert_jobs_skipped", error=type(exc).__name__)
+    try:
+        # The mail health kind and its seed hook register at import (DIG-2,
+        # gateway/mail_health.py, D254). Dark: the seed needs MAIL_HEALTH_ORGS
+        # or CRM_HEALTH_ORGS (DIG-6a).
+        # Its own try, for the reason above.
+        from gateway import mail_health as _mail_health  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.mail_health_jobs_skipped", error=type(exc).__name__)
     try:
         # The write-back kind of GitHub issues registers at import (WS-SF
         # SF-8a, gateway/github_writeback.py). Dark: no hook enqueues it yet
@@ -688,6 +793,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         _log.info("gateway.agent_run_sweep", started=agent_run_sweep_started)
     except Exception as exc:
         _log.warning("gateway.agent_run_sweep_skipped", error=str(exc))
+
+    # Start the sweep of expired datasets (gateway/datasets/sweep.py; spec
+    # datasets.md §5.4, WS-DATA DATA-2a). Every 15 minutes it deletes the
+    # expired and failed sets of each org. It reads no flag, so a set never
+    # outlives its life. With no set, a tick costs one indexed read an org.
+    try:
+        from gateway.datasets.sweep import start_dataset_sweep
+        _log.info("gateway.dataset_sweep", started=await start_dataset_sweep())
+    except Exception as exc:
+        _log.warning("gateway.dataset_sweep_skipped", error=type(exc).__name__)
 
     # Start the daily expiry of the package host (gateway/package_host/
     # expiry_loop.py; spec package_host.md section 6.2, WS-PKG PKG-10b). Each
@@ -771,6 +886,31 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         pass
 
+    # WS-WB WB-5b: stop the hand-over consumer BEFORE the drain of the org
+    # send writes below, so a write of a reply that the stop cancelled is in
+    # that drain. Bounded to `CONSUMER_STOP_S` (0.5 s), and the restart gap
+    # counts it (test_gateway_drain.py). A row that the stop cut stays
+    # `running`, and the stale rule ends it `reply_unsure`. It never sends again.
+    try:
+        from gateway.routes.whatsapp.org_handover import (
+            stop_consumer as stop_wa_handover_consumer,
+        )
+        await stop_wa_handover_consumer()
+    except Exception:
+        pass
+
+    # WS-WB WB-1d-1: stop the media fetch of the org numbers. Bounded to
+    # `FETCH_STOP_S` (0.2 s), and the restart gap counts it
+    # (test_gateway_drain.py). A row that the stop cut stays open, and the
+    # next start fetches it again.
+    try:
+        from gateway.routes.whatsapp.org_media import (
+            stop_fetch as stop_wa_media_fetch,
+        )
+        await stop_wa_media_fetch()
+    except Exception:
+        pass
+
     # Stop the CRM ⟷ Zoho sync loop. Unconditional, like every other
     # supervised loop here: a flag-gated loop that never started is still
     # stopped, so the shutdown path never has to know why it is absent.
@@ -784,6 +924,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.crm_sync.scheduler import stop_crm_mirror_sync
         await stop_crm_mirror_sync()
+    except Exception:
+        pass
+
+    # Stop the Salesforce mirror loop and wait for a run that it started.
+    try:
+        from gateway.crm_sync.salesforce_scheduler import stop_salesforce_mirror_sync
+        await stop_salesforce_mirror_sync()
     except Exception:
         pass
 
@@ -836,6 +983,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         pass
 
+    # Stop the thank-you mail job and wait for a tick in progress.
+    try:
+        from gateway.routes.crm.form_mail_job import stop_form_mail_loop
+        await stop_form_mail_loop()
+    except Exception:
+        pass
+
     # Stop the reminder loop and wait for a tick in progress.
     try:
         from gateway.reminders.loop import stop_reminder_loop
@@ -879,6 +1033,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         pass
 
+    # Stop the sweep of expired datasets and wait for a tick in progress.
+    try:
+        from gateway.datasets.sweep import stop_dataset_sweep
+        await stop_dataset_sweep()
+    except Exception:
+        pass
+
     # Stop the daily expiry of the package host and wait for a tick in progress.
     try:
         from gateway.package_host.expiry_loop import stop_package_expiry
@@ -907,6 +1068,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from acb_auth.console_resolve import stop_console_bootstrap
         await stop_console_bootstrap()
+    except Exception:
+        pass
+
+    # Stop the tier window refresh thread (task 5883). It is a daemon thread,
+    # so this only ends its wait sooner.
+    try:
+        from acb_llm.model_limits import stop_router_tier_refresh
+        stop_router_tier_refresh()
     except Exception:
         pass
 
@@ -943,6 +1112,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             stop_runs as stop_whatsapp_bot_runs,
         )
         await stop_whatsapp_bot_runs()
+    except Exception:
+        pass
+
+    # WS-WB WB-1c: wait for each org send write that outlived a cancel of its
+    # caller. Meta already has those messages. Bounded to 2 s with the grace
+    # for each cancel, and a write that does not end logs `record_failed`
+    # (whatsapp_bots.md §14.3 WB-1c). The restart gap counts the 2 s
+    # (test_gateway_drain.py).
+    try:
+        from gateway.routes.whatsapp.org_send import drain_pending_writes
+        await drain_pending_writes()
     except Exception:
         pass
 
@@ -1156,6 +1336,21 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # published workflows with an enabled webhook trigger. See
     # routes/workflows/hooks.py.
     "/workflows/hooks/{hook_token}",
+
+    # STU-O1 (task 1506, CRM-FORMS S1) — the one public door. The door token
+    # IS the credential: gateway.public_door looks up its SHA-256 through the
+    # SECURITY DEFINER `public_door_for_token` (migration 607), then binds
+    # the org of the row with tenant_session. Every failure is the same flat
+    # 404, and an org off PUBLIC_DOOR_ORGS gets it too. A 16 KiB body cap,
+    # the Origin check and the shared limiter run before any handler. It
+    # reads no cookie and sets none. routes/public_door.py.
+    "/f/{token}",
+    "/f/{token}/submit",
+    # CRM-FORMS S6 (task 4939) — GET and HEAD /f/embed.js, the static embed
+    # script of a web form (workbench/control_plane/public/embed/form.js). It
+    # reads no database, no flag and no cookie, and it binds no tenant. It is
+    # declared before /f/{token}. routes/public_door.py.
+    "/f/embed.js",
 })
 
 def docs_enabled(env: str) -> bool:
@@ -1171,12 +1366,17 @@ def docs_enabled(env: str) -> bool:
 
 _docs_enabled = docs_enabled(get_settings().acb_env)
 
+from gateway.routes.projects.run_gate import RUN_ALLOWED_ROUTES  # noqa: E402
+
 app = FastAPI(
     title="AI Company Brain — Gateway",
     version="0.0.1",
     description="Pull queries, push notifications, approvals. See project-docs/system_architecture.md §3.",
     lifespan=lifespan,
-    dependencies=[require_authenticated(public=PUBLIC_ROUTES)],
+    # H-444 gap 4: a dispatched run reaches only `RUN_ALLOWED_ROUTES`. The
+    # gate is this one dependency, so each route of the app passes it.
+    dependencies=[require_authenticated(
+        public=PUBLIC_ROUTES, run_allowed=RUN_ALLOWED_ROUTES)],
     docs_url="/docs" if _docs_enabled else None,
     redoc_url="/redoc" if _docs_enabled else None,
     openapi_url="/openapi.json" if _docs_enabled else None,
@@ -1721,9 +1921,30 @@ if _HAS_MAF:
             except Exception:
                 pass
 
+            # The thread of this run. The control plane always sends it.
+            _thread_id: str = (
+                input_data.get("thread_id") or input_data.get("threadId") or ""
+            )
+
+            # Task 5516 (WB-45): this route builds the agent itself, so the
+            # executor's tool gate never sees it. Mail can enter the run
+            # through a delegated agent, and a forward can sit in the thread.
+            # So no tool of this run writes a memory store or a note, with no
+            # condition. The generator below binds the hold, so a delegated
+            # run is refused too. No surface of the product calls this route.
+            from orchestrator._tool_injection import (
+                bind_store_write_hold,
+                withhold_store_writes,
+            )
+
+            withhold_store_writes(agent)
+
             protocol_runner = _AgentFrameworkAgent(agent=agent)
 
             async def event_generator():
+                # Task 5516: each run that this one starts copies the hold.
+                # It binds before the runner starts the agent.
+                bind_store_write_hold()
                 encoder = _EventEncoder()
                 # Expose the run's tier so delegated specialists inherit it. Set
                 # HERE (inside the streaming generator) so the tools' ContextVar
@@ -1757,9 +1978,7 @@ if _HAS_MAF:
             # Redis subscriber: client disconnects don't kill the run, and the
             # reconnect endpoint can replay missed events.  thread_id comes from
             # the AG-UI request body (the control plane always sends it).
-            _thread_id: str = (
-                input_data.get("thread_id") or input_data.get("threadId") or ""
-            )
+            # ``_thread_id`` is read above, before the agent's tools are set.
 
             # Authoritative persistence at run end (core_loop_unification
             # Phase 1/2): fold the run's Redis event log into the same row
@@ -1769,16 +1988,6 @@ if _HAS_MAF:
             _persist_cb = None
             if _thread_id and assistant_message_id:
                 from gateway.chat_fold import persist_final_assistant_message
-
-                # Snapshot the input conversation for run-boundary memory
-                # extraction (P1-9) — captured here so the callback below has it
-                # even if the HTTP request scope is gone by run end.
-                _mem_conv_in = [
-                    {"role": m.get("role", "user"),
-                     "content": m.get("content", "")}
-                    for m in (messages or []) if m.get("content")
-                ]
-                _mem_last_user = last_user_msg
 
                 async def _persist_cb() -> None:  # type: ignore[misc]
                     # WS-17 EM-G11f3 (W3): ONE answer of the mail predicate,
@@ -1792,7 +2001,7 @@ if _HAS_MAF:
                         )
                     except Exception:  # fail closed: the run holds mail
                         _holds_mail = True
-                    folded = await persist_final_assistant_message(
+                    await persist_final_assistant_message(
                         _thread_id, assistant_message_id,
                         user_id=user_id, agent_name="orchestrator",
                         run_id=assistant_message_id,  # run-unique per turn
@@ -1801,54 +2010,18 @@ if _HAS_MAF:
                         organization_id=_organization_id,
                         holds_mail=_holds_mail,
                     )
-                    # Memory extraction at the SAME run boundary (P1-9): fires on
-                    # finish/error/cancel/reconnect via run_detached's finally,
-                    # so a turn completed after a browser-gone still contributes
-                    # to Mem0 — and it now includes the FOLDED ANSWER (the old
-                    # background_tasks path saw only the input messages and never
-                    # the assistant turn). route.ts no longer extracts for this
-                    # orchestrator path. Best-effort. A run that holds mail
-                    # writes to neither store (section 12.3.13.9.1, item 3).
-                    if _holds_mail:
-                        _log.info(
-                            "copilot_chat.run_end_memory_extraction_skipped_mail",
-                            thread_id=_thread_id[:12],
-                        )
-                        return
-                    if not (user_id and _mem_conv_in):
-                        return
-                    try:
-                        from acb_memory import (
-                            add_episode,
-                            add_memories_background,
-                        )
-
-                        from gateway.chat_fold import (
-                            build_extraction_conversation,
-                        )
-                        # _mem_conv_in already includes the current user turn
-                        # (it's the full messages array), so pass message="".
-                        conv = build_extraction_conversation(
-                            _mem_conv_in, "", folded,
-                        )
-                        if not conv:
-                            return
-                        await add_memories_background(user_id, conv)
-                        if _mem_last_user:
-                            await add_episode(
-                                name=f"chat:{user_id[:20]}",
-                                content=_mem_last_user[:500],
-                                source_description="copilot_chat",
-                                # KG-9: the episode's group is its org.
-                                organization_id=_organization_id,
-                            )
-                    except ImportError:
-                        pass
-                    except Exception:
-                        _log.warning(
-                            "copilot_chat.run_end_memory_extraction_failed",
-                            thread_id=_thread_id[:12],
-                        )
+                    # Task 5519 (WB-45): the run end writes no Mem0 memory and
+                    # no Graphiti episode, with no condition. A delegated mail
+                    # agent marks its own session, not this thread, so the mail
+                    # check above can read clear while the answer quotes mail.
+                    # The store-write hold of 5516 covers the tools only. No
+                    # surface of the product calls this route. Fence:
+                    # tests/unit/test_forward_store_write_guard.py.
+                    _log.info(
+                        "copilot_chat.run_end_memory_skipped_store_hold",
+                        thread_id=(_thread_id or "")[:12],
+                        holds_mail=_holds_mail,
+                    )
 
             # ── Observability (E2): orchestrator lifecycle ───────────────────
             # The default chat runs the MAF agent directly (protocol_runner.run),
@@ -1907,7 +2080,11 @@ if _HAS_MAF:
                     get_detached_task,
                     run_detached,
                 )
-                from orchestrator.stream_relay import SupersedeRefused
+                from orchestrator.stream_relay import (
+                    RunHolderFault,
+                    RunOrgMissing,
+                    SupersedeRefused,
+                )
                 try:
                     # `actor` is not decoration: run_detached's reset DELETES the
                     # thread's event log, and without a recorded owner this
@@ -1927,6 +2104,35 @@ if _HAS_MAF:
                         organization_id=_organization_id,
                     ):
                         yield f"data: {_json.dumps(evt)}\n\n"
+                except RunOrgMissing:
+                    # Task 4348 slice 2b-1: the session has no org. The start
+                    # refused before any state changed, and the generator
+                    # never ran. A refusal, never the direct stream below.
+                    _log.warning("copilot_chat.run_org_missing")
+                    yield "data: " + _json.dumps({
+                        "type": "RUN_ERROR",
+                        "code": "run_org_missing",
+                        "message": (
+                            "This session has no organization, so the "
+                            "assistant cannot run here."
+                        ),
+                    }) + "\n\n"
+                    return
+                except RunHolderFault:
+                    # Task 4348 slice 2b-2a (review F3): the run holder could
+                    # not be read or written. A refusal that blames nobody,
+                    # never the direct stream below. Before SupersedeRefused,
+                    # its parent class.
+                    _log.warning("copilot_chat.run_state_unavailable")
+                    yield "data: " + _json.dumps({
+                        "type": "RUN_ERROR",
+                        "code": "run_state_unavailable",
+                        "message": (
+                            "The run state cannot be read now. Try again in "
+                            "a moment."
+                        ),
+                    }) + "\n\n"
+                    return
                 except SupersedeRefused:
                     _log.warning("copilot_chat.supersede_refused")
                     yield "data: " + _json.dumps({
@@ -2003,6 +2209,18 @@ except Exception:  # pragma: no cover
     pass
 
 try:
+    # WS-LNK LNK-2 — the approve form of a local connector
+    # (integrations_console.md §3.8.4). Dark: while LINK_CONNECTOR_ORGS does
+    # not hold the org, each route answers 404. Behind the member session, so
+    # it is NOT in PUBLIC_ROUTES. The two public routes of the pairing live
+    # on the agent edge.
+    from gateway.routes.integrations_connectors import router as _connectors_router
+
+    app.include_router(_connectors_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
     # WS-54 IN-8a — MCP OAuth for an org connection. Dark: with
     # MCP_OAUTH_ENABLED off, each of its routes answers 404.
     from gateway.routes.integrations_mcp_oauth import router as _mcp_oauth_router
@@ -2019,6 +2237,16 @@ try:
     from gateway.routes.integrations_api_connect import router as _api_connect_router
 
     app.include_router(_api_connect_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # MIR-1b — the three routes of the Salesforce mirror. Dark: while
+    # API_CONNECTIONS_ORGS and SALESFORCE_MIRROR_ORGS do not both hold the
+    # org, each route answers 404.
+    from gateway.routes.integrations_salesforce_mirror import router as _sf_mirror_router
+
+    app.include_router(_sf_mirror_router)
 except Exception:  # pragma: no cover
     pass
 
@@ -2062,6 +2290,16 @@ try:
     from gateway.routes.releases import router as _releases_router
 
     app.include_router(_releases_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # STU-O1 (task 1506) — GET /f/{token} and POST /f/{token}/submit, in
+    # PUBLIC_ROUTES above, and GET /f/embed.js (CRM-FORMS S6). The door token authenticates each request, and
+    # PUBLIC_DOOR_ORGS keeps the door dark: an org off the list gets 404.
+    from gateway.routes.public_door import router as _public_door_router
+
+    app.include_router(_public_door_router)
 except Exception:  # pragma: no cover
     pass
 
@@ -2641,8 +2879,11 @@ except Exception:  # pragma: no cover
 # Dark: 404 while `PLAYBOOK_ORGS` does not hold the caller's org. A plain
 # import, so a real import error stops the start and does not hide.
 from gateway.routes.agent_kit import router as _agent_kit_router  # noqa: E402
+from gateway.routes.agent_kit import studio_router as _studio_kit_router  # noqa: E402
 
 app.include_router(_agent_kit_router)
+# ONE-6: the outside kit of a Studio app, behind the gate of Studio.
+app.include_router(_studio_kit_router)
 
 # SBX-3a (agent_sandbox.md §12.5 decision 4): the one write route of the
 # sandbox door, `POST /sandbox/v1/batch`. Only a sandbox call reaches it, and
@@ -2917,7 +3158,7 @@ class EmbeddingRequest(BaseModel):
         return value
 
 
-def _embedding_attribution(user: UserContext) -> dict[str, Any]:
+def _embedding_attribution(user: UserContext, build_id: str | None = None) -> dict[str, Any]:
     """Who the call is for: the SESSION's member, and whether it proved it.
 
     🔴 **The member is ``user.email``, never a body field or a header** (R11).
@@ -2935,18 +3176,24 @@ def _embedding_attribution(user: UserContext) -> dict[str, Any]:
     proven = bool(member) and found.get("member") == member and bool(
         found.get("member_proven")
     )
-    return {
+    out: dict[str, Any] = {
         "member": member,
         "member_proven": proven,
         "agent": found.get("agent"),
         "module_slug": found.get("module_slug"),
         "run_id": found.get("run_id"),
     }
+    # STU-J3b-2b: ``X-CC-Build`` EXACTLY as sent (as v1_compat `_build_id`
+    # does). The Console parses it. Added only with a value.
+    if build_id:
+        out["build_id"] = build_id
+    return out
 
 
 @app.post("/v1/embeddings", tags=["openai"], response_model=None)
 async def embeddings(
     req: EmbeddingRequest,
+    request: Request,
     user: UserContext = Depends(get_current_user),
 ) -> Any:
     """OpenAI-compatible embeddings, served by OUR Router (task 3553, 2449 S2).
@@ -2972,7 +3219,10 @@ async def embeddings(
     texts = [req.input] if isinstance(req.input, str) else list(req.input)
     started = time.monotonic()
     try:
-        status, body = await relay(texts, **_embedding_attribution(user))
+        status, body = await relay(
+            texts,
+            **_embedding_attribution(user, request.headers.get("x-cc-build")),
+        )
     except EmbedUnavailable as exc:
         _log.error(
             "gateway.embeddings_router_unavailable",

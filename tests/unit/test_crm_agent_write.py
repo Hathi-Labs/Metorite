@@ -62,10 +62,17 @@ from tests.unit._crm_agent_fakes import (
     load_agent_module,
     writes,
 )
+from tests.unit._crm_form_fakes import FORM_ID as _FORM_ID
+from tests.unit._crm_form_fakes import NOT_MINE as NOT_FORM
+from tests.unit._crm_form_fakes import form_answer
 from tests.unit._crm_record_fakes import NOT_MINE as NOT_RECORD
 from tests.unit._crm_record_fakes import record_answer
 from tests.unit._crm_rules_views_fakes import NOT_MINE, rules_views_answer, said
+from tests.unit._crm_setup_admin_fakes import NOT_MINE as NOT_SETUP_ADMIN
+from tests.unit._crm_setup_admin_fakes import setup_answer
 from tests.unit._crm_studio_fakes import NOT_STUDIO, studio_answer
+from tests.unit._crm_sync_fakes import NOT_MINE as NOT_SYNC
+from tests.unit._crm_sync_fakes import sync_answer
 
 #: WS-24c slice 2: an empty internal token sends no ``Authorization`` header.
 #: These tests set one, and check the exact bearer.
@@ -194,6 +201,18 @@ def _setup(call: dict) -> Any:
     record = record_answer(call)
     if record is not NOT_RECORD:
         return record
+    # P-3h (task 3958): the Zoho connection and the mirror sync.
+    synced = sync_answer(call)
+    if synced is not NOT_SYNC:
+        return synced
+    # P-3i (task 3959): the cutover, the settings and the record names.
+    admin = setup_answer(call)
+    if admin is not NOT_SETUP_ADMIN:
+        return admin
+    # CRM-M10 S10b (task 5352): the mode with forms on, and the form routes.
+    form = form_answer(call)
+    if form is not NOT_FORM:
+        return form
     if path.startswith(("/crm/statuses/", "/crm/lost-reasons")) and method in ("POST", "PATCH"):
         # CRM-M2e (task 3951): the set-up writes answer the row they wrote.
         made = path.rsplit("/", 1)[-1] if method == "PATCH" else str(uuid4())
@@ -539,6 +558,44 @@ _CARD_MUST_NAME["crm_add_deal_contact"] = "«Asha Iyer»"           # the contac
 _CARD_MUST_NAME["crm_remove_deal_contact"] = "«Ravi K»"           # the contact who goes
 
 
+# P-3h (task 3958): Sync now and the hold of one module. Each reads the health first.
+_WRITE_TOOLS += ["crm_sync_now", "crm_set_module_sync"]
+_CALLS["crm_sync_now"] = lambda: _M.crm_sync_now()
+_CALLS["crm_set_module_sync"] = lambda: _M.crm_set_module_sync("Invoices", True)
+_CARD_MUST_NAME["crm_sync_now"] = "1200 of 5000 used in the last 24 hours"  # the credits
+_CARD_MUST_NAME["crm_set_module_sync"] = "the module «Invoices»"   # the module that changes
+
+
+# P-3i (task 3959): the rename of a record type. It reads the settings first.
+_WRITE_TOOLS += ["crm_rename_records"]
+_CALLS["crm_rename_records"] = lambda: said(
+    "rename deals to Projects", lambda: _M.crm_rename_records("deals", "Projects"))
+_CARD_MUST_NAME["crm_rename_records"] = "«Projects»"               # the new name
+
+
+# CRM-M10 S10b (task 5352): the seven writes of the web forms. Each reads the
+# mode and the form first.
+_FORM_WRITES = ["crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
+                "crm_close_form", "crm_new_form_link", "crm_delete_form"]
+_WRITE_TOOLS += _FORM_WRITES
+_CALLS["crm_create_form"] = lambda: _M.crm_create_form("Webinar sign-up", [
+    {"key": "email", "label": "Work email", "type": "email", "required": True,
+     "maps_to": {"target_id": "lead", "field_key": "email"}}])
+_CALLS["crm_update_form"] = lambda: _M.crm_update_form(_FORM_ID, {"name": "Demo requests"})
+_CALLS["crm_pause_form"] = lambda: _M.crm_pause_form(_FORM_ID)
+_CALLS["crm_publish_form"] = lambda: _M.crm_publish_form("Demo request")
+_CALLS["crm_close_form"] = lambda: _M.crm_close_form(_FORM_ID)
+_CALLS["crm_new_form_link"] = lambda: _M.crm_new_form_link(_FORM_ID)
+_CALLS["crm_delete_form"] = lambda: _M.crm_delete_form(_FORM_ID)
+_CARD_MUST_NAME["crm_create_form"] = "«Work email»"                  # each field, whole
+_CARD_MUST_NAME["crm_update_form"] = "«Demo request» → «Demo requests»"
+_CARD_MUST_NAME["crm_pause_form"] = "«Demo request»"                 # the form that pauses
+_CARD_MUST_NAME["crm_publish_form"] = "The public link takes posts from now on."
+_CARD_MUST_NAME["crm_close_form"] = "It cannot open again."
+_CARD_MUST_NAME["crm_new_form_link"] = "Each pasted code and each printed QR stops at once."
+_CARD_MUST_NAME["crm_delete_form"] = "The submissions stay."
+
+
 def test_the_call_table_covers_every_write_tool() -> None:
     annotations = pytest.importorskip("acb_skills.tool_annotations")
     declared = {
@@ -680,7 +737,9 @@ def test_the_confirmation_is_asked_for_before_the_write_is_issued(tool: str) -> 
     """
     fn = _tool_def(tool)
     confirmations = _call_lines(fn, {"request_confirmation"})
-    mutations = _call_lines(fn, {"_post", "_patch", "_delete", "_put"})
+    # CRM-M10 S10b (task 5352): crm_delete_form sends its DELETE through
+    # ``_request`` itself, because the route answers 204 with no body.
+    mutations = _call_lines(fn, {"_post", "_patch", "_delete", "_put", "_request"})
     assert confirmations, f"{tool} never asks for confirmation"
     assert mutations, f"{tool} issues no write at all — is it still a write tool?"
     assert min(confirmations) < min(mutations), (
@@ -1577,7 +1636,7 @@ async def test_a_declined_record_edit_sends_nothing(monkeypatch) -> None:
     ("leads", _LEAD_ID, "Ravi Menon", {"phone": "99"}),
     ("contacts", _CONTACT_ID, "Ravi", {"title": "CTO"}),
     ("companies", _ORG_ID, "Acme AMC", {"industry": "Pumps"}),
-])
+], ids=["leads", "contacts", "companies"])
 async def test_a_record_edit_reaches_leads_contacts_and_companies(
     entity: str, record: str, title: str, fields: dict, monkeypatch,
 ) -> None:

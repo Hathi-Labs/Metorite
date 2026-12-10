@@ -24,8 +24,9 @@
 import Icon from "@/components/Icon";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AppTopBar } from "@/components/AppTopBar";
+import { AppTopBar, railLabel } from "@/components/AppTopBar";
 import { useMobileDrawer } from "@/components/AppShell";
+import { AppHomeCanvas, HOME_NAV_LABEL, dashboardName, useAppHome } from "@/components/appHome/appHomeView";
 import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
 import { SkeletonRows } from "@/components/ui/Skeleton";
@@ -34,10 +35,17 @@ import { CARD_PAGE_ATTR } from "@/components/CardPanel";
 import SidePanelMotion from "@/components/ui/SidePanelMotion";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { useAccess } from "@/components/AccessProvider";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { ShellJob } from "@/lib/shell/doJob";
 import { focusPageFilter } from "@/lib/shell/pageFilter";
 import { NEW_DEAL_MIRROR, NEW_LEAD_MIRROR, refusalOf } from "./lib/access";
+import { useUndoScope } from "@/components/UndoProvider";
+import { claimCrmScope, crmUndoScope, leaveCrm, undoFailureWords } from "./lib/undoScope";
 import { CrmModeContext } from "./lib/modeContext";
+import FormsSection from "./components/forms/FormsSection";
+import { showFormsRow, useFormsGate } from "./lib/forms/formsFlag";
+import { formsDirty, setFormsDirty } from "./lib/forms/leaveGuard";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import {
   CRM_JOB_IDS,
   afterDialogsClose,
@@ -52,6 +60,7 @@ import { railClass, useRailFold } from "@/lib/railFold";
 import { AccessSection } from "./components/AccessPanel";
 import SetupHubSection from "./components/SetupHub";
 import CrmBoundary from "./components/CrmBoundary";
+import CrmHome from "./components/CrmHome";
 import ConvertModal from "./components/ConvertModal";
 import CrmRail, { type RailSettings } from "./components/CrmRail";
 import CrmViewBar from "./components/CrmViewBar";
@@ -77,6 +86,8 @@ import BusinessRulesCard, { useRules } from "./components/BusinessRules";
 import { openCount, railCount } from "./lib/questions";
 import { suggestionFor } from "./lib/suggestions";
 import * as api from "./lib/api";
+import { ConnectResultCardView } from "../integrations/components/ApiConnect";
+import type { ResultCard } from "../integrations/lib/apiConnect";
 import { CrmError } from "./lib/api";
 import {
   ADMIN_CAPABILITY,
@@ -86,6 +97,7 @@ import {
   NEW_DISABLED_REASON,
   modeLine,
   returnNotice,
+  zohoResultCard,
   startFailureMessage,
   syncFailureMessage,
   type ConnectionInfo,
@@ -100,7 +112,10 @@ import {
   type DealMove,
   type RequireableField,
 } from "./lib/board";
-import { readShowEmpty, showEmptyStages, visibleLanes, writeShowEmpty } from "./lib/emptyStages";
+import { railOpenFor, readBoardRail, writeBoardRail } from "./lib/boardRail";
+import { readShowEmpty, showEmptyStages, writeShowEmpty } from "./lib/emptyStages";
+import { shownLanes } from "./lib/boardShape";
+import { useBoardShape } from "./lib/useBoardShape";
 import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
 import { chipsFor } from "./lib/filters";
@@ -115,6 +130,7 @@ import {
 } from "./lib/savedViews";
 import { useAllSavedViews } from "./lib/useSavedViews";
 import { useViewActions } from "./lib/useViewActions";
+import { useCrmViewCounts } from "./lib/useCrmViewCounts";
 import {
   orderedPipelines,
   placesOf,
@@ -127,12 +143,15 @@ import { plusLabel } from "./lib/reports";
 import { useCompactMoney } from "./lib/useCompactMoney";
 import { setRefusalSink, useCrmStore } from "./lib/store";
 import { invalidate } from "@/lib/dataCache";
+import { dropCounts } from "@/lib/savedViews/counts";
 import { useLiveRefresh } from "@/lib/liveRefresh";
 import type { EntitySlug, Lead, Status } from "./lib/types";
 import {
   applySort,
   closeRecord,
   hasBoard,
+  hasLinked,
+  listOnly,
   isBoardView,
   isEntity,
   openRecord,
@@ -193,12 +212,20 @@ type MirrorContext = {
   onConnect: () => void;
   onSyncNow: () => void;
   onDisconnect: () => Promise<void>;
+  /** IN-9d: the result card of a good Zoho return. Null with the flag off. */
+  connectCard: ResultCard | null;
+  onDismissConnectCard: () => void;
 };
 
 function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const toast = useToast();
   const compact = useCompactMoney();
   const searchParams = useSearchParams();
+  // AH-6 (`navigation_shell.md` §4.6.9b): `/crm/home` draws THIS page, with
+  // the CRM dashboard in the canvas, so the dashboard keeps the app bar, the
+  // rail and the phone drawer of every other CRM view.
+  const homeView = useAppHome("/crm");
+  const showHome = homeView.onHome;
   const view = useMemo(
     () => parseView(searchParams.toString()),
     [searchParams]
@@ -232,6 +259,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const { pipelines, loading: pipelinesLoading } = usePipelines(true);
   // CRM-M3a: "New pipeline" for an admin of a Native CRM on the flag.
   const pipelineCreate = usePipelineCreate(ctx.isAdmin && ctx.mode === "native");
+  // CRM-FORMS-UI (task 4934): the Forms tab. Native and `CRM_FORMS_ORGS` on.
+  const { gate: formsGate, flagOn: formsFlag } = useFormsGate(ctx.mode);
+  const formsRow = showFormsRow(ctx.mode, formsFlag);
+  const [formsReload, setFormsReload] = useState(0);
+  // The rail row that a member clicked while the editor held edits (asks through ConfirmDialog).
+  const [leaveTab, setLeaveTab] = useState<CrmView["tab"] | null>(null);
   // CRM-M4a: the lead pipelines of a Native CRM, for the Lead statuses card
   // of CRM settings. No other tab reads them yet.
   const { pipelines: leadPipelines } = useLeadPipelines(
@@ -274,8 +307,13 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   /** The definitions failed: the custom filters cannot be checked, so nothing is fetched. */
   const unchecked = !defsLoading && pruned.unchecked;
   const boardOn = isBoardView(view);
+  /** CRM-UI-4: the list holds the records of one company or contact only. */
+  const linked = hasLinked(view);
+  /** CRM-UI-4 and AH-5: a list that no board draws, over every pipeline. */
+  const onlyList = listOnly(view);
   // Stable keys for the filters that are objects: the load effect watches them.
   const rangesKey = JSON.stringify(loadView.ranges);
+  const closedKey = JSON.stringify(loadView.closed ?? {});
   const customKey = JSON.stringify(loadView.custom);
   // Saved views (CRM-Q8, CRM-U8): chips in row 1 of each list. A link that
   // carries only `?view=<id>` needs the views of all four lists to find its tab.
@@ -367,7 +405,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       )
     : null;
   const plan = landingPlan({
-    decided: landed,
+    // AH-6: the dashboard is the landing of `/crm/home`, and a member who
+    // leaves it chose a view.
+    decided: landed || showHome,
     search,
     mirror: ctx.mode === "mirror",
     known: landingKnown,
@@ -376,7 +416,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   });
   // State that follows the address: settled during the render, so no
   // effect sets state (the React rule for derived state).
-  if (plan.decide) setLanded(true);
+  // AH-6: only a dashboard with the gate on decides the landing. With the
+  // gate off, the address becomes `/crm` and the bare landing runs.
+  if (plan.decide || (homeView.homeOn && !landed)) setLanded(true);
   const landingPending = plan.pending;
   useEffect(() => {
     if (plan.redirect) replaceView(plan.redirect);
@@ -391,6 +433,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   useEffect(() => {
     // CRM-Q17b item 3: a bare `/crm` waits for its first screen.
     if (landingPending) return;
+    // AH-6: the dashboard reads its own read. The view loads when the member leaves it.
+    if (showHome) return;
     // Deals waits for the pipeline list, so the board loads once and not twice.
     if (view.tab === "deals" && pipelinesLoading) return;
     if (waitingForDefs || unchecked) return;
@@ -420,12 +464,17 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     view.sort,
     view.dir,
     view.source,
+    view.linked?.company_id,
+    view.linked?.contact_id,
+    view.state,
+    closedKey,
     rangesKey,
     customKey,
     waitingForDefs,
     unchecked,
     cardSort,
     landingPending,
+    showHome,
   ]);
 
   useEffect(() => {
@@ -476,6 +525,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
 
   /** What the Refresh button re-reads — one branch per kind of tab. */
   function reload(): void {
+    // CRM-UI-3: a Refresh reads each count again, a failed one too.
+    dropCounts(api.VIEW_COUNT_PREFIX);
     if (boardOn) {
       if (view.tab === "leads") void store.loadLeadBoard(loadView);
       else void store.loadBoard(loadView);
@@ -485,6 +536,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     else if (view.tab === "settings") void store.loadVocabulary();
     else if (view.tab === "reports") void store.loadReports(loadView);
     else if (view.tab === "module") setModuleReload((n) => n + 1);
+    else if (view.tab === "forms") setFormsReload((n) => n + 1);
     else if (listEntity) void store.loadList(listEntity, loadView);
   }
   // Task #124: the assistant wrote a lead, a deal or an activity. Drop the
@@ -530,11 +582,28 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     else setColumnsTick((n) => n + 1);
   };
   const [choosingColumns, setChoosingColumns] = useState(false);
+  // CRM-UI-3: the count of each view chip of the list on screen.
+  const viewCounts = useCrmViewCounts({
+    scope: landingPending ? null : viewScope,
+    memberScope,
+    views: viewActions.views,
+    activeId: activeSaved?.id ?? null,
+    view,
+    me: access.email,
+    ctx: {
+      mirror: ctx.mode === "mirror",
+      defs: filterDefs,
+      defsLoading,
+      pipelines,
+      pipelinesLoading,
+      remembered,
+    },
+  });
 
   /** The rail rows of the generic modules (CRM-Q6b), and where a lookup opens. */
   const railModules = {
     modules,
-    active: view.tab === "module" ? (view.module ?? null) : null,
+    active: !showHome && view.tab === "module" ? (view.module ?? null) : null,
     onSelect: (module: string) => {
       go(selectModule(view, module));
       if (isMobile) closeDrawer();
@@ -562,7 +631,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     ? chipsFor(listEntity, statusesFor(listEntity), view, ctx.mode, places)
     : [];
   /** CRM-Q20-2: the suggestion of the core list on screen, list or board. */
-  const slotSuggestion = isEntity(view.tab) ? suggestionFor(suggestionList, view.tab) : null;
+  // A filtered list (CRM-UI-4) shows its rows, never the suggestion.
+  const slotSuggestion =
+    isEntity(view.tab) && !linked ? suggestionFor(suggestionList, view.tab) : null;
 
   const totals = boardTotals(store.lanes);
   const leadCount = store.leadLanes.reduce((n, lane) => n + lane.count, 0);
@@ -592,11 +663,47 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     ctx.mode,
     pickedEmpty && pickedEmpty.scope === memberScope ? pickedEmpty.show : savedEmpty
   );
+  // CRM-X8b: card fields, folded lanes and the won and lost lane.
+  const boardShape = useBoardShape(memberScope, view.tab === "leads" ? "leads" : "deals");
   // The one column order, for this mode (lib/board.ts `orderLanes`, D137).
   // The places come from the pipeline on screen, or from the default one when
   // the board sends no `pipeline_id`. CRM settings orders its list the same way.
-  const dealLanes = visibleLanes(orderLanes(store.lanes, ctx.mode, places), showEmpty);
-  const dealBoard = boardOn && view.tab === "deals";
+  const dealLanes = shownLanes(
+    orderLanes(store.lanes, ctx.mode, places),
+    showEmpty,
+    // A merged board where a card moves keeps each won and lost stage, to drop on.
+    boardShape.shape.mergeClosed && ctx.mode !== "mirror",
+  );
+  // AH-6: the dashboard is no board, so its rail follows `rail`, as on a list.
+  const dealBoard = !showHome && boardOn && view.tab === "deals";
+  // CRM-UX-3: on the Deals board the rail starts folded at every width, and
+  // the member's call is kept per member. Off the board `rail` rules as before.
+  const savedBoardRail = useMemo(() => readBoardRail(memberScope), [memberScope]);
+  const [pickedBoardRail, setPickedBoardRail] = useState<{
+    scope: string | null;
+    open: boolean;
+  } | null>(null);
+  const boardRailChoice =
+    pickedBoardRail && pickedBoardRail.scope === memberScope
+      ? pickedBoardRail.open
+      : savedBoardRail;
+  const railOpen = railOpenFor(dealBoard, boardRailChoice, rail.open);
+  const toggleRail = () => {
+    if (!dealBoard) return rail.toggle();
+    const next = !railOpen;
+    writeBoardRail(memberScope, next);
+    setPickedBoardRail({ scope: memberScope, open: next });
+  };
+  // A rail row can lead to the Deals board, where the rail folds under it.
+  // The focus then goes to the toggle that opens the rail again.
+  const focusInRail = useRef(false);
+  useEffect(() => {
+    if (railOpen || !focusInRail.current) return;
+    focusInRail.current = false;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const label = railLabel({ open: false, noun: "the views" });
+    document.querySelector<HTMLElement>(`[aria-label="${label}"]`)?.focus();
+  }, [railOpen]);
   const mayCreate = canCreate(ctx.mode);
 
   /** A board drop, or the status pill in the sheet. Same request either way. */
@@ -711,6 +818,22 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate],
   );
   const settingsSection = shownSection(view.section, sectionCtx);
+  // CRM-U17b-2a and U17b-3: the ONE undo scope of the CRM. It follows the tab
+  // and the section that the page DRAWS, so an entry clears when its card leaves
+  // the screen (`lib/undoScope.ts`).
+  const undoScope = crmUndoScope(view.tab, settingsSection);
+  const undoApi = useUndoScope(undoScope);
+  // CRM-U17b-3: the claim, for a write that lands late, and the clear when the
+  // CRM unmounts. `setScope` never changes, so the cleanup runs on unmount only.
+  useEffect(() => claimCrmScope(undoScope), [undoScope]);
+  const { setScope } = undoApi;
+  useEffect(() => () => leaveCrm(setScope), [setScope]);
+  // A Ctrl+Z whose undo failed has no mark to show it, so a toast does.
+  const undoFailed = undoFailureWords(undoApi.error);
+  useEffect(() => {
+    if (undoFailed) toast.show({ key: "crm-undo-failed", variant: "error", title: undoFailed });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `toast` is a new object each render
+  }, [undoFailed]);
   // The default section reads the open count, so a bare settings URL waits
   // for the read of the questions too.
   const sectionTrusted =
@@ -739,6 +862,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           ? `Settings · ${sectionLabel(settingsSection)}`
           : view.tab === "reports"
             ? "Forecast, funnel, win rate and who is carrying what"
+            : view.tab === "forms"
+            ? "Lead capture forms for your website"
             : view.tab === "module"
               ? moduleLabel(modules, view.module)
               : // A list view names itself. With the rail folded, the four
@@ -758,39 +883,62 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
 
   /** A rail row, from the desktop column or the phone's drawer. */
   function chooseView(tab: CrmView["tab"]): void {
+    // CRM-FORMS-UI: an editor with edits that are not saved asks first.
+    if (view.tab === "forms" && tab !== view.tab && formsDirty()) return void setLeaveTab(tab);
     // A click on the view on screen adds no history entry (CRM-C1 review).
+    // AH-6: on the dashboard, each row leaves it, also for the view the
+    // address holds.
     const next = selectTab(view, tab);
-    if (next !== view) go(next);
+    if (next !== view || showHome) go(next);
     if (isMobile) closeDrawer();
   }
 
   /** A settings section, from a child row of the rail (CRM-C1). */
   function chooseSection(section: SettingsSectionId): void {
     const next = selectSection(view, section);
-    if (next !== view) go(next);
+    if (next !== view || showHome) go(next);
     if (isMobile) closeDrawer();
   }
   /** The child rows of the settings row: the sections this caller can open. */
   const railSettings: RailSettings = {
     sections: visibleSections(sectionCtx),
-    active: view.tab === "settings" ? settingsSection : null,
+    active: !showHome && view.tab === "settings" ? settingsSection : null,
     onSelect: chooseSection,
     // CRM-Q32-3: the open count of an admin, on two rows. It hides at 0.
     questions: questions.gate === "on" ? railCount(questionsOpen) : null,
   };
+
+  /**
+   * AH-6: the Dashboard entry, first in the rail, while the Home is on. The
+   * address changes through `pushView`, as each view of the rail does, and
+   * this page shows the dashboard for that address.
+   */
+  const homeHref = homeView.href;
+  const homeEntry =
+    homeView.navEntry && homeHref
+      ? {
+          selected: showHome,
+          onOpen: () => {
+            if (!showHome) pushView(homeHref);
+            if (isMobile) closeDrawer();
+          },
+        }
+      : null;
 
   /** The whole rail, in the shell's drawer. The title and "More" both open it. */
   function openViews(): void {
     openDrawer(
       <nav aria-label="CRM views" className="p-2">
         <CrmRail
-          tab={view.tab}
+          tab={showHome ? null : view.tab}
           onSelect={chooseView}
           modules={railModules}
           settings={railSettings}
           labels={labels}
           overlays={overlays}
           states={coreStates}
+          forms={formsRow}
+          home={homeEntry}
         />
       </nav>
     );
@@ -803,13 +951,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     if (!isMobile) return;
     const detail = phoneNav(
       railEntries(modules, labels, overlays, coreStates),
-      { tab: view.tab, module: view.module },
+      // AH-6: the dashboard is no tab of the bar. "More" holds it, in the drawer.
+      { tab: showHome ? "home" : view.tab, module: view.module },
       navBadge,
       modules,
       coreStates
     );
     window.dispatchEvent(new CustomEvent("cc-crm-nav", { detail }));
-  }, [isMobile, modules, labels, overlays, coreStates, view.tab, view.module, navBadge]);
+  }, [isMobile, modules, labels, overlays, coreStates, view.tab, view.module, navBadge, showHome]);
   useEffect(
     () => () => {
       window.dispatchEvent(new CustomEvent("cc-crm-nav", { detail: null }));
@@ -839,7 +988,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // In Mirror mode a record is made in Zoho. The verb stays, greyed out, and
   // says why (spec §3.3, CRM-U15).
   const actions =
-    view.tab !== "settings" && view.tab !== "reports" && view.tab !== "module" ? (
+    !showHome &&
+    view.tab !== "settings" && view.tab !== "reports" && view.tab !== "module" && view.tab !== "forms" ? (
       <Button
         variant="secondary"
         size="sm"
@@ -890,6 +1040,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     <div
       {...{ [CARD_PAGE_ATTR]: "" }}
       className="flex h-full w-full flex-col overflow-hidden bg-background"
+      {...(DESIGN_REFRESH ? { "data-design-refresh": "crm" } : {})}
     >
       {/* ═══ The app's title bar (AGENTS.md rule 11, CRM-U1) ═══
           The rail toggle, the name and the scope, the New verb, then the
@@ -897,7 +1048,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           bar by itself. There the title names the view on screen, and a tap
           opens the views in the shell's drawer, as the Email inbox does. */}
       <AppTopBar
-        rail={{ open: rail.open, onToggle: rail.toggle, noun: "the views" }}
+        rail={{ open: railOpen, onToggle: toggleRail, noun: "the views" }}
         title={
           isMobile ? (
             <button
@@ -906,7 +1057,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               className="inline-flex max-w-full items-center gap-1 align-middle tech-transition hover:opacity-80"
             >
               <span className="truncate">
-                {view.tab === "module" ? moduleLabel(modules, view.module) : viewLabel(view.tab, labels)}
+                {showHome
+                  ? dashboardName("CRM")
+                  : view.tab === "module"
+                    ? moduleLabel(modules, view.module)
+                    : viewLabel(view.tab, labels)}
               </span>
               <Icon name="ChevronDown" size={14} className="shrink-0 text-muted-foreground" />
             </button>
@@ -914,33 +1069,53 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             "CRM"
           )
         }
-        subtitle={subtitle}
+        subtitle={showHome ? (isMobile ? undefined : HOME_NAV_LABEL) : subtitle}
         actions={actions}
-        tools={tools}
+        tools={showHome ? undefined : tools}
       />
 
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 flex-1 overflow-hidden" {...(DESIGN_REFRESH ? { "data-rf-crm-body": "" } : {})}>
         {/* The rail of views. It folds below `lg` and the toggle in the bar
             opens it (`useRailFold`, the My Tasks rule). A phone has no
             column: the views live in the drawer the title opens. */}
-        {!isMobile && rail.open ? (
+        {!isMobile && railOpen ? (
           <nav
             aria-label="CRM views"
+            onFocus={() => {
+              focusInRail.current = true;
+            }}
+            onBlur={(e) => {
+              // A rail that folds gives no next target, so the mark stays.
+              if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) {
+                focusInRail.current = false;
+              }
+            }}
             className={`w-56 shrink-0 overflow-y-auto border-r border-border bg-card p-2 ${railClass(rail.settled)}`}
+            {...(DESIGN_REFRESH ? { "data-rf-crm-rail": "" } : {})}
           >
             <CrmRail
-              tab={view.tab}
+              tab={showHome ? null : view.tab}
               onSelect={chooseView}
               modules={railModules}
               settings={railSettings}
               labels={labels}
               overlays={overlays}
               states={coreStates}
+              forms={formsRow}
+              home={homeEntry}
             />
           </nav>
         ) : null}
 
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {ctx.connectCard ? (
+            // IN-9d: not a modal. A CRM row has a built-in app, so no next step.
+            <ConnectResultCardView
+              card={ctx.connectCard}
+              onNext={() => undefined}
+              onDismiss={ctx.onDismissConnectCard}
+            />
+          ) : null}
           {ctx.mode === "mirror" && <MirrorNote />}
           {ctx.mode === "mirror" && mirrorStalled(ctx.connection) && (
             // CRM-X0: the banner leads to the setup hub, which offers the fix.
@@ -955,16 +1130,21 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           )}
           {/* The two-row toolbar (CRM-U8). Row 1: which view. Row 2: what is
               filtered. It serves every list and board, and the module lists. */}
-          {filterEntity && !landingPending && (
+          {filterEntity && !landingPending && !showHome && (
             <>
               <CrmViewBar
                 allLabel={`All ${viewLabel(filterEntity, labels).toLowerCase()}`}
                 actions={viewActions}
                 isAdmin={ctx.isAdmin}
                 me={access.email}
-                picker={picker}
+                counts={viewCounts}
+                // CRM-UI-4: a related list covers every pipeline, and a
+                // board cannot filter by a relation. AH-5: so does a deal
+                // filter of a Home link. Both come back when the member
+                // removes the chip.
+                picker={onlyList ? null : picker}
                 layout={
-                  hasBoard(view.tab)
+                  !onlyList && hasBoard(view.tab)
                     ? {
                         mode: view.layout,
                         label: `${viewLabel(view.tab, labels)} layout`,
@@ -989,6 +1169,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                       }
                     : null
                 }
+                shape={boardOn ? boardShape : null}
+                cardDefs={filterDefs}
                 onColumns={
                   listEntity && columnChoices > 0 ? () => setChoosingColumns(true) : null
                 }
@@ -1064,7 +1246,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               Reload button, and the rail stays. The key clears it when the
               member picks another view (CRM-Q3, spec section 18.6). */}
           <CrmBoundary key={boundaryKey(withShownSection(view, sectionCtx), pipelineId)}>
-          {landingPending ? (
+          {showHome ? (
+            // AH-6: the CRM dashboard, in the canvas, beside the rail.
+            <AppHomeCanvas>
+              <CrmHome />
+            </AppHomeCanvas>
+          ) : landingPending ? (
             // CRM-Q17b item 3: the first screen is not known yet.
             <SkeletonRows className="p-4" />
           ) : slotSuggestion ? (
@@ -1107,6 +1294,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               }}
               onMore={(id) => void store.loadLaneMore(id)}
               moreLane={store.moreLane}
+              shape={boardShape}
+              fieldDefs={filterDefs}
               failed={store.error !== null}
             />
           ) : view.tab === "module" && view.module ? (
@@ -1127,9 +1316,18 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               isAdmin={ctx.isAdmin}
               me={access.email}
               onColumnsPicked={onColumnsPicked}
+              counts={viewCounts}
             />
           ) : view.tab === "reports" ? (
             <Reports reports={store.reports} loading={store.loading} />
+          ) : view.tab === "forms" ? (
+            // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.
+            <FormsSection
+              gate={formsGate}
+              view={view}
+              reloadToken={formsReload}
+              onNavigate={(next, replace) => (replace ? replaceView(viewHref(next)) : go(next))}
+            />
           ) : view.tab === "settings" && settingsSection === "change-history" ? (
             // WS-CRM CRM-M1: an admin section of its own. `shownSection` sends
             // a member to the default, so only an admin reaches this card.
@@ -1173,7 +1371,6 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               onRemoveStatus={store.removeStatus}
               onSaveLostReason={store.saveLostReason}
               onRemoveLostReason={store.removeLostReason}
-              onReorderLostReasons={store.reorderLostReasons}
             />
           ) : (
             // `listEntity` is non-null here by construction — the branches
@@ -1306,6 +1503,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             callRequest={callAsk && callAsk.id === view.record.id ? callAsk.n : 0}
             onRetryRelated={() => void store.loadRelated(view.record!.entity, view.record!.id)}
             onOpenRelated={(entity, id) => openAlone(openRecord(view, PARAM_FOR[entity], id))}
+            // "View all" (CRM-UI-4): a new history entry, so Back reopens the record.
+            onViewAll={openAlone}
           />
         )}
         </SidePanelMotion>
@@ -1321,6 +1520,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             onTab={(tab) => replaceView(viewHref(selectRecordTab(view, tab)))}
             onClose={() => go(closeRecord(view))}
             onOpenLink={openLink}
+            onSaved={() => setModuleReload((n) => n + 1)}
           />
         )}
         </SidePanelMotion>
@@ -1403,6 +1603,22 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           }}
         />
       )}
+      {/* CRM-FORMS-UI: a rail click while the form editor holds edits that are not saved. */}
+      <ConfirmDialog
+        open={leaveTab !== null}
+        title="Leave without saving?"
+        body="You have changes that are not saved. If you leave now, you lose them."
+        confirmLabel="Leave"
+        cancelLabel="Keep editing"
+        icon="LogOut"
+        onConfirm={() => {
+          const to = leaveTab;
+          setLeaveTab(null);
+          setFormsDirty(false);
+          if (to) chooseView(to);
+        }}
+        onCancel={() => setLeaveTab(null)}
+      />
     </div>
     </CrmModeContext.Provider>
   );
@@ -1426,6 +1642,8 @@ function CrmGate(): ReactNode {
   const sync = useSyncStatus(connection !== null && mode === "mirror", watchToken);
   const [busy, setBusy] = useState<"native" | "zoho" | null>(null);
   const [syncing, setSyncing] = useState(false);
+  // IN-9d: the result card of a good Zoho return. Null with the flag off.
+  const [connectCard, setConnectCard] = useState<ResultCard | null>(null);
 
   // A mirror-guard refusal (409 mirrored_record) is a toast, not a banner.
   useEffect(() => {
@@ -1446,6 +1664,8 @@ function CrmGate(): ReactNode {
     }
     if (handled.current === search) return;
     handled.current = search;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setConnectCard(zohoResultCard(notice));
     if (notice.kind === "connected") {
       toast.show({ key: "crm-connect-return", variant: "success", title: "Zoho CRM connected" });
       // The effect follows the URL, an external system, and starts a watch.
@@ -1564,6 +1784,8 @@ function CrmGate(): ReactNode {
         onConnect: connectZoho,
         onSyncNow: syncNow,
         onDisconnect: disconnect,
+        connectCard,
+        onDismissConnectCard: () => setConnectCard(null),
       }}
     />
   );

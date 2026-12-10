@@ -76,11 +76,13 @@ ALLOW 2026-08-31 deploy-write — commit the H-13 deploy.sh and health-watchdog.
 ALLOW 2026-08-31 deploy — merge and deploy PR #198
 ALLOW 2026-09-01 deploy — merge and deploy PRs #205-#210
 
-ALLOW-UNTIL 2026-11-30 deploy — dev phase: autonomous ssh, deploy scripts, migration runner
-ALLOW-UNTIL 2026-11-30 secrets — dev phase: read .env on the box
-ALLOW-UNTIL 2026-11-30 env-write — dev phase: write .env on the box
-ALLOW-UNTIL 2026-11-30 deploy-write — dev phase: write under deploy/
-ALLOW-UNTIL 2026-11-30 enforcement-flip — dev phase: flip feature flags
-ALLOW-UNTIL 2026-11-30 guard-write — dev phase: repair guard false positives
+ALLOW-UNTIL 2026-12-30 deploy — dev phase: autonomous ssh, deploy scripts, migration runner
+ALLOW-UNTIL 2026-12-30 secrets — dev phase: read .env on the box
+ALLOW-UNTIL 2026-12-30 env-write — dev phase: write .env on the box
+ALLOW-UNTIL 2026-12-30 deploy-write — dev phase: write under deploy/
+ALLOW-UNTIL 2026-12-30 enforcement-flip — dev phase: flip feature flags
+ALLOW-UNTIL 2026-12-30 guard-write — dev phase: repair guard false positives
 CADDY-AUTH-APPROVED 3c8217ffb4fa3fc9d049ee170ec057c7f65fee739ba9a167573a96aaba5dce21
 CADDY-AUTH-APPROVED c660e124038d896ac654adee14cd45cacb90f282e736c4d5dc6b5643f1779c24
+ALLOW-UNTIL 2026-12-15 deploy-write — Aroh production deploy config (AROH-7, task 4257)
+CADDY-AUTH-APPROVED 5e15053d61e25c3e29e5b5bcd1b2c5c1cbf7c4f1a50ae40dbd3836bc0a151265

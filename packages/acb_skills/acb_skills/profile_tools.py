@@ -120,8 +120,13 @@ marks that area ``answered`` itself.
 profile: the text of the block, the name, the stored profile, the export or
 the chat summaries. It sends no ``X-Profile-Via``, because it writes nothing.
 The orchestrator does not hold it in its core tools. The ``settings`` pack
-holds it (``acb_skills.settings_tools``). Forget everything, the interview
-reset and the summary deletes stay Settings acts, so no chat tool sends them.
+holds it (``acb_skills.settings_tools``).
+
+**The deletes (PAR-14, task 5117).** :func:`profile_delete` forgets the whole
+profile, resets the interview or one area, or deletes the chat summaries or
+one summary. Each asks ONE card that names the count, and only its yes sends
+the route with ``X-Profile-Offer: 1``. It is dark behind
+``ASSISTANT_PROFILE_CHAT_DELETES_ORGS``, and the ``settings`` pack holds it.
 
 **A concern (PZ-54, ``personalization.md`` §20.1).** ``profile_remember``
 with ``kind="concern"`` keeps what the member worries about, or asks
@@ -135,8 +140,9 @@ without it. A save lists no other concern for the model.
 
 Fences: ``tests/unit/test_resolve_person.py``,
 ``tests/unit/test_profile_write_tools.py``,
-``tests/unit/test_profile_pz32.py``, ``tests/unit/test_profile_concern.py``
-and ``tests/unit/test_settings_tools.py``.
+``tests/unit/test_profile_pz32.py``, ``tests/unit/test_profile_concern.py``,
+``tests/unit/test_settings_tools.py`` and
+``tests/unit/test_profile_chat_delete.py``.
 """
 
 from __future__ import annotations
@@ -174,6 +180,7 @@ from acb_common.assistant_profile import (
     card_writes_for,
     channel,
     channel_writes,
+    chat_deletes_for,
     concerns_for,
     due_area,
     grounded,
@@ -189,6 +196,7 @@ from acb_common.assistant_profile import (
     writes_closed_by_read,
     writes_open,
 )
+from acb_common.brand import branded, product_name
 from acb_common.paging import paged
 from acb_common.settings import internal_auth_headers
 
@@ -221,9 +229,9 @@ WHERE = {
 
 #: The first line of an answer from the member's mail (CT-1). These people
 #: are not members. The model asks, and never acts on one without a yes.
-MAIL = ("No member and no People row matches «{asked}». These people are from "
+MAIL = (branded("No member and no People row matches «{asked}». These people are from "
         "your mail, not a member of Metorite. Ask the member whether one is the "
-        "person they mean, and never act on one without a yes:")
+        "person they mean, and never act on one without a yes:"))
 
 #: The member lacks ``feature:people``, so the directory was not searched.
 #: It says nothing about the mail, which has its own feature (CT-1).
@@ -358,7 +366,7 @@ def format_answer(body: Any, asked: str) -> str:
         return "\n".join(lines)
     if body.get("mail") is True:
         lines.append(MAIL.format(asked=clean(asked)))
-        lines += [f"- «{n}» <{e}> (from your mail, not a member of Metorite)"
+        lines += [f"- «{n}» <{e}> (from your mail, not a member of {product_name()})"
                   for i, (n, e) in enumerate(people) if i < LIST_CAP]
         if total > LIST_CAP:
             lines.append(f"and {total - LIST_CAP} more")
@@ -1854,8 +1862,260 @@ async def profile_read(
 #: does not hold it in its core tools.
 READ_TOOLS = (profile_read,)
 
+
+# ── The deletes of the profile, for the ``settings`` pack (PAR-14, task 5117) ─
+#
+# Owner ruling (answer cda8cbf1, option a_allow_card): the chat may forget the
+# whole profile, reset the interview or one area, and delete the chat
+# summaries or one summary, each behind ONE card that names the count of what
+# goes. The card is the one confirm seam (:func:`_confirm`). Only after its
+# yes does the call carry ``X-Profile-Offer: 1``, and the gateway takes a chat
+# call of the five routes only with it (``assistant_profile._chat_delete``).
+# Dark behind ``ASSISTANT_PROFILE_CHAT_DELETES_ORGS`` (``chat_deletes_for``).
+# The member is the run's member and the org is the run's tenant, never a tool
+# argument (R5). Fence: ``tests/unit/test_profile_chat_delete.py``.
+
+#: The scopes of :func:`profile_delete`.
+DELETE_SCOPES = ("all", "interview", "interview_item", "summaries", "summary_item")
+#: The flag is off for the org of the run.
+DELETE_OFF = "I cannot delete your profile from the chat. Delete it in Settings → Assistant."
+#: A WhatsApp run draws no card.
+DELETE_WHATSAPP = ("I cannot delete your profile from WhatsApp. Delete it in Settings → "
+                   "Assistant, or in the web chat.")
+#: The run can show no card.
+DELETE_NO_CARD = ("I cannot ask you to confirm here, so nothing is deleted. Delete it in "
+                  "Settings → Assistant.")
+#: The member did not approve the card.
+DELETE_DECLINED = "Nothing deleted."
+#: Nothing is there to delete.
+DELETE_NOTHING = "There is nothing to delete. Nothing changed."
+#: The count changed while the card waited.
+DELETE_CHANGED = ("Your profile changed while the card waited, so nothing is deleted. "
+                  "Ask again.")
+#: The gateway refused the delete.
+DELETE_REFUSED = "The profile refused that delete. Nothing changed."
+#: The line of each card: a delete has no undo.
+NO_UNDO = "You cannot undo it."
+
+
+@dataclasses.dataclass(frozen=True)
+class _Doomed:
+    """What one delete removes, as the card names it."""
+
+    title: str
+    detail: str
+    count: int
+    done: str
+    shown: tuple[str, ...] = ()
+    #: The ids of what goes, in a fixed order. The recheck after the card
+    #: compares them, so a swap that keeps the count still refuses.
+    ids: tuple[str, ...] = ()
+
+
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+async def _summaries_of(headers: dict[str, str]) -> tuple[list[dict[str, Any]], bool]:
+    """The member's chat summaries, at most 50, and whether more exist."""
+    status, data = await _send(headers, "GET", "/summaries")
+    if status != 200 or not isinstance(data, dict):
+        raise RuntimeError(f"Summary read failed ({status})")
+    rows = [r for r in data.get("summaries") or [] if isinstance(r, dict)]
+    return rows, data.get("more") is True
+
+
+async def _stored_of(headers: dict[str, str]) -> dict[str, Any]:
+    """The member's stored profile. A delete does not need ``learning`` on."""
+    status, data = await _send(headers, "GET")
+    if status != 200 or not isinstance(data, dict):
+        raise RuntimeError(f"Profile read failed ({status})")
+    return data
+
+
+def _areas_of(profile: dict[str, Any]) -> dict[str, Any]:
+    interview = profile.get("interview")
+    areas = interview.get("areas") if isinstance(interview, dict) else None
+    return {a: v for a, v in (areas or {}).items() if a in AREAS and isinstance(v, dict)}
+
+
+#: The parts of the profile, other than the lists, that Forget everything
+#: removes, and the words of the card for each. ``learning`` counts only when
+#: the member turned it off.
+_OTHER_PARTS: tuple[tuple[str, str], ...] = (
+    ("address", "your name"),
+    ("style", "your style"),
+    ("interview", "the interview"),
+    ("notes", "your notes"),
+    ("celebrations", "your birthday and festival picks"),
+    ("learning", "your switch that stops learning"),
+)
+
+
+def _others_of(profile: dict[str, Any]) -> list[tuple[str, str]]:
+    """The other parts that *profile* holds, as (key, words)."""
+    return [(key, words) for key, words in _OTHER_PARTS
+            if (profile.get(key) is False if key == "learning" else bool(profile.get(key)))]
+
+
+def _ids_of(rows: list[dict[str, Any]]) -> tuple[str, ...]:
+    return tuple(str(r.get("id") or "") for r in rows)
+
+
+def _summary_line(row: dict[str, Any]) -> str:
+    head = " - ".join(p for p in (str(row.get("date") or "")[:10],
+                                  _own_text(row.get("title"))) if p)
+    return str(head or _own_text(row.get("text")))[:PROFILE_LINE_CAP]
+
+
+async def _doomed(headers: dict[str, str], scope: str, item: str) -> _Doomed:
+    """Count what the delete of *scope* removes, from a fresh read."""
+    if scope == "all":
+        profile = await _stored_of(headers)
+        rows, more = await _summaries_of(headers)
+        fact_rows = _facts_of(profile)
+        alias_rows = [a for a in profile.get("aliases") or [] if isinstance(a, dict)]
+        facts, names = len(fact_rows), len(alias_rows)
+        summaries = "more than 50 chat summaries" if more else _plural(
+            len(rows), "chat summary", "chat summaries")
+        others = _others_of(profile)
+        count = facts + names + len(rows) + (1 if more else 0) + len(others)
+        parts = [_plural(facts, "fact", "facts"),
+                 _plural(names, "name of a colleague", "names of colleagues"),
+                 summaries, *(words for _key, words in others)]
+        detail = (f"It forgets {', '.join(parts[:-1])} and {parts[-1]}. "
+                  "Your app settings stay.")
+        ids = (*(f"fact:{i}" for i in _ids_of(fact_rows)),
+               *(f"alias:{i}" for i in _ids_of(alias_rows)),
+               *(f"summary:{i}" for i in _ids_of(rows)), f"more:{more}",
+               *(f"part:{key}" for key, _words in others))
+        return _Doomed("Forget everything about you?", detail, count,
+                       "Forgot everything about you. Your app settings stay.", (), ids)
+    if scope == "interview":
+        areas = _areas_of(await _stored_of(headers))
+        n = len(areas)
+        return _Doomed(f"Reset the interview of {_plural(n, 'area', 'areas')}?",
+                       f"{_plural(n, 'area', 'areas')} open again. Your facts stay.",
+                       n, f"Reset the interview. {_plural(n, 'area', 'areas')} open again.",
+                       tuple(sorted(areas)), tuple(sorted(areas)))
+    if scope == "interview_item":
+        n = 1 if item in _areas_of(await _stored_of(headers)) else 0
+        return _Doomed(f"Reset 1 interview area «{item}»?",
+                       "1 area opens again. Your facts stay.", n,
+                       f"Reset the interview area «{item}».", (item,), (item,) if n else ())
+    rows, more = await _summaries_of(headers)
+    if scope == "summaries":
+        n = len(rows)
+        many = "more than 50" if more else str(n)
+        # The card shows five example lines. The title holds the count of all.
+        sample: list[str] = []
+        for r in rows:
+            if len(sample) == 5:
+                break
+            sample.append(_summary_line(r))
+        return _Doomed(f"Delete these {many} chat summaries?" if n != 1
+                       else "Delete this 1 chat summary?",
+                       f"It deletes {many} chat {'summary' if n == 1 else 'summaries'}. "
+                       "A new summary can come after a new message.",
+                       n + (1 if more else 0),
+                       f"Deleted {many} chat {'summary' if n == 1 else 'summaries'}.",
+                       tuple(sample),
+                       (*_ids_of(rows), f"more:{more}"))
+    one = next((r for r in rows if str(r.get("id") or "") == item), None)
+    return _Doomed("Delete this 1 chat summary?",
+                   "It deletes 1 chat summary. A new summary can come after a new message.",
+                   0 if one is None else 1, "Deleted 1 chat summary.",
+                   () if one is None else (_summary_line(one),),
+                   () if one is None else (item,))
+
+
+async def _ask_delete(doomed: _Doomed) -> None:
+    """ONE card through the one confirm seam (:func:`_confirm`), with the
+    count. Only an approve of the run's own member returns."""
+    try:
+        await _confirm("\n".join(doomed.shown), [doomed.detail, NO_UNDO], doomed.title)
+    except _Refused as refused:
+        if refused.reason == "declined":
+            raise _Refused(DELETE_DECLINED, "declined") from None
+        if refused.reason == "needs_confirm":
+            raise _Refused(DELETE_NO_CARD, "needs_confirm") from None
+        raise
+
+
+async def _delete(scope: str, item: str) -> str:
+    if _channel() == "whatsapp":
+        raise _Refused(DELETE_WHATSAPP, "not_your_turn")
+    if not chat_deletes_for(_run_org()):
+        raise _Refused(DELETE_OFF, "not_your_turn")
+    headers = await _write_gate()
+    doomed = await _doomed(headers, scope, item)
+    if doomed.count == 0:
+        raise _Refused(DELETE_NOTHING)
+    await _ask_delete(doomed)
+    # The card waited. A count or an id that moved meanwhile was not the card's:
+    # a swap that keeps the count refuses too. For the summaries, the ids are
+    # those of the newest 50 that the route lists.
+    again = await _doomed(headers, scope, item)
+    if (again.count, again.ids) != (doomed.count, doomed.ids):
+        raise _Refused(DELETE_CHANGED)
+    yes = {**headers, OFFER_HEADER: OFFER_YES}
+    if scope == "all":
+        status, _data = await _send(yes, "DELETE")
+    elif scope == "interview":
+        status, _data = await _send(yes, "DELETE", "/interview")
+    elif scope == "interview_item":
+        status, _data = await _send(yes, "DELETE", f"/interview/{item}")
+    elif scope == "summaries":
+        status, _data = await _send(yes, "DELETE", "/summaries")
+    else:
+        status, _data = await _send(yes, "DELETE", f"/summaries/{item}")
+    if status == 404:
+        raise _Refused(DELETE_NOTHING)
+    if status >= 400:
+        raise _Refused(DELETE_REFUSED)
+    return "\n".join([_status("saved"), f"{doomed.done} {NO_UNDO}"])
+
+
+@annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
+async def profile_delete(
+    scope: Literal["all", "interview", "interview_item", "summaries", "summary_item"],
+    id: str = "",
+) -> str:
+    """Delete part of the member's own assistant profile, after ONE card.
+
+    Call it only when the member asks for it in this message. The card names
+    the count of what goes, and nothing goes without the member's approve. A
+    delete has no undo.
+
+    Args:
+        scope: all forgets the whole profile and the chat summaries. interview
+            resets the whole interview, and interview_item resets one area.
+            summaries deletes every chat summary, and summary_item deletes one.
+        id: the area for interview_item, or the chat summary id for
+            summary_item (profile_read part chat_summaries lists them).
+    """
+    try:
+        if scope not in DELETE_SCOPES:
+            raise _Refused(f"Say one scope: {', '.join(DELETE_SCOPES)}. Nothing changed.")
+        item = str(id or "").strip()
+        if scope == "interview_item":
+            item = item.lower()
+        if scope == "interview_item" and item not in AREAS:
+            raise _Refused(f"The area is one of {', '.join(AREAS)}. Nothing changed.")
+        if scope == "summary_item" and not _ID.match(item):
+            raise _Refused("No chat summary has that id. Nothing changed.")
+        return await _delete(scope, item)
+    except _Refused as refused:
+        return f"{_status('refused', refused.reason)}\n{refused}"
+    except RuntimeError:
+        return f"{_status('refused', 'invalid')}\n{PROFILE_READ_FAILED}"
+
+
+#: The delete tool of the profile in the ``settings`` pack (PAR-14).
+DELETE_TOOLS = (profile_delete,)
+
 __all__ = [
-    "HEADER", "READ_TOOLS", "WRITE_TOOLS", "format_answer", "profile_alias",
-    "profile_forget", "profile_interview", "profile_read", "profile_remember",
-    "profile_set", "profile_undo", "resolve_person",
+    "DELETE_TOOLS", "HEADER", "READ_TOOLS", "WRITE_TOOLS", "format_answer", "profile_alias",
+    "profile_delete", "profile_forget", "profile_interview", "profile_read",
+    "profile_remember", "profile_set", "profile_undo", "resolve_person",
 ]

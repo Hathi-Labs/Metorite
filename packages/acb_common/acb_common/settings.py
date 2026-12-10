@@ -2,6 +2,11 @@
 from __future__ import annotations
 
 import os
+import re
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -244,6 +249,17 @@ class Settings(FlagRegistry):
     #: (breaking HMAC) and drops non-JSON payloads. Empty = the UI shows the
     #: path and says the origin is unconfigured rather than inventing one.
     public_api_base_url: str = ""
+    #: CRM-M10 S5 (task 4938): the public origin of the hosted forms, e.g.
+    #: "http://localhost:8400" on the local stack. Empty = the forms host of
+    #: the brand. The one reader is ``acb_common.brand.forms_base_url``. It is
+    #: not ``public_api_base_url``: the forms host is a host of its own.
+    forms_public_base_url: str = ""
+
+    #: STU-O1 (task 1506): the proxies that may set ``X-Real-IP`` for the
+    #: public door, as a comma list of addresses or networks. A loopback peer
+    #: may always set it. Empty by default: any other peer counts by its own
+    #: address. The one reader is ``gateway.public_door.client_address``.
+    public_door_trusted_proxies: str = ""
 
     # ⚠️ The three CLICKUP_* settings were REMOVED 2026-08-24 by D52 (board
     # WS-39 S1): ClickUp is retired outright and Metorite is the
@@ -747,6 +763,30 @@ class Settings(FlagRegistry):
     # `console_resolve.router_credential`.
     customer_console_router_uses_deployment_key: bool = False
 
+    # ── The sandbox meter (SBX-7b, agent_sandbox.md §12.9 decisions 1 and 9) ──
+    #
+    # `CUSTOMER_CONSOLE_SANDBOX_KEY` is a FOURTH Console credential: a
+    # `cc_depl_` key that holds the capability `sandbox_meter` only. It opens
+    # `POST /sandbox/steps/admit` and `/record`, and nothing else. A sandbox
+    # must not spend tokens, so this key is never the Router key. The one
+    # reader is `acb_auth.console_resolve.sandbox_meter_credential`.
+    # 🔴 The key stays in the gateway process. It never reaches a sandbox
+    # container or the broker: `child_env` passes no name by a pattern, and
+    # `tests/unit/test_sandbox_metering.py` scans the broker for it.
+    #
+    # `SANDBOX_METER_MODE` is `off` (the default), `on` or `included`. Any
+    # other value reads as `off`. On, each sandbox step (a build, a run of a
+    # tool, a `compute_run` call) asks the Console first, and no answer, no
+    # key or a 5xx refuses the step. Off in dev, nothing changes. Off outside
+    # dev refuses each step. Included (task 5511, owner 2026-12-06: the
+    # sandbox is part of each subscription) runs each step in any env, calls
+    # no Console, needs no key, and logs `sandbox.meter.included`. The local
+    # caps still bind. The one reader is `acb_skills.sandbox_meter.meter_mode`.
+    # A flip is the gate `enforcement-flip`. Fence:
+    # tests/unit/test_sandbox_metering.py.
+    customer_console_sandbox_key: str = ""
+    sandbox_meter_mode: str = "off"
+
     # ── The serving hop (CP-11 slice 3, D57) ────────────────────────────────
     #
     # OFF sends `/v1/chat/completions` to the local litellm SDK, exactly as
@@ -958,6 +998,17 @@ class Settings(FlagRegistry):
     tool_failure_run_as: str = ""
     tool_failure_tasks: bool = False
 
+    # DIG-2 (task 5253, email_app_master_plan.md §24.3, D254). The operator org
+    # and its project that take one triage task for each mail health finding.
+    # With either one empty, or not a UUID, the job files no task and logs
+    # `mail_health.no_target`. There is no fallback to another org. The one
+    # reader of both is `gateway.mail_health.target`. A change needs a restart.
+    # `env_guard` refuses the prefix `MAIL_` on each Integrations write.
+    # 🔴 OWNER-GATE on a box (`env-write`), after DIG-Q1 (§24.10).
+    # Fence: tests/unit/test_mail_health_r8.py.
+    mail_health_org_id: str = ""
+    mail_health_project_id: str = ""
+
     # `web_reader_remote` is `jina` or empty. With `jina`, an org of
     # `web_research_orgs` asks Jina Reader last, and only when the local text
     # is under 200 characters. Any other value means no remote reader.
@@ -1025,6 +1076,14 @@ class Settings(FlagRegistry):
     # 🔴 OWNER-GATE on production: to add an agent changes what a live
     # organization pays (spec §11). Fence: tests/unit/test_narrowing_pick.py.
     narrowing_agents: str = ""
+
+    # ── The life of a dataset (WS-DATA DATA-2a, datasets.md §5.4 and §11.2) ─
+    #
+    # `DATASET_TTL_HOURS`, the hours that a dataset lives after its fetch.
+    # The sweep deletes it after that. The one reader is
+    # `gateway.datasets.bounds.set_life`, and a value below 1 reads as 1.
+    # Fence: tests/unit/test_datasets_store.py.
+    dataset_ttl_hours: int = 24
 
     # ── System 1 on the decision model (WS-48 N3, D93) ──────────────────────
     #
@@ -1526,6 +1585,11 @@ class Settings(FlagRegistry):
     # `user_tool_step_seconds_build` seconds: the session, the installs and
     # the smoke rounds. Fence: tests/unit/test_user_tool_build.py.
     user_tool_max_per_org: int = 1
+    # SBX-12a (agent_sandbox.md §6.7 and §12.12 decision 2). The repairs of
+    # one failed run of a user tool. 0 stops each repair. A value above 1
+    # reads as 1 (D187.3), and a negative value reads as 0. A change needs a
+    # restart. Fence: tests/unit/test_user_tool_repair.py.
+    user_tool_repairs_per_run: int = 1
     user_tool_max_total: int = 1
     user_tool_step_seconds_build: int = 600
     # SBX-4b2 (agent_sandbox.md §6.9 and §12.4 decision 13). The model of the
@@ -1559,7 +1623,8 @@ class Settings(FlagRegistry):
     # (`ssh://user@10.x.x.x` or `tcp://`). Only the broker's own `docker`
     # child gets that value, as DOCKER_HOST. On `docker-remote` a start
     # outside dev (ACB_ENV) refuses `runc`, so production runs `runsc` only.
-    # The remote backend runs the `code_task` target only. To set it on
+    # The remote backend runs `code_task` and `tools`, and only `tools` gets
+    # egress there (agent_sandbox.md §12.10). To set it on
     # production is the owner gate SBX-G11.
     sandbox_backend: str = "docker"
     sandbox_docker_host: str = ""
@@ -1588,6 +1653,17 @@ class Settings(FlagRegistry):
     sandbox_egress_door_upstream: str = ""
     # The longest life of a grant. The run's end revokes it first.
     sandbox_egress_grant_ttl_seconds: int = 1800
+    # BH-3a (box_hardening.md §5 BH-3) — the broker socket. It ships DARK.
+    # Empty (the default) keeps the in-process broker. A path makes the
+    # gateway a client of the broker unit (`python -m
+    # orchestrator.sandbox_broker_server`): compute goes through the socket,
+    # and the gateway starts no container and sweeps none. The server listens
+    # on the same path. Fence: tests/unit/test_sandbox_broker_socket.py.
+    sandbox_broker_socket: str = ""
+    # The uids that the server takes a connection from, by SO_PEERCRED. A
+    # comma or space list of numbers. Empty (the default) is the server's own
+    # uid only. A value that does not parse refuses every connection.
+    sandbox_broker_peer_uids: str = ""
 
     # Agent dependency installs (packages/acb_skills/acb_skills/loader.py
     # _install_agent_deps) — RCE guard (BO-7 fast pass). Agent repos'
@@ -1616,11 +1692,13 @@ class Settings(FlagRegistry):
     # tests/unit/test_native_session_persistence.py (WS43-F20).
     maf_native_sessions: bool = False
     # The byte backstop of a stored session (§15.9.6), `MAF_SESSION_MAX_BYTES`.
-    # The compaction runs first. A `session_json` still larger than this is
-    # not saved, the store logs `native_session.save_refused`, and the next
-    # turn uses the text history. The reader is
+    # The compaction runs first. A `session_json` still larger than this
+    # compacts again with a smaller budget (task 5883). If it is still too
+    # large, it is not saved, the store logs `native_session.save_refused`,
+    # and the next turn uses the text history. 8 MiB since task 5883, because
+    # a history of 500,000 tokens passes 2 MiB. The reader is
     # `orchestrator.native_session_store.finish_turn`.
-    maf_session_max_bytes: int = 2 * 1024 * 1024
+    maf_session_max_bytes: int = 8 * 1024 * 1024
 
     # ── MCP OAuth for an org connection (WS-54 IN-8a, D98) ──────────────────
     #
@@ -1816,6 +1894,33 @@ class Settings(FlagRegistry):
     # tests/unit/test_email_html_tier.py.
     email_html_from_provider: bool = False
     email_html_hot_only: bool = False
+
+    # ── The sync window of a mailbox (WS-17 HIST-1, D-EM-54, D-EM-56) ───────
+    #
+    # `email_sync_window_choice` lets a mailbox with a chosen window sync past
+    # 180 days, up to 730 days, and opens
+    # `GET /email/accounts/{id}/import/estimate`. With it false, each mailbox
+    # keeps the floor of 180 days and the route answers 404. A window past
+    # 180 days also needs `html_tier.hot_only()`. The one reader is
+    # `email_ingestion.window_policy`.
+    #
+    # 🔴 The value `true` on a box is OWNER ONLY (Flip C, work_plan.md §6 row
+    # D4), because a longer window costs AI compute. Spec:
+    # email_app_master_plan.md §14.4.5 and §14.6.6. Fences:
+    # tests/unit/test_email_import_floor.py,
+    # tests/unit/test_email_import_estimate.py.
+    email_sync_window_choice: bool = False
+
+    # ── The mail history of a mailbox (WS-17 HIST-2, D-EM-74) ───────────────
+    #
+    # `email_history_extend` opens `POST /email/accounts/{id}/import/extend`
+    # and `.../import/stop`, and lets the scheduler run the history phase.
+    # With it false, both routes answer 404, the PATCH with `import_months`
+    # restarts the first import as before, and no sync runs a history share.
+    # The one reader is `email_ingestion.window_policy.history_on`. Spec:
+    # email_app_master_plan.md §14.4.5b. Fences:
+    # tests/unit/test_email_history_extend.py and its R8 file.
+    email_history_extend: bool = False
 
     # ── The shared mailbox (WS-65 SM-2, 2026-10-23) ─────────────────────────
     #
@@ -2042,6 +2147,16 @@ class Settings(FlagRegistry):
     agent_write_cap: int = 120
     agent_write_row_cap: int = 5000
     agent_write_window_s: int = 600
+    # MCP-G28e (task 4124): when on, branch 0 counts the rows of a bulk move
+    # from its body. `POST /projects/tasks/move` costs one row for each
+    # distinct id of `task_ids` (the carried subtasks are not counted), and one
+    # call for each further `WRITE_ROWS_PER_CALL` rows. The preview
+    # `POST /projects/tasks/move/preview` costs its call and no row. Off: each
+    # costs one call and one row, as before. `acb_auth.agent_oauth.
+    # move_rows_enabled` is the one reader. It is not a `*_ORGS` or `*_MODES`
+    # key, so restart `acb-gateway` to apply it. 🔴 It tightens a live cap: a
+    # flip on a box is gate `enforcement-flip`.
+    agent_write_move_rows: bool = False
     agent_access_token_ttl_s: int = 3600
     agent_refresh_token_ttl_s: int = 30 * 24 * 3600
     # MCP-G17f (external_agent_access.md §5.5, task 4032, owner directive
@@ -2095,6 +2210,21 @@ class Settings(FlagRegistry):
     agent_edge_signing_key: str = ""
     agent_edge_signing_key_previous: str = ""
     agent_edge_gateway_url: str = "http://127.0.0.1:8080"
+
+    # WS-LNK LNK-5 (integrations_console.md §3.8.13): the download of the
+    # program on the customer's machine. `link_download_on` is ONE plain on/off
+    # flag, default OFF. While it is off, the three public routes of the agent
+    # edge (`/connectors/download/*`) answer 404, and the console shows no
+    # Download button. `connector_dist_dir` is the one folder that holds the
+    # update file, its signature and the installer. It is empty by default, and
+    # then each route answers 404. No request sets either one.
+    # `acb_auth.connector_download` is the one reader of both. The edge reads
+    # its own env file, so a box needs the same value in the gateway env and
+    # the edge env. 🔴 A flip on a box is gate `enforcement-flip`, and the place
+    # that serves the files is the owner's choice (LNK-Q4).
+    # Fence: tests/unit/test_connector_download.py.
+    link_download_on: bool = False
+    connector_dist_dir: str = ""
 
     # STU-B2c-1, the direct proof of a Studio write (`ai_studio.md` §20.4).
     # The workbench BFF signs the direct-proof header under this key, and the action
@@ -2199,6 +2329,104 @@ def internal_service_token() -> str:
         return ""
 
 
+#: H-444 gap 5 (D-PM-9, ``project_management_app.md`` §6.4). The agent of a
+#: dispatched run, or ``""``. ONE binder: ``agent_dispatch._run_and_record``
+#: binds it with :func:`run_agent_scope` around its ``run_agent`` call. While
+#: it is bound, :func:`internal_auth_headers` adds :data:`RUN_AGENT_HEADER`,
+#: so each gateway call of the run names the agent. Gap 4 reuses this name.
+RUN_AGENT: ContextVar[str] = ContextVar("acb_run_agent", default="")
+
+#: The header of :data:`RUN_AGENT`. ⚠️ It must NOT start with ``X-Agent-``:
+#: ``acb_auth.deps`` routes each such header to branch 0, the signed request
+#: of an outside agent. Only branch 1a reads this header, and only when the
+#: internal bearer checks (``UserContext.run_agent``).
+RUN_AGENT_HEADER = "X-Run-Agent"
+
+#: A valid agent name of the signal: lower case, with no ``:`` and no space,
+#: and 64 characters at most. That is the registry rule
+#: (``acb_skills.agent_registry_tools.AGENT_NAME_PATTERN``), so each name that
+#: the registry takes works. The dispatch sink lowers the name of each
+#: ``agent:`` assignee. ``gateway/routes/projects/core.DISPATCH_VIA_PATTERN``
+#: holds ``dispatch:<name>`` for this length. A name outside it is no signal,
+#: and :func:`run_agent_scope` logs a WARNING for it.
+RUN_AGENT_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+
+
+def run_agent_name(value: object) -> str:
+    """*value* when it is a valid agent name (:data:`RUN_AGENT_PATTERN`), else ``""``.
+
+    The sender and the gateway both check with this one rule. It does not
+    change case or strip a space: a value that is not exact is no signal.
+    """
+    if not isinstance(value, str):
+        return ""
+    return value if RUN_AGENT_PATTERN.fullmatch(value) else ""
+
+
+#: H-444 gap 4 (``project_management_app.md`` §6.4). The task of a
+#: dispatched run, or ``""``. The same binder as :data:`RUN_AGENT`:
+#: :func:`run_agent_scope`, with its *task_id*. The gateway limits the reads
+#: of the run to this task and to the project tree of this task.
+RUN_TASK: ContextVar[str] = ContextVar("acb_run_task", default="")
+
+#: The header of :data:`RUN_TASK`. :func:`internal_auth_headers` sends it
+#: only beside :data:`RUN_AGENT_HEADER`, so only with the bearer. Only branch
+#: 1a reads it (``UserContext.run_task``), and only with a valid agent name.
+RUN_TASK_HEADER = "X-Run-Task"
+
+
+def run_task_id(value: object) -> str:
+    """*value* as a UUID in lower case when it is a valid UUID, else ``""``.
+
+    The sender and the gateway both check with this one rule. A value with a
+    space, braces or another form is no signal.
+    """
+    if not isinstance(value, str) or len(value) != 36:
+        return ""
+    try:
+        parsed = str(uuid.UUID(value))
+    except ValueError:
+        return ""
+    return parsed if parsed == value.lower() else ""
+
+
+@contextmanager
+def run_agent_scope(agent: str, task_id: str | None = None) -> Iterator[None]:
+    """Bind :data:`RUN_AGENT` to *agent* for the block, then restore it.
+
+    A name that is not valid binds ``""``, so the block sends no header. That
+    is never silent: it logs ``run_agent.name_refused`` at WARNING, because
+    the run's writes then show the member and not the agent.
+
+    H-444 gap 4: *task_id* binds :data:`RUN_TASK` for the block too. ``None``
+    keeps the task that is bound, so a child of a run reads what its parent
+    reads. A value that is not a valid UUID binds ``""`` and logs
+    ``run_agent.task_refused`` at WARNING. The gateway then shows the run
+    nothing.
+    """
+    # Imported here: the package imports this module first.
+    from acb_common import get_logger
+
+    name = run_agent_name(agent)
+    if not name:
+        get_logger("acb_common.run_agent").warning(
+            "run_agent.name_refused", agent=str(agent)[:80],
+            rule=RUN_AGENT_PATTERN.pattern,
+        )
+    task = RUN_TASK.get() if task_id is None else run_task_id(task_id)
+    if task_id is not None and not task:
+        get_logger("acb_common.run_agent").warning(
+            "run_agent.task_refused", task_id=str(task_id)[:80],
+        )
+    token = RUN_AGENT.set(name)
+    task_token = RUN_TASK.set(task)
+    try:
+        yield
+    finally:
+        RUN_TASK.reset(task_token)
+        RUN_AGENT.reset(token)
+
+
 def internal_auth_headers() -> dict[str, str]:
     """The ``Authorization`` header of an internal call, or ``{}``.
 
@@ -2206,9 +2434,23 @@ def internal_auth_headers() -> dict[str, str]:
     header value, and httpx raises ``LocalProtocolError`` before the request
     leaves. With no header the gateway answers a clean 401. A caller spreads
     this into its headers: ``{**internal_auth_headers(), ...}``.
+
+    H-444 gap 5: inside :func:`run_agent_scope`, the headers also carry
+    :data:`RUN_AGENT_HEADER`. The gateway reads it only with the bearer, so
+    it goes only with the bearer. Gap 4 adds :data:`RUN_TASK_HEADER` beside
+    it, when a task is bound.
     """
     tok = internal_service_token()
-    return {"Authorization": f"Bearer {tok}"} if tok else {}
+    if not tok:
+        return {}
+    headers = {"Authorization": f"Bearer {tok}"}
+    agent = RUN_AGENT.get()
+    if agent:
+        headers[RUN_AGENT_HEADER] = agent
+        task = RUN_TASK.get()
+        if task:
+            headers[RUN_TASK_HEADER] = task
+    return headers
 
 
 #: The modes of ``CRM_ANSWER_CHECK`` (WS-53 CRM-Q29).

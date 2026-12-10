@@ -20,6 +20,9 @@
  * On a phone the row is Search and one "Filters (n)" button. The button
  * opens a sheet with the same Stage, Owner, chips and field list.
  *
+ * A relation filter (CRM-UI-4) draws as the first chip, with a remove button
+ * and no editor. On a phone it stays on the row, outside the sheet.
+ *
  * The choices live in `lib/filterBar.ts` and `lib/filterFields.ts`. This file
  * is markup and local state only. It adds no second look: the house `Button`,
  * `SelectButton` and `Input`, and the `AnchoredPanel` surface.
@@ -37,6 +40,7 @@ import SelectButton, { OFF_DEFAULT } from "@/components/ui/SelectButton";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { useDismiss } from "@/hooks/useDismiss";
 import { filterWord } from "@/lib/shell/registry";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 import type { FieldDef } from "../lib/fields";
 import {
@@ -72,6 +76,7 @@ import {
   groupFields,
   removeFilter,
   stageOptions,
+  type FilterChip,
   type FilterField,
 } from "../lib/filterFields";
 import type { Chip } from "../lib/filters";
@@ -79,6 +84,7 @@ import { clearFilters } from "../lib/savedViews";
 import type { EntitySlug } from "../lib/types";
 import type { CrmView } from "../lib/urlState";
 import { useFieldLayout } from "../lib/useCrmMode";
+import { useLinkedWords } from "../lib/useLinkedWords";
 import { viewLabel, type SourceLabels } from "../lib/views";
 
 export type FilterBarProps = {
@@ -147,7 +153,9 @@ export default function FilterBar({
       ? customFilters(layout.fields, true)
       : picklistDefs(fieldDefs).map((def) => ({ def, kind: "options" }));
   const fields = filterFields(entity, custom, entity === null ? true : mirror);
-  const chips = activeFilterChips(view, fields);
+  const linkedWords = useLinkedWords(view.linked, labels);
+  const chips = activeFilterChips(view, fields, undefined, linkedWords);
+  const linkedChips = chips.filter((chip) => chip.fixed);
   const listNoun = entity ? viewLabel(entity, labels) : (noun ?? "records");
   const stageName = entity === "leads" ? "Status" : "Stage";
   const stageChoices = stageOptions(stages, stageName);
@@ -246,6 +254,15 @@ export default function FilterBar({
             </Button>
           ) : null}
         </div>
+        {linkedChips.length > 0 ? (
+          <div className="mt-2 flex flex-wrap items-center gap-1">
+            <ChipRow
+              chips={linkedChips}
+              onOpen={() => {}}
+              onRemove={(id) => onChange(removeFilter(view, id))}
+            />
+          </div>
+        ) : null}
         {notes}
         <Modal
           open={sheet}
@@ -261,7 +278,7 @@ export default function FilterBar({
             </div>
             <div className="flex flex-wrap items-center gap-1">
               <ChipRow
-                chips={chips}
+                chips={chips.filter((chip) => !chip.fixed)}
                 onOpen={(id) => setSheetStep(id)}
                 onRemove={(id) => onChange(removeFilter(view, id))}
               />
@@ -295,6 +312,7 @@ export default function FilterBar({
     <div
       className="shrink-0 border-b border-border px-3 py-2 sm:px-4"
       data-testid="crm-filter-bar"
+      {...(DESIGN_REFRESH ? { "data-rf-crm-filters": "" } : {})}
     >
       <div ref={root} className="flex flex-wrap items-center gap-2">
         {searchBox}
@@ -361,13 +379,16 @@ export default function FilterBar({
   );
 }
 
-/** The chips of the filters in force. A chip reopens its editor. The cross removes it. */
+/**
+ * The chips of the filters in force. A chip reopens its editor. The cross
+ * removes it. A fixed chip has no editor.
+ */
 function ChipRow({
   chips,
   onOpen,
   onRemove,
 }: {
-  chips: ReadonlyArray<{ id: string; label: string }>;
+  chips: ReadonlyArray<FilterChip>;
   onOpen: (id: string, el: HTMLElement) => void;
   onRemove: (id: string) => void;
 }) {
@@ -379,14 +400,20 @@ function ChipRow({
           className="inline-flex items-center rounded-md bg-secondary"
           data-testid="crm-filter-chip"
         >
-          <Button
-            variant="ghost"
-            size="sm"
-            title="Change this filter"
-            onClick={(e) => onOpen(chip.id, e.currentTarget)}
-          >
-            {chip.label}
-          </Button>
+          {chip.fixed ? (
+            <span className="max-w-60 truncate py-1 pl-2.5 pr-1 text-xs text-foreground" title={chip.label}>
+              {chip.label}
+            </span>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              title="Change this filter"
+              onClick={(e) => onOpen(chip.id, e.currentTarget)}
+            >
+              {chip.label}
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="icon-xs"

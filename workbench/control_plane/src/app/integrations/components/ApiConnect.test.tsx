@@ -54,17 +54,37 @@ describe("the row of a T1 API", () => {
     expect(out).not.toContain("Connected");
   });
 
-  it("says that the chat cannot read Zoho Books yet (P1-B: chat_reads is false)", () => {
+  it("says no later-release line for Zoho Books, which the chat reads since 2026-12-05 (task 5230)", () => {
     const out = html(createElement(ApiConnectorRow, { connector: books, state: "not_connected", onConnect: noop }));
-    expect(out).toContain("data-chat-later");
-    expect(out).toContain("The chat cannot read Zoho Books yet. That comes in a later release.");
-    expect(out).not.toMatch(/in the chat\./);
+    expect(out).not.toContain("data-chat-later");
+    expect(out).not.toContain("cannot read Zoho Books");
   });
 
   it("shows Connected only for the connected row, with Reconnect", () => {
     const out = html(createElement(ApiConnectorRow, { connector: books, state: "connected", onConnect: noop }));
     expect(out).toContain("Connected");
     expect(out).toContain("Reconnect");
+  });
+
+  it("names the new approval on a row whose template gained ops (API-10a)", () => {
+    const body = (changed: boolean) =>
+      html(
+        createElement(ConnectApiBody, {
+          apis: [books],
+          status: parseBooksStatus({ connected: true, status: "connected", operations_changed: changed }),
+          busyId: null,
+          error: null,
+          onConnect: noop,
+          onCustom: noop,
+        }),
+      );
+    const out = body(true);
+    expect(out).toContain("data-approve-again");
+    expect(out).toContain("Zoho Books has new reads. Connect again to approve them.");
+    expect(out).not.toContain("no read works");
+    expect(out).toContain('data-api-connect="needs_reconnect"');
+    expect(out).toContain("Connect again");
+    expect(body(false)).not.toContain("data-approve-again");
   });
 
   it("shows the error of a refused start next to the row", () => {
@@ -176,11 +196,10 @@ describe("the pick sheet", () => {
 });
 
 describe("the result card", () => {
-  it("says what is true now, that nothing uses it yet, and offers no step", () => {
+  it("says what is true now and offers no step", () => {
     const out = html(createElement(ConnectResultCardView, { card: CARD, onNext: noop, onDismiss: noop }));
     expect(out).toContain('role="status"');
     expect(out).toContain("Zoho Books is connected.");
-    expect(out).toContain("No app or chat tool uses it yet.");
     // P1-B: no Mira line and no build offer while the chat cannot read it.
     expect(out).toContain("The chat cannot read Zoho Books yet. That comes in a later release.");
     expect(out).not.toContain("Mira can now");

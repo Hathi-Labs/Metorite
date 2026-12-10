@@ -569,6 +569,13 @@ export const AGENT_MARKS: Record<string, string> = {
   [AGENT_DONE_KEY]: "bg-success/50",
 };
 
+/**
+ * AMR-5c (task 4162): the border of a working card of the Agents map. It is
+ * still, and it takes the accent of the working mark (`AGENT_MARKS.working`).
+ * It is 2 px, as each agent edge is, so a change of state never moves a card.
+ */
+export const AGENT_WORKING_BORDER = "border-2 border-primary";
+
 /** The fill of the mark of a state. An unknown state reads as idle. */
 export function agentMarkFill(value?: string | null): string {
   const key = value?.trim().toLowerCase();
@@ -596,6 +603,19 @@ export function agentLineStroke(value?: string | null): string {
 export function agentStateVisual(value?: string | null): AgentStateVisual | null {
   const key = value?.trim().toLowerCase();
   return (key && AGENT_STATES[key]) || null;
+}
+
+/**
+ * LIMIT-1c (`agent_coordination.md` §3.12.20): a run or a session that waits
+ * on the Claude limit of its machine. It is a mark beside the agent state,
+ * never a state of `AGENT_STATES`. Red, because only a person can fix it. The
+ * glyph and the words say it too.
+ */
+export const AGENT_PAUSED_LIMIT: AgentStateVisual = { hue: "red", icon: "CirclePause" };
+
+/** The class pair (fill and ink) of the "Paused: limit" chip. */
+export function agentPausedLimitChip(): string {
+  return ACCENTS[AGENT_PAUSED_LIMIT.hue].chip;
 }
 
 /** The pill's class pair (fill and ink) for an agent state. Unknown is gray. */

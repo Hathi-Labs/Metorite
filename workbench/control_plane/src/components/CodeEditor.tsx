@@ -46,6 +46,11 @@ export interface CodeEditorProps {
   /** Monaco's language id, such as `json` or `typescript`. */
   language: string;
   readOnly?: boolean;
+  /**
+   * The name of the file in the editor, such as `screens/App.tsx`. Monaco takes the kind of script
+   * from its extension, so a `.tsx` file reads JSX with no error. Leave it out for one anonymous text.
+   */
+  path?: string;
   /** Ctrl+S or Cmd+S inside the editor. */
   onSave?: () => void;
   /** The editor, once it is on screen. */
@@ -57,7 +62,7 @@ export function isSaveKey(e: { ctrlKey: boolean; metaKey: boolean; keyCode: numb
   return (e.ctrlKey || e.metaKey) && e.keyCode === keyS;
 }
 
-export default function CodeEditor({ value, onChange, language, readOnly = false, onSave, onMount }: CodeEditorProps) {
+export default function CodeEditor({ value, onChange, language, readOnly = false, path, onSave, onMount }: CodeEditorProps) {
   const theme = useMonacoTheme();
   // The save key is bound once, at mount, and only when a caller wants it. The ref gives it the latest callback.
   const save = useRef(onSave);
@@ -68,6 +73,7 @@ export default function CodeEditor({ value, onChange, language, readOnly = false
     <Monaco
       height="100%"
       language={language}
+      path={path}
       theme={theme}
       value={value}
       onChange={onChange ? (v) => onChange(v ?? "") : undefined}
@@ -82,7 +88,9 @@ export default function CodeEditor({ value, onChange, language, readOnly = false
         }
         onMount?.(ed);
       }}
-      options={{ ...CODE_EDITOR_OPTIONS, ...(readOnly ? { readOnly: true, domReadOnly: true } : {}) }}
+      // Both values go each time. Monaco keeps an option that a later render leaves out, so an editor
+      // that was locked for a save would stay locked.
+      options={{ ...CODE_EDITOR_OPTIONS, readOnly, domReadOnly: readOnly }}
     />
   );
 }

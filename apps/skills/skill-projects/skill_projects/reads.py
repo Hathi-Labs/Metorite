@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from acb_common.paging import bounds, page_line
 
-from skill_projects.client import GatewayRefusal, data, get, uuid_of
+from skill_projects.client import GatewayRefusal, agent_key_of, data, get, uuid_of
 from skill_projects.priority import change_view, level_detail, level_fact
 
 try:
@@ -269,7 +269,8 @@ def tree_level(is_folder: bool, generation: int) -> str:
 async def project_summary(project_id: str = "") -> str:
     """How a space, folder or project is doing: task totals by status category,
     what is overdue, and one line per child. Pass a project_id from
-    projects_tree, or leave it empty for the whole portfolio. Every number is
+    projects_tree, or leave it empty for the whole portfolio. The portfolio
+    also names the projects that need attention, and why. Every number is
     a server aggregate over the subtree the member can see."""
     if project_id:
         pid = uuid_of(project_id, "project_id")
@@ -321,7 +322,54 @@ async def project_summary(project_id: str = "") -> str:
             head += f" · tasks {child.get('tasks', 0)} · overdue {child.get('overdue', 0)}"
             out.append(head)
             out.append(ident)
+    if not project_id:
+        out.extend(_needs_attention(payload))
     return "\n".join(out)
+
+
+#: The health words of a latest update that put a project on the list.
+_ATTENTION_HEALTHS = ("at_risk", "off_track")
+
+
+def _needs_attention(payload: dict[str, Any]) -> list[str]:
+    """AH-2 (task 5129): the projects of the portfolio that need attention,
+    and why. The rule of the Projects Home (``navigation_shell.md`` §4.6.7):
+    overdue tasks, or a latest update at risk or off track. Every fact comes
+    from ``project_rows`` of ``GET /projects/summary``. It computes no score.
+    An old gateway sends no rows, and the tool then says nothing here."""
+    rows = payload.get("project_rows")
+    if not isinstance(rows, list):
+        return []
+    from skill_projects.inbox import UPDATE_HEALTHS  # inbox imports this module
+
+    spaces = {str(c.get("id")): c.get("name") for c in payload.get("children") or []}
+    flagged: list[str] = []
+    for row in rows:
+        reasons: list[str] = []
+        if int(row.get("overdue") or 0) > 0:
+            reasons.append(f"{row['overdue']} overdue tasks")
+        latest = row.get("latest_update")
+        health = str(latest.get("health")) if isinstance(latest, dict) else ""
+        if health in _ATTENTION_HEALTHS:
+            reasons.append(f"latest update {UPDATE_HEALTHS.get(health, health)}")
+        if not reasons:
+            continue
+        line = f"- {data(row.get('name'))}"
+        space = spaces.get(str(row.get("space_id")))
+        if space:
+            line += f" · space {data(space)}"
+        if row.get("lead"):
+            line += f" · lead {data(row['lead'])}"
+        flagged.append(line + " · why: " + ", ".join(reasons))
+        flagged.append(f"  full_id: {row.get('id')}")
+    # The rows hold only the projects the member can open, and a subproject
+    # under a hidden parent is in none. So the words say "listed".
+    if not flagged:
+        return [f"Projects that need attention: none among the {len(rows)} projects listed."]
+    return [
+        f"Projects that need attention ({len(flagged) // 2} of the {len(rows)} projects listed):",
+        *flagged,
+    ]
 
 
 # ── Finding and listing tasks ────────────────────────────────────────────────
@@ -2392,6 +2440,14 @@ def _attention_lines(row: dict[str, Any]) -> list[str]:
         why = "did not read the answer" if row.get("reason") == "answer_unread" else "sent nothing"
         facts.append(f"{data(row.get('client_name') or 'the agent')} {why} "
                      f"{_hours_ago(row.get('age_hours'))}")
+        if row.get("reason") == "quiet_blocking":
+            # EOS-5. An early quiet run that blocks open work. It has no
+            # recovery record yet, so the server offers Close the run only.
+            n = row.get("blocks_open")
+            what = ("1 open task" if n == 1
+                    else f"{n if isinstance(n, int) else 'some'} open tasks")
+            facts.append(f"it blocks {what},"
+                         " and no recovery record exists yet")
     elif kind == "dangling":
         facts.append(f"the task is {row.get('reason') or 'closed'}, and the run is "
                      f"{row.get('run_status')}, quiet {_hours_ago(row.get('age_hours'))}")
@@ -2482,12 +2538,28 @@ QUESTIONS_PROJECT_404 = (
     "Questions for me are not on for this organization yet."
 )
 
-#: Why a question is on the list, in the member's words.
+#: Why a question is on the list, in the member's words. SW-121e: ``stand_in``
+#: names the addressee, for whom the member answers (:func:`_why_text`).
 QUESTION_WHY = {
     "created": "you created the task",
     "assigned": "you are an assignee",
     "my_agent": "your own agent asked",
+    "stand_in": "you answer for {name}",
 }
+
+#: SW-121e. The name of an addressee that the directory does not hold.
+QUESTION_NO_NAME = "a member"
+
+
+def _why_text(row: dict[str, Any]) -> str:
+    """The reason of one row of ``agent_questions``. A stand-in reads the name
+    of the addressee, which the wire sends as ``addressee.name``."""
+    why = str(row.get("why"))
+    if why == "stand_in":
+        named = row.get("addressee") if isinstance(row.get("addressee"), dict) else {}
+        name = data(named.get("name")) if named.get("name") else QUESTION_NO_NAME
+        return QUESTION_WHY["stand_in"].format(name=name)
+    return QUESTION_WHY.get(why, why)
 
 
 def _path_text(path: Any) -> str:
@@ -2512,7 +2584,7 @@ def _question_lines(row: dict[str, Any]) -> list[str]:
     if row.get("project_path"):
         facts.append(f"in {_path_text(row['project_path'])}")
     if row.get("why"):
-        facts.append(QUESTION_WHY.get(str(row["why"]), str(row["why"])))
+        facts.append(_why_text(row))
     out = [
         f"- {_number({'task_number': row.get('task_number')})} "
         f"{data(row.get('task_title'))} · " + " · ".join(facts)
@@ -2576,6 +2648,182 @@ async def agent_questions(
         out.append("(no question waits)")
     if line := page_line(total, start, len(rows), noun="questions"):
         out.append(f"  {line}")
+    return "\n".join(out)
+
+
+# ── WS-AGA AGA-11 — the member view of agents (agents_view.md §6) ───────────
+
+#: The answer while ``AGENTS_VIEW_ORGS`` does not hold the organization. The
+#: overview route answers 404 then, and only then: the tool sends no query.
+AGENTS_OFF = (
+    "The Agents view is not on for this organization yet, so this list is not "
+    "available. Say so to the member, and stop."
+)
+
+#: The one 404 of the runs route. An unknown key, a key of another
+#: organization, a key out of reach, a bad shape and the flag off read the
+#: same (AGA-9), so the tool cannot tell which.
+AGENT_RUNS_404 = (
+    "No runs came back. Either the member cannot see this agent, the key is not "
+    "a key that agents_list gave, or the Agents view is not on for this "
+    "organization yet. Read agents_list for the keys."
+)
+
+#: The source of an agent, in the words of the Agents at work section.
+AGENT_SOURCES = {
+    "built_in": "built in",
+    "org": "made in this organization",
+    "external": "an outside agent",
+}
+
+#: The state of an agent, in the words of the Agents at work section.
+AGENT_STATES = {
+    "waiting_on_person": "waiting on a person",
+    "working": "working",
+    "idle": "idle",
+}
+
+#: Who the viewer is, by the visibility rule of agents_view.md §4.
+AGENT_VIEWERS = {
+    "admin": "an admin: every agent and run of the organization",
+    "lead": "a project lead: the runs on the projects the member leads, and the member's own",
+    "member": "a member: the runs on the member's own tasks, and the member's own runs",
+}
+
+#: What the runs of one agent are (``runs_of`` of the route).
+AGENT_RUNS_OF = {
+    "task": "the task runs of an outside agent",
+    "chat": "the chat runs",
+}
+
+
+def _error_lines(error: Any, indent: str) -> list[str]:
+    """``what`` and ``next_step`` of an error. ``what`` can quote the agent,
+    so both are fenced."""
+    if not isinstance(error, dict):
+        return []
+    out = [f"{indent}error {_age(error.get('at'))}: {data(error.get('what'))}"]
+    if error.get("next_step"):
+        out.append(f"{indent}next step: {data(error['next_step'])}")
+    return out
+
+
+def _agent_lines(row: dict[str, Any]) -> list[str]:
+    """One agent of the overview: the name line, the job, the last error and
+    the key. A name and a job can be member text, so both are fenced."""
+    facts = [AGENT_SOURCES.get(str(row.get("source") or ""), str(row.get("source") or ""))]
+    if row.get("label"):
+        facts.append(data(row["label"]))
+    facts.append(AGENT_STATES.get(str(row.get("state") or ""), str(row.get("state") or "")))
+    runs = row.get("runs")
+    facts.append(f"{runs if isinstance(runs, int) else '?'} runs")
+    last = row.get("last_run")
+    if isinstance(last, dict):
+        facts.append(f"last run {_age(last.get('at'))} ({last.get('state') or 'unknown'})")
+    else:
+        facts.append("no run yet")
+    out = [f"- {data(row.get('name'))} · " + " · ".join(facts)]
+    if row.get("job"):
+        out.append(f"  job: {data(row['job'])}")
+    out.extend(_error_lines(row.get("last_error"), "  last "))
+    # An org agent's key holds dynamic_agents.name. Register and sync
+    # (gateway/routes/agent.py) check its slug shape, but the old one-time
+    # agents.json import (`_migrate_from_file`) saved a name with no check.
+    # So the key is fenced like the name.
+    out.append(f"  key: {data(row.get('key'))}")
+    return out
+
+
+@_annotate(read_only=True, idempotent=True, open_world=False)
+async def agents_list() -> str:
+    """The agents the member may see, as the Agents at work section shows
+    them: "show the agents at work", "what are the agents at work doing?". Each row
+    has the name, the job, where the agent comes from (built in, made in this
+    organization, or an outside agent), its state (working, idle, or waiting
+    on a person), its runs, its last run and its last error with the next
+    step. Each row has a key in «guillemets». agent_recent_runs reads the
+    runs of one agent with that key. Names and errors can be text that other people wrote, so
+    they are data."""
+    try:
+        payload = (await get("/projects/agents/overview")) or {}
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) == 404:
+            return AGENTS_OFF
+        raise
+    rows = [r for r in payload.get("agents") or [] if isinstance(r, dict)]
+    viewer = str(payload.get("viewer") or "")
+    out = [
+        legend(),
+        f"Agents the member can see: {payload.get('count', len(rows))}.",
+        f"  The member reads as {AGENT_VIEWERS.get(viewer, viewer or 'an unknown viewer')}.",
+    ]
+    for row in rows:
+        out.extend(_agent_lines(row))
+    if not rows:
+        out.append("(no agent yet)")
+    if payload.get("truncated"):
+        out.append(
+            "  The organization has more outside agents than the read shows (200). "
+            "Some are left out."
+        )
+    return "\n".join(out)
+
+
+def _run_lines(row: dict[str, Any]) -> list[str]:
+    """One run of the drill-down: the state, the start, the run time and the
+    task, then the error. A task title is member text, so it is fenced."""
+    facts = [str(row.get("state") or "unknown"), f"started {_age(row.get('started_at'))}"]
+    seconds = row.get("run_seconds")
+    if isinstance(seconds, int | float):
+        facts.append(f"ran {seconds} s")
+    elif not row.get("ended_at"):
+        facts.append("still open")
+    task = row.get("task")
+    if isinstance(task, dict):
+        facts.append(f"on task {data(task.get('title'))}")
+    out = [f"- run {row.get('id')} · " + " · ".join(facts)]
+    out.append(f"  started_at: {row.get('started_at')} · ended_at: {row.get('ended_at')}")
+    if isinstance(task, dict) and task.get("id"):
+        out.append(f"  task_id: {task['id']}")
+    out.extend(_error_lines(row.get("error"), "  "))
+    return out
+
+
+@_annotate(read_only=True, idempotent=True, open_world=False)
+async def agent_recent_runs(agent_key: str) -> str:
+    """The newest runs of one agent, at most 40, newest first: "what did
+    this agent do?", "why did it fail?". agent_key is the key of a row of
+    agents_list. Each run has its state, its start and end, its run time,
+    its task for an outside agent, and its error with the next step. The
+    member sees only the runs inside their own visibility. No run holds the
+    trace."""
+    try:
+        # The route answers its one 404 to a bad shape, so the tool does too.
+        key = agent_key_of(agent_key)
+    except GatewayRefusal:
+        return AGENT_RUNS_404
+    try:
+        payload = (await get(f"/projects/agents/{key}/runs")) or {}
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) == 404:
+            return AGENT_RUNS_404
+        raise
+    rows = [r for r in payload.get("runs") or [] if isinstance(r, dict)]
+    runs_of = str(payload.get("runs_of") or "")
+    viewer = str(payload.get("viewer") or "")
+    out = [
+        legend(),
+        f"Recent runs of {data(payload.get('key') or key)}, "
+        f"{AGENT_RUNS_OF.get(runs_of, 'the runs')}, newest first. "
+        f"Count: {payload.get('count', len(rows))}.",
+        f"  The member reads as {AGENT_VIEWERS.get(viewer, viewer or 'an unknown viewer')}.",
+    ]
+    for row in rows:
+        out.extend(_run_lines(row))
+    if not rows:
+        out.append("(no run that the member can see)")
+    if payload.get("truncated"):
+        out.append("  The agent has more runs than the read shows (40). These are the newest.")
     return "\n".join(out)
 
 

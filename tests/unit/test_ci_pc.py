@@ -14,7 +14,9 @@ job as bash, and `scripts/ci_pc/run_suite.sh` runs those jobs in the preset
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -100,6 +102,17 @@ def test_the_local_shard_count_rewrites_the_split_that_pr_check_names():
     out = steps.render("test", _CTX, {}, {"--splits 6": "--splits 12"})
     assert "--splits 12 --group 1" in out
     assert '"--replace=--splits 6=>--splits $SHARDS"' in _RUN_SUITE
+
+
+def test_the_local_shards_run_without_xdist_workers():
+    # CIV-4e-2. pr-check runs 4 xdist workers in each shard. A PC shard has a
+    # 4 GB cap for one pytest process, so run_suite.sh swaps the literal for
+    # `-n 0`. The swap is an error when the text is gone, so pr-check keeps it.
+    run = steps.render("test", _CTX, {}, {"-n 4 --dist loadfile": "-n 0"}).split(
+        "== Run unit tests")[1]
+    assert "--reruns 1 \\\n  -n 0 \\" in run
+    assert "-n 4" not in run and "--dist" not in run
+    assert '"--replace=-n 4 --dist loadfile=>-n 0"' in _RUN_SUITE
 
 
 def test_a_replacement_that_matches_nothing_is_an_error():
@@ -436,3 +449,60 @@ def test_the_frontend_jobs_get_a_node_heap_that_tsc_needs():
     assert 2048 < int(m.group(1)) <= 3584  # above the default, inside --memory 4g
     assert "frontend|operator-console" in _RUN_SUITE
     assert '"${env[@]}"' in _RUN_SUITE  # and the docker run passes it
+
+
+def test_the_full_changes_outputs_match_the_fallback_of_pr_check():
+    """CIV-4e-2. A FULL context gets the outputs that pr-check's `changes` job
+    writes when it cannot read the diff, so every area and every browser spec
+    runs. The e2e job reads them, and `test_every_job_renders[e2e]` needs them."""
+    run = next(s["run"] for s in steps.load_jobs()["changes"]["steps"] if s.get("id") == "diff")
+    fallback = run.split("cannot read the diff", 1)[1].split("exit 0", 1)[0]
+    for area in ("frontend", "operator", "database", "caddy"):
+        assert area in fallback
+        assert steps.CHANGES_FULL[f"needs.changes.outputs.{area}"] == "true"
+    printf = next(ln for ln in fallback.splitlines() if "e2e_files=" in ln)
+    for name in ("e2e_files", "e2e_shards", "e2e_total"):
+        value = steps.CHANGES_FULL[f"needs.changes.outputs.{name}"]
+        assert f"{name}={value}\\n" in printf, (name, value, printf)
+    assert set(steps.load_jobs()["changes"]["outputs"]) >= {
+        k.rsplit(".", 1)[1] for k in steps.CHANGES_FULL}
+    # A selection context gets no defaults: its values come from --ctx.
+    with pytest.raises(SystemExit, match="unknown expression"):
+        steps._sub("${{ needs.changes.outputs.e2e_files }}",
+                   {"needs.changes.outputs.full": "false"}, "t")
+
+
+def test_a_fallback_expression_takes_the_literal_when_the_value_is_empty():
+    ctx = {"needs.changes.outputs.full": "false", "a": ""}
+    assert steps._sub("${{ a || 3 }}", ctx, "t") == "3"
+    assert steps._sub("${{ a || 'x' }}", {**ctx, "a": "7"}, "t") == "7"
+
+
+def test_a_later_step_reads_the_output_of_an_earlier_step_when_it_runs(tmp_path):
+    """The e2e job passes `steps.suite.outputs.code` to its next step. The
+    script reads the file that the step with that id wrote."""
+    text = steps._sub('echo "${{ steps.suite.outputs.code }}"', {}, "t", frozenset({"suite"}))
+    (tmp_path / "suite").write_text("other=1\ncode=3\n", encoding="utf-8")
+    out = subprocess.run(["bash", "-c", text], env={**os.environ, "CI_STEP_OUTPUTS": str(tmp_path)},
+                         capture_output=True, text=True, timeout=30)
+    assert out.stdout.strip() == "3", out
+    with pytest.raises(SystemExit, match="unknown expression"):
+        steps._sub("${{ steps.other.outputs.code }}", {}, "t", frozenset({"suite"}))
+
+
+def test_each_pr_check_test_service_has_a_container_in_the_local_lane():
+    """Task 5796. pr-check's `test` job starts two Postgres services and a
+    Redis 7. The local lane skips the step that writes their URLs, so it
+    starts each one in the shard pod and passes the URL with --set. A
+    service with no local container leaves an R8 gate disarmed, and the
+    guard then turns every full local run red."""
+    services = set(steps.load_jobs()["test"]["services"])
+    assert services == {"platform-postgres", "tenant-postgres", "redis"}, (
+        f"pr-check's `test` services changed: {sorted(services)}. Start the new one "
+        "in run_suite.sh, and add it here."
+    )
+    assert re.search(r'^\s*pg "ci-cc-\$i-\$TAG" postgres:16 5433', _RUN_SUITE, re.M)
+    assert re.search(r'^\s*pg "ci-tn-\$i-\$TAG" pgvector/pgvector:pg16 5434', _RUN_SUITE, re.M)
+    assert re.search(r'^\s*redis "ci-rd-\$i-\$TAG" "ci-cc-\$i-\$TAG"', _RUN_SUITE, re.M)
+    assert "redis:7-alpine" in _RUN_SUITE
+    assert "--set LINK_R8_REDIS_URL=redis://127.0.0.1:6379/0" in _RUN_SUITE

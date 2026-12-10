@@ -19,7 +19,7 @@
 import type { Density, ThemeMode } from "./types";
 import { DENSITY_SCALE } from "./types";
 
-import { accentInk } from "./contrast";
+import { accentFill, accentInk, accentText } from "./contrast";
 
 export const STORAGE_KEYS = {
   /** The member's own density choice. Absent means "follow the org default". */
@@ -32,6 +32,11 @@ export const STORAGE_KEYS = {
   //: a second, minified copy inside a template string is precisely the kind of
   //: duplicate that drifts and that nobody can test.
   accentInk: "cc-accent-ink",
+  //: The fill under that ink (UI-INK), computed by `accentFill` at the same time.
+  accentFill: "cc-accent-fill",
+  //: The accent as TEXT for each colour mode (UI-INK-2), `onDark|onLight`, computed
+  //: by `accentText` at the same time as the fill.
+  accentText: "cc-accent-text",
   /**
    * Last-known organisation defaults, cached so a member who has never opened
    * Settings still gets the company look on first paint instead of a flash of
@@ -65,6 +70,23 @@ export const ACCENT_PROPERTIES = ["--primary", "--ring", "--sidebar-primary"] as
  * `accentInk(accent)`, the others get the accent itself.
  */
 export const ACCENT_INK_PROPERTIES = ["--primary-foreground", "--sidebar-primary-foreground"] as const;
+
+/**
+ * The surface under the ink (UI-INK, task 4788). `bg-primary`, `bg-accent` and
+ * `bg-sidebar-primary` read it. It is the accent, or a darker shade of it that
+ * lets white text read. `--primary` stays the accent for text and rings.
+ */
+export const ACCENT_FILL_PROPERTY = "--primary-fill";
+
+/**
+ * The accent as text, one value per colour mode (UI-INK-2, task 4897). CSS
+ * picks one into `--primary-text`, which `text-primary` reads. `--primary`
+ * stays the accent for rings and borders.
+ */
+export const ACCENT_TEXT_PROPERTIES = { dark: "--primary-text-on-dark", light: "--primary-text-on-light" } as const;
+
+/** `onDark|onLight` of {@link ACCENT_TEXT_PROPERTIES}, as stored. */
+export const ACCENT_TEXT_SEPARATOR = "|";
 
 /**
  * localStorage key next-themes uses for the colour mode. next-themes reads
@@ -106,11 +128,70 @@ export const APPEARANCE_UNSENT_PREFIX = "cc-appearance-unsent:";
  */
 export const APPEARANCE_ADOPTED_KEY = "cc-appearance-adopted";
 
+/**
+ * The prefix of the answer to the sign-up question "Light or dark?" (THEME-1,
+ * task 4966). The key is `cc-mode-choice:<email>`, in lower case. The
+ * question shows before the new organization exists, so the account has no
+ * scope yet. `SignUpForm` writes the key of the session email when the
+ * organization is made. The first bind of THAT email takes it into the
+ * account's own `theme:<scope>` and deletes it (`scope.ts`). A bind of any
+ * other email never reads it. The boot script paints it when no pointer
+ * names an account. A sign-out of that email deletes it.
+ */
+export const MODE_CHOICE_PREFIX = "cc-mode-choice:";
+
+/**
+ * THEME-1: the boot script sets this key when it copies a sign-up answer into
+ * the bare `theme` key. That copy can come from ANY email, because the script
+ * cannot know who signs in. So the first bind must not adopt it as a legacy
+ * mode (`adoptLegacy` in `scope.ts`). A boot with a pointer deletes the key,
+ * because it writes the bare `theme` from the account again. Only the boot
+ * script of the design refresh flag writes it.
+ */
+export const MODE_CHOICE_PAINTED_KEY = "cc-mode-choice-painted";
+
+/**
+ * The prefix of the "asked" marker of THEME-1. The key is
+ * `cc-mode-asked:<mark>`, and `<mark>` is a hash of the email
+ * (`emailMark`). The value is the person's answer, "light" or "dark". It
+ * says that this person answered "Light or dark?" in this browser, and what
+ * the person chose. A mode that the person chooses later in this browser
+ * replaces it (`mirrorMode`). An old marker holds "1": answered, no mode.
+ *
+ * The answer is in the marker because a sign-out deletes the account's mode.
+ * With no server copy (PKG-20 off), the marker is the only place that keeps
+ * it. The next bind of an account with no saved mode saves the marker's mode
+ * as the account's mode (`scope.ts`), so the boot script paints it.
+ *
+ * Why this key:
+ * - It is per PERSON, not per scope. The question asks how the person likes
+ *   the product to look. A second organization of the same person does not
+ *   ask again, and Settings still changes the mode of each account.
+ * - A sign-out keeps it. A sign-out deletes the mode of the account, and
+ *   the marker stops the question at the next sign-in. So it is outside
+ *   `SCOPED_KEYS`, and `clearAppearanceForAccounts` never matches it.
+ * - It holds a hash, not the address. A sign-out leaves no address of a
+ *   signed-out account in a key name (`scope.ts`). A hash collision only
+ *   skips one question, and Settings still holds the mode.
+ */
+export const MODE_ASKED_PREFIX = "cc-mode-asked:";
+
+/**
+ * THEME-1b (task 5163): the mode that the last bind PAINTED for an account
+ * with no saved mode. The boot script paints it on the next load, so a new
+ * member who has not answered opens in light on the first frame, and not
+ * dark for the 0.6 s until `/auth/me` brings `joined_at`. It is a cache of a
+ * default, never a choice: only the bind writes it, from `defaultModeFor`.
+ * An existing member's default is dark, so the key never holds light for one.
+ * It is a scoped key, so a sign-out clears it with the account.
+ */
+export const MODE_FALLBACK_KEY = "cc-mode-fallback";
+
 /** Joins a key and its scope. The boot script takes it from here. */
 export const SCOPE_SEPARATOR = ":";
 
 /** Every key that has a copy for each scope. */
-export const SCOPED_KEYS = [...Object.values(STORAGE_KEYS), MODE_STORAGE_KEY] as const;
+export const SCOPED_KEYS = [...Object.values(STORAGE_KEYS), MODE_STORAGE_KEY, MODE_FALLBACK_KEY] as const;
 
 /** The key of `key` in `scope`, or the bare key when there is no scope. */
 export function scopedKey(key: string, scope: string | null): string {
@@ -143,6 +224,8 @@ const tab = {
   passive: false,
   /** A mode next-themes took from ANOTHER tab, not chosen in this one. */
   externalMode: null as string | null,
+  /** THEME-1: a default that this tab paints and does not save. */
+  paintOnly: null as string | null,
 };
 
 /** The scope this tab reads and writes, or null for the bare keys. */
@@ -201,6 +284,8 @@ export function __newAppearanceTabForTests(): void {
   tab.scope = null;
   tab.passive = false;
   tab.externalMode = null;
+  tab.paintOnly = null;
+  mirroredOnce = false;
 }
 
 /** The key of `key` in this tab's scope. */
@@ -229,6 +314,9 @@ function tabWrite(key: string, value: string | null): void {
   if (!tab.passive) write(inTab(key), value);
 }
 
+/** True after the first `mirrorMode` of this page load (THEME-1b). */
+let mirroredOnce = false;
+
 /**
  * Every read and write goes to THIS TAB's scope (see above), never to the
  * pointer that the other tabs also move.
@@ -238,29 +326,143 @@ export const themeStorage = {
   setDensity: (d: Density | null) => tabWrite(STORAGE_KEYS.density, d),
   getAccent: () => read(inTab(STORAGE_KEYS.accent)),
   getAccentInk: () => read(inTab(STORAGE_KEYS.accentInk)),
+  getAccentFill: () => read(inTab(STORAGE_KEYS.accentFill)),
+  getAccentText: () => read(inTab(STORAGE_KEYS.accentText)),
   setAccent: (c: string | null) => {
     tabWrite(STORAGE_KEYS.accent, c);
     // Written together so the two can never disagree, and cleared together so
     // removing the accent cannot leave orphaned ink behind.
     tabWrite(STORAGE_KEYS.accentInk, c ? accentInk(c) || null : null);
+    tabWrite(STORAGE_KEYS.accentFill, c ? (accentFill(c)?.fill ?? null) : null);
+    const text = c ? accentText(c) : null;
+    tabWrite(STORAGE_KEYS.accentText, text ? `${text.onDark}${ACCENT_TEXT_SEPARATOR}${text.onLight}` : null);
   },
   getOrgDensity: () => read(inTab(STORAGE_KEYS.orgDensity)) as Density | null,
   setOrgDensity: (d: Density) => tabWrite(STORAGE_KEYS.orgDensity, d),
   /** The colour mode of this tab's scope, or the bare key with no scope. */
   getMode: () => read(inTab(MODE_STORAGE_KEY)) as ThemeMode | null,
   /**
+   * Write the colour mode of this tab's scope directly (THEME-1). It saves
+   * an answer of the member or a server copy, never a default. next-themes
+   * does not change its state when the mode is already the one it shows, so
+   * the mirror below would write nothing then.
+   */
+  setMode: (mode: ThemeMode) => tabWrite(MODE_STORAGE_KEY, mode),
+  /** THEME-1b: the default that the bind painted for this scope, or null. */
+  getFallbackMode: () => read(inTab(MODE_FALLBACK_KEY)) as ThemeMode | null,
+  /** THEME-1b: remember the painted default, or forget it with null. */
+  setFallbackMode: (mode: ThemeMode | null) => tabWrite(MODE_FALLBACK_KEY, mode),
+  /**
+   * THEME-1: the next change of next-themes to `mode` is a paint of a
+   * default, not a choice. The mirror below does not save it. Call it only
+   * when the page shows another mode now, or no mirror comes to clear it.
+   */
+  paintOnly: (mode: ThemeMode) => {
+    tab.paintOnly = mode;
+  },
+  /**
    * Record a colour mode chosen IN this tab, for this tab's scope. It skips a
    * mode that next-themes took from another tab's `storage` event, a passive
    * tab, and a tab with no scope (next-themes already wrote the bare key).
+   *
+   * THEME-1: it skips a paint of a default (`paintOnly`). With `choiceOnly`,
+   * it also skips the mode of next-themes when the bare key is empty. That
+   * mode is the default of next-themes on a load of an account with no saved
+   * mode (the boot script deleted the key), not a choice. Each `setTheme`
+   * writes the bare key, so a real change always has one.
    */
-  mirrorMode: (mode: string) => {
+  mirrorMode: (mode: string, opts?: { choiceOnly?: boolean }) => {
     const external = tab.externalMode;
     tab.externalMode = null;
+    const painted = tab.paintOnly;
+    tab.paintOnly = null;
     if (external !== null && external === mode) return;
+    if (painted !== null && painted === mode) return;
+    if (opts?.choiceOnly && read(MODE_STORAGE_KEY) === null) return;
+    // THEME-1b: the first mirror of a page load sees the light default that
+    // the boot script painted from `MODE_FALLBACK_KEY`. It is no choice.
+    const first = !mirroredOnce;
+    mirroredOnce = true;
+    if (first && opts?.choiceOnly && read(inTab(MODE_STORAGE_KEY)) === null && read(inTab(MODE_FALLBACK_KEY)) === mode) return;
     const scope = tabAppearanceScope();
-    if (scope && !tab.passive) write(scopedKey(MODE_STORAGE_KEY, scope), mode);
+    if (scope && !tab.passive) {
+      write(scopedKey(MODE_STORAGE_KEY, scope), mode);
+      // THEME-1: a person who answered keeps the newest choice in the marker.
+      if (opts?.choiceOnly && (mode === "light" || mode === "dark")) refreshModeAnswer(scope, mode);
+    }
   },
 };
+
+/** An email as the THEME-1 keys hold it: trimmed, in lower case. Empty is none. */
+function modeEmail(email: string | null | undefined): string {
+  return (email ?? "").trim().toLowerCase();
+}
+
+/**
+ * A short hash of an email, for the key of the "asked" marker. It is
+ * cyrb53: 53 bits, so a collision in one browser is not a real risk. It is
+ * not a secret, only a way to keep the address out of the key name.
+ */
+export function emailMark(email: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < email.length; i++) {
+    const c = email.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+/** Keep the sign-up answer of `email` until the first bind of that email (THEME-1). */
+export function saveModeChoice(email: string | null | undefined, mode: ThemeMode): void {
+  const who = modeEmail(email);
+  if (who) write(MODE_CHOICE_PREFIX + who, mode);
+}
+
+/** The sign-up answer of `email`, or null. It deletes the answer. */
+export function takeModeChoice(email: string | null | undefined): ThemeMode | null {
+  const who = modeEmail(email);
+  if (!who) return null;
+  const v = read(MODE_CHOICE_PREFIX + who);
+  if (v !== null) write(MODE_CHOICE_PREFIX + who, null);
+  return v === "light" || v === "dark" ? v : null;
+}
+
+/** Record that `email` answered "Light or dark?" with `mode` in this browser (THEME-1). */
+export function markModeAsked(email: string | null | undefined, mode: ThemeMode): void {
+  const who = modeEmail(email);
+  if (who) write(MODE_ASKED_PREFIX + emailMark(who), mode);
+}
+
+/** True when `email` answered "Light or dark?" in this browser. */
+export function modeAskedHere(email: string | null | undefined): boolean {
+  const who = modeEmail(email);
+  return !!who && read(MODE_ASKED_PREFIX + emailMark(who)) !== null;
+}
+
+/**
+ * The mode that the marker of `email` holds, or null. An old marker ("1")
+ * and no marker both give null.
+ */
+export function modeAnswerHere(email: string | null | undefined): ThemeMode | null {
+  const who = modeEmail(email);
+  if (!who) return null;
+  const v = read(MODE_ASKED_PREFIX + emailMark(who));
+  return v === "light" || v === "dark" ? v : null;
+}
+
+/** Put `mode` in the marker of the email of `scope`, only when a marker is there. */
+function refreshModeAnswer(scope: string, mode: ThemeMode): void {
+  const bar = scope.indexOf("|");
+  const who = modeEmail(bar > 0 ? scope.slice(0, bar) : "");
+  if (!who) return;
+  const key = MODE_ASKED_PREFIX + emailMark(who);
+  const v = read(key);
+  if (v !== null && v !== mode) write(key, mode);
+}
 
 /** Low-level access for `scope.ts`, which moves the pointer. */
 export const rawStorage = { read, write };

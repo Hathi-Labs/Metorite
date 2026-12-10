@@ -46,23 +46,31 @@ import { FIRST_STEP } from "@/lib/runStatus";
 import { WRITING_STEP } from "@/lib/runStep";
 import rehypeStreamCaret from "@/lib/streamCaret";
 import { TRAIL_AXIS, TRAIL_ICON_CELL, trailBodySize } from "@/lib/trailLayout";
+import { StudioStepDetail } from "@/components/studio/StudioStepDetail";
 import { memberLineOf } from "@/lib/cardOutcomes";
 import { withoutFrame } from "@/lib/readout";
+import {
+  parseRunResult, runningLine, tokenizePython, withoutRefMarker,
+  type PyToken, type RunView,
+} from "@/lib/computeRun";
 import { argFields, needsClamp } from "@/lib/toolArgs";
 import {
   COMMAND_CAP,
   capOutput,
   commandOf,
   describeToolStep,
+  eventFailed,
   isProfileGroup,
   profileGroupLabel,
+  scriptOf,
   splitAgentLabel,
+  startsOpen as stepStartsOpen,
   type StepKind,
   type StepStatus,
   type ToolStep,
 } from "@/lib/toolSteps";
 
-interface ThinkingContainerProps {
+export interface ThinkingContainerProps {
   toolEvents: ToolEvent[];
   progressLines: string[];
   /** Sequential reasoning blocks — each rendered as its own timeline entry. */
@@ -76,6 +84,12 @@ interface ThinkingContainerProps {
   firstLine?: boolean;
   /** CS-3b: the fixed words of the server's phase. They take the place of `FIRST_STEP`, and a real step takes both over. */
   phaseWord?: string;
+  /**
+   * SBX-21c (`agent_sandbox.md` §12.11 decision 3): a quiet step runs. While the turn works, the
+   * header then says only `QUIET_HEADER`: no step, no reasoning tail and no phase. The run row
+   * holds the one line of the step, so the trail adds no second one.
+   */
+  quietStep?: boolean;
   /** CS-1: answer text has started, so the header never says that Mira still reads the message. */
   answerStarted?: boolean;
   /**
@@ -104,6 +118,10 @@ export const TrailStartsOpen = createContext(false);
 /** Icon key used to look up the Lucide component from the icon map. */
 type IconKey = "brain" | "book" | "search" | "edit" | "terminal" | "branch" | "wrench";
 
+/** The glyph of a step line in the trail (task 5843): the one of the live
+ *  list in `MarkdownMessage`, so a step line never looks like a read step. */
+const STEP_LINE_ICON: ThemedIcon = themedIcon("CornerDownRight");
+
 /** Map icon keys to their Lucide line-art components. */
 const ICON_MAP: Record<IconKey, ThemedIcon> = {
   brain: themedIcon("Brain"),
@@ -117,7 +135,7 @@ const ICON_MAP: Record<IconKey, ThemedIcon> = {
 
 /** The icon on the axis says WHAT a step does. Its colour says WHERE it is
  *  (see {@link STATUS_INK}), so a kind carries no hue of its own. */
-const KIND_ICON: Record<StepKind, IconKey> = {
+export const KIND_ICON: Record<StepKind, IconKey> = {
   read: "book",
   edit: "edit",
   search: "search",
@@ -128,14 +146,14 @@ const KIND_ICON: Record<StepKind, IconKey> = {
 };
 
 /** A step's status, as ink. Semantic tokens: a status is information. */
-const STATUS_INK: Record<StepStatus, string> = {
+export const STATUS_INK: Record<StepStatus, string> = {
   running: "text-info",
   done: "text-muted-foreground",
   failed: "text-destructive",
 };
 
 /** Render a Lucide icon for a given icon key, sized for the timeline axis. */
-function TimelineIcon({ iconKey, className }: { iconKey: IconKey; className?: string }) {
+export function TimelineIcon({ iconKey, className }: { iconKey: IconKey; className?: string }) {
   const Icon = ICON_MAP[iconKey];
   return <Icon className={className} size={14} strokeWidth={1.5} />;
 }
@@ -145,7 +163,7 @@ function TimelineIcon({ iconKey, className }: { iconKey: IconKey; className?: st
 // assistant text before the answer) render as the same compact markdown; only
 // the axis icon differs (Brain vs BookOpen).
 
-const PROSE_MD_COMPONENTS = {
+export const PROSE_MD_COMPONENTS = {
   p: ({ children }: { children?: React.ReactNode }) => <p className="my-1">{children}</p>,
   code: ({ className, children, ...props }: { className?: string; children?: React.ReactNode }) => {
     const inline = !className;
@@ -175,12 +193,14 @@ const PROSE_MD_COMPONENTS = {
 
 /** One prose entry (reasoning or narration) on the timeline axis. */
 export function ProseTimelineEntry({
-  text, live, icon: Icon, iconClass,
+  text, live, icon: Icon, iconClass, textClass = "text-[11.5px] text-muted-foreground",
 }: {
   text: string;
   live: boolean;
   icon: ThemedIcon;
   iconClass: string;
+  /** The size and ink of the words. The coding trail draws the model's words in the chat's ink (STU-CHAT D2). */
+  textClass?: string;
 }) {
   return (
     <div className="relative flex min-w-0">
@@ -188,7 +208,7 @@ export function ProseTimelineEntry({
       <span data-trail-icon="" className={`${TRAIL_ICON_CELL} relative z-10 mt-[0.3rem]`}>
         <Icon className={iconClass} size={14} strokeWidth={1.5} />
       </span>
-      <div className="flex-1 min-w-0 mr-3 text-[11.5px] text-muted-foreground leading-relaxed">
+      <div className={`flex-1 min-w-0 mr-3 ${textClass} leading-relaxed`}>
         {/* The caret goes inside the last line of words (`lib/streamCaret.ts`).
             A span after the Markdown started a line of its own: a lone "|". */}
         <ReactMarkdown
@@ -206,7 +226,7 @@ export function ProseTimelineEntry({
 
 // ─── Interleaved timeline (VS Code chatThinkingContentPart parity) ─────────
 
-type TimelineItem =
+export type TimelineItem =
   | { kind: "reasoning"; text: string; blockIndex: number }
   | { kind: "narration"; text: string; blockIndex: number }
   | { kind: "tool"; event: ToolEvent; toolIndex: number };
@@ -226,7 +246,7 @@ type TimelineItem =
  * events without a cutoff sort after everything — the previous rendering order —
  * so old persisted messages still display correctly).
  */
-function buildTimeline(
+export function buildTimeline(
   reasoningBlocks: string[],
   toolEvents: ToolEvent[],
   narrationSegments: string[] = [],
@@ -271,7 +291,7 @@ const POWERSHELL_KEYWORDS = new Set([
 ]);
 
 /** Tokenize a shell command into syntax-highlighted spans. */
-function highlightCommand(cmd: string): React.ReactNode[] {
+export function highlightCommand(cmd: string): React.ReactNode[] {
   const parts = cmd.split(/(\||&&|\|\||;|>>|>|<|2>&1)/g);
   return parts.map((part, i) => {
     if (/^(\||&&|\|\||;|>>|>|<|2>&1)$/.test(part.trim())) {
@@ -304,7 +324,7 @@ function tokenizeSegment(segment: string, isFirst: boolean): React.ReactNode[] {
 // ─── One step on the trail ──────────────────────────────────────────────────
 
 /** The word a screen reader hears, and the word a failed step shows. */
-const STATUS_WORD: Record<StepStatus, string> = {
+export const STATUS_WORD: Record<StepStatus, string> = {
   running: "running",
   done: "done",
   failed: "failed",
@@ -320,45 +340,155 @@ function CutNote({ cut }: { cut: number }) {
   );
 }
 
+/** The seconds a running step has run, redrawn each second (SBX-UX1). */
+export function useNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [active]);
+  return now;
+}
+
+const PY_CLASS: Record<PyToken["cls"], string> = {
+  comment: "text-term-muted",
+  string: "text-term-string",
+  keyword: "text-term-keyword",
+  number: "text-term-number",
+  plain: "text-term-fg",
+};
+
+/** A Python script with its marks. It keeps each line break. */
+export function highlightPython(code: string): React.ReactNode[] {
+  return code.split("\n").map((line, i, all) => (
+    <span key={i}>
+      {tokenizePython(line).map((t, j) => (
+        <span key={j} className={PY_CLASS[t.cls]}>{t.text}</span>
+      ))}
+      {i < all.length - 1 ? "\n" : null}
+    </span>
+  ));
+}
+
+/** The output of a run: stdout, stderr, the fixed notes, the exit code, the files. */
+function RunOutputView({ view }: { view: RunView }) {
+  if (view.kind === "refused") {
+    return (
+      <div data-run-refusal={view.refusal} className="text-destructive whitespace-pre-wrap break-words leading-snug">
+        {view.text}
+      </div>
+    );
+  }
+  if (view.kind === "text") {
+    const out = capOutput(view.text);
+    return (
+      <div data-step-output="" className="text-term-output whitespace-pre-wrap break-all max-h-64 overflow-y-auto leading-snug">
+        {out.text}
+        <CutNote cut={out.cut} />
+      </div>
+    );
+  }
+  const { out } = view;
+  const stdout = capOutput(out.stdout);
+  const stderr = capOutput(out.stderr);
+  return (
+    <div className="space-y-1">
+      {stdout.text && (
+        <div data-step-output="" className="text-term-output whitespace-pre-wrap break-all max-h-64 overflow-y-auto leading-snug">
+          {stdout.text}
+          <CutNote cut={stdout.cut} />
+        </div>
+      )}
+      {stderr.text && (
+        <div data-step-stderr="" className="text-destructive whitespace-pre-wrap break-all max-h-40 overflow-y-auto leading-snug">
+          {stderr.text}
+          <CutNote cut={stderr.cut} />
+        </div>
+      )}
+      {out.truncated && <div className="text-[10px] text-term-muted">Output cut in the middle</div>}
+      {out.notes.map((n) => (
+        <div key={n} data-run-note="" className="text-destructive whitespace-pre-wrap leading-snug">{n}</div>
+      ))}
+      {out.exitCode !== null && (
+        <div data-run-exit="" className="text-[10px] text-term-muted">exit code {out.exitCode}</div>
+      )}
+      {out.files.length > 0 && (
+        <div data-run-files="" className="flex flex-wrap gap-1.5 pt-0.5">
+          {out.files.map((f) => {
+            // A plain chip, never a link: the result names the last segment of
+            // the saved file only, and `write_artifact` may move it into the
+            // chat's own folder. The full path is not known here, so a link
+            // could fail to open. The file card of the chat opens the file.
+            return (
+              <span
+                key={f.name}
+                data-run-file={f.name}
+                className="inline-flex items-center gap-1 rounded border border-term-fg/20 px-1.5 py-px text-[10px] text-term-fg"
+              >
+                <AppIcon name="FileText" size={10} />
+                {f.name}
+              </span>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** The terminal a script step expands into: the command, then its output. */
-function RunDetail({ event, running, dur }: { event: ToolEvent; running: boolean; dur?: number }) {
-  const out = event.result ? capOutput(withoutFrame(String(event.result))) : null;
+function RunDetail({ event, step, running, dur }: { event: ToolEvent; step: ToolStep; running: boolean; dur?: number }) {
+  const python = step.terminal === "python";
+  const view = parseRunResult(event.result);
+  const out = !python && event.result && !view ? capOutput(withoutFrame(String(event.result))) : null;
+  const now = useNow(running);
+  // A script that the call holds, never a guess from the tool name.
+  const script = python || step.terminal ? scriptOf(event.args) : commandOf(event.args, event.name);
   // A running row opens by itself, so a long script body must not draw whole.
-  const cmd = capOutput(commandOf(event.args, event.name), COMMAND_CAP);
+  const cmd = script ? capOutput(script, COMMAND_CAP) : null;
   return (
     <div className="rounded-md bg-term-bg border border-term-fg/10 overflow-hidden">
       <div className="px-2.5 pt-1.5 pb-2.5 font-mono text-[11px] leading-relaxed">
-        <div className="flex items-baseline gap-2 mb-1.5">
-          <span className="text-term-prompt shrink-0 select-none font-medium">$</span>
-          <div
-            data-step-command=""
-            className="flex-1 min-w-0 text-term-fg break-all font-mono text-[11px] leading-relaxed max-h-40 overflow-y-auto"
-          >
-            {highlightCommand(cmd.text)}
-            <CutNote cut={cmd.cut} />
+        {cmd && (
+          <div className="flex items-baseline gap-2 mb-1.5">
+            <span className="text-term-prompt shrink-0 select-none font-medium">{python ? ">>>" : "$"}</span>
+            <div
+              data-step-command=""
+              className={`flex-1 min-w-0 text-term-fg font-mono text-[11px] leading-relaxed max-h-40 overflow-y-auto ${
+                python ? "whitespace-pre-wrap break-words" : "break-all"
+              }`}
+            >
+              {python ? highlightPython(cmd.text) : highlightCommand(cmd.text)}
+              <CutNote cut={cmd.cut} />
+            </div>
+            {dur !== undefined && !running && (
+              <span className="text-[10px] text-term-muted font-mono shrink-0">{dur}ms</span>
+            )}
           </div>
-          {running && (
-            <span className="text-[10px] text-term-running animate-pulse font-mono shrink-0">running</span>
-          )}
-          {dur !== undefined && !running && (
-            <span className="text-[10px] text-term-muted font-mono shrink-0">{dur}ms</span>
-          )}
-        </div>
-        {out ? (
+        )}
+        {running && (
+          <div data-run-live="" className="text-term-running animate-pulse">
+            {runningLine(event.startedAt, now, python ? "a Python script" : "a script")}
+          </div>
+        )}
+        {!running && view && <RunOutputView view={view} />}
+        {!running && out && (
           <div
             data-step-output=""
             className="text-term-output whitespace-pre-wrap break-all max-h-64 overflow-y-auto leading-snug"
           >
             {out.text}
-            {running && (
-              <span className="inline-block w-[6px] h-[14px] bg-term-output animate-pulse ml-0.5 align-middle" />
-            )}
             <CutNote cut={out.cut} />
           </div>
-        ) : running ? (
-          <div className="flex gap-2">
-            <span className="text-term-prompt shrink-0 select-none">$</span>
-            <span className="inline-block w-[6px] h-[14px] bg-term-output animate-pulse align-middle" />
+        )}
+        {running && !python && event.result ? (
+          <div
+            data-step-output=""
+            className="text-term-output whitespace-pre-wrap break-all max-h-64 overflow-y-auto leading-snug"
+          >
+            {capOutput(withoutRefMarker(withoutFrame(String(event.result)))).text}
           </div>
         ) : null}
       </div>
@@ -637,10 +767,15 @@ export function ToolStepRow({
             <InStepContext.Provider value={true}>{evidence}</InStepContext.Provider>
           </div>
         )}
-        {open && !hasEvidence && (
+        {open && !hasEvidence && step.plain && (step.check || step.files) && (
           <div className="mt-1 min-w-0">
-            {step.kind === "run" ? (
-              <RunDetail event={event} running={running} dur={dur} />
+            <StudioStepDetail step={step} />
+          </div>
+        )}
+        {open && !hasEvidence && !step.plain && (
+          <div className="mt-1 min-w-0">
+            {step.kind === "run" || step.terminal ? (
+              <RunDetail event={event} step={step} running={running} dur={dur} />
             ) : (
               <ArgsDetail event={event} step={step} dur={dur} />
             )}
@@ -653,6 +788,45 @@ export function ToolStepRow({
   );
 }
 
+/**
+ * The title of a finished trail, VS Code style ("Ran 3 scripts, read 2 items"),
+ * counted by step kind. The coding trail of a build thread reads it too.
+ */
+export function trailSummary(toolEvents: ToolEvent[], hasProse: boolean): string {
+  if (toolEvents.length === 0) {
+    return hasProse
+      ? "Thought through the approach"
+      : "Finished thinking";
+  }
+  if (toolEvents.length === 1) return describeToolStep(toolEvents[0]).label;
+  if (isProfileGroup(toolEvents)) return profileGroupLabel(toolEvents);
+  const counts = new Map<StepKind, number>();
+  for (const t of toolEvents) {
+    const k = describeToolStep(t).kind;
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  const PHRASE: Record<StepKind, [string, string]> = {
+    run: ["ran 1 script", "ran {n} scripts"],
+    read: ["read 1 item", "read {n} items"],
+    search: ["ran 1 search", "ran {n} searches"],
+    edit: ["made 1 change", "made {n} changes"],
+    delegate: ["asked 1 agent", "asked {n} agents"],
+    think: ["made 1 plan step", "made {n} plan steps"],
+    other: ["used 1 tool", "used {n} tools"],
+  };
+  const parts = Array.from(counts.entries()).map(([k, n], i) => {
+    const text = (n === 1 ? PHRASE[k][0] : PHRASE[k][1]).replace("{n}", String(n));
+    return i === 0 ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+  });
+  return parts.slice(0, 3).join(", ");
+}
+
+/**
+ * SBX-21c: the header of a working trail while a quiet step runs. It is the header's own idle word
+ * (the last rung of the title below), so the run row keeps the one line of the step (SBX-F28).
+ */
+export const QUIET_HEADER = "Thinking…";
+
 // ─── Component ───────────────────────────────────────────────────────────────
 
 export default function ThinkingContainer({
@@ -663,6 +837,7 @@ export default function ThinkingContainer({
   isActive,
   firstLine,
   phaseWord,
+  quietStep,
   answerStarted,
   evidenceFor,
   notice,
@@ -729,37 +904,13 @@ export default function ThinkingContainer({
 
   // Final summary title once complete — VS Code style ("Ran 3 commands,
   // read 2 files"), counted by step kind.
-  const summaryTitle = useMemo(() => {
-    if (toolEvents.length === 0) {
-      return (hasReasoning || hasNarration)
-        ? "Thought through the approach"
-        : "Finished thinking";
-    }
-    if (toolEvents.length === 1) return describeToolStep(toolEvents[0]).label;
-    if (isProfileGroup(toolEvents)) return profileGroupLabel(toolEvents);
-    const counts = new Map<StepKind, number>();
-    for (const t of toolEvents) {
-      const k = describeToolStep(t).kind;
-      counts.set(k, (counts.get(k) ?? 0) + 1);
-    }
-    const PHRASE: Record<StepKind, [string, string]> = {
-      run: ["ran 1 script", "ran {n} scripts"],
-      read: ["read 1 item", "read {n} items"],
-      search: ["ran 1 search", "ran {n} searches"],
-      edit: ["made 1 change", "made {n} changes"],
-      delegate: ["asked 1 agent", "asked {n} agents"],
-      think: ["made 1 plan step", "made {n} plan steps"],
-      other: ["used 1 tool", "used {n} tools"],
-    };
-    const parts = Array.from(counts.entries()).map(([k, n], i) => {
-      const text = (n === 1 ? PHRASE[k][0] : PHRASE[k][1]).replace("{n}", String(n));
-      return i === 0 ? text.charAt(0).toUpperCase() + text.slice(1) : text;
-    });
-    return parts.slice(0, 3).join(", ");
-  }, [toolEvents, hasReasoning, hasNarration]);
+  const summaryTitle = useMemo(
+    () => trailSummary(toolEvents, hasReasoning || hasNarration),
+    [toolEvents, hasReasoning, hasNarration],
+  );
 
-  const hasError = toolEvents.some((t) => t.status === "error");
-  const failedCount = toolEvents.filter((t) => t.status === "error").length;
+  const hasError = toolEvents.some(eventFailed);
+  const failedCount = toolEvents.filter(eventFailed).length;
 
   // Live tail of the model's chain-of-thought — shown in the header while
   // active so the user sees the "stream of consciousness" even collapsed
@@ -778,7 +929,9 @@ export default function ThinkingContainer({
   // Title shown in the header.  A currently-running step takes priority;
   // otherwise show the live reasoning tail, then the last known step.
   const hasRunningTool = toolEvents.some((t) => t.status === "running");
-  const title = isActive
+  const title = isActive && quietStep
+    ? QUIET_HEADER
+    : isActive
     ? (hasRunningTool && lastLabel ? lastLabel : null)
       ?? liveReasoningTail
       ?? lastLabel
@@ -912,10 +1065,10 @@ export default function ThinkingContainer({
 
                 if (item.kind === "narration") {
                   if (!item.text.trim()) return null;
-                  // Narration segments are the model's real prose before the
-                  // answer — a distinct book icon separates them from the
-                  // chain-of-thought.  The last narration segment is live
-                  // only while streaming.
+                  // Narration segments are the step lines of a turn with the
+                  // step-line mark (task 5843, `lib/stepNarration.ts`). They
+                  // take the glyph of the live list, not the book of a read
+                  // step. The last narration segment is live only while streaming.
                   const isLastNarration =
                     item.blockIndex === (narrationSegments?.length ?? 0) - 1;
                   const live = isActive && isLastNarration;
@@ -924,14 +1077,14 @@ export default function ThinkingContainer({
                       key={`n-${item.blockIndex}`}
                       text={item.text}
                       live={live}
-                      icon={themedIcon("BookOpen")}
+                      icon={STEP_LINE_ICON}
                       iconClass={live ? "text-info" : "text-muted-foreground/50"}
                     />
                   );
                 }
 
                 const event = item.event;
-                const open = toolOverrides[event.id] ?? event.status === "running";
+                const open = toolOverrides[event.id] ?? stepStartsOpen(event);
                 return (
                   <ToolStepRow
                     key={event.id}

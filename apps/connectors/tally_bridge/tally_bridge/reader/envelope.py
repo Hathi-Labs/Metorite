@@ -52,7 +52,10 @@ class Collection:
 # The inline TDL collections. The TDL text comes from this table only.
 COLLECTIONS: dict[str, Collection] = {
     "BridgeCompanies": Collection("Company", ("Name", "StartingFrom", "BooksFrom")),
-    "BridgeLedgers": Collection("Ledger", ("Name", "Parent", "OpeningBalance", "ClosingBalance")),
+    # CONN-7e: the voucher type masters, so "Sales" also finds the vouchers of
+    # a child type such as "Sales GST". A master list, like R03c: Tally works
+    # nothing out.
+    "BridgeVoucherTypes": Collection("VoucherType", ("Name", "Parent")),
 }
 
 # XML 1.0 allows tab, newline and carriage return, and no other control character.
@@ -107,7 +110,11 @@ def _bytes(env: ET.Element) -> bytes:
     kinds = [el.text for el in env.iter("TALLYREQUEST")]
     if kinds != [_REQUEST_KIND]:
         raise RuntimeError("The reader builds export requests only.")
-    return ET.tostring(env, encoding="utf-8", xml_declaration=False)
+    # CONN-7b: ASCII only. A character past ASCII, such as the non-breaking
+    # space in a ledger name, goes as a character reference (&#160;), so
+    # TallyPrime reads the same name whether it decodes the request as UTF-8
+    # or as Windows-1252.
+    return ET.tostring(env, encoding="us-ascii", xml_declaration=False)
 
 
 def report(
@@ -137,18 +144,33 @@ def is_guid(text: str) -> bool:
     return GUID.fullmatch(text) is not None
 
 
+# One voucher by its GUID. The object export (TYPE Object, ID TYPE="GUID")
+# failed on a real TallyPrime 7.1: "Could not find Voucher:<guid>" with
+# RESPSTATUS 0 (recorded R11, 2026-12-02), for a GUID taken from the day book.
+# The collection by type and number (R12) worked, so this request takes the
+# same shape: a fixed formula, and the GUID only as a variable value. The GUID
+# must also match the GUID pattern, so no other text reaches Tally.
+_BY_GUID = "BridgeVoucherByGuid"
+_VAR_GUID = "BridgeVchGuid"
+_BY_GUID_FILTER = f"$Guid = ##{_VAR_GUID}"
+
+
 def voucher(guid: str, *, company: str) -> bytes:
-    """One voucher by its GUID, as an object export."""
+    """One voucher by its GUID, as a collection export (RERECORD R11b)."""
     if not is_guid(guid):
         raise ValueError("Not a Tally voucher GUID.")
-    env, desc = _envelope("Object", "Voucher")
-    env.find("HEADER/ID").set("TYPE", "GUID")
-    env.find("HEADER/ID").text = guid
-    ET.SubElement(env.find("HEADER"), "SUBTYPE").text = "Voucher"
+    env, desc = _envelope("Collection", _BY_GUID)
     _statics(desc, company)
-    fetch = ET.SubElement(desc, "FETCHLIST")
-    for field in VOUCHER_FETCH:
-        ET.SubElement(fetch, "FETCH").text = field
+    ET.SubElement(desc.find("STATICVARIABLES"), _VAR_GUID).text = guid
+    message = ET.SubElement(ET.SubElement(desc, "TDL"), "TDLMESSAGE")
+    coll = ET.SubElement(message, "COLLECTION", {"NAME": _BY_GUID, "ISMODIFY": "No"})
+    ET.SubElement(coll, "TYPE").text = "Voucher"
+    ET.SubElement(coll, "FETCH").text = ", ".join((*VOUCHER_FETCH, "Guid"))
+    ET.SubElement(coll, "FILTER").text = "BridgeVchGuidMatch"
+    ET.SubElement(
+        message, "SYSTEM", {"TYPE": "Formulae", "NAME": "BridgeVchGuidMatch"}
+    ).text = _BY_GUID_FILTER
+    ET.SubElement(ET.SubElement(message, "VARIABLE", {"NAME": _VAR_GUID}), "TYPE").text = "String"
     return _bytes(env)
 
 
@@ -182,37 +204,186 @@ def voucher_by_number(voucher_type: str, number: str, *, company: str) -> bytes:
     return _bytes(env)
 
 
-# TLY-4, the local copy: the vouchers changed after one AlterID, in one date
-# range. As with the by-number request, the formula is fixed text, and the
-# three inputs reach Tally only as the values of TDL variables, typed by the
-# bridge (an int and two dates). No member text reaches this request.
+# The vouchers of one date range (TLR-2) and the vouchers changed after one
+# AlterID (TLR-4, the local copy).
+# - R09, the Day Book report, ignored SVFROMDATE and SVTODATE (2026-12-02).
+# - R13, a collection with TDL Date variables in its filter, came back empty.
+# - Run 5 (2026-12-04): R09b, a voucher collection with only SVFROMDATE and
+#   SVTODATE, answered the whole year. A month gave 2937 vouchers (8.76 MB).
+#   R13b with "$AlterID > 70547" in a FILTER answered only the vouchers above
+#   it. So Tally honours a FILTER formula inside the COLLECTION, and the
+#   static variables do not bound a collection.
+# So each voucher collection carries its range as a FILTER formula on $Date
+# (TLR-11). The formula is fixed text. The bridge writes the two dates into it
+# from checked ``date`` values, in the form 01-Nov-2026, which Tally reads the
+# same under every company date setting. No member text reaches a formula.
+# SVFROMDATE and SVTODATE stay, because they set the period of the balances.
+# The fetch names fields, so a voucher is a few hundred bytes.
+_IN_RANGE = "BridgeVouchersInRange"
 _SINCE = "BridgeVouchersSince"
-_VAR_AFTER = "BridgeAfterAlter"
-_VAR_FROM = "BridgeFromDate"
-_VAR_TO = "BridgeToDate"
-_SINCE_FILTER = f"$AlterID > ##{_VAR_AFTER} AND $Date >= ##{_VAR_FROM} AND $Date <= ##{_VAR_TO}"
+LIST_FETCH = (
+    "Date",
+    "VoucherTypeName",
+    "VoucherNumber",
+    "PartyLedgerName",
+    "Guid",
+    "AlterID",
+    "AllLedgerEntries.LedgerName",
+    "AllLedgerEntries.Amount",
+)
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
-def vouchers_since(after_alter_id: int, from_date: date, to_date: date, *, company: str) -> bytes:
-    """The vouchers of one date range whose AlterID is above *after_alter_id*."""
-    if not isinstance(after_alter_id, int) or after_alter_id < 0:
-        raise ValueError("after_alter_id is a whole number, 0 or more.")
-    env, desc = _envelope("Collection", _SINCE)
-    _statics(desc, company)
-    sv = desc.find("STATICVARIABLES")
-    ET.SubElement(sv, _VAR_AFTER).text = str(after_alter_id)
-    ET.SubElement(sv, _VAR_FROM).text = to_tally_date(from_date)
-    ET.SubElement(sv, _VAR_TO).text = to_tally_date(to_date)
+def tdl_date(d: date) -> str:
+    """A checked date as TDL date text, such as 01-Nov-2026. Never locale text."""
+    if not isinstance(d, date):
+        raise TypeError("A TDL date must be a date.")
+    return f"{d.day:02d}-{_MONTHS[d.month - 1]}-{d.year:04d}"
+
+
+def date_filter(first: date, last: date) -> str:
+    """The fixed formula of a date range, for two checked dates."""
+    if last < first:
+        raise ValueError("The range ends before it starts.")
+    return f'$Date >= $$Date:"{tdl_date(first)}" AND $Date <= $$Date:"{tdl_date(last)}"'
+
+
+def _filtered(message: ET.Element, coll: ET.Element, name: str, formula: str) -> None:
+    ET.SubElement(coll, "FILTER").text = f"{name}Filter"
+    ET.SubElement(message, "SYSTEM", {"TYPE": "Formulae", "NAME": f"{name}Filter"}).text = formula
+
+
+def _voucher_collection(
+    name: str, first: date, last: date, company: str, fetch: tuple[str, ...], formula: str | None
+) -> bytes:
+    ranged = date_filter(first, last)
+    env, desc = _envelope("Collection", name)
+    _statics(desc, company, first, last)
     message = ET.SubElement(ET.SubElement(desc, "TDL"), "TDLMESSAGE")
-    coll = ET.SubElement(message, "COLLECTION", {"NAME": _SINCE, "ISMODIFY": "No"})
+    coll = ET.SubElement(message, "COLLECTION", {"NAME": name, "ISMODIFY": "No"})
     ET.SubElement(coll, "TYPE").text = "Voucher"
-    ET.SubElement(coll, "FETCH").text = ", ".join((*VOUCHER_FETCH, "Guid", "AlterID"))
-    ET.SubElement(coll, "FILTER").text = "BridgeVchSince"
+    ET.SubElement(coll, "FETCH").text = ", ".join(fetch)
+    _filtered(message, coll, name, ranged if formula is None else f"{ranged} AND {formula}")
+    return _bytes(env)
+
+
+def vouchers_in_range(from_date: date, to_date: date, *, company: str) -> bytes:
+    """The vouchers of [from_date, to_date], named fields only (RERECORD R09b)."""
+    return _voucher_collection(_IN_RANGE, from_date, to_date, company, LIST_FETCH, None)
+
+
+def _whole(n: object, what: str) -> int:
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+        raise ValueError(f"{what} is a whole number, 0 or more.")
+    return n
+
+
+def since_filter(after_alter_id: int, upto_alter_id: int | None = None) -> str:
+    """The fixed AlterID formula of the copy of changes, for checked whole numbers.
+
+    With *upto_alter_id*, one page: the AlterIDs in (after, upto]. Run 5 asked
+    for every AlterID above 0 and got 65 MB in 56 s, so the copy of changes
+    always asks one page at a time (TLR-11)."""
+    after = _whole(after_alter_id, "after_alter_id")
+    if upto_alter_id is None:
+        return f"$AlterID > {after}"
+    upto = _whole(upto_alter_id, "upto_alter_id")
+    if upto <= after:
+        raise ValueError("upto_alter_id must be above after_alter_id.")
+    return f"$AlterID > {after} AND $AlterID <= {upto}"
+
+
+def vouchers_since(
+    after_alter_id: int,
+    from_date: date,
+    to_date: date,
+    *,
+    company: str,
+    upto_alter_id: int | None = None,
+) -> bytes:
+    """The vouchers of one date range whose AlterID is above *after_alter_id*,
+    and not above *upto_alter_id* when it is given (R13b)."""
+    formula = since_filter(after_alter_id, upto_alter_id)
+    fetch = (*VOUCHER_FETCH, *COPY_VOUCHER_EXTRA, "Guid", "AlterID")
+    return _voucher_collection(_SINCE, from_date, to_date, company, fetch, formula)
+
+
+# The ledger names (TLR-11). R03, every ledger with its balances and no
+# period, sent 4,012 ledgers (1.79 MB). R03b, the same with SVFROMDATE and
+# SVTODATE, hung a TallyPrime with 95 companies for 300 s, and port 9000 then
+# stayed silent until a restart (run 5, 2026-12-04). The bridge never sends
+# R03b again (fence: tests/unit/test_tally_bridge_run5.py). The ledger list
+# now asks for the name and the group only, so Tally works out no balance.
+# A balance comes from ``one_ledger``, one ledger at a time (R06d answered a
+# real CLOSINGBALANCE in run 5).
+_LEDGER_NAMES = "BridgeLedgerNames"
+LEDGER_FETCH = ("Name", "Parent", "OpeningBalance", "ClosingBalance")
+
+
+def ledger_names(*, company: str) -> bytes:
+    """Every ledger of *company*, with its name, group and opening balance
+    (RERECORD R03c). The opening is a stored master field, so Tally works
+    nothing out. Never ask ClosingBalance or a period here: R03b hung a real
+    TallyPrime (TLR-11). The local copy works the closing out (TLY-4b)."""
+    env, desc = _envelope("Collection", _LEDGER_NAMES)
+    _statics(desc, company)
+    message = ET.SubElement(ET.SubElement(desc, "TDL"), "TDLMESSAGE")
+    coll = ET.SubElement(message, "COLLECTION", {"NAME": _LEDGER_NAMES, "ISMODIFY": "No"})
+    ET.SubElement(coll, "TYPE").text = "Ledger"
+    ET.SubElement(coll, "FETCH").text = "Name, Parent, OpeningBalance"
+    return _bytes(env)
+
+
+# One ledger's statement (TLR-5). R06, the Ledger Vouchers report, answered
+# <ENVELOPE></ENVELOPE> for a real ledger (2026-12-02). Two requests replace it,
+# both in the shapes that the bridge controls:
+# - the vouchers of the period that touch the ledger: a collection of type
+#   "Vouchers : Ledger", child of the ledger, whose name is a variable value;
+# - that one ledger, filtered by its exact name, with its balance on the
+#   to-date. The opening of the range is the closing less the movement.
+_VAR_LEDGER = "BridgeLedgerName"
+_LEDGER_VOUCHERS = "BridgeLedgerVouchers"
+_ONE_LEDGER = "BridgeOneLedger"
+_ONE_LEDGER_FILTER = f"$Name = ##{_VAR_LEDGER}"
+
+
+def _ledger_var(desc: ET.Element, message: ET.Element, ledger: str) -> None:
+    ET.SubElement(desc.find("STATICVARIABLES"), _VAR_LEDGER).text = _value(ledger)
+    var = ET.SubElement(message, "VARIABLE", {"NAME": _VAR_LEDGER})
+    ET.SubElement(var, "TYPE").text = "String"
+
+
+def ledger_vouchers(ledger: str, from_date: date, to_date: date, *, company: str) -> bytes:
+    """The vouchers of [from_date, to_date] that touch *ledger* (RERECORD R06c)."""
+    if to_date < from_date:
+        raise ValueError("The range ends before it starts.")
+    env, desc = _envelope("Collection", _LEDGER_VOUCHERS)
+    _statics(desc, company, from_date, to_date)
+    message = ET.SubElement(ET.SubElement(desc, "TDL"), "TDLMESSAGE")
+    coll = ET.SubElement(message, "COLLECTION", {"NAME": _LEDGER_VOUCHERS, "ISMODIFY": "No"})
+    ET.SubElement(coll, "TYPE").text = "Vouchers : Ledger"
+    ET.SubElement(coll, "CHILDOF").text = f"##{_VAR_LEDGER}"
+    ET.SubElement(coll, "FETCH").text = ", ".join((*LIST_FETCH, "Narration"))
+    _filtered(message, coll, _LEDGER_VOUCHERS, date_filter(from_date, to_date))
+    _ledger_var(desc, message, ledger)
+    return _bytes(env)
+
+
+def one_ledger(ledger: str, from_date: date, to_date: date, *, company: str) -> bytes:
+    """One ledger by its exact name, with its balance on *to_date* (RERECORD R06d)."""
+    if to_date < from_date:
+        raise ValueError("The range ends before it starts.")
+    env, desc = _envelope("Collection", _ONE_LEDGER)
+    _statics(desc, company, from_date, to_date)
+    message = ET.SubElement(ET.SubElement(desc, "TDL"), "TDLMESSAGE")
+    coll = ET.SubElement(message, "COLLECTION", {"NAME": _ONE_LEDGER, "ISMODIFY": "No"})
+    ET.SubElement(coll, "TYPE").text = "Ledger"
+    ET.SubElement(coll, "FETCH").text = ", ".join(LEDGER_FETCH)
+    ET.SubElement(coll, "FILTER").text = "BridgeOneLedgerMatch"
     ET.SubElement(
-        message, "SYSTEM", {"TYPE": "Formulae", "NAME": "BridgeVchSince"}
-    ).text = _SINCE_FILTER
-    for var, kind in ((_VAR_AFTER, "Number"), (_VAR_FROM, "Date"), (_VAR_TO, "Date")):
-        ET.SubElement(ET.SubElement(message, "VARIABLE", {"NAME": var}), "TYPE").text = kind
+        message, "SYSTEM", {"TYPE": "Formulae", "NAME": "BridgeOneLedgerMatch"}
+    ).text = _ONE_LEDGER_FILTER
+    _ledger_var(desc, message, ledger)
     return _bytes(env)
 
 
@@ -224,6 +395,17 @@ VOUCHER_FETCH = (
     "Narration",
     "AllLedgerEntries",
     "AllInventoryEntries",
+)
+
+# TLY-4b: the copy also asks for the ledger rows of an item invoice, and the two
+# flags that make a voucher move no balance. Only the copy request sends them.
+# The live reads keep VOUCHER_FETCH, the shape that a real TallyPrime proved.
+# RERECORD.md holds the check of this shape on a real Tally. Until then, a
+# voucher whose rows do not sum to zero stops every balance of the copy.
+COPY_VOUCHER_EXTRA = (
+    "AllInventoryEntries.AccountingAllocations",
+    "IsCancelled",
+    "IsOptional",
 )
 
 

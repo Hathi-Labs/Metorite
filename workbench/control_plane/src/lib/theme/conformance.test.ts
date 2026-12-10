@@ -225,6 +225,10 @@ const COLOR_EXCEPTIONS: Record<string, string> = {
     "the Metorite comet's own fill, black or white, copied once from " +
     "brand/metorite-logo.svg and its -dark twin. A brand mark keeps its colours " +
     "under every accent, or it stops being the mark",
+  "components/ArohMark.tsx":
+    "the Aroh figure's own fill, Evergreen or white, copied once from " +
+    "brand/aroh-logo.svg and its -dark twin. A brand mark keeps its colours " +
+    "under every accent, or it stops being the mark",
   "app/manifest.ts":
     "the web manifest's splash and frame colours: the browser reads this JSON " +
     "outside the page, where no CSS token exists, so it can only take a literal",
@@ -885,7 +889,7 @@ describe("selects and file pickers go through the primitives", () => {
     // a redirect with no markup at all. RE-KEYED, not lowered: the debt is the
     // same two selects in the same JSX, and dropping the entry would let the
     // next edit add a third without CI noticing.
-    "app/settings/organization/OrganizationAdmin.tsx": 2,
+    "app/settings/organization/OrganizationAdmin.tsx": 1,
     "app/tasks/components/EngageView.tsx": 2,
     "app/tasks/components/TaskSettingsModal.tsx": 1,
     "app/calendar/components/CalendarSettings.tsx": 3,
@@ -893,6 +897,8 @@ describe("selects and file pickers go through the primitives", () => {
     "app/whatsapp/calls/page.tsx": 1,
     "app/whatsapp/settings/categories/page.tsx": 1,
     "app/workflows/components/NodeInspector.tsx": 5, // WFC-2 took the agent select
+    // OB-1c (task 1343): the invite role select moved here from OrganizationAdmin.tsx. Net debt does not grow.
+    "components/InviteForm.tsx": 1,
     "components/genUITemplates.tsx": 1,
     "components/room/ShareSheet.tsx": 1,
     // Added 2026-09-20, when SELECT_TAG widened to catch `<Select>`. These
@@ -904,6 +910,10 @@ describe("selects and file pickers go through the primitives", () => {
     "app/people/components/SkillsPanel.tsx": 2,
     "app/settings/billing/page.tsx": 1,
     "app/signup/SignUpForm.tsx": 1,
+    // STU-LAND (task 5554). Not a bare <select>: the studio kit's own compositional `Select`
+    // (`lib/studio/kit/select.tsx`), which draws `SelectButton` of the app. The regex cannot tell
+    // the two apart, so the one use in the kit's record panel is pinned here.
+    "lib/studio/kit/record.tsx": 1,
   };
 
   const selects = (rel: string) =>

@@ -65,6 +65,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from acb_auth import agent_oauth
 from acb_common import get_settings
 from agent_edge import app as edge_app_module
 from agent_edge import gateway_client, mcp, prompts, tools
@@ -381,10 +382,13 @@ class TestTheMessage:
         text = await _prompt_text({"task": TASK})
         _in_order(text, ("add_task_reference for each branch",
                          "Put the url that get_task gives in the description of the pull"
-                         " request", "short_id", "name of the branch",
+                         " request", "short_id that get_task gives", "name of the branch",
                          "When you open the pull request"))
+        # SW-16b: the split step holds one fixed example key, never the id of
+        # this task. Take it out, and the rest names no short id.
+        rest = text.replace("mt-ca6db440:2", "")
         for planted in ("http", "app.metorite.com", "mt-"):
-            assert planted not in text, planted
+            assert planted not in rest, planted
 
     async def test_f3_the_flag_off_routine_has_the_step_too(self, armed, monkeypatch):
         _runs_off(monkeypatch)
@@ -740,8 +744,13 @@ class TestTheChecks:
                                                  # Task 1045a: an input of
                                                  # post_agent_activity.
                                                  "until_minutes",
+                                                 # SW-121d: keys of an answer.
+                                                 "answered_as", "on_behalf_of",
+                                                 # SW-16b: an input of create_task.
+                                                 "idempotency_key",
                                                  *tools.MY_WORK_REASONS}
             assert not unknown, unknown
+        assert {"answered_as", "on_behalf_of"} <= set(tools.RUN_ACTIVITY_KEYS)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -875,6 +884,36 @@ class TestTheProtocol:
         """The protocol claims, so it shows on the test of the routine."""
         text = await _instructions(READ_ONLY)
         assert "my_work" not in text and "409" not in text
+
+
+class TestTheSplitRule:
+    """SW-16b. The work_on_task steps tell an agent to split its task with
+    create_task and a key of the parent short_id and the step, in both states
+    of the runs flag. The create_task description says the same. The
+    protocol block does not change. Mutation: ``_work_steps`` drops
+    ``SPLIT_RULE``, and the first test is red."""
+
+    async def test_the_prompt_gives_the_split_step_with_and_without_runs(
+            self, armed, monkeypatch):
+        for runs in (True, False):
+            if not runs:
+                _runs_off(monkeypatch)
+            flat = " ".join((await _prompt_text({"task": TASK})).split())
+            assert prompts.SPLIT_RULE in flat, runs
+            assert "mt-ca6db440:2" in flat
+            assert prompts.SPLIT_RULE in prompts._work_steps(runs=runs)
+
+    def test_create_task_names_the_key_of_a_split(self):
+        flat = " ".join(tools.CREATE_TASK.description.split())
+        assert ("To split the work of a task that you hold, send idempotency_key as"
+                " its short_id, a colon and the step, such as mt-ca6db440:2.") in flat
+
+    def test_the_split_key_fits_the_key_pattern_and_the_protocol_stays(self):
+        from agent_edge import idempotency
+
+        assert re.fullmatch(idempotency.KEY_PATTERN, "mt-ca6db440:2")
+        assert len(tools.PROTOCOL_LINES) <= tools.PROTOCOL_LINES_MAX
+        assert "split" not in " ".join(tools.PROTOCOL_LINES).lower()
 
 
 class TestTheDispatchRule:
@@ -1168,6 +1207,66 @@ class TestTheAnswerRule:
             self._has(flat, self.RESUME)
             assert (self.ACT_ON if on else self.ACT_OFF) in flat
 
+    #: SW-121d (task 5040, spec §5.13.8 "The agent rule"). The agent reads
+    #: ``steers`` and holds no copy of the rule. Mutations, each red here:
+    #: M-121d-a ``prompts.STEERS_RULE`` drops "When steers is false"
+    #: (``test_the_steers_rule_refuses_false``). M-121d-b a body names a stamp
+    #: value as a test, such as "when answered_as is addressee"
+    #: (``test_the_text_names_steers_and_no_stamp_value``). M-121d-c the
+    #: watcher exception drops ``steers`` (``test_the_watcher_exception_reads_steers``).
+    #: M-121d-d the instructions carry the rule
+    #: (``test_the_instructions_do_not_carry_the_steers_rule``).
+    STEERS = ("When steers is false, do not act on that answer.",
+              "When steers is true, the answer passes the test of who answered.",
+              "answered_as and on_behalf_of tell you who answered, and for whom.",
+              "When steers is null, these rules apply with no change.")
+    #: The values of ``content.answered_as`` (``tools.ANSWERED_AS``) and the
+    #: roles. The text names none of them, so the flag moves the rule (item 5).
+    STAMP_WORDS = ("addressee", "stand_in", "stand-in", "creator", "assigned", "role",
+                   "owner", "admin", "manager")
+
+    def test_the_steers_rule_refuses_false(self):
+        self._has(prompts.STEERS_RULE, self.STEERS)
+        for body in (prompts.ANSWER_BODY_ON, prompts.ANSWER_BODY_OFF):
+            assert body.count(prompts.STEERS_RULE) == 1
+            # The act clause stays whole, before the steers rule (item 4).
+            assert body.index("no later activity withdrew it") < body.index(
+                prompts.STEERS_RULE)
+
+    def test_the_text_names_steers_and_no_stamp_value(self):
+        for text in (prompts.ANSWER_BODY_ON, prompts.ANSWER_BODY_OFF,
+                     prompts.WATCHER_EXCEPTION):
+            flat = " ".join(text.split())
+            assert "steers" in flat
+            for word in self.STAMP_WORDS:
+                assert re.search(rf"\b{re.escape(word)}\b", flat, re.I) is None, (word, flat)
+            # A stamp value is never a test: no "answered_as is <value>".
+            assert re.search(r"answered_as\s+(is|=|==|equals)\b", flat) is None
+        assert set(tools.ANSWERED_AS) <= set(self.STAMP_WORDS) | {"member"}
+        # "member" names the run's member in the rules of today (item 3). It is
+        # never the value of answered_as in the steers rule.
+        assert "member" not in prompts.STEERS_RULE
+
+    def test_the_watcher_exception_reads_steers(self):
+        flat = " ".join(prompts.WATCHER_EXCEPTION.split())
+        assert "its steers is not false" in flat
+        assert "When its steers is null, its member must also be the member of the run." in flat
+
+    @pytest.mark.parametrize("on", [True, False])
+    async def test_the_steers_rule_shows_in_each_text(self, armed, monkeypatch, on):
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", on)
+        for text in (await _prompt_text(),
+                     await _prompt_text({"task": TASK}),
+                     tools.TOOLS["my_work"].describe()["description"],
+                     tools.TOOLS["list_agent_runs"].describe()["description"]):
+            self._has(text, self.STEERS)
+            assert (self.ACT_ON if on else self.ACT_OFF) in " ".join(text.split())
+
+    @pytest.mark.parametrize("on", [True, False])
+    async def test_the_instructions_do_not_carry_the_steers_rule(self, armed, monkeypatch, on):
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", on)
+        assert "steers" not in await _instructions()
+
     @pytest.mark.parametrize("on", [True, False])
     async def test_the_pointers_name_the_watcher_hand_off(self, armed, monkeypatch, on):
         monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", on)
@@ -1255,11 +1354,12 @@ class TestTheOpenSessionRule:
 # ═══════════════════════════════════════════════════════════════════════════
 
 PLAYBOOK_NAMES = ["set_up_agent_team", "plan_slices", "write_brief", "review_my_fleet", "run_retro",
-                  "choose_topology", "factory_protocol"]
+                  "choose_topology", "factory_protocol",
+                  "run_my_fleet"]
 
 
 class TestThePlaybookPrompts:
-    """The seven playbook prompts. Dark behind ``playbook_orgs``, read scope only.
+    """The eight playbook prompts. Dark behind ``playbook_orgs``, read scope only.
 
     Mutations (R7), each turned the named test red:
 
@@ -1282,6 +1382,7 @@ class TestThePlaybookPrompts:
     @pytest.fixture
     def on(self, armed, monkeypatch):
         monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "*")
         return armed
 
     async def test_the_prompts_are_dark_while_playbook_orgs_is_empty(self, armed):
@@ -1292,11 +1393,11 @@ class TestThePlaybookPrompts:
         monkeypatch.setattr(get_settings(), "playbook_orgs", "00000000-0000-4000-8000-000000000001")
         assert await _listed(READ_ONLY) == []
 
-    async def test_a_read_only_token_lists_the_seven_in_order(self, on):
+    async def test_a_read_only_token_lists_the_eight_in_order(self, on):
         listed = await _listed(READ_ONLY)
         assert [p["name"] for p in listed] == PLAYBOOK_NAMES
 
-    async def test_a_writer_lists_work_on_task_and_the_seven(self, on):
+    async def test_a_writer_lists_work_on_task_and_the_eight(self, on):
         assert [p["name"] for p in await _listed()] == ["work_on_task", *PLAYBOOK_NAMES]
 
     async def test_the_writes_flag_does_not_hide_a_read_prompt(self, on, monkeypatch):
@@ -1374,10 +1475,37 @@ class TestThePlaybookPrompts:
     def test_the_steps_name_only_tools_of_the_edge(self):
         from agent_edge import playbook_prompts as pp
         allowed = set(tools.TOOLS) | {"untrusted_text"}
+        # FLEET-10a: the fleet prompt also names result fields of
+        # list_agent_machines. Each one must be a real key of its schema.
+        fields = set(tools._MACHINE_SCHEMA["properties"]) | set(agent_oauth.BOX_LIMIT_KEYS) \
+            | set(agent_oauth.BOX_LIMIT_KINDS)
         for prompt in pp.PROMPTS.values():
             text = pp.wrapper(prompt, "#42")
             named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", text))
-            assert not (named - allowed), (prompt.name, named - allowed)
+            extra = fields if prompt.name == "run_my_fleet" else set()
+            assert not (named - allowed - extra), (prompt.name, named - allowed - extra)
+
+    def test_the_fleet_prompt_and_page_name_only_real_tools(self):
+        """FLEET-10a. The page and the prompt promise no tool that is not
+        built (FLEET-8 and FLEET-9) and no script of one repository."""
+        from acb_playbook import load_topic
+        from agent_edge import playbook_prompts as pp
+
+        prompt = pp.PROMPTS["run_my_fleet"]
+        assert prompt.topics == ("fleet",) and prompt.argument is None
+        steps = " ".join(prompt.steps)
+        assert "list_agent_machines" in steps
+        assert "offers a switch command" in steps
+        for field in ("account_state", "limits", "sign_in"):
+            assert field in steps
+        body = load_topic("fleet").body
+        assert "A reader with no switch command skips the switch steps." in body
+        for banned in ("account_switch", "wake_box.sh", "report_job"):
+            assert banned not in pp.text(prompt, None), banned
+        fields = set(tools._MACHINE_SCHEMA["properties"]) | set(agent_oauth.BOX_LIMIT_KEYS) \
+            | set(agent_oauth.BOX_LIMIT_KINDS) | {"creator_critic"}
+        named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", body))
+        assert not (named - set(tools.TOOLS) - fields), named - set(tools.TOOLS) - fields
 
     def test_each_prompt_reads_only(self):
         from agent_edge import playbook_prompts as pp
@@ -1411,6 +1539,135 @@ class TestThePlaybookPrompts:
         assert prompts.logged_name({"name": "work_on_task"}) == "work_on_task"
         assert prompts.logged_name({"name": "x\ninjected"}) == "unknown"
         assert prompts.logged_name(None) == "unknown"
+
+
+_ORG_ELSE = "00000000-0000-4000-8000-000000000001"
+
+
+class TestTheFleetGate:
+    """FLEET-10a. The fleet page and ``run_my_fleet`` need BOTH flags.
+
+    Mutations (R7): ``fleet_playbook_allowed`` drops either flag, or
+    ``playbook_gate.topics`` returns every topic.
+    """
+
+    @pytest.fixture(params=[("*", ""), ("*", _ORG_ELSE), ("", "*"), (_ORG_ELSE, "*")],
+                    ids=["fleet-empty", "fleet-other-org", "playbook-empty", "playbook-other-org"])
+    def dark(self, request, armed, monkeypatch):
+        playbook, fleet = request.param
+        monkeypatch.setattr(get_settings(), "playbook_orgs", playbook)
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", fleet)
+        return armed
+
+    async def test_the_prompt_is_not_listed_and_not_served(self, dark):
+        assert "run_my_fleet" not in [p["name"] for p in await _listed(READ_ONLY)]
+        error = _error(await _send(_get({}, name="run_my_fleet"), READ_ONLY))
+        assert error == {"code": -32602, "message": "Unknown prompt"}
+
+    async def test_read_playbook_does_not_serve_the_page(self, dark):
+        r = await _call_playbook({"topic": "fleet"})
+        assert "Run your machines" not in r.text
+        for arguments in ({}, {"topic": "index"}):
+            assert "fleet`" not in (await _call_playbook(arguments)).text
+            assert '"slug":"fleet"' not in (await _call_playbook(arguments)).text.replace(" ", "")
+
+    async def test_both_flags_open_each_door(self, armed, monkeypatch):
+        monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "*")
+        assert "run_my_fleet" in [p["name"] for p in await _listed(READ_ONLY)]
+        page = (await _call_playbook({"topic": "fleet"})).json()["result"]["structuredContent"]
+        assert page["topic"]["slug"] == "fleet"
+        index = (await _call_playbook({"topic": "index"})).json()["result"]["structuredContent"]
+        assert "- `fleet`" in index["topic"]["body"]["untrusted_text"]
+
+    async def test_the_other_prompts_need_the_playbook_flag_only(self, armed, monkeypatch):
+        monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "")
+        assert [p["name"] for p in await _listed(READ_ONLY)] == PLAYBOOK_NAMES[:-1]
+
+    def test_only_the_gate_names_the_topic_as_open(self):
+        """The kit zip holds no copy of the page."""
+        from acb_playbook import CLIENTS, load_topic
+        from acb_playbook.kit_zip import build_files
+
+        for slug in ("fleet", "fleet/recipes"):
+            marker = load_topic(slug).title.encode()
+            for client in CLIENTS:
+                files = build_files(client, "https://mcp.example.test/mcp")
+                assert not any(marker in data for data in files.values()), (slug, client)
+
+    # ── FLEET-18 (task 5102): the recipes page and the pointer of choose_topology.
+    # Mutations (R7): the gate drops ``fleet/recipes``, ``get`` adds the pointer
+    # with no gate check, or the pointer moves into ``topics``.
+
+    async def _choose_text(self) -> str:
+        r = await _send(_get({}, name="choose_topology"), READ_ONLY)
+        return r.json()["result"]["messages"][0]["content"]["text"]
+
+    async def test_read_playbook_does_not_serve_the_recipes(self, dark):
+        r = await _call_playbook({"topic": "fleet/recipes"})
+        assert "Run a team in your coding tool" not in r.text
+        for arguments in ({}, {"topic": "index"}):
+            assert "fleet/recipes" not in (await _call_playbook(arguments)).text
+
+    async def test_the_pointer_needs_both_flags(self, dark):
+        from agent_edge import playbook_prompts as pp
+        if "choose_topology" not in [p["name"] for p in await _listed(READ_ONLY)]:
+            return  # the playbook flag is closed, so the prompt itself is dark.
+        text = await self._choose_text()
+        assert text == pp.text(pp.PROMPTS["choose_topology"], None)
+        assert "fleet/recipes" not in text
+
+    async def test_the_closed_gate_text_is_the_text_of_today(self, armed, monkeypatch):
+        """With the fleet flag closed, choose_topology is listed and its message is
+        exactly ``text``, which FLEET-18 does not change."""
+        from agent_edge import playbook_prompts as pp
+        monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "")
+        assert "choose_topology" in [p["name"] for p in await _listed(READ_ONLY)]
+        assert await self._choose_text() == pp.text(pp.PROMPTS["choose_topology"], None)
+        r = await _send(_get({"task": "42"}, name="choose_topology"), READ_ONLY)
+        body = r.json()["result"]["messages"][0]["content"]["text"]
+        assert body == pp.text(pp.PROMPTS["choose_topology"], "#42")
+
+    async def test_both_flags_add_the_pointer_and_serve_the_recipes(self, armed, monkeypatch):
+        from agent_edge import playbook_prompts as pp
+        monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "*")
+        topic, pointer = pp.POINTERS["choose_topology"]
+        assert topic == "fleet/recipes"
+        assert await self._choose_text() == (
+            pp.text(pp.PROMPTS["choose_topology"], None) + "\n\n" + pointer)
+        page = (await _call_playbook({"topic": "fleet/recipes"})).json()["result"]["structuredContent"]
+        assert page["topic"]["slug"] == "fleet/recipes"
+        index = (await _call_playbook({"topic": "index"})).json()["result"]["structuredContent"]
+        assert "- `fleet/recipes`" in index["topic"]["body"]["untrusted_text"]
+
+    def test_the_pointer_is_fixed_neutral_text_that_names_real_tools(self):
+        """The pointer names no harness and no write tool. The recipes topic stays
+        out of ``topics``, so a refused organization still sees the prompt."""
+        from agent_edge import playbook_gate
+        from agent_edge import playbook_prompts as pp
+
+        from tests.unit.test_playbook_org_neutral import hits
+        assert "fleet/recipes" not in pp.PROMPTS["choose_topology"].topics
+        for name, (slug, sentence) in pp.POINTERS.items():
+            assert name in pp.PROMPTS and slug in playbook_gate.GATED
+            assert hits(sentence) == []
+            named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", sentence))
+            assert named <= set(tools.TOOLS) - WRITE_TOOLS, named
+            for harness in ("Claude", "Codex", "Antigravity"):
+                assert harness not in sentence
+
+    def test_each_edge_module_reads_topics_through_the_gate(self):
+        """A new door that calls the loader directly would skip the second flag.
+        ``playbook_prompts.text`` is the one other caller: ``offered`` gates it."""
+        from pathlib import Path
+
+        source = Path(tools.__file__).parent
+        found = {p.name for p in source.glob("*.py")
+                 if re.search(r"\bload_(all|topic)\b", p.read_text(encoding="utf-8"))}
+        assert found == {"playbook_gate.py", "playbook_prompts.py"}
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1447,6 +1704,7 @@ class TestReadPlaybook:
     @pytest.fixture
     def on(self, armed, monkeypatch):
         monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "*")
         return armed
 
     async def _names(self, token: str = READ_ONLY) -> list[str]:

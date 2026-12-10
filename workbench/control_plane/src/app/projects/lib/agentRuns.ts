@@ -39,6 +39,7 @@ import { attachmentImageUrl } from "./inlineUploads";
 import { previewKind } from "./preview";
 import type { TaskHeldBy } from "./agentHolder";
 import type { RunRole } from "./agentMap";
+import type { HostSource } from "./agentPlace";
 
 
 /* ── The wire types ──────────────────────────────────────────────────────── */
@@ -103,7 +104,9 @@ export type AgentActivityType =
   | "action"
   | "response"
   | "elicitation"
-  | "error";
+  | "error"
+  /** Task 5284. A person took a question that named nobody (`content.for`). */
+  | "addressed";
 
 export type AgentSignal = "continue" | "stop" | "select";
 
@@ -207,9 +210,15 @@ export interface AgentRun {
   agent_host?: string | null;
   agent_host_kind?: string | null;
   agent_model?: string | null;
+  /**
+   * Task 3887. `checked` when the run's own connection is a box token of the
+   * organization, `reported` when the agent named the machine, else null. The
+   * one rule of the map read. Display data only: it grants nothing.
+   */
+  host_source?: HostSource | null;
   /** SW-59a. The role that the session declared, or null. Display data only. */
   role?: RunRole | null;
-  /** EA-14a. The display name of the run's member, for "Held by <name>". */
+  /** EA-14a. The display name of the run's member, for the holder line ("for <name>"). */
   member_name?: string | null;
   /**
    * EA-14a. True when an OPEN run has had no activity for longer than the
@@ -226,6 +235,8 @@ export interface AgentRun {
   status: AgentRunStatus;
   /** The derived state (`AGENT_RUN_STATE_SQL`). A closed run reads its status. */
   state?: AgentRunState | null;
+  /** When the run row was made. A queued run has it before `started_at`. */
+  created_at?: string | null;
   started_at?: string | null;
   ended_at?: string | null;
   external_link?: string | null;
@@ -258,6 +269,20 @@ export interface AgentRun {
    * SW-10a), else null. The sweep nudged the member and no word came since.
    */
   stranded?: AgentStranded | null;
+  /**
+   * LIMIT-1c (§3.12.20). The run waits on the Claude limit of its machine.
+   * The key is there only while the gateway flag holds the organization. Read
+   * it through `pausedLimitOf`.
+   */
+  paused_limit?: PausedLimit | null;
+  /** FLEET-4: the future reset of a subscription limit, an ISO time, or null. */
+  paused_resets_at?: string | null;
+  /**
+   * SW-64b (task 5620). The steers and pauses that the agent did not read in
+   * 10 minutes. The key is there only while `AGENT_NOTICES_ORGS` holds the
+   * organization. Read it through `steerNotRead`.
+   */
+  steer_unread?: SteerUnread | null;
   /**
    * SW-32 (task 1049). The checklist that the agent keeps on its run, or
    * null. Each `set_run_plan` call replaces the whole list. The text of a
@@ -382,6 +407,95 @@ export interface AgentWaiting {
   /** ISO time when the wait ends. */
   until?: string | null;
   note?: string | null;
+}
+
+/* ── The Claude limit of a machine (LIMIT-1c) ────────────────────────────── */
+
+/**
+ * LIMIT-1c (task 4704, `agent_coordination.md` §3.12.20). Why a run waits on
+ * the Claude capacity of its machine: `paused_limit` of the runs wire and of a
+ * map session node. The server sends the key only while
+ * `AGENT_LIMIT_ALERTS_ORGS` holds the organization. Display data only.
+ */
+export type PausedLimit = "usage_limit" | "credits_out" | "signed_out";
+
+/** The words of a paused run that waits on a limit, the same on every surface. */
+export const PAUSED_LIMIT_TEXT = "Paused: limit";
+/** FLEET-3 (task 5083). The words of a paused run that waits on a sign-in. */
+export const PAUSED_SIGN_IN_TEXT = "Paused: needs a sign-in";
+
+const PAUSED_LIMIT_TITLES: Readonly<Record<PausedLimit, string>> = {
+  usage_limit: "The Claude subscription of this machine reached its limit.",
+  credits_out: "The API credits of this machine ran out.",
+  signed_out: "A sign-in of this machine is gone. A person must sign in again.",
+};
+
+/** The checked word of the wire. A missing key, `null` and any other value read `null`. */
+export function pausedLimitOf(value: unknown): PausedLimit | null {
+  return value === "usage_limit" || value === "credits_out" || value === "signed_out" ? value : null;
+}
+
+/** FLEET-3. The words of the chip for each word: a sign-in, or a limit. */
+export function pausedLimitText(limit: PausedLimit): string {
+  return limit === "signed_out" ? PAUSED_SIGN_IN_TEXT : PAUSED_LIMIT_TEXT;
+}
+
+/**
+ * The run after a fresh detail. A fresh run with no `paused_limit` key drops
+ * the held one, so an old chip does not stay.
+ */
+export function mergeRun(held: AgentRun, fresh: AgentRun): AgentRun {
+  const next = { ...held, ...fresh };
+  if (!("paused_limit" in fresh)) delete next.paused_limit;
+  if (!("paused_resets_at" in fresh)) delete next.paused_resets_at;
+  // SW-64b: a fresh run with no `steer_unread` key drops the held line too.
+  if (!("steer_unread" in fresh)) delete next.steer_unread;
+  return next;
+}
+
+/** The tip of the chip: which of the three kinds holds the run. */
+export function pausedLimitTitle(limit: PausedLimit): string {
+  return PAUSED_LIMIT_TITLES[limit];
+}
+
+/* ── Steer not read (SW-64b) ─────────────────────────────────────────────── */
+
+/**
+ * SW-64b (task 5620, `agent_coordination.md` §5.11). `steer_unread` of the
+ * runs wire and of a map session node: how many steers and pauses of a person
+ * the agent did not read in 10 minutes, and the oldest time. It holds no body
+ * and no sender. Display data only.
+ */
+export interface SteerUnread {
+  count: number;
+  oldest_at: string | null;
+}
+
+/** The words of the line, the same on the run panel and the session card. */
+export const STEER_NOT_READ_TEXT = "Steer not read";
+/** The tip of the session card chip, which holds no count. */
+export const STEER_NOT_READ_TITLE = "The agent did not read a steer in 10 minutes.";
+
+/** The checked value of the wire. A missing key, `null` and a bad shape read `null`. */
+export function steerUnreadOf(value: unknown): SteerUnread | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  const count = row.count;
+  if (typeof count !== "number" || !Number.isInteger(count) || count < 0) return null;
+  const at = typeof row.oldest_at === "string" && row.oldest_at ? row.oldest_at : null;
+  return { count, oldest_at: at };
+}
+
+/** True when the line shows: a count above 0. A count of 0 or no key hides it. */
+export function steerNotRead(value: unknown): boolean {
+  return (steerUnreadOf(value)?.count ?? 0) > 0;
+}
+
+/** The tip of the line. It says how many, and never what the steer said. */
+export function steerNotReadTitle(value: unknown): string {
+  const count = steerUnreadOf(value)?.count ?? 0;
+  const what = count === 1 ? "1 steer" : `${count} steers`;
+  return `The agent did not read ${what} in 10 minutes.`;
 }
 
 /** The words for each `on`, for "waiting on CI". */
@@ -509,13 +623,17 @@ export function isBoxStamp(via?: string | null): boolean {
  * of its host, else the host itself, so `mcp:evil.example:claude-code` reads
  * "evil.example". An empty value reads "Agent". EA-19b: a box stamp
  * `mcp:box:<slug>-<8 hex>` reads "Box <slug>", and `mcp:box:<8 hex>` reads
+ * "Box". BOX-ON-3: a slug that holds `mbt-` and 8 more characters reads
  * "Box". The rule of `agent_oauth.client_label`.
  */
 export function clientName(via?: string | null): string {
   const raw = (via ?? "").trim().toLowerCase();
   if (raw.startsWith(BOX_STAMP_PREFIX)) {
     const tail = raw.slice(BOX_STAMP_PREFIX.length);
+    // BOX-ON-3: a stamp made from a name that held a box token reads "Box".
+    // `mbt_` folds to `mbt-` in a slug. The rule of `agent_oauth._BOX_SLUG_TOKEN`.
     const named = /^(.+)-[0-9a-f]{8}$/.exec(tail);
+    if (/mbt-[a-z0-9-]{8}/.test(named ? named[1] : tail)) return "Box";
     if (named) return `Box ${named[1]}`;
     return !tail || /^[0-9a-f]{8}$/.test(tail) ? "Box" : `Box ${tail}`;
   }
@@ -1470,27 +1588,85 @@ export function releaseBody(clientLabel: string): string {
 }
 
 /**
- * "Held by Priya via Claude Code", the one line of the card. *labels* maps an
- * address to a display name, as the pill does. The run's own `member_name`
- * comes next, then the address.
+ * The time of "since". The clock time for a hold of today, else the day and
+ * the month. *timeZone* is for a test. The page leaves it out, so the member
+ * reads their own clock. A stamp that does not parse gives null.
+ */
+export function sinceText(
+  iso: string | null | undefined,
+  nowMs: number = Date.now(),
+  timeZone?: string,
+): string | null {
+  const at = Date.parse(iso ?? "");
+  if (Number.isNaN(at)) return null;
+  const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone });
+  if (day.format(at) !== day.format(nowMs)) return day.format(at);
+  return new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone,
+  }).format(at);
+}
+
+/**
+ * SW-5. The ONE holder line of a held task: "Worked by <client> for <member>
+ * since <time>". The task card and the run panel both draw it (task 3913), so
+ * one fact has one wording. *labels* maps an address to a display name, as
+ * the pill does. The gateway's own `member_name` comes next, then the address.
+ * A hold with no start time drops "since". *agentLabel* is the SW-7b session
+ * label, beside the client: "Worked by Claude Code (backend-worker-3) for ...".
+ */
+export function holderLine(
+  held: TaskHeldBy,
+  labels?: ReadonlyMap<string, string>,
+  nowMs: number = Date.now(),
+  timeZone?: string,
+  agentLabel?: string | null,
+): string {
+  const who =
+    labels?.get(held.member.trim().toLowerCase()) || held.member_name?.trim() || held.member;
+  const client = held.client_name?.trim() || clientName(held.client_via);
+  const since = sinceText(held.since, nowMs, timeZone);
+  return `Worked by ${withAgentLabel(client, agentLabel)} for ${who}${since ? ` since ${since}` : ""}`;
+}
+
+/**
+ * The holder line of the run panel: `holderLine` for an open run. "since" is
+ * the run's `started_at`, the same stamp as the card's `held_by.since`
+ * (`held_by_of` reads `COALESCE(started_at, created_at)` of that run).
  */
 export function heldByLine(
   run: Pick<
     AgentRun,
-    "member_email" | "member_name" | "client_via" | "client_name" | "client_host" | "agent_label"
+    | "member_email"
+    | "member_name"
+    | "client_via"
+    | "client_name"
+    | "client_host"
+    | "agent_label"
+    | "started_at"
+    | "created_at"
   >,
   labels?: ReadonlyMap<string, string>,
+  nowMs: number = Date.now(),
+  timeZone?: string,
 ): string {
-  const who =
-    labels?.get(run.member_email.trim().toLowerCase()) ||
-    run.member_name?.trim() ||
-    run.member_email;
-  // SW-7b: "via Claude Code (backend-worker-3)".
-  const client = withAgentLabel(
-    run.client_name?.trim() || clientName(run.client_via),
+  return holderLine(
+    {
+      member: run.member_email,
+      member_name: run.member_name,
+      client_via: run.client_via,
+      client_name: run.client_name,
+      // The card's `held_by.since` is COALESCE(started_at, created_at) of the
+      // same run (`held_by_of`), so a queued run with no start reads the same.
+      since: run.started_at ?? run.created_at ?? null,
+    },
+    labels,
+    nowMs,
+    timeZone,
     run.agent_label,
   );
-  return `Held by ${who} via ${client}`;
 }
 
 /** The word beside the line when the lease ended. */
@@ -1574,6 +1750,10 @@ export function archiveWaitingText(
  * line, or nothing. Only the run's member sees either, because no other
  * member may withdraw. The held line shows only when a reply box shows too,
  * since it says "Reply below".
+ *
+ * SW-120: the live answer may be the answer of the person that the question
+ * named (AP-16 ``for``). It is not the member's answer, so the member sees
+ * neither the button nor "has your answer".
  */
 export function withdrawShown(
   run: AgentRun,
@@ -1582,6 +1762,9 @@ export function withdrawShown(
   canReply: boolean,
 ): boolean {
   if (!answer || !run.answer || !isMember) return false;
+  const by = answer.actor?.trim().toLowerCase();
+  const member = run.member_email?.trim().toLowerCase();
+  if (by && member && by !== member) return false;
   return run.answer.changeable || canReply;
 }
 

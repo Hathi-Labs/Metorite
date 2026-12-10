@@ -141,6 +141,12 @@ def test_every_shard_runs_and_writes_a_report() -> None:
     assert "-o faulthandler_timeout=900" in run
     assert "junit_family=xunit1" in run
     assert "--junitxml=" in run
+    # CIV-4e-2: 4 pytest-xdist workers, one file at a time each. tests/conftest.py
+    # gives each worker its own R8 databases. No `-x`: one run reports every
+    # failure. The guard below reads the controller's one report.
+    assert "-n 4 --dist loadfile" in run
+    assert " -x " not in f" {run} "
+    assert "--junitxml=junit/shard-${{ matrix.shard }}.xml" in run
 
 
 def test_the_timings_file_exists() -> None:
@@ -216,6 +222,48 @@ def test_a_skipped_pytest_step_still_leaves_a_report_the_guard_reads(tmp_path: P
     # Without the report the guard stops, which is why the step exists.
     with pytest.raises(SystemExit):
         guard.check(tmp_path / "nothing", [], [])
+
+
+def _failure_report(tmp_path: Path, bad: int, ok: int = 2) -> Path:
+    cases = [f'<testcase classname="tests.unit.t" name="ok{i}"/>' for i in range(ok)]
+    cases += [
+        f'<testcase classname="tests.unit.t" name="bad{i}">'
+        f'<failure message="boom\n{i}">trace</failure></testcase>'
+        for i in range(bad)
+    ]
+    path = tmp_path / "shard-1.xml"
+    path.write_text(f"<testsuite>{''.join(cases)}</testsuite>", encoding="utf-8")
+    return path
+
+
+def test_the_failed_tests_become_annotations(tmp_path: Path) -> None:
+    """Task 5438. GitHub lost the tail of the step log, so a real red read as
+    a freeze. The annotations name each failed test from the report."""
+    lines = guard.failures(_failure_report(tmp_path, 2))
+    assert len(lines) == 2
+    assert lines[0].startswith("::error title=Failed test::tests.unit.t::bad0 | boom 0")
+    assert "ok" not in " ".join(lines)
+
+
+def test_a_green_or_missing_report_gives_no_annotation(tmp_path: Path) -> None:
+    assert guard.failures(_failure_report(tmp_path, 0)) == []
+    assert guard.failures(tmp_path / "none.xml") == []
+    (tmp_path / "bad.xml").write_text("<testsuite", encoding="utf-8")
+    assert guard.failures(tmp_path / "bad.xml") == []
+
+
+def test_many_failures_are_capped_and_counted(tmp_path: Path) -> None:
+    lines = guard.failures(_failure_report(tmp_path, guard.FAILURES_SHOWN + 3))
+    assert len(lines) == guard.FAILURES_SHOWN + 1
+    assert "3 more failed tests" in lines[-1]
+
+
+def test_the_shard_job_runs_the_failure_step_after_pytest_and_before_the_upload() -> None:
+    steps = [s.get("name") for s in _jobs()["test"]["steps"]]
+    assert "Name the failed tests" in steps
+    assert steps.index("Name the failed tests") < steps.index("Keep this shard's report")
+    step = next(s for s in _jobs()["test"]["steps"] if s.get("name") == "Name the failed tests")
+    assert "ci_unit_guard.py failures" in step["run"] and "cancelled" in step["if"]
 
 
 def test_the_empty_report_never_replaces_a_real_one(tmp_path: Path) -> None:
@@ -1665,3 +1713,74 @@ def test_check_names_the_file_of_a_skip_on_a_workspace_package(tmp_path: Path) -
     assert any(
         "a workspace package is not installed" in p and "test_pkg.py" in p for p in problems
     ), problems
+
+
+# ── CIV-4e-4 (task 4500): a FULL shard collects only its own files ──────────
+
+
+def test_full_file_groups_cover_every_file_once_and_balance() -> None:
+    files = [f"tests/unit/test_{i:02d}.py" for i in range(40)]
+    secs = {f: float(i % 7 + 1) for i, f in enumerate(files)}
+    groups = guard.full_file_groups(files, secs, count=8)
+    assert groups is not None and len(groups) == 8
+    flat = [f for g in groups for f in g]
+    assert sorted(flat) == sorted(files), "each file in exactly one group"
+    loads = [sum(secs[f] for f in g) for g in groups]
+    assert max(loads) - min(loads) <= max(secs.values())
+    assert guard.full_file_groups(files, secs, count=8) == groups, "the same input gives the same groups"
+
+
+def test_full_file_groups_fall_back_together() -> None:
+    files = [f"tests/unit/test_{i}.py" for i in range(5)]
+    assert guard.full_file_groups(files, None) is None, "no timings: the old split"
+    assert guard.full_file_groups(files, {files[0]: 1.0}, count=8) is None, "an empty group: the old split"
+    # A file with no timing counts DEFAULT_FILE_S and still gets a group.
+    many = [f"tests/unit/test_{i:02d}.py" for i in range(16)]
+    groups = guard.full_file_groups(many, {many[0]: 1.0}, count=8)
+    assert groups is not None and sorted(f for g in groups for f in g) == many
+
+
+def test_unit_test_files_lists_what_pytest_collects(tmp_path: Path) -> None:
+    unit = tmp_path / "tests" / "unit"
+    (unit / "sub").mkdir(parents=True)
+    (unit / "__pycache__").mkdir()
+    for name in ("test_a.py", "b_test.py", "_helper.py", "conftest.py", "sub/test_c.py", "test_fence.py"):
+        (unit / name).write_text("", encoding="utf-8")
+    (unit / "__pycache__" / "test_x.py").write_text("", encoding="utf-8")
+    got = guard.unit_test_files(tmp_path, ignored="--ignore=tests/unit/test_fence.py")
+    assert got == ["tests/unit/b_test.py", "tests/unit/sub/test_c.py", "tests/unit/test_a.py"]
+
+
+def test_select_gives_a_full_shard_its_own_files(tmp_path: Path, monkeypatch, capsys) -> None:
+    unit = tmp_path / "tests" / "unit"
+    unit.mkdir(parents=True)
+    names = [f"tests/unit/test_{i:02d}.py" for i in range(16)]
+    for n in names:
+        (tmp_path / n).write_text("", encoding="utf-8")
+    (tmp_path / ".test_durations").write_text(
+        json.dumps({f"{n}::test_x": float(i + 1) for i, n in enumerate(names)}), encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    seen: list[str] = []
+    for shard in range(1, guard.ALL_SHARDS + 1):
+        assert guard.main(["select", "--full", "true", "--group", str(shard)]) == 0
+        out = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+        assert out["mode"] == "full"
+        assert out["splits"] == str(guard.ALL_SHARDS)
+        assert out["paths"], shard
+        seen += out["paths"].split()
+    assert sorted(seen) == names, "the shards together run each file once"
+    # No --group (the PC lane): paths stay empty, so the old split runs.
+    assert guard.main(["select", "--full", "true"]) == 0
+    out = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    assert out["paths"] == ""
+
+
+def test_the_shard_step_drops_the_split_only_for_a_full_file_list() -> None:
+    test = _jobs()["test"]
+    pick = next(s for s in test["steps"] if s.get("id") == "pick")["run"]
+    assert '--group "${{ matrix.shard }}"' in pick
+    run = next(s for s in test["steps"] if s.get("name") == "Run unit tests (this shard)")["run"]
+    assert 'if [ "$SHARD_MODE" = "full" ] && [ -n "$SHARD_TARGETS" ]; then' in run
+    assert "$PRESPLIT && SPLIT=\"\"" in run
+    assert "$SPLIT \\" in run

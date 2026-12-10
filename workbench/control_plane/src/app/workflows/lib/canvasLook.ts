@@ -15,8 +15,11 @@
  */
 import type { CSSProperties } from "react";
 
-/** One entry for each custom property of the `.light {` block of globals.css. */
-const TOKEN_FLOW_THROUGH = {
+/**
+ * One entry for each custom property of the `.light {` block of globals.css.
+ * The Agents map of Projects takes this part alone (AMR-5c, task 4162).
+ */
+export const TOKEN_FLOW_THROUGH = {
   "--background": "inherit",
   "--foreground": "inherit",
   "--card": "inherit",
@@ -27,6 +30,7 @@ const TOKEN_FLOW_THROUGH = {
   "--tooltip-foreground": "inherit",
   "--primary": "inherit",
   "--primary-foreground": "inherit",
+  "--primary-text": "inherit",
   "--secondary": "inherit",
   "--secondary-foreground": "inherit",
   "--muted": "inherit",
@@ -47,6 +51,7 @@ const TOKEN_FLOW_THROUGH = {
   "--violet": "inherit",
   "--violet-foreground": "inherit",
   "--hatch-stripe": "inherit",
+  "--external-pending": "inherit",
   "--cat-1": "inherit",
   "--cat-2": "inherit",
   "--cat-3": "inherit",

@@ -129,6 +129,8 @@ export type ColorTokens = Record<CategoricalToken, string> & {
    * It is a texture and never text, so `contrast.test.ts` does not measure it.
    */
   hatchStripe: string;
+  /** The light fill of an event that I have not accepted (CE-18). */
+  externalPending: string;
 
   /**
    * Sidebar surface overrides. Optional — when a theme omits one it falls back
@@ -301,6 +303,8 @@ export const TERMINAL_INKS = [
   "path",
   "keyword",
   "output",
+  "success",
+  "error",
 ] as const;
 export type TerminalTokens = { bg: string } & Record<(typeof TERMINAL_INKS)[number], string>;
 

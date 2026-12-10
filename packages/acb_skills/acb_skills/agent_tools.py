@@ -26,7 +26,7 @@ call_agent_background(agent_name, message) -> str
 
 spawn_subagents(jobs) -> str
     The main assistant only (WS-67 OA-9b, dark behind SPAWN_SUBAGENTS_ORGS).
-    Runs up to 5 read-only children at once and returns their parsed items.
+    Runs up to 10 read-only children at once and returns their parsed items.
     Not injected: ``orchestrator.agents`` lists it as an own tool.
 """
 from __future__ import annotations
@@ -44,6 +44,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from acb_common.paging import paged
+from acb_common.settings import RUN_AGENT, run_agent_name, run_agent_scope
 
 from acb_skills.handoff import head_task
 
@@ -58,15 +59,40 @@ _delegation_chain: contextvars.ContextVar[tuple[str, ...]] = (
 _MAX_DELEGATION_DEPTH = int(_os.environ.get("SUB_AGENT_MAX_DEPTH", "2"))
 
 #: The most tasks one call_agents_parallel runs. The rest are named in the join.
-_PARALLEL_MAX = 5
+_PARALLEL_MAX = 10
 
 # Wall-clock budget for one awaited delegation (review P1-4): a sub-agent
 # that streams slowly-but-not-idle otherwise holds the parent open forever.
 _SUB_AGENT_TIMEOUT = float(_os.environ.get("SUB_AGENT_TIMEOUT_SECONDS", "900"))
 
 
+def _child_run_agent(agent_name: str) -> contextlib.AbstractContextManager[None]:
+    """Name *agent_name* as the run agent of a child of a dispatched run.
+
+    H-444 gap 5 (D-PM-9, ``project_management_app.md`` §6.4). Only the
+    dispatch sink binds ``acb_common.settings.RUN_AGENT``. A child that this
+    run starts would inherit the parent's name and write as the parent. So a
+    child of a dispatched run is bound to its own name, still for the same
+    member. A run that is not a dispatch binds nothing here. The name is
+    lowered, as the sink lowers an ``agent:`` assignee. A name outside the
+    rule binds ``""`` and logs a WARNING (``run_agent_scope``).
+    """
+    if not RUN_AGENT.get():
+        return contextlib.nullcontext()
+    return run_agent_scope(str(agent_name or "").strip().lower())
+
+
 def _delegation_refusal(agent_name: str) -> str | None:
     """Reason this delegation must be refused, or None if allowed."""
+    # H-444 gap 4: inside a dispatched run, a child whose name fails the rule
+    # of the signal would bind no `RUN_AGENT`. Its calls would then reach the
+    # gateway as the member, with the member's full reach. So the child does
+    # not start. All three delegation tools ask this first.
+    if RUN_AGENT.get() and not run_agent_name(str(agent_name or "").strip().lower()):
+        return (
+            f"Delegation refused: {str(agent_name)[:80]!r} is not a valid agent "
+            "name for a dispatched run. Use the name of a registered agent."
+        )
     chain = _delegation_chain.get()
     if agent_name in chain:
         loop = " → ".join((*chain, agent_name))
@@ -164,6 +190,7 @@ async def call_agent(agent_name: str, message: str) -> str:
     # this turn or an earlier one, delegates with no_egress.
     _held = contextlib.ExitStack()
     _held.enter_context(_delegate_held(await _session_marked()))
+    _held.enter_context(_child_run_agent(agent_name))
     try:
         # If there is an active parent SSE queue (set by run_agent_stream via
         # ContextVar), stream sub-agent events through it live.
@@ -380,6 +407,7 @@ async def _run_branch(
     _tok = _delegation_chain.set((*_delegation_chain.get(), agent_name))
     _held = contextlib.ExitStack()
     _held.enter_context(_delegate_held(await _session_marked()))
+    _held.enter_context(_child_run_agent(agent_name))
     try:
         # Use streaming path if we have either a queue (Tier 2) or
         # Redis relay (Tier 1 / Tier 1.5).  Pass event_queue=None
@@ -488,7 +516,7 @@ async def call_agents_parallel(tasks: str) -> str:
     Notes:
         - Each agent runs in its own async task; they don't share state.
         - If one agent fails, its error is included in the output and the others continue.
-        - Maximum 5 agents per call to avoid overloading the system.
+        - Maximum 10 agents per call to avoid overloading the system.
     """
     try:
         task_list = _json.loads(tasks) if isinstance(tasks, str) else tasks
@@ -557,9 +585,10 @@ async def call_agents_parallel(tasks: str) -> str:
 #: is dropped from such a run, so the text is a second layer.
 _SPAWN_OFF = "spawn_subagents is not available here. Do the work yourself with your own tools."
 
-#: The answer when the run used its two spawn calls (§6.2).
+#: The answer when the run used its four spawn calls (§6.2). The number is
+#: ``subagent_contract.MAX_SPAWNS_PER_TURN``, and a fence pins the two.
 _SPAWN_LIMIT = (
-    "This turn already used its 2 spawn_subagents calls. Do the rest yourself, "
+    "This turn already used its 4 spawn_subagents calls. Do the rest yourself, "
     "with the items you have."
 )
 
@@ -798,7 +827,7 @@ async def _mark_before_children(jobs: Any, ctx: Any) -> None:
 
 
 async def spawn_subagents(jobs: str) -> str:
-    """Run up to 5 sub-agents at once. Each one reads and gives back items.
+    """Run up to 10 sub-agents at once. Each one reads and gives back items.
 
     Use this only when each job reads long material (documents, contracts,
     reports) that would fill this chat, or when each job needs its own chain of
@@ -811,7 +840,7 @@ async def spawn_subagents(jobs: str) -> str:
     its job text. Name the tools the job needs.
 
     Args:
-        jobs: A JSON array of 1 to 5 jobs. Each job is an object with the keys
+        jobs: A JSON array of 1 to 10 jobs. Each job is an object with the keys
               "job" (the job, self-contained), "tools" (optional, names of your
               own read-only tools, for example ["web_search", "fetch_page"]),
               "packs" (optional, tool packs that you hold now, for example
@@ -843,7 +872,7 @@ async def spawn_subagents(jobs: str) -> str:
     if not plan.jobs:
         return plan.notes() or "No job ran."
     # Two spawn calls of one model step run one after the other, so at most
-    # five children of a run run at once (§6.2).
+    # ten children of a run run at once (§6.2).
     async with sc.spawn_lock(ctx.get("run_id")):
         # OA-9c: the pack tools of each child, built on THIS frame before any
         # child starts. A job that the build stops does not run, and a call
@@ -939,9 +968,12 @@ async def call_agent_background(agent_name: str, message: str) -> str:
 
     # STU-G1: a background run keeps delegation (§4.3.1), so it asks no pack
     # refusal. A pack-only owner never runs at all, so it asks that one.
-    from acb_skills.tool_packs import pack_only_refusal
+    # RSA-2 (B2c): a run that retires the owner refuses it too. The rule reads
+    # the record of the run only, so a run with no record keeps the hand-off.
+    from acb_skills.tool_packs import pack_only_refusal, retired_refusal
 
-    refusal = _delegation_refusal(agent_name) or pack_only_refusal(agent_name)
+    refusal = (_delegation_refusal(agent_name) or pack_only_refusal(agent_name)
+               or retired_refusal(agent_name))
     if refusal:
         return refusal
 
@@ -956,6 +988,8 @@ async def call_agent_background(agent_name: str, message: str) -> str:
         # starts it with no_egress bound.
         _held = contextlib.ExitStack()
         _held.enter_context(_delegate_held(await _session_marked()))
+        # H-444 gap 5: the task copies the child's own name, so it keeps it.
+        _held.enter_context(_child_run_agent(agent_name))
         try:
             _task = asyncio.create_task(
                 run_agent(

@@ -52,6 +52,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 
 # ``acb_auth.access`` supplies the REAL identity statements (_ACCESS_SQL /
@@ -80,7 +82,14 @@ from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.pool import NullPool
 
 from tests.unit import _r8_lists as r8_lists
-from tests.unit._tenant_ladder import INIT_SCHEMA, apply_ladder, ladder, tenant_engine_scope
+from tests.unit._tenant_ladder import (
+    INIT_SCHEMA,
+    apply_ladder,
+    ladder,
+    mark_scratch,
+    owner_parity,
+    tenant_engine_scope,
+)
 
 _ROOT = Path(__file__).resolve().parents[2]
 _GENERATED = _ROOT / "infra" / "postgres" / "generated"
@@ -130,22 +139,31 @@ def _apply_generated_phase(conn, name: str) -> None:
 
 _PHASES = ("01_add_columns.sql", "02_backfill.sql", "03_constraints.sql", "04_policies.sql")
 _TEMPLATE_LOCK = 8_426_117_001  # a pg_advisory_lock key, private to this helper
-_TEMPLATE_NAME: str | None = None
+_TEMPLATE_NAMES: dict[str, str] = {}
+
+#: The login that builds the template, and whether RLS binds it. Owner parity
+#: (AROH-1i) puts a policy TO that login into the template, so a template built
+#: by one kind of login must never serve another.
+_LOGIN_KEY_SQL = (
+    "SELECT session_user || ':' || CASE WHEN rolsuper OR rolbypassrls "
+    "THEN 'free' ELSE 'bound' END FROM pg_catalog.pg_roles WHERE rolname = session_user"
+)
 
 
-def _template_name(admin_url) -> str:
+def _template_name(admin_url, login_key: str = "") -> str:
     """The name of the migrated template: it carries a hash of every file that
-    builds it, so a changed ladder or phase makes a new template."""
+    builds it, and of the login that builds it (AROH-1i, task 5058), so a
+    changed ladder or phase, or another kind of login, makes a new template."""
     import hashlib
 
-    global _TEMPLATE_NAME
-    if _TEMPLATE_NAME is None:
+    if login_key not in _TEMPLATE_NAMES:
         h = hashlib.sha256()
         for path in (*ladder(), INIT_SCHEMA, *(str(_GENERATED / n) for n in _PHASES)):
             h.update(Path(path).name.encode())
             h.update(Path(path).read_bytes())
-        _TEMPLATE_NAME = f"{admin_url.database}_h3tpl_{h.hexdigest()[:12]}"
-    return _TEMPLATE_NAME
+        h.update(b"login:" + login_key.encode())
+        _TEMPLATE_NAMES[login_key] = f"{admin_url.database}_h3tpl_{h.hexdigest()[:12]}"
+    return _TEMPLATE_NAMES[login_key]
 
 
 def _clone_promoted_database(admin_url, dedicated: str) -> None:
@@ -159,10 +177,10 @@ def _clone_promoted_database(admin_url, dedicated: str) -> None:
     is whole, and a stale one is dropped. An advisory lock serialises the build
     and each copy, because CREATE DATABASE ... TEMPLATE needs the template idle.
     """
-    template = _template_name(admin_url)
     maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     try:
         with maint.connect() as c:
+            template = _template_name(admin_url, c.execute(text(_LOGIN_KEY_SQL)).scalar_one())
             c.execute(text("SELECT pg_advisory_lock(:k)"), {"k": _TEMPLATE_LOCK})
             try:
                 ready = c.execute(
@@ -170,11 +188,11 @@ def _clone_promoted_database(admin_url, dedicated: str) -> None:
                 ).first()
                 if not ready:
                     _build_template(c, admin_url, template)
-                c.execute(text(
-                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                    "WHERE datname = :d AND pid <> pg_backend_pid()"), {"d": dedicated})
+                c.execute(text(_TERMINATE_SQL), {"d": dedicated})
                 c.execute(text(f'DROP DATABASE IF EXISTS "{dedicated}"'))
                 c.execute(text(f'CREATE DATABASE "{dedicated}" TEMPLATE "{template}"'))
+                # A database comment is not copied from the template.
+                mark_scratch(c, dedicated)
             finally:
                 c.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": _TEMPLATE_LOCK})
     finally:
@@ -192,11 +210,10 @@ def _build_template(c, admin_url, template: str) -> None:
         )
     ]
     for old in stale:
-        c.execute(text(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-            "WHERE datname = :d AND pid <> pg_backend_pid()"), {"d": old})
+        c.execute(text(_TERMINATE_SQL), {"d": old})
         c.execute(text(f'DROP DATABASE IF EXISTS "{old}"'))
     c.execute(text(f'CREATE DATABASE "{building}"'))
+    mark_scratch(c, building)
     eng = create_engine(admin_url.set(database=building), future=True)
     try:
         with eng.begin() as conn:
@@ -204,16 +221,36 @@ def _build_template(c, admin_url, template: str) -> None:
         for phase in _PHASES:
             with eng.begin() as conn:
                 _apply_generated_phase(conn, phase)
+        # AROH-1i (task 5058): where RLS binds the login (Cloud SQL), the login
+        # gets a superuser's view of the template, so every copy carries it. A
+        # superuser login makes nothing here, so CI's template does not change.
+        with eng.begin() as conn:
+            owner_parity(conn)
     finally:
         eng.dispose()
     c.execute(text(f'ALTER DATABASE "{building}" RENAME TO "{template}"'))
+
+
+#: End the other sessions of a scratch database before a DROP (AROH-1i 2c-g,
+#: task 5228). A superuser login (CI) ends them all, as before. Only a
+#: superuser may end the backend of a superuser, or of a process with no role,
+#: so a login that is not a superuser (Cloud SQL's ``postgres``) ends only the
+#: sessions of plain roles. Postgres itself stops an autovacuum worker for the
+#: DROP.
+_TERMINATE_SQL = (
+    "SELECT pg_terminate_backend(a.pid) FROM pg_stat_activity a"
+    " LEFT JOIN pg_roles r ON r.oid = a.usesysid"
+    " WHERE a.datname = :d AND a.pid <> pg_backend_pid()"
+    " AND ((SELECT rolsuper FROM pg_roles WHERE rolname = current_user)"
+    " OR r.rolsuper IS FALSE)"
+)
 
 
 @pytest.fixture(scope="module")
 def promoted():
     """A dedicated, fully phase-4-promoted scratch catalog + the acb_app role.
 
-    Yields a namespace carrying an admin (superuser) engine to the dedicated
+    Yields a namespace carrying an admin (owner) engine to the dedicated
     database and the ``acb_app`` (non-privileged) DSN the assertions connect
     through. Torn down by dropping the dedicated database, so nothing this suite
     promotes ever touches the shared ladder DB.
@@ -225,7 +262,7 @@ def promoted():
     _clone_promoted_database(admin_url, dedicated)
 
     ded_admin_url = admin_url.set(database=dedicated)
-    eng = create_engine(ded_admin_url, future=True)
+    eng = create_engine(ded_admin_url, future=True, poolclass=NullPool)
 
     # ── The non-privileged app role (handover §H3 pre-phase-1 SQL) ─────────────
     with create_engine(ded_admin_url, isolation_level="AUTOCOMMIT").connect() as c:
@@ -233,9 +270,8 @@ def promoted():
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
             f"rolname='{_APP_ROLE}') THEN CREATE ROLE {_APP_ROLE} LOGIN; "
             f"END IF; END $$;"))
-        c.execute(text(
-            f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
@@ -243,31 +279,45 @@ def promoted():
         c.execute(text("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public "
                        f"TO {_APP_ROLE}"))
 
-    # ── Seed two organizations + rows, as the SUPERUSER admin (bypasses RLS) ────
-    #    Seeding here rather than through acb_app is deliberate: the admin escapes
-    #    the very policies under test, so the seed can stamp org B directly and
-    #    the WITH-CHECK assertion below is then the FIRST thing acb_app tries.
+    # ── Seed two organizations + rows, as the owner, binding each org first ─────
+    #    The owner of a managed database (Cloud SQL) is neither a superuser nor
+    #    BYPASSRLS, so FORCE RLS applies to the seed too. Each org's rows are
+    #    therefore written in a transaction that binds that org with
+    #    ``set_config('app.tenant_id', ...)`` first. For a superuser the bind
+    #    changes nothing. The seed still stamps org B directly, so the
+    #    WITH-CHECK assertion below is the FIRST thing acb_app tries.
     org_a = str(uuid.uuid4())
     org_b = str(uuid.uuid4())
     owner_email = "owner@h3rls.test"
-    with eng.begin() as conn:
-        for oid, slug in ((org_a, "h3rls-a"), (org_b, "h3rls-b")):
+
+    def _bind(conn, oid):
+        conn.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
+                     {"o": oid})
+
+    # apps: 2 rows for org A, 3 for org B, all marked 'h3rls'.
+    app_orgs = [org_a, org_a, org_b, org_b, org_b]
+    for oid, slug in ((org_a, "h3rls-a"), (org_b, "h3rls-b")):
+        with eng.begin() as conn:
+            _bind(conn, oid)
             conn.execute(text(
                 "INSERT INTO organization (id, slug, display_name) "
                 "VALUES (:id, :slug, :name)"),
                 {"id": oid, "slug": slug, "name": slug})
-        # apps: 2 rows for org A, 3 for org B, all marked 'h3rls'.
-        for i, oid in enumerate([org_a, org_a, org_b, org_b, org_b]):
-            conn.execute(text(
-                "INSERT INTO apps (slug, name, owner_email, workspace_path, "
-                "organization_id) VALUES (:slug, 'h3rls', :oe, :wp, :org)"),
-                {"slug": f"h3rls-app-{i}", "oe": owner_email,
-                 "wp": f"/tmp/h3rls-{i}", "org": oid})
-        # one app_user for the brick: the owner, in org A.
-        conn.execute(text(
-            "INSERT INTO app_user (email, display_name, role, status, "
-            "organization_id) VALUES (:e, :e, 'executive', 'active', :org)"),
-            {"e": owner_email, "org": org_a})
+            for i, aoid in enumerate(app_orgs):
+                if aoid != oid:
+                    continue
+                conn.execute(text(
+                    "INSERT INTO apps (slug, name, owner_email, workspace_path, "
+                    "organization_id) VALUES (:slug, 'h3rls', :oe, :wp, :org)"),
+                    {"slug": f"h3rls-app-{i}", "oe": owner_email,
+                     "wp": f"/tmp/h3rls-{i}", "org": oid})
+            if oid == org_a:
+                # one app_user for the brick: the owner, in org A.
+                conn.execute(text(
+                    "INSERT INTO app_user (email, display_name, role, status, "
+                    "organization_id) VALUES (:e, :e, 'executive', 'active', "
+                    ":org)"),
+                    {"e": owner_email, "org": org_a})
 
     app_url = admin_url.set(
         database=dedicated, username=_APP_ROLE, password=_APP_PW)
@@ -287,9 +337,7 @@ def promoted():
     eng.dispose()
     maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     with maint.connect() as c:
-        c.execute(text(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-            "WHERE datname = :d AND pid <> pg_backend_pid()"), {"d": dedicated})
+        c.execute(text(_TERMINATE_SQL), {"d": dedicated})
         c.execute(text(f'DROP DATABASE IF EXISTS "{dedicated}"'))
     maint.dispose()
 
@@ -662,9 +710,16 @@ async def _purge_shadow_rows(factory, email: str) -> None:
         await s.commit()
 
 
+def _bind_org(conn, org_id: str) -> None:
+    """Bind ``org_id`` for this transaction, so the seed also works for an owner
+    that is neither a superuser nor BYPASSRLS (Cloud SQL)."""
+    conn.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
+                 {"o": org_id})
+
+
 def _seed_active_member(admin_engine, *, org_id: str, email: str,
                         role_slug: str) -> None:
-    """Seed (as the RLS-BYPASSING superuser admin) an ACTIVE ``app_user`` in
+    """Seed (as the owner, binding the org) an ACTIVE ``app_user`` in
     ``org_id`` holding a real ``org_role`` — so the BOUND role leg resolves
     is_active=True WITH a role. Every INSERT stamps ``organization_id``
     explicitly: the phase-1 DEFAULT reads the unset GUC as NULL and these role
@@ -672,6 +727,7 @@ def _seed_active_member(admin_engine, *, org_id: str, email: str,
     uid = str(uuid.uuid4())
     role_id = str(uuid.uuid4())
     with admin_engine.begin() as conn:
+        _bind_org(conn, org_id)
         conn.execute(text(
             "INSERT INTO org_role (id, organization_id, slug, display_name, "
             "is_system, rank) VALUES (:rid, :org, :slug, :slug, false, 100)"),
@@ -693,6 +749,7 @@ def _seed_active_member(admin_engine, *, org_id: str, email: str,
 def _unseed_member(admin_engine, *, email: str, role_slug: str,
                    org_id: str) -> None:
     with admin_engine.begin() as conn:
+        _bind_org(conn, org_id)
         # ``app_user`` delete cascades ``user_role``; ``org_role`` delete
         # cascades ``org_role_permission``.
         conn.execute(text("DELETE FROM app_user WHERE lower(email) = lower(:e)"),
@@ -705,7 +762,7 @@ def _unseed_member(admin_engine, *, email: str, role_slug: str,
 def _seed_shared_room(admin_engine, *, org_id: str, actor_email: str,
                       member_email: str, actor_role: str, member_role: str,
                       group_slug: str, session_id: str) -> None:
-    """Seed (as the RLS-BYPASSING superuser admin) a TWO-member shared session in
+    """Seed (as the owner, binding the org) a TWO-member shared session in
     ``org_id``: an actor (owner participant) and a second member reached through a
     ``group:<slug>`` subject — so ``resolve_session_access``'s expansion touches
     ``chat_session_participant`` (the participant read), ``org_group_member`` and
@@ -721,6 +778,7 @@ def _seed_shared_room(admin_engine, *, org_id: str, actor_email: str,
                         role_slug=member_role)
     gid = str(uuid.uuid4())
     with admin_engine.begin() as conn:
+        _bind_org(conn, org_id)
         conn.execute(text(
             "INSERT INTO org_group (id, organization_id, slug, display_name) "
             "VALUES (:gid, :org, :slug, :slug)"),
@@ -750,6 +808,7 @@ def _unseed_shared_room(admin_engine, *, org_id: str, actor_email: str,
                         member_email: str, actor_role: str, member_role: str,
                         group_slug: str, session_id: str) -> None:
     with admin_engine.begin() as conn:
+        _bind_org(conn, org_id)
         # ``chat_session`` delete cascades its participants; ``org_group`` delete
         # cascades ``org_group_member``.
         conn.execute(text("DELETE FROM chat_session WHERE id = :sid"),
@@ -1094,10 +1153,11 @@ class TestEnsureOwnerBootstrapBindUnderForceRls:
 
         ⚠️ **NullPool, one connection per op.** A custom GUC set with ``SET
         LOCAL`` (``set_config(..., true)``) does not reset to NULL when the
-        transaction ends — it resets to ``''``, which then makes the policy's
-        ``current_setting('app.tenant_id', true)::uuid`` cast raise
-        ``invalid input syntax for type uuid: ""`` on a REUSED pooled
-        connection. Real startup is a FRESH connection that never bound a tenant,
+        transaction ends — it resets to ``''``. Before migration 597 (task
+        4420) that made the policy's ``current_setting('app.tenant_id',
+        true)::uuid`` cast raise ``invalid input syntax for type uuid: ""`` on
+        a REUSED pooled connection. The policy now reads ``''`` through
+        ``NULLIF`` as no tenant. Real startup is a FRESH connection that never bound a tenant,
         where the GUC is genuinely NULL and the read returns 0 rows cleanly — so
         each op here opens its own backend connection to reproduce that, not a
         pool artefact."""
@@ -1431,7 +1491,7 @@ class TestCalendarRolloverBindUnderForceRls:
 
     @staticmethod
     def _seed_rollover_user(admin_engine, *, org_id: str, user_id: str) -> str:
-        """Seed (as the RLS-bypassing admin) an auto_rollover ``user_settings`` row
+        """Seed (as the owner, binding the org) an auto_rollover ``user_settings`` row
         + one OVERDUE flexible block for ``user_id`` in ``org_id``, on the one
         task store: a directory row, a project, a lane, a task assigned to the
         member and the member's overlay row holding the block (S8 PR 1 moved
@@ -1442,6 +1502,7 @@ class TestCalendarRolloverBindUnderForceRls:
         project_id = str(uuid.uuid4())
         status_id = str(uuid.uuid4())
         with admin_engine.begin() as conn:
+            _bind_org(conn, org_id)
             conn.execute(text(
                 "INSERT INTO app_user (email, organization_id, status) "
                 "VALUES (:u, :o, 'active')"), {"u": user_id, "o": org_id})
@@ -1486,17 +1547,22 @@ class TestCalendarRolloverBindUnderForceRls:
             {"id": item_id, "u": user_id}).scalar_one()
 
     @staticmethod
-    def _cleanup(admin_engine, *, user_ids: list[str]) -> None:
-        with admin_engine.begin() as conn:
-            for u in user_ids:
-                conn.execute(text(
-                    "DELETE FROM calendar_rollover_log WHERE user_id = :u"), {"u": u})
-                conn.execute(text(
-                    "DELETE FROM pm_projects WHERE created_by = :u"), {"u": u})
-                conn.execute(text(
-                    "DELETE FROM user_settings WHERE user_id = :u"), {"u": u})
-                conn.execute(text(
-                    "DELETE FROM app_user WHERE email = :u"), {"u": u})
+    def _cleanup(admin_engine, *, user_ids: list[str],
+                 org_ids: tuple[str, ...]) -> None:
+        # One transaction per org: each delete is bound to the org that owns it.
+        for org_id in org_ids:
+            with admin_engine.begin() as conn:
+                _bind_org(conn, org_id)
+                for u in user_ids:
+                    conn.execute(text(
+                        "DELETE FROM calendar_rollover_log WHERE user_id = :u"),
+                        {"u": u})
+                    conn.execute(text(
+                        "DELETE FROM pm_projects WHERE created_by = :u"), {"u": u})
+                    conn.execute(text(
+                        "DELETE FROM user_settings WHERE user_id = :u"), {"u": u})
+                    conn.execute(text(
+                        "DELETE FROM app_user WHERE email = :u"), {"u": u})
 
     async def test_the_sweep_rolls_over_each_org_green(self, promoted):
         """GREEN + cross-tenant: two orgs, each an auto-rollover user with an
@@ -1516,21 +1582,21 @@ class TestCalendarRolloverBindUnderForceRls:
         async with tenant_engine_scope(self._app_dsn(promoted)):
             try:
                 await _run_rollover_sweep()
-                with promoted.admin_engine.connect() as a:
-                    cleared_a = self._block(a, ia, ua)
-                    cleared_b = self._block(a, ib, ub)
-                    log_a = a.execute(text(
-                        "SELECT count(*) FROM calendar_rollover_log WHERE user_id=:u"),
-                        {"u": ua}).scalar_one()
-                    log_b = a.execute(text(
-                        "SELECT count(*) FROM calendar_rollover_log WHERE user_id=:u"),
-                        {"u": ub}).scalar_one()
-                    org_of_a = a.execute(text(
-                        "SELECT organization_id FROM calendar_rollover_log "
-                        "WHERE user_id = :u LIMIT 1"), {"u": ua}).scalar_one()
-                    org_of_b = a.execute(text(
-                        "SELECT organization_id FROM calendar_rollover_log "
-                        "WHERE user_id = :u LIMIT 1"), {"u": ub}).scalar_one()
+                def _read(org_id, item, user):
+                    # Bound to the org that owns the row: no bypass is needed.
+                    with promoted.admin_engine.connect() as a, a.begin():
+                        _bind_org(a, org_id)
+                        return (
+                            self._block(a, item, user),
+                            a.execute(text(
+                                "SELECT count(*) FROM calendar_rollover_log "
+                                "WHERE user_id=:u"), {"u": user}).scalar_one(),
+                            a.execute(text(
+                                "SELECT organization_id FROM "
+                                "calendar_rollover_log WHERE user_id = :u "
+                                "LIMIT 1"), {"u": user}).scalar_one())
+                cleared_a, log_a, org_of_a = _read(promoted.org_a, ia, ua)
+                cleared_b, log_b, org_of_b = _read(promoted.org_b, ib, ub)
                 assert cleared_a is None, "org A's overdue block was not released"
                 assert cleared_b is None, "org B's overdue block was not released"
                 assert log_a == 1, "org A rollover was not logged"
@@ -1540,7 +1606,8 @@ class TestCalendarRolloverBindUnderForceRls:
                 assert str(org_of_b) == promoted.org_b, (
                     "org B's rollover_log row was stamped with the wrong tenant")
             finally:
-                self._cleanup(promoted.admin_engine, user_ids=[ua, ub])
+                self._cleanup(promoted.admin_engine, user_ids=[ua, ub],
+                              org_ids=(promoted.org_a, promoted.org_b))
 
     async def test_a_bound_rollover_cannot_touch_another_orgs_rows(self, promoted):
         """GREEN isolation: `_rollover_one_user` bound to org A releases org A's
@@ -1563,15 +1630,20 @@ class TestCalendarRolloverBindUnderForceRls:
         async with tenant_engine_scope(self._app_dsn(promoted)):
             try:
                 await _rollover_one_user(_Row(), promoted.org_a)
-                with promoted.admin_engine.connect() as a:
+                # Each read is bound to the org that owns the row (no bypass).
+                with promoted.admin_engine.connect() as a, a.begin():
+                    _bind_org(a, promoted.org_a)
                     a_cleared = self._block(a, ia, ua)
+                with promoted.admin_engine.connect() as a, a.begin():
+                    _bind_org(a, promoted.org_b)
                     b_still = self._block(a, ib, ub)
                 assert a_cleared is None, "the bound org-A rollover did not run"
                 assert b_still is not None, (
                     "org B's block was released by an org-A-bound rollover — the "
                     "bind leaked across tenants")
             finally:
-                self._cleanup(promoted.admin_engine, user_ids=[ua, ub])
+                self._cleanup(promoted.admin_engine, user_ids=[ua, ub],
+                              org_ids=(promoted.org_a, promoted.org_b))
 
     async def test_the_unbound_rollover_reads_and_writes_nothing_red(self, promoted):
         """RED (the brick): the exact overdue-read and rollover-log INSERT the job
@@ -1609,7 +1681,8 @@ class TestCalendarRolloverBindUnderForceRls:
                 f"insert, got: {exc.value}")
         finally:
             eng.dispose()
-            self._cleanup(promoted.admin_engine, user_ids=[ua])
+            self._cleanup(promoted.admin_engine, user_ids=[ua],
+                          org_ids=(promoted.org_a, promoted.org_b))
 
     async def test_a_rollover_with_no_org_refuses(self, promoted):
         """A `_rollover_one_user` constructed with NO resolvable org RAISES
@@ -1773,8 +1846,9 @@ def _run_migration(admin_engine, prefix: str) -> None:
 
 def _seed_plain_app_user(admin_engine, *, org_id: str, email: str,
                          status: str = "active") -> None:
-    """An ``app_user`` row with no role, as the RLS-bypassing admin."""
+    """An ``app_user`` row with no role, as the owner bound to ``org_id``."""
     with admin_engine.begin() as conn:
+        _bind_org(conn, org_id)
         conn.execute(text(
             "INSERT INTO app_user (email, display_name, role, status, "
             "organization_id) VALUES (:e, :e, 'employee', :s, :org)"),

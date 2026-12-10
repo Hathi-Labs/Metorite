@@ -545,38 +545,55 @@ _SETTLE_TIMEOUT_S = 6.0
 _SETTLE_POLL_S = 0.2
 
 
-async def _recover_if_dead(thread_id: str) -> None:
+async def _recover_if_dead(thread_id: str, *, organization_id: str | None) -> None:
     """Close a dead run on *thread_id*, the same way ``_route_incoming_turn``
     does (``gateway.chat_recovery.recover_dead_run``). Best effort: a failed
     read leaves the run as it is, and ``run_liveness`` answers "live" then.
 
     ``hold=False``: the edit is not the run that starts next yet. Its own
     route decision follows, and an edit that would steer is refused there.
+    *organization_id* is the session's org (task 4348 slice 2b-2a).
     """
+    org = organization_id
     try:
         from orchestrator.run_liveness import (  # noqa: PLC0415
             recovery_in_progress, run_liveness, wait_out_recovery,
         )
 
-        if await recovery_in_progress(thread_id):
-            await wait_out_recovery(thread_id)
-        if await run_liveness(thread_id) == "dead":
+        if await recovery_in_progress(thread_id, organization_id=org):
+            await wait_out_recovery(thread_id, organization_id=org)
+        if await run_liveness(thread_id, organization_id=org) == "dead":
             from gateway.chat_recovery import recover_dead_run  # noqa: PLC0415
 
-            if await recover_dead_run(thread_id, why="edit") is None:
-                await wait_out_recovery(thread_id)
+            if await recover_dead_run(thread_id, why="edit", organization_id=org) is None:
+                await wait_out_recovery(thread_id, organization_id=org)
             _log.info("chat.supersede_dead_run_closed", thread_id=thread_id[:12])
     except Exception:  # noqa: BLE001
         _log.warning("chat.supersede_liveness_failed", thread_id=thread_id[:12])
 
 
-async def settle_active_run(thread_id: str, actor: str) -> bool:
+async def settle_active_run(
+    thread_id: str, actor: str, *, organization_id: str | None,
+) -> bool:
     """Stop the member's own run on *thread_id*, and wait for it to end.
 
     Returns True when a run was stopped. Refuses when the run is somebody
     else's: an edit must not destroy another person's turn.
+
+    *organization_id* is the session's tenant (R5). The route checks the run
+    first (``rooms.refuse_run_of_another_org``). This is the second check
+    (task 4831): a live run that ``run_liveness.run_control_verdict`` calls
+    ``foreign`` refuses the edit at once, with a 409 that names nobody. So no
+    cancel is sent, no wait runs, and no log line says that a run stopped.
+    ``cancel_run`` also gets the org, and refuses such a run too.
+
+    *organization_id* is the session's org. The Stop mark of the run is
+    keyed by it (``stream_relay.cancel_run``, task 4348).
     """
     try:
+        from orchestrator.run_liveness import (  # noqa: PLC0415
+            RUN_FOREIGN, run_control_verdict,
+        )
         from orchestrator.stream_relay import (  # noqa: PLC0415
             cancel_run, get_detached_task, get_run_actor, is_active,
         )
@@ -587,14 +604,35 @@ async def settle_active_run(thread_id: str, actor: str) -> bool:
     # dead run of another member answered 409 ``run_in_progress`` until the
     # sweep ran. Close it the way the route does (its partial reply is saved
     # with the "interrupted" marker), then decide on what is left.
-    await _recover_if_dead(thread_id)
+    org = organization_id
+    await _recover_if_dead(thread_id, organization_id=org)
+    # MT-1e slice 2b-2b (task 4923): the run keys carry the org now, so a
+    # caller of org B reads no ACTIVE flag of a live run of org A. With an
+    # org, the verdict (the holder of design G) decides FIRST, before the
+    # flag read below can return "no run".
+    if org and await run_control_verdict(thread_id, organization_id) == RUN_FOREIGN:
+        _log.warning("chat.supersede_refused_other_org", thread_id=thread_id[:12])
+        raise SupersedeRefused(
+            "run_in_progress", 409,
+            "A run is in progress on this conversation. Wait for it to end, "
+            "then edit your message.",
+        )
     try:
-        if not await is_active(thread_id) and get_detached_task(thread_id) is None:
+        if not await is_active(thread_id, organization_id=org) \
+                and get_detached_task(thread_id) is None:
             return False
-        owner = await get_run_actor(thread_id)
+        owner = await get_run_actor(thread_id, organization_id=org)
     except Exception:  # noqa: BLE001
         _log.warning("chat.supersede_probe_failed", thread_id=thread_id[:12])
         return False
+    # Before the owner check, so a run of another org never names its member.
+    if await run_control_verdict(thread_id, organization_id) == RUN_FOREIGN:
+        _log.warning("chat.supersede_refused_other_org", thread_id=thread_id[:12])
+        raise SupersedeRefused(
+            "run_in_progress", 409,
+            "A run is in progress on this conversation. Wait for it to end, "
+            "then edit your message.",
+        )
     me = (actor or "").strip().lower()
     if owner and me and owner.strip().lower() != me:
         raise SupersedeRefused(
@@ -603,12 +641,13 @@ async def settle_active_run(thread_id: str, actor: str) -> bool:
             "to end, then edit your message.",
         )
     # cancel_run waits for a local task, its persist hook included.
-    await cancel_run(thread_id)
+    await cancel_run(thread_id, organization_id=organization_id)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _SETTLE_TIMEOUT_S
     while loop.time() < deadline:
         try:
-            if not await is_active(thread_id) and get_detached_task(thread_id) is None:
+            if not await is_active(thread_id, organization_id=org) \
+                    and get_detached_task(thread_id) is None:
                 break
         except Exception:  # noqa: BLE001
             break
@@ -631,7 +670,7 @@ async def supersede_turn(
     The caller has checked that *actor* may send in the room. Raises
     :class:`SupersedeRefused`.
     """
-    await settle_active_run(thread_id, actor)
+    await settle_active_run(thread_id, actor, organization_id=organization_id)
     plan = await asyncio.to_thread(
         supersede_rows, thread_id, superseded_id,
         actor=actor, keep_ids=list(keep_ids), shared=shared,

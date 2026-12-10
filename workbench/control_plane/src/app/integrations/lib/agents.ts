@@ -15,18 +15,35 @@
 // The gateway checks that. The page only hides what the member cannot use.
 
 import { SCOPE_COPY } from "@/app/connect/authorize/consent";
-import { productName, brand } from "@/lib/brand";
+import { claudeServerName, mcpServerName, mcpUrl, productName } from "@/lib/brand";
 import { aProduct } from "@/lib/brandArticle";
 
 /** The one address of the MCP server (spec §5.5). */
-// AROH-3b: a brand with no domain yet gets a placeholder. A member of another
-// brand must never connect an agent to the Metorite server.
-export const MCP_URL = brand().app_host
-  ? "https://mcp.metorite.com/mcp"
-  : "https://<your-mcp-address>/mcp";
+// AROH-3e (task 4808): the address comes from the brand's MCP host. A brand
+// with no MCP host gets a placeholder. A member of one brand must never
+// connect an agent to the server of another brand.
+export const MCP_URL = mcpUrl() || "https://<your-mcp-address>/mcp";
 
-/** The Claude Code command, word for word (spec §17.1). */
-export const CLAUDE_CODE_COMMAND = `claude mcp add --transport http metorite ${MCP_URL}`;
+/** The server name in the config of a client: the brand key ("metorite"). */
+export const MCP_SERVER_NAME = mcpServerName();
+
+/** The sentence under the command (task 5120). `.mcp.json` holds no token. */
+export const CLAUDE_CODE_NOTE =
+  "The command writes .mcp.json in your repo. It holds only the server name and address, and no token, so it is safe to commit.";
+
+/** The optional step for a member who connected another organization before. */
+export const CLAUDE_CODE_OPTIONAL =
+  "Optional: if you already connected another organization, turn its server off for this project in /mcp.";
+
+/**
+ * The Claude Code command, word for word (spec §17.1, task 5120). `--scope
+ * project` writes `.mcp.json` in the repo. `org` is the slug of the member's
+ * organization (`access.organization.slug`). The server name is
+ * `<brand>-<org>`.
+ */
+export function claudeCodeCommand(org?: string | null): string {
+  return `claude mcp add --scope project --transport http ${claudeServerName(org)} ${MCP_URL}`;
+}
 
 /** The cache keys of the two lists. `invalidate(AGENTS_KEY_PREFIX)` wakes both. */
 export const AGENTS_KEY_PREFIX = "agents:";
@@ -41,6 +58,8 @@ export interface ClientStep {
   text: string;
   /** A command the member copies. */
   code?: string;
+  /** One sentence under the command. */
+  note?: string;
 }
 
 export interface AgentClient {
@@ -52,47 +71,53 @@ export interface AgentClient {
 }
 
 /** The client tabs of the connect card. §17.1 of the spec is the table of record. */
-export const AGENT_CLIENTS: AgentClient[] = [
-  {
-    id: "claude-code",
-    label: "Claude Code",
-    state: "tested",
-    stateLabel: "Tested with 2.1.296",
-    steps: [
-      { text: "In a terminal, run this command:", code: CLAUDE_CODE_COMMAND },
-      { text: "In Claude Code, run /mcp, choose metorite, then Authenticate." },
-      { text: `Your browser opens ${aProduct()} page. Check what the agent asks for, then approve.` },
-    ],
-  },
-  {
-    id: "claude-ai",
-    label: "claude.ai / Claude Desktop",
-    state: "untested",
-    stateLabel: "Not tested yet",
-    steps: [
-      { text: "Open Settings, then Connectors, then Add custom connector." },
-      { text: "Paste the address above." },
-      { text: `Approve on the ${productName()} page that opens.` },
-    ],
-  },
-  {
-    id: "vscode",
-    label: "VS Code",
-    state: "untested",
-    stateLabel: "Not tested yet",
-    steps: [
-      { text: "Add an HTTP MCP server with the address above." },
-      { text: `VS Code may ask for a sign-in method that ${productName()} does not offer yet.` },
-    ],
-  },
-  {
-    id: "cursor",
-    label: "Cursor",
-    state: "unsupported",
-    stateLabel: "Not supported yet",
-    steps: [{ text: `Cursor cannot connect to ${productName()} yet.` }],
-  },
-];
+export function agentClients(org?: string | null): AgentClient[] {
+  return [
+    {
+      id: "claude-code",
+      label: "Claude Code",
+      state: "tested",
+      stateLabel: "Tested with 2.1.296",
+      steps: [
+        { text: "In a terminal, run this command:", code: claudeCodeCommand(org), note: CLAUDE_CODE_NOTE },
+        { text: `In Claude Code, run /mcp, choose ${claudeServerName(org)}, then Authenticate.` },
+        { text: `Your browser opens ${aProduct()} page. Check what the agent asks for, then approve.` },
+        { text: CLAUDE_CODE_OPTIONAL },
+      ],
+    },
+    {
+      id: "claude-ai",
+      label: "claude.ai / Claude Desktop",
+      state: "untested",
+      stateLabel: "Not tested yet",
+      steps: [
+        { text: "Open Settings, then Connectors, then Add custom connector." },
+        { text: "Paste the address above." },
+        { text: `Approve on the ${productName()} page that opens.` },
+      ],
+    },
+    {
+      id: "vscode",
+      label: "VS Code",
+      state: "untested",
+      stateLabel: "Not tested yet",
+      steps: [
+        { text: "Add an HTTP MCP server with the address above." },
+        { text: `VS Code may ask for a sign-in method that ${productName()} does not offer yet.` },
+      ],
+    },
+    {
+      id: "cursor",
+      label: "Cursor",
+      state: "unsupported",
+      stateLabel: "Not supported yet",
+      steps: [{ text: `Cursor cannot connect to ${productName()} yet.` }],
+    },
+  ];
+}
+
+/** The client tabs with no org. The ids and the states do not depend on the org. */
+export const AGENT_CLIENTS: AgentClient[] = agentClients();
 
 /** What an agent can do and cannot do, as the card says it. */
 export const AGENT_CAN = [

@@ -51,6 +51,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import structlog
+from acb_common.brand import branded
 
 _log = structlog.get_logger(__name__)
 
@@ -77,7 +78,7 @@ RULE_LINES: tuple[str, ...] = (
 #: The label of each level of the reader.
 LEVEL_LABELS: Mapping[str, str] = {
     "project": "project", "space": "space", "company": "organization",
-    "default": "Metorite default",
+    "default": branded("Metorite default"),
 }
 
 

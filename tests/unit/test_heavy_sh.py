@@ -127,7 +127,9 @@ def test_box_health_writes_one_line_with_slots_and_queue(env, tmp_path):
     time.sleep(0.8)
     subprocess.run(["bash", str(HEALTH)], check=True, timeout=60, env={
         **e, "BOX_HEALTH_OUT": str(out), "BOX_HEALTH_PRESSURE": str(pressure),
-        "BOX_HEALTH_CLAUDE": str(claude), "BOX_HEALTH_KEEPER_LOG": str(keeper)})
+        "BOX_HEALTH_CLAUDE": str(claude), "BOX_HEALTH_KEEPER_LOG": str(keeper),
+        # A temp HOME holds no runner token, so the run sends no record (IDLE-6b).
+        "HOME": str(tmp_path)})
     held.wait(timeout=30)
     [row] = [ln.split("\t") for ln in out.read_text(encoding="utf-8").splitlines()]
     assert len(row) == 15
@@ -155,7 +157,7 @@ def _fake_docker(tmp_path: Path, names: list[str]) -> dict:
         "esac\n", encoding="utf-8")
     (bin_ / "docker").chmod(0o755)
     return {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "METORITE_BOX_LIMITS": "1",
-            "METORITE_SCRATCH_LOG_DIR": str(tmp_path)}
+            "METORITE_SCRATCH_LOG_DIR": str(tmp_path), "METORITE_SCRATCH_LEASE_DIR": str(tmp_path / "lease")}
 
 
 SETS = ["metorite-scratch-console", "metorite-scratch-tenant",

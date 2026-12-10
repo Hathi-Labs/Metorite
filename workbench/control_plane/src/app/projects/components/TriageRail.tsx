@@ -355,12 +355,14 @@ export function TriageRail({
             const from = describeSource(item.intake);
             const acting = busy === item.id;
             return (
-              <li key={item.id} className="px-3 py-2">
-                <div className="flex items-center gap-2">
+              <li key={item.id} className="px-3 py-2 max-sm:px-2">
+                {/* TRG-1: on a phone the acts wrap below the title. A group that cannot
+                    wrap leaves the title no width. */}
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <button
                     type="button"
                     onClick={() => onOpenTask?.(item.id)}
-                    className="min-w-0 flex-1 text-left"
+                    className="min-w-0 grow basis-40 text-left"
                   >
                     <span className="block truncate text-sm text-foreground">
                       {item.title}
@@ -376,7 +378,8 @@ export function TriageRail({
                       snoozed
                     </Badge>
                   ) : null}
-                  <div className="flex shrink-0 items-center gap-1">
+                  {/* No gap on a phone, so the four acts stay on one line at 390 px. */}
+                  <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1 max-sm:gap-0">
                     <Button
                       variant="ghost"
                       size="sm"
@@ -483,9 +486,9 @@ export function TriageRail({
                         }
                         className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-foreground hover:bg-muted"
                       >
-                        <span className="truncate">{hit.title}</span>
+                        <span className="min-w-0 truncate">{hit.title}</span>
                         {hit.project_name ? (
-                          <span className="ml-auto shrink-0 text-muted-foreground">
+                          <span className="ml-auto max-w-1/2 shrink-0 truncate text-muted-foreground">
                             {displayRowProject(hit)}
                           </span>
                         ) : null}

@@ -509,6 +509,13 @@ class WhereSql:
 #: date bucket and each filter) reads this copy, through :func:`_reads`.
 #: Production, 2026-11-13: a six-month total over 31,590 invoices of 3 KB
 #: took 7.7 s as built and 3.7 s with one detoast.
+#: MIR-1b (``crm_connectors.md`` §4.7): each statement of this module on
+#: ``crm_module_records`` holds it, so no total, filter or find returns a row
+#: of the Salesforce mirror, also when a Zoho module takes a name
+#: ``SF_<Object>`` after the mirror wrote it. Fence:
+#: ``tests/unit/test_salesforce_mirror_r8.py``.
+NOT_SALESFORCE = "ext_source IS DISTINCT FROM 'salesforce'"
+
 DETOAST_ALIAS = "agf_d"
 DETOAST_COLUMN = f"{DETOAST_ALIAS}.agf_fields"
 DETOAST_JOIN = (
@@ -700,6 +707,8 @@ _ELSEWHERE_SQL = (
     "WHERE organization_id = CAST(:agf_org AS uuid) "
     "AND entity = ANY(CAST(:agf_entities AS text[])) "
     "AND (lower(key) = :agf_name OR lower(label) = :agf_name) "
+    # MIR-12a: no field of the Salesforce mirror (crm_connectors.md §4.7).
+    "AND source IS DISTINCT FROM 'salesforce' "
     f"ORDER BY entity LIMIT {CLOSE_MAX}"
 )
 
@@ -1313,7 +1322,8 @@ def text_numbers_sql(keys: Sequence[str]) -> tuple[str, dict[str, Any]]:
         "END END AS shape "
         f"FROM crm_module_records{DETOAST_JOIN} "
         f"CROSS JOIN LATERAL (VALUES {', '.join(rows)}) AS agf_x(k, num, nv) "
-        f"WHERE organization_id = CAST(:agf_org AS uuid) AND module = :{_MODULE}), "
+        f"WHERE organization_id = CAST(:agf_org AS uuid) AND module = :{_MODULE} "
+        f"AND {NOT_SALESFORCE}), "
         "agf_tc AS (SELECT k, count(*) FILTER (WHERE num) AS numbers, "
         "count(*) FILTER (WHERE nv) AS no_value, "
         "count(*) FILTER (WHERE NOT num AND NOT nv) AS not_numbers "
@@ -2250,7 +2260,7 @@ _UUID_TEXT = re.compile(
 #: org, the module and the id are bound, and RLS holds the session too.
 _LOOKUP_ID_SQL = (
     "SELECT ext_id FROM crm_module_records WHERE organization_id = CAST(:agf_org AS uuid) "
-    f"AND module = :{_MODULE} AND id = CAST(:agf_id AS uuid)"
+    f"AND module = :{_MODULE} AND {NOT_SALESFORCE} AND id = CAST(:agf_id AS uuid)"
 )
 
 #: CRM-Q34-1: the Zoho id of ONE core record, by its Metorite id, for a
@@ -2383,7 +2393,7 @@ def module_where(
     of :func:`filter_probe`. Without words, the probe is *pairs*, so the SQL
     is the SQL of before, to the byte.
     """
-    clauses = [f"module = :{_MODULE}"]
+    clauses = [f"module = :{_MODULE}", NOT_SALESFORCE]
     params: dict[str, Any] = {_MODULE: module, ZONE_PARAM: zone}
     sources: list[str] = []
     _probe, owners = filter_probe(scope, pairs, words)
@@ -3352,6 +3362,7 @@ async def find_near(db: Any, scope: FieldScope, words: Sequence[str], where: str
 _RECORD_NAMES_SQL = (
     "SELECT name FROM crm_module_records "
     "WHERE module = ANY(CAST(:modules AS text[])) AND name IS NOT NULL "
+    f"AND {NOT_SALESFORCE} "
     "ORDER BY ext_modified_at DESC NULLS LAST, id LIMIT :cap"
 )
 
@@ -3425,7 +3436,7 @@ def _entity_names_sql(narrow: int) -> str:
         f"SELECT agf_t.n AS n FROM (SELECT {name} AS n, count(*) AS c "
         f"FROM crm_module_records{DETOAST_JOIN} "
         "WHERE organization_id = CAST(:agf_org AS uuid) "
-        f"AND module = :{_MODULE} AND coalesce({name}, '') <> '' {like}"
+        f"AND module = :{_MODULE} AND {NOT_SALESFORCE} AND coalesce({name}, '') <> '' {like}"
         "GROUP BY 1) agf_t "
         "ORDER BY lower(agf_t.n) = ANY(CAST(:agf_said AS text[])) DESC, "
         "agf_t.c DESC, agf_t.n LIMIT :agf_limit"
@@ -3584,6 +3595,8 @@ async def near_values(db: Any, org: str, scope: FieldScope, module: str,
 OVERLAY_REFUSED: tuple[str, ...] = (
     "status_id", "custom", "pipeline_id", "company_id", "contact_id", "source",
     "created_from", "created_to", "include_converted",
+    # AH-4: a stage type and a close time are core columns of a deal.
+    "state", "closed_from", "closed_to",
 )
 
 #: The bound names of the overlay clauses.
@@ -3820,7 +3833,7 @@ def sum_check_sql(refs: tuple[FieldRef, ...]) -> tuple[str, dict[str, Any]]:
         f"SELECT {', '.join(outer)} FROM (SELECT {', '.join(inner)} "
         f"FROM (SELECT {MODULE_COLUMN} || CAST('{{}}' AS jsonb) AS agf_fields "
         "FROM crm_module_records WHERE organization_id = CAST(:agf_org AS uuid) "
-        f"AND module = :{_MODULE} ORDER BY id LIMIT :agf_limit) d) r"
+        f"AND module = :{_MODULE} AND {NOT_SALESFORCE} ORDER BY id LIMIT :agf_limit) d) r"
     )
     return sql, params
 
@@ -3899,7 +3912,7 @@ def gst_check_sql(keys: list[str], rels: list[Any]) -> tuple[str, dict[str, Any]
         f"SELECT {', '.join(outer)} FROM (SELECT {', '.join(inner)} "
         f"FROM (SELECT {MODULE_COLUMN} || CAST('{{}}' AS jsonb) AS agf_fields "
         "FROM crm_module_records WHERE organization_id = CAST(:agf_org AS uuid) "
-        f"AND module = :{_MODULE} ORDER BY id LIMIT :agf_limit) d) r"
+        f"AND module = :{_MODULE} AND {NOT_SALESFORCE} ORDER BY id LIMIT :agf_limit) d) r"
     )
     return sql, params
 

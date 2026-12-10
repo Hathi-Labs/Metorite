@@ -10,7 +10,8 @@
  * holds the one renderer that reads them. Fence: `dataDoor.test.ts`.
  */
 import { text } from "@/lib/genUiText";
-import { fieldGrid, parseFields } from "./blocks";
+import { type RelationNames, fieldGrid, parseFields } from "./blocks";
+import type { ScreenMe } from "./screenMe";
 
 /** One row of a source. The block reads the keys it needs. */
 export type Row = Record<string, unknown>;
@@ -32,7 +33,7 @@ export interface RowsMeta {
    * `{<record id>: <title or null>}`. A null means the viewer may not read the record, or
    * it is not there, and a block then shows "Restricted". A core target has no entry.
    */
-  names?: Record<string, string | null>;
+  names?: RelationNames;
 }
 const META = Symbol.for("studio.rowsMeta");
 
@@ -46,6 +47,66 @@ export function withMeta(rows: Row[], meta: RowsMeta): Row[] {
 /** The paging facts of an answer, or null when it has none. The count of the rail reads them. */
 export function rowsMeta(rows: readonly unknown[] | null | undefined): RowsMeta | null {
   return (rows as unknown as Record<symbol, RowsMeta | undefined> | null | undefined)?.[META] ?? null;
+}
+
+/**
+ * STU-D14b-1. Who changed a record last, and when. The store stamps both from the session (R5).
+ * A null means the answer did not carry the value.
+ */
+export interface RecordMeta {
+  updated_by: string | null;
+  updated_at: string | null;
+}
+const RECORD_META = Symbol.for("studio.recordMeta");
+
+/**
+ * Attach the record meta to ONE row, as a hidden property. Returns the same row.
+ *
+ * ⚠️ IDENTITY. The meta is not a data key. A data key `updated_by` of the record cannot spoof it,
+ * because a reader takes the meta from this accessor only. The property is a symbol and it is not
+ * enumerable, so `Object.keys`, `JSON.stringify` and a spread `{...row}` never hold it. So a form
+ * that posts a copy of a row never posts an identity key. A copy that must keep the meta calls
+ * this again. Fence: `dataDoor.test.ts`, `realDoor.test.ts`.
+ */
+export function withRecordMeta<R extends Row>(row: R, meta: RecordMeta): R {
+  const value: RecordMeta = {
+    updated_by: typeof meta.updated_by === "string" ? meta.updated_by : null,
+    updated_at: typeof meta.updated_at === "string" ? meta.updated_at : null,
+  };
+  Object.defineProperty(row, RECORD_META, { value: Object.freeze(value), enumerable: false, configurable: true });
+  return row;
+}
+
+/** The record meta of a row, or null when the door attached none (a sample door, an aggregate row). */
+export function recordMeta(row: unknown): RecordMeta | null {
+  if (!row || typeof row !== "object") return null;
+  return (row as Record<symbol, RecordMeta | undefined>)[RECORD_META] ?? null;
+}
+
+/**
+ * REL-R2. The names of several answers as one map, or undefined when no answer has one. A
+ * title of a later answer wins. A null never replaces a title, because a page names at most
+ * 200 ids and answers null for the rest.
+ */
+export function mergeNames(...all: (RelationNames | undefined)[]): RelationNames | undefined {
+  let out: Record<string, string | null> | undefined;
+  for (const names of all) {
+    if (!names) continue;
+    out ??= {};
+    for (const [id, title] of Object.entries(names)) {
+      if (title !== null || !Object.hasOwn(out, id)) out[id] = title;
+    }
+  }
+  return out;
+}
+
+/**
+ * REL-R2. The rows of the loaded pages and of the next page, as one list. The paging facts are
+ * those of the next page. The names are those of every page.
+ */
+export function joinPages(loaded: readonly Row[], page: readonly Row[]): Row[] {
+  const names = mergeNames(rowsMeta(loaded)?.names, rowsMeta(page)?.names);
+  return withMeta([...loaded, ...page], { ...rowsMeta(page), ...(names ? { names } : {}) });
 }
 
 /** The one line that says some records are not loaded, or null when the rows are all of them. */
@@ -88,14 +149,74 @@ export interface StudioDataDoor {
   /** The app id plus "draft" or "live". It scopes the cache keys of this door. */
   scope: string;
   read(source: StudioSource): Promise<Row[]>;
+  /**
+   * ONE-2. True for a door of SAMPLE rows that may reach no live data (the app pane of the Studio
+   * IDE). A relation picker of a CRM or core target then offers sample names and reads nothing
+   * (`relationPick.ts` `pickerOf`). Absent: the picker reads its live list, as before.
+   */
+  sample?: boolean;
+  /**
+   * STU-CF-R4. The member of a PREVIEW door, for `cc.me` of a custom screen: a sample member, never the real one.
+   * Absent on the real door, so the screen reads the signed-in member from the session (`CustomScreen.tsx`).
+   */
+  me?: ScreenMe;
   /** The image address of a file, for the Gallery. Optional: a door with none draws no image. */
   fileAddress?: FileAddress;
   /**
    * Run a typed action. ⚠️ `action` and `args` are written by a model.
    * The server side of the door (B2) must refuse an id that the package did
    * not declare, with 403. The client check is only a courtesy.
+   *
+   * STU-E3-2a: `opts.view` is the id of the form view that sends its submit. Only a form view sets
+   * it. A dialog with no view, a row action and a board move send none. The real door sends it as
+   * `X-Studio-View`, and the gateway checks it against the manifest. A door that has no use for it
+   * ignores it.
    */
-  run(action: string, args?: Record<string, unknown>): Promise<ActionResult>;
+  run(action: string, args?: Record<string, unknown>, opts?: RunOptions): Promise<ActionResult>;
+  /**
+   * STU-L1c D3. Ask the member to approve one write of a custom screen: the door posts with `ask=1`,
+   * and the gateway opens ONE request (a card) and runs nothing. It takes only
+   * `object:<name>.create`, `.update` and `.delete`. Optional, because only the real door asks.
+   */
+  ask?(action: string, args?: Record<string, unknown>): Promise<AskAnswer>;
+  /**
+   * STU-L1c D3. Spend one approved request: the door posts no body with `request_id=<id>`, and the
+   * gateway runs the stored write once. Only the parent calls it, with an id from its own ask.
+   */
+  spend?(action: string, requestId: string): Promise<DoorAnswer>;
+  /**
+   * STU-CF-R3. The sentence of an action that this door does not know (`doorVet.ts`), or null. The
+   * dispatcher of a screen asks it before a read and before a write. A sentence refuses the call with
+   * the sentence as its reason, and the frame writes it with `console.error`, so the render check of
+   * the draft fails a screen that invents an action. Optional: a door with none vets nothing.
+   */
+  vet?(action: string): string | null;
+}
+
+/**
+ * STU-L1c D3. An answer of `ask` or `spend` that is not a card: the `ActionResult` of `mapAnswer`,
+ * with the HTTP status and the refusal code of the door. `status` is 0 when no network call ran.
+ */
+export interface DoorAnswer extends ActionResult {
+  state?: undefined;
+  status: number;
+  code?: string;
+}
+
+/** STU-L1c D3. A request that waits for the member, from a 202 of the door. */
+export interface AskAwaiting {
+  state: "awaiting";
+  requestId: string;
+  expiresAt: string | null;
+}
+
+/** STU-L1c D3. The answer of `ask`: a card that waits, or the answer of the door. */
+export type AskAnswer = AskAwaiting | DoorAnswer;
+
+/** STU-E3-2a. The options of one `run`. */
+export interface RunOptions {
+  /** The id of the form view that sends its submit. */
+  view?: string;
 }
 
 /** JSON with sorted keys at every depth. Null stays. Two equal reads give one string. */
@@ -248,15 +369,18 @@ export function boundView(state: {
  * the row value under that column. A row that has `cells` already stays as
  * it is. Without `columns`, the keys of the first row name them (`id` aside).
  * With `fields`, `fieldGrid` (`blocks.ts`) builds the columns, the kinds and the cells.
+ * The names of the linked records come from the rows. A caller that builds a new row list
+ * passes the names of the rows that it read.
  */
 export function gridData(
   data: Record<string, unknown>,
   rows: Row[],
+  names: RelationNames | undefined = rowsMeta(rows)?.names,
 ): Record<string, unknown> {
   // A Table of a Studio object names its `fields` (STU-D2a). A column is a
   // field: its label, its cell kind and its words come from the field type.
   const fields = parseFields(data.fields);
-  if (fields.length > 0) return { openBase: "", ...data, ...fieldGrid(fields, rows) };
+  if (fields.length > 0) return { openBase: "", ...data, ...fieldGrid(fields, rows, names) };
   let columns = Array.isArray(data.columns) ? data.columns.map((c) => text(c)) : [];
   const clean = rows.filter((r) => r && typeof r === "object");
   if (columns.length === 0 && clean.length > 0) {

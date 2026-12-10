@@ -50,6 +50,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
+from acb_common.brand import branded
+
+from acb_skills.egress import (
+    EGRESS_CARD_DETAIL,
+    EGRESS_CARD_DETAIL_PROGRAM,
+    egress_card_detail,
+    mark_is_program,
+)
 from acb_skills.whatsapp_ui import BODY_MAX, OutMessage, current_run
 
 #: The acts that may go by button: the tool name, and the module that
@@ -95,11 +103,11 @@ CANCEL = "Cancel"
 
 #: What a parked tool tells the model in place of "Cancelled".
 PARKED_TEXT = (
-    "Not done yet. Nothing is written until the member taps Confirm. After "
+    branded("Not done yet. Nothing is written until the member taps Confirm. After "
     "your reply, Metorite sends the member a summary with Confirm and Cancel "
     "buttons. Tell the member in one line that it is ready for their "
     "Confirm. Add no buttons of your own, do not say that it is done, and "
-    "stop."
+    "stop.")
 )
 
 #: The body of the Confirm and Cancel buttons. ``bot_run`` names the expiry.
@@ -408,11 +416,21 @@ EGRESS_PARKED = "parked"
 
 #: What a parked egress call tells the model.
 EGRESS_PARKED_TEXT = (
-    "Not done yet. This chat read an answer from the email assistant, so a "
+    branded("Not done yet. This chat read an answer from the email assistant, so a "
     "call that reaches outside Metorite waits for the member's Confirm. After "
     "your reply, Metorite sends the member a summary with Confirm and Cancel "
     "buttons. Tell the member in one line that it waits for their Confirm. "
-    "Add no buttons of your own, do not say that it ran, and stop."
+    "Add no buttons of your own, do not say that it ran, and stop.")
+)
+
+#: :data:`EGRESS_PARKED_TEXT` for a chat whose mark came from a connected
+#: program only (LNK-OPEN-m2, task 5809). :func:`egress_parked_text` picks it.
+EGRESS_PARKED_TEXT_PROGRAM = (
+    branded("Not done yet. This chat read an answer from a connected program, so a "
+    "call that reaches outside Metorite waits for the member's Confirm. After "
+    "your reply, Metorite sends the member a summary with Confirm and Cancel "
+    "buttons. Tell the member in one line that it waits for their Confirm. "
+    "Add no buttons of your own, do not say that it ran, and stop.")
 )
 
 #: The answer of :func:`answer_egress` for a call that the member could not
@@ -422,9 +440,28 @@ EGRESS_PARKED_TEXT = (
 EGRESS_TOO_LONG = "too_long"
 
 #: The card of a parked egress call, as the web card says it.
-EGRESS_TITLE = "Run {tool}? It reaches outside Metorite"
-EGRESS_DETAIL = ("This chat read an answer from the email assistant, which reads "
-                 "mail from outside. A mail could ask for this call.")
+EGRESS_TITLE = branded("Run {tool}? It reaches outside Metorite")
+#: The detail of that card. It is the one pair of ``egress`` that the web card
+#: uses too, so both channels give the same reason (LNK-OPEN-m2):
+#: :data:`EGRESS_DETAIL` for an email mark, :data:`EGRESS_DETAIL_PROGRAM` for a
+#: mark from a connected program only. :func:`egress_detail` picks one.
+EGRESS_DETAIL = EGRESS_CARD_DETAIL
+EGRESS_DETAIL_PROGRAM = EGRESS_CARD_DETAIL_PROGRAM
+
+
+def egress_parked_text() -> str:
+    """What a parked egress call tells the model, in the words of the source
+    of the mark (``egress.mark_is_program``): :data:`EGRESS_PARKED_TEXT` or
+    :data:`EGRESS_PARKED_TEXT_PROGRAM`."""
+    return EGRESS_PARKED_TEXT_PROGRAM if mark_is_program() else EGRESS_PARKED_TEXT
+
+
+def egress_detail() -> str:
+    """The detail line of the card of a parked egress call, in the words of
+    the source of the mark (``egress.egress_card_detail``)."""
+    return egress_card_detail()
+
+
 #: The most characters of the call's view on WhatsApp: the body limit of an
 #: interactive message. The view comes from ``egress.egress_call_view``, the
 #: one builder that the web card uses too. The stored card text binds ALL
@@ -525,7 +562,7 @@ def answer_egress(tool: str, arguments: dict[str, Any] | None) -> str | None:
     run.parked = ParkedAct(tool=name, arguments=stored,
                            card=egress_card_text(tool, stored),
                            title=EGRESS_TITLE.format(tool=tool),
-                           detail=EGRESS_DETAIL, context=egress_context(view))
+                           detail=egress_detail(), context=egress_context(view))
     return EGRESS_PARKED
 
 
@@ -590,11 +627,11 @@ EMAIL_ACTS: frozenset[str] = frozenset({
 
 #: What a parked email tool tells the model.
 EMAIL_PARKED_TEXT = (
-    "Not done yet. Nothing is sent or changed until the member replies with "
+    branded("Not done yet. Nothing is sent or changed until the member replies with "
     "the code that Metorite sends them. After your reply, Metorite sends the "
     "member the whole summary and the code. Tell the member in one line that "
     "it waits for their code. Do not repeat the summary, do not write a code, "
-    "do not say that it is done, and stop."
+    "do not say that it is done, and stop.")
 )
 
 #: The symbols of a reply code: no 0, O, 1, I or L, which a reader confuses.

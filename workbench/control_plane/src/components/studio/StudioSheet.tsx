@@ -16,12 +16,12 @@
  */
 import { useMemo, useRef, useState } from "react";
 
-import { DataGrid, type GridEdit } from "@/components/genUITemplates";
+import { DataGrid, type GridEdit } from "@/components/genui/DataGrid";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import { cellEditor } from "@/components/studio/StudioCellEditors";
 import Button from "@/components/ui/Button";
 import { labelOf } from "@/lib/studio/blocks";
-import { type Row, type StudioDataDoor, gridData, moreLine, sourceKey } from "@/lib/studio/dataDoor";
+import { type Row, type StudioDataDoor, gridData, moreLine, rowsMeta, sourceKey } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { computedKeys } from "@/lib/studio/inlineEdit";
 import { fieldSpecs } from "@/lib/studio/packagePreview";
@@ -104,9 +104,11 @@ export default function StudioSheet({ parent, lines, child, recordId, door, acti
     const refused = rowErrors[row.uid];
     return { id: row.uid, ...values, [STATE_KEY]: refused ? `Refused: ${refused}` : STATE_WORDS[rowState(row)] };
   }), [buf.rows, columns, rowErrors]);
+  // The sheet builds its own rows from the buffer, so the names come from the stored read.
+  const names = rowsMeta(stored.data)?.names;
   const grid = useMemo(
-    () => gridData({ fields: [...columns.map((c) => c.field), STATE_FIELD] }, rows),
-    [columns, rows]);
+    () => gridData({ fields: [...columns.map((c) => c.field), STATE_FIELD] }, rows, names),
+    [columns, rows, names]);
 
   const edit = useMemo<GridEdit | undefined>(() => {
     if (!canWrite) return undefined;

@@ -1046,7 +1046,8 @@ def test_the_byte_backstop_refuses_a_save(fake_db, store_log, monkeypatch) -> No
     from acb_common import get_settings
     from acb_common.settings import Settings
 
-    assert Settings.model_fields["maf_session_max_bytes"].default == 2 * 1024 * 1024
+    assert Settings.model_fields["maf_session_max_bytes"].default == 8 * 1024 * 1024
+    assert store.DEFAULT_MAX_BYTES == 8 * 1024 * 1024
     monkeypatch.setattr(get_settings(), "maf_session_max_bytes", 300)
     tid = "thread-f20-too-big"
     fake_db.chat(tid, rows=[("user", "hi")])
@@ -1056,6 +1057,160 @@ def test_the_byte_backstop_refuses_a_save(fake_db, store_log, monkeypatch) -> No
     assert fake_db.writes == []
     refused = store_log.named("native_session.save_refused")
     assert refused and refused[0]["limit"] == 300 and refused[0]["bytes"] > 300
+
+
+def _tool_group(n: int, result: str) -> list[Any]:
+    """One answered tool call, as a run appends it to its session."""
+    from agent_framework import Content
+
+    return [
+        agent_framework.Message(role="assistant", contents=[
+            Content.from_function_call(call_id=f"call_{n}", name="propose_items", arguments="{}"),
+        ]),
+        agent_framework.Message(role="tool", contents=[
+            Content.from_function_result(call_id=f"call_{n}", result=f"itm-{n} {result}"),
+        ]),
+    ]
+
+
+def _tool_heavy_turn(
+    fake_db, tid: str, groups: list[Any], before: list[Any] | None = None, answer: str = "hello",
+) -> Any:
+    """A fresh turn whose session holds *before*, then *groups*, then *answer*."""
+    fake_db.chat(tid, rows=[("user", "hi")])
+    turn = _begin(tid, "hi")
+    turn.session.state[store.HISTORY_SOURCE_ID] = {
+        "messages": [*(before or []), _message("user", "hi"), *groups,
+                     _message("assistant", answer)],
+    }
+    return turn
+
+
+def _three_megabytes() -> list[Any]:
+    """Ten tool groups: 3 MB of JSON, and about 250,000 tokens.
+
+    Each character is three bytes, so the bytes pass 2 MiB far below the
+    500,000-token budget. ASCII text at that budget stays near 2 MB."""
+    return [m for n in range(10) for m in _tool_group(n, "\u0915" * 100_000)]
+
+
+def test_a_tool_heavy_session_of_three_megabytes_saves_at_the_default_limit(
+    fake_db, store_log,
+) -> None:
+    """Task 5883: with a 500,000-token ceiling, 2 MiB refused this save."""
+    tid = "thread-5883-3mb"
+    turn = _tool_heavy_turn(fake_db, tid, _three_megabytes())
+
+    assert _finish(turn, 500_000) == "saved"
+
+    body = fake_db.writes[-1]["body"]
+    assert len(body.encode("utf-8")) > 3_000_000
+    assert not store_log.named("native_session.recompacted_for_size")
+    fake_db.chats[tid]["rows"] = [("user", "hi"), ("assistant", "hello"), ("user", "more")]
+    assert _begin(tid, "more").outcome == "hit"
+
+
+def test_a_session_above_the_byte_limit_compacts_again_and_saves(
+    fake_db, store_log, monkeypatch,
+) -> None:
+    """Task 5883, the review's P1. The save must not keep the OLD row: the
+    next load would be a ``digest_drop``, and the model loses each result."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "maf_session_max_bytes", 2 * 1024 * 1024)
+    tid = "thread-5883-recompact"
+    turn = _tool_heavy_turn(fake_db, tid, _three_megabytes())
+
+    assert _finish(turn, 500_000) == "saved"
+
+    assert len(fake_db.writes[-1]["body"].encode("utf-8")) <= 2 * 1024 * 1024
+    assert not store_log.named("native_session.save_refused")
+    (line,) = store_log.named("native_session.recompacted_for_size")
+    assert line["budget"] == 500_000 and line["budgets_tried"][0] == 250_000
+    assert line["fits"] is True
+    assert "\u0915" not in json.dumps(line, ensure_ascii=False)  # numbers, never text
+    fake_db.chats[tid]["rows"] = [("user", "hi"), ("assistant", "hello"), ("user", "more")]
+    assert _begin(tid, "more").outcome == "hit"
+
+
+def test_a_recompacted_save_keeps_the_folds(fake_db, store_log, monkeypatch) -> None:
+    """The second pass starts from the output of the first. The strategies
+    mark a folded message on the message itself, and the fold is only in the
+    list that they return. A pass over the session's own list would find the
+    tool groups excluded and no fold, so it would drop each tool result."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "maf_session_max_bytes", 410_000)
+    old_talk = [_message("user" if i % 2 == 0 else "assistant", f"t{i} " + "o" * 10_000)
+                for i in range(40)]
+    groups = [m for n in range(4) for m in _tool_group(n, "r" * 400_000)]
+    groups += _tool_group(9, "newest")
+    tid = "thread-5883-folds"
+    turn = _tool_heavy_turn(fake_db, tid, groups, before=old_talk)
+
+    assert _finish(turn, 400_000) == "saved"
+
+    (line,) = store_log.named("native_session.recompacted_for_size")
+    assert line["budgets_tried"] == [200_000, 100_000]
+    body = fake_db.writes[-1]["body"]
+    for n in range(4):
+        assert f"[Tool results: propose_items: itm-{n} " in body, f"fold {n} is gone"
+    assert "itm-9 newest" in body
+
+
+def test_a_session_that_cannot_fit_at_the_floor_is_still_refused(
+    fake_db, store_log, monkeypatch,
+) -> None:
+    """The newest answer always stays whole, so this one cannot shrink. Four
+    tries at most, never under 96,000 tokens, and then today's refusal."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "maf_session_max_bytes", 100_000)
+    tid = "thread-5883-refused"
+    turn = _tool_heavy_turn(fake_db, tid, [], answer="r" * 400_000)
+
+    assert _finish(turn, 500_000) == "too_large"
+
+    assert fake_db.writes == []
+    (line,) = store_log.named("native_session.recompacted_for_size")
+    assert line["budgets_tried"] == [250_000, 125_000, 96_000]
+    assert line["fits"] is False
+    assert store_log.named("native_session.save_refused")
+
+
+def test_a_budget_at_the_floor_makes_no_second_pass(fake_db, store_log, monkeypatch) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "maf_session_max_bytes", 100_000)
+    turn = _tool_heavy_turn(fake_db, "thread-5883-floor", [], answer="r" * 400_000)
+
+    assert _finish(turn, store.RECOMPACT_FLOOR_TOKENS) == "too_large"
+    assert not store_log.named("native_session.recompacted_for_size")
+
+
+def test_the_compaction_never_runs_on_the_event_loop(fake_db, monkeypatch) -> None:
+    """Task 5883: MAF folds N tool groups in about N squared time. The load
+    and the save compact on a worker thread, so a long chat of one member
+    never stops the gateway for the others."""
+    import threading
+
+    threads: list[int] = []
+    real = store.compact_history
+
+    async def _spy(messages: Any, budget: int) -> Any:
+        threads.append(threading.get_ident())
+        return await real(messages, budget)
+
+    monkeypatch.setattr(store, "compact_history", _spy)
+    tid = "thread-5883-off-loop"
+    turn = _tool_heavy_turn(fake_db, tid, _tool_group(0, "r"))
+
+    assert _finish(turn) == "saved"
+    fake_db.chats[tid]["rows"] = [("user", "hi"), ("assistant", "hello"), ("user", "more")]
+    assert _begin(tid, "more").outcome == "hit"
+
+    # `_finish` and `_begin` run their loop on this thread.
+    assert len(threads) == 2 and threading.get_ident() not in threads
 
 
 def test_a_foreign_key_failure_on_the_save_is_chat_gone(fake_db, store_log, monkeypatch) -> None:
@@ -1634,6 +1789,20 @@ def graph_as_app(_session_catalog, monkeypatch):
         eng.dispose()
 
 
+def _lend_create(conn, role: str) -> bool:
+    """Grant *role* CREATE on schema public when it lacks it, and say so
+    (task 5473). PG16 lets a login that is not a superuser give an object
+    only to a role with CREATE on its schema. The caller revokes it in the
+    same transaction, so a right the role already had stays."""
+    from sqlalchemy import text
+
+    if conn.execute(text("SELECT has_schema_privilege(:r, 'public', 'CREATE')"),
+                    {"r": role}).scalar():
+        return False
+    conn.execute(text(f'GRANT CREATE ON SCHEMA public TO "{role}"'))
+    return True
+
+
 def _admin(cat: Any, sql: str, **params: Any) -> list[Any]:
     from sqlalchemy import text
 
@@ -1709,7 +1878,8 @@ def test_r8_the_table_is_forced_scoped_and_keyed_to_the_chat(graph_as_app) -> No
                                "WHERE relname = 'maf_agent_session'")
     assert [tuple(r) for r in rel] == [(True, True)]
     pol = _admin(graph_as_app, "SELECT polname FROM pg_policy "
-                               "WHERE polrelid = 'maf_agent_session'::regclass")
+                               "WHERE polrelid = 'maf_agent_session'::regclass "
+                               "AND polname <> 'r8_owner_parity'")
     assert [r[0] for r in pol] == ["maf_agent_session_tenant_isolation"]
     fks = _admin(graph_as_app, """
         SELECT confrelid::regclass::text, confdeltype FROM pg_constraint
@@ -1801,52 +1971,62 @@ def test_r8_the_migration_alone_forces_and_scopes_the_table(
     tid = _tid()
     _chat(org_a, tid)
     _one_turn(org_a, tid, _PROPOSE, _ASK)
-    try:
-        with graph_as_app.admin_engine.begin() as c:
-            c.execute(text("DROP POLICY IF EXISTS maf_agent_session_tenant_isolation "
-                           "ON maf_agent_session"))
-            c.execute(text("ALTER TABLE maf_agent_session NO FORCE ROW LEVEL SECURITY"))
-            c.execute(text("ALTER TABLE maf_agent_session DISABLE ROW LEVEL SECURITY"))
-            with c.connection.dbapi_connection.cursor() as cur:
-                cur.execute(_migration_body())
-            c.execute(text(f"ALTER TABLE maf_agent_session OWNER TO {_APP_ROLE}"))
-        rel = _admin(graph_as_app, "SELECT relrowsecurity, relforcerowsecurity "
-                                   "FROM pg_class WHERE relname = 'maf_agent_session'")
-        assert [tuple(r) for r in rel] == [(True, True)]
-        with app_engine.connect() as c:
-            with c.begin():
-                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_b})
-                seen_b = c.execute(text("SELECT count(*) FROM maf_agent_session "
-                                        "WHERE thread_id = :t"), {"t": tid}).scalar_one()
-            with c.begin():
-                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_a})
-                seen_a = c.execute(text("SELECT count(*) FROM maf_agent_session "
-                                        "WHERE thread_id = :t"), {"t": tid}).scalar_one()
-            assert (seen_b, seen_a) == (0, 1)
-            with pytest.raises((DBAPIError, ProgrammingError)) as refused, c.begin():
-                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_b})
+    # Task 5473. Cloud SQL's `postgres` is not a superuser. PG16 lets it give
+    # the table to the app role only when it may SET ROLE to that role, and
+    # take it back only when it holds the privileges of that role. `member_of`
+    # grants both for the block, and nothing on CI (a superuser).
+    from tests.unit.r8_roles import member_of
+
+    with member_of(graph_as_app.admin_engine, _APP_ROLE):
+        try:
+            with graph_as_app.admin_engine.begin() as c:
+                c.execute(text("DROP POLICY IF EXISTS maf_agent_session_tenant_isolation "
+                               "ON maf_agent_session"))
+                c.execute(text("ALTER TABLE maf_agent_session NO FORCE ROW LEVEL SECURITY"))
+                c.execute(text("ALTER TABLE maf_agent_session DISABLE ROW LEVEL SECURITY"))
+                with c.connection.dbapi_connection.cursor() as cur:
+                    cur.execute(_migration_body())
+                lent = _lend_create(c, _APP_ROLE)
+                c.execute(text(f"ALTER TABLE maf_agent_session OWNER TO {_APP_ROLE}"))
+                if lent:
+                    c.execute(text(f'REVOKE CREATE ON SCHEMA public FROM "{_APP_ROLE}"'))
+            rel = _admin(graph_as_app, "SELECT relrowsecurity, relforcerowsecurity "
+                                       "FROM pg_class WHERE relname = 'maf_agent_session'")
+            assert [tuple(r) for r in rel] == [(True, True)]
+            with app_engine.connect() as c:
+                with c.begin():
+                    c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_b})
+                    seen_b = c.execute(text("SELECT count(*) FROM maf_agent_session "
+                                            "WHERE thread_id = :t"), {"t": tid}).scalar_one()
+                with c.begin():
+                    c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_a})
+                    seen_a = c.execute(text("SELECT count(*) FROM maf_agent_session "
+                                            "WHERE thread_id = :t"), {"t": tid}).scalar_one()
+                assert (seen_b, seen_a) == (0, 1)
+                with pytest.raises((DBAPIError, ProgrammingError)) as refused, c.begin():
+                    c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_b})
+                    c.execute(text(
+                        "INSERT INTO maf_agent_session (organization_id, thread_id, "
+                        "agent_name, session_json, transcript_digest, session_fingerprint) "
+                        "VALUES (CAST(:a AS uuid), :t, 'evil', '{}'::jsonb, :d, :d)"),
+                        {"a": org_a, "t": tid, "d": "0" * 64})
+                assert "row-level security" in str(refused.value).lower()
+        finally:
+            # A move of the owner moves the grants of the old owner too, so the app
+            # role gets its grant back when the table moves back.
+            with graph_as_app.admin_engine.begin() as c:
+                c.execute(text("ALTER TABLE maf_agent_session OWNER TO CURRENT_USER"))
+                c.execute(text("ALTER TABLE maf_agent_session ENABLE ROW LEVEL SECURITY"))
+                c.execute(text("ALTER TABLE maf_agent_session FORCE ROW LEVEL SECURITY"))
+                c.execute(text("DROP POLICY IF EXISTS maf_agent_session_tenant_isolation "
+                               "ON maf_agent_session"))
                 c.execute(text(
-                    "INSERT INTO maf_agent_session (organization_id, thread_id, "
-                    "agent_name, session_json, transcript_digest, session_fingerprint) "
-                    "VALUES (CAST(:a AS uuid), :t, 'evil', '{}'::jsonb, :d, :d)"),
-                    {"a": org_a, "t": tid, "d": "0" * 64})
-            assert "row-level security" in str(refused.value).lower()
-    finally:
-        # A move of the owner moves the grants of the old owner too, so the app
-        # role gets its grant back when the table moves back.
-        with graph_as_app.admin_engine.begin() as c:
-            c.execute(text("ALTER TABLE maf_agent_session OWNER TO CURRENT_USER"))
-            c.execute(text("ALTER TABLE maf_agent_session ENABLE ROW LEVEL SECURITY"))
-            c.execute(text("ALTER TABLE maf_agent_session FORCE ROW LEVEL SECURITY"))
-            c.execute(text("DROP POLICY IF EXISTS maf_agent_session_tenant_isolation "
-                           "ON maf_agent_session"))
-            c.execute(text(
-                "CREATE POLICY maf_agent_session_tenant_isolation ON maf_agent_session "
-                "USING (organization_id = current_setting('app.tenant_id', true)::uuid) "
-                "WITH CHECK (organization_id = "
-                "current_setting('app.tenant_id', true)::uuid)"))
-            c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON maf_agent_session "
-                           f"TO {_APP_ROLE}"))
+                    "CREATE POLICY maf_agent_session_tenant_isolation ON maf_agent_session "
+                    "USING (organization_id = current_setting('app.tenant_id', true)::uuid) "
+                    "WITH CHECK (organization_id = "
+                    "current_setting('app.tenant_id', true)::uuid)"))
+                c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON maf_agent_session "
+                               f"TO {_APP_ROLE}"))
 
 
 @_DB_GATE

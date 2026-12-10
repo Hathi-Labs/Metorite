@@ -52,14 +52,17 @@ import { canUseFeature } from "@/lib/access";
 import { safeStudioReturn } from "@/lib/studio/returnPath";
 
 import AddMcpModal from "./components/AddMcpModal";
+import ConnectorPairModal from "./components/ConnectorPairModal";
+import ConnectGuideModal from "./components/ConnectGuideModal";
 import AgentsView from "./components/AgentsView";
 import ApiKeysView from "./components/ApiKeysView";
 import CatalogView from "./components/CatalogView";
 import * as api from "./lib/api";
-import ConnectionsView, { CONNECTIONS_KEY, invalidateConnections } from "./components/ConnectionsView";
+import ConnectionsView, { CONNECTIONS_KEY, invalidateConnections, refreshConnectionsList } from "./components/ConnectionsView";
 import IntegrationsRail from "./components/IntegrationsRail";
 import PluginsView from "./components/PluginsView";
 import SkillsView from "./components/SkillsView";
+import { guideEntries, type GuideKind } from "./lib/connectGuide";
 import { READ_DENIED, addMcpAsk, consoleAccess, mcpName, withoutAddMcp, type AddMcpAsk } from "./lib/connections";
 import { isReturnAddress, parseView, viewHref, viewLine, visibleViews, type ViewId } from "./lib/views";
 
@@ -101,6 +104,18 @@ function IntegrationsPageInner() {
     router.replace(viewHref("agents"), { scroll: false });
   }, [accessLoading, hasFeature, requested, router]);
   const [addingMcp, setAddingMcp] = useState(false);
+  // LNK-4: the pairing dialog of a local connector.
+  const [pairing, setPairing] = useState(false);
+  // LCJ-6: "Add another office" on a link row. The name of the row it adds to.
+  const [anotherOf, setAnotherOf] = useState<string | null>(null);
+  // The server says whether LINK_CONNECTOR_ORGS holds this org. A failed read is off.
+  const linkFlag = useCachedResource(canRead && canManage ? "integrations:link-flag" : null, api.getLinkConnectorsFlag);
+  const linkOn = mcpOpen && linkFlag.data === true;
+  // LNK-5: the Download button of the pairing dialog. Read here, so it is known before the dialog opens.
+  const downloadFlag = useCachedResource(canRead && canManage ? "integrations:link-download-flag" : null, api.getLinkDownloadFlag);
+  // LCJ-1: "Connect Tally" and "Connect Business Central", while CONNECT_GUIDE_ORGS holds the org.
+  const guides = guideEntries(linkOn, api.connectGuideOn(list.data));
+  const [guide, setGuide] = useState<GuideKind | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
 
   // I8a: Studio's ask opens the Add form once, with the name, when this member may add a server.
@@ -168,7 +183,7 @@ function IntegrationsPageInner() {
 
   const actions =
     canManage && !isMobile ? (
-      <div ref={addRef}>
+      <div ref={addRef} data-guide="integrations.add">
         <Button variant="secondary" size="sm" icon="Plus" onClick={openMenu} aria-haspopup="menu">
           Add
         </Button>
@@ -209,7 +224,7 @@ function IntegrationsPageInner() {
             <CatalogView mode={view} canRead={canRead} canManage={canManage} onAddCustom={() => setAddingMcp(true)} />
           ) : view === "connections" ? (
             canRead ? (
-              <ConnectionsView canManage={canManage} catalog={catalog} />
+              <ConnectionsView canManage={canManage} catalog={catalog} onAddOffice={linkOn ? setAnotherOf : undefined} />
             ) : (
               <EmptyState icon="Lock" message={READ_DENIED} />
             )
@@ -239,6 +254,10 @@ function IntegrationsPageInner() {
             ...(mcpOpen
               ? [{ kind: "item" as const, label: "MCP server", onSelect: () => setAddingMcp(true) }]
               : []),
+            ...(linkOn
+              ? [{ kind: "item" as const, label: "Connect a computer", onSelect: () => setPairing(true) }]
+              : []),
+            ...guides.map((g) => ({ kind: "item" as const, label: g.label, onSelect: () => setGuide(g.kind) })),
             {
               kind: "item" as const,
               label: "API key",
@@ -252,6 +271,39 @@ function IntegrationsPageInner() {
         <ShellJob
           id="add-mcp"
           onOpen={() => setAddingMcp(true)}
+        />
+      )}
+
+      {(pairing || anotherOf !== null) && (
+        <ConnectorPairModal
+          rows={list.data ?? null}
+          anotherOf={anotherOf}
+          {...(anotherOf !== null
+            ? { title: "Add another office", description: "Approve the program on the other computer. It gets a new name." }
+            : {})}
+          download={linkOn && downloadFlag.data === true}
+          onClose={() => {
+            setPairing(false);
+            setAnotherOf(null);
+          }}
+          onPaired={() => {
+            invalidateConnections();
+            if (view !== "connections") router.push(viewHref("connections", {}, catalog));
+          }}
+        />
+      )}
+
+      {guide && (
+        <ConnectGuideModal
+          kind={guide}
+          rows={list.data ?? null}
+          download={linkOn && downloadFlag.data === true}
+          onClose={() => setGuide(null)}
+          onPoll={refreshConnectionsList}
+          onPaired={() => {
+            invalidateConnections();
+            if (view !== "connections") router.push(viewHref("connections", {}, catalog));
+          }}
         />
       )}
 

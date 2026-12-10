@@ -16,6 +16,7 @@ from tests.unit.test_crm_mirror_readonly import (
     _EXEMPT,
     _GATEWAY,
     _GUARD_NAMES,
+    _MODULE_GUARDS,
     _OVERLAY_WORDS,
     _STUDIO_COLUMNS,
     _calls,
@@ -47,7 +48,7 @@ def test_every_write_route_reaches_the_guard() -> None:
     assert len(routes) >= 20, "the scan found too few write routes"
     bare = [
         f"{mod}::{fn}" for mod, fn, calls in routes
-        if mod not in _EXEMPT and not (calls & _GUARD_NAMES)
+        if mod not in _EXEMPT and not (calls & (_GUARD_NAMES | _MODULE_GUARDS.get(mod, set())))
     ]
     assert not bare, (
         "write routes that skip the mirror guard (call assert_writable, "

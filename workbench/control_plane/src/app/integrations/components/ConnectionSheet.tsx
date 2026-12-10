@@ -14,6 +14,16 @@
  * WS-54 IN-8c (D98): an MCP server that takes an OAuth consent shows
  * "Acts as <admin> at <host>", and offers Connect or Reconnect to an admin.
  * The button opens the dialog of `ConnectionsView`, which starts the consent.
+ *
+ * MIR-2a: the `api:salesforce` row of an admin shows the Salesforce copy
+ * (`SalesforceMirror`). The section draws nothing while its flag is off.
+ *
+ * SEM-16a: an MCP row of an admin shows the data model under the chat part
+ * (`McpModelSection`). The section draws nothing while its flag is off.
+ *
+ * IN-10a: a registry or MCP row shows "Used by": each app, workflow and skill
+ * that the member may open, the count sentence, and a count of the rest. It
+ * draws nothing new while the used-by route is dark.
  */
 
 import { useState } from "react";
@@ -23,30 +33,43 @@ import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import { useViewMode } from "@/components/ViewModeProvider";
 
+import type { McpBrief, McpUse, PanelRead } from "../lib/mcpUse";
+import McpChatSection from "./McpChatSection";
+import McpModelSection from "./McpModelSection";
+
 import {
   APP_LABEL,
   CONNECT_LABEL,
   DESCRIPTION_HINT,
   MCP_DESCRIPTION_MAX,
   mcpDescription,
+  mcpName,
   detailRows,
+  approvalLine,
   errorMessage,
   lastSyncLabel,
   mcpSwitches,
+  mcpTestState,
   panelPlan,
   rowLabel,
   scopeLabel,
+  testStateLine,
+  TEST_HINT,
   tickSwitch,
   type Connection,
   type McpSwitches,
 } from "../lib/connections";
 import { Textarea } from "@/components/ui/Input";
 
-import { usedBy } from "../lib/apiConnect";
+import { ASK_ADMIN_LINE, RECONNECT_LABEL, SALESFORCE_PROVIDER, reconnectOffer, usedBy } from "../lib/apiConnect";
+import { USERS_UNREAD_LINE, hasUsersList, usedByView, usersUnknown, type ConnectionUsers, type UsersStatus } from "../lib/usedBy";
 
+import { linkStateLine } from "../lib/connectorLink";
+import { COMPANIES_NOTE } from "../lib/connectorPairing";
 import { AlwaysConfirmField, ReadOnlyKeyField } from "./AddMcpModal";
 import { UsedBySection } from "./ApiConnect";
 import { ConnectionState } from "./ConnectionList";
+import SalesforceMirror from "./SalesforceMirror";
 
 /**
  * CSY-7: the description of an MCP server, edited in place. The chat reads
@@ -134,7 +157,52 @@ export interface SheetBodyProps {
   onConnect?: () => void;
   /** True while the consent starts, before the browser leaves. */
   connecting?: boolean;
+  /**
+   * IN-10a: what uses this connection, from the used-by route. `null` or
+   * absent while the route is dark: the panel shows what it showed before.
+   */
+  users?: ConnectionUsers | null;
+  usersStatus?: UsersStatus;
+  /** INT-RECON: start the sign-in of a T1 API row again. */
+  onApiReconnect?: () => void;
+  /** True while that sign-in starts. */
+  reconnecting?: boolean;
+  /**
+   * CSY-9: the two chat reads of an MCP server, for an admin. Absent for a
+   * member or another kind of row: the panel draws no chat part.
+   */
+  chat?: { brief: PanelRead<McpBrief>; use: PanelRead<McpUse> } | null;
+  /** LCJ-6: the admin adds another office. Set only while the link flag is on. */
+  onAddOffice?: () => void;
 }
+
+/** LCJ-6: the two link-row acts. Own component, so the note state is a hook of its own. */
+function OfficeActions({ onAddOffice }: { onAddOffice: () => void }) {
+  const [companiesOpen, setCompaniesOpen] = useState(false);
+  return (
+    <>
+      <Button variant="secondary" size="sm" icon="Plus" onClick={onAddOffice} data-add-office="">
+        Add another office
+      </Button>
+      <Button
+        variant="secondary"
+        size="sm"
+        icon="Building2"
+        aria-expanded={companiesOpen}
+        onClick={() => setCompaniesOpen((v) => !v)}
+        data-change-companies=""
+      >
+        Change the companies
+      </Button>
+      {companiesOpen ? (
+        <p className="w-full rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground" data-companies-note="">
+          {COMPANIES_NOTE}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 
 export function SheetBody({
   row,
@@ -153,13 +221,26 @@ export function SheetBody({
   savingDescription,
   onConnect,
   connecting,
+  users,
+  usersStatus,
+  onApiReconnect,
+  reconnecting,
+  chat,
+  onAddOffice,
 }: SheetBodyProps) {
   const plan = panelPlan(row, canManage, viewer);
   const switches = row.kind === "mcp" && heldPair ? heldPair : mcpSwitches(row);
   const switchLocked = !onSwitches || savingSwitches;
-  const error = errorMessage(row.last_error);
-  // API-5 (IN-10): an API connection lists what uses it.
-  const uses = usedBy(row);
+  const offer = reconnectOffer(row, canManage);
+  const approve = approvalLine(row);
+  const error = approve ? "" : errorMessage(row.last_error) || testStateLine(row);
+  // IN-10a: a registry or MCP row lists what uses it, from the route. While
+  // the route is dark, an API connection keeps its line of API-5.
+  const uses = usersUnknown(row, usersStatus)
+    ? { names: [], line: USERS_UNREAD_LINE }
+    : users && hasUsersList(row)
+      ? usedByView(users)
+      : usedBy(row);
   const fields = [
     { label: "App", value: APP_LABEL[row.owning_app] },
     { label: "Scope", value: scopeLabel(row) },
@@ -169,7 +250,7 @@ export function SheetBody({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
       <div className="flex items-center gap-2">
-        <ConnectionState status={row.status} />
+        <ConnectionState status={row.status} test={mcpTestState(row)} />
         <span className="text-xs text-muted-foreground">{row.provider}</span>
       </div>
       {plan.actsAs ? (
@@ -178,9 +259,24 @@ export function SheetBody({
           <span className="min-w-0 break-words">{plan.actsAs}</span>
         </p>
       ) : null}
+      {plan.link && linkStateLine(row, now) ? (
+        <p className="text-xs text-muted-foreground" data-link-state="">
+          {linkStateLine(row, now)}
+        </p>
+      ) : null}
+      {approve ? (
+        <p className="text-xs text-muted-foreground" data-approve-again="">
+          {approve}
+        </p>
+      ) : null}
       {error ? (
         <p className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           {error}
+        </p>
+      ) : null}
+      {plan.test && mcpTestState(row) === "untested" ? (
+        <p className="text-xs text-muted-foreground" data-test-hint="">
+          {TEST_HINT}
         </p>
       ) : null}
       <dl className="grid grid-cols-[7rem_1fr] gap-x-3 gap-y-2 text-sm">
@@ -216,10 +312,32 @@ export function SheetBody({
           note={plan.readOnlyKeyNote}
         />
       ) : null}
+      {row.kind === "mcp" && canManage && chat ? (
+        <McpChatSection
+          brief={chat.brief}
+          use={chat.use}
+          switches={switches}
+          keyEditable={plan.readOnlyKey === "edit"}
+          now={now}
+        />
+      ) : null}
+      {row.kind === "mcp" && canManage && chat && mcpName(row) ? (
+        <McpModelSection name={mcpName(row) ?? ""} label={row.label} canManage={canManage} />
+      ) : null}
       {plan.memberNote ? (
         <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground">{plan.memberNote}</p>
       ) : null}
+      {offer === "ask" ? (
+        <p className="text-xs text-muted-foreground" data-api-reconnect="ask">{ASK_ADMIN_LINE}</p>
+      ) : null}
       <div className="flex flex-wrap gap-2">
+        {plan.link && canManage && onAddOffice ? <OfficeActions onAddOffice={onAddOffice} /> : null}
+        {offer === "button" ? (
+          <Button variant="primary" size="sm" icon="LogIn" loading={reconnecting} disabled={reconnecting}
+            onClick={onApiReconnect} data-api-reconnect="button">
+            {RECONNECT_LABEL}
+          </Button>
+        ) : null}
         {plan.connect && onConnect ? (
           <Button
             variant={plan.connect === "reconnect" && row.status !== "needs_reconnect" ? "secondary" : "primary"}
@@ -232,7 +350,7 @@ export function SheetBody({
             {CONNECT_LABEL[plan.connect]}
           </Button>
         ) : null}
-        {plan.reconnect && plan.reconnectHref ? (
+        {!offer && plan.reconnect && plan.reconnectHref ? (
           <Button variant="primary" size="sm" icon="RefreshCw" onClick={() => onNavigate(plan.reconnectHref!)}>
             Connect again
           </Button>
@@ -253,6 +371,7 @@ export function SheetBody({
           </Button>
         ) : null}
       </div>
+      {row.provider === SALESFORCE_PROVIDER && canManage ? <SalesforceMirror now={now} /> : null}
     </div>
   );
 }

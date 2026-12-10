@@ -221,11 +221,13 @@ def test_a_share_locks_finds_shares_and_audits_in_one_session(world: _World) -> 
 def test_the_lock_comes_before_the_share_in_the_source() -> None:
     """``_owned_private_install`` takes the ``apps`` row ``FOR KEY SHARE``,
     then finds the install. The share takes the org lock after it, and the
-    audit row follows in the same session."""
+    audit row follows in the same session. SBX-6c: the share checks the
+    approval on the row of the lock (``_approval_gate``) before the share."""
     lines = {ast.unparse(c.func): c.lineno for c in ast.walk(_handler())
              if isinstance(c, ast.Call)}
     assert lines["_tenant_session"] < lines["_owned_private_install"]
-    assert lines["_owned_private_install"] < lines["promotion.share_with_people"]
+    assert lines["_owned_private_install"] < lines["_approval_gate"]
+    assert lines["_approval_gate"] < lines["promotion.share_with_people"]
     assert lines["promotion.share_with_people"] < lines["record_app_audit_in"]
     tree = ast.parse(Path(packages.__file__).read_text(encoding="utf-8"))
     owner = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)
@@ -325,9 +327,9 @@ def test_only_the_share_of_another_owner_moves_to_409() -> None:
 def test_the_audit_row_holds_the_addresses_and_no_value(world: _World) -> None:
     assert _share({"people": [ANA, BEN, ANA]}).status_code == 200
     [row] = world.audits
-    assert row == {"app_id": PID, "user_email": OWEN, "kind": "action",
-                   "detail": {"op": "package.share", "install_id": INSTALL, "count": 2,
-                              "people": [ANA.lower(), BEN]}}
+    assert row == {"app_id": PID, "user_email": OWEN, "kind": "action", "app_version": 1,
+                   "detail": {"op": "package.share", "install_id": INSTALL,
+                              "count": 2, "people": [ANA.lower(), BEN]}}
 
 
 # ── 8. The R8 twin runs in CI ──────────────────────────────────────────────

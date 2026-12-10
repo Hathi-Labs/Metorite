@@ -14,12 +14,19 @@ done-when 11.
   class A, or not GET.
 * Deny by default (decision 11): a row that does not say ``sandbox=True`` is
   off the door, so a new route needs no entry in an exclusion list.
+* SBX-2d (task 3993, T1 of the slice SBX-2d): the POST read pair set
+  ``SANDBOX_POST_READ_PAIRS`` is exactly one pair, held by hand here too. It
+  is the set of the rows that set ``sandbox_post_read``, and no pair of it is
+  in ``SANDBOX_ROUTES``. The mark on a GET, on class B, C or X, with
+  ``sends``, or with no ``sandbox`` raises. ``sandbox=True`` on a POST with
+  no mark still raises.
 """
 from __future__ import annotations
 
 import pytest
 from acb_common import app_manifests
 from acb_common.app_manifests import base
+from acb_common.app_manifests.connections import CONNECTIONS_DOOR
 from acb_common.app_manifests.crm import CRM
 from acb_common.app_manifests.projects import PROJECTS_DOOR
 
@@ -188,9 +195,11 @@ def test_each_pair_is_served_by_the_live_gateway_at_that_template():
     assert not missing, missing
 
 
-def test_every_sandbox_app_is_crm_or_projects_and_neither_is_on_the_mcp_door():
-    assert [one.id for one in app_manifests.SANDBOX_APPS] == ["crm", "projects"]
-    assert {"crm:read", "projects:read"} == app_manifests.SANDBOX_READ_SCOPES
+def test_every_sandbox_app_is_crm_projects_or_connections_and_none_is_on_the_mcp_door():
+    """SBX-2d adds the one app ``connections`` (``CONNECTIONS_DOOR``)."""
+    assert [one.id for one in app_manifests.SANDBOX_APPS] == ["crm", "projects", "connections"]
+    reads = app_manifests.SANDBOX_READ_SCOPES
+    assert reads == {"crm:read", "projects:read", "connections:read"}
     for one in app_manifests.SANDBOX_APPS:
         assert one not in app_manifests.APPS
 
@@ -297,7 +306,6 @@ WRITE_KEPT_OFF: frozenset[tuple[str, str]] = frozenset({
     ("PATCH", "/projects/comments/{activity_id}"),
     ("POST", "/crm/change-history/{change_id}/undo"),
     ("POST", "/crm/statuses/{kind}"),
-    ("PATCH", "/crm/settings"),
     ("POST", "/crm/connection/disconnect"),
 })
 
@@ -371,5 +379,99 @@ def test_no_delete_and_no_class_x_row_is_a_write_row():
             if row.method == "DELETE" or row.cls in ("A", "X"):
                 assert not row.sandbox_write, (row.method, row.path)
     assert {"crm:write", "projects:write"} == app_manifests.SANDBOX_WRITE_SCOPES
+    assert "connections:write" not in app_manifests.SANDBOX_WRITE_SCOPES
     assert app_manifests.sandbox_write_scope(("POST", None)) is None
     assert app_manifests.sandbox_write_scope(("GET", "/crm/leads")) is None
+
+
+# ── SBX-2d (task 3993): the one POST read, T1 ───────────────────────────────
+
+#: T1. The POST read pair set, held by hand. A row that sets the mark with no
+#: edit here fails, and so does a row that drops it.
+POST_READ_PAIRS: frozenset[tuple[str, str]] = frozenset({
+    ("POST", "/connections/api/{name}/read"),
+})
+
+
+def _marked() -> frozenset[tuple[str, str]]:
+    return frozenset((row.method, row.path) for one in app_manifests.SANDBOX_APPS
+                     for row in one.routes if row.sandbox_post_read)
+
+
+def test_t1_the_post_read_pair_set_is_exactly_the_one_pair_of_the_slice():
+    assert app_manifests.SANDBOX_POST_READ_PAIRS == POST_READ_PAIRS
+    assert len(app_manifests.SANDBOX_POST_READ_PAIRS) == 1
+    assert _marked() == POST_READ_PAIRS
+    assert not POST_READ_PAIRS & app_manifests.SANDBOX_ROUTES
+    assert not POST_READ_PAIRS & set(app_manifests.SANDBOX_WRITE_ROUTES)
+    assert app_manifests.SANDBOX_BATCH_PAIR not in POST_READ_PAIRS
+
+
+def test_t1_sandbox_routes_keeps_only_get_rows():
+    """The 68 GET rows stay exact. No POST joins ``SANDBOX_ROUTES``."""
+    assert all(method == "GET" for method, _ in app_manifests.SANDBOX_ROUTES)
+    assert len(app_manifests.SANDBOX_ROUTES) == 68
+
+
+def test_t1_the_one_row_of_connections_door():
+    assert CONNECTIONS_DOOR.id == "connections"
+    assert CONNECTIONS_DOOR not in app_manifests.APPS
+    assert len(CONNECTIONS_DOOR.routes) == 1
+    row = CONNECTIONS_DOOR.routes[0]
+    assert (row.method, row.path) == ("POST", "/connections/api/{name}/read")
+    assert row.cls == "A" and row.sandbox and row.sandbox_post_read
+    assert not row.sends and not row.sandbox_write and not row.op
+    scope = app_manifests.sandbox_scope(("POST", "/connections/api/{name}/read"))
+    assert scope == "connections:read"
+    # Decision 5 and no write: neither the ops reads nor the write route.
+    for pair in (("GET", "/connections/api/{name}/ops"),
+                 ("GET", "/connections/api/{name}/ops/{op}"),
+                 ("POST", "/connections/api/{name}/write")):
+        assert app_manifests.sandbox_scope(pair) is None, pair
+        assert pair not in app_manifests.SANDBOX_POST_READ_PAIRS, pair
+
+
+def test_t1_the_post_read_pair_is_served_by_the_live_gateway():
+    from fastapi.routing import iter_route_contexts
+    from gateway.main import app
+
+    served: set[tuple[str, str]] = set()
+    for context in iter_route_contexts(app.routes):
+        for method in getattr(context, "methods", None) or ():
+            served.add((method, getattr(context, "path", "")))
+    assert not POST_READ_PAIRS - served
+
+
+@pytest.mark.parametrize(("method", "cls", "extra"), [
+    ("GET", "A", {}),
+    ("POST", "B", {}),
+    ("POST", "C", {}),
+    ("POST", "X", {"reason": "a file"}),
+    ("POST", "A", {"op": "send_it", "title": "Send it", "sends": True}),
+    ("PATCH", "A", {}),
+    ("POST", "A", {"sandbox": False}),
+])
+def test_t1_the_mark_raises_off_a_post_read_of_class_a(method, cls, extra):
+    """The mark on a GET, on class B, C or X, with ``sends``, or with no
+    ``sandbox`` raises."""
+    kwargs: dict = {"sandbox": True, **extra}
+    tool = "" if cls == "X" else "t"
+    if cls != "X" and "op" not in kwargs:
+        kwargs["off_door"] = "later"
+    with pytest.raises(ValueError, match="sandbox"):
+        base.Route(method, "/x/{id}", tool, cls, sandbox_post_read=True, **kwargs)
+
+
+def test_t1_a_post_with_sandbox_and_no_mark_still_raises():
+    with pytest.raises(ValueError, match="GET row of class A only"):
+        base.Route("POST", "/x/{id}", "t", "A", off_door="later", sandbox=True)
+
+
+def test_t1_the_mark_takes_a_post_read_of_class_a_and_is_off_by_default():
+    row = base.Route("POST", "/x/{id}", "t", "A", off_door="later", sandbox=True,
+                     sandbox_post_read=True)
+    assert row.sandbox_post_read
+    assert base.Route("GET", "/x/{id}", "t", "A", off_door="later").sandbox_post_read is False
+    with pytest.raises(ValueError, match="sandbox"):
+        base.Route("POST", "/x/{id}", "t", "B", off_door="later", sandbox=True,
+                   sandbox_post_read=True, sandbox_write=True)

@@ -30,6 +30,7 @@ from gateway.routes.projects.core import (
     Page,
     _tenant_session,
     actor,
+    notice_actor,
     emit,
     from_jsonb,
     is_transient,
@@ -55,6 +56,7 @@ from gateway.routes.projects.notifications import (
 from gateway.routes.projects.relations import drop_unseen_link_targets
 from gateway.routes.projects.text_links import link_from_text
 from gateway.routes.projects.watchers import ensure_watchers
+from gateway.routes.projects.write_fence import check_comment
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -290,7 +292,10 @@ async def add_comment(
         )
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
-        await load_visible_task(db, vis, task_id)
+        seen = await load_visible_task(db, vis, task_id)
+        # SW-16b: a fenced agent session comments inside its fence, or on the
+        # direct parent of a task that it holds.
+        await check_comment(db, user, seen.id)
         await assert_task_id_project_open(db, task_id)
         # ⚠️ AFTER the visibility check, never before. Asked first, the parent
         # lookup would answer 404 or 422 for a task the caller may not see,
@@ -314,7 +319,7 @@ async def add_comment(
         snippet = excerpt_of(body)
         mention_result = await notify(
             db, recipients=mentioned, kind="mention", task_id=task_id,
-            actor_id=actor(user), activity_id=str(row.id), excerpt=snippet,
+            actor_id=notice_actor(user), activity_id=str(row.id), excerpt=snippet,
         )
         # Being @mentioned subscribes you — but only the DELIVERED mentions:
         # a person who cannot open the task must not be silently enrolled in a
@@ -328,7 +333,7 @@ async def add_comment(
         ]
         await notify(
             db, recipients=rest, kind="comment", task_id=task_id,
-            actor_id=actor(user), activity_id=str(row.id), excerpt=snippet,
+            actor_id=notice_actor(user), activity_id=str(row.id), excerpt=snippet,
         )
         if mention_result["notified"]:
             # On the timeline too, not only in the recipients' bells. Somebody
@@ -353,6 +358,15 @@ async def add_comment(
     return result
 
 
+#: The author rule of :func:`_load_own_comment` for a person (H-444 gap 5):
+#: their own comment, or a comment that a dispatched agent wrote on their
+#: behalf (``record_activity`` wrote ``meta.on_behalf_of``).
+_PERSON_AUTHOR_SQL = (
+    "(lower(created_by) = :who OR (created_by LIKE 'agent:%' "
+    "AND lower(meta ->> 'on_behalf_of') = :who))"
+)
+
+
 async def _load_own_comment(db: Any, activity_id: str, user: UserContext) -> Any:
     """A comment the caller wrote, or 404.
 
@@ -360,18 +374,61 @@ async def _load_own_comment(db: Any, activity_id: str, user: UserContext) -> Any
     the row so "someone else's comment" and "no such comment" are one answer
     (R5). Editing another member's words is not an admin action either — there
     is deliberately no override.
+
+    H-444 gap 5 (D-PM-9). A call of a dispatched run (``user.run_agent``) may
+    change only a comment of ``agent:<run_agent>`` written on behalf of the
+    run's own member (``meta.on_behalf_of``). It never changes a person's
+    comment, the assigner's included, nor the agent's comment for another
+    member. A person may change their own comment and a comment that an agent
+    wrote on their behalf (``_PERSON_AUTHOR_SQL``).
+
+    MCP-G9 rule 1 binds a run too: once a person edited the agent's comment
+    (``meta.person_edited``), the words are the person's, and the run gets
+    the 403 of a signed agent (:func:`_refuse_run_on_person_edit`, after the
+    reach check of the route).
+
+    ``FOR NO KEY UPDATE`` holds the row of a run. A person's edit that is in
+    flight holds the row lock and sets the mark in the same transaction. So
+    the run's read waits for that commit, then reads the row with the mark.
+    Without the lock the run reads the old row, and its UPDATE overwrites
+    the person's correction. Fence (R7):
+    ``test_projects_agent_dispatch_actor_r8.py``
+    ``test_a_run_waits_for_a_correction_in_flight``.
     """
+    agent = getattr(user, "run_agent", None)
+    run = isinstance(agent, str) and bool(agent)
+    if run:
+        rule = ("lower(created_by) = :who AND lower(meta ->> 'on_behalf_of') = :member"
+                " FOR NO KEY UPDATE")
+        who = f"agent:{agent}".lower()
+    else:
+        rule, who = _PERSON_AUTHOR_SQL, actor(user).lower()
     row = (await db.execute(
         text(
             "SELECT * FROM pm_activities WHERE id = CAST(:aid AS uuid) "
             "AND type = 'comment' AND deleted_at IS NULL "
-            "AND lower(created_by) = :who"
+            f"AND {rule}"
         ),
-        {"aid": activity_id, "who": actor(user).lower()},
+        {"aid": activity_id, "who": who, "member": actor(user).lower()},
     )).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Comment not found")
     return row
+
+
+def _refuse_run_on_person_edit(comment: Any, user: UserContext) -> None:
+    """MCP-G9 rule 1 for a dispatched run (H-444 gap 5): 403 when a person
+    edited the agent's comment (``meta.person_edited``).
+
+    The caller runs it AFTER ``load_visible_task``, so only a comment on a
+    task that the run can already read reaches the 403, as for a signed
+    agent. A comment out of reach stays the same 404 as no comment.
+    """
+    if not getattr(user, "run_agent", None):
+        return
+    meta = from_jsonb(comment.meta)
+    if isinstance(meta, dict) and PERSON_EDITED_KEY in meta:
+        raise HTTPException(status_code=403, detail=AGENT_COMMENT_NOT_OWN)
 
 
 async def _load_agent_comment(
@@ -589,13 +646,19 @@ async def edit_comment(
             # keeps authorship of what they wrote but not access to it.
             vis = await resolve_visibility(db, user)
             await load_visible_task(db, vis, str(comment.task_id))
+            _refuse_run_on_person_edit(comment, user)
             await assert_task_id_project_open(db, str(comment.task_id))
             # MCP-G9 fix round 1, rule 1: the words are now the person's, so
-            # no agent may change this comment after this edit.
-            await _mark_person_edit(db, activity_id)
+            # no agent may change this comment after this edit. H-444 gap 5:
+            # a dispatched run edits only its own comment, and its words stay
+            # the agent's, so it sets no mark.
+            if not getattr(user, "run_agent", None):
+                await _mark_person_edit(db, activity_id)
         else:
             comment = await _load_agent_comment(
                 db, activity_id, user, agent.actor_via)
+            # SW-16b: the comment rule of the write fence.
+            await check_comment(db, user, comment.task_id)
             await assert_task_id_project_open(db, str(comment.task_id))
         row = await update_row(db, "pm_activities", activity_id, {"body": body})
         task_id = str(comment.task_id)
@@ -614,7 +677,7 @@ async def edit_comment(
         added = new_mentions(getattr(comment, "body", None), body)
         mention_result = await notify(
             db, recipients=added, kind="mention", task_id=task_id,
-            actor_id=actor(user), activity_id=activity_id,
+            actor_id=notice_actor(user), activity_id=activity_id,
             excerpt=excerpt_of(body),
         )
         await ensure_watchers(
@@ -666,9 +729,12 @@ async def delete_comment(
             comment = await _load_own_comment(db, activity_id, user)
             vis = await resolve_visibility(db, user)
             await load_visible_task(db, vis, str(comment.task_id))
+            _refuse_run_on_person_edit(comment, user)
         else:
             comment = await _load_agent_comment(
                 db, activity_id, user, agent.actor_via)
+            # SW-16b: the comment rule of the write fence.
+            await check_comment(db, user, comment.task_id)
         await assert_task_id_project_open(db, str(comment.task_id))
         await update_row(
             db, "pm_activities", activity_id,
@@ -769,6 +835,12 @@ async def revert_change(
                 ),
             )
 
+        # WS-MCP EOS-4. The fields whose text moves back, read before the write.
+        moved_back = [
+            f for f in ("title", "description")
+            if f in restore
+            and (getattr(task, f, None) or "") != (restore[f] or "")
+        ]
         await update_row(db, "pm_tasks", str(task.id), restore)
         # The ONE field_change door (WS-27w). `extra_meta` marks this as a
         # revert, which also exempts it from description coalescing — undoing
@@ -794,5 +866,11 @@ async def revert_change(
             ]
         )
 
+    # WS-MCP EOS-4. A revert of the title or the description is an edit of it,
+    # so the open run hears of it, AFTER the commit. Imported here, as `tasks`
+    # does.
+    from gateway.routes.projects import agent_notices
+
+    await agent_notices.notify_task_changed(user, [(task_id, moved_back)])
     await emit("pm.task.updated", {"task_id": task_id})
     return {"task_id": task_id, "reverted": reverted, "skipped": skipped}

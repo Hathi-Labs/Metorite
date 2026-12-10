@@ -9,9 +9,17 @@ the step that runs. ``customer_console.prompt_cache`` is the Router's copy of th
 R7 fences named here:
   * ``parity``: the copy and ``acb_llm.apply_prompt_caching`` give the same messages and tools on a
     table of requests, for every vendor. A change to one without the other turns this red.
-  * ``off-is-identity``: with the flag off, the same dict comes back and the sentinel stays.
+  * ``off-is-identity``: with the switch set to an off value, the same dict comes back and the
+    sentinel stays.
+  * ``on-by-default``: with the key unset or blank, an Anthropic step is marked (task 4961).
   * ``marks``: an Anthropic step gets the mark on the stable system block and the last tool, and the
     memory block after the break has none.
+  * ``last-message``: with tools, it also gets one on the last message that can hold it (task 4962),
+    so a step of a tool loop reads the steps before it. It is never more than three marks, and no
+    content changes.
+  * ``no-tools``: with no tools, the last message gets no mark. Nothing reads that write again.
+  * ``byte-stable``: two steps of one turn send the same tools, the same system text, and messages of
+    which the first step is a prefix. Only then does the second step read the cache of the first.
   * ``strips``: any other step loses the sentinel and gets no mark.
   * ``never-raises-never-mutates``: junk comes back as it came, and the input is never changed.
   * ``wired-once-per-step``: the chat route calls it once, inside ``_kwargs_for``.
@@ -19,15 +27,24 @@ R7 fences named here:
 
 Mutation 1: drop the mark on the last tool. ``marks`` and ``parity`` turn red.
 Mutation 2: mark a non-Anthropic step. ``strips`` and ``parity`` turn red.
-Mutation 3: ignore the flag. ``off-is-identity`` turns red.
+Mutation 3: ignore the switch. ``off-is-identity`` turns red.
+Mutation 3b: make an unset key mean off again. ``on-by-default`` turns red.
 Mutation 4: remove the call from ``_kwargs_for``. ``wired-once-per-step`` turns red.
+Mutation 5: mark a tool result as a block list. ``byte-stable`` turns red.
+Mutation 6: put the mark of a tool call on its message. ``last-message`` turns red.
+Mutation 7: mark an empty tool result. ``last-message`` turns red.
+Mutation 8: mark the last message of a request with no tools. ``no-tools`` turns red.
 The door test for a mixed chain is ``test_customer_console_router.py::TestPromptCachePerStep`` (R8).
 """
 from __future__ import annotations
 
 import copy
+import itertools
+import json
 import pathlib
 import re
+from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -36,6 +53,8 @@ pytest.importorskip("acb_llm")
 from acb_llm import prompt_cache as gateway_side
 from customer_console import prompt_cache as router_side
 from customer_console.prompt_cache import CACHE_BREAK, prompt_cache_for_step
+
+from tests.unit._native_maf_harness import _a_tenant  # noqa: F401 - a fixture, used by name
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CLAUDE = "anthropic/claude-haiku-5-5"
@@ -76,6 +95,20 @@ MESSAGE_SETS = {
         {"role": "assistant", "content": None, "tool_calls": [{"id": "1", "type": "function", "function": {"name": "f", "arguments": "{}"}}]},
         {"role": "tool", "tool_call_id": "1", "content": "ok"},
     ],
+    # Task 4962: one set for each kind of last message.
+    "user_list": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": [
+        {"type": "text", "text": "look"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]}],
+    "calls_last": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "hi"},
+                   {"role": "assistant", "content": "one moment", "tool_calls": [
+                       {"id": "1", "type": "function", "function": {"name": "f", "arguments": "{}"}}]}],
+    "answer_last": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "hi"},
+                    {"role": "assistant", "content": "hello"}],
+    "empty_result": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "hi"},
+                     {"role": "assistant", "content": None, "tool_calls": [
+                         {"id": "1", "type": "function", "function": {"name": "f", "arguments": "{}"}}]},
+                     {"role": "tool", "tool_call_id": "1", "content": ""}],
+    "system_last": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "hi"},
+                    {"role": "system", "content": "a late note"}],
 }
 
 TOOL_SETS = {"none": None, "empty": [], "one": [TOOL_A], "two": [TOOL_A, TOOL_B], "bare": [BARE_TOOL]}
@@ -119,14 +152,25 @@ def test_parity_with_the_gateway_rule(model, mset, tset):
     assert got.get("tools") == want_tools
 
 
-def test_off_is_identity(monkeypatch):
-    monkeypatch.delenv("CUSTOMER_CONSOLE_PROMPT_CACHE", raising=False)
+@pytest.mark.parametrize("off", ["0", "false", "no", "off", "OFF", " False "])
+def test_off_is_identity(monkeypatch, off):
+    monkeypatch.setenv("CUSTOMER_CONSOLE_PROMPT_CACHE", off)
     body = _body(MESSAGE_SETS["sentinel"], [TOOL_A])
     assert prompt_cache_for_step(body, CLAUDE) is body
     assert CACHE_BREAK in body["messages"][0]["content"]
-    for off in ("0", "false", "no", "", "off"):
-        monkeypatch.setenv("CUSTOMER_CONSOLE_PROMPT_CACHE", off)
-        assert prompt_cache_for_step(body, CLAUDE) is body
+
+
+@pytest.mark.parametrize("value", [None, "", "  ", "1", "true", "yes", "on"])
+def test_on_by_default(monkeypatch, value):
+    """Task 4961: the owner, 2026-12-02, "It should be on by default for everything". A box with
+    no line, a blank line or an on value marks an Anthropic step. Only an off value stops it."""
+    if value is None:
+        monkeypatch.delenv("CUSTOMER_CONSOLE_PROMPT_CACHE", raising=False)
+    else:
+        monkeypatch.setenv("CUSTOMER_CONSOLE_PROMPT_CACHE", value)
+    out = prompt_cache_for_step(_body(MESSAGE_SETS["sentinel"], [TOOL_A]), CLAUDE)
+    assert out["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert out["tools"][-1]["function"]["cache_control"] == {"type": "ephemeral"}
 
 
 def test_an_anthropic_step_is_marked_on_the_stable_block_and_the_last_tool():
@@ -143,7 +187,8 @@ def test_an_anthropic_step_is_marked_on_the_stable_block_and_the_last_tool():
     assert out["tools"][-1]["function"]["cache_control"] == {"type": "ephemeral"}
     # The rest of the request is untouched.
     assert out["temperature"] == 0.2 and out["max_tokens"] == 64
-    assert out["messages"][1] == {"role": "user", "content": "hi"}
+    # The text of the last message is the same. It holds the third mark (task 4962).
+    assert out["messages"][1] == {"role": "user", "content": "hi", "cache_control": {"type": "ephemeral"}}
 
 
 def test_a_system_prompt_with_no_break_is_cached_whole():
@@ -237,6 +282,8 @@ def test_nothing_to_change_gives_the_same_dict():
     assert prompt_cache_for_step(body, CLAUDE) is body
     block = _body(MESSAGE_SETS["block_system"])
     assert prompt_cache_for_step(block, CLAUDE) is block
+    own = _body([{"role": "user", "content": "hi", "cache_control": {"type": "ephemeral"}}], [TOOL_A])
+    assert prompt_cache_for_step(own, CLAUDE) is own
     plain = _body(MESSAGE_SETS["no_sentinel"])
     assert prompt_cache_for_step(plain, "deepseek/deepseek-chat") is plain
 
@@ -255,6 +302,13 @@ def test_it_never_changes_its_input():
     {"messages": [{"role": "system"}], "tools": "x"},
     {"messages": [{"role": "system", "content": "a"}], "tools": [None]},
     {"messages": [{"role": "system", "content": "a"}], "tools": [3, "x"]},
+    # Task 4962: a last message that no one can read.
+    {"messages": [{"role": "assistant", "tool_calls": "x"}]},
+    {"messages": [{"role": "assistant", "tool_calls": [None]}]},
+    {"messages": [{"role": "assistant", "tool_calls": [{"type": "function", "id": None}]}]},
+    {"messages": [{"role": "user", "content": [None, 3, {"type": "text"}, {"type": "text", "text": None}]}]},
+    {"messages": [{"role": ["user"], "content": "x"}]},
+    {"messages": [{"role": "tool", "content": {"a": 1}}]},
 ])
 def test_junk_comes_back_as_it_came(junk):
     before = copy.deepcopy(junk)
@@ -298,6 +352,246 @@ def test_litellm_carries_the_marks_to_the_anthropic_payload():
         {"type": "text", "text": DYNAMIC},
     ]
     assert [t.get("cache_control") for t in sent["tools"]] == [None, {"type": "ephemeral"}]
+
+
+# -- Task 4962: the mark on the last message ----------------------------------------------------
+
+EPH = {"type": "ephemeral"}
+CALL_1 = {"id": "c1", "type": "function", "function": {"name": "find_priority", "arguments": "{}"}}
+CALL_2 = {"id": "c2", "type": "function", "function": {"name": "read_thread", "arguments": "{\"id\": 7}"}}
+CALL_3 = {"id": "c3", "type": "function", "function": {"name": "read_thread", "arguments": "{\"id\": 8}"}}
+IMAGE = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+HEAD = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "hi"}]
+#: One turn of three steps. The second step has two parallel calls, and the third a text with a call.
+STEP_1 = HEAD
+STEP_2 = [*STEP_1, {"role": "assistant", "content": None, "tool_calls": [CALL_1, CALL_2]},
+          {"role": "tool", "tool_call_id": "c1", "content": "three tasks"},
+          {"role": "tool", "tool_call_id": "c2", "content": "the thread\n\nwith  spaces "}]
+STEP_3 = [*STEP_2, {"role": "assistant", "content": "One more look.", "tool_calls": [CALL_3]},
+          {"role": "tool", "tool_call_id": "c3", "content": "the second thread"}]
+
+
+def _unmarked(value: Any) -> Any:
+    """*value* with every ``cache_control`` taken out."""
+    if isinstance(value, dict):
+        return {k: _unmarked(v) for k, v in value.items() if k != "cache_control"}
+    if isinstance(value, list):
+        return [_unmarked(v) for v in value]
+    return value
+
+
+def _marks(value: Any) -> int:
+    """How many real marks *value* holds."""
+    if isinstance(value, dict):
+        own = 1 if value.get("cache_control") else 0
+        return own + sum(_marks(v) for k, v in value.items() if k != "cache_control")
+    if isinstance(value, list):
+        return sum(_marks(v) for v in value)
+    return 0
+
+
+def _wire(body: dict[str, Any]) -> dict[str, Any]:
+    """The JSON body that the REAL litellm posts to Anthropic for *body*. Nothing leaves the machine."""
+    pytest.importorskip("litellm")
+    import httpx
+    import litellm
+    from litellm.llms.custom_httpx.http_handler import HTTPHandler
+
+    client, sent = HTTPHandler(), []
+
+    def _post(*_a: Any, **kw: Any) -> httpx.Response:
+        sent.append(kw["json"] if kw.get("json") is not None else json.loads(kw["data"]))
+        return httpx.Response(200, request=httpx.Request("POST", "http://vendor.test"), json={
+            "id": "m", "type": "message", "role": "assistant", "model": "claude-haiku-5-5",
+            "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1}})
+
+    with patch.object(client, "post", side_effect=_post):
+        litellm.completion(model=CLAUDE, api_key="k", client=client, max_tokens=64,
+                           messages=copy.deepcopy(body["messages"]), tools=copy.deepcopy(body.get("tools")))
+    assert len(sent) == 1
+    return sent[0]
+
+
+def _marked_blocks(wire: dict[str, Any]) -> list[tuple[int, int, str]]:
+    """(message, block, type) of each marked block of the messages on the wire."""
+    return [(i, j, block["type"]) for i, m in enumerate(wire["messages"])
+            for j, block in enumerate(m["content"]) if block.get("cache_control")]
+
+
+#: Each kind of last message, and the type of the block that must hold the mark on the wire.
+LAST = {
+    "user_text": (STEP_1, "text"),
+    "user_list": ([HEAD[0], {"role": "user", "content": [{"type": "text", "text": "look"}, IMAGE]}], "image"),
+    "user_list_ends_in_text": (
+        [HEAD[0], {"role": "user", "content": [IMAGE, {"type": "text", "text": "look"}]}], "text"),
+    "tool": (STEP_2, "tool_result"),
+    "tool_after_text_and_call": (STEP_3, "tool_result"),
+    "tool_list": ([*STEP_2[:-1], {"role": "tool", "tool_call_id": "c2", "content": [{"type": "text", "text": "a"}]}],
+                  "tool_result"),
+    "assistant_calls": ([*HEAD, {"role": "assistant", "content": None, "tool_calls": [CALL_1, CALL_2]}], "tool_use"),
+    "assistant_text_and_calls": ([*HEAD, {"role": "assistant", "content": "one moment", "tool_calls": [CALL_1]}],
+                                 "tool_use"),
+    "assistant_text": ([*HEAD, {"role": "assistant", "content": "hello"}], "text"),
+    "system_after_user": ([*HEAD, {"role": "system", "content": "a late note"}], "text"),
+    "steer_after_tool": ([*STEP_2, {"role": "user", "content": "only the first one"}], "text"),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(LAST))
+def test_the_last_message_is_marked_on_the_wire(kind):
+    """The mark reaches Anthropic on the last block of the last message, through the real litellm."""
+    messages, block_type = LAST[kind]
+    wire = _wire(prompt_cache_for_step(_body(messages, [TOOL_A, TOOL_B]), CLAUDE))
+    last = len(wire["messages"]) - 1
+    assert _marked_blocks(wire) == [(last, len(wire["messages"][last]["content"]) - 1, block_type)]
+    # tools + system + last message. Anthropic refuses more than four.
+    assert (_marks(wire["tools"]), _marks(wire["system"]), _marks(wire["messages"])) == (1, 1, 1)
+
+
+@pytest.mark.parametrize("blank", ["", "  ", None, [], [{"type": "text", "text": ""}]], ids=repr)
+def test_an_empty_last_message_gives_the_mark_to_the_one_before(blank):
+    """MAF sends ``""`` for an empty tool result. Anthropic refuses a mark on an empty block."""
+    tool = {"role": "tool", "tool_call_id": "c1", "content": blank}
+    out = prompt_cache_for_step(
+        _body([*HEAD, {"role": "assistant", "content": None, "tool_calls": [CALL_1]}, tool], [TOOL_A]), CLAUDE)
+    assert out["messages"][-1] == tool
+    assert out["messages"][-2]["tool_calls"] == [{**CALL_1, "cache_control": EPH}]
+    out = prompt_cache_for_step(_body([*STEP_2[:-1], {**tool, "tool_call_id": "c2"}], [TOOL_A]), CLAUDE)
+    assert out["messages"][-1]["content"] == blank and "cache_control" not in out["messages"][-1]
+    assert out["messages"][-2] == {**STEP_2[-2], "cache_control": EPH}
+
+
+@pytest.mark.parametrize("call", [
+    {"id": "srvtoolu_1", "type": "function", "function": {"name": "web_search", "arguments": "{}"}},
+    {"id": "c9", "type": "custom", "custom": {"name": "f", "input": "x"}},
+], ids=["server-tool", "custom-tool"])
+def test_a_call_that_litellm_drops_the_mark_of_gets_none(call):
+    out = prompt_cache_for_step(
+        _body([*HEAD, {"role": "assistant", "content": None, "tool_calls": [call]}], [TOOL_A]), CLAUDE)
+    assert out["messages"][-1]["tool_calls"] == [call]
+    assert out["messages"][-2] == {"role": "user", "content": "hi", "cache_control": EPH}
+
+
+@pytest.mark.parametrize("mset", sorted(MESSAGE_SETS))
+@pytest.mark.parametrize("tset", sorted(TOOL_SETS))
+def test_never_more_than_three_marks_and_the_content_stays(mset, tset):
+    """A mark adds one key. No text, no call and no shape of any message but the system one changes."""
+    body = _body(MESSAGE_SETS[mset], TOOL_SETS[tset])
+    out = prompt_cache_for_step(body, CLAUDE)
+    assert _marks(out) <= 3
+    # Each of these sets holds a message that can carry the mark, and only tools ask for it.
+    assert _marks([m for m in out["messages"] if m["role"] != "system"]) == (1 if body.get("tools") else 0)
+    assert len(out["messages"]) == len(body["messages"])
+    for was, now in zip(body["messages"], out["messages"], strict=True):
+        if was["role"] != "system":
+            assert json.dumps(_unmarked(now)) == json.dumps(was)
+    assert json.dumps(_unmarked(out.get("tools"))) == json.dumps(body.get("tools"))
+
+
+@pytest.mark.parametrize("tools", [None, []], ids=["none", "empty"])
+@pytest.mark.parametrize("kind", sorted(LAST))
+def test_a_request_with_no_tools_gets_no_mark_on_the_last_message(kind, tools):
+    """A one-step call (a sort, a decision, a summary, a draft) has no later step. A cache write costs
+    1.25 times the input price, so a mark there costs money and saves none. The system mark stays."""
+    messages = LAST[kind][0]
+    out = prompt_cache_for_step(_body(messages, tools), CLAUDE)
+    sides = [out["messages"], gateway_side.apply_prompt_caching(
+        model=CLAUDE, messages=copy.deepcopy(messages), tools=copy.deepcopy(tools))[0]]
+    for got in sides:
+        assert got[1:] == messages[1:]
+        assert got[0]["content"][0] == {"type": "text", "text": STABLE, "cache_control": EPH}
+        assert _marks(got) == 1
+    # The same request with a tool does get it, so the rule above is the tools and not the message.
+    assert _marks(prompt_cache_for_step(_body(messages, [TOOL_A]), CLAUDE)["messages"][1:]) == 1
+
+
+@pytest.mark.parametrize("model", [m for m in MODELS if not router_side.is_anthropic_model(m)])
+@pytest.mark.parametrize("kind", sorted(LAST))
+def test_another_vendor_gets_no_mark_on_the_last_message(model, kind):
+    assert _marks(prompt_cache_for_step(_body(LAST[kind][0], [TOOL_A]), model)) == 0
+
+
+@pytest.mark.parametrize("kind", sorted(LAST))
+def test_the_off_switch_leaves_the_last_message(monkeypatch, kind):
+    monkeypatch.setenv("CUSTOMER_CONSOLE_PROMPT_CACHE", "0")
+    body = _body(LAST[kind][0], [TOOL_A])
+    before = copy.deepcopy(body)
+    assert prompt_cache_for_step(body, CLAUDE) is body and body == before
+
+
+@pytest.mark.parametrize("own", [
+    {"role": "user", "content": "x", "cache_control": EPH},
+    {"role": "tool", "tool_call_id": "c1", "content": "x", "cache_control": EPH},
+    {"role": "assistant", "content": None, "tool_calls": [{**CALL_1, "cache_control": EPH}]},
+    {"role": "user", "content": [{"type": "text", "text": "x", "cache_control": EPH}]},
+], ids=["user", "tool", "call", "block"])
+def test_a_caller_that_marks_a_message_owns_its_marks(own):
+    """litellm sends each of these marks, so the Router must count each one, or a request passes four."""
+    out = prompt_cache_for_step(_body([*HEAD, own, {"role": "user", "content": "last"}], [TOOL_A]), CLAUDE)
+    assert out["messages"][2] == own and _marks(out) == 1
+    messages, tools, _ = gateway_side.apply_prompt_caching(
+        model=CLAUDE, messages=[*HEAD, own, {"role": "user", "content": "last"}], tools=[copy.deepcopy(TOOL_A)])
+    assert messages[-1] == {"role": "user", "content": "last"} and _marks([messages, tools]) <= 4
+
+
+@pytest.mark.parametrize("step", [STEP_1, STEP_2, STEP_3], ids=["one", "two", "three"])
+def test_the_third_mark_never_changes_its_input(step):
+    body = _body(step, [TOOL_A, TOOL_B])
+    before = copy.deepcopy(body)
+    prompt_cache_for_step(body, CLAUDE)
+    gateway_side.apply_prompt_caching(model=CLAUDE, messages=body["messages"], tools=body["tools"])
+    assert body == before
+
+
+def test_each_step_of_a_turn_is_a_prefix_of_the_next_on_the_wire():
+    """THE reason that the third mark works. The step before wrote the prefix that ends at its last
+    message. The next step reads it only when the tools, the system text and those messages have the
+    same bytes. The mark itself is not part of the prefix, so it may move."""
+    wires = [_wire(prompt_cache_for_step(_body(step, [TOOL_A, TOOL_B]), CLAUDE)) for step in (STEP_1, STEP_2, STEP_3)]
+    for before, after in itertools.pairwise(wires):
+        assert json.dumps(before["tools"]) == json.dumps(after["tools"])
+        assert json.dumps(before["system"]) == json.dumps(after["system"])
+        head = after["messages"][:len(before["messages"])]
+        assert len(after["messages"]) > len(head)
+        assert json.dumps(_unmarked(head)) == json.dumps(_unmarked(before["messages"]))
+        # The mark moved on: the old block has none, and the new last block has the one.
+        assert _marks(head) == 0 and _marks(after["messages"]) == 1
+
+
+@pytest.mark.usefixtures("_a_tenant")
+def test_a_real_turn_sends_a_byte_stable_tool_array(monkeypatch):
+    """Two steps of one REAL turn: the executor, the agent framework, the gateway's outbound builder
+    and the Router's request model. The tool array has the same bytes on each step, so nothing on that
+    road puts a request id or another key order in it. A pack that loads between two steps still
+    changes it, and that is its own cost (``one_assistant_context.md`` §4.2)."""
+    pytest.importorskip("agent_framework", reason="agent_framework not installed")
+    v1_compat = pytest.importorskip("gateway.routes.v1_compat")
+    from customer_console.main import _FORWARDABLE, CompletionRequest
+    from customer_console.reasoning import messages_for_step
+
+    from tests.unit._native_maf_harness import ScriptedModel, drive_native, text_turn, tool_turn
+
+    model = ScriptedModel([tool_turn("no_such_tool", "{}", "c1"), tool_turn("no_such_tool", "{}", "c2"),
+                           text_turn("done")])
+    drive_native("projects-assistant", "apps/agents/agent-projects", monkeypatch, model)
+    assert len(model.bodies) == 3, [len(b["messages"]) for b in model.bodies]
+    assert len(model.bodies[0]["tools"]) > 10  # a real array, not a stub
+
+    def _router_step(body: dict[str, Any]) -> dict[str, Any]:
+        req = CompletionRequest.model_validate(v1_compat._router_outbound(body))
+        kwargs = {k: v for k, v in req.model_dump(exclude_none=True).items() if k in _FORWARDABLE}
+        kwargs["messages"] = messages_for_step(kwargs["messages"], CLAUDE)
+        return prompt_cache_for_step(kwargs, CLAUDE)
+
+    steps = [_router_step(body) for body in model.bodies]
+    for before, after in itertools.pairwise(steps):
+        assert json.dumps(before["tools"]) == json.dumps(after["tools"])
+        assert before["messages"][0] == after["messages"][0]  # the system prompt and its mark
+        head = after["messages"][:len(before["messages"])]
+        assert json.dumps(_unmarked(head)) == json.dumps(_unmarked(before["messages"]))
+        assert len(after["messages"]) > len(before["messages"])
+        assert _marks(after) == 3 and _marks(after["messages"][-1]) == 1
 
 
 def test_litellm_reports_cached_tokens_inside_the_prompt_count():

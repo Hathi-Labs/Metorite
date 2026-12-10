@@ -27,7 +27,14 @@ const page = readFileSync(new URL("./page.tsx", import.meta.url), "utf8").replac
 describe("/studio/package-preview", () => {
   it("draws the end-date bar of the package (PKG-10e-2)", () => {
     expect(page).toContain('import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar"');
-    expect(page).toContain("<PackageLifetimeBar pkg={pkg} />");
+    expect(page).toContain("{INSTALL_WORDS_ON ? null : <PackageLifetimeBar pkg={pkg} />}");
+  });
+
+  // STU-LAND (task 5554). Mutation: drop `INSTALL_WORDS_ON &&` from the owner bar -> red.
+  it("draws the install button and the end date in the app bar only with the plain-words flag (STU-UX-1)", () => {
+    expect(page).toContain('import AppInstallBar from "@/components/studio/AppInstallBar"');
+    expect(page).toContain("{INSTALL_WORDS_ON && <AppInstallBar pkg={pkg}");
+    expect(page.match(/<AppInstallBar /g)).toHaveLength(1);
   });
 
   it("is gated by the feature of /studio", () => {
@@ -49,7 +56,7 @@ describe("/studio/package-preview", () => {
   it("hands the app to AppFrame only under NEXT_PUBLIC_STUDIO_APP_FRAME, off by default", () => {
     expect(page).toContain('import AppFrame from "./AppFrame"');
     expect(page).toContain('process.env.NEXT_PUBLIC_STUDIO_APP_FRAME === "1"');
-    expect(page).toMatch(/if \(APP_FRAME\) \{\s*return <AppFrame /);
+    expect(page).toMatch(/if \(APP_FRAME\) \{\s*return <>\s*<LayoutProbe draftHash=\{detail\.data\.draftHash\} \/>\s*<AppFrame /);
     // The flag-off path is the object preview: its sections are still in the page.
     for (const section of ['aria-label="Table"', 'aria-label="Board"', 'aria-label="Form"', 'aria-label="Detail"']) {
       expect(page).toContain(section);
@@ -75,6 +82,22 @@ describe("/studio/package-preview", () => {
     expect(frame).toContain("controls.owner ? (");
     expect(frame).toContain("READ_ONLY_SENTENCE");
     expect(frame).toContain("owner: controls.owner");
+  });
+
+  // STU-B6c-3b. Mutation: drop `onDone={rereadNeeds}` from a mount, or the invalidate of the
+  // needs key, and this turns red. The needs row names a group scope with `&scope=`.
+  it("tells the shell to read the needs list again after a consent or a withdraw", () => {
+    expect(page.match(/<RunAsConsent pkg=\{pkg\} scope=\{scope\} onDone=\{rereadNeeds\} \/>/g)).toHaveLength(3);
+    expect(page).toContain("invalidate(NEEDS_CACHE);");
+    expect(page).toContain('params.get("scope")?.startsWith("group:")');
+  });
+
+  // STU-B6c-3b review R1. Mutation: drop the mount from the `above` of AppFrame, and this turns red.
+  it("shows the consent line in the app frame too, under the screen switch", () => {
+    const frame = page.slice(page.indexOf("if (APP_FRAME) {"), page.indexOf("if (!object) {"));
+    expect(frame).toMatch(/above=\{controls\.owner \|\| RUN_AS_LINE \? <>/);
+    expect(frame).toContain("<RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />");
+    expect(page).toContain("runAsConsentOn(process.env.NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT)");
   });
 
   it("mounts no shell part of its own", () => {
@@ -219,5 +242,20 @@ describe("STU-D5-W2: the frame draws a calendar view", () => {
     expect(frame).toContain('case "calendar":');
     expect(frame).toContain("<StudioCalendar model={model} door={door}");
     expect(frame).toContain("openRecord(s, model.object, rid)");
+  });
+});
+
+// STU-LAND (task 5554), items 9 and 3 of the verifier: the mixed state (custom screens on, the org off code first).
+describe("the app page and the IDE off the code-first fact", () => {
+  it("reads the real door for a draft, as on main, and shows no sample line", () => {
+    // Mutation: read the sample door or draw the draft line with the fact off -> red.
+    expect(page).toContain("const codeFirst = useStudioCodeFirstOn();");
+    expect(page).toContain("(codeFirst ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions, true)) : keeper(pkg, controls.actions))");
+    expect(page).toContain("const draftLine = codeFirst && d?.draft ?");
+  });
+  it("mounts no hidden check in the IDE, so no check that main never wrote is stored", () => {
+    const ide = readFileSync(new URL("../build/page.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    expect(ide).toContain("const checker = CODE_SCREENS_ON && codeFirst ? <DraftScreenChecker pkg={pkg} /> : null;");
+    expect(ide).toContain("const codeFirst = useStudioCodeFirstOn();");
   });
 });

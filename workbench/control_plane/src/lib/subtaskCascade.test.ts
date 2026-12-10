@@ -146,7 +146,8 @@ describe("the move and archive box (decision 4)", () => {
     // and the Calendar complete tasks too. A page-level host left those
     // gestures doing nothing (review of #493).
     const shell = read("components/AppShell.tsx");
-    expect(shell.match(/<SubtaskPromptHost \/>/g) ?? []).toHaveLength(2);
+    // One element, in the shell's one host list (task 5205), so a resize keeps it.
+    expect(shell.match(/<SubtaskPromptHost \/>/g) ?? []).toHaveLength(1);
     expect(read("app/tasks/page.tsx")).not.toMatch(/<SubtaskPromptHost/);
   });
 

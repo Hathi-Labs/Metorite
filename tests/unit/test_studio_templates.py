@@ -19,6 +19,11 @@ from acb_common.studio_manifest import validate_manifest
 DIR = Path(reg.__file__).resolve().parent
 CATALOG: dict[str, str] = {}
 IDS = list(reg.TEMPLATE_IDS)
+#: WS-OPS OPM-1. The `operations` listing runs one logic action, `logic:ops_post_stock`.
+#: A publish checks WITH the catalog, and the catalog serves the row once OPM-1c registers
+#: the module. So this listing is checked with the catalog of an org on `STUDIO_LOGIC_ORGS`.
+#: Each other template keeps the empty catalog: an action of any other kind fails it.
+LOGIC_ACTIONS: dict[str, dict[str, str]] = {"operations": {"logic:ops_post_stock": "B"}}
 
 
 def _doc(tid: str) -> dict:
@@ -29,7 +34,7 @@ def _doc(tid: str) -> dict:
 
 @pytest.mark.parametrize("tid", IDS)
 def test_each_template_passes_validate_manifest_with_the_catalog(tid: str) -> None:
-    assert validate_manifest(_doc(tid), catalog=CATALOG) == []
+    assert validate_manifest(_doc(tid), catalog={**CATALOG, **LOGIC_ACTIONS.get(tid, {})}) == []
 
 
 @pytest.mark.parametrize("tid", IDS)
@@ -43,6 +48,11 @@ def test_each_template_names_only_declared_blocks_and_fields(tid: str) -> None:
             v.get("source") or {}
         ):  # a stat or chart reads an action
             assert v["source"]["action"] in actions, v["id"]
+            continue
+        if v["block"] == "form" and ("inputs" in v or "lines" in v):
+            # OPM-1e-2: a form of a logic action reads no object. It declares its own
+            # inputs (D32), and validate_manifest checks them above.
+            assert v["submit"] in actions, v["id"]
             continue
         obj = (v.get("source") or {}).get("object") or v.get("object")
         assert obj in objects, v["id"]
@@ -84,6 +94,7 @@ EXPECTED_BLOCKS: dict[str, set[str]] = {
     "spares": {"board", "form", "table", "detail"},
     "shipment-tracker": {"board", "form", "table", "detail", "stat"},
     "site-survey": {"board", "form", "table", "detail", "stat"},
+    "operations": {"form", "table", "detail"},
 }
 
 
@@ -100,7 +111,10 @@ def test_each_template_holds_its_blocks_and_nothing_unbuilt(tid: str) -> None:
     assert not blocks & {"calendar", "map", "timeline", "mindMap", "processFlow", "custom", "code"}
     assert "workflows" not in doc and "connections" not in doc
     assert "tell_customer" not in {a["id"] for a in doc["actions"]}
-    assert all(a["uses"].startswith("object:") for a in doc["actions"])
+    # A template uses object actions only. The one exception is the logic action of the
+    # `operations` listing (OPM-1), which no view and no button names until OPM-1c.
+    logic = set(LOGIC_ACTIONS.get(tid, {}))
+    assert all(a["uses"].startswith("object:") or a["uses"] in logic for a in doc["actions"])
 
 
 def test_every_registered_template_is_listed_and_served_fresh() -> None:
@@ -133,6 +147,10 @@ def test_the_template_route_list_is_the_registry() -> None:
     for t in listed:
         assert set(t) == {"id", "name", "purpose"}
     json.dumps(listed)  # the answer is plain JSON
+    # OPM-1: the route serves the registry, less each listing that `OPS_APPS_ORGS` gates
+    # for an org off the flag. `test_ops_listings.py` holds the route. The gated ids are
+    # ids of the registry.
+    assert set(IDS) >= reg.OPS_TEMPLATE_IDS
 
 
 # --- STU-AF9: three templates declare a rail (D219) ----------------------------
@@ -158,13 +176,13 @@ def test_a_framed_template_declares_a_rail_over_its_pages(tid: str) -> None:
 #: Templates that declare their own rail (K7 and K8, PR 2305, on purpose). AF-9 does not touch them.
 OWN_RAIL = ("shipment-tracker", "site-survey")
 #: The templates that still have no `nav`: the client draws the default rail for them (§5.5 rule 3).
-NO_RAIL = ("expense-claims", "hiring", "spares")
+NO_RAIL = ("expense-claims", "hiring", "spares", "operations")
 
 
 def test_a_template_has_a_rail_from_af9_or_k7_k8_or_none_on_purpose() -> None:
     """Each template is in exactly one list: framed by AF-9, a rail of its own (K7 and K8), or
     no rail. A new template must pick one, so a rail never appears by accident. The test says
-    which of the lists a template with a `nav` belongs to, and it holds the three that stay
+    which of the lists a template with a `nav` belongs to, and it holds the ones that stay
     unframed free of a `nav`."""
     assert set(FRAMED) | set(OWN_RAIL) | set(NO_RAIL) == set(IDS), set(IDS) ^ (
         set(FRAMED) | set(OWN_RAIL) | set(NO_RAIL))

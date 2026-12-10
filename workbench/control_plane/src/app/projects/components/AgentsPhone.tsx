@@ -29,7 +29,7 @@ import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 
 import { NO_DATA_MARK, batonBoard, personRowText, stationText, toneMark } from "../lib/agentBaton";
-import { type MapAdvice, RAIL_LABEL } from "../lib/agentMap";
+import { type MapAdvice, type MapWaitShare, RAIL_LABEL } from "../lib/agentMap";
 import { programStrip } from "../lib/agentProgram";
 import {
   type LensCounts,
@@ -93,6 +93,10 @@ export interface AgentsPhoneProps {
   /** AMR-18: the one suggestion of the map read, as a row under the group list. */
   advice?: MapAdvice | null;
   adviceOwner?: { email: string; projectId: string } | null;
+  /** AMR-16: the wait share of the map read. The phone has no People choice, so it shows whenever the read sends it. */
+  waitShare?: MapWaitShare | null;
+  /** AMR-16: the viewer is an admin (`viewer` of the read). */
+  admin?: boolean;
 }
 
 /** The height of one card of a long list with the gap below it, in rem. */
@@ -191,7 +195,12 @@ export function AgentsPhone(props: AgentsPhoneProps) {
   const all = match(model.sessions);
   const counts = countStates(all);
   const board = batonBoard(model.sessions, nowMs);
-  const program = programStrip(model.sessions, board, { nowMs, truncated: props.truncated ?? false });
+  const program = programStrip(model.sessions, board, {
+    nowMs,
+    truncated: props.truncated ?? false,
+    waitShare: props.waitShare ?? null,
+    admin: props.admin ?? false,
+  });
 
   /** Ten cards, then "Show more". */
   const paged = (sessions: readonly LensSession[], key: string) => {
@@ -375,9 +384,9 @@ export function AgentsPhone(props: AgentsPhoneProps) {
                     <Icon name="Bot" size={16} aria-hidden />
                   </span>
                   <span className="flex min-w-0 flex-col">
-                    <span className="truncate text-sm font-semibold text-foreground" title={g.orch ? undefined : STARTED_DIRECTLY_TIP}>
-                      {groupName(g)}
-                    </span>
+                    <span className="truncate text-sm font-semibold text-foreground">{groupName(g)}</span>
+                    {/* AMR-5c: a phone has no hover, so the tip of the group reads as a line. */}
+                    {g.orch ? null : <span className="text-[11px] text-muted-foreground">{STARTED_DIRECTLY_TIP}</span>}
                     <TileCounts counts={c} />
                   </span>
                 </>

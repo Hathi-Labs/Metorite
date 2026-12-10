@@ -9,10 +9,12 @@
  *    markup. Both layouts spread `brandAttributes()`.
  * 4. Each brand accent passes 4.5 : 1 as text on the page and on a card, in
  *    each mode, and its ink passes 4.5 : 1 on it.
- * 5. Only `ProductMark` imports `MetoriteMark`, so it stays the one logo slot.
+ * 5. Only `ProductMark` imports `MetoriteMark` or `ArohMark`, so it stays the
+ *    one logo slot.
  *
- * The test reads the brand values from the blocks. It holds no brand colour
- * itself, so it does not need an exemption from rule 1.
+ * The test reads the brand values from the blocks. Its one literal brand
+ * colour is MARK.hex, the Evergreen of the Aroh mark. Rule 1 does not scan
+ * this test file.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -32,6 +34,20 @@ const START = "BRAND-LAYER-START";
 const END = "BRAND-LAYER-END";
 
 const read = (path: string) => readFileSync(path, "utf8");
+
+/** The refresh frame block of the brand layer, head and body. */
+const REFRESH_BLOCK_RE = /html\[data-brand="aroh"\]\.light \.rf-frame \{[^}]*\}/g;
+
+/** The two refresh shell blocks of the layer (AROH-8 stage 8b): light and dark. */
+const SHELL_HEADS = ['html[data-refresh][data-brand="aroh"].light', 'html[data-refresh][data-brand="aroh"]:not(.light)'];
+const SHELL_BLOCK_RE = /html\[data-refresh\]\[data-brand="aroh"\](?:\.light|:not\(\.light\)) \{[^}]*\}/g;
+
+/** The two mode-tile preview blocks of the layer (THEME-1c, task 5164). */
+const PREVIEW_HEADS = {
+  light: 'html[data-refresh][data-brand="aroh"] [data-mode-preview="light"]',
+  dark: 'html[data-refresh][data-brand="aroh"] [data-mode-preview="dark"]',
+};
+const PREVIEW_BLOCK_RE = /html\[data-refresh\]\[data-brand="aroh"\] \[data-mode-preview="(?:light|dark)"\] \{[^}]*\}/g;
 
 /** The text between the markers, and the text with that span taken out. */
 function split(css: string): { layer: string; rest: string } {
@@ -113,9 +129,17 @@ describe("the brand layer holds the brand colours", () => {
   });
 
   it("1. no brand colour appears outside the two brand blocks", () => {
+    // The one exception: the Aroh mark draws in Evergreen in light mode. A
+    // logo keeps its colour under every accent, so it cannot read a token.
+    // Only this value, and only in the mark and its test, is exempt.
+    const MARK = { files: ["components/ArohMark.tsx", "components/arohMark.test.ts"], hex: "#1f6e4b" };
     const hits: string[] = [];
     for (const { path, text } of scanned()) {
-      for (const p of PATTERNS) if (p.test(text)) hits.push(`${path}: ${p.source}`);
+      const isMark = MARK.files.some((f) => path.replaceAll("\\", "/").endsWith(f));
+      for (const p of PATTERNS) {
+        if (isMark && p.test(MARK.hex) && !p.test(text.replaceAll(MARK.hex, ""))) continue;
+        if (p.test(text)) hits.push(`${path}: ${p.source}`);
+      }
     }
     expect(hits).toEqual([]);
   });
@@ -137,13 +161,128 @@ describe("the brand layer holds the brand colours", () => {
     }
   });
 
-  it("sets only the accent tokens", () => {
-    const cpTokens = new Set([...CP.layer.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
+  it("sets only the accent tokens, outside the refresh frame block", () => {
+    // AROH-8 (task 4947): the refresh frame block may set surface tokens too,
+    // and only inside `.rf-frame`. The test below fences it.
+    const accentLayer = CP.layer.replace(REFRESH_BLOCK_RE, "").replace(SHELL_BLOCK_RE, "").replace(PREVIEW_BLOCK_RE, "");
+    const cpTokens = new Set([...accentLayer.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
     expect([...cpTokens].sort()).toEqual(
-      ["--primary", "--primary-foreground", "--ring", "--sidebar-primary", "--sidebar-primary-foreground"].sort(),
+      [
+        "--primary", "--primary-fill", "--primary-foreground", "--primary-text", "--ring", "--sidebar-primary", "--sidebar-primary-foreground",
+      ].sort(),
     );
     const ocTokens = new Set([...OC.layer.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
     expect([...ocTokens].sort()).toEqual(["--accent", "--accent-2", "--accent-line", "--accent-soft"].sort());
+  });
+});
+
+describe("the refresh frame block (AROH-8, task 4947)", () => {
+  const head = 'html[data-brand="aroh"].light .rf-frame';
+  const rf = block(CP.layer, head);
+
+  it("is the one block of the layer that sets surface tokens, scoped to .rf-frame", () => {
+    expect(CP.layer.match(REFRESH_BLOCK_RE)?.length).toBe(1);
+    expect(Object.keys(rf).sort()).toEqual(
+      [
+        "--rf-paper", "--rf-surface", "--rf-ink", "--rf-ink-2", "--rf-line",
+        "--background", "--card", "--foreground", "--card-foreground", "--muted-foreground", "--border",
+      ].sort(),
+    );
+    // It never sets an accent token, so a member's accent still wins.
+    for (const t of ["--primary", "--ring", "--primary-foreground"]) expect(rf[t]).toBeUndefined();
+  });
+
+  it("passes AA: ink and the second ink on the paper and the surface, the accent on the surface", () => {
+    const light = block(read(CP_CSS), 'html[data-look="glass"][data-brand="aroh"].light');
+    for (const bg of [rf["--rf-paper"], rf["--rf-surface"]]) {
+      expect(contrast(rf["--rf-ink"], bg)!).toBeGreaterThanOrEqual(7);
+      expect(contrast(rf["--rf-ink-2"], bg)!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+      expect(contrast(light["--primary"], bg)!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+    }
+  });
+});
+
+describe("the refresh shell blocks (AROH-8 stage 8b, task 4947)", () => {
+  const PALETTE = [
+    "--rf-canvas", "--rf-card", "--rf-card-line", "--rf-card-shadow", "--rf-ink", "--rf-ink-2", "--rf-ink-3",
+    "--rf-leaf", "--rf-amber", "--rf-sidebar",
+  ];
+  const REMAP = [
+    "--background", "--background-grouped", "--card", "--popover", "--border", "--foreground", "--card-foreground",
+    "--muted-foreground", "--card-shadow", "--sidebar-background", "--sidebar-foreground", "--sidebar-accent",
+    "--sidebar-accent-foreground", "--sidebar-border",
+  ];
+
+  it("has one light and one dark block, scoped to the flag mark", () => {
+    expect(CP.layer.match(SHELL_BLOCK_RE)?.length).toBe(2);
+  });
+
+  it("sets the palette and remaps the shared surfaces, and never an accent token", () => {
+    for (const head of SHELL_HEADS) {
+      const b = block(CP.layer, head);
+      expect(Object.keys(b).sort()).toEqual([...PALETTE, ...REMAP].sort());
+      // The remap reads the palette, so no second colour is spelled twice.
+      for (const t of ["--background", "--card", "--border", "--foreground", "--sidebar-background"]) {
+        expect(b[t]).toMatch(/^var\(--rf-/);
+      }
+      for (const t of ["--primary", "--ring", "--primary-foreground", "--sidebar-primary"]) expect(b[t]).toBeUndefined();
+    }
+  });
+
+  it("is never pure white as the canvas, and the text passes AA on the canvas, the card and the sidebar", () => {
+    for (const head of SHELL_HEADS) {
+      const b = block(CP.layer, head);
+      expect(b["--rf-canvas"].toLowerCase()).not.toBe("#ffffff");
+      for (const bg of [b["--rf-canvas"], b["--rf-card"], b["--rf-sidebar"]]) {
+        expect(contrast(b["--rf-ink"], bg)!).toBeGreaterThanOrEqual(7);
+        expect(contrast(b["--rf-ink-2"], bg)!).toBeGreaterThanOrEqual(7);
+        expect(contrast(b["--rf-ink-3"], bg)!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+      }
+    }
+  });
+
+  it("fills the active sidebar row with the accent, so a member's accent still wins", () => {
+    const rule = CP.rest.match(/aside\[data-design-refresh\] \.glass\\:bg-sidebar-accent \{([^}]*)\}/);
+    expect(rule?.[1]).toMatch(/background-color:\s*var\(--primary-fill, var\(--primary\)\)/);
+    expect(rule?.[1]).toMatch(/color:\s*var\(--primary-foreground\)/);
+  });
+});
+
+describe("the mode tile previews (THEME-1c, task 5164)", () => {
+  const TOKENS = ["--background", "--border", "--card", "--foreground", "--muted-foreground"];
+  // Each preview value is the value that the real mode block resolves to.
+  const SHELL_OF = { light: SHELL_HEADS[0], dark: SHELL_HEADS[1] };
+
+  it("has one light and one dark block, in the layer, scoped to the flag mark", () => {
+    expect(CP.layer.match(PREVIEW_BLOCK_RE)?.length).toBe(2);
+  });
+
+  it("sets only surface tokens, and never an accent token", () => {
+    for (const mode of ["light", "dark"] as const) {
+      expect(Object.keys(block(CP.layer, PREVIEW_HEADS[mode])).sort()).toEqual(TOKENS);
+    }
+  });
+
+  it("paints the same canvas, card, line and inks as the real mode block", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const p = block(CP.layer, PREVIEW_HEADS[mode]);
+      const s = block(CP.layer, SHELL_OF[mode]);
+      expect(p["--background"].toLowerCase()).toBe(s["--rf-canvas"].toLowerCase());
+      expect(p["--card"].toLowerCase()).toBe(s["--rf-card"].toLowerCase());
+      expect(p["--border"].toLowerCase()).toBe(s["--rf-card-line"].toLowerCase());
+      expect(p["--foreground"].toLowerCase()).toBe(s["--rf-ink-2"].toLowerCase());
+      expect(p["--muted-foreground"].toLowerCase()).toBe(s["--rf-ink-3"].toLowerCase());
+    }
+  });
+
+  it("keeps the inks readable on the canvas and the card", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const p = block(CP.layer, PREVIEW_HEADS[mode]);
+      for (const bg of [p["--background"], p["--card"]]) {
+        expect(contrast(p["--foreground"], bg)!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+        expect(contrast(p["--muted-foreground"], bg)!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+      }
+    }
   });
 });
 
@@ -151,7 +290,7 @@ describe("the logo slot", () => {
   it("draws the mark only through ProductMark", () => {
     const hits = sourceFiles(CP_SRC)
       .filter((path) => !/\.test\.tsx?$/.test(path) && !path.endsWith("ProductMark.tsx"))
-      .filter((path) => /from "@\/components\/MetoriteMark"|from "\.\/MetoriteMark"/.test(read(path)));
+      .filter((path) => /from "(@\/components|\.)\/(MetoriteMark|ArohMark)"/.test(read(path)));
     expect(hits).toEqual([]);
   });
 });
@@ -199,6 +338,8 @@ describe("4. each brand accent passes AA", () => {
         expect(ratio(accent, look[bg]), `${accent} on ${bg}`).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
       }
       expect(ratio(brand["--primary-foreground"], accent)).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+      // UI-INK: the brand's own pair already reads, so its fill is the accent.
+      expect(brand["--primary-fill"]).toBe("var(--primary)");
       expect(brand["--sidebar-primary"]).toBe(accent);
       expect(brand["--ring"]).toBe(accent);
       expect(brand["--sidebar-primary-foreground"]).toBe(brand["--primary-foreground"]);

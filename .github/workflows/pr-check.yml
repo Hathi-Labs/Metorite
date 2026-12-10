@@ -204,7 +204,11 @@ jobs:
       contents: read
       pull-requests: read
     steps:
+      # Depth 2 holds the first parent of the merge ref. The process-fence
+      # ratchet (D260) runs the failed fences on it.
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
 
       # CIV-23 (D201). The box runners share one home, and a job's `uv cache
       # prune` deleted an archive that another job was installing ("Failed to
@@ -312,6 +316,15 @@ jobs:
       # goes on. Label the PR `harden` for the hardening pass, and they block.
       # The shards skip them (`pytest-ignore`).
       #
+      # The ratchet (D260, owner, 2026-12-08, task 5619 option A). A process
+      # fence that PASSES on the PR base and fails on the PR BLOCKS, with no
+      # label. PR 3885 and PR 3953 merged past a warning and turned main red.
+      # An OLD failure (it fails on the base too) stays a warning. The base is
+      # the first parent of the merge ref, as in `changes` and `gate`: it is
+      # main as GitHub merged it. scripts/process_fence_ratchet.py runs the
+      # failed files there. It fails OPEN: no merge ref, or a base run with no
+      # verdict, gives a warning and no block.
+      #
       # The SAFETY fences are not here. They stay in the shards, blocking, as
       # before: without a database half of them skip, so a second copy here
       # would cost about 4 minutes and prove less.
@@ -319,11 +332,14 @@ jobs:
       #
       # The label is read LIVE, not from the event: a rerun replays the event
       # of the first run, so a label added later would not count.
-      - name: Process fences (advisory in build, blocking with the `harden` label)
+      - name: Process fences (a NEW failure blocks, an OLD one warns, all block with the `harden` label)
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
-        run: bash scripts/ci_advisory.sh "process fence" -- uv run python scripts/fences.py run process
+        run: |
+          base=""
+          git rev-parse -q --verify HEAD^2 >/dev/null 2>&1 && base="$(git rev-parse HEAD^1)"
+          bash scripts/ci_advisory.sh --ratchet "$base" "process fence" -- uv run python scripts/fences.py run process
 
       # Non-blocking report: the FULL ruff check (all configured rules incl. the
       # ~1.3k-finding style backlog + C901 complexity hotspots). This is the
@@ -452,6 +468,22 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # Task 5796 (LNK-R8P). A real Redis 7 for the link suites. Without
+      # LINK_R8_REDIS_URL, TestTheClaimOnARealRedis of test_connector_link_r8.py
+      # skips, and the link and transport suites run on a fake. Each test
+      # makes its own two orgs (uuid4), and it deletes only their `lnk` keys,
+      # so the four xdist workers of a shard share this one server safely.
+      # deploy.yml's `r8-suite` starts the same service.
+      # Fence: test_deploy_pipeline.py.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       # CIV-23 (D201). The ports in these two DSNs are PLACEHOLDERS that match
       # deploy.yml's `r8-suite` (fixed ports, the fence compares them). The
@@ -485,9 +517,11 @@ jobs:
         env:
           CC_PORT: ${{ job.services.platform-postgres.ports['5432'] }}
           TENANT_PORT: ${{ job.services.tenant-postgres.ports['5432'] }}
+          REDIS_PORT: ${{ job.services.redis.ports['6379'] }}
         run: |
           echo "CUSTOMER_CONSOLE_DATABASE_URL=postgresql+psycopg://cc:cc@127.0.0.1:${CC_PORT}/cc_platform" >> "$GITHUB_ENV"
           echo "TENANT_LADDER_DATABASE_URL=postgresql+psycopg://acb:acb@127.0.0.1:${TENANT_PORT}/acb_tenant" >> "$GITHUB_ENV"
+          echo "LINK_R8_REDIS_URL=redis://127.0.0.1:${REDIS_PORT}/0" >> "$GITHUB_ENV"
 
       # CIV-23 (D201). The box runners share one home, and a job's `uv cache
       # prune` deleted an archive that another job was installing ("Failed to
@@ -570,7 +604,7 @@ jobs:
           FILES: ${{ needs.changes.outputs.files }}
           CHANGES: ${{ needs.changes.result }}
         run: |
-          python3 scripts/ci_unit_guard.py select --full "$FULL" --files "$FILES"             --changes-result "$CHANGES" \
+          python3 scripts/ci_unit_guard.py select --full "$FULL" --files "$FILES"             --changes-result "$CHANGES" --group "${{ matrix.shard }}" \
             "--ignored=$(python3 scripts/fences.py pytest-ignore)" | tee -a "$GITHUB_OUTPUT"
 
       # An `empty` selection skips this step, because pytest with no paths
@@ -587,14 +621,25 @@ jobs:
           SHARD_TARGETS: ${{ steps.pick.outputs.paths }}
         run: |
           set -f
-          [ "$SHARD_MODE" = "selection" ] || SHARD_TARGETS="tests/unit/"
+          SPLIT="--splits ${{ steps.pick.outputs.splits }} --group ${{ matrix.shard }} --splitting-algorithm duration_based_chunks"
+          # CIV-4e-4 (task 4500). The pick step gives a FULL run this shard's own
+          # files, cut by measured time. The shard collects only those (0.5 min, not
+          # 3.3), and pytest-split stays out. Empty paths keep the old split of the
+          # whole tree: the pick step gives every shard a list, or none of them.
+          PRESPLIT=false
+          if [ "$SHARD_MODE" = "full" ] && [ -n "$SHARD_TARGETS" ]; then
+            PRESPLIT=true
+          elif [ "$SHARD_MODE" != "selection" ]; then
+            SHARD_TARGETS="tests/unit/"
+          fi
           rc=0
           # CIV-33a (task 3071). pytest 9.1 lists tests/unit again for EACH file path,
           # so 341 paths cost 272 s of 310 s. A selection of tests/unit files passes
           # tests/unit ONCE, and scripts/pytest_only_selected.py drops the others.
-          # A full run, and a selection with a path outside tests/unit, are unchanged.
+          # A full run with no file split, and a selection with a path outside
+          # tests/unit, are unchanged.
           PLUGIN=""
-          if [ "$SHARD_MODE" = "selection" ] && ! echo $SHARD_TARGETS | tr ' ' '\012' | grep -qv '^tests/unit/'; then
+          if $PRESPLIT || { [ "$SHARD_MODE" = "selection" ] && ! echo $SHARD_TARGETS | tr ' ' '\012' | grep -qv '^tests/unit/'; }; then
             SELECTED="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/selected.txt"
             echo $SHARD_TARGETS > "$SELECTED"
             export SHARD_SELECTED_FILES="$SELECTED"
@@ -602,18 +647,47 @@ jobs:
             PLUGIN="-p pytest_only_selected"
             SHARD_TARGETS="tests/unit/"
           fi
+          $PRESPLIT && SPLIT=""
           # CIV-8k (task 2191). Shard 1 hung for 25 to 39 minutes in 6 red runs, always
           # right after tests/unit/test_adaptive_tier.py::test_a_long_thread_drafts_on_powerful
           # [...-False-tier-fast], and the log shows no cause. `faulthandler_timeout`
           # prints the stack of every thread when one test runs over 900 s. It kills
           # nothing, and no test takes more than 260 s.
-          uv run python -m pytest $SHARD_TARGETS $PLUGIN -v -rs --reruns 1 \
+          # CIV-4e-2 (task 4499). `-n 4 --dist loadfile`: the runner has 4 vCPU, so
+          # 4 pytest-xdist workers run the shard's group, one FILE at a time each.
+          # A selection, or a FULL run with no file split, lets pytest-split pick the group
+          # in each worker, and the result is the same. A FULL run with a file split
+          # (CIV-4e-4) gives each shard its own files, and no worker splits.
+          # tests/conftest.py gives each worker its own R8 databases on the two
+          # services (`acb_tenant_gw0`, `cc_platform_gw0`, ...). No `-x`, as above.
+          # scripts/ci_pc/run_suite.sh swaps this literal for `-n 0` on the PC.
+          # Fences: test_xdist_worker_databases.py, test_ci_unit_guard.py, test_ci_pc.py.
+          # A memory and load line each 30 s. Shard 2 of run 46475024647 stopped all
+          # four workers within 10 s, and wrote no stack dump in 50 min. Run
+          # 46505998117 showed why: shard 2 ran out of memory. `shmem` is the tmpfs
+          # of the two Postgres services. `top` is the RSS of the 4 largest processes.
+          # It changes no test.
+          ( while sleep 30; do
+              echo "SHARD-MONITOR $(date -u +%H:%M:%S) load=$(cut -d' ' -f1 /proc/loadavg)" \
+                "$(awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} /^SwapTotal/{st=$2} /^SwapFree/{sf=$2} /^Shmem:/{sh=$2}
+                  END{printf "mem_avail=%dMB/%dMB swap_used=%dMB shmem=%dMB", a/1024, t/1024, (st-sf)/1024, sh/1024}' /proc/meminfo)" \
+                "top=$(ps -eo rss,comm --sort=-rss | awk 'NR>1 && NR<6 {printf "%s:%dMB,", $2, $1/1024}')"
+            done ) &
+          MONITOR=$!
+          # CIV-4e-2. PYTHONHASHSEED=0: each xdist worker must collect the same test
+          # ids, so a set or dict of strings must have one order in each worker. It
+          # sits on the command, not in `env:`, which holds SHARD_ names only. The PC
+          # lane renders this line too. Fence: test_collection_ids_are_stable.py.
+          PYTHONHASHSEED=0 uv run python -m pytest $SHARD_TARGETS $PLUGIN -v -rs --reruns 1 \
+            -n 4 --dist loadfile \
             $(python3 scripts/fences.py pytest-ignore) \
-            --splits ${{ steps.pick.outputs.splits }} --group ${{ matrix.shard }} \
-            --splitting-algorithm duration_based_chunks \
+            $SPLIT \
             -o faulthandler_timeout=900 \
             --basetemp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pytest" \
             -o junit_family=xunit1 --junitxml=junit/shard-${{ matrix.shard }}.xml || rc=$?
+          # The children first, so no `sleep` of the loop is left behind.
+          pkill -P "$MONITOR" 2>/dev/null || true
+          kill "$MONITOR" 2>/dev/null || true
           if [ "$rc" -eq 5 ] && [ "$SHARD_MODE" = "selection" ]; then
             echo "this shard drew no test from the selection"
             rc=0
@@ -625,6 +699,13 @@ jobs:
       - name: Write an empty report when no test ran
         if: ${{ !cancelled() && steps.pick.outputs.mode != 'full' }}
         run: python3 scripts/ci_unit_guard.py empty-report --out junit/shard-${{ matrix.shard }}.xml
+
+      # Task 5438. GitHub can lose the tail of the step log above, and the
+      # failure summary of pytest goes with it. An annotation stays, so a red
+      # shard names its failed tests even then.
+      - name: Name the failed tests
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci_unit_guard.py failures --junit junit/shard-${{ matrix.shard }}.xml
 
       - name: Keep this shard's report
         if: always()
@@ -1015,6 +1096,53 @@ jobs:
           fi
           echo "::error::This PR changes workbench/control_plane/src, and no line of its body starts with 'Visual review:'. Name the four captures (light, compact, a changed accent, 390 px), or write 'Visual review: no UI change'. Then edit the PR body and rerun the failed jobs of this run: gh run rerun <run id> --failed (or the button Re-run failed jobs). Rule: workbench/control_plane/DESIGN_SYSTEM.md section 11."
           exit 1
+
+      # The UX gate (task 5593, STU-UX-2, owner 2026-12-08). A PR that changes
+      # workbench/control_plane/src names its UX review in its body: a line
+      # that starts "UX review:". A reviewer who did not build the change
+      # scores the captures against workbench/control_plane/UX_RUBRIC.md.
+      # Two-speed (engineering_practice.md section 7a): with no line, the step
+      # WARNS in build and BLOCKS when the PR carries the `harden` label. So it
+      # turns no open PR red in build. The label and the body are read LIVE,
+      # as in the Visual review step. The event decides when the API fails.
+      # Fence: tests/unit/test_fence_lists.py.
+      - name: UX review line (a frontend PR, advisory in build, blocking with the `harden` label)
+        if: "!cancelled()"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          if [ ! -f "${GITHUB_EVENT_PATH:-}" ]; then echo "no pull request event, so no body to check"; exit 0; fi
+          ev() { python3 -c 'import json, os, sys; p = json.load(open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8")).get("pull_request") or {}; k = sys.argv[1]; print(str(p.get("number") or "") if k == "number" else "\n".join((l or {}).get("name", "") for l in p.get("labels") or []) if k == "labels" else (p.get("body") or ""))' "$1"; }
+          pj() { python3 -c 'import json, sys; p = json.load(sys.stdin); k = sys.argv[1]; print("\n".join((l or {}).get("name", "") for l in p.get("labels") or []) if k == "labels" else (p.get("body") or ""))' "$1"; }
+          frontend=true
+          # The same diff as the Visual review step: HEAD^1..HEAD on the merge ref.
+          if parent="$(git rev-parse -q --verify HEAD^2 >/dev/null 2>&1 && git rev-parse -q --verify HEAD^1 2>/dev/null)" \
+            && { git cat-file -e "$parent^{commit}" 2>/dev/null || git fetch -q --no-tags --depth=1 origin "$parent" 2>/dev/null; } \
+            && files="$(git diff --name-only HEAD^1 HEAD 2>/dev/null)"; then
+            grep -q '^workbench/control_plane/src/' <<< "$files" || frontend=false
+          fi
+          $frontend || { echo "no change under workbench/control_plane/src"; exit 0; }
+          pr="$(ev number)"
+          if [ -n "${GH_TOKEN:-}" ] && [ -n "$pr" ] && live="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr}" 2>/dev/null)" \
+            && body="$(pj body <<< "$live" 2>/dev/null)" && labels="$(pj labels <<< "$live" 2>/dev/null)"; then
+            echo "read the live body and labels of PR ${pr}"
+          else
+            body="$(ev body)"
+            labels="$(ev labels)"
+            echo "the live body is not available, so the body and labels of the event are checked"
+          fi
+          if grep -qE '^UX review:[[:space:]]*[^[:space:]<]' <<< "$body"; then
+            echo "the body names its UX review"
+            exit 0
+          fi
+          msg="This PR changes workbench/control_plane/src, and no line of its body starts with 'UX review:'. Score the captures against workbench/control_plane/UX_RUBRIC.md (a reviewer who did not build the change), and write the P0 to P3 count, or 'UX review: no UI change'. Then edit the PR body and rerun the failed jobs: gh run rerun <run id> --failed."
+          if grep -qx harden <<< "$labels"; then
+            echo "::error::${msg} The PR carries the harden label, so this blocks."
+            exit 1
+          fi
+          echo "::warning::${msg} It is advisory while the feature is in build. It blocks with the harden label."
+          exit 0
 
   # The operator console had tests but NO CI running them — a fence that never
   # runs is advisory by accident (R7). Same shape as the workbench job; its

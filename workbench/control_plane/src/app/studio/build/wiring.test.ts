@@ -52,3 +52,15 @@ describe("G5 wiring", () => {
     expect(page).toMatch(/liveBlock=\{change\.liveBlock\}/);
   });
 });
+
+// STU-LAND (task 5554). The build mode of the dock (STU-CF-R2) is part of the one IDE. With
+// `NEXT_PUBLIC_STUDIO_ONE_IDE` off, the page passes null, and the dock stays the regular chat.
+// Mutation: drop `ONE_IDE &&` from the call -> red.
+describe("the build mode of the dock", () => {
+  it("waits for the one IDE flag", () => {
+    const calls = page.match(/useAssistantBuild\([^;]*\);/g) ?? [];
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatch(/^useAssistantBuild\(ONE_IDE && !watch\.off \? \{/);
+    expect(calls[0]).toMatch(/ : null\);$/);
+  });
+});

@@ -50,6 +50,12 @@ import {
   skillOfferOn,
   integrationsCatalogAllowed,
   integrationsCatalogOn,
+  appHomeAllowed,
+  appHomeOn,
+  studioCodeFirstAllowed,
+  studioCodeFirstOn,
+  openOnOf,
+  saveOpenOn,
 } from "./shellPrefs";
 
 const SRC = fileURLToPath(new URL("../..", import.meta.url));
@@ -271,13 +277,17 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
       chat_topics?: boolean;
       agent_lenses?: boolean;
       integrations_catalog?: boolean;
+      app_home?: boolean;
+      studio_code_first?: boolean;
     },
   ) =>
     vi.fn(async (_url: string, init?: RequestInit) => {
       const method = (init?.method ?? "GET").toUpperCase();
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       fetches.push({ method, body });
-      const merged = method === "GET" ? layout : { ...layout, ...body, ...(body?.tour_seen_at ? { tour_seen_at: SEEN } : {}) };
+      // The gateway merges "Open on" one app at a time (AH-1), as it does here.
+      const openOn = body?.openOn ? { openOn: { ...(layout.openOn ?? {}), ...body.openOn } } : {};
+      const merged = method === "GET" ? layout : { ...layout, ...body, ...openOn, ...(body?.tour_seen_at ? { tour_seen_at: SEEN } : {}) };
       return new Response(JSON.stringify(merged), { status: 200 });
     });
 
@@ -449,6 +459,69 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     clearAll();
     expect(integrationsCatalogAllowed()).toBe(false);
     expect(asLayout({ ...NEVER, integrations_catalog: true })).not.toHaveProperty("integrations_catalog");
+  });
+
+  it("the read sets the App Home switch, a new member resets it, and a failed read is off (AH-1)", async () => {
+    expect(appHomeOn({ ...NEVER, app_home: true })).toBe(true);
+    expect(appHomeOn({ ...NEVER, app_home: "true" })).toBe(false);
+    expect(appHomeOn({ ...NEVER, integrations_catalog: true })).toBe(false);
+    expect(appHomeOn(null)).toBe(false);
+    vi.stubGlobal("fetch", server({ ...NEVER, app_home: true }));
+    await readShellPrefs();
+    expect(appHomeAllowed()).toBe(true);
+    clearAll();
+    expect(appHomeAllowed()).toBe(false);
+    expect(asLayout({ ...NEVER, app_home: true })).not.toHaveProperty("app_home");
+    // On, then a read that fails: the flag reads off, so no Home opens on a guess.
+    await readShellPrefs();
+    expect(appHomeAllowed()).toBe(true);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
+    await expect(readShellPrefs()).rejects.toThrow();
+    expect(appHomeAllowed()).toBe(false);
+  });
+
+  it("the read sets Studio code first, a new member resets it, and a failed read is off (STU-LAND)", async () => {
+    expect(studioCodeFirstOn({ ...NEVER, studio_code_first: true })).toBe(true);
+    expect(studioCodeFirstOn({ ...NEVER, studio_code_first: "true" })).toBe(false);
+    expect(studioCodeFirstOn({ ...NEVER, app_home: true })).toBe(false);
+    expect(studioCodeFirstOn(null)).toBe(false);
+    vi.stubGlobal("fetch", server({ ...NEVER, studio_code_first: true }));
+    await readShellPrefs();
+    expect(studioCodeFirstAllowed()).toBe(true);
+    clearAll();
+    expect(studioCodeFirstAllowed()).toBe(false);
+    expect(asLayout({ ...NEVER, studio_code_first: true })).not.toHaveProperty("studio_code_first");
+    // On, then a read that fails: the flag reads off, so no code-first shape turns on by a guess.
+    await readShellPrefs();
+    expect(studioCodeFirstAllowed()).toBe(true);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
+    await expect(readShellPrefs()).rejects.toThrow();
+    expect(studioCodeFirstAllowed()).toBe(false);
+  });
+
+  it("Open on: Home is the default, and the save sends the one app's choice alone (AH-1, §4.6.5)", async () => {
+    expect(openOnOf(undefined, "/projects")).toBe("home");
+    expect(openOnOf(NEVER, "/projects")).toBe("home");
+    expect(openOnOf({ openOn: { "/crm": "last" } }, "/projects")).toBe("home");
+    expect(openOnOf({ openOn: { "/projects": "last" } }, "/projects")).toBe("last");
+    put(SHELL_PREFS_PATH, { ...NEVER, pins: ["/tasks"], openOn: { "/crm": "last" } });
+    vi.stubGlobal("fetch", server({ ...NEVER, pins: ["/tasks"], openOn: { "/crm": "last" } }));
+    const saved = await saveOpenOn("/projects", "last");
+    // The body names this app only. A choice that another tab saved for
+    // another app stays, because the server merges the entry.
+    expect(fetches).toEqual([{ method: "PUT", body: { openOn: { "/projects": "last" } } }]);
+    expect(saved?.openOn).toEqual({ "/crm": "last", "/projects": "last" });
+    expect(peek<StoredShell>(SHELL_PREFS_PATH)?.data?.pins).toEqual(["/tasks"]);
+    // A layout save never names it, so an older bundle and this one keep it alike.
+    expect(bodyFor({ ...NEVER, openOn: { "/projects": "last" } })).not.toHaveProperty("openOn");
+  });
+
+  it("Open on: a refused save puts back what the server confirmed, and throws", async () => {
+    vi.stubGlobal("fetch", server({ ...NEVER, openOn: null }));
+    await readShellPrefs();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 422 })));
+    await expect(saveOpenOn("/projects", "last")).rejects.toThrow();
+    expect(peek<StoredShell>(SHELL_PREFS_PATH)?.data?.openOn ?? null).toBeNull();
   });
 
   it("the read passes the switch to the guide, and a new member resets it", async () => {

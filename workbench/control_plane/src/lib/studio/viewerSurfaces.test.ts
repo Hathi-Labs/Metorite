@@ -82,9 +82,34 @@ function packagePaths(): Map<string, string[]> {
  * or 404, so the end-date bar draws nothing for a viewer. `connections` (WS-STU I8a) reads the
  * connections of the owner's draft. A viewer gets 404, so the IDE draws no Connect line for a viewer.
  * `install/consent` and `install` (J6b-2) need `_require_owned` and `studio:publish`. `InstallConsent`
- * draws only under `controls.owner`, so a viewer sees no consent screen.
+ * draws only under `controls.owner`, so a viewer sees no consent screen. `files` (G8c) holds the draft
+ * files. Only the owner reads them (G8a): each other caller gets the one 404, and the Files branch is
+ * part of the IDE, which a viewer never opens. `files/check` (G16c-1) keeps the compile result of a
+ * draft screen. The PUT and the GET read the draft through `_checked_draft` of
+ * `routes/studio/packages.py`: the owner only, and each other caller gets the one 404 of
+ * `get_draft_files`. The screen preview sends it only for a files read with `writable: true`, which a
+ * viewer never gets, because a viewer reads no file (G16c-2). `layout-report` (LOOK-4c-1) keeps the
+ * layout report of the draft: the owner only. The preview page sends it only with the draft hash
+ * that `getPackage` keeps for an owner answer (LOOK-4c-2).
  */
-const OWNER_ROUTES = /^\/(draft\?|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|connections|install\/consent\?|install$)/;
+// `revisions` (G17, ONE-1c): the history of a draft is owner-only.
+const OWNER_ROUTES = /^\/(draft\?|files$|files\/check$|layout-report$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|revisions|connections|install\/consent\?|install$)/;
+
+/**
+ * The routes that a viewer reaches on purpose. `views` (AF-10a) answers each member who reaches the
+ * app. A viewer reads their own private views and every shared view, with each hidden part dropped,
+ * and the server refuses a viewer a share (403 `read_only`). The strip (STU-AF-10b-2) shows Share
+ * only to the owner of the package.
+ * The file of a record (D13b, `routes/studio/files.py`) answers a viewer too, but only at the live
+ * version, and only a file whose row holds that version (D13c round 2). The recordPdf block (D13d)
+ * gives a viewer its "Open PDF" link to that route.
+ * The run_as consent (STU-B6c-2) answers the member that another person named, and that member is
+ * often a viewer of the app. `install/run-as/consent` carries no owner gate on purpose (STU-B6c-3).
+ * `screen` (L1b D4) answers only the screen files of the APPROVED installed version that the caller
+ * sees, behind `STUDIO_CODE_SCREENS_ORGS`. `screenFiles.ts` reads it only for a viewer answer, and
+ * reads the owner route `files` for the owner.
+ */
+const VIEWER_ROUTES = /^\/(install\/run-as\/consent$|views(\?object=|\/\$\{[^}]+\}$|$)|objects\/\$\{[^}]+\}\/records\/\$\{[^}]+\}\/files\/\$\{[^}]+\}$|screen$)/;
 
 describe("each workbench caller of a package path", () => {
   it("each reader of the route reads packageAccess", () => {
@@ -100,14 +125,23 @@ describe("each workbench caller of a package path", () => {
   });
   it("each other package path is an owner route", () => {
     for (const [file, tails] of packagePaths()) {
-      for (const tail of tails.filter((t) => t !== "")) expect(tail, file).toMatch(OWNER_ROUTES);
+      for (const tail of tails.filter((t) => t !== "" && !VIEWER_ROUTES.test(t))) expect(tail, file).toMatch(OWNER_ROUTES);
     }
+  });
+  it("only the views door, the file link of the recordPdf block, the run_as consent and the screen read send a route that a viewer reaches", () => {
+    const users = [...packagePaths()].filter(([, tails]) => tails.some((t) => VIEWER_ROUTES.test(t))).map(([f]) => f);
+    expect(users.sort()).toEqual(["lib/studio/installConsent.ts", "lib/studio/recordPdfModel.ts", "lib/studio/savedViewsDoor.ts", "lib/studio/screenFiles.ts"]);
   });
   it("only the app page mounts the app delete, behind the owner guard", () => {
     const users = sources(SRC).filter((f) => readFileSync(f, "utf8").includes("<DeletePackageButton"))
       .map((f) => relative(SRC, f).replace(/\\/g, "/"));
     // STU-AF1: the app frame (behind NEXT_PUBLIC_STUDIO_APP_FRAME) mounts it too, behind the same owner guard.
     expect(users.sort()).toEqual(["app/studio/package-preview/AppFrame.tsx", "app/studio/package-preview/page.tsx"]);
+    // Task 5280: the library card (the member's own list) and the IDE (the owner's draft) share the hook.
+    const hooked = sources(SRC).filter((f) => readFileSync(f, "utf8").includes("usePackageDelete("))
+      .map((f) => relative(SRC, f).replace(/\\/g, "/"));
+    expect(hooked.sort()).toEqual(["app/studio/build/page.tsx", "app/studio/components/AppsGallery.tsx",
+      "components/studio/DeletePackageButton.tsx", "components/studio/usePackageDelete.tsx"]);
     const frame = readFileSync(join(SRC, "app/studio/package-preview/AppFrame.tsx"), "utf8");
     expect(frame.slice(frame.indexOf("controls.owner ? ("), frame.indexOf("<DeletePackageButton"))).not.toContain(": ");
   });

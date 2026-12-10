@@ -28,6 +28,7 @@ from skill_projects.forms import (
 from skill_projects.guarded import (
     add_report_recipient,
     answer_decision,
+    approve_agent_work,
     archive_project,
     archive_task,
     ask_person,
@@ -69,6 +70,7 @@ from skill_projects.guarded import (
 from skill_projects.inbox import (
     calendar,
     capture_intake,
+    check_known_bug,
     create_area,
     intake_queue,
     list_project_updates,
@@ -85,12 +87,15 @@ from skill_projects.inbox import (
     project_views,
     save_view,
     triage_intake,
+    triage_verdict,
     watchers,
 )
 from skill_projects.nav import open_in_app, show_view
 from skill_projects.question_answers import answer_agent_question
 from skill_projects.reads import (
     agent_questions,
+    agent_recent_runs,
+    agents_list,
     analytics_finished,
     analytics_load,
     analytics_outlook,
@@ -119,6 +124,11 @@ from skill_projects.reads import (
     team_capacity,
     vocabulary,
     waiting_agent_requests,
+)
+from skill_projects.stand_ins import (
+    add_answer_stand_in,
+    answer_stand_ins,
+    remove_answer_stand_in,
 )
 from skill_projects.views import (
     export_tasks,
@@ -180,6 +190,8 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "find_tasks",
     # WS-SF SF-2: the tasks most like a report
     "find_similar_tasks",
+    # WS-SF SF-5b: the stored triage verdicts of the intake queue
+    "triage_verdict",
     "list_tasks",
     "my_work",
     "people_for",
@@ -195,6 +207,11 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "needs_attention",
     # Class A — WS-55 EA-18d, the agent questions that wait on the member (spec §12.8)
     "agent_questions",
+    # Class A — SW-121c, who answers for the member (agent_coordination.md §5.13.8)
+    "answer_stand_ins",
+    # Class A — WS-AGA AGA-11, the member view of agents (agents_view.md §6)
+    "agents_list",
+    "agent_recent_runs",
     # Class A — the two reads S2b needed
     "my_task",
     "recurrence",
@@ -259,6 +276,9 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "watch",
     # Class B — WS-55 EA-18d, the member answers one agent question (spec §12.8)
     "answer_agent_question",
+    # Class B — SW-121c, the member names or ends a stand-in, one card each
+    "add_answer_stand_in",
+    "remove_answer_stand_in",
     # Class B — the rest: vocabulary, a comment of one's own, the repeat
     # rule, the private capture and the overlay (S2b)
     "create_field",
@@ -300,6 +320,8 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "mark_notifications_read",
     "save_view",
     "triage_intake",
+    # Class B — WS-SF SF-5b: the verdict card of one intake item
+    "check_known_bug",
     # Class B — WS-66 RM-3 (D114), the member's reminders. One card each
     # until CF-6 gives them an act-at-once door with Undo.
     "set_reminder",
@@ -359,4 +381,6 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "create_project_from_template",
     # Class C — SW-43c: the member takes back or changes an answer to an agent
     "change_agent_answer",
+    # Class C — SW-18c: a person approves agent work, or sends it back
+    "approve_agent_work",
 ]

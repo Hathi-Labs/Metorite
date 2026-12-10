@@ -17,6 +17,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
+import { recountAfterListRead, type ChipCount } from "@/lib/savedViews/counts";
 import * as api from "../lib/api";
 import { CrmError } from "../lib/api";
 import { pickable } from "../lib/fields";
@@ -30,6 +31,7 @@ import {
   type ModuleFieldDef,
 } from "../lib/modules";
 import { useOwners } from "../lib/useCrmMode";
+import { VIEW_COUNT_PREFIX } from "../lib/viewCountPrefix";
 import { applySort, type CrmView } from "../lib/urlState";
 import type { ViewActions } from "../lib/useViewActions";
 import CrmViewBar from "./CrmViewBar";
@@ -91,6 +93,9 @@ function useModuleList(module: string, view: CrmView, reloadToken: number) {
       .catch((err) => {
         if (asked !== latest.current) return;
         setState({ ...START, loading: false, error: message(err) });
+      })
+      .finally(() => {
+        if (asked === latest.current) recountAfterListRead(VIEW_COUNT_PREFIX);
       });
     // `key` holds every input of the request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -116,6 +121,9 @@ function useModuleList(module: string, view: CrmView, reloadToken: number) {
     } catch (err) {
       if (asked !== latest.current) return;
       setState((s) => ({ ...s, loadingMore: false, error: message(err) }));
+    } finally {
+      // CRM-UI-3: Load more shows the total of its own read, so the chips follow it.
+      if (asked === latest.current) recountAfterListRead(VIEW_COUNT_PREFIX);
     }
   }
 
@@ -135,6 +143,7 @@ export default function ModuleList({
   isAdmin,
   me = null,
   onColumnsPicked,
+  counts,
 }: {
   /** The module's API name (`Products`). */
   module: string;
@@ -159,6 +168,8 @@ export default function ModuleList({
   me?: string | null;
   /** The member picked columns. The page tells the view bar. */
   onColumnsPicked: (keys: string[]) => void;
+  /** The count of each view chip (CRM-UI-3). The page reads them. */
+  counts?: ReadonlyMap<string | null, ChipCount>;
 }) {
   const list = useModuleList(module, view, reloadToken);
   const owners = useOwners(true);
@@ -174,6 +185,7 @@ export default function ModuleList({
         actions={actions}
         isAdmin={isAdmin}
         me={me}
+        counts={counts}
         onColumns={canChoose ? () => setChoosing(true) : null}
       />
       <FilterBar

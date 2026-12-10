@@ -72,6 +72,8 @@ METORITE_BEFORE = {
     "console_name": "Metorite Operator Console",
     "mail_from_name": "Metorite",
     "app_host": "app.metorite.com",
+    "mcp_host": "mcp.metorite.com",
+    "forms_host": "forms.metorite.com",
 }
 
 

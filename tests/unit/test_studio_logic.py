@@ -9,7 +9,8 @@ statement. The real ``apply.py`` runs on it.
 
 This file proves:
 
-- the registry ships empty, and the contract types are frozen;
+- the registry ships ``ops_post_stock`` only (OPM-1c), and the contract types
+  are frozen;
 - each refusal of the proposal comes before ``apply_writes``: a non-list, a
   malformed item, an undeclared (object, op), 51 writes, an object that the
   package lacks;
@@ -20,6 +21,10 @@ This file proves:
 - a good batch is ONE ``apply_writes`` call and one audit row for each write,
   and a preview rolls the batch back and says ``simulated``;
 - the grammar ``logic:<name>`` and the forms that did not change;
+- a ``ModuleResult`` (OPM-1e-1): its writes apply as a list does, and a reply
+  key outside ``reply_keys``, or a value that is not a bool or a short str, is
+  ``logic_bad_output`` before a write. A module cannot declare a key of the
+  door's answer;
 - the door switch: a dark org gets ``source_not_open``, a call that is not
   direct gets ``approval_required``, a viewer gets ``read_only``;
 - the catalog row shows only for an org on the flag.
@@ -32,6 +37,10 @@ This file proves:
 * M3. ``apply.run_module``: let a module error out as it is. The raising test goes red.
 * M4. ``invoke.refusal_for``: drop the ``logic`` switch. ``test_a_dark_org_gets_source_not_open`` goes red.
 * M5. ``invoke.refusal_for``: let a delegated call pass. ``test_a_call_that_is_not_direct_...`` goes red.
+* M6 (OPM-1e-3, run 2026-12-04). ``apply.run_module``: raise ``bad_input`` with no
+  fields. ``test_an_input_problem_names_its_input_and_its_line_at_the_door`` goes red.
+* M7 (OPM-1e-3, run 2026-12-04). ``apply.input_problems``: let the text of a plain
+  ``ValueError`` through. ``test_with_no_named_input_the_fixed_sentence_stays`` goes red.
 """
 
 from __future__ import annotations
@@ -52,7 +61,7 @@ from acb_common.studio_rules import MAX_WRITES_PER_BATCH
 from gateway.routes.studio import actions, flags, invoke
 from gateway.studio import logic
 from gateway.studio.logic import apply as logic_apply
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ANA = "ana@b4a.test"
 SECRET = "SECRET-TEXT-OF-THE-ERROR"
@@ -159,14 +168,18 @@ def _apply(proposed: Any, *, store: FakeStore | None = None, preview: bool = Fal
 
 
 def test_the_registry_ships_empty() -> None:
-    assert logic.MODULES == {}
+    """OPM-1c: the registry ships the one first-party module ``ops_post_stock``,
+    under the org lock and the flag ``OPS_APPS_ORGS``, and nothing else. The name
+    stays, so the fence of B4a stays where it was."""
+    assert set(logic.MODULES) == {"ops_post_stock"}
+    module = logic.MODULES["ops_post_stock"]
+    assert (module.lock, module.flag) == ("org", "OPS_APPS_ORGS")
     assert logic.LOGIC_CLASS == "B"
 
 
 def test_each_key_of_the_registry_is_the_name_of_its_module() -> None:
     """OPM-1a. The store matches an object ``writer`` to ``module.name``, and a
-    ``logic:<name>`` action finds the module by its key. The two must agree.
-    MODULES ships empty, so this guards its first entry."""
+    ``logic:<name>`` action finds the module by its key. The two must agree."""
     for key, module in logic.MODULES.items():
         assert key == module.name, key
 
@@ -183,7 +196,10 @@ def test_the_contract_types_are_frozen() -> None:
 def test_the_module_package_touches_no_table_and_no_network() -> None:
     """The fence: the contract file imports no engine, no session, no SQL and
     no HTTP client. ``apply.py`` imports the exception base of the driver only."""
-    for path in (logic.__file__, logic_apply.__file__):
+    from gateway.studio.logic import ops_post_stock, stock_math
+
+    for path in (logic.__file__, logic_apply.__file__, ops_post_stock.__file__,
+                 stock_math.__file__):
         text = Path(path).read_text(encoding="utf-8")
         for word in ("create_async_engine", "tenant_session", "httpx", "requests", "import text",
                      "from sqlalchemy import", "psycopg", "redis"):
@@ -270,6 +286,109 @@ def test_a_body_that_the_input_model_refuses_is_bad_input() -> None:
     assert err.value.code == logic_apply.BAD_INPUT
 
 
+# ── OPM-1e-3: a bad_input names the input and the next step ────────────────
+
+
+class _Row(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ref: str = ""
+    n: int = 0
+
+    @model_validator(mode="after")
+    def _row(self) -> _Row:
+        if self.n == 7:
+            raise logic.InputProblem(("n",), "Seven does not fit here. Enter another number.")
+        return self
+
+
+class ProblemInput(BaseModel):
+    """A model whose validator raises each kind of error that a module can raise."""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: str = "ok"
+    rows: list[_Row] = []
+    title: str = Field(default="", max_length=5)
+
+    @model_validator(mode="after")
+    def _fits(self) -> ProblemInput:
+        if self.mode == "plain":
+            raise ValueError(SECRET)
+        if self.mode == "long":
+            raise logic.InputProblem(("mode",), "x" * (logic.MAX_PROBLEM_TEXT + 1))
+        if self.mode == "newline":
+            raise logic.InputProblem(("mode",), "Two\nlines.")
+        if self.mode == "badpath":
+            raise logic.InputProblem(("Mode-X",), "A good sentence.")
+        if self.mode == "line":
+            raise logic.InputProblem(("rows", 1, "ref"), "This row needs a ref. Enter it.")
+        return self
+
+
+def _problem(body: dict[str, Any]) -> logic_apply.LogicRefused:
+    module = logic.LogicModule(name="test_problem", input_model=ProblemInput, reads=frozenset(),
+                               writes=frozenset(), run=_echo)
+
+    async def go() -> Any:
+        return await logic_apply.run_module(FakeDb(), module=module, body=body,
+                                            package_id="pkg-1", viewer=Viewer(ANA),
+                                            store=FakeStore())
+
+    with pytest.raises(logic_apply.LogicRefused) as err:
+        asyncio.run(go())
+    assert err.value.code == logic_apply.BAD_INPUT
+    return err.value
+
+
+def _door_detail(exc: logic_apply.LogicRefused) -> dict[str, Any]:
+    out = invoke._Outcome(action="go")
+    invoke._logic_refused(out, exc)
+    assert out.fail is not None and out.fail.error.status_code == 422
+    return out.fail.error.detail
+
+
+def test_an_input_problem_names_its_input_and_its_line_at_the_door() -> None:
+    """Mutation M6: in ``apply.run_module`` raise ``LogicRefused(BAD_INPUT)`` with no
+    fields. This test goes red."""
+    detail = _door_detail(_problem({"mode": "line"}))
+    assert detail["fieldErrors"] == [{"field": "rows.1.ref",
+                                      "message": "This row needs a ref. Enter it."}]
+    assert detail["message"] == "Line 2: This row needs a ref. Enter it."
+    # A problem of a nested model takes the path of the row before its own path.
+    detail = _door_detail(_problem({"rows": [{}, {"n": 7}]}))
+    assert detail["fieldErrors"] == [{"field": "rows.1.n",
+                                      "message": "Seven does not fit here. Enter another number."}]
+
+
+def test_a_field_error_of_pydantic_names_the_input_with_a_fixed_sentence() -> None:
+    detail = _door_detail(_problem({"title": SECRET}))
+    assert detail["fieldErrors"] == [{"field": "title", "message": logic_apply._TYPE_TEXTS[
+        "string_too_long"]}]
+    # A deeper path stops at the input of the row, and the input never comes back.
+    detail = _door_detail(_problem({"rows": [{"n": SECRET}]}))
+    assert detail["fieldErrors"][0]["field"] == "rows.0.n"
+    assert SECRET not in str(detail)
+
+
+def test_with_no_named_input_the_fixed_sentence_stays() -> None:
+    """A plain ValueError, a text that does not fit and a path out of the grammar
+    name nothing. Mutation M7: let the text of a plain ValueError through. Red."""
+    for mode in ("plain", "long", "newline", "badpath"):
+        exc = _problem({"mode": mode})
+        detail = _door_detail(exc)
+        assert detail["fieldErrors"] == [], mode
+        assert detail["message"] == logic_apply._TEXTS[logic_apply.BAD_INPUT], mode
+        assert SECRET not in str(detail)
+    # An unknown key out of the name grammar is not echoed.
+    detail = _door_detail(_problem({"Bad-Key": 1}))
+    assert detail["fieldErrors"] == [] and "Bad-Key" not in str(detail)
+
+
+def test_a_refusal_names_at_most_ten_inputs() -> None:
+    rows = [{"n": "x"} for _ in range(20)]
+    exc = _problem({"rows": rows})
+    assert len(exc.fields) == logic_apply.MAX_FIELD_ERRORS
+
+
 # ── the reader ─────────────────────────────────────────────────────────────
 
 
@@ -314,7 +433,8 @@ def test_the_module_gets_two_arguments_and_no_session() -> None:
     assert isinstance(got[0], EchoInput) and callable(got[1])
     assert not isinstance(got[1], FakeDb) and not hasattr(got[1], "execute")
     assert list(inspect.signature(logic.LogicModule).parameters) == [
-        "name", "input_model", "reads", "writes", "run", "title"]
+        "name", "input_model", "reads", "writes", "run", "title", "lock", "flag",
+        "reply_keys"]
 
 
 # ── the batch ──────────────────────────────────────────────────────────────
@@ -365,6 +485,65 @@ def test_a_batch_that_the_store_refuses_is_one_refusal_with_its_cause() -> None:
         _apply([_w("create"), _w("create")], store=Refusing())
     assert err.value.code == logic_apply.RECORD_REFUSED
     assert isinstance(err.value.cause, objects_store.RecordNotFound)
+
+
+# ── the reply of a ModuleResult (OPM-1e-1) ────────────────────────────────
+
+
+def _replying(*keys: str) -> logic.LogicModule:
+    return dataclasses.replace(_module(), reply_keys=frozenset(keys))
+
+
+def test_a_module_result_applies_its_writes_and_unwrap_gives_its_reply() -> None:
+    module = _replying("posting_id", "replayed")
+    result = logic.ModuleResult([_w("create")], {"posting_id": "p-1", "replayed": False})
+    assert logic_apply.unwrap(module, result) == (result.writes, {
+        "posting_id": "p-1", "replayed": False})
+    assert logic_apply.unwrap(module, [_w()]) == ([_w()], {})
+    done, store, rows = _apply(result, module=module)
+    assert [(d.op, d.object_name) for d in done] == [("create", "visit")] and len(rows) == 1
+    # An empty result applies nothing and calls no store.
+    done, store, rows = _apply(logic.ModuleResult([], {"replayed": True}), module=module)
+    assert done == [] and rows == [] and store.calls == []
+
+
+@pytest.mark.parametrize("reply", [
+    {"undeclared": "x"},
+    {"posting_id": 7},
+    {"posting_id": None},
+    {"posting_id": {"minor": 100}},
+    {"posting_id": "x" * (logic.MAX_REPLY_TEXT + 1)},
+    {"replayed": 1},
+    ["posting_id"],
+], ids=["undeclared-key", "int", "none", "dict", "long-str", "int-for-bool", "not-a-map"])
+def test_a_bad_reply_is_logic_bad_output_before_a_write(reply: Any) -> None:
+    module = _replying("posting_id", "replayed")
+    store = FakeStore()
+    with pytest.raises(logic_apply.LogicRefused) as err:
+        _apply(logic.ModuleResult([_w()], reply), store=store, module=module)
+    assert err.value.code == logic_apply.BAD_OUTPUT and store.calls == []
+    with pytest.raises(logic_apply.LogicRefused) as err:
+        logic_apply.unwrap(module, logic.ModuleResult([], reply))
+    assert err.value.code == logic_apply.BAD_OUTPUT
+
+
+def test_a_module_with_no_reply_keys_takes_no_reply() -> None:
+    with pytest.raises(logic_apply.LogicRefused) as err:
+        logic_apply.unwrap(_module(), logic.ModuleResult([], {"replayed": True}))
+    assert err.value.code == logic_apply.BAD_OUTPUT
+    assert _module().reply_keys == frozenset()
+    # A str of the full length passes.
+    longest = "x" * logic.MAX_REPLY_TEXT
+    assert logic_apply.unwrap(_replying("posting_id"), logic.ModuleResult(
+        [], {"posting_id": longest}))[1] == {"posting_id": longest}
+
+
+@pytest.mark.parametrize("keys", [
+    frozenset({"writes"}), frozenset({"preview"}), frozenset({"simulated"}),
+    {"posting_id"}, frozenset({7})])
+def test_a_module_cannot_declare_a_key_of_the_door(keys: Any) -> None:
+    with pytest.raises(ValueError):
+        dataclasses.replace(_module(), reply_keys=keys)
 
 
 # ── the grammar ────────────────────────────────────────────────────────────

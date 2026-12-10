@@ -1,0 +1,745 @@
+"use client";
+
+/**
+ * The editor of one form (CRM-M10, tasks 4934 and 4942).
+ *
+ * Three tabs, Edit, Share (the url key is `embed`) and Results. Edit has the settings on the left and the preview
+ * on the right (a Settings and Preview switch on a phone). A Save bar pins to
+ * the bottom with Save and Discard and a mark for edits not saved.
+ *
+ * The status changes only through Publish, Pause and Close. They are off while
+ * there are unsaved edits, so a status change never hides the work of another
+ * person. A form never goes back to draft, and a closed form cannot open again.
+ * The rules are in `lib/forms/editorState.ts`. This file only draws them.
+ */
+
+import { useEffect, useId, useMemo, useState } from "react";
+
+import UnsavedMark from "@/components/UnsavedMark";
+import { StatusChip } from "@/components/StatusChip";
+import Tabs from "@/components/Tabs";
+import Button from "@/components/ui/Button";
+import { Checkbox } from "@/components/ui/Checkbox";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import { Input, Textarea } from "@/components/ui/Input";
+import { SelectButton } from "@/components/ui/SelectButton";
+import Switch from "@/components/ui/Switch";
+import {
+  addField,
+  blankModel,
+  CAP_DEFAULT,
+  CAP_MAX,
+  CAP_MIN,
+  commonField,
+  COMMON_FIELDS,
+  dealPlace,
+  openStages,
+  DEFAULT_THANKS,
+  canSave,
+  isDirty,
+  saveNote,
+  MESSAGE_MAX,
+  modelOf,
+  moveField,
+  NAME_MAX,
+  newField,
+  patchField,
+  patchModel,
+  removeField,
+  setMapping,
+  setTarget,
+  setType,
+  targetSentence,
+  toInput,
+  URL_MAX,
+  validate,
+  type FormModel,
+  type Issue,
+  type IssueSection,
+} from "../../lib/forms/editorState";
+import { codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
+import { setFormsDirty } from "../../lib/forms/leaveGuard";
+import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
+import type { Form, FormIn, FormsLists } from "../../lib/forms/types";
+import type { FormTab } from "../../lib/urlState";
+import { Card } from "../SettingsCards";
+import ConsentWordingView from "./ConsentWordingView";
+import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInput";
+import EmbedTab from "./EmbedTab";
+import LeadPipelinePicker, { PLACE_LOCKED } from "./LeadPipelinePicker";
+import ResultsTab from "./ResultsTab";
+import FieldRow from "./FieldRow";
+import FormPreview from "./FormPreview";
+
+export const LIVE_WORDS = "Anyone with the link can send you a submission.";
+export const CLOSE_WORDS = "Closing is final. The form takes no more answers, and it cannot open again.";
+export const CLOSED_NOTE = "A closed form cannot open again.";
+export const SAVE_FIRST = "Save or discard your changes first.";
+export const PRIVACY_HINT = "Publish needs this address. The privacy notice tells visitors to write to it.";
+export type StatusAction = "publish" | "pause" | "close";
+const LIVE_ACK_KEY = "crm:forms:live-ack";
+
+function liveAcked(): boolean {
+  try {
+    return window.localStorage.getItem(LIVE_ACK_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function IssueLines({ issues }: { issues: Issue[] }) {
+  return (
+    <>
+      {issues.map((i) => (
+        <p key={i.message} className="text-xs text-destructive" role="alert">
+          {i.message}
+        </p>
+      ))}
+    </>
+  );
+}
+
+export default function FormEditor({
+  form,
+  lists,
+  tab,
+  onTab,
+  onSave,
+  onStatus,
+  onReload,
+  onRotate,
+  onBack,
+  contactRefused = false,
+}: {
+  /** Null makes a new form. */
+  form: Form | null;
+  lists: FormsLists;
+  tab: FormTab;
+  onTab: (tab: FormTab) => void;
+  /** `version` is null for a new form. */
+  onSave: (input: FormIn, version: number | null) => Promise<Form>;
+  onStatus: (action: StatusAction) => Promise<Form>;
+  /** Read the form again, after a version conflict. */
+  onReload: () => Promise<Form>;
+  /** Replace the public token, and answer the form after it. */
+  onRotate: () => Promise<Form>;
+  onBack: () => void;
+  /** A publish from the list got 422 `privacy_contact_required`. Open at the field. */
+  contactRefused?: boolean;
+}) {
+  const uid = useId();
+  const initial = useMemo(() => (form ? modelOf(form) : blankModel(lists)), [form, lists]);
+  const [baseline, setBaseline] = useState<FormModel>(initial);
+  const [model, setModel] = useState<FormModel>(initial);
+  // Bumps when the model is replaced, so a field row drops its typed text.
+  const [generation, setGeneration] = useState(0);
+  const [tried, setTried] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [conflict, setConflict] = useState(false);
+  const [mobilePreview, setMobilePreview] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const [asking, setAsking] = useState<"publish" | "close" | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [changing, setChanging] = useState(false);
+  const [saved, setSaved] = useState<Form | null>(form);
+  // Counts the refusals that name the privacy contact. 0: none. Each new one moves the focus again.
+  const [contactAsk, setContactAsk] = useState(contactRefused ? 1 : 0);
+
+  const dirty = isDirty(model, baseline);
+  const issues = useMemo(() => validate(model, lists), [model, lists]);
+  const bySection = (s: IssueSection) => (tried ? issues.filter((i) => i.section === s) : []);
+  const fieldIssues = (key: string) => (tried ? issues.filter((i) => i.fieldKey === key).map((i) => i.message) : []);
+  const looseFieldIssues = bySection("fields").filter((i) => !i.fieldKey);
+
+  /** Show the Edit settings, then the effect below moves to the field. */
+  function pointToContact(e: unknown) {
+    if (codeOfError(e) !== PRIVACY_CODE) return;
+    setContactAsk((n) => n + 1);
+    setMobilePreview(false);
+    if (tab !== "edit") onTab("edit");
+  }
+  useEffect(() => {
+    if (!contactAsk || tab !== "edit") return;
+    const input = document.getElementById(`${uid}-privacy`);
+    input?.scrollIntoView({ block: "center" });
+    input?.focus({ preventScroll: true });
+  }, [contactAsk, tab, uid]);
+
+  useEffect(() => {
+    setFormsDirty(dirty);
+    return () => setFormsDirty(false);
+  }, [dirty]);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  // Browser Back from an edited form is not guarded. A router-level leave guard is a later slice.
+
+  /** Take the form of the server as the new saved state. */
+  function replace(out: Form) {
+    const next = modelOf(out);
+    setSaved(out);
+    setBaseline(next);
+    setModel(next);
+    setGeneration((n) => n + 1);
+    setTried(false);
+    setError(null);
+    setContactAsk(0);
+  }
+
+  const set = (patch: Partial<FormModel>) => setModel((m) => patchModel(m, patch));
+
+  async function save() {
+    setTried(true);
+    setError(null);
+    setStatusError(null);
+    if (issues.length > 0) return;
+    setSaving(true);
+    try {
+      replace(await onSave(toInput(model), saved?.version ?? null));
+    } catch (e) {
+      if (codeOfError(e) === "version_conflict") setConflict(true);
+      else setError(formsErrorMessage(e, "The form was not saved."));
+      pointToContact(e);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function discard() {
+    setModel(baseline);
+    setGeneration((n) => n + 1);
+    setTried(false);
+    setError(null);
+    setStatusError(null);
+    setContactAsk(0);
+  }
+
+  async function reload() {
+    setConflict(false);
+    try {
+      replace(await onReload());
+    } catch (e) {
+      setError(formsErrorMessage(e, "The form did not load."));
+    }
+  }
+
+  /** Run a status change or a token change, and adopt what the server answers. */
+  async function act(run: () => Promise<Form>, ask: "publish" | null = null) {
+    setStatusError(null);
+    setChanging(true);
+    try {
+      replace(await run());
+      if (ask === "publish") {
+        try {
+          window.localStorage.setItem(LIVE_ACK_KEY, "1");
+        } catch {
+          /* A browser with no storage asks again. */
+        }
+      }
+    } catch (e) {
+      setStatusError(formsErrorMessage(e, "The status did not change."));
+      pointToContact(e);
+    } finally {
+      setChanging(false);
+    }
+  }
+
+  const publish = () => (liveAcked() ? void act(() => onStatus("publish")) : setAsking("publish"));
+
+  const note = saveNote(!!saved, dirty);
+  const title = saved?.name || model.name.trim() || "New form";
+  const dealTargetDef = lists.targets.some((t) => t.target_id === "deal");
+  const pipelines = [...lists.pipelines].sort((a, b) => a.position - b.position);
+  const stages = openStages(pipelines.find((p) => p.id === model.deal_pipeline_id));
+  // The route answers 409 `form_live` to a move of the target or the pipeline once the form is not a draft or has answers.
+  const placeLocked = !!saved && (saved.status !== "draft" || saved.submissions_total > 0);
+
+  const staleContact = (model.privacy_contact?.trim() || null) !== (saved?.privacy_contact ?? null);
+
+  // Only the notice depends on the contact, so a typed change drops the notice alone.
+  const wording = saved?.consent_wording;
+  const previewWording = wording && staleContact ? { ...wording, notice: null } : wording;
+
+  const settings = (
+    <div className="space-y-4">
+      <Card title="Name" note="Only you see this name.">
+        <div className="space-y-1 p-4">
+          <label htmlFor={`${uid}-name`} className="block text-xs font-medium text-foreground">Form name</label>
+          <Input
+            id={`${uid}-name`}
+            value={model.name}
+            maxLength={NAME_MAX}
+            placeholder="Website contact form"
+            aria-required
+            aria-invalid={bySection("name").length > 0 ? true : undefined}
+            onChange={(e) => set({ name: e.target.value })}
+          />
+          <IssueLines issues={bySection("name")} />
+        </div>
+      </Card>
+
+      <Card title="Where do submissions go?">
+        <div className="space-y-3 p-4">
+          <Tabs
+            tabs={[
+              { id: "lead", label: "Lead", disabled: placeLocked },
+              { id: "deal", label: "Deal", disabled: !dealTargetDef || placeLocked },
+            ]}
+            activeTab={model.target}
+            onTabChange={(id) => {
+              if (placeLocked || (id === "deal" && !dealTargetDef)) return;
+              setModel((m) => setTarget(m, id, lists));
+            }}
+            variant="segmented"
+            chrome="inline"
+          />
+          {!dealTargetDef ? <p className="text-xs text-muted-foreground">Deals are not available for forms yet.</p> : null}
+          {model.target === "lead" ? (
+            <LeadPipelinePicker
+              id={`${uid}-leadpipe`}
+              pipelines={lists.leadPipelines ?? []}
+              value={model.lead_pipeline_id}
+              locked={placeLocked}
+              onChange={(v) => set({ lead_pipeline_id: v })}
+            />
+          ) : null}
+          {placeLocked ? <p className="text-xs text-muted-foreground">{PLACE_LOCKED}</p> : null}
+          {model.target === "deal" ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label htmlFor={`${uid}-pipe`} className="block text-xs font-medium text-foreground">Pipeline</label>
+                <SelectButton
+                  id={`${uid}-pipe`}
+                  label="Pipeline"
+                  value={model.deal_pipeline_id ?? ""}
+                  options={pipelines.map((p) => ({ value: p.id, label: p.name }))}
+                  onChange={(v) => set(dealPlace(lists, v))}
+                  disabled={placeLocked}
+                  widthClass="w-full"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor={`${uid}-stage`} className="block text-xs font-medium text-foreground">Stage</label>
+                <SelectButton
+                  id={`${uid}-stage`}
+                  label="Stage"
+                  value={model.deal_stage_id ?? ""}
+                  options={stages.map((s) => ({ value: s.id, label: s.name }))}
+                  onChange={(v) => set({ deal_stage_id: v })}
+                  disabled={placeLocked}
+                  widthClass="w-full"
+                />
+              </div>
+            </div>
+          ) : null}
+          <p className="text-sm text-muted-foreground">{targetSentence(model, lists)}</p>
+          <IssueLines issues={bySection("target")} />
+        </div>
+      </Card>
+
+      <Card title="Fields" note="What the visitor fills in. Saves to says where each answer goes in your CRM.">
+        <div className="space-y-3 p-4">
+          <ul className="space-y-3">
+            {model.fields.map((f, i) => (
+              <FieldRow
+                key={`${generation}:${f.key}`}
+                field={f}
+                index={i}
+                count={model.fields.length}
+                target={model.target}
+                lists={lists}
+                issues={fieldIssues(f.key)}
+                onPatch={(patch) => setModel((m) => patchField(m, f.key, patch))}
+                onType={(type) => setModel((m) => setType(m, f.key, type, lists))}
+                onMap={(mapping) => setModel((m) => setMapping(m, f.key, mapping))}
+                onMove={(dir) => setModel((m) => moveField(m, f.key, dir))}
+                onRemove={() => setModel((m) => removeField(m, f.key))}
+              />
+            ))}
+          </ul>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" size="sm" icon="Plus" onClick={() => setModel((m) => addField(m, newField(m.fields)))}>
+              Add field
+            </Button>
+            <span className="text-xs text-muted-foreground">Or add:</span>
+            {COMMON_FIELDS.map((c) => (
+              <Button
+                key={c.id}
+                variant="ghost"
+                size="sm"
+                onClick={() => setModel((m) => addField(m, commonField(c.id, m.target, m.fields)))}
+              >
+                {c.label}
+              </Button>
+            ))}
+          </div>
+          <IssueLines issues={looseFieldIssues} />
+        </div>
+      </Card>
+
+      <Card title="Owner of new submissions">
+        <div className="space-y-3 p-4">
+          <Tabs
+            tabs={[
+              { id: "member", label: "One member" },
+              { id: "round_robin", label: "Take turns" },
+            ]}
+            activeTab={model.owner_rule.kind}
+            onTabChange={(id) =>
+              set({
+                owner_rule:
+                  id === "member"
+                    ? { kind: "member", email: lists.owners[0]?.email ?? "" }
+                    : { kind: "round_robin", emails: lists.owners.slice(0, 2).map((o) => o.email) },
+              })
+            }
+            variant="segmented"
+            chrome="inline"
+          />
+          {model.owner_rule.kind === "member" ? (
+            <div className="space-y-1">
+              <label htmlFor={`${uid}-owner`} className="block text-xs font-medium text-foreground">Owner</label>
+              <SelectButton
+                id={`${uid}-owner`}
+                label="Owner"
+                value={model.owner_rule.email}
+                options={lists.owners.map((o) => ({ value: o.email, label: o.name ?? o.email }))}
+                onChange={(email) => set({ owner_rule: { kind: "member", email } })}
+                widthClass="w-full sm:w-72"
+              />
+            </div>
+          ) : (
+            <fieldset className="space-y-1.5">
+              <legend className="text-xs font-medium text-foreground">Members who take turns (pick two or more)</legend>
+              <p className="text-xs text-muted-foreground">Each new lead goes to the next member in turn.</p>
+              {lists.owners.map((o) => {
+                const rule = model.owner_rule;
+                const emails = rule.kind === "round_robin" ? rule.emails : [];
+                return (
+                  <label key={o.email} className="flex items-center gap-2 text-sm text-foreground">
+                    <Checkbox
+                      checked={emails.includes(o.email)}
+                      onChange={(e) =>
+                        set({
+                          owner_rule: {
+                            kind: "round_robin",
+                            emails: e.target.checked ? [...emails, o.email] : emails.filter((x) => x !== o.email),
+                          },
+                        })
+                      }
+                    />
+                    {o.name ?? o.email}
+                  </label>
+                );
+              })}
+            </fieldset>
+          )}
+          <IssueLines issues={bySection("owner")} />
+        </div>
+      </Card>
+
+      <Card title="Where may the form show up?" note="Leave this empty to allow any website.">
+        <div className="space-y-2 p-4">
+          <ChipsInput
+            label="Websites that may show the form"
+            listLabel="Allowed websites"
+            values={model.allowed_origins}
+            onChange={(allowed_origins) => set({ allowed_origins })}
+            take={takeOrigins}
+            placeholder="www.example.com"
+            hint="Press Enter or type a comma to add one. www and the bare name are two different websites."
+            emptyWarning={ANY_SITE_WARNING}
+          />
+          <IssueLines issues={bySection("origins")} />
+        </div>
+      </Card>
+
+      <Card title="Source tags" note="Optional. A tag tells you which link brought a lead, such as poster or newsletter.">
+        <div className="space-y-2 p-4">
+          <ChipsInput
+            label="Tags"
+            listLabel="Source tags"
+            values={model.source_tags}
+            onChange={(source_tags) => set({ source_tags })}
+            take={takeTags}
+            placeholder="poster"
+            hint="The Share tab gives a link and a QR code for each tag."
+          />
+          <IssueLines issues={bySection("tags")} />
+        </div>
+      </Card>
+
+      <Card title="After the visitor sends it">
+        <div className="space-y-3 p-4">
+          <Tabs
+            tabs={[
+              { id: "message", label: "Show a message" },
+              { id: "redirect", label: "Go to a web page" },
+            ]}
+            activeTab={model.thank_you.kind}
+            onTabChange={(id) =>
+              set({ thank_you: id === "message" ? { kind: "message", text: DEFAULT_THANKS } : { kind: "redirect", url: "https://" } })
+            }
+            variant="segmented"
+            chrome="inline"
+          />
+          {model.thank_you.kind === "message" ? (
+            <div className="space-y-1">
+              <label htmlFor={`${uid}-thanks`} className="block text-xs font-medium text-foreground">Message</label>
+              <Textarea
+                id={`${uid}-thanks`}
+                rows={3}
+                maxLength={MESSAGE_MAX}
+                value={model.thank_you.text}
+                onChange={(e) => set({ thank_you: { kind: "message", text: e.target.value } })}
+              />
+              <p className="text-xs text-muted-foreground">{model.thank_you.text.length} of {MESSAGE_MAX} letters</p>
+            </div>
+          ) : (
+            <div className="space-y-1">
+              <label htmlFor={`${uid}-url`} className="block text-xs font-medium text-foreground">Web page address</label>
+              <Input
+                id={`${uid}-url`}
+                type="url"
+                inputMode="url"
+                value={model.thank_you.url}
+                maxLength={URL_MAX}
+                placeholder="https://example.com/thanks"
+                onChange={(e) => set({ thank_you: { kind: "redirect", url: e.target.value } })}
+              />
+              <p className="text-xs text-muted-foreground">Use https:// only.</p>
+            </div>
+          )}
+          <IssueLines issues={bySection("thanks")} />
+        </div>
+      </Card>
+
+      <Card title="Consent and limits">
+        <div className="space-y-3 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <span id={`${uid}-mk`} className="text-sm text-foreground">Show the marketing opt-in box</span>
+            <Switch
+              checked={model.show_marketing_box}
+              onChange={(show_marketing_box) => set({ show_marketing_box })}
+              label="Show the marketing opt-in box"
+            />
+          </div>
+          <p className="text-xs text-muted-foreground">
+            The box starts unticked for the visitor. It shows only when the form has an Email field.
+          </p>
+          <div className="space-y-1">
+            <label htmlFor={`${uid}-cap`} className="block text-xs font-medium text-foreground">Daily cap</label>
+            <Input
+              id={`${uid}-cap`}
+              type="number"
+              min={CAP_MIN}
+              max={CAP_MAX}
+              value={model.daily_cap ?? ""}
+              placeholder={String(CAP_DEFAULT)}
+              onChange={(e) => set({ daily_cap: e.target.value === "" ? null : Number(e.target.value) })}
+              className="w-40"
+            />
+            <p className="text-xs text-muted-foreground">The most submissions that this form takes in one day. {CAP_MIN} to {CAP_MAX}. Empty uses {CAP_DEFAULT}.</p>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor={`${uid}-privacy`} className="block text-xs font-medium text-foreground">Privacy contact email</label>
+            <Input
+              id={`${uid}-privacy`}
+              type="email"
+              value={model.privacy_contact ?? ""}
+              placeholder="privacy@example.com"
+              aria-invalid={contactAsk ? true : undefined}
+              aria-describedby={contactAsk ? `${uid}-privacy-refused ${uid}-privacy-hint` : `${uid}-privacy-hint`}
+              onChange={(e) => {
+                setContactAsk(0);
+                set({ privacy_contact: e.target.value || null });
+              }}
+              className="w-full sm:w-72"
+            />
+            {contactAsk ? (
+              <p id={`${uid}-privacy-refused`} className="text-xs text-destructive" role="alert">
+                {FORM_ERROR_WORDS[PRIVACY_CODE]}
+              </p>
+            ) : null}
+            <p id={`${uid}-privacy-hint`} className="text-xs text-muted-foreground">{PRIVACY_HINT}</p>
+          </div>
+          <IssueLines issues={bySection("consent")} />
+          {saved?.consent_wording ? (
+            <ConsentWordingView wording={saved.consent_wording} form={model} stale={staleContact} />
+          ) : null}
+        </div>
+      </Card>
+    </div>
+  );
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-forms-editor="">
+      <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-4 py-2.5">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          icon="ArrowLeft"
+          aria-label="Back to forms"
+          onClick={() => {
+            if (!dirty) return onBack();
+            setLeaving(true);
+          }}
+        />
+        <h2 className="min-w-0 flex-1 basis-40 truncate text-sm font-semibold text-foreground" title={title}>{title}</h2>
+        {dirty ? <UnsavedMark /> : null}
+        <span className="inline-flex flex-wrap items-center gap-2" data-forms-status="">
+          <StatusChip accent={statusAccentOf(saved?.status ?? "draft")} label={STATUS_WORDS[saved?.status ?? "draft"]} />
+          {saved && (saved.status === "draft" || saved.status === "paused") ? (
+            <Button variant="primary" size="sm" icon="Radio" disabled={dirty || changing} onClick={publish}>
+              {saved.status === "paused" ? "Resume" : "Publish"}
+            </Button>
+          ) : null}
+          {saved?.status === "live" ? (
+            <Button variant="secondary" size="sm" icon="CirclePause" disabled={dirty || changing} onClick={() => void act(() => onStatus("pause"))}>
+              Pause
+            </Button>
+          ) : null}
+          {saved && (saved.status === "live" || saved.status === "paused") ? (
+            <Button variant="ghost" size="sm" icon="CircleX" disabled={dirty || changing} onClick={() => setAsking("close")}>
+              Close
+            </Button>
+          ) : null}
+        </span>
+      </header>
+      {!saved ? <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">Save the form to publish it.</p> : null}
+      {saved?.status === "closed" ? <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">{CLOSED_NOTE}</p> : null}
+      {saved && dirty && saved.status !== "closed" ? (
+        <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">{SAVE_FIRST} Then you can change the status.</p>
+      ) : null}
+      {statusError ? <p className="border-b border-border px-4 py-1.5 text-xs text-destructive" role="alert">{statusError}</p> : null}
+      <div className="border-b border-border px-4">
+        <Tabs
+          tabs={[
+            { id: "edit", label: "Edit" },
+            { id: "embed", label: "Share", disabled: !saved, note: saved ? undefined : "Save the form first" },
+            { id: "results", label: "Results", disabled: !saved, note: saved ? undefined : "Save the form first" },
+          ]}
+          activeTab={tab}
+          onTabChange={(id) => {
+            if ((id === "embed" || id === "results") && !saved) return;
+            onTab(id as FormTab);
+          }}
+          variant="underline"
+          chrome="inline"
+        />
+        {!saved ? <p className="pb-2 text-xs text-muted-foreground">Save the form first. Then the Share and Results tabs open.</p> : null}
+      </div>
+
+      {tab === "embed" && saved ? (
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          <div className="mx-auto max-w-3xl">
+            <EmbedTab form={saved} dirty={dirty} onRotate={() => act(onRotate)} lists={lists} />
+          </div>
+        </div>
+      ) : tab === "results" && saved ? (
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          <div className="mx-auto max-w-3xl">
+            <ResultsTab form={saved} onShare={() => onTab("embed")} />
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="flex items-center gap-2 border-b border-border px-4 py-2 lg:hidden">
+            <Tabs
+              tabs={[
+                { id: "settings", label: "Settings" },
+                { id: "preview", label: "Preview" },
+              ]}
+              activeTab={mobilePreview ? "preview" : "settings"}
+              onTabChange={(id) => setMobilePreview(id === "preview")}
+              variant="segmented"
+              chrome="inline"
+            />
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            <div className="mx-auto grid max-w-6xl items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
+              <div className={mobilePreview ? "hidden lg:block" : ""}>{settings}</div>
+              <div className={`${mobilePreview ? "" : "hidden lg:block"} lg:sticky lg:top-0`}>
+                <FormPreview form={model} wording={previewWording} />
+              </div>
+            </div>
+          </div>
+          <footer className="flex flex-wrap items-center gap-3 border-t border-border bg-card px-4 py-2.5">
+            <div className="min-w-0 flex-1 text-xs">
+              {error ? (
+                <span className="text-destructive" role="alert">{error} Your edits are kept.</span>
+              ) : tried && issues.length > 0 ? (
+                <span className="text-destructive" role="alert">
+                  {issues.length === 1 ? "1 thing to fix before you save." : `${issues.length} things to fix before you save.`}
+                </span>
+              ) : note === "dirty" ? (
+                <UnsavedMark label />
+              ) : (
+                <span className="text-muted-foreground">{note === "not_saved" ? "Not saved yet" : "All changes saved."}</span>
+              )}
+            </div>
+            <Button variant="ghost" size="md" onClick={discard} disabled={!dirty || saving}>
+              Discard
+            </Button>
+            <Button variant="primary" size="md" onClick={() => void save()} loading={saving} disabled={!canSave(!!saved, dirty)}>
+              {saved ? "Save" : "Save form"}
+            </Button>
+          </footer>
+        </>
+      )}
+
+      <ConfirmDialog
+        open={leaving}
+        title="Leave without saving?"
+        body="You have changes that are not saved. If you leave now, you lose them."
+        confirmLabel="Leave"
+        cancelLabel="Keep editing"
+        icon="LogOut"
+        onConfirm={() => {
+          setLeaving(false);
+          onBack();
+        }}
+        onCancel={() => setLeaving(false)}
+      />
+      <ConfirmDialog
+        open={asking === "publish"}
+        title="Go live?"
+        body={LIVE_WORDS}
+        confirmLabel="Go live"
+        confirmVariant="primary"
+        icon="Radio"
+        onConfirm={() => {
+          setAsking(null);
+          void act(() => onStatus("publish"), "publish");
+        }}
+        onCancel={() => setAsking(null)}
+      />
+      <ConfirmDialog
+        open={asking === "close"}
+        title="Close this form?"
+        body={CLOSE_WORDS}
+        confirmLabel="Close form"
+        icon="CircleX"
+        onConfirm={() => {
+          setAsking(null);
+          void act(() => onStatus("close"));
+        }}
+        onCancel={() => setAsking(null)}
+      />
+      <ConfirmDialog
+        open={conflict}
+        title="Reload this form?"
+        body={`${FORM_ERROR_WORDS.version_conflict} Reload to get their version. You then lose the changes on this screen.`}
+        confirmLabel="Reload"
+        cancelLabel="Keep editing"
+        icon="RefreshCw"
+        onConfirm={() => void reload()}
+        onCancel={() => setConflict(false)}
+      />
+    </div>
+  );
+}

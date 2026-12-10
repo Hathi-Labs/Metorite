@@ -286,6 +286,25 @@ def _active_values(options: Any) -> set[str]:
     }
 
 
+def option_choices(options: Any) -> dict[str, str | None]:
+    """Each text that names an active option → the value that a record stores.
+
+    A text names an option by its ``value`` or by its ``label``. A text that
+    names two different options maps to None, and no caller may write it. That
+    is two options with one label, or the value of one option that is also the
+    label of another. A web form uses it at a save and at a post (FX-6). A
+    retired option is not in the list.
+    """
+    named: dict[str, set[str]] = {}
+    for o in options or []:
+        if isinstance(o, dict) and o.get("value") is not None and not o.get("retired"):
+            value = str(o["value"])
+            for word in (value, str(o.get("label") or "")):
+                if word:
+                    named.setdefault(word, set()).add(value)
+    return {word: min(values) if len(values) == 1 else None for word, values in named.items()}
+
+
 # ── One field, as the write path reads it ───────────────────────────────────
 
 
@@ -319,7 +338,8 @@ class CustomField:
 _CUSTOM_FIELDS_SQL = (
     "SELECT key, label, type, options, required, default_value::text AS "
     "default_value, lookup_target, is_system, retired_at FROM crm_field_defs "
-    "WHERE entity = :entity"
+    # MIR-1b: no field of the Salesforce mirror (crm_connectors.md §4.7).
+    "WHERE entity = :entity AND source IS DISTINCT FROM 'salesforce'"
 )
 
 
@@ -1411,6 +1431,7 @@ __all__ = [
     "key_problem",
     "load_custom_fields",
     "make_key",
+    "option_choices",
     "option_value",
     "validate_key",
 ]

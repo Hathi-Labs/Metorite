@@ -43,6 +43,7 @@ from gateway.routes.tasks.core import (
     _uid,
     router,
 )
+from gateway.routes.tasks.email_origin import public_origin, reveal_owned_origins
 from gateway.routes.tasks.item_source import item_source
 from gateway.routes.tasks.settings import _BOUND_ORG
 from pydantic import BaseModel
@@ -1024,16 +1025,44 @@ async def _resolve_sent_mail(
     return f"reply:{thread_id}", ""
 
 
-async def _find_existing_commitment(db: Any, uid: str, thread_id: str) -> Any:
+async def _find_existing_commitment(
+    db: Any, uid: str, account_id: str, thread_id: str,
+) -> Any:
     """The OPEN commitment task already captured from THIS thread, or None.
     Keyed on the thread (not a single message) because a commitment is about the
     conversation, and re-sending in the same thread shouldn't spawn a second
     task. Only commitment-origin items count — an inbound capture from the same
-    thread is a different task and mustn't suppress the commitment popup."""
-    if not thread_id:
+    thread is a different task and mustn't suppress the commitment popup.
+
+    Task 5144: the task must hang on *account_id*, the mailbox that
+    ``_account_owner`` proved the caller owns. My items include the tasks that
+    are only assigned to me, and an Outlook thread id can be the same in two
+    mailboxes. Without the condition, a member read the mail of a colleague.
+    Fence: ``tests/unit/test_capture_from_reply_origin_r8.py``."""
+    if not thread_id or not account_id:
         return None
     return await item_source().find_by_origin(
-        db, uid, "thread_id", str(thread_id), commitment=True)
+        db, uid, "thread_id", str(thread_id), commitment=True,
+        account_id=str(account_id))
+
+
+async def _item_for_viewer(db: Any, viewer: str, row: Any) -> MyTaskModel:
+    """``_row_to_item``, with the origin that *viewer* may read (task 5144).
+
+    The origin goes through ``public_origin`` and then
+    ``reveal_owned_origins``. So the owner of the mailbox reads the full
+    origin, and any other member reads ``{"kind": "email"}`` only. *viewer* is
+    the session address, never request input. Defence in depth beside the
+    mailbox condition of ``_find_existing_commitment``.
+    Fence: ``tests/unit/test_capture_from_reply_origin_r8.py``."""
+    # The name is not ``item``: test_tasks_ai_source reads ``item.<name>`` as a row field.
+    task = _row_to_item(row)
+    origin = getattr(task, "origin", None)
+    if origin is None:
+        return task
+    shown = [{"id": task.id, "origin": public_origin(origin)}]
+    await reveal_owned_origins(db, viewer, shown)
+    return task.model_copy(update={"origin": shown[0]["origin"]})
 
 
 async def _account_owner(db: Any, uid: str, account_id: str) -> tuple[str, str]:
@@ -1238,11 +1267,12 @@ async def detect_commitment_from_reply(
         owner_name, owner_email = await _account_owner(db, uid, req.account_id)
 
         # Already have a commitment task on this thread → don't re-prompt.
-        existing = await _find_existing_commitment(db, uid, req.thread_id)
+        existing = await _find_existing_commitment(
+            db, uid, req.account_id, req.thread_id)
         if existing is not None:
             return DetectCommitmentResponse(
                 is_commitment=False,
-                already_captured=_row_to_item(existing))
+                already_captured=await _item_for_viewer(db, uid, existing))
 
         owner_addrs = {owner_email.strip().lower()}
         owner_addrs.discard("")
@@ -1336,9 +1366,10 @@ async def create_commitment_from_reply(
     async with _tenant_session() as db:
         owner_name, owner_email = await _account_owner(db, uid, req.account_id)
 
-        existing = await _find_existing_commitment(db, uid, req.thread_id)
+        existing = await _find_existing_commitment(
+            db, uid, req.account_id, req.thread_id)
         if existing is not None:
-            item = _row_to_item(existing)
+            item = await _item_for_viewer(db, uid, existing)
             return CaptureFromEmailResponse(
                 item=item, created=False, disposition=item.disposition,
                 assignee_name=item.assignee.name if item.assignee else None,
@@ -1369,7 +1400,8 @@ async def create_commitment_from_reply(
         await _tag_thread_task_category(
             db, req.account_id, req.thread_id, uid)
 
-        item = _row_to_item(await src.fetch_item(db, uid, item_id))
+        item = await _item_for_viewer(
+            db, uid, await src.fetch_item(db, uid, item_id))
         return CaptureFromEmailResponse(
             item=item, created=True, disposition=item.disposition,
             assignee_name=item.assignee.name if item.assignee else None,

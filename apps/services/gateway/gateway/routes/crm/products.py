@@ -252,15 +252,41 @@ async def create_product(
     data = product_data(await _read_body(request))
     try:
         async with _tenant_session() as db:
-            # The mode first, FOR SHARE, so a switch to Native waits for this write.
-            await assert_writable(db, current_tenant(), CATALOG_PRODUCT, data, creating=True)
-            pid, obj = await _product_object(db)
-            record = await objects_store.create_record(
-                db, viewer.email, obj.id, data, package_id=pid, viewer=viewer)
+            record = await add_product(db, viewer, data)
     except _REFUSALS as exc:
         raise _store_error(exc) from None
+    return product_out(record)
+
+
+async def add_product(db: Any, viewer: Viewer, data: dict[str, Any]) -> objects_store.Record:
+    """Add one product, in the open session *db* (bound to the org). The one
+    write path of a product: the route and the opening-stock loader (OPM-1d)
+    both call it, so each check runs for both. *data* comes from
+    :func:`product_data`. It raises the refusals that :func:`_store_error` maps."""
+    # The mode first, FOR SHARE, so a switch to Native waits for this write.
+    await assert_writable(db, current_tenant(), CATALOG_PRODUCT, data, creating=True)
+    pid, obj = await _product_object(db)
+    record = await objects_store.create_record(
+        db, viewer.email, obj.id, data, package_id=pid, viewer=viewer)
     if record is None:
         raise HTTPException(status_code=503, detail={
             "code": "catalog_not_ready", "message": NOT_READY_TEXT})
     _log.info("crm.products.created", record_id=record.id)
-    return product_out(record)
+    return record
+
+
+async def read_products(db: Any, viewer: Viewer) -> list[objects_store.Record]:
+    """Each product of the bound org, page by page, by SKU. The loader reads
+    the catalog with it (OPM-1d)."""
+    pid, obj = await _product_object(db)
+    out: list[objects_store.Record] = []
+    while True:
+        page = await objects_store.query_records(
+            db, package_id=pid, object_id=obj.id, viewer=viewer,
+            sort={"field": "sku", "dir": "asc"}, limit=100, offset=len(out))
+        if page is None:
+            raise HTTPException(status_code=503, detail={
+                "code": "catalog_not_ready", "message": NOT_READY_TEXT})
+        out.extend(page.records)
+        if len(page.records) < 100:
+            return out

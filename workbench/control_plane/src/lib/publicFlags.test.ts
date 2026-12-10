@@ -135,6 +135,24 @@ describe("every NEXT_PUBLIC flag reaches the browser", () => {
       // `/auth/me/shell`).
       // STU-AF1: a Studio app page draws its manifest pages through StudioPage.
       "NEXT_PUBLIC_STUDIO_APP_FRAME",
+      // STU-L1a: the dark preview page of custom screens. L1b: the code view of an app page.
+      "NEXT_PUBLIC_STUDIO_CODE_SCREENS",
+      // WS-STU G8c: the Files branch and the Files tab of the Studio IDE, dark until the owner approves.
+      "NEXT_PUBLIC_STUDIO_FILES",
+      // ONE-1a (task 5273): the one Studio IDE (App and file tabs, the Files fold), dark until the owner approves.
+      "NEXT_PUBLIC_STUDIO_ONE_IDE",
+      // ONE-1d (task 5273): the back row of the phone sheet, dark until the owner approves.
+      "NEXT_PUBLIC_SHELL_SHEET_BACK",
+      // ONE-2 (task 5274): the app pane of the Studio IDE draws the real app frame on sample rows, dark until the owner approves.
+      "NEXT_PUBLIC_STUDIO_IDE_APP",
+      // STORE-1 (task 5573): All apps is the one app store, and /studio links to it. Dark until the owner approves.
+      "NEXT_PUBLIC_STUDIO_STORE",
+      // AROH-8 (task 4947): the design refresh, stage by stage, dark until the owner approves.
+      "NEXT_PUBLIC_DESIGN_REFRESH",
+      // WS-54 IN-9b: the console draws the result card after an MCP connect.
+      "NEXT_PUBLIC_INTEGRATIONS_RESULT_CARD",
+      // OB-1b (task 1342): the Get started card at the top of My Day.
+      "NEXT_PUBLIC_GET_STARTED_CARD",
       // WS-66 PN-1 has NO build-time flag: the Notifications section asks the
       // gateway (`WEB_PUSH_ENABLED`, through `/api/push/public-key`).
     ];

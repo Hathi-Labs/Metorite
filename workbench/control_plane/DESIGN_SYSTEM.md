@@ -107,6 +107,36 @@ names *are* the theme.
 **Never:** `#0ea5e9`, `rgb(…)`, `hsl(…)`, `bg-[#1a1b1e]`, or `style={{ color:
 "…" }}` with a literal.
 
+**A filled accent surface pairs a fill and an ink** (task 4788). `bg-primary`,
+`bg-accent` and `bg-sidebar-primary` paint `--primary-fill`, and the text on it
+takes `text-primary-foreground`. `accentFill()` (`lib/theme/contrast.ts`) sets
+both for a member's accent. It draws white on a blue or a deeper accent, and it
+darkens the fill when white needs it. A light accent keeps black ink. `text-primary`
+and rings keep `--primary`. Never paint accent text with
+`background: var(--primary)`. Fence: `e2e/accent-ink.spec.ts`, and
+`e2e/sidebar-row-counts.spec.ts` for the count pills on the rail.
+
+The hover of a filled control is `hover:bg-primary-hover`. It darkens the fill
+only. Do not use `hover:opacity-90`, `hover:brightness-90` or
+`hover:bg-primary/90` there. Each one lowers the contrast of the text. A control
+that keeps the page text colour takes `hover:bg-muted`, never `hover:bg-accent`.
+Fence: `src/lib/theme/contrast.test.ts`.
+
+**The accent as text takes its own value for each colour mode** (task 4897).
+`text-primary` reads `--primary-text`, not `--primary`. `accentText()`
+(`lib/theme/contrast.ts`) sets `--primary-text-on-dark` and
+`--primary-text-on-light` for a member's accent. The value is the accent itself
+when that reads at 4.5 : 1, and else the accent moved toward white (dark) or
+black (light). It reads on the page surface and on a 15% tint of the accent.
+Rings and borders keep `--primary`. Do not write `color: var(--primary)` for
+text in CSS. Do not fade accent text with `text-primary/70`: the alpha lowers
+the contrast again. Fence: `e2e/accent-text.spec.ts`, and `accentText` in
+`src/lib/theme/contrast.test.ts`.
+
+A count or a label on a filled accent takes the ink at full strength. Do not
+fade it with `opacity-*` or with an ink that has an alpha. Do not use
+`text-white` there. Fence: `src/lib/theme/contrast.test.ts`.
+
 **Text on a coloured fill takes the `-foreground` partner**, not white.
 `text-white` on `bg-warning` is invisible on a theme with a pale warning colour —
 which is not hypothetical, it was a real bug in the sandbox stylesheet.
@@ -818,6 +848,9 @@ chat's shell block is one. Its colours are the `--term-*` tokens, which
 `globals.css` declares in `:root` only. A mode token such as `text-cat-12`
 goes dark on black in light mode. `contrast.test.ts` measures each
 `--term-*` ink on `--term-bg`, and `themes.test.ts` refuses a `.light` copy.
+A status on the block takes `term-success` or `term-error`, never
+`text-success` or `text-destructive`. Those flip with the mode, and the red
+went dark on black in light mode (STU-CHAT, task 5842).
 
 If you change a colour, run that test. Never signal state with colour alone —
 pair it with an icon or a label.
@@ -903,6 +936,8 @@ more. Measure it at compact density too.
 
 These rules are advisory. They are the same plain-language habits that
 `docs/style_ste.md` asks of our documents, applied to the product.
+`UX_RUBRIC.md` holds the rules that a lint checks on each capture, with
+their ranks and fences.
 
 - **A button says what it does.** "Save changes" and "Add member", not
   "OK" or "Submit".
@@ -950,7 +985,14 @@ dependency and no second look. This changes the two-speed rule of
    The step reads the LIVE body (CIV-8). When the line is missing, edit the PR
    body and run `gh run rerun <run id> --failed`. Do not push a commit for it.
    A push starts a whole new run of about 17 jobs.
-4. **The UI checklist of the diff review.** Item 8 of `diff-reviewer` reads
+4. **UX review.** The rig runs the UX lint on each capture, and writes
+   `<capture>.ux.txt` beside it. A reviewer who did not build the change
+   scores the captures against `UX_RUBRIC.md`. A P0 or P1 finding blocks the
+   change. Name the result on a PR body line that starts with "UX review:".
+   Task 5593 (STU-UX-2) added it on 2026-12-08. Fences: the rule tests in
+   `src/lib/theme/uxLint.test.ts`, and the "UX review line" step of the
+   Frontend job. That step warns in build and blocks with the `harden` label.
+5. **The UI checklist of the diff review.** Item 8 of `diff-reviewer` reads
    the code for the rules that no test sees. For a UI diff it runs in build
    mode too. The full adversarial review still follows the tier of the slice
    (`/next-ticket` steps 1b and 1d).
@@ -1018,6 +1060,13 @@ PR 2 holds it.
   an unsent draft stay. ADVISORY until PR 2.
 - **M17. The answer to the newest search wins.** A search box waits 200 ms after a
   key, and it drops an answer older than the last query. ADVISORY until PR 2.
+- **M18. Tab reaches each control of a popover.** An `AnchoredPanel` that does
+  no focus work of its own may set `containFocus`. Then focus moves in on open,
+  Tab wraps inside the panel, and focus goes back to the trigger on close. Only
+  the CRM Board options sets it today. Fence of the rules:
+  `src/lib/panelFocus.test.ts`. Fence of the list of callers:
+  `src/components/ui/AnchoredPanel.test.ts`. ADVISORY for the other callers: the
+  Projects Filters and View panels still skip their content (task 4909).
 
 **Toast times (M10).** A success toast closes after 5 s (`SUCCESS_TIMEOUT`).
 An error stays until the member closes it. Fence: `src/lib/toast.test.ts`.
@@ -1081,13 +1130,26 @@ archive gives an Undo toast in Email, Projects, Knowledge and CRM alike.
 
 ### The shared parts
 
-| Part | What it does |
-|---|---|
-| `useAction` | Runs the four beats for a write: the 300 ms pending, Confirm, Undo through `lib/undo.ts`, the rollback with its motion, Retry, and the kept input |
-| `SaveMark` | "Saving…", then "Saved ✓", next to a field (M7). A failure shows in its place, with Retry |
-| `<Kbd>` | Shows a key in a tip, a menu row and the command bar |
-| `lib/undo.ts` | The one undo stack. No app builds a second one |
-| `SyncFailureToast` | The one failure toast for background writes, mounted once by the shell |
+| Part | What it does | Fence |
+|---|---|---|
+| `useAction` (`src/lib/useAction.ts`, built CRM-U17b-1) | Runs the four beats for one write: the 300 ms pending held 400 ms (M2), one submit at a time (M3), Saved, Undo through `useUndo().record`, the rollback of the optimistic value, Try again, and the kept input. It holds no stack. Each undo entry must be idempotent. `Button loading` still shows at once | `src/lib/useAction.test.ts` |
+| `SaveMark` (`src/components/ui/SaveMark.tsx`, built CRM-U17b-1) | "Saving…" after 300 ms, then "Saved ✓" with Undo for a reversible write, then a fade (§4b Confirm). A failure shows its reason in its place, with Try again. One `role="status"` region, one width and a 24 px floor in every state. The failed state grows with its reason, up to four lines. The `title` and the live region keep the full words. A screen never fixes the row height of a SaveMark. A click on Undo or Try again keeps the focus on the mark, and the mark draws no ring | `src/components/ui/SaveMark.test.ts` |
+| `failureWords` (`src/lib/failureWords.ts`, built CRM-U17b-1) | Turns a failure into words (§10). Never a status code, "Gateway error", `String(err)`, a stack, database text, a file path or a token. An error that the platform made, such as a `TypeError` or a `DOMException`, gives the fallback | `src/lib/failureWords.test.ts` |
+| `<Kbd>` | Shows a key in a tip, a menu row and the command bar | |
+| `lib/undo.ts` | The one undo stack. No app builds a second one | `src/lib/undo.test.ts` |
+| `SyncFailureToast` | The one failure toast for background writes, mounted once by the shell | |
+
+**One label for a failed act: "Try again".** Each failure sentence ends with
+these words (§10), and about 30 files use them as the label. `SaveMark`
+uses them too. A new surface does not write "Retry". This rule is ADVISORY
+for a surface that does not use `SaveMark`.
+
+**Three CRM settings cards use `useAction` and `SaveMark`:** Access, Record
+names and Business rules (`crm_platform.md` §20.21). The on-change controls of the
+pipeline settings use them too. M2, M3 and M7 stay
+ADVISORY for a screen that does not use them. Ctrl+Z reaches the stack only when the focus is not in a
+form control, because `isTypingTarget` counts each input and select. The
+Undo button of the SaveMark works from any focus.
 
 An app adds no second toast, undo engine, confirm or command palette (D87 to
 D89).

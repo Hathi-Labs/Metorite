@@ -43,9 +43,11 @@ from acb_common.tool_refusals import (
 from skill_projects.manifest import allowed, route_for
 
 __all__ = [
+    "AGENT_KEY",
     "DETAIL_MAX",
     "GatewayRefusal",
     "PreconditionFailed",
+    "agent_key_of",
     "data",
     "delete",
     "get",
@@ -166,6 +168,34 @@ def uuid_of(value: Any, what: str = "id") -> str:
             f"{what} must be a UUID from an earlier tool result (full_id: …). "
             f"Got {raw[:60]!r}. {tool} gives it.{number}"
         ) from exc
+
+
+#: The one shape of an agent key, as the overview route writes it
+#: (``agent_summary.AGENT_KEY_PATTERN``, AGA-9). A copy: the skill cannot
+#: import gateway code. It holds no ``/``, ``%`` or space, and each key starts
+#: with a source word, so a key is never a dot segment.
+AGENT_KEY = re.compile(
+    r"(?:built_in|org):[A-Za-z0-9][A-Za-z0-9._-]{0,99}"
+    r"|external:(?:mcp|studio):[a-z0-9:_.-]{1,60}"
+)
+
+
+def agent_key_of(value: Any) -> str:
+    """The agent key ``value``, or a refusal (WS-AGA AGA-11).
+
+    The path guard of an agent key, as :func:`uuid_of` is the guard of an id.
+    A value that does not match :data:`AGENT_KEY` whole never reaches a path.
+    ``agents_list`` prints each key fenced as data, so one surrounding
+    «guillemet» pair is cut first. The shape check then reads the whole rest.
+    """
+    raw = str(value or "").strip()
+    if len(raw) >= 2 and raw[0] == "«" and raw[-1] == "»":
+        raw = raw[1:-1].strip()
+    if len(raw) > 128 or AGENT_KEY.fullmatch(raw) is None:
+        raise GatewayRefusal(
+            "agent_key must be a key from an earlier agents_list result (key: …)."
+        )
+    return raw
 
 
 _TASK_NUMBER = re.compile(r"^\s*#?\s*(\d{1,18})\s*$")
@@ -323,11 +353,14 @@ async def get(path: str, params: dict[str, Any] | None = None) -> Any:
 
 
 async def post(
-    path: str, payload: dict[str, Any] | None = None, params: dict[str, Any] | None = None
+    path: str, payload: dict[str, Any] | None = None, params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
 ) -> Any:
     """A POST. ``params`` is the query string, for a route that reads a flag
-    there (``include_subtasks`` on archive and complete, WS-46 P6)."""
-    resp = await request("POST", path, json=payload or {}, params=params or {})
+    there (``include_subtasks`` on archive and complete, WS-46 P6).
+    ``headers`` adds to the usual ones, for ``If-Match`` (SW-18c, G6)."""
+    resp = await request("POST", path, json=payload or {}, params=params or {},
+                         headers=headers)
     return resp.json() if resp.content else {}
 
 

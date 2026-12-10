@@ -160,7 +160,7 @@ def _line(evt: dict[str, Any]) -> str:
 
 
 def _events(r, tid: str) -> list[dict[str, Any]]:
-    return [json.loads(f["event"]) for _eid, f in r.store.get(f"cc:stream:{tid}", [])]
+    return [json.loads(f["event"]) for _eid, f in r.store.get(f"cc:{_ORG_A}:stream:{tid}", [])]
 
 
 def _bind(org: str):
@@ -182,7 +182,7 @@ def test_a_waiting_card_writes_one_row_and_its_answer_closes_it(
     flag_on, ask_db, fake_redis,
 ):
     tid, rid = "t-one", uuid.uuid4().hex
-    fake_redis.store[f"cc:runactor:{tid}"] = "Alice@Ask-A.test"
+    fake_redis.store[f"cc:{_ORG_A}:runactor:{tid}"] = "Alice@Ask-A.test"
 
     async def go() -> None:
         _bind(_ORG_A)
@@ -231,7 +231,7 @@ def test_a_card_no_wait_settled_closes_when_the_run_ends(flag_on, ask_db, livene
     """A parking site that gave up its Future must not leave "needs you" behind
     a run that ended. The real ``run_detached`` closes the row in its finally."""
     tid, rid = "t-stray", uuid.uuid4().hex
-    liveness.store[f"cc:runactor:{tid}"] = _ALICE
+    liveness.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
 
     async def _gen():
         _bind(_ORG_A)
@@ -286,7 +286,7 @@ def _park_a_confirmation(r, tid: str) -> str:
     """
     from acb_skills.ask_tools import request_confirmation
 
-    r.store[f"cc:runactor:{tid}"] = _ALICE
+    r.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
     out: dict[str, Any] = {}
 
     async def _the_run() -> None:
@@ -563,7 +563,7 @@ def test_a_live_question_sends_no_parked_run(flag_on, ask_db, liveness, db_down,
     """A question that a live run waits on is not parked, so its row names
     no parked run."""
     _resume_flags(monkeypatch, resume="*", late="*")
-    asyncio.run(stream_relay.mark_active("t-live", reset=True, actor=_ALICE))
+    asyncio.run(stream_relay.mark_active("t-live", reset=True, actor=_ALICE, organization_id=_ORG_A))
     asyncio.run(stream_relay.register_live_run(
         "t-live", organization_id=_ORG_A, actor=_ALICE, token="tok-t-live",
     ))
@@ -617,7 +617,7 @@ def test_a_live_run_that_asks_is_needs_input_and_others_run(
     flag_on, ask_db, liveness, db_down,
 ):
     for tid in ("t-asks", "t-works"):
-        asyncio.run(stream_relay.mark_active(tid, reset=True, actor=_ALICE))
+        asyncio.run(stream_relay.mark_active(tid, reset=True, actor=_ALICE, organization_id=_ORG_A))
         asyncio.run(stream_relay.register_live_run(
             tid, organization_id=_ORG_A, actor=_ALICE, token=f"tok-{tid}",
         ))
@@ -678,7 +678,7 @@ def test_the_chat_gets_its_parked_card_back(flag_on, ask_db, liveness, monkeypat
 def test_an_open_card_of_a_live_run_is_answered_by_that_run(flag_on, ask_db, liveness, monkeypatch):
     from orchestrator import run_liveness
 
-    asyncio.run(stream_relay.mark_active("t-livecard", reset=True, actor=_ALICE))
+    asyncio.run(stream_relay.mark_active("t-livecard", reset=True, actor=_ALICE, organization_id=_ORG_A))
     monkeypatch.setattr(run_liveness, "_LOCAL_RUNS", {"t-livecard"})
     _seed_open_row(ask_db, _ORG_A, "t-livecard", _ALICE)
     res = _pending(monkeypatch, can_send=True, thread_id="t-livecard")
@@ -706,7 +706,7 @@ def test_a_dead_run_s_open_card_is_answered_by_a_new_run(
     assert res.status_code == 409
     assert res.json()["detail"]["resumeMessage"].endswith("My answer: Apollo")
     assert ask_db.rows[(_ORG_A, rid)]["state"] == "answered"
-    assert f"cc:active:{tid}" not in liveness.store, "the dead run is closed first"
+    assert f"cc:{_ORG_A}:active:{tid}" not in liveness.store, "the dead run is closed first"
 
 
 # ---------------------------------------------------------------------------
@@ -740,7 +740,7 @@ def test_ask_questions_path_a_parks_and_a_late_answer_starts_a_new_run(
     from acb_skills.ask_tools import ask_questions
 
     tid = "t-path-a"
-    liveness.store[f"cc:runactor:{tid}"] = _ALICE
+    liveness.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
 
     async def _the_run() -> None:
         executor._stream_relay_thread_id.set(tid)
@@ -778,7 +778,7 @@ def test_the_b1_bridge_parks_and_a_late_answer_starts_a_new_run(
     from acb_skills.ask_tools import ask_questions
 
     tid, rid = "t-b1", uuid.uuid4().hex
-    liveness.store[f"cc:runactor:{tid}"] = _ALICE
+    liveness.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
 
     async def _the_run() -> None:
         executor._stream_relay_thread_id.set(tid)
@@ -806,7 +806,7 @@ def test_an_answer_during_the_park_wins_and_the_run_goes_on(
     """P1, the race. The answer lands while the row moves to parked. The run
     must take it, and the row must say answered, never parked."""
     tid, rid = "t-race-park", uuid.uuid4().hex
-    liveness.store[f"cc:runactor:{tid}"] = _ALICE
+    liveness.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
     real_move = ask_db.move_ask
 
     def _move_and_answer(org, req, *, to, from_states, answer=None):
@@ -900,7 +900,7 @@ def _park_a_crm_card(ask_db, liveness, tid: str) -> tuple[str, list[tuple[str, s
     from tests.unit.test_crm_agent import _ask_body
 
     payload, keys = tools._card(_ask_body()["questions"][0])
-    liveness.store[f"cc:runactor:{tid}"] = _ALICE
+    liveness.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
 
     async def _the_run() -> None:
         executor._stream_relay_thread_id.set(tid)
@@ -1003,7 +1003,7 @@ async def _waiting_card(r, ask_db: _AskDb, tid: str, *, org: str = _ORG_A,
     Returns once the card's row is written and the wait has begun."""
     from acb_skills.ask_tools import request_confirmation
 
-    r.store[f"cc:runactor:{tid}"] = _ALICE
+    r.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
     result = out if out is not None else {}
 
     async def _the_run() -> None:

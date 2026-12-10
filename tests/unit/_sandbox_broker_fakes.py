@@ -138,6 +138,17 @@ def flag_values(argv: Sequence[str], flag: str) -> list[str]:
     return [argv[i + 1] for i, a in enumerate(argv) if a == flag]
 
 
+class LivePyPICall(BaseException):
+    """A unit test opened a real client of PyPI (task 5539). It is a
+    BaseException, so no ``except Exception`` of the code under test hides
+    it, and the test fails at once."""
+
+
+def _no_live_pypi(*_args: Any, **_kw: Any) -> Any:
+    raise LivePyPICall("A unit test opened a real PyPI client. Call stub_pypi(monkeypatch) "
+                       "of test_user_tool_build, or pass a client of httpx.MockTransport.")
+
+
 def configure_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
     """Settings for a broker under test: a fake clone dir, a pinned image, and
     a scope that names every organization. A test narrows what it needs."""
@@ -154,12 +165,21 @@ def configure_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, 
     monkeypatch.setattr(settings, "sandbox_image", PINNED_IMAGE)
     monkeypatch.setattr(settings, "maf_coding_scope", "code_task:*,app_builder:*")
     monkeypatch.setattr(settings, "sandbox_min_free_disk_mb", 0)
+    # SBX-6a: ``tools_enabled`` reads both. A box env must not turn a
+    # ``tools:*`` suite off, so each starts from the defaults.
+    monkeypatch.setattr(settings, "user_tool_disabled_orgs", "")
+    monkeypatch.setattr(settings, "self_serve_signup_enabled", "")
     monkeypatch.setattr(sb, "_process_ids", lambda: (1000, 1000))
     # Task 2462: an app-builder dir must be the folder of an app of the run's
     # org, and that is an ``apps`` read. These suites have no database, so
     # every dir under the root counts as an app of the run's org.
     # ``test_app_delete_workspace_r8.py`` runs the real read.
     monkeypatch.setattr(sb, "_app_dir_of_org", lambda path, org: bool(org))
+    # Task 5539: the resolve and the package check of a user tool open their
+    # own client only for live PyPI and OSV. In a unit test that is a fault.
+    from acb_skills import user_tool_pkgcheck
+
+    monkeypatch.setattr(user_tool_pkgcheck, "_own_client", _no_live_pypi)
     return {"settings": settings, "clone": clone, "apps": apps, "tmp": tmp_path}
 
 

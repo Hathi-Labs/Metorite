@@ -91,7 +91,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from typing import Any
@@ -608,7 +608,7 @@ class TenantRedis:
     async def decrby(self, k: TenantKey, amount: int = 1) -> Any:
         return await self._client.decrby(self._raw(k), amount)
 
-    # -- lists (steer signals are a durable list today) ---------------------
+    # -- lists (the steer store of ``orchestrator.steer``, task 4348) ----------
 
     async def rpush(self, k: TenantKey, *values: Any) -> Any:
         return await self._client.rpush(self._raw(k), *values)
@@ -618,6 +618,34 @@ class TenantRedis:
 
     async def llen(self, k: TenantKey) -> Any:
         return await self._client.llen(self._raw(k))
+
+    async def ltrim(self, k: TenantKey, start: int, end: int) -> Any:
+        """``LTRIM``: keep only the items from *start* to *end* (task 4348)."""
+        return await self._client.ltrim(self._raw(k), start, end)
+
+    async def lrem(self, k: TenantKey, count: int, value: Any) -> Any:
+        """``LREM``: remove up to *count* items equal to *value* (task 4348)."""
+        return await self._client.lrem(self._raw(k), count, value)
+
+    # -- generic keys, two at once -----------------------------------------
+
+    async def rename(self, src: TenantKey, dst: TenantKey) -> Any:
+        """``RENAME`` *src* to *dst*. Both keys must belong to ONE org.
+
+        A rename moves a whole value. Across two orgs it would move the data
+        of one tenant into the key space of another, so the wrapper refuses
+        it with :class:`TenantMismatch` before it sends a command. Redis
+        raises when *src* does not exist (``orchestrator.steer``, task 4348).
+        """
+        if (
+            isinstance(src, TenantKey) and isinstance(dst, TenantKey)
+            and src.organization_id != dst.organization_id
+        ):
+            raise TenantMismatch(
+                f"Cannot rename {src.value!r} to {dst.value!r}: the keys belong to "
+                f"two organizations ({src.organization_id!r}, {dst.organization_id!r})."
+            )
+        return await self._client.rename(self._raw(src), self._raw(dst))
 
     # -- hashes (cost rollups, room presence) -------------------------------
 
@@ -721,9 +749,19 @@ class TenantRedis:
         return await self._client.publish(self._raw(channel), message)
 
     async def subscribe(self, *channels: TenantKey) -> Any:
-        """Return a redis-py pubsub already subscribed to tenant-scoped channels."""
+        """Return a redis-py pubsub already subscribed to tenant-scoped channels.
+
+        When the subscribe raises, the pubsub is closed before the error goes
+        on, so the connection that it took goes back to the pool (MT-1e slice
+        2b-2b: the caller never gets a handle to close)."""
         pubsub = self._client.pubsub()
-        await pubsub.subscribe(*(self._raw(c) for c in channels))
+        try:
+            await pubsub.subscribe(*(self._raw(c) for c in channels))
+        except BaseException:
+            # The first error is the one to raise.
+            with suppress(Exception):
+                await pubsub.aclose()
+            raise
         return pubsub
 
     # -- scan ---------------------------------------------------------------
@@ -791,6 +829,13 @@ class TenantPipeline:
 
     def incr(self, k: TenantKey, amount: int = 1) -> TenantPipeline:
         self._pipe.incr(TenantRedis._raw(k), amount)
+        return self
+
+    def xadd(self, k: TenantKey, fields: Mapping[str, Any], **kwargs: Any) -> TenantPipeline:
+        """``XADD`` in the pipeline (MT-1e slice 2b-2b). ``stream_relay.push_event``
+        sends the XADD, the stream EXPIRE and the ACTIVE SET of a run in one
+        round trip."""
+        self._pipe.xadd(TenantRedis._raw(k), fields, **kwargs)
         return self
 
     def expireat(self, k: TenantKey, when: int) -> TenantPipeline:

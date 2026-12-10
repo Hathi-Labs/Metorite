@@ -122,6 +122,21 @@ from typing import Any
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _no_forward_in_the_thread(monkeypatch):
+    """Task 4732: each Mem0 save of a chat thread asks first whether the
+    thread holds a forwarded WhatsApp turn. These tests hold other rules, and
+    their threads hold no forward. ``test_memory_forward_guard.py`` holds the
+    forward rule itself."""
+    from gateway.routes.whatsapp_channel import bot_run
+
+    async def _none(_org, _thread):
+        return False
+
+    monkeypatch.setattr(bot_run, "forward_blocks_memory", _none)
+
+
 pending_ask = pytest.importorskip("orchestrator.pending_ask")
 stream_relay = pytest.importorskip("orchestrator.stream_relay")
 executor = pytest.importorskip("orchestrator.executor")
@@ -311,9 +326,14 @@ def _use_redis(monkeypatch, client) -> None:
 
 
 def _cards(r, tid: str) -> list[dict[str, Any]]:
-    from tests.unit.test_pending_ask_flow import _events
-
-    return [e["value"] for e in _events(r, tid) if e.get("name") == "confirmation_requested"]
+    """The cards in the run stream of *tid*. Since MT-1e slice 2b-2b (task
+    4923) the stream is ``cc:<org>:stream:<thread>``, and the org of this
+    suite comes from the catalog. Each thread id here is new, so the fake
+    holds one stream of it at most."""
+    keys = [k for k in r.store if k.startswith("cc:") and k.endswith(f":stream:{tid}")]
+    assert len(keys) <= 1, keys
+    events = [json.loads(f["event"]) for _eid, f in (r.store.get(keys[0], []) if keys else [])]
+    return [e["value"] for e in events if e.get("name") == "confirmation_requested"]
 
 
 async def _park(r, tid: str, org: str, *, member: str = _ALICE,
@@ -321,7 +341,7 @@ async def _park(r, tid: str, org: str, *, member: str = _ALICE,
     """One chat run on *tid* whose card parks. The request id of its card."""
     from orchestrator.run_liveness import record_instance_run
 
-    r.store[f"cc:runactor:{tid}"] = member
+    r.store[f"cc:{org}:runactor:{tid}"] = member
     await record_instance_run(tid, {"agent": "orchestrator", "runId": uuid.uuid4().hex,
                                     "org": org})
     seen = len(_cards(r, tid))
@@ -336,7 +356,7 @@ async def _park(r, tid: str, org: str, *, member: str = _ALICE,
         await asyncio.wait_for(run, timeout=60)
     assert len(_cards(r, tid)) == seen + 1, "the card showed"
     stream_relay._DETACHED_TASKS.pop(tid, None)
-    await r.delete(f"cc:active:{tid}")
+    await r.delete(f"cc:{org}:active:{tid}")
     return _cards(r, tid)[-1]["request_id"]
 
 
@@ -934,7 +954,7 @@ def _stand_in_run_agent_stream(agent_name, payload, *, run_id=None, thread_id=No
         RUNS.setdefault(thread_id, []).append({"run_id": run_id, "resume": resume_call})
         await _stand_in_hooks(thread_id)
         for evt in events:
-            await stream_relay.push_event(thread_id, evt)
+            await stream_relay.push_event(thread_id, evt, organization_id=_kw.get("organization_id"))
             yield f"data: {json.dumps(evt)}\n\n"
         if TRIM_THROUGH_START:
             TRIM_THROUGH_START.pop()
@@ -954,14 +974,24 @@ async def _stand_in_hooks(thread_id: str) -> None:
     if TRIM_HEAD:
         TRIM_HEAD.pop()
         r = await stream_relay._get_client()
-        head = await r.xrange(f"cc:stream:{thread_id}", count=1)
-        assert head and await r.xdel(f"cc:stream:{thread_id}", head[0][0]) == 1
+        key = await _stream_key_of(r, thread_id)
+        head = await r.xrange(key, count=1)
+        assert head and await r.xdel(key, head[0][0]) == 1
+
+
+async def _stream_key_of(r: Any, thread_id: str) -> str:
+    """The one run stream of *thread_id* on the private Redis. Since MT-1e
+    slice 2b-2b (task 4923) it is ``cc:<org>:stream:<thread>``, and a
+    stand-in does not know the org of its run."""
+    keys = await r.keys(f"cc:*:stream:{thread_id}")
+    assert len(keys) == 1, keys
+    return keys[0]
 
 
 async def _trim_through_start(thread_id: str) -> None:
     """Delete each entry up to and with the stand-in's own start."""
     r = await stream_relay._get_client()
-    key = f"cc:stream:{thread_id}"
+    key = await _stream_key_of(r, thread_id)
     gone = []
     for eid, fields in await r.xrange(key):
         gone.append(eid)
@@ -1122,7 +1152,7 @@ async def _parked_turn(w, tid: str, org: str) -> tuple[str, str, str]:
          "value": {"request_id": rid, "title": _title_of(tid)}},
         {"type": "RUN_FINISHED", "threadId": tid, "parked": True},
     ):
-        await stream_relay.push_event(tid, evt)
+        await stream_relay.push_event(tid, evt, organization_id=org)
     folded = await persist_final_assistant_message(
         tid, mid, user_id=_ALICE, agent_name="orchestrator", run_id=run_id,
         organization_id=org, expect_run_id=run_id, holds_mail=False)
@@ -1161,7 +1191,11 @@ async def _quiet() -> None:
 
 
 async def _stream(client, tid: str) -> list[dict[str, Any]]:
-    return [json.loads(f["event"]) for _eid, f in await client.xrange(f"cc:stream:{tid}")]
+    keys = await client.keys(f"cc:*:stream:{tid}")
+    assert len(keys) <= 1, keys
+    if not keys:
+        return []
+    return [json.loads(f["event"]) for _eid, f in await client.xrange(keys[0])]
 
 
 def _assistant_rows(w, tid: str) -> list[Any]:
@@ -1366,10 +1400,10 @@ def test_the_case_a_checks_on_real_rows(relay_scene, monkeypatch):
             assert await same(w.org_a, tid, row, {**stored, "message_id": None}) is None
             assert await same(w.org_a, tid, {**row, "run_id": "run-other"}, stored) is None
             assert await same(w.org_a, tid, {**row, "state": "open"}, stored) is None
-            await stream_relay.push_event(tid, {"type": "RUN_FINISHED", "cancelled": True})
-            assert await stream_relay.parked_end_of(tid, run_id) is None, "a Stop came after"
+            await stream_relay.push_event(tid, {"type": "RUN_FINISHED", "cancelled": True}, organization_id=w.org_a)
+            assert await stream_relay.parked_end_of(tid, run_id, organization_id=w.org_a) is None, "a Stop came after"
             assert await same(w.org_a, tid, row, stored) is None
-            await client.delete(f"cc:stream:{tid}")
+            await client.delete(f"cc:{w.org_a}:stream:{tid}")
             assert await same(w.org_a, tid, row, stored) is None, "the stream expired"
         finally:
             await _quiet()
@@ -1398,18 +1432,18 @@ def test_a_lost_parked_end_keeps_the_old_row_and_opens_a_new_reply(how, relay_sc
         async def _start(thread_id, gen, **kw):
             if kw.get("keep_stream") and not lost and how == "expired":
                 lost.append(thread_id)
-                await client.delete(f"cc:stream:{thread_id}")  # it expired just now
+                await client.delete(f"cc:{w.org_a}:stream:{thread_id}")  # it expired just now
             return await real_start(thread_id, gen, **kw)
 
         reads: list[str] = []
 
-        async def _end_then_taken(thread_id, run_id):
-            end = await real_end(thread_id, run_id)
+        async def _end_then_taken(thread_id, run_id, *, organization_id):
+            end = await real_end(thread_id, run_id, organization_id=organization_id)
             reads.append(thread_id)
             if how == "taken" and end is not None and len(reads) == 2 and not lost:
                 # The second read is the start's own check. Another party
                 # takes the entry right after it.
-                assert await client.xdel(f"cc:stream:{thread_id}", end) == 1
+                assert await client.xdel(f"cc:{w.org_a}:stream:{thread_id}", end) == 1
                 lost.append(thread_id)
             return end
 
@@ -1684,7 +1718,7 @@ def test_a_continuation_with_no_start_never_writes_part_one_again(how, relay_sce
                 HOLD_BEFORE_START.append(hold)
             else:
                 TRIM_THROUGH_START.append(True)
-            parked_end = (await client.xrevrange(f"cc:stream:{tid}", count=1))[0][0]
+            parked_end = (await client.xrevrange(f"cc:{w.org_a}:stream:{tid}", count=1))[0][0]
             res = await _answer(tid, rid, _ALICE, w.org_a)
             assert isinstance(res, dict) and res["sameReply"] is True, res
             if how == "death":
@@ -1701,8 +1735,8 @@ def test_a_continuation_with_no_start_never_writes_part_one_again(how, relay_sce
                 # record of the run (the hset of `record_instance_run`).
                 assert raw and json.loads(raw)["parkedEndId"] == parked_end, raw
                 run_liveness._LOCAL_RUNS.discard(tid)
-                assert await run_liveness.run_liveness(tid) == "dead"
-                assert await recover_dead_run(tid, why="test") is not None
+                assert await run_liveness.run_liveness(tid, organization_id=w.org_a) == "dead"
+                assert await recover_dead_run(tid, why="test", organization_id=w.org_a) is not None
                 # The sweep alone wrote the fallback row and its marker. The
                 # task that waits has not folded anything yet.
                 swept = {r[0]: r[1] for r in _assistant_rows(w, tid)}
@@ -1758,7 +1792,7 @@ def test_a_case_b_run_that_parks_again_can_go_on_in_its_own_reply(relay_scene, m
         try:
             tid = _new_chat(w, w.org_a)
             rid, _run_id, mid = await _parked_turn(w, tid, w.org_a)
-            await client.delete(f"cc:stream:{tid}")  # the stream expired: case B
+            await client.delete(f"cc:{w.org_a}:stream:{tid}")  # the stream expired: case B
             PARK_AT_END.append(True)
             first = await _answer(tid, rid, _ALICE, w.org_a)
             assert isinstance(first, dict) and first["sameReply"] is False, first
@@ -1887,7 +1921,7 @@ def test_a_real_park_keeps_the_stream_24h(both, relay_scene, monkeypatch):
 
             async def _waits():
                 await stream_relay.push_event(
-                    tid, {"type": "RUN_STARTED", "runId": "run-p", "threadId": tid})
+                    tid, {"type": "RUN_STARTED", "runId": "run-p", "threadId": tid}, organization_id=w.org_a)
                 await hold.wait()
                 yield ""
 
@@ -1895,7 +1929,7 @@ def test_a_real_park_keeps_the_stream_24h(both, relay_scene, monkeypatch):
                 tid, _waits(), actor=_ALICE, organization_id=w.org_a,
                 record={"runId": "run-p", "messageId": "m-p", "agent": "orchestrator"})
             for _ in range(200):
-                if await client.exists(f"cc:stream:{tid}"):
+                if await client.exists(f"cc:{w.org_a}:stream:{tid}"):
                     break
                 await asyncio.sleep(0.01)
 
@@ -1907,10 +1941,10 @@ def test_a_real_park_keeps_the_stream_24h(both, relay_scene, monkeypatch):
             assert await pending_ask.park(rid, tid, fut) is True
             with contextlib.suppress(BaseException):
                 await asyncio.wait_for(task, timeout=10)
-            await stream_relay.mark_inactive(tid)
+            await stream_relay.mark_inactive(tid, organization_id=w.org_a)
             events = await _stream(client, tid)
             assert events[-1] == {"type": "RUN_FINISHED", "threadId": tid, "parked": True}
-            ttl = await client.ttl(f"cc:stream:{tid}")
+            ttl = await client.ttl(f"cc:{w.org_a}:stream:{tid}")
             if both:
                 assert stream_relay.STREAM_TTL_SECONDS < ttl <= stream_relay.PARKED_STREAM_TTL_SECONDS
             else:
@@ -1959,10 +1993,10 @@ def test_a_card_parked_at_the_stop_goes_on_in_the_same_reply(relay_scene, monkey
             async def _the_run():
                 _bind_run(tid, w.org_a, _ALICE)
                 await stream_relay.push_event(
-                    tid, {"type": "RUN_STARTED", "runId": run_id, "threadId": tid})
+                    tid, {"type": "RUN_STARTED", "runId": run_id, "threadId": tid}, organization_id=w.org_a)
                 await stream_relay.push_event(tid, {
                     "type": "TEXT_MESSAGE_CONTENT", "messageId": "seg-1",
-                    "delta": "Let me move it."})
+                    "delta": "Let me move it."}, organization_id=w.org_a)
                 await _wrapped(update_deal_status)(deal_id="d-neuro", stage="Payment Complete")
                 yield ""  # never reached: the park ends the run
 
@@ -1983,7 +2017,7 @@ def test_a_card_parked_at_the_stop_goes_on_in_the_same_reply(relay_scene, monkey
             assert _row(w, w.org_a, rid) == ("parked", None, False), "parked, call kept"
             old = run_liveness.INSTANCE_ID
             assert not await client.hexists(run_liveness.instance_runs_key(old), tid)
-            assert not await client.exists(f"cc:active:{tid}")
+            assert not await client.exists(f"cc:{w.org_a}:active:{tid}")
 
             # The next process: a new instance id, and no heartbeat for the old.
             await client.sadd(run_liveness.INSTANCES_KEY, old)
@@ -1994,7 +2028,7 @@ def test_a_card_parked_at_the_stop_goes_on_in_the_same_reply(relay_scene, monkey
             events = await _stream(client, tid)
             assert not [e for e in events if e.get("name") == run_liveness.INTERRUPTED_EVENT]
             assert events[-1] == {"type": "RUN_FINISHED", "threadId": tid, "parked": True}
-            assert await client.ttl(f"cc:stream:{tid}") > stream_relay.STREAM_TTL_SECONDS
+            assert await client.ttl(f"cc:{w.org_a}:stream:{tid}") > stream_relay.STREAM_TTL_SECONDS
             (before,) = _assistant_rows(w, tid)
             assert before[0] == mid and "Let me move it." in before[1]
 

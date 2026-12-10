@@ -2,10 +2,10 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Line: 783 (STU-Q7).
 
-> **Product:** Metorite · **Feature:** AI Studio (`/studio`) · **Updated:** 2026-11-30 · **Owner:** vjvarada
+> **Product:** Metorite · **Feature:** AI Studio (`/studio`) · **Updated:** 2026-12-05 · **Owner:** vjvarada
 > **Status:** 🔨 **In build.** §14 holds the state of each slice, and a built row starts with 🔨 **BUILT**. Every built slice is dark behind `STUDIO_ORGS`, which is empty on every box, and no org has the `studio` tool pack. The `/studio` pane (A1, E1) is live in the nav for the beta since 2026-11-05 (D179), and its routes still need `STUDIO_ORGS`. An org that the flag does not list sees a "not open yet" state. §15 holds the stages, and §20 holds the plan for apps that serve people outside the org. A slice never edits this line.
 > **Verified against code on 2026-11-08 at `4439b200f`** (main). A script checked that each of the 114 paths that §16 names exists on that commit.
-> **Board:** WS-STU in `work_plan.md` §2. **Decisions:** D127 (one app, three kinds) and D139 (one coding harness). **D141**: Studio starts now, and a skill creator replaces the agent creator. **D146**: the owner's answers of 2026-10-31, with layered apps, a typed object store and first-party templates. **D193**: the Studio IDE. **D202**: the full web IDE, the UI kit, the sandbox for each org and person, and the new blocks. **D219**: the app frame, with a left sidebar, tabs and record pages (§5.5). **D220**: build on a connection, with a guided connect (§8.1). D124, D130, D131 and D136 bind it too.
+> **Board:** WS-STU in `work_plan.md` §2. **Decisions:** D127 (one app, three kinds) and D139 (one coding harness). **D141**: Studio starts now, and a skill creator replaces the agent creator. **D146**: the owner's answers of 2026-10-31, with layered apps, a typed object store and first-party templates. **D193**: the Studio IDE. **D202**: the full web IDE, the UI kit, the sandbox for each org and person, and the new blocks. **D219**: the app frame, with a left sidebar, tabs and record pages (§5.5). **D220**: build on a connection, with a guided connect (§8.1). **D245**: the coding engine, one engine for chat tools and Studio, prebuilt first (§6.6). **D255**: One Studio, with an app as a folder, one IDE with three panes, the server join and the outside push (§6.3, §6.5, §6.7, ONE-0 on 2026-12-05). D124, D130, D131 and D136 bind it too.
 > **Metorite:** project "AI Studio", umbrella epic #491, this spec task #1135. Each group of §14 has its own epic under #491.
 > **Gate summary:** every slice is AGENT-SAFE unless §14 says otherwise. The owner answered STU-Q1, Q2, Q3, Q5 and Q6 and the template question on 2026-10-31 (D146). The owner answered STU-Q4 on 2026-11-04 and STU-Q4b on 2026-11-05 (D180). Eight questions stay open: Q7, Q8, Q9 and Q11 to Q15 (§12).
 
@@ -53,6 +53,7 @@ Every company has work that no general product covers. A 3D-printer maker tracks
 5. **No cross-company marketplace in this spec.** Templates are first-party. Sharing between organizations needs its own spec.
    A `system` install from reviewed repo code is not a marketplace (D187, `agent_sandbox.md` §6.8).
    **Amended by D207 (2026-11-11) for stages 1 and 2:** `app_marketplace.md` owns the App Store. A template with a listing file is a listed app.
+   **D259 (2026-12-08)** also lifts it for community apps and for "Load from GitHub" (`app_store.md` §13).
 6. **No agent creator.** A member builds a skill that Mira loads, not a second assistant (D125, D141).
 7. **No member-authored code on the box.** A member's logic module (B5) runs only on the off-box sandbox (D127.2, D130). A custom screen (L1) compiles and runs only in the browser of the member and of the viewer (D202.4). First-party logic (B4) is reviewed repo code, like any gateway route.
 8. **No general ledger.** Accounting stays in Tally and Zoho Books. A Studio app posts to them through connectors.
@@ -204,13 +205,22 @@ An object is a typed record kind that the package owns: `visit`, `claim`, `asset
 - **Storage (D146, STU-Q5).** Records live in a **typed object store**, not in `app_data`. An object registry holds each object and its fields. Records are JSONB rows on shared tables with FORCE ROW LEVEL SECURITY, and no tenant gets its own DDL. Hot fields get indexes within a per-org budget. `app_data` stays the store of `window.cc` storage for a code-format app (L2).
 - **What C1 built** (migration `323_studio_objects.sql`). `studio_objects` holds an object of a package (an `apps` row). `studio_object_fields` holds its fields, and `studio_records` holds its records. `studio_record_hot` is the index side table. It holds one row for each value of a hot field, under three fixed btrees that every org shares. Each foreign key is a pair with `organization_id`, and each one cascades, so a deleted package leaves no record.
 - **The rules of a value** are in one module, `acb_common/studio_fields.py`. The A2 validator and the store call it, and PKG-13 will too. A number, a money amount and a coordinate stay below 10^15, with no exponent. Money is `{"minor": <whole number>, "currency": "INR"}`. A datetime is kept in UTC. A person is a lower-case member email. A relation and a file store `{"id": ...}` only.
-- **The caps.** An object holds at most 8 hot fields and 60 fields. An org holds at most 24 hot fields and 200 objects. A package holds at most 50 objects. A record holds at most 64 KiB of JSON. A field turns hot only on an object of at most 50,000 records, and the store fills its rows in the same transaction.
+- **The caps.** An object holds at most 16 hot fields and 60 fields. An org holds at most 96 hot fields and 200 objects. C10c raised the hot caps from 8 and 24 (task 3094). A package holds at most 50 objects. A record holds at most 64 KiB of JSON. A field turns hot only on an object of at most 50,000 records, and the store fills its rows in the same transaction.
 - **The org caps (C10a).** An org holds at most 1,000,000 records and 2 GiB of record JSON (`MAX_RECORDS_PER_ORG` and `MAX_RECORD_BYTES_PER_ORG` in `studio_fields.py`). The gauge table `studio_org_usage` holds one row for each org: `records` and `bytes`. Three statement triggers on `studio_records` keep it exact for each writer, also for a purge, a cascade and raw SQL. The store reads the row under the org lock before and after each batch. It refuses a batch only when the org is past a cap and the batch raised that count. So a delete and an update that makes a record smaller always pass. The gauge counts the JSON of a record only, and a history row does not count. The owner decides that in C10b. The gauge moves no credit and is no ledger, so D19.3 and D32.5 do not apply.
 - **Multi-record writes and constraints (C1b).** `objects_store.apply_writes` writes several records in one SAVEPOINT, so a stock move writes both ledger rows or neither. Rules run on each write, for example "stock never goes below zero". Six kinds: `range`, `unique` and `group_sum_min` (C1b), `state_machine` (C6), `formula` (C7a) and `rollup` (C7b). `acb_common/studio_rules.py` holds the grammar, and §14 C1b holds the rules. The exclusive org lock serializes all record writes of one org. That is a known limit, and a finer lock is a later slice. A wait for that lock stops at 1 s with `store_busy`. That limits how long the writers of one org delay other tenants, and it does not end the delay. §14 C1b holds the numbers.
 - **The aggregate (C2b).** `objects_store.aggregate_records` groups the records of one object by one hot field, and takes a count, a sum or an average of each group. It uses the grammar, the guard and the errors of C2a. §14 C2b holds the rules.
 - **The query (C2a).** `objects_store.query_records` reads one page of the records of one object, with a filter and a sort. `acb_common/studio_query.py` holds its grammar. A filter or a sort on a hot field reads `studio_record_hot`. `v_text` holds the first 256 characters only, so the store checks a match of 256 characters or more against `data` too. §14 C2a holds the rules.
 - **A write outside the store.** A raw SQL write that skips `objects_store.py` can leave a stale hot row. The one-writer fence reads the Python under `apps/` and `packages/` only, so it does not see a script or a manual statement.
 - **Relations reach built-in records.** A field can point to a task, a project, a CRM record or a person. The relation stores the id only. A read of the related record goes through its owning app, as the viewer, so a relation never shows what the viewer cannot open.
+- **The core targets (REL-R4, owner answer of 2026-11-15 on task 3385).** A relation field points to an object of its own app, or to one of seven core targets. The closed list holds `crm.lead`, `crm.contact`, `crm.company`, `crm.deal`, `task`, `project` and `person`. `studio_fields.CORE_RELATION_TARGETS` holds it.
+  - `crm.account` is a read-time alias of `crm.company` (`CORE_TARGET_ALIASES`). No migration changes a stored `to` (R6), so an old draft that holds `crm.account` saves, publishes and reads as a company.
+  - A2 refuses every other dotted target, such as `crm.widget` or `projects.foo`. The refusal names each target that A2 takes.
+  - **A held target (repair round 1 of REL-R4a).** Before REL-R4a, A2 took each `<app>.<object>`. A publish cannot change or drop a stored field, so an app that stored such a target must stay open to a save. A2 therefore takes a dotted target outside the list at a field where the stored app holds the same `to`. The stored app is the stored draft and the live version at a save, and the stored manifest itself at a publish and a rollback. The sync of the objects takes the `to` that the stored field holds. Each check of A2 reads the held targets, and so do the chat tools, from server reads of the stored app. A new field with such a target, and a changed `to`, get the refusal. `studio_manifest.held_targets` and `studio_fields.off_list_target` hold the rule. The door collects no id of a held target and gives it no name.
+  - **An object of a system package** (WS-OPS OPM-1, `operations_apps.md` §5.1) is the one other dotted target that A2 takes: `crm.product`. `studio_fields.SYSTEM_OBJECT_TARGETS` holds it, from the system manifest. It is no core target, so the door gives it no name.
+  - **The spelling of a bare name.** The bare names `task`, `project` and `person` keep the spelling of the owner. A bare name that matches a declared object of the same app means that object, as before. Else `task`, `project` or `person` is the core target.
+  - **The name of a core record** comes through the open reader of the owning app, in the process, as the viewer. The CRM goes first (REL-R4a). A task and a person follow (REL-R4c-1, `REGISTRY["tasks"]` and `REGISTRY["people"]`). A project comes last (REL-R4c-2, `sources.PROJECTS_OPEN`, held out of `REGISTRY`). With `STUDIO_CORE_NAMES_ORGS` on, the door names each of the seven core targets: the four CRM targets, `task`, `person` and `project`.
+  - **The stored id of a core record.** A relation to `task` stores `{ "id": <pm_tasks.id> }`, and a relation to `project` stores `{ "id": <pm_projects.id> }`. A relation to `person` stores `{ "id": <people.id> }`, never an email or an `app_user.id`. A `person` field is another thing: it stores a member email.
+  - "Restricted" and "not found" are the same `null`. So the answer tells nothing about an id that the viewer cannot read.
 - **A package may own no objects.** A connector app or an S1 workflow reads and writes other apps through actions only.
 
 ### 3.2 Actions — the one catalog
@@ -226,7 +236,7 @@ An action is one typed capability: an id, a title, an input schema, an output sc
 
 **Sources of actions** (slice B1 lists them, and no package invents one):
 
-1. **App manifests** (`acb_common/app_manifests/`). Every app whose door is `ops` serves its door ops: Knowledge today, then CRM, Email and the rest as MCP-P2 lands. Projects has a header only (`door = "tools"`, no routes), because its rows live in `skill_projects/manifest.py`. A later slice adds them.
+1. **App manifests** (`acb_common/app_manifests/`). Every app whose door is `ops` serves its door ops: Knowledge today, then CRM, Email and the rest as MCP-P2 lands. The `APPS` list holds a Projects header only (`door = "tools"`, no routes). The Projects route table is `app_manifests/projects.py` (MCP-G24c), and MCP-G24b registers it.
 2. **The workflow catalog** (`routes/workflows/catalog.py`): the integration actions of `acb_skills/integrations.py` and one AI step, Ask Mira (the `orchestrator` agent). It offers no specialist agent (D223, WFC-2). `catalog_rows` holds no agent row, and the catalog is not the seam for module actions.
 3. **The organization's MCP servers** (`connections/mcp.py`). Each tool becomes an action. A tool is class A when `mcp_needs_confirmation` says it needs no confirmation and its server has no `always_confirm`. Every other tool is class B, behind `McpPermissionGate` (B1b-1 holds the one rule).
 4. **Published workflows.** A workflow is one action with its trigger input as the schema.
@@ -288,7 +298,7 @@ One JSON document holds the package. Slice A2 writes its schema and its one vali
   "objects": [{
     "name": "visit",
     "fields": [
-      {"key": "customer", "type": "relation", "to": "crm.account", "required": true},
+      {"key": "customer", "type": "relation", "to": "crm.company", "required": true},
       {"key": "engineer", "type": "person"},
       {"key": "when", "type": "datetime"},
       {"key": "status", "type": "select", "options": ["planned", "on site", "done"]},
@@ -432,10 +442,11 @@ A page is a grid of blocks, with tabs and an optional side panel. At 390 px the 
 Some needs no block covers: a custom chart, a scanner, a bespoke calculator, a 3D scene. **A custom screen** covers them. It is TypeScript or TSX code that a member writes in the IDE (G8), from the Metorite UI kit (L4). The owner chose this on 2026-11-08 (D202.2 and D202.4).
 
 - **The kit.** The code frame gets the same Board, Table, List, Tabs, Form, Detail and chart components that the app uses. They come from the same source files, with the same tokens and with TypeScript types. L4 grows the kit that exists, `@cc/ui` (`lib/artifactUi.tsx`), and adds no second kit.
-- **The standard set.** React, the UI kit, the icons (`lucide-react`) and three.js (L5). A screen imports nothing else. A screen gets no package list. B8 packages serve server code only, after SBX-9.
-- **Where it runs.** The viewer's browser runs it in the sandboxed frame of `SandboxedHtml`: `allow-scripts`, `connect-src 'none'` (§19.3, kind `browser`). The frame reaches data only through the `window.cc` bridge (`build/apps/lib/ccBridge.ts`). Each call goes through the catalog door as the viewer.
+- **The standard set.** React, the UI kit and three.js (L5). A screen takes its icons through the kit `Icon`, not from `lucide-react` (L4 pin 6). A screen imports nothing else. A screen gets no package list. B8 packages serve server code only, after SBX-9.
+- **Where it runs.** The viewer's browser runs it in the sandboxed frame of `SandboxedHtml`: `allow-scripts`, `connect-src 'none'` (§19.3, kind `browser`). The frame reaches data only through the `window.cc` bridge (`src/app/build/apps/lib/ccBridge.ts`). Each call goes through the catalog door as the viewer.
 - **Where it compiles.** In the browser, never on the production box (D127.2, D202.4). Today chat artifacts compile on the server (`lib/compileArtifact.ts`, `app/api/artifacts/compile/route.ts`). The Studio path does not use that route for member code. L3 must prove the browser compile first. If it fails, custom screens wait for SBX-9.
 - **Source only.** The server stores the source of a version, never a bundle that a browser sent. Each viewer's browser compiles the approved source, and keeps the output by the hash of the source. So the code that runs is the code that the reviewer read (§19.10 rule 15).
+- **A page may be a TSX file (D255).** A custom screen is a page file, `pages/<name>.tsx`, of the app folder (§6.5). A page of ready blocks stays JSON, `pages/<name>.page.json`. Prebuilt first stays (D245): Mira writes a TSX page only where no block fits, and the plan card names the gap.
 - **One React.** Today the app runs React 19.2.4. The artifact frame runs `preact/compat`, and the T2 vendor cache holds React 18.3.1 (§19.4). L4 picks one runtime for the kit and the frame, and a test holds them equal.
 
 Slice L1 makes this path **one block inside a package**. The App Workshop path (`SandboxedHtml`, `SandboxedReact`) is its base, not a second frame. Server code is a logic module (B5). It runs on the off-box sandbox only, after SBX-9 (D127.2).
@@ -467,8 +478,8 @@ The owner asked for this on 2026-11-14 (task 3146). A Studio app opens in the sa
 4. **The URL holds the state.** The page, the tab, the record, the filters and the layout live in the URL (`lib/studio/pageState.ts`). A link opens the same place, and Back works. Fence: `usePageState.test.ts` (AF-1).
 5. **The rail shows only what the viewer can open.** A row stays hidden when its page reads no object that the viewer can read (C8). The door still checks each read (B2), so the rail is display only. Fence: the rail model test (AF-3).
 6. **A count costs one bounded read.** A rail row may show a count, with `count: true`. The count does not come from the C2b aggregate, because the door serves `aggregate` to the owner only and ignores row rules. The client reads the page view through the door `list` op with `limit: 1` and takes its `total`. That read applies the row rules of the viewer. It keeps the cost guard of C2b (5 s, and the small-object rule). `RailRow` draws the count in muted text. A count of items that wait for the member takes the attention tone of `RailRow`. The filter and the sort stay on the view of the page (`source.args`), never on the row. A rail has at most 8 counted rows (`MAX_NAV_COUNTS`), and a counted row needs a page with a table or board view. Fence: the validator caps the counts and checks the page (AF-3a). The owner may still change the count source (open question on task 3151).
-7. **A custom screen sits inside the frame.** A code screen (L1) fills a cell of a page. It never draws its own rail or app bar. Fence: the L1 tests.
-8. **Mira writes the frame.** `studio_describe` knows `nav`, `pages` and the view parts. The G1 skeleton leaves `nav` and `pages` absent, so the defaults apply. `record` is not yet a manifest key. The IDE edits them in a Pages branch of the Explorer (AF-8).
+7. **A custom screen sits inside the frame.** A code screen (L1) fills a cell of a page. A TSX page file (D255, §5.4) fills the page area under the app bar, beside the rail. Neither one draws its own rail or app bar. A page of ready blocks stays a JSON file. Fences: the L1 tests, and `previewFrame.test.ts` (new with ONE-2).
+8. **Mira writes the frame.** `studio_describe` knows `nav`, `pages` and the view parts. The G1 skeleton leaves `nav` and `pages` absent, so the defaults apply. `record` is not yet a manifest key. The IDE edits them in `app.json` and `pages/` of the Files pane (D255). AF-8 built a Pages branch of the Explorer, and ONE-4 moves it into the form of a page file.
 9. **It looks like the CRM.** The visual review of each frame slice puts the app beside the CRM. The rail width, the toggle, the app bar and the drawer match at 1440, 1024, 768 and 390 px. The review uses light mode, compact density and a changed accent.
 
 **The caps.** 8 pages (D11a), 4 rail sections, 12 rows in a section, 8 tabs on a page, 6 tabs on a record, 4 related lists on a record, and 8 counts on a rail. `pageModel.ts` and the `maxItems` of the schema hold the same numbers.
@@ -501,39 +512,61 @@ The owner asked for this on 2026-11-14 (task 3146). A Studio app opens in the sa
 
 ### 6.3 The Studio IDE
 
-**Owner decision, 2026-11-06, in chat (D193).** The owner tried Studio, then "Build it". The owner expected a contained IDE like VS Code, as in the old App Workshop. The owner chose "New Studio IDE".
+**One mode, three panes (D255, ONE-0).** The owner decided this in chat on 2026-12-05, on epic 5271. The owner found the IDE of D193 too complex and too limited. The owner wants the VS Code shape of the old App Workshop. Studio has ONE mode for every member, with no simple mode and no complex mode.
 
-"Build it" opens a full-page IDE. The Explorer tree of the parts of the app is on the left. The Preview, Data, Views and Code tabs are in the centre, with the problems below. Mira is on the right and works on THIS app only.
+**The history.** D193 (2026-11-06) put an Explorer tree of the parts on the left, and the Preview, Data, Views and Code tabs in the centre (superseded by D255, ONE-0). The route, the dock, the facts, the save and the publish of D193 stay. The rest of this section keeps them.
 
-A simple app uses Data and Views. A complex app adds the other branches of the same tree. The old Workshop agent no longer runs, so the IDE uses the Studio engine: manifest packages, D146.1.
+"Build it" opens a full-page IDE with three panes:
+
+- **Files, on the left.** The tree of the app folder of §6.5. Ctrl+B folds the pane away and opens it again, as in VS Code.
+- **The app, in the middle.** The real app in the app frame of §5.5 (D219), on sample rows. A switch sets the desktop or the phone width (ONE-2).
+- **Mira, on the right.** The dock of the shell, open and bound to THIS app. Chat is the main way to build.
+
+On a phone, the IDE has three tabs in the bar of the shell: App, Files and Mira. The App opens first (STU-CF-R2). Mira is the shell sheet.
+
+The code stays one click away. A click on a file opens it as an editor tab beside the app tab. The app tab is always first, and it never closes.
+
+The Data, Views, Pages and Code tabs go. An object, a view or a page opens as a form tab, with the switch "Visual | Code" (ONE-4). A TSX file opens in code only. A workflow has no form yet, so it shows in the app.
 
 ```text
-┌ Studio › Metorite Train ─────────── Draft · Open app ────────┐
-│ EXPLORER         │ [Preview][Data][Views][Code] │ Mira         │
-│ ▾ Metorite Train │                              │──────────────│
-│  ▾ Data          │   (live preview of the app)  │ the shell's  │
-│     Milestones   │                              │ dock, with   │
-│     Stations     │  Table · Board               │ the facts of │
-│  ▾ Views         │                              │ THIS app     │
-│     Train track  │──────────────────────────────│              │
-│  ▸ Actions       │ PROBLEMS  0 errors 1 warning │              │
-│  ▸ Rules         │                              │              │
-│  ▸ Workflows     │                              │              │
-│  ▸ Code blocks   │                              │              │
-└──────────────────┴──────────────────────────────┴──────────────┘
+┌ Studio › Metorite Train ──────────────────── Draft · Publish ┐
+│ FILES          │ [App] [data/stations.json ×] │ Mira           │
+│ ▾ metorite-tr… │                              │────────────────│
+│    app.json    │ ┌ app bar ─────────────────┐ │ the shell's    │
+│  ▾ data        │ │ rail │ page              │ │ dock, with the │
+│     stations…  │ │      │ (sample rows)     │ │ facts of THIS  │
+│  ▾ pages       │ └──────────────────────────┘ │ app            │
+│     home.page… │       Desktop · Phone        │                │
+│  ▸ logic       │──────────────────────────────│                │
+│  ▸ workflows   │ PROBLEMS  1 error            │                │
+│  ▸ skill       │ (shown only with a problem)  │                │
+│    AGENTS.md   │                              │                │
+└────────────────┴──────────────────────────────┴────────────────┘
 ```
+
+**The shape (STU-CF-R2, task 5548).** 🔨 **BUILT** (2026-12-07), dark behind `NEXT_PUBLIC_STUDIO_ONE_IDE`. The owner approved the shape on task 5545. It is on branch `stu-local-ide` and waits for the owner preview. `app/studio/build/components/OneShell.tsx` draws it, and `lib/studio/ideShell.ts` holds its rules.
+
+- **The bar** holds the icon, the name, "Draft · only you", Run, a tests pill, History and Share. The tests pill says "No tests yet" until G10. "Build outside Studio", "Open app" and "Delete app" are in the "…" menu.
+- **History** holds the newest change with its Undo, and the versions of G17 with "Undo last step".
+- **Share** publishes through the G5 dialog. For a live app it shows the install card of the organization.
+- **Files** is a folder tree of the draft files. `app.json` follows. The manifest model is in one "Settings" node that starts closed and shows no empty branch. A group under it only opens and closes.
+- **Marks** ("new" and "changed") and "Mira is working" follow a run of a build thread of THIS app. A save of the member makes no mark. A new file of Mira shows while another file is unsaved.
+- **A save beside Mira.** She can change other files while the member edits, and the save of the member then keeps her files. If both changed one file, the page warns and keeps the copy of the member as it is. The server refuses a save over the newer draft. Revert then shows the new files.
+- **Reads** say "loading" or "failed" with a Retry. The new-app words show only after a good read of an empty draft. An old read never replaces newer text (`lib/studio/draftFilesIo.ts`).
+- **The app** runs the saved screens in the sandboxed frame, or the declared app frame, on sample rows. The switch has Desktop, Phone and Select. Select puts the name of the clicked part in the composer of the dock, unsent.
+- **The strip** under the app says the console, the problem count and the compile time. A draft with no object is no problem here. "Console clean" shows only after a good compile. The strip compiles in the browser on its own, apart from the check that Mira reads.
+
+The screen runs need `NEXT_PUBLIC_STUDIO_CODE_SCREENS`, and the tree needs `NEXT_PUBLIC_STUDIO_FILES`. The declared app frame needs `NEXT_PUBLIC_STUDIO_IDE_APP`. The dock needs the three shell flags of `navigation_shell.md`. A phone with no shell chat gets the page as before, with the versions and no App or Files tab. With the one IDE on, a new app takes a short title from the brief. Not built: the tests (G10), the build log in the dock (CF-6e) and a Select that reads inside the screen frame.
 
 **The route** is `/studio/build?pkg=<id>`. It is under `/studio`, so the access gate of `/studio` covers it. It is no nav pane. An org outside `STUDIO_ORGS` sees an empty state. The page reads the DRAFT manifest from `GET /studio/packages/{id}`, so it needs no new route.
 
 "Build it" and "New app" make a draft package first. They then open the IDE, and open the dock with the brief in the box. A library card and the app page have an "Open in Studio IDE" link.
 
-**The Explorer** is a tree that `lib/studio/buildOutline.ts` makes from the draft. It holds the app, then Data (each object, with its fields), Views, Actions, Rules, Workflows, Skill and Code blocks. A branch with nothing shows "None yet". So a member sees what a complex app can hold. The manifest has no code-block part yet, so that branch lists the entries of `contributes`. A click on an object selects it in the tabs.
+**Files** will be the tree of the folder that the server splits from the draft (ONE-3, §6.5). Today it is the tree of the draft files, with the manifest model under "Settings" (STU-CF-R2). A member adds, renames and deletes a file in the tree. Only a member that the code right admits (J7) edits a code file, and each other member reads it. For an org on `STUDIO_CODE_OPEN_ORGS` (D258), the code right admits each Studio member until an admin restricts it.
 
-**The tabs** are Preview, Data, Views and Code. Preview draws each object as a Table, and as a Board when it has a select field to group by. The rows are SAMPLE rows from the `sampleRows` module, and a door refuses every write. The page says "Sample data. Nothing is saved."
+**The middle pane** draws `components/studio/StudioAppFrame.tsx` with the draft (ONE-2). The rows are SAMPLE rows from the `sampleRows` module, and a door refuses every write. The page says "Sample data. Nothing is saved." The switch sets the frame to the desktop width or to 390 px.
 
-A toggle sets the frame to 390 px. Data, Views and Code are read only in G3a and editable since G3c (below). The Code tab shows the draft JSON in the Monaco editor of the Workshop.
-
-**The Problems panel** shows errors and warnings with a count. No gateway route runs the validator on a draft. So G3a runs structural checks in the browser (`lib/studio/draftProblems.ts`). The panel says that the full check runs at a save and at a publish.
+**The Problems panel** opens from the strip, only when a problem exists, with a count of errors and warnings. Each problem names its file and its line, and a click opens the file at that line. The browser checks of `lib/studio/draftProblems.ts` stay as a fast hint. The save answers the errors of the one validator, `validate_manifest`, at their file (ONE-3). That answer is the authority.
 
 **The chat** is the dock of the shell. The dock agent is `orchestrator` on every page (D99). `studio-builder` only owns the `studio` pack. So the IDE mounts no `AgentChat` (rule 10, `seams.test.ts`).
 
@@ -549,7 +582,15 @@ The page gives the facts only while the app exists. After a 404 it gives none, a
 
 A rule of the `studio` pack tells Mira to edit the package that the facts name. The page reads the draft again every 5 s while it shows, and when a chat run ends. It redraws only when the draft changed. The app nav folds while the IDE is open, only when the member allows the auto fold. The page marks its fold in `sessionStorage`, so a reload keeps it. On leave it opens the nav again, except when the dock rule holds it folded.
 
-**Direct edits (G3c).** One bar above the tabs holds the mark "Unsaved changes", Save and Revert. The tabs draw the edit. The facts of the dock keep the stored draft.
+**Direct edits (G3c).** One bar above the editor holds the mark "Unsaved changes", Save and Revert. The open tab draws the edit. The facts of the dock keep the stored draft.
+
+With the flag of the one IDE off, the edits below live in the Data, Views and Pages tabs. With it on, ONE-4 puts them in a form tab of each part (`FileFormTab.tsx`). The tab reuses `DataTab.tsx`, `ViewsTab.tsx` and `PagesTab.tsx` of `app/studio/build/components/`. The rules of each edit stay.
+
+**The code side of a form (ONE-4).** The Code side shows the JSON of that one part of the draft: the object, the view or the page. It does not show the folder text of ONE-3, because only the server split makes that text, and the IDE holds no copy. A code edit puts the part back with `replaceItem` of `draftEdit.ts`. It goes through the same editor state and the same save as a form edit. `lib/studio/fileForms.ts` holds these rules.
+
+The editor holds three texts as a fault of the part. These are a text that does not parse, a text that is not one object, and a text that changes the name. Other parts use the name, so it stays. The Code side shows the held text and its line each time it opens. The forms lock, and the Code side of each other part is read only. The save refuses the text with its sentence, and Revert drops it.
+
+The form of a page shows that one page. It does not move the page or change the rail.
 
 The Data tab adds, labels and deletes an object. It adds, labels, retypes and deletes a field. It changes the required flag and the options of a select field. It offers only the types that need no more than a label.
 
@@ -567,6 +608,16 @@ At publish, `sync_objects` refuses a published object or field that the manifest
 
 **Reuse of the Workshop (G3c).** The Monaco editor, its theme and its save key are now `components/CodeEditor.tsx`. The Workshop page uses it too. The mark of an unsaved buffer is `components/UnsavedMark.tsx`, in both. The leave guard is the one of the skill form.
 
+**Reuse of the Workshop (ONE-1, D255).** The App Workshop editor is `src/app/build/apps/[slug]/edit/page.tsx`. Its parts are local functions of that page today. ONE-1 lifts each part into a shared component, and the Workshop page uses the lifted copy too. So no second copy exists. The line numbers are at `6b164e1939`.
+
+- `FileTreeView` (line 265) becomes the Files pane.
+- `CheckpointsPanel` (line 99) becomes the history list. It reads the revisions of G17, not the git checkpoints of the Workshop.
+  - 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_ONE_IDE` (2026-12-05, ONE-1c, task 5294). `RevisionsPanel` sits under the Explorer. It lists the revisions, newest first, with Load more. Restore asks to confirm, reverts with `based_on`, and the page adopts the new draft. Save, Revert and Undo stay as they were. The captures wait for the owner preview.
+- The preview switch `previewDevice` (line 829) becomes the desktop and phone switch of ONE-2.
+- Both pages share `CodeEditor` and `UnsavedMark` since G3c.
+- Publish stays `app/studio/build/components/PublishDialog.tsx` (G5). The Workshop `PublishModal` (line 436) posts to the route of Workshop apps, so it does not move.
+- The Workshop page mounts its own `AgentChat`. The IDE does not take it. Mira stays the dock of the shell (rule 10, `seams.test.ts`).
+
 The Workshop checkpoints (`/api/apps/{slug}/checkpoints`) are git commits of files. They do not fit the manifest draft. G5 undo can reuse the 409 hash check and the `adopt` step of the draft watch.
 
 **Publish** is in the top bar of the IDE since G5. Its dialog lists what changes in the live app, in plain words, and then sends the stored draft with its hash. Mira still publishes from chat after the member approves the plan card. Both use the same route. A change bar above the tabs shows the newest change in the draft, with a one-step Undo through the G3c save. Undo is off when it would drop a live record type or field.
@@ -575,7 +626,7 @@ The Workshop checkpoints (`/api/apps/{slug}/checkpoints`) are git commits of fil
 
 | Part | What it does | Slice |
 |---|---|---|
-| **Files** | A branch of the Explorer beside Data, Views and Rules. Each file is TypeScript or TSX, in Monaco, with type hints for the UI kit and the door client | G8 |
+| **Files** | The Files pane of the folder (ONE-1, D255). A code file is TypeScript or TSX, in Monaco, with type hints for the UI kit and the door client | G8 |
 | **Preview on save** | A save compiles the screen in the member's browser, and the preview frame reloads. After an error, the last good preview stays | G9 |
 | **Console** | The logs and the errors of the frame, with the file and the line | G9 |
 | **Tests** | Skill tests, workflow dry runs and a render test of each screen | G10 |
@@ -589,34 +640,116 @@ The Workshop checkpoints (`/api/apps/{slug}/checkpoints`) are git commits of fil
 - **Named drafts (G18).** A branch. A member tries a change away from the main draft, then merges it with a diff and a conflict view.
 - **GitHub sync (G19).** An optional two-way sync with a folder in the repository of the org. A push makes a draft revision and never publishes. The token stays in `integration_connections`, and no git process runs on a sandbox dir.
 
-**Who writes code.** Every Studio member builds with blocks. Only a member that the code right names (J7) writes files, and each other member sees the files read only. A holder of `studio:publish` approves each version with code before it reaches anybody but its author (§19.10).
+**Who writes code.** Every Studio member builds with blocks. Only a member that the code right admits (J7) writes files, and each other member sees the files read only. For an org on `STUDIO_CODE_OPEN_ORGS` (D258), the code right admits each Studio member until an admin restricts it to named people. A holder of `studio:publish` approves each version with code before it reaches anybody but its author (§19.10).
 
 ### 6.4 The engine under the builder
 
 A manifest is data, so the builder needs **no sandbox and no code run**. It is a Mira run with the builder tools (G1). That is why S0 to S3 can ship before the off-box sandbox.
 
-Server code (B5) runs on the one coding harness, profile `app_builder` (CA-14, D139, task #1042). Studio adds no second harness. A custom screen (L1) needs no harness: Mira writes its files with builder tools (G16), and the browser compiles them (D202.4).
+Server code (B5) runs on the one coding harness (CA-14, D139, task #1042), in the build session of the `tools` target that also builds chat tools (D245.2, §6.6). Studio adds no second harness. A custom screen (L1) needs no harness: Mira writes its files with builder tools (G16), and the browser compiles them (D202.4).
 
-### 6.5 Building a Studio app outside Metorite (D202.10)
+### 6.5 Building a Studio app outside Metorite (D202.10, D255)
 
 The owner asked on 2026-11-08 for a scaffold and a harness. They keep an app that a member builds in VS Code compatible with Studio.
 
+**An outside build is a normal path (D255, 2026-12-05).** Claude Code, Antigravity or another coding agent edits the same folder that the Files pane of the IDE shows (§6.3). The agent pushes the folder as a draft. The member previews and publishes it in Studio.
+
 **The rule: an app built in VS Code is the same package as one built in Studio.** It has one manifest format, one validator, one build and one review. The kit adds no second implementation of any seam. The CLI calls the validator, the rule evaluator and the dry run (F4) of the server, and never ports them.
 
-**The scaffold (G21).** `npx @metorite/create-studio-app`, or `metorite studio init`, makes one folder:
+**An app is a folder (D255).** Studio, the MCP tools and the CLI read and write this one layout:
 
 | Path | What it holds |
 |---|---|
-| `metorite.json` | The package id, the org, the version of the Studio API contract, and the link |
-| `manifest/` | The app, objects, views, actions, rules and workflows as files, and the skill as `SKILL.md` (the format of F8) |
-| `screens/*.tsx` | Custom screens on the UI kit (L4) |
-| `modules/` | Logic modules (B5) |
-| `samples/` | Sample data for the preview |
-| `tests/` | The tests of the app |
-| `AGENTS.md`, `CLAUDE.md` | The rules for coding agents |
-| `package.json` | Pinned versions of `@metorite/studio-sdk` and `@metorite/ui` |
+| `app.json` | The app: its id, name, purpose, team, roles, connections, nav, shell and `contributes`, and the version of the Studio API contract (G20). It also holds each view and action that reads no single object |
+| `data/<object>.json` | One object: its fields and its record, with the views and the actions that read only that object |
+| `pages/<name>.page.json` | One page of ready blocks: its header, tabs, sections and cells (D11a) |
+| `pages/<name>.tsx` | One custom screen on the UI kit (§5.4, L4). It runs in the sandboxed frame of the viewer |
+| `logic/*` | The logic modules (B5). They run on the off-box sandbox only (D127.2) |
+| `workflows/<name>.json` | One workflow (§3.3) |
+| `skill/SKILL.md` | The skill, in the format of F8 |
+| `skill/skill.json` | The fields of the skill that `SKILL.md` does not hold (ONE-3, rule 3) |
+| `listing.json` | The facts of a release (`app_store.md` §4). PUB-2a-2 added it to the draft store. It is not code |
+| `AGENTS.md` | The rules for a coding agent: the guardrails of §19.10, code first (STU-STORE-3) and the rules of this folder |
 
-**The sync.** The CLI joins the files into one manifest and splits it again, so each git diff stays small. The server reads only the joined manifest. A manifest from files may grow to the A2 cap of 256 KiB (`studio_manifest.py` `MAX_DOC_BYTES`).
+The join reads only these paths. Each other path stays in the stored draft as it is, and no save drops it (ONE-3, rule 4). `studio_check` names each such path in `other_paths`, so the agent sees it. The folder of D202.10 had `metorite.json`, `manifest/`, `screens/`, `modules/`, `samples/`, `tests/` and `package.json` (superseded by D255, ONE-0). The server makes the sample rows (`sampleRows`), so the folder holds none.
+
+**The scaffold (G21).** `npx @metorite/create-studio-app`, or `metorite studio init`, makes this folder. ONE-6 ships its first copy as a download.
+
+**The server joins and splits, in one place (D255).** The one join is `join_folder()` in `packages/acb_common/acb_common/studio_folder.py` (new with ONE-3). It sits beside the one validator, `validate_manifest()` of `acb_common/studio_manifest.py`. Its exact inverse, `split_folder()`, sits in the same module.
+
+- The join takes a folder. It gives the one manifest and the code files. `pages/*.tsx`, `logic/*` and `AGENTS.md` go to the draft file store of G8a. So does `listing.json` (`app_store.md` §4). Each other path goes into the draft manifest.
+- The split takes the stored draft and gives the folder.
+- A split and then a join give the same `manifest_hash`.
+- A joined manifest may grow to the A2 cap of 256 KiB (`studio_manifest.py` `MAX_DOC_BYTES`).
+- The stored draft keeps its shape: one manifest and one file map. So the publish, the review and the revisions of G17 do not change.
+- Studio, the MCP tools and the CLI call this one join. None of them holds a copy.
+
+**What moves to the server.** D202.10 put the join in the CLI (superseded by D255, ONE-0). No join exists in the code today. The IDE edits the whole manifest JSON in its Code tab, and its tabs edit parts with `lib/studio/draftEdit.ts`. After ONE-3, the IDE reads the folder from the server and saves files. The pure edit models stay for the forms of ONE-4.
+
+**Two stored paths keep their keys (ONE-3).** Today the store keeps a custom screen at `screens/<Name>.tsx` (G16, `screen_checks.py`). CE-3 keeps a module at `modules/<name>/`. The folder shows them under `pages/` and `logic/`. The join maps the two paths, and ONE-3 renames no stored key (R6). So CE-3 and CE-4 go on with `modules/`. The path rules of `check_file_paths` in `packages_store.py` and of its twin `lib/studio/filePaths.ts` grow for `AGENTS.md`, with the shared cases fixture.
+
+**The format rules of the join (ONE-3, task 5275).** The spec-auditor of 2026-12-05 found six gaps. These rules close them.
+
+1. **List order.** `manifest_hash` keeps the order of a list, and the UI shows that order. So `app.json` holds an `order` key: for `objects`, `views`, `actions`, `pages` and `workflows`, the names in their stored order. The split writes it, and the join takes it out and uses it. A name that `order` does not list goes after the listed names, in path order. A listed name with no file is a 422.
+2. **Which object holds a view or an action.** A view goes to `data/<object>.json` when its `object` or its `source.object` names that object. An action goes there when its `uses` is `object:<object>.<op>`. Each other view and action stays in `app.json`.
+3. **The skill.** `skill/SKILL.md` starts with front matter that holds `name` and `description`. Each value is a JSON string, which YAML also reads. The skill has no `name` field, so the split writes the `name` of the app there, and the join ignores it. The body of the file is `instructions`. The other fields of the skill (`actions`, `cards`, `knowledge`, `examples`) go to `skill/skill.json`. So the split loses no field, and the join needs no YAML parser.
+4. **The stored file paths.** The split maps `screens/<rest>` to `pages/<rest>` and `modules/<rest>` to `logic/<rest>`, nested folders too. The join maps them back. A stored path outside these two shows in the folder at its own path, and the join keeps it. So no save drops a file. A stored path that starts with `pages/` or `logic/` collides with a mapped path. The split then refuses the draft with 409 `path_collision` and names the path, and the join refuses a folder path that would store as such a path.
+5. **One save, one revision.** `save_draft_tree()` in `packages_store.py` saves the manifest and the files under one row lock, and it calls `_record_save` once. It reuses `check_manifest`, `_expect`, `check_draft_files`, the `ModuleReadOnly` check and `code_right.code_refusal`. It does not call the route of `PUT /files`. It writes the files only when the file set changed, so a member without the code right can still save `app.json`. A changed `logic/*` file gets 409 `module_read_only` (CE-3a). The save runs `complete_record_actions`, as `PUT /draft` does.
+6. **The tokens and the errors.** The sha of a file is the SHA-256 of its UTF-8 text. The base of the folder is `tree_sha = sha256(manifest_hash + "\n" + (draft_files_sha256 or ""))`. A stale base gets 409. The body of `PUT /tree` is `{"base": tree_sha, "files": {path: text or null}}`. It holds only the changed files, and `null` deletes a file. The split writes only the keys that exist, and the join adds no default value, because an absent key and a default value give different hashes. A 422 lists problems of the shape `{file, line, path, message}`. A JSON syntax error takes its line from the parser. A `validate_manifest` error maps its path, such as `$.objects[2].fields`, to the file of that item, and a locator finds the line in the member's own text. A file path refusal names `$.files`, as today.
+
+The routes are `GET` and `PUT /studio/packages/{id}/tree`. They need `STUDIO_FOLDER_ORGS` (default off) and `STUDIO_ORGS`. Only the owner of the draft reads or writes the tree. The fence commands:
+
+    timeout 600 uv run pytest tests/unit/test_studio_folder.py tests/unit/test_studio_folder_r8.py tests/unit/test_studio_file_path_cases.py
+    cd workbench/control_plane && timeout 600 npx vitest run src/lib/studio/filePaths.test.ts
+
+**The MCP tools (ONE-5).** Three tools of the Metorite MCP serve a coding agent outside Metorite:
+
+| Tool | What it does |
+|---|---|
+| `studio_pull` | It gives the folder of a draft, split by the server, and its `tree_sha` |
+| `studio_check` | It joins a folder and runs `validate_manifest`. Each error names its file and its line. It writes nothing |
+| `studio_push` | It joins a folder and saves it as a new draft revision (G17), with `base`, the `tree_sha` that it read. A stale hash gets 409, and the tool writes nothing |
+
+**A push never publishes.** No MCP tool and no CLI command publishes. The member opens the draft in Studio and looks at the app in the middle pane. The member publishes there, with the review of `studio:publish`. The tools act as the member of the WS-55 connection (D136), so no second token type exists. Each read of data goes through the door, as that member (D146).
+
+**The tool contract (ONE-5, task 5277).** The spec-auditor closed these gaps on 2026-12-05. The edge joins nothing and validates nothing. Each tool calls one gateway route, and the gateway runs the one join of ONE-3.
+
+| Tool | Input | Gateway route | Returns |
+|---|---|---|---|
+| `studio_pull` | `package_id?` | With `package_id`: `GET /studio/packages/{id}/tree`. With none: `GET /studio/packages`, the drafts of the caller | One draft: `package_id`, `tree_sha`, `files` (path to text, each text U) and `studio_url`. The list: `packages` (each row: `id`, `name` (U), `updated_at` and `studio_url`) |
+| `studio_check` | `package_id?`, `files` | With `package_id`: `POST /studio/packages/{id}/tree/check`. With none: `POST /studio/folder/check` | `ok`, `problems` (each: `file`, `line`, `path`, `message`) and `other_paths`. It writes nothing |
+| `studio_push` | `package_id` with `base` and `files`, or `new_name` with `files`. Always `idempotency_key` | With `package_id`: `PUT /studio/packages/{id}/tree`. With `new_name`: `POST /studio/packages/tree` | `package_id`, `tree_sha` and `studio_url`. A stale `base` gets 409 and writes nothing |
+
+The rules of the contract:
+
+1. **Two new gateway routes check, and one creates.** `POST /studio/packages/{id}/tree/check` takes the body of `PUT /tree`. `POST /studio/folder/check` and `POST /studio/packages/tree` take the whole folder. All four routes call ONE helper of `routes/studio/packages.py` for the join and the checks. Only `PUT /tree` and `POST /studio/packages/tree` save. The fence `test_the_check_routes_share_the_join_of_put_tree` holds the one helper.
+2. **For an existing draft, `files` holds the changed files only.** Each path maps to its text, or to `null` to delete it, as in the body of `PUT /tree`. A path that `files` does not name keeps its text. **For a new draft, `files` is the whole folder.** It must hold `app.json`, and a `null` gets 422.
+3. **A new draft is private to the caller.** `POST /studio/packages/tree` joins the folder and sets the name of `app.json` to `new_name`. It runs the checks of `_create_checked` (the repeat id and the member limit). Then it calls `store.create_package` and `store.save_draft_tree` in ONE session. The code-right gate runs when the folder holds files. The builder changes `_create_checked` to take an open session, so one copy of the checks stays. The id comes from `app.json`. A repeat id gets 409 `package_exists` with the id of the existing draft, and the tool writes nothing. The route shares nothing, installs nothing and publishes nothing.
+4. **No tool publishes, shares or installs.** No route of `/versions`, `/install`, `/share`, `/keep` or `/restore` is in `MCP_ROUTES`. `NEVER_ON_THE_EDGE` of the coverage fence names each one.
+5. **Custom screens.** A `pages/*.tsx` file goes through `PUT /tree`, which runs `check_draft_files` and `code_right.code_refusal`. The tool never calls `PUT /files`. The code approval runs at publish, as today.
+6. **The flag.** The four routes answer 404 while `STUDIO_FOLDER_ORGS` or `STUDIO_ORGS` does not hold the org. The edge also leaves the three tools out of `tools/list` for that org. `agent_oauth.studio_folder_allowed` is the one reader of `STUDIO_FOLDER_ORGS`, and it also reads `STUDIO_ORGS`. `flags.folder_allowed` of the gateway calls it. No new flag exists.
+7. **The link.** `studio_url` is `<app_public_url>/studio/build?pkg=<id>`, the base of the task URL of the edge. The member previews and publishes there.
+8. **The author.** A revision that a tool saves names the member as its author, as a save in the IDE does. The audit row of the edge names the connection.
+9. **The caps.** The caps of ONE-3 hold: 256 KiB for the joined manifest, and the file caps of L6. The write cap of branch 0 counts each push and each check.
+10. **The text is data.** Each file text that `studio_pull` gives and each `message` of `studio_check` is `untrusted_text`.
+11. **The scope is `studio:write`** (owner decision on task 5277, answer 0b9c93d6, 2026-12-05). It is a new resource scope of `acb_auth/agent_oauth.py`, beside `projects:write`, and it gates all three tools. No other scope gives it: `projects:write` does not imply it, and it does not imply `projects:read`. A connection gets it only when the member grants it on the consent page, so a connection granted before ONE-5 sees none of the three tools. Branch 0 refuses each route of the three tools without it. The scope list, the consent page, the metadata and the pinned branch-0 digest change together. `tests/unit/test_mcp_edge_studio_folder.py` holds `test_a_connection_without_studio_write_sees_no_studio_tool`.
+
+The fence commands of ONE-5:
+
+    timeout 900 uv run pytest tests/unit/test_mcp_edge_studio_folder.py tests/unit/test_mcp_edge_studio_folder_r8.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_studio_folder.py tests/unit/test_studio_folder_r8.py -q
+
+**The outside kit (ONE-6).** `read_playbook` serves it as the topic `studio-app`, and Studio has a "Build outside Studio" download of it. It holds `AGENTS.md`, `CLAUDE.md`, the rules for Antigravity, the JSON Schema of each file, the types of the UI kit and a mock door with sample rows. The schemas come from the live schema of `studio_describe` (G1b), so the kit copies no rule. A script makes the types and the mock door from the source of the app (`scripts/build-studio-kit.mjs`). G21 and G22 later pack the same files for npm.
+
+**The code-first kit (STU-STORE-3, task 5574, 🔨 BUILT 2026-12-08 on `stu-local`).** The kit teaches the runtime of a code-first screen, as Mira's code rules do. A screen is `pages/<name>/index.tsx` in the folder, stored as `screens/<name>/index.tsx`, and a code view names it.
+
+- **One list of imports.** `build-studio-kit.mjs` writes `studio_kit/screen_imports.json` from the constants of `screenCompile.ts`. The kit renders the libraries of `AGENTS.md` and the kit `package.json` from it. The package pins each library at its version, with `@types/three`, `@types/papaparse`, React and node esbuild at the version of `COMPILER_VERSION`.
+- **One compile policy.** `npm run check` runs `tsc -p .`, then `check/screen-compile.mjs`. That file is `outsideKit/screenCheck.ts`, bundled with `compileWithEsbuild` and the compile map of `draftScreens.ts`. Each problem prints as `file:line:column message`.
+- **The server half.** The two check routes of a folder run `gateway/studio/screen_imports.py` over each `screens/` file. It reads the same JSON file, and its text equals the text of `resolveScreenImport`. The gateway has no compiler. A save does not run the check. The check runs only after the join takes the folder, in a thread, and its lexer takes linear time (PR 4172 review P1-1).
+- **The contract of the org (PR 4172 review P1-2).** The curated libraries and the bare-row write are for an org on `STUDIO_CODE_FIRST_ORGS` (`acb_common.studio_flags.code_first_on`, PR 4138). The two check routes pass `code_first_on` of the session org, so an org off the flag gets main's refusal of each library. The kit route stamps `kit.json` with `{"codeFirst": ...}`. `npm run check` reads it, and a missing stamp reads as off. A preview passes it to the mock door, which takes a bare row only when it is on.
+- **Examples.** `examples/` holds two apps, purchase requests and field visits. `split_folder` makes each one from a stored draft under `acb_playbook/studio_examples/`. Task 5554 replaces them with the reference apps of Mira.
+- **Plug it in.** `AGENTS.md` names `studio_check`, then `studio_push` into a private draft, then the member opens `studio_url` in Studio. The zip upload of STORE-2 is named as coming.
+
+Fences: `tests/unit/test_studio_outside_kit.py`, `tests/unit/test_studio_screen_imports.py`, `tests/unit/test_studio_screen_imports_r8.py` (R8), `src/lib/studio/outsideKit/kitFiles.test.ts` and `screenCheck.test.ts`.
 
 **The chat cap.** The chat cap is 24,000 characters (`studio_tools.py` `MAX_MANIFEST_CHARS`), for a save from chat and for the facts of the IDE (§6.3). Above that cap, the IDE says that Mira in the dock cannot edit the whole draft. Mira then edits it file by file through the harness (G26). This is agent design.
 
@@ -633,11 +766,12 @@ The owner asked on 2026-11-08 for a scaffold and a harness. They keep an app tha
 | Command | What it does |
 |---|---|
 | `login` | A device code. It reuses the WS-55 connection for outside agents and its scopes (D136), so no second token type exists |
-| `check` | The validator of the server, with each error at its file and line |
+| `check` | It sends the folder to `studio_check`. The server joins it and runs the validator, with each error at its file and line (ONE-7) |
 | `test` | The rule tests and the workflow dry runs on the server, and local vitest for screens on the mock door |
 | `dev` | It watches the folder and pushes to a dev draft. The preview of the Studio IDE reloads on sample data (G4), so one renderer stays |
-| `push` | A new draft revision (G17) |
-| `diff`, `pull` | The diff with the draft, and the draft into the folder |
+| `preview` | It sends the folder to `studio_push` as a draft, and prints the link of the IDE. The middle pane draws the app, so one renderer stays (ONE-7) |
+| `push` | It sends the folder to `studio_push`. The server makes a new draft revision (G17) |
+| `diff`, `pull` | The diff with the draft, and the draft into the folder through `studio_pull`. The CLI joins and splits nothing |
 
 **The CLI has no `publish`.** A publish stays in Studio, with the review of `studio:publish`.
 
@@ -645,17 +779,200 @@ The owner asked on 2026-11-08 for a scaffold and a harness. They keep an app tha
 
 **Compatibility (G20).**
 
-- `metorite.json` pins the version of the Studio API contract. The server refuses an unknown or a retired version with the code `contract_unsupported` (§19.10).
+- `app.json` pins the version of the Studio API contract (D255 moves it from `metorite.json`). The server refuses an unknown or a retired version with the code `contract_unsupported` (§19.10).
 - The SDK and the server publish a support window, and `check` warns before a version retires.
 - A golden-file test locks the manifest schema, so a server change that breaks the kit fails CI.
 
 **The AI harness (G26, G27).**
 
 - A Claude Code skill or plugin, `metorite-studio`. It teaches the manifest, the blocks, the door and the guardrails. It runs `check` after each edit, and takes the visual captures of each custom screen (§11.2).
-- The same tools work over the Metorite MCP (MCP-P5, task 869), so Claude Code in VS Code can build with no CLI.
+- The same work runs over the Metorite MCP with `studio_pull`, `studio_check` and `studio_push` (ONE-5, MCP-P5, task 869). So Claude Code in VS Code can build with no CLI.
 - A VS Code extension comes later, with the schema, a preview pane and the state of the sync (G27).
 
 **Git.** The GitHub sync (G19) uses the same folder. A push from the CLI and a push to GitHub both make draft revisions (G17).
+
+### 6.6 The coding engine (D245)
+
+**Owner directive, 2026-12-01, in chat (D245).** Board: task 4790 (STU-CE), under epic 491. The owner wrote the directive first, then the north star of the same day:
+
+```text
+"go ahead and ensure that you connect the custom coding engine while still being able to leverage the blocks and modules that we have today. It should be a full coding engine, that leverages the prebuilt pieces, but can build custom pieces if needed."
+"create the AI App Studio as a full-blown web coding tool that enables laymen to be able to create custom extensions and apps within Metorite"
+```
+
+This section joins the parts that §5.4, §6.3, §6.4, §19.10 and `agent_sandbox.md` §7 already hold into one engine. It adds no second harness, no second sandbox, no second store and no second door.
+
+#### 6.6.1 One engine for chat tools and for Studio
+
+Metorite has one coding engine. It builds a tool on the fly in chat (D187, D224) and it builds a custom piece of a Studio app. The parts are these:
+
+| Part | The one seam | Where it is |
+|---|---|---|
+| The harness | `coding_harness_agent`, the one call of MAF `create_harness_agent` (CA-14, D139) | `orchestrator/code_session.py` |
+| The build session | The step engine of a user tool: rounds of write, check and smoke test, with a repair loop | `acb_skills/user_tool_build.py` (`start_build`, `build_tool`, `run_tool`) |
+| The sandbox | The `tools` target of the sandbox broker, off the box (D231, SBX-15). No network but the door and, at install time, the two PyPI hosts | `orchestrator/sandbox_broker.py` (`TOOLS_TARGET`) |
+| The store | One package store and one version table. A tool is a Studio package (D187) | `gateway/studio/packages_store.py`, `app_versions.files` |
+| The door | Every read and write of code goes through the catalog door, as the viewer | §3.2, the `window.cc` bridge, the door client (SBX-13) |
+
+**The build session is the same for both callers.** A chat build gives a gap row and makes a new tool package. A Studio build gives a target package, a draft hash (`based_on`) and the name of the piece.
+
+The session builds in `pkg/` as it does today, with the five files of a tool. It keeps the same package check and smoke test (fence SBX-F12). After a good smoke run, the engine writes those five files into the draft of the target package. They go under `modules/<name>/`. A stale `based_on` writes nothing (CE-3).
+
+**A Studio build writes a draft (D245.8).** A chat build stores a tool only after a good run. A tool keeps no draft (`maf_coding_engine.md` CA-14, `agent_sandbox.md` §7.2). A Studio build also writes nothing before a good smoke run. Then it writes into the draft of a package that exists. Nothing reaches a person before a publish and the approval of that version (§19.10 rule 7).
+
+**A chat tool can become part of an app.** A tool is already a package with one logic module (D187.2). So "put this tool in my app" adds an action to the app that names the live version of the tool. The app copies no code, and the approval of that version stays (CE-5).
+
+**What changes for G7 and `app_builder`.** §6.4 and row G7 named the harness profile `app_builder` for server code. D245.2 puts server code of a Studio package on the build session of the `tools` target. The profile `app_builder` stays for the old App Workshop agent only, until L2 moves its apps. A later decision retires that profile. D139 (one harness) and D84 still hold, because both paths call `coding_harness_agent`.
+
+#### 6.6.2 Prebuilt first, custom when needed
+
+The engine uses what Metorite already has. It writes code only for the gap. This is a check that the tools run, not only a line in a prompt.
+
+1. **Find.** Mira calls `studio_describe` for each need of the plan, with the part `pieces` (CE-1). This is a mode of a core tool. The core `studio` pack holds 10 tools (WS-67 TS-1b), so CE-1 adds no tool. It searches what exists. That is the blocks and layouts (`studio_describe`), the catalog actions (`studio_list_actions`) and the live tool packages of the member. Later rows add the first-party logic modules (B4b, B4c), the templates (K1) and the core app slots (`package_host.md` §8.1).
+2. **Plan.** `studio_plan` takes a `pieces` list beside the manifest. Each piece holds the need and the word `prebuilt` or `custom`. A prebuilt piece holds its id. A custom piece holds its kind and one gap sentence, such as "no block scans a barcode". The plan card shows the list in plain words.
+3. **Refuse.** `studio_plan` refuses a custom piece with no gap sentence. A later row may let the member choose custom over a prebuilt piece on the card. It then names the manifest field and the card control.
+4. **Build.** Prebuilt pieces go into the manifest through the builder tools (G1). Custom pieces go through the engine, by kind.
+
+**The three kinds of custom piece.**
+
+| Kind | What it is | Where it runs | Who builds the path |
+|---|---|---|---|
+| **Screen** | TSX from the UI kit (L4), the same components as the blocks | The viewer's browser, in the locked frame (§5.4) | lane-stu-af: L3 (task 4783), L4 (task 4784), L1 (task 4785), G16 (task 4787) |
+| **Logic module** | A typed function that the catalog serves as an action, with proposed writes | The `tools` container of the sandbox, never the box (D127.2, D85) | CE-3, CE-4 (B5, G7, CA-14) |
+| **Code app** | A package with `format = code` that holds screens and modules | Both of the above | CE-7 (L2) |
+
+**One package mixes both.** A package holds manifest pages and code pieces side by side. A screen imports the kit and calls door actions. A module calls the door client. Neither holds a token, a key or a database link (§19.10 rule 14).
+
+#### 6.6.3 Apps and extensions
+
+The engine builds two shapes of package. **An app** has its own pages in the app frame (§5.5).
+
+**An extension** fits a core app, such as the CRM or Projects, through the parts of `package_host.md` §8 (D202.7). These parts are a slot, an extension field, a sub-app and an overlay. The slot kinds are `record.panel`, `record.action`, `record.field`, `page.tab` and `record.timeline`. An extension never changes the code of the core app. The host draws the slot through the one renderer (CE-6).
+
+#### 6.6.4 Layman first
+
+A member with no code skill builds with the engine. The code stays out of the way.
+
+- **Chat and the plan card first.** The member says what the app must do. Mira asks at most five questions (§6.2) and shows the plan card in plain words.
+- **The IDE hides the code unless the member asks.** The card and the review name what each piece does, not its code. "Show code" and the Files branch open the code for a member who asks. Only a member that the code right admits (J7, and D258 for an org on `STUDIO_CODE_OPEN_ORGS`) edits a file by hand. Mira writes the files of a custom piece for a member who holds the code right. A member without it builds with prebuilt pieces only.
+- **A preview, always.** Each change shows in the preview on sample rows (G4), and a screen reloads on save (G9).
+- **Tests run by themselves.** Before the review card shows, the engine runs the tests of G10. These are the smoke test of each module, the render test of each screen and the dry run of each workflow. A failed test goes back to the repair loop, not to the member.
+- **Versions and one-step undo.** Each save is a revision (G17). Each publish is a version (A4). One step undoes the last change (G5).
+- **Plain words on failure.** Each failure gives one code of the fixed set and one sentence (§19.10 rule 17).
+
+The IDE that carries this loop got a first-principles review on task 4795 (STU-IDE-UX). D255 sets its redesign in §6.3, and ONE-1 (task 5273) folds in task 4795. A custom piece then shows as part of the app, not as a separate tool.
+
+#### 6.6.5 The loop
+
+```text
+need ─► find (studio_describe, pieces) ─► plan card (pieces, gaps) ─► member approves
+     ─► build: prebuilt through the builder tools, custom through the engine
+     ─► preview ─► tests run (G10) ─► repair (max rounds of the build session)
+     ─► review card (plain words, manifest diff, file diff folded) ─► publish
+```
+
+**Review and publish.** A version with code reaches nobody but its author before a holder of `studio:publish` approves that version (§19.10 rule 7, D180.3, D187.2). The review card shows the plain words, the manifest diff and the file diff. Code runs with the rights of the viewer, never of the author (§19.10 rule 8). The server stores source only (§19.10 rule 15).
+
+#### 6.6.6 Where each part runs
+
+- **The model loop** of the harness runs on the host, with no shell, as `code_session.py` says. It is repo code, not member code.
+- **A screen** compiles and runs only in the browser of the member and of the viewer (D202.4).
+- **A module** builds and runs only in the `tools` container of the sandbox broker, off the box (D127.2, D85, D231).
+- **No model key** enters the sandbox or the frame. Model calls go through the gateway `/v1` (D56, D58).
+
+#### 6.6.7 The gates
+
+The engine ships dark. Each gate stays the owner's.
+
+| Gate | What it unlocks |
+|---|---|
+| `STUDIO_ORGS` (owner, D218) | The Studio routes and the `studio` pack for an org, so CE-1 and CE-6 show |
+| SBX-9 (task 3808), with SBX-G1 (`tools:<org>` in `MAF_CODING_SCOPE` on production), SBX-G6 (the credit price), SBX-G8 (the host list), SBX-G10, SBX-G11 and WS43-G1 to WS43-G5 | The `tools` sandbox on production, so CE-3, CE-4, CE-5 and CE-7 build and run server code. BH-3 (WS43-G1) must be built, not waived: the waiver of task 3786 covers the `compute` rung only (D227.5) |
+| The code right of J7 | Mira writes code pieces for that member, and the member edits files |
+| WS43-G7 | The end of the Copilot `code_task` half after the parity eval. It does not end the `app_builder` profile |
+
+#### 6.6.8 The ladder (D211)
+
+Each rung ends in a demo that the owner uses. Take the lowest open rung first. The rows are Group CE of §14.
+
+| Rung | Slice | Task | Demo | Tier | Needs |
+|---|---|---|---|---|---|
+| 0 | CE-0, this section and D245 | 4790 | None. Docs only | LOW | None |
+| 1 | CE-1, prebuilt first as a check | 4791 | A plan card for "a spares app with a barcode scan screen" lists the prebuilt pieces with their ids, and one custom screen with its gap | STD | None. Dark behind `STUDIO_ORGS` |
+| 2 | CE-2, a custom screen from the kit | 4783, 4784, 4785, 4787 | Mira writes a barcode scan screen that compiles in the browser, draws in the one look and repairs its own compile error | HIGH | lane-stu-af builds it. It reads the pieces of CE-1. G16 needs G8 and J7 |
+| 3 | CE-3, one engine builds a module into a package | 4792 | Mira writes a reorder module, its smoke test passes in the sandbox, and the module shows in the Files branch | HIGH | G8 (the draft file store), G17 (revisions), J7 (the code right), the `tools` target. gcp-sbx owns the sandbox path |
+| 4 | CE-4, a module runs as a catalog action | 4793 | A button runs the module, and its proposed writes wait on one card | HIGH | CE-3, the sandbox switch-ons |
+| 5 | CE-5, promote a chat tool into an app | 4794 | A tool built in chat becomes a button of an app, on the same version | STD | CE-4 |
+| 6 | CE-6, an extension of a core app | 4796 | "Add a warranty panel to each CRM company" shows a panel on the CRM record sheet | STD | CE-1, PKG-14b (task 2321) |
+| 7 | CE-7, a whole code app | 4797 | An old App Workshop app opens and runs from Studio | STD | CE-3, L1 |
+| 8 | CE-8, the layman review card | 4798 | A member with no code skill reads the change in plain words, sees the tests pass, publishes and undoes | STD | CE-3, G5, G10, G12 |
+
+CE-1 needs no sandbox, so it ships first. CE-6 follows when PKG-14b lands. The demos of rungs 3 to 7 run on a dev stack until the owner opens the gates of §6.6.7.
+
+### 6.7 One Studio: the slices, the ladder and the pause (D255, epic 5271)
+
+The owner chose One Studio on 2026-12-05 (D255). §6.3 holds the IDE, and §6.5 holds the folder and the outside push. This section holds the slices and their order.
+
+**Kept decisions.** Data goes only through the door, as the viewer (D146, §3). Member code runs in the sandboxed frame, compiled in the browser, source only (D202.4, §5.4). Server code runs on the off-box sandbox (D127.2). One UI kit serves every screen (L4). Prebuilt first stays (D245).
+
+**Already on (2026-12-05).** Custom screens are on for all orgs. `STUDIO_CODE_SCREENS_ORGS=*` and `STUDIO_CODE_APPROVAL_ORGS=*` are live, from a flag reload at 08:55:57 UTC. `NEXT_PUBLIC_STUDIO_CODE_SCREENS=1` and `NEXT_PUBLIC_STUDIO_FILES=1` go into the build at the 13:30 UTC release.
+
+| Slice | Task | What it does | Tier | Needs | Fence (R7) |
+|---|---|---|---|---|---|
+| ONE-0 | 5272 | This spec and D255. Docs only | STANDARD | None | `tests/unit/test_doc_names_resolve.py` |
+| ONE-1 | 5273 | The IDE with three panes (§6.3). It lifts the Workshop parts into shared components, and it folds in task 4795 (STU-IDE-UX) | STANDARD, UI | ONE-0 | `src/app/studio/build/idePanes.test.ts` (new): the fold, the editor tabs, and Problems only with a problem. `src/lib/shell/seams.test.ts`: no `AgentChat` |
+| ONE-2 | 5274 | The middle pane is the real app frame on sample rows, with a desktop and phone switch | STANDARD, UI | ONE-0 | `src/app/studio/build/previewFrame.test.ts` (new): `StudioAppFrame` draws the draft, and the door refuses each write. `StudioAppFrame.test.ts` |
+| ONE-3 | 5275 | 🔨 BUILT, dark behind `STUDIO_FOLDER_ORGS` (2026-12-05). The draft as a folder: the one join and split on the server (§6.5) | HIGH, it writes a draft | ONE-0 | `tests/unit/test_studio_folder.py` (new): the round trip keeps `manifest_hash`, and a test fails when a second join exists. `tests/unit/test_studio_folder_r8.py` (new, R8): a folder save writes one revision in the org of the member. `tests/unit/test_studio_file_path_cases.py` |
+| ONE-4 | 5276 | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_ONE_IDE` (2026-12-05). The captures are open. Edit visually. An object, a view or a page opens as a form tab, with the switch "Visual \| Code". It reuses `DataTab`, `ViewsTab` and `PagesTab`. A TSX file opens in code only. A workflow form is not built | STANDARD, UI | ONE-1, ONE-3 | `src/app/studio/build/fileForms.test.ts` (new): each form and its code switch give the same file text |
+| ONE-5 | 5277 | 🔨 BUILT (2026-12-05, dark behind `STUDIO_FOLDER_ORGS` and the scope `studio:write`). The MCP tools `studio_pull`, `studio_check` and `studio_push`. They never publish | HIGH, an outside write | ONE-3 | `tests/unit/test_mcp_edge_studio_folder.py` (new): no tool publishes, and a stale hash writes nothing. `tests/unit/test_mcp_edge_studio_folder_r8.py` (new, R8): a push makes one revision and no version, and org A cannot push to org B. `tests/unit/test_mcp_edge_coverage.py` |
+| ONE-6 | 5278 | 🔨 BUILT (2026-12-05). The outside kit: `AGENTS.md`, `CLAUDE.md` and the Antigravity rules, the file schemas, the types of the UI kit and a mock door. `read_playbook` serves it as the topic `studio-app`, and a "Build outside Studio" download gives it (`GET /agent-kit/studio/app.zip`, behind the gate of Studio). The acceptance run of Claude Code waits for `studio_check` (ONE-5, Demo B) | STANDARD | ONE-0 | `tests/unit/test_studio_outside_kit.py`: the kit schemas equal the live schema of `studio_describe`, and `AGENTS.md` names the guardrails of §19.10. `src/lib/studio/outsideKit/kitFiles.test.ts`: the made types equal a fresh build |
+| ONE-7 | 5279 | The local commands `check` and `preview` (§6.5) | STANDARD | ONE-5, ONE-6 | `tests/unit/test_studio_cli_no_copy.py` (new): the CLI holds no copy of the validator or the join, and it calls the server |
+| ONE-8 | 5280 | Delete everywhere. A visible "…" menu with Delete on each library card, in the IDE and in the workflow editor, with the shared `ConfirmDialog` | STANDARD, UI | None. It can start now | `src/components/studio/deleteMenu.test.ts` (new). `src/components/ui/ConfirmDialog.test.ts` |
+| Demo A | 5281 | Rung 1: "I chat with Mira beside my real app, and I open its files." | None | ONE-1, ONE-2, ONE-3 | Advisory. The owner uses it on production |
+| Demo B | 5282 | Rung 2: "Claude Code on my laptop pushes an app into Studio, and I publish it." | None | Demo A, ONE-5, ONE-6 | Advisory. The owner uses it on production |
+
+Take the lowest open rung first (D211). ONE-4, ONE-7 and ONE-8 are in no demo, and they go when their needs are met.
+
+**The pause (D255).** Studio polish pauses until Demo A.
+
+1. A lane finishes only a Studio slice that has an open PR.
+2. A lane takes no new Studio slice outside epic 5271 until Demo A.
+3. The CE slices do not pause. These are CE-3 (task 4792), CE-4 (task 4793) and its children 5047 and 5208 to 5211.
+
+Fence: advisory. The order of the board in Metorite holds the pause (D118).
+
+### 6.8 The app store (STU-STORE, task 5573)
+
+All apps becomes the one app store. `navigation_shell.md` §3.2d holds the shape, the sections, the card and the rights.
+
+| Slice | What it does | Tier | State |
+|---|---|---|---|
+| STORE-1 | All apps shows Installed, From Aroh, From your team, Built by you and Community. `/studio` loses its "Start from a ready app" list and gets a "Browse the app store" row. Its grid keeps the apps and drafts of the member, and their names wrap to two lines | STANDARD, UI | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_STORE` (2026-12-08, branch `stu-local-store`). The owner preview waits. Fences: `src/lib/shell/appStore.test.ts` and `src/lib/shell/appStoreRender.test.ts` |
+| STORE-2 | One "Build an app" entry, in the store and beside the Studio build bar, with three paths: describe it to Mira, build with a coding agent, and upload an app folder | STANDARD, UI. It adds no route | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_STORE` (2026-12-08, branch `stu-local-store`). The owner preview waits. Fences: `src/lib/studio/folderUpload.test.ts`, `src/lib/studio/buildAppRender.test.ts` and `src/lib/zipRead.test.ts` |
+
+With the flag off, `/studio` keeps `ReadyApps` (STU-K1b) and draws its grid as before.
+
+**STORE-2, the shape.** `lib/studio/BuildAppButton.tsx` is the one button. The store head row and the build bar of `/studio` draw it. It shows only to a member who holds `studio`, so no path answers 403.
+
+In the store, a press draws `BuildAppPanel` in place of the sections, so no dialog opens over another. On `/studio`, it opens `BuildAppDialog`. The panel offers three paths:
+
+1. **Describe it to Mira.** The path opens `/studio?build=<n>`, and the bar takes the focus. The bar keeps its one flow (`startApp`). The path shows only to a member who also holds `build.apps`, because the bar lives in the Apps section.
+2. **Build with your coding agent.** The "Build outside Studio" kit download, then the Claude Code steps of Integrations (`agentClients`), word for word. The path names `studio_pull`, `studio_check` and `studio_push`. It shows no token.
+3. **Upload an app folder (.zip).** The browser reads the zip, and the server never parses one. `lib/studio/folderUpload.ts` holds each rule:
+   - It refuses each of these with words, and it makes no network call:
+     - two entries with one name, or more than 200 entries
+     - more than 1 MiB compressed, or more than 1 MiB once read
+     - an entry whose real size is not its declared size
+     - text that is not UTF-8
+     - no `app.json` at the root or under one common top folder
+   - It drops `__MACOSX/`, `.DS_Store`, `Thumbs.db` and `desktop.ini`, and lists each one. It drops nothing else. It takes away one common top folder only when that folder holds `app.json`.
+   - The step text says what goes in the zip: `app.json`, and the folders `data/`, `pages/`, `workflows/` and `skill/`. `AGENTS.md` and other `.ts` and `.tsx` files can go too. Every other file must stay out.
+   - It sends the whole folder to `POST /studio/folder/check` and shows each problem with its file and line, the other paths and the record actions. Save stays off until `ok` is true.
+   - The store refuses an other path that is not a `.ts` or `.tsx` file, and its sentence names no file. So a failed check lists each of those files by name. When the zip holds the kit files, the panel tells the member to zip only the app. The panel says "Studio keeps these files" only after a check that passed.
+   - Save sends `POST /studio/packages/tree` once, and opens the new private draft. Each answer of the server has its own words. A 404 hides the path.
+   - A refused or failed save keeps the checked folder and the name field, so the member can save again. A retry after the server made the draft gets 409 `package_exists`, and the panel offers to open that draft. An answer that comes after Escape or Back opens no page.
+
+ONE zip reader: `src/lib/zipRead.ts` holds the two passes of the Knowledge import (KB-2m). Knowledge and the upload each pass their own limits and words.
 
 ---
 
@@ -732,9 +1049,9 @@ The owner asked on 2026-11-14 (task 3164). Studio apps, workflows and skills bui
 
 ### 8.2 Ask an admin: the store of an ask (I8b)
 
-A member who may not connect an org connection presses "Ask an admin" on the line of I8a (§8.1 rule 2). I8b-1a builds the store and the two routes, dark. I8b-1b shows each open ask to the admins as a Needs-you item. I8b-2 adds the buttons in the IDE.
+A member who may not connect an org connection presses "Ask an admin" on the line of I8a (§8.1 rule 2). I8b-1a builds the store and the two routes, dark. I8b-1b shows the open asks to the admins as Needs-you items, one item for each provider. I8b-2 adds the buttons in the IDE.
 
-**The store.** `integration_attention` holds one row for each item that needs an admin. The kind `ask` is the ask of one member for one provider. The kind `broken` is for I10a, and no code writes it yet. The table has the tenant `organization_id` and FORCE RLS. `connections/attention.py` is the one module that runs SQL on it, and it never names the credential column.
+**The store.** `integration_attention` holds one row for each item that needs an admin. The kind `ask` is the ask of one member for one provider. The kind `broken` is an org connection that broke (I10a-1). `connections/attention.on_break` writes it, and a connect at org scope deletes it. The table has the tenant `organization_id` and FORCE RLS. `connections/attention.py` is the one module that runs SQL on it, and it never names the credential column.
 
 **The routes.** `POST /studio/packages/{id}/connections/ask` takes `{"name": "<connection>"}`. `DELETE` on the same path with `?name=<connection>` withdraws the ask. Both ride `STUDIO_ORGS` and `STUDIO_CONNECTION_GATE_ORGS`. With either flag off, each route answers 404 and sends no SQL. Only the owner of the draft asks, and the org and the member come from the session.
 
@@ -781,7 +1098,7 @@ The answer is `{"asked": true, "new": <bool>}`, and `new` is false on a second p
 
 | Built piece | Fate |
 |---|---|
-| Workflow engine, editor, Copilot, Module Studio (`routes/workflows/`, `/workflows`) | **Keep.** The editor moves into Studio (A1). The engine does not change |
+| Workflow engine, editor, Copilot, Module Studio (`routes/workflows/`, `/workflows`) | **Keep.** The editor moves into Studio (A1). The engine does not change, with one exception: the stop check of J3c-1 (below) |
 | App Workshop tables (`apps`, `app_versions`, `app_grants`, `app_audit`, `app_templates`) | **Keep as the package store** (A3, built). A package is a row of `apps` with `format = 'manifest'`, and its manifest lives in `apps.manifest`. No second app table |
 | `app_data` (the `window.cc` storage) | **Keep for code-format apps** (L2). Studio objects live in the typed object store of C1 (D146) |
 | App Workshop builder (Monaco, `SandboxedHtml`, `window.cc`) | **Becomes the code block** (L1). The code-first builder stops being the default |
@@ -790,6 +1107,8 @@ The answer is `{"asked": true, "new": <bool>}`, and `new` is false on a second p
 | Skill families (WS-23) and tool packs (WS-67) | **Keep.** A published skill becomes an org tool pack (F3) |
 | Member skills in the workspace (`agent-data/skills/`) | **Keep for sandbox runs.** A Studio skill lives in the database. F8 bridges the two formats |
 | `app_<slug>_<action>` agent tools (`orchestrator/app_tools.py`) | **Replace** with catalog actions in a skill (F3), then remove |
+
+**The one engine exception (J3c-1, task 4845, owner decision of 2026-11-11).** The runner calls the injected `NodeServices.is_stopped()` before each node that it does not replay, and before the gate. The seam reads `workflows.status` in the org of the run and writes nothing. On a stop, no new node starts, and the run ends `cancelled` with `workflow_stopped`. `WORKFLOW_STOP_ORGS` gates it, so with the flag empty the engine behaves as before. The engine keeps no DB import. `ai_studio_rows/J3c.md` owns the detail.
 
 **The old checklist.** Task #778 listed STU-1 to STU-8 before this spec. Their meanings map to the new ids: STU-1 → F1 and F2, STU-2 → E2, STU-3 → D8, STU-4 → the groups C, D and G, STU-5 → A1, STU-6 → F9, STU-7 → J1, STU-8 → E6. The old ids are retired, so no id carries two meanings (R2).
 
@@ -824,7 +1143,7 @@ The WS-PKG research of 2026-10-31 read `github.com/deepseek-ai/deepseek-harness`
 | Each registration returns a disposer, so a removed plugin leaves nothing | WS-PKG PKG-9 | Each trigger (E3), schedule, skill pack (F3) and job (H2) of a package registers as a contribution of its install. The removal of the install stops each one |
 | A plugin with an unmet need waits in `PENDING` | WS-PKG `needs_setup`, Studio I1 | A package with a missing connection installs and runs no action |
 | The model reads the live config schema before it writes (`tool-cordis`) | Studio G1b | Mira reads the manifest schema, the field types and the block catalog before she drafts |
-| Replay tests: a recorded turn replays with a stubbed model | WS-WEB WEB-12 | G6 runs its regression cases on the WEB-12 harness, with no model and no cost. The live eval is the quality gate only |
+| Replay tests: a recorded turn replays with a stubbed model | WS-WEB WEB-12 | G6 replays its recorded turns on the WEB-12 harness, with no model and no cost. Scripted regression cases may use `evals/trajectories`. The live eval is the quality gate only |
 | A goal record: a round cap, a block code, and a stale update refused | WS-WEB WEB-10 | A build session (G3, G4) and a long workflow run each keep one goal record |
 | Model-visible means logged | WS-CHAT | Each skill that F3 loads, and each builder result that Mira reads, is a session event |
 | Each plugin states its token effect and its prompt-cache effect | Studio F3 | Each skill pack states its token cost and whether it changes the prompt prefix. Packs load in a fixed order |
@@ -893,7 +1212,7 @@ Each question has one recommendation. A slice that waits on a question says so i
 | **STU-Q6** | Which milestone? | Stage 1 dark in M1, Stage 2 to the pilots in M2 | ✅ **As recommended** (D146.5). Neither moves an M0 item |
 | **STU-Q7** | How is Studio priced? | **Inside the ₹500 seat.** Builds and runs spend AI credits through `usage_event`. No fee per app | Open |
 | **STU-Q8** | Which map tiles? | **MapLibre with an OpenStreetMap-based tile host**, and a paid key only at scale | Open |
-| **STU-Q9** | Can Mira start a build from any chat? | **Yes.** Chat starts it, and Studio finishes it | Open |
+| **STU-Q9** | Can Mira start a build from any chat? | **Yes.** Chat starts it, and Studio finishes it | ✅ **Yes** (owner, 2026-12-01, task 4786). Mira offers first. The `when` line of the `studio` pack names a plain need |
 | **STU-Q10** | Does Metorite ship first-party templates for inventory, procurement, MRP-lite and the production schedule, built on Studio? | Yes, in Stages 2 and 3 | ✅ **Yes** (D146.6): K3 and K4 |
 | **STU-Q11** | May real HR data (pay, bank details, ID numbers, punches) go into a Studio app? | **Only after C8, C9 and C10, and after a lawyer reads the design for WS-37 (DPDP).** Sample data until then | Open |
 | **STU-Q12** | May an employee with no seat use self-service? | **No, at first.** The slip goes by mail. A free self-service seat is a pricing call | Open |
@@ -958,6 +1277,9 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **B1b-1** | 🔨 BUILT (2026-11-14, task 3278) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B1b-1.md) |
 | **B1b-2** | 🔨 BUILT (2026-11-14, task 3279) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B1b-2.md) |
 | **B1b-3** | 🔨 BUILT (2026-11-15, task 3280) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B1b-3.md) |
+| **B1b-4** | 🔨 BUILT (2026-11-15, task 3374) | STD | UI D145 | [row](ai_studio_rows/B1b-4.md) |
+| **B1b-5** | 🔨 BUILT (2026-12-04, task 3380) | STD | AGENT-SAFE | [row](ai_studio_rows/B1b-5.md) |
+| **B1b-6** | open (task 4269, S1-S4 built) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B1b-6.md) |
 | **B2a** | 🔨 BUILT, dark (2026-11-01) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B2a.md) |
 | **B2b-1** | 🔨 BUILT, dark (2026-11-02) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B2b-1.md) |
 | **B2b-2** | 🔨 BUILT, dark (2026-11-11) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B2b-2.md) |
@@ -976,6 +1298,15 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **STU-Q15a** | 🔨 BUILT, dark (2026-11-06) | HIGH | AGENT-SAFE | [row](ai_studio_rows/STU-Q15a.md) |
 | **B6** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6.md) |
 | **B6a** | 🔨 BUILT, dark (2026-11-13, task 1413) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6a.md) |
+| **B6b** | 🔨 BUILT, dark (2026-12-02, task 1413) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6b.md) |
+| **B6c-1** | 🔨 BUILT, dark (2026-12-04, PR 3577, task 5023) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-1.md) |
+| **B6c-2** | 🔨 BUILT, dark (2026-12-04, migration 611 at build, task 5024) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-2.md) |
+| **B6c-3** | open | STANDARD UI | AGENT-SAFE | [row](ai_studio_rows/B6c-3.md) |
+| **B6c-4** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-4.md) |
+| **B6c-5** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-5.md) |
+| **B6c-6** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-6.md) |
+| **B6c-7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-7.md) |
+| **B6c-8** | open | HIGH | OWNER-GATE | [row](ai_studio_rows/B6c-8.md) |
 | **B7** | 🔨 BUILT, dark (2026-11-13, task 1414) | STD | AGENT-SAFE | [row](ai_studio_rows/B7.md) |
 | **B8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B8.md) |
 | **B9** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B9.md) |
@@ -1022,7 +1353,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **C9** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C9.md) |
 | **C10a** | 🔨 BUILT, dark (2026-11-13, task 3092) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C10a.md) |
 | **C10b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C10b.md) |
-| **C10c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C10c.md) |
+| **C10c** | 🔨 BUILT (2026-12-01, task 3094) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C10c.md) |
 | **C11** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C11.md) |
 | **C12** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C12.md) |
 | **C13** | 🔨 BUILT (2026-11-09) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C13.md) |
@@ -1033,22 +1364,26 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **C16** | open | STD | AGENT-SAFE | [row](ai_studio_rows/C16.md) |
 | **C17** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C17.md) |
 | **C18** | 🔨 BUILT, dark (2026-11-11) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C18.md) |
-| **C19** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C19.md) |
+| **C19** | 🔨 BUILT, dark (2026-12-04) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C19.md) |
 | **C20** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C20.md) |
 | **C21** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C21.md) |
 | **C22** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C22.md) |
 | **C23a** | 🔨 BUILT, dark (2026-11-14, task 2354) | STD | AGENT-SAFE | [row](ai_studio_rows/C23a.md) |
-| **C23b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C23b.md) |
-| **C23c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C23c.md) |
+| **C23b** | 🔨 C23b-1 BUILT, dark (2026-12-04, task 3348) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C23b.md) |
+| **C23c** | 🔨 BUILT, dark (2026-12-04, task 3349) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C23c.md) |
 | **C23d** | open | STD | AGENT-SAFE | [row](ai_studio_rows/C23d.md) |
 | **C24a** | 🔨 BUILT, dark (2026-11-14) | STD | AGENT-SAFE | [row](ai_studio_rows/C24a.md) |
 | **C24b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/C24b.md) |
 | **C25** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C25.md) |
 | **C26** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C26.md) |
 | **REL-R1** | 🔨 BUILT, dark (2026-11-15, task 3381) | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R1.md) |
-| **REL-R2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R2.md) |
-| **REL-R3** | open | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R3.md) |
-| **REL-R4** | open | HIGH | OWNER-GATE: one answer | [row](ai_studio_rows/REL-R4.md) |
+| **REL-R2** | 🔨 BUILT (2026-12-01, task 3383) | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R2.md) |
+| **REL-R3** | 🔨 BUILT (2026-12-01, task 3384) | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R3.md) |
+| **REL-R4** | split into REL-R4a, REL-R4b, REL-R4b-2 and REL-R4c | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R4.md) |
+| **REL-R4a** | 🔨 BUILT, dark (2026-12-01, task 3385) | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R4a.md) |
+| **REL-R4b** | 🔨 BUILT, dark (2026-12-02, task 4776) | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R4b.md) |
+| **REL-R4b-2** | 🔨 BUILT (2026-12-02, task 4871) | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R4b-2.md) |
+| **REL-R4c** | R4c-1, R4c-2 (tasks 4777, 4874) merged, built dark. R4c-3 (task 4875) built | HIGH, R4c-3 STD | AGENT-SAFE | [row](ai_studio_rows/REL-R4c.md) |
 
 ### Group D — Blocks and the renderer
 
@@ -1072,10 +1407,13 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D13a** | 🔨 BUILT, dark (2026-11-14, task 1421) | STD | AGENT-SAFE | [row](ai_studio_rows/D13a.md) |
 | **D13b** | 🔨 BUILT, dark (2026-11-14, task 1421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b.md) |
 | **D13b-2** | 🔨 BUILT, dark (2026-11-30, task 1421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b-2.md) |
-| **D13c** | open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/D13c.md) |
-| **D13d** | open | STD | see row | [row](ai_studio_rows/D13d.md) |
+| **D13c** | 🔨 BUILT, dark (2026-12-01, task 1421) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/D13c.md) |
+| **D13c-2** | 🔨 BUILT, dark (2026-12-02, defaults Q1 A, Q2 A, Q3 A) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13c-2.md) |
+| **D13c-3** | 🔨 4771a and 4771b BUILT, dark (2026-12-01, task 4771, migration 595) | HIGH | AGENT-SAFE, cap OWNER-GATE | [row](ai_studio_rows/D13c-3.md) |
+| **D13d** | 🔨 BUILT, dark (2026-12-03, task 1421) | STD | AGENT-SAFE, OWNER PREVIEW | [row](ai_studio_rows/D13d.md) |
 | **D14a** | 🔨 BUILT, dark, preview only (2026-11-15, task 2358) | STD | AGENT-SAFE | [row](ai_studio_rows/D14a.md) |
 | **D14b** | open | HIGH | see row | [row](ai_studio_rows/D14b.md) |
+| **D14b-1** | 🔨 BUILT, seam only (2026-12-04, task 5114) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D14b-1.md) |
 | **D14c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D14c.md) |
 | **D14** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D14.md) |
 | **D15** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D15.md) |
@@ -1092,12 +1430,13 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D19c** | open | STD | see row | [row](ai_studio_rows/D19c.md) |
 | **D20** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D20.md) |
 | **D21** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D21.md) |
-| **D22** | 🔨 PART BUILT, dark (2026-11-15, task 3086): D22a only | STD | AGENT-SAFE | [row](ai_studio_rows/D22.md) |
+| **D22** | 🔨 PART BUILT, dark: D22a (2026-11-15, task 3086) and D22c-1 (2026-12-04, task 2366) | STD, D22c-1 HIGH | AGENT-SAFE | [row](ai_studio_rows/D22.md) |
 | **D23a** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D23a.md) |
 | **D23a-2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D23a-2.md) |
 | **D23b** | open | HIGH | OWNER-GATE | [row](ai_studio_rows/D23b.md) |
 | **D24a** | 🔨 BUILT, dark (2026-11-15, task 3343) | STD | AGENT-SAFE | [row](ai_studio_rows/D24a.md) |
 | **D24b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D24b.md) |
+| **STU-FILE** | 🔨 PART BUILT, dark: slices 1, 3 and 4 (2026-12-10, tasks 5769, 5771, 5772) | HIGH | AGENT-SAFE, prereq OWNER-GATE | [row](ai_studio_rows/STU-FILE.md) |
 | **D24c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D24c.md) |
 | **D24d** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D24d.md) |
 | **D25** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D25.md) |
@@ -1107,6 +1446,8 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D29** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D29.md) |
 | **D30** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D30.md) |
 | **D31** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D31.md) |
+| **D32** | 🔨 BUILT, dark (2026-12-02, task 4848) | STD | AGENT-SAFE | [row](ai_studio_rows/D32.md) |
+| **D33** | 🔨 BUILT, dark (2026-12-03, task 4849). The keys of task 5174 are built (2026-12-04) | STD | AGENT-SAFE | [row](ai_studio_rows/D33.md) |
 
 ### Group AF — The app frame (D219, §5.5)
 
@@ -1122,6 +1463,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **AF-4** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-4.md) |
 | **AF-5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-5.md) |
 | **AF-5b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-5b.md) |
+| **AF-5c** | 🔨 BUILT, dark (2026-12-01) | LOW | AGENT-SAFE | [row](ai_studio_rows/AF-5c.md) |
 | **AF-6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-6.md) |
 | **AF-7** | 🔨 BUILT, dark (2026-11-29) | LOW | AGENT-SAFE | [row](ai_studio_rows/AF-7.md) |
 | **AF-8a** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-8a.md) |
@@ -1130,7 +1472,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **AF-8b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-8b.md) |
 | **AF-9** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/AF-9.md) |
 | **AF-10a** | 🔨 BUILT, dark (2026-11-13, task 3158) | HIGH | AGENT-SAFE | [row](ai_studio_rows/AF-10a.md) |
-| **AF-10b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-10b.md) |
+| **AF-10b** | 🔨 AF-10b-1 and AF-10b-2 BUILT, dark (2026-12-01, task 3291) | STD | AGENT-SAFE | [row](ai_studio_rows/AF-10b.md) |
 | **AF-10b-3** | 🔨 BUILT, dark (2026-11-29, task 3292) | HIGH | AGENT-SAFE | [row](ai_studio_rows/AF-10b-3.md) |
 | **AF-11a** | open | STD | see row | [row](ai_studio_rows/AF-11a.md) |
 | **AF-11b** | 🔨 BUILT, dark (2026-11-15, AF-11b-1 and AF-11b-2, tasks 3326 and 3327) | STD | AGENT-SAFE | [row](ai_studio_rows/AF-11b.md) |
@@ -1141,7 +1483,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 |---|---|---|---|---|
 | **E1** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/E1.md) |
 | **E2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/E2.md) |
-| **E3** | open | STD | OWNER-GATE | [row](ai_studio_rows/E3.md) |
+| **E3** | 🔨 E3-1 built. E3-2a built on a branch, dark, not merged | HIGH | AGENT-SAFE | [row](ai_studio_rows/E3.md) |
 | **E4** | open | STD | AGENT-SAFE | [row](ai_studio_rows/E4.md) |
 | **E5** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E5.md) |
 | **E6** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/E6.md) |
@@ -1156,7 +1498,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **E8c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/E8c.md) |
 | **E9a** | 🔨 BUILT, dark (2026-11-13, task 2376) | HIGH | OWNER-GATE | [row](ai_studio_rows/E9a.md) |
 | **E9b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E9b.md) |
-| **E9c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/E9c.md) |
+| **E9c** | 🔨 BUILT, dark (2026-12-04, task 3123) | HIGH | AGENT-SAFE | [row](ai_studio_rows/E9c.md) |
 | **E9d** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E9d.md) |
 | **E10** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E10.md) |
 | **E11** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E11.md) |
@@ -1172,7 +1514,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **WFC-4a-1** | 🔨 BUILT (2026-11-14, task 3287), owner preview pending | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-1.md) |
 | **WFC-4a-2a** | 🔨 BUILT (2026-11-15, task 3305), owner preview pending | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2a.md) |
 | **WFC-4a-2b-1** | 🔨 BUILT (2026-11-15, task 3310), owner preview pending | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2b-1.md) |
-| **WFC-4a-2b-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2b-2.md) |
+| **WFC-4a-2b-2** | 🔨 BUILT (2026-12-04, task 3339) | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2b-2.md) |
 | **WFC-4a-2s** | 🔨 BUILT (2026-11-15, task 3309) | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2s.md) |
 | **WFC-4a-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-3.md) |
 | **WFC-4b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4b.md) |
@@ -1232,7 +1574,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **G5** | 🔨 BUILT, dark (2026-11-07, task 1190) | STD | AGENT-SAFE | [row](ai_studio_rows/G5.md) |
 | **G6** | open | STD | OWNER-GATE | [row](ai_studio_rows/G6.md) |
 | **G7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G7.md) |
-| **G8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G8.md) |
+| **G8** | 🔨 G8a, G8b-1 and G8c BUILT, dark (2026-12-02, tasks 4857, 4858 and 4859). G8d is open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G8.md) |
 | **G9** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G9.md) |
 | **G10** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G10.md) |
 | **G11** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G11.md) |
@@ -1240,8 +1582,9 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **G13** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G13.md) |
 | **G14** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G14.md) |
 | **G15** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G15.md) |
-| **G16** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G16.md) |
-| **G17** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17.md) |
+| **G16** | 🔨 G16a BUILT, dark (2026-12-02, task 4787). The rest is open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G16.md) |
+| **G17** | 🔨 BUILT, dark (2026-12-02, task 2390). Routes BUILT, dark (2026-12-05, task 5293) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17.md) |
+| **G17b** | 🔨 BUILT, dark (2026-12-02, task 4866) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17b.md) |
 | **G18** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G18.md) |
 | **G19** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G19.md) |
 | **G20** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G20.md) |
@@ -1270,8 +1613,9 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 |---|---|---|---|---|
 | **I1** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I1.md) |
 | **I1a** | 🔨 BUILT, dark (2026-11-14), task 1197 | STD | AGENT-SAFE | [row](ai_studio_rows/I1a.md) |
-| **I1b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I1b.md) |
-| **I1c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I1c.md) |
+| **I1b** | 🔨 BUILT, dark (2026-12-02), task 3204 | STD | AGENT-SAFE | [row](ai_studio_rows/I1b.md) |
+| **I1c** | 🔨 BUILT, dark (2026-12-04), task 3205. Known limit: `/studio/skills/match` can match a gated skill | STD | AGENT-SAFE | [row](ai_studio_rows/I1c.md) |
+| **I1d** | 🔨 BUILT, dark (2026-12-06), task 5386 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I1d.md) |
 | **I2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I2.md) |
 | **I3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I3.md) |
 | **I4** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/I4.md) |
@@ -1282,22 +1626,24 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I8a** | 🔨 BUILT, dark (2026-11-14), task 3168 | STD | AGENT-SAFE | [row](ai_studio_rows/I8a.md) |
 | **I8b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I8b.md) |
 | **I8b-1a** | 🔨 BUILT, dark (2026-11-14), task 3215 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I8b-1a.md) |
-| **I8b-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I8b-1b.md) |
-| **I8b-2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I8b-2.md) |
-| **I8c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I8c.md) |
+| **I8b-1b** | 🔨 BUILT, dark (2026-12-01), task 3276 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I8b-1b.md) |
+| **I8b-2** | 🔨 BUILT (2026-12-02), task 3298 | STD | AGENT-SAFE | [row](ai_studio_rows/I8b-2.md) |
+| **I8c** | ✅ MERGED, dark (2026-11-14), PR 2313, task 3216 | STD | AGENT-SAFE | [row](ai_studio_rows/I8c.md) |
 | **I8d** | 🔨 BUILT, dark (2026-11-14), task 3217 | STD | AGENT-SAFE | [row](ai_studio_rows/I8d.md) |
 | **I8e** | open | HIGH | see row | [row](ai_studio_rows/I8e.md) |
-| **I8f** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I8f.md) |
+| **I8f** | ⏸ parked 2026-12-06 (owner): Studio has no way in to an `org` need since I9b-1 | STD | AGENT-SAFE | [row](ai_studio_rows/I8f.md) |
 | **I9** | 🔨 I9a BUILT, dark (2026-11-14, task 3169) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9.md) |
 | **I9b-1** | 🔨 BUILT, dark (2026-11-15), task 3169 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-1.md) |
-| **I9b-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-2.md) |
+| **I9b-2** | 🔨 BUILT, dark (2026-12-04), task 3357 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-2.md) |
+| **I9c** | I9c-1 and I9c-2 🔨 BUILT, dark (2026-12-06, tasks 5476 and 5477) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9c.md) |
 | **I10** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I10.md) |
-| **I10a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10a.md) |
-| **I10b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10b.md) |
-| **I10c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I10c.md) |
+| **I10a** | 🔨 I10a-1 to I10a-3 BUILT, dark (2026-12-04 to 12-05). Tasks 3300, 5180, 5288, 5181 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10a.md) |
+| **I10b** | 🔨 I10b-1 BUILT, dark (2026-12-05), task 3301. I10b-2 🔨 BUILT, dark (2026-12-06), task 5360 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10b.md) |
+| **I10c** | 🔨 I10c-1 BUILT, dark (2026-12-05), task 3302. I10c-2 blocked until skills can meet org needs | STD | AGENT-SAFE | [row](ai_studio_rows/I10c.md) |
 | **I11-0** | 🔨 BUILT, test only (2026-11-14, task 3235) | STD | AGENT-SAFE | [row](ai_studio_rows/I11-0.md) |
 | **I11a** | 🔨 BUILT (2026-11-15, task 3236) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I11a.md) |
-| **I11b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I11b.md) |
+| **I11a-f1** | 🔨 BUILT (2026-11-15, task 3351) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I11a-f1.md) |
+| **I11b** | 🔨 BUILT, dark (2026-12-07) | STD | AGENT-SAFE | [row](ai_studio_rows/I11b.md) |
 
 ### Group J — Governance
 
@@ -1311,6 +1657,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J2b-1** | 🔨 BUILT, dark (2026-11-13, task 3088) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-1.md) |
 | **J2b-2** | 🔨 BUILT, dark (2026-11-13, task 3089) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-2.md) |
 | **J2b-3a** | 🔨 BUILT, dark (2026-11-13, task 3090) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3a.md) |
+| **J2b-3c** | 🔨 BUILT, dark (2026-12-02, task 4290, slice A) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3c.md) |
 | **J2b-3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3b.md) |
 | **J2b-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3.md) |
 | **J2b-4a** | 🔨 BUILT, dark (2026-11-13, task 3091) | STD | AGENT-SAFE | [row](ai_studio_rows/J2b-4a.md) |
@@ -1319,13 +1666,13 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J2b-5** | 🔨 BUILT, dark (2026-11-13, task 3103) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-5.md) |
 | **J2c** | 🔨 BUILT, dark (2026-11-18, task 3421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2c.md) |
 | **J2d** | 🔨 BUILT, dark (2026-11-19, task 3765) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2d.md) |
-| **J3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3.md) |
+| **J3** | 🔨 BUILT, dark (2026-12-04, task 1201) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3.md) |
 | **J3a** | 🔨 BUILT, dark (2026-11-11, task 1201) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3a.md) |
-| **J3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3b.md) |
-| **J3c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3c.md) |
+| **J3b** | 🔨 BUILT, dark (2026-12-04, task 1201) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3b.md) |
+| **J3c** | J3c-1 🔨 BUILT, dark (2026-12-01, task 4845). J3c-2 🔨 BUILT, dark (2026-12-02, task 4847) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3c.md) |
 | **J4** | 🔨 BUILT, dark (2026-11-11, task 1202) | STD | AGENT-SAFE | [row](ai_studio_rows/J4.md) |
 | **J6** | J6a model, J6b-1 route and J6b-2 screen built (dark) | STD | AGENT-SAFE | [row](ai_studio_rows/J6.md) |
-| **J7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J7.md) |
+| **J7** | 🔨 J7a and J7-UI BUILT, dark (2026-12-02, task 4868). Rest open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J7.md) |
 | **J8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J8.md) |
 | **J9** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J9.md) |
 | **J10** | 🔨 FLAG AND REGISTRY BUILT (2026-11-11) | HIGH | OWNER-GATE | [row](ai_studio_rows/J10.md) |
@@ -1365,14 +1712,32 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **K9** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K9.md) |
 | **K9a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K9a.md) |
 | **K10** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K10.md) |
-| **L1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
+| **L1** | 🔨 L1a, L1b, L1b-2, L1c and L1d BUILT, dark | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
 | **L2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L2.md) |
-| **L3** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/L3.md) |
-| **L4** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L4.md) |
+| **L3** | ✅ DONE: PASS (2026-12-01, task 4783) | LOW | AGENT-SAFE | [row](ai_studio_rows/L3.md) |
+| **L4** | 🔨 L4a to L4d-1 BUILT, dark (4784, 4882, 5070, 4883, 5076, 4884). L4d-2 open | STD | AGENT-SAFE | [row](ai_studio_rows/L4.md) |
 | **L5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L5.md) |
 | **L6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L6.md) |
 | **L7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L7.md) |
 | **M1** | open | STD | AGENT-SAFE | [row](ai_studio_rows/M1.md) |
+
+### Group CE — The coding engine (D245, §6.6)
+
+Epic: task 4790. §6.6.8 holds the ladder and the demo of each rung. CE-2 is the custom screen path of L3, L4, L1 and G16 (tasks 4783, 4784, 4785, 4787), so it has no row here.
+
+| Id | Status | Tier | Gate | Row |
+|---|---|---|---|---|
+| **CE-1** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-1.md) |
+| **CE-3** | 🔨 CE-3a, 3b-1, 3b-2 BUILT, dark. CE-3c BUILT, its case rule live (tasks 4957, 4958, 5020, 5021) | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-3.md) |
+| **CE-4** | split into CE-4a to CE-4e (5044 to 5048), CE-4a to CE-4c built dark, CE-4d waits on the owner | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-4.md) |
+| **CE-5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-5.md) |
+| **CE-6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-6.md) |
+| **CE-7** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-7.md) |
+| **CE-8** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-8.md) |
+
+### Group ONE — One Studio (D255, §6.7)
+
+Epic: task 5271. §6.7 holds the slices ONE-0 to ONE-8, Demo A and Demo B, with the task, the tier, the needs and the fence of each. They have no row files.
 
 ### Group O — Apps for the outside world, and apps over any system (§20)
 
@@ -1462,6 +1827,46 @@ Each path was read on `82157e5fd`. A3 and C1 added their paths after that commit
 - `packages/acb_skills/acb_skills/studio_tools.py` — the chat tools of the `studio` pack. G1c added `studio_save`, `studio_publish`, `manifest_hash` and the approval record of a plan (`PLAN_NAMESPACE`)
 - `infra/postgres/114_custom_apps.sql` (`apps`, `app_versions`, `app_grants`, `app_audit`, `app_data`), `123_app_templates.sql`
 
+**REL-R4a, the CRM names of a core relation (read on `a9be664a4e`)**
+
+- `packages/acb_common/acb_common/studio_fields.py` — `CORE_RELATION_TARGETS`, `CORE_CRM_TARGETS`, `CORE_TARGET_ALIASES`, `core_kind_of`, and the closed list in `_check_to`
+- `apps/services/gateway/gateway/routes/studio/invoke.py` — `_relation_ids`, `_relation_names`, `_CorePending` and `_core_names`. `_run_executor` calls `_core_names` after its session closes
+- `apps/services/gateway/gateway/routes/studio/flags.py` (`core_names_allowed`) and `packages/acb_common/acb_common/flag_registry.py` (`studio_core_names_orgs`)
+- `apps/services/gateway/gateway/retrieval/sources.py` — `REGISTRY["crm"].open_refs`, the one CRM read. REL-R4a does not edit it
+- `tests/unit/test_studio_core_names.py` and `tests/unit/test_studio_core_names_r8.py` — the fences
+
+**REL-R4b and REL-R4b-2, the CRM name and the CRM picker of a core relation (read on `511ffca14`)**
+
+- `workbench/control_plane/src/lib/studio/coreTargets.ts` — the closed lists of the core targets, and `crmTargetOf`. It has no import. `src/lib/studio/draftProblems.ts` re-exports the lists
+- `workbench/control_plane/src/lib/studio/blocks.ts` — `relationText`, the one rule of the words of a relation
+- `workbench/control_plane/src/lib/studio/corePick.ts` — the CRM search of a core relation, through `api.listRecords` of `src/app/crm/lib/api.ts`
+- `workbench/control_plane/src/lib/studio/relationPick.ts` — `pickTarget` and `pickerOf`, the one choice of a picker
+- `workbench/control_plane/src/components/ui/SearchPicker.tsx` — the one search picker of a record, and `src/components/studio/StudioForm.tsx` (`PickedControl`)
+- `workbench/control_plane/src/components/studio/relationNames.test.ts`, `relationPick.test.ts` and `src/lib/studio/corePick.test.ts` — the fences
+
+**REL-R4c-3, the picker of a task, a person and a project (read on `e17832aad`)**
+
+- `workbench/control_plane/src/lib/studio/coreTargets.ts` — `CORE_BARE_TARGETS` and `coreKindOf`, the twin of `studio_fields.core_kind_of`
+- `workbench/control_plane/src/lib/studio/relatedPick.ts` — the search of a task (`projectsApi.search`), a person (`peopleApi.directory`) and a project (`projectsApi.tree`). R4c-3 added it
+- `workbench/control_plane/src/lib/studio/realDoor.ts` — `getPackage` gives `objectNames`, the names of all the objects of the manifest
+- `workbench/control_plane/src/lib/studio/relationPick.ts` (`pickTarget` with `declared`) and `src/components/studio/StudioForm.tsx` (`PickedControl`)
+- `workbench/control_plane/src/app/studio/package-preview/page.tsx`, `AppFrame.tsx`, `src/components/studio/StudioRecord.tsx` and `StudioNewButton.tsx` — the surfaces that pass `declared`
+- `workbench/control_plane/src/lib/studio/relatedPick.test.ts`, `src/components/studio/relationPick.test.ts`, and the `core_kind_cases` of `tests/fixtures/studio_relation_target_cases.json` — the fences
+
+**REL-R4c-1, the names of a task and a person (read on `82c8ddeae`)**
+
+- `apps/services/gateway/gateway/routes/studio/invoke.py` — `CORE_NAME_SOURCES`, `_relation_ids`, `_relation_names`, `_core_names`, `_core_by_source` and `_core_read`
+- `apps/services/gateway/gateway/retrieval/sources.py` — `REGISTRY["tasks"].open_refs` (`_tasks_opened`) and `REGISTRY["people"].open_refs` (`_people_opened`). REL-R4c-1 does not edit it
+- `apps/services/gateway/gateway/routes/projects/search.py` (`open_tasks`, `MAX_OPEN`) and `routes/people/directory.py` (`open_people`) — the two open readers
+- `tests/unit/test_studio_core_names.py` and `tests/unit/test_studio_core_names_r4c_r8.py` — the fences
+
+**REL-R4c-2, the names of a project (read on `4e34a1bd0`)**
+
+- `apps/services/gateway/gateway/routes/studio/invoke.py` — `CORE_NAME_SOURCES` (`project`), `_sources_of_kinds` and `_core_source`
+- `apps/services/gateway/gateway/retrieval/sources.py` — `PROJECTS_OPEN` and `_projects_opened`, held out of `REGISTRY`
+- `apps/services/gateway/gateway/routes/projects/search.py` (`open_projects`) and `routes/projects/core.py` (`Visibility.project_clause`, `load_visible_project`) — the project reader and its rule
+- `tests/unit/test_studio_core_names.py` and `tests/unit/test_studio_core_names_r4c_r8.py` — the fences
+
 **J2, the share (read on `7eade1dd0`)**
 
 - `apps/services/gateway/gateway/package_host/viewer.py` — J2a added it: the read of an app by a viewer, `installed_app` and `InstalledApp`
@@ -1489,6 +1894,13 @@ Each path was read on `82157e5fd`. A3 and C1 added their paths after that commit
 - `apps/services/gateway/gateway/connections/store.py` (`_clear_asks`) — the hook that the six registry writers call
 - `apps/services/gateway/gateway/routes/studio/connections.py` — the two routes of an ask, and `asked` on the read of I8a
 - `apps/services/gateway/gateway/routes/admin/members.py` (`connection_asks`) and `gateway/jobs/worker.py` (`prune_hooks`) — the purge and the retention
+
+**J7-UI, the page "Who can write code" (task 4868)**
+
+- `workbench/control_plane/src/lib/studio/codeRightModel.ts` — the pure half: the type of the setting, `checkWriter`, `listAfterAdd`, `listAfterRemove`, `ifMatchOf` and `failureWords`
+- `workbench/control_plane/src/lib/studio/codeRightApi.ts` — the one client of the four admin routes of `routes/studio/code_settings.py`
+- `workbench/control_plane/src/components/studio/CodeRightCard.tsx` — the card, and `src/app/studio/settings/page.tsx`, the page `/studio/settings`
+- `workbench/control_plane/src/app/api/studio/[[...path]]/route.ts` — forwards `If-Match` for a PUT to `settings/code`, and for nothing else
 
 **Frontend** (`workbench/control_plane/src/`)
 
@@ -1548,8 +1960,12 @@ A slice that changes UI also runs the `visual-review` skill in light mode, at co
 | The live pane count changes only on purpose | `src/lib/nav.test.ts` |
 | No colour literal or px font in UI code | `src/lib/theme/conformance.test.ts` |
 | A manifest names no colour, px size, unknown block or class X action | New with A2 and D12: `tests/unit/test_studio_manifest.py` |
+| The server holds the one join of the app folder, and a split and a join keep `manifest_hash` (D255) | New with ONE-3: `tests/unit/test_studio_folder.py` |
+| No MCP tool and no CLI command publishes (D255) | New with ONE-5: `tests/unit/test_mcp_edge_studio_folder.py` |
 | The consent comes from the manifest only, and a form that it cannot read widens. An install that the installer did not agree to writes nothing | New with J6a and J6b-1: `tests/unit/test_studio_consent.py`, `tests/unit/test_studio_package_install.py` and `tests/unit/test_studio_package_install_r8.py` (R8) |
 | A connection name has the grammar of I1a, and a field key names no secret. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, an install with a missing connection is `needs_setup`, and the door refuses each action of it. In any other org, nothing changes | New with I1a: `tests/unit/test_studio_manifest.py`, `tests/unit/test_package_host_resolve.py`, `tests/unit/test_studio_action_door.py`, and the R8 suites `test_package_host_resolve_r8.py`, `test_studio_action_door_r8.py` and `test_studio_run_as_r8.py` |
+| A workflow names its connections in the config of its trigger, with the grammar of I1a. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, a publish, a rollback and an enable refuse a trigger with a missing `member` connection. An `org` connection fails closed until I9b-2, even with a connected org row | New with I1b: `tests/unit/test_workflows_connections.py` and `tests/unit/test_workflows_connections_r8.py` (R8) |
+| A skill names its connections in its body, with the grammar of I1a. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, a skill with a missing connection of the member of the turn does not load. An `org` connection fails closed until I9b-2 | New with I1c: `tests/unit/test_studio_skills_routes.py` and `tests/unit/test_skill_packs_r8.py` (R8) |
 | Studio copies no connect flow. It sends the browser to the server's `setup_href`, and a return goes only to a path of this site under `/studio/` | New with I8a: `src/components/studio/ConnectSheet.test.ts`, `src/lib/studio/connect.test.ts`, `src/app/integrations/components/mcpConnect.test.ts` and `tests/unit/test_studio_connect_in_place.py`. R8: `tests/unit/test_studio_connect_in_place_r8.py` |
 | One module runs SQL on `integration_attention`, and it names no credential column. Each of the six registry writers clears the asks of a provider only for a `connected` org row, in a savepoint, and only while the gate holds the org. An ask of org A never reaches org B | New with I8b-1a: `tests/unit/test_studio_connection_ask.py` and `tests/unit/test_studio_connection_ask_r8.py` (R8) |
 | A package reaches data only through a declared catalog action | New with B2a: `tests/unit/test_studio_action_door_r8.py` (R8) and `tests/unit/test_studio_action_door.py` |
@@ -1590,7 +2006,7 @@ A slice that changes UI also runs the `visual-review` skill in light mode, at co
 | A wait for the org lock stops at 1 s with `store_busy` for every caller, also on a deadlock at the lock, and a full pool of waiters leaves another org a connection | New with C1b fix rounds 1 and 2: `test_r8_each_caller_of_the_org_lock_gets_the_bound`, `test_r8_a_deadlock_at_the_lock_gives_store_busy` and `test_r8_a_full_pool_of_waiters_leaves_another_org_a_connection` in `tests/unit/test_studio_objects_batch_r8.py`, and `test_every_lock_of_the_org_goes_through_the_bound` in `tests/unit/test_studio_rules.py` |
 | On a floor of 0 or less, a write that does not lower a group never reads the group. A floor above 0 holds from the first row. A key with rows and no amount sums to 0 | New with C1b fix rounds 1 and 2: `test_r8_a_write_that_does_not_lower_a_group_reads_no_sum`, `test_r8_a_floor_above_zero_holds_from_the_first_row` and `test_r8_a_group_with_rows_and_no_amount_sums_to_zero` in `tests/unit/test_studio_objects_batch_r8.py` |
 | A rule that the store cannot read fails closed | New with C1b fix round 1: `test_r8_a_stored_rule_that_the_checks_cannot_read_refuses_each_write` in `tests/unit/test_studio_objects_batch_r8.py` |
-| The hot budget: 8 for each object and 24 for each org, also under two writers at once | New with C1: the trigger `studio_object_fields_hot_budget` and `tests/unit/test_studio_objects_r8.py` |
+| The hot budget: 16 for each object and 96 for each org, also under two writers at once | New with C1, raised by C10c: the trigger `studio_object_fields_hot_budget` and `tests/unit/test_studio_objects_r8.py` |
 | A record is company data, so the member purge deletes none | New with C1: `tests/unit/test_admin_member_purge.py::test_the_records_of_studio_objects_stay` |
 | `studio_describe` output equals the live manifest schema, the committed schema, the field module and the block list | New with G1b: `tests/unit/test_studio_describe.py` |
 | A skill text holds no hidden character. The store refuses it, a publish refuses an old row, and a chat read leaves it out. | New with F1b-1: `tests/unit/test_hidden_text.py`, `tests/unit/test_studio_skills_r8.py` (R8), `tests/unit/test_studio_skills_routes.py`, `tests/unit/test_studio_skills_routes_r8.py` (R8) and `tests/unit/test_studio_skill_tools.py` |
@@ -1614,6 +2030,7 @@ A slice that changes UI also runs the `visual-review` skill in light mode, at co
 | A read of a viewer past the cap gets 503 `store_busy` and holds no connection. A read of the owner takes no slot | New with J2a: `test_a_viewer_read_past_the_cap_is_503_and_opens_no_second_session` and `test_the_owner_read_takes_no_slot` in `tests/unit/test_studio_package_viewer.py` |
 | A field, a rule or a value that a newer version adds never reaches a viewer of the older version, and a filter or a sort on it is refused | New with J2a fix round 1: `test_r8_a_field_of_a_newer_version_never_reaches_a_pinned_viewer` in `tests/unit/test_studio_package_viewer_r8.py` (R8), and section 6b of `tests/unit/test_studio_package_viewer.py` |
 | The app page offers a viewer no write, no delete and no IDE | New with J2a fix round 1: `src/app/studio/package-preview/page.test.ts` and `src/lib/studio/realDoor.test.ts` |
+| A lookup reads one row of a table of its own package and org, by hot keys that are binds. No row is `lookup_missing`, never a zero, and a key of the table stays hot | New with C19: `tests/unit/test_studio_lookup.py` (with `build_lookup` under `test_no_fstring_in_the_query_sql_takes_a_value` in `tests/unit/test_studio_query.py`) and `tests/unit/test_studio_lookup_r8.py` (R8) |
 
 ---
 
@@ -1654,7 +2071,7 @@ The same gates bind a skill (a tool set), a workflow and an app.
 | **Run** | One door, the viewer's rights, approval by action class, the trust ladder (D131), a credit cap, the kill switch (J3), the audit row | Door and audit built for class A. The stop of a package is built dark (J3a). The reads of a run with no viewer are built dark (B6a). The rest are not built |
 | **Data** | Row rules, field sensitivity, retention and org caps (§19.7, C8 to C10) | The org caps are built dark (C10a). The rest are not built |
 
-**A package with no chat run has one named human.** A scheduled run has no viewer. B6 makes an admin name a `run_as` member at install. The run holds the rights of that member, cut down to the `uses` of the package. Each write carries `system:package:<id>` and the name of that member. In B6a, a holder of `studio:publish` names the member, because that right installs the app (D180.3).
+**A package with no chat run has one named human.** A scheduled run has no viewer. A holder of `studio:publish` names a `run_as` member at install, not an admin (D180.3). The run holds the rights of that member, cut down to the `uses` of the package. Each write carries `system:package:<id>` and the name of that member. B6a built that rule, because the right to name the member is the right that installs the app.
 
 ### 19.3 How an app says what it needs to run
 
@@ -1726,11 +2143,13 @@ A member installs nothing to use these. A change to this list is a Metorite PR w
 | **No build code** | Python takes wheels only (`--only-binary :all:`). npm runs with `--ignore-scripts` |
 | **No system packages** | No `apt`. A need for one goes to the standard image or to a first-party module |
 | **Age** | A version is at least 14 days old, so that the community has time to find a poisoned release |
-| **Known risk** | No version with a high or critical advisory. A licence outside MIT, BSD, Apache, ISC and MPL goes to the reviewer. Until `agent_sandbox.md` SBX-6 adds that reviewer, a sandbox-built tool with such a licence is refused (`agent_sandbox.md` §12.6 decision 7) |
+| **Known risk** | No version with a high or critical advisory. A licence outside MIT, MIT-CMU, BSD, Apache, ISC and MPL goes to the reviewer. Until `agent_sandbox.md` SBX-6 adds that reviewer, a sandbox-built tool with such a licence is refused (`agent_sandbox.md` §12.6 decision 7) |
 | **Count** | At most 20 direct packages and 150 with their dependencies |
 | **Size** | One download at most 50 MiB. One layer at most 300 MiB unpacked, the cap of T2 today (`install_t2_deps.mjs`). An org holds at most 2 GiB of layers. A layer that two orgs share by hash counts once for each |
 | **Time** | An install takes at most 180 s, the T2 limit |
 | **Who** | The builder proposes the list. A holder of `studio:publish` approves it (D187) |
+
+**Owner decision, 2026-12-08 (task 5539).** `MIT-CMU`, the licence of Pillow, is on the allowed list. The one list is in `packages/acb_skills/acb_skills/user_tool_pkgcheck.py`. The fence is `test_mit_cmu_is_on_the_list_and_nothing_else_is`.
 
 ### 19.6 Data: existing, new, outside and searchable
 
@@ -1742,7 +2161,7 @@ A member installs nothing to use these. A change to this list is a Metorite PR w
 | **New data** | A typed object (D146.4). A member sees a new table. Each record is a row of shared tables under FORCE RLS. No tenant gets DDL, now or later | C1 built, no route (A5) |
 | **Another package** | Off by default. A package names what it `exports`, and a reader needs its install and the viewer's rights (C12) | Not built |
 | **An outside database** | An HTTP MCP server in front of it, after B1b, read-only by default. Metorite ships no direct Postgres or MySQL connector, and stdio MCP stays refused | Not built |
-| **A file** | A `file` field holds an `attachments` id. A member upload needs a Studio path | Not built |
+| **A file** | A `file` field holds a `studio_record_files` id (migration 523). A member upload stages the bytes in the one object store, and the write claims them (`ai_studio_rows/STU-FILE.md`, task 5760) | Part built, dark: the store, the claim and the serve route (STU-FILE slices 1, 3 and 4). The upload route (slice 2) is not built |
 
 **Search by meaning.** An object opts in:
 
@@ -1795,7 +2214,7 @@ Today each viewer of a shared app would see every record, and the store holds no
 
 **Biometric data.** Metorite stores a punch: employee code, device, time and direction. It never stores a fingerprint or a face template. The template of K5 holds no such field, and review refuses one.
 
-**Retention (C10).** An object takes `retention_days`, and a sweep deletes older records (C10b). The org caps are built (C10a): 1,000,000 records and 2 GiB of JSON for an org. More hot fields wait for a measure (C10c). 200 people with 4 punches a day make about 250,000 records a year, and an HRMS plus an inventory app pass today's 24 hot fields.
+**Retention (C10).** An object takes `retention_days`, and a sweep deletes older records (C10b). The org caps are built (C10a): 1,000,000 records and 2 GiB of JSON for an org. C10c measured the write cost of a hot field. The owner then raised the hot budget to 16 for each object and 96 for each org (2026-12-01). 200 people with 4 punches a day make about 250,000 records a year, and an HRMS with inventory passed the old 24 hot fields.
 
 **⚠️ The law.** `people_center_app.md` keeps pay out of the directory, and says that it belongs "in a payroll module with its own access model". C8 and C9 are that model. WS-37 (DPDP) has no spec yet, and no purge reaches a record. A lawyer reads this design before real HR data goes in (STU-Q11).
 
@@ -1814,7 +2233,7 @@ Kind `none` for the whole app. K5 ships it as a first-party template, so the HR 
 | 5. It shows everywhere | Approved leave appears in Calendar and in Out today | A People door that writes `people_absences` | **I4** and MCP-P4 |
 | 6. Pay run | HR opens the month, and each person gets a pay line | Schedule trigger (E3), formulas and roll-ups (C7), statutory rates as data | E3 and H-328, C7 with exact money rounding, **E8** (a batch), **B6** (no viewer) |
 | 7. Pay review | HR sees totals and each line, and approves once | State machine (C6), one card for the run | STU-Q14 |
-| 8. Slips | Each line gets a PDF slip from one template | `render_pdf`, a template block | **D13c**: no action makes a PDF yet. D13a built the record layout, with a lines table, a logo on page 1, and PNG or JPEG. D13b built the file store. D13c is its first writer |
+| 8. Slips | Each line gets a PDF slip from one template | `render_pdf`, a template block | **D13c** (built, dark): `object:<name>.render` makes one PDF of one record, with no template and no lines. D13a built the record layout, with a lines table, a logo on page 1, and PNG or JPEG. D13b built the file store, and D13c is its first writer. **D13d** (built, dark) adds the `recordPdf` block: one button makes the PDF of the picked record, and one link opens it. No template exists. **D13c-2** (built, dark) prints the lines of the first lines field in the one table |
 | 9. Email | Each person gets one mail with one attachment | The Email door, the throttle of `whatsapp.broadcast` | **I3**: no bulk send, no merge, no org sender, no send limit. STU-Q13 |
 | 10. Self-service | An employee asks "show my last slip", and only their slip shows | Row rule, a chat card | **C8**, **C9**. STU-Q12 for a person with no seat |
 | 11. Native | Sidebar, ⌘K, the bell ("3 leaves wait"), a Home card | PKG-8, H1, H2 | PKG-5b part 2, PKG-6, PKG-7, PKG-8 |
@@ -1858,7 +2277,7 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | 3 | Each org owns its secrets, connectors, credits and caps | D4, `connections/store.py`, D19.3 | `tests/unit/test_tenant_coverage.py` for each table. The rest is advisory |
 | 4 | One admin switch stops all code of the org: each screen within 10 s, and each server run before it starts | J7 | New with J7: `test_the_org_code_switch_stops_each_code_path` |
 | | **Each person** | | |
-| 5 | Writing code is off by default. An admin turns it on for a group (`group:<slug>`, D12) in Studio settings. The code right is a Studio setting, not a permission: the access model gives a permission to a role or a person only (D180.4), and Studio adds no permission past `feature:studio` and `studio:publish` (D180.5). The owner confirmed the label on task 2326 (D202) | J7 | New with J7: `test_the_code_right_is_off_by_default` |
+| 5 | Writing code is off by default. An admin turns it on for a group (`group:<slug>`, D12) in Studio settings. **D258 (2026-12-07):** for an org on `STUDIO_CODE_OPEN_ORGS`, each holder of `feature:studio` writes code until an admin restricts code to named people. The pause switch still stops all code. The code right is a Studio setting, not a permission: the access model gives a permission to a role or a person only (D180.4), and Studio adds no permission past `feature:studio` and `studio:publish` (D180.5). The owner confirmed the label on task 2326 (D202) | J7, D258 | `test_studio_code_right.py::test_the_code_right_is_off_by_default` (the flag off) and `test_studio_code_right.py::test_the_open_flag_lets_each_studio_holder_write_code` (the flag on) |
 | 6 | Every Studio member still builds with blocks | D180.1 | `tests/unit/test_studio_route_gate.py`. New with J7: a member without the code right saves a manifest |
 | 7 | A holder of `studio:publish` approves each version with code, and each package list, before it reaches anybody but its author | D180.3, D187.2, B8 | New with SBX-6 and B8: `tests/unit/test_studio_code_approval_r8.py` |
 | 8 | Code reads and writes with the rights of the viewer, never of the author | §9 item 2, D187.2 | `tests/unit/test_studio_action_door_r8.py` for the door. New with L1: `test_a_screen_call_runs_as_the_viewer` |
@@ -1890,6 +2309,8 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | Queue | 20 door calls a second for each frame | 16 calls for each runtime | None yet |
 | Warm runtimes | None | 1 for each org, and an idle runtime stops after 10 minutes | 1 container of this target for each org (`agent_sandbox.md` §5.6) |
 | Packages | The standard set only (§5.4) | 20 direct and 150 in all | §19.5 |
+
+**The unit of the source limit (G8a, task 4857).** The binding unit is the text of the files as jsonb, because the database CHECK counts that text. JSON escapes make it larger than the raw source. One file has no limit of its own. It stays inside the limit of the version. The same limit holds for the draft files of a package.
 
 **The error codes (proposed).** L6 fixes the set. Each code has one sentence that says what happened and what to do next.
 
@@ -1996,11 +2417,13 @@ A file of `media_set.files` is a restricted file (FO-G1, FO-10, task 4431).
 3. **Only the door serves a file.** The serve route of migration 523 (`GET /studio/packages/{id}/objects/{name}/records/{rid}/files/{fid}`, `routes/studio/files.py`) checks the role of the viewer. No file has a public link, and no thumbnail skips the door.
 4. **No file reaches a model,** an embed, a search index or a log.
 5. **Each serve writes a read audit row** (§19.11.5).
-6. **The upload.** `files_store.put_file` has no caller today. D13c is the first writer of a file row, so FO-10 and FO-67 depend on D13c.
+6. **The upload.** The render of D13c (built, dark) is the one caller of `files_store.put_file` today. FO-10 and FO-67 depend on D13c.
 7. **The store today.** `studio_record_files` keeps the bytes in a BYTEA column (`infra/postgres/523_studio_record_files.sql`, `gateway/studio/files_store.py`). It takes PDF, PNG and JPEG only, with a cap of 10,000,000 bytes. A CHECK holds `size_bytes = octet_length(content)`.
 8. **FO-10 encrypts in that store.** It does not wait for task 701. Ciphertext is longer than the plain file, so the CHECK must change. In an expand step (R6), `size_bytes` keeps the plain size. A new nullable column keeps the stored size. The cap stays on the plain size.
 9. **The move.** Task 701 (MT-1g) moves files to the one object store (`acb_common/object_store.py`, D108). No slice of MT-1g names `studio_record_files` yet. FO-10 adds that row to MT-1g in `saas_multitenancy.md`. The move keeps the ciphertext. After the move, the largest file follows the plan of the seat (PLN-14).
 10. **The purge keeps the files.** A member purge keeps the clinic records and their files (FO-11, task 4432).
+
+**STU-FILE (task 5760), on items 7 to 9.** Under D108 the bytes are in the object store, so FO-10 encrypts before the put (`ai_studio_rows/STU-FILE.md`).
 
 #### 19.11.5 The read audit
 
@@ -2225,7 +2648,7 @@ Each block reuses the seam that exists, and §14 Group O holds the rows.
 5. **Outside people (O5).** `crm_contacts` is the one store for each person outside the org: a patient, a visitor, a customer. A Studio `relation` field can point at a CRM contact. Consent is the record of CRM-M11. A contact found by phone or email is reused, never copied.
 6. **Org channel numbers (O6).** An org owns a WhatsApp number that answers outside people. The member numbers of today stay. A package claims a number and an entry keyword through a new WS-PKG point, `channels`. Each pair has one owner. It reuses the webhook split and the SECURITY DEFINER lookup of migration 230.
    - **Amended 2026-11-30 (`whatsapp_bots.md` §7.2).** A route claims the number and a purpose, and one route holds each keyword.
-7. **Channel events and conversation runs (O7).** An inbound message on an org number emits `channel.message`, with the contact found or created (O5). A conversation run on the workflow engine keeps its state for each contact and each flow. The state is the step, the values so far and a timeout. It needs H-328.
+7. **Channel events and conversation runs (O7).** An inbound message on an org number starts each published `channel.message` workflow of the org, with ids only. A conversation run on the workflow engine keeps its state for each chat and each flow. The state is the step, the values so far and a timeout. `whatsapp_bots.md` §14.3 WB-46 holds the design.
 8. **Conversation steps (O8).** These are workflow nodes:
    - **Ask:** a field type from `studio_fields`, with the same checks.
    - **Choose:** WhatsApp lists and buttons.
@@ -2322,9 +2745,110 @@ These are the apps an org will ask for first. Each row names its audiences and t
 Group O starts after Stage 2 delivers its first apps (A5, B2c-1, D2b, D11b, PKG-8, F10). The waves follow the examples:
 
 1. **Public forms and kiosks:** O1, O2, O3, O4 and O5, with CRM-M8 and CRM-M11. This is the event example, after STU-Q16.
-2. **WhatsApp flows:** O6, O7, O8 and O9, after H-328 and B6.
+2. **WhatsApp flows:** O6, O7, O8 and O9. O7 is WB-46a and WB-46b (`whatsapp_bots.md` §14.3).
 3. **Money and bookings:** O10, O11 and O13. This is the hospital example, after STU-Q18.
 4. **Any outside system:** O12, with I1, I2 and B1b.
 5. **Insights:** O14, with C5 and C2b.
 
 Each wave ships dark and needs an admin to turn on each surface or channel.
+
+---
+
+## 21. Built-in skills (SKL)
+
+> **Status:** 📝 **PROPOSED (task 4730, SKL-0, owner ask 2026-12-01).** A plan only. Nothing is built. Each row has a Backlog task, 4750 to 4770.
+
+**The question.** Which built-in Studio skills does the AI chat need for business and engineering work? This section answers it. It lists what we read, ranks a plan of skills, and names the gates.
+
+**The rule.** A built-in skill is a first-party Studio skill of shape S0 (§3.5). Metorite writes it, and a company does not. At run time it is one WS-67 tool pack, and `tool_packs.choose` loads it only on a turn that needs it. It adds no second registry.
+
+The built-in tool families of `skills_registry.md` stay tools, and the admin page calls them "Built-in tools" (D238.4). The word "skill" in the UI means a Studio skill only. The output of a skill goes to a card, the artifact kit (`acb_skills/artifact_kit.py`) or the one file builder (`make_document`). A skill never returns an HTML page.
+
+### 21.1 What we learned
+
+We read two public collections on 2026-12-01: the Claude Code system prompts (Piebald-AI) and the Anthropic skills repository. We read each file as data. The token counts are estimates (characters divided by 4).
+
+| Source | Skill | What it teaches | Fits cards? |
+|---|---|---|---|
+| Claude Code | artifact diagramming (about 1.1k tokens) | Draw the mechanism, not its name. Label each arrow. One figure, one claim. Theme with the current colour. | Partly. The rules fit, and the inline SVG does not. A diagram card takes nodes and edges. |
+| Claude Code | artifact design: page contract and direction cards (about 3k tokens) | A page skeleton, a CDN allow-list, theme tokens, and a pool of font and colour directions | No. We have one look (DESIGN_SYSTEM). Only the light and dark rule carries over. |
+| Claude Code | data visualization (trigger text only, 0.4k) | A form heuristic, one palette, light and dark, stat tiles | Yes. A chart card takes the palette rule. |
+| Claude Code | code review: angles and severity (about 0.7k) | Angles: line scan, removed behaviour, cross-file trace. Three severities, then a two-sentence summary with "Fix:". | Yes. A findings card ranked by severity. |
+| Claude Code | debugging (about 0.5k) | Turn on the debug log, reproduce, read the log | Partly. It debugs Claude Code itself. The method (reproduce, then read the log) carries over. |
+| Claude Code | security review command (about 2.7k) | Find vulnerabilities a person can exploit, with a confidence bar and exclusions | Yes. A findings card. |
+| Anthropic | docx (about 1.9k) | Build a Word file in code, edit its XML, keep tracked changes | Partly. The file goes through `make_document`, and the card shows it. |
+| Anthropic | xlsx (about 2.4k) | Formulas, not values. Recalculate. Check for errors. Financial model colours. | Partly. DOC-6 builds the file. The formula rules fit. |
+| Anthropic | pptx (about 7k) | Deck flow, a palette, layout, a QA pass on each slide | Partly. The deck goes through the one builder. The flow and QA rules fit. |
+| Anthropic | pdf (about 2k) | Read, merge, split and fill PDF files in Python | Partly. `read_attachment` already reads a PDF. |
+| Anthropic | doc co-authoring (about 4k) | Three stages: gather context, draft section by section, then test with a fresh reader | Yes. Each stage is a chat turn with a card. |
+| Anthropic | internal comms (about 0.4k, plus examples) | Formats for 3P updates, newsletters, FAQ answers and incident reports | Yes. A card with the update text. |
+| Anthropic | MCP builder (about 2.8k) | Plan tools from the API, build, test, then write evaluations | Partly. It needs the sandbox (`agent_sandbox.md`). |
+| Anthropic | brand guidelines (about 0.6k) | One company's colours and fonts on every output | Yes, as a rule. The org brand kit (CON-3) replaces the hard-coded values. |
+| Anthropic | canvas design (about 3k) | Art posters from a design philosophy | No. It is art, not business work. |
+
+Deep research is not in the Anthropic repository. `web_research.md` already owns the research job. We did not read algorithmic art, Slack GIF, frontend design, web artifacts builder or theme factory. Their names show that they make pages or art, not business output.
+
+**Three lessons.**
+
+1. The method carries over, and the page mechanics do not. We keep each method in short instructions, and the card owns the look.
+2. Each outside skill costs 1k to 7k tokens. A built-in skill keeps its instructions near 1.5k tokens, because the card and the builder carry the format.
+3. The best skills end with a check: recalculate, QA each slide, test with a fresh reader. Each SKL row names its check in "done when".
+
+### 21.2 The ranked plan
+
+The rank follows the gratification ladder (D211): a low tier, a seam that exists, and a demo the owner can use. "Today" is what the chat does now, read from the code or a spec. "Unknown" means we did not find it. Context cost is an estimate of the instructions only.
+
+| id | Skill | The member asks | Today, and what it adds | Seam | Tier | Context (est.) | Done when | Eval (prompt, then the expected shape) | Task |
+|---|---|---|---|---|---|---|---|---|---|
+| SKL-1 | Charts and dashboards | "Chart pipeline value by stage" | Today: a CRM bar chart and the report card. Adds: a form heuristic, one palette, light and dark, stat tiles, and number sense (`number_sense.md`). | chart card, report card | STANDARD | 1.2k | Each chart card names its form, uses the theme palette, and passes the number-sense check. | "Revenue by month this year" gives a line chart card. "Top 5 accounts by deal value" gives a sorted bar card. "How are we doing?" gives 3 stat tiles. | 4750 |
+| SKL-2 | Diagrams | "Draw our order-to-cash process" | Today: unknown. §5 lists the process flow and mind map blocks. Adds: draw the mechanism, label each arrow, one claim. Covers architecture, process flow, org chart and decision tree. | process flow block, mind map block | STANDARD | 1k | A diagram card shows labelled edges and a one-line caption, in light and dark. | "Org chart of the sales team" gives a tree card from People. "Decision tree for refunds" gives a flow card with yes and no edges. | 4751 |
+| SKL-3 | Documents | "Draft a proposal for Acme" | Today: `make_document` makes a report as a PDF. Adds: shapes for memo, proposal, SOP and contract draft, a reader check, and the brand kit. Word waits for DOC-2 and DOC-3 (`chat_parity.md` §6.6). | report card, `make_document`, CON-4 | STANDARD | 1.5k | A document card opens as a PDF with the org brand kit, and the reader check lists open points. | "Write an SOP for goods receipt" gives a report card with numbered steps. "A one-page memo on the price change" gives a memo card and a PDF. | 4752 |
+| SKL-4 | Status and leadership updates | "Write my weekly update" | Today: the projects-reports pack reports on projects. Adds: the 3P format (progress, plans, problems) from real tasks. | projects-reports pack, update card | LOW | 0.6k | The update card cites each task it names, and the chat shows a draft only. | "Weekly update for the CEO" gives 3P sections with task links. "Incident summary for yesterday" gives an incident card. | 4753 |
+| SKL-5 | Meeting notes and minutes | "Turn these notes into minutes" | Today: the notes pack saves a note. A minutes shape is unknown. Adds: decisions, owners and dates, and proposed tasks on a confirm card. | notes pack, task card | LOW | 0.7k | The minutes card lists decisions and actions, and each task waits for the member's confirm. | "Minutes from this transcript" gives decisions plus an action table. "Who owns what from today's call?" gives a task proposal card. | 4754 |
+| SKL-6 | Spreadsheets | "Make a sheet of open deals with a weighted value" | Today: DOC-6 builds an Excel file from a CRM or Projects query. Adds: formulas, not values, a recalculation check, and a clean pass. Edit waits for DOC-3. | `make_document` spreadsheet | STANDARD | 1k | The file opens with live formulas and no error cell. | "Open deals with weighted value" gives an xlsx card with a formula column. "Clean this upload" gives a cleaned sheet and a change list. | 4755 |
+| SKL-7 | Analysis over connected data | "Why did margin drop in March?" | Today: unknown beyond the CRM chart. Adds: narrow first (WS-48, `data_narrowing_pipeline.md`), the semantic model (`semantic_model.md`), and a number-sense check. | report card, connector reads | STANDARD | 1.5k | Each claim cites its query, and the totals reconcile. | "Margin by product, last quarter" gives a table and a finding. "Which customers pay late?" gives a ranked list with the rule used. | 4756 |
+| SKL-8 | Deep research with citations | "Research the solar inverter market in India" | Today: web search and the reader, dark behind `WEB_RESEARCH_ORGS`. The research job is not built (WEB-11). Adds: a goal, a cap on rounds and cost, and a report with a citation on each claim. | `web_research.md` job, report card | HIGH (spends credits) | 1.2k | A confirm card shows the cost cap before the job starts, and each claim links a source. | "Compare 3 HRMS vendors for us" gives a cost card, then a report with sources. "Market size of X" gives figures with a citation each. | 4757 |
+| SKL-9 | Slide decks | "Make a 6-slide deck from this report" | Today: `make_document` makes a deck as a PDF. Adds: deck flow, one idea per slide, a QA pass, and the brand kit. pptx waits for CON-5. | deck format, CON-4, CON-5 | STANDARD | 1.5k | The deck PDF passes the QA list on each slide and uses the brand kit. | "Board deck for Q3" gives a deck card. "Pitch for a new client" gives a deck with an agenda and a close. | 4758 |
+| SKL-10 | Co-author a document, in my voice | "Help me write the spec for returns" | Today: unknown. Adds: three stages (context, section drafts, a fresh-reader test), and the member's voice from samples the member picks. Covers spec writing. | report card, Knowledge draft | STANDARD | 1.5k | Each stage ends with a card that the member approves, and the voice uses only samples the member chose. | "Co-write a policy on leave" gives a question card, then section drafts. "Write this in my style" asks for samples first. | 4759 |
+| SKL-11 | Sales work | "Prep me for the call with Acme" | Today: the crm-records pack reads and writes records. Adds: account research, call prep, a follow-up draft and a proposal outline. | crm-records pack, mail draft card | STANDARD | 1k | The prep card cites the CRM record, and a follow-up stays a draft until the member sends it. | "Call prep for Acme" gives a brief card. "Follow up on yesterday's demo" gives a mail draft card. | 4760 |
+| SKL-12 | Support work | "Triage today's tickets" | Today: unknown. Adds: triage by urgency, a reply draft, and a Knowledge article from a closed ticket. | ticket card, mail draft card, Knowledge draft | STANDARD | 1k | A reply waits for the member's send, and an article lands as a Knowledge draft. | "Triage my queue" gives a ranked list. "Make an article from ticket 123" gives a Knowledge draft card. | 4761 |
+| SKL-13 | Contract summary with risk flags | "Summarize this NDA" | Today: `read_attachment` reads the text of a PDF or a docx. Adds: key terms, dates, money, and risk flags ranked by severity. It never gives legal advice. | report card | STANDARD | 1k | The card states that it is not legal advice, and each flag cites its clause. | "Summarize this MSA" gives terms plus flags. "Is this contract OK to sign?" gives flags and "ask your lawyer". | 4762 |
+| SKL-14 | People work | "Write a job description for a QA lead" | Today: the people pack reads the people records. Adds: a job description, an interview kit, and a review summary. | people pack, report card | STANDARD | 0.8k | A review summary reads only the reviews that the member may read. | "JD for a QA lead" gives a JD card. "Interview kit for this JD" gives questions with a rubric. | 4763 |
+| SKL-15 | Marketing copy | "Three LinkedIn posts for our launch" | Today: unknown. Adds: campaign copy, social posts and an SEO brief in the brand voice. Drafts only. | report card | LOW | 0.7k | The card holds drafts only, and nothing posts. | "SEO brief for our pricing page" gives a brief card. "Email copy for the sale" gives 2 variants. | 4764 |
+| SKL-16 | Finance: invoices and reconciliation | "Match these invoices to the Tally ledger" | Today: no reconciliation. `operations_apps.md` plans a voucher export. Adds: invoice extraction, a match against Tally or Zoho Books, and GST notes. | attachment read, connector reads, table card | HIGH (money) | 1.2k | The match card shows each match and each gap, and no entry posts. | "Extract these 5 invoices" gives a table card with GSTIN and tax. "Reconcile March" gives matched, missing and mismatched rows. | 4765 |
+| SKL-17 | Code review by angle | "Review PR 42" | Today: GitHub code search only (`github_integration.md`). Adds: review angles, ranking by severity, and a "Fix:" line for each finding. | GitHub connector, findings card | STANDARD (read only) | 1k | Each finding names the file and line, and posting a comment waits for a confirm. | "Review this PR for bugs" gives a ranked findings card. "Only the security angle" gives fewer findings, with a confidence each. | 4766 |
+| SKL-18 | Incident triage from logs | "Why did checkout fail at 10:05?" | Today: unknown. Adds: reproduce, read the log window, give a timeline and the likely cause. | connector reads, timeline card | STANDARD | 0.8k | The card cites each log line it uses and marks a guess as a guess. | "Errors since the deploy" gives a grouped list. "Root cause of this stack trace" gives cause, evidence and the next check. | 4767 |
+| SKL-19 | SQL and API queries | "Write a query for unpaid invoices over 60 days" | Today: `api_connections.md` is ACTIVE. Its build state is unknown. Adds: a read-only query over a connected source, with the query shown. | connector, table card | STANDARD (read only) | 0.8k | The card shows the query and its rows, and the skill refuses a write query. | "SQL for top customers" gives the query plus a table. "Delete old rows" gives a refusal card. | 4768 |
+| SKL-20 | Security review | "Check this change for security holes" | Today: none found. Adds: exploitable findings only, a confidence bar, and a list of exclusions. | GitHub connector, findings card | STANDARD (read only) | 1.2k | Each finding names the attack path and the file, and the card hides findings under the confidence bar. | "Security review of PR 42" gives a findings card. "Is this endpoint safe?" gives findings or "none found". | 4769 |
+| SKL-21 | MCP connector builder | "Connect our inventory API" | Today: the sandbox spec builds a user tool (`agent_sandbox.md`), and the Integrations catalog is dark (task 4698). Adds: plan tools from the API, build, test, and write evaluations. | sandbox, Integrations catalog | HIGH (writes code, touches secrets) | 2.5k | A built connector passes its evaluations in the sandbox, and an admin approves it before use. | "Make a connector for this OpenAPI file" gives a plan card, then a test report. | 4770 |
+
+**Merged and dropped.**
+
+- **Brand kit on every output** is not its own skill. It is a rule of SKL-1, SKL-2, SKL-3 and SKL-9, through CON-3 and CON-4 (`company_context.md` §16).
+- **Writing in my voice** joins SKL-10. **Spec writing** joins SKL-10 too.
+- **Project plans** need no new skill. The projects-plan pack does it today. SKL-4 reports on the plan.
+- We drop **canvas design** and the page-design skills. Metorite has one look.
+
+### 21.3 Top five for a demo
+
+1. **SKL-1 Charts and dashboards.** A member gets a correct chart in one sentence, in the company look.
+2. **SKL-2 Diagrams.** A member sees a process or a team as a picture, with no drawing tool.
+3. **SKL-3 Documents.** A member gets a proposal or an SOP as a branded PDF to send.
+4. **SKL-4 Status and leadership updates.** A manager gets the weekly update from real tasks, not from memory.
+5. **SKL-5 Meeting notes and minutes.** A meeting ends with decisions and owned tasks on the board.
+
+### 21.4 Gates
+
+1. **A send waits for a confirm.** A skill that sends to a person shows a draft card. The member sends it (`generative_ui_2.md`).
+2. **A cost waits for a confirm.** A skill that spends credits that the member did not ask for shows its cost cap first (SKL-8).
+3. **A write outside Metorite waits for a confirm.** A comment on GitHub, a ledger entry or a connector install each shows a card first.
+4. **Real data waits for the privacy rules.** Patient data, payroll and reviews wait for the owner's privacy rules (D174.6) where they apply. Until then those skills run on sample data.
+5. **Ship dark.** Each skill ships behind the Studio and tool-pack flags (`STUDIO_ORGS`, `TOOL_PACKS_ORGS`), default off.
+6. **Fence (R7).** Advisory until SKL-1 builds. Each SKL row names its test when it builds. The eval prompts of §21.2 become its F4 test cases.
+
+### 21.5 Open questions for the owner
+
+1. **SKL-Q1. Where does a built-in skill live?** Recommended: as an S0 skill of a first-party package in the one template registry (`app_marketplace.md`). An org admin can then pause one, and the §7 states apply.
+2. **SKL-Q2. Does a built-in skill count against the limit of 3 packs per turn?** Recommended: yes. Keep each skill at about 1.5k tokens or less, and let `tool_packs.choose` drop the lowest match first.
+3. **SKL-Q3. Who sees the engineering skills (SKL-17 to SKL-21)?** Recommended: only an org with a GitHub or API connection. No member sees them before that.
+4. **SKL-Q4. Does SKL-16 read real books before a privacy rule exists?** Recommended: no. Build it on sample Tally and Zoho Books data. Open real data with the owner's privacy rule (D174.6).

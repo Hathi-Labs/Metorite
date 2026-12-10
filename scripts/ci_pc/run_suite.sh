@@ -145,6 +145,16 @@ pg() {
   echo "Postgres $1 did not start"; return 1
 }
 
+# redis <name> <pod>: a Redis 7 in the network of a pod (task 5796), on 6379.
+# pr-check's `test` job starts one for the link suites. Without it the guard
+# reads "LINK_R8_REDIS_URL unset" as a disarmed R8 gate.
+redis() {
+  docker run -d --name "$1" --network "container:$2" --memory 256m redis:7-alpine >/dev/null || return 1
+  CONTAINERS+=("$1")
+  for _ in $(seq 1 30); do docker exec "$1" redis-cli ping >/dev/null 2>&1 && return 0; sleep 1; done
+  echo "Redis $1 did not start"; return 1
+}
+
 DOCKER_GID="$(stat -c %g /var/run/docker.sock)"
 # job <label> <pod or ""> <steps.py args...>
 job() {
@@ -179,6 +189,7 @@ job() {
 for i in $(seq 1 "$SHARDS"); do
   pg "ci-cc-$i-$TAG" postgres:16 5433 cc cc cc_platform || exit 1
   pg "ci-tn-$i-$TAG" pgvector/pgvector:pg16 5434 acb acb acb_tenant "ci-cc-$i-$TAG" || exit 1
+  redis "ci-rd-$i-$TAG" "ci-cc-$i-$TAG" || exit 1
 done
 pg "ci-ladder-$TAG" pgvector/pgvector:pg16 5432 postgres ladder postgres || exit 1
 pg "ci-backup-$TAG" postgres:16 5432 postgres rehearsal postgres || exit 1
@@ -204,8 +215,21 @@ if [ -n "$SELECT_FILE" ]; then
              --ctx "steps.pick.outputs.paths=$(tr '\n' ' ' < "$SELECT_FILE")"
              --ctx "needs.changes.outputs.shards=[1,2,3,4,5,6]")
 fi
+# CIV-4e-2 (task 4499). pr-check runs each shard under 4 pytest-xdist workers.
+# Here a shard container has a 4 GB cap, sized for ONE pytest process, and this
+# PC runs more shards instead. So `-n 0` turns the workers off: this lane is
+# SERIAL, and it cannot see a failure that only xdist shows. Two are known:
+#   * a test id made from a random value, so the workers collect different
+#     ids. tests/conftest.py fails each collection, serial too, on such an id.
+#     Fence: tests/unit/test_collection_ids_are_stable.py.
+#   * a file order that only xdist makes. A cached structlog logger hid its
+#     events from capture_logs. tests/conftest.py turns that cache off.
+#     Fence: tests/unit/test_structlog_cache_off.py.
+# Another order fault of the same kind stays possible. pr-check shows it.
 for i in $(seq 1 "$SHARDS"); do
-  job "shard-$i" "ci-cc-$i-$TAG" test --ctx matrix.shard=$i "${SHARD_CTX[@]}" "--replace=--splits 6=>--splits $SHARDS"
+  job "shard-$i" "ci-cc-$i-$TAG" test --ctx matrix.shard=$i "${SHARD_CTX[@]}" "--replace=--splits 6=>--splits $SHARDS" \
+    --set LINK_R8_REDIS_URL=redis://127.0.0.1:6379/0 \
+    "--replace=-n 4 --dist loadfile=>-n 0"
 done
 job lint "" lint
 job migrations "ci-ladder-$TAG" migrations

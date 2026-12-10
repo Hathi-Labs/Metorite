@@ -78,6 +78,8 @@ def tools_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]
     monkeypatch.setattr(s, "maf_coding_scope", "tools:*")
     monkeypatch.setattr(s, "sandbox_egress_enabled", True)
     monkeypatch.setattr(s, "sandbox_egress_door_upstream", "10.0.0.5:8080")
+    # SBX-15b1 (§12.10 D6): a local tools start runs in dev only.
+    monkeypatch.setattr(s, "acb_env", "dev")
     return env
 
 

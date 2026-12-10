@@ -111,13 +111,6 @@ line — never reclaim a number by deleting the other entry.
 - **Check:** `grep -c -E '^### D[0-9]+ .*(Cloud SQL|production database)' project-docs/work_plan.md` → 0 means STILL PENDING.
 - **Added:** 2026-11-19 · branch `gcp-aroh-record`
 
-### H-449 · Make the first live call from the AI Router to Gemini on Vertex · [AGENT]
-- **Metorite:** #4241.
-- **Why:** The Router code for Vertex is merged behind `CUSTOMER_CONSOLE_VERTEX_PROJECT` (`docs/gcp_aroh.md` §7a). No live call ran, because the dev box has no Vertex rights. `sa-aroh-dev` holds no roles (H-446).
-- **Do this:** Wait until `gcloud` on `aroh-dev-1` has Vertex rights. Then make one call to `vertex_ai/gemini-3.1-pro-preview` through the Router of a local stack. Keep the cost under USD 0.05. Post the answer text and the token count on #4241. Ask the admin to give `roles/aiplatform.user` to the service account of the app VM.
-- **Check:** read the comments of #4241. A comment with the answer text and the token count of a live call means done. Delete this entry then.
-- **Added:** 2026-11-19 · branch `gcp-aroh-record` · rewritten 2026-11-28, task 4241
-
 ### H-444 · Close five gaps before the `PROJECTS_AGENT_DISPATCH` flip · [AGENT]
 - **Metorite:** no task yet, so the full entry is here. The parent is #688 (H-240).
 - **Why:** H-240 gives a dispatched run the member who assigned the task. The flag stays OFF, because five gaps stay open:
@@ -126,8 +119,10 @@ line — never reclaim a number by deleting the other entry.
   3. A `skill-projects` write shows a card. A dispatched run has no chat, so each of those cards denies. Other writes need no card. The `task-manager` agent calls `my_tasks_delegate`, `my_tasks_update` and `my_tasks_move`, and these send no card. So the run can write in some tools and not in others. No test shows which, because the R8 test approves every card.
   4. **The run has the full access of the assigner.** Spec §6.4 wants `EffectiveAccess.intersect()` with `agent:<name>`. Text that another member wrote in the task description drives the run. That text can make the run read the assigner's private tasks, and the reply lands on the shared timeline. It can also call `my_tasks_delegate` as the assigner. This is a confused-deputy case. Do not flip the flag before this gap closes.
   5. A write of a dispatched run shows `created_by=<assigner>` and `meta.via=chat:projects-assistant`. The assigner confirmed nothing and no chat existed. Bind an `agent:<name>` actor and a dispatch `via`. D-PM-9 wants every agent edit attributable.
+- **Do this:** Fix each gap with a fence, or record the owner's answer in `project_management_app.md` §9.12.10. Gap 3 is question 2 there. For gap 4 the owner chose the reach rule (answer 88bdf55e). A run reads only its task and the tree of that task.
+- **Check:** `grep -c 'live_run_count() >=' apps/services/gateway/gateway/routes/projects/agent_dispatch.py`. A count of 0 means gap 1 is open. Gap 4 closes for the reads when `tests/unit/test_projects_agent_dispatch_reach_r8.py` passes through `r8run` with 0 skipped, and `tests/unit/test_run_gate_covers_every_route.py` passes. Gaps 2, 3 and 5 stay open until a PR names their fences here. The cap of gap 1 must hold across gateway workers, because `_LIVE` is per process.
 - **Do this:** Fix each gap with a fence, or record the owner's answer in `project_management_app.md` §9.12.10. Gap 3 is question 2 there. Gap 4 needs the intersect in code, not an answer.
-- **Check:** `grep -c 'live_run_count() >=' apps/services/gateway/gateway/routes/projects/agent_dispatch.py`. A count of 0 means gap 1 is open. `grep -c 'EffectiveAccess' apps/services/gateway/gateway/routes/projects/agent_dispatch.py` with a count of 0 means gap 4 is open. Gaps 2, 3 and 5 stay open until a PR names their fences here. The cap of gap 1 must hold across gateway workers, because `_LIVE` is per process.
+- **Check:** `test -f tests/unit/test_projects_agent_dispatch_cap_r8.py`. When the file is on `main`, task 4693 closed gap 1. That R8 test proves the cap across gateway workers. The owner confirms its three defaults on task 4693 before the flip. `grep -c 'EffectiveAccess' apps/services/gateway/gateway/routes/projects/agent_dispatch.py` with a count of 0 means gap 4 is open. Gaps 2, 3 and 5 stay open until a PR names their fences here.
 - **Authority:** `specs/project_management_app.md` §6.4 and §9.12.10.
 - **Added:** 2026-11-07 · H-240, branch `h240-mt-526d36b7`
 
@@ -1901,3 +1896,7 @@ line — never reclaim a number by deleting the other entry.
 - **Check:** `git grep -n "no-offset\|without an offset" origin/main -- apps/services/gateway/gateway/routes/projects/due.py` prints nothing.
 - **Added:** 2026-10-27 · WS-64 session
 
+### H-451 · Draw the error lines of main's chat trail in terminal ink on the black block · [AGENT]
+- **Metorite:** metorite-78 files the task from task 5842 (STU-CHAT). The fix is one class per line. It touches `RunOutputView` in `ThinkingContainer.tsx` (stderr, refusal, notes), and `CheckTerminal` and `CodeBlock` in `StudioStepDetail.tsx`. Change `text-destructive` to `text-term-error`. Change `bg-success/15` to `bg-term-success/15`, and `bg-destructive/15` to `bg-term-error/15`. Then run `TRAIL_MAIN_WRITE=1 npx vitest run src/components/trailOffArm.test.tsx`, and say in the commit why main's markup changed.
+- **Check:** `git grep -n "text-destructive" origin/main -- workbench/control_plane/src/components/studio/StudioStepDetail.tsx` prints a line. The red is still dark on black in light mode.
+- **Added:** 2026-12-10 · STU-CHAT session (task 5842)

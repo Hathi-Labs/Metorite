@@ -83,6 +83,10 @@ _SCOPE = FieldScope(
 _ZONE = "Asia/Kolkata"
 
 
+#: The prefix of each module WHERE. MIR-1b (``crm_connectors.md`` §4.7) adds
+#: the clause that leaves out each Salesforce row, right after the module.
+_MODULE_PREFIX = " WHERE module = :agf_module AND ext_source IS DISTINCT FROM 'salesforce' AND "
+
 def _leaf(key: str, op: str, value: Any) -> dict[str, Any]:
     return {"field": key, "op": op, "value": value}
 
@@ -290,7 +294,7 @@ def test_a_lowered_pair_compiles_to_the_clause_of_the_old_parameter(name: str, v
     leaf = lower_pair(name, value)
     assert leaf == QueryLeaf(key, LOWERED[end], value, lowered=True)
     old = module_where(_SCOPE, "Invoices", [(name, value)], zone=_ZONE)
-    prefix = " WHERE module = :agf_module AND "
+    prefix = _MODULE_PREFIX
     assert old.sql.startswith(prefix)
     old_params = {k: v for k, v in old.params.items() if k not in ("agf_module",)}
     new = query_sql(_SCOPE, ((leaf,),), zone=_ZONE)
@@ -519,7 +523,7 @@ def test_a_range_leaf_on_a_text_number_builds_the_strict_clause_of_the_old_range
     """B: the query leaf and ``field.<key>.from``/``.to`` build the SAME
     clause, with the ONE strict pattern of CRM-Q34-11 bound."""
     old = module_where(_TN_SCOPE, "Bills", [(f"Ref_Amount{end}", "10")], zone=_ZONE)
-    prefix = " WHERE module = :agf_module AND "
+    prefix = _MODULE_PREFIX
     new = query_sql(_TN_SCOPE, ((QueryLeaf("Ref_Amount", op, 10),),), zone=_ZONE)
     sql, params = _normal(new.sql, new.params)
     assert sql == old.sql[len(prefix):]
@@ -541,7 +545,7 @@ def test_an_eq_leaf_on_a_text_number_stays_the_text_filter_of_the_old_eq() -> No
     ``=`` changes no total, and no ``eq`` admits a text field."""
     old = module_where(_TN_SCOPE, "Bills", [("Ref_Amount", "12")], zone=_ZONE)
     new = query_sql(_TN_SCOPE, ((QueryLeaf("Ref_Amount", "eq", 12),),), zone=_ZONE)
-    assert _normal(new.sql, new.params)[0] == old.sql[len(" WHERE module = :agf_module AND "):]
+    assert _normal(new.sql, new.params)[0] == old.sql[len(_MODULE_PREFIX):]
     assert field_sql.TEXT_NUMBER_PARAM not in new.params
 
 
@@ -704,7 +708,7 @@ def test_a_native_datetime_eq_is_the_day_in_the_crm_zone() -> None:
 def test_a_lowered_datetime_eq_keeps_its_old_clause() -> None:
     old = module_where(_SCOPE, "Invoices", [("Paid_On", "2026-11-01")], zone=_ZONE)
     new = query_sql(_SCOPE, ((lower_pair("Paid_On", "2026-11-01"),),), zone=_ZONE)
-    assert _normal(new.sql, new.params)[0] == old.sql[len(" WHERE module = :agf_module AND "):]
+    assert _normal(new.sql, new.params)[0] == old.sql[len(_MODULE_PREFIX):]
     assert "left(" in new.sql
 
 
@@ -786,3 +790,41 @@ def test_a_request_cannot_set_lowered() -> None:
                            {"any": [_leaf("Paid_On", "eq", "2026-11-01"),
                                     _leaf("Paid_On", "in", ["2026-11-02"])]}))
     assert all(not leaf.lowered for node in nodes for leaf in node)
+
+
+# ── 8. DATA-2d: the CRM refuses the dataset bucket `age` ──────────────────────
+#
+# Spec: ``datasets.md`` §6.2 and ``semantic_model.md`` §5.1. Only the dataset
+# store takes ``age``. The CRM group keeps its own bucket list, so ``age`` is
+# a 422 with the same shape as any unknown bucket, and the CRM query keeps
+# the default list of ``studio_query``. Mutation: add ``age`` to
+# ``field_sql.BUCKETS`` -> the first case goes red.
+
+
+@pytest.mark.parametrize("key", ["Invoice_Date", "Paid_On"])
+def test_the_crm_group_refuses_age_as_any_unknown_bucket(key: str) -> None:
+    assert studio_query.AGE_BUCKET not in field_sql.BUCKETS
+    with pytest.raises(HTTPException) as week:
+        field_sql.check_group(_SCOPE, key, "week")
+    with pytest.raises(HTTPException) as age:
+        field_sql.check_group(_SCOPE, key, studio_query.AGE_BUCKET)
+    assert age.value.status_code == week.value.status_code == 422
+    assert age.value.detail == week.value.detail
+    with pytest.raises(HTTPException) as pair:
+        field_sql.check_groups(_SCOPE, key, "Status", studio_query.AGE_BUCKET)
+    assert pair.value.status_code == 422
+
+
+def test_the_crm_takes_the_default_bucket_list_of_the_grammar() -> None:
+    """No CRM module passes ``buckets`` to the shared parser or its schema,
+    so the shared default refuses ``age`` there too."""
+    for path in sorted(_CRM.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                assert not [k for k in node.keywords if k.arg == "buckets"], path.name
+    with pytest.raises(QueryError) as refused:
+        studio_query.check_aggregate_shape(
+            None, {"field": "Invoice_Date", "bucket": "age", "edges": [30, 60, 90]})
+    assert refused.value.code == VALUE_INVALID
+    assert '"age"' not in json.dumps(studio_query.aggregate_input_schema())

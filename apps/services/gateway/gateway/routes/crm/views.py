@@ -425,7 +425,10 @@ async def list_views(
 async def _retired_keys(db: Any, entity: str) -> frozenset[str]:
     """The custom keys of *entity* whose field is retired (CRM-C4a)."""
     rows = (await db.execute(
-        text("SELECT key, retired_at FROM crm_field_defs WHERE entity = :entity"),
+        # MIR-12a: a view of ``module:<name>`` reads no field of the
+        # Salesforce mirror (crm_connectors.md §4.7).
+        text("SELECT key, retired_at FROM crm_field_defs WHERE entity = :entity "
+             "AND source IS DISTINCT FROM 'salesforce'"),
         {"entity": FIELD_ENTITY_BY_SLUG.get(entity, entity)},
     )).fetchall()
     return frozenset(r.key for r in rows if getattr(r, "retired_at", None) is not None)

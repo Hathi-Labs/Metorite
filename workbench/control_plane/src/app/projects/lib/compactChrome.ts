@@ -13,6 +13,7 @@
 import { CATEGORY_LABEL } from "@/lib/statusCategory";
 
 import { AGENT_STRIP, type AgentFocus, type AgentSummary, HOLD_FILTERS, type HoldFocus } from "./agentRuns";
+import { ISSUES_FILTER_LABEL } from "./githubRepo";
 import { type Filters } from "./grouping";
 import { hasMoreTasks } from "./paging";
 
@@ -59,7 +60,8 @@ export interface ActiveChip {
     | { kind: "waitingOnMe" }
     | { kind: "epic" }
     | { kind: "agentWork" }
-    | { kind: "holdFocus" };
+    | { kind: "holdFocus" }
+    | { kind: "fromIssues" };
 }
 
 export interface ChipInput {
@@ -70,6 +72,8 @@ export interface ChipInput {
   epic?: { id: string; label: string };
   /** SW-5: "Held by an agent" or "Free", or none. */
   holdFocus?: HoldFocus | null;
+  /** SF-7a: the Issues filter of a linked project. */
+  fromIssues?: boolean;
   me: string;
   /** Turns an address into the name a member reads. */
   labelOf?: (address: string) => string;
@@ -85,6 +89,7 @@ export function activeChips({
   agentWork,
   epic,
   holdFocus = null,
+  fromIssues,
   me,
   labelOf = (address) => address,
 }: ChipInput): ActiveChip[] {
@@ -129,6 +134,9 @@ export function activeChips({
   if (holdFocus) {
     const found = HOLD_FILTERS.find((item) => item.focus === holdFocus);
     chips.push({ key: "hold", label: found?.label ?? holdFocus, clear: { kind: "holdFocus" } });
+  }
+  if (fromIssues) {
+    chips.push({ key: "issues", label: ISSUES_FILTER_LABEL, clear: { kind: "fromIssues" } });
   }
   if (filters.archived) {
     chips.push({ key: "archived", label: "Archived", clear: { kind: "filters", patch: { archived: false } } });

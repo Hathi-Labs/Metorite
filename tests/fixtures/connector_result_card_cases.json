@@ -1,0 +1,151 @@
+{
+ "_note": "Shared by tests/unit/test_connector_result_card_parity.py and connectResult.parity.test.ts (WS-54 IN-9b). Both models must give the same card.",
+ "cases": [
+  {
+   "name": "mailbox",
+   "provider": "mailbox",
+   "apps": [],
+   "templates": [],
+   "expect": {
+    "label": "Email account",
+    "apps": [],
+    "templates": [],
+    "mira": "Mira can now use Email account when you ask.",
+    "build_offer": false
+   }
+  },
+  {
+   "name": "github row offers a build",
+   "provider": "github",
+   "apps": [],
+   "templates": [],
+   "expect": {
+    "label": "GitHub",
+    "apps": [],
+    "templates": [],
+    "mira": "Mira can now use GitHub when you ask.",
+    "build_offer": true
+   }
+  },
+  {
+   "name": "zoho books chat on",
+   "provider": "api:zoho_books",
+   "apps": [],
+   "templates": [],
+   "expect": {
+    "label": "Zoho Books",
+    "apps": [],
+    "templates": [],
+    "mira": "Mira can now use Zoho Books when you ask.",
+    "build_offer": true
+   }
+  },
+  {
+   "name": "mcp no app",
+   "provider": "mcp:acme-crm",
+   "apps": [],
+   "templates": [],
+   "expect": {
+    "label": "acme-crm",
+    "apps": [],
+    "templates": [],
+    "mira": "Mira can now call the tools of this server when you ask.",
+    "build_offer": true
+   }
+  },
+  {
+   "name": "mcp with app",
+   "provider": "mcp:acme-crm",
+   "apps": [
+    "Projects"
+   ],
+   "templates": [],
+   "expect": {
+    "label": "acme-crm",
+    "apps": [
+     "Projects"
+    ],
+    "templates": [],
+    "mira": "Mira can now call the tools of this server when you ask.",
+    "build_offer": false
+   }
+  },
+  {
+   "name": "salesforce mcp is an mcp card",
+   "provider": "mcp:salesforce",
+   "apps": [],
+   "templates": [],
+   "expect": {
+    "label": "salesforce",
+    "apps": [],
+    "templates": [],
+    "mira": "Mira can now call the tools of this server when you ask.",
+    "build_offer": true
+   }
+  },
+  {
+   "name": "salesforce sandbox mcp",
+   "provider": "mcp:salesforce-sandbox",
+   "apps": [],
+   "templates": [],
+   "expect": {
+    "label": "salesforce-sandbox",
+    "apps": [],
+    "templates": [],
+    "mira": "Mira can now call the tools of this server when you ask.",
+    "build_offer": true
+   }
+  },
+  {
+   "name": "caps and clean",
+   "provider": "mcp:x1",
+   "apps": [
+    "  A ",
+    "A",
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "B",
+    "C",
+    "D",
+    "E"
+   ],
+   "templates": [
+    "t1",
+    "t2",
+    "t2",
+    "t3",
+    "t4"
+   ],
+   "expect": {
+    "label": "x1",
+    "apps": [
+     "A",
+     "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+     "B",
+     "C",
+     "D"
+    ],
+    "templates": [
+     "t1",
+     "t2",
+     "t3"
+    ],
+    "mira": "Mira can now call the tools of this server when you ask.",
+    "build_offer": false
+   }
+  },
+  {
+   "name": "unknown id",
+   "provider": "nope",
+   "apps": [],
+   "templates": [],
+   "expect": "null"
+  },
+  {
+   "name": "bad mcp id",
+   "provider": "mcp:Bad Name",
+   "apps": [],
+   "templates": [],
+   "expect": "null"
+  }
+ ]
+}

@@ -150,6 +150,7 @@ OPTIONAL: MappingProxyType[str, str] = MappingProxyType({
     "vapid_private_key": "web push; empty sends no push",
     "customer_console_deployment_key": "only a box on the deployment key sets it",
     "customer_console_org_key": "only a box on the org key sets it",
+    "customer_console_sandbox_key": "its reader refuses: with the meter on, no step is admitted when empty",
     "web_worker_token": "its reader refuses: the web worker does not start when empty",
     "neo4j_password": "its reader refuses: Graphiti does not connect when empty",
     "agent_edge_signing_key_previous": "only set during a key rotation",

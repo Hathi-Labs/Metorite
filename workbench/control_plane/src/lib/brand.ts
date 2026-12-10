@@ -31,6 +31,14 @@ export type Brand = {
   mail_from_name: string;
   /** The host where members sign in, or "" while the brand has no domain. */
   app_host: string;
+  /** The host of the MCP server, or "" while the brand has no server. */
+  mcp_host: string;
+  /**
+   * The host of the public forms of CRM-M10 (`/f/<token>`), or "" while the
+   * brand has no forms host. The server builds each form link from it, with
+   * `forms_base_url()` in `brand.py`. S5 (task 4938).
+   */
+  forms_host: string;
 };
 
 // BRANDS-TABLE-START
@@ -42,7 +50,9 @@ const BRANDS: Record<BrandKey, Brand> = {
     "description": "Metorite, the AI company operating system.",
     "console_name": "Metorite Operator Console",
     "mail_from_name": "Metorite",
-    "app_host": "app.metorite.com"
+    "app_host": "app.metorite.com",
+    "mcp_host": "mcp.metorite.com",
+    "forms_host": "forms.metorite.com"
   },
   "aroh": {
     "key": "aroh",
@@ -51,7 +61,9 @@ const BRANDS: Record<BrandKey, Brand> = {
     "description": "Aroh, the AI company operating system.",
     "console_name": "Aroh Operator Console",
     "mail_from_name": "Aroh",
-    "app_host": ""
+    "app_host": "app.aroh.si",
+    "mcp_host": "mcp.aroh.si",
+    "forms_host": "forms.aroh.si"
   }
 };
 // BRANDS-TABLE-END
@@ -98,6 +110,43 @@ export function brand(): Brand {
 export function signInPlace(): string {
   const b = brand();
   return b.app_host || `the ${b.product_name} app`;
+}
+
+/**
+ * The MCP address of brand `b` (AROH-3e, task 4808): `https://<mcp_host>/mcp`,
+ * or "" while the brand has no MCP host. Metorite gives
+ * "https://mcp.metorite.com/mcp". The master is `mcp_url()` in `brand.py`.
+ */
+export function mcpUrl(b: Brand = brand()): string {
+  return b.mcp_host ? `https://${b.mcp_host}/mcp` : "";
+}
+
+/** The server name in the MCP config of a client: the brand key. */
+export function mcpServerName(b: Brand = brand()): string {
+  return b.key;
+}
+
+/**
+ * A short slug of an organization: lower case, `[a-z0-9-]`. Runs of other characters become one `-`, and the ends are
+ * trimmed. Empty in, empty out. The twin is `org_slug()` in
+ * `packages/acb_playbook/acb_playbook/kit_zip.py`. Both keep the same cases
+ * (`brandMcp.test.ts`, `tests/unit/test_brand_mcp.py`).
+ */
+export function mcpOrgSlug(raw: string | null | undefined): string {
+  return (raw ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/**
+ * The server name that `claude mcp add --scope project` writes to `.mcp.json`:
+ * `<brand>-<org>`, or the brand alone when the org has no slug (task 5120).
+ * One name for each organization, so a repo can hold two.
+ */
+export function claudeServerName(org: string | null | undefined, b: Brand = brand()): string {
+  const slug = mcpOrgSlug(org);
+  return slug ? `${mcpServerName(b)}-${slug}` : mcpServerName(b);
 }
 
 /** The product name of this build: "Metorite" by default. */

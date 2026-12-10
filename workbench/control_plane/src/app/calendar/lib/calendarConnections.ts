@@ -14,6 +14,8 @@
  */
 import { invalidate } from "@/lib/dataCache";
 
+import type { ResultCard } from "../../integrations/lib/apiConnect";
+import { connectResultCard, resultCardEnabled } from "../../integrations/lib/connectResult";
 import { isPlausibleAddress, type Provider } from "./calendarIds";
 export type { Provider };
 export type RowStatus = "connected" | "needs_reconnect" | "disconnected";
@@ -29,6 +31,37 @@ export interface CalendarConnection {
   entry_count: number;
   /** Do the task blocks of the member go out to this calendar? Absent on the wire means yes. */
   push_tasks: boolean;
+  /** CE-10e: the calendars of this account that the sync may read, primary first. Empty until the first sync. */
+  calendars: CalendarChoice[];
+}
+
+/** One row of the tick list of a connection (CE-10e). */
+export interface CalendarChoice {
+  id: string;
+  name: string;
+  primary: boolean;
+  on: boolean;
+}
+
+/** The title above the tick list. */
+export const CALENDARS_TITLE = "Calendars to show";
+/** The line under an unticked calendar. */
+export const CALENDAR_OFF_NOTE = "Its events leave your calendar at the next sync.";
+export const CALENDAR_TICK_FAILED_LINE = "The change did not save. Try again.";
+
+function parseChoices(v: unknown): CalendarChoice[] {
+  if (!Array.isArray(v)) return [];
+  const out: CalendarChoice[] = [];
+  for (const c of v) {
+    if (!isObject(c) || typeof c.id !== "string" || !c.id || c.id.length > 1024) continue;
+    out.push({
+      id: c.id,
+      name: typeof c.name === "string" && c.name ? c.name : "Calendar",
+      primary: c.primary === true,
+      on: c.on !== false,
+    });
+  }
+  return out.slice(0, 50);
 }
 
 /** A connected mailbox of the member that has no calendar connection yet (CE-10d). */
@@ -174,6 +207,9 @@ export function errorCopy(
   const page = provider ? ACCOUNT_PAGE[provider] : "your Google or Microsoft account page";
   const c = (code ?? "").toLowerCase();
   const text = (t: string) => ({ text: t });
+  if (c === "admin_consent") {
+    return text(`Your company must approve ${productName()} once. Send the note below to your IT admin. When the admin approves, press Connect Outlook again.`);
+  }
   if (c === "consent_declined" || c === "access_denied" || c === "needs_admin") {
     const admin =
       provider === "google"
@@ -259,6 +295,39 @@ export function syncResultLine(r: SyncResult): string {
   }
 }
 
+// ── Microsoft 365 admin consent (CE-10f) ────────────────────────────────────
+
+/**
+ * Whether the settings panel shows the admin consent block for a return notice.
+ * `admin_consent` always does. An Outlook `consent_declined` does too: on Microsoft's
+ * "Need admin approval" screen, "Return to the application" sends a bare `access_denied`
+ * with no AADSTS code (the same rule as `adminApprovalHelp` of the mail leg).
+ */
+export function showsAdminConsent(notice: ReturnNotice | null | undefined): boolean {
+  if (notice?.kind !== "error") return false;
+  return notice.code === "admin_consent" || (notice.code === "consent_declined" && notice.provider === "outlook");
+}
+
+/**
+ * The note a member copies to the IT admin of a Microsoft 365 company. `link` is the admin
+ * consent link, built from the client id that the gateway sends. With no link, the note says
+ * where to approve in the admin center instead.
+ */
+export function adminConsentNote(link: string | null, adminNote: string): string {
+  const how = link
+    ? ["Open this link and sign in as a Global Administrator. Then press Accept:", link]
+    : [`In the Entra admin center, open Enterprise applications, then ${productName()}, then Permissions. Press Grant admin consent.`];
+  return [
+    "Hello,",
+    "",
+    adminNote,
+    "",
+    ...how,
+    "",
+    `One approval covers the whole company. Then I press Connect Outlook in ${productName()} again.`,
+  ].join("\n");
+}
+
 // ── The page the browser returns to ─────────────────────────────────────────
 
 export type ReturnNotice =
@@ -274,6 +343,21 @@ export function returnNotice(search: URLSearchParams, started: Provider | null =
   const err = search.get("calendar_error");
   if (err !== null) return { kind: "error", code: CODE.test(err) ? err : "failed", provider: started };
   return null;
+}
+
+/** The connector-list row of a calendar provider (IN-9d). */
+const CARD_ROW: Record<Provider, string> = { google: "google_calendar", outlook: "outlook_calendar" };
+
+/**
+ * IN-9d: the result card of a successful calendar return, or null. An error
+ * return, a missing notice and the flag off all give null. `env` is for tests.
+ */
+export function calendarResultCard(
+  notice: ReturnNotice | null | undefined,
+  env?: Record<string, string | undefined>,
+): ResultCard | null {
+  if (notice?.kind !== "connected" || !resultCardEnabled(env)) return null;
+  return connectResultCard(CARD_ROW[notice.provider]);
 }
 
 const RETURN_KEYS = ["calendar_connected", "calendar_error", "settings"];
@@ -328,6 +412,7 @@ function parseRow(v: unknown): CalendarConnection | null {
     metorite_calendar: v.metorite_calendar === true,
     entry_count: typeof v.entry_count === "number" ? v.entry_count : 0,
     push_tasks: v.push_tasks !== false,
+    calendars: parseChoices(v.calendars),
   };
 }
 
@@ -461,6 +546,31 @@ export async function setPushTasks(
     return { kind: "ok", connection, note };
   } catch {
     return { kind: "error", message: PUSH_FAILED_LINE };
+  }
+}
+
+/**
+ * CE-10e: tick or untick one calendar of a connection. The answer is the row again. An
+ * unticked calendar loses its events at the next sync.
+ */
+export async function setCalendarTick(
+  id: string,
+  calendarId: string,
+  on: boolean,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ kind: "ok"; connection: CalendarConnection } | { kind: "error"; message: string }> {
+  if (!isConnectionId(id)) return { kind: "error", message: CALENDAR_TICK_FAILED_LINE };
+  try {
+    const res = await fetchImpl(`/api/calendar/connections/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ calendars: [{ id: calendarId, on }] }),
+    });
+    if (!res.ok) return { kind: "error", message: CALENDAR_TICK_FAILED_LINE };
+    const connection = parseRow(await res.json().catch(() => null));
+    return connection ? { kind: "ok", connection } : { kind: "error", message: CALENDAR_TICK_FAILED_LINE };
+  } catch {
+    return { kind: "error", message: CALENDAR_TICK_FAILED_LINE };
   }
 }
 

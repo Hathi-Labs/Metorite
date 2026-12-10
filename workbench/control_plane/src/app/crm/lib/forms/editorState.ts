@@ -1,0 +1,422 @@
+import { normaliseOrigin } from "./origins";
+import type {
+  FieldMapping,
+  Form,
+  FormField,
+  FormFieldType,
+  FormIn,
+  FormsLists,
+  OwnerRule,
+  TargetField,
+  ThankYou,
+} from "./types";
+
+/** What the editor holds: the keys of `FormIn`. The cap is null while the input is empty. */
+export type FormModel = Omit<FormIn, "daily_cap"> & { daily_cap: number | null };
+
+export const NAME_MAX = 80;
+export const LABEL_MAX = 80;
+export const MESSAGE_MAX = 300;
+export const URL_MAX = 500;
+export const CAP_MIN = 1;
+export const CAP_MAX = 10000;
+export const CAP_DEFAULT = 500;
+export const DEFAULT_THANKS = "Thank you. We will be in touch.";
+/** A source tag, as the server's `TAG_RE`: lower-case, and it starts with a letter or a digit. */
+export const SOURCE_TAG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+export const SOURCE_RULE = "Use small letters, digits, - and _, up to 40 characters. Start with a letter or a digit.";
+
+export const TYPE_LABELS: Record<FormFieldType, string> = {
+  text: "Short text",
+  email: "Email",
+  phone: "Phone",
+  textarea: "Long text",
+  select: "Dropdown list",
+  checkbox: "Tick box",
+  number: "Number",
+  date: "Date",
+};
+
+export const TYPES = Object.keys(TYPE_LABELS) as FormFieldType[];
+
+// A deal target names the record first: `contact.email`, `company.name`, `deal.amount`.
+const GROUPS: Record<string, string> = { contact: "Contact", company: "Company", deal: "Deal", lead: "Lead" };
+
+/** The record that a CRM field belongs to: "Lead", "Contact", "Company" or "Deal". */
+export function groupOf(targetId: string, fieldKey: string): string {
+  const head = targetId === "deal" ? fieldKey.split(".")[0] : targetId;
+  return GROUPS[head] ?? targetId;
+}
+
+export const sameMapping = (a: FieldMapping | null, b: FieldMapping | null): boolean =>
+  !!a && !!b && a.target_id === b.target_id && a.field_key === b.field_key;
+
+const targetOf = (lists: Pick<FormsLists, "targets">, id: string) => lists.targets.find((t) => t.target_id === id);
+
+export function findMappable(lists: Pick<FormsLists, "targets">, mapping: FieldMapping | null): TargetField | undefined {
+  return mapping ? targetOf(lists, mapping.target_id)?.fields.find((f) => f.field_key === mapping.field_key) : undefined;
+}
+
+/** The CRM fields a form field of this type may map to, for this target. */
+export function mappableFor(lists: Pick<FormsLists, "targets">, type: FormFieldType, target: string): TargetField[] {
+  return targetOf(lists, target)?.fields.filter((f) => f.types.includes(type)) ?? [];
+}
+
+/** The same list, grouped by record, in the order the server gives. */
+export function groupedMappable(
+  lists: Pick<FormsLists, "targets">,
+  type: FormFieldType,
+  target: string,
+): { label: string; fields: TargetField[] }[] {
+  const groups: { label: string; fields: TargetField[] }[] = [];
+  for (const f of mappableFor(lists, type, target)) {
+    const label = groupOf(target, f.field_key);
+    const hit = groups.find((g) => g.label === label);
+    if (hit) hit.fields.push(f);
+    else groups.push({ label, fields: [f] });
+  }
+  return groups;
+}
+
+// ── Building ───────────────────────────────────────────────────────────────
+
+export function nextFieldKey(fields: readonly FormField[]): string {
+  const top = fields.reduce((n, f) => {
+    const m = /^f(\d+)$/.exec(f.key);
+    return m ? Math.max(n, Number(m[1])) : n;
+  }, 0);
+  return `f${top + 1}`;
+}
+
+export type CommonField = "name" | "email" | "phone" | "company" | "message";
+export const COMMON_FIELDS: { id: CommonField; label: string }[] = [
+  { id: "name", label: "Name" },
+  { id: "email", label: "Email" },
+  { id: "phone", label: "Phone" },
+  { id: "company", label: "Company" },
+  { id: "message", label: "Message" },
+];
+
+/** A ready field for a common need, mapped for the target of the form. */
+export function commonField(which: CommonField, target: string, fields: readonly FormField[]): FormField {
+  const lead = target === "lead";
+  const key = nextFieldKey(fields);
+  const to = (field_key: string): FieldMapping => ({ target_id: target, field_key });
+  const person = (column: string) => to(lead ? column : `contact.${column}`);
+  switch (which) {
+    case "name":
+      return { key, label: "Name", type: "text", required: true, maps_to: person("last_name") };
+    case "email":
+      return { key, label: "Email", type: "email", required: true, maps_to: person("email") };
+    case "phone":
+      return { key, label: "Phone", type: "phone", required: false, maps_to: person("phone") };
+    case "company":
+      return { key, label: "Company", type: "text", required: false, maps_to: to(lead ? "organization_name" : "company.name") };
+    case "message":
+      return { key, label: "Message", type: "textarea", required: false, maps_to: lead ? to("description") : null };
+  }
+}
+
+export function newField(fields: readonly FormField[]): FormField {
+  return { key: nextFieldKey(fields), label: "", type: "text", required: false, maps_to: null };
+}
+
+/** A new form: a Lead, Name and Email, and the first owner. */
+export function blankModel(lists: Pick<FormsLists, "owners">): FormModel {
+  const first = commonField("name", "lead", []);
+  const second = commonField("email", "lead", [first]);
+  return {
+    name: "",
+    target: "lead",
+    lead_pipeline_id: null,
+    deal_pipeline_id: null,
+    deal_stage_id: null,
+    fields: [first, second],
+    owner_rule: { kind: "member", email: lists.owners[0]?.email ?? "" },
+    allowed_origins: [],
+    thank_you: { kind: "message", text: DEFAULT_THANKS },
+    show_marketing_box: true,
+    source_tags: [],
+    daily_cap: CAP_DEFAULT,
+    privacy_contact: null,
+    campaign_id: null,
+    closes_at: null,
+  };
+}
+
+/** The editable part of a form from the server. */
+export function modelOf(form: Form | FormModel): FormModel {
+  const model: FormModel = {
+    name: form.name,
+    target: form.target,
+    lead_pipeline_id: form.lead_pipeline_id ?? null,
+    deal_pipeline_id: form.deal_pipeline_id ?? null,
+    deal_stage_id: form.deal_stage_id ?? null,
+    fields: form.fields,
+    owner_rule: form.owner_rule,
+    allowed_origins: form.allowed_origins ?? [],
+    thank_you: form.thank_you,
+    show_marketing_box: form.show_marketing_box,
+    source_tags: form.source_tags ?? [],
+    daily_cap: form.daily_cap,
+    privacy_contact: form.privacy_contact ?? null,
+    campaign_id: form.campaign_id ?? null,
+    closes_at: form.closes_at ?? null,
+  };
+  return JSON.parse(JSON.stringify(model)) as FormModel;
+}
+
+// ── Editing ────────────────────────────────────────────────────────────────
+
+export const patchModel = (m: FormModel, patch: Partial<FormModel>): FormModel => ({ ...m, ...patch });
+
+export function addField(m: FormModel, field: FormField): FormModel {
+  return { ...m, fields: [...m.fields, field] };
+}
+
+export function removeField(m: FormModel, key: string): FormModel {
+  return { ...m, fields: m.fields.filter((f) => f.key !== key) };
+}
+
+export function patchField(m: FormModel, key: string, patch: Partial<FormField>): FormModel {
+  return { ...m, fields: m.fields.map((f) => (f.key === key ? { ...f, ...patch } : f)) };
+}
+
+/** Move a field by one place. At an edge it returns the same model. */
+export function moveField(m: FormModel, key: string, dir: -1 | 1): FormModel {
+  const at = m.fields.findIndex((f) => f.key === key);
+  const to = at + dir;
+  if (at < 0 || to < 0 || to >= m.fields.length) return m;
+  const fields = [...m.fields];
+  [fields[at], fields[to]] = [fields[to], fields[at]];
+  return { ...m, fields };
+}
+
+/**
+ * A new type. A mapping that does not fit the new type is cleared, and a
+ * dropdown list gets a first option so it is never empty by accident.
+ */
+export function setType(m: FormModel, key: string, type: FormFieldType, lists: Pick<FormsLists, "targets">): FormModel {
+  return {
+    ...m,
+    fields: m.fields.map((f) => {
+      if (f.key !== key) return f;
+      const fit = findMappable(lists, f.maps_to)?.types.includes(type) ?? false;
+      const next: FormField = { ...f, type, maps_to: fit ? f.maps_to : null };
+      if (type === "select") next.options = f.options?.length ? f.options : ["Option 1"];
+      else delete next.options;
+      if (type === "checkbox") delete next.placeholder;
+      return next;
+    }),
+  };
+}
+
+/** Map a field. A second field on the same CRM field is a validation message, not a silent swap. */
+export function setMapping(m: FormModel, key: string, maps_to: FieldMapping | null): FormModel {
+  return patchField(m, key, { maps_to });
+}
+
+type DealPipelines = FormsLists["pipelines"];
+
+/**
+ * The stages that a Deal form may start a deal in, by position. A won or a
+ * lost stage is not one: publish refuses it with `stage_closed` (CRM-FORMS
+ * S7, B2), so the picker never offers it.
+ */
+export function openStages(pipeline: DealPipelines[number] | undefined): DealPipelines[number]["stages"] {
+  return [...(pipeline?.stages ?? [])]
+    .filter((s) => s.type !== "won" && s.type !== "lost")
+    .sort((a, b) => a.position - b.position);
+}
+
+/** The pipeline and its first open stage for a Deal form. */
+export function dealPlace(
+  lists: Pick<FormsLists, "pipelines">,
+  pipelineId?: string | null,
+): { deal_pipeline_id: string | null; deal_stage_id: string | null } {
+  const sorted = [...lists.pipelines].sort((a, b) => a.position - b.position);
+  const pipeline = sorted.find((p) => p.id === pipelineId) ?? sorted.find((p) => p.is_default) ?? sorted[0];
+  const stage = openStages(pipeline)[0];
+  return { deal_pipeline_id: pipeline?.id ?? null, deal_stage_id: stage?.id ?? null };
+}
+
+/** Switch Lead and Deal. A mapping of the old target is cleared. */
+export function setTarget(m: FormModel, target: string, lists: Pick<FormsLists, "pipelines">): FormModel {
+  if (target === m.target) return m;
+  const place = target === "deal" ? dealPlace(lists) : { deal_pipeline_id: null, deal_stage_id: null };
+  return {
+    ...m,
+    ...place,
+    target,
+    lead_pipeline_id: null,
+    fields: m.fields.map((f) => (f.maps_to && f.maps_to.target_id !== target ? { ...f, maps_to: null } : f)),
+  };
+}
+
+/** One option for each line, trimmed, with no blank line. */
+export function optionsOfText(text: string): string[] {
+  return text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+}
+
+/** What the API takes: trimmed, with no empty placeholder and options only on a dropdown list. */
+export function toInput(m: FormModel): FormIn {
+  return {
+    ...m,
+    name: m.name.trim(),
+    owner_rule:
+      m.owner_rule.kind === "member"
+        ? { kind: "member", email: m.owner_rule.email }
+        : { kind: "round_robin", emails: [...m.owner_rule.emails] },
+    allowed_origins: [...m.allowed_origins],
+    source_tags: [...m.source_tags],
+    thank_you:
+      m.thank_you.kind === "message"
+        ? { kind: "message", text: m.thank_you.text.trim() }
+        : { kind: "redirect", url: m.thank_you.url.trim() },
+    fields: m.fields.map((f) => {
+      const out: FormField = { key: f.key, label: f.label.trim(), type: f.type, required: f.required, maps_to: f.maps_to };
+      const ph = f.placeholder?.trim();
+      if (ph && f.type !== "checkbox") out.placeholder = ph;
+      if (f.type === "select") out.options = (f.options ?? []).map((o) => o.trim()).filter(Boolean);
+      return out;
+    }),
+    daily_cap: m.daily_cap ?? CAP_DEFAULT,
+    privacy_contact: m.privacy_contact?.trim() || null,
+  };
+}
+
+/** Has the member changed anything since the baseline? */
+export function isDirty(model: FormModel, baseline: FormModel): boolean {
+  return JSON.stringify(toInput(model)) !== JSON.stringify(toInput(baseline));
+}
+
+// ── Validation ─────────────────────────────────────────────────────────────
+
+export type IssueSection = "name" | "target" | "fields" | "owner" | "origins" | "thanks" | "consent" | "tags";
+export type Issue = { section: IssueSection; message: string; fieldKey?: string };
+
+const LEAD_IDENTITY = new Set(["first_name", "last_name", "email", "phone"]);
+const DEAL_IDENTITY = new Set(["contact.first_name", "contact.last_name", "contact.email"]);
+
+export const isHttpsUrl = (value: string): boolean => {
+  if (!value || value.length > URL_MAX || /\s/.test(value)) return false;
+  try {
+    const u = new URL(value);
+    return u.protocol === "https:" && u.hostname.length > 0;
+  } catch {
+    return false;
+  }
+};
+
+export function validate(m: FormModel, lists: FormsLists): Issue[] {
+  const out: Issue[] = [];
+  const name = m.name.trim();
+  if (!name) out.push({ section: "name", message: "Give the form a name." });
+  else if (name.length > NAME_MAX) out.push({ section: "name", message: `The name has ${NAME_MAX} letters at most.` });
+
+  // Where it goes.
+  if (!targetOf(lists, m.target)) {
+    out.push({ section: "target", message: "This kind of record is not available for forms. Pick another one." });
+  } else if (m.target === "deal") {
+    const pipeline = lists.pipelines.find((p) => p.id === m.deal_pipeline_id);
+    if (!pipeline) out.push({ section: "target", message: "Pick the pipeline for the new deals." });
+    else if (!pipeline.stages.some((s) => s.id === m.deal_stage_id)) {
+      out.push({ section: "target", message: "Pick the stage where new deals start." });
+    }
+  }
+
+  // Fields.
+  if (m.fields.length === 0) out.push({ section: "fields", message: "Add at least one field." });
+  const seen: FormField[] = [];
+  for (const f of m.fields) {
+    const label = f.label.trim();
+    const bad = (message: string) => out.push({ section: "fields", fieldKey: f.key, message });
+    if (!label) bad("Every field needs a label.");
+    else if (label.length > LABEL_MAX) bad(`The label "${label.slice(0, 20)}…" is too long. Use ${LABEL_MAX} letters at most.`);
+    if (f.type === "select" && optionsCount(f) === 0) bad(`"${label || "A dropdown list"}" needs at least one option.`);
+    if (!f.maps_to) continue;
+    const hit = findMappable(lists, f.maps_to);
+    if (!hit || f.maps_to.target_id !== m.target) {
+      bad(`"${label || "A field"}" saves to a CRM field that this form cannot fill.`);
+      continue;
+    }
+    const crm = `${groupOf(m.target, hit.field_key)} ${hit.label.toLowerCase()}`;
+    if (!hit.types.includes(f.type)) {
+      bad(`"${label || "A field"}" is a ${TYPE_LABELS[f.type].toLowerCase()} field. It cannot fill ${crm}.`);
+    }
+    const first = seen.find((o) => sameMapping(o.maps_to, f.maps_to));
+    if (first) {
+      bad(`"${first.label.trim() || "A field"}" and "${label || "another field"}" fill the same CRM field (${crm}). Each CRM field takes one answer.`);
+    } else seen.push(f);
+    if (hit.required && !f.required) bad(`The CRM needs ${crm}. Make "${label || "this field"}" required.`);
+  }
+  const identity = (set: Set<string>) => m.fields.some((f) => f.maps_to?.target_id === m.target && set.has(f.maps_to.field_key));
+  if (m.target === "lead" && !identity(LEAD_IDENTITY)) {
+    out.push({ section: "fields", message: "A Lead needs a name, an email or a phone. Map one field to the Lead's name, email or phone." });
+  } else if (m.target === "deal" && !identity(DEAL_IDENTITY)) {
+    out.push({ section: "fields", message: "A Deal needs the contact's name or email. Map one field to the Contact's name or email." });
+  }
+
+  // Owner.
+  if (m.owner_rule.kind === "member") {
+    if (!m.owner_rule.email) out.push({ section: "owner", message: "Pick the member who owns new submissions." });
+  } else if (m.owner_rule.emails.length < 2) {
+    out.push({ section: "owner", message: "Taking turns needs at least two members. Pick two or more." });
+  }
+
+  // Websites.
+  for (const o of m.allowed_origins) {
+    if (normaliseOrigin(o) !== o) out.push({ section: "origins", message: `"${o}" is not an https website address.` });
+  }
+
+  // Source tags.
+  for (const t of m.source_tags) {
+    if (!SOURCE_TAG_PATTERN.test(t)) out.push({ section: "tags", message: `"${t}" is not a tag. ${SOURCE_RULE}` });
+  }
+
+  // After the visitor sends it.
+  if (m.thank_you.kind === "message") {
+    const t = m.thank_you.text.trim();
+    if (!t) out.push({ section: "thanks", message: "Write the message that the visitor sees." });
+    else if (t.length > MESSAGE_MAX) out.push({ section: "thanks", message: `The message has ${MESSAGE_MAX} letters at most.` });
+  } else if (!isHttpsUrl(m.thank_you.url.trim())) {
+    out.push({ section: "thanks", message: "The web page must start with https:// and have no spaces. Use 500 letters at most." });
+  }
+
+  // Limits and the privacy contact.
+  const cap = m.daily_cap;
+  if (cap !== null && (!Number.isInteger(cap) || cap < CAP_MIN || cap > CAP_MAX)) {
+    out.push({ section: "consent", message: `The daily cap is a whole number from ${CAP_MIN} to ${CAP_MAX}. Leave it empty for ${CAP_DEFAULT}.` });
+  }
+  const contact = m.privacy_contact?.trim();
+  if (contact && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact)) {
+    out.push({ section: "consent", message: "The privacy contact is an email address." });
+  }
+  return out;
+}
+
+const optionsCount = (f: FormField) => (f.options ?? []).map((o) => o.trim()).filter(Boolean).length;
+
+/** The words under "Where do submissions go?" */
+export function targetSentence(
+  m: Pick<FormModel, "target" | "deal_pipeline_id" | "deal_stage_id">,
+  lists: Pick<FormsLists, "pipelines">,
+): string {
+  if (m.target === "lead") return "Each submission becomes a Lead.";
+  const pipeline = lists.pipelines.find((p) => p.id === m.deal_pipeline_id);
+  const stage = pipeline?.stages.find((s) => s.id === m.deal_stage_id);
+  return `Each submission finds or makes the contact and the company, then opens a Deal in ${pipeline?.name ?? "the pipeline"}, ${stage?.name ?? "the first stage"}.`;
+}
+
+export type { OwnerRule, ThankYou };
+
+/** What the footer says. A new form is "not saved yet" until the first save, and Save stays on. */
+export type SaveNote = "not_saved" | "dirty" | "clean";
+export function saveNote(saved: boolean, dirty: boolean): SaveNote {
+  return !saved ? "not_saved" : dirty ? "dirty" : "clean";
+}
+
+/** Can the Save button act? A new form always can. A saved form needs an edit. */
+export function canSave(saved: boolean, dirty: boolean): boolean {
+  return !saved || dirty;
+}

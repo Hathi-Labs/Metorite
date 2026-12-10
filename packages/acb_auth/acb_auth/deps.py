@@ -85,7 +85,15 @@ from collections.abc import Collection
 from typing import Annotated
 
 from acb_common import app_manifests, bind_run_context, db_busy, get_logger, tenant_redis
+from acb_common.api_connections_flag import sandbox_door_api_allowed
+from acb_common.brand import branded
 from acb_common.db import bind_tenant, clear_tenant
+from acb_common.settings import (
+    RUN_AGENT_HEADER,
+    RUN_TASK_HEADER,
+    run_agent_name,
+    run_task_id,
+)
 from fastapi import Depends, Header, HTTPException, Request
 
 from acb_auth import (
@@ -576,7 +584,7 @@ async def _read_connection(
 
 
 #: The detail of the 503 of a Redis outage on a write (EA3-28).
-WRITES_UNAVAILABLE_DETAIL = "Metorite could not check this change. Try again."
+WRITES_UNAVAILABLE_DETAIL = branded("Metorite could not check this change. Try again.")
 
 #: The details of the two 429 answers of the cap (EA3-30, MCP-G28a). The
 #: edge reads them from ``agent_oauth`` to name the counter that refused.
@@ -596,16 +604,17 @@ def _writes_disabled() -> HTTPException:
 
 
 async def _count_write(client: tenant_redis.TenantRedis, counter: tenant_redis.TenantKey,
-                       cap: int, window: int) -> int | None:
-    """One ``INCR`` of one counter of the cap (EA3-30, MCP-G28a). The
-    seconds left in the window when the count is over *cap*, else ``None``.
+                       cap: int, window: int, amount: int = 1) -> int | None:
+    """One ``INCR`` of one counter of the cap by *amount* (EA3-30, MCP-G28a,
+    MCP-G28e). The seconds left in the window when the count is over *cap*,
+    else ``None``.
 
     The counter's life starts at its first count of the window. A counter
     whose expire was lost gets one again, so it never pins a connection for
     good. The caller binds the organization of the ROW first.
     """
-    count = int(await client.incr(counter))
-    if count == 1:
+    count = int(await client.incr(counter, amount))
+    if count == amount:
         await client.expire(counter, window)
     if count <= cap:
         return None
@@ -635,7 +644,7 @@ async def _drop_unpaid_batch(client: tenant_redis.TenantRedis, organization_id: 
 
 async def _claim_write(
     connection: agent_tokens.LiveConnection, nonce: str, scope: str,
-    batch: str | None = None,
+    batch: str | None = None, rows: int = 1,
 ) -> str | None:
     """Steps 5b to 5d of branch 0, for a write (EA-6a, EA3-28 to EA3-30).
 
@@ -665,6 +674,12 @@ async def _claim_write(
       gives no free rows.
     * The ROW counter (``write_row_cap``) counts 1 for each write that the
       call counter let through, with or without a batch key.
+    * MCP-G28e (task 4124): *rows* is what the write costs on the row counter
+      (``agent_oauth.rows_of_write``), 1 unless ``agent_write_move_rows`` is
+      on. A write of N rows pays N rows, and its calls by the same rule as a
+      batch: one call for the first row and one more for each further
+      ``WRITE_ROWS_PER_CALL`` rows, of the request or of its batch key. A
+      write of 0 rows (the move preview) pays one call and no row.
 
     Raises the 503 of a Redis outage or of a client that cannot be built
     (``Retry-After: 2``), never a 401 or a 500, and the 429 of the counter
@@ -692,30 +707,39 @@ async def _claim_write(
             # MCP-G20: the live caps and window, read at each write
             # (`AGENT_WRITE_CAP`, `AGENT_WRITE_ROW_CAP`, `AGENT_WRITE_WINDOW_S`).
             window = agent_oauth.write_window_s()
-            charge_call = True
+            # MCP-G28e: the rows that decide the calls. A write of 0 rows
+            # still pays its first call.
+            per_call = agent_oauth.WRITE_ROWS_PER_CALL
+            weight = max(rows, 1)
+            # The rows of this call before this write, and after it.
+            before, after = 0, weight
             if batch is not None:
                 batch_key = tenant_redis.key(
                     agent_oauth.WRITE_BATCH_NAMESPACE, connection_id, batch)
                 # Fix round 1: from here until the charge, the key may hold a
                 # row that has not paid its call. The `except` drops it.
                 unpaid = batch_key
-                rows_of_call = int(await client.incr(batch_key))
-                if rows_of_call == 1:
+                after = int(await client.incr(batch_key, weight))
+                if after == weight:
                     await client.expire(batch_key, window)
-                charge_call = (rows_of_call - 1) % agent_oauth.WRITE_ROWS_PER_CALL == 0
-                if not charge_call:
-                    unpaid = None
-            if charge_call:
+                before = after - weight
+            # One call for the first row and one for each further `per_call`
+            # rows: the starts of a block of `per_call` that this write
+            # crosses. With 1 row it is the rule of MCP-G28a.
+            calls = (after - 1) // per_call - (before - 1) // per_call
+            if calls == 0:
+                unpaid = None
+            else:
                 over = await _count_write(
                     client, tenant_redis.key(agent_oauth.WRITE_CAP_NAMESPACE, connection_id),
-                    agent_oauth.write_cap(), window)
+                    agent_oauth.write_cap(), window, calls)
                 if over is not None and unpaid is not None:
                     await client.delete(unpaid)
                 unpaid = None
-            if over is None:
+            if over is None and rows > 0:
                 over = await _count_write(
                     client, tenant_redis.key(agent_oauth.WRITE_ROW_CAP_NAMESPACE, connection_id),
-                    agent_oauth.write_row_cap(), window)
+                    agent_oauth.write_row_cap(), window, rows)
                 if over is not None:
                     detail = WRITE_ROW_CAP_DETAIL
     except Exception as exc:
@@ -741,7 +765,7 @@ async def _claim_write(
 
 
 #: The detail of the 503 of a Redis outage on a door read (MCP-P1a, AD-13).
-DOOR_UNAVAILABLE_DETAIL = "Metorite could not check this read. Try again."
+DOOR_UNAVAILABLE_DETAIL = branded("Metorite could not check this read. Try again.")
 
 #: The detail of the 429 of the door read cap (AD-13).
 DOOR_READ_CAP_DETAIL = "Too many reads from this connection. Wait a few minutes."
@@ -834,10 +858,16 @@ async def _claim_call(
     connection: agent_tokens.LiveConnection, door: app_manifests.DoorOp | None,
     nonce: str | None, via: str, pair: tuple[str, str | None],
     *, approval: tuple[str, str | None] | None = None, batch: str | None = None,
+    rows: int = 1,
 ) -> str | None:
     """Steps 5a to 5e of branch 0: :func:`_door_gate` for a door pair, else
     :func:`_claim_write` for a write of ``MCP_WRITE_ROUTES``. A read of
     ``MCP_ROUTES`` needs neither. A refusal reason (401), or ``None``.
+
+    STU-ONE-5 (``ai_studio.md`` §6.5 rule 11): each pair of
+    ``agent_oauth.STUDIO_ROUTES``, a read too, needs ``studio:write`` on the
+    connection row, else ``"write_scope"``. A write of those pairs needs it
+    IN PLACE of ``projects:write``.
 
     A write of ``MCP_WRITE_ROUTES`` needs ``projects:write``. The ask of
     ``app_write`` (MCP-P1b-2, AD-4) needs any ``<app>:write`` of an app that
@@ -879,13 +909,19 @@ async def _claim_call(
         raise _box_only(agent_oauth.BOX_RUNNER_ONLY_CODE)
     if door is not None:
         return await _door_gate(connection, door, nonce, via, approval)
+    studio = pair in agent_oauth.STUDIO_ROUTES
+    if studio and agent_oauth.STUDIO_WRITE not in connection.scopes:
+        # STU-ONE-5: each pair of the Studio folder tools, a read too.
+        return "write_scope"
     if nonce is not None:
         scope: str | None = agent_oauth.PROJECTS_WRITE
         if pair == agent_oauth.REQUEST_ASK_ROUTE:
             scope = agent_oauth.request_write_scope(connection.scopes)
+        elif studio:
+            scope = agent_oauth.STUDIO_WRITE
         if scope is None:
             return "write_scope"
-        return await _claim_write(connection, nonce, scope, batch)
+        return await _claim_write(connection, nonce, scope, batch, rows)
     return None
 
 
@@ -928,6 +964,9 @@ _SPEND_REFUSALS: dict[str, tuple[int, str]] = {
     "expired": (409, agent_oauth.APPROVAL_USED_CODE),
     "awaiting": (403, agent_oauth.APPROVAL_REQUIRED_CODE),
     "not_found": (403, agent_oauth.APPROVAL_REQUIRED_CODE),
+    # Task 5267: the connection died after step 4 read it. The 401 of a
+    # dead connection, as branch 0 answers it.
+    "signed_out": (401, "Authentication required"),
 }
 
 
@@ -950,7 +989,9 @@ async def _spend_approval(
     for another call (the request stays approved), 409 ``approval_used`` for
     a spent, declined or expired request, and 403 ``approval_required`` for
     a request with no decision or one that this member, app and connection
-    do not hold. Each refusal writes its audit row. A failure of the
+    do not hold. Task 5267: a connection that step 4 read live, and that a
+    revoke or an expiry killed before the spend, answers the 401 of a dead
+    connection (``signed_out``). Each refusal writes its audit row. A failure of the
     database is the ONE 503 of :func:`_identity_unavailable`, never a 401.
     """
     from acb_common.db import tenant_session
@@ -984,8 +1025,9 @@ async def _spend_approval(
                   connection_id=connection.connection_id)
         return
     status, code = _SPEND_REFUSALS.get(why, (403, agent_oauth.APPROVAL_REQUIRED_CODE))
-    _audit_door(connection, door, via, code, request_id)
-    _log.info("auth.agent_refused", reason=code, why=why,
+    # The audit row names the refusal. A 401 detail is not a decision code.
+    _audit_door(connection, door, via, why if status == 401 else code, request_id)
+    _log.info("auth.agent_refused", reason=why if status == 401 else code, why=why,
               connection_id=connection.connection_id)
     raise HTTPException(status_code=status, detail=code)
 
@@ -1231,7 +1273,8 @@ async def _agent_user(request: Request) -> UserContext:
     # batch key of a bulk call counts the call once, and each write still
     # counts its row.
     refused = await _claim_call(connection, door, nonce, expected_via, pair,
-                                 approval=approval, batch=batch)
+                                 approval=approval, batch=batch,
+                                 rows=agent_oauth.rows_of_write(pair, body))
     if refused is not None:
         return _refuse_agent(refused, **ids)
 
@@ -1388,12 +1431,23 @@ def _sandbox_gate(
     batch handler checks each of its rows. A request with a live ticket
     (*ticketed*) passes step 5. Its step 6 is ``SANDBOX_WRITE_ROUTES``, and
     its step 7 is the write scope of the pair's app.
+
+    SBX-2d (§12.2, the slice SBX-2d). Step 5 admits a POST read with no
+    ticket only for a pair of the hand-held set
+    ``app_manifests.SANDBOX_POST_READ_PAIRS``. That pair is 404
+    ``sandbox_route_unknown`` unless ``SANDBOX_DOOR_API_ORGS`` holds the
+    ROW's organization. Steps 6 to 8 then run as for a GET read.
     """
-    # 5. Reads only, the batch pair, or one approved write.
+    # 5. Reads only, the batch pair, a POST read of the hand-held set, or one
+    # approved write.
     if not ticketed and (method, template) == app_manifests.SANDBOX_BATCH_PAIR:
         return
-    if method != "GET" and not ticketed:
+    post_read = not ticketed and (method, template) in app_manifests.SANDBOX_POST_READ_PAIRS
+    if method != "GET" and not ticketed and not post_read:
         raise _refuse_sandbox(403, sandbox_capabilities.READ_ONLY, capability, method,
+                              template)
+    if post_read and not sandbox_door_api_allowed(capability.organization_id):
+        raise _refuse_sandbox(404, sandbox_capabilities.ROUTE_UNKNOWN, capability, method,
                               template)
     # 6. The pair is on the allowlist of the manifests.
     if ticketed:
@@ -1493,10 +1547,12 @@ async def _sandbox_user(request: Request) -> UserContext:
        body reader), and the ticket taken once
        (:func:`_take_sandbox_ticket`). Else 403 ``sandbox_ticket``.
     5. The method is GET, or the pair is the batch pair, or a ticket was
-       taken. Else 403 ``sandbox_read_only``. The batch pair skips steps 6
-       to 8.
-    6. The pair is in ``SANDBOX_ROUTES``, or with a ticket in
-       ``SANDBOX_WRITE_ROUTES``. A class X row of ``SANDBOX_APPS`` gets 403
+       taken, or the pair is in ``SANDBOX_POST_READ_PAIRS`` (SBX-2d). Else
+       403 ``sandbox_read_only``. The batch pair skips steps 6 to 8. A POST
+       read pair is 404 ``sandbox_route_unknown`` unless
+       ``SANDBOX_DOOR_API_ORGS`` holds the ROW's organization.
+    6. The pair is in ``SANDBOX_ROUTES`` or ``SANDBOX_POST_READ_PAIRS``, or
+       with a ticket in ``SANDBOX_WRITE_ROUTES``. A class X row of ``SANDBOX_APPS`` gets 403
        ``sandbox_route_excluded``, and any other pair 404
        ``sandbox_route_unknown``.
     7. The row's read scopes, or with a ticket its write scopes, hold the
@@ -1613,6 +1669,51 @@ async def _sandbox_user(request: Request) -> UserContext:
     )
 
 
+def _with_run_agent(
+    user: UserContext, values: list[str] | None,
+    task_values: list[str] | None = None,
+) -> UserContext:
+    """*user* with ``run_agent`` set from ``X-Run-Agent`` (H-444 gap 5, D-PM-9).
+
+    Only branch 1a calls this, after the internal bearer checked. Only the
+    sink of a dispatched run binds the header (``acb_common.settings``
+    ``run_agent_scope``). *values* are each value of the header. The header
+    must come exactly once, and its value must match ``RUN_AGENT_PATTERN``
+    exactly, with no change of case. Any other input leaves *user* unchanged.
+    The header names the agent that acts and grants nothing.
+
+    Branch 1a reads *values* and *task_values* from the request with
+    ``request.headers.getlist``. Neither is a ``Header`` parameter of
+    ``get_current_user``: FastAPI analyses each such parameter again in every
+    route's dependency tree, and that made each build of an app slower (task
+    4842). The branch-0 scan of ``test_tenant_request_binding.py`` allows
+    these reads, by the named constants, only in a branch that the internal
+    bearer opened.
+
+    H-444 gap 4: *task_values* are each value of ``X-Run-Task``. With a valid
+    agent, the header sets ``run_task`` by the same checks: exactly once, and
+    a valid UUID (``run_task_id``). Without a valid agent it sets nothing. A
+    run with no valid task keeps ``run_task`` unset, and the Projects reads
+    of the run then show nothing.
+    """
+    agent = run_agent_name(values[0]) if values and len(values) == 1 else ""
+    if values and not agent:
+        # Only the bearer holder reaches this, so a WARNING is no flood risk.
+        _log.warning("auth.run_agent_refused", count=len(values),
+                     value=str(values[0])[:80])
+    if not agent:
+        return user
+    task = (
+        run_task_id(task_values[0]) if task_values and len(task_values) == 1
+        else ""
+    )
+    if not task:
+        _log.warning("auth.run_task_refused", agent=agent,
+                     count=len(task_values or []),
+                     value=str((task_values or [""])[0])[:80])
+    return dataclasses.replace(user, run_agent=agent, run_task=task or None)
+
+
 async def get_current_user(
     x_user_email: Annotated[str | None, Header(alias="X-User-Email")] = None,
     x_user_role: Annotated[str | None, Header(alias="X-User-Role")] = None,
@@ -1687,12 +1788,25 @@ async def get_current_user(
                 )
             email = None
         _bind_session_member(email or x_user_email)
-        return await _with_resolved_access(
+        # H-444 gap 5: the agent of a dispatched run, from `X-Run-Agent`. Only
+        # this branch reads it, because only here did the bearer check. Gap 4
+        # adds the run's task, from `X-Run-Task`, by the same rule. Each is a
+        # read of the request, not a parameter (task 4842). ⚠️ A WebSocket
+        # dependency gets `request=None`, so it would see no run header. A run
+        # would lose its narrowing here, and branch 1b would not refuse it. So
+        # no WebSocket route may depend on this function. The app-wide gate is
+        # the one exemption, because it refuses every WebSocket. Fence:
+        # test_websocket_routes_skip_get_current_user.
+        run_agents = (request.headers.getlist(RUN_AGENT_HEADER)
+                      if request is not None else None)
+        run_tasks = (request.headers.getlist(RUN_TASK_HEADER)
+                     if request is not None else None)
+        return _with_run_agent(await _with_resolved_access(
             UserContext(
                 email=email or x_user_email,  # still trust Next.js but flag domain mismatch
                 role=_coerce_role(x_user_role),
             )
-        )
+        ), run_agents, run_tasks)
 
     # 1b. Bearer-matched call WITHOUT user headers → internal service call.
     #     Used by cron jobs, CI pipelines, and legacy LangGraph batch mode
@@ -1700,7 +1814,19 @@ async def get_current_user(
     #
     #     Granted everything: whoever holds the internal token can already
     #     assert any X-User-Email, so a narrower set would be theatre.
+    #
+    #     H-444 gap 4: NOT for a call of a dispatched run. Such a call carries
+    #     `X-Run-Agent` (or `X-Run-Task`) and names no member. As the service
+    #     principal it would hold every grant, and the run gate would not see
+    #     it. So it resolves to nobody, and `require_authenticated` answers 401.
+    #     The run headers are reads of the request, not parameters (task 4842).
     if bearer_ok:
+        run_headers = ([*request.headers.getlist(RUN_AGENT_HEADER),
+                        *request.headers.getlist(RUN_TASK_HEADER)]
+                       if request is not None else [])
+        if run_headers:
+            _log.warning("auth.run_without_member_refused", count=len(run_headers))
+            return UserContext(email=None, role=UserRole.EMPLOYEE)
         return UserContext(
             email="system:internal",
             role=UserRole.AGENT,
@@ -1958,7 +2084,10 @@ def _effective_template(request: Request, route: object) -> str | None:
     return None
 
 
-def require_authenticated(public: Collection[str] = ()) -> Depends:
+def require_authenticated(
+    public: Collection[str] = (),
+    run_allowed: Collection[tuple[str, str]] = (),
+) -> Depends:
     """App-wide default-deny: 401 unless the caller proved who they are.
 
     BO-2 residual #1. ``get_current_user`` never rejects — it *labels*, which
@@ -1979,14 +2108,30 @@ def require_authenticated(public: Collection[str] = ()) -> Depends:
     Each one authenticates itself by another means (provider signature, HMAC
     state, shared secret) or is a liveness probe. Gating them would not
     restrict access, it would break ingestion and sign-in.
+
+    H-444 gap 4 (``project_management_app.md`` §6.4). ``run_allowed`` is the
+    ONE gate of a dispatched run (``UserContext.run_agent``, set by branch 1a
+    only). Each pair is ``(METHOD, route template)``. A run reaches only a
+    route on that list. Every other route answers 404, with no detail, and
+    never falls back to the member's reach. The default is empty, so an app
+    that names no list serves a run nothing. The template is the full one of
+    :func:`_route_template`, so a path parameter cannot spell an allowed route.
     """
     public_paths = frozenset(public)
+    run_routes = frozenset((m.upper(), t) for m, t in run_allowed)
 
     async def _check(
         request: Request,
         user: Annotated[UserContext, Depends(get_current_user)],
     ) -> UserContext:
-        if _route_template(request) in public_paths:
+        template = _route_template(request)
+        if user.run_agent:
+            if (request.method.upper(), template) not in run_routes:
+                _log.warning("auth.run_route_refused", agent=user.run_agent,
+                             method=request.method, route=template)
+                raise HTTPException(status_code=404, detail="Not Found")
+            return user
+        if template in public_paths:
             return user
         if not user.email:
             raise HTTPException(status_code=401, detail="Authentication required")

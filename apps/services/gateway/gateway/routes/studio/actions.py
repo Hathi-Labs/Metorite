@@ -17,8 +17,9 @@ A read. No action runs here. These sources feed it:
 
 5. ``logic`` (STU-B4a): each first-party logic module of
    ``gateway.studio.logic.MODULES``, as ``logic:<name>``, class B. A row shows
-   only for an org on ``STUDIO_LOGIC_ORGS``. The registry ships empty, so the
-   source gives no row until a module registers.
+   only for an org on ``STUDIO_LOGIC_ORGS``. OPM-1c: the registry holds
+   ``ops_post_stock``, and a module with a ``flag`` shows only for an org on
+   that flag too (``flags.module_flag_allowed``).
 
 6. ``mcp`` (STU-B1b-1): each tool of an MCP server of the org, as
    ``mcp:<server>.<tool>``, class A or B (``gateway.studio.mcp_actions``).
@@ -43,6 +44,13 @@ registry holds only tools with ``integration=None``.
    packs, as ``tool:<name>``, class A, B or C by the one fail-closed rule of
    ``gateway.studio.chat_tool_actions``. A row shows only for an org on
    ``STUDIO_CHAT_TOOLS_ORGS``. No package and no door runs one.
+
+8. ``module`` (CE-4b): each module of an approved version that reaches the
+   member, as ``module:<package uuid>.<name>``, class B and ``runnable:
+   false``. ``module_rows`` builds them for ``?modules=true`` only, behind
+   ``STUDIO_MODULE_ACTIONS_ORGS``. ``catalog_rows`` never holds one, so the
+   door, the skill check, publish and the tool gap never see one. Nothing
+   runs the row, and ``_USES_RE`` does not take ``module:``.
 
 A manifest row takes ``input_schema`` from ``agent_apps.args_schema`` (AD-9).
 
@@ -76,24 +84,34 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
 from acb_common.app_manifests import door_ops, every_app
+from acb_common.brand import branded
 from acb_common.db import current_tenant
 from acb_common.studio_fields import NAME_PATTERN
-from acb_common.studio_manifest import OBJECT_OP_CLASSES, OBJECT_OPS, parse_uses
+from acb_common.studio_manifest import (
+    CONNECTION_REFUSED,
+    OBJECT_OP_CLASSES,
+    OBJECT_OPS,
+    RENDER_OP,
+    action_class,
+    parse_uses,
+)
 from acb_skills.skill_packs import action_tool
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from gateway.connections import mcp_tools
+from gateway.connections import mcp_tools, profile_trigger
+from gateway.connections.mcp import LinkFilter
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes import integrations as _integrations
 from gateway.routes.agent_apps import args_schema
 from gateway.routes.studio import flags
 from gateway.routes.workflows.engine.tool_args import parse_args_schema
 from gateway.routes.workflows.tools import list_tools
-from gateway.studio import chat_tool_actions, mcp_actions, packages_store
+from gateway.studio import chat_tool_actions, packages_store
 from gateway.studio import logic as _logic
 from sqlalchemy import text
 
@@ -107,8 +125,10 @@ NOT_FOUND = "Not found"
 
 _log = get_logger("studio.actions")
 
+#: CE-4c-1: ``owner_email`` decides the title under ``?names=own``. It never
+#: goes onto a row, so no email leaves the route.
 _WORKFLOWS_SQL = text(
-    "SELECT id, name FROM workflows "
+    "SELECT id, name, owner_email FROM workflows "
     "WHERE status = 'published' ORDER BY name, id"
 )
 
@@ -130,7 +150,7 @@ def _manifest_rows() -> list[dict[str, Any]]:
             action_id = f"{app.id}.{name}"
             rows.append({
                 "id": action_id,
-                "title": op.route.title,
+                "title": branded(op.route.title),
                 "source": "manifest",
                 "class": op.route.cls,
                 "input_schema": args_schema(app.id, name),
@@ -169,16 +189,26 @@ def _integration_rows() -> list[dict[str, Any]]:
     return rows
 
 
-async def _workflow_rows() -> list[dict[str, Any]]:
-    """Published workflows. RLS binds the tenant, so the query has no org."""
+def _owns(owner: Any, member: str) -> bool:
+    """True when *owner* is *member*, in lower case on both sides (CE-4c-1)."""
+    return isinstance(owner, str) and owner.strip().lower() == member.strip().lower()
+
+
+async def _workflow_rows(own_names_of: str | None = None) -> list[dict[str, Any]]:
+    """Published workflows. RLS binds the tenant, so the query has no org.
+
+    CE-4c-1: with *own_names_of* (the member of the session), a workflow of
+    another owner shows its id as its title. Its name is text that another
+    member wrote. Without it, each row keeps its name."""
     async with _tenant_session() as db:
         found = (await db.execute(_WORKFLOWS_SQL)).fetchall()
     rows: list[dict[str, Any]] = []
     for row in found:
         action_id = f"workflow:{row.id}"
+        mine = own_names_of is None or _owns(row.owner_email, own_names_of)
         rows.append({
             "id": action_id,
-            "title": row.name,
+            "title": row.name if mine else action_id,
             "source": "workflow",
             "class": "B",
             "input_schema": None,
@@ -192,8 +222,10 @@ async def _workflow_rows() -> list[dict[str, Any]]:
 
 def _logic_rows() -> list[dict[str, Any]]:
     """The logic modules of the registry (B4a), for an org on ``STUDIO_LOGIC_ORGS``.
-    The org is the bound tenant. A dark org, and an empty registry, give no row."""
-    if not flags.logic_allowed(current_tenant()):
+    The org is the bound tenant. A dark org, and an empty registry, give no row.
+    OPM-1c: a module with a ``flag`` shows only for an org that the flag opens."""
+    org = current_tenant()
+    if not flags.logic_allowed(org):
         return []
     return [{
         "id": f"logic:{name}",
@@ -204,7 +236,8 @@ def _logic_rows() -> list[dict[str, Any]]:
         "output_schema": None,
         "connection": None,
         "app": None,
-    } for name, module in sorted(_logic.MODULES.items())]
+    } for name, module in sorted(_logic.MODULES.items())
+        if flags.module_flag_allowed(module.flag, org)]
 
 
 def _chat_tool_rows() -> list[dict[str, Any]]:
@@ -215,16 +248,36 @@ def _chat_tool_rows() -> list[dict[str, Any]]:
     return chat_tool_actions.chat_tool_rows(defer_cold=True)  # TOF-1e: never a cold build here
 
 
-async def _mcp_rows() -> tuple[list[dict[str, Any]], bool]:
+def member_check(user: Any) -> Callable[[str], bool] | None:
+    """The permission check of the member *user*, for :func:`catalog_rows`
+    (STU-I11a-f1). It is ``UserContext.has_permission``, the seam that the
+    agent run and the live read use. A caller with no member (no ``@`` in
+    the email: the anonymous context, or ``system:internal`` of a job) gets
+    None, so it sees no ``mcp`` row."""
+    email = getattr(user, "email", None)
+    if not isinstance(email, str) or "@" not in email:
+        return None
+    check = getattr(user, "has_permission", None)
+    return check if callable(check) else None
+
+
+async def _mcp_rows(may_use: Callable[[str], bool] | None,
+                    states: list[dict[str, Any]] | None = None, *,
+                    link_filter: LinkFilter = "fresh",
+                    ) -> tuple[list[dict[str, Any]], bool]:
     """The MCP tools of the bound org from the cache (B1b-2), and ``stale``.
 
     ``mcp_tools.catalog_tools`` reads the cache and the server list of the
     org (``enabled_meta``). It NEVER calls a server. With no bound org it
-    gives no row. The rows come from ``mcp_actions.mcp_rows``."""
+    gives no row. The rows come from ``mcp_actions.mcp_rows``. STU-I11a-f1:
+    *may_use* is the member's check, and a server that the member may not
+    use gives no row and no ``stale``. *link_filter* goes to
+    ``catalog_tools`` (LNK-4b part b)."""
     org = current_tenant()
     if not org:
         return [], True
-    return await mcp_tools.catalog_tools(str(org))
+    return await mcp_tools.catalog_tools(str(org), may_use=may_use, states=states,
+                                         link_filter=link_filter)
 
 
 class CatalogRows(list):
@@ -235,23 +288,74 @@ class CatalogRows(list):
     a list as before."""
 
     stale: bool = True
+    #: B1b-5: the MCP servers of the member, with no tool data.
+    servers: Sequence[dict[str, Any]] = ()
 
 
-async def catalog_rows() -> CatalogRows:
-    """Every row of the catalog: the door ops, the integration tools, the
-    published workflows of the bound org, the logic modules (B4a), the MCP
-    tools (B1b-1, from the cache of B1b-2) and the chat tools of the packs
-    (TOF-1a). The one source of the catalog.
+async def catalog_rows(*, may_use: Callable[[str], bool] | None,
+                       own_names_of: str | None = None,
+                       link_filter: LinkFilter = "fresh",
+                       ) -> CatalogRows:
+    """Every row of the catalog for ONE member: the door ops, the integration
+    tools, the published workflows of the bound org, the logic modules (B4a),
+    the MCP tools (B1b-1, from the cache of B1b-2) and the chat tools of the
+    packs (TOF-1a). The one source of the catalog.
     ``routes/studio/skills.py`` checks a skill's actions against it.
+
+    STU-I11a-f1: *may_use* is :func:`member_check` of the caller, and it has
+    no default. The MCP rows hold only the servers that the member may use.
+    None gives no MCP row.
+
+    CE-4c-1: *own_names_of* goes to :func:`_workflow_rows`. Only the
+    ``?names=own`` branch of :func:`list_actions` sends it, as the session
+    member. Each other caller gets the rows as before.
+
+    LNK-4b part b: *link_filter* sets the filter of the ``link`` rows of the
+    MCP read (``mcp.enabled_meta``). The default ``"fresh"`` keeps a link
+    server only with a poll in the last 60 s. Only the catalog check of a
+    skill sends ``"flag"``.
 
     ⚠️ It opens its own ``_tenant_session()`` for the workflows. A caller runs
     it BEFORE it opens a session of its own, so no request holds two. The MCP
-    read opens a session only when the cache of the org names a server."""
-    mcp, stale = await _mcp_rows()
-    rows = CatalogRows([*_manifest_rows(), *_integration_rows(), *await _workflow_rows(),
+    read opens a session for the server list of the org."""
+    servers: list[dict[str, Any]] = []
+    mcp, stale = await _mcp_rows(may_use, servers, link_filter=link_filter)
+    rows = CatalogRows([*_manifest_rows(), *_integration_rows(),
+                        *await _workflow_rows(own_names_of),
                         *_logic_rows(), *mcp, *_chat_tool_rows()])
     rows.stale = stale
+    rows.servers = servers
     return rows
+
+
+class MemberClasses(Mapping[str, str]):
+    """``{id: class}`` of the catalog of one member, for a publish check
+    (STU-I11a-f1).
+
+    An ``mcp:`` id that is not a row, and whose server the member may not
+    use (``mcp_tools.grant_refused``), maps to ``CONNECTION_REFUSED``. So
+    ``validate_manifest`` gives the plain sentence of a missing right, and
+    not the sentence of a missing action. The answer does not depend on
+    whether the server exists. Iteration gives the rows only."""
+
+    def __init__(self, rows: Iterable[Mapping[str, Any]],
+                 may_use: Callable[[str], bool] | None) -> None:
+        self._rows = {str(r["id"]): str(r["class"]) for r in rows}
+        self._may_use = may_use
+
+    def __getitem__(self, key: str) -> str:
+        found = self._rows.get(key)
+        if found is not None:
+            return found
+        if isinstance(key, str) and mcp_tools.grant_refused(key, self._may_use):
+            return CONNECTION_REFUSED
+        raise KeyError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._rows)
+
+    def __len__(self) -> int:
+        return len(self._rows)
 
 
 #: A stored object name that A2 would refuse gives no row. Only a write past the
@@ -275,15 +379,19 @@ def _object_row(package_id: str, name: str, op: str) -> dict[str, Any]:
 
 
 def _named_row(package_id: str, found: tuple[str, str, str | None],
-               catalog: dict[str, str]) -> dict[str, Any] | None:
+               catalog: dict[str, str], *, documents: bool = False) -> dict[str, Any] | None:
     """The row of a named action, or None when its target is class X or the
     catalog does not serve it. An object target takes its class from
-    ``OBJECT_OP_CLASSES``. Each other target takes the class of the catalog."""
+    ``OBJECT_OP_CLASSES``. Each other target takes the class of the catalog.
+    D13c: a target ``object:<name>.render`` gives a row only with *documents*,
+    the switch ``STUDIO_DOCUMENTS_ORGS`` of the bound org."""
     action_id, uses, title = found
     ref = parse_uses(uses)
     if ref is None:
         return None
-    cls = OBJECT_OP_CLASSES.get(str(ref.op)) if ref.source == "object" else catalog.get(uses)
+    if ref.source == "object" and ref.op == RENDER_OP and not documents:
+        return None
+    cls = action_class(uses, catalog)  # the one rule of a class (STU-J2b-3c)
     if cls not in ("A", "B", "C"):
         return None
     return {
@@ -309,7 +417,13 @@ async def package_rows(
     reads every package. ``routes/studio/actions.py`` is the only caller.
 
     ⚠️ It opens its own ``_tenant_session()``. The caller runs it after
-    ``catalog_rows`` has closed its session."""
+    ``catalog_rows`` has closed its session.
+
+    D13c: while ``STUDIO_DOCUMENTS_ORGS`` does not hold the bound org, no row
+    names the render (``object:<name>.render``). Fences:
+    ``test_studio_catalog.py`` and ``test_studio_catalog_r8.py``."""
+    documents = flags.documents_allowed(current_tenant())
+    ops = OBJECT_OPS if documents else tuple(op for op in OBJECT_OPS if op != RENDER_OP)
     async with _tenant_session() as db:
         found = await packages_store.list_package_actions(db, member, package_id=app)
     rows: list[dict[str, Any]] = []
@@ -317,38 +431,140 @@ async def package_rows(
         for name in package.objects:
             if not _OBJECT_NAME.fullmatch(name):
                 continue
-            rows.extend(_object_row(package.id, name, op) for op in OBJECT_OPS)
+            rows.extend(_object_row(package.id, name, op) for op in ops)
         for named in package.actions:
-            row = _named_row(package.id, named, catalog)
+            row = _named_row(package.id, named, catalog, documents=documents)
             if row is not None:
                 rows.append(row)
     return rows
+
+
+def _module_row(found: packages_store.ModuleName) -> dict[str, Any]:
+    """The row of one module (CE-4b decision 4). It reads no text of
+    ``tool.json`` or ``SKILL.md``, because a model wrote them. The title is
+    the name from the path."""
+    return {
+        "id": f"module:{found.package_id}.{found.name}",
+        "title": found.name,
+        "source": "module",
+        "class": "B",
+        "input_schema": None,
+        "output_schema": None,
+        "connection": None,
+        "app": found.package_id,
+        "version": found.version,
+        "runnable": False,
+        "tool": None,
+    }
+
+
+async def module_rows(member: str) -> dict[str, Any]:
+    """The answer of ``?modules=true`` (CE-4b): one row for each module of an
+    approved version that reaches *member* in the bound org.
+
+    The reach is ``resolve.reaching_installs``, then ``widest_per_app``. Then
+    only an install with a version whose ``review_status`` is ``approved``
+    stays. The widest install is chosen first, on purpose: a narrower
+    approved install gives no row when the widest one is not approved.
+    ``INSTALLS_SQL`` already drops a paused or archived package or install
+    and an ended install, so this adds no second filter.
+
+    With ``STUDIO_MODULE_ACTIONS_ORGS`` off for the bound org, the answer is
+    ``{"actions": []}``. The org comes from the bound session, and *member*
+    from the session user (R5). It opens ONE ``_tenant_session()``, and the
+    caller holds no other."""
+    if not flags.module_actions_allowed(current_tenant()):
+        return {"actions": []}
+    from gateway.package_host.resolve import reaching_installs, widest_per_app
+
+    async with _tenant_session() as db:
+        seen, _groups = await reaching_installs(db, viewer=member)
+        pairs = [(i.app_id, int(i.version)) for i in widest_per_app(seen)
+                 if i.version is not None and i.review_status == "approved"]
+        found = await packages_store.approved_module_names(db, member, pairs)
+    out: dict[str, Any] = {"actions": [_module_row(m) for m in found.rows]}
+    if found.truncated:
+        out["truncated"] = True
+    return out
+
+
+#: The one value of ``?names`` (CE-4c-1).
+NAMES_OWN = "own"
+
+#: CE-4c-1: the sources whose titles stay under ``?names=own``. Code writes
+#: the titles of ``manifest``, ``integration``, ``logic`` and ``tool``.
+#: ``package`` rows are of the member's own packages only
+#: (``list_package_actions`` binds ``owner_email``). ``workflow`` rows are
+#: decided in :func:`_workflow_rows`. Each other source (``mcp``,
+#: ``module`` and any later one) shows its id: it fails closed.
+_OWN_TITLE_SOURCES = frozenset(
+    {"manifest", "integration", "logic", "tool", "package", "workflow"})
+
+
+def _own_titles(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows of ``?names=own`` (CE-4c-1). A row of a source that is not in
+    :data:`_OWN_TITLE_SOURCES` shows its id as its title, and no description.
+    The other text of such a row was written by another member or a server."""
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        if row.get("source") in _OWN_TITLE_SOURCES:
+            out.append(row)
+            continue
+        safe = {**row, "title": row.get("id")}
+        if "description" in safe:
+            safe["description"] = None
+        out.append(safe)
+    return out
 
 
 @router.get("/actions")
 async def list_actions(
     user: UserContext = Depends(get_current_user),
     app: Annotated[str | None, Query()] = None,
+    modules: Annotated[bool, Query()] = False,
+    names: Annotated[str | None, Query()] = None,
 ) -> dict[str, Any]:
     """The catalog. 404 while ``STUDIO_ORGS`` does not hold the caller's org.
 
     The rows of the caller's own packages come with it (B1c). ``?app=<uuid>``
-    keeps only the rows whose ``app`` is that package."""
+    keeps only the rows whose ``app`` is that package. ``?modules=true``
+    (CE-4b) gives only the module rows of :func:`module_rows`, and with
+    ``app`` too it is 422. The default answer holds no module row.
+
+    CE-4c-1: ``?names=own`` keeps a title only when the member of the session
+    wrote it, or code wrote it (:func:`_own_titles`). Each other row shows its
+    id as its title. Any other value of ``names`` is 422. The member comes
+    from the session, never from input (R5)."""
     if not flags.studio_allowed(getattr(user, "organization_id", None)):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if names is not None and names != NAMES_OWN:
+        raise HTTPException(status_code=422, detail="names must be own")
+    own = names == NAMES_OWN
+    if modules:
+        if app is not None:
+            raise HTTPException(status_code=422, detail="modules and app do not go together")
+        found = await module_rows(user.email)
+        if own:
+            found = {**found, "actions": _own_titles(found["actions"])}
+        return found
     only: str | None = None
     if app is not None:
         try:
             only = str(uuid.UUID(app))
         except ValueError:
             raise HTTPException(status_code=422, detail="app must be a UUID") from None
-    base = await catalog_rows()
+    base = await catalog_rows(may_use=member_check(user),
+                              own_names_of=str(user.email) if own else None)
     mine = await package_rows(
         user.email, {str(r["id"]): str(r["class"]) for r in base}, app=only)
     if only is not None:
-        return {"actions": mine}
+        return {"actions": _own_titles(mine) if own else mine}
+    rows: list[dict[str, Any]] = [*base, *mine]
     # B1b-2: ``stale`` is true when the cache may not hold every MCP tool.
-    return {"actions": [*base, *mine], "stale": bool(getattr(base, "stale", True))}
+    # B1b-5: ``servers`` names each MCP server of the member, with no tool data.
+    return {"actions": _own_titles(rows) if own else rows,
+            "stale": bool(getattr(base, "stale", True)),
+            "servers": list(getattr(base, "servers", ()))}
 
 
 #: The words of a failed refresh. They never hold the text of an exception.
@@ -408,6 +624,14 @@ _APPROVE_STALE = (
 _APPROVE_SOON = "This tool was approved a moment ago. Try again in {s} seconds."
 _APPROVE_DOWN = "The approval cannot be saved now. Try again later."
 _APPROVE_NO_TOOL = "The tool list of this server holds no tool of that name."
+#: B1b-6 S2: the title, the description or a schema is over the approve cap.
+_APPROVE_TOO_LARGE = (
+    "This tool has too much text to check, so it cannot be approved. Ask the owner of "
+    "the server to make its description or its schema shorter.")
+#: B1b-6 S2 review P1: the text of the tool holds a hidden character.
+_APPROVE_HIDDEN = (
+    "This tool holds hidden characters in its text, so it cannot be approved. Ask the "
+    "owner of the server to remove them.")
 _APPROVE_TEXT_CHANGED = (
     "The text of this tool changed after you read it. Read the catalog again, check the "
     "tool, then approve it.")
@@ -466,7 +690,9 @@ async def approve_mcp_tool(
     ``{"expected_hash": "<64 hex>"}``, the ``text_hash`` of the catalog row
     that the admin read (422 ``mcp_expected_hash`` without it). A tool whose
     text hashes another way now is 409 ``mcp_tool_text_changed``, and
-    nothing is written."""
+    nothing is written. B1b-6 S2: a tool over the approve cap of
+    ``mcp_actions`` is 409 ``mcp_tool_too_large``, and a tool with a hidden
+    character is 409 ``mcp_tool_hidden_text``. Nothing is written."""
     org = getattr(user, "organization_id", None)
     if not flags.studio_allowed(org):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
@@ -482,6 +708,12 @@ async def approve_mcp_tool(
     except mcp_tools.ToolNotListed:
         raise HTTPException(status_code=404, detail={
             "code": "mcp_tool_unknown", "message": _APPROVE_NO_TOOL}) from None
+    except mcp_tools.ToolTooLarge:
+        raise HTTPException(status_code=409, detail={
+            "code": "mcp_tool_too_large", "message": _APPROVE_TOO_LARGE}) from None
+    except mcp_tools.ToolHiddenText:
+        raise HTTPException(status_code=409, detail={
+            "code": "mcp_tool_hidden_text", "message": _APPROVE_HIDDEN}) from None
     except mcp_tools.TextChanged:
         raise HTTPException(status_code=409, detail={
             "code": "mcp_tool_text_changed", "message": _APPROVE_TEXT_CHANGED}) from None
@@ -498,4 +730,9 @@ async def approve_mcp_tool(
     _integrations.audit_integration(
         user, str(org), f"mcp:{done.server}", action="integration.mcp.tool_approved",
         tool=done.tool, text_hash=done.text_hash)
+    # SEM-13e-3: queue a profile of the server, due 90 s later. Dark behind
+    # CONNECTION_MODEL_ORGS and JOB_QUEUE. The org is of the session. The
+    # trigger guards the import and the call, so a fault never changes this
+    # answer.
+    await profile_trigger.queue_profile(str(org), done.server, profile_trigger.APPROVE)
     return {"server": done.server, "tool": done.tool, "changed": False, "class": done.cls}

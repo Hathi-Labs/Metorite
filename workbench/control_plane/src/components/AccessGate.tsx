@@ -20,6 +20,8 @@ import { canSeePath, isOrgless } from "@/lib/access";
 import OrgLinkGate from "@/components/OrgLinkGate";
 import { OrglessAccounts } from "@/components/AccountSwitcher";
 import { productName } from "@/lib/brand";
+import { OrglessWelcome } from "@/components/onboarding/OrglessWelcome";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 /**
  * An org-aware link (`?org=`) is settled FIRST, before the org-less arm and
@@ -61,6 +63,10 @@ function RouteGate({ children }: { children: React.ReactNode }) {
   // like. (An INVITED colleague never lands here — their first admitted
   // sign-in activates them on both planes, D50.3.)
   if (isOrgless(access)) {
+    // AROH-8 (task 4947): the design refresh, stage 8a. Off, the card below.
+    if (DESIGN_REFRESH) {
+      return <OrglessWelcome email={access.email ?? ""} onCheckAgain={() => void refresh()} />;
+    }
     return (
       <div className="flex h-full items-center justify-center p-8">
         <div className="max-w-lg rounded-xl border border-border bg-card p-8">
@@ -110,7 +116,7 @@ function RouteGate({ children }: { children: React.ReactNode }) {
               </p>
               <Link
                 href="/signup"
-                className="mt-3 inline-flex items-center rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground tech-transition hover:opacity-90"
+                className="mt-3 inline-flex items-center rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground tech-transition hover:bg-primary-hover"
               >
                 Create a new organization
               </Link>
@@ -145,7 +151,7 @@ function RouteGate({ children }: { children: React.ReactNode }) {
         </p>
         <Link
           href="/chat"
-          className="mt-6 inline-flex items-center rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground tech-transition hover:opacity-90"
+          className="mt-6 inline-flex items-center rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground tech-transition hover:bg-primary-hover"
         >
           Back to Chat
         </Link>

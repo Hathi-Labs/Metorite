@@ -235,7 +235,8 @@ def _post(c, path, body, key=KEY, origin=BASE):
 @pytest.mark.parametrize("path", ["/setup/api/link/pair", "/setup/api/link/confirm",
                                   "/setup/api/link/unlink"])
 @pytest.mark.parametrize(("key", "origin"), [("x" + KEY, BASE), (KEY, "http://evil.example"),
-                                             (KEY, None)])
+                                             (KEY, None)],
+                         ids=["wrong-key", "wrong-origin", "no-origin"])
 def test_each_link_route_needs_the_key_and_the_origin(tmp_path, path, key, origin):
     link = FakeLink()
     with _client(tmp_path, _controller(link)) as c:
@@ -625,7 +626,7 @@ def test_serve_wires_the_copy_delete_into_the_controller(tmp_path):
         async def is_up(self):
             return True
 
-    ctl = linkcli.link_controller(args, LiveSettings(Settings(link_url=URL)), Reader(), copy)
+    ctl = linkcli.link_controller(args, LiveSettings(Settings(link_url=URL)), Reader().is_up, copy)
     ctl._on_disconnect()
     assert copy.load("Alpha Co") is None
 

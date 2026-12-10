@@ -811,8 +811,10 @@ that opens read-only, with a "Open in Google Drive" link.
 The defaults keep it cheap and safe:
 
 - Nothing is included at connect. The tree is visible, the text is not.
-- A document larger than 25 MB, or over 100 pages, indexes as its first 100
-  pages, and says so on the page.
+- A document larger than 25 MB is not indexed. A longer PDF indexes the
+  pages that the shared reader reads, and says so on the page. That reader
+  stops at 1,000 pages, 2,000,000 characters or 20 seconds (CAPS-4, task
+  5431, raised it from 100 pages).
 - A type the extractor does not read (a video, a CAD file, an archive) is a
   node with a name and nothing else.
 - "Keep a copy" on one document registers the bytes as an artifact and
@@ -1623,7 +1625,7 @@ rows.
 ### 20.2 The decision — federate, do not copy
 
 **The rule.** Company retrieval asks each app through the app's own
-authorized search. It never reads a central copy of app data. Knowledge is
+authorized search. It never reads a central copy of app data (amended by D247, see `work_plan.md` §3). Knowledge is
 the one exception, because Knowledge is a store and not a copy: its pages
 and its connected documents exist only in `kb_chunks`.
 
@@ -1661,6 +1663,12 @@ their own (§20.7, KR-6). The retrieval seam does not change when one does.
                                                                     ├─ whatsapp   search_messages
                                                                     └─ knowledge  kb_index.query (KB-3)
 ```
+
+**Studio relation names (REL-R4a, `ai_studio_rows/REL-R4a.md`)** are a consumer too. The Studio action door names a relation to a CRM record through `REGISTRY["crm"].open_refs`, as the caller, after its own session closes. It adds no CRM read and no visibility rule. A record that the caller cannot open gives no hit, so the name stays `null`. It ships dark behind `STUDIO_CORE_NAMES_ORGS`.
+
+REL-R4c-1 (`ai_studio_rows/REL-R4c.md`) adds two consumers in the same door, behind the same flag. A relation to a bare `task` reads `REGISTRY["tasks"].open_refs`, and a relation to a bare `person` reads `REGISTRY["people"].open_refs`. The door calls the sources one after the other, never two at once. It changes no source, and no source of `REGISTRY` opens a project.
+
+REL-R4c-2 adds the project reader `sources.PROJECTS_OPEN` for the same door. It holds the reader out of `REGISTRY`, so the graph and the company search show no `project` end. Fence: `test_studio_core_names.py::test_no_registry_source_opens_a_project`.
 
 **A source** is one record in `gateway/retrieval/sources.py`:
 

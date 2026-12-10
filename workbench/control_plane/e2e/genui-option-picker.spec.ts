@@ -442,6 +442,10 @@ test.describe("Not now declines a card, and the run goes on", () => {
     await expect(done).toContainText("You can ask again later.");
     await expect(done.getByRole("button", { name: "Submit", exact: true })).toHaveCount(0);
     await expect(done.locator("[data-not-now], [data-not-now-close]")).toHaveCount(0);
+    // Task 5535: a settled card folds to its one line. Open, it is locked.
+    const head = done.locator("[aria-expanded]").first();
+    await expect(head).toHaveAttribute("aria-expanded", "false");
+    await head.click();
     await expect(done.getByRole("button", { name: /Send a link/ })).toBeDisabled();
 
     await expect.poll(async () => (await respondBodies(page)).length).toBe(1);

@@ -134,9 +134,14 @@ def test_a_crm_read_is_evidence_and_a_crm_write_is_a_write() -> None:
     # 3952 added the two reads and six writes of the Field studio and the lead
     # conversion map. P-3f (task 3956) added the three reads and four writes of
     # the business rules, the saved views and the digests. P-3g (task 3957)
-    # added the read of a module timeline and four writes of the records.
-    # 8 + 1 + 2 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 = 56.
-    assert len(hints) == 56
+    # added the read of a module timeline and four writes of the records. P-3h
+    # (task 3958) added three reads and two writes of the Zoho sync. P-3i
+    # (task 3959) added four reads and one write of the cutover and settings.
+    # CRM-M10 S10a (task 4943) added the five reads of the web forms, and
+    # S10b (task 5352) the seven writes. CRM-M10-UX-4 (task 5014) added the
+    # test submit of a form, a read.
+    # 8 + 1 + 2 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 = 79.
+    assert len(hints) == 79
     wrong = []
     for name, hint in sorted(hints.items()):
         want = "evidence" if "read_only=True" in hint else "write"

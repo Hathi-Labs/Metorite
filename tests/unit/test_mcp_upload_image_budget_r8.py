@@ -34,6 +34,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 
 from agent_edge import tools
@@ -43,7 +45,7 @@ from sqlalchemy.engine import make_url
 from tests.unit import test_mcp_edge_task_writes as tw
 from tests.unit import test_mcp_edge_writes as w
 from tests.unit import test_mcp_upload_image_tenant_r8 as tenant
-from tests.unit._tenant_ladder import apply_ladder
+from tests.unit._tenant_ladder import apply_ladder, create_scratch_db, owner_parity
 from tests.unit.test_mcp_upload_image_limits import png_of
 
 _DB_GATE = w._DB_GATE
@@ -66,7 +68,7 @@ def world():
     dedicated = f"{admin_url.database}_mcpciv14bbud"
     w._drop_database(admin_url, dedicated)
     with create_engine(admin_url, isolation_level="AUTOCOMMIT").connect() as c:
-        c.execute(text(f'CREATE DATABASE "{dedicated}"'))
+        create_scratch_db(c, dedicated)
     ded_admin_url = admin_url.set(database=dedicated)
     eng = create_engine(ded_admin_url, future=True)
     with eng.begin() as conn:
@@ -76,12 +78,14 @@ def world():
         with eng.begin() as conn, open(os.path.join(w._GENERATED, phase),
                                        encoding="utf-8") as fh:
             w._exec_sql_file(conn, fh.read())
+    with eng.begin() as conn:
+        owner_parity(conn)  # the login seeds below with no tenant bound
     with create_engine(ded_admin_url, isolation_level="AUTOCOMMIT").connect() as c:
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "

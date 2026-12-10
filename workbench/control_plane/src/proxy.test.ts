@@ -10,6 +10,7 @@
  * exact path and nothing beside it. `authFailsClosed.test.ts` owns the auth
  * posture, and this file uses the same stand-in request.
  */
+import { MACHINE_HEALTH_PATHS } from "@/lib/machineHealthNames";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const posture = vi.hoisted(() => ({
@@ -27,6 +28,7 @@ vi.mock("@/auth", () => ({
   isDevBypass: false,
 }));
 
+import { BOX_SCRIPT_PATH } from "@/app/integrations/lib/box";
 import { proxy } from "@/proxy";
 
 function request(pathname: string, cookies: Record<string, string> = {}) {
@@ -122,11 +124,13 @@ describe("proxy — the admin-consent return (EM-T3c)", () => {
       "/favicon-reply.png",
       "/favicon-needs.svg",
       "/favicon-reply.svg",
+      "/onboarding/aroh.webp",
+      "/onboarding/metorite.webp",
     ]) {
       const res = await proxy(request(path));
       expect(passed(res), path).toBe(true);
     }
-    for (const path of ["/icon.svg/x", "/icon-1024.png", "/public/icon-192.png"]) {
+    for (const path of ["/icon.svg/x", "/icon-1024.png", "/public/icon-192.png", "/onboarding/", "/onboarding/x.webp"]) {
       expect(passed(await proxy(request(path))), path).toBe(false);
     }
   });
@@ -205,5 +209,67 @@ describe("proxy — a signed-out link keeps its query (MT-1k, org-aware links)",
     const res = await proxy(request("/projects"));
     const location = new URL(res.headers.get("location") ?? "");
     expect(location.searchParams.get("callbackUrl")).toBe("/projects");
+  });
+});
+
+describe("proxy — the connect script of a fresh box (BOX-ON-0, task 4779)", () => {
+  it("passes a signed-out GET to /connect-box.sh, with no session read", async () => {
+    const res = await proxy(request(BOX_SCRIPT_PATH));
+    expect(BOX_SCRIPT_PATH).toBe("/connect-box.sh");
+    expect(passed(res)).toBe(true);
+    expect(posture.authCalls).toBe(0);
+  });
+
+  // Mutation: a `startsWith("/connect")` in place of the exact path.
+  it.each([
+    "/connect-box",
+    "/connect-box/",
+    "/connect-box.sh/",
+    "/connect-box.sh/x",
+    "/connect-box.shx",
+    "/Connect-box.sh",
+    "//connect-box.sh",
+    "/connect-box.sh%2F..%2Fintegrations",
+    "/connect-box/box_connect.sh",
+    "/connect-box.sh/../integrations",
+    "/connect",
+    "/connect/authorize",
+    "/integrations",
+    "/api/agent-access/box-tokens",
+    "/api/connect-box.sh",
+  ])("still stops a signed-out %s", async (path) => {
+    const res = await proxy(request(path));
+    expect(passed(res)).toBe(false);
+    expect([307, 401]).toContain(res.status);
+  });
+});
+
+
+describe("proxy — the machine health files (MCAP-5a, task 5122)", () => {
+  it.each(MACHINE_HEALTH_PATHS)("passes a signed-out GET to %s, with no session read", async (path) => {
+    const res = await proxy(request(path));
+    expect(passed(res)).toBe(true);
+    expect(posture.authCalls).toBe(0);
+  });
+
+  it("opens five paths and no more", () => {
+    expect(MACHINE_HEALTH_PATHS).toHaveLength(5);
+  });
+
+  // Mutation: a `startsWith("/machine-health")` in place of the exact paths.
+  it.each([
+    "/machine-health",
+    "/machine-health/",
+    "/machine-health/other.py",
+    "/machine-health/machine_health_report.py/",
+    "/machine-health/machine_health_report.pyx",
+    "/machine-health/../integrations",
+    "/machine-health/%2e%2e/integrations",
+    "/machine-health/machine_health_report.py/x",
+    "/Machine-Health/machine_health_report.py",
+  ])("still stops a signed-out %s", async (path) => {
+    const res = await proxy(request(path));
+    expect(passed(res)).toBe(false);
+    expect([307, 401]).toContain(res.status);
   });
 });

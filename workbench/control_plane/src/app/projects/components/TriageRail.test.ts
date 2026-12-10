@@ -214,3 +214,30 @@ describe("the note after an attach", () => {
     expect(out).toContain('role="status"');
   });
 });
+
+describe("the item row on a phone (TRG-1)", () => {
+  const src = readFileSync(fileURLToPath(new URL("./TriageRail.tsx", import.meta.url)), "utf8");
+  const row = src.slice(src.indexOf("<li key={item.id}"), src.indexOf("togglePicker(item.id, \"accept\")"));
+  // The first class list is the one of the <li>, and the rest are inside it.
+  const classes = [...row.matchAll(/className="([^"]*)"/g)].slice(1).map((m) => m[1].split(" "));
+
+  it("wraps, so the acts drop below the title on a narrow width", () => {
+    expect(classes[0]).toContain("flex-wrap");
+  });
+
+  it("gives the title a width of its own, so it cannot collapse to zero", () => {
+    const title = classes[1];
+    expect(title).toEqual(expect.arrayContaining(["min-w-0", "grow", "basis-40"]));
+    expect(title).not.toContain("flex-1"); // flex-1 sets a basis of zero
+  });
+
+  it("never lets the project name of a duplicate hit take the hit title", () => {
+    expect(src).toContain('<span className="min-w-0 truncate">{hit.title}</span>');
+    expect(src).toContain("ml-auto max-w-1/2 shrink-0 truncate");
+  });
+
+  it("lets the four acts wrap inside the row", () => {
+    const group = classes[classes.length - 1];
+    expect(group).toEqual(expect.arrayContaining(["flex-wrap", "max-w-full"]));
+  });
+});

@@ -11,6 +11,7 @@
  * Fence: `myDay.test.ts`.
  */
 import { NAV_SECTIONS } from "@/lib/nav";
+import { runAsConsentOn } from "@/lib/studio/installConsent";
 import { dueLabel, relativeTime } from "@/lib/taskCard";
 
 import { orderCards } from "./presets";
@@ -126,9 +127,13 @@ export function emptyNeedsLine(partial: boolean): string {
 /** The small plain label over each group, by kind. */
 export const KIND_LABELS: Readonly<Record<NeedsKind, string>> = {
   overdue: "Overdue",
+  timer_soon: "Timer ends soon",
   approval: "Waiting for your approval",
+  connection_ask: "Asked to connect",
+  connection_broken: "Connection broken",
   due_today: "Due today",
   notification: "From your projects",
+  form_record: "New from a form",
   needs_reply: "Waiting for your reply",
   reminder_due: "Reminder due",
   reminder_check: "Reminder still open",
@@ -154,9 +159,21 @@ export function seesApprovals(features: readonly string[], isAdmin: boolean): bo
   return isAdmin && features.includes("approvals");
 }
 
-/** The feed's rows, minus any approval row this member may not see. */
-export function keepApprovals(items: readonly NeedsItem[], allowed: boolean): NeedsItem[] {
-  return allowed ? [...items] : items.filter((i) => i.kind !== "approval");
+/**
+ * The id prefix of a Studio run-as row (STU-B6c-3b, `RUN_AS_ROW` in `routes/shell/needs.py`).
+ * Another person named the member to run an app as them, and the row asks for the consent.
+ */
+export const RUN_AS_ROW = "studio-run-as:";
+
+/** The flag of the consent screen. Off, the run-as rows stay out of the list. */
+const RUN_AS_ON = runAsConsentOn(process.env.NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT);
+
+/**
+ * The feed's rows, minus any approval row this member may not see. A run-as row is the member's
+ * own consent, so it stays for each member while the consent flag is on, and leaves while it is off.
+ */
+export function keepApprovals(items: readonly NeedsItem[], allowed: boolean, runAs = RUN_AS_ON): NeedsItem[] {
+  return items.filter((i) => (i.id.startsWith(RUN_AS_ROW) ? runAs : allowed || i.kind !== "approval"));
 }
 
 export interface NeedsGroup {
@@ -251,6 +268,11 @@ export const APP_NAMES: Readonly<Record<NeedsApp, string>> = {
   projects: "Projects",
   email: "Email",
   calendar: "Calendar",
+  integrations: "Integrations",
+  // STU-E9c-1: a Studio record whose timer ends soon.
+  studio: "Studio",
+  // CRM-FORMS S8: a record that holds an open form task.
+  crm: "CRM",
 };
 
 const APP_HREFS: Readonly<Record<NeedsApp, string>> = {
@@ -259,6 +281,9 @@ const APP_HREFS: Readonly<Record<NeedsApp, string>> = {
   projects: "/projects",
   email: "/email",
   calendar: "/calendar",
+  integrations: "/integrations",
+  studio: "/studio",
+  crm: "/crm",
 };
 
 /** A row's icon: its app's own icon from the manifest, never a second list. */
@@ -285,6 +310,8 @@ const MISSING: Readonly<Record<FailedSource, string>> = {
   reminders: "reminders",
   calendar: "time blocks",
   providers: "AI vendor alerts",
+  integrations: "connection asks",
+  crm_forms: "form records",
 };
 
 /** True when the key is a source this card knows how to word. */

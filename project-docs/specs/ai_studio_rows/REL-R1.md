@@ -30,7 +30,7 @@ A cancel and a `ProgrammingError` are not swallowed.
 
 **The client.** `realDoor.ts` carries `names` through `withMeta` (`RowsMeta.names`) for a get and for a list. It draws nothing.
 
-**Not built.** The render is REL-R2 (task 3383). The picker is REL-R3 (task 3384). A core target is REL-R4 (task 3385), and it waits for an owner answer. The shape of the chat tool does not change.
+**Not built.** The render is REL-R2 (task 3383). The picker is REL-R3 (task 3384). A core target is REL-R4. Its CRM names are REL-R4a (task 3385), built dark behind `STUDIO_CORE_NAMES_ORGS`. The shape of the chat tool does not change.
 
 **Known gaps.** The chat tool `studio_record_list` still returns relation ids as ids. A later row changes it. A read with no viewer (`run_as_read`) runs no names read, because its result carries no names.
 

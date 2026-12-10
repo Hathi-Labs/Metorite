@@ -742,8 +742,8 @@ def test_c7_no_default_when_the_project_cannot_take_a_task(
 
 def test_c7_the_triage_job_passes_the_default_to_the_verdict(world, monkeypatch) -> None:
     """The caller of the read (SF-3b). Everything around the read is a stub, and
-    the read itself runs on the real database. A GitHub item has no payer yet
-    (task 4585), so the stub gives one."""
+    the read itself runs on the real database. The stub item takes the member
+    payer path. The GitHub payer path is in ``test_triage_github_r8.py``."""
     from gateway.align import triage
     from gateway.routes.projects import flags
 
@@ -755,6 +755,7 @@ def test_c7_the_triage_job_passes_the_default_to_the_verdict(world, monkeypatch)
     class Item:
         words, task_id, digest, created_by = "text", one, "d", ADMIN_A
         source, source_ref = "github", "acme/widgets#1"
+        github = False
 
     async def read_item(db: Any, org: str, task_id: str) -> Any:
         return Item()

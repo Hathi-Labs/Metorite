@@ -440,7 +440,10 @@ async def test_f_a_delete_during_a_move_stays_deleted(ns, monkeypatch) -> None:
         with ns.admin_engine.connect() as c:
             return c.execute(text(
                 "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
-                "AND query LIKE 'DELETE FROM mcp_servers%'")).scalar_one()
+                "AND query LIKE 'DELETE FROM mcp_servers%' "
+                # CIV-4e-2: this database only. Another xdist worker's database
+                # is on the same server. Fence: test_lock_probes_name_their_database.py.
+                "AND datname = current_database()")).scalar_one()
 
     reader = asyncio.create_task(mcp.servers_for_org(ns.org_a))
     await asyncio.wait_for(reached.wait(), 10)

@@ -1,0 +1,56 @@
+// ── The list of forms, as rows (CRM-FORMS-UI, task 4934) ───────────────────
+
+import { accentForHue, type StatusAccent } from "@/lib/statusAccent";
+import type { FormStatus, FormSummary, FormTargetDef } from "./types";
+
+export const STATUS_WORDS: Record<FormStatus, string> = { draft: "Draft", live: "Live", paused: "Paused", closed: "Closed" };
+
+const STATUS_HUES = { draft: "gray", live: "green", paused: "amber", closed: "red" } as const;
+
+/** Draft is quiet, live is good, paused waits and closed is final. Colours come from the one vocabulary. */
+export function statusAccentOf(status: FormStatus): StatusAccent {
+  return accentForHue(STATUS_HUES[status]);
+}
+
+const TARGET_WORDS: Record<string, string> = { lead: "Leads", deal: "Deals" };
+
+/** "Leads", "Deals", or the label of another registered target. */
+export function targetText(form: Pick<FormSummary, "target">, targets: readonly FormTargetDef[] = []): string {
+  return TARGET_WORDS[form.target] ?? targets.find((t) => t.target_id === form.target)?.label ?? form.target;
+}
+
+export type RowAction = "edit" | "embed" | "publish" | "pause" | "close" | "delete";
+
+/**
+ * The menu of one row: what a form in this state can do. A form never goes back
+ * to draft, a closed form cannot open again, and only a draft or a closed form
+ * can be deleted.
+ */
+export function rowActions(status: FormStatus): { id: RowAction; label: string }[] {
+  const edit = { id: "edit", label: "Edit" } as const;
+  const embed = { id: "embed", label: "Share" } as const;
+  const close = { id: "close", label: "Close" } as const;
+  const del = { id: "delete", label: "Delete" } as const;
+  if (status === "draft") return [edit, { id: "publish", label: "Publish" }, del];
+  if (status === "live") return [edit, embed, { id: "pause", label: "Pause" }, close];
+  if (status === "paused") return [edit, embed, { id: "publish", label: "Resume" }, close];
+  return [edit, del];
+}
+
+export function submissionsText(n: number): string {
+  return new Intl.NumberFormat("en-US").format(n);
+}
+
+export function updatedText(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+/**
+ * Does a click inside a row open the form? Not when it lands on a link, a button, a menu or a field:
+ * those do their own work. The row menu is portalled, and its clicks still bubble to the row in React.
+ */
+export function rowOpensOnClick(target: { closest: (selector: string) => unknown } | null): boolean {
+  return !target || !target.closest("a, button, input, select, textarea, [role='menu'], [role='menuitem']");
+}

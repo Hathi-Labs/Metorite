@@ -37,16 +37,21 @@ so no request can be made to read or write somebody else's practice.
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user
+from acb_common import get_logger
 from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException
+from gateway.calendar_sync.flags import invites_allowed, mail_rsvp_allowed, rsvp_allowed
 from gateway.routes.projects import today_rule
 from gateway.routes.projects.cascade import complete_subtree, emit_all
 from gateway.routes.projects.core import (
+    ACTOR_VIA,
     CLOSING_CATEGORIES,
     ListResponse,
     Page,
@@ -79,12 +84,15 @@ from gateway.routes.projects.core import (
     resolve_visibility,
     router,
     row_to_dict,
+    run_reach,
+    run_visibility,
     status_order_sql,
     status_owner_id,
     task_visibility_clause,
     touch_task,
     transient_as_409,
     update_row,
+    vis_reach,
 )
 from gateway.routes.projects.due_day import (
     date_only,
@@ -112,10 +120,13 @@ from gateway.routes.projects.tasks import (
     move_task_in,
 )
 from gateway.routes.projects.text_links import Saved, link_from_text
+from gateway.routes.tasks.email_origin import public_origin, reveal_owned_origins
 from gateway.routes.tasks.entries import events_enabled, read_my_entries
 from gateway.routes.tasks.priority import important_from_importance
 from pydantic import BaseModel
 from sqlalchemy import text
+
+_log = get_logger("gateway.projects.personal")
 
 #: Migration 48's vocabulary, unchanged — WS-27h had to move every old task row
 #: onto these and a renamed disposition would make that a translation.
@@ -630,8 +641,14 @@ async def ensure_personal_child(db: Any, email: str, name: str) -> Any:
 
 @router.get("/my/project")
 async def get_my_project(user: UserContext = Depends(get_current_user)) -> dict:
-    """My personal project, or 404 if I have never captured anything."""
+    """My personal project, or 404 if I have never captured anything.
+
+    H-444 gap 4: a dispatched run reads no personal project of its member,
+    so a run gets the 404.
+    """
     email = actor(user).lower()
+    if getattr(user, "run_agent", None):
+        raise HTTPException(status_code=404, detail="No personal project yet")
     async with _tenant_session() as db:
         row = await _load_personal_project(db, email)
         if row is None:
@@ -1452,6 +1469,7 @@ _CLOSED_LITERAL = ", ".join(f"'{c}'" for c in sorted(CLOSING_CATEGORIES))
 
 async def attach_my_parents(
     db: Any, binds: dict[str, Any], items: list[dict[str, Any]],
+    vis: Visibility | None = None,
 ) -> list[dict[str, Any]]:
     """D-PM-38 — "↳ Parent" on each My Tasks row, under the member's grants.
 
@@ -1461,12 +1479,15 @@ async def attach_my_parents(
     parent the member cannot see comes back as ``{hidden: True}``, with no
     title.
     """
-    vis = Visibility(
-        unrestricted=False,
-        email=str(binds.get("vis_email") or ""),
-        groups=tuple(binds.get("vis_groups") or ()),
-        organization_id=binds.get("vis_org"),
-    )
+    # H-444 gap 4: *vis* is `core.run_visibility` of a dispatched run. A
+    # parent out of the run's reach then comes back hidden, with no title.
+    if vis is None:
+        vis = Visibility(
+            unrestricted=False,
+            email=str(binds.get("vis_email") or ""),
+            groups=tuple(binds.get("vis_groups") or ()),
+            organization_id=binds.get("vis_org"),
+        )
     return await attach_parent_context(db, vis, items)
 
 
@@ -1632,7 +1653,12 @@ def _project_task(row: Any) -> tuple[dict[str, Any], str]:
     # capture names its sender. `TaskModel` has no such field, so the column
     # rode in `t.*` and fell on the floor. One projection here serves the
     # inbox, the calendar and the single read alike (S8a).
-    task["origin"] = from_jsonb(getattr(row, "origin", None))
+    # ⚠️ Task 5134 (D-EM-4): an email origin leaves here as {"kind": "email"}
+    # only, so a member who does not own the mailbox reads no mail detail.
+    # A route that shows the owner the full origin calls
+    # `reveal_owned_origins` on its page. Fences:
+    # tests/unit/test_my_task_email_origin_r8.py, test_my_task_email_origin.py.
+    task["origin"] = public_origin(getattr(row, "origin", None))
     _apply_overlay(task, row)
     if effective != "WAITING":
         # A task I no longer wait on names nobody, even when the overlay
@@ -1874,7 +1900,7 @@ async def my_inbox(
     if untriaged:
         clauses.append(UNTRIAGED_CLAUSE)
 
-    sql = _MY_TASKS_SQL + ("".join(f" AND {c}" for c in clauses)) + _INBOX_ORDER
+    sql = _MY_TASKS_SQL + ("".join(f" AND {c}" for c in clauses))
     items: list[dict[str, Any]] = []
     async with _tenant_session() as db:
         if needs_today:
@@ -1885,7 +1911,12 @@ async def my_inbox(
         params = await my_tasks_binds(
             db, email, archived=include_archived, **extra,
         )
-        rows = (await db.execute(text(sql), params)).fetchall()
+        # H-444 gap 4: a dispatched run sees only the rows of its own reach.
+        run_vis = await run_visibility(db, user)
+        reach, reach_binds = vis_reach(run_vis)
+        rows = (await db.execute(
+            text(sql + reach + _INBOX_ORDER), {**params, **reach_binds},
+        )).fetchall()
         for row in rows:
             task, effective = _project_task(row)
             if not include_done and effective in ("DONE", "TRASH"):
@@ -1897,9 +1928,10 @@ async def my_inbox(
         # so this is one extra query for the page rather than N for the rows —
         # and paying it for rows the filters just dropped is waste.
         await attach_assignees(db, items)
-        await attach_my_parents(db, params, items)
+        await attach_my_parents(db, params, items, vis=run_vis)
         if untriaged:
             await _attach_assigned_by(db, email, items)
+        await reveal_owned_origins(db, email, items)  # task 5134
 
     total = len(items)
     window = items[page.offset : page.offset + page.limit]
@@ -2057,7 +2089,7 @@ _COMPLETED_SINCE_SQL = (
     + MY_TASKS_FROM
     + " AND t.completed_at IS NOT NULL"
     " AND t.completed_at >= CAST(:since AS timestamptz)"
-    " ORDER BY t.completed_at DESC, t.id LIMIT :limit"
+    " ORDER BY t.completed_at DESC NULLS LAST, t.id LIMIT :limit"
 )
 
 
@@ -2255,7 +2287,7 @@ _UNBLOCKED_BY = (
     f" 'closed_by', CASE WHEN ({_BLOCKER_VISIBLE}) THEN {_closed_by_sql('b')} END,"
     " 'closed_at', b.completed_at)"
     + _BLOCKERS_FROM + _CLOSED_SINCE
-    + " ORDER BY b.completed_at DESC, b.id LIMIT 1) AS unblocked_by"
+    + " ORDER BY b.completed_at DESC NULLS LAST, b.id LIMIT 1) AS unblocked_by"
 )
 
 #: An open task of my lens that a blocker closed since ``:since``, and that
@@ -2408,22 +2440,34 @@ async def my_led_projects(
     """
     email = actor(user).lower()
     async with _tenant_session() as db:
-        rows = await led_projects_for(db, email)
+        # H-444 gap 4: a dispatched run sees only the projects and the rows
+        # of its own reach.
+        rows = await led_projects_for(db, email, vis=await run_visibility(db, user))
     return {"rows": rows, "total": len(rows)}
 
 
 async def led_projects_for(
-    db: Any, email: str, org: Any | None = None,
+    db: Any, email: str, org: Any | None = None, *,
+    vis: Visibility | None = None,
 ) -> list[dict[str, Any]]:
     """The route's body, on a session — so the live check (R8) can ask the
     question from another tenant's side by overriding ``org``, the way
-    ``live_ws39_s6a.py`` overrides ``vis_org``."""
+    ``live_ws39_s6a.py`` overrides ``vis_org``.
+
+    *vis* is ``core.run_visibility`` of the caller (H-444 gap 4). For a
+    dispatched run, each project and each task row must be in the run's
+    reach. ``None`` changes nothing."""
     who = (email or "").strip().lower()
     org = org if org is not None else await resolve_organization_id(db, who)
     # A member the directory does not know has no tenant. Bound through as
     # NULL, the way `my_tasks_binds` binds it: `= CAST(NULL AS uuid)` matches
     # nothing and the answer is an empty list, not a 500 on `CAST('None')`.
     org_bind = str(org) if org is not None else None
+    reach_project, reach_task, reach_binds = "", "", {}
+    if vis is not None:
+        reach_project = f"   AND {vis.project_clause('id')} "
+        reach_task = f" AND {task_visibility_clause(vis)}"
+        reach_binds = {**vis.params, "vis_org": org_bind}
     rows = (await db.execute(
         text(
             "SELECT * FROM pm_projects "
@@ -2431,9 +2475,10 @@ async def led_projects_for(
             "   AND lower(lead) = :who "
             "   AND personal_owner IS NULL "
             "   AND archived_at IS NULL "
+            + reach_project +
             " ORDER BY lower(name)"
         ),
-        {"vis_org": org_bind, "who": who},
+        {**reach_binds, "vis_org": org_bind, "who": who},
     )).fetchall()
     if not rows:
         return []
@@ -2447,10 +2492,12 @@ async def led_projects_for(
     # My own open work on those projects, in the inbox's shape. One query
     # over the one fragment, narrowed to the led ids so Postgres does the
     # narrowing rather than the loop below.
-    sql = _MY_TASKS_SQL + " AND t.project_id = ANY(CAST(:led_ids AS uuid[]))"
+    sql = (_MY_TASKS_SQL + " AND t.project_id = ANY(CAST(:led_ids AS uuid[]))"
+           + reach_task)
     mine: list[dict[str, Any]] = []
     params = {
         **await my_tasks_binds(db, who, archived=False, led_ids=list(led)),
+        **reach_binds,
         "vis_org": org_bind,
     }
     for task_row in (await db.execute(text(sql), params)).fetchall():
@@ -2459,7 +2506,8 @@ async def led_projects_for(
             continue
         mine.append(task)
     await attach_assignees(db, mine)
-    await attach_my_parents(db, params, mine)
+    await attach_my_parents(db, params, mine, vis=vis)
+    await reveal_owned_origins(db, who, mine)  # task 5134
     for task in mine:
         led[str(task["project_id"])]["my_tasks"].append(task)
     return list(led.values())
@@ -2569,7 +2617,10 @@ async def my_task(
     """
     email = actor(user).lower()
     async with _tenant_session() as db:
-        return await _read_my_task(db, email, task_id)
+        # H-444 gap 4: a dispatched run reads only a task of its own reach.
+        return await _read_my_task(
+            db, email, task_id, run_vis=await run_visibility(db, user),
+        )
 
 
 #: The lanes of one status set, in board order. A constant, so the live test
@@ -2611,7 +2662,9 @@ async def my_task_lanes(
     """
     email = actor(user).lower()
     async with _tenant_session() as db:
-        task = await _read_my_task(db, email, task_id)
+        task = await _read_my_task(
+            db, email, task_id, run_vis=await run_visibility(db, user),
+        )
         owner = await status_owner_id(db, str(task["project_id"]))
         rows = (await db.execute(
             text(MY_TASK_LANES_SQL), {"root": owner},
@@ -2627,21 +2680,29 @@ async def my_task_lanes(
     return {"rows": lanes, "total": len(lanes)}
 
 
-async def _read_my_task(db: Any, email: str, task_id: str) -> dict[str, Any]:
+async def _read_my_task(
+    db: Any, email: str, task_id: str, run_vis: Visibility | None = None,
+) -> dict[str, Any]:
     """One task in ``/my/inbox``'s shape, or 404 — the read every personal
     write answers with (WS-39 S6a: batch and organize read back through here,
-    for the reason ``my_task``'s docstring gives)."""
-    sql = _MY_TASKS_SQL + " AND t.id = CAST(:tid AS uuid)"
+    for the reason ``my_task``'s docstring gives).
+
+    *run_vis* is ``core.run_visibility`` of the caller (H-444 gap 4). For a
+    dispatched run it holds the task, and its parent's title, to the run's
+    reach. For anyone else it is ``None``."""
+    reach = vis_reach(run_vis)
+    sql = _MY_TASKS_SQL + " AND t.id = CAST(:tid AS uuid)" + reach[0]
     # Reachable when archived: the client reads a task back after archiving
     # it, and a 404 there would look like the task was destroyed rather than
     # filed.
     binds = await my_tasks_binds(db, email, archived=True, tid=task_id)
-    row = (await db.execute(text(sql), binds)).fetchone()
+    row = (await db.execute(text(sql), {**binds, **reach[1]})).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="No such task")
     task, _ = _project_task(row)
     await attach_assignees(db, [task])
-    await attach_my_parents(db, binds, [task])
+    await attach_my_parents(db, binds, [task], vis=run_vis)
+    await reveal_owned_origins(db, email, [task])  # task 5134
     return task
 
 
@@ -2774,18 +2835,31 @@ async def my_calendar(
         # calendar that could answer it would draw archived tasks over live
         # ones in the same hour.
         params = await my_tasks_binds(db, email, archived=False, **window)
-        rows = (await db.execute(text(sql), params)).fetchall()
+        # H-444 gap 4: a dispatched run sees only the rows of its own reach.
+        run_vis = await run_visibility(db, user)
+        reach, reach_binds = vis_reach(run_vis)
+        rows = (await db.execute(
+            text(sql + reach), {**params, **reach_binds},
+        )).fetchall()
         for row in rows:
             task, effective = _project_task(row)
             if not include_done and effective in ("DONE", "TRASH"):
                 continue
             items.append(task)
         await attach_assignees(db, items)
-        await attach_my_parents(db, params, items)
+        await attach_my_parents(db, params, items, vis=run_vis)
+        await reveal_owned_origins(db, email, items)  # task 5134
         # CE-4: the entries, in the same session. The flag is read first, so
         # with it off nothing else here runs.
-        if with_entries and events_enabled() and _may_read_entries(user):
-            entries = await read_my_entries(db, email, window["start"], window["end"])
+        # H-444 gap 4: a dispatched run reads no calendar entry. The entries
+        # are the member's own, and no entry is in the reach of a task.
+        if (with_entries and events_enabled() and _may_read_entries(user)
+                and not getattr(user, "run_agent", None)):
+            org = str(user.organization_id or "") or None
+            entries = await read_my_entries(
+                db, email, window["start"], window["end"],
+                invites=invites_allowed(org), rsvp=rsvp_allowed(org, email),
+                mail_rsvp=mail_rsvp_allowed(org, email))
 
     items.sort(key=calendar_key)
     # Deliberately unpaged: a window is already the bound, and a paged calendar
@@ -2805,7 +2879,8 @@ async def my_contexts(user: UserContext = Depends(get_current_user)) -> dict:
     """
     email = actor(user).lower()
     async with _tenant_session() as db:
-        rows = await member_contexts(db, email)
+        # H-444 gap 4: a dispatched run counts only the rows of its reach.
+        rows = await member_contexts(db, email, reach=await run_reach(db, user))
         return {
             "rows": [
                 {"context": r.context, "total": int(r.total)} for r in rows
@@ -2814,12 +2889,17 @@ async def my_contexts(user: UserContext = Depends(get_current_user)) -> dict:
         }
 
 
-async def member_contexts(db: Any, email: str) -> list[Any]:
+async def member_contexts(
+    db: Any, email: str, reach: tuple[str, dict[str, Any]] = ("", {}),
+) -> list[Any]:
     """The contexts one member uses, from their overlay rows, with counts.
 
     Shared by `GET /projects/my/contexts` and the AI seam's pm arm
     (`routes/projects/item_lens.py`). One query, so the prompts and the
     picker agree about which contexts exist.
+
+    *reach* is ``core.run_reach`` of the caller (H-444 gap 4). It is empty
+    for anyone but a dispatched run.
     """
     return (await db.execute(
         text(
@@ -2828,13 +2908,56 @@ async def member_contexts(db: Any, email: str) -> list[Any]:
             "JOIN pm_tasks t ON t.id = p.task_id "
             "WHERE lower(p.member_email) = :who AND p.context IS NOT NULL "
             "  AND t.archived_at IS NULL "
-            "GROUP BY p.context ORDER BY count(*) DESC, p.context"
+            + (f"{reach[0]} " if reach[0] else "")
+            + "GROUP BY p.context ORDER BY count(*) DESC, p.context"
         ),
-        {"who": email},
+        {**reach[1], "who": email},
     )).fetchall()
 
 
 # ── Completion, from the personal side ──────────────────────────────────────
+
+#: MCP task 1095. ``meta.kind`` of the timeline line that the tick writes when
+#: it marks the linked email thread Done.
+EMAIL_THREAD_DONE_KIND = "email_thread_done"
+
+
+async def _record_thread_done(db: Any, task: Any, email: str) -> None:
+    """One ``system`` line on the task: the tick marked its email thread Done.
+
+    The body names the change and the client (``ACTOR_VIA``). ``meta`` holds
+    ``kind``, and ``record_activity`` adds ``via``. ⚠️ No mailbox id goes in:
+    ``GET /projects/tasks/{id}/timeline`` returns ``meta`` to every member who
+    sees the task, and only the mailbox owner may read the ids (D-EM-4). No
+    subject and no text of the mail goes in either.
+
+    The hop already told the provider Done, so a failed line must not roll the
+    tick back. The write runs in a savepoint, and an error is logged and
+    dropped. The one timeline writer is ``record_activity``."""
+    via = ACTOR_VIA.get("")
+    body = "Marked the linked email thread Done" + (f" (client {via})" if via else "")
+    try:
+        async with _savepoint(db):
+            await record_activity(
+                db, activity_type="system", created_by=email, task_id=str(task.id),
+                body=body, meta={"kind": EMAIL_THREAD_DONE_KIND})
+    except Exception:  # the line is a record, never a gate
+        _log.warning("projects.email_thread_line_failed", task_id=str(task.id),
+                     exc_info=True)
+
+
+@contextlib.asynccontextmanager
+async def _savepoint(db: Any) -> AsyncIterator[None]:
+    """A ``SAVEPOINT`` around one write, so its error leaves the transaction
+    usable. A test fake with no nested transaction passes through (the idiom
+    of ``agent_runs._savepoint``)."""
+    begin_nested = getattr(db, "begin_nested", None)
+    if begin_nested is None:
+        yield
+        return
+    async with begin_nested():
+        yield
+
 
 async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
     """Move a task into its done lane, and mark it DONE on MY overlay.
@@ -2849,15 +2972,20 @@ async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
     Three more effects ride on it, so no caller can forget one: the
     `pm.task.status_changed` event the workflow engine binds triggers to
     (`routes/workflows/catalog.py`), and, for a task captured from an email,
-    the thread is marked Done through `propagate_task_done_to_thread`, the
-    same hop `PATCH /tasks/items/{id}` makes on the retiring store. That hop
-    is best-effort: the close stands if the mailbox is unreachable.
+    the thread is marked Done through `propagate_task_done_to_thread`. This
+    function is the only caller of that hop. Three paths reach it: the tick
+    (`POST /projects/tasks/{id}/complete`), organize do-now
+    (`organize_my_task`, kind `do-now`), and `item_lens._PmLens.mark_done_by_thread`
+    when a thread is already Done. The hop is best-effort: the close stands
+    if the mailbox is unreachable. When the hop marks the thread Done, the
+    task timeline gets one `system` line (`_record_thread_done`, MCP task
+    1095). ⚠️ `PATCH /projects/tasks/{id}` does not call the hop, so a status
+    move leaves the thread alone (owner choice A, 2026-11-11). Fence:
+    `test_task_linked_email.py` `test_only_the_tick_modules_reach_the_done_hop`.
 
     `task` is any row carrying `id`, `project_id`, `status_id` and, when it
     has one, `origin`.
     """
-    import contextlib
-
     from gateway.routes.projects.core import apply_status_transition
 
     # The FIRST Done status by position (D79). There is no "chosen" Done
@@ -2879,10 +3007,14 @@ async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
     if getattr(task, "origin", None):
         # projects -> tasks is the allowed import direction. Function-local so
         # the leaf this package imports at load gains no edge.
-        from gateway.routes.tasks.email_link import propagate_task_done_to_thread
+        from gateway.routes.tasks import email_link
 
+        marked = None
         with contextlib.suppress(Exception):
-            await propagate_task_done_to_thread(db, task, closer_email=email)
+            marked = await email_link.propagate_task_done_to_thread(
+                db, task, closer_email=email)
+        if marked is not None:
+            await _record_thread_done(db, task, email)
     await emit("pm.task.status_changed", {
         "task_id": str(task.id), "from": moved["from"].name,
         "to": moved["to"].name, "to_category": moved["to"].category,
@@ -3549,6 +3681,9 @@ async def list_my_areas(
     is all done should read as empty.
     """
     email = actor(user).lower()
+    # H-444 gap 4: a dispatched run reads no personal project of its member.
+    if getattr(user, "run_agent", None):
+        return {"rows": [], "total": 0}
     async with _tenant_session() as db:
         root = await _load_personal_project(db, email)
         if root is None:

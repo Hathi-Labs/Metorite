@@ -215,3 +215,104 @@ def test_done5_unit_text() -> None:
     body = "\n".join(ln for ln in lines if not ln.startswith("#")).lower()
     for word in ("token", "secret", "password", "api_key", "bearer"):
         assert word not in body
+
+
+# ── LBB-1b: mode `on` ───────────────────────────────────────────────────────
+
+
+def _mode(tmp_path: Path, env_file: str | None, var: str | None = None) -> str:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LIVE_CHECK_")}
+    path = tmp_path / "live-check.env"
+    if env_file is not None:
+        path.write_text(env_file, encoding="utf-8")
+    env["LIVE_CHECK_ENV_FILE"] = str(path)
+    env["LIVE_CHECK_LANES"] = str(tmp_path / "lanes-of-mode")
+    if var is not None:
+        env["LIVE_CHECK_MODE"] = var
+    done = subprocess.run([sys.executable, str(SCRIPT), "--mode"], capture_output=True,
+                          text=True, env=env, check=True)
+    assert not (tmp_path / "lanes-of-mode").exists()  # a read only
+    return done.stdout.strip()
+
+
+@pytest.mark.parametrize(("env_file", "var", "want"), [
+    (None, None, "off"),
+    ("LIVE_CHECK_GATEWAY_URL=x\n", None, "off"),
+    ("LIVE_CHECK_MODE=dry\n", None, "dry"),
+    ('LIVE_CHECK_MODE=dry\nLIVE_CHECK_MODE="ON"\n', None, "on"),
+    ("# LIVE_CHECK_MODE=on\n", None, "off"),
+    ("LIVE_CHECK_MODE=yes\n", None, "off"),
+    ("LIVE_CHECK_MODE=on\n", "off", "off"),
+    ("LIVE_CHECK_MODE = on\n", None, "on"),
+    ('LIVE_CHECK_MODE=" on "\n', None, "on"),
+])
+def test_lbb1b_mode_reader(tmp_path: Path, env_file, var, want) -> None:
+    assert _mode(tmp_path, env_file, var) == want
+
+
+def test_lbb1b_live_prints_each_named_commit_and_writes_no_report(rig: Rig) -> None:
+    old = rig.commit("2026-11-01T01:00:00")
+    new = rig.commit("2026-11-01T02:00:00")
+    rig.git("update-ref", "refs/remotes/origin/main", new)
+    gone = "0" * 40
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LIVE_CHECK_")}
+    env.update(LIVE_CHECK_LANES=str(rig.lanes), LIVE_CHECK_SRC=str(rig.src),
+               LIVE_CHECK_ENV_FILE=str(rig.lanes / "none.env"),
+               LIVE_CHECK_VERSION_CMD=rig.version({"applied_sha": old}))
+
+    def live(*shas: str) -> list[str]:
+        done = subprocess.run([sys.executable, str(SCRIPT), "--live", *shas],
+                              capture_output=True, text=True, env=env, check=True)
+        return [line.split(" ")[1] for line in done.stdout.splitlines()]
+
+    assert live(old, new, gone, old[:10]) == ["LIVE", "NOT_LIVE", "UNKNOWN", "UNKNOWN"]
+    env["LIVE_CHECK_VERSION_CMD"] = rig.version({"applied_sha": None})
+    assert live(old, new) == ["UNKNOWN", "UNKNOWN"]  # no proof, so nothing closes
+    assert not (rig.lanes / "live-check.tsv").exists()
+
+    # A revert on main: the commit stays an ancestor, and it must not read LIVE.
+    rig.git("commit", "--allow-empty", "-q", "-m", f"Revert c1\n\nThis reverts commit {old}.")
+    rig.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    env["LIVE_CHECK_VERSION_CMD"] = rig.version({"applied_sha": new})
+    assert live(old, new) == ["REVERTED", "LIVE"]
+    rig.git("update-ref", "-d", "refs/remotes/origin/main")
+    assert live(new) == ["UNKNOWN"]  # git cannot say, so nothing closes
+
+
+def test_lbb1b_live_takes_the_gateway_url_from_the_env_file(rig: Rig) -> None:
+    sha = rig.commit("2026-11-01T01:00:00")
+    rig.git("update-ref", "refs/remotes/origin/main", sha)
+    (rig.lanes / "version").write_text(json.dumps({"applied_sha": sha}), encoding="utf-8")
+    env_file = rig.lanes / "live-check.env"
+    env_file.write_text(f"LIVE_CHECK_GATEWAY_URL={rig.lanes.as_uri()}\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LIVE_CHECK_")}
+    env.update(LIVE_CHECK_LANES=str(rig.lanes), LIVE_CHECK_SRC=str(rig.src),
+               LIVE_CHECK_ENV_FILE=str(env_file))
+    done = subprocess.run([sys.executable, str(SCRIPT), "--live", sha],
+                          capture_output=True, text=True, env=env, check=True)
+    assert done.stdout.split(" ")[:2] == [sha, "LIVE"]
+
+
+def test_lbb1b_on_writes_the_report_of_dry(rig: Rig) -> None:
+    base = rig.commit("2026-11-01T01:00:00")
+    merge = rig.commit("2026-11-01T02:00:00")
+    rig.bot_log(("7", merge))
+    behind = rig.version({"applied_sha": base})
+    _, rows = rig.run("2026-11-01T03:00:00", behind, mode="on")
+    assert [r[4] for r in rows] == ["WAITING"]
+
+
+def test_lbb1b_lane_merge_reads_the_mode_and_keeps_step_f_when_not_on() -> None:
+    text = " ".join((HOME_SERVER / "lanes" / "lane-merge.md").read_text(encoding="utf-8").split())
+    assert "live_check.py --mode" in text
+    assert "Unless it prints exactly `on`, do step f as written" in text
+    assert "When it prints `on`**, do not set Done at the merge" in text
+    assert "Close what is live** (mode `on`, or while `live-wait.tsv` holds lines)" in text
+    assert "keeps the line `This reverts commit" in text
+    assert "live_check.py --live <sha>" in text
+    assert "`REVERTED`: do not close. Ask on the task" in text
+    assert "exits 0 and prints one `LIVE` line for each SHA" in text
+    assert "newest run of `~/lanes/live-check.tsv`" in text
+    assert "Only on `NOT_LIVE`, move the task back" in text
+    assert "`NOT_LIVE` or `UNKNOWN` moves nothing" in text
+    assert "go on with these steps until the file is empty" in text

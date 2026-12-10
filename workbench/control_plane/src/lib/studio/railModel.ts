@@ -83,19 +83,16 @@ export interface RailReadContext {
   objectOf: (page: string) => string | null;
 }
 
-/** C8a: a grant reads every row when its `read` is the string "all". */
-const readsAll = (grant: Record<string, unknown>): boolean => grant.read === "all";
-
 /**
  * C8 (`ai_studio.md` §5.5 rule 5): can this viewer read the object? An object with no `access` is
- * open. An object with `access` is open only through a grant that reads `all`. A viewer who is not
- * the owner holds no role yet (`invoke.py _row_viewer`, C8b), so a `where` grant reads nothing.
+ * open. Each grant of `access` belongs to one role. A viewer who is not the owner holds no role yet
+ * (`invoke.py _row_viewer`, C8b), so no grant applies, and a grant that reads `all` does not either.
+ * The server says the same (`studio_access.scope_for` keeps only the grants of a held role).
  * ⚠️ This only decides what the rail shows. The door holds the rule, and C8b will make the door answer it.
  */
 export function objectReadable(access: readonly Record<string, unknown>[] | null | undefined, owner: boolean): boolean {
   if (owner) return true;
-  if (!Array.isArray(access) || access.length === 0) return true;
-  return access.some((g) => !!g && typeof g === "object" && readsAll(g));
+  return !Array.isArray(access) || access.length === 0;
 }
 
 /**

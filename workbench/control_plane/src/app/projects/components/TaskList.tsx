@@ -35,6 +35,7 @@
 import { ControlLink } from "@/components/ControlLink";
 import Button from "@/components/ui/Button";
 import { Checkbox } from "@/components/ui/Checkbox";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { EmptyState } from "@/components/EmptyState";
 import Icon from "@/components/Icon";
 import { StatusChip } from "@/components/StatusChip";
@@ -45,6 +46,8 @@ import {
   TaskMeta,
 } from "@/components/TaskMeta";
 import { AgentPill } from "./AgentPill";
+import { PausedLimitChip } from "./AgentSessionCard";
+import { pausedLimitOf } from "../lib/agentRuns";
 import { useMemo, useRef, useState } from "react";
 
 import { accentForGroup, accentForStatus } from "../lib/accent";
@@ -62,6 +65,7 @@ import { LONG_PRESS_MS, pressMoved } from "../lib/compactChrome";
 import { tagColours, taskDeepLink, taskRef, typeFacts, visibleChips } from "../lib/card";
 import { clampCursor, stepCursor } from "../lib/cursor";
 import { emptyStateCopy } from "../lib/emptyState";
+import { ISSUES_EMPTY, ISSUES_EMPTY_HINT } from "../lib/githubRepo";
 import {
   type Filters,
   type GroupBy,
@@ -114,6 +118,8 @@ interface Props {
   waitingOnMe?: boolean;
   /** WS-55 EA-13e — "Agent work" is on. An empty list then says so. */
   agentWork?: boolean;
+  /** SF-7a — the Issues filter is on. An empty list then says so. */
+  fromIssues?: boolean;
   /** WS-55 EA-13d (EA3-50) — the viewer, so "Needs you" reads to the right person. */
   me?: string;
   statuses: StatusRow[];
@@ -187,6 +193,7 @@ export function TaskList({
   onClearFilters,
   waitingOnMe = false,
   agentWork = false,
+  fromIssues = false,
   me,
   statuses,
   tags,
@@ -328,6 +335,12 @@ export function TaskList({
     return <EmptyState icon="Bot" message={AGENT_WORK_EMPTY} hint={AGENT_WORK_HINT} />;
   }
 
+  // SF-7a: the Issues filter emptied the list. With other filters on, the
+  // state below blames those and clears them.
+  if (total === 0 && fromIssues && !isFiltered(filters)) {
+    return <EmptyState icon="CircleDot" message={ISSUES_EMPTY} hint={ISSUES_EMPTY_HINT} />;
+  }
+
   if (total === 0) {
     // S4 — two states, never one. "No tasks here yet" told somebody who had
     // filtered the list that their project was empty; `isFiltered` is the same
@@ -431,6 +444,7 @@ export function TaskList({
                         key={task.id}
                         ref={attach(task.id)}
                         data-phone-row=""
+                        {...(DESIGN_REFRESH ? { "data-rf-row": selected?.has(task.id) ? "selected" : "" } : {})}
                         onClick={() => {
                           if (pressed.current.fired) {
                             pressed.current.fired = false;
@@ -703,6 +717,7 @@ export function TaskList({
                 <tr
                   key={task.id}
                   ref={attach(task.id)}
+                  {...(DESIGN_REFRESH ? { "data-rf-row": selected?.has(task.id) ? "selected" : "" } : {})}
                   onClick={() => onSelect(task)}
                   className={`cursor-pointer border-b border-border last:border-0 hover:bg-muted ${
                     selected?.has(task.id) ? "bg-accent/40" : ""
@@ -818,6 +833,8 @@ export function TaskList({
                         viewerEmail={me}
                         labels={personLabels}
                       />
+                      {/* FLEET-4: the run waits on a limit. No key draws nothing. */}
+                      <PausedLimitChip limit={pausedLimitOf(task.paused_limit)} onTask resetsAt={task.paused_resets_at} />
                       <TaskMeta
                         chips={visibleChips(task, shownFields, undefined, tagHues, typeHues)}
                       />

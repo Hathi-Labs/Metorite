@@ -30,7 +30,6 @@ from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from gateway.routes.notes.core import (
     OWNED_MEETING_PREDICATE,
-    _get_db,
     _iso,
     _log,
     _tenant_session,
@@ -164,18 +163,14 @@ async def end(meeting_id: str, *, bound: bool = False) -> None:
     """Mark a meeting no longer live (no-op if it wasn't). Never raises.
 
     ``bound=True`` is the poll-on-read of a member request, which already
-    checked the owner: it writes in the tenant of that request (task 3966)."""
+    checked the owner: it writes in the tenant of that request (task 3966).
+    The other callers are the transcription job and the bot poller. Each one
+    bound the tenant of the meeting at its entry (task 4778), so both open
+    ``_tenant_session()``, and the flag only names the caller. With nothing
+    bound the session raises, and this logs and writes nothing."""
     try:
-        if bound:
-            async with _tenant_session() as db:
-                await db.execute(text(_END_SQL), {"m": meeting_id})
-            return
-        # H4: also called from background paths (the transcription pipeline
-        # task and the meeting-bot poller) — no ambient tenant there; derive
-        # it from the live_session/meeting row.
-        async with await _get_db() as db:
+        async with _tenant_session() as db:
             await db.execute(text(_END_SQL), {"m": meeting_id})
-            await db.commit()
     except Exception as exc:
         _log.warning(
             "notes.live_session_end_failed",

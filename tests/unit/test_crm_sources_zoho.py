@@ -1052,9 +1052,13 @@ def test_the_credential_is_provider_neutral() -> None:
     # ``client_secret`` (WS-54 IN-8a) is the sealed secret of a DCR client.
     # It names no provider either, and it is empty for Zoho. ``issued_at``
     # (WS-54 IN-8b) is when the token was issued: no provider word, and None
-    # for Zoho.
+    # for Zoho. ``server_url`` (INT-SEC-1 release 1) is the sealed URL of an
+    # MCP server: no provider word, and empty for Zoho. ``resource_url``
+    # (INT-SEC-1 release 2) is the sealed OAuth resource of an MCP server: no
+    # provider word, and empty for Zoho.
     assert names == {"access_token", "refresh_token", "expires_at", "scopes",
-                     "provider_meta", "client_secret", "issued_at"}
+                     "provider_meta", "client_secret", "issued_at", "server_url",
+                     "resource_url"}
     params = inspect.signature(CrmSource.finish_consent).parameters
     assert set(params) == {"self", "params", "scopes"}
 
@@ -1084,11 +1088,15 @@ def test_the_protocol_exposes_the_current_credential() -> None:
     assert isinstance(inspect.getattr_static(CrmSource, "credential"), property)
 
 
-def test_the_registry_has_one_line_for_zoho() -> None:
-    assert dict(SOURCES) == {"zoho": ZohoSource}
+def test_the_registry_has_one_line_for_each_provider() -> None:
+    """Zoho, and since MIR-1a the Salesforce mirror adapter."""
+    from gateway.crm_sources.salesforce import SalesforceSource
+
+    assert dict(SOURCES) == {"zoho": ZohoSource, "salesforce": SalesforceSource}
     assert source_class("zoho") is ZohoSource
+    assert source_class("salesforce") is SalesforceSource
     with pytest.raises(KeyError):
-        source_class("salesforce")
+        source_class("hubspot")
 
 
 async def test_the_deep_link_needs_the_org_domain() -> None:

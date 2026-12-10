@@ -13,7 +13,7 @@
  * its words are those of the board lanes (`AGENT_LANES`), and its card edge is
  * `agentCardLook`. Every name is untrusted text: a view draws it as text.
  */
-import { AGENT_DONE_KEY, agentMarkFill, agentStateChip, agentStateVisual } from "@/lib/statusAccent";
+import { AGENT_DONE_KEY, AGENT_WORKING_BORDER, agentMarkFill, agentStateChip, agentStateVisual } from "@/lib/statusAccent";
 
 import { type AgentEdge, agentCardLook } from "./agentCardLook";
 import { type DownRow, type JobRow, type JobTally, JOB_LENS_STATE, jobFolded, jobWords, tallyRows } from "./agentDownstream";
@@ -34,7 +34,7 @@ import {
   sortSessions,
 } from "./agentMap";
 import { NOT_REPORTED } from "./agentPlace";
-import { AGENT_ENDED_WORDS, AGENT_LANES, type AgentWaitingOn, agentPillText, waitingText } from "./agentRuns";
+import { AGENT_ENDED_WORDS, AGENT_LANES, type AgentWaitingOn, type PausedLimit, agentPillText, steerNotRead, waitingText } from "./agentRuns";
 
 export type LensState = "you" | "failed" | "working" | "waiting" | "idle" | "done";
 
@@ -78,6 +78,18 @@ export function lensChip(state: LensState): string {
 
 export function lensEdge(state: LensState): AgentEdge | null {
   return agentCardLook(VOCABULARY[state]).edge;
+}
+
+/**
+ * AMR-5c (task 4162). The edge of a card of the Agents map. The map holds many
+ * cards, so a working card draws no travelling spectrum (the `live` edge). It
+ * reads `working`, which no style animates, and takes the still border of
+ * `AGENT_WORKING_BORDER`. Each other state keeps the edge of the board card.
+ * The phone and the board keep `lensEdge`.
+ */
+export function mapEdge(state: LensState): { edge: Exclude<AgentEdge, "live"> | "working" | null; border: string } {
+  const edge = lensEdge(state);
+  return edge === "live" ? { edge: "working", border: AGENT_WORKING_BORDER } : { edge, border: "" };
 }
 
 /**
@@ -285,6 +297,10 @@ export interface LensSession {
    * child rows of the read. The summary read sends no row, so both read 0 there.
    */
   checks: { verifies: number; reviews: number };
+  /** LIMIT-1c: it waits on the Claude limit of its machine. Absent: it does not. */
+  pausedLimit?: PausedLimit;
+  /** SW-64b: its agent did not read a steer in 10 minutes. Absent: none waits. */
+  steerNotRead?: true;
 }
 
 /**
@@ -453,6 +469,8 @@ export interface LensViewer {
  * ⚠️ EA3-50: "Needs you" reads to the member of the session only. A session of
  * another member that waits for an answer is `waiting` on a person, and its
  * line names that member. With no viewer, no session needs "you".
+ * FLEET-3: a session whose `paused_limit` is `signed_out` needs "you" for its
+ * own member only. A person must sign in again.
  *
  * An orchestrator is a session with no dispatcher on the map that dispatched at
  * least one session. Its group holds each session of ITS OWN person below it in
@@ -471,8 +489,11 @@ export function buildLensModel(
     const runs = map.runs
       .filter((r) => r.session_id === s.id)
       .sort((a, b) => Number(a.quiet) - Number(b.quiet) || (a.age ?? 0) - (b.age ?? 0) || a.run_id.localeCompare(b.run_id));
+    // FLEET-3 (D7): a session that waits on a sign-in needs its own member, and
+    // only that member. Another viewer sees its usual state. The two limit kinds never do this.
+    const signIn = s.paused_limit === "signed_out" && me !== "" && s.person.trim().toLowerCase() === me;
     // SW-109: a quiet orchestrator with a live lane waits. It is never "lost".
-    const mapped: LensState = dispatch.waiting.has(s.id) ? "waiting" : STATE_OF_MAP[s.state];
+    const mapped: LensState = signIn ? "you" : dispatch.waiting.has(s.id) ? "waiting" : STATE_OF_MAP[s.state];
     const others = mapped === "you" && (!me || s.person.trim().toLowerCase() !== me);
     const state: LensState = others ? "waiting" : mapped;
     const asked = runs.find((r) => r.state === "awaiting" && questions.has(r.run_id));
@@ -511,6 +532,8 @@ export function buildLensModel(
       role: s.role ?? null,
       topology: s.topology ?? null,
       checks: checksOf(map.children.filter((c) => c.session_id === s.id)),
+      ...(s.paused_limit ? { pausedLimit: s.paused_limit } : {}),
+      ...(steerNotRead(s.steer_unread) ? { steerNotRead: true as const } : {}),
     };
   });
   const byId = new Map(sessions.map((s) => [s.id, s]));

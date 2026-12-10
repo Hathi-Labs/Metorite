@@ -28,8 +28,12 @@ from those files into this page.
   The owner's fleet does not claim them. You do not claim the owner's tasks.
 - GitHub `pr-check` is the gate. Then `scripts/premerge.sh` tests the merge
   with today's `main`. Then you merge (§6).
-- **You never touch production.** Production takes `main` at 05:30, 13:30 and
-  21:30 UTC. The owner verifies each release.
+- **You may deploy and act on production (D243.6, 2026-12-01).** The owner gave
+  you full permission, inside the dated window of `.claude/OWNER_GRANTS.md`.
+  Production takes `main` at 05:30, 13:30 and 21:30 UTC. Follow the three care
+  rules of CLAUDE.md §3a: a backup before a production migration, a report of
+  each production act with its evidence, and a stop before money, identity
+  or a real person.
 
 ---
 
@@ -90,7 +94,7 @@ is free.
 | A Metorite member with a grant on your projects | Done. The project "AI Chat Interface" lists you. Check with the MCP tool `list_members`. | The owner (a member write) |
 | Write access to the GitHub repo `Hathi-Labs/Metorite` | Done. You hold the admin role (read 2026-11-21). Admin can bypass branch protection. Never do it (§6 step 4). | The owner |
 | Claude accounts | Your own. **Never the account that the owner's PC or box uses.** Two fleets on one account share one usage limit. | You |
-| SSH to production, `.env` files, deploy | **None.** Do not ask for a key. | Nobody |
+| SSH to production, `.env` files, deploy | **Granted by D243.6 (2026-12-01).** Send the owner your own public key for the user `acb` on production, with your name as its comment. Never use a key of the owner's. | The owner |
 | SSH to the home box `metorite-home` | **None.** The box is the owner's. | Nobody |
 
 ---
@@ -161,6 +165,10 @@ the full loop:
 2. GitHub `pr-check` passed.
 3. In the PR's worktree, run `bash scripts/premerge.sh`. On exit 1, merge
    `origin/main` into the branch, push, and wait for `pr-check` again.
+   Then read its block "READ BEFORE gh pr merge" (task 5619), if it prints one.
+   A `NEW` line is a process fence that this merge turns red on main. Fix it
+   on the branch first. An `OLD` line fails on main already. An `UNPROVEN`
+   line means that you read the Lint job of the PR by hand.
 4. Run `gh pr merge <number> --squash`. Never pass `--admin` or `--auto`.
 5. Move the task to done, with the merge SHA in a comment.
 
@@ -191,12 +199,13 @@ page, screen or flow. D243 replaces the three owner waits of 2026-11-21
   shared-seam change, your answer counts as the owner's. The lane adds you
   as an assignee first, so the question reaches you. Before you answer, read
   the evidence on the task: the Opus review, the verify line and a green
-  `pr-check`. A flag flip and the Approve of a new screen stay the owner's.
+  `pr-check`. Since D243.6 you may also give the Approve of a new screen.
 
-**A flag flip is the owner's (D218).** A merge is not a flip. Post the
-captures on the task, and ask "Approve the flag flip" or "Change it". Your
-fleet never flips a flag on production, never deploys, and never acts on
-production (§8).
+**Flag flips and production (amended 2026-12-01 by D243.6).** A merge is not
+a flip. You may flip a flag on production, deploy and act on production
+inside the dated window of `.claude/OWNER_GRANTS.md`. Look at the captures
+before a flip. Name the flag, the box and the evidence on the task in the
+same step (CLAUDE.md §3a rule 2).
 
 ---
 
@@ -214,7 +223,7 @@ production (§8).
 | A text collision in a shared file | Merge `main` into your branch often. Keep each PR small. | `docs/merge_hotspots.md` |
 | A rewritten branch | Never rebase or force-push a pushed branch. Merge `main` into it. | `plan-guard.mjs` blocks a force-push |
 | Work on another person's branch | Push only to a branch that you made, or one that §2 gives you | Advisory |
-| A release that runs twice | Never install the release timer. Never dispatch `deploy.yml`. | Advisory |
+| A release that runs twice | Never install the release timer. Dispatch `deploy.yml` only for a hotfix or when production is down, as the owner's fleet does (D243.6). | Advisory |
 | One usage limit for two fleets | Use your own Claude accounts | Advisory |
 
 **See who works on what.** Open a task with `get_task`, or on the board.
@@ -238,21 +247,23 @@ CLAUDE.md speaks to the owner's agents. Read these parts this way:
 
 - **"The owner"** is Vijay. You ask him with `ask_on_task` on the task.
 - **§3a, the autonomy window.** `.claude/OWNER_GRANTS.md` opens gates for the
-  owner's agents. It does not open them for your fleet.
-  Refuse every act that §3a lists: SSH to a host, deploy scripts, `.env`
-  files and flag flips.
+  owner's agents and, since D243.6 (2026-12-01), for your fleet too. Inside a
+  dated line you may SSH to a host, run deploy scripts, read and write `.env`
+  files and flip flags. The four acts that no grant opens stay refused.
 - **"Merge your own PR"** means the path of §6 on this page.
 - **The home box, `ci_local.sh --home` and `hand_over.sh`** are the owner's.
   GitHub `pr-check` is your gate. `ci_local.sh` is optional (D218).
-- **Verify each release on production.** The owner's fleet does it. You may
-  read the release run with `gh run list --workflow deploy.yml`.
+- **Verify each release on production.** Both fleets may do it: the
+  migration ledger, the deployed SHA and the log line (CLAUDE.md §3 rule 8).
+  Read the release run with `gh run list --workflow deploy.yml`.
 
 ---
 
 ## 9. What you must refuse
 
-- **Production.** SSH to a host, deploy, `.env` files, a migration on
-  production, a flag flip.
+- **Production outside the window.** With no valid dated line in
+  `.claude/OWNER_GRANTS.md`: SSH to a host, deploy, `.env` files, a migration
+  on production, a flag flip. Inside the window these are yours (D243.6).
 - **Money, identity and real people.** No credit write, no member or role
   write, no mail or WhatsApp to a real person.
 - **A live eval.** A run that spends more than USD 0.50 needs the owner's yes.
@@ -276,8 +287,10 @@ You work for a contributor to Metorite, not for the owner.
 Read docs/contributor_playbook.md before your first tool call.
 
 - "The owner" in CLAUDE.md is Vijay. Ask him with ask_on_task on the task.
-- .claude/OWNER_GRANTS.md opens gates for the owner's agents only.
-  Refuse every production act: SSH to a host, deploy, .env files, flag flips.
+- .claude/OWNER_GRANTS.md opens gates for both fleets (D243.6, 2026-12-01).
+  Inside a dated line you may SSH to a host, deploy, use .env files and flip flags.
+  Back up before a production migration. Report each production act with
+  its evidence. Stop before money, identity or a real person.
 - Take tasks only from the work in section 2 of the playbook.
   Never claim a task that another live session holds.
 - Merge only by the steps in section 6 of the playbook.
@@ -299,9 +312,9 @@ default of this page became the rule.
 | 1 | The unit of ownership | Decided 2026-11-19: the project "MCP & External Agents" (§2), with the local-stack warm-up. |
 | 2 | GitHub write access | Done before the decision: Ishaan holds the admin role (§3). Never bypass branch protection. |
 | 3 | Claude accounts | Separate accounts. The owner's PC and box use none of them. |
-| 4 | The OWNER_GRANTS window | It does not cover the contributor's fleet. |
+| 4 | The OWNER_GRANTS window | **Amended 2026-12-01 by D243.6:** the dated window covers the contributor's fleet too: deploy, SSH, `.env` files and flag flips, with the care rules of CLAUDE.md §3a. |
 | 5 | The merge path | The contributor merges his own PR by §6, at every tier. **Amended 2026-12-01 by D243:** a HIGH slice no longer waits for the owner's Approve. |
 | 6 | Seam review | **Amended 2026-12-01 by D243:** no question to the owner first. One comment on the task records the merge. |
-| 7 | Previews and flag flips | **Amended 2026-12-01 by D243:** a preview merges with no approval, and its captures go on the task. A flag flip on production stays the owner's. |
+| 7 | Previews and flag flips | **Amended 2026-12-01 by D243:** a preview merges with no approval, and its captures go on the task. **Amended again by D243.6:** the contributor may flip a flag on production inside the dated window. |
 | 8 | Runners and the machine | No `metorite-box` runner. The machines: his own computer and the Google Cloud box `aroh-dev-1` (§4). |
 | 9 | The merge freeze windows | 04:20, 12:20 and 20:20 UTC, until the release run starts. The owner's merger keeps them. Task 3415 (PR 2488) makes `premerge.sh` refuse a merge in them. |

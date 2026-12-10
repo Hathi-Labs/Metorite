@@ -80,13 +80,15 @@ The review fixes (P1, P2 and the notes on the shape). Each ran on 2026-11-15.
 After the merge of I9a (2026-11-15):
 
 * (u) ``invoke._live_unmet``: pass ``org_approved=True`` (the rule opens for a
-  draft). 6 tests go red: the three ``org`` cases of
-  ``TestTheRealRule::test_a_draft_preview_is_409_and_calls_nothing``,
-  ``TestTheRealRule::test_the_rule_is_the_one_of_the_door``,
-  ``test_with_the_real_rule_a_draft_sends_nothing`` (I11-0) and
-  ``test_r8_a_draft_never_meets_the_mcp_need_on_real_rows`` (R8). The other
-  tests of the live path run with a marked STAND-IN for that rule (see the
-  fixture ``lw``), because the owner has not decided it.
+  draft). Rewritten by WS-STU I9c (2026-12-06): the owner with the grant now
+  counts an org row with an id, by the owner decision on the I11a question.
+  ``TestTheRealRule`` holds the cases: a row with no id is ``missing``, no
+  grant is ``org_approval``, an id row with the grant is 200, and
+  ``as: member`` stays ``missing``. The R8 twin is
+  ``test_r8_the_owner_rule_of_a_draft_on_real_rows``. The other tests of the
+  live path run the real rule through a marked STAND-IN that gives each
+  name an id row and allows the grant (see the fixture ``lw``). The I9c
+  mutations live in ``test_studio_preview_owner.py`` and its R8 twin.
 
 The last round (2026-11-15):
 
@@ -220,7 +222,7 @@ def lw(dw, monkeypatch):  # noqa: F811
     monkeypatch.setattr(mcp_tools, "_redis", lambda: TenantRedis(raw))
     monkeypatch.setattr(mcp_tools, "_now", lambda: raw.now)
 
-    async def _enabled_meta(org: str) -> list[Any]:
+    async def _enabled_meta(org: str, **_k: Any) -> list[Any]:
         w.meta_reads.append(org)
         return [SimpleNamespace(**{**vars(s), "headers": {}}) for s in w.servers.get(org, [])]
 
@@ -251,7 +253,7 @@ def lw(dw, monkeypatch):  # noqa: F811
             raise RuntimeError("the approvals cannot be read")
         if w.approved is not None:
             return dict(w.approved)
-        return {(s.name, t["name"]): mcp_actions.tool_text_hash(t)
+        return {(s.name, t["name"]): mcp_actions.tool_text_hash_v2(t)
                 for s in w.servers.get(org, [])
                 for t in mcp_tools.clean_tools(w.tools.get(s.url, [])).tools}
 
@@ -262,19 +264,34 @@ def lw(dw, monkeypatch):  # noqa: F811
     monkeypatch.setattr(mcp_tools, "_sdk_call", _call)
     monkeypatch.setattr(outbound_guard, "mcp_client", _no_client)
     monkeypatch.setattr(invoke._resolve, "met_connections", _met)
-    # ⚠️ A STAND-IN, not the rule. After I9a a draft never meets an ``org``
-    # need (``invoke._live_unmet``), so a live read of a draft never runs
-    # today. The owner has not decided whether a preview of the owner may
-    # count the org row (the I11a row). To fence the steps AFTER that rule,
-    # this fixture counts an org row as met, as an approved install would.
-    # ``TestTheRealRule`` below runs with the real rule.
+    # ⚠️ A STAND-IN for ONE step of the rule. I9c lets the owner's preview
+    # count a connected org row with an id, with the grant. This fixture's
+    # ``met`` holds plain names (no id), and some clients lack the grant, so
+    # the stand-in runs the REAL rule on id rows with a grant check that
+    # allows. The grant check of ``call_read_tool`` stays fenced behind it.
+    # ``TestTheRealRule`` below runs with the real rule and the real grant.
     w.real_live_unmet = invoke._live_unmet
-    monkeypatch.setattr(invoke, "_live_unmet",
-                        lambda manifest, met: _resolve.first_unmet_need(manifest, met, True))
+    monkeypatch.setattr(invoke, "_live_unmet", approve_every_org_row)
     monkeypatch.setattr(get_settings(), "studio_live_preview_orgs", "*")
     mcp_tools._LIVE_IN_FLIGHT.clear()
     yield w
     mcp_tools._LIVE_IN_FLIGHT.clear()
+
+
+_REAL_LIVE_UNMET = invoke._live_unmet
+
+
+def approve_every_org_row(manifest: Any, met: Any, *, org: str | None = None,
+                          may_use: Any = None) -> Any:
+    """A STAND-IN for the grant step of the live rule (WS-STU I9c). It runs
+    the REAL :func:`invoke._live_unmet`, with each name of ``met.org`` as one
+    org row with an id, and with a grant check that allows each server."""
+    from gateway.connections.store import OrgAccount
+
+    rows = {n: (OrgAccount(id=f"row-{n}", consent_id=f"consent-{n}", scopes=frozenset()),)
+            for n in sorted(met.org)}
+    return _REAL_LIVE_UNMET(manifest, _resolve.Met(org=rows, member=met.member), org=org,
+                            may_use=lambda _p: True)
 
 
 def _pid(w: Any, org: str = ORG, owner: str = ANA, manifest: dict[str, Any] | None = None) -> str:
@@ -435,7 +452,7 @@ def _disabled(w: Any, monkeypatch: Any) -> None:
 
 def _approved_text(w: Any) -> dict[tuple[str, str], str]:
     """The approvals of the text of ``_tools()``, as an admin made them."""
-    return {("github", t["name"]): mcp_actions.tool_text_hash(t)
+    return {("github", t["name"]): mcp_actions.tool_text_hash_v2(t)
             for t in mcp_tools.clean_tools(_tools()).tools}
 
 
@@ -864,7 +881,7 @@ async def test_the_sdk_path_sends_one_call_and_no_list(monkeypatch) -> None:
 
 def _approve_tools(monkeypatch) -> None:
     """B1b-3: the admin approved the text of ``_tools()``."""
-    approved = {("github", t["name"]): mcp_actions.tool_text_hash(t) for t in _tools()}
+    approved = {("github", t["name"]): mcp_actions.tool_text_hash_v2(t) for t in _tools()}
 
     async def _approvals(_org: str) -> dict[tuple[str, str], str]:
         return dict(approved)
@@ -1020,11 +1037,14 @@ def test_one_function_of_the_door_reaches_the_live_read() -> None:
 
 
 def test_the_pinned_client_is_built_in_one_place() -> None:
-    """``outbound_guard.mcp_client`` is called once in ``mcp_tools``, in
-    ``_pinned``, and ``_pinned`` serves ``_sdk_list`` and ``_sdk_call`` only."""
+    """``outbound_guard.client_for`` is called once in ``mcp_tools``, in
+    ``_pinned``, and ``_pinned`` serves ``_sdk_list`` and ``_sdk_call`` only.
+    LNK-3b: ``client_for`` is the one branch, and it gives a URL row
+    ``mcp_client``. No call of ``mcp_client`` itself stays here."""
     source = Path(mcp_tools.__file__).read_text(encoding="utf-8")
-    assert source.count("outbound_guard.mcp_client(") == 1
-    assert "mcp_client" in _calls_in(mcp_tools._pinned)
+    assert source.count("outbound_guard.client_for(") == 1
+    assert source.count("outbound_guard.mcp_client(") == 0
+    assert "client_for" in _calls_in(mcp_tools._pinned)
     tree = ast.parse(source)
     users = sorted(f.name for f in ast.walk(tree)
                    if isinstance(f, ast.AsyncFunctionDef | ast.FunctionDef)
@@ -1340,14 +1360,24 @@ def test_the_answer_identity_holds_updated_at_and_the_list_identity_does_not() -
     assert mcp_tools._answer_identity(one) != mcp_tools._answer_identity(two)
 
 
-# ── The real connection rule after I9a ─────────────────────────────────────
+# ── The real connection rule after I9a and I9c ─────────────────────────────
+
+
+def _id_rows(*names: str, scopes: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """Each name as one connected org row with an id, as ``met_providers``
+    gives it."""
+    from gateway.connections.store import OrgAccount
+
+    return {n: (OrgAccount(id=f"row-{n}", consent_id=f"consent-{n}", scopes=scopes),)
+            for n in names}
 
 
 class TestTheRealRule:
     """``invoke._live_unmet`` as it ships: ``first_unmet_need`` with
-    ``org_approved=False``, as ``_needs_connection`` asks for a preview of
-    each other source. A draft is no install, so an ``org`` need is never
-    met, and no live read of a draft calls a server today (fail closed)."""
+    ``org_approved=False`` and the ``preview_owner`` set of I9c. The owner of
+    the draft (the only member who reaches here) with the grant counts a
+    connected org row of ``mcp:<server>`` that has an id. Each other case
+    keeps the refusal, and nothing is sent."""
 
     @pytest.fixture
     def real(self, lw, monkeypatch):
@@ -1355,32 +1385,70 @@ class TestTheRealRule:
         _warm_list(lw)
         return lw
 
-    @pytest.mark.parametrize("connections,whose", [
-        (["mcp:github"], "org"),
-        ([{"name": "mcp:github"}], "org"),
-        ([{"name": "mcp:github", "as": "org"}], "org"),
-        ([{"name": "mcp:github", "as": "member"}], "member"),
+    @pytest.mark.parametrize("connections,whose,reason", [
+        (["mcp:github"], "org", "missing"),
+        ([{"name": "mcp:github"}], "org", "missing"),
+        ([{"name": "mcp:github", "as": "org"}], "org", "missing"),
+        ([{"name": "mcp:github", "as": "member"}], "member", "missing"),
     ])
-    def test_a_draft_preview_is_409_and_calls_nothing(self, real, connections, whose) -> None:
-        """The org holds a connected row of ``mcp:github``, and the member
-        holds the grant. The read is still refused, and nothing is sent."""
+    def test_a_row_with_no_id_is_409_and_calls_nothing(self, real, connections, whose,
+                                                       reason) -> None:
+        """The fake met set holds the plain name ``mcp:github``, which has no
+        id, and the member holds the grant. The read is refused as
+        ``missing``, and nothing is sent."""
         manifest = {**LIVE_MANIFEST, "connections": connections}
         r = _preview(real, _pid(real, manifest=manifest), "issue_a")
         assert r.status_code == 409, r.text
         assert r.json()["detail"]["code"] == "needs_connection"
         assert (r.json()["detail"]["provider"], r.json()["detail"]["as"]) == ("mcp:github", whose)
-        if whose == "org":
-            # I9b-1 rule 2: an org need of a draft says why, as the door does.
-            assert r.json()["detail"]["reason"] == "org_approval"
-            assert r.json()["detail"]["message"] == invoke.ORG_APPROVAL_TEXT
+        assert r.json()["detail"]["reason"] == reason
         assert real.lists == [] and real.calls == [] and real.meta_reads == []
 
-    def test_the_rule_is_the_one_of_the_door(self) -> None:
+    def test_the_owner_with_the_grant_reads_a_row_with_an_id(self, real, monkeypatch) -> None:
+        """I9c: an id row, the grant and the switch on give 200 with
+        ``live_from``, and one ``tools/call``."""
+        async def _met(db: Any, *, viewer: str) -> Any:
+            return _resolve.Met(org=_id_rows("mcp:github"), member=frozenset())
+
+        monkeypatch.setattr(invoke._resolve, "met_connections", _met)
+        r = _preview(real, _pid(real), "issue_a")
+        assert r.status_code == 200, r.text
+        assert "live_from" in r.json()
+        assert len(real.calls) == 1
+
+    def test_the_owner_without_the_grant_gets_org_approval(self, real, monkeypatch) -> None:
+        """No grant gives no ``preview_owner``, so the I9b-1 line holds:
+        ``org_approval`` and its sentence, and nothing is sent."""
+        async def _met(db: Any, *, viewer: str) -> Any:
+            return _resolve.Met(org=_id_rows("mcp:github"), member=frozenset())
+
+        monkeypatch.setattr(invoke._resolve, "met_connections", _met)
+        r = _preview(real, _pid(real), "issue_a", grants=("feature:studio",))
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["reason"] == "org_approval"
+        assert r.json()["detail"]["message"] == invoke.ORG_APPROVAL_TEXT
+        assert real.lists == [] and real.calls == [] and real.meta_reads == []
+
+    def test_the_rule_is_the_one_of_the_door(self, monkeypatch) -> None:
         """``_live_unmet`` calls ``first_unmet_need`` with a literal False, as
-        ``_needs_connection`` gets ``org_approved=False`` for a draft. The
-        reason travels with it (I9b-1)."""
+        ``_needs_connection`` gets ``org_approved=False`` for a draft, and the
+        one builder ``preview_owner_names``. The reason travels with it
+        (I9b-1). With no grant check, an org need is ``org_approval``. An
+        ``mcp:`` need with ``as: member`` is ``missing``, whatever
+        ``met.member`` holds (I9c D5)."""
         src = inspect.getsource(invoke._live_unmet)
-        assert "first_unmet_need(manifest, met, False)" in src
-        met = _resolve.Met(org=frozenset({"mcp:github"}), member=frozenset({"mcp:github"}))
-        assert invoke._live_unmet({"connections": ["mcp:github"]}, met) == (
+        assert "first_unmet_need(" in src and "False," in src
+        assert "preview_owner=_resolve.preview_owner_names(org, manifest, may_use)" in src
+        met = _resolve.Met(org=_id_rows("mcp:github"), member=frozenset({"mcp:github"}))
+        assert invoke._live_unmet({"connections": ["mcp:github"]}, met, org=ORG) == (
             "mcp:github", "org", "org_approval")
+        # The switch off: no ``preview_owner``, so the I9b-1 line holds.
+        monkeypatch.setattr(get_settings(), "studio_live_preview_orgs", "")
+        assert invoke._live_unmet({"connections": ["mcp:github"]}, met, org=ORG,
+                                  may_use=lambda _p: True) == ("mcp:github", "org", "org_approval")
+        monkeypatch.setattr(get_settings(), "studio_live_preview_orgs", "*")
+        assert invoke._live_unmet({"connections": ["mcp:github"]}, met, org=ORG,
+                                  may_use=lambda _p: True) is None
+        member = {"connections": [{"name": "mcp:github", "as": "member"}]}
+        assert invoke._live_unmet(member, met, org=ORG, may_use=lambda _p: True) == (
+            "mcp:github", "member", "missing")

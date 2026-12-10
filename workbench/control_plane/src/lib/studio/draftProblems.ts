@@ -9,6 +9,7 @@
  * A bad or missing manifest gives one error and never a throw.
  */
 import { FIELD_TYPE_LIST } from "./blocks";
+import { CORE_RELATION_TARGETS, CORE_TARGET_ALIASES, SYSTEM_OBJECT_TARGETS } from "./coreTargets";
 import { type DeclaredAction, verbMap } from "./realDoor";
 
 export type Severity = "error" | "warning";
@@ -23,9 +24,46 @@ export interface Problem {
 
 export const PANEL_NOTE = "These are quick checks in your browser. The full check runs when Mira saves and when you publish.";
 const ID_RE = /^[a-z][a-z0-9_-]{0,47}$/;
+/**
+ * The shape `<app>.<object>` of a dotted relation target. It is the twin of `RELATION_TO_PATTERN` in
+ * `studio_fields.py`. Since REL-R4a a target of this shape passes only when the lists below hold it, or
+ * when the stored draft holds it at the same field (a held target, `studio_fields.off_list_target`).
+ */
+export const OTHER_APP_TARGET_RE = /^[a-z]{1,32}\.[a-z][a-z0-9_]{0,47}$/;
+/**
+ * REL-R4a (`ai_studio.md` §3.1). The closed list of the core targets of a relation, the alias of a core
+ * target, and the objects of a system package. Since REL-R4b they live in `coreTargets.ts`, a module
+ * with no import, so `blocks.ts` reads them with no cycle. This file re-exports them.
+ */
+export { CORE_RELATION_TARGETS, CORE_TARGET_ALIASES, SYSTEM_OBJECT_TARGETS };
+const TAKEN_TARGETS = new Set([...CORE_RELATION_TARGETS, ...Object.keys(CORE_TARGET_ALIASES), ...SYSTEM_OBJECT_TARGETS]);
+
+/** True when a target has the dotted shape and no list takes it: A2 took it only before REL-R4a. */
+const offListTarget = (to: unknown): to is string =>
+  typeof to === "string" && OTHER_APP_TARGET_RE.test(to) && !TAKEN_TARGETS.has(to);
+
+const heldKey = (object: string, key: string, to: string) => JSON.stringify([object, key, to]);
+
+/**
+ * The held targets of the stored app, the twin of `studio_manifest.held_targets`. *stored* is one stored
+ * manifest, or a list of them. A manifest is never a list, so a list always means several.
+ */
+function heldTargets(stored: unknown): Set<string> {
+  const out = new Set<string>();
+  for (const doc of Array.isArray(stored) ? stored : [stored]) {
+    if (!isObject(doc)) continue;
+    for (const o of list(doc.objects)) {
+      if (typeof o.name !== "string") continue;
+      for (const f of list(o.fields)) {
+        if (f.type === "relation" && typeof f.key === "string" && offListTarget(f.to)) out.add(heldKey(o.name, f.key, f.to));
+      }
+    }
+  }
+  return out;
+}
 const BLOCKS = new Set([
   "table", "form", "detail", "board", "chart", "stat", "calendar", "timeline", "mindMap", "processFlow",
-  "checklist", "map", "markdown", "tree",
+  "checklist", "map", "markdown", "tree", "recordPdf", "code",
 ]);
 /** What a chat can hold. A draft over it must change in Studio. */
 export const CHAT_CAP = 24_000;
@@ -34,7 +72,13 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isObject) : []);
 const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 
-export function checkDraft(manifest: unknown): Problem[] {
+/**
+ * The quick checks of a draft. *stored* is the stored app: the stored draft, or a list such as the
+ * stored draft and the stored objects. A relation target outside the closed list passes at a field
+ * where the stored app holds the same target (REL-R4a). The server reads the stored draft and the live
+ * version, and it stays the gate.
+ */
+export function checkDraft(manifest: unknown, stored?: unknown): Problem[] {
   if (!isObject(manifest)) {
     return [{ severity: "error", path: "$", message: "The draft is not a manifest. Ask Mira to rebuild it." }];
   }
@@ -74,14 +118,20 @@ export function checkDraft(manifest: unknown): Problem[] {
       if (type === "relation" && !text(f.to)) err(`${fat}.to`, `The ${key || "relation"} field names no object to link to.`);
     });
   });
-  // A relation may point at an object later in the list, so check after all names are known.
+  // A relation may point at an object later in the list, so check after all names are known. The rule is
+  // `studio_fields._check_to`: a declared object, a core target, the alias, an object of a system package,
+  // or a held target. It reads the raw text, as the server does.
+  const held = heldTargets(stored);
   objects.forEach((o, i) => list(o.fields).forEach((f, j) => {
-    const to = text(f.to);
-    if (text(f.type) === "relation" && to && !names.has(to)) {
-      err(`$.objects[${i}].fields[${j}].to`, `The field links to ${to}, and the app has no such object.`);
-    }
+    const to = typeof f.to === "string" ? f.to : "";
+    if (text(f.type) !== "relation" || !text(to) || names.has(to) || TAKEN_TARGETS.has(to)) return;
+    if (offListTarget(to) && held.has(heldKey(String(o.name), String(f.key), to))) return;
+    err(`$.objects[${i}].fields[${j}].to`, OTHER_APP_TARGET_RE.test(to)
+      ? `The field links to ${to}, which is no core target. Link to an object of this app or to ${[...TAKEN_TARGETS].join(", ")}.`
+      : `The field links to ${to}, and the app has no such object.`);
   }));
   checkAccess(manifest, objects, err);
+  checkNotes(objects, list(manifest.actions), err);
 
   const actions = list(manifest.actions);
   const actionIds = new Set<string>();
@@ -108,9 +158,18 @@ export function checkDraft(manifest: unknown): Problem[] {
     if (!BLOCKS.has(block)) err(`${at}.block`, `The view block ${block || "(none)"} is not one Studio knows.`);
     const object = text(v.object);
     if (object && !names.has(object)) err(`${at}.object`, `The ${id || "view"} view shows ${object}, and the app has no such object.`);
-    if (!object && !isObject(v.source) && block !== "markdown") {
+    // STU task 4848: a form whose submit is a logic action reads no object. It draws its own inputs.
+    const submit = text(v.submit);
+    const logicForm = block === "form" && !!submit && actions.some((a) => text(a.id) === submit && text(a.uses).startsWith("logic:"));
+    if (block === "recordPdf") {
+      checkRecordPdf(at, id, v, objects, actions, err);
+    } else if (block === "code") {
+      // L1b D1: a code view names its screen, and the server refuses it with no screen.
+      if (!text(v.screen)) err(`${at}.screen`, `The ${id || "view"} view is a code view, and it names no screen.`);
+    } else if (!object && !isObject(v.source) && block !== "markdown" && !logicForm) {
       warn(`${at}.object`, `The ${id || "view"} view has no object or source, so it shows nothing yet.`);
     }
+    checkCard(at, id, block, v, objects, err);
   });
 
   if (objects.length === 0) warn("$.objects", "The app holds no object yet. Ask Mira what it should track.");
@@ -129,6 +188,15 @@ export function checkDraft(manifest: unknown): Problem[] {
 }
 
 /**
+ * True when the door takes `object:<name>.list` from these actions (`verbMap`), so a header count of
+ * that object shows. The Pages tab reads the same rule (task 4365), so the two never disagree.
+ */
+export function countCanShow(actions: unknown, name: string): boolean {
+  const list = Array.isArray(actions) ? actions : [];
+  return !!verbMap(list as unknown as DeclaredAction[])[`object:${name}.list`];
+}
+
+/**
  * STU-AF7b. A header count reads `object:<name>.list` through the door. With no action that the door
  * takes for that verb (`verbMap`), the page draws no count and says nothing. A2 does not refuse it,
  * so this warning tells the author. An object that the app does not have is the refusal of A2.
@@ -139,14 +207,182 @@ function checkHeaderCounts(
   actions: Record<string, unknown>[],
   warn: (path: string, message: string) => void,
 ): void {
-  const verbs = verbMap(actions as unknown as DeclaredAction[]);
   const pages = Array.isArray(manifest.pages) ? manifest.pages : [];
   pages.forEach((p, i) => {
     if (!isObject(p) || !isObject(p.header) || !isObject(p.header.count)) return;
     const name = text(p.header.count.object);
-    if (!names.has(name) || verbs[`object:${name}.list`]) return;
+    if (!names.has(name) || countCanShow(actions, name)) return;
     warn(`$.pages[${i}].header.count.object`,
       `The header count of the ${text(p.id) || "unnamed"} page does not show. Add an action that uses object:${name}.list.`);
+  });
+}
+
+/**
+ * STU-D13d. A `recordPdf` view names its object, one `file` field with no `many`, and the object has
+ * an action that uses `object:<object>.render`. These are the five problems of `_check_record_pdf` in
+ * `studio_manifest.py`, at the same paths. An object or a field that the app does not have gets its
+ * own problem, so this check skips it.
+ */
+function checkRecordPdf(
+  at: string,
+  id: string,
+  v: Record<string, unknown>,
+  objects: Record<string, unknown>[],
+  actions: Record<string, unknown>[],
+  err: (path: string, message: string) => void,
+): void {
+  const name = text(v.object) || (isObject(v.source) ? text(v.source.object) : "");
+  if (!name) {
+    err(`${at}.object`, `The ${id || "PDF"} view names no object. Name the object of its record.`);
+    return;
+  }
+  const object = objects.find((o) => text(o.name) === name);
+  if (!object) return;
+  const fields = Array.isArray(v.fields) ? v.fields : [];
+  if (fields.length === 0) {
+    err(`${at}.fields`, `The ${id || "PDF"} view names no file field. Name one file field.`);
+  } else if (fields.length > 1) {
+    err(`${at}.fields`, `The ${id || "PDF"} view names ${fields.length} fields. Keep the file field only.`);
+  } else {
+    const field = list(object.fields).find((f) => text(f.key) === text(fields[0]));
+    if (field && text(field.type) !== "file") {
+      err(`${at}.fields[0]`, `The ${text(field.key)} field is not a file field. Name a file field.`);
+    } else if (field && field.many === true) {
+      err(`${at}.fields[0]`, `The ${text(field.key)} field holds many files. Name a file field that holds one.`);
+    }
+  }
+  if (!actions.some((a) => text(a.uses) === `object:${name}.render`)) {
+    err(at, `The ${id || "PDF"} view needs an action that uses object:${name}.render.`);
+  }
+}
+
+/**
+ * STU-LOOK-2c. `emphasis: "card"` sits on a table view. `cover` sits with it and names a file field of
+ * the view's object. These are the problems of `_check_card` in `studio_manifest.py`, at the same paths.
+ * An object that the app does not have gets its own problem, so this check skips it.
+ */
+function checkCard(
+  at: string,
+  id: string,
+  block: string,
+  v: Record<string, unknown>,
+  objects: Record<string, unknown>[],
+  err: (path: string, message: string) => void,
+): void {
+  if (v.emphasis !== undefined && v.emphasis !== null && v.emphasis !== "card") {
+    err(`${at}.emphasis`, `The ${id || "view"} view has an emphasis that Studio does not know. The one value is "card".`);
+  } else if (v.emphasis !== undefined && v.emphasis !== null && block !== "table") {
+    err(`${at}.emphasis`, `The ${id || "view"} view is not a table, so it cannot draw cards. Remove emphasis, or use a table view.`);
+  }
+  if (v.cover === undefined || v.cover === null) return;
+  if (v.emphasis !== "card") {
+    err(`${at}.cover`, `A cover sits on a card list. Add emphasis "card" to the ${id || "view"} view, or remove the cover.`);
+    return;
+  }
+  const own = text(v.object);
+  const src = isObject(v.source) ? text(v.source.object) : "";
+  if (own && src && own !== src) return;
+  const name = own || src;
+  if (!name) {
+    err(`${at}.object`, `The ${id || "view"} view has a cover, so it names its object. Add the object.`);
+    return;
+  }
+  const object = objects.find((o) => text(o.name) === name);
+  if (!object) return;
+  const cover = text(v.cover);
+  const field = list(object.fields).find((f) => text(f.key) === cover);
+  if (!field) err(`${at}.cover`, `The cover ${cover || "(none)"} is not a field of ${name}.`);
+  else if (text(field.type) !== "file") err(`${at}.cover`, `The ${cover} field is not a file field. Name a file field for the cover.`);
+}
+
+/**
+ * D22b-1. The four fields of a notes object: the type and the parts that each holds. The twin of
+ * `studio_fields.NOTES_FIELDS`. `on` must also name the parent by its bare name.
+ */
+const NOTES_FIELDS: Record<string, { type: string; parts: Record<string, unknown> }> = {
+  on: { type: "relation", parts: { hot: true, required: true } },
+  body: { type: "longText", parts: { required: true } },
+  author: { type: "person", parts: { hot: true, fill: "author" } },
+  at: { type: "datetime", parts: { hot: true, fill: "created" } },
+};
+
+/** D22b-1. The one value of `fill` that each type takes, the twin of `studio_fields.FILL_KINDS`. */
+const FILL_KINDS: Record<string, string> = { person: "author", datetime: "created" };
+
+/**
+ * D22b-1. The quick checks of a notes object, the twin of `studio_manifest._check_notes` and
+ * `_check_notes_actions`. A notes object names another object, is append-only, holds no rules and no
+ * access, and holds the four fields. Only a notes object takes `fill`. No action changes or deletes a
+ * note, and no `set` names a filled field.
+ */
+function checkNotes(
+  objects: Record<string, unknown>[],
+  actions: Record<string, unknown>[],
+  err: (path: string, message: string) => void,
+): void {
+  const byName = new Map(objects.map((o) => [text(o.name), o]));
+  const notes = new Set<string>();
+  const filled = new Map<string, Set<string>>();
+  objects.forEach((o, i) => {
+    const at = `$.objects[${i}]`;
+    const name = text(o.name);
+    const fields = list(o.fields);
+    filled.set(name, new Set(fields.filter((f) => f.fill != null).map((f) => text(f.key))));
+    // The twin of `studio_fields._check_fill`: one fill value for each of two types, and a filled field
+    // takes no `required` and no `many`, because the store fills it.
+    fields.forEach((f, j) => {
+      if (f.fill == null) return;
+      const fat = `${at}.fields[${j}]`;
+      if (FILL_KINDS[text(f.type)] !== f.fill) {
+        err(`${fat}.fill`, "Only a person field takes fill author, and only a datetime field takes fill created.");
+        return;
+      }
+      for (const flag of ["required", "many"]) {
+        if (f[flag] === true) err(`${fat}.${flag}`, `A filled field takes no ${flag}. The store fills it.`);
+      }
+    });
+    if (o.notes_of == null) {
+      fields.forEach((f, j) => {
+        if (f.fill != null) err(`${at}.fields[${j}].fill`, "Only a notes object takes fill. Add notes_of, or remove it.");
+      });
+      return;
+    }
+    notes.add(name);
+    const parentName = text(o.notes_of);
+    const parent = byName.get(parentName);
+    if (!parent || parentName === name) {
+      err(`${at}.notes_of`, "A notes object names another object of this app.");
+      return;
+    }
+    if (o.access != null || parent.access != null) err(`${at}.notes_of`, "A notes object and its parent take no access yet. Remove the access.");
+    if (o.append_only !== true) err(`${at}.append_only`, "A notes object is append-only. Set append_only to true.");
+    if (list(o.rules).length > 0) err(`${at}.rules`, "A notes object takes no rules. Remove them.");
+    const keys = fields.map((f) => text(f.key));
+    if (keys.length !== 4 || !Object.keys(NOTES_FIELDS).every((k) => keys.includes(k))) {
+      err(`${at}.fields`, "A notes object holds exactly four fields: on, body, author and at. Remove each other field.");
+      return;
+    }
+    for (const f of fields) {
+      const want = NOTES_FIELDS[text(f.key)];
+      const bad = text(f.type) !== want.type || f.many === true
+        || Object.entries(want.parts).some(([part, value]) => f[part] !== value)
+        || (f.key === "on" && (text(f.to) !== parentName || f.lines != null));
+      if (bad) {
+        err(`${at}.fields`, `The ${text(f.key)} field of a notes object has the wrong shape. Ask Mira to rebuild it.`);
+        return;
+      }
+    }
+  });
+  actions.forEach((a, i) => {
+    const m = /^object:([a-z][a-z0-9_]*)\.([a-z_]+)$/.exec(text(a.uses));
+    if (!m) return;
+    if (notes.has(m[1]) && (m[2] === "update" || m[2] === "delete")) {
+      err(`$.actions[${i}].uses`, `Records of the notes object ${m[1]} never change or go. Remove this action.`);
+    }
+    const set = isObject(a.set) ? Object.keys(a.set) : [];
+    for (const key of set) {
+      if (filled.get(m[1])?.has(key)) err(`$.actions[${i}].set.${key}`, `The store fills the ${key} field. Remove it from set.`);
+    }
   });
 }
 

@@ -59,6 +59,22 @@ writes to ``pm_agent_runs`` and ``pm_agent_run_activities`` stay in
 :func:`start_agent_run_sweep`, and each tick reads it and
 ``agent_runs_enabled`` again. :func:`sweep_enabled` is the one reader of the
 flag. Fence: ``tests/unit/test_agent_run_sweep_r8.py``.
+
+**The early nudge (EOS-5, task 5465).** While ``AGENT_BLOCKER_NUDGE_ORGS``
+holds the org (``filters.blocker_nudge_allowed``), step 5 of a tick sends ONE
+bell to the member of a run that was quiet for 30 minutes and blocks an open
+task (``filters.quiet_blocking_clause``). The lease does not change. The
+marker is a ``system`` row on the task timeline with the run and its life
+clock in meta, under a ``pg_try_advisory_xact_lock`` of the run. So it needs
+no migration, and it writes no strand.
+
+**Steer not read (SW-64b, task 5620).** While ``AGENT_NOTICES_ORGS`` holds
+the org (``filters.agent_notices_allowed``), step 6 of a tick sends ONE bell
+to the SENDER of a steer or a pause that the agent did not read in 10
+minutes, on a run that still takes a notice
+(``agent_notices.unread_bell_sql``). The marker is a ``system`` row on the
+task timeline with the notice in meta, under a ``pg_try_advisory_xact_lock``
+of the notice. It writes no run activity, so no clock of the run moves.
 """
 
 from __future__ import annotations
@@ -74,16 +90,21 @@ from acb_common import get_logger, get_settings
 from sqlalchemy import text
 
 from gateway.db import get_db, tenant_session
-from gateway.routes.projects import agent_runs
+from gateway.routes.projects import agent_notices, agent_runs
 from gateway.routes.projects.core import record_activity
 from gateway.routes.projects.filters import (
+    CLOSED_CATEGORIES,
     STRAND_REASON_SQL,
+    agent_notices_allowed,
     agent_run_lease_s,
     agent_runs_enabled,
+    blocker_nudge_allowed,
+    quiet_blocking_clause,
     run_idle_s_sql,
     run_life_at_sql,
     stranded_clause,
 )
+from gateway.routes.projects.limit_pause import paused_limit_sql
 from gateway.routes.projects.notifications import excerpt_of, notify
 
 _log = get_logger("gateway.projects.agent_run_sweep")
@@ -126,6 +147,10 @@ class TickResult:
     nudged: int = 0
     recovered: int = 0
     failed: int = 0
+    #: EOS-5. The early nudges of quiet runs that block open work.
+    early: int = 0
+    #: SW-64b. The bells to the senders of steers that no agent read.
+    steer_unread: int = 0
 
 
 async def _organization_ids() -> list[str]:
@@ -165,10 +190,20 @@ _CLEAR_SQL = (
 )
 
 
-def _stranded_sql() -> str:
+def _stranded_sql(skip_paused: bool = False) -> str:
     """Step 3. The stranded runs of the bound org, the oldest first, each
     with its reason and the open strand of that reason, if any. Built when a
     tick runs, because :func:`filters.stranded_clause` reads the lease then.
+
+    LIMIT-1b (§3.12.20 rule 8): with *skip_paused*, a run that reads paused
+    (``limit_pause.paused_limit_sql``) and whose reason is ``agent_quiet`` is
+    left out, so it gets no ``agent_quiet`` nudge. Its machine waits on a
+    Claude limit, and the limit bell already told the member. The sweep
+    writes no ``agent_quiet`` strand for it. Rule 8 names ``agent_quiet``
+    only, so an ``answer_unread`` strand of a paused run is still written
+    (review P2 b). The skip
+    holds only while the limit is young (``limit_pause.YOUNG_SQL``). After
+    that, the normal ``agent_quiet`` path runs again.
 
     A run whose open strand is already a recovery record is left out (fix
     round). It stays ``in_progress`` and stranded until a person acts, so
@@ -192,7 +227,9 @@ def _stranded_sql() -> str:
         f" WHERE {stranded_clause()}"
         "   AND r.task_id IS NOT NULL"
         "   AND (s.id IS NULL OR s.recovered_at IS NULL)"
-        f" ORDER BY {_LIFE}, r.id"
+        + (f"   AND ({STRAND_REASON_SQL} <> 'agent_quiet'"
+           f"        OR {paused_limit_sql('r', young=True)} IS NULL)" if skip_paused else "")
+        + f" ORDER BY {_LIFE}, r.id"
         " LIMIT :n"
     )
 
@@ -212,6 +249,70 @@ _FIRST_MISS_SQL = (
     " ON CONFLICT (organization_id, run_id, reason) WHERE cleared_at IS NULL"
     " DO NOTHING RETURNING id"
 )
+
+#: EOS-5 (task 5465, ``agent_coordination.md`` §3.3). The marker of an early
+#: nudge is ONE ``system`` row on the task timeline, by :data:`SWEEP_ACTOR`.
+#: Its meta holds the run and the life clock of the run when the bell went
+#: out. So the marker needs no new column and no new strand reason. The
+#: ``pm_agent_run_strands`` table stays the record of the first and the
+#: second miss only. A timeline row moves neither ``last_activity_at`` nor
+#: ``last_signal_at``, so the marker never renews the lease.
+EARLY_NUDGE_META_KEY = "agent_blocker_nudge"
+
+
+def _early_marked_sql() -> str:
+    """True in SQL when the run ``r`` already has the marker of an early
+    nudge for its CURRENT life clock. A new activity moves the clock, so a
+    later quiet spell may nudge once again."""
+    return (
+        "EXISTS (SELECT 1 FROM pm_activities ma"
+        " WHERE ma.task_id = r.task_id AND ma.type = 'system'"
+        f"   AND ma.created_by = '{SWEEP_ACTOR}'"
+        f"   AND ma.meta ->> '{EARLY_NUDGE_META_KEY}' = 'true'"
+        "   AND ma.meta ->> 'agent_run_id' = CAST(r.id AS text)"
+        f"   AND CAST(ma.meta ->> 'seen_activity_at' AS timestamptz) = {_LIFE})"
+    )
+
+
+def _early_sql(skip_paused: bool = False) -> str:
+    """Step 5 (EOS-5). The quiet runs that block open work, with no marker
+    for their life clock yet, the oldest first. The rule is the one text of
+    ``filters.quiet_blocking_clause``, which Needs attention reads too.
+    LIMIT-1b: with *skip_paused*, a run that reads paused is left out. Binds
+    ``:n`` and ``:closed``."""
+    return (
+        "SELECT r.id, r.task_id, r.member_email, r.client_via,"
+        f"      {_LIFE} AS life_at,"
+        f"      {STRAND_REASON_SQL} AS reason,"
+        f"      {run_idle_s_sql('r')} AS idle_s"
+        "  FROM pm_agent_runs r"
+        "  JOIN pm_tasks t ON t.id = r.task_id"
+        "  JOIN pm_task_statuses ts ON ts.id = t.status_id"
+        f" WHERE {quiet_blocking_clause(skip_paused=skip_paused)}"
+        "   AND r.task_id IS NOT NULL"
+        f"   AND NOT {_early_marked_sql()}"
+        f" ORDER BY {_LIFE}, r.id"
+        " LIMIT :n"
+    )
+
+
+#: Two gateway processes, one bell. The lock key names the run. A process
+#: that does not get the lock sends nothing, because the other one holds it.
+#: The lock ends with the transaction of the org.
+_EARLY_LOCK_SQL = "SELECT pg_try_advisory_xact_lock(hashtextextended(:k, 0))"
+
+
+def _early_still_sql() -> str:
+    """Under the lock: the run is still ``in_progress``, its life clock did
+    not move since the read, and no marker exists yet. Binds ``:rid`` and
+    ``:seen``."""
+    return (
+        "SELECT r.id FROM pm_agent_runs r"
+        " WHERE r.id = CAST(:rid AS uuid) AND r.status = 'in_progress'"
+        f"   AND r.task_id IS NOT NULL AND {_LIFE} = :seen"
+        f"   AND NOT {_early_marked_sql()}"
+    )
+
 
 #: The second miss: the recovery record, ONCE (the guard on NULL).
 _SECOND_MISS_SQL = (
@@ -236,6 +337,23 @@ def _nudge_text(reason: str, client: str, minutes: int) -> str:
                 "Start an agent session to pick it up, or release the run.")
     return (f"{client} sent nothing on this task for {minutes} minutes. "
             "Start an agent session to pick it up, or release the run.")
+
+
+def _early_text(reason: str, client: str, minutes: int) -> str:
+    """The excerpt of the one bell of an early nudge (EOS-5). It names no
+    blocked task, so it shows nothing that the member cannot see."""
+    what = ("did not read your answer" if reason == "answer_unread"
+            else "sent nothing on this task")
+    return (f"{client} {what} for {minutes} minutes, and this task blocks open work. "
+            "Start an agent session to pick it up, or release the run.")
+
+
+def _early_line(reason: str, client: str, minutes: int, owner: str) -> str:
+    """The ``system`` row of an early nudge on the task timeline: the marker."""
+    what = ("did not read the answer" if reason == "answer_unread"
+            else "sent nothing")
+    return (f"The agent run of {client} {what} for {minutes} minutes, "
+            f"and this task blocks open work. {owner} got one nudge.")
 
 
 def _run_line(reason: str, minutes: int, owner: str) -> str:
@@ -318,6 +436,88 @@ async def _second_miss(db: Any, row: Any) -> bool:
     return True
 
 
+async def _early_nudge(db: Any, row: Any) -> bool:
+    """EOS-5. Write the marker and send ONE bell for a quiet run that blocks
+    open work. False when another process holds the lock, or the run moved,
+    or the marker exists already.
+
+    The lease does not change, and the run and the task do not move. The
+    marker is a task timeline row, so it touches no clock of the run, and
+    the first miss of SW-10a still comes at the end of the lease."""
+    got = (await db.execute(text(_EARLY_LOCK_SQL),
+                            {"k": f"agent_blocker_nudge:{row.id}"})).scalar()
+    if not got:
+        return False
+    still = (await db.execute(text(_early_still_sql()), {
+        "rid": str(row.id), "seen": row.life_at,
+    })).fetchone()
+    if still is None:
+        return False
+    minutes = _minutes(row.idle_s)
+    client = agent_oauth.client_label(row.client_via)
+    owner = await agent_runs.member_name(db, row.member_email)
+    await record_activity(
+        db, activity_type="system", created_by=SWEEP_ACTOR, task_id=str(row.task_id),
+        body=_early_line(row.reason, client, minutes, owner),
+        meta={EARLY_NUDGE_META_KEY: True, "agent_run_id": str(row.id),
+              "seen_activity_at": row.life_at.isoformat(), "strand_reason": row.reason},
+    )
+    # The actor is the client stamp, as the first miss does, so
+    # `notifiable()` keeps the run's member.
+    await notify(
+        db, recipients=[row.member_email], kind=NUDGE_KIND, task_id=str(row.task_id),
+        actor_id=row.client_via, excerpt=excerpt_of(_early_text(row.reason, client, minutes)),
+    )
+    return True
+
+
+def _unread_text(client: str, minutes: int) -> str:
+    """The excerpt of the one bell of an unread steer (SW-64b). It holds no
+    body of the steer, so it shows nothing that the sender did not write."""
+    return (f"{client} did not read your steer for {minutes} minutes. "
+            "Open the run to steer it again, or stop it.")
+
+
+def _unread_line(client: str, minutes: int) -> str:
+    """The ``system`` row of an unread steer on the task timeline: the
+    marker. It names no sender and holds no body."""
+    return f"The agent run of {client} did not read a steer for {minutes} minutes."
+
+
+async def _unread_bell(db: Any, row: Any) -> bool:
+    """SW-64b. Write the marker and send ONE bell to the sender of a steer
+    that the agent did not read. False when another process holds the lock,
+    or the notice was read, or the run stopped, or the marker exists.
+
+    The marker is a task timeline row, never a run activity, so no clock of
+    the run moves. ``notify`` drops a sender who can no longer open the task
+    (rule 3), and the marker stays, so that notice counts as belled."""
+    got = (await db.execute(text(_EARLY_LOCK_SQL),
+                            {"k": agent_notices.unread_bell_lock_key(row.id)})).scalar()
+    if not got:
+        return False
+    still = (await db.execute(text(agent_notices.unread_bell_still_sql(SWEEP_ACTOR)),
+                              {"nid": str(row.id)})).fetchone()
+    if still is None:
+        return False
+    minutes = _minutes(row.age_s)
+    client = agent_oauth.client_label(row.client_via)
+    marker = await record_activity(
+        db, activity_type="system", created_by=SWEEP_ACTOR, task_id=str(row.task_id),
+        body=_unread_line(client, minutes),
+        meta={agent_notices.UNREAD_BELL_META_KEY: True, "agent_notice_id": str(row.id),
+              "agent_run_id": str(row.run_id)},
+    )
+    # The actor is the sweep, so `notifiable()` keeps the sender. The bell
+    # goes to the sender only, never to the run's member as such.
+    await notify(
+        db, recipients=[row.sender_email], kind=NUDGE_KIND, task_id=str(row.task_id),
+        actor_id=SWEEP_ACTOR, activity_id=str(marker.id) if marker is not None else None,
+        excerpt=excerpt_of(_unread_text(client, minutes)),
+    )
+    return True
+
+
 async def _one_run(db: Any, row: Any, result: TickResult) -> None:
     """The first miss, or the second miss, or nothing. Any other state writes
     nothing: a nudge inside its window, or a recovery record already open."""
@@ -349,7 +549,14 @@ async def run_org(org: str, result: TickResult) -> None:
     2. Close each run whose task is closed (done, cancelled or archived)
        and whose lease ended. The task is never touched (H-409 item 1).
     3. Clear each open strand that no longer fits its run.
-    4. The first or the second miss of each stranded run.
+    4. The first or the second miss of each stranded run. LIMIT-1b: while
+       ``AGENT_LIMIT_ALERTS_ORGS`` holds the org, the ``agent_quiet`` miss
+       of a paused run is skipped.
+    5. EOS-5, only while ``AGENT_BLOCKER_NUDGE_ORGS`` holds the org: the
+       early nudge of each quiet run that blocks open work. A paused run
+       gets none.
+    6. SW-64b, only while ``AGENT_NOTICES_ORGS`` holds the org: one bell to
+       the sender of each steer or pause that no agent read in 10 minutes.
     """
     async with tenant_session(org) as db:
 
@@ -370,10 +577,30 @@ async def run_org(org: str, result: TickResult) -> None:
         await _each(db, await agent_runs.closed_task_runs(db, limit=MAX_PER_ORG),
                     close_closed_task, result)
         result.cleared += len((await db.execute(text(_CLEAR_SQL))).fetchall())
-        rows = (await db.execute(text(_stranded_sql()), {
+        skip = agent_oauth.limit_alerts_allowed(org)
+        rows = (await db.execute(text(_stranded_sql(skip)), {
             "n": MAX_PER_ORG, "window": agent_run_lease_s(),
         })).fetchall()
         await _each(db, list(rows), one, result)
+        if blocker_nudge_allowed(org):
+
+            async def early_one(row: Any) -> None:
+                result.early += int(await _early_nudge(db, row))
+
+            early = (await db.execute(text(_early_sql(skip)), {
+                "n": MAX_PER_ORG, "closed": list(CLOSED_CATEGORIES),
+            })).fetchall()
+            await _each(db, list(early), early_one, result)
+        if agent_notices_allowed(org):
+
+            async def unread_one(row: Any) -> None:
+                result.steer_unread += int(await _unread_bell(db, row))
+
+            unread = (await db.execute(
+                text(agent_notices.unread_bell_sql(SWEEP_ACTOR)),
+                {"n": agent_notices.UNREAD_BELL_MAX},
+            )).fetchall()
+            await _each(db, list(unread), unread_one, result)
 
 
 async def run_tick() -> TickResult:
@@ -393,10 +620,12 @@ async def run_tick() -> TickResult:
         except Exception as exc:  # one org must not hide the others
             result.failed += 1
             _log.warning("projects.agent_run_sweep.org_failed", error=type(exc).__name__)
-    if result.closed or result.cleared or result.nudged or result.recovered or result.failed:
+    if (result.closed or result.cleared or result.nudged or result.recovered
+            or result.failed or result.early or result.steer_unread):
         _log.info("projects.agent_run_sweep.tick", orgs=result.orgs, closed=result.closed,
                   cleared=result.cleared, nudged=result.nudged,
-                  recovered=result.recovered, failed=result.failed)
+                  recovered=result.recovered, failed=result.failed, early=result.early,
+                  steer_unread=result.steer_unread)
     return result
 
 
@@ -451,6 +680,7 @@ def loop_running() -> bool:
 
 
 __all__ = [
+    "EARLY_NUDGE_META_KEY",
     "MAX_PER_ORG",
     "NUDGE_KIND",
     "SWEEP_ACTOR",

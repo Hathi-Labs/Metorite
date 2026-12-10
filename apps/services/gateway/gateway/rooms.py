@@ -575,6 +575,108 @@ def resolve_room_access(
 
 
 # ---------------------------------------------------------------------------
+# A thread with no row: its live run decides (task 4831)
+# ---------------------------------------------------------------------------
+
+async def refuse_run_of_another_org(
+    room: RoomAccess | None, thread_id: str | None, organization_id: str | None,
+) -> None:
+    """Raise 404 or 503 when *room* is a thread with no row and its live run
+    may not be the caller's org's (task 4831, ``projects_ai_chat.md`` §21.19).
+
+    ``_unsaved_thread`` gives a thread with no ``chat_session`` row to the
+    caller. A run of another org can be live on such a thread. Since MT-1e
+    slice 2b-2b (task 4923) the run keys carry the org, so the caller reads
+    only its own, and the holder of design G (``cc:runowner`` and the org of
+    its process record) names the org of a live run of any org. So that
+    answer holds only for a thread with no live run, or for a run that
+    ``run_liveness.run_control_verdict`` places in the caller's org.
+
+    * ``foreign``: 404 "Session not found", the answer of a session of another
+      tenant, so the route says nothing of that org.
+    * ``unknown`` (Redis did not answer): 503. The run may be somebody else's.
+      This fails closed, and the cost is real: during a Redis outage, a
+      member's first message in a new chat, and ``/agent/run`` on a new
+      thread, get 503. Before task 4831 the stream door fell back to the
+      direct stream. The member can send again when Redis is back.
+
+    A room of a saved thread, a failed lookup and ``None`` (no rooms layer)
+    pass. The room check of the caller decides those. Every route that stops,
+    steers, answers, edits or starts a run on a thread that the request names
+    calls this ONE guard after its room check. *organization_id* is the
+    session's (R5). Fences: ``tests/unit/test_run_control_tenant.py``,
+    ``tests/unit/test_run_control_tenant_r8.py`` (R8).
+    """
+    if not _an_unsaved_room(room, thread_id):
+        return
+    from orchestrator.run_liveness import run_control_verdict
+
+    _refuse_verdict(await run_control_verdict(thread_id, organization_id), thread_id)
+
+
+async def refuse_stream_of_another_org(
+    room: RoomAccess | None, thread_id: str | None, organization_id: str | None,
+) -> tuple[str, int | None, str | None] | None:
+    """The READ door's form of :func:`refuse_run_of_another_org` (task 4838,
+    ``projects_ai_chat.md`` §21.19).
+
+    A door that replays the relay stream of a thread (``GET
+    /agent/run/{thread_id}/reconnect``) calls it after its room check. Since
+    MT-1e slice 2b-2b (task 4923) the stream is ``cc:<org>:stream:<thread>``,
+    so the caller reads only its own org's stream, and
+    ``run_liveness.stream_read_check`` reads no org mark. A live run of
+    another org still answers ``foreign`` through the control verdict. The
+    answers are the answers of the control guard: 404 "Session not found" for
+    ``foreign``, 503 for ``unknown``. The route then sends no event. A
+    stream of another org, and a stream of the raw shape from before the
+    cutover, read as ``idle``: the route reads nothing. A saved room, a
+    failed lookup and ``None`` pass, as for the control guard.
+    *organization_id* is the session's (R5).
+
+    Returns None when the guard does not apply (the room check decides).
+    Else it returns the verdict that passed, ``idle`` or ``own``, the head
+    (ms) of the stream that the verdict covers
+    (``run_liveness.stream_read_check``), and the org that it checked. The
+    route must hold to it
+    (review of task 4838, P1): for ``idle`` it reads no stream, and for
+    ``own`` it stops when the stream holds another run.
+    """
+    if not _an_unsaved_room(room, thread_id):
+        return None
+    from orchestrator.run_liveness import stream_read_check
+
+    verdict, head = await stream_read_check(thread_id, organization_id)
+    _refuse_verdict(verdict, thread_id)
+    return verdict, head, organization_id
+
+
+def _an_unsaved_room(room: RoomAccess | None, thread_id: str | None) -> bool:
+    """True for the room that the run guards decide: a thread with no row
+    (``unknown_session``) whose lookup did not fail."""
+    if not thread_id or room is None:
+        return False
+    return bool(getattr(room, "unknown_session", False)) and not getattr(
+        room, "resolve_failed", False,
+    )
+
+
+def _refuse_verdict(verdict: str, thread_id: str) -> None:
+    """The ONE answer of the run guards to a verdict of ``run_liveness``:
+    404 for ``foreign``, 503 for ``unknown``. ``own`` and ``idle`` pass."""
+    from fastapi import HTTPException
+    from orchestrator.run_liveness import RUN_FOREIGN, RUN_UNKNOWN
+
+    if verdict == RUN_FOREIGN:
+        _log.warning("rooms.run_of_another_org_refused", session_id=thread_id[:12])
+        raise HTTPException(status_code=404, detail="Session not found")
+    if verdict == RUN_UNKNOWN:
+        raise HTTPException(
+            status_code=503,
+            detail="We could not check this conversation's run. Try again in a moment.",
+        )
+
+
+# ---------------------------------------------------------------------------
 # The membership predicate, as SQL
 # ---------------------------------------------------------------------------
 

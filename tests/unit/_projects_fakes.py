@@ -704,6 +704,31 @@ class FakeProjectsDB:
             return None
         return self.organization_id
 
+    def _dispatch_ledger(self, statement: str, args: dict[str, Any]) -> _Result:
+        """The three statements of the dispatch cap on `pm_agent_dispatch_runs`."""
+        rows = self.tables.setdefault("pm_agent_dispatch_runs", [])
+        if "AS open_dispatch_runs" in statement:
+            return _Result([], scalar=sum(
+                1 for r in rows
+                if str(r["organization_id"]) == str(args.get("org"))
+                and r["member"] == args.get("member") and r["closed_at"] is None
+            ))
+        if statement.startswith("INSERT"):
+            rows.append({
+                "run_id": str(args["run_id"]), "organization_id": args["org"],
+                "member": args["member"], "agent": args["agent"],
+                "task_id": str(args["task_id"]), "started_at": _now(),
+                "closed_at": None, "close_state": None,
+            })
+            return _Result([])
+        if statement.startswith("UPDATE"):
+            hit = [r for r in rows
+                   if r["run_id"] == str(args["run_id"]) and r["closed_at"] is None]
+            for r in hit:
+                r.update(closed_at=_now(), close_state=args["state"])
+            return _Result([], rowcount=len(hit))
+        raise AssertionError(f"the fake does not know this ledger statement: {statement}")
+
     def statements_touching(self, needle: str) -> list[str]:
         return [s for s in self.statements if needle in s]
 
@@ -824,6 +849,13 @@ class FakeProjectsDB:
         # A lock returns nothing that a route reads, and one process holds it.
         if "pg_advisory_xact_lock" in statement:
             return _Result([])
+        # H-444 gap 1: the ledger of the dispatch cap (migration 575,
+        # `agent_dispatch._OPEN_RUNS_SQL`, `_INSERT_RUN_SQL` and
+        # `_CLOSE_RUN_SQL`). The fake skips the time window.
+        # `test_projects_agent_dispatch_cap_r8.py` runs the real statements
+        # on Postgres (R8).
+        if "pm_agent_dispatch_runs" in statement:
+            return self._dispatch_ledger(statement, args)
         # WS-39 SP-1: the cycle rows that a move can break
         # (`cycles.detach_moved_tasks`). A JOIN over three tables, and the
         # node form adds two walks. The fake holds no cycle, so no row. The

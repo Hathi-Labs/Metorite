@@ -30,6 +30,7 @@ import { PROJECT_STATES } from "@/lib/statusAccent";
 import { domClickWalk, shouldDismiss } from "@/lib/outsideClick";
 import { LayoutBoundary } from "@/components/LayoutBoundary";
 import { useMobileDrawer } from "@/components/AppShell";
+import { AppHomeCanvas, HOME_NAV_LABEL, HomeNavRow, dashboardName, useAppHome } from "@/components/appHome/appHomeView";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -62,8 +63,6 @@ import {
   mapDetail,
 } from "./lib/api";
 import { type WaitRequest, nextWaitRequest, takenWait } from "./lib/askPerson";
-import { readPrefs } from "./lib/agentMapPrefs";
-import type { MapMode } from "./lib/agentScale";
 import {
   appliedMessage,
   newApplyKey,
@@ -101,6 +100,7 @@ import {
 } from "./lib/settingsSeed";
 import { canImport, importEnabled } from "./lib/importFlow";
 import { useAccess } from "@/components/AccessProvider";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { TagManager } from "./components/TagManager";
 import { BulkBar } from "./components/BulkBar";
 import { FilterChrome } from "./components/CompactFilterBar";
@@ -108,6 +108,11 @@ import { PhoneProjectTitle, ProjectHeaderTitle } from "./components/ProjectHeade
 import { ViewTabs } from "./components/ViewTabs";
 import { BacklogCanvas } from "./components/BacklogCanvas";
 import { WorkStyleDialog } from "./components/WorkStyleDialog";
+import { GitHubRepoDialog } from "./components/GitHubRepoDialog";
+import { useProjectRepo } from "./components/useProjectRepo";
+import {
+  GITHUB_REPO_LABEL, firstRepoNode, hasRepoLink, takesIssuesFilter, takesRepo,
+} from "./lib/githubRepo";
 import { probeSprints } from "./lib/backlogCanvas";
 import { WORK_STYLE_LABEL } from "./lib/projectMenu";
 import { backlogOffered, canvasOnScreen, canvasesFor, stylePickerOffered } from "./lib/viewTabs";
@@ -329,6 +334,8 @@ import ReportsView from "./components/ReportsView";
 import { QuestionsView } from "./components/QuestionsView";
 import { useQuestionsBadge } from "./components/useQuestionsBadge";
 import NodeDashboard from "./components/NodeDashboard";
+import ProjectsHome from "./components/ProjectsHome";
+import { defaultSelection, newSpaceHref, phoneSheetFor } from "./lib/homeSelection";
 import SpaceSettings from "./components/SpaceSettings";
 import {
   chatEnabled,
@@ -544,7 +551,13 @@ function ProjectNav({
   counts,
   questionsOn = false,
   personal = NO_ROOTS,
+  home = null,
 }: {
+  /**
+   * AH-6 (§4.6.9b): the Dashboard entry, first in the nav, while the Home is
+   * on for the org. `selected` is true on `/projects/home`. Null draws none.
+   */
+  home?: { selected: boolean; onOpen: () => void } | null;
   roots: ProjectRow[];
   /** WS-64 OP-3 — the caller's own tree, drawn under "Personal". Empty with the flag off. */
   personal?: ProjectRow[];
@@ -635,6 +648,16 @@ function ProjectNav({
     : undefined;
   return (
     <>
+      {home ? (
+        <HomeNavRow
+          size="app"
+          selected={home.selected}
+          onSelect={() => {
+            home.onOpen();
+            onPicked?.();
+          }}
+        />
+      ) : null}
       {/* The app's own destinations, in the main sidebar's grammar (owner
           directive 2026-08-31). "My work" is deliberately NOT here — /tasks
           is the personal lens over the one store (D52-D54), and a second
@@ -675,7 +698,7 @@ function ProjectNav({
                     active
                       ? "bg-primary/15 text-primary"
                       : preview
-                        ? "cursor-not-allowed text-muted-foreground/50"
+                        ? "cursor-not-allowed text-muted-foreground"
                         : "text-foreground hover:bg-muted"
                   }`}
                 >
@@ -1042,6 +1065,16 @@ function countsOf(res: {
 function ProjectsWorkspace() {
   const searchParams = useSearchParams();
   const router = useRouter();
+  // AH-6 (`navigation_shell.md` §4.6.9b): `/projects/home` draws THIS page,
+  // with the Projects dashboard in the canvas, so the dashboard keeps the app
+  // bar, the side navigation and the phone drawer of every other Projects view.
+  const homeView = useAppHome("/projects");
+  const showHome = homeView.onHome;
+  // The phone tab listener mounts once, so it reads the dashboard through a ref.
+  const showHomeRef = useRef(showHome);
+  useEffect(() => {
+    showHomeRef.current = showHome;
+  }, [showHome]);
   const center = searchParams.get("center");
   // WS-28e §6.4 — "Assign work" from the People Center lands here with the
   // assignee pre-filled. Held in STATE seeded from the param rather than read
@@ -1259,21 +1292,14 @@ function ProjectsWorkspace() {
   const [mapRetry, setMapRetry] = useState(0);
   // AMR-1: the lenses count idle sessions with their task, so they read the quiet runs.
   const agentLenses = useAgentLensesOn();
-  // AMR-7: All reads the tree and Active the summary, one read for each refresh.
-  // The kept choice of the member comes first, so the first read is the right one.
-  // The first read waits until access settles, so a kept "all" never reads the summary first.
-  const { access: lensAccess, loading: lensAccessLoading } = useAccess();
-  const lensEmail = lensAccess.email;
-  const [lensPick, setLensPick] = useState<MapMode | null>(null);
-  const lensKept = useMemo(() => (lensEmail ? readPrefs(lensEmail.trim().toLowerCase()).mode : "active"), [lensEmail]);
   const agentMapRead = useAgentMap(
-    Boolean(selected) && !isMyTasksApp(app) && !(agentLenses && lensAccessLoading),
+    Boolean(selected) && !isMyTasksApp(app),
     chosenMode === "agents",
     agentLenses || mapQuiet,
     selected?.id,
     mapRetry,
-    // AMR-4: the lenses read the summary, and one session's rows when it opens.
-    mapDetail(agentLenses, lensPick ?? lensKept),
+    // AMR-23: with the lenses on, one read of the whole map for Active and All.
+    mapDetail(agentLenses),
   );
   // The last read that settled, for this organization. A load after a ready
   // read keeps the tab and the canvas, so a switch of project does not flash them.
@@ -1385,6 +1411,30 @@ function ProjectsWorkspace() {
     if (id === "settings") setSettingsSeed(plainSettingsSeed);
     setApp(id);
   }, []);
+  // AH-6: on the dashboard, a press in the nav opens its place on `/projects`
+  // through the deep links that a chat card uses (`?app=`, `?project=`).
+  const homeHref = homeView.href;
+  const navApp = (id: ProjectAppId) => {
+    if (showHome) router.push(`/projects?app=${encodeURIComponent(id)}`);
+    else chooseApp(id);
+  };
+  const navSelect = (project: ProjectRow) => {
+    if (showHome) {
+      router.push(newSpaceHref(project.id));
+      return;
+    }
+    setApp(null);
+    setSelected(project);
+  };
+  const homeEntry =
+    homeView.navEntry && homeHref
+      ? {
+          selected: showHome,
+          onOpen: () => {
+            if (!showHome) router.push(homeHref);
+          },
+        }
+      : null;
   // WS-64 OP-11 — the My work counts come from the server summary of mine
   // (`myWorkNavCounts`), not from the task store, so they show at once and
   // need no whole-list hydrate. My tasks reads the same cache key.
@@ -1527,6 +1577,9 @@ function ProjectsWorkspace() {
    * open "Ask an agent" dialog, or null while it is closed.
    */
   const [agentWork, setAgentWork] = useState(false);
+  // SF-7a (task 4380): the Issues filter, held as the project it is on for.
+  // Page state, never a saved view.
+  const [issuesFor, setIssuesFor] = useState<string | null>(null);
   const [agentFocus, setAgentFocus] = useState<AnyAgentFocus | null>(null);
   const [agentSummary, setAgentSummary] = useState<{
     projectId: string;
@@ -1539,7 +1592,7 @@ function ProjectsWorkspace() {
    * on, the list takes the place of the canvas, and a pick in the view switch
    * turns it off. `attentionFor` is the project the lens is on for, so a new
    * project opens on its board with no effect to reset it. `attention` holds
-   * the last answer, and the header badge and the toggle read its total.
+   * the last answer, and the one toggle reads its total (HDR-1).
    */
   const [attentionFor, setAttentionFor] = useState<string | null>(null);
   /**
@@ -1831,7 +1884,8 @@ function ProjectsWorkspace() {
       if (tab === "projects-tree" || tab === "projects-views") {
         setSearching(false);
         useTaskStore.getState().closeQuickCapture();
-        const which = tab === "projects-tree" ? "tree" : "views";
+        // AH-6: on the dashboard "Views" opens the Projects sheet.
+        const which = phoneSheetFor(tab, showHomeRef.current);
         setSheet((s) => (s === which ? null : which));
       } else if (tab === "projects-capture") {
         // WS-64 OP-4 — Capture must work with no My work view open. The quick
@@ -2194,6 +2248,41 @@ function ProjectsWorkspace() {
     const row = flatten(visibleRoots).find((e) => e.node.id === selected.id);
     return row ? spansMultipleProjects(row.node) : false;
   }, [visibleRoots, selected]);
+  // SF-7a (task 4380). One read of the repository link drives the menu item,
+  // the command, the dialog and the Issues filter. Dark means absent.
+  const [repoNonce, setRepoNonce] = useState(0);
+  const [repoDialogFor, setRepoDialogFor] = useState<ProjectRow | null>(null);
+  const selectedTakesRepo =
+    !app && selected != null && takesRepo(selectedLevel, selected);
+  // With no such project selected, one read of the first one tells the row
+  // menu whether the feature is on.
+  const probeRepoId = useMemo(
+    () => firstRepoNode(visibleRoots, (id) => levelOf(visibleRoots, id)),
+    [visibleRoots]
+  );
+  const repo = useProjectRepo(
+    selected && selectedTakesRepo ? selected.id : probeRepoId,
+    repoNonce
+  );
+  // The filter belongs to one project, so another selection clears it.
+  if (issuesFor && issuesFor !== selected?.id) setIssuesFor(null);
+  const issuesOffered =
+    selectedTakesRepo && hasRepoLink(repo.read, selected?.id) && takesIssuesFilter(mode);
+  const fromIssues = issuesOffered && issuesFor === selected?.id;
+  const treeMenuActions: ProjectMenuHandlers = useMemo(
+    () =>
+      repo.on
+        ? {
+            ...projectMenuActions,
+            onGitHubRepo: (project) => {
+              setApp(null);
+              setSelected(project);
+              setRepoDialogFor(project);
+            },
+          }
+        : projectMenuActions,
+    [repo.on, projectMenuActions]
+  );
   const dashboardOnly =
     !app && Boolean(selected) && showsDashboard(selectedLevel);
   /** Any surface that is not a project's board — no views, no composer. */
@@ -2288,7 +2377,8 @@ function ProjectsWorkspace() {
    * Each read settles on its own, so one slow panel never blanks the others.
    */
   const analyticsNode = selected?.id;
-  const wantsAnalytics = dashboardOnly || overview;
+  // AH-6: the dashboard reads no analytics of its own canvas.
+  const wantsAnalytics = !showHome && (dashboardOnly || overview);
   useEffect(() => {
     if (!wantsAnalytics) return;
     let cancelled = false;
@@ -2327,18 +2417,14 @@ function ProjectsWorkspace() {
 
   // Selecting nothing is a real state (an empty portfolio), so the default is
   // applied only when the current selection has fallen out of the filtered set.
+  // WS-64: the default is never a filed space. A member may still open one
+  // from the rail's Archived section, and a selection still visible stands.
+  // AH-6: the dashboard selects no space, so nothing reads or acts on a space
+  // that is not on screen (`lib/homeSelection.ts`).
   useEffect(() => {
-    if (visibleRoots.length === 0) {
-      setSelected(null);
-      return;
-    }
-    const stillVisible =
-      selected &&
-      JSON.stringify(visibleRoots).includes(`"${selected.id}"`);
-    // WS-64: the default is never a filed space. A member may still open one
-    // from the rail's Archived section, and `stillVisible` lets that stand.
-    if (!stillVisible) setSelected(visibleRoots.find((root) => !root.archived_at) ?? null);
-  }, [visibleRoots, selected]);
+    const next = defaultSelection(visibleRoots, selected, showHome);
+    if (next !== undefined) setSelected(next);
+  }, [visibleRoots, selected, showHome]);
 
   // The drawer holds a SNAPSHOT — AppShell keeps injected content in its own
   // state, so a sheet handed over once keeps rendering the props it was built
@@ -2375,15 +2461,13 @@ function ProjectsWorkspace() {
           <ProjectNav
             roots={spaceRoots}
             personal={personal}
-            selectedId={selected?.id ?? null}
-            app={app}
+            home={homeEntry}
+            selectedId={showHome ? null : selected?.id ?? null}
+            app={showHome ? null : app}
             counts={navCounts}
             questionsOn={questions.on === true}
-            onApp={chooseApp}
-            onSelect={(project) => {
-              setApp(null);
-              setSelected(project);
-            }}
+            onApp={navApp}
+            onSelect={navSelect}
             onAddChild={(parent, option) => {
               if (option.template) {
                 openTemplatePicker(parent, option.level);
@@ -2404,7 +2488,7 @@ function ProjectsWorkspace() {
             onCommitCreate={(name) => void submitProject(name)}
             onCancelCreate={() => setCreating(undefined)}
             onPicked={() => setSheet(null)}
-            actions={projectMenuActions}
+            actions={treeMenuActions}
             onManageStatuses={manageSpace(setManagingStatuses)}
             onManageFields={manageRoot(setManagingFields)}
             onManageTags={manageRoot(setManagingTags)}
@@ -2428,8 +2512,9 @@ function ProjectsWorkspace() {
     );
     // `creating` is here so the drawer re-injects when a draft opens or
     // closes. Without it, the "+" in the drawer drew nothing: the snapshot
-    // kept the tree as it was before the tap (2026-10-10).
-  }, [isMobile, sheet, shownMode, selected, visibleRoots, creating, openDrawer, closeDrawer, modeOptions]);
+    // kept the tree as it was before the tap (2026-10-10). AH-6: `showHome`
+    // and `homeView.navEntry` re-inject the Dashboard entry and its state.
+  }, [isMobile, sheet, shownMode, selected, visibleRoots, creating, openDrawer, closeDrawer, modeOptions, showHome, homeView.navEntry]);
 
   // Dismissing the drawer from the outside (the backdrop, or the Menu tab
   // replacing the content) has to clear `sheet`, or the effect above reopens
@@ -2527,8 +2612,10 @@ function ProjectsWorkspace() {
         waitingOnMe,
         agentFocus,
         agentWork,
+        fromIssues: fromIssues && project.id === selected?.id,
       }),
-    [filters, tableSort, boardViewId, storedMode, waitingOnMe, agentFocus, agentWork]
+    [filters, tableSort, boardViewId, storedMode, waitingOnMe, agentFocus, agentWork,
+      fromIssues, selected?.id]
   );
 
   const loadProject = useCallback(
@@ -3531,6 +3618,8 @@ function ProjectsWorkspace() {
   useEffect(() => {
     if (landed.current) return;
     landed.current = true;
+    // AH-6: the dashboard is the landing of `/projects/home`.
+    if (showHome) return;
     const to = landingApp(MY_WORK_LIVE, {
       project: searchParams.get("project"),
       task: searchParams.get("task"),
@@ -3798,6 +3887,7 @@ function ProjectsWorkspace() {
         else if (what === "tags") setManagingTags(selected);
         else if (what === "statuses") setManagingStatuses(selected);
         else if (what === "lifecycle") setManagingLifecycle(selected);
+        else if (what === "github") setRepoDialogFor(selected);
       },
       // Not while it is open: a re-seed remounts the pane and drops an edit.
       // A named section (PST-1, "Space default statuses") is a request to go
@@ -3825,6 +3915,7 @@ function ProjectsWorkspace() {
         ? offeredModes
         : undefined,
     agentsOn,
+    githubRepo: repo.on && selectedTakesRepo,
     hasProject: Boolean(selected),
     isRoot: Boolean(selected && isTrueRoot(selected)),
     filtered: isFiltered(filters),
@@ -3863,7 +3954,8 @@ function ProjectsWorkspace() {
     Boolean(managingLifecycle) ||
     Boolean(savingTemplateOf) ||
     Boolean(pickingUnder) ||
-    Boolean(workStyleFor);
+    Boolean(workStyleFor) ||
+    Boolean(repoDialogFor);
 
   // The listener is attached ONCE and reads through this, rather than being
   // re-subscribed on every filter keystroke. Written from an effect rather
@@ -3956,6 +4048,17 @@ function ProjectsWorkspace() {
       });
       setCreating(undefined);
       setTreeKey((k) => k + 1);
+      // AH-6: the dashboard reads the summary, so it reads it again. A new
+      // space opens on `/projects`, as a press on a space of the nav does.
+      if (showHome) {
+        invalidate(projectsKey("summary"));
+        if (!creating.parent) {
+          // The next mount reads the tree that carries the new space.
+          invalidate(projectsKey("tree"));
+          router.push(newSpaceHref(created.id));
+          return;
+        }
+      }
       // The draft held its parent open. The new child must stay in view
       // when the draft goes, or a closed rail reads as a failed create.
       if (creating.parent) openFolds([creating.parent.id]);
@@ -5067,6 +5170,21 @@ function ProjectsWorkspace() {
                 {WORK_STYLE_LABEL}
               </button>
             ) : null}
+            {/* SF-7a: dark means absent. A company project or sub-project only. */}
+            {repo.on && selected && takesRepo(selectedLevel, selected) ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-muted"
+                onClick={() => {
+                  setManageOpen(false);
+                  setRepoDialogFor(selected);
+                }}
+              >
+                <Icon name="GitBranch" className="h-3.5 w-3.5 text-muted-foreground" />
+                {GITHUB_REPO_LABEL}
+              </button>
+            ) : null}
             <div className="my-1 h-px bg-border" role="separator" />
             <button
               type="button"
@@ -5539,6 +5657,12 @@ function ProjectsWorkspace() {
           onEpic={setEpicId}
           agentWork={agentWork}
           onAgentWork={agentRunsOn ? setAgentWork : undefined}
+          fromIssues={fromIssues}
+          onFromIssues={
+            issuesOffered
+              ? (next) => setIssuesFor(next && selected ? selected.id : null)
+              : undefined
+          }
           holdFocus={agentRunsOn ? holdFocus : null}
           onHoldFocus={agentRunsOn ? onHoldFocus : undefined}
           people={people}
@@ -5705,7 +5829,6 @@ function ProjectsWorkspace() {
           ) : mode === "agents" ? (
             <AgentsCanvas
               read={agentMapRead}
-              onModeChange={setLensPick}
               showQuiet={mapQuiet}
               onShowQuiet={setMapQuiet}
               onOpenTask={(id) => void openTaskById(id)}
@@ -5893,6 +6016,7 @@ function ProjectsWorkspace() {
               onClearFilters={() => changeFilters(EMPTY_FILTERS)}
               waitingOnMe={waitingOnMe}
               agentWork={agentWork}
+              fromIssues={fromIssues}
               me={me}
               statuses={statuses}
               tags={tags}
@@ -6369,6 +6493,19 @@ function ProjectsWorkspace() {
         />
       ) : null}
 
+      {/* SF-7a (task 4380) — the GitHub repository of one project. */}
+      {repoDialogFor ? (
+        <GitHubRepoDialog
+          project={repoDialogFor}
+          onClose={() => setRepoDialogFor(null)}
+          // A link changed, so the menu and the filter read it again.
+          onChanged={() => {
+            setIssuesFor(null);
+            setRepoNonce((n) => n + 1);
+          }}
+        />
+      ) : null}
+
       {/* WS-39 SP-3a — "How this team works". A save changes which canvases
           the node offers, so the selected row takes the fresh style at once
           and the tree reads again. */}
@@ -6456,6 +6593,7 @@ function ProjectsWorkspace() {
   // or folder dashboard, and a filed SPACE must still say it is filed (rule 1
   // names spaces). Only the app's own pages, which show no node, drop it.
   const onAppPage =
+    showHome ||
     app === "reports" ||
     app === "ai-chat" ||
     app === "settings" ||
@@ -6486,22 +6624,36 @@ function ProjectsWorkspace() {
     ) : null;
 
 
+  // AH-6 (§4.6.9b): on `/projects/home` the canvas holds the dashboard, and
+  // the bar, the nav and the drawer stay as on every other Projects view.
+  const canvas = showHome ? (
+    <AppHomeCanvas>
+      <ProjectsHome />
+    </AppHomeCanvas>
+  ) : (
+    workArea
+  );
+
   if (isMobile) {
     return (
-      <div className="flex h-full w-full flex-col overflow-hidden bg-background">
+      <div className="flex h-full w-full flex-col overflow-hidden bg-background" {...(DESIGN_REFRESH ? { "data-design-refresh": "projects" } : {})}>
         <AppTopBar
           compact
           title={
             // HDR-1: a tap on the title opens About, as a sheet.
-            app || !selected ? title : <PhoneProjectTitle title={title} description={headerDescription} />
+            showHome
+              ? dashboardName("Projects")
+              : app || !selected
+                ? title
+                : <PhoneProjectTitle title={title} description={headerDescription} />
           }
-          actions={projectActions(true)}
+          actions={showHome ? undefined : projectActions(true)}
           tools={dockOn ? undefined : <NotificationBell onOpenTask={(id) => void openTaskById(id)} />}
         />
 
         {archiveBarEl}
 
-        {workArea}
+        {canvas}
 
         {taskPanel ? (
           // The panel's own `max-w-sm` (384px) is a docked-column width; on a phone the
@@ -6522,7 +6674,7 @@ function ProjectsWorkspace() {
 
   // ── Desktop ──────────────────────────────────────────────────────────────
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-background">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-background" {...(DESIGN_REFRESH ? { "data-design-refresh": "projects" } : {})}>
       {/* The house shell: the shared app bar (`components/AppTopBar.tsx`),
           the same component My Tasks renders. It carries the rail toggle,
           the app's name and the app-LEVEL tools. What used to live here —
@@ -6536,7 +6688,7 @@ function ProjectsWorkspace() {
           noun: "the project tree",
         }}
         title="Projects"
-        subtitle={center ? `${center} Center's slice` : "Every space you can see"}
+        subtitle={showHome ? HOME_NAV_LABEL : center ? `${center} Center's slice` : "Every space you can see"}
         tools={
           <>
             <AppSearchButton onOpen={() => setSearching(true)} />
@@ -6574,15 +6726,13 @@ function ProjectsWorkspace() {
             <ProjectNav
               roots={spaceRoots}
               personal={personal}
-              selectedId={selected?.id ?? null}
-              app={app}
+              home={homeEntry}
+              selectedId={showHome ? null : selected?.id ?? null}
+              app={showHome ? null : app}
               counts={navCounts}
               questionsOn={questions.on === true}
-              onApp={chooseApp}
-              onSelect={(project) => {
-                setApp(null);
-                setSelected(project);
-              }}
+              onApp={navApp}
+              onSelect={navSelect}
               onAddChild={(parent, option) => {
                 if (option.template) {
                 openTemplatePicker(parent, option.level);
@@ -6602,7 +6752,7 @@ function ProjectsWorkspace() {
                 creating={treeDraft}
               onCommitCreate={(name) => void submitProject(name)}
               onCancelCreate={() => setCreating(undefined)}
-              actions={projectMenuActions}
+              actions={treeMenuActions}
               onManageStatuses={manageSpace(setManagingStatuses)}
               onManageFields={manageSpace(setManagingFields)}
               onManageTags={manageSpace(setManagingTags)}
@@ -6624,6 +6774,8 @@ function ProjectsWorkspace() {
             narrow board clips; it does not spill its tabs over the chat
             (WS-27bm S8 visual review). */}
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {/* AH-6: the dashboard draws its own header (`PageHeader`). */}
+          {showHome ? null : (
           <header className="shrink-0 border-b border-border">
             {/* Title row — what you are looking at, and nothing else. */}
             <div
@@ -6728,8 +6880,9 @@ function ProjectsWorkspace() {
               </div>
             )}
           </header>
+          )}
 
-          {workArea}
+          {canvas}
         </main>
 
         {/* Peek and side DOCK — a third column beside the canvas, narrow or

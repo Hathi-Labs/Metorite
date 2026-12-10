@@ -231,7 +231,7 @@ export default function BotIdentitySection() {
             <button
               onClick={onInteractive}
               disabled={busy !== null}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-accent disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-muted disabled:opacity-50"
               title="Opens Google's sign-in page in the notetaker's own browser so you can complete 2FA over VNC"
             >
               {busy === "interactive" ? (

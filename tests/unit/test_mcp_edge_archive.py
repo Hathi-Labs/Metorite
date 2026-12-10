@@ -86,6 +86,8 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 
 from acb_auth import agent_oauth, agent_tokens
@@ -291,7 +293,9 @@ class TestTheToolAtTheEdge:
             assert "post one response" not in text_, tool.name
 
     def test_the_activity_keys_carry_archived(self):
-        assert tools.RUN_ACTIVITY_KEYS[-1] == "archived"
+        # SW-121d (task 5040) adds the three answer keys after it.
+        assert tools.RUN_ACTIVITY_KEYS[-4:] == (
+            "archived", "answered_as", "on_behalf_of", "steers")
         row = {"id": "a", "type": "prompt", "content": {"selected": ["approve"],
                                                         "archived": True}}
         assert tools.run_activity(row)["archived"] is True
@@ -353,8 +357,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "

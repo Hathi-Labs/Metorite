@@ -623,13 +623,16 @@ def _org_of(user: UserContext) -> str:
 
 async def write_record(
     user: UserContext, record: dict[str, Any], *, namespace: str = RECORD_NAMESPACE,
+    ttl_s: int | None = None,
 ) -> str:
     """Record one card, under a card id that this server mints. Returns it.
 
     ``SET NX`` with a TTL, in the session's own tenant. A fault records
     nothing, and the route answers 503, so no card shows. *namespace* keeps
     the cards of one route apart from the cards of another: the new-mail
-    card of §18.10 records under its own (``new_mail_card``)."""
+    card of §18.10 records under its own (``new_mail_card``). *ttl_s* is the
+    life of the record, ``RECORD_TTL_S`` by default. The new-mail card keeps
+    its record as long as its ask row (task 5642, ``card_sent``)."""
     from acb_common.tenant_redis import organization_scope
 
     card_id = uuid.uuid4().hex
@@ -637,7 +640,7 @@ async def write_record(
         with organization_scope(_org_of(user)):
             done = await _tenant_redis().set(
                 _record_key(card_id, namespace), json.dumps(record), nx=True,
-                ex=RECORD_TTL_S)
+                ex=ttl_s or RECORD_TTL_S)
     except HTTPException:
         raise
     except Exception as exc:  # the class only: a value never reaches a log
@@ -1527,6 +1530,8 @@ def new_mail_form(
         # The act refuses a longer text (``_clean_text``), so the card caps
         # its box here and says so before Send (fix round 1, P3).
         "max_body": HELD_TEXT_MAX,
+        # Task 5536: the act sends the text part alone (``_act_new``).
+        "held": True,
         "recipients": {"reply": people, "reply_all": people},
         "ticked": {"reply": start, "reply_all": start},
         "classes": {str(r["address"]).lower(): str(r.get("class") or CLASS_NEW) for r in shown},
@@ -1655,7 +1660,8 @@ async def _act_new(
 
     attachments, count = await _new_attachments(rec, files, user)
     # Task 3605: the body is Markdown. A held run (a ``no_egress`` run, H-236)
-    # sends text only: the Markdown as written, so each link shows its address.
+    # sends text only: the text part with no marks (task 5536), so each link
+    # shows its address.
     res = await send_email(SendEmailRequest(
         account_id=rec["account_id"], to=ticked[KIND_TO], cc=ticked[KIND_CC] or None,
         bcc=ticked[KIND_BCC] or None, subject=rec.get("subject") or "",

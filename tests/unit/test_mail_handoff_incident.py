@@ -84,6 +84,15 @@ NO_CARD_TEXTS: dict[tuple[str, str], str] = {
         "Content: an address that address_problem refuses. The same answer on "
         "every channel."),
     # ── Other refusals of content ──
+    ("packages/acb_skills/acb_skills/notes_meeting_lifecycle_tools.py",
+     "The text of this action item cannot show as it is on a card"): (
+        "Content: a task title or task notes with a line break, a hidden "
+        "character or a guillemet (task 4645). The same answer on every channel."),
+    ("packages/acb_skills/acb_skills/notes_ai_tools.py",
+     ", and the card cannot show it."): (
+        "Content: a question to a meeting that holds a guillemet (task 4727). "
+        "No WhatsApp turn holds this write (batch_read_tools keeps only read "
+        "tools), so this text never reaches WhatsApp."),
     ("apps/services/gateway/gateway/app_requests.py",
      "The change holds a value that the card cannot show exactly"): (
         "Content: a 422 bad_args of an app request. The same answer on every "
@@ -169,6 +178,11 @@ NO_CARD_TEXTS: dict[tuple[str, str], str] = {
      "The card cannot show this change whole"): (
         f"Content: a name or an address too long for the card. {_ORG_ADMIN_WRITE}"
         "a change of who is in a chat."),
+    ("packages/acb_skills/acb_skills/agent_registry_tools.py",
+     "that the card cannot show whole, so nothing was registered"): (
+        f"_BAD_CONFIG of agent_registry_register. Content: a config.json field "
+        f"too long for the card. {_ORG_ADMIN_WRITE}"
+        "a register of an agent in the Agent Registry."),
     ("packages/acb_skills/acb_skills/chat_workspace_tools.py",
      "The card cannot show the whole act"): (
         f"Content: a path too long for the card. {_ORG_ADMIN_WRITE}"
@@ -206,6 +220,11 @@ NO_CARD_TEXTS: dict[tuple[str, str], str] = {
         "the profile on holds no make_document (whatsapp_ui.WITHHELD_TOOLS), "
         "and a run with it off sets no current_run. Finding: WhatsApp has no "
         "way to get an Excel file."),
+    ("packages/acb_skills/acb_skills/spreadsheets.py",
+     "A CSV file cannot be sent on WhatsApp yet"): (
+        "The same second guard for make_csv (DATA-2e). A WhatsApp run holds no "
+        "make_document, and a run with the profile off sets no current_run. "
+        "Finding: WhatsApp has no way to get a CSV file of a dataset."),
     # ── Writes that a WhatsApp turn can reach, where no card shows ──
     ("apps/agents/agent-crm/agents.py",
      "which the card cannot show"): (
@@ -213,6 +232,11 @@ NO_CARD_TEXTS: dict[tuple[str, str], str] = {
         "WhatsApp run draws no card, and this act is not in ALLOWED_ACTS, so "
         "refuse_cards denies it. Finding: WhatsApp has no way to change a CRM "
         "setup answer that is in use."),
+    ("apps/agents/agent-crm/agents.py",
+     "a hidden character that the card cannot show"): (
+        "Content: a hidden character in a new name of crm_rename_records. The "
+        "same answer on every channel. A WhatsApp run draws no card, and this "
+        "act is not in ALLOWED_ACTS, so no rename writes there."),
     ("packages/acb_skills/acb_skills/sandbox_tools.py",
      "the card cannot show each host whole"): (
         "Content: too many hosts for the card of request_network_access. The "

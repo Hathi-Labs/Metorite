@@ -274,6 +274,11 @@ describe("1. the answer of §14.1a", () => {
     expect(feedFailedLines({ providers: "failed" } as Parameters<typeof feedFailedLines>[0])).toEqual([
       "AI providers did not answer, so its AI vendor alerts may be missing.",
     ]);
+    // CRM-FORMS S8 made `crm` a needs app too. The feed-only `crm` source keeps its own line.
+    expect(feedFailedLines({ crm: "failed" } as Parameters<typeof feedFailedLines>[0], { crm: "crm" })).toEqual([
+      "CRM did not answer, so its follow-ups and deals may be missing.",
+    ]);
+    expect(feedAppIcon("crm")).not.toBe("Circle");
   });
 
   it("puts the key in the Projects family, so a Done drops it with the needs key", () => {
@@ -1810,6 +1815,38 @@ describe("why am I seeing this (LOOP-4b)", () => {
     expect(src).toMatch(/<WhyBox lines=\{whyLines\} onHide=\{hideWhy\} className="basis-full" \/> : null\}\s*<\/section>/);
     // The card's box follows its why line.
     expect(src).toMatch(/<span>\{card\.why\}<\/span>\s*<\/p>\s*\) : null\}\s*(\{\s*\}\s*)?\{whyOpen && whyLines\.length > 0 \? <WhyBox/);
+  });
+});
+
+// ── The idle work card (IDLE-6d, agent_coordination.md §3.12.21) ──────────
+
+describe("the idle_work card kind", () => {
+  const WIRE = {
+    signal_id: "machines:idle:2026-12-02",
+    app: "projects",
+    kind: "idle_work",
+    folded: [],
+    group: "needs_you",
+    score: 42,
+    title: "Idle work (5)",
+    why: "2 machines hold 5 items of idle work. The report on each machine lists them.",
+    at: "2026-12-02T08:00:00+00:00",
+    href: "/projects",
+    acts: [{ id: "open-agents-map", label: "Open the Agents map", class: "A", way: "open", href: "/projects" }],
+  };
+
+  it("reads as one card of the Projects app in Needs you, with one act to the Agents map", () => {
+    const [card] = readFeedAnswer({ cards: [WIRE] }).cards;
+    expect(card.kind).toBe("idle_work");
+    expect(card.group).toBe("needs_you");
+    expect(card.acts).toHaveLength(1);
+    expect(card.acts[0]).toMatchObject({ id: "open-agents-map", way: "open", href: "/projects" });
+    expect(isAgentQuestionsCard(card)).toBe(false);
+  });
+
+  it("names its state and its source line", () => {
+    expect(FEED_KIND_LABELS.idle_work).toBe("Idle work");
+    expect(sourceLine({ app: "projects", kind: "idle_work" })).toBe("Projects \u00b7 Idle work");
   });
 });
 

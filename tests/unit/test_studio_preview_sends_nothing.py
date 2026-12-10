@@ -72,12 +72,38 @@ from tests.unit.test_studio_action_door import (  # noqa: F401
     world,
 )
 
+_REAL_LIVE_UNMET = invoke._live_unmet
+
+
+def _approve_every_org_row(manifest: Any, met: Any, *, org: str | None = None,
+                           may_use: Any = None) -> Any:
+    """A STAND-IN for the grant step of the live rule (WS-STU I9c). It runs
+    the REAL ``invoke._live_unmet``, with each name of ``met.org`` as one org
+    row with an id, and with a grant check that allows each server."""
+    from gateway.connections.store import OrgAccount
+
+    resolve = invoke._resolve
+    rows = {n: (OrgAccount(id=f"row-{n}", consent_id=f"consent-{n}", scopes=frozenset()),)
+            for n in sorted(met.org)}
+    return _REAL_LIVE_UNMET(manifest, resolve.Met(org=rows, member=met.member), org=org,
+                            may_use=lambda _p: True)
+
+
 TRIPWIRE = "outbound call in a preview"
 
 #: Each public function of ``outbound_guard`` that opens or resolves a network
 #: connection. A new one must be added here with a preview decision.
+#: ``client_for`` (LNK-3b) picks the client of an MCP row: ``mcp_client`` for a
+#: URL row, a link client for a ``link`` row. The preview decision: the same as
+#: ``mcp_client``. Only the live read reaches it, and a link client sends
+#: through ``httpx.AsyncClient.send``, which the tripwire refuses too
+#: (``TestTheLivePreview::test_a_link_row_sends_nothing_down_the_link``).
 OUTBOUND_ENTRY_POINTS = frozenset(
-    {"check_url", "check_mcp_url", "send", "request", "request_https", "mcp_client"})
+    {"check_url", "check_mcp_url", "send", "request", "request_https", "mcp_client",
+     "client_for"})
+
+#: The real ``client_for``, kept before any fixture replaces it.
+_REAL_CLIENT_FOR = outbound_guard.client_for
 
 WF_A = str(uuid.uuid4())
 
@@ -301,17 +327,24 @@ async def test_the_mcp_source_of_the_real_catalog_reads_only_the_cache(no_outbou
     raw = RawRedis()
     monkeypatch.setattr(mcp_tools, "_redis", lambda: TenantRedis(raw))
     monkeypatch.setattr(actions, "current_tenant", lambda: "org-a")
-    assert await actions._mcp_rows() == ([], True)
+    # STU-I11a-f1: the member check. A cold cache reads the server list only.
+    async def _no_meta(_org, **_k):
+        return []
+
+    from gateway.connections import mcp as _mcp
+    monkeypatch.setattr(_mcp, "enabled_meta", _no_meta)
+    assert await actions._mcp_rows(lambda _p: True) == ([], False)
     # A warm cache still reads no server: the rows come from the cache.
     index = f"cc:org-a:{mcp_tools.NAMESPACE}:index"
     raw.data[index] = {"github": "1"}
     raw.data[f"cc:org-a:{mcp_tools.NAMESPACE}:tools:github"] = (
-        json.dumps({"v": 3, "fetched_at": mcp_tools._now(),
+        json.dumps({"v": mcp_tools.CACHE_VERSION, "fetched_at": mcp_tools._now(),
                     "identity": mcp_tools._identity(SimpleNamespace(url="")), "tools": [
             {"name": "get_issue", "description": "", "annotations": {"readOnlyHint": True}}]}))
 
-    async def _meta(_org):
-        return [SimpleNamespace(name="github", enabled=True, always_confirm=False)]
+    async def _meta(_org, **_k):
+        return [SimpleNamespace(name="github", enabled=True, always_confirm=False,
+                                agent_scope=("*",))]
 
     from gateway.connections import mcp
     from gateway.studio import mcp_actions
@@ -319,12 +352,12 @@ async def test_the_mcp_source_of_the_real_catalog_reads_only_the_cache(no_outbou
     async def _approvals(_org):
         # B1b-3: the admin approved the text of the cached tool. The read of
         # the approvals is a database read, never a network call.
-        return {("github", "get_issue"): mcp_actions.tool_text_hash(
+        return {("github", "get_issue"): mcp_actions.tool_text_hash_v2(
             {"name": "get_issue", "description": "", "annotations": {"readOnlyHint": True}})}
 
     monkeypatch.setattr(mcp, "enabled_meta", _meta)
     monkeypatch.setattr(mcp_tools, "_approvals", _approvals)
-    rows, stale = await actions._mcp_rows()
+    rows, stale = await actions._mcp_rows(lambda _p: True)
     assert [(r["id"], r["class"]) for r in rows] == [("mcp:github.get_issue", "A")]
     assert stale is False
     assert no_outbound == []
@@ -436,8 +469,9 @@ class TestThePreviewDoorSendsNothing:
 # ── The live preview read (I11a) ───────────────────────────────────────────
 
 #: The one function that a preview may reach the network through, and the
-#: path to it. ``outbound_guard.mcp_client`` is called in ``mcp_tools._pinned``
-#: only, for ``_sdk_list`` or ``_sdk_call``, inside ``call_read_tool``.
+#: path to it. ``outbound_guard.client_for`` is called in ``mcp_tools._pinned``
+#: only, for ``_sdk_list`` or ``_sdk_call``, inside ``call_read_tool``. For a
+#: URL row it calls ``mcp_client`` (LNK-3b).
 ALLOWED_LIVE_PATH = ("_run_live_read", "call_read_tool", "_pinned")
 
 
@@ -452,7 +486,7 @@ def lp(pw, monkeypatch):
     """The preview door with the live switch on, a fake Redis, a fake registry
     and the member holding ``mcp:github``. The REAL ``_sdk_list`` and
     ``_sdk_call`` run, so a call meets the tripwire at
-    ``outbound_guard.mcp_client``. Each hit there keeps its call stack."""
+    ``outbound_guard.client_for``. Each hit there keeps its call stack."""
     from acb_common import get_settings
     from acb_common.tenant_redis import TenantRedis
     from gateway.connections import mcp as mcp_registry
@@ -477,17 +511,17 @@ def lp(pw, monkeypatch):
 
     stacks: list[list[str]] = []
 
-    async def _mcp_client(*_a: Any, **_k: Any) -> Any:
+    async def _client_for(*_a: Any, **_k: Any) -> Any:
         import inspect
 
-        pw.hits.append("outbound_guard.mcp_client")
+        pw.hits.append("outbound_guard.client_for")
         stacks.append([f.function for f in inspect.stack()])
         raise AssertionError(TRIPWIRE)
 
     from gateway.studio import mcp_actions
 
     #: B1b-3: the admin approved the text of the two tools of ``warm``.
-    approved = {("github", t["name"]): mcp_actions.tool_text_hash(t) for t in _WARM_TOOLS}
+    approved = {("github", t["name"]): mcp_actions.tool_text_hash_v2(t) for t in _WARM_TOOLS}
     pw.approved = approved
 
     async def _approvals(_org: str) -> dict[tuple[str, str], str]:
@@ -497,15 +531,13 @@ def lp(pw, monkeypatch):
     monkeypatch.setattr(mcp_registry, "servers_for_org", _servers)
     monkeypatch.setattr(mcp_tools, "_approvals", _approvals)
     monkeypatch.setattr(invoke._resolve, "met_connections", _met)
-    # ⚠️ A STAND-IN for the decision that the owner has not made (the I11a
-    # row): an org row counts as met, as for an approved install. The real
-    # rule (``invoke._live_unmet``) never meets an ``org`` need of a draft, so
-    # the allowed path is unreachable today.
-    # ``test_with_the_real_rule_a_draft_sends_nothing`` holds that.
+    # ⚠️ A STAND-IN for the grant step of the rule (WS-STU I9c): the real rule
+    # on org rows with an id. ``_met`` gives plain names, which hold no id.
+    # ``test_with_the_real_rule_a_row_with_no_id_sends_nothing`` runs the real
+    # rule on them.
     pw.real_live_unmet = invoke._live_unmet
-    monkeypatch.setattr(invoke, "_live_unmet", lambda manifest, met: (
-        invoke._resolve.first_unmet_connection(manifest, met, True)))
-    monkeypatch.setattr(outbound_guard, "mcp_client", _mcp_client)
+    monkeypatch.setattr(invoke, "_live_unmet", _approve_every_org_row)
+    monkeypatch.setattr(outbound_guard, "client_for", _client_for)
     monkeypatch.setattr(get_settings(), "studio_live_preview_orgs", "*")
     pw.raw, pw.server, pw.stacks = raw, server, stacks
 
@@ -547,24 +579,26 @@ def _gclient(lp: Any) -> Any:
 
 class TestTheLivePreview:
     def test_the_one_allowed_path_reaches_the_network_once(self, lp):
-        """A class A read with a fresh list reaches ``mcp_client`` ONCE, for the
+        """A class A read with a fresh list reaches ``client_for`` ONCE, for the
         ``tools/call``, through the named path. The tripwire refuses it, so
         the answer is 502 and nothing is sent."""
         lp.warm()
         r = _post(_gclient(lp), _live_pid(lp), "issue_a", {})
         assert (r.status_code, _code(r)) == (502, "mcp_unreachable")
-        assert lp.hits == ["outbound_guard.mcp_client"]
+        assert lp.hits == ["outbound_guard.client_for"]
         [stack] = lp.stacks
         assert all(name in stack for name in ALLOWED_LIVE_PATH), stack
         assert "_sdk_call" in stack and "_sdk_list" not in stack
 
-    def test_with_the_real_rule_a_draft_sends_nothing(self, lp, monkeypatch):
-        """I9a: a draft never meets an ``org`` need, so the one allowed path
-        is closed today: 409, and no hit."""
+    def test_with_the_real_rule_a_row_with_no_id_sends_nothing(self, lp, monkeypatch):
+        """I9c: the owner with the grant counts only an org row with an id.
+        The fake met set holds a plain name, so the real rule answers 409
+        ``missing``, and nothing reaches the network."""
         monkeypatch.setattr(invoke, "_live_unmet", lp.real_live_unmet)
         lp.warm()
         r = _post(_gclient(lp), _live_pid(lp), "issue_a", {})
         assert (r.status_code, _code(r)) == (409, "needs_connection")
+        assert r.json()["detail"]["reason"] == "missing"
         assert lp.hits == []
 
     def test_a_cold_list_reaches_the_network_for_the_list_only(self, lp):
@@ -572,8 +606,34 @@ class TestTheLivePreview:
         so no ``tools/call`` follows."""
         r = _post(_gclient(lp), _live_pid(lp), "issue_a", {})
         assert (r.status_code, _code(r)) == (502, "mcp_unreachable")
-        assert lp.hits == ["outbound_guard.mcp_client"]
+        assert lp.hits == ["outbound_guard.client_for"]
         assert "_sdk_list" in lp.stacks[0] and "_sdk_call" not in lp.stacks[0]
+
+    def test_a_link_row_sends_nothing_down_the_link(self, lp, monkeypatch):
+        """LNK-3b: with the REAL ``client_for`` and a ``link`` row, the live
+        read builds a link client. Its send meets the ``httpx`` tripwire, so
+        nothing goes to the link queue."""
+        from acb_auth import connector_link
+        from acb_common import get_settings
+
+        enqueued: list[Any] = []
+
+        async def _enqueue(*a: Any, **k: Any) -> Any:
+            enqueued.append(a)
+            raise AssertionError(TRIPWIRE)
+
+        monkeypatch.setattr(connector_link, "enqueue", _enqueue)
+        monkeypatch.setattr(outbound_guard, "client_for", _REAL_CLIENT_FOR)
+        monkeypatch.setattr(get_settings(), "link_connector_orgs", "*")
+        lp.server.transport = "link"
+        lp.server.url = ""
+        lp.server.connection_id = str(uuid.uuid4())
+        lp.server.organization_id = ORG
+        lp.warm()
+        r = _post(_gclient(lp), _live_pid(lp), "issue_a", {})
+        assert (r.status_code, _code(r)) == (502, "mcp_unreachable")
+        assert lp.hits == ["httpx.AsyncClient"]
+        assert enqueued == []
 
     @pytest.mark.parametrize("action,code", [
         ("issue_b", "source_not_open"),
@@ -654,6 +714,52 @@ def test_a_logic_module_runs_in_a_preview_and_sends_nothing(no_outbound):
     assert invoke.refusal_for(ref, "B", preview=True, logic=True, viewer=True) == "read_only"
     assert invoke.refusal_for(ref, "B", preview=True, logic=False) == "source_not_open"
     assert no_outbound == []
+
+
+def test_a_preview_of_a_render_is_simulated_reads_no_body_and_starts_no_child(
+        pw, monkeypatch):
+    """D13c (owner decision: the preview only simulates). With
+    ``STUDIO_DOCUMENTS_ORGS`` open, a preview of ``object:<name>.render``
+    answers ``{preview, simulated}``. It reads no byte of the body, starts no
+    child process, puts no file and writes nothing. The audit row says
+    ``simulated``. Mutation: make ``_run_mode`` send a preview of a render to
+    ``_run_render``, and this test goes red at the body read."""
+    from acb_common import get_settings
+    from gateway import pdf_render
+    from gateway.studio import files_store
+
+    monkeypatch.setattr(get_settings(), "studio_documents_orgs", "*")
+    tripped: list[str] = []
+
+    async def _no_body(_request: Any) -> Any:
+        tripped.append("body")
+        raise AssertionError("a preview of a render read the body")
+
+    async def _no_child(*_a: Any, **_k: Any) -> Any:
+        tripped.append("render_pdf")
+        raise AssertionError("a preview of a render started a child process")
+
+    async def _no_file(*_a: Any, **_k: Any) -> Any:
+        tripped.append("put_file")
+        raise AssertionError("a preview of a render put a file")
+
+    monkeypatch.setattr(invoke, "_read_body", _no_body)
+    monkeypatch.setattr(pdf_render, "render_pdf", _no_child)
+    monkeypatch.setattr(files_store, "put_file", _no_file)
+    manifest = {**MANIFEST, "actions": [*MANIFEST["actions"],
+                                        {"id": "slip", "uses": "object:visit.render"}]}
+    pid = _package(pw, manifest=manifest)
+    r = _post(_client(pw), pid, "slip", {"id": str(uuid.uuid4()), "field": "pdf"})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"preview": True, "simulated": {
+        "action": "slip", "uses": "object:visit.render", "class": "B"}}
+    assert tripped == [] and pw.writes == [] and pw.hits == []
+    assert pw.audits[-1]["detail"]["outcome"] == "simulated"
+    # With the switch off, the same preview is refused and runs nothing.
+    monkeypatch.setattr(get_settings(), "studio_documents_orgs", "")
+    r = _post(_client(pw), pid, "slip", {"id": str(uuid.uuid4()), "field": "pdf"})
+    assert (r.status_code, _code(r)) == (403, "source_not_open")
+    assert tripped == []
 
 
 def test_the_logic_package_reaches_no_network():

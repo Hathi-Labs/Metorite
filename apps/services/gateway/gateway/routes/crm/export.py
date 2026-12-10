@@ -234,6 +234,9 @@ class ExportParams:
         updated_to: str | None = None,
         close_from: str | None = None,
         close_to: str | None = None,
+        closed_from: str | None = None,
+        closed_to: str | None = None,
+        state: str | None = None,
         request: Request = None,  # type: ignore[assignment]
     ) -> None:
         # CRM-Q25c: the one NUL guard of the list, before any SQL.
@@ -256,6 +259,10 @@ class ExportParams:
         self.updated_to = updated_to
         self.close_from = close_from
         self.close_to = close_to
+        # AH-4: the deal state and the closed range of the CRM Home links.
+        self.closed_from = closed_from
+        self.closed_to = closed_to
+        self.state = state
         self.custom = tuple(custom_pairs(request.query_params if request else None))
         #: Read by ``records.list_query`` only. The export reads no page: its
         #: cap is a refusal (rule 2 above), and the clamp is never read here.
@@ -569,6 +576,15 @@ ZIP_ENTITIES: tuple[tuple[str, str], ...] = (
     ("module_records.csv", "crm_module_records"),
 )
 
+#: MIR-1b (``crm_connectors.md`` §4.8): the rows of a table that the ZIP
+#: leaves out. The Salesforce mirror is not the CRM's, and a CRM admin may
+#: hold no grant of the Salesforce connection (§4.7). The literal matches
+#: ``crm_sync.salesforce_mirror.EXT_SOURCE``. Fence:
+#: ``tests/unit/test_salesforce_mirror_r8.py``.
+ZIP_KEEP: dict[str, str] = {
+    "crm_module_records": "ext_source IS DISTINCT FROM 'salesforce'",
+}
+
 #: Rows read at a time. The memory of one request holds one page of one table.
 ZIP_PAGE_ROWS = 1000
 
@@ -618,6 +634,8 @@ async def _pages(db: Any, table: str, org: str) -> AsyncIterator[list[Any]]:
     after: str | None = None
     while True:
         where = "organization_id = CAST(:o AS uuid)"
+        if table in ZIP_KEEP:
+            where += f" AND {ZIP_KEEP[table]}"
         params: dict[str, Any] = {"o": org, "n": ZIP_PAGE_ROWS}
         if after is not None:
             where += " AND id > CAST(:after AS uuid)"
@@ -704,6 +722,7 @@ __all__ = [
     "MAX_EXPORT_ROWS",
     "XLSX_HANDLERS",
     "ZIP_ENTITIES",
+    "ZIP_KEEP",
     "ZIP_PAGE_ROWS",
     "ExportParams",
     "zip_stream",

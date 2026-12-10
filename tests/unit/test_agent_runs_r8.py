@@ -2446,3 +2446,173 @@ class TestChildRunsBesideTheRunRoutes:
         stranded = {str(r.id) for r in _rows(
             w.p, agent_run_sweep._stranded_sql(), n=50, window=600)}
         assert rid in stranded and child not in stranded
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Task 5019: a move of a run by a dead connection changes no row
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _kill(w: Any, cid: str, how: str) -> None:
+    """Revoke the connection *cid*, or move its expiry into the past. The
+    write commits at once in a session of its own, as a revoke from the
+    Agent Access page would. The copy of task 4996 (``test_mcp_edge_claim``)."""
+    change = ("revoked_at = now()" if how == "revoked"
+              else "expires_at = now() - interval '1 hour'")
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("SET LOCAL lock_timeout = '5s'"))
+        c.execute(text(f"UPDATE agent_connection SET {change} WHERE id = CAST(:c AS uuid)"),
+                  {"c": cid})
+
+
+def _move_snapshot(w: Any, rid: str) -> tuple[Any, ...]:
+    """Each column of the run that a move can change, and the count of its
+    activities. Task 5019 compares it before and after a refused move."""
+    [row] = _rows(w.p, "SELECT status, started_at, ended_at, last_activity_at,"
+                       " last_agent_activity_at, connection_id, session_key, waiting_on,"
+                       " waiting_until, stopped_at, stopped_by, error_metadata"
+                       " FROM pm_agent_runs WHERE id = CAST(:i AS uuid)", i=rid)
+    acts = _count(w.p, "SELECT count(*) FROM pm_agent_run_activities"
+                       " WHERE run_id = CAST(:i AS uuid)", i=rid)
+    return (*tuple(row), acts)
+
+
+_SIGNED_OUT = "Authentication required"
+
+
+@_DB_GATE
+class TestAMoveOfADeadConnection:
+    """Task 5019. The sign-in reads the connection live, but a revoke can
+    commit after that read. Then an activity, a finish and a release of the
+    agent must answer the 401 of branch 0 and change no row: not the status,
+    the times, the wait, the session key or the activity.
+
+    Each test forces the order. "Before" kills the connection before the
+    call (the test app has no branch 0). "After" kills it at the clock read
+    that comes after every check and right before the write.
+
+    The mutations (R7). ``G`` is ``gateway/routes/projects/agent_runs.py``.
+
+    * O-M5019a. ``G`` ``_write_activity``: no call of
+      ``_refuse_dead_connection``.
+      ``test_an_activity_of_a_dead_connection_before_the_checks_changes_nothing``
+      still answers 401 by the live arm of the move. So does each "after"
+      test. No test fails alone: the move is a second wall.
+    * O-M5019b. ``G`` ``_move_run``: no live arm (``own`` bound NULL).
+      ``test_a_finish_of_a_dead_connection_after_the_checks_changes_nothing``
+      (200), and the "after" tests of the activity and the release (201, 200).
+    * O-M5019c. ``G`` ``_move_run``: no check of the connection after a move
+      that changed no row. The same three tests (200 and 201, with the row
+      as it was).
+    * O-M5019d. ``G`` ``_move_run``: the arm reads the connection of the
+      RUN, not of the caller.
+      ``test_a_person_stop_of_a_run_of_a_dead_connection_still_moves`` (401).
+    """
+
+    def _agent(self, w: Any) -> tuple[str, Any]:
+        """A fresh live connection of member A, and its agent. Each test
+        kills its own connection, so no other test loses the shared one."""
+        cid = _seed_connection(w.p, w.p.org_a, w.a_email)
+        return cid, _principal(w.a_email, w.p.org_a, agent_connection=cid)
+
+    def _refused(self, w: Any, answer: Any, rid: str, before: tuple[Any, ...]) -> None:
+        assert answer.status_code == 401, answer.text
+        assert answer.json()["detail"] == _SIGNED_OUT
+        assert _move_snapshot(w, rid) == before
+
+    def _kill_at_clock(self, w: Any, monkeypatch: Any, cid: str, how: str) -> None:
+        real = agent_runs._clock
+
+        async def kill_then_clock(db):
+            _kill(w, cid, how)
+            return await real(db)
+
+        monkeypatch.setattr(agent_runs, "_clock", kill_then_clock)
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_an_activity_of_a_dead_connection_before_the_checks_changes_nothing(
+            self, w, how):
+        cid, agent = self._agent(w)
+        async with _session(w.p) as call:
+            rid = (await _start(w, call, agent, idempotency_key=_key()))["id"]
+            before = _move_snapshot(w, rid)
+            _kill(w, cid, how)
+            asked = await _act(call, agent, rid, **_select())
+        self._refused(w, asked, rid, before)
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_an_activity_of_a_dead_connection_after_the_checks_changes_nothing(
+            self, w, monkeypatch, how):
+        """The connection is live at every check, and dies right before the
+        activity row. The move's live arm changes no row, and the 401 rolls
+        the activity and its comment back."""
+        cid, agent = self._agent(w)
+        async with _session(w.p) as call:
+            rid = (await _start(w, call, agent, idempotency_key=_key()))["id"]
+            before = _move_snapshot(w, rid)
+            self._kill_at_clock(w, monkeypatch, cid, how)
+            asked = await _act(call, agent, rid, **_select())
+        self._refused(w, asked, rid, before)
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_finish_of_a_dead_connection_before_the_checks_changes_nothing(
+            self, w, how):
+        cid, agent = self._agent(w)
+        async with _session(w.p) as call:
+            rid = (await _start(w, call, agent, idempotency_key=_key()))["id"]
+            before = _move_snapshot(w, rid)
+            _kill(w, cid, how)
+            done = await call(agent, "POST", f"/projects/agent-runs/{rid}/finish", {})
+        self._refused(w, done, rid, before)
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_finish_of_a_dead_connection_after_the_checks_changes_nothing(
+            self, w, monkeypatch, how):
+        """A finish with no summary moves the run with no activity. The
+        connection dies at the clock read right before the move."""
+        cid, agent = self._agent(w)
+        async with _session(w.p) as call:
+            rid = (await _start(w, call, agent, idempotency_key=_key()))["id"]
+            before = _move_snapshot(w, rid)
+            self._kill_at_clock(w, monkeypatch, cid, how)
+            done = await call(agent, "POST", f"/projects/agent-runs/{rid}/finish", {})
+        self._refused(w, done, rid, before)
+
+    async def test_a_release_of_a_dead_connection_after_the_checks_changes_nothing(
+            self, w, monkeypatch):
+        cid, agent = self._agent(w)
+        async with _session(w.p) as call:
+            rid = (await _start(w, call, agent, idempotency_key=_key()))["id"]
+            before = _move_snapshot(w, rid)
+            self._kill_at_clock(w, monkeypatch, cid, "revoked")
+            gone = await call(agent, "POST", f"/projects/agent-runs/{rid}/release", {})
+        self._refused(w, gone, rid, before)
+
+    async def test_a_release_of_a_dead_connection_before_the_checks_changes_nothing(
+            self, w):
+        cid, agent = self._agent(w)
+        async with _session(w.p) as call:
+            rid = (await _start(w, call, agent, idempotency_key=_key()))["id"]
+            before = _move_snapshot(w, rid)
+            _kill(w, cid, "expired")
+            gone = await call(agent, "POST", f"/projects/agent-runs/{rid}/release", {})
+        self._refused(w, gone, rid, before)
+
+    async def test_a_person_stop_of_a_run_of_a_dead_connection_still_moves(self, w):
+        """The arm reads the CALLER's connection. A person has none, so a
+        Stop on a run whose agent connection died still moves the run."""
+        cid, agent = self._agent(w)
+        async with _session(w.p) as call:
+            rid = (await _start(w, call, agent, idempotency_key=_key()))["id"]
+            _kill(w, cid, "revoked")
+            stop = await _act(call, w.a, rid, type="prompt", signal="stop")
+        assert stop.status_code == 201, stop.text
+        assert stop.json()["run"]["status"] == "stopping"
+
+    async def test_a_live_agent_still_finishes(self, w):
+        _cid, agent = self._agent(w)
+        async with _session(w.p) as call:
+            rid = (await _start(w, call, agent, idempotency_key=_key()))["id"]
+            done = await call(agent, "POST", f"/projects/agent-runs/{rid}/finish", {})
+        assert done.status_code == 200, done.text
+        assert done.json()["run"]["status"] == "completed"

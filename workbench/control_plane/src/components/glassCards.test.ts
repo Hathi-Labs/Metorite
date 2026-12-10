@@ -100,7 +100,9 @@ describe("GL-10a: classic markup of the AG-UI cards did not change", () => {
       const name = key === "chartDonut" ? "chart" : key;
       const html = renderToStaticMarkup(createElement(() => TEMPLATE_REGISTRY[name](data, { onAction: () => {} })));
       expect(html.length).toBeGreaterThan(50);
-      const got = hash(classicMarkup(html));
+      // Task 5593 added `data-variant` to the shared Button for the UX lint.
+      // It is a mark and no look, so the golden drops it.
+      const got = hash(classicMarkup(html.replace(/ data-variant="[^"]*"/g, "")));
       if (!GOLD[key]) console.log(`GOLD ${key}: "${got}"`);
       else expect(got).toBe(GOLD[key]);
     });

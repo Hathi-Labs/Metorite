@@ -19,8 +19,8 @@ The rules here:
   row, so it writes no message.
 * **The event id carries the number** (§6.4): ``<phone_number_id>:<wamid>``,
   and ``<phone_number_id>:<wamid>:<status>`` for a status.
-* **A message** row stays ``received``. No consumer ships in WB-1a, and WB-5
-  takes it. **A status** and **an echo** apply at once, so they end ``done``.
+* **A message** row stays ``received``. The hand-over consumer of WB-5b
+  (``org_handover.py``) takes it. **A status** and **an echo** apply at once, so they end ``done``.
   A status moves forward only (``persist.status_moves_forward``). An echo
   writes no ``wa_messages`` row (§6.3).
 * **No coexistence import.** A ``history`` or ``smb_app_state_sync`` change
@@ -60,6 +60,38 @@ takes the one outbound lock of its account before it writes. A status
 with no message row stays ``received`` with ``error_code`` ``no_message``,
 and the send of ``org_send.py`` applies it after its INSERT, under the same
 lock (:func:`apply_early_statuses`).
+
+WS-WB WB-5b (task 2656, §14.3) adds the ledger writes of the hand-over
+consumer (``org_handover.py``). This module stays the ONE writer of
+``wa_event``, and the consumer holds no SQL on it:
+
+* :func:`open_message_events` reads the oldest ``received`` message rows of
+  the bound org.
+* :func:`move_message_event` ends a row from ``received`` in one conditional
+  UPDATE, or claims it as ``running`` with ``reply_due``. False means that
+  another sweep took the row first.
+* :func:`finish_reply` ends a claimed row after the send. It matches only
+  ``running`` with ``reply_due``.
+* :func:`end_stale_replies` ends a claimed row older than
+  :data:`STALE_REPLY_MINUTES` as ``failed`` with ``reply_unsure``, and it sends
+  nothing.
+* :func:`note_consumer_error` adds 1 to ``tries`` of a row whose transaction
+  raised. On the third try the row ends ``failed`` with ``consumer_error``.
+
+WS-WB WB-46a (task 5116, §14.3 WB-46) adds the ledger writes of rule 5a, the
+start of a workflow:
+
+* :func:`move_message_event` also claims a row as ``running`` with
+  ``flow_due``, before the one ``dispatch_event`` call.
+* :func:`flow_starts` counts the flow starts of one number in 24 hours, for
+  the cap of rule 5a.
+* :func:`end_flow` ends a row in ``running`` with ``flow_due``: ``done`` with
+  ``to_flow`` after a start, or the end of the fallback.
+* :func:`claim_flow_fallback` is the first write of the fallback
+  transaction. It matches only ``running`` with ``flow_due``.
+* :func:`end_stale_replies` also ends a row that stays ``running`` with
+  ``flow_due`` for :data:`STALE_FLOW_MINUTES`, as ``failed`` with
+  ``flow_stale``.
 
 The ledger holds no message text, and no log line here holds one.
 """
@@ -122,6 +154,22 @@ def bots_enabled(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     orgs = _parse_orgs(str(get_settings().whatsapp_bots_orgs or ""))
+    return "*" in orgs or str(organization_id).strip().lower() in orgs
+
+
+def channel_events_enabled(organization_id: str | None) -> bool:
+    """True when ``WHATSAPP_CHANNEL_EVENTS_ORGS`` holds *organization_id*, or
+    ``*`` (WB-46a, §14.3 WB-46).
+
+    The one reader of the flag. The hand-over consumer reads it before rule
+    5a, and the workflow catalog reads it before it serves the topic
+    ``channel.message``. It reads the settings on each call, so a SIGHUP
+    reload applies a change. Empty, the default, is off for each org. A run
+    also needs :func:`bots_enabled` and ``WORKFLOW_UNATTENDED_ORGS``.
+    """
+    if not organization_id:
+        return False
+    orgs = _parse_orgs(str(get_settings().whatsapp_channel_events_orgs or ""))
     return "*" in orgs or str(organization_id).strip().lower() in orgs
 
 
@@ -305,6 +353,26 @@ async def lock_outbound(db: Any, account_id: Any) -> None:
     holders can take two locks in two orders.
     """
     await db.execute(text(_LOCK_SQL), {"key": outbound_lock_key(account_id)})
+
+
+def capture_lock_key(account_id: Any) -> str:
+    """``wa_cap:<account_id>``, the text of the capture lock of one org
+    number (WB-5b, the daily cap). Pure."""
+    return f"wa_cap:{str(account_id).strip().lower()}"
+
+
+async def lock_capture(db: Any, account_id: Any) -> None:
+    """Take the ONE capture lock of *account_id*. It ends with the
+    transaction of *db*.
+
+    The hand-over consumer takes it before it counts the captures of one org
+    number and makes the task, so two processes cannot both pass the daily
+    cap. Only the consumer takes it. The lock order of the consumer is the
+    chat row, then this lock, then the project row. The webhook and the send
+    take the outbound lock and then a chat row, and never this lock, so no
+    cycle can form (``whatsapp_bots.md`` §14.3, "The daily cap").
+    """
+    await db.execute(text(_LOCK_SQL), {"key": capture_lock_key(account_id)})
 
 
 async def _message_exists(db: Any, account_id: str, wamid: str) -> bool:
@@ -817,6 +885,185 @@ async def apply_account_events(
     return counts
 
 
+# ── The ledger writes of the hand-over consumer (WB-5b, §14.3) ─────────────
+#
+# `org_handover.py` calls these functions in its session, which is bound to
+# one org. Each UPDATE is conditional on the state of the row, so two sweeps
+# that read one row cannot both move it.
+
+#: The ``error_code`` of a claimed row that waits for its one reply.
+REPLY_DUE = "reply_due"
+#: The ``error_code`` of a claimed row that a sweep found stale. Meta may
+#: have the reply, so nothing sends again.
+REPLY_UNSURE = "reply_unsure"
+#: The ``error_code`` of a row whose transaction raised on each try.
+CONSUMER_ERROR = "consumer_error"
+#: The tries of a row whose transaction raises. Then the row ends ``failed``.
+CONSUMER_MAX_TRIES = 3
+#: A claimed row older than this, in minutes, is stale (§14.3).
+STALE_REPLY_MINUTES = 15
+#: The ``error_code`` of a row that rule 5a claimed for a workflow start
+#: (WB-46a). The start runs after the commit of the claim.
+FLOW_DUE = "flow_due"
+#: The ``error_code`` of a row whose message started at least one run.
+TO_FLOW = "to_flow"
+#: The ``error_code`` of a row whose message started no run, so a person
+#: holds the thread (the fallback of rule 5a).
+FLOW_FALLBACK = "flow_fallback"
+#: The ``error_code`` of a row that stayed ``running`` with ``flow_due``.
+FLOW_STALE = "flow_stale"
+#: A row in ``running`` with ``flow_due`` older than this, in minutes, is
+#: stale (§14.3 WB-46, "The path of rule 5a" step 6).
+STALE_FLOW_MINUTES = 10
+#: The codes that a ``running`` row holds. Each UPDATE that writes
+#: ``running`` writes one of them.
+_RUNNING_CODES = frozenset({REPLY_DUE, FLOW_DUE})
+#: The states that :func:`move_message_event` may write.
+_MOVE_STATES = frozenset({"running", "done", "ignored", "failed"})
+
+_OPEN_MESSAGES_SQL = """SELECT id, account_id, event_id, received_at FROM wa_event
+ WHERE kind = 'message' AND state = 'received' AND account_id IS NOT NULL
+ ORDER BY received_at, id
+ LIMIT :n"""
+
+_MOVE_SQL = """UPDATE wa_event SET state = :state, error_code = :code, updated_at = now()
+ WHERE id = CAST(:id AS uuid) AND kind = 'message' AND state = 'received'
+ RETURNING id"""
+
+_FINISH_SQL = """UPDATE wa_event SET state = :state, error_code = :code, updated_at = now()
+ WHERE id = CAST(:id AS uuid) AND kind = 'message' AND state = 'running'
+   AND error_code = 'reply_due'
+ RETURNING id"""
+
+_STALE_SQL = """UPDATE wa_event SET state = 'failed', error_code = 'reply_unsure',
+       updated_at = now()
+ WHERE kind = 'message' AND state = 'running' AND error_code = 'reply_due'
+   AND updated_at < now() - make_interval(mins => CAST(:mins AS integer))
+ RETURNING id"""
+
+_STALE_FLOW_SQL = """UPDATE wa_event SET state = 'failed', error_code = 'flow_stale',
+       updated_at = now()
+ WHERE kind = 'message' AND state = 'running' AND error_code = 'flow_due'
+   AND updated_at < now() - make_interval(mins => CAST(:mins AS integer))
+ RETURNING id"""
+
+#: The flow starts of one number in 24 hours (the cap of rule 5a). It also
+#: counts a row that waits for its start, so two passes under the capture
+#: lock cannot both pass the cap.
+_FLOW_STARTS_SQL = """SELECT count(*) FROM wa_event
+ WHERE account_id = CAST(:account AS uuid) AND kind = 'message'
+   AND ((state = 'done' AND error_code = 'to_flow')
+        OR (state = 'running' AND error_code = 'flow_due'))
+   AND updated_at > now() - interval '24 hours'"""
+
+_FLOW_CLAIM_SQL = """UPDATE wa_event SET updated_at = now()
+ WHERE id = CAST(:id AS uuid) AND kind = 'message' AND state = 'running'
+   AND error_code = 'flow_due'
+ RETURNING id"""
+
+_FLOW_END_SQL = """UPDATE wa_event SET state = :state, error_code = :code, updated_at = now()
+ WHERE id = CAST(:id AS uuid) AND kind = 'message' AND state = 'running'
+   AND error_code = 'flow_due'
+ RETURNING id"""
+
+# `tries` on the right side is the value before the UPDATE.
+_TRY_SQL = """UPDATE wa_event SET tries = tries + 1,
+       state = CASE WHEN tries + 1 >= :max THEN 'failed' ELSE state END,
+       error_code = CASE WHEN tries + 1 >= :max THEN 'consumer_error'
+                         ELSE error_code END,
+       updated_at = now()
+ WHERE id = CAST(:id AS uuid) AND kind = 'message' AND state = 'received'
+ RETURNING state"""
+
+
+async def open_message_events(db: Any, limit: int) -> list[Any]:
+    """The oldest ``received`` message rows of the bound org, at most
+    *limit*. Each row has ``id``, ``account_id``, ``event_id`` and
+    ``received_at``."""
+    return list((await db.execute(text(_OPEN_MESSAGES_SQL), {"n": int(limit)})).fetchall())
+
+
+async def move_message_event(db: Any, event_pk: str, state: str, code: str | None) -> bool:
+    """Move one message row from ``received`` to *state* with *code*. True
+    when this call moved it. False when another sweep moved it first.
+
+    ``running`` is the claim of a reply or of a workflow start, so it takes
+    only :data:`REPLY_DUE` or :data:`FLOW_DUE` (WB-46a)."""
+    if state not in _MOVE_STATES:
+        raise ValueError(f"not a state of the consumer: {state!r}")
+    if (state == "running") != (code in _RUNNING_CODES):
+        raise ValueError("only a claim writes running, with reply_due or flow_due")
+    row = (await db.execute(text(_MOVE_SQL), {
+        "id": str(event_pk), "state": state, "code": code})).fetchone()
+    return row is not None
+
+
+async def finish_reply(db: Any, event_pk: str, state: str, code: str | None) -> bool:
+    """End one claimed row after its send: ``done`` or ``failed``. It
+    matches only ``running`` with :data:`REPLY_DUE`, so a row that the stale
+    rule ended stays as it is."""
+    if state not in ("done", "failed"):
+        raise ValueError(f"a reply ends done or failed, not {state!r}")
+    row = (await db.execute(text(_FINISH_SQL), {
+        "id": str(event_pk), "state": state, "code": code})).fetchone()
+    return row is not None
+
+
+async def end_stale_replies(db: Any, minutes: int = STALE_REPLY_MINUTES,
+                            flow_minutes: int = STALE_FLOW_MINUTES) -> int:
+    """End each claimed row of the bound org older than *minutes* as
+    ``failed`` with :data:`REPLY_UNSURE`. Returns the count. Nothing sends.
+
+    WB-46a: it also ends each row in ``running`` with :data:`FLOW_DUE` older
+    than *flow_minutes* as ``failed`` with :data:`FLOW_STALE`. It starts no
+    run and makes no task. The count holds both kinds."""
+    replies = len((await db.execute(text(_STALE_SQL), {"mins": int(minutes)})).fetchall())
+    flows = len((await db.execute(text(_STALE_FLOW_SQL),
+                                  {"mins": int(flow_minutes)})).fetchall())
+    return replies + flows
+
+
+async def flow_starts(db: Any, account_id: Any) -> int:
+    """The flow starts of the number *account_id* in the last 24 hours: the
+    rows that ended ``done`` with :data:`TO_FLOW`, and the rows that wait in
+    ``running`` with :data:`FLOW_DUE`. The caller holds
+    :func:`lock_capture` of the number (WB-46a, the cap)."""
+    return int((await db.execute(text(_FLOW_STARTS_SQL), {
+        "account": str(account_id)})).scalar() or 0)
+
+
+async def claim_flow_fallback(db: Any, event_pk: str) -> bool:
+    """The first write of the fallback of rule 5a. It matches only
+    ``running`` with :data:`FLOW_DUE`, and it locks the row until the
+    transaction ends. False: the stale end or another pass took the row,
+    and the caller writes nothing more."""
+    row = (await db.execute(text(_FLOW_CLAIM_SQL), {"id": str(event_pk)})).fetchone()
+    return row is not None
+
+
+async def end_flow(db: Any, event_pk: str, state: str, code: str | None) -> bool:
+    """End one row in ``running`` with :data:`FLOW_DUE`: ``done`` with
+    :data:`TO_FLOW` after a start, or an end of the fallback (``done`` or
+    ``ignored``). True when this call moved it."""
+    if state not in ("done", "ignored"):
+        raise ValueError(f"a flow row ends done or ignored, not {state!r}")
+    row = (await db.execute(text(_FLOW_END_SQL), {
+        "id": str(event_pk), "state": state, "code": code})).fetchone()
+    return row is not None
+
+
+async def note_consumer_error(
+    db: Any, event_pk: str, max_tries: int = CONSUMER_MAX_TRIES,
+) -> str | None:
+    """Add 1 to ``tries`` of a ``received`` message row whose transaction
+    raised. On try *max_tries* the row ends ``failed`` with
+    :data:`CONSUMER_ERROR`. Returns the state after the UPDATE, or None when
+    the row is no longer ``received``."""
+    row = (await db.execute(text(_TRY_SQL), {
+        "id": str(event_pk), "max": int(max_tries)})).fetchone()
+    return None if row is None else str(row.state)
+
+
 # ── Retention ───────────────────────────────────────────────────────────────
 
 _PRUNE_SQL = """DELETE FROM wa_event WHERE id IN (
@@ -882,6 +1129,16 @@ async def sweep_once() -> int:
     if deleted:
         _log.info("whatsapp.org_events.pruned", rows=deleted)
     return deleted
+
+
+async def bot_organization_ids() -> list[str]:
+    """The orgs that ``WHATSAPP_BOTS_ORGS`` holds, for the hand-over
+    consumer (WB-5b). With the flag empty it reads nothing and returns ``[]``.
+    Else it reads the one unbound org list of :func:`_organization_ids` and
+    keeps the orgs of :func:`bots_enabled`."""
+    if not bots_on_for_any_org():
+        return []
+    return [org for org in await _organization_ids() if bots_enabled(org)]
 
 
 _sweep_task: asyncio.Task[None] | None = None

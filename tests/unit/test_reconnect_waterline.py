@@ -28,6 +28,10 @@ _BOB = "bob@r2d.test"
 _START = 1_790_000_000_000
 
 
+#: Task 4348 slice 2b-2a: the org that each run-key call of this file names.
+_KEY_ORG = "0b2a0b2a-0000-4000-8000-00000000b2a1"
+
+
 def _room(**kw) -> rooms.RoomAccess:
     base = dict(
         session_id="s", email=_BOB, role="member", can_read=True,
@@ -178,7 +182,7 @@ def test_the_head_is_the_ms_of_the_first_entry(monkeypatch, entries, want):
         return _HeadRedis(entries)
 
     monkeypatch.setattr(stream_relay, "_get_client", _client)
-    assert asyncio.run(stream_relay.stream_head_ms("t")) == want
+    assert asyncio.run(stream_relay.stream_head_ms("t", organization_id=_KEY_ORG)) == want
 
 
 # ── The route helpers (review of fbe141d7b) ─────────────────────────────────
@@ -202,16 +206,16 @@ def test_a_solo_room_replays_with_no_stream_read(monkeypatch):
 
     calls: list[str] = []
 
-    async def _head(tid):
+    async def _head(tid, *, organization_id):
         calls.append(tid)
         raise RuntimeError("Redis is down")
 
     monkeypatch.setattr(stream_relay, "stream_head_ms", _head)
     solo = _room(email=_ALICE, members=[_ALICE], visibility="private",
                  is_shared=False, has_join_row=True, join_ms=None)
-    assert asyncio.run(agent_routes._replay_ok("t", solo)) is True
-    assert asyncio.run(agent_routes._replay_ok("t", None)) is True
+    assert asyncio.run(agent_routes._replay_ok("t", solo, organization_id=_KEY_ORG)) is True
+    assert asyncio.run(agent_routes._replay_ok("t", None, organization_id=_KEY_ORG)) is True
     assert calls == []
     # A shared room reads the head once, and a fault fails closed.
-    assert asyncio.run(agent_routes._replay_ok("t", _room())) is False
+    assert asyncio.run(agent_routes._replay_ok("t", _room(), organization_id=_KEY_ORG)) is False
     assert calls == ["t"]

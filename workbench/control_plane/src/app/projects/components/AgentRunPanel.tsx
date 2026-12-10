@@ -58,6 +58,8 @@ import {
   cardQuestion,
   type AgentActivity,
   type AgentRun,
+  mergeRun,
+  pausedLimitOf,
   type AgentStartResult,
   type AgentState,
   ARE_YOU_SURE,
@@ -71,6 +73,9 @@ import {
   archiveRequestOf,
   canReleaseRun,
   strandedLine,
+  STEER_NOT_READ_TEXT,
+  steerNotRead,
+  steerNotReadTitle,
   clientName,
   heldByLine,
   RELEASE_ADMIN_PERMISSION,
@@ -98,10 +103,12 @@ import {
 } from "../lib/agentRuns";
 import { newestHandoff } from "../lib/agentHandoff";
 import { agentPlaceLine } from "../lib/agentCardLook";
+import { hostSourceWord } from "../lib/agentPlace";
 import { type VerifiedBy, keepVerifiedBy, verifiedByOf, verifiedByText } from "../lib/runRole";
 import { ASK_COPY, hasOpenRunOf } from "../lib/askAgent";
 import { AgentImageStrip } from "./AgentImageStrip";
 import { AgentPill } from "./AgentPill";
+import { PausedLimitChip } from "./AgentSessionCard";
 import { AGENT_SUBMIT_HINT, AgentQuestionCard } from "./AgentQuestionCard";
 import AgentRunPlan from "./AgentRunPlan";
 import { AskAgentDialog } from "./AskAgentDialog";
@@ -137,6 +144,20 @@ interface Props {
   onTaskChanged?: (task: TaskRow) => void;
   /** A write added a comment row. The host reads its discussion again. */
   onActivity?: () => void;
+}
+
+
+/**
+ * SW-64b (task 5620). "Steer not read" on the run panel: the agent did not
+ * read a steer or a pause of a person in 10 minutes. A count of 0, a bad
+ * value or no key draws nothing. The line holds no body and no sender.
+ */
+export function SteerNotReadLine({ value }: { value: unknown }) {
+  return steerNotRead(value) ? (
+    <p className="min-w-0 break-words text-xs text-warning" data-agent-steer-unread="" title={steerNotReadTitle(value)}>
+      {STEER_NOT_READ_TEXT}
+    </p>
+  ) : null;
 }
 
 export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }: Props) {
@@ -189,7 +210,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
   const refresh = useCallback(async (runId: string) => {
     const detail = await agentRunsApi.get(runId, lastSeq(activitiesRef.current));
     if (runRef.current?.id !== runId) return;
-    setRun((current) => ({ ...(current ?? detail.run), ...detail.run }));
+    setRun((current) => mergeRun(current ?? detail.run, detail.run));
     setActivities((held) => mergeActivities(held, detail.activities));
     setOptimistic(null);
   }, []);
@@ -237,7 +258,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
         setRun(shown);
         const detail = await agentRunsApi.get(shown.id);
         if (!live) return;
-        setRun({ ...shown, ...detail.run });
+        setRun(mergeRun(shown, detail.run));
         setActivities(mergeActivities([], detail.activities));
       } catch {
         // A failed read must not blank the task. The panel stays away.
@@ -275,6 +296,11 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
       // Task 1045c: the card drops or gains the strand with the panel. The
       // polled run is newer than the row, so its strand wins.
       agent_stranded: run?.stranded ?? null,
+      // FLEET-4: the card gains or drops the limit chip with the panel. A
+      // wire and a row with no key (the flag is off) stay with no key.
+      ...((run && "paused_limit" in run) || "paused_limit" in task
+        ? { paused_limit: run?.paused_limit ?? null, paused_resets_at: run?.paused_resets_at ?? null }
+        : {}),
     };
     if (
       (task.agent_state ?? null) === next.agent_state &&
@@ -282,7 +308,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
       (task.agent_member_email ?? null) === next.agent_member_email &&
       (task.agent_label ?? null) === next.agent_label &&
       // The words, not the object: each poll gives a new stamp.
-      strandedLine(task.agent_stranded) === strandedLine(next.agent_stranded)
+      strandedLine(task.agent_stranded) === strandedLine(next.agent_stranded) &&
+      (task.paused_limit ?? null) === (next.paused_limit ?? null) &&
+      (task.paused_resets_at ?? null) === (next.paused_resets_at ?? null)
     ) {
       return;
     }
@@ -290,7 +318,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
     // Only a change of the run's facts reports. The task object changes on
     // every merge, and listing it would report again for each one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, state, run?.stranded, run?.client_via, run?.member_email, run?.agent_label]);
+  }, [enabled, state, run?.stranded, run?.paused_limit, run?.paused_resets_at, run?.client_via, run?.member_email, run?.agent_label]);
 
   // M1 (ORC-3): the panel sits above the task card's tabs, so its first read
   // must not move the Add row and the tab bar. Until the read answers, keep
@@ -634,6 +662,17 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
         ) : null}
       </div>
 
+      {/* LIMIT-1c: a run that waits on the Claude limit of its machine. Its
+          own row, so the narrow panel clips neither the name nor the pill. */}
+      {pausedLimitOf(run.paused_limit) ? (
+        <div className="flex" data-agent-run-paused="">
+          <PausedLimitChip limit={pausedLimitOf(run.paused_limit)} onTask resetsAt={run.paused_resets_at} />
+        </div>
+      ) : null}
+
+      {/* SW-64b: the agent did not read a steer in 10 minutes. */}
+      <SteerNotReadLine value={run.steer_unread} />
+
       {/* EA-14a: who holds the task, and the Release control. The holder
           wraps and never truncates. A strand takes a second row, and Release
           sits at its end, so the narrow panel clips nothing (task 1045c). */}
@@ -673,7 +712,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
 
       {/* SW-106: where the session runs, and on which model. It shows only when
           the session reported a machine, a kind or a model, so a run with none
-          adds no line. */}
+          adds no line. Task 3887: the mark of the machine follows its name, as
+          on the Map, and it does not truncate. */}
       {placeLook.none ? null : (
         <p
           className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
@@ -681,7 +721,13 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
           title={placeLook.line}
         >
           <Icon name={placeLook.icon} size={12} className="shrink-0" aria-hidden />
-          <span className="min-w-0 truncate">{placeLook.line}</span>
+          <span className="min-w-0 truncate">{`Machine: ${placeLook.machine}`}</span>
+          {placeLook.source ? (
+            <span data-agent-place-source={placeLook.source} className="shrink-0">
+              {hostSourceWord(placeLook.source)}
+            </span>
+          ) : null}
+          <span className="min-w-0 truncate">{`\u00b7 Model: ${placeLook.model}`}</span>
         </p>
       )}
 

@@ -128,6 +128,7 @@ from fastapi import HTTPException
 from gateway.routes.projects import agent_runs, filters
 from sqlalchemy import text
 
+from tests.unit._tenant_ladder import triggers_off
 from tests.unit.test_agent_run_exclusive import (  # noqa: F401
     ALICE,
     BOB,
@@ -138,12 +139,13 @@ from tests.unit.test_agent_run_exclusive import (  # noqa: F401
     VIA_CURSOR,
     _agent,
     _claim,
+    _connection,
     _member_row,
     _open_runs,
     _person,
     world,
 )
-from tests.unit.test_agent_runs_r8 import _count, _key, _rows, _session
+from tests.unit.test_agent_runs_r8 import CLIENT_ID, _count, _key, _rows, _session
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -526,7 +528,7 @@ class TestTheReleaseRule:
 #: A run in org B that names a task of org A: the cross-org row that FORCE RLS
 #: hides from the app role. Only the RLS-bypassing admin can plant or read it.
 #: Since task 3846 the guard `pm_same_org_ref` refuses such a row for each role,
-#: so a foreign plant runs with the triggers off (`_REPLICA`): the shape of a
+#: so a foreign plant runs with the triggers off (`triggers_off`): the shape of a
 #: row from before that guard.
 _PLANT_SQL = (
     "INSERT INTO pm_agent_runs (organization_id, task_id, member_email, client_via,"
@@ -534,8 +536,6 @@ _PLANT_SQL = (
     " VALUES (CAST(:o AS uuid), CAST(:t AS uuid), :m, :via, 'in_progress', 'agent',"
     " now(), now(), now()) RETURNING id"
 )
-_REPLICA = "SET LOCAL session_replication_role = replica"
-_ORIGIN = "SET LOCAL session_replication_role = origin"
 
 
 def _reads(c: Any, task: str, run: str) -> dict[str, Any]:
@@ -565,10 +565,9 @@ class TestTheOrgArm:
         org_b = w.p.org_b
         t = _closable(w.p, w.org, ALICE)
         with w.p.admin_engine.begin() as c:
-            c.execute(text(_REPLICA))
-            foreign = str(c.execute(text(_PLANT_SQL), {
-                "o": org_b, "t": t.id, "m": STRANGER_B, "via": VIA}).scalar())
-            c.execute(text(_ORIGIN))
+            with triggers_off(c, "pm_agent_runs"):
+                foreign = str(c.execute(text(_PLANT_SQL), {
+                    "o": org_b, "t": t.id, "m": STRANGER_B, "via": VIA}).scalar())
             c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": w.org})
             got = _reads(c, t.id, foreign)
         assert got == {"unheld": 1, "holder": None, "gate": 0, "load": 0, "pill": 0}, got
@@ -591,8 +590,7 @@ class TestTheOrgArm:
         """The route half, under RLS: a reader of org A sees no ``held_by``
         from org B's run, and the task reads unheld."""
         t = _closable(w.p, w.org, ALICE)
-        with w.p.admin_engine.begin() as c:
-            c.execute(text(_REPLICA))
+        with w.p.admin_engine.begin() as c, triggers_off(c, "pm_agent_runs"):
             c.execute(text(_PLANT_SQL), {"o": w.p.org_b, "t": t.id, "m": STRANGER_B,
                                          "via": VIA})
         async with _session(w.p) as call:
@@ -971,3 +969,301 @@ class TestTheSecondReviewR8:
             assert back.status_code == 200, back.text
         assert _run(w, run).status == "completed"
         assert _bodies(w, run)[-1] == agent_runs.REOPEN_REFUSED_BODIES["other_close"]
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Task 5019: a put-back by a dead connection reopens no run
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _kill(ns: Any, cid: str, how: str) -> None:
+    """Revoke the connection *cid*, or move its expiry into the past. The
+    write commits at once in a session of its own, as a revoke from the
+    Agent Access page would. The copy of task 4996 (``test_mcp_edge_claim``)."""
+    change = ("revoked_at = now()" if how == "revoked"
+              else "expires_at = now() - interval '1 hour'")
+    with ns.p.admin_engine.begin() as c:
+        c.execute(text("SET LOCAL lock_timeout = '5s'"))
+        c.execute(text(f"UPDATE agent_connection SET {change} WHERE id = CAST(:c AS uuid)"),
+                  {"c": cid})
+
+
+def _put_back_snapshot(ns: Any, task: str, run_id: str) -> tuple[Any, ...]:
+    """The task's lane and shelf, each column of the run that a put-back
+    changes, and the lines of the run."""
+    [row] = _rows(ns.p, "SELECT t.status_id, t.archived_at, r.status, r.ended_at,"
+                        " r.last_activity_at, r.waiting_on, r.waiting_until,"
+                        " r.waiting_ref_kind, r.session_key"
+                        " FROM pm_tasks t JOIN pm_agent_runs r ON r.task_id = t.id"
+                        " WHERE t.id = CAST(:t AS uuid) AND r.id = CAST(:r AS uuid)",
+                  t=task, r=run_id)
+    lines = [tuple(r) for r in _rows(
+        ns.p, "SELECT id, content FROM pm_agent_run_activities"
+              " WHERE run_id = CAST(:r AS uuid) ORDER BY seq", r=run_id)]
+    return (*tuple(row), lines)
+
+
+_SIGNED_OUT = "Authentication required"
+
+
+@_DB_GATE
+class TestAPutBackOfADeadConnection:
+    """Task 5019. An agent may move a task out of Done, or unarchive it, and
+    that put-back reopens the run that the close ended and restores its
+    wait. The sign-in reads the agent's connection live, but a revoke can
+    commit after that read. Then the put-back must answer the 401 of branch
+    0 and change nothing: not the task, the run, its wait or its lines.
+
+    Each test forces the order. "Before" kills the connection before the
+    call (the test app has no branch 0). The "after" tests kill it at the
+    marker read before the move of the run, or before the restore of the
+    wait.
+
+    The mutations (R7). ``G`` is ``gateway/routes/projects/agent_runs.py``.
+
+    * O-M5019l. ``G`` ``reopen_run_of_reopened_task``: no call of
+      ``_refuse_dead_connection``. On a put-back that reopens the run, the
+      live arm of the move is a second wall. On a refusal (the window, a
+      holder, a newer run) it is the only wall: the refusal line spends the
+      marker. ``test_a_put_back_of_a_dead_connection_after_the_window_changes_nothing``
+      (200, a refusal line).
+    * O-M5019m. ``G`` ``_reopen_refusal``: the 401 of the move reads as a
+      race. ``test_a_put_back_of_a_dead_connection_at_the_move_changes_nothing``
+      (200, a refusal line).
+    * O-M5019n. ``G`` ``_RESTORE_WAIT_SQL``: no live arm (``own`` bound
+      NULL). ``test_a_put_back_of_a_dead_connection_at_the_wait_changes_nothing``
+      (200).
+    * O-M5019o. ``G`` ``reopen_run_of_reopened_task``: no check of the
+      connection after a restore that changed no row. The same test (200,
+      no wait).
+    """
+
+    async def _closed(self, call: Any, w: Any) -> tuple[Any, str, str]:
+        """A task that Eve moved to Done while Alice's run waited on CI. The
+        task, the run and the lane that the task left."""
+        t = _closable(w.p, w.org, ALICE)
+        run = await _claimed(call, w, t)
+        doing = _status_of(w, t.id)
+        waits = await call(w.alice, "POST", f"/projects/agent-runs/{run}/activities", {
+            "type": "thought", "body": "Waiting on CI", "idempotency_key": _key(),
+            "waiting": {"on": "ci", "until_minutes": 30}})
+        assert waits.status_code == 201, waits.text
+        assert (await _move(call, w.eve_stranger, t.id, t.done)).status_code == 200
+        assert _run(w, run).status == "completed"
+        return t, run, doing
+
+    def _agent(self, w: Any) -> tuple[str, Any]:
+        """A fresh live connection of Bob, and its agent. Each test kills its
+        own connection, so no other test loses the shared one."""
+        cid = _connection(w.p, w.org, BOB, CLIENT_ID, f"Claude Code {_key()}")
+        return cid, _agent(BOB, w.org, cid, VIA)
+
+    def _refused(self, w: Any, answer: Any, t: Any, run: str,
+                 before: tuple[Any, ...]) -> None:
+        assert answer.status_code == 401, answer.text
+        assert answer.json()["detail"] == _SIGNED_OUT
+        assert _put_back_snapshot(w, t.id, run) == before
+
+    def _kill_at_marker(self, w: Any, monkeypatch: Any, cid: str, call_no: int) -> None:
+        """Kill the connection at call *call_no* of ``_instant``: 1 is the
+        read of the marker's ``seen`` before the move of the run, and 2 is
+        the read of its ``waiting_until`` before the restore of the wait."""
+        real = agent_runs._instant
+        seen: list[Any] = []
+
+        def kill_then_instant(value):
+            seen.append(value)
+            if len(seen) == call_no:
+                _kill(w, cid, "revoked")
+            return real(value)
+
+        monkeypatch.setattr(agent_runs, "_instant", kill_then_instant)
+
+    async def test_a_live_agent_put_back_reopens_the_run_and_its_wait(self, w):
+        """The path is open to an agent: Bob's agent moves the task back, and
+        Alice's run comes back with its wait."""
+        _cid, bob = self._agent(w)
+        async with _session(w.p) as call:
+            t, run, doing = await self._closed(call, w)
+            back = await _move(call, bob, t.id, doing)
+        assert back.status_code == 200, back.text
+        assert _run(w, run).status == "in_progress"
+        assert _seen(w, run).waiting_on == "ci"
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_put_back_of_a_dead_connection_before_the_checks_changes_nothing(
+            self, w, how):
+        cid, bob = self._agent(w)
+        async with _session(w.p) as call:
+            t, run, doing = await self._closed(call, w)
+            before = _put_back_snapshot(w, t.id, run)
+            _kill(w, cid, how)
+            back = await _move(call, bob, t.id, doing)
+        self._refused(w, back, t, run, before)
+
+    async def test_an_unarchive_of_a_dead_connection_changes_nothing(self, w):
+        cid, bob = self._agent(w)
+        async with _session(w.p) as call:
+            t = _closable(w.p, w.org, ALICE)
+            run = await _claimed(call, w, t)
+            shelved = await call(w.eve_stranger, "POST", f"/projects/tasks/{t.id}/archive", None)
+            assert shelved.status_code == 200, shelved.text
+            before = _put_back_snapshot(w, t.id, run)
+            _kill(w, cid, "revoked")
+            back = await call(bob, "POST", f"/projects/tasks/{t.id}/unarchive", None)
+        self._refused(w, back, t, run, before)
+
+    async def test_a_put_back_of_a_dead_connection_at_the_move_changes_nothing(
+            self, w, monkeypatch):
+        """The connection is live at every check, and dies right before the
+        move of the run. The move's live arm changes no row. The 401 is not
+        a lost race, so no refusal line spends the marker."""
+        cid, bob = self._agent(w)
+        async with _session(w.p) as call:
+            t, run, doing = await self._closed(call, w)
+            before = _put_back_snapshot(w, t.id, run)
+            self._kill_at_marker(w, monkeypatch, cid, 1)
+            back = await _move(call, bob, t.id, doing)
+        self._refused(w, back, t, run, before)
+
+    async def test_a_put_back_of_a_dead_connection_at_the_wait_changes_nothing(
+            self, w, monkeypatch):
+        """The connection dies after the move of the run, right before the
+        restore of the wait. The restore's live arm changes no row, and the
+        401 rolls the move and the task back."""
+        cid, bob = self._agent(w)
+        async with _session(w.p) as call:
+            t, run, doing = await self._closed(call, w)
+            before = _put_back_snapshot(w, t.id, run)
+            self._kill_at_marker(w, monkeypatch, cid, 2)
+            back = await _move(call, bob, t.id, doing)
+        self._refused(w, back, t, run, before)
+
+    async def test_a_put_back_of_a_dead_connection_after_the_window_changes_nothing(
+            self, w):
+        """Task 5019 review P3. Past the undo window the put-back does not
+        reopen the run, and it writes a refusal line that spends the marker.
+        That write has no move with a live arm, so the check of the closer's
+        connection is the only wall. A dead agent gets the 401, and no line
+        is written."""
+        cid, bob = self._agent(w)
+        async with _session(w.p) as call:
+            t, run, doing = await self._closed(call, w)
+            _age_close(w, run, agent_runs.task_close_undo_s() + 60)
+            before = _put_back_snapshot(w, t.id, run)
+            _kill(w, cid, "revoked")
+            back = await _move(call, bob, t.id, doing)
+        self._refused(w, back, t, run, before)
+
+
+@_DB_GATE
+class TestACloseOfADeadConnection:
+    """Task 5019 review P2. An agent may move a task to Done (EA-6f), or
+    archive it, and that close ends each open run of another member or
+    client (``end_runs_of_closed_task``). The sign-in reads the agent's
+    connection live, but a revoke can commit after that read. Then the
+    close must answer the 401 of branch 0 and change nothing: not the task,
+    the other run, or its lines. No server-close line is written.
+
+    Each test forces the order. "Before" kills the connection before the
+    call (the test app has no branch 0). "At the move" kills it after the
+    check of ``end_runs_of_closed_task``, right before the move of the run.
+
+    The mutations (R7). ``G`` is ``gateway/routes/projects/agent_runs.py``.
+
+    * O-M5019p. ``G`` ``end_runs_of_closed_task``: no call of
+      ``_refuse_dead_connection``. The two "before" tests still answer 401
+      by the live arm of the move. No test fails alone.
+    * O-M5019q. ``G`` ``close_closed_task_run``: the move binds no ``own``.
+      ``test_a_close_of_a_dead_connection_at_the_move_changes_nothing``
+      (200, the run completed).
+    * O-M5019r. ``G`` ``end_runs_of_closed_task``: ``own`` is the connection
+      of the run, not of the closer.
+      ``test_a_person_close_of_a_run_of_a_dead_connection_still_ends_it``
+      (401).
+    """
+
+    def _agent(self, w: Any, who: str = BOB) -> tuple[str, Any]:
+        """A fresh live connection of *who*, and its agent. Each test kills
+        its own connection, so no other test loses the shared one."""
+        cid = _connection(w.p, w.org, who, CLIENT_ID, f"Claude Code {_key()}")
+        return cid, _agent(who, w.org, cid, VIA)
+
+    async def _open(self, call: Any, w: Any, alice: Any = None) -> tuple[Any, str]:
+        """A task with an open run of Alice that waits on CI."""
+        t = _closable(w.p, w.org, ALICE)
+        answer = await _claim(call, alice or w.alice, t.id)
+        assert answer.status_code == 200, answer.text
+        run = str(answer.json()["agent_run_id"])
+        waits = await call(alice or w.alice, "POST", f"/projects/agent-runs/{run}/activities", {
+            "type": "thought", "body": "Waiting on CI", "idempotency_key": _key(),
+            "waiting": {"on": "ci", "until_minutes": 30}})
+        assert waits.status_code == 201, waits.text
+        return t, run
+
+    def _refused(self, w: Any, answer: Any, t: Any, run: str,
+                 before: tuple[Any, ...]) -> None:
+        assert answer.status_code == 401, answer.text
+        assert answer.json()["detail"] == _SIGNED_OUT
+        assert _put_back_snapshot(w, t.id, run) == before
+        assert _close_lines(w, run) == []
+
+    async def test_a_live_agent_close_ends_the_run_of_another_member(self, w):
+        _cid, bob = self._agent(w)
+        async with _session(w.p) as call:
+            t, run = await self._open(call, w)
+            closed = await _move(call, bob, t.id, t.done)
+        assert closed.status_code == 200, closed.text
+        assert _run(w, run).status == "completed"
+        assert [line.why for line in _close_lines(w, run)] == ["done"]
+
+    async def test_a_person_close_of_a_run_of_a_dead_connection_still_ends_it(self, w):
+        """The arm reads the CLOSER's connection. A person has none, so a
+        close of a run whose agent connection died still ends it."""
+        alice_cid, alice = self._agent(w, ALICE)
+        async with _session(w.p) as call:
+            t, run = await self._open(call, w, alice)
+            _kill(w, alice_cid, "revoked")
+            closed = await _move(call, w.eve_stranger, t.id, t.done)
+        assert closed.status_code == 200, closed.text
+        assert _run(w, run).status == "completed"
+        assert [line.why for line in _close_lines(w, run)] == ["done"]
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_close_of_a_dead_connection_before_the_checks_changes_nothing(
+            self, w, how):
+        cid, bob = self._agent(w)
+        async with _session(w.p) as call:
+            t, run = await self._open(call, w)
+            before = _put_back_snapshot(w, t.id, run)
+            _kill(w, cid, how)
+            closed = await _move(call, bob, t.id, t.done)
+        self._refused(w, closed, t, run, before)
+
+    async def test_an_archive_of_a_dead_connection_changes_nothing(self, w):
+        cid, bob = self._agent(w)
+        async with _session(w.p) as call:
+            t, run = await self._open(call, w)
+            before = _put_back_snapshot(w, t.id, run)
+            _kill(w, cid, "revoked")
+            shelved = await call(bob, "POST", f"/projects/tasks/{t.id}/archive", None)
+        self._refused(w, shelved, t, run, before)
+
+    async def test_a_close_of_a_dead_connection_at_the_move_changes_nothing(
+            self, w, monkeypatch):
+        """The connection is live at the check, and dies right before the
+        move of the other run. The move's live arm changes no row, and the
+        401 rolls the close and the task back."""
+        cid, bob = self._agent(w)
+        real = agent_runs._unread_question_bells
+
+        async def kill_then_bells(db, run):
+            _kill(w, cid, "revoked")
+            return await real(db, run)
+
+        async with _session(w.p) as call:
+            t, run = await self._open(call, w)
+            before = _put_back_snapshot(w, t.id, run)
+            monkeypatch.setattr(agent_runs, "_unread_question_bells", kill_then_bells)
+            closed = await _move(call, bob, t.id, t.done)
+        self._refused(w, closed, t, run, before)

@@ -51,9 +51,12 @@ that line, it can write `RESOLVED <pull request> <rules>` (CIV-34a), or
 the bot writes this log.** Do not append to it, and no lane appends to it. A
 manual merge does not go in it.
 
-The old `~/lanes/merge-queue.tsv` and `~/lanes/merge-queue.log` stay as
-history. They hold HOLD, RED and NOTE lines that people wrote. The bot never
-reads them. Do not add lines to them.
+`~/lanes/merge-queue.log` stays as history. It holds HOLD, RED and NOTE lines
+that people wrote. The bot never reads it or `~/lanes/merge-queue.tsv`.
+`~/lanes/merge-queue.tsv` is the HIGH queue, and the merger lane reads it
+(owner decision 2026-11-30, `engineering_practice.md` §7b.5). A lane or the
+landing sweeper appends a `REQUEUE<TAB>pr<TAB>task<TAB>lane<TAB>note` line
+there. Read each new `REQUEUE` line in each loop, and do steps a to f for it.
 
 ## The bot and your part
 
@@ -180,7 +183,38 @@ f. **Close it.** Move the task to Done with `set_task_status`, using the
    `bash scripts/worktree.sh remove <slug>`. The slug is the folder name
    without `wt-`. The bot appends `DONE <pull request> <sha>` to its log.
    After a manual merge, append nothing.
-g. **Watch `main`.** Every 3 merges, or every 30 minutes, read
+   - **First read the mode (LBB-1b):**
+     `python3 ~/.local/lib/metorite/live_check.py --mode`. Unless it prints
+     exactly `on`, do step f as written. A missing file, no output, `off` and
+     `dry` all mean that.
+   - **When it prints `on`**, do not set Done at the merge. Comment
+     `merged, not live: <merge sha>` with the pull request URL, and leave the
+     status. Append `<task id><TAB><pull request><TAB><merge sha>` to
+     `~/lanes/live-wait.tsv`, with the full 40-character SHA. Do this for a
+     merge by hand too. Do the other parts of step f. Step f2 closes the task.
+f2. **Close what is live** (mode `on`, or while `live-wait.tsv` holds lines). After each release
+   slot, and when you start, take each task of `~/lanes/live-wait.tsv`.
+   - Run `python3 ~/.local/lib/metorite/live_check.py --live <sha>...` with
+     every SHA that the file holds for that task.
+   - Move the task to Done only when the command exits 0 and prints one `LIVE`
+     line for each SHA that you gave. No line is not a proof.
+   - Before that move, read each pull request of the task with
+     `gh pr view <n> --json state,mergeCommit`. An open one moves nothing. Add
+     a merged one that the file does not hold, and run the command again.
+   - After the move, comment the deployed SHA and delete the lines of the task.
+   - `NOT_LIVE` or `UNKNOWN` moves nothing. Keep the lines.
+   - `REVERTED`: do not close. Ask on the task with `ask_on_task`: "A merge of
+     this task was reverted. Close it, or keep it open?" Then delete the lines
+     of the task. The person who answers owns the status.
+   - A Done task with a `STUCK` line in the newest run of
+     `~/lanes/live-check.tsv` (the lines with the time of its last line): run
+     `--live` on that SHA. Only on `NOT_LIVE`, move the task back to a status
+     of the category `in_progress`, comment the SHA, and add its line to the
+     file.
+   - When the mode leaves `on`, go on with these steps until the file is
+     empty.
+g. **Watch `main`.** A revert by hand keeps the line `This reverts commit
+   <sha>` that `git revert` writes, because step f2 reads it. Every 3 merges, or every 30 minutes, read
    `gh run list --branch main --limit 10`. When a required job of a `main` run
    is red, find the merged pull request that caused it. Comment on that task.
    - Read the mode first: `bash scripts/home_server/auto_revert_mode.sh`.

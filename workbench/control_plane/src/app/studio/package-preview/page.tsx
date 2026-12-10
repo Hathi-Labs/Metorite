@@ -30,6 +30,7 @@ import { Suspense, useMemo, useState } from "react";
 
 import { AppTopBar } from "@/components/AppTopBar";
 import AppFrame from "./AppFrame";
+import LayoutProbe from "@/components/studio/LayoutProbe";
 import GenerativeUINode from "@/components/GenerativeUINode";
 import { EmptyState } from "@/components/EmptyState";
 import DeleteRecordButton from "@/components/studio/DeleteRecordButton";
@@ -38,28 +39,41 @@ import StudioDetail from "@/components/studio/StudioDetail";
 import StudioForm from "@/components/studio/StudioForm";
 import AppConnectCard from "@/components/studio/AppConnectCard";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
-import InstallConsent from "@/components/studio/InstallConsent";
+import AppInstallBar from "@/components/studio/AppInstallBar";
+import InstallConsent, { RunAsConsent } from "@/components/studio/InstallConsent";
+import { runAsConsentOn } from "@/lib/studio/installConsent";
+import { objectLabels } from "@/lib/studio/installWords";
+import { INSTALL_WORDS_ON } from "@/lib/studio/installWordsFlag";
 import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
 import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
 import { tableBlock } from "@/lib/studio/blocks";
 import { noListLine } from "@/lib/studio/packageLibrary";
 import { StudioDataContext } from "@/lib/studio/dataContext";
-import { type Row, moreLine, sourceKey } from "@/lib/studio/dataDoor";
+import { type Row, moreLine, rowsMeta, sourceKey } from "@/lib/studio/dataDoor";
 import { computedKeys } from "@/lib/studio/inlineEdit";
+import { relationTargets } from "@/lib/studio/relationPick";
 import {
   VIEWER_NO_OBJECT, detailFields, fieldSpecs, formFields, missingObjectNote, noBoardReason, objectBoardBlock, pickObject,
   previewControls, previewHref, recordTitle, tableFields,
 } from "@/lib/studio/packagePreview";
 import { buildHref } from "@/lib/studio/packageDraft";
+import { DRAFT_PAGE_LINE, pageDoorFor } from "@/lib/studio/draftFrame";
+import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import {
   READ_ONLY_SENTENCE, STUDIO_OFF, createDoorKeeper, getPackage, listPackages, verbMap,
 } from "@/lib/studio/realDoor";
 import { useCachedResource } from "@/lib/useCachedResource";
+import { invalidate } from "@/lib/dataCache";
+import { FEED_CACHE } from "@/lib/shell/feed";
+import { NEEDS_CACHE } from "@/lib/shell/needs";
 
 const PAGE_LIMIT = 100;
 /** STU-AF1: the app frame draws the manifest pages. Off, the page draws the object preview below. */
 const APP_FRAME = process.env.NEXT_PUBLIC_STUDIO_APP_FRAME === "1";
+// STU-B6c-3b review R1: the frame gets the consent line only while its switch is on, so the
+// frame of every other org keeps its top edge.
+const RUN_AS_LINE = runAsConsentOn(process.env.NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT);
 const PANEL = "rounded-xl border border-border bg-card p-3 sm:p-4";
 
 /** The app page. The title is the name of the package, and a page with no package yet is "App". */
@@ -85,7 +99,16 @@ function Off() {
   );
 }
 
-function Records({ pkg, objectName }: { pkg: string; objectName: string | null }) {
+/**
+ * STU-B6c-3b: a consent or a withdraw changes what needs the member. Drop the needs key and the
+ * feed key, and each shell reader that watches them reads again (`dataCache.invalidate`).
+ */
+const rereadNeeds = (): void => {
+  invalidate(NEEDS_CACHE);
+  invalidate(FEED_CACHE);
+};
+
+function Records({ pkg, objectName, scope }: { pkg: string; objectName: string | null; scope: string }) {
   const router = useRouter();
   const detail = useCachedResource(`studio:package-preview:pkg:${pkg}`, () => getPackage(pkg));
   // One door while the actions stay the same: a focus read of the package gives a new object,
@@ -95,10 +118,20 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
   // page draws no edit, no delete and no IDE for it.
   const controls = useMemo(() => previewControls(detail.data?.access ?? "owner", detail.data?.actions),
     [detail.data?.access, detail.data?.actions]);
-  const door = detail.data ? keeper(pkg, controls.actions) : null;
+  // STU-CF-R3, dark by STU-LAND (task 5554): for an org on STUDIO_CODE_FIRST_ORGS a draft has no records, so its page
+  // reads the app's own samples. A live app keeps the real door. Each other org reads the real door, as on main.
+  const codeFirst = useStudioCodeFirstOn();
+  const d = detail.data;
+  const door = useMemo(
+    () => (d ? (codeFirst ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions, true)) : keeper(pkg, controls.actions)) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [codeFirst, pkg, d?.draft, d?.draftHash, d?.manifest, keeper, controls.actions],
+  );
+  const draftLine = codeFirst && d?.draft ? <p role="status" className="text-xs text-muted-foreground">{DRAFT_PAGE_LINE}</p> : null;
   const object = detail.data ? pickObject(detail.data.objects, objectName) : undefined;
   const fields = useMemo(() => (object ? fieldSpecs(object) : []), [object]);
   const computed = useMemo(() => computedKeys(object?.rules), [object?.rules]);
+  const targets = useMemo(() => relationTargets(detail.data?.objects ?? [], controls.actions), [detail.data?.objects, controls.actions]);
   // One page holds at most 100 records, the most that the store gives. The Table and the Board read it.
   const list = useMemo(() => ({ action: `object:${object?.name ?? "none"}.list`, args: { limit: PAGE_LIMIT } }), [object?.name]);
   const canUpdate = !!object && verbMap(controls.actions)[`object:${object.name}.update`] !== undefined;
@@ -121,8 +154,11 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
   const onDeleted = () => { setDeleted(true); router.push("/studio"); };
   const [editing, setEditing] = useState(false);
   // The owner's actions of the top bar. A viewer gets none (J2a).
+  // STU-UX-1 (dark by STU-LAND): with the plain-words dialog on, the install and the end date sit in
+  // the owner bar. Off, the page holds the install panel and the end-date bar, as before.
   const ownerBar = controls.owner ? (
     <>
+      {INSTALL_WORDS_ON && <AppInstallBar pkg={pkg} purpose={detail.data?.purpose} labels={objectLabels(detail.data?.objects ?? [])} />}
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>
@@ -139,15 +175,25 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
   if (!detail.data || !door) {
     return <Shell><RecordsStatus loading error={null} onRetry={detail.refresh} /></Shell>;
   }
+  // STU-B6c-3b review R1: the needs row links here, so the frame shows the consent line too.
   if (APP_FRAME) {
-    return <AppFrame pkg={pkg} detail={detail.data} door={door} controls={controls} onDeleted={onDeleted}
-      above={controls.owner ? <AppConnectCard pkg={pkg} /> : undefined} />;
+    return <>
+      <LayoutProbe draftHash={detail.data.draftHash} />
+      <AppFrame pkg={pkg} detail={detail.data} door={door} controls={controls} onDeleted={onDeleted}
+        above={controls.owner || RUN_AS_LINE ? <>
+          {draftLine}
+          {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
+          <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
+        </> : undefined} />
+    </>;
   }
   if (!object) {
     return (
       <Shell title={detail.data.name} actions={ownerBar}>
+        {draftLine}
         {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
-        {controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
+        {INSTALL_WORDS_ON ? null : controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
+        <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
         <EmptyState icon="PackageOpen" message={controls.owner
           ? "This app has no object yet. Ask Mira to add one, then publish it." : VIEWER_NO_OBJECT} />
       </Shell>
@@ -156,6 +202,7 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
 
   const all = rows.data ?? [];
   const record = all.find((r) => r.id === picked) ?? all[0];
+  const names = rowsMeta(rows.data)?.names;
   const note = missingObjectNote(detail.data.objects, objectName);
   const objectPicks = detail.data.objects.map((o) => ({ value: o.name, label: o.label ?? o.name }));
   const title = detail.data.name;
@@ -169,9 +216,11 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
         {controls.owner ? null : <span role="status" className="text-xs text-muted-foreground">{READ_ONLY_SENTENCE}</span>}
       </>
     }>
+      {draftLine}
       {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
-      <PackageLifetimeBar pkg={pkg} />
-      {controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
+      {INSTALL_WORDS_ON ? null : <PackageLifetimeBar pkg={pkg} />}
+      {INSTALL_WORDS_ON ? null : controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
+      <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
       {!canList ? (
         <p role="status" className={`${PANEL} text-sm text-muted-foreground`}>{noListLine(object.label ?? object.name)}</p>
       ) : (
@@ -214,7 +263,8 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
         <div className={controls.owner ? "grid grid-cols-1 gap-3 sm:gap-4 xl:grid-cols-2" : "grid grid-cols-1 gap-3 sm:gap-4"}>
           {controls.owner ? (
             <section aria-label="Form" className={PANEL}>
-              <StudioForm fields={formFields(fields, computed)} door={door} action={`object:${object.name}.create`}
+              <StudioForm fields={formFields(fields, computed)} door={door} action={`object:${object.name}.create`} targets={targets}
+                declared={detail.data?.objectNames}
                 title={`New ${object.label ?? object.name}`} submitLabel="Add record" savedMessage="Record added" />
             </section>
           ) : null}
@@ -223,18 +273,19 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-foreground">Detail</h2>
               <SelectButton label="Record" value={record ? String(record.id) : ""} widthClass="w-48"
-                options={all.map((r) => ({ value: String(r.id), label: recordTitle(fields, r) }))}
+                options={all.map((r) => ({ value: String(r.id), label: recordTitle(fields, r, names) }))}
                 onChange={(v) => { setPicked(v); setEditing(false); }} />
             </div>
             {record ? (
               <div className="space-y-3">
                 {editing && controls.owner ? (
                   <StudioForm key={String(record.id)} fields={formFields(fields, computed)} door={door}
-                    action={`object:${object.name}.update`} initial={record} extraArgs={{ id: record.id }}
+                    action={`object:${object.name}.update`} initial={record} names={names} targets={targets} extraArgs={{ id: record.id }}
+                    declared={detail.data?.objectNames}
                     title="Edit record" submitLabel="Save changes" savedMessage="Changes saved"
                     onSaved={() => setEditing(false)} />
                 ) : (
-                  <StudioDetail fields={detailFields(fields)} record={record} />
+                  <StudioDetail fields={detailFields(fields)} record={record} names={names} />
                 )}
                 {controls.owner ? (
                   <div className="flex flex-wrap items-center gap-2">
@@ -243,7 +294,7 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
                       {editing ? "Stop editing" : "Edit in form"}
                     </Button>
                     <DeleteRecordButton door={door} object={object.name} id={String(record.id)}
-                      title={recordTitle(fields, record)} onDeleted={() => { setPicked(""); setEditing(false); }} />
+                      title={recordTitle(fields, record, names)} onDeleted={() => { setPicked(""); setEditing(false); }} />
                   </div>
                 ) : null}
               </div>
@@ -290,10 +341,12 @@ function PreviewBody() {
   const params = useSearchParams();
   const pkg = params.get("pkg");
   const objectName = params.get("object");
+  // STU-B6c-3b: the Studio needs row of a group install names its scope. Each other link is the org.
+  const scope = params.get("scope")?.startsWith("group:") ? (params.get("scope") as string) : "org";
   const packages = useCachedResource("studio:package-preview:packages", () => listPackages());
   // The switch is off for this org: the list answers 404 and the page says so.
   if (packages.error === STUDIO_OFF) return <Off />;
-  return pkg ? <Records pkg={pkg} objectName={objectName} /> : <Picker />;
+  return pkg ? <Records pkg={pkg} objectName={objectName} scope={scope} /> : <Picker />;
 }
 
 export default function PackagePreviewPage() {

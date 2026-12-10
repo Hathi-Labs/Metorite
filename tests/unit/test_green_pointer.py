@@ -405,6 +405,38 @@ def test_every_release_job_checks_out_the_release_commit(parsed: dict) -> None:
             assert "github.event_name == 'push'" in " ".join(str(jobs[name]["if"]).split())
 
 
+#: A file of the checked-out tree that a step runs, on the runner or on the box.
+_TREE_SCRIPT = re.compile(r"\b(?:scripts|deploy)/[\w./-]+\.(?:sh|py)\b")
+
+
+def _tree_scripts(job: dict) -> set[str]:
+    """The scripts that the run lines of a job name. A comment line does not count."""
+    lines = [ln for st in job.get("steps", []) for ln in (st.get("run") or "").splitlines()
+             if not ln.strip().startswith("#")]
+    return set(_TREE_SCRIPT.findall("\n".join(lines)))
+
+
+def test_the_header_names_each_job_that_the_skew_reaches(parsed: dict) -> None:
+    """CIV-30b. On a slot run the tip gives the steps and the release commit
+    gives the scripts. The header must name each release job that runs a
+    script of the release tree, and each script, so a person who changes a
+    step and its script together sees the trap first."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    header = text[: text.index("\nname: deploy")]
+    block = header[header.index("CIV-30b (task 3079)"):]
+    block = block[: block.index("Fence: tests/unit/test_green_pointer.py")]
+    reached = {name: _tree_scripts(job) for name, job in parsed["jobs"].items()
+               if name in RELEASE_JOBS - {"test"}}
+    reached["test"] = set().union(*(_tree_scripts(j) for j in _batch_jobs().values()))
+    reached = {name: found for name, found in reached.items() if found}
+    assert {"test", "r8-gate", "deploy", "release-record"} <= set(reached)
+    for name, found in reached.items():
+        row = re.search(rf"^#   {re.escape(name)} +(.*(?:\n#    {{5,}}.*)*)", block, re.M)
+        assert row, f"the CIV-30b header does not name the job {name}"
+        for script in found:
+            assert script in row.group(1), f"the CIV-30b row of {name} does not name {script}"
+
+
 @pytest.mark.parametrize(("event", "nightly", "ref"), [
     ("schedule", None, "SHA"),
     ("workflow_dispatch", True, "SHA"),

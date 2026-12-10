@@ -41,6 +41,10 @@ Mutations this suite catches (R7):
 * the org bind dropped in ``_scan_org``: the schedule case goes red;
 * ``load_workflow_or_404`` read unbound in ``run_workflow``: the manual
   cross-org case goes red.
+* STU-E3-2a: ``studio.form`` left out of ``_author_may_hear`` or out of
+  ``members_holding_studio``: the form case of an author who cannot read the
+  package goes red. Left out of ``_refuse_foreign_studio_trigger``: the 403
+  case of the form trigger goes red.
 
 ⚠️ **R8.** The subject is a policy. A Python fake agrees with whatever SQL it
 is handed. The gate is ``TENANT_LADDER_DATABASE_URL``, never ``DATABASE_URL``.
@@ -61,6 +65,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from tests.unit.r8_roles import alter_role
 
 pytest.importorskip("sqlalchemy")
 
@@ -187,8 +193,17 @@ _WORKFLOWS.update({
                                             "event_type": "studio.record.created",
                                             "filter": {"package_id": PKG_SHARED}}),
 })
+# STU-E3-2a: two form triggers. M2 cannot read PKG_CLAIMS, the private package of M1.
+_FORM_EVENT = "studio.form.submitted"
+_WORKFLOWS.update({
+    "Form in A": ("A", "event", {"source": "studio.form", "event_type": _FORM_EVENT,
+                                 "filter": {"package_id": PKG_CLAIMS, "view": "new_claim"}}),
+    "Form by M2": ("A", "event", {"source": "studio.form", "event_type": _FORM_EVENT,
+                                  "filter": {"package_id": PKG_CLAIMS}}),
+})
 #: The author of a workflow when it is not the owner of its org.
-_AUTHOR = {"Private by M2": M2, "Org package by M2": M2, "Shared package by M2": M2}
+_AUTHOR = {"Private by M2": M2, "Org package by M2": M2, "Shared package by M2": M2,
+           "Form by M2": M2}
 _WORKFLOWS["Org package in B"] = (
     "B", "event", {"source": "studio", "event_type": "studio.record.created",
                    "filter": {"package_id": PKG_ORG}})
@@ -219,9 +234,8 @@ def _grant_app_role(ded_admin_url, dedicated: str) -> None:
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
             f"rolname='{_APP_ROLE}') THEN CREATE ROLE {_APP_ROLE} LOGIN; "
             f"END IF; END $$;"))
-        c.execute(text(
-            f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
@@ -1054,6 +1068,101 @@ def test_another_member_may_keep_or_remove_a_studio_trigger_and_edit_other_kinds
         assert isinstance(other, dict), other
         removed = _edit(promoted, "Org package by M1", M2, [_spec(kind="webhook")])
         assert isinstance(removed, dict), removed
+    finally:
+        _restore_m1_trigger(promoted)
+
+
+# ── STU-E3-2a: the form trigger ─────────────────────────────────────────────
+
+_FORM = {"package_id": PKG_CLAIMS, "view": "new_claim", "action": "add",
+         "actor": "owner@a.wftrig.test", "record_id": "r1"}
+
+
+def _emit_form(promoted, ambient: str | None, payload: dict | None = None):
+    return _on_app_role(promoted, ambient, lambda: triggers.dispatch_event(
+        "studio.form", _FORM_EVENT, {**(payload or _FORM)}))
+
+
+def _add_trigger(promoted, name: str, config: dict) -> None:
+    with promoted.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO workflow_triggers (workflow_id, kind, config, enabled, "
+            "organization_id) VALUES (CAST(:w AS uuid), 'event', CAST(:c AS jsonb), "
+            "true, CAST(:o AS uuid))"),
+            {"w": promoted.wf[name], "o": promoted.org_a, "c": json.dumps(config)})
+
+
+def _drop_unfiltered(promoted, name: str) -> None:
+    with promoted.admin_engine.begin() as c:
+        c.execute(text(
+            "DELETE FROM workflow_triggers WHERE workflow_id = CAST(:w AS uuid) "
+            "AND NOT (config ? 'filter')"), {"w": promoted.wf[name]})
+
+
+def test_one_form_event_starts_one_run_of_a_matching_workflow(promoted, monkeypatch):
+    """Two form triggers of one workflow match, and the workflow runs once."""
+    _list_orgs(monkeypatch, promoted.org_a, promoted.org_b)
+    _host_on(monkeypatch, promoted.org_a)
+    _add_trigger(promoted, "Form in A", {"source": "studio.form", "event_type": _FORM_EVENT})
+    try:
+        started = _emit_form(promoted, promoted.org_a)
+        assert _started_names(promoted, started) == {"Form in A"}
+        (row,) = _runs_of(promoted, "Form in A")
+        assert (row.trigger_kind, row.org, row.started_by) == (
+            "event", promoted.org_a, "event:studio.form")
+    finally:
+        _drop_unfiltered(promoted, "Form in A")
+    # With the filter only, a form of another view starts nothing.
+    assert _emit_form(promoted, promoted.org_a, {**_FORM, "view": "other"}) == []
+
+
+def test_a_studio_trigger_with_an_empty_event_type_starts_no_run_on_a_form_event(
+        promoted, monkeypatch):
+    """The double-fire rule: a form event has its own source."""
+    _list_orgs(monkeypatch, promoted.org_a)
+    _host_on(monkeypatch, promoted.org_a)
+    _add_trigger(promoted, "Claim in A", {"source": "studio"})
+    try:
+        started = _emit_form(promoted, promoted.org_a)
+        assert _started_names(promoted, started) == {"Form in A"}
+        assert _runs_of(promoted, "Claim in A") == []
+        # The record event still starts it, so the trigger is live.
+        assert "Claim in A" in _started_names(promoted, _emit_record(promoted, promoted.org_a))
+    finally:
+        _drop_unfiltered(promoted, "Claim in A")
+
+
+def test_an_author_who_cannot_read_the_package_starts_no_form_run(promoted, monkeypatch):
+    _list_orgs(monkeypatch, promoted.org_a)
+    _host_on(monkeypatch, promoted.org_a)
+    started = _emit_form(promoted, promoted.org_a)
+    assert "Form by M2" not in _started_names(promoted, started)
+    assert _runs_of(promoted, "Form by M2") == []
+    # An author with no feature:studio starts nothing either.
+    _set_access(monkeypatch, {_OWNERS["A"]: None, M2.lower(): {}})
+    assert _emit_form(promoted, promoted.org_a) == []
+    # Fail closed on a package that names nothing.
+    _set_access(monkeypatch, {m.lower(): {} for m in (*_OWNERS.values(), M2)})
+    assert _emit_form(promoted, promoted.org_a,
+                      {**_FORM, "package_id": "6f0b2d3a-0000-4000-8000-0000000000ff"}) == []
+
+
+_FORM_TRIGGER = {"source": "studio.form", "event_type": _FORM_EVENT,
+                 "filter": {"package_id": PKG_CLAIMS}}
+
+
+def test_another_member_gets_403_when_adding_a_studio_form_trigger(promoted):
+    try:
+        result = _edit(promoted, "Org package by M1", M2,
+                       [_spec(**_STUDIO_OLD), _spec(**_FORM_TRIGGER)])
+        assert isinstance(result, HTTPException) and result.status_code == 403, result
+        assert _trigger_configs(promoted, "Org package by M1") == [_STUDIO_OLD]
+        own = _edit(promoted, "Org package by M1", _OWNERS["A"],
+                    [_spec(**_STUDIO_OLD), _spec(**_FORM_TRIGGER)])
+        assert isinstance(own, dict), own
+        kept = _edit(promoted, "Org package by M1", M2,
+                     [_spec(**_STUDIO_OLD), _spec(**_FORM_TRIGGER)])
+        assert isinstance(kept, dict), kept
     finally:
         _restore_m1_trigger(promoted)
 

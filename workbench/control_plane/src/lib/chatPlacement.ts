@@ -92,6 +92,11 @@ const EVIDENCE: readonly string[] = [
   "export_tasks",
   "find_tasks",
   "find_similar_tasks",
+  // WS-SF SF-5b: the stored triage verdicts of the intake queue.
+  "triage_verdict",
+  // WS-AGA AGA-11: the agents at work, and the recent runs of one agent.
+  "agents_list",
+  "agent_recent_runs",
   "task_detail",
   "task_dataset",
   "my_work",
@@ -132,6 +137,8 @@ const EVIDENCE: readonly string[] = [
   "waiting_agent_requests",
   "needs_attention",
   "agent_questions",
+  // SW-121c (task 5039): who answers for the member, a read.
+  "answer_stand_ins",
   "report_render",
   "open_in_app",
   "show_view",
@@ -200,6 +207,24 @@ const EVIDENCE: readonly string[] = [
   "crm_list_digests",
   // P-3g (task 3957): the timeline of a module record.
   "crm_module_timeline",
+  // P-3h (task 3958): the Zoho connection, the sync status and the sync health.
+  "crm_zoho_connection",
+  "crm_sync_status",
+  "crm_sync_health",
+  // P-3i (task 3959): the cutover preview and status, the settings and the counts.
+  "crm_cutover_preview",
+  "crm_cutover_status",
+  "crm_settings",
+  "crm_record_counts",
+  // CRM-M10 S10a (task 4943): the web forms, their targets, one form, the
+  // submissions and the codes. No answer shows the token of a form.
+  "crm_list_forms",
+  "crm_form_targets",
+  "crm_get_form",
+  "crm_form_submissions",
+  "crm_form_embed",
+  // CRM-M10-UX-4 (task 5014): the test submit of a form. The CRM keeps nothing.
+  "crm_test_form",
   // ── Every data agent (WS-48, `acb_skills/narrowing.py`) ────────────────
   // `narrow_and_read` searches, picks and reads, and changes nothing. One
   // name serves the email and the WhatsApp agents.
@@ -250,6 +275,9 @@ const WRITE: readonly string[] = [
   "watch",
   // WS-55 EA-18d: the member answers one agent question, one card.
   "answer_agent_question",
+  // SW-121c (task 5039): the member names or ends a stand-in, one card each.
+  "add_answer_stand_in",
+  "remove_answer_stand_in",
   "complete",
   "defer",
   "unarchive_task",
@@ -275,6 +303,8 @@ const WRITE: readonly string[] = [
   "capture_intake",
   "create_area",
   "triage_intake",
+  // WS-SF SF-5b: the card of one triage verdict.
+  "check_known_bug",
   "mark_notifications_read",
   // ── Projects (class C, the guarded acts) ───────────────────────────────
   "archive_project",
@@ -316,6 +346,8 @@ const WRITE: readonly string[] = [
   "answer_decision",
   // SW-43c: the member's own answer to an agent, taken back or changed. Class C.
   "change_agent_answer",
+  // SW-18c: a person approves agent work, or sends it back. Class C.
+  "approve_agent_work",
   // WS-AP AP-10a: a member asks a person, and withdraws the ask. Each shows a card.
   "ask_person",
   "withdraw_ask",
@@ -448,6 +480,19 @@ const WRITE: readonly string[] = [
   "crm_update_module_record",
   "crm_add_deal_contact",
   "crm_remove_deal_contact",
+  // P-3h (task 3958): Sync now, and the hold of one module of the Zoho sync.
+  "crm_sync_now",
+  "crm_set_module_sync",
+  // P-3i (task 3959): the rename of a record type.
+  "crm_rename_records",
+  // CRM-M10 S10b (task 5352): the seven writes of a web form, each on a card.
+  "crm_create_form",
+  "crm_update_form",
+  "crm_pause_form",
+  "crm_publish_form",
+  "crm_close_form",
+  "crm_new_form_link",
+  "crm_delete_form",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",
@@ -580,7 +625,7 @@ export function genUiTitle(spec: unknown): string {
 /**
  * The title of a template that names itself by another field than `title`:
  * a weather card by its place, a flight by its number. The template draws
- * this as its one header (`TemplateHead` in `genUITemplates.tsx`), and the
+ * this as its one header (`TemplateHead` in `genui/templateFrame.tsx`), and the
  * fold's toggle is named by it too, so the name a screen reader hears is the
  * words on the row. Any other template reads `data.title`.
  */
@@ -625,7 +670,9 @@ export const CACHED_SEGMENTS_MAX_CHARS = 32_000;
  * The segments a cached copy of a turn keeps: only when a generative-UI card
  * of the turn carries a stamp, because only `genUiFlow` needs them, and only under
  * {@link CACHED_SEGMENTS_MAX_CHARS}. Else `undefined`, and the turn draws in
- * the old layout from its `content` (review round 1, P1-a).
+ * the old layout from its `content` (review round 1, P1-a). A turn with the
+ * step-line mark keeps them too (task 5843): its step lines are segments, and
+ * with no segments a cached copy would draw them inside the answer.
  */
 export function segmentsForCache<E extends { name?: string; segmentCutoff?: number }>(
   segments: readonly { id: string; text: string }[] | undefined,
@@ -635,7 +682,10 @@ export function segmentsForCache<E extends { name?: string; segmentCutoff?: numb
   // Every CUSTOM event carries a stamp since round 1, so the stamp alone is
   // no test. Only a generative-UI card places itself by it (round 2, P3).
   const placed = (customEvents ?? []).some(
-    (e) => e.name === "generative_ui" && typeof e.segmentCutoff === "number");
+    (e) => (e.name === "generative_ui" && typeof e.segmentCutoff === "number")
+      // The literal of `STEP_NARRATION_EVENT`: `lib/stepNarration.ts` reads
+      // this module, so it does not import that one (`stepNarration.test.ts`).
+      || e.name === "step_narration");
   if (!placed) return undefined;
   const chars = segments.reduce((n, s) => n + s.text.length, 0);
   return chars <= CACHED_SEGMENTS_MAX_CHARS ? [...segments] : undefined;
@@ -644,7 +694,9 @@ export function segmentsForCache<E extends { name?: string; segmentCutoff?: numb
 /** One block of the body of a turn, in the order it streamed. */
 export type FlowBlock =
   | { kind: "text"; text: string }
-  | { kind: "cards"; indexes: number[] };
+  | { kind: "cards"; indexes: number[] }
+  /** Task 5553: the receipts of the turn, at their place (`receiptPlace.ts`). */
+  | { kind: "records"; indexes: number[] };
 
 /**
  * The body of a turn as text and card blocks, in stream order, or `null`
@@ -668,11 +720,12 @@ export type FlowBlock =
 export function genUiFlow(
   segments: readonly { text: string }[] | undefined,
   cutoffs: readonly (number | undefined)[],
+  records: readonly number[] = [],
 ): FlowBlock[] | null {
   const segs = segments ?? [];
   const stamped = (c: number | undefined): c is number =>
     typeof c === "number" && Number.isInteger(c) && c >= 0;
-  if (!cutoffs.some(stamped) || segs.length === 0) return null;
+  if ((!cutoffs.some(stamped) && records.length === 0) || segs.length === 0) return null;
 
   const blocks: FlowBlock[] = [];
   const pushText = (text: string) => {
@@ -687,6 +740,8 @@ export function genUiFlow(
   for (let j = 0; j <= segs.length; j++) {
     // The cards that arrived when the turn held `j` segments come before
     // segment `j`. A stamp past the end draws after the last segment.
+    const here = records.flatMap((c, i) => (c === j ? [i] : []));
+    if (here.length) blocks.push({ kind: "records", indexes: here });
     pushCards(
       cutoffs
         .map((c, i) => [c, i] as const)

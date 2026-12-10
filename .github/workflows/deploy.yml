@@ -22,6 +22,30 @@
 # status always lands, and the release reads it first. A slot run picks at
 # its slot, not before. Fence: tests/unit/test_green_slot.py.
 #
+# ⚠️ CIV-30b (task 3079), 2026-12-01: ON A SLOT RUN, THE STEPS AND THE
+# SCRIPTS COME FROM TWO COMMITS. GitHub runs this file and unit-batch.yml
+# from the tip of main. The jobs below check out the release commit
+# (`green/main`) and run the scripts of that tree. So a PR that changes a
+# step and the interface of its script together fails each slot. It fails
+# until `green/main` holds that PR. This fails closed: no release ships, and
+# production stays on its current release. To change both at once, first
+# land a script that takes the old call and the new call. The jobs that this
+# skew reaches, with what each one runs from the release tree:
+#   test             (unit-batch.yml) scripts/fences.py, scripts/affected_tests.py
+#                    and scripts/ci_unit_guard.py
+#   r8-suite         scripts/affected_tests.py
+#   r8-gate          scripts/ci_unit_guard.py. Its R8 lists come from the
+#                    release commit too (CIV-33c-2).
+#   deploy           scripts/ci_deploy_reach.sh, and scripts/vps_apply.sh on
+#                    the box
+#   pull-delivery    scripts/ci_deploy_reach.sh
+#   chat-smoke       scripts/ci_deploy_reach.sh, and deploy/smoke_chat.sh on
+#                    the box
+#   release-record   scripts/post_release_record.sh. A missing script gives
+#                    a notice.
+# A push and a plain dispatch check out their own commit, so they have no
+# skew. Fence: tests/unit/test_green_pointer.py.
+#
 # ⚠️ WS-38 (project-docs/specs/staging_and_daily_release.md), 2026-10-16.
 # Until then every merge deployed to production: 36 gateway starts in one
 # day, each one ending every live agent run. Production now moves THREE TIMES
@@ -601,6 +625,17 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # Task 5796 (LNK-R8P). pr-check's Redis 7, for the real-Redis class of
+      # the link suites. The run step sets LINK_R8_REDIS_URL.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6380:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       CUSTOMER_CONSOLE_DATABASE_URL: postgresql+psycopg://cc:cc@127.0.0.1:5433/cc_platform
       # ⚠️⚠️ THIS IS NOT `DATABASE_URL`, AND THE TWO MUST NOT BE MERGED.
@@ -673,6 +708,7 @@ jobs:
       # flake gets a second try. The split is pr-check's, by duration.
       - name: Run the R8 suites (this shard)
         env:
+          LINK_R8_REDIS_URL: redis://127.0.0.1:6380/0
           GUARD_ALSO: >-
             tests/unit/test_billing_proxy_route.py
             tests/unit/test_invite_console_mirror.py

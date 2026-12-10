@@ -61,6 +61,12 @@ export type Access = {
   capabilities: string[];
   denied: string[];
   is_admin: boolean;
+  /**
+   * When the member joined this organization (ISO 8601), or absent/null.
+   * THEME-1 keys the default colour mode on it (`lib/theme/defaultMode.ts`).
+   * Display data only. Never gate on it.
+   */
+  joined_at?: string | null;
 };
 
 /** What an unresolved / signed-out viewer gets: nothing. */

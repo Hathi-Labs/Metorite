@@ -1,0 +1,12 @@
+{
+ "recorded": "2026-12-03",
+ "gold_sha256": "d4f31830654dfb74356fb1cfc6d1e078dbabee6008c7d35e952d1d1c9f902552",
+ "no_pick": {
+  "sets": 71,
+  "picks": 0,
+  "right": 0,
+  "precision": null,
+  "coverage": 0.0,
+  "wrong": []
+ }
+}

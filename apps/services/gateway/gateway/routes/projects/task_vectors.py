@@ -288,16 +288,6 @@ _ASSIGNEES_SQL = (
     "WHERE task_id = CAST(:task_id AS uuid) ORDER BY assignee"
 )
 
-#: SF-7. The admin who turned on the repo of a GitHub task, while it is on.
-_GITHUB_PAYER_SQL = (
-    "SELECT r.enabled_by FROM pm_github_issues i "
-    "JOIN pm_github_repos r ON r.organization_id = i.organization_id "
-    " AND r.repo_id = i.repo_id "
-    "WHERE i.organization_id = CAST(:o AS uuid) "
-    "AND i.task_id = CAST(:task_id AS uuid) AND r.issues_enabled "
-    "ORDER BY r.repo_id"
-)
-
 #: One vector. ``INSERT … SELECT`` from the task, guarded on the md5 that the
 #: job read, so a task edited or deleted since the read writes nothing.
 _VECTOR_SQL = (
@@ -416,9 +406,10 @@ async def read_state(db: Any, org: str, task_id: str) -> tuple[TaskState, list[s
     )
     assignees = (await db.execute(text(_ASSIGNEES_SQL), {"task_id": task_id})).fetchall()
     candidates = [str(row.created_by or "")] + [str(a.assignee or "") for a in assignees]
-    admins = (await db.execute(
-        text(_GITHUB_PAYER_SQL), _params(org, task_id))).fetchall()
-    candidates += [str(a.enabled_by or "") for a in admins]
+    # SF-7: the admin of the repo of a GitHub task. One shared read (SF-7b).
+    from gateway import github_issues
+
+    candidates += await github_issues.payer_admins(db, org, task_id)
     return state, candidates
 
 

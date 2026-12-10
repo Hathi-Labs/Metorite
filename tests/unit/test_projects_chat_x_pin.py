@@ -110,12 +110,23 @@ STAYS_X: dict[str, str] = {
     "POST /projects/nodes/{project_id}/sequences/{name}/reserve": "mcp-door",
     # SW-27c1 (task 3938): the agent of the run marks its number.
     "POST /projects/reservations/{reservation_id}/mark": "mcp-door",
+    # MCP-G28b (task 2541): the batch path is the gateway side of the MCP
+    # tool update_tasks. The chat edits many tasks through bulk_edit.
+    "POST /projects/tasks/batch": "mcp-door",
     # WS-64 OP-6e, D-OP-13 and EA3-40: only the run's member answers, on the card
     "POST /projects/agent-runs/{run_id}/archive-approval": "card-answer",
+    # AP-16 (task 5284): a person takes a question in the Everyone tab.
+    "POST /projects/agent-runs/{run_id}/questions/{question_id}/take": "card-answer",
     # SW-62 item 4 (task 4137): the release of the open runs of one session of
     # the Agents map. A member acts in the map dock. SW-62 item 5 builds the
     # chat tool and then moves the route out of class X.
     "POST /projects/agents/sessions/{node_id}/release": "map-dock",
+    # SW-64 (task 5462): a person steers a running agent. SW-86 builds the
+    # Steer control of the run panel and the map, and SW-65 gives agents their
+    # own notices. The chat has no run of its own to steer.
+    "POST /projects/agent-runs/{run_id}/notices": "map-dock",
+    # EOS-3 (task 5463): the same message to each run of a target.
+    "POST /projects/agent-notices": "map-dock",
     # WS-SF SF-9 (task 4317): the stage entry times of a scope. Only the flow
     # figures of the Agents map read them (AMR-14).
     "GET /projects/analytics/stage-times": "map-read",
@@ -140,16 +151,17 @@ PENDING_TOOL: dict[str, str] = {
     "POST /projects/my/focus-sessions": "CC-10",
     "PATCH /projects/my/focus-sessions/{session_id}": "CC-10",
     "GET /projects/my/focus-sessions": "CC-10",
-    # WS-SF SF-4d (task 4649) ships the verdict read of the Triage rail, and
-    # SF-5b (task 4385) adds its tool (``software_factory.md`` §3.4.1).
-    "GET /projects/intake/verdicts": "SF-5b",
+    # SW-121c (task 5039) built the chat tools of the stand-in record of
+    # SW-121a, so its four routes are class A and C, and their lines left here.
+    # SF-5b (task 4385) built the tool of the verdict read of SF-4d, so the
+    # route is class A and its line left this dict.
 }
 
 #: The slices that may own a pending route. OP-6e (agent runs) owns no route.
 SLICES: frozenset[str] = frozenset()
 
 #: The slices that may own a route of :data:`PENDING_TOOL`.
-TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10", "SF-5b"})
+TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10"})
 
 
 def _class_x() -> dict[str, str]:
@@ -202,11 +214,23 @@ def test_the_counts_the_spec_states() -> None:
     41 in all. WS-SF SF-9 (task 4317) added the stage times read of the Agents
     map: 37 stay, and 42 in all. SW-108b-1 (task 4152) added the dispatch
     record of an agent: 38 stay, and 43 in all. SF-4d (task 4649) added the verdict read of the Triage rail, which
-    waits for the tool of SF-5b: 38 stay, and 44 in all."""
-    assert len(STAYS_X) == 38
+    waited for the tool of SF-5b: 38 stay, and 44 in all. SF-5b (task 4385)
+    built that tool, triage_verdict, and the route left class X: 38 stay, and
+    43 in all. AP-16 (task 5284) added the take of a question, a person act
+    in the Everyone tab: 39 stay, and 44 in all. SW-121a (task 5037) added
+    the four routes of the stand-in record, which wait for the tools of
+    SW-121c: 39 stay, and 48 in all. SW-64 (task 5462) added the steer of a
+    running agent, a person act on the run panel and the map: 40 stay, and
+    49 in all. EOS-3 (task 5463) added the same steer to each run of a
+    target, a person act too: 41 stay, and 50 in all. SW-121c (task 5039)
+    built the chat tools of the stand-in record, and its four routes left
+    class X: 41 stay, and 46 in all. MCP-G28b (task 2541) then added the
+    batch path of the MCP tool update_tasks, a door for an outside agent:
+    42 stay, and 47 in all."""
+    assert len(STAYS_X) == 42
     assert len(PENDING_OP6) == 0
-    assert len(PENDING_TOOL) == 6
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 44
+    assert len(PENDING_TOOL) == 5
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 47
 
 
 def test_the_area_routes_left_class_x_for_their_tools() -> None:

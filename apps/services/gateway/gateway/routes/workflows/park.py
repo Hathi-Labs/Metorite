@@ -42,6 +42,12 @@ gate names the write (:func:`park_write_question`), and the decision payload
 binds its digest. The door refuses a write whose digest differs. The decision is the ONE
 approval of that write, and the Studio door opens no second card.
 
+**The record (WFC-4a-2b-2).** The question of an update names the record
+by its title, which ``plan_workflow_write`` reads as the owner, on the run's
+session, at the park. A record that the owner cannot read then refuses the
+park with :data:`RECORD_GONE`, and the gate fails the run with no card. The
+title never enters the digest.
+
 **No score for any person (ALN-Q5).** Nothing here counts, groups or ranks a
 person.
 
@@ -152,12 +158,22 @@ def asker(workflow_id: str) -> str:
 #: Why a park refused a gate whose Studio write does not resolve. The gate
 #: then fails the run and files no broker card (fix round 2).
 WRITE_UNRESOLVED = "write_unresolved"
+#: Why a park refused a gate whose update names a record that the owner
+#: cannot read now (WFC-4a-2b-2). The gate fails the run as for
+#: :data:`WRITE_UNRESOLVED`. The write of a run uses the same code when the
+#: record goes after the park.
+RECORD_GONE = "record_gone"
 #: The key of the write digest in the decision payload (fix round 1).
 WRITE_DIGEST = "write_digest"
 _PACKAGE_MAX = 32
 _OBJECT_MAX = 24
 _VALUE_MAX = 40
 _KEY_MAX = 40
+#: The most characters of a record title in the description (WFC-4a-2b-2).
+#: The question clips it at :data:`_VALUE_MAX`.
+_TITLE_DETAIL_MAX = 80
+#: What the card shows for a title whose key holds a secret word.
+HIDDEN = "(hidden)"
 #: The most characters of the description of a write gate. Fix round 2: the
 #: text is never cut in silence. A field past the bound keeps its key, and a
 #: key past the bound is counted in a line that says so.
@@ -167,23 +183,50 @@ _SECRET_WORDS = ("token", "secret", "password", "credential", "api_key", "apikey
                  "access_key", "private_key", "pin", "auth")
 
 
+def secret_key(key: Any) -> bool:
+    """True when the field key *key* holds a word of :data:`_SECRET_WORDS`.
+    Then the card shows no value of that field (and no title of that key)."""
+    low = str(key or "").lower()
+    return any(w in low for w in _SECRET_WORDS)
+
+
+def _title_of(plan: Any, limit: int) -> str | None:
+    """The record title that a plan names, clipped to *limit*, or
+    :data:`HIDDEN` when the title key holds a secret word (WFC-4a-2b-2).
+    None when the plan names no title: a create, or an old plan."""
+    if getattr(plan, "title_hidden", False):
+        return HIDDEN
+    title = _clip(getattr(plan, "title", None) or "", limit)
+    return title or None
+
+
 def park_write_question(workflow_name: str, plan: Any) -> str:
     """The question of a gate that clears a Studio write (fix round 1). It
     names the verb, the object and the package, so the owner approves the
-    write that runs. Stored fields and the package read only."""
+    write that runs. Stored fields and the package read only.
+
+    WFC-4a-2b-2: an update names its record by the title that the plan read
+    as the owner at the park. A hidden title shows :data:`HIDDEN`. The title
+    gets the room that the other parts leave, up to :data:`_VALUE_MAX`, so
+    the whole question fits :data:`QUESTION_MAX` and ends with "?"."""
     from gateway.routes.studio.invoke import WORKFLOW_VERBS
 
     name = _clip(workflow_name, 32) or "a workflow"
     verb = WORKFLOW_VERBS.get(plan.op, plan.op)
     obj = _clip(plan.object, _OBJECT_MAX)
     package = _clip(plan.package_name, _PACKAGE_MAX) or "a Studio app"
+    frame = f'Let "{name}" {verb} "" in {obj} of "{package}"?'
+    title = _title_of(plan, max(1, min(_VALUE_MAX, QUESTION_MAX - len(frame))))
+    if title is not None:
+        shown = title if title == HIDDEN else f'"{title}"'
+        return f'Let "{name}" {verb} {shown} in {obj} of "{package}"?'[:QUESTION_MAX]
     return f'Let "{name}" {verb} a record of {obj} in "{package}"?'[:QUESTION_MAX]
 
 
 def _shown(key: str, value: Any) -> str:
     """One field line. ``_clip`` ends a cut value with an ellipsis."""
-    if any(w in key.lower() for w in _SECRET_WORDS):
-        return f"- {key}: (hidden)"
+    if secret_key(key):
+        return f"- {key}: {HIDDEN}"
     return f"- {key}: {_clip(json.dumps(value, default=str), _VALUE_MAX)}"
 
 
@@ -233,7 +276,10 @@ def park_write_detail(plan: Any, record_id: Any, data: Any) -> str:
     value. The text stays within :data:`_DETAIL_MAX`, and it never drops a
     field in silence (fix round 2)."""
     lines = [SUBJECT_TEXT, "", f"The write: {plan.uses} in the app \"{plan.package_name}\"."]
-    if record_id:
+    title = _title_of(plan, _TITLE_DETAIL_MAX)
+    if record_id and title is not None:
+        lines.append(f"Record: {title} ({record_id})")
+    elif record_id:
         lines.append(f"Record: {record_id}")
     if isinstance(data, dict) and data:
         lines.append(f"Fields ({len(data)}):")
@@ -330,17 +376,28 @@ async def park_with_decision(
     if block is not None:
         # STU-B2c-2d fix round 1: the gate clears a Studio write, so the
         # question names it, and the decision binds its digest.
-        from gateway.routes.studio.invoke import plan_workflow_write
+        from gateway.routes.studio.invoke import WorkflowPlanRefused, plan_workflow_write
 
         config = block.get("config") if isinstance(block.get("config"), dict) else {}
-        plan = await plan_workflow_write(
-            db, member=who, package_id=config.get("package_id"),
-            action=config.get("action"), data=config.get("data"),
-            record_id=config.get("record_id"))
+        try:
+            plan = await plan_workflow_write(
+                db, member=who, package_id=config.get("package_id"),
+                action=config.get("action"), data=config.get("data"),
+                record_id=config.get("record_id"))
+        except WorkflowPlanRefused as refused:
+            # WFC-4a-2b-2 fix round: a delete, or a verb and a record id
+            # that disagree. The gate fails the run with its own words.
+            raise ParkRefused(refused.reason) from refused
         if plan is None:
             raise ParkRefused(WRITE_UNRESOLVED)
+        if plan.record_gone:
+            # WFC-4a-2b-2: the owner cannot read the record of the update
+            # now. A card could only end in a failed write.
+            raise ParkRefused(RECORD_GONE)
         question = park_write_question(workflow_name, plan)
-        description = park_write_detail(plan, config.get("record_id"), config.get("data"))
+        # F10b-2a: the card shows the data that the digest binds, with the
+        # declared set of the action merged in.
+        description = park_write_detail(plan, config.get("record_id"), plan.data)
         write_digest = plan.digest
     project = await ensure_personal_project(db, who)
     project_id = str(project.id)

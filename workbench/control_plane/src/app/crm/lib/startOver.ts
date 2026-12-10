@@ -82,14 +82,26 @@ export function startOverReducer(state: StartOverState, event: StartOverEvent): 
 }
 
 /** The words of the confirm button (§19.11 item 5). */
-export function confirmLabel(total: number): string {
+export function confirmLabel(total: number, salesforce = 0): string {
+  if (salesforce > 0) {
+    const copy = `${salesforce.toLocaleString("en-US")} Salesforce ${salesforce === 1 ? "record" : "records"}`;
+    if (total === 0) return `Remove ${copy} and continue`;
+    const own = `${total.toLocaleString("en-US")} ${total === 1 ? "record" : "records"}`;
+    return `Remove ${own} and ${copy} and continue`;
+  }
   return total === 1
     ? "Remove 1 record and continue"
     : `Remove ${total.toLocaleString("en-US")} records and continue`;
 }
 
+/** The note of step 2 when a Salesforce copy exists. The ZIP leaves it out. */
+export const COPY_NOT_IN_ZIP = "The ZIP does not hold the Salesforce copy.";
+
 /** The sentence of step 1. */
-export function countsSentence(total: number): string {
+export function countsSentence(total: number, salesforce = 0): string {
+  if (total === 0 && salesforce > 0) {
+    return "This CRM holds no records of its own. The change also deletes the Salesforce copy. You cannot undo it.";
+  }
   return total === 0
     ? "This CRM holds no records. The change removes the setup only."
     : "This change removes every record below. You cannot undo it.";

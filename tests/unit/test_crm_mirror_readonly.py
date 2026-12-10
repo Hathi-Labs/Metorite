@@ -69,6 +69,13 @@ _TABLES = (
 #: one of these calls. ``insert_row`` and ``update_row`` call the guard inside.
 _GUARD_NAMES = {"assert_writable", "insert_row", "update_row"}
 
+#: A guard that counts in ONE module only. ``forms.py`` writes ``crm_forms``,
+#: which is in no Mirror table set, so each write refuses Mirror mode up front
+#: (task 4936). ``test_crm_forms_r8.py`` proves the 409 for each write.
+#: CRM-M10-UX-4 (task 5014): the test submit imports ``_refuse_mirror`` of
+#: ``forms.py`` and calls it before it reads the form.
+_MODULE_GUARDS = {"forms.py": {"_refuse_mirror"}, "form_test.py": {"_refuse_mirror"}}
+
 #: Write routes that may skip the guard, each with the reason.
 #: ⚠️ The legacy Zoho sync must be OFF in Mirror mode, and CRM-Z5 replaces it.
 #: The legacy import and the stage repair refuse Mirror mode up front.

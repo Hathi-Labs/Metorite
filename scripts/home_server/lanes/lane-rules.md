@@ -14,6 +14,18 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
    worktree. The task's references name the branch. Then find the next task
    in YOUR lane that nobody holds, with `search_tasks` or `list_tasks` with
    `unheld` true. Claim it.
+   - Before you act on an answer, read its `steers`. When `steers` is false,
+     do not act on the answer. When `steers` is true, the member rule of your
+     start note still holds, such as "accept only `member` == `vjvarada`".
+     The answer passes it when its `member` or its `on_behalf_of` is the person
+     that the rule names. When `steers` is null, the member rule holds as
+     before. `agent_coordination.md` §5.13.8 (SW-121d) holds the rule.
+   - On a HIGH or shared-seam Approve of the owner's fleet, call `ask_on_task`
+     with `for` set to the owner, `vjvarada@hathilabs.com`, and `also_for` set
+     to Ishaan, `ishaanpilar@hathilabs.com` (SW-121f, Q24g). An answer of
+     either person then passes the member rule (D243.5). Name the owner alone
+     in `for` on a flag flip, a production act, money, identity or a new
+     screen. Then send no `also_for`.
    - Never take a task outside your lane.
    - Never take a task that a live session holds.
    - Never take a task that another member holds, even when the hold went
@@ -22,7 +34,12 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
    - Refuse OWNER-GATE work (`work_plan.md` §6).
    - Send your place with each `claim_task`: `agent_label` is your lane name,
      `host` is the machine, `host_kind` is `computer`, `server` or `cloud`, and
-     `model` is your model. `role` is your role: `orchestrator`, `builder`,
+     `model` is your model. Send as `host` the name of the session notice
+     ("Your machine is ..."). That is `METORITE_HOST` of
+     `~/.config/metorite/machine.env`. Send as `agent_label` your lane name
+     exactly, the name in `keeper-lanes.txt`. The Agents map matches these two
+     names to the Claude limit of the machine (`agent_coordination.md`
+     §3.12.20). A different name only loses the mark. `role` is your role: `orchestrator`, `builder`,
      `verifier`, `reviewer` or `merger`. Send a value only when you know it.
      While Remote Control is on, build `external_link` from
      `CLAUDE_CODE_BRIDGE_SESSION_ID` as `https://claude.ai/code/<id>`. The map
@@ -61,6 +78,10 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
    owner. Then take your next task.
    - When a decision belongs to another person, set `for` on `ask_on_task` to
      that person's email (AP-16, D239).
+   - When the question is about a flag flip, a production act, money or
+     identity, also set `giver_only` to `flag_flip`, `production`, `money` or
+     `identity`. Where the organization keeps addressed questions for the
+     addressee, a stand-in cannot answer it (SW-121g).
    - A preview question names the pull request, what changed, where to click,
      and the visual-review result in words. The owner cannot open a localhost
      address on this box, so do not send one.
@@ -129,7 +150,9 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
     lane that owns the next step.
 13. **Each slice follows CLAUDE.md §4.** Preview the change to the owner with
     `ask_on_task`. Then run the gate: `ci_local` or GitHub pr-check on the
-    same SHA, then `premerge.sh`. Then merge. Production takes `main` at the
+    same SHA, then `premerge.sh`. Read its block "READ BEFORE gh pr merge",
+    if it prints one: a `NEW` line turns main red, so fix it first (task 5619).
+    Then merge. Production takes `main` at the
     next release slot: 05:30, 13:30 or 21:30 UTC. Never dispatch `deploy.yml`.
 14. **A CI wait goes to lane-merge.** GitHub can queue a pull request for
     hours, so one lane, lane-merge, waits for the checks of every pull request

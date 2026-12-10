@@ -30,14 +30,24 @@ import { buildEntityIndex, type EntityIndex } from "@/lib/entityIndex";
 /** The Projects tools that the card file's list (`PROJECT_CARD_TOOLS`) does
  *  not name. */
 export const OTHER_PROJECT_TOOLS: readonly string[] = [
+  // SW-121c (task 5039): who answers for the member. No row of the three
+  // stand-in tools prints a task number.
+  "add_answer_stand_in",
   "agent_questions",
+  // WS-AGA AGA-11: the agents at work and the runs of one agent. Neither
+  // prints a task number.
+  "agent_recent_runs",
+  "agents_list",
   "answer_agent_question",
+  "answer_stand_ins",
   "export_tasks",
   "find_similar_tasks",
   "get_plan",
   "list_reminders",
   "needs_attention",
+  "remove_answer_stand_in",
   "set_project_github_repo",
+  "triage_verdict",
 ];
 
 /** A tool event, or a step of a sub-run. `mcp` marks a connected server. */

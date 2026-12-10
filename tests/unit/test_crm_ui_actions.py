@@ -74,13 +74,35 @@ SPEC = REPO_ROOT / "project-docs" / "specs" / "crm_conversational.md"
 #: P-3g (task 3957, CRM-M2c, CRM-M2d, CRM-M2l) paid eight rows of the records
 #: (the four deletes, the module timeline and edit, and the two deal contact
 #: writes), and the four CSV export rows became class X (41 to 29).
-PLANNED_CEILING = 29
+#: P-3h (task 3958, CRM-M2k, CRM-M2l) paid five rows of the Zoho connection and
+#: the sync: three reads, Sync now and the hold of a module (29 to 24). The
+#: owner answer e060acd8 on task 3958 paid the disconnect with the org-admin
+#: tool disconnect_integration, and made the Zoho stage import class X (24 to 22).
+#: P-3i (task 3959, CRM-M2g, CRM-M2l) paid five rows: the reads of the cutover
+#: preview and status, the settings and the record counts, and the rename of
+#: the record types (22 to 17). Then the cutover start, the switch, the reset and
+#: the settings PATCH became class X (question 61a5bd20, task 3959) (17 to 13).
+#: CRM-FORMS S2 (task 4936) raised it by the 11 routes of the web forms, each
+#: planned for slice S10 (task 4943) of CRM-M10 (13 to 24). A planned row
+#: needs no tool, and each new route is a row, so the reads count too. This
+#: is the recorded exception of crm_conversational.md CRM-M10, "S2 build
+#: notes", "Route ledger". S10 brings the ceiling down again.
+#: CRM-FORMS S3 (task 4937) raised it by one, for the preview page of a form
+#: (24 to 25), as the "S3 build notes" record ("Page and preview").
+#: CRM-FORMS S6 (task 4939) raised it by two, for the codes and the QR image
+#: of a form (25 to 27). S10 (task 4943) pays both.
+#: CRM-M10 S10a (task 4943) paid the five reads of the web forms: the list,
+#: the targets, one form, the submissions and the codes (27 to 22).
+#: CRM-M10 S10b (task 5352) paid the seven writes of the web forms, and made
+#: the preview page and the QR image class X (22 to 13).
+PLANNED_CEILING = 13
 
 #: The directory of the CRM client files, relative to ``src``.
 CLIENT_DIR = "app/crm/lib/"
 
-#: A planned slice is a row of the slice table of the spec.
-PLANNED_ID = re.compile(r"CRM-M2[c-l]")
+#: A planned slice is a row of the slice table of the spec: a CRM-M2 slice,
+#: or a slice of the CRM-M10 ladder (CRM-FORMS S2, task 4936: ``CRM-M10 S10``).
+PLANNED_ID = re.compile(r"CRM-M2[c-l]|CRM-M10 S(?:[1-9]|1[0-9])")
 
 
 # ── The readers ─────────────────────────────────────────────────────────────
@@ -118,9 +140,13 @@ def _client_actions() -> dict[str, r.Action]:
 
 
 def _slices() -> set[str]:
-    """The slice ids of the table of CRM-M2 in the spec."""
+    """The slice ids of the table of CRM-M2 in the spec, and each slice of the
+    ladder of CRM-M10 as ``CRM-M10 S<n>`` (the rows ``| S<n>. ... |``)."""
     text = SPEC.read_text(encoding="utf-8")
-    return set(re.findall(r"^\| (CRM-M2[a-z]) \|", text, flags=re.MULTILINE))
+    found = set(re.findall(r"^\| (CRM-M2[a-z]) \|", text, flags=re.MULTILINE))
+    m10 = text.split("### CRM-M10.", 1)[1].split("\n### ", 1)[0]
+    found |= {f"CRM-M10 {n}" for n in re.findall(r"^\| (S[0-9]+)\. ", m10, flags=re.MULTILINE)}
+    return found
 
 
 def _shape(path: str) -> str:
@@ -155,8 +181,21 @@ def unrouted(acts: dict[str, r.Action], rows: tuple[Route, ...]) -> list[str]:
     return out
 
 
+#: A CRM row whose tool sends ANOTHER route that runs the same one function.
+#: Each entry is ``(row) -> (the route that the tool sends, the function that
+#: both handlers call)``. P-3h (task 3958, owner answer e060acd8): the org-admin
+#: tool disconnect_integration sends the Integrations disconnect, and its
+#: handler calls ``connection.disconnect_zoho`` for the Zoho row, as the CRM
+#: route does. ``test_a_shared_logic_row_runs_one_function`` proves each entry.
+SHARED_LOGIC: dict[tuple[str, str], tuple[str, str, str]] = {
+    ("POST", "/crm/connection/disconnect"): (
+        "POST", "/integrations/connections/{}/disconnect", "disconnect_zoho"),
+}
+
+
 def false_claims(rows: tuple[Route, ...]) -> list[str]:
-    """Each tool of a row whose own source does not send the route."""
+    """Each tool of a row whose own source does not send the route, or the
+    route of its :data:`SHARED_LOGIC` entry."""
     registered = r.registered_tools()
     bad: list[str] = []
     for row in rows:
@@ -168,7 +207,10 @@ def false_claims(rows: tuple[Route, ...]) -> list[str]:
                 bad.append(f"{where}: {tool} is not a registered chat tool")
             elif r.tool_routes(tool) is None:
                 bad.append(f"{where}: no file of TOOL_SOURCES defines {tool}")
-            elif not r.reaches(tool, row.method, _shape(row.path)):
+            elif not r.reaches(tool, row.method, _shape(row.path)) and not (
+                (row.method, row.path) in SHARED_LOGIC
+                and r.reaches(tool, *SHARED_LOGIC[(row.method, row.path)][:2])
+            ):
                 bad.append(f"{where}: {tool} does not send this route")
     return bad
 
@@ -180,8 +222,9 @@ def bad_planned(rows: tuple[Route, ...], slices: set[str]) -> list[str]:
             continue
         where = f"{row.method} {row.path}"
         if not PLANNED_ID.fullmatch(row.planned):
-            out.append(f"{where}: {row.planned!r} is not a slice from CRM-M2c to CRM-M2l")
-        elif f"CRM-M2{row.planned[-1]}" not in slices:
+            out.append(f"{where}: {row.planned!r} is not a slice from CRM-M2c to CRM-M2l, "
+                       "or a CRM-M10 slice")
+        elif row.planned not in slices:
             out.append(f"{where}: {row.planned} is not a row of the slice table of the spec")
     return out
 
@@ -281,6 +324,37 @@ def test_every_tool_claim_is_true() -> None:
     assert not bad, "These tool claims are false:\n  " + "\n  ".join(bad)
 
 
+def _calls_of(fn: object) -> set[str]:
+    import ast
+    import inspect
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    return {getattr(node.func, "id", None) or getattr(node.func, "attr", "")
+            for node in ast.walk(tree) if isinstance(node, ast.Call)}
+
+
+def test_a_shared_logic_row_runs_one_function() -> None:
+    """Each entry of SHARED_LOGIC: the CRM handler and the handler of the other
+    route both call the one function. Mutation: the Integrations disconnect
+    gets its own Zoho logic -> red."""
+    pytest.importorskip("gateway.routes.crm", reason="gateway not installed")
+    from gateway.routes import integrations_connections as ic
+    from gateway.routes.crm import connection
+
+    assert set(SHARED_LOGIC) == {("POST", "/crm/connection/disconnect")}
+    assert "disconnect_zoho" in _calls_of(connection.disconnect_crm_connection)
+    assert "disconnect_zoho" in _calls_of(ic._disconnect_registry)
+    assert "_disconnect_registry" in _calls_of(ic.disconnect_connection)
+
+
+def test_a_shared_logic_entry_does_not_open_another_row() -> None:
+    """Mutation: the map accepts any row -> red."""
+    other = Route("POST", "/crm/reset", "disconnect_integration", "C", off_door="x")
+    assert false_claims((other,)) == [
+        "POST /crm/reset: disconnect_integration does not send this route"]
+
+
 def test_a_false_claim_fails() -> None:
     """Mutation: a tool that sends another route, and a name that is no tool."""
     wrong = Route("GET", "/crm/owners", "crm_change_history", "A", off_door="x")
@@ -300,6 +374,12 @@ def test_a_planned_slice_must_exist() -> None:
     assert len(bad_planned((row,), _slices())) == 1
     row = Route("GET", "/crm/owners", "", "A", planned="CRM-M2c", off_door="x")
     assert bad_planned((row,), _slices()) == []
+    # CRM-FORMS S2: a slice of the CRM-M10 ladder that the table holds, and one
+    # that it does not hold.
+    row = Route("GET", "/crm/owners", "", "A", planned="CRM-M10 S10", off_door="x")
+    assert bad_planned((row,), _slices()) == []
+    row = Route("GET", "/crm/owners", "", "A", planned="CRM-M10 S19", off_door="x")
+    assert len(bad_planned((row,), _slices())) == 1
 
 
 def test_every_class_x_row_says_why_and_names_no_tool() -> None:

@@ -44,7 +44,8 @@ describe("the tabs", () => {
   it("hold short steps with no secret and no company name", () => {
     for (const t of CLIENT_TABS) {
       expect(t.steps.length).toBeGreaterThanOrEqual(3);
-      expect(t.steps.length).toBeLessThanOrEqual(4);
+      // Task 5120: the Claude Code tab adds the .mcp.json note and the optional step.
+      expect(t.steps.length).toBeLessThanOrEqual(t.id === "claude" ? 6 : 4);
       const text = installText(t, 1);
       expect(text).not.toMatch(/HathiLabs|Fracktal/i);
       expect(text).not.toMatch(/sk-[A-Za-z0-9]|Bearer |mtk_|eyJ[A-Za-z0-9]/);
@@ -85,6 +86,14 @@ describe("the control", () => {
     expect(html).toContain("Download the agent kit");
     for (const t of CLIENT_TABS) expect(html).toContain(t.label);
     expect(html).toContain("Copy the install steps");
+  });
+  it("names the Claude Code server by the org and says .mcp.json holds no token", () => {
+    const html = renderToStaticMarkup(
+      createElement(AgentKitPanel, { index: { kit_version: 1, clients: SIX }, clientId: "claude", onClient: noop, onCopy: noop, org: "hathi" }),
+    );
+    expect(html).toContain("claude mcp add --scope project --transport http metorite-hathi ");
+    expect(html).toContain("no token, so it is safe to commit");
+    expect(html).toContain("turn its server off for this project in /mcp");
   });
   it("points the download at the proxied zip of the selected tab", () => {
     const html = renderToStaticMarkup(

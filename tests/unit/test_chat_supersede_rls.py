@@ -76,7 +76,10 @@ def _no_run_to_stop(monkeypatch):
     tests; this suite is about the rows."""
     import gateway.chat_supersede as sup
 
-    async def _none(thread_id, actor):
+    async def _none(thread_id, actor, *, organization_id):
+        # Task 4831 and task 4348: the real function takes the session's org
+        # as a required keyword. No default, and no `**kw`, so a caller that
+        # leaves it out fails here.
         return False
 
     monkeypatch.setattr(sup, "settle_active_run", _none)

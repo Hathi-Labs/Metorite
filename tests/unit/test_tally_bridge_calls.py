@@ -14,6 +14,7 @@ from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 
 import pytest
+from defusedxml import ElementTree as SafeET
 from mcp import types
 
 REPO = Path(__file__).resolve().parents[2]
@@ -38,12 +39,14 @@ class Reader:
     def __init__(self, fail: Exception | None = None) -> None:
         self.fail = fail
         self.posts = 0
+        self.ids: list[str] = []
 
     async def is_up(self) -> bool:
         return True
 
     async def post(self, envelope: bytes):
         self.posts += 1
+        self.ids.append(SafeET.fromstring(envelope).findtext("HEADER/ID"))
         if self.fail:
             raise self.fail
         return parse_answer(LEDGERS.read_bytes())
@@ -105,7 +108,10 @@ def test_the_61st_call_in_a_minute_is_refused_and_never_reaches_tally(caplog_cal
     result = call(server, "find_ledgers", {"query": "a"})
     assert result.isError is True
     assert result.content[0].text.startswith("The bridge takes 60 calls a minute. Try again in ")
-    assert reader.posts == 60
+    # find_ledgers keeps the ledger list for a time (TLR-6): one read only.
+    # The balances are small requests of one ledger each (TLR-11).
+    assert reader.ids.count("BridgeLedgerNames") == 1
+    assert set(reader.ids) == {"BridgeLedgerNames", "BridgeOneLedger"}
     assert lines(caplog_calls)[-1]["result"] == "rate_limited"
 
 

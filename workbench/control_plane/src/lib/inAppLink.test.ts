@@ -45,6 +45,18 @@ describe("externalHost", () => {
     expect(externalHost("javascript:alert(1)")).toBeNull();
     expect(externalHost(undefined)).toBeNull();
   });
+
+  // Task 4884: a `srcdoc` frame names its origin "null". Mutation: read
+  // `window.location.origin` as it is, and the first line gives null.
+  it("names the host from a frame with an opaque origin", () => {
+    vi.stubGlobal("window", { location: { origin: "null" } });
+    try {
+      expect(externalHost("https://evil.example/x")).toBe("evil.example");
+      expect(externalHost("/email?email=x")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("a scheme-less link that leaves the app is external (review round 2, P2)", () => {

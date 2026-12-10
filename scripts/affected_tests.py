@@ -48,6 +48,7 @@ import functools
 import json
 import re
 import subprocess
+import tempfile
 import sys
 import warnings
 from pathlib import Path
@@ -380,6 +381,15 @@ def _is_scanner(body: str) -> bool:
     return False
 
 
+@functools.cache
+def _has_scan_idiom(body: str) -> bool:
+    """``_SCAN_IDIOM`` on one test text.
+
+    Cached by the text (CIV-33d, task 3074): each ``gate()`` call searched every
+    test file again, 6.4 s of 8.8 s on the real tree."""
+    return _SCAN_IDIOM.search(body) is not None
+
+
 def scanning_tests(tests: dict[str, str]) -> set[str]:
     """Every test that lists files by a scan idiom (CIV-3 round 5).
 
@@ -388,7 +398,36 @@ def scanning_tests(tests: dict[str, str]) -> set[str]:
     A false hit costs only time. Helpers under tests/unit/_*.py scan only SQL,
     TypeScript and JSON, so an import of one does not make a test a scanner.
     """
-    return {t for t, body in tests.items() if _SCAN_IDIOM.search(body) and _is_scanner(body)}
+    return {t for t, body in tests.items() if _has_scan_idiom(body) and _is_scanner(body)}
+
+
+# CIV-34 (task 4885, 2026-12-02). The scanners above follow a Python change
+# only. A test that walks `workbench/` for `.ts` files did not run for a
+# TypeScript-only diff, and main went red twice that way (TOUCH_OUT, task 3559,
+# and KIT_FRAME_SHOTS, PR 3409, both in test_integrations_env_hardening.py). A
+# changed file with one of these suffixes now selects each test that uses a scan
+# idiom and holds a quoted literal of the suffix: ".ts", "*.ts", "**/*.spec.ts".
+# `.sql` stays out: 207 tests glob it to build a schema, and a migration has its
+# own rules. `.md` stays out: a docs diff selects no scanner (a fence below).
+SCANNED_SUFFIXES = ("ts", "tsx", "js", "mjs", "cjs", "sh", "yml", "yaml", "json", "css", "toml", "html")
+_SUFFIX_LITERAL = {
+    s: re.compile(r"""["'](?:[^"'\s]*\*[^"'\s/]*)?\.""" + s + r"""["']""") for s in SCANNED_SUFFIXES
+}
+
+
+def suffix_scanning_tests(changed: list[str], tests: dict[str, str]) -> set[str]:
+    """The scan-idiom tests that name the suffix of a changed file (CIV-34).
+
+    A false hit costs only time: about 18 tests for a `.ts` change."""
+    suffixes = {Path(c).suffix[1:] for c in changed} & set(SCANNED_SUFFIXES)
+    if not suffixes:
+        return set()
+    pats = [_SUFFIX_LITERAL[s] for s in sorted(suffixes)]
+    return {
+        t
+        for t, body in tests.items()
+        if _has_scan_idiom(body) and any(p.search(body) for p in pats)
+    }
 
 
 def _package_router_tests(
@@ -464,6 +503,8 @@ def select(
 
     if scanners and any(c.endswith(".py") for c in changed):
         picked |= scanning_tests(tests)
+    if scanners:
+        picked |= suffix_scanning_tests(changed, tests)
 
     for path in changed:
         if path.startswith(FRONTEND_APPS) and not path.endswith(".md"):
@@ -1417,6 +1458,7 @@ def _gate(
     floor = set(_safety_fences(root))
     if any(c.endswith(".py") for c in changed):
         floor |= scanning_tests(tests)
+    floor |= suffix_scanning_tests(changed, tests)
     picked: set[str] = set(fence_tests)
     if needles is not None:
         # The two files stay out of `select`: their 150 importers are not
@@ -1518,17 +1560,53 @@ def gate(
         return {"full": True, "files": [], "reasons": [f"selector error: {exc!r}"]}
 
 
-def frontend_commands(frontend: list[str]) -> list[str]:
-    """One `vitest related` command per Next app, with that app's files."""
+# A Windows command line holds at most 32,767 characters. CreateProcess fails
+# with WinError 206 above it. Stay far below, for the cmd.exe 8,191 case too.
+CMD_LIMIT = 7000
+
+
+def frontend_commands(frontend: list[str], limit: int = CMD_LIMIT) -> list[str]:
+    """`vitest related` commands per Next app, each under ``limit`` characters.
+
+    vitest has no argsfile, so a long file list splits into chunks. Each chunk
+    runs on its own, and `related` is a union, so the chunks lose nothing."""
     out = []
     for app in FRONTEND_APPS:
         rel = [f[len(app) :] for f in frontend if f.startswith(app)]
-        if rel:
-            out.append(
-                f"cd {app.rstrip('/')} && npx tsc --noEmit && npx vitest related --run "
-                + " ".join(rel)
-            )
+        head = f"cd {app.rstrip('/')} && npx tsc --noEmit && npx vitest related --run"
+        chunk: list[str] = []
+        size = len(head)
+        for f in rel:
+            if chunk and size + len(f) + 1 > limit:
+                out.append(" ".join([head, *chunk]))
+                chunk, size = [], len(head)
+            chunk.append(f)
+            size += len(f) + 1
+        if chunk:
+            out.append(" ".join([head, *chunk]))
     return out
+
+
+def pytest_command(target: list[str], extra: list[str], args_file: Path) -> list[str]:
+    """The pytest command. The selection goes in ``args_file``, one argument a
+    line (pytest >= 8.2 reads ``@file``), so argv stays short at any size."""
+    args_file.write_text("\n".join(target) + "\n", encoding="utf-8")
+    return [sys.executable, "-m", "pytest", f"@{args_file}", *extra]
+
+
+def local_selection(changed: list[str], base: str) -> tuple[list[str], list[str], list[str]]:
+    """(test files, FULL reasons, frontend files) from the SAME picker as CI.
+
+    CI runs ``gate`` on ``git diff BASE...HEAD``. Locally the changed set also
+    holds uncommitted and untracked files, and the flag and fences.json rules
+    read the diff of BASE...HEAD, as CI does. The frontend list is the changed
+    files under a Next app, as ``select`` finds them."""
+    frontend = [c for c in changed if c.startswith(FRONTEND_APPS)]
+    try:
+        out = gate(changed, diff=gate_diff(base), texts=gate_flag_texts(base))
+    except Exception as exc:  # fail open, as CI does
+        out = {"full": True, "files": [], "reasons": [f"selector error: {exc!r}"]}
+    return out["files"], (out["reasons"] or ["gate: full"]) if out["full"] else [], frontend
 
 
 def drop_local_hangs(picked: list[str]) -> list[str]:
@@ -1546,6 +1624,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--base", default="origin/main")
     ap.add_argument("--run", action="store_true", help="run pytest on the selection")
+    ap.add_argument(
+        "--dry-run", action="store_true", help="with --run: write the argsfile, print the command, run nothing"
+    )
     ap.add_argument("--gate", action="store_true", help="print the PR tier selection as JSON")
     ap.add_argument(
         "--r8", action="store_true", help="print the R8 files of the release gate, one a line"
@@ -1572,7 +1653,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     changed = [f.replace("\\", "/") for f in args.files] or changed_files(args.base)
-    picked, full, frontend = select(changed)
+    # The same picker as pr-check (`--gate`), so local green means CI green.
+    # Explicit file arguments have no BASE diff, so they keep the old selector.
+    if args.files:
+        picked, full, frontend = select(changed)
+    else:
+        picked, full, frontend = local_selection(changed, args.base)
 
     print(f"{len(changed)} changed files -> {len(picked)} test files")
     for t in picked:
@@ -1592,9 +1678,12 @@ def main(argv: list[str] | None = None) -> int:
         print("nothing to run")
         return 0
     timeout = [] if any(a.startswith("--timeout") for a in extra) else [f"--timeout={TEST_TIMEOUT}"]
-    return subprocess.call(
-        [sys.executable, "-m", "pytest", *target, "-q", *timeout, *extra], cwd=ROOT
-    )
+    with tempfile.TemporaryDirectory() as tmp:
+        cmd = pytest_command([*target, "-q", *timeout], extra, Path(tmp) / "pytest_args.txt")
+        print(f"pytest command line: {len(' '.join(cmd))} characters, {len(target)} arguments in the argsfile")
+        if args.dry_run:
+            return 0
+        return subprocess.call(cmd, cwd=ROOT)
 
 
 if __name__ == "__main__":

@@ -70,6 +70,9 @@ async def run_workflow(
     if body.draft:
         # Before the session: a refused caller learns nothing of the workflow.
         await check_author(user)
+    from gateway.routes.workflows import publish  # late: publish imports service
+
+    facts = None
     async with _tenant_session() as db:
         row = await load_workflow_or_404(db, workflow_id)
         if body.draft:
@@ -106,6 +109,11 @@ async def run_workflow(
             serialized = await load_version_serialized(db, workflow_id, version)
             if serialized is None:
                 raise HTTPException(status_code=500, detail="Published version missing")
+            # WS-STU I10b: only a run of the published version can pause. A
+            # Test of the draft is authoring, and it is never paused.
+            facts = await publish.pause_facts(
+                db, str(row.organization_id), workflow_id, version
+            )
         variables = parse_jsonb(row.variables, {})
         name = row.name
         # H-328 part (c): the org of the ROW that the member read in the
@@ -139,6 +147,14 @@ async def run_workflow(
             f"({', '.join(long_waits)}). Nothing can resume that pause for this "
             "organization yet, so it cannot run. Nothing ran.",
         )
+    # WS-STU I10b: the check runs with no session open.
+    try:
+        paused = await publish.trigger_pause(org, facts)
+    except publish.PauseUnchecked as exc:
+        raise HTTPException(status_code=503, detail=publish.PAUSE_CHECK_UNAVAILABLE,
+                            headers={"Retry-After": "2"}) from exc
+    if paused is not None:
+        raise HTTPException(status_code=409, detail=paused + publish.NOTHING_RAN)
     # The session is closed before `start_run`: the run opens its own
     # sessions in `org` and outlives this request's transaction.
     try:
@@ -152,6 +168,9 @@ async def run_workflow(
             variables=variables,
             started_by=_uid(user),
             organization_id=org,
+            # STU-J3c-1: a Test of the draft is never stopped by a disable, so
+            # an author can test a fix of a disabled workflow before the enable.
+            test_run=body.draft,
         )
     except RunRejected as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc

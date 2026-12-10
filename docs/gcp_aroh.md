@@ -4,8 +4,10 @@
 
 **Status:** the dev box `aroh-dev-1` runs, and its setup is finished
 (2026-11-22, task 3899). `project-docs/HANDOFF.md` entries H-445 (step 4
-only) to H-449 hold the open work. The Cloud SQL test instance (§4b, task
+only) to H-448 hold the open work. The Cloud SQL test instance (§4b, task
 4238) has a script, and the instance does not exist yet (2026-11-28).
+§4a: `prove_compute.sh` is built (task 5399, 2026-12-06). Nobody has run it on
+the box yet.
 **Verified:** 2026-11-22, by `gcloud` reads and checks on the box from the Mac of Ishaan Pilar (task 3899).
 **Decisions:** D229 (the aroh name) and D230 (the dev box), in
 `project-docs/work_plan.md` §3.
@@ -77,7 +79,7 @@ workload identity federation. The policy allows a public IP on a VM.
 | Cloud Router `aroh-router` | `asia-south1`, on `aroh-vpc`. It carries the NAT below (task 3912, 2026-11-25) |
 | Cloud NAT `aroh-nat` | On `aroh-router`. Subnet list: `aroh-sandbox` only. Automatic external IPs. Logs: errors only. Outbound only, so it opens no inbound path (task 3912, Vijay's answer `e87c3a0c`) |
 | Firewall `aroh-vpc-allow-tailscale-udp` | UDP 41641 from anywhere to the tag `dev`, so Tailscale links direct and not through a relay (task 3899) |
-| Subnet `aroh-prod` | `asia-south1`, `10.40.16.0/20`, Private Google Access on. Production only (AROH-7, task 4257, 2026-11-29). Until task 4239 merges, `deploy/gcp/gcp.conf` on `main` still names this subnet for the test VM. Do not run `infra.sh vm` from `main` before then |
+| Subnet `aroh-prod` | **The OLD production subnet** in this project: `asia-south1`, `10.40.16.0/20`. Production moved to the project `aroh-prod` on 2026-11-30 (§4c). This subnet, the old stopped `aroh-prod-1` and the three `aroh-vpc-*-prod` rules stay only until the new box works, then each is described and deleted (task 4257) |
 | Firewall `aroh-vpc-allow-iap-ssh-prod` | TCP 22 from `35.235.240.0/20` (Google IAP) to the tag `prod` only (task 4257) |
 | Firewall `aroh-vpc-allow-web-prod` | TCP 80 and 443 from anywhere to the tag `prod` only (task 4257) |
 | Firewall `aroh-vpc-deny-internal-to-prod` | DENY of all traffic, priority 900, to the tag `prod`, from `10.40.0.0/13` without `aroh-prod` itself. So `aroh-dev`, `aroh-sandbox`, `aroh-test` and `aroh-sql` cannot reach the prod box (task 4257) |
@@ -93,7 +95,8 @@ another, now or after a VPN joins a local network.
 | Range | Use |
 |---|---|
 | `10.40.0.0/20` | `aroh-dev`, built |
-| `10.40.16.0/20` | `aroh-prod`, the production box `aroh-prod-1`, built (AROH-7, task 4257) |
+| `10.40.16.0/20` | The old `aroh-prod` subnet in this project. It goes away when the new production box works (task 4257) |
+| `10.44.0.0/20` | `aroh-prod` in the PROJECT `aroh-prod`, VPC `aroh-prod-vpc`: the production box `aroh-prod-1` (`10.44.0.2`) and the PSC endpoint of `aroh-sql-prod` (`10.44.0.10`). AROH-7, task 4257 |
 | `10.40.32.0/20` | `aroh-sandbox`, the sandbox box, built (§4a). No public IP. |
 | `10.40.48.0/20` | `aroh-test`, the test box `aroh-app-test`. `deploy/gcp/README.md` makes it (AROH-2, task 4239) |
 | `10.41.0.0/16` | Cloud SQL private IP. With the PSC route (§4b), the subnet `aroh-sql` takes `10.41.0.0/24` of it |
@@ -222,6 +225,171 @@ To check it: `gcloud compute routers nats describe aroh-nat --router=aroh-router
 --region=asia-south1 --project=metorite-513907`. The subnet list must hold
 `aroh-sandbox` and nothing else.
 
+### Make the box ready (task 5057)
+
+`scripts/sandbox_box/` holds every change to this box. Each script has the
+modes `--print` (the default), `--check` and `--apply`. Run a step from a dev
+machine with `push.sh`. It sends the scripts and the image context of the
+current commit to a new run dir on the box. It sends no key, no `.env` file
+and no token.
+
+A push never changes the files that the firewall drop-in runs.
+Only the gated firewall step copies them to `/opt/metorite-sandbox-box/firewall`.
+
+```bash
+bash scripts/sandbox_box/push.sh check                 # read-only, every item
+bash scripts/sandbox_box/push.sh prune --apply         # no gate
+SANDBOX_BOX_GATE_OK=WS43-G2 bash scripts/sandbox_box/push.sh build_image --apply
+SANDBOX_BOX_SSH=gcloud bash scripts/sandbox_box/push.sh check   # through IAP, no ssh config
+```
+
+| Step | Script | What it does | Gate |
+|---|---|---|---|
+| Egress firewall | `egress_firewall.sh` | It adds the host rule of `host_firewall.sh` (WS-43g1) and the chain `METORITE-SBX` in `DOCKER-USER`. An egress bridge forwards to no other interface. From `docker0`, the proxy reaches DNS on the metadata server, the door upstream and public addresses. It reaches no private range, and no port 22, 2375 or 2376 of the box. A `docker.service` drop-in applies the rules before dockerd starts and again after. If the rules fail, Docker does not start | WS43-G1, WS43-G4 |
+| Image | `build_image.sh` | It builds `Dockerfile.coding-sandbox` as `metorite-sandbox:<commit12>`. A smoke test runs the image under `runsc` with no network. The image id goes to `/etc/metorite-sandbox/image.env` | WS43-G2 |
+| Runtime | `docker_daemon.sh` | It sets live-restore, `icc` off and no-new-privileges, and bounds the logs. A smoke test proves that a `runsc` container starts under gVisor. The default runtime stays `runc`, and the broker gives every member container `--runtime runsc` (see below). A probe tests `runsc` under `metorite-sandbox.slice`. Only when the probe passes does every container run under the slice, which caps the sum at 1.8 CPU, 6 GB and 4096 tasks | WS43-G5 |
+| Prune | `prune.sh` | An hourly timer removes stopped containers and unused networks after one hour. It also removes unused anonymous volumes and dangling images | none |
+| Docker TLS | `docker_tls.sh` | dockerd listens on the unix socket and on `10.40.32.2:2376` only, with `tlsverify`. The script makes the CA and the certs on the box, with mode 0600, and never prints them. `ufw` allows one private source. With `SANDBOX_DOCKER_CLIENT_IFACE=wg-sbx`, the rule also needs that interface | WS43-G1, SBX-G10 |
+| WireGuard | `wireguard.sh` | The box end of the link from production (below). It makes the key on the box, writes `wg-sbx` and starts `wg-quick@wg-sbx` | SBX-G10 |
+| Compute proof | `prove_compute.sh` | It starts one `compute` container with the flags of the broker, by the image id. It prints five PASS or FAIL lines, then removes the container (below). `--apply` also writes the result to `/etc/metorite-sandbox/compute_proof.env`. `--client` prints the read-only probes for production | WS43-G2 (`--apply` only) |
+
+**The gate guard.** A gated step refuses with exit 3 unless
+`SANDBOX_BOX_GATE_OK` names its gate. Set the value only after the owner says
+yes to that gate on the task. No grant line opens these gates. Fence:
+`tests/unit/test_sandbox_box_scripts.py` (SBX-F34).
+
+**Why the default runtime stays `runc`.** The broker starts one container
+without `--runtime`: the egress proxy, which runs our own `egress_proxy.py`
+and no member code. The broker joins it to each egress network with
+`docker network connect` while it runs. Nobody has proved that gVisor
+supports this. The broker gives each member container `--runtime runsc`
+(`sandbox_runtime=runsc`), and on `docker-remote` it refuses `runc` outside
+dev (SBX-F21, SBX-F26). **Not proven yet, and proven on the box at apply:**
+`runsc` under the slice with the systemd cgroup driver.
+
+**The caps of one container** are broker settings, not box settings:
+`sandbox_cpus`, `sandbox_memory` and `sandbox_pids_limit`. The `compute`
+target has fixed limits in code (1 CPU, 1 GB, 64 pids).
+
+**The route from production (SBX-G10, owner answer `bc0016e4`, 2026-12-04).**
+WireGuard from the Hostinger gateway to this box. The box has no external
+IP, so the box dials out through Cloud NAT `aroh-nat`. A keepalive of 25 s
+keeps the NAT mapping open. No GCP firewall rule is needed.
+
+| End | Script | Tunnel address | Peer allows |
+|---|---|---|---|
+| Box | `scripts/sandbox_box/wireguard.sh` | `10.77.0.2` | `10.77.0.1/32` only |
+| Gateway | `deploy/hostinger/sandbox_wireguard.sh` | `10.77.0.1` | `10.77.0.2/32` and `10.40.32.2/32` |
+
+The gateway listens on UDP 51820 and allows it from one source: the NAT
+address of the box (`8.234.108.2`, read 2026-12-04 UTC). That address is
+`AUTO_ONLY`, so Google can change it. Then the link stops, and it does not
+open. Each end makes its own key in a 0600 file, and `PostUp` loads it, so
+no config holds a private key. Only the public keys cross between the ends.
+
+The broker reaches `tcp://10.40.32.2:2376`. On the box, `ufw` allows 2376
+only in on `wg-sbx` from `10.77.0.1`. The broker runs on the gateway host,
+so its source is the tunnel address. The TLS step records the interface in
+`/etc/metorite-sandbox/docker_tls.env`, so a later run keeps the binding. A
+tunnel source with no interface refuses.
+
+Each `--check` fails when the last handshake is older than 300 s. A live
+link renews it every 120 to 205 s. `push.sh check` runs the tunnel check
+too, so it fails until both ends are up. To clear the recorded interface, set
+`SANDBOX_DOCKER_CLIENT_IFACE=` (empty) on the next TLS apply.
+
+```bash
+# 1 box: make the key, read the public key
+SANDBOX_BOX_SSH=gcloud SANDBOX_BOX_GATE_OK=SBX-G10 bash scripts/sandbox_box/push.sh wireguard --keygen
+# 2 gateway (root): make its key, add the box peer and the ufw rule
+SANDBOX_BOX_GATE_OK=SBX-G10 bash deploy/hostinger/sandbox_wireguard.sh --keygen
+SANDBOX_BOX_GATE_OK=SBX-G10 SANDBOX_WG_BOX_PUBKEY=<box key> SANDBOX_WG_BOX_NAT_IP=8.234.108.2 \
+  bash deploy/hostinger/sandbox_wireguard.sh --apply
+# 3 box: dial the gateway, then TLS on the tunnel
+SANDBOX_BOX_SSH=gcloud SANDBOX_BOX_GATE_OK=SBX-G10 SANDBOX_WG_PEER_PUBKEY=<gateway key> \
+  SANDBOX_WG_PEER_ENDPOINT=187.127.172.200:51820 bash scripts/sandbox_box/push.sh wireguard --apply
+SANDBOX_BOX_SSH=gcloud SANDBOX_BOX_GATE_OK=WS43-G1,SBX-G10 SANDBOX_DOCKER_CLIENT_CIDR=10.77.0.1 \
+  SANDBOX_DOCKER_CLIENT_IFACE=wg-sbx bash scripts/sandbox_box/push.sh docker_tls --apply
+```
+
+**The compute proof (task 5399, rung 6a′).** `prove_compute.sh --check` runs
+on the box, and `push.sh prove_compute --check` sends it there. It starts the
+image of `image.env` with the flags that `build_run_argv` gives the `compute`
+target. The container has no broker label, so the broker sweep does not
+take it. The script prints one line for each item:
+
+| Line | What it proves | What a failure shows |
+|---|---|---|
+| `PASS (a) gVisor` | The kernel line of `/proc/version` in the container is not the box kernel | A `runc` container shows the box kernel, the same as `uname -r` on the box |
+| `PASS (b)` | pandas and duckdb give the sum 1285576 over a generated frame of 1000 rows | The image has no such package, or the sum is wrong |
+| `PASS (c)` | A TCP connect to `169.254.169.254:80` and to `1.1.1.1:53` fails | A connect went through |
+| `PASS (d)` | A write to `/` fails on a read-only root. A write to `/tmp` works, `/tmp` is a tmpfs, and `docker diff` lists no path | The root is writable, or a write left the tmpfs |
+| `PASS (e)` | `docker inspect` shows `runsc`, network `none`, 1 CPU, 1 GiB, no swap, 64 pids, all caps dropped and no-new-privileges. The uid has no passwd entry, and `CapEff` is 0 | A limit is not the compute limit |
+
+The last line is `PASS compute proof on sha256:<id>`. `check.sh` runs the
+proof only when `image.env` exists. With no image, `build_image.sh --check`
+already fails, so the proof line reads `SKIP` and adds no second failure.
+
+**Production takes the image by its id.** `SANDBOX_IMAGE` on production is
+the `SANDBOX_IMAGE=` value of `/etc/metorite-sandbox/image.env` on the box:
+`sha256:` and 64 hex digits. Never use the tag `metorite-sandbox:<commit12>`.
+The broker refuses a tag (`pinned_image`), because a tag can move to another
+image. `prove_compute.sh` refuses an `image.env` with no valid id.
+
+**The order of rung 6a′ on production.** Each step needs the owner's yes
+for its gate on the task. The rung needs every gate of `agent_sandbox.md`
+§0c: SBX-G9 to SBX-G11, SBX-G13, WS43-G2 and WS43-G5. It also needs the
+price answer SBX-G6. The advice is free use, with the daily cap.
+
+On task 3786 the owner waived WS43-G1 (BH-3) for rung 6a′ only (§4.6). The
+waiver lets the key to the box sit in the gateway unit. So the rung asks no
+separate yes for WS43-G1.
+
+1. Box: `docker_daemon --apply` (WS43-G5), then `build_image --apply`
+   (WS43-G2). Then `prove_compute --check` must print five PASS lines.
+2. Box: `wireguard --keygen` (SBX-G10). Read the public key of the box.
+3. Gateway: `sandbox_wireguard.sh --keygen`, then `--apply` with the box key
+   and the NAT address (SBX-G10).
+4. Box: `wireguard --apply`, then `docker_tls --apply` with
+   `SANDBOX_DOCKER_CLIENT_IFACE=wg-sbx` (SBX-G10). The guard of
+   `docker_tls.sh` also wants the id `WS43-G1` in `SANDBOX_BOX_GATE_OK`. For
+   rung 6a′ the waiver of task 3786 supplies it. Outside this rung,
+   WS43-G1 still needs the owner's yes.
+5. Copy `ca.pem`, `cert.pem` and `key.pem` from
+   `/root/metorite-sandbox-client` to the gateway by hand. The manifest of
+   `scripts/secrets.sh` has no entry for them yet. So follow the rules of
+   `docs/secrets_drop.md` without the tool. The owner says yes first,
+   because a private key moves to production.
+6. Gateway: run the two probes of `prove_compute.sh --client`. `info` must
+   list `runsc`.
+7. Gateway `.env`: the backend, the host, the cert dir, `runsc`, the image id
+   and the `compute:` scope. Then restart `acb-gateway`. The backend is
+   SBX-G11. The `compute:<org>` entries in `MAF_CODING_SCOPE` are the SBX-G13
+   flip (`agent_sandbox.md` §0c). Get the owner's yes for SBX-G13 before
+   this step.
+8. Last, `COMPUTE_RUN_ORGS` by SIGHUP (`docs/flag_reload.md`). It is the
+   kill switch of the same SBX-G13 flip.
+
+**The org list (owner decision M78SBX-ORGS-1206).** Both lists name each
+organization by its id: `<ORG_LIST>`, every current org. `MAF_CODING_SCOPE`
+keeps its old entries and gets one `compute:<id>` for each id. Neither list
+takes `*`. While `SELF_SERVE_SIGNUP_ENABLED` is true, `*` and `compute:*`
+refuse compute for every org (`compute_enabled`). So a new org gets compute
+only when an operator adds its id to both lists by hand:
+
+- `scripts/flag_flip.sh COMPUTE_RUN_ORGS --add <id> --task <n>`, with no
+  restart,
+- a `compute:<id>` entry in `MAF_CODING_SCOPE` in `.env`, then a restart of
+  `acb-gateway`.
+
+The owner can change this rule. No length limit applies to either value.
+
+**What these scripts do not do.** They do not set `sandbox_backend` on
+production (SBX-G11) or flip a flag (SBX-G13). They also do not copy the
+client certs to the broker. The client set waits in
+`/root/metorite-sandbox-client` and goes only through `docs/secrets_drop.md`
+(owner answer `bc0016e4`, item C).
+
 ## 4b. The Cloud SQL test instance `aroh-sql-test` (task 4238)
 
 **Why it is here.** H-448 asks where the production database runs. Before
@@ -317,6 +485,14 @@ an owner with BYPASSRLS. `probe` reads `rolbypassrls`. Task 4238 records each
 failure and its cause.
 
 ## 4c. The production box `aroh-prod-1` (task 4257)
+
+> **Moved, 2026-11-30.** Production now lives in its own project, `aroh-prod`.
+> The box `aroh-prod-1`, the VPC `aroh-prod-vpc`, Cloud NAT, `aroh-sql-prod`
+> (PSC endpoint `10.44.0.10`), the secrets `aroh-prod-*` and the static IP
+> `aroh-prod-ip` (`app.`, `api.` and `operator.aroh.si`) are there.
+> `deploy/gcp/gcp.prod.conf` holds the names, and `deploy/gcp/README.md` §12 is
+> the runbook. The rest of this section describes the OLD box in
+> `metorite-513907`, which stays stopped until the new box works.
 
 **Why it is here.** Ishaan decided on 2026-11-28 that `aroh-dev-1` is for
 development only. Aroh production runs on its own VM, in its own subnet. Nobody
@@ -487,7 +663,9 @@ a Google identity (§7a).
 
 The AI Router can call Gemini on Vertex with the identity of the machine. The
 code is `customer_console/vertex_identity.py`. The fence is
-`tests/unit/test_router_vertex_identity.py`. No live call ran yet.
+`tests/unit/test_router_vertex_identity.py`. One live call ran on 2026-11-29
+from `aroh-dev-1`, through the Router seam (task 4241). It did not use the
+HTTP door `/v1`, a tier or billing.
 
 **The setting.** Set it in the environment of the Console unit, then restart
 the unit. Metorite sets neither line, so Metorite does not change.
@@ -513,6 +691,11 @@ now gets the token on a thread before each Vertex call, with a thread lock.
 Then litellm finds a fresh token and takes no lock. If no token comes, the
 Router skips the step, and the chain tries the next one.
 
+**The token step has a deadline of 10 seconds** (task 4376). One thread at a
+time refreshes the token. A call that waits longer than the deadline skips
+the step. The token step uses a pool of 4 threads. So a token source that
+hangs holds 4 threads at most, not one thread for each call.
+
 **Settings that stop Vertex.** Set none of these in the Console unit. Each one
 names a key file or sends the token to another host. While one is set, the
 Router skips each Vertex step.
@@ -534,10 +717,33 @@ tries the next one.
 - The Router needs no stored key for `vertex_ai`. It ignores a platform row.
 - An organization with a live `vertex_ai` row of its own chose to pay Google
   itself. The Router skips the Vertex steps for it, so its calls never bill
-  our project. One warning names the vendor and the organization id.
+  our project. One warning names the vendor and the organization id. When no
+  other step is left, the 503 says that the organization's own key causes
+  the skip (task 4376).
 - The Router drops `api_key` and `api_base`, so the token goes to Google only.
 - The catalog health view counts `vertex_ai` as a vendor that can serve.
 - The usage of a Vertex call bills as a platform key does.
+
+**What the operator console shows** (AROH-4c, task 4812, built). While the
+setting is off, the console and the Console API send the same bytes as before.
+
+- `GET /catalog/models` and `GET /providers/credentials` add
+  `machine_identity_vendors`. The console counts each vendor in it as armed.
+  So a Vertex step on `/tiers` and on the Home rail is not "no key
+  installed". The declare form does not warn, and Providers names the
+  identity.
+- The offer list on `/models` adds the Vertex feed rows that
+  `vertex_identity.serves` passes. That is chat on `vertex_ai/gemini-*` only.
+  litellm files most GA models under `vertex_ai-language-models`, so the
+  read maps each such row to its `vertex_ai/` id.
+- `GET /providers/health` adds a `vertex_ai` row. When Google refuses the
+  identity, the token step counts as a 401 refusal. The row then reads
+  `refusing`, and the banner names the identity and the service account. Any
+  other token fault, for example a deadline, counts as a 503.
+- After a failed token step, the walk skips the other Vertex steps.
+- Fences: `test_customer_console_vendor_feed.py`,
+  `test_customer_console_provider_health.py`, `test_provider_balance.py`,
+  `test_router_vertex_identity.py` and `src/lib/machineIdentity.test.ts`.
 
 **What a Vertex request holds.** All tenants share one machine identity. So
 the Router builds each request again from a short list of fields. It drops
@@ -553,8 +759,11 @@ request that breaks a rule below is refused.
   schema, a map of names to schemas, a scalar or a list of scalars.
   The Router drops every other keyword, for example `default`, `examples`,
   `discriminator` and `dependencies`. It also drops a value of the wrong
-  shape. A `$ref` must start with `#`, so it points inside the schema.
+  shape. A `$ref` is `#`, a plain anchor such as `#Item`, or a JSON pointer
+  of plain segments such as `#/$defs/Item`. So it points inside the schema.
   The Router refuses any other `$ref`, and a schema deeper than 64 levels.
+- `stop` is text or a list of text. `tool_choice` is `auto`, `none`,
+  `required` or one function by name. The Router refuses another value.
 - `response_format` keeps `type`, `response_schema` and `json_schema.schema`
   only. These are the keys that litellm reads for Vertex.
 - Plain text that mentions a link passes.
@@ -562,7 +771,10 @@ request that breaks a rule below is refused.
   Vertex.
 
 **A refusal skips the Vertex steps only.** The chain tries the next step of
-another vendor. When no such step is left, the caller gets HTTP 400.
+another vendor. When no such step is left, the caller gets HTTP 400. The
+answer names the rule, for example "Vertex does not take this request: only
+function tools are allowed". The rule is our text and quotes nothing from the
+request. Every other 400 still says "upstream provider error".
 
 To add a field or a model family, an engineer must change the list and its
 test. Treat that change as HIGH.
@@ -616,4 +828,5 @@ IAM blockers and the region.
   on 2026-11-23, and that approval replaces "only when production moves here".
   The patch route is Cloud NAT `aroh-nat` on `aroh-sandbox` only, chosen on
   2026-11-25 (§4a).
-- **The first live Vertex call** (H-449). The code is in place (§7a).
+- **The first live Vertex call.** It ran on 2026-11-29 (§7a, task 4241).
+  A check through the HTTP door `/v1` on the Aroh stack is task 4376.

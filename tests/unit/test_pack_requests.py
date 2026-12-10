@@ -68,7 +68,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "delete_rule": ("delete my email rule for invoices",),
     "forget_pattern": ("forget the learned email rule pattern",),
     "generate_writing_style": ("learn my writing style from my sent emails",),
-    "get_rules_and_settings": ("show my email rules",),
+    "get_rules_and_settings": ("show the estimate of mail to import older mail in my mailbox",
+                               "show my email rules",),
     "install_default_rules": ("install the default email rules",),
     "learn_rule_pattern": ("learn an email rule from this",),
     "list_knowledge": ("list the email knowledge you saved",),
@@ -82,7 +83,11 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "set_sender_status": ("mark this sender as a newsletter in my inbox",),
     "test_rule_match": ("test if this email rule matches the email",),
     "unsubscribe_sender": ("unsubscribe me from this sender",),
-    "update_account": ("rename my mailbox account to Sales mail",),
+    # HIST-3b (task 5383): the extend and Stop of the mail history are modes of update_account.
+    "update_account": ("rename my mailbox account to Sales mail",
+                       "import older mail for the last 6 months into my mailbox",
+                       "stop the import of older mail",
+                       "extend my mail history to 12 months"),
     "update_assistant_settings": ("turn on auto-drafting of replies",),
     "update_rule": ("change my email rule for invoices",),
     "voice_profile": ("show my writing style",),
@@ -268,9 +273,23 @@ REQUESTS: dict[str, tuple[str, ...]] = {
         "the agent asked me which box to use. tell it the staging box.",
         "reply to the agent's question: use the staging box",
     ),
+    # WS-SF SF-5b: the stored verdict, and the card of one verdict. Each says
+    # "known bug", a word of the authority pack.
+    "triage_verdict": ("show the triage verdict: is this report a known bug?",),
+    "check_known_bug": ("I captured the report. Is it a known bug? Act on its verdict.",),
+    # WS-AGA AGA-11: the agents at work, and the recent runs of one agent.
+    "agents_list": ("show the agents at work", "what are the agents at work doing?"),
+    "agent_recent_runs": ("show the runs of the agent", "list this agent's runs"),
+    # WS-MCP SW-121c: who answers agent questions for the member.
+    "answer_stand_ins": ("who answers for me?", "who can answer agent questions for me?"),
+    "add_answer_stand_in": ("let Ravi answer for me", "let an admin answer agent questions for me"),
+    "remove_answer_stand_in": ("stop letting Ravi answer for me", "remove my stand-in"),
     # -- projects-waiting (WS-AP AP-10a) --
     "ask_person": ("ask her about this task",),
     "withdraw_ask": ("withdraw my ask on this task",),
+    # SW-18c: the review of agent work. The authority pack is full after SW-121c.
+    "approve_agent_work": ("approve the agent's work on the extruder task",
+                           "send the work back to the agent: add the unit tests"),
     # -- studio (STU-G1) --
     "studio_describe": ("which field types can a studio app manifest use?",),
     "studio_draft": ("draft an app manifest in AI Studio",),
@@ -312,10 +331,28 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "studio_list_approvals": ("list the pending approvals of studio apps",),
     "studio_approve": ("approve version 2 of the studio app for the org",),
     "studio_reject": ("reject version 2 of the studio app",),
+    # PAR-9b (task 4816): the install for the org or a group, in the same pack.
+    "studio_install_package": ("install the app for the organization",
+                               "install the app for the group ops"),
+    # STU-I8b-2 (task 3298): the ask of an admin to connect, in the same pack.
+    "studio_connection_ask": ("ask an admin to connect gmail for my studio app",
+                              "withdraw my ask for the gmail connection"),
     # -- studio-views, the dark pack of the saved views of an app (STU-AF10b-3) --
     "studio_view_manage": ("save this view of my studio app",
                            "share the studio view with my team",
                            "delete the view of my studio app"),
+    # -- studio-code, the dark pack of the code files of a draft (WS-STU G16a) --
+    "studio_files": ("read the code of the custom screen",
+                     "show me the screen files of my studio app"),
+    "studio_file_save": ("fix the screen code of my studio app",
+                         "write a custom screen for the scanner"),
+    # WS-STU G16c-1 (task 4902): the compile result of the screens, in the same pack.
+    "studio_check_screen": ("does the custom screen of my studio app compile",
+                            "check the screen code of my studio app"),
+    # -- studio-look, the dark pack of the look check (WS-STU LOOK-4c-1) --
+    "studio_check_look": ("check the look of my studio app",
+                          "does my app looks good on a phone",
+                          "read the layout report of the first page"),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),
@@ -398,6 +435,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "people_me": ("show my person record", "what does my people profile say?"),
     "people_work": ("what is on the plate of a colleague? show the work of a colleague",),
     "reach_preview": ("show me the reach preview", "what would reach send me now?"),
+    # ACC-3c (task 5235): the member's own access to each integration.
+    "people_my_integrations": ("which integrations may I use?",
+                               "show my access to integrations"),
     # -- people: five self writes of my own record (P-5b-2, task 3943) --
     "update_my_profile": ("set my pronouns to she/her", "change my people record",
                           "update my emergency contact"),
@@ -449,6 +489,13 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "notes_set_meeting_agenda": ("replace the meeting agenda of the board review",),
     "notes_set_meeting_attendees": ("add Dev to the meeting attendees of the sales sync",),
     "notes_name_meeting_speakers": ("name the speakers of the meeting transcript",),
+    # -- notes: the create, the delete and the action decisions (task 4645) --
+    "notes_create_meeting": ("add a meeting to my meeting library for the board review",),
+    "notes_delete_meeting": ("delete my meeting notes of the old sales sync",),
+    "notes_approve_action": ("approve the meeting action items of the sales sync",),
+    "notes_reject_action": ("reject a meeting action item of the sales sync",),
+    # -- notes: the AI question about one meeting (task 4727) --
+    "notes_ask_meeting": ("ask the meeting transcript of the sales sync who owns the quote",),
     # -- chat-threads: the chat list of the member (PAR-11 part a, task 4012) --
     # The pack is dark, and EVERY names each pack, so this table reads the pack
     # set of a box whose TOOL_PACKS line names it.
@@ -477,7 +524,18 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "agent_registry_mutations": ("show the mutation queue", "show the pending commit diff"),
     "agent_registry_office": ("show the agent roster", "what is the ai cost this week"),
     "agent_registry_runs": ("show the agent run history of the sales agent",),
+    "agent_registry_machines": ("show the agent machines and their room for more agents",),
     "agent_registry_set_avatar": ("change the avatar of the agent sales to exec-f",),
+    "agent_registry_set_skills": ("turn off the memory skill in the agent skill switches of sales",),
+    "agent_registry_rename": ("rename the sales agent in the agent registry",),
+    "agent_registry_register": ("register acme/sales-agent in the agent registry",),
+    "agent_registry_pull": ("pull the new code of the sales agent in the agent registry",),
+    "agent_registry_remove": ("remove the sales agent from the agent registry",),
+    "agent_registry_reject_mutation": ("reject the pending commit in the mutation queue",),
+    "agent_registry_remutate": ("re-mutate the failed commit in the mutation queue",),
+    "agent_registry_delete_mutation": ("delete the approved commit from the mutation queue",),
+    "agent_registry_dismiss_mutation": ("dismiss the events of the sales agent in the "
+                                        "mutation queue",),
     # -- studio-repair: the repair of a skill (TOF-3a F12c) --
     "studio_skill_repair": ("fix my skill, it failed", "the skill was wrong, repair the skill"),
     "studio_skill_undo": ("undo my skill to the version before",),
@@ -526,7 +584,11 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "my_tasks_enrich": ("fill in the details of this task", "enrich this task"),
     # -- settings (PAR-5, task 3108) --
     "settings_read": ("am I on dark mode?", "what is my time zone?",
-                      "which number system do we use?"),
+                      "which number system do we use?",
+                      # Task 4662: the parts access and models.
+                      "what are my roles and my rights?", "which apps can I open?",
+                      "which model tiers does the chat use?",
+                      "which model does each tier use?", "what access do I have?"),
     "profile_read": ("what do you know about me?", "show my assistant profile"),
     "settings_set_appearance": ("switch me to light mode", "make the density compact"),
     "settings_set_time_zone": ("change my time zone to Europe/London",),
@@ -536,6 +598,12 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "settings_set_org_appearance": ("set the default look of the company to light mode",),
     "settings_set_logo_style": ("show the logo in dark mode on a plate",),
     "settings_remove_logo": ("remove the logo of our company",),
+    # PAR-14 (task 5117): the deletes of the assistant profile.
+    "profile_delete": ("forget everything about me", "delete my chat summaries"),
+    # SW-31c (task 1531): the agent guidance of Settings, Agents.
+    "agent_guidance": ("show the agent guidance of the Website project",
+                       "what are the rules for agents in Marketing?"),
+    "set_agent_guidance": ("change the agent guidance of the company to: ship small PRs",),
     # P-1b (task 3922): a task from a mail, or from a reply that the member sent.
     "my_tasks_draft_from_mail": ("make a task from this email", "draft a task from my reply"),
     "my_tasks_capture_from_mail": ("turn this email into a task",
@@ -597,6 +665,21 @@ CONTROLS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # so these turns load no pack. A bare "unpin" once loaded projects-authority.
     ("unpin this chat", ()),
     ("pin this chat", ()),
+    # AGA-11 review: a bare "our agents" or "my agents" once moved these turns.
+    # "list my agents" is a phrase of the Agent Registry pack.
+    ("assign this task to one of our agents", ("projects",)),
+    ("email the status report to our agents", ("email", "projects-reports")),
+    ("list my agents", ("agent-registry",)),
+)
+
+
+#: Task 4662: turns that name an access, a role, a right or a model tier, but
+#: do not ask to read the member's settings. None of them loads the pack
+#: ``settings``.
+SETTINGS_NOT_ASKED: tuple[str, ...] = (
+    "my access card", "restore my access", "my roles in the project",
+    "my rights as a tenant", "model tier pricing", "set the model tier of this agent",
+    "the llm settings of this workflow", "give Kim my permissions", "renew my access pass",
 )
 
 
@@ -677,3 +760,33 @@ def test_a_turn_about_a_seat_elsewhere_does_not_load_org_admin(words: str) -> No
     "seat" or "seats" to ``_ORG_ADMIN_WORDS`` -> red."""
     assert tp.matched_layer("org-admin", words) is None, words
     assert "org-admin" not in _chosen(words)
+
+
+@pytest.mark.parametrize("words", SETTINGS_NOT_ASKED)
+def test_a_turn_that_does_not_ask_for_my_settings_does_not_load_settings(words: str) -> None:
+    """Task 4662. Mutation: put back the bare words "my access", "my roles",
+    "my rights", "my permissions", "model tier" or "llm settings" -> red."""
+    assert "settings" not in _chosen(words), (words, _chosen(words))
+
+
+#: Review of task 5235: turns that name "my access" but are not about the
+#: member's integrations. A bare "my access" loaded the people pack in each.
+PEOPLE_NOT_ASKED = (
+    "my access card", "restore my access", "renew my access pass",
+    "I need my access reset on the vpn", "give Kim my access to the CRM",
+    "mail Ravi that I lost my access to the drive",
+)
+
+
+@pytest.mark.parametrize("words", PEOPLE_NOT_ASKED)
+def test_a_turn_about_other_access_does_not_load_people(words: str) -> None:
+    """Mutation: put the bare "my access" back in ``_PEOPLE_WORDS`` -> red."""
+    assert "people" not in _chosen(words), words
+
+
+def test_a_plain_read_of_mail_history_does_not_add_email_setup() -> None:
+    """HIST-3b (task 5383): "my email history with Anita" is a read of mail. It
+    loads no setup pack. Mutation: add "email history" to the words of
+    ``email-setup`` -> red."""
+    assert "email-setup" not in _chosen("show my email history with Anita")
+    assert "email-setup" in _chosen("extend the mail history of my mailbox")

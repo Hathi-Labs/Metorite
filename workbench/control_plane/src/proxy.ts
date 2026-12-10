@@ -30,6 +30,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { auth, isAuthEnabled, isAuthConfigured } from "@/auth";
 import { isSlotCookieName } from "@/lib/accountSlots";
+import { MACHINE_HEALTH_PATHS } from "@/lib/machineHealthNames";
 
 /** NextAuth's own endpoints, which must stay reachable to sign anybody in. */
 const AUTH_ROUTES = "/api/auth";
@@ -64,6 +65,11 @@ const PUBLIC_PAGES = new Set([
   "/favicon-reply.png",
   "/favicon-needs.svg",
   "/favicon-reply.svg",
+  // AROH-8 (task 4947): the two onboarding pictures. The sign-in page shows
+  // one to a person with no session, and the image optimizer fetches it with
+  // no cookie. They are fixed brand files with no member data.
+  "/onboarding/aroh.webp",
+  "/onboarding/metorite.webp",
   // WS-66 PN-1: the service worker of web push. A browser fetches the script
   // again with no cookie to check for an update, and a redirect to /signin is
   // not a script, so the update fails. It is a fixed file with no member data
@@ -78,6 +84,16 @@ const PUBLIC_PAGES = new Set([
   // client id. It is the same public JSON for every caller and names nobody.
   // With MCP_OAUTH_ENABLED off the route answers 404.
   "/oauth/mcp-client.json",
+  // BOX-ON-0 (task 4779): the one command that connects a fresh box. That box
+  // has no session. It is fixed script text of this build, with no member data
+  // and no value of the request (`lib/connectBoxScripts.ts`). This exact path
+  // only. Fences: `proxy.test.ts` and `lib/connectBoxScripts.test.ts`.
+  "/connect-box.sh",
+  // MCAP-5a (task 5122): the five files that a box fetches to report its
+  // health. Fixed text of this build, with no member data and no value of the
+  // request (`lib/machineHealthFiles.ts`). These exact paths only, from the
+  // fixed allow-list. Fences: `proxy.test.ts` and `lib/machineHealthFiles.test.ts`.
+  ...MACHINE_HEALTH_PATHS,
 ]);
 
 /**

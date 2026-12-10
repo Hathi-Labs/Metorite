@@ -80,9 +80,25 @@ BASE: dict[str, int] = {
     # KIND_ORDER, where it sits before `overdue`.
     "provider_alert": 66,
     "overdue": 63,
+    # STU-E9c-1: a Studio record whose timer ends soon. It sits between
+    # `overdue` and `approval`, as in KIND_ORDER. It gives no feed signal, so
+    # no card holds it today.
+    "timer_soon": 61,
     "approval": 59,
+    # WS-STU I8b-1b: a member asks an admin to connect a provider. It sits
+    # between `approval` and `due_today`, as in KIND_ORDER. It gives no feed
+    # signal, so no card holds it today.
+    "connection_ask": 57,
+    # WS-STU I10a-2b: an org connection that an app needs broke. It sits
+    # between `connection_ask` and `due_today`, as in KIND_ORDER. It gives no
+    # feed signal, so no card holds it today.
+    "connection_broken": 56,
     "due_today": 55,
     "notification": 51,
+    # CRM-FORMS S8: a record that holds an open form task of the member. It
+    # sits between `notification` and `needs_reply`, as in KIND_ORDER. It
+    # gives no feed signal, so no card holds it today.
+    "form_record": 49,
     "needs_reply": 47,
     # WS-66 RM-2b (calendar_events_reminders.md §5.6 RM-2b item 4): the
     # reminder kinds are needs kinds. They sit below the five others and
@@ -101,6 +117,10 @@ BASE: dict[str, int] = {
     # WS-55 EA-18c: the agent questions that wait on the member (the "For me"
     # list of Projects). It ties with `decision`, which also waits on an answer.
     "agent_questions": 43,
+    # IDLE-6d (agent_coordination.md §3.12.21): the idle work of the machines.
+    # It waits on a person but asks for no answer now, so it sits below
+    # `agent_questions` and ties with `promise_due`.
+    "idle_work": 42,
     "promise_due": 42,
     "crm_followup_due": 41,
     "block_overlap": 40,
@@ -266,9 +286,15 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
     if kind in ("overdue", "due_today", "approval", "needs_reply", "no_plan_yet",
                 "waiting_quiet", "source_sync_failed", "absent_on_due", "no_answer",
                 "deal_close_passed", "agent_asks", "decision", "agent_questions",
-                "provider_alert"):
+                "provider_alert", "connection_ask", "idle_work", "timer_soon",
+                "connection_broken", "form_record"):
         # A due date is a day, so no hour moves a due task into Now (RX-5).
         # AO-2: an AI vendor alert waits on an admin of the operator org.
+        # WS-STU I8b-1b: a connection ask waits on an admin of the org.
+        # IDLE-6d: the idle work of the machines waits on a person.
+        # STU-E9c-1: a timer that ends soon waits on the member it names.
+        # WS-STU I10a-2b: a broken connection waits on its owner and the app owners.
+        # CRM-FORMS S8: a form task waits on the owner of the post.
         return "needs_you"
     if kind == "unblocked":
         return "ready"

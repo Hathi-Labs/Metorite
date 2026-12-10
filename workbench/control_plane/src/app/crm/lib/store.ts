@@ -25,7 +25,9 @@ import {
   type DealMove,
   type LeadLane,
 } from "./board";
+import { recountAfterListRead } from "@/lib/savedViews/counts";
 import { MIRROR_REFUSALS } from "./connect";
+import { VIEW_COUNT_PREFIX } from "./viewCountPrefix";
 import { NO_RELATED, RELATED_PAGE, type RelatedLists } from "./related";
 import {
   LIST_PAGE_SIZE,
@@ -285,10 +287,12 @@ type CrmState = {
     kind: StatusKind,
     patches: PositionPatch[]
   ) => Promise<void>;
-  /** CRM-C3: the Metorite order of a Mirror kind, every id in order, in one request. */
-  orderStatuses: (kind: StatusKind, ids: string[]) => Promise<boolean>;
-  /** CRM-C3: "Reset order to Zoho". CRM-U11: the "Same as Zoho" choice. */
-  resetStatusOrder: (kind: StatusKind) => Promise<boolean>;
+  /**
+   * CRM-U17b-2b: one write of a settings control, then the re-read. It throws
+   * on a failed write, and the SaveMark of the control shows the reason. A
+   * failed write sets no page banner, even when the re-read fails too.
+   */
+  settingsWrite: (work: () => Promise<unknown>) => Promise<void>;
   /**
    * CRM-U11, Native mode: "Add stage". One create, then one order call that
    * puts the stage before the first won or lost stage (D137 rule 4). The id
@@ -308,7 +312,6 @@ type CrmState = {
     body: Record<string, unknown>
   ) => Promise<boolean>;
   removeLostReason: (reasonId: string) => Promise<boolean>;
-  reorderLostReasons: (patches: PositionPatch[]) => Promise<void>;
   /** `apply` is the owner gate — see api.importZohoStages. */
   pullZohoStages: (apply: boolean) => Promise<StageMetadataReport | null>;
 };
@@ -446,7 +449,11 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       // would be wrong under the banner. A failed re-read of the same view keeps them.
       set(sameView ? { error: message(err) } : { lanes: [], error: message(err) });
     } finally {
-      if (mine === latestBoard) set({ loading: false });
+      if (mine === latestBoard) {
+        set({ loading: false });
+        // CRM-UI-3: the chips count again after each read of the board.
+        recountAfterListRead(VIEW_COUNT_PREFIX);
+      }
     }
   },
 
@@ -522,6 +529,8 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       set({ error: message(err), leadLanes: [] });
     } finally {
       set({ loading: false });
+      // CRM-UI-3: one round for the board, after the read of each lane.
+      recountAfterListRead(VIEW_COUNT_PREFIX);
     }
   },
 
@@ -597,7 +606,11 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       if (asked !== latestList) return;
       set({ error: message(err), rows: [], total: 0, page: 1, hasMore: false });
     } finally {
-      if (asked === latestList) set({ loading: false });
+      if (asked === latestList) {
+        set({ loading: false });
+        // CRM-UI-3: the chips count again after each read of the list.
+        recountAfterListRead(VIEW_COUNT_PREFIX);
+      }
     }
   },
 
@@ -622,7 +635,11 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       if (asked !== latestList) return;
       set({ error: message(err) });
     } finally {
-      if (asked === latestList) set({ loadingMore: false });
+      if (asked === latestList) {
+        set({ loadingMore: false });
+        // CRM-UI-3: Load more shows the total of its own read, so the chips follow it.
+        recountAfterListRead(VIEW_COUNT_PREFIX);
+      }
     }
   },
 
@@ -943,31 +960,18 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     }
   },
 
-  async orderStatuses(kind, ids) {
-    set({ saving: true, error: null });
+  async settingsWrite(work) {
+    set({ saving: true });
+    let failed = true;
     try {
-      await api.orderStatuses(kind, ids);
-      return true;
-    } catch (err) {
-      set({ error: message(err) });
-      return false;
+      await work();
+      failed = false;
     } finally {
-      set({ saving: false });
+      const banner = get().error;
       await get().loadVocabulary();
-    }
-  },
-
-  async resetStatusOrder(kind) {
-    set({ saving: true, error: null });
-    try {
-      await api.resetStatusOrder(kind);
-      return true;
-    } catch (err) {
-      set({ error: message(err) });
-      return false;
-    } finally {
+      if (failed) set({ error: banner });
+      // After the re-read, so no second click reads the old rows.
       set({ saving: false });
-      await get().loadVocabulary();
     }
   },
 
@@ -1037,21 +1041,6 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     } catch (err) {
       set({ error: message(err) });
       return false;
-    } finally {
-      set({ saving: false });
-      await get().loadVocabulary();
-    }
-  },
-
-  async reorderLostReasons(patches) {
-    set({ saving: true, error: null });
-    try {
-      const failures = await applyPatches(patches, (patch) =>
-        api.patchLostReason(patch.id, { position: patch.position })
-      );
-      if (failures.length) {
-        set({ error: reorderFailureMessage(failures, patches.length) });
-      }
     } finally {
       set({ saving: false });
       await get().loadVocabulary();

@@ -1110,6 +1110,70 @@ register(Provider("agent_questions", ("projects",), _agent_questions, QUESTION_K
                   needs=False, gated=True, app="projects"))
 
 
+# ── Idle work (IDLE-6d, agent_coordination.md §3.12.21, feed only, gated) ────
+#
+# `idle_work`: the work that the machines would do when idle, as ONE card. The
+# source reads the machine record through its one read,
+# `box_health.list_agent_machines` (SW-77b), and sums it with
+# `box_health.idle_would`: M is the sum of `would` over S1 to S7 and UNKNOWN,
+# in the rows that are not offline. It writes no SQL, and this file names no
+# table. The read decides who sees which counts: a member sees the boxes of
+# the member's own connections, and a holder of `data:org:read` sees every box
+# of the organization. So `hash_permission` keeps that grant in the cache key.
+#
+# Gated like the other feed-only sources (MD-3b): it runs only while
+# `MY_DAY_PROVIDERS` lists `idle_work`, so the answer of the feed does not
+# change by one byte before the flip. `AGENT_BOX_HEALTH_ORGS` gates it inside
+# too (`SourceAbsent`), as the read answers 404. No count, no card: M = 0 gives
+# no signal, so the card never says "0". Its one act opens the Agents map in
+# Projects. The item detail stays in the report on each box.
+#
+# Fence: `tests/unit/test_feed_idle_work.py` and its `_r8` twin.
+
+IDLE_WORK_KINDS = frozenset({"idle_work"})
+#: The link of the card: Projects, where the Agents map draws.
+IDLE_WORK_HREF = "/projects"
+
+
+def _idle_work_signal(total: int, machines: int, reported_at: Any) -> Signal:
+    """The one card of the idle work: *total* is M, *machines* the count of the
+    machines that hold some of it, and *reported_at* the newest report among
+    them. The signal id is the UTC date of that report, so a dismiss holds for
+    that day, and the count of each minute does not bring the card back."""
+    at = _instant(reported_at)
+    day = at.astimezone(ZoneInfo("UTC")).date().isoformat() if at is not None else "undated"
+    title = f"Idle work ({total})"
+    return Signal(
+        signal_id=f"machines:idle:{day}", app="projects", kind="idle_work",
+        entity={"type": "machines", "id": day, "label": title}, title=title,
+        facts={"total": total, "machines": machines, "reported_at": _iso(at)},
+        href=IDLE_WORK_HREF,
+        acts=(link("open-agents-map", "Open the Agents map", IDLE_WORK_HREF),),
+        at=_iso(at),
+    )
+
+
+async def _idle_work(user: UserContext) -> Found:
+    from acb_auth import agent_oauth
+    from gateway.routes import box_health
+
+    if not agent_oauth.box_health_allowed(getattr(user, "organization_id", None)):
+        raise needs.SourceAbsent("AGENT_BOX_HEALTH_ORGS does not hold the org")
+    # The one read of the machine record: its session, its tenant and its rule.
+    answer = await box_health.list_agent_machines(user=user)
+    machines = list(answer.get("machines") or [])
+    total, held = box_health.idle_would(machines)
+    newest = max((m["reported_at"] for m in machines
+                  if not m.get("offline") and m.get("reported_at")), default=None)
+    signals = [_idle_work_signal(total, held, newest)] if total > 0 else []
+    return Found([], total, capped=bool(answer.get("truncated")), signals=lambda: signals)
+
+
+register(Provider("idle_work", ("projects",), _idle_work, IDLE_WORK_KINDS,
+                  needs=False, gated=True, app="projects",
+                  hash_permission="data:org:read"))
+
+
 # ── Knowledge (WS-61 KB-9a and KB-9b, knowledge_base.md §9, feed only, gated) ─
 #
 # Three kinds, one source. `kb_gap` keys on `knowledge:gap:<id>`: a question
@@ -1304,7 +1368,8 @@ def _names(titles: list[str]) -> str:
 _NOTE_WORDS = {"assigned": "gave you this task", "mention": "mentioned you on this task",
                "comment": "commented on this task", "nudge": "nudged you about this task",
                "agent_question": "asked you a question on this task",
-               "decision": "asked you to decide on this task"}
+               "decision": "asked you to decide on this task",
+               "agent_review": "asked you to review its work on this task"}
 
 
 def _note_clause(facts: dict[str, Any], tz: ZoneInfo, today: date) -> tuple[str, str]:
@@ -1335,6 +1400,11 @@ def why(kind: str, facts: dict[str, Any], at: Any, now: datetime, tz: ZoneInfo,
         when = _when(at, tz, today)
         return "proposed", f"Proposed by {facts.get('proposer') or 'an agent'}" + (
             f" {when}." if when else ".")
+    if kind == "timer_soon":
+        # STU-E9c-1: the row's `at` is the end of the timer, read by the DB clock.
+        if _instant(at) is None:
+            return "timer_soon", "Its timer ends soon."
+        return "timer_ends", f"Its timer ends {_when(at, tz, today)} at {_clock(at, tz)}."
     if kind == "needs_reply":
         if _instant(at) is None:
             return "waiting", "It waits for your reply."
@@ -1453,6 +1523,29 @@ def _provider_line(_facts: dict[str, Any]) -> str:
     return "An AI vendor account needs a look. Open the provider page."
 
 
+def _ask_line(_facts: dict[str, Any]) -> str:
+    """The why line of ``connection_ask`` (WS-STU I8b-1b). The source gives no
+    feed signal today, so no card uses it. A fixed sentence: it names no
+    member, because an ask holds no member text (``ai_studio.md`` §8.2)."""
+    return "A member asked an admin to connect this. Open the connect page."
+
+
+def _broken_line(_facts: dict[str, Any]) -> str:
+    """The why line of ``connection_broken`` (WS-STU I10a-2b). The source gives
+    no feed signal today, so no card uses it. A fixed sentence: it names no
+    member and no app."""
+    return "An app needs this connection, and it stopped working. Open the connect page."
+
+
+def _idle_work_line(facts: dict[str, Any]) -> str:
+    """The why line of ``idle_work`` (IDLE-6d). A code template over two
+    counts: never a word that a box wrote."""
+    total, machines = int(facts.get("total") or 0), int(facts.get("machines") or 0)
+    items = "1 item" if total == 1 else f"{total} items"
+    boxes = "1 machine holds" if machines == 1 else f"{machines} machines hold"
+    return f"{boxes} {items} of idle work. The report on each machine lists them."
+
+
 def _review_line(facts: dict[str, Any], tz: ZoneInfo, today: date) -> str:
     """The why line of ``doc_needs_review`` (KB-9b). It names the review date
     and nothing else: no person."""
@@ -1483,6 +1576,17 @@ _ORG_CARD_LINES: dict[str, tuple[str, Any]] = {
     "source_sync_failed": ("source_failed", lambda f, _tz, _today: _source_line(f)),
     # AO-2: the AI vendor alert of the operator's admins.
     "provider_alert": ("provider_alert", lambda f, _tz, _today: _provider_line(f)),
+    # WS-STU I8b-1b: a member asks an admin to connect a provider.
+    "connection_ask": ("connection_ask", lambda f, _tz, _today: _ask_line(f)),
+    # WS-STU I10a-2b: an org connection that an app needs broke.
+    "connection_broken": ("connection_broken", lambda f, _tz, _today: _broken_line(f)),
+    # IDLE-6d: the idle work of the machines that the member may see.
+    "idle_work": ("idle_work", lambda f, _tz, _today: _idle_work_line(f)),
+    # CRM-FORMS S8: a record that holds an open form task of the member. The
+    # source gives no feed signal today, so no card uses it. A fixed
+    # sentence: never a word that a visitor wrote.
+    "form_record": ("form_record",
+                    lambda _f, _tz, _today: "A person sent a web form. A task waits for you."),
 }
 
 

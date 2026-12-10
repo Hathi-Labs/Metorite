@@ -12,7 +12,7 @@
  * assertions fails and names what changed.
  */
 
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -25,6 +25,7 @@ import {
   LIVE_PANES,
   NAV_SECTIONS,
   PANES,
+  paneOpenHref,
   previewAppsVisible,
   visibleSections,
   type NavPane,
@@ -427,5 +428,70 @@ describe("the Studio library pane (ai_studio.md §14 A1)", () => {
     expect(studio?.feature).toBe("studio");
     expect(featureForPath("/studio")).toBe("studio");
     expect(featureForPath("/studio/skills/new")).toBe("studio");
+  });
+});
+
+describe("App Home: the home field and the href the sidebar opens (AH-1, navigation_shell.md §4.6)", () => {
+  // A fixture pane, for the rules of `paneOpenHref`. AH-3 sets the real
+  // `home` on Projects, and the next case holds it.
+  const PANE: Pick<NavPane, "href" | "home"> = {
+    href: "/projects",
+    home: { href: "/projects/home", regions: { places: "SpaceTile" } },
+  };
+
+  it("Projects names its Home, /projects/home, and keeps its own route (AH-3, R6)", () => {
+    const projects = PANES.find((p) => p.href === "/projects");
+    expect(projects?.home?.href).toBe("/projects/home");
+    expect(routeHasPage("/projects")).toBe(true);
+    expect(featureForPath("/projects/home")).toBe(featureForPath("/projects"));
+    // No pane is a Home, and no Home is a pane.
+    expect(PANES.some((p) => p.href === "/projects/home")).toBe(false);
+  });
+
+  it("every home.href is a route (the check refuses a path with no page, so the fence is not empty)", () => {
+    expect(routeHasPage("/projects/no-such-home")).toBe(false);
+    expect(PANES.filter((p) => p.home).length).toBeGreaterThan(0);
+    for (const p of PANES) {
+      if (!p.home) continue;
+      expect(routeHasPage(p.home.href), `${p.href}: home.href ${p.home.href} has no src/app page`).toBe(true);
+      expect(p.home.href.startsWith(`${p.href}/`), `${p.href}: the Home lives under its app`).toBe(true);
+    }
+  });
+
+  it("with the flag off, the sidebar opens pane.href, whatever the member chose", () => {
+    for (const openOn of ["home", "last", null] as const) {
+      expect(paneOpenHref(PANE, { appHome: false, openOn, lastRoute: "/projects/list" })).toBe("/projects");
+    }
+  });
+
+  it("a pane with no home opens pane.href with the flag on", () => {
+    expect(paneOpenHref({ href: "/tasks" }, { appHome: true, openOn: "home" })).toBe("/tasks");
+  });
+
+  it("with the flag on, Home is the default and opens home.href", () => {
+    expect(paneOpenHref(PANE, { appHome: true })).toBe("/projects/home");
+    expect(paneOpenHref(PANE, { appHome: true, openOn: "home", lastRoute: "/projects/list" })).toBe("/projects/home");
+  });
+
+  it("Where I left off opens the last route of the app, and never home.href", () => {
+    expect(paneOpenHref(PANE, { appHome: true, openOn: "last", lastRoute: "/projects/list" })).toBe("/projects/list");
+    for (const lastRoute of [null, undefined, "/projects/home", "/projects/home/x", "/tasks/x", "//evil.test/projects", "https://evil.test/projects/x", "projects/x"]) {
+      const opened = paneOpenHref(PANE, { appHome: true, openOn: "last", lastRoute });
+      expect(opened, String(lastRoute)).not.toBe("/projects/home");
+      expect(opened, String(lastRoute)).toBe("/projects");
+    }
+  });
+
+  it("both links of NavLink open the one helper's href, and the sidebar passes the shell read's flag", () => {
+    const src = readFileSync(path.join(__dirname, "..", "components", "Sidebar.tsx"), "utf8");
+    const navLink = src.slice(src.indexOf("export function NavLink("), src.indexOf("export function NeedsCount("));
+    expect(navLink.match(/href=\{opens\}/g)?.length).toBe(2);
+    expect(navLink).not.toMatch(/href=\{pane\.href\}/);
+    expect(src).toMatch(/paneOpenHref\(pane, \{\s*appHome: appHomeOn,/);
+    expect(src).toContain("const appHomeOn = useAppHomeOn();");
+    expect(src.match(/href=\{openHref\?\.\(p\)\}/g)?.length).toBe(2);
+    // AH-3: with App Home off, the sidebar keeps no last route.
+    const keepAt = src.indexOf("const keep = routeToKeep(pathname, PANES);");
+    expect(src.lastIndexOf("if (!appHomeOn) return;", keepAt)).toBeGreaterThan(keepAt - 200);
   });
 });

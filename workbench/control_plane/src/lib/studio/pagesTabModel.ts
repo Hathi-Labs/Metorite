@@ -5,7 +5,9 @@
  * rule, as pure functions, so a test can run them with no DOM. An edit is NEVER written here. Each
  * act calls a function of `frameEdit.ts`, and `applyFrame` sends the result only when it differs.
  */
-import { colsFloor } from "./frameEdit";
+import { codePointLength } from "./codePoints";
+import { countCanShow } from "./draftProblems";
+import { colsFloor, put } from "./frameEdit";
 import { LAYOUTS, MAX_NAV_ROWS, MAX_NAV_SECTIONS, PRESET_REGIONS, type LayoutName, type StudioManifest } from "./manifest";
 import { hasSections, PRESET_LABELS, regionChoices } from "./layoutEdit";
 import { cellCapRoom, type Loc } from "./pageLayout";
@@ -46,6 +48,8 @@ export interface PageRow {
   cols: number;
   /** The least columns that the cells allow. */
   floor: number;
+  /** Why the Columns picker is off, or null. */
+  colsWhy: string | null;
   /** One line for each tab or cell, as read-only text. */
   parts: string[];
 }
@@ -64,11 +68,15 @@ function partsOf(page: PageModel): string[] {
   if (page.tabs.length > 0) {
     return page.tabs.map((t) => `${t.title}: ${t.cells.map((c) => c.view).join(", ") || "no cell"}`);
   }
+  if (page.sections.length > 0) {
+    return page.sections.map((x) => `${x.title}: ${x.cells.map((c) => c.view).join(", ")}`);
+  }
   return page.cells.map((c) => (c.span > 1 ? `${c.view} (spans ${c.span})` : c.view));
 }
 
 function rowOf(page: PageModel, raw: unknown): PageRow {
-  return { id: page.id, title: page.title ?? "", cols: page.cols, floor: colsFloor(raw), parts: partsOf(page) };
+  const colsWhy = isObj(raw) && hasSections(raw) ? SECTIONS_COLS_NOTE : null;
+  return { id: page.id, title: page.title ?? "", cols: page.cols, floor: colsFloor(raw), colsWhy, parts: partsOf(page) };
 }
 
 /** The pages to draw. A manifest with no `pages` gets the built-in pages, which the tab shows read-only. */
@@ -85,7 +93,7 @@ export function pagesView(manifest: unknown): PagesView {
   for (const raw of list(m.pages)) {
     const id = str(raw.id);
     if (!id) continue;
-    const page = readPage(raw) ?? { id, title: str(raw.title) || null, header: null, cols: 2, tabs: [], cells: [], sections: [], side: null, layout: null, regions: {} };
+    const page = readPage(raw) ?? { id, title: str(raw.title) || null, header: null, cols: 2, tabs: [], cells: [], sections: [], side: null, layout: null, regions: {}, bulk: [] };
     pages.push(rowOf(page, raw));
   }
   return { declared: true, pages, full: pages.length >= PAGE_CAPS.pages };
@@ -155,6 +163,22 @@ export const TAB_CAP_NOTE = `A page holds at most ${PAGE_CAPS.tabsPerPage} tabs.
 export const BROKEN_NOTE = "This page has tabs and cells together. Fix it in the code.";
 /** STU-AF7b: the editor has no control for sections, and a preset holds none. */
 export const SECTIONS_NOTE = "This page uses sections, so you cannot change its layout here. Change it in the Code tab.";
+/** The floor of the columns reads no section, so the picker is off on such a page (task 4365). */
+export const SECTIONS_COLS_NOTE = "This page uses sections, so change its columns in the Code tab.";
+/** STU-AF7e: the sections editor says why a page of sections takes no preset and no tab. */
+export const SECTIONS_LAYOUT_WHY = "A page with sections takes no preset layout, so it keeps its sections.";
+export const SECTIONS_TABS_WHY = "A page with sections takes no tabs, so add a section instead.";
+
+/**
+ * Why the editor refuses a change of columns, of layout or of tabs on this page, or null. A page of
+ * sections refuses all three: `setPageCols`, `setPageLayout` and `addTab` return the same draft.
+ */
+export function sectionsPageWhy(manifest: unknown, pageId: string, kind: "cols" | "layout" | "tabs"): string | null {
+  const m = isObj(manifest) ? manifest : {};
+  const page = list(m.pages).find((p) => str(p.id) === pageId);
+  if (!page || !hasSections(page)) return null;
+  return kind === "cols" ? SECTIONS_COLS_NOTE : kind === "layout" ? SECTIONS_LAYOUT_WHY : SECTIONS_TABS_WHY;
+}
 export const USE_TABS_HINT = "All current cells go into the first tab. A blank title gets a default name.";
 export const TAB_NAME_HINT = "A blank title gets a default name.";
 
@@ -228,6 +252,8 @@ export interface LayoutView {
   broken: boolean;
   /** The sentence of a broken page, when it is not `BROKEN_NOTE`. */
   brokenWhy?: string;
+  /** True for a page of sections and nothing else. The sections editor draws it (STU-AF7e). */
+  sectioned?: boolean;
 }
 
 const EMPTY_LAYOUT: LayoutView = { flat: true, cols: 2, lists: [], tabCount: 0, tabFull: false, broken: false };
@@ -256,7 +282,8 @@ export function layoutView(
     const hasCells = flatCells.length > 0;
     // Before the preset test: a switch of layout keeps no section, so a page with sections takes none.
     if (hasSections(page)) {
-      return { ...EMPTY_LAYOUT, flat: !hasTabs, cols, broken: true, brokenWhy: SECTIONS_NOTE };
+      const only = !hasTabs && !hasCells && page.layout == null && page.regions == null;
+      return { ...EMPTY_LAYOUT, flat: !hasTabs, cols, broken: true, brokenWhy: SECTIONS_NOTE, ...(only ? { sectioned: true } : {}) };
     }
     const presetName = str(page.layout);
     if ((LAYOUTS as readonly string[]).includes(presetName) && !hasTabs && !hasCells) {
@@ -319,4 +346,128 @@ export function layoutView(
   } catch {
     return EMPTY_LAYOUT;
   }
+}
+
+// ── The header of one page (task 4365, item 4) ──────────────────────────────
+
+/**
+ * The rules of `HeaderDef` and `HeaderCount` in `studio_manifest.py` (A2): the text and the label are
+ * not blank, hold no control character, and stay under the cap in code points. The count names a
+ * declared object. Any page takes a header, a page with a preset or with sections too.
+ */
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+const OBJECT_NAME = /^[a-z][a-z0-9_]{0,47}$/;
+
+export const HEADER_BLANK = "A header cannot be empty, so the old text stays. To remove the header, press Remove header.";
+export const HEADER_CONTROL = "Write plain text with no control character.";
+export const HEADER_LONG = `A header holds at most ${PAGE_CAPS.headerText} characters.`;
+export const COUNT_LABEL_LONG = `A count label holds at most ${PAGE_CAPS.countLabel} characters.`;
+export const COUNT_NO_OBJECT = "Add an object to count its records.";
+/** The count reads `object:<name>.list` through the door. The IDE save adds a missing plain list action. */
+export const countListNote = (name: string): string =>
+  `The count shows only when the app has an object:${name}.list action. Save adds it when it is missing.`;
+
+/** Why A2 refuses this header text, or null. */
+export function headerTextWhy(text: unknown): string | null {
+  if (typeof text !== "string" || text.trim() === "") return HEADER_BLANK;
+  if (CONTROL.test(text)) return HEADER_CONTROL;
+  if (codePointLength(text) > PAGE_CAPS.headerText) return HEADER_LONG;
+  return null;
+}
+
+/** Why A2 refuses this count label, or null. A blank label is no label, so it is allowed. */
+export function countLabelWhy(label: unknown): string | null {
+  if (typeof label !== "string" || label.trim() === "") return null;
+  if (CONTROL.test(label)) return HEADER_CONTROL;
+  if (codePointLength(label) > PAGE_CAPS.countLabel) return COUNT_LABEL_LONG;
+  return null;
+}
+
+export interface HeaderView {
+  /** The text, or "" when the page has no header. */
+  text: string;
+  has: boolean;
+  count: { object: string; label: string } | null;
+  /** The declared objects, as choices of the count. */
+  objects: { value: string; label: string }[];
+  /** False when the count names an object with no list action that the door takes. */
+  countShows: boolean;
+}
+
+const objectsOf = (m: Obj): { value: string; label: string }[] =>
+  list(m.objects).map((o) => ({ value: str(o.name), label: str(o.label).trim() || str(o.name) }))
+    .filter((o) => OBJECT_NAME.test(o.value));
+
+/** The header of one page, as the tab draws it. Never throws. */
+export function headerView(manifest: unknown, pageId: string): HeaderView {
+  const m = isObj(manifest) ? manifest : {};
+  const page = list(m.pages).find((p) => str(p.id) === pageId);
+  const h = page && isObj(page.header) ? page.header : null;
+  const c = h && isObj(h.count) ? h.count : null;
+  const count = c ? { object: str(c.object), label: str(c.label) } : null;
+  return {
+    text: h ? str(h.text) : "", has: !!h, count, objects: objectsOf(m),
+    countShows: !count || countCanShow(m.actions, count.object),
+  };
+}
+
+/** Replace the `header` of one page. `null` deletes the key. Every other key of the manifest stays. */
+function withHeader(m: unknown, pageId: string, header: Obj | null): unknown {
+  if (!isObj(m) || !Array.isArray(m.pages)) return m;
+  const i = m.pages.findIndex((p) => isObj(p) && str(p.id) === pageId);
+  if (i < 0) return m;
+  const page = m.pages[i] as Obj;
+  if (header === null && !("header" in page)) return m;
+  const { header: _old, ...rest } = page;
+  void _old;
+  const next = header === null ? rest : "header" in page ? { ...page, header } : { ...rest, header };
+  return { ...m, pages: put(m.pages as unknown[], i, next) };
+}
+
+const headerOf = (m: unknown, pageId: string): Obj | null => {
+  const page = isObj(m) ? list(m.pages).find((p) => str(p.id) === pageId) : undefined;
+  return page && isObj(page.header) ? page.header : null;
+};
+
+/** Add the header of a page, or set its text. A text that A2 refuses gives back the same draft. */
+export function setHeaderText(m: unknown, pageId: string, text: string): unknown {
+  if (headerTextWhy(text) !== null) return m;
+  const h = headerOf(m, pageId);
+  if (h && h.text === text) return m;
+  return withHeader(m, pageId, h ? { ...h, text } : { text });
+}
+
+/** Remove the header of a page, with its count. */
+export function removeHeader(m: unknown, pageId: string): unknown {
+  return withHeader(m, pageId, null);
+}
+
+/** Count the records of a declared object. It needs a header. The label stays. */
+export function setHeaderCount(m: unknown, pageId: string, object: string): unknown {
+  const h = headerOf(m, pageId);
+  if (!h || !isObj(m) || !objectsOf(m).some((o) => o.value === object)) return m;
+  const c = isObj(h.count) ? h.count : null;
+  if (c && c.object === object) return m;
+  return withHeader(m, pageId, { ...h, count: c ? { ...c, object } : { object } });
+}
+
+/** Set the label of the count. A blank label deletes the key. A label that A2 refuses gives back the same draft. */
+export function setCountLabel(m: unknown, pageId: string, label: string): unknown {
+  const h = headerOf(m, pageId);
+  const c = h && isObj(h.count) ? h.count : null;
+  if (!h || !c || typeof label !== "string" || countLabelWhy(label) !== null) return m;
+  const { label: _old, ...rest } = c;
+  void _old;
+  if (label.trim() === "") return "label" in c ? withHeader(m, pageId, { ...h, count: rest }) : m;
+  if (c.label === label) return m;
+  return withHeader(m, pageId, { ...h, count: { ...c, label } });
+}
+
+/** Remove only the count. The text stays. */
+export function removeHeaderCount(m: unknown, pageId: string): unknown {
+  const h = headerOf(m, pageId);
+  if (!h || !("count" in h)) return m;
+  const { count: _old, ...rest } = h;
+  void _old;
+  return withHeader(m, pageId, rest);
 }

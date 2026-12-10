@@ -138,13 +138,18 @@ async def test_save_link_refuses_a_bad_name_and_an_unknown_connector_key() -> No
 # ── No URL client for a ``link`` row (no database) ──────────────────────────
 
 
-def test_the_chat_filters_leave_out_a_link_row() -> None:
+def test_the_chat_filters_leave_out_a_link_row_with_no_grant_check() -> None:
+    """LNK-3b: the chat filters take a ``link`` row with no URL, and only
+    with a verified member and a grant check (rule c). A run with no grant
+    check (``None``) keeps it out, and OAuth never refreshes it.
+    ``test_connector_link_injection.py`` holds the member cases."""
     from orchestrator import _tool_injection as ti
 
     link = _stored()
     url_row = _stored(name="docs", transport="http-sse", url=URL_A)
     assert ti._row_may_attach(link, "probe", None) is False
     assert ti._oauth_wanted("probe", True, None)(link) is False
+    assert ti._oauth_wanted("probe", True, lambda _s: True)(link) is False
     assert [s.name for s in ti._maf_servers([link, url_row], None)] == ["docs"]
     # A ``link`` row that some day carried a URL is still not a URL server.
     assert ti._row_may_attach(_stored(url=URL_A), "probe", None) is False
@@ -180,18 +185,34 @@ async def test_a_url_client_always_goes_through_check_mcp_url(monkeypatch) -> No
     assert seen == [URL_A]
 
 
-async def test_the_studio_client_refuses_a_link_row_with_no_request(monkeypatch) -> None:
+async def test_the_studio_client_sends_a_link_row_to_the_link_only(monkeypatch) -> None:
+    """LNK-3b: Studio takes its client from ``client_for``. A ``link`` row
+    with no connection is refused, and a ``link`` row of an org on the flag
+    gets the link transport at the link URL. Neither looks a host up."""
+    from acb_common import get_settings
     from gateway import outbound_guard
-    from gateway.connections import mcp_tools
+    from gateway.connections import link_transport, mcp_tools
 
     looked: list[str] = []
     monkeypatch.setattr(outbound_guard, "_resolve", lambda h, _p: looked.append(h) or [])
 
     async def _never(_client: Any, _url: str) -> Any:
-        raise AssertionError("a link row reached a session")
+        raise AssertionError("a link row with no connection reached a session")
 
     with pytest.raises(outbound_guard.OutboundRefused):
         await mcp_tools._pinned(_stored(), _never, total=1024)
+
+    org, conn = str(uuid.uuid4()), str(uuid.uuid4())
+    monkeypatch.setattr(get_settings(), "link_connector_orgs", org, raising=False)
+    seen: list[Any] = []
+
+    async def _work(client: Any, url: str) -> Any:
+        seen.append((link_transport.describe(client), url))
+        return "ok"
+
+    row = _stored(url=URL_A, connection_id=conn, organization_id=org)
+    assert await mcp_tools._pinned(row, _work, total=1024) == "ok"
+    assert seen == [((org, conn), link_transport.LINK_URL)]
     assert looked == []
 
 
@@ -200,15 +221,20 @@ async def test_the_studio_client_refuses_a_link_row_with_no_request(monkeypatch)
     "apps/services/gateway/gateway/connections/mcp_tools.py",
 ])
 def test_the_two_mcp_clients_build_no_client_of_their_own(rel: str) -> None:
-    """The chat and Studio get each client from ``outbound_guard.mcp_client``,
-    so no third path can skip ``check_mcp_url`` (§3.8.3, "the one branch")."""
+    """The chat and Studio get each client from ``outbound_guard.client_for``,
+    the one branch (§3.8.3, LNK-3b). It gives a URL row ``mcp_client``, so no
+    third path can skip ``check_mcp_url``. Neither file calls ``mcp_client``
+    itself, or builds an ``httpx`` client."""
     tree = ast.parse((ROOT / rel).read_text(encoding="utf-8"))
     built = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call)
              and isinstance(n.func, ast.Attribute) and n.func.attr == "AsyncClient"]
     assert built == [], f"{rel} builds an httpx client at lines {built}"
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
-             and isinstance(n.func, ast.Attribute) and n.func.attr == "mcp_client"]
-    assert calls, f"{rel} no longer calls outbound_guard.mcp_client"
+             and isinstance(n.func, ast.Attribute) and n.func.attr == "client_for"]
+    assert len(calls) == 1, f"{rel} calls outbound_guard.client_for {len(calls)} times"
+    direct = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call)
+              and isinstance(n.func, ast.Attribute) and n.func.attr == "mcp_client"]
+    assert direct == [], f"{rel} calls mcp_client itself at lines {direct}"
 
 
 @pytest.mark.parametrize(("stored", "link"), [
@@ -228,10 +254,11 @@ def test_is_link_ignores_case_and_spaces_only(stored: Any, link: bool) -> None:
 
 # ── Only the approval writes a ``link`` row (AST, no database) ──────────────
 
-#: The production files that may call ``mcp.save_link``. Empty today: the
-#: approve route of the pairing slice (LNK-1) adds its own file here, in the
-#: pull request that adds the call.
-SAVE_LINK_CALLERS: frozenset[str] = frozenset()
+#: The production files that may call ``mcp.save_link``. LNK-2 (task 3659)
+#: adds the approve route of the pairing, the one caller (§3.8.7 rule a).
+SAVE_LINK_CALLERS: frozenset[str] = frozenset({
+    "apps/services/gateway/gateway/routes/integrations_connectors.py",
+})
 #: The one file that may put the transport ``link`` into a row.
 LINK_WRITER = "apps/services/gateway/gateway/connections/mcp.py"
 
@@ -283,10 +310,60 @@ def _link_writes(src: str) -> list[int]:
     return found
 
 
+def _save_link_refs(src: str) -> list[int]:
+    """The lines of each reference to ``save_link`` that could reach it: a
+    call, a bare attribute (``f = mcp.save_link``), a name, an import of it
+    under any alias, and the literal ``"save_link"`` (``getattr``). A text
+    that only mentions it, such as a docstring, is not a reference.
+
+    ⚠️ A heuristic of the common shapes (LNK-2). A name built at run time,
+    such as ``"save" + "_link"``, passes it. The review reads each new caller.
+    """
+    found: list[int] = []
+    for n in ast.walk(ast.parse(src)):
+        attribute = isinstance(n, ast.Attribute) and n.attr == "save_link"
+        name = isinstance(n, ast.Name) and n.id == "save_link"
+        imported = isinstance(n, ast.ImportFrom) and any(a.name == "save_link" for a in n.names)
+        literal = isinstance(n, ast.Constant) and n.value == "save_link"
+        if attribute or name or imported or literal:
+            found.append(n.lineno)
+    return found
+
+
 def test_only_the_allowed_files_call_save_link() -> None:
     calls = {rel: lines for rel, src in _production_files("save_link")
-             if (lines := _save_link_calls(src)) and rel not in SAVE_LINK_CALLERS}
+             if (lines := _save_link_refs(src)) and rel not in SAVE_LINK_CALLERS
+             and rel != LINK_WRITER}
     assert calls == {}, f"save_link has a caller off the allow list: {calls}"
+
+
+def test_the_writer_itself_never_hands_save_link_on() -> None:
+    """The defining module names ``save_link`` only in its ``def``, so no
+    alias of it leaves the module."""
+    src = (ROOT / LINK_WRITER).read_text(encoding="utf-8")
+    assert _save_link_refs(src) == []
+
+
+def test_each_allowed_caller_still_calls_save_link() -> None:
+    """A stale allow entry is a hole for the next file of that name."""
+    for rel in SAVE_LINK_CALLERS:
+        assert _save_link_calls((ROOT / rel).read_text(encoding="utf-8")), rel
+
+
+@pytest.mark.parametrize("planted", [
+    "from gateway.connections.mcp import save_link as write_link\nawait write_link(db, org)",
+    "from gateway.connections import mcp as m\nwrite = m.save_link",
+    "import gateway.connections.mcp\nwrite = gateway.connections.mcp.save_link",
+    "write = getattr(mcp, 'save_link')",
+    "write = vars(mcp)['save_link']",
+])
+def test_the_save_link_fence_sees_an_alias_or_a_bare_reference(planted: str) -> None:
+    src = f"async def f():\n    {planted.replace(chr(10), chr(10) + '    ')}\n"
+    assert _save_link_refs(src), planted
+
+
+def test_the_save_link_fence_lets_a_docstring_mention_it() -> None:
+    assert _save_link_refs('def f():\n    """Calls :func:`save_link` once."""\n') == []
 
 
 def test_no_file_but_the_store_writer_puts_link_into_a_row() -> None:
@@ -644,7 +721,10 @@ async def test_r8_the_test_button_sends_nothing_for_a_link_row(ns, no_request) -
         await _set_status(ns.org_a, name, status)
         res = await _call(_user(ADMIN_A, ns.org_a), "POST", f"/integrations/mcp/{name}/test")
         assert res.status_code == 200, res.text
-        assert res.json() == {"ok": False, "tools": None, "error": "no_url"}
+        # LNK-4b part (d): the Test of a link row reads the health key and
+        # makes no call. This org is off LINK_CONNECTOR_ORGS, so the flag
+        # check answers first, for both statuses.
+        assert res.json() == {"ok": False, "tools": None, "error": "link_off"}
     assert no_request == []
 
 
@@ -676,13 +756,21 @@ async def test_r8_the_studio_refresh_sends_nothing_for_a_link_row(ns, monkeypatc
 
     # As written: ``needs_reconnect``, so the row is not a connected server.
     assert (await _refresh())[0] == 403
-    # After a poll (LNK-2) it is ``connected``. The guard refuses the empty
-    # URL before a lookup, and the answer names no URL.
+    # ``connected``, but no program polled (and the org is off the flag).
+    # LNK-4b part b (§7.4): ``mcp_tools.refresh`` takes the "fresh" filter of
+    # ``enabled_meta``, so the row is no connected server of the org. The
+    # route answers as for no such server: 403 ``mcp_not_allowed`` (its
+    # docstring, and the one answer of the I11a review). Before part b, the
+    # 404 came from a later read, and it told a hidden row from no row.
     await _set_status(ns.org_a, name, "connected")
     code, detail = await _refresh()
-    assert code == 502 and detail["code"] == "mcp_refused"
+    assert code == 403
+    assert detail["code"] == "mcp_not_allowed"
     assert "http" not in str(detail)
-    assert no_request == ["check:"]
+    # The same answer as a server that the org does not hold.
+    name = _name("nosuch")
+    assert await _refresh() == (code, detail)
+    assert no_request == []
 
 
 @_DB_GATE
@@ -706,6 +794,9 @@ async def test_r8_a_run_gets_the_url_row_and_never_the_link_row(ns, monkeypatch,
     await mcp.save(ns.org_a, name=url_name, url=URL_A, headers={}, connected_by="r8")
 
     agent = await _inject(ns.org_a)
+    # LNK-3b: no program polled the link row (and its org is off the flag),
+    # so the run read leaves it out. ``test_connector_link_transport_r8.py``
+    # holds a link row that a program polls.
     assert [t.name for t in agent.mcp_tools] == [url_name]
     # The URL row went through the guard. The link row never reached it.
     assert [s for s in no_request if s.startswith("check:")] == [f"check:{URL_A}"]

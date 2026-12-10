@@ -91,11 +91,34 @@ def test_the_page_opens_with_the_key(tmp_path):
     with c:
         r = c.get(f"/setup?k={KEY}")
     assert r.status_code == 200
-    assert "Tally bridge setup" in r.text
+    assert "<title>Metorite Connector</title>" in r.text
+    assert "<strong>Metorite</strong> Connector</p>" in r.text
     assert r.headers["x-frame-options"] == "DENY"
     assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
     assert r.headers["referrer-policy"] == "no-referrer"
     assert r.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.parametrize("raw,name", [("aroh", "Aroh"), ("metorite", "Metorite")])
+def test_the_page_header_names_the_connector_not_one_kind(tmp_path, monkeypatch, raw, name):
+    """CONN-9 (task 5854): the header and the title read "<brand> Connector" for
+    every kind. A Business Central computer must not read "Tally Connector".
+    Mutation: put "Tally Connector" back in setup.html → red."""
+    from tally_bridge import brand
+
+    monkeypatch.delenv("BRAND", raising=False)
+    monkeypatch.setattr(brand, "_build_default", lambda: "")
+    c, *_ = make(tmp_path)  # make() loads the settings, which reset the brand
+    brand.use_setting(raw)
+    try:
+        with c:
+            r = c.get(f"/setup?k={KEY}")
+    finally:
+        brand.use_setting("")
+    assert r.status_code == 200
+    assert f"<title>{name} Connector</title>" in r.text
+    assert f"<strong>{name}</strong> Connector</p>" in r.text
+    assert "Tally Connector" not in r.text
 
 
 @pytest.mark.parametrize(
@@ -112,6 +135,8 @@ def test_the_page_opens_with_the_key(tmp_path):
         (f"/setup?k={KEY}", {"CF-Connecting-IP": "203.0.113.9"}),
         ("/setup/app.js", {}),
     ],
+    ids=["no-key", "wrong-key", "wrong-origin", "localhost-origin", "tunnel-host",
+         "localhost-host", "forwarded-for", "funnel", "cloudflare", "app-js-no-key"],
 )
 def test_the_page_refuses(tmp_path, path, headers):
     c, *_ = make(tmp_path)

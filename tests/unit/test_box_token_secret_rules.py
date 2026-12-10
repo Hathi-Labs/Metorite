@@ -321,7 +321,7 @@ _FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import hashlib, json, os, sys
 args = sys.argv[1:]
 tok = os.environ.get("METORITE_BOX_TOKEN")
-rec = {"argv": args, "cwd": os.getcwd(),
+rec = {"argv": args, "cwd": os.getcwd(), "stdin_tty": os.isatty(0),
        "env_token_sha": hashlib.sha256(tok.encode()).hexdigest() if tok else None}
 with open(os.environ["FAKE_CLAUDE_LOG"], "a", encoding="utf-8") as fh:
     fh.write(json.dumps(rec) + "\n")
@@ -389,19 +389,22 @@ if args[:2] == ["mcp", "get"]:
             print(f"    {k}: {v}")
     sys.exit(0)
 if args[:2] == ["mcp", "list"]:
-    url = load().get("mcpServers", {}).get("metorite", {}).get("url", "?")
+    # The name of the user entry, as the real client prints it. The folder of
+    # box.env has the same name (BOX-ON-0, one name for each brand).
+    name, entry = next(iter(load().get("mcpServers", {}).items()), ("metorite", {}))
+    url = entry.get("url", "?")
     print("Checking MCP server health...\n")
     if mode == "reject":
-        print(f"metorite: {url} (HTTP) - ✘ Failed to connect — Server rejected the configured "
+        print(f"{name}: {url} (HTTP) - ✘ Failed to connect — Server rejected the configured "
               "Authorization header (HTTP 401). OAuth fallback is disabled when headers.Authorization is set")
     elif mode == "echo":
         # Like a client that prints the header that the helper gave it.
-        with open(os.path.join(os.environ["HOME"], ".config", "metorite", "box.env"),
+        with open(os.path.join(os.environ["HOME"], ".config", name, "box.env"),
                   encoding="utf-8") as fh:
             minted = fh.read().strip().split("=", 1)[1]
-        print(f"metorite: {url} (HTTP) - ✘ Failed to connect — debug {minted}")
+        print(f"{name}: {url} (HTTP) - ✘ Failed to connect — debug {minted}")
     else:
-        print(f"metorite: {url} (HTTP) - ✔ Connected")
+        print(f"{name}: {url} (HTTP) - ✔ Connected")
     sys.exit(0)
 sys.exit(0)
 '''
@@ -435,6 +438,10 @@ class Box:
             "LANG": "C.UTF-8",
             "FAKE_CLAUDE_LOG": str(self.log),
             "FAKE_CLAUDE_MODE": mode,
+            # BOX-ON-2. The default --url is the real server. The whoami call
+            # of a connected box goes to a closed local port, and fails at once.
+            "https_proxy": "http://127.0.0.1:9",
+            "HTTPS_PROXY": "http://127.0.0.1:9",
         }
         env.update(extra)
         return env
@@ -461,7 +468,7 @@ class Box:
 
     @property
     def helper(self) -> Path:
-        return self.home / ".local" / "bin" / "metorite-box-headers"
+        return self.home / ".local" / "bin" / "mcp-box-headers"
 
     @property
     def helper_cmd(self) -> str:
@@ -502,7 +509,7 @@ def test_success_never_prints_the_token(box: Box) -> None:
     assert run.returncode == 0, out
     _assert_no_token(out, tok)
     assert "'metorite' is connected" in out
-    assert "a lane does not load box.env" in out
+    assert "No shell loads box.env" in out
     assert "set -a" not in out
 
 
@@ -580,6 +587,103 @@ def test_a_token_on_argv_is_refused_and_not_echoed(box: Box) -> None:
     assert run.returncode == 2
     _assert_no_token(out, tok)
     assert not box.env_file.exists()
+
+
+# ── Task 4832: no message echoes a token-shaped argument ────────────────────
+#
+# Each case gives the token as the value of one option, and the script stops on
+# an error path that prints that value or a path made from it. Mutation: drop
+# ``redact`` from ``die`` or ``say``, and these cases print the token.
+
+def test_a_token_as_the_project_value_is_not_echoed(box: Box) -> None:
+    tok = _token()
+    run = box.run(_token() + "\n", "--project", tok)
+    out = run.stdout + run.stderr
+    assert run.returncode == 2, out
+    assert "is not a folder" in out and "mbt_[redacted]" in out
+    _assert_no_token(out, tok)
+    assert box.calls() == []
+
+
+def test_a_token_in_an_existing_project_path_is_not_echoed(box: Box) -> None:
+    """The folder exists, so ``say "project folder: ..."`` and each later
+    message that names ``verify_dir`` run. A derived value is masked too."""
+    tok = _token()
+    folder = box.home.parent / tok
+    folder.mkdir()
+    run = box.run(_token() + "\n", "--project", str(folder))
+    out = run.stdout + run.stderr
+    assert run.returncode == 0, out
+    assert "project folder:" in out
+    _assert_no_token(out, tok)
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_a_token_as_the_url_value_is_not_echoed(box: Box, inside: bool) -> None:
+    tok = _token()
+    url = f"https://mcp.example.com/{tok}" if inside else tok
+    run = box.run(_token() + "\n", "--url", url, "--no-verify")
+    out = run.stdout + run.stderr
+    assert run.returncode == (0 if inside else 2), out
+    _assert_no_token(out, tok)
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_a_token_as_the_home_value_is_not_echoed(box: Box, inside: bool) -> None:
+    """A bare token is not an absolute path, so the HOME rule stops it. A
+    token inside an absolute HOME goes on, and each path under it is masked."""
+    tok = _token()
+    home = box.home.parent / tok if inside else Path(tok)
+    if inside:
+        home.mkdir()
+    run = box.run(_token() + "\n", "--home", str(home), "--no-verify")
+    out = run.stdout + run.stderr
+    assert run.returncode == (0 if inside else 2), out
+    if inside:
+        assert "wrote " in out
+    _assert_no_token(out, tok)
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_a_token_as_the_config_dir_value_is_not_echoed(box: Box, inside: bool) -> None:
+    """The config folder holds a .claude.json that is not JSON, so the script
+    stops with a message that names the file."""
+    tok = _token()
+    cfg = box.home.parent / tok if inside else box.home / tok
+    cfg.mkdir()
+    (cfg / ".claude.json").write_text("{not json", encoding="utf-8")
+    value = str(cfg) if inside else tok
+    run = box.run(_token() + "\n", "--config-dir", value)
+    out = run.stdout + run.stderr
+    assert run.returncode == 6, out
+    assert "is not valid JSON" in out
+    _assert_no_token(out, tok)
+    assert not box.env_file.exists()
+
+
+def test_a_token_as_an_unknown_argument_is_not_echoed(box: Box) -> None:
+    tok = _token()
+    run = box.run("", "--unknown", tok)
+    out = run.stdout + run.stderr
+    assert run.returncode == 2, out
+    assert "unknown argument" in out
+    _assert_no_token(out, tok)
+
+
+def test_a_token_in_the_config_dir_is_masked_in_the_close_route_line(box: Box) -> None:
+    """The printed close-route command names the settings file under
+    --config-dir. That line is masked too."""
+    tok = _token()
+    cfg = box.home.parent / tok
+    cfg.mkdir()
+    proj = box.project(approved=True)
+    (cfg / "settings.json").write_text(
+        (box.cfg / "settings.json").read_text(encoding="utf-8"), encoding="utf-8")
+    run = box.run(_token() + "\n", "--config-dir", str(cfg), "--project", str(proj))
+    out = run.stdout + run.stderr
+    assert run.returncode == 7, out
+    assert "python3 -I -c" in out
+    _assert_no_token(out, tok)
 
 
 def test_a_failed_claude_never_prints_the_token(box: Box) -> None:
@@ -976,7 +1080,20 @@ def test_the_helper_refuses_a_bad_shape_without_a_word_of_it(tmp_path: Path, bad
 def test_the_helper_refuses_a_file_with_no_token_line(tmp_path: Path) -> None:
     tok = _token()
     path = _token_file(tmp_path / "cfg", f"OTHER={tok}\n")
-    _assert_refused(_helper(path, tmp_path), tok, "holds no METORITE_BOX_TOKEN line")
+    _assert_refused(_helper(path, tmp_path), tok, "holds no box token line")
+
+
+def test_the_helper_takes_the_line_of_each_brand_and_no_other(tmp_path: Path) -> None:
+    """BOX-ON-0 (task 4779): one installed name serves each brand, so the helper
+    reads ``<BRAND>_BOX_TOKEN``. Mutation: the line of one brand only, or each
+    line that ends in ``_BOX_TOKEN``."""
+    tok = _token()
+    path = _token_file(tmp_path / "cfg", f"AROH_BOX_TOKEN={tok}\n")
+    assert json.loads(_helper(path, tmp_path).stdout) == {"Authorization": f"Bearer {tok}"}
+    for other in ("_BOX_TOKEN", "x_BOX_TOKEN", "A B_BOX_TOKEN", "export METORITE_BOX_TOKEN",
+                  "#METORITE_BOX_TOKEN"):
+        path = _token_file(tmp_path / "cfg", f"{other}={tok}\n")
+        _assert_refused(_helper(path, tmp_path), tok, "holds no box token line")
 
 
 def test_the_helper_never_runs_the_file(tmp_path: Path) -> None:

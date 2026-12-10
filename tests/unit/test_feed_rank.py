@@ -49,9 +49,23 @@ class TestTheTable:
             # three reminder kinds above `agent_asks`.
             # AO-2: the AI vendor alert, above `overdue` as in KIND_ORDER.
             "provider_alert": 66,
+            # WS-STU I8b-1b: the connection ask, between `approval` and
+            # `due_today` as in KIND_ORDER.
+            "connection_ask": 57,
+            # STU-E9c-1: a timer that ends soon, between `overdue` and
+            # `approval` as in KIND_ORDER.
+            "timer_soon": 61,
+            # WS-STU I10a-2b: a broken connection, between `connection_ask`
+            # and `due_today` as in KIND_ORDER.
+            "connection_broken": 56,
             "overdue": 63, "approval": 59, "due_today": 55, "notification": 51,
+            # CRM-FORMS S8: a form record, between `notification` and
+            # `needs_reply` as in KIND_ORDER.
+            "form_record": 49,
             "needs_reply": 47, "agent_asks": 43, "decision": 43,
             "agent_questions": 43, "promise_due": 42,
+            # IDLE-6d: the idle work of the machines, below `agent_questions`.
+            "idle_work": 42,
             "crm_followup_due": 41, "block_overlap": 40, "absent_on_due": 39,
             "unblocked": 38, "waiting_quiet": 37, "block_soon": 36, "no_answer": 35,
             "deal_close_passed": 34, "deal_quiet": 33, "day_overbooked": 32,

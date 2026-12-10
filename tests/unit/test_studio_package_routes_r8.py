@@ -1076,7 +1076,7 @@ def test_r8_a_publish_and_a_draft_save_of_many_packages_never_deadlock(world) ->
 
 
 def test_r8_a_catalog_that_fails_is_503_and_writes_nothing(world, monkeypatch) -> None:
-    async def down() -> list[dict[str, Any]]:
+    async def down(**_k: Any) -> list[dict[str, Any]]:
         raise RuntimeError("the catalog is down")
 
     async def go() -> tuple[str, tuple[int, Any]]:
@@ -1159,7 +1159,7 @@ def test_r8_a_member_holds_at_most_100_packages(world) -> None:
     async def go() -> tuple[tuple[int, Any], tuple[int, Any]]:
         async with tenant_session(world.a) as db:
             for _ in range(packages.MAX_PACKAGES_PER_MEMBER):
-                await packages_store.create_package(db, ANA, _manifest(_mid("cap")))
+                await packages_store.create_package(db, ANA, _manifest(_mid("cap")), author=packages_store.NO_HISTORY)
         full = await _call("create_package", world.a, ANA, payload=_manifest(_mid("cap")))
         other = await _call("create_package", world.a, BEN, payload=_manifest(_mid("cap")))
         return full, other
@@ -1372,6 +1372,10 @@ def test_r8_a_counted_rail_row_publishes_and_nine_counts_are_422(world) -> None:
 # ── j. The caps ────────────────────────────────────────────────────────────
 
 
+#: The last hot field of an object at its cap (C10c raised the cap to 16).
+_TOP = f"h{objects_store.MAX_HOT_PER_OBJECT}"
+
+
 def _hot_obj(name: str, hot: int, cold: int = 0) -> dict[str, Any]:
     """An object with *hot* hot fields ``h1``.. and *cold* cold fields ``c1``.."""
     fields = [{"key": f"h{i}", "type": "text", "hot": True} for i in range(1, hot + 1)]
@@ -1409,7 +1413,7 @@ async def _fill_hot(world: Any, who: str, count: int) -> None:
 
 
 def test_r8_a_hot_swap_at_the_object_cap_passes(world) -> None:
-    """Eight hot fields: ``h8`` turns cold and ``c1`` turns hot in one publish.
+    """An object at its hot cap: the last hot field turns cold and ``c1`` turns hot in one publish.
     The cold flip runs first, so the hot budget of the object holds."""
     mid = _mid("swap")
     full = _hot_obj("inv", objects_store.MAX_HOT_PER_OBJECT, cold=1)
@@ -1417,15 +1421,16 @@ def test_r8_a_hot_swap_at_the_object_cap_passes(world) -> None:
     async def go() -> tuple[str, tuple[int, Any]]:
         pid = await _live(world.a, ANA, _manifest(mid, [full]))
         assert (await _save(world.a, ANA, pid, _manifest(
-            mid, [_heat(full, h8=False, c1=True)])))[0] == 200
+            mid, [_heat(full, **{_TOP: False}, c1=True)])))[0] == 200
         return pid, await _publish(world.a, ANA, pid)
 
     pid, (status, got) = _run(world, go)
     assert status == 200, got
     assert sorted(map(tuple, got["sync"]["hot_changed"])) == [
-        ("inv", "c1", True), ("inv", "h8", False)]
+        ("inv", "c1", True), ("inv", _TOP, False)]
     hot = _hot_map(world, pid, "inv")
-    assert (hot["h8"], hot["c1"], sum(hot.values())) == (False, True, 8)
+    assert (hot[_TOP], hot["c1"], sum(hot.values())) == (
+        False, True, objects_store.MAX_HOT_PER_OBJECT)
     assert _versions(world, pid) == [1, 2]
 
 
@@ -1435,7 +1440,7 @@ def test_r8_a_new_hot_field_and_a_cold_flip_at_the_object_cap_pass(world) -> Non
 
     async def go() -> tuple[str, tuple[int, Any]]:
         pid = await _live(world.a, ANA, _manifest(mid, [full]))
-        more = _heat(full, h8=False)
+        more = _heat(full, **{_TOP: False})
         more["fields"].append({"key": "b", "type": "text", "hot": True})
         assert (await _save(world.a, ANA, pid, _manifest(mid, [more])))[0] == 200
         return pid, await _publish(world.a, ANA, pid)
@@ -1443,9 +1448,10 @@ def test_r8_a_new_hot_field_and_a_cold_flip_at_the_object_cap_pass(world) -> Non
     pid, (status, got) = _run(world, go)
     assert status == 200, got
     assert got["sync"]["fields_added"] == [["inv", "b"]]
-    assert got["sync"]["hot_changed"] == [["inv", "h8", False]]
+    assert got["sync"]["hot_changed"] == [["inv", _TOP, False]]
     hot = _hot_map(world, pid, "inv")
-    assert (hot["h8"], hot["b"], sum(hot.values())) == (False, True, 8)
+    assert (hot[_TOP], hot["b"], sum(hot.values())) == (
+        False, True, objects_store.MAX_HOT_PER_OBJECT)
 
 
 def test_r8_a_hot_swap_at_the_org_cap_passes_when_another_member_fills_it(world) -> None:
@@ -1782,22 +1788,24 @@ def _ruled(obj: dict[str, Any], *rules: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_r8_a_rule_that_moves_with_a_hot_swap_at_the_object_cap_passes(world) -> None:
-    """Eight hot fields, and ``unique`` reads ``h8``. The manifest moves the
-    rule to ``c1``, turns ``c1`` hot and ``h8`` cold, so the object ends with 8.
+    """An object at its hot cap, and ``unique`` reads its last hot field. The
+    manifest moves the rule to ``c1``, turns ``c1`` hot and the last field
+    cold, so the object ends at the cap.
     Pass 1 of the rules drops the old rule before the swap."""
     mid = _mid("moverule")
     full = _hot_obj("inv", objects_store.MAX_HOT_PER_OBJECT, cold=1)
 
     async def go() -> tuple[str, tuple[int, Any]]:
-        pid = await _live(world.a, ANA, _manifest(mid, [_ruled(full, _unique("h8"))]))
+        pid = await _live(world.a, ANA, _manifest(mid, [_ruled(full, _unique(_TOP))]))
         assert (await _save(world.a, ANA, pid, _manifest(
-            mid, [_ruled(_heat(full, h8=False, c1=True), _unique("c1"))])))[0] == 200
+            mid, [_ruled(_heat(full, **{_TOP: False}, c1=True), _unique("c1"))])))[0] == 200
         return pid, await _publish(world.a, ANA, pid)
 
     pid, (status, got) = _run(world, go)
     assert status == 200, got
     hot = _hot_map(world, pid, "inv")
-    assert (hot["h8"], hot["c1"], sum(hot.values())) == (False, True, 8)
+    assert (hot[_TOP], hot["c1"], sum(hot.values())) == (
+        False, True, objects_store.MAX_HOT_PER_OBJECT)
     assert [r["name"] for r in _objects(world, pid)[0][3]] == ["one_c1"]
     assert _versions(world, pid) == [1, 2]
 
@@ -1830,27 +1838,28 @@ def test_r8_a_rule_that_goes_with_a_hot_swap_at_the_object_cap_passes(world) -> 
     full = _hot_obj("inv", objects_store.MAX_HOT_PER_OBJECT, cold=1)
 
     async def go() -> tuple[str, tuple[int, Any]]:
-        pid = await _live(world.a, ANA, _manifest(mid, [_ruled(full, _unique("h8"))]))
+        pid = await _live(world.a, ANA, _manifest(mid, [_ruled(full, _unique(_TOP))]))
         assert (await _save(world.a, ANA, pid, _manifest(
-            mid, [_heat(full, h8=False, c1=True)])))[0] == 200
+            mid, [_heat(full, **{_TOP: False}, c1=True)])))[0] == 200
         return pid, await _publish(world.a, ANA, pid)
 
     pid, (status, got) = _run(world, go)
     assert status == 200, got
     hot = _hot_map(world, pid, "inv")
-    assert (hot["h8"], hot["c1"], sum(hot.values())) == (False, True, 8)
+    assert (hot[_TOP], hot["c1"], sum(hot.values())) == (
+        False, True, objects_store.MAX_HOT_PER_OBJECT)
     assert _objects(world, pid)[0][3] == []
 
 
 def test_r8_a_rule_that_goes_with_a_new_hot_field_at_the_object_cap_passes(world) -> None:
-    """The rule on ``h8`` goes, ``h8`` turns cold, and a NEW hot field ``b``
+    """The rule on the last hot field goes, that field turns cold, and a NEW hot field ``b``
     comes. The new field waits until the cold flip frees its room."""
     mid = _mid("droprulenew")
     full = _hot_obj("inv", objects_store.MAX_HOT_PER_OBJECT)
 
     async def go() -> tuple[str, tuple[int, Any]]:
-        pid = await _live(world.a, ANA, _manifest(mid, [_ruled(full, _unique("h8"))]))
-        more = _heat(full, h8=False)
+        pid = await _live(world.a, ANA, _manifest(mid, [_ruled(full, _unique(_TOP))]))
+        more = _heat(full, **{_TOP: False})
         more["fields"].append({"key": "b", "type": "text", "hot": True})
         assert (await _save(world.a, ANA, pid, _manifest(mid, [more])))[0] == 200
         return pid, await _publish(world.a, ANA, pid)
@@ -1859,34 +1868,36 @@ def test_r8_a_rule_that_goes_with_a_new_hot_field_at_the_object_cap_passes(world
     assert status == 200, got
     assert got["sync"]["fields_added"] == [["inv", "b"]]
     hot = _hot_map(world, pid, "inv")
-    assert (hot["h8"], hot["b"], sum(hot.values())) == (False, True, 8)
+    assert (hot[_TOP], hot["b"], sum(hot.values())) == (
+        False, True, objects_store.MAX_HOT_PER_OBJECT)
 
 
-def _line8(amount_hot: bool = True, c1_hot: bool = False) -> dict[str, Any]:
-    """A ``line`` with 8 hot fields: the relation, ``amount`` and ``h3`` to
-    ``h8``. ``c1`` is cold."""
+def _line_at_cap(amount_hot: bool = True, c1_hot: bool = False) -> dict[str, Any]:
+    """A ``line`` at the hot cap of an object: the relation, ``amount`` and
+    ``h3`` to the last. ``c1`` is cold."""
     fields: list[dict[str, Any]] = [
         {"key": "order_ref", "type": "relation", "to": "order", "hot": True},
         {"key": "amount", "type": "number", "hot": amount_hot}]
-    fields += [{"key": f"h{i}", "type": "text", "hot": True} for i in range(3, 9)]
+    fields += [{"key": f"h{i}", "type": "text", "hot": True} for i in range(3, objects_store.MAX_HOT_PER_OBJECT + 1)]
     fields.append({"key": "c1", "type": "text", "hot": c1_hot})
     return {"name": "line", "fields": fields}
 
 
 def test_r8_a_roll_up_that_goes_with_a_swap_of_its_read_field_at_the_cap_passes(world) -> None:
     """``order`` drops its roll-up of ``line.amount``, and ``line`` swaps
-    ``amount`` for ``c1`` at its cap of 8 hot fields."""
+    ``amount`` for ``c1`` at its hot cap."""
     mid = _mid("droproll")
 
     async def go() -> tuple[str, tuple[int, Any]]:
-        pid = await _live(world.a, ANA, _shop(mid, [_order([_ORDER_TOTAL]), _line8()]))
+        pid = await _live(world.a, ANA, _shop(mid, [_order([_ORDER_TOTAL]), _line_at_cap()]))
         return pid, await _republish(
-            world, mid, pid, [_order(), _line8(amount_hot=False, c1_hot=True)])
+            world, mid, pid, [_order(), _line_at_cap(amount_hot=False, c1_hot=True)])
 
     pid, (status, got) = _run(world, go)
     assert status == 200, got
     hot = _hot_map(world, pid, "line")
-    assert (hot["amount"], hot["c1"], sum(hot.values())) == (False, True, 8)
+    assert (hot["amount"], hot["c1"], sum(hot.values())) == (
+        False, True, objects_store.MAX_HOT_PER_OBJECT)
     assert _rule_names(world, pid) == {"line": [], "order": []}
 
 

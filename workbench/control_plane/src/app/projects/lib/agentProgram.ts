@@ -9,6 +9,8 @@
  * ⚠️ It adds no fact. Each number comes from the summary read through the
  * lens model, or from the AMR-9 `batonBoard`. A fact that no read gives today
  * reads "—", never a 0: a 0 would claim that nothing happened.
+ * AMR-16: Flow today, Waits on people, is `wait_share` of the summary read.
+ * Under its floor the read sends no figure, and the fact is absent, not "—".
  *
  * What fills each "—" (one place, so the next slice finds it):
  * - Flow today, merged and released: the release record of SW-72 (task 1918,
@@ -31,10 +33,10 @@
  */
 import { NOT_REPORTED } from "./agentPlace";
 import { type BatonBoard, type StationKey, ageWords } from "./agentBaton";
-import { type MapCut, NO_DATA, OLDEST_WORD } from "./agentMap";
+import { type MapCut, type MapWaitShare, NO_DATA, OLDEST_WORD } from "./agentMap";
 import { type JobState } from "./agentDownstream";
 import { type LensSession } from "./agentLenses";
-import { type ScaleCounts, type ScaleLevel, type TopologyCount } from "./agentTree";
+import { type ScaleCounts, type ScaleLevel, type TopologyCount, NO_MACHINE_WORD, UNNAMED_TIP_WORDS, namedMachines } from "./agentTree";
 import { type Topology } from "./agentMap";
 import { TOPOLOGY_COUNT_WORDS, inferredTitle } from "./agentTeams";
 
@@ -52,8 +54,10 @@ export interface ProgramFact {
   filter: ProgramFilter | null;
   /** `warn`: the fact draws in the warning tone (a quiet orchestrator). */
   tone?: "warn";
-  /** AMR-20: the tip of a fact whose label is cut, with the whole text. */
+  /** AMR-20: the tip of a fact whose label is cut, with the whole text. AMR-20c: of "+N", the hidden names. */
   title?: string;
+  /** AMR-16: the rule of the fact, one line each. The strip draws it in an `InfoTip`, so a tap and a key reach it. */
+  help?: readonly string[];
 }
 
 export interface ProgramGroup {
@@ -122,6 +126,60 @@ export function isLive(s: Pick<LensSession, "ownState" | "lastAt">, nowMs: numbe
 export interface ProgramRead {
   nowMs: number;
   truncated?: boolean;
+  /**
+   * AMR-20c: the sessions that the whole map shows (`WholeTree.sessions`). The
+   * machines of the Health line are then theirs, so its names and "+N" agree
+   * with "N machines" of the scale group. Absent under Active, which has no
+   * scale group.
+   */
+  mapSessions?: readonly LensSession[] | null;
+  /** AMR-16: the wait share of the read. Absent or null: no fact. */
+  waitShare?: MapWaitShare | null;
+  /** AMR-16: a People choice narrows the map. The wait share counts everyone, so it hides then. */
+  peopleFiltered?: boolean;
+  /** AMR-16: the viewer is an admin (`viewer` of the read). Any other viewer counts only the runs they can see. */
+  admin?: boolean;
+}
+
+/* ── AMR-16: the wait share ─────────────────────────────────────────────── */
+
+/** The words of the wait share. "of run time", never "of cycle time" (owner, 2026-12-09). */
+export const WAIT_SHARE_COPY = {
+  label: "Wait share",
+  asks: "Asks only: the time from an agent's question to the person's answer.",
+  window: "Runs that ended today, in UTC.",
+  rule: "Person time / (person time + agent time).",
+  reach: "Only the runs you can see.",
+} as const;
+
+/** "62% of run time today". The share rounds to a whole percent. */
+export function waitShareText(share: number): string {
+  return `${Math.round(share * 100)}% of run time today`;
+}
+
+/** "8 runs, 5 finished tasks". */
+export function waitShareCounts(runs: number, finished: number): string {
+  return `${runs} ${runs === 1 ? "run" : "runs"}, ${finished} finished ${finished === 1 ? "task" : "tasks"}`;
+}
+
+/**
+ * AMR-16 (task 4299). The fact "Wait share 62% of run time today", in the
+ * Flow today group. Null with no wait share in the read, and under a People
+ * choice: the server counts the runs of everyone that the viewer can see, so
+ * the figure would not match the narrowed map. Its help holds the rule and
+ * the counts, and for a viewer who is not an admin, the reach.
+ */
+export function waitShareFact(read: Pick<ProgramRead, "waitShare" | "peopleFiltered" | "admin">): ProgramFact | null {
+  const share = read.waitShare;
+  if (!share || read.peopleFiltered) return null;
+  const help = [
+    WAIT_SHARE_COPY.asks,
+    WAIT_SHARE_COPY.window,
+    WAIT_SHARE_COPY.rule,
+    `${waitShareCounts(share.runs, share.finished_tasks)}.`,
+    ...(read.admin ? [] : [WAIT_SHARE_COPY.reach]),
+  ];
+  return { key: "wait_share", label: WAIT_SHARE_COPY.label, value: waitShareText(share.share), filter: null, help };
 }
 
 const blank = (key: string, label: string): ProgramFact => ({ key, label, value: null, filter: null });
@@ -159,23 +217,52 @@ function nowGroup(sessions: readonly LensSession[], board: BatonBoard, truncated
   };
 }
 
-function healthGroup(sessions: readonly LensSession[], nowMs: number): ProgramGroup {
-  const lanes = new Map<string, number>();
-  for (const s of sessions) {
-    if (!isLive(s, nowMs)) continue;
-    const host = s.host ?? NOT_REPORTED;
-    lanes.set(host, (lanes.get(host) ?? 0) + 1);
+/**
+ * The machine facts of the Health line (AMR-10, AMR-20c). A machine with no
+ * live session has no fact. The line names at most `MACHINES_MAX` machines,
+ * the most live first, and "+N" stands for the others.
+ *
+ * With `mapSessions` (All), the machines are those of the map, from
+ * `namedMachines`: the helper of "N machines". So "+N" covers each machine
+ * that the line does not name, a quiet one too, and its tip lists them. With no
+ * live machine it reads "+N quiet". Live agents with no machine named come
+ * after it, outside the count.
+ *
+ * With none (Active, and the phone), only a machine with a live session counts,
+ * and the live agents with no machine named stand among them, as in AMR-10.
+ */
+function machineFacts(sessions: readonly LensSession[], nowMs: number, mapSessions: readonly LensSession[] | null): ProgramFact[] {
+  const live = (list: readonly LensSession[]): LensSession[] => list.filter((s) => isLive(s, nowMs));
+  const { named, unnamed } = namedMachines(mapSessions ?? live(sessions));
+  interface Row {
+    key: string;
+    name: string;
+    /** The word that breaks a tie of the live counts. AMR-10 sorted the unnamed group as "Not reported". */
+    sort: string;
+    live: number;
   }
-  // Only a machine with a live session. A machine whose sessions are quiet is left out.
-  const machines = [...lanes.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const rows: Row[] = named.map((m) => ({ key: `machine:${m.host}`, name: m.host, sort: m.host, live: live(m.sessions).length }));
+  const rest: Row = { key: "machines:unnamed", name: NO_MACHINE_WORD, sort: NOT_REPORTED, live: live(unnamed).length };
+  if (!mapSessions && rest.live > 0) rows.push(rest);
+  rows.sort((a, b) => b.live - a.live || a.sort.localeCompare(b.sort));
+  const fact = (row: Row): ProgramFact => {
+    const label = stripMachineName(row.name);
+    return { key: row.key, label, value: `${row.live} ${LIVE_WORD}`, filter: null, ...(label !== row.name ? { title: row.name } : {}) };
+  };
+  const shown = rows.filter((row) => row.live > 0).slice(0, MACHINES_MAX);
+  const hidden = rows.slice(shown.length);
+  const facts = shown.map(fact);
+  if (hidden.length > 0) {
+    const label = shown.length > 0 ? `+${hidden.length}` : `+${hidden.length} ${QUIET_WORD}`;
+    facts.push({ key: "machines:more", label, value: "", filter: null, title: hidden.map((row) => row.name).join(", ") });
+  }
+  if (mapSessions && rest.live > 0) facts.push(fact(rest));
+  return facts;
+}
+
+function healthGroup(sessions: readonly LensSession[], nowMs: number, mapSessions: readonly LensSession[] | null): ProgramGroup {
   const facts: ProgramFact[] = [blank("main", FACT_WORDS.main)];
-  for (const [host, live] of machines.slice(0, MACHINES_MAX)) {
-    const label = stripMachineName(host);
-    facts.push({ key: `machine:${host}`, label, value: `${live} ${LIVE_WORD}`, filter: null, ...(label !== host ? { title: host } : {}) });
-  }
-  if (machines.length > MACHINES_MAX) {
-    facts.push({ key: "machines:more", label: `+${machines.length - MACHINES_MAX}`, value: "", filter: null });
-  }
+  facts.push(...machineFacts(sessions, nowMs, mapSessions));
   facts.push(blank("quota", FACT_WORDS.quota), blank("disk", FACT_WORDS.disk));
   facts.push(orchFact(sessions, nowMs));
   return { key: "health", label: PROGRAM_WORDS.health, facts };
@@ -243,9 +330,10 @@ export const PROGRAM_ORDER: readonly ProgramGroupKey[] = ["now", "health", "flow
  * the rail, so "On CI" and the CI station never disagree.
  */
 export function programStrip(sessions: readonly LensSession[], board: BatonBoard, read: ProgramRead): ProgramGroup[] {
+  const waits = waitShareFact(read);
   const groups: Record<ProgramGroupKey, ProgramGroup> = {
     now: nowGroup(sessions, board, read.truncated ?? false),
-    health: healthGroup(sessions, read.nowMs),
+    health: healthGroup(sessions, read.nowMs, read.mapSessions ?? null),
     flow: {
       key: "flow",
       label: PROGRAM_WORDS.flow,
@@ -254,6 +342,8 @@ export function programStrip(sessions: readonly LensSession[], board: BatonBoard
         blank("released", FACT_WORDS.released),
         blank("next", FACT_WORDS.next),
         releaseFact(sessions),
+        // AMR-16: absent with no figure, never a "—" in its place.
+        ...(waits ? [waits] : []),
       ],
     },
     plan: { key: "plan", label: PROGRAM_WORDS.plan, facts: [blank("rung", FACT_WORDS.rung)] },
@@ -346,7 +436,8 @@ export function scaleFacts(
       text: `${n(v, level === "subagents" ? subsCut : sessionsCut)} ${v === 1 ? one : many}`,
       filter: { kind: "level", level },
     };
-    if (level === "machines" && counts.unnamed > 0) fact.title = unnamedTitle(counts.unnamed);
+    // The tip of "N machines" says that some agents name no machine. It keeps the "+" of a cut.
+    if (level === "machines" && counts.unnamed > 0) fact.title = `${fact.text}, ${UNNAMED_TIP_WORDS}`;
     return fact;
   });
   facts.push({ key: "working", text: `${n(counts.working, sessionsCut)} ${WORKING_NOW}`, filter: { kind: "working" } });
@@ -370,11 +461,6 @@ export function topologyFacts(counts: readonly TopologyCount[]): ScaleFact[] {
     if (c.inferred > 0) fact.title = inferredTitle(c.inferred);
     return fact;
   });
-}
-
-/** The title of the machine count: the groups of "Machine not named" are not machines. */
-export function unnamedTitle(groups: number): string {
-  return `Not counted: ${groups} ${groups === 1 ? "group" : "groups"} of "Machine not named"`;
 }
 
 /**

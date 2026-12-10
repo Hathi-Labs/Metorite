@@ -42,7 +42,17 @@ card of questions says why Submit is off) was built 2026-10-17, on a
 branch. §26 (a plan row with no owner is an unassigned task, and one card
 approves many tasks) was built 2026-10-17, on a branch. §20.9 (a reply
 never draws above its prompt, task 4146) was built 2026-11-28, on a
-branch.** §10 says which
+branch. §21.19 (a member of one org cannot control a live run of another
+org, task 4831) merged as da5a6cf012 (PR 3379). §21.19 "The read door"
+(a member of one org cannot replay the stream of a run of another org, task
+4838) merged as f778c59a36 (PR 3388). §21.19 item 8 (the inner checks of
+task 4922, slice 2b-1 of task 4348) merged as 8571304d9d (PR 3497). §21.19
+item 9 (the org keyword and the holder first, task 5003, slice 2b-2a of task
+4348) merged as b8a04e7ce7 (PR 3549). §21.19 item 10 (the run keys under the
+org, task 4923, slice 2b-2b of task 4348) was built 2026-12-08, on a
+branch. §24.13 (the step lines of a long turn, task 5843) was built
+2026-12-09 on branch `chat-narration-5843`, dark behind
+`CHAT_STEP_NARRATION_ORGS`.** §10 says which
 slice each part belongs to. §4.4 lists what the chat reuses, file by file.
 
 The design was verified against the tree on 2026-09-22. Every "already
@@ -2360,6 +2370,11 @@ field changes between the spec and the file.
   tells the model to name the PDF in words and to paste no link, as slice A
   (#1063) does for every file. The result keeps `download_url`.
 - `make_document` says the same in its docstring and its note.
+- **A long table in the chat card (CAPS-4, task 5431, owner option A).** The
+  card draws 50 rows and 15 columns. A note above the table counts the other
+  rows, and it names the full report when the chat can open it. The full view
+  and the report file keep 500 rows. `make_report` saves no Excel file, so
+  the note names none. Fence: `src/components/reportView.test.ts`.
 
 #### 14.10.6 Reach and guidance
 
@@ -3728,7 +3743,8 @@ clock.
    decide.
 3. `save_messages` caps each client stamp at the server's clock. Without
    this cap, the browser's save of a reply kept a fast stamp, and the next
-   prompt sorted above that reply.
+   prompt sorted above that reply. Rows that are ahead in one save keep
+   their order, 1 ms apart (task 4207).
 4. A new prompt, a steer and a minted reply sort after every row of their
    chat (`_newest_stamp`, `_prompt_after`). This covers a slow browser
    clock, and a row that code from before this fix saved with a fast
@@ -3739,7 +3755,9 @@ clock.
 saves the turn later. That stamp has the cap of item 3, and no floor.
 
 **Fences.** `workbench/control_plane/src/lib/chatOrder.test.ts` and
-`tests/unit/test_chat_prompt_saved_at_start.py` (R8).
+`tests/unit/test_chat_prompt_saved_at_start.py` (R8). The fence of the cap
+in item 3 is in `tests/unit/test_rooms.py` (R8):
+`test_the_reply_sorts_after_its_prompt_when_the_browser_clock_is_fast`.
 
 ## 21. Chat is saved on production (S15)
 
@@ -5116,6 +5134,240 @@ the 23 cases failed. The R8 fold case logged the exact error of the incident.
 Fix round 1 added 14 cases. On the code of the first round, 12 of them failed,
 and the other 2 are cases that must stay refused. The file now has 37 cases.
 
+### 21.19 A live run of another org is not yours (task 4831)
+
+**The defect.** `rooms._unsaved_thread` gives a thread with no
+`chat_session` row to the caller. §21.11 refuses a SAVED thread of another
+org. But a run can be live on a thread with no row anywhere, for example an
+automation run.
+
+The run keys of `stream_relay` (`cc:active`, `cc:runowner`, `cc:runactor`,
+the stream) carried no tenant before task 4923. So a member of org B could
+control such a run of org A, if the member knew its thread id. The member could stop it, steer
+it, answer its question, edit over it, or start a run that superseded it.
+The 409 of `_refuse_if_another_run_is_active` and of an edit also named the
+member of org A.
+
+**The rule.** "No row is yours" holds only in two cases. The thread has no
+live run, or the run record of the live run names the caller's org.
+
+1. `run_liveness.run_control_verdict(thread_id, organization_id)` reads the
+   org of a live run from its run record (`cc:instance-runs:{owner}`).
+   `start_detached` writes the `"org"` of that record from the session.
+   Since task 4922, `cc:runowner` lives as long as `cc:active`. Since task
+   5003, the holder decides first: a record that names an org answers
+   before any other read. A record can still be missing, for example after
+   a write that failed. Then the run is the caller's only when the holder
+   is this process and its local run has the caller's org. Since task 4923
+   the live-run index places no run, and with no holder the caller's own
+   `cc:<org>:active` decides (item 10). The answer is `idle`, `own`,
+   `foreign` or `unknown`. It adds no store.
+2. `gateway/rooms.py` `refuse_run_of_another_org` is the ONE guard. It acts
+   only for a room with `unknown_session` and no `resolve_failed`. A saved
+   room keeps the room check of §21.11.
+3. The guard answers 404 "Session not found" for `foreign`. That is the
+   answer of a session of another tenant. It answers 503 for `unknown` (Redis did not
+   answer) on a thread with no row, at every door. This fails closed, and
+   it has a cost. During a Redis outage, a member's first message in a new
+   chat gets 503. `/agent/run` on a new thread gets 503 too. Before this
+   change, the stream door fell back to the direct stream. The member can
+   send again when Redis is back.
+4. Five doors call it after their room check and before they act:
+   - the cancel route (`POST /agent/run/{thread_id}/cancel`),
+   - the stream door (`POST /agent/run/stream`), before the mint and the
+     turn route,
+   - `_guard_run_thread` (`POST /agent/run`, `POST /agent/run/async`),
+   - `POST /agent/respond-input`,
+   - the edit route (`POST /chat/sessions/{id}/supersede`).
+5. `stream_relay.cancel_run(thread_id, organization_id=...)` checks the org
+   again, and does not touch a `foreign` run. The cancel route and
+   `chat_supersede.settle_active_run` give it the session's org.
+   `settle_active_run` asks the verdict first. A `foreign` run refuses the
+   edit at once with a 409 that names nobody, and no cancel or wait runs.
+   `cancel_run` does
+   not refuse `unknown`. The guard refuses `unknown` first for a thread
+   with no row. The database names the members of a saved room. So when
+   Redis is down, a Stop there still cancels the local task. Since task
+   5003, the org is a required keyword with no default, so each call runs
+   the check. `None` runs the check, and a live run then reads `foreign`.
+   Item 7 holds the full rule.
+6. The org always comes from `UserContext.organization_id` (R5).
+7. The Stop mark uses the same org (task 4348 slice 2a,
+   `saas_multitenancy.md` MT-1e). `cancel_run` writes the mark as
+   `cc:<org>:steer-stopped:<thread>`. One argument has two jobs. Each value
+   runs the check of item 5, and `None` runs it too. The mark and the
+   terminal give-back take the org only when it is a string. `None` writes
+   no mark, and `steer` logs `steer.no_org`. A `foreign` run gets no mark, no cancel and no
+   terminal event. Each gateway caller gives the session's org. The callers
+   are the cancel route, the edit (`settle_active_run`) and a bare "stop"
+   (`_apply_turn_decision`, ABORT). Fence:
+   `tests/unit/test_run_control_tenant.py` (`test_cancel_run_union_*`).
+8. The inner checks (task 4922, slice 2b-1 of task 4348,
+   `saas_multitenancy.md` MT-1e). They hold even when the verdict reads
+   `idle`, which is the state after the keys move under the org.
+   - `start_detached` refuses a start with no org as its first statement
+     (`RunOrgMissing`). The routes answer `run_org_missing`, never the
+     direct stream.
+   - `cancel_run` refuses a local task of another org. Each applier of the
+     control bus carries its run's org, and a command of another org does
+     not reach it.
+   - Design G (decided, task 4348, answer 70025e60): a start of another
+     org refuses while the run lives. The commits named "DESIGN G ONLY"
+     hold this code. A revert of them must change this line too.
+   - Fences: `tests/unit/test_run_org_guard.py`,
+     `tests/unit/test_run_org_guard_design_g.py`.
+9. The org keyword and the holder first (task 5003, slice 2b-2a of task
+   4348, `saas_multitenancy.md` MT-1e). No key moves in this slice.
+   - Each run-key function of `stream_relay` and `run_liveness` takes the
+     org as a required keyword, and each production call names it. A call
+     with no org logs `stream_relay.no_org`.
+   - A Redis fault on the holder read of design G refuses the start
+     (`RunHolderFault`). A failed holder write refuses the start too.
+   - Fences: `tests/unit/test_run_org_guard.py`,
+     `tests/unit/test_run_org_guard_design_g.py`,
+     `tests/unit/test_run_control_tenant.py`.
+10. The run keys under the org (task 4923, slice 2b-2b of task 4348,
+    `saas_multitenancy.md` MT-1e). The stream, the flag, the actor, the
+    source, the floor, the control channel and the recovery claim are
+    `cc:<org>:<namespace>:<thread>`. A caller reads the keys of its own org
+    only. The holder `cc:runowner` stays raw, and it is the guard across
+    orgs (design G).
+    - The verdict reads the holder first. With no holder, the caller's own
+      flag decides. A holder of a dead process with no record reads as no
+      holder (the stale-holder rule).
+    - The read check reads the caller's own stream and no mark. A stream of
+      another org, or of the raw shape before the release, reads as `idle`,
+      and the reconnect reads nothing.
+    - `settle_active_run` asks the verdict before it reads the flag.
+    - Fences: `tests/unit/test_run_control_tenant.py`,
+      `tests/unit/test_run_org_guard_design_g.py`,
+      `tests/unit/test_tenant_keys_real_redis.py` (a private real Redis).
+
+**Fence (R7).** The R8 fence is `tests/unit/test_run_control_tenant_r8.py`.
+It runs the real room check as the app role. The hermetic fence is
+`tests/unit/test_run_control_tenant.py`. Before the fix, the R8 case of the
+cancel route failed. Org B stopped the live run of org A.
+
+Before fix round 1, the R8 case of the edit route failed. With no `cc:runactor`, the
+edit stopped the run of org A. With a `cc:runactor`, the 409 named the
+member of org A.
+
+**The read door (task 4838).**
+
+The reconnect route is `GET /agent/run/{thread_id}/reconnect`. It
+replayed the stream of a thread with no row to any caller. So a member of
+org B with the thread id read the transcript of an org A run. That was true
+during the run and for one hour after it. After the run, no run record and no
+live-run entry is left. So `run_control_verdict` answers `idle`.
+
+1. The drain task of `start_detached` marks the stream with its org. It
+   writes the mark while the run streams, and again as it ends. The key is
+   `cc:<org>:runstream:<thread>`, through the tenant-prefix wrapper. The
+   org is the server-side org of the run. The value is the id (ms) of the
+   head entry of the stream. The mark lives 60 seconds longer than the
+   stream, and a parked stream lives 24 hours. The end write comes before
+   `mark_inactive`.
+2. A drain marks only the head that it marked first. It marks only while
+   it still holds the thread (`stream_relay._StreamOrgMark`). A start puts
+   a new token in `_RUN_TOKENS` before it cancels the last run. So a
+   drain that outlives a reset never marks the stream of the next run. This
+   is true also while the start waits for the last run to stop.
+   The cost: a trim of `STREAM_MAXLEN` (50000 events) also moves the head.
+   A run that long keeps its first mark. After it ends, its stream fails
+   closed on a thread with no row.
+3. Since task 4923 (item 10) the check reads the caller's own stream and
+   no mark. The text of this item and of items 6 to 8 is the design of task
+   4838, before the keys moved. `run_liveness.stream_read_check` asked
+   `run_control_verdict` first. A
+   live run decided as it does for a control. With no live run, the mark
+   decided. The caller's org must have marked the stream. The mark must
+   name the head entry that the stream holds now. So a mark never covers a
+   newer run that reset the stream. No stream answers `idle`. The check
+   also gives the head that its verdict covers. For a live run, it runs
+   the verdict again after it reads the head. A run of another org that
+   took the thread in between gives `foreign`. A run that ended in between
+   leaves the mark to decide.
+4. `gateway/rooms.py` `refuse_stream_of_another_org` is the read door's
+   form of the ONE guard. It shares the room test and the answer of
+   `refuse_run_of_another_org`: 404 "Session not found" for `foreign`, 503
+   for `unknown`. The reconnect route calls it after its room check. The
+   call comes before the response starts, so no event leaves.
+5. The replay holds to the verdict of the check (`_StreamBinding` in
+   `routes/agent.py`). For `idle` it reads no stream and sends only the end
+   frame. A run that starts after the check is not covered by it. For
+   `own`, the replay reads the stream head again after each read. When the
+   head is another run's, it stops with the end frame and sends no event
+   of that run. The check can give no head, for a live run with no entry
+   yet. Then the replay takes the first head that it reads. It takes it
+   only when the check gives `own` with that head again.
+6. The replay accepts a moved head only when it moved to an entry that
+   this reader has read. That is a trim behind the reader. The `since` of
+   the request never counts. A reset inside the same millisecond as the
+   last entry read is not seen. Task 4348 slice 2b closes it.
+   The cost: a trim before the first read moves the head past the head
+   that the check saw. On a live run of more than 50000 events, an own
+   reconnect can then get the end frame early. This fails closed.
+7. A stream with no mark of the caller's org fails closed (404), for a
+   member of every org. The cost at the deploy: a stream of a run that
+   ended before the deploy has no mark. A reconnect to such a stream on a
+   thread with no row answers 404. This lasts up to one hour after the
+   deploy, or 24 hours after a park. A thread with a row is not touched.
+   The fold of a chat run writes the row, so most chats keep their replay.
+8. `run_liveness.interrupt_run` marks the stream of a dead run. It uses
+   the org of the run record, while the run is still marked active. A dead
+   run with no record that names an org leaves an unmarked stream. Its
+   reconnect on a thread with no row answers 404.
+
+A thread whose row is in another org gets the room answer of §21.11 before
+the guard runs. That answer is 403 "Not your conversation". The race of item
+5 is real for a thread with no row at the check. An automation run, and a
+run before its first fold, are such threads.
+
+**Fence (R7), the read door.** The R8 cases are in
+`tests/unit/test_run_control_tenant_r8.py`. Org B gets 404 and no event,
+during the run and after it. Org A still replays. A thread with no stream
+answers as before. A stream with no mark fails closed.
+
+The R8 cases of item 5 are there too. A reconnect that passed on `idle`
+reads no later run. An own reconnect stops when a run of another org
+resets the stream, before it and during the live tail.
+
+Before the fix, the R8 cases of org B failed in both windows. The three
+cases of item 5 failed on the code of the first round. With the guard
+made a no-op, six cases fail.
+
+The hermetic cases of `tests/unit/test_run_control_tenant.py` fence the
+verdict: own, foreign, no mark, a mark of an older head, and unknown. They
+also fence the binding of items 5 and 6, the second verdict of item 3, and
+the marks of items 2 and 8.
+
+**The other read doors (task 4838).** These read the stream or the run
+state of a thread, and none leaks another org's run:
+
+- The repeat of a send (`_send_once_answer`) replays only when the
+  send-once key of the caller's org and member names the run that the
+  stream holds.
+- `GET /chat/active-sessions` and its step read the caller's own
+  `cc:<org>:liveruns`.
+- The room stream (`routes/rooms.py`) reads `cc:<org>:room:<thread>` of the
+  session's org.
+- `GET /agent/run/{run_id}/status` reads `audit_event` under RLS.
+
+**Not in this slice.**
+
+- Task 4348 slice 2b moves the relay keys (`cc:stream`, `cc:active`,
+  `cc:runactor` and the rest) under the tenant prefix. Then the org mark of
+  task 4838 can go.
+- `/copilot/chat` (`gateway/main.py`) has no room check, so the guard has
+  no room to read. It starts `run_detached` on a thread id from the
+  request. With no Redis, the start-time guard of `start_detached` fails
+  open, and the start cancels a local task of the same thread.
+- A race in `start_detached`. It calls `mark_active` before
+  `register_live_run` and `record_instance_run`. In that short window a
+  live run has no record and no index entry, so the verdict is `foreign`.
+  A Stop of the member's own run then answers `cancelled: false`, or 404
+  on a thread with no row. This slice does not change the order.
+
 ## 22. Chat attachments, read on the platform (H-229)
 
 **Status: BUILT 2026-10-04.** HANDOFF H-229. D85 (`maf_coding_engine.md`
@@ -5173,7 +5425,9 @@ it in its `tool_scope`.
    sets `jbig2dec_binary=None`, so that path is off.
 2. **The caps.** A file has at most 25 MB, the upload cap. A `.docx` reads
    one part, the main document, and at most 20 MB of it once unpacked. A
-   PDF reads at most 100 pages. One PDF stream unpacks to at most 1 MB, and
+   PDF reads at most 1,000 pages (CAPS-4, task 5431, raised it from 100).
+   The 2,000,000 characters of the text and the deadline still stop a read.
+   One PDF stream unpacks to at most 1 MB, and
    one page enters a form XObject at most 100 times. A text file keeps
    5,000 lines. One call returns 40,000 characters, and a longer file gives
    the offset of the next page.
@@ -5989,9 +6243,17 @@ Every element of an assistant turn is one of four kinds.
    It never draws as a card after the answer.
 3. **THE RESULT OF A WRITE** — done, part done, unknown, refused, cancelled.
    It draws compact, in the flow, after the answer text.
+
+   **Amended 2026-12-07 (§24.12).** It draws at its place in the turn, before
+   the final answer text, and never after it.
 4. **THE ANSWER ITSELF** — a card the model chose to draw: a plan, a board, a
    report, a table. At most ONE for an answer, after the text. A list of fewer
    than six items stays Markdown, with no card.
+
+**Amended 2026-12-09 (§24.13, task 5843).** With `CHAT_STEP_NARRATION_ORGS`
+on, a turn has a fifth kind, the STEP LINE: a short line of text between two
+steps. It shows in the flow while the run works, and it folds into the trail
+after the answer. With the flag off, the four kinds above hold as written.
 
 ### 24.3 What is built
 
@@ -6636,6 +6898,116 @@ chat draws and behaves as before this section.
 | **WD-1** (rung 1, STANDARD UI, dark) | 4089 | The dock for today's approvals and question cards as tabs of one card, the fold, the height caps, the thread line, K1 to K3, K6, K7 and the a11y line. Under the flag, `AskPin` never draws for an item of the dock. Every surface that draws `AgentChat` gets it. The flag and the shell key. | `src/lib/waitingDock.test.ts` (the dock draws only while an item waits, the fold, the cap math, K1, K2 and K6) and `src/components/waitingDock.test.ts` (the markup). Under the flag, `chatCardScroll.test.ts` C1 and C3, `pinnedDraft.test.ts` ("no card pins above the composer") and `askPin.test.ts` change: the dock is the one card path in the form, its body is the one new scroll box, and `AskPin` draws no dock item (it still draws a generative-UI ask until WD-2). Each keeps its old assertions for the flag-off path. `tests/unit/test_auth_me_shell.py` and `tests/unit/test_flag_reload.py` hold the key and the reload. |
 | **WD-2** (rung 2, STANDARD UI, dark) | 4090 | Each generative-UI ask draws as a tab and not in the bubble. A non-blocking ask waits until the member answers or declines it. K4 and K5. | `src/lib/waitingDock.test.ts` and `src/lib/askPin.test.ts`: each ask kind becomes a tab, a non-blocking ask survives a new message, and the K4 and K5 attributes. |
 | **WD-3** (rung 3, HIGH, dark) | 4091 | The fast path of C6 stays first. Else, while an item waits, one cheap call on the decide tier reads the text against the waiting items and returns `answers`, `change` or `open` for each, with a confidence. The card shows "Answered from your message" with Undo for 10 s. Low confidence asks one chip. The code drops an `answers` or approve result for an approval. In a room, only the member that a card waits on can answer or change it with text (the room rule of `orchestrator/pending_ask.py`). The model reads titles, kinds, options and field names, not outside body text. | `src/lib/typedAnswer.test.ts` (the fast path), `tests/unit/test_waiting_dock_typed_read.py` (a mutation of the approval guard turns it red, the room rule, each result kind and Undo), and a fixed eval of at least 30 typed replies with an eval spend under USD 0.50. The build names any file that differs. |
+
+### 24.12 The order of a turn (owner, 2026-12-07, task 5553)
+
+The owner saw three lines under a finished answer. They were one notice and the
+"Approved" lines of approvals that came before the answer. The owner set the
+order:
+
+1. A receipt draws where its card was answered, between the text segments of
+   that turn. An answered approval line and a write card are receipts.
+2. The final answer is the last text of a finished turn. When no text came
+   after the answer to a card, the receipt draws above the last segment.
+3. Only a card that waits on the member sits at the bottom (§24.10 C2).
+4. A notice that only informs shows by the message box and goes by itself.
+   "You already answered this" is such a notice. It is not a message.
+
+A receipt whose message is gone goes back to the reply of its time, never to
+the foot of the chat. Two cards with the same words, answered at one place,
+draw as one line that says "(2 times)". `studio_plan` can make such a pair,
+because the model plans again after the code files change.
+
+The write cards of one turn stay in one group, at the place of the latest
+write. A generative-UI card that is the answer keeps its place (§24.2 rule 4).
+
+Code: `lib/receiptPlace.ts`, `genUiFlow` in `lib/chatPlacement.ts` and
+`MessageBubble.tsx`. Fences: `lib/receiptPlace.test.ts` and
+`e2e/chat-receipt-order.spec.ts`.
+
+### 24.13 The step lines of a long turn (owner, 2026-12-09, task 5843)
+
+**Status.** Built 2026-12-09 on branch `chat-narration-5843`. It is dark
+behind `CHAT_STEP_NARRATION_ORGS` (`docs/flag_reload.md`). With the flag off,
+the prompt, the stream and the screen are the same as before.
+
+**The owner's ask.** In a big request of many steps, the chat showed only a
+working trail until the answer. The owner asked for short lines between the
+steps: what a step found, and what comes next. The member then takes part in
+the work, and the screen is not blank. The owner gave the UX decisions to the
+orchestrator.
+
+**The interaction.** A member sends a request that needs three or more steps.
+While the run works, a short muted line comes under the step trail after each
+step. The line says what the step found and what comes next. When the run
+ends, the lines leave the flow and go into the closed step trail, beside their
+steps. The member opens the trail to read them again.
+
+**The rules.**
+
+1. **A step line stays visible while the run works.** A step line is a fifth
+   kind of element (§24.2), in a flagged turn only. Each line is one muted
+   line in the flow, under the trail and above the answer. The step rows stay
+   in the trail.
+2. **The answer is the one answer block.** No step line joins the answer
+   text, live or after a reload.
+3. **After the run, the lines fold into the trail.** Each line sits between
+   the step before it and the step after it. The trail stays closed until the
+   member opens it.
+4. **The rule of a step line** (fix round 2, 2026-12-10). The model MARKS
+   each step line: a line of its text that starts with `[step]`. Model text
+   with no mark is ALWAYS answer text. The chat never guesses a step line
+   from the shape of a text or from the step after it. Two reviews found
+   answers that such a guess hid in the trail: a list, bullets and a long
+   answer. So the worst case is a missing step line, never a hidden answer.
+   - Only a turn with the label reads the marks. Any other turn draws as
+     before, byte for byte.
+   - A mark is `[step]` at the very start of a line, then a space, outside a
+     fenced code block (fix round 3). A quoted line, a list item, a line in
+     a code block and a link such as `[Step](…)` stay answer text.
+   - Each marked line leaves the body, and the rest of its segment stays.
+   - While the run works, the start of a mark ("[", "[st") does not show.
+   - The flat text of the turn follows the same rule (`stepAnswer`). The body
+     falls back to it, and Copy takes it, so no raw mark draws or leaves the
+     bubble. While the run works, a text of marked lines only draws no answer
+     text yet.
+   - When a finished turn holds only marked lines, the last one is the
+     answer.
+5. **A one-step turn has no step line.** The prompt asks for no step line in
+   a one-step question, and an unmarked preamble stays in the answer.
+6. **The same on a reload.** The run sends the CUSTOM label event
+   `step_narration`. Both savers keep it on the row with every segment, so a
+   reload splits the turn by the same rule. It is a label, so a row of labels
+   alone is no answer. The flat `content` of a row with the label holds the
+   answer with no marked line (`strip_step_lines` and `stripStepLines`). So
+   Copy, the chat list and the memory text show no mark.
+7. **The label moves no run.** The chat keeps the label on the message. It
+   sends no run event for it, so the phase words of the run row stay.
+8. **A step line has its own glyph.** It draws with `CornerDownRight`, in
+   the flow and in the trail. A read step keeps the book.
+
+**The prompt.** `agent_writing_voice.md` §12 holds the rule and its text. Only
+a web chat run of the orchestrator reads it. A delegated run, a batch run and
+every other agent do not.
+
+**Why a mark and not a tool.** The orchestrator decided on 2026-12-10 that
+only a line that the model marks can be a step line. A tool `note_progress`
+was the first choice. A new core tool of the orchestrator adds one tool to
+each request. At the cap of 110 tools, that drops a pack. That trade
+needs a decision of its own, as `pin_chat` needed one (chat_organization.md
+§18).
+
+So this slice uses the text mark, and the tool stays open.
+
+**Out of this slice.** WhatsApp gets no step line, because a batch run does
+not read the rule.
+
+**Code.** `acb_skills/step_narration.py` (the flag and the event), the
+executor (`_step_narration_slot`, `_step_narration_block`), the two
+`LABEL_EVENTS` sets, `lib/stepNarration.ts` (the split), `MessageBubble.tsx`
+and `MarkdownMessage.tsx` (the draw). `segmentsForCache` keeps the segments of
+a marked turn in the local cache, so a cached copy splits the same way. Fences: `tests/unit/test_step_narration.py`,
+`lib/stepNarration.test.ts` and `e2e/chat-step-narration.spec.ts`.
 
 ## 25. The fixed prefix of each request (2026-10-09)
 

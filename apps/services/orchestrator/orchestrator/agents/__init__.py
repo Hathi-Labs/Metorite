@@ -28,6 +28,10 @@ show_guide = _mod.show_guide
 # WS-67 OA-7c: the persona text of each pack owner's delegation, so that a
 # pack swaps the exact text out (``acb_skills.tool_packs.persona_for``).
 PACK_DELEGATION_BULLETS = _mod.PACK_DELEGATION_BULLETS
+# RSA-2: the persona and docstring text that names a retired owner
+# (``_tool_injection._turn_persona`` and ``_retired_tool_swaps``).
+RETIRED_PERSONA_SWAPS = _mod.RETIRED_PERSONA_SWAPS
+RETIRED_DELEGATE_SWAPS = _mod.RETIRED_DELEGATE_SWAPS
 # WS-FIND FIND-6: the standing rule of the persona (find_engine.md §5.4), for
 # its fences (tests/unit/test_find_tools.py, evals/trajectories).
 FIND_STANDING_RULE = _mod.FIND_STANDING_RULE

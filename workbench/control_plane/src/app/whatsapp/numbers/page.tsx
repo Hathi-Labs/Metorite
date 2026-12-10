@@ -108,7 +108,7 @@ export default function NumbersPage() {
           </p>
           <Link
             href="/whatsapp/connect"
-            className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-[12.5px] font-semibold text-primary-foreground hover:opacity-90"
+            className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-[12.5px] font-semibold text-primary-foreground hover:bg-primary-hover"
           >
             <Icon name="Plus" className="h-3.5 w-3.5" /> Connect a number
           </Link>

@@ -203,10 +203,15 @@ _ACTIVITY_SQL = (
     "count(*) FILTER (WHERE ext_source IS DISTINCT FROM 'zoho') AS native "
     "FROM crm_activities WHERE organization_id = CAST(:org AS uuid) GROUP BY type"
 )
+#: MIR-1b (``crm_connectors.md`` §4.8): the module count and the field count
+#: count Zoho and native only. A row of the Salesforce mirror
+#: (``crm_sync.salesforce_mirror.EXT_SOURCE``) is neither, and a cutover does
+#: not move it. Fence: ``tests/unit/test_salesforce_mirror_r8.py``.
 _MODULE_SQL = (
     "SELECT module, count(*) FILTER (WHERE ext_source = 'zoho') AS from_zoho, "
     "count(*) FILTER (WHERE ext_source IS DISTINCT FROM 'zoho') AS native "
     "FROM crm_module_records WHERE organization_id = CAST(:org AS uuid) "
+    "AND ext_source IS DISTINCT FROM 'salesforce' "
     "GROUP BY module"
 )
 _OWNER_SQL = (
@@ -248,7 +253,8 @@ _LINKS_SQL = (
 _FIELDS_SQL = (
     "SELECT count(*) FILTER (WHERE source = 'zoho') AS from_zoho, "
     "count(*) FILTER (WHERE source IS DISTINCT FROM 'zoho') AS native "
-    "FROM crm_field_defs WHERE organization_id = CAST(:org AS uuid)"
+    "FROM crm_field_defs WHERE organization_id = CAST(:org AS uuid) "
+    "AND source IS DISTINCT FROM 'salesforce'"
 )
 _VIEWS_SQL = (
     "SELECT count(*) AS n FROM crm_views WHERE organization_id = CAST(:org AS uuid)"
@@ -258,19 +264,19 @@ _COLUMNS = "id, kind, status, started_at, finished_at, heartbeat_at, counts, est
 _NEWEST_OK_SQL = (
     f"SELECT {_COLUMNS} FROM crm_sync_runs "
     "WHERE organization_id = CAST(:org AS uuid) AND status = 'ok' "
-    "ORDER BY started_at DESC LIMIT 1"
+    "ORDER BY started_at DESC NULLS LAST LIMIT 1"
 )
 #: The newest good run that holds an estimate for one key.
 _NEWEST_ESTIMATE_SQL = (
     f"SELECT {_COLUMNS} FROM crm_sync_runs "
     "WHERE organization_id = CAST(:org AS uuid) AND status = 'ok' "
     "AND estimate ->> CAST(:key AS text) IS NOT NULL "
-    "ORDER BY started_at DESC LIMIT 1"
+    "ORDER BY started_at DESC NULLS LAST LIMIT 1"
 )
 _PROFILE_SQL = (
     "SELECT profile -> 'modules' AS modules FROM crm_source_profiles "
     "WHERE organization_id = CAST(:org AS uuid) "
-    "ORDER BY fetched_at DESC, version DESC LIMIT 1"
+    "ORDER BY fetched_at DESC NULLS LAST, version DESC LIMIT 1"
 )
 
 # ── THE FOLD (CRM-Z10b, D137) ───────────────────────────────────────────────
@@ -955,10 +961,11 @@ def _check_leave_out(
         )
 
 
-#: The generic modules that hold records here.
+#: The generic Zoho modules that hold records here. MIR-1b: a module of the
+#: Salesforce mirror is not a key of the cutover.
 _RECORD_MODULES_SQL = (
     "SELECT DISTINCT module FROM crm_module_records "
-    "WHERE organization_id = CAST(:org AS uuid)"
+    "WHERE organization_id = CAST(:org AS uuid) AND ext_source = 'zoho'"
 )
 
 
@@ -1185,7 +1192,7 @@ _FINAL_RUN_SQL = (
     f"SELECT {_COLUMNS}, (status = 'ok' AND finished_at IS NOT NULL AND "
     "finished_at >= now() - make_interval(mins => :m)) AS fresh "
     "FROM crm_sync_runs WHERE organization_id = CAST(:o AS uuid) "
-    "ORDER BY started_at DESC LIMIT 1"
+    "ORDER BY started_at DESC NULLS LAST LIMIT 1"
 )
 _DEAL_CONTACTS_COUNT_SQL = (
     "SELECT count(*) FROM crm_deal_contacts WHERE organization_id = CAST(:o AS uuid)"
@@ -1278,7 +1285,10 @@ async def own_cutover_fields(db: Any, org: str) -> int:
     result = await db.execute(text(
         "UPDATE crm_field_defs SET source = 'metorite', updated_at = now() "
         "WHERE organization_id = CAST(:o AS uuid) "
-        "AND source IS DISTINCT FROM 'metorite'"), {"o": org})
+        "AND source IS DISTINCT FROM 'metorite' "
+        # MIR-1b: a field of the Salesforce mirror is not the CRM's. It keeps
+        # its source, as the field count of the preview (_FIELDS_SQL) does.
+        "AND source IS DISTINCT FROM 'salesforce'"), {"o": org})
     return int(getattr(result, "rowcount", 0) or 0)
 
 

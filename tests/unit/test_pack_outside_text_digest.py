@@ -90,6 +90,24 @@ OWNER_FILES: dict[str, str] = {
 #: member's own mailbox and the server's words, so each stays ``False``.
 #: Task 4406 (2026-11-30) shortened the descriptions of the two tools. No line
 #: of code changed, so each answers as before and stays ``False``.
+#: AROH-3d (task 4272, 2026-12-01) put the product name of the brand in the
+#: fixed words of ``send_email``, ``update_account`` and ``sync_account``, and
+#: of ``draft_choice.report``. No value of a stranger reaches the answer in a
+#: new way, so each stays as it was classified.
+#: Task 5383 (HIST-3b, 2026-12-06) added the extend, Stop and estimate of the
+#: mail history to ``update_account``, and one sentence to the answer of the
+#: older-mail load of ``sync_account``. The answers hold fixed words, a count,
+#: a date and the mailbox label of the member, and the 409 and 422 words of the
+#: gateway route (first-party text). So each stays ``False``.
+#: Task 5225 (2026-12-05) added ``import_months`` to ``update_account``. The
+#: new answers hold fixed words, the count of months and the mailbox name of
+#: the member, as the other answers do. So it stays ``False``.
+#: CAPS-3 (task 5430, 2026-12-06) raised ``_LOAD_PAGES_MAX`` from 3 to 50, so
+#: ``sync_account`` may load up to 50 pages of 100 mails. Its answer still holds
+#: fixed words, counts and the member's own mailbox name. So it stays ``False``.
+#: Task 5536 (2026-12-07) changed the fixed words of ``_FORMATTED_NOTICE`` and
+#: the card form of ``send_email`` (a ``held`` flag). The answer still holds
+#: no outside text beyond what ``reply_to_email_id`` names, so the entry stays.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
@@ -117,11 +135,11 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "save_knowledge"):
             "be9778e336cecef196d3c4648b09c2f42c0177a9a06bdeb253c5d1821bff1c02",
         (EA, "send_email"):
-            "6d3b067ec477141c904ca801d561e4c0592b46cefd0b58b4fba66cbc38454fac",
+            "31cec7b37cf5c1de720e6dbd554e7dbbb434cd0b5f9aeeefe89687c4fa50e0f8",
         (EA, "sync_account"):
-            "8599cd17b380bb29feffd6671726463f429b88eba4d7546edc34e99f17410146",
+            "81913db52045ada3e9666f30a8042ee7553968b14c4454eb79d900e5feb774da",
         (EA, "update_account"):
-            "79e4541e8ab8f62ca650f7a98a505725ca0737bdebba597c9b2f1fcf354f4d3b",
+            "28374f956958a089adf48f6b9eb038fa4b9e09229fcabde4005974f38ba09255",
         (EA, "update_assistant_settings"):
             "86bf0ebd63fd6199cec423d0bc162ee3f31ac09d92caac8105fdbb296168b4b1",
     },
@@ -151,11 +169,11 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "save_knowledge"):
             "ca686a6d9a4f8cd6fc488c21b6280368f0503676b75fc2316eaa82d3ebafb9ec",
         (EA, "send_email"):
-            "034bbfb4d0dfcc468900d19ba44a4eb8234eaef8fa945bf4f9952d5ca48df5c4",
+            "1072b73904209037d8d93239819bd94bbd1e1f8a128ab9b490f54086be6f8087",
         (EA, "sync_account"):
-            "69372243b38736af04983cee846806bc3ed299ac94c2e9e280cb5f4a83af2729",
+            "73f122ae5c7c0e59ce9bffbcd9209dd06d9e6675ff59313993105646d1768cce",
         (EA, "update_account"):
-            "0551dffd929e3e037bf0d16fd16b703ea94d2890faa9ce92b4aab7e500768eaa",
+            "f0fa318608fd101372bbf0b6d1b9f8ec74a9b60a55a1c1a9b39f258d6e8e90a1",
         (EA, "update_assistant_settings"):
             "405bd6ab63a496d2c1d0ca912a15a2580f237130df64fe5ba08e011b077d4534",
     },
@@ -182,7 +200,7 @@ CROSS_DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         ("packages/acb_skills/acb_skills/draft_choice.py", "describe"):
             "2d346145908be74d8e76e594d7421e32426cfef562450c6551c4cc5fabb403df",
         ("packages/acb_skills/acb_skills/draft_choice.py", "report"):
-            "931a3bc1bae5ab39b921e660aedf5957af3097b84e0c2e7323be47e0dac08e44",
+            "41043703e935db659ba4ea1e5ccac5bdb3a9f804a5fad91927d849a004d50678",
     },
     (3, 13): {
         ("packages/acb_skills/acb_skills/card_revise.py", "target_state"):
@@ -190,7 +208,7 @@ CROSS_DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         ("packages/acb_skills/acb_skills/draft_choice.py", "describe"):
             "fd415235f9cd52605ca34891b3a05c25ae1826549c8819a97964a6e1e8fbe651",
         ("packages/acb_skills/acb_skills/draft_choice.py", "report"):
-            "98f4092643352fb7d16f6d2722ce9d5b845c7d69f009c8ceebf2df3403a308d1",
+            "70dbde7c0a3d097545fd0a7cc42e8171183d485d0d511b02fc96c6ab12fc8de4",
     },
 }
 

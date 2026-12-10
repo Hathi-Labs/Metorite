@@ -119,6 +119,9 @@ BEGIN
   DELETE FROM public.agent_token;
   -- A sandbox run capability holds a token hash (SBX-2). The CHECK and the key refuse a blank, so delete the rows.
   DELETE FROM public.sandbox_capabilities;
+  -- A local connector pairing holds two code hashes, and a link credential row a credential hash (LNK-2, 582).
+  DELETE FROM public.connector_pairing;
+  DELETE FROM public.connector_link_credential;
   DELETE FROM public.provider_keys;
   -- A push subscription is a device credential. Staging must not push to a real phone (WS-66 RE-9b).
   DELETE FROM public.push_subscriptions;
@@ -130,6 +133,13 @@ BEGIN
   -- The legacy plaintext MCP auth (gateway/connections/mcp.py clears it only
   -- when a server moves to the encrypted registry, one org at a time).
   UPDATE public.mcp_servers             SET headers = '{}'::jsonb, env_vars = '{}'::jsonb;
+  -- An MCP server URL can hold a key, such as a Zoho key in the path
+  -- (INT-SEC-1, integrations_console.md §3.4). No URL of an MCP server
+  -- leaves: not the meta URL, not the OAuth resource, not the old row's URL.
+  -- '' and not NULL: the check of mcp_servers needs a URL on an http-sse row.
+  UPDATE public.integration_connections SET provider_meta = provider_meta - 'url' - 'resource'
+   WHERE left(provider, 4) = 'mcp:';
+  UPDATE public.mcp_servers             SET url = '' WHERE url IS NOT NULL;
   -- Names of env vars, not values. Blanked so that step 6 never stops the export on them.
   UPDATE public.custom_api_definitions  SET env_vars = '{}'::jsonb;
   -- The member's own words to the assistant (WS-63 PZ-9, personalization.md

@@ -61,7 +61,35 @@ the two pools and the health line once:
 |---|---|
 | `metorite-tests.slice` | CPUWeight 1000, MemoryLow 8G. `heavy.sh` runs each heavy job here. |
 | `metorite-lanes.slice` | CPUWeight 100, MemoryHigh 9G. A lane start (box.sh, and the keeper with `KEEPER_LANE_SLICE=metorite-lanes.slice` in its env file) runs in a scope here. |
-| `metorite-box-health.timer` | Each minute, one line in `~/lanes/box-health.tsv`. |
+| `metorite-box-health.timer` | Each minute, one line in `~/lanes/box-health.tsv`, and the machine record (IDLE-6b). |
+
+**The machine record (IDLE-6b, task 4496).** `box_health.sh` also sends the
+idle counts of `scripts/idle_work.py` with the MCP tool `report_box_health`.
+It needs a box token with the scope `box:runner` alone, in
+`~/.config/metorite/box-runner.env`. The file holds the one line
+`METORITE_BOX_TOKEN=<token>`, with mode 0600, and the helper
+`~/.local/bin/metorite-box-headers` of `box_connect.sh` reads it. With no file,
+the script writes one journal line and sends nothing. The owner mints the
+token (SW-77a) and writes the file.
+
+**One sender for each box (MCAP-5b, task 5123).** The route of
+`report_box_health` sets every column from the newest report. A second sender
+on the same box nulls the fields of the first each minute. So one script sends.
+`scripts/machine_health_report.py` sends the capacity, the limits, `quota_state`
+and the idle counts, with the token in `~/.config/metorite/machine-health.env`.
+
+It reads `~/lanes/idle-work.tsv` as `box_health.sh` does, and sends no
+`idle_counts` when the file is absent or older than 2.5 hours.
+
+When `machine-health.env` exists, `box_health.sh` still writes its TSV line.
+It sends nothing while the sent-stamp is fresh, and it logs one line.
+The stamp is `~/.local/state/metorite/machine-health.sent`, and fresh means under 5 minutes old.
+The skip needs that fresh stamp, so install and enable the reporter timer first.
+A box with a stopped reporter falls back to `box_health.sh`.
+With no `machine-health.env`, `box_health.sh` sends as before.
+
+Do not mint a second token for one box, because the Agents map then shows two
+machines. The fence is `test_one_box_sends_one_report_when_machine_health_env_exists`.
 
 - **The weights compare only inside `user@1001.service`.** Lanes that run in
   a login session's scope (a claude daemon that a shell started) are not in

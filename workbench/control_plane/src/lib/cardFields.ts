@@ -118,6 +118,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "due_at": { label: "Due", kind: "date" },
   "duplicate of": { label: "Duplicate of", kind: "task" },
   "email": { label: "Email", kind: "person" },
+  // SW-121c: the end of a stand-in record, a day and its zone, or "No end date".
+  "ends": { label: "Ends" },
   "ends_on": { label: "Ends", kind: "date" },
   "energy": { label: "Energy", kind: "words" },
   "estimate_mins": { label: "Estimate", kind: "minutes" },
@@ -140,11 +142,16 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "folder": { label: "Folder" },
   "from": { label: "From", kind: "task" },
   "gives access to": { label: "Gives access to" },
+  // SW-121c: the member whose agent questions a stand-in answers.
+  "giver": { label: "Questions for" },
   "goal": { label: "Goal" },
   "group by": { label: "Group by", kind: "words" },
   // WS-39 LP-1a: the health of a project update, in words ("At risk").
   "health": { label: "Health", kind: "words" },
   "icon": { label: "Icon" },
+  // WS-SF SF-5b: what Approve and Reject do on the card of a triage verdict.
+  "if you approve": { label: "If you approve" },
+  "if you reject": { label: "If you reject" },
   "icon_slot": { label: "Icon colour" },
   "impact": { label: "Impact" },
   "important": { label: "Important", kind: "flag" },
@@ -219,12 +226,16 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "repeats": { label: "Repeats" },
   // WS-AP AP-9d: the words of a reply to a person ask (`answer_decision`).
   "reply": { label: "Your reply" },
+  // WS-SF SF-5b: the short reason of a triage verdict.
+  "reason": { label: "Reason" },
   "recipient": { label: "Recipient" },
   "removed check N": { label: "Removed check", plural: "Removed checks" },
   "report": { label: "Report" },
   // WS-SF SF-7a: the GitHub repository of a project, as owner/name.
   "repository": { label: "Repository" },
   "required": { label: "Required", kind: "flag" },
+  // SW-18c: the named reviewer of agent work on the card of `approve_agent_work`.
+  "reviewer": { label: "Reviewer", kind: "person" },
   // SP-8a: the review depth of an epic, which the lead sets.
   "risk tier": { label: "Risk tier", kind: "words" },
   "rule": { label: "Rule" },
@@ -244,6 +255,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "stage": { label: "Stage" },
   // WS-CRM CRM-M3a: each stage of a new pipeline, in order.
   "stage N": { label: "Stage", plural: "Stages" },
+  // SW-121c: the admin who answers agent questions for the member.
+  "stand_in": { label: "Answered by" },
   "start": { label: "Start", kind: "date" },
   "start_date": { label: "Start", kind: "date" },
   // WS-CRM CRM-M3a: where a new pipeline starts, "new" or "a copy of X".
@@ -282,6 +295,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "unfinished": { label: "Unfinished tasks" },
   "until": { label: "Until", kind: "date" },
   "updated_at": { label: "Updated", kind: "date" },
+  // WS-SF SF-5b: the word of a triage verdict.
+  "verdict": { label: "Verdict", kind: "words" },
   "view": { label: "View" },
   "view_type": { label: "View type", kind: "words" },
   "visible to": { label: "Visible to" },

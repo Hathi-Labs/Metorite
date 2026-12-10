@@ -147,7 +147,7 @@ def _live(r: _FakeRedis, tid: str, actor: str, *, owner: str | None = None,
         {"actor": actor, "startedAt": "2026-10-10T00:00:00+00:00", "token": tid},
     )
     if active:
-        r.store[f"cc:active:{tid}"] = "1"
+        r.store[f"cc:{_ORG}:active:{tid}"] = "1"  # MT-1e slice 2b-2b
     if owner:
         r.store[run_liveness.run_owner_key(tid)] = owner
         if heartbeat:
@@ -175,7 +175,7 @@ def test_the_fifth_run_is_allowed_and_the_sixth_is_refused(fake_redis):
     asyncio.run(stream_relay.register_live_run(
         "t-5th", organization_id=_ORG, actor=_ALICE, token="tok",
     ))
-    fake_redis.store["cc:active:t-5th"] = "1"
+    fake_redis.store[f"cc:{_ORG}:active:t-5th"] = "1"
     assert "t-5th" not in fake_redis.store.get(_slots(), {})
 
     sixth = asyncio.run(_admit(thread="t-6th"))
@@ -376,10 +376,12 @@ def route_world(monkeypatch, fake_redis):
     async def _noop(*_a, **_k):
         return None
 
-    async def _route(thread_id, actor, text_):
+    async def _route(thread_id, actor, text_, *, organization_id):
         return TurnDecision(getattr(Route, w.route), "test")
 
-    async def _apply(decision, req, agent_name, actor, room):
+    async def _apply(decision, req, agent_name, actor, room, *, organization_id):
+        # Task 4348: the route passes the session's org to the steer store.
+        assert organization_id == _ORG
         if decision.route is Route.ENGAGE:
             return None
         w.calls.append("steer")
@@ -511,7 +513,7 @@ def test_a_refusal_after_the_cap_frees_the_reservation(route_world, fake_redis, 
     from fastapi import HTTPException
     from gateway.routes import agent
 
-    async def _busy(thread_id, actor):
+    async def _busy(thread_id, actor, *, organization_id):
         raise HTTPException(status_code=409, detail={"error": "run_in_progress"})
 
     monkeypatch.setattr(agent, "_refuse_if_another_run_is_active", _busy)

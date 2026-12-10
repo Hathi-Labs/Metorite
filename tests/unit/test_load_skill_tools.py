@@ -80,6 +80,15 @@ WORDS = "Tell Anil that we pay on Friday"
 _READ_ONLY = {"read_only": True, "destructive": False, "idempotent": True, "open_world": False}
 
 
+@pytest.fixture(autouse=True)
+def _fresh_pack_costs():
+    """Drop the pack costs that a test measured (STL-2b, task 4906). The fake
+    packs of :func:`_x_packs` reuse slugs with other tools from test to test,
+    so a kept row would give the next test a wrong cost."""
+    yield
+    tp.PACK_TOKENS.clear()
+
+
 @pytest.fixture
 def store(monkeypatch) -> Any:
     """A fresh in-memory tenant Redis for the marks and the sticky packs."""
@@ -472,6 +481,29 @@ async def test_an_add_tools_error_loads_nothing(error: type, store, monkeypatch)
     assert loader.record.holds() == () and len(live) == 40 and sticky.sticky == ()
 
 
+async def test_an_empty_build_with_a_note_answers_the_note(store) -> None:
+    """Task 5540. A build that is empty for a reason that the member can act
+    on (``PackBuild.empty_note``) answers that note, and not the plain "not
+    available". Mutation: drop the note branch of ``_admit_pack`` -> red."""
+    async def build(slug: str, _ctx: Any, _holds: Any) -> Any:
+        return ti.PackBuild(slug=slug, owner=EA, held=False, tools=(),
+                            empty_note=tp.STUDIO_CODE_OFF_NOTE)
+
+    loader = _loader(_record(), build=build)
+    with _in_run(loader):
+        answer, _ = await _call(loader, "email", _dummies(10))
+    assert answer == f"Not loaded. {tp.STUDIO_CODE_OFF_NOTE}"
+    assert tp.STUDIO_CODE_OFF_WORDS in answer
+
+    async def plain(slug: str, _ctx: Any, _holds: Any) -> Any:
+        return ti.PackBuild(slug=slug, owner=EA, held=False, tools=())
+
+    loader = _loader(_record(), build=plain)
+    with _in_run(loader):
+        answer, _ = await _call(loader, "email", _dummies(10))
+    assert answer == tp.LOAD_UNAVAILABLE.format(label="Email"), "non-vacuity: no note"
+
+
 async def test_a_load_with_no_live_list_builds_nothing(store, monkeypatch) -> None:
     """A call outside the function loop has no live list. Mutation: build
     before the check → a build with no list to put it in → red."""
@@ -644,6 +676,38 @@ async def test_without_the_offer_the_apply_is_layer_a_only(store, orchestrator) 
     original = orchestrator[0]
     assert await _apply(orchestrator, WORDS, offer_loader=False) is None
     assert orchestrator[0] is original and _provider(original) is None
+
+
+@pytest.mark.parametrize("offer_loader", [True, False])
+async def test_layer_a_puts_the_note_of_an_empty_build_in_the_persona(
+    offer_loader: bool, store, orchestrator, monkeypatch,
+) -> None:
+    """Task 5540. A chosen pack whose build is empty with a note (the code
+    right dropped its tools) puts the note in the persona of a run that the
+    apply changes. An apply that returns None changes nothing, also not the
+    persona. Mutation: delete the ``_keep_empty_note`` call, or the
+    ``_with_empty_notes`` step -> the first case is red. Mutation: write the
+    note before an exit with None -> the second case is red."""
+    real = ti._pack_tools
+
+    async def build(slug: str, ctx: Any, **kw: Any) -> Any:
+        if slug == "email":
+            return ti.PackBuild(slug=slug, owner=EA, held=False, tools=(),
+                                empty_note=tp.STUDIO_CODE_OFF_NOTE)
+        return await real(slug, ctx, **kw)
+
+    monkeypatch.setattr(ti, "_pack_tools", build)
+    original = orchestrator[0]
+    persona = original.default_options["instructions"]
+    applied = await _apply(orchestrator, "check my inbox", offer_loader=offer_loader)
+    if offer_loader:
+        assert applied is not None and applied.builds == ()
+        text = orchestrator[0].default_options["instructions"]
+        assert text.count(tp.STUDIO_CODE_OFF_WORDS) == 1, text[-600:]
+    else:
+        assert applied is None
+        assert orchestrator[0] is original
+        assert original.default_options["instructions"] == persona
 
 
 async def test_a_run_that_holds_each_allowed_pack_gets_no_loader(store, orchestrator) -> None:
@@ -1001,3 +1065,356 @@ def test_flag_on_a_turn_with_no_pack_holds_the_load_tool_last(store, monkeypatch
     assert spec["parameters"]["required"] == ["pack"]
     system = model.bodies[0]["messages"][0]["content"]
     assert "EMAIL TOOLS." not in system and tp.LOAD_TOOL not in system
+
+
+# ── 5. STL-5: several packs in one call (§11.5.3) ───────────────────────────
+
+X_OWNER = "x-agent"
+#: The phrases that a note to the model must not hold (§11.5.5): a later
+#: message, or the old words about the tools that the model holds.
+_NO_TALK = ("next message", "new message", "ask again", "send it again",
+            "the tools that you hold", "assistant")
+
+
+@pytest.fixture
+def seamless(monkeypatch):
+    """``SEAMLESS_TOOLS_ORGS`` names ORG, and ``HELD_CARD_WRITES_ORGS`` is
+    off. So the room rule acts by the seamless flag alone."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "held_card_writes_orgs", "", raising=False)
+    monkeypatch.setattr(settings, "seamless_tools_orgs", ORG, raising=False)
+    assert tp.seamless_on(ORG), "non-vacuity: the flag is on"
+
+
+def _x_packs(monkeypatch, sizes: dict[str, int]) -> None:
+    """Register packs of the owner ``x-agent``, each of *sizes* tools, and a
+    stub owner that builds a probe for each tool."""
+    for slug, size in sizes.items():
+        monkeypatch.setitem(sf.SKILL_FAMILIES, slug, {
+            "label": slug.upper(), "summary": slug, "description": slug, "owner": X_OWNER,
+            "tools": tuple(f"{slug}_t{i}" for i in range(size)),
+        })
+        monkeypatch.setitem(tp.PACKS, slug, tp.Pack(slug=slug, rules=f"{slug} RULES"))
+    monkeypatch.setitem(ti._PACK_OWNER_MODULES, X_OWNER, _stub_owner(tuple(
+        name for slug in tp.PACKS if sf.SKILL_FAMILIES.get(slug, {}).get("owner") == X_OWNER
+        for name in sf.SKILL_FAMILIES[slug]["tools"])))
+
+
+def _set_loader(record: tp.PackRun, offered: tuple[str, ...], *, multi: bool = True,
+                build: Any = None) -> tp.LoadSkillTools:
+    return tp.LoadSkillTools(offered=offered, run_key="key-oa7e", record=record,
+                             build=build or ti._build_pack_for_load, multi=multi)
+
+
+async def _call_with(loader: tp.LoadSkillTools, arguments: dict[str, Any],
+                     live: list[Any] | None) -> str:
+    """One call of ``load_skill_tools`` with *arguments*, through the middleware."""
+
+    async def call_next() -> None:
+        raise AssertionError("the middleware takes the call")
+
+    context = FunctionInvocationContext(function=loader.tool, arguments=arguments, tools=live)
+    await loader.process(context, call_next)
+    return str(context.result)
+
+
+def _sticky_run(spare: tuple[str, ...]) -> tp.PackRun:
+    """A run whose layer (a) holds the sticky packs *spare*, the least
+    recently used first, so :meth:`PackRun.spare` gives them in that order."""
+    entries = tuple(tp.Sticky(slug=slug, first=(1, i), used=5 + i) for i, slug in enumerate(spare))
+    turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 9, entries, WORDS, True)
+    choice = tp.Choice(slugs=spare, layers=dict.fromkeys(spare, "sticky"),
+                       first={e.slug: e.first for e in entries})
+    return tp.PackRun.of(turn, choice, [(slug, False) for slug in spare])
+
+
+async def _pack_live(slugs: tuple[str, ...], extra: int) -> list[Any]:
+    """*extra* tools of the run and the real guarded tools of *slugs*."""
+    live: list[Any] = _dummies(extra)
+    ctx = {**_run_ctx(), tp.PACK_RUN_KEY: "key-oa7e"}
+    with _tenant():
+        for slug in slugs:
+            build = await ti._pack_tools(slug, ctx, holds=())
+            live.extend(ti._as_agent_tools(list(build.tools)))
+    return live
+
+
+async def test_two_packs_one_add(seamless, store, monkeypatch) -> None:
+    """§11.5.3: one call with two packs loads both with ONE ``add_tools``, so
+    the request misses the cache once. Mutation: call ``add_tools`` for each
+    pack -> two calls -> red. Mutation: load only ``pack`` -> red."""
+    _x_packs(monkeypatch, {"pa": 2, "pb": 3})
+    adds: list[int] = []
+    real = FunctionInvocationContext.add_tools
+
+    def spy(self: Any, tools: Any) -> None:
+        adds.append(len(tools))
+        real(self, tools)
+
+    monkeypatch.setattr(FunctionInvocationContext, "add_tools", spy)
+    loader = _set_loader(_record(), ("pa", "pb"))
+    live = _dummies(20)
+    with _in_run(loader):
+        answer = await _call_with(loader, {"packs": ["pa", "pb"]}, live)
+    assert adds == [5], adds
+    assert _names(live[20:]) == ["pa_t0", "pa_t1", "pb_t0", "pb_t1", "pb_t2"]
+    assert loader.record.holds() == ("pa", "pb")
+    assert answer.startswith("Loaded the PA tools (2 tools).")
+    assert answer.index("Loaded the PA") < answer.index("Loaded the PB tools (3 tools).")
+
+
+async def test_old_pack_argument_still_loads_one(seamless, store, monkeypatch) -> None:
+    """A stored call with ``pack`` alone runs as a set of one, with the same
+    answer as the load of one pack. Mutation: read ``packs`` only -> the
+    call loads nothing -> red."""
+    _x_packs(monkeypatch, {"pa": 2})
+    answers: list[str] = []
+    for multi in (True, False):
+        loader = _set_loader(_record(), ("pa",), multi=multi)
+        live = _dummies(20)
+        with _in_run(loader):
+            answers.append(await _call_with(loader, {"pack": " PA "}, live))
+        assert loader.record.holds() == ("pa",) and len(live) == 22
+    assert answers[0] == answers[1] and answers[0].startswith("Loaded the PA tools (2 tools).")
+
+
+async def test_partial_fit_loads_the_subset(seamless, store, monkeypatch) -> None:
+    """The subset that fits loads, in the order of the model, and a pack that
+    does not fit keeps its refusal. The guards count the earlier packs of the
+    set: 125 + 2 fits, then 127 + 2 does not, then 127 + 1 fits.
+    Mutation: admit each pack on the live list, not on the copy -> ``pb``
+    loads and the request holds 130 tools -> red. Mutation: stop at the
+    first refusal -> ``pc`` does not load -> red."""
+    _x_packs(monkeypatch, {"pa": 2, "pb": 2, "pc": 1})
+    loader = _set_loader(_record(), ("pa", "pb", "pc"))
+    live = _dummies(125)
+    with _in_run(loader):
+        answer = await _call_with(loader, {"packs": ["pa", "pb", "pc"]}, live)
+    assert loader.record.holds() == ("pa", "pc")
+    assert len(live) == tp.SEAMLESS_REQUEST_TOOLS
+    # STL-4: the refusal with the flag on is the plain text, with no hand-off.
+    refusal = tp.LOAD_PAST_CAP_PLAIN.format(label="PB")
+    assert answer.index("Loaded the PA") < answer.index("Loaded the PC") < answer.index(refusal)
+    assert answer.endswith(refusal), answer
+
+
+async def test_set_never_moves_its_own_pack(seamless, store, monkeypatch) -> None:
+    """A pack that the set names never leaves for another pack of the set.
+    ``pb`` is the least recently used spare pack, and the set names it, so
+    ``pa`` leaves for ``pc``. Mutation: take ``run.spare()`` as it is ->
+    ``pb`` leaves -> red."""
+    _x_packs(monkeypatch, {"pa": 2, "pb": 2, "pc": 2})
+    run = _sticky_run(("pb", "pa"))
+    assert run.spare() == ("pb", "pa"), "non-vacuity: pb leaves first"
+    live = await _pack_live(("pb", "pa"), 124)
+    assert len(live) == tp.SEAMLESS_REQUEST_TOOLS
+    loader = _set_loader(run, ("pc",))
+    with _in_run(loader):
+        answer = await _call_with(loader, {"packs": ["pc", "pb"]}, live)
+    assert run.left == {"pa"}, run.left
+    assert run.holds() == ("pb", "pc")
+    assert tp.LOAD_ALREADY.format(label="PB") in answer
+    assert tp.LOAD_MADE_ROOM_PLAIN.format(labels="PA") in answer
+    assert len(live) == tp.SEAMLESS_REQUEST_TOOLS
+
+
+async def test_one_make_room_for_the_set(seamless, store, monkeypatch) -> None:
+    """Each pack of the set needs room, and ONE move takes both spare packs
+    out, in order, after the one ``add_tools``. Mutation: make room after
+    each pack -> two moves -> red."""
+    _x_packs(monkeypatch, {"pa": 2, "pb": 2, "pc": 2, "pd": 2})
+    run = _sticky_run(("pa", "pb"))
+    live = await _pack_live(("pa", "pb"), 124)
+    loader = _set_loader(run, ("pc", "pd"))
+    moves: list[tuple[str, ...]] = []
+    real = loader._make_room
+
+    async def spy(context: Any, record: Any, leaving: Any, items: Any) -> str:
+        moves.append(tuple(leaving))
+        return await real(context, record, leaving, items)
+
+    monkeypatch.setattr(loader, "_make_room", spy)
+    with _in_run(loader):
+        answer = await _call_with(loader, {"packs": ["pc", "pd"]}, live)
+    assert moves == [("pa", "pb")], moves
+    assert run.left == {"pa", "pb"} and run.holds() == ("pc", "pd")
+    assert len(live) == 124 + 4
+    assert answer.endswith(tp.LOAD_MADE_ROOM_PLAIN.format(labels="PA, PB")), answer
+
+
+async def test_mcp_rule_binds_each_pack_of_the_set(seamless, store, monkeypatch) -> None:
+    """The MCP rule reads the copy of the live list, so it binds each pack of
+    the set, also against a tool that an earlier pack of the set brings.
+    Mutation: test ``_beside_mcp`` on the live list -> ``email`` loads beside
+    the MCP tool of ``pm`` -> red."""
+    _stub_email(monkeypatch)
+    _x_packs(monkeypatch, {"pm": 1})
+    mcp = _dummies(1, "pm_t")[0]
+    mcp.additional_properties["_mcp_is_tool"] = True
+    setattr(mcp.func, tp.PACK_SLUG_ATTR, "pm")
+    real = ti._build_pack_for_load
+
+    async def build(slug: str, ctx: Any, holds: Any) -> Any:
+        if slug == "pm":
+            return types.SimpleNamespace(tools=(mcp,), held=False)
+        return await real(slug, ctx, holds)
+
+    loader = _set_loader(_record(), ("pm", "email"), build=build)
+    live = _dummies(20)
+    with _in_run(loader):
+        answer = await _call_with(loader, {"packs": ["pm", "email"]}, live)
+    assert loader.record.holds() == ("pm",) and len(live) == 21
+    # STL-7: a set load runs with seamless tools on, so the plain text answers.
+    assert answer.endswith(tp.LOAD_BESIDE_MCP_PLAIN.format(label="Email", owner=EA)), answer
+    clean = _set_loader(_record(), ("pm", "email"), build=build)
+    with _in_run(clean):
+        ok = await _call_with(clean, {"packs": ["email"]}, _dummies(20))
+    assert ok.startswith("Loaded the Email tools"), "non-vacuity: alone it loads"
+
+
+@pytest.mark.parametrize("error", [ValueError, RuntimeError])
+async def test_add_tools_error_loads_none_and_undoes_the_record(
+    error: type, seamless, store, monkeypatch,
+) -> None:
+    """When the one ``add_tools`` fails, nothing of the set loads: each
+    provisional record is undone, no pack leaves and none is sticky.
+    Mutation: drop ``PackRun.unadd`` -> the record holds packs that the run
+    does not hold -> red. Mutation: make room before ``add_tools`` -> ``pa``
+    leaves -> red. 126 + 2 fits, and ``pd`` needs ``pa`` to leave."""
+    _x_packs(monkeypatch, {"pa": 2, "pc": 2, "pd": 2})
+
+    def boom(self: Any, tools: Any) -> None:
+        raise error("no")
+
+    run = _sticky_run(("pa",))
+    live = await _pack_live(("pa",), 124)
+    monkeypatch.setattr(FunctionInvocationContext, "add_tools", boom)
+    loader = _set_loader(run, ("pc", "pd"))
+    with _in_run(loader):
+        answer = await _call_with(loader, {"packs": ["pc", "pd"]}, live)
+        sticky = await tp.begin_turn(ORG, SESSION, MEMBER, "")
+    assert answer == "\n\n".join(
+        tp.LOAD_UNAVAILABLE_PLAIN.format(label=label) for label in ("PC", "PD"))
+    assert run.later == {} and run.holds() == ("pa",) and run.left == set()
+    assert len(live) == 126 and sticky.sticky == ()
+
+
+async def test_set_capped_at_six(seamless, store, monkeypatch) -> None:
+    """At most 6 packs in one call. The slugs past 6 get one model-only line,
+    and a repeat counts once. Mutation: raise the cap or drop the line ->
+    red."""
+    slugs = tuple(f"p{i}" for i in range(1, 9))
+    _x_packs(monkeypatch, dict.fromkeys(slugs, 1))
+    loader = _set_loader(_record(), slugs)
+    live = _dummies(20)
+    with _in_run(loader):
+        answer = await _call_with(loader, {"pack": "P1", "packs": ["p1", *slugs]}, live)
+    assert loader.record.holds() == slugs[:6] and len(live) == 26
+    line = tp.LOAD_PAST_SET.format(slugs="p7, p8", most=6)
+    assert answer.endswith(line) and answer.count("Not loaded") == 1, answer
+    with _in_run(loader):
+        empty = await _call_with(loader, {"packs": []}, live)
+    assert empty == tp.LOAD_UNKNOWN.format(slug="", offered="p7, p8")
+
+
+def test_flag_off_schema_and_description_unchanged(monkeypatch) -> None:
+    """With seamless tools off, the tool of today, byte for byte: the
+    description, the schema (``pack`` required, no ``packs``) and the
+    function. The injection passes ``multi`` from the flag of the bound org.
+    Mutation: give the flag-off tool ``packs`` or the new description -> red."""
+    monkeypatch.setattr(get_settings(), "seamless_tools_orgs", "", raising=False)
+    assert tp._LOAD_DESCRIPTION == (
+        "Load the tools of one pack into this chat. Use it when the member asks "
+        "for work that the tools that you hold cannot do, and a pack below can do "
+        "it. Pass the slug of one pack. Its tools join from your next step, and "
+        "the answer gives the rules of the pack. The packs that you can load:\n"
+        "{catalog}")
+    old = tp.load_tool(("email",))
+    assert old.parameters() == {
+        "properties": {"pack": {"title": "Pack", "type": "string"}},
+        "required": ["pack"], "title": "load_skill_tools_input", "type": "object"}
+    assert str(old.description) == tp._LOAD_DESCRIPTION.format(catalog=tp.catalog(("email",)))
+    assert list(inspect.signature(old.func).parameters) == ["pack"]
+    many = tp.load_tool(("email",), multi=True)
+    assert "required" not in many.parameters() and "packs" in many.parameters()["properties"]
+    assert str(many.description) == tp._LOAD_DESCRIPTION_MANY.format(
+        catalog=tp.catalog(("email",)))
+    off = tp.LoadSkillTools(offered=("email",), run_key="k", record=_record(),
+                            build=ti._build_pack_for_load)
+    assert off.multi is False and off.tool.parameters() == old.parameters()
+
+
+async def test_texts_hold_no_tool_talk_for_the_member(seamless, store, monkeypatch) -> None:
+    """The new texts and the answer of a set are for the model only. None
+    sends the member to a later message, or names the tools that the model
+    holds or an assistant. Mutation: end ``LOAD_PAST_SET`` with "ask the
+    member to send it in a new message" -> red."""
+    slugs = tuple(f"q{i}" for i in range(1, 9))
+    _x_packs(monkeypatch, {**dict.fromkeys(slugs, 1), "qq": 40})
+    loader = _set_loader(_record(), (*slugs, "qq"))
+    live = _dummies(100)
+    with _in_run(loader):
+        answer = await _call_with(loader, {"packs": ["qq", *slugs]}, live)
+    assert "Not loaded" in answer and "Loaded the Q1" in answer, "non-vacuity"
+    texts = [tp._LOAD_DESCRIPTION_MANY, tp.LOAD_PAST_SET, answer]
+    for text in texts:
+        found = [phrase for phrase in _NO_TALK if phrase in text.lower()]
+        assert not found, (found, text)
+
+
+def _own_packs(monkeypatch, owner: str, packs: dict[str, tuple[str, ...]],
+               swaps: dict[str, tuple[str, str]] | None = None) -> None:
+    """Register *packs* of *owner*, each with its tool names, and a stub owner
+    that builds a probe for each name once. *swaps* gives a pack its
+    ``handoff_swap``, with the old line in its rules."""
+    swaps = swaps or {}
+    for slug, names in packs.items():
+        monkeypatch.setitem(sf.SKILL_FAMILIES, slug, {
+            "label": slug.upper(), "summary": slug, "description": slug, "owner": owner,
+            "tools": names,
+        })
+        old = swaps.get(slug, ("", ""))[0]
+        monkeypatch.setitem(tp.PACKS, slug, tp.Pack(
+            slug=slug, rules=f"{slug} RULES. {old}".strip(), handoff_swap=swaps.get(slug, ())))
+    monkeypatch.setitem(ti._PACK_OWNER_MODULES, owner, _stub_owner(tuple(dict.fromkeys(
+        name for names in packs.values() for name in names))))
+
+
+async def test_set_completed_lines_see_earlier_leaving_packs(seamless, store, monkeypatch) -> None:
+    """Review P2-1. ``oa`` leaves for ``px``, the first pack of the set, so
+    the load of ``ob`` does not complete the packs of ``o-agent``, and its
+    answer carries no line that closes the hand-off. Mutation: drop *gone*
+    from the ``before`` filter of ``_admit_pack`` -> "Each tool of o-agent
+    is now yours" -> red."""
+    _x_packs(monkeypatch, {"px": 2})
+    _own_packs(monkeypatch, "o-agent",
+               {"oa": tuple(f"oa_t{i}" for i in range(4)), "ob": ("ob_t0", "ob_t1")},
+               swaps={"oa": ("OA OLD LINE.", "OA ROUTE LINE.")})
+    run = _sticky_run(("oa",))
+    live = await _pack_live(("oa",), 124)
+    loader = _set_loader(run, ("px", "ob"))
+    with _in_run(loader):
+        answer = await _call_with(loader, {"packs": ["px", "ob"]}, live)
+    assert run.left == {"oa"} and run.holds() == ("px", "ob"), "non-vacuity: oa left"
+    assert "Loaded the OB tools (2 tools)." in answer
+    assert "Each tool of o-agent" not in answer and "OA OLD LINE." not in answer, answer
+
+
+async def test_set_builds_against_live_and_work_names(seamless, store, monkeypatch) -> None:
+    """Review P2-2. ``sa`` and ``sb`` share ``shared_t``. ``sa`` leaves for
+    ``px``, the first pack of the set, but its tools stay in the live list
+    until after the one ``add_tools``. So ``sb`` builds without ``shared_t``,
+    and the set loads with no error. Mutation: build with the names of the
+    copy only -> ``add_tools`` raises for ``shared_t`` and nothing loads -> red."""
+    _x_packs(monkeypatch, {"px": 3})
+    _own_packs(monkeypatch, "s-agent", {
+        "sa": ("sa_t0", "sa_t1", "sa_t2", "shared_t"), "sb": ("sb_t0", "shared_t")})
+    run = _sticky_run(("sa",))
+    live = await _pack_live(("sa",), 122)
+    loader = _set_loader(run, ("px", "sb"))
+    with _in_run(loader):
+        answer = await _call_with(loader, {"packs": ["px", "sb"]}, live)
+    assert run.left == {"sa"} and run.holds() == ("px", "sb"), answer
+    assert "Loaded the SB tools (1 tools)." in answer and "Not loaded" not in answer
+    names = _names(live)
+    assert len(names) == len(set(names)) and "sb_t0" in names

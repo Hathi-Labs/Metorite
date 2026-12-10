@@ -49,7 +49,10 @@ CRM_WRITES = {"create_lead", "update_deal_status", "convert_lead", "log_activity
 
 @pytest.fixture(scope="module")
 def scripted() -> tuple[list[dict[str, Any]], list[str]]:
-    return run.run_scripted(WORK_SCENARIOS)
+    # RSA-2: the arm ``pack_retired`` has its own fence
+    # (``test_specialists_retired.py``), so this one keeps its arms.
+    return run.run_scripted(WORK_SCENARIOS,
+                            tuple(a for a in run.ALL_ARMS if a != run.RETIRED_ARM))
 
 
 def _turns(group: tuple) -> int:
@@ -156,7 +159,8 @@ def test_the_person_ask_turn_passes_after_the_model_loads_the_pack() -> None:
     card. The words load no waiting pack, so the model loads it (layer b).
     Mutation: drop the ``/asks`` route of the fake → the write route has no
     fixture → red."""
-    rows, problems = run.run_scripted((scenario("pm_ask"),))
+    rows, problems = run.run_scripted(
+        (scenario("pm_ask"),), tuple(a for a in run.ALL_ARMS if a != run.RETIRED_ARM))
     assert problems == [], problems
     by_arm = {r["arm"]: r for r in rows}
     assert set(by_arm) == {"delegation", "pack"}
@@ -338,7 +342,9 @@ def test_the_fanout_chats_run_on_the_pack_and_the_spawn_arm() -> None:
     assert not any(s.skip for s in WORK_SCENARIOS)
     assert run.runnable(tuple(FANOUT_SCENARIOS)) == tuple(FANOUT_SCENARIOS)
     assert run.arms_for(FANOUT_SCENARIOS[0], run.ALL_ARMS) == ("pack", run.SPAWN_ARM)
-    assert run.arms_for(scenario("crm_pipeline"), run.ALL_ARMS) == ("delegation", "pack")
+    # RSA-2: the work chats run on ``pack_retired`` too (§10.6).
+    assert run.arms_for(scenario("crm_pipeline"), run.ALL_ARMS) == (
+        "delegation", "pack", run.RETIRED_ARM)
     assert run.arms_for(scenario("crm_pipeline"), (run.SPAWN_ARM,)) == ()
 
 

@@ -453,9 +453,13 @@ def test_the_right_is_the_one_of_the_four_routes() -> None:
     """A package cannot import the gateway, so the tool keeps a copy. Mutation:
     the routes take another right -> red."""
     assert st.WORKFLOW_PUBLISH_RIGHT == publish.PUBLISH_PERMISSION == "workflows:publish"
-    for fn in (publish.publish_workflow, publish.rollback_workflow, publish.disable_workflow,
-               publish.enable_workflow):
+    for fn in (publish.publish_workflow, publish.rollback_workflow):
         assert "require_permission(PUBLISH_PERMISSION)" in inspect.getsource(fn), fn.__name__
+    # STU-J3c-2: the stop routes check the right in the body. With the org off
+    # WORKFLOW_STOP_ORGS the check is the same right.
+    for fn in (publish.disable_workflow, publish.enable_workflow):
+        assert "_stop_gate(user)" in inspect.getsource(fn), fn.__name__
+    assert "PUBLISH_PERMISSION" in inspect.getsource(publish._stop_gate)
 
 
 # -- 3. The card -----------------------------------------------------------------
@@ -859,13 +863,15 @@ def test_the_pack_holds_the_two_writes_of_the_studio_owner() -> None:
     # it, and task 3970 puts agent-registry last of all, so each position moves
     # back by one more.
     # STU-AF10b-3 (task 3292): the view pack of the studio owner comes before the share pack.
-    assert sf.pack_slugs()[-15:-7] == ("studio", "studio-more", "studio-approvals", PACK,
+    # WS-STU G16a (task 4787): the code pack comes after it, before the share pack.
+    # WS-STU LOOK-4c-1 (task 5074): the look pack comes after the code pack.
+    assert sf.pack_slugs()[-17:-7] == ("studio", "studio-more", "studio-approvals", PACK,
                                       "studio-repair", "studio-apps", "studio-views",
-                                      "studio-share"), (
+                                      "studio-code", "studio-look", "studio-share"), (
         "after studio, so the cap drops it first")
     assert tp.owner_packs(STUDIO) == ("studio", "studio-more", "studio-approvals", PACK,
                                       "studio-repair", "studio-apps", "studio-views",
-                                      "studio-share")
+                                      "studio-code", "studio-look", "studio-share")
     assert not set(fam["tools"]) & set(sf.SKILL_FAMILIES["studio-more"]["tools"])
     found = tp.PACKS[PACK]
     assert found.owner == STUDIO and found.delegation_refusal and not found.surface_slugs

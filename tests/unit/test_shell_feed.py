@@ -350,12 +350,19 @@ class TestOneRegistry:
         # a needs provider: it registers before `approvals`, which stays last.
         # WS-ALN ALN-2b adds the gated `decisions` at the end of `needs.py`.
         # WS-55 EA-18c adds the gated `agent_questions`, after `chat`. AO-2
-        # adds the needs source `providers`, after `studio`.
-        assert list(shell.REGISTRY) == ["tasks", "projects", "email", "studio", "providers",
+        # adds the needs source `providers`, after `studio`. WS-STU I8b-1b
+        # adds the needs source `integrations`, after `email`. IDLE-6d adds
+        # the gated `idle_work`, after `agent_questions`. STU-E9c-1 adds the
+        # needs source `studio_timers`, after `studio`. WS-STU I10a-2b adds the
+        # needs source `studio_connections`, after `integrations`. CRM-FORMS S8
+        # adds the needs source `crm_forms`, after `studio_timers`.
+        assert list(shell.REGISTRY) == ["tasks", "projects", "email", "integrations",
+                                        "studio_connections", "studio", "studio_timers",
+                                        "crm_forms", "providers",
                                         "reminders", "approvals", "decisions", "calendar",
                                         "tasks_followups",
                                         "email_followups", "crm", "people", "chat",
-                                        "agent_questions", "knowledge"]
+                                        "agent_questions", "idle_work", "knowledge"]
         again = shell.Provider("tasks", ("projects",), shell.REGISTRY["tasks"].run,
                                frozenset({"overdue"}))
         with pytest.raises(ValueError, match="registers twice"):
@@ -363,8 +370,10 @@ class TestOneRegistry:
         assert shell.REGISTRY["tasks"] is not again
 
     def test_the_needs_subset_is_todays_five_in_todays_order(self):
-        assert list(shell.PROVIDERS) == ["tasks", "projects", "email", "studio",
-                                         "providers", "reminders", "approvals"]
+        assert list(shell.PROVIDERS) == ["tasks", "projects", "email", "integrations",
+                                         "studio_connections", "studio", "studio_timers",
+                                         "crm_forms", "providers", "reminders",
+                                         "approvals"]
         assert [p.source for p in shell.needs_providers()] == list(shell.PROVIDERS)
         assert [p.source for p in shell.feed_only_providers()] == ["calendar"]
         for source, (feature, run) in shell.PROVIDERS.items():
@@ -398,8 +407,10 @@ class TestOneRegistry:
             "tasks:t-soon", "projects:n-2", "projects:n-1",
             "email:a-mine:th-old", "email:a-mine:th-new",
         ]
-        assert set(today["sources"]) == {"tasks", "projects", "email", "studio",
-                                         "providers", "reminders", "approvals"}
+        assert set(today["sources"]) == {"tasks", "projects", "email", "integrations",
+                                         "studio_connections", "studio", "studio_timers",
+                                         "crm_forms", "providers", "reminders",
+                                         "approvals"}
 
     @pytest.mark.parametrize("limit", [1, 5, 40, 80, 500])
     def test_the_needs_view_is_at_the_needs_default_whatever_the_feed_limit(self, fakes, limit):
@@ -434,8 +445,10 @@ class TestOneRegistry:
         fakes.calls.clear()
         alone = run_needs(user)
         assert {i["kind"] for i in alone["items"]} <= NEEDS_KINDS
-        assert set(alone["sources"]) == {"tasks", "projects", "email", "studio",
-                                         "providers", "reminders", "approvals"}
+        assert set(alone["sources"]) == {"tasks", "projects", "email", "integrations",
+                                         "studio_connections", "studio", "studio_timers",
+                                         "crm_forms", "providers", "reminders",
+                                         "approvals"}
         assert not {name for name, _, _ in fakes.calls} & CALENDAR_CALLS
 
     def test_each_signal_is_a_kind_its_provider_names(self, fakes):
@@ -592,7 +605,9 @@ class TestTheCardShape:
         assert {c["app"] for c in answer["cards"]} == {
             "tasks", "projects", "email", "approvals", "calendar"}
         assert answer["sources"] == {"tasks": "ok", "projects": "ok", "email": "ok",
+                                     "integrations": "absent", "studio_connections": "absent",
                                      "reminders": "absent", "studio": "absent", "providers": "absent",
+                                     "studio_timers": "absent", "crm_forms": "absent",
                                      "approvals": "ok",
                                      "calendar": "ok"}
 
@@ -1125,9 +1140,14 @@ class TestTheBudgets:
         assert answer["sources"]["reminders"] == "absent"
         assert answer["sources"]["studio"] == "absent"
         assert answer["sources"]["providers"] == "absent"
+        assert answer["sources"]["integrations"] == "absent"
+        assert answer["sources"]["studio_timers"] == "absent"
+        assert answer["sources"]["studio_connections"] == "absent"
+        assert answer["sources"]["crm_forms"] == "absent"
+        absent = ("reminders", "studio", "providers", "integrations", "studio_timers",
+                  "studio_connections", "crm_forms")
         assert answer["needs"]["sources"] == {
-            k: "absent" if k in ("reminders", "studio", "providers") else "ok"
-            for k in shell.PROVIDERS}
+            k: "absent" if k in absent else "ok" for k in shell.PROVIDERS}
         assert answer["needs"] == run_needs(user)
 
     def test_the_feed_only_budget_is_its_own(self, fakes, monkeypatch):
@@ -1165,6 +1185,10 @@ class TestTheBudgets:
         assert answer["sources"].pop("reminders") == "absent"
         assert answer["sources"].pop("studio") == "absent"
         assert answer["sources"].pop("providers") == "absent"
+        assert answer["sources"].pop("integrations") == "absent"
+        assert answer["sources"].pop("studio_timers") == "absent"
+        assert answer["sources"].pop("studio_connections") == "absent"
+        assert answer["sources"].pop("crm_forms") == "absent"
         assert set(answer["sources"].values()) == {"ok"}
 
 
@@ -1246,8 +1270,12 @@ def with_source_apps(old_text: str) -> str:
         out[key] = value
         if key == "sources":
             # RM-2b: `reminders` is a needs source now, and its app is the Calendar.
-            out["source_apps"] = {source: "calendar" if source == "reminders" else source
-                                  for source in value}
+            # STU-E9c-1: `studio_timers` is a needs source of the Studio app.
+            # WS-STU I10a-2b: `studio_connections` is a needs source of Integrations.
+            # CRM-FORMS S8: `crm_forms` is a needs source of the CRM app.
+            apps = {"reminders": "calendar", "studio_timers": "studio",
+                    "studio_connections": "integrations", "crm_forms": "crm"}
+            out["source_apps"] = {source: apps.get(source, source) for source in value}
     return json.dumps(out, default=str)
 
 
@@ -1648,8 +1676,9 @@ class TestTheFeedOnlyGather:
               _feed_only("early", _recorder(ran, "early")))
         answer = run_feed(member(*FULL))
         assert list(answer["sources"]) == [
-            "tasks", "projects", "email", "studio", "providers", "reminders", "approvals",
-            "calendar", "late", "early"]
+            "tasks", "projects", "email", "integrations", "studio_connections", "studio",
+            "studio_timers", "crm_forms", "providers",
+            "reminders", "approvals", "calendar", "late", "early"]
 
     def test_the_needs_providers_still_run_one_after_another(self, fakes, monkeypatch):
         live = {"now": 0, "most": 0}

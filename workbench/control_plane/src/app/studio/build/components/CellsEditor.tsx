@@ -14,6 +14,8 @@
  * screen starts no drag, and the handles and the strip are hidden there. A drag stays inside one
  * page card, because each card holds its own drag state.
  *
+ * A page of sections opens `SectionsEditor` (STU-AF7e) in place of the cell lists.
+ *
  * This file never sends a change by itself. The tab passes `act`, and `act` is the one place
  * that sends. Each act calls a pure function of `tabEdit.ts` or `pageLayout.ts`.
  * A cell leaves only through `removeCellGuarded`, so the rail count guard binds it. It never
@@ -30,12 +32,13 @@ import type { LayoutName } from "@/lib/studio/manifest";
 import { IDLE, begin, drop, end, hover, isOver, leave, listEnd, type DragState } from "@/lib/studio/cellDrag";
 import type { DragItem } from "@/lib/studio/dropModel";
 import {
-  BROKEN_NOTE, CELL_CAP_NOTE, PRESET_NOTE, TAB_CAP_NOTE, TAB_NAME_HINT, USE_TABS_HINT, moveCellArgs, tabTitleOrDefault,
+  BROKEN_NOTE, CELL_CAP_NOTE, PRESET_NOTE, SECTIONS_LAYOUT_WHY, SECTIONS_TABS_WHY, TAB_CAP_NOTE, TAB_NAME_HINT, USE_TABS_HINT, moveCellArgs, tabTitleOrDefault,
   type LayoutList, type LayoutView,
 } from "@/lib/studio/pagesTabModel";
 import { addCell, moveCell, moveCellToTab, setCellSpan, type Loc } from "@/lib/studio/pageLayout";
 import { addTab, layoutAct, moveTab, removeCellGuarded, renameTab } from "@/lib/studio/tabEdit";
 import CommitInput from "./CommitInput";
+import SectionsEditor from "./SectionsEditor";
 
 export interface CellsEditorProps {
   page: LayoutView & { id: string; title: string };
@@ -130,6 +133,16 @@ export default function CellsEditor({ page, views, manifest, act, locked, onRemo
   // The toggle has one place in each state, so it does not move when the section opens.
   const toggleRow = <div className="flex justify-start">{toggle}</div>;
   if (!open) return toggleRow;
+  // STU-AF7e: a page of sections gets its own editor. STU-AF7f: one line says why it takes no preset and no tab.
+  if (page.sectioned) {
+    return (
+      <div className="flex flex-col gap-2">
+        {toggleRow}
+        <p className={noteClass}>{`${SECTIONS_LAYOUT_WHY} ${SECTIONS_TABS_WHY}`}</p>
+        <SectionsEditor manifest={manifest} pageId={pid} views={views} act={act} locked={locked} />
+      </div>
+    );
+  }
   if (page.broken) {
     return (
       <div className="flex flex-col gap-2">{toggleRow}<p className={noteClass}>{page.brokenWhy ?? BROKEN_NOTE}</p></div>

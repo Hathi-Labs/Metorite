@@ -136,7 +136,7 @@ def test_lines_problem_is_the_one_fit_rule() -> None:
     for bad in ({"key": "order", "type": "text"},
                 {"key": "order", "type": "relation", "to": "quote"},
                 {"key": "order", "type": "relation", "to": "order", "many": True},
-                {"key": "order", "type": "relation", "to": "x.order"}):
+                {"key": "order", "type": "relation", "to": "crm.deal"}):
         fields = [sf.parse_field_spec(bad), line[1]]
         problem = sf.lines_problem("order", field, "order_line", fields)
         assert problem is not None and "must be one relation" in problem, bad
@@ -373,3 +373,74 @@ def test_a_published_lines_value_cannot_change() -> None:
 def test_the_r8_suite_is_named_in_both_ci_skip_guards() -> None:
     must_run = r8_lists.must_run()
     assert "tests/unit/test_studio_lines_r8.py" in must_run
+
+
+# -- D13c-2: the lines read of the render (``read_lines``) ----------------------
+
+
+def test_read_lines_passes_the_back_relation_the_parent_and_the_limit_to_the_one_read(
+        monkeypatch) -> None:
+    """``read_lines`` gives the one read of ``query_records`` one ``eq``
+    condition on the back relation, the parent id and the caller's limit. It
+    never passes ``PAGE_MAX``: 501 stays 501."""
+    import asyncio
+
+    from acb_common.paging import PAGE_MAX
+
+    seen: list[dict[str, Any]] = []
+    line = store.Record(_RID, _RID, {"order": {"id": _RID}}, "a", "a",
+                        datetime(2026, 12, 2, tzinfo=UTC), datetime(2026, 12, 2, tzinfo=UTC))
+
+    async def one_read(db: Any, **kw: Any) -> Any:
+        seen.append(kw)
+        return 7, (line,)
+
+    monkeypatch.setattr(store, "_read_records", one_read)
+    pid, oid = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+    got = asyncio.run(store.read_lines(object(), package_id=pid, object_id=oid, via="order",
+                                       parent_id=_RID, viewer=store.ANY_READER, limit=501,
+                                       budget_s=1.0))
+    assert got == (line,)
+    (kw,) = seen
+    assert kw["filter"] == [{"field": "order", "op": "eq", "value": _RID}]
+    assert (kw["size"], kw["start"], kw["sort"], kw["budget_s"]) == (501, 0, None, 1.0)
+    assert (kw["package_id"], kw["object_id"], kw["viewer"]) == (pid, oid, store.ANY_READER)
+    assert kw["size"] != PAGE_MAX
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, 1.5, "501"])
+def test_read_lines_refuses_a_limit_that_is_not_a_whole_number(limit: Any) -> None:
+    import asyncio
+
+    with pytest.raises(store.ObjectStoreError):
+        asyncio.run(store.read_lines(object(), package_id=_RID, object_id=_RID, via="order",
+                                     parent_id=_RID, viewer=store.ANY_READER, limit=limit))
+
+
+def test_read_lines_refuses_a_parent_id_that_is_no_uuid() -> None:
+    import asyncio
+
+    with pytest.raises(store.ObjectStoreError):
+        asyncio.run(store.read_lines(object(), package_id=_RID, object_id=_RID, via="order",
+                                     parent_id="not-a-record", viewer=store.ANY_READER, limit=5))
+
+
+def test_query_records_and_read_lines_share_the_one_read() -> None:
+    """One private read holds the steps of C2a. ``query_records`` takes its
+    size from ``page_bounds`` (``PAGE_MAX`` at most), and ``read_lines`` takes
+    the size of its caller. Neither runs a statement of its own, and the read
+    opens no SAVEPOINT of its own (``_time_limit`` does)."""
+    funcs = _functions(_STORE)
+    one = ast.unparse(funcs["_read_records"])
+    steps = ["_check_viewer(", "check_shape(", "_warm_f8(", "_time_limit(", "_view(",
+             "_refuse_hidden_query(", "view.scope.reads", "_read_page(", "view.shown("]
+    places = [one.index(s) for s in steps]
+    assert places == sorted(places), steps
+    assert "begin_nested" not in one
+    for name in ("query_records", "read_lines"):
+        body = ast.unparse(funcs[name])
+        assert "_read_records(" in body, name
+        for step in ("_read_page(", "_time_limit(", "execute(", "begin_nested"):
+            assert step not in body, (name, step)
+    assert "page_bounds(" in ast.unparse(funcs["query_records"])
+    assert "page_bounds(" not in ast.unparse(funcs["read_lines"])

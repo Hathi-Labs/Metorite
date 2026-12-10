@@ -217,6 +217,31 @@ def model(monkeypatch, short_tmp, no_org_display_name) -> _Model:  # noqa: F811
 # ── The board: one task in an ordinary organization ─────────────────────────
 
 
+def _may_run(c: Any, org: str, emails: tuple[str, ...]) -> None:
+    """H-444 gap 4: a role with ``agents:run:*`` for each of *emails*, which
+    must have an ``app_user`` row. The sink checks it before a run starts,
+    as chat does."""
+    c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
+    role = c.execute(text(
+        "INSERT INTO org_role (organization_id, slug, display_name) "
+        "VALUES (CAST(:o AS uuid), :s, :s) "
+        "ON CONFLICT DO NOTHING RETURNING id"),
+        {"o": org, "s": "dispatch-runner"}).scalar()
+    if role is None:
+        role = c.execute(text(
+            "SELECT id FROM org_role WHERE organization_id = CAST(:o AS uuid) "
+            "AND slug = :s"), {"o": org, "s": "dispatch-runner"}).scalar_one()
+    c.execute(text(
+        "INSERT INTO org_role_permission (role_id, permission) VALUES "
+        "(CAST(:r AS uuid), 'agents:run:*') ON CONFLICT DO NOTHING"),
+        {"r": str(role)})
+    c.execute(text(
+        "INSERT INTO user_role (user_id, role_id) SELECT u.id, CAST(:r AS uuid) "
+        "FROM app_user u WHERE lower(u.email) = ANY(:emails) "
+        "ON CONFLICT DO NOTHING"),
+        {"r": str(role), "emails": list(emails)})
+
+
 @pytest.fixture
 def board(promoted):  # noqa: F811
     """One project, one lane and one task in org B. Seeded as the superuser,
@@ -241,6 +266,14 @@ def board(promoted):  # noqa: F811
             "CAST(:p AS uuid), CAST(:p AS uuid), CAST(:s AS uuid), :ti, "
             "'manual', :me, 7)"),
             {"t": task, "o": org, "p": project, "s": status, "ti": TITLE, "me": MEMBER})
+        # H-444 gap 4: the default assigner is a member who may run the agent.
+        c.execute(text(
+            "INSERT INTO app_user (email, display_name, role, status, "
+            "organization_id) SELECT :e, :e, 'employee', 'active', "
+            "CAST(:o AS uuid) WHERE NOT EXISTS "
+            "(SELECT 1 FROM app_user WHERE lower(email) = :e)"),
+            {"e": MEMBER, "o": org})
+        _may_run(c, org, (MEMBER,))
     return SimpleNamespace(
         promoted=promoted, org=org, task=task, project=project,
         url=promoted.app_url.render_as_string(hide_password=False),
@@ -270,12 +303,13 @@ async def _settle() -> None:
 
 def _assign(
     board: SimpleNamespace, *, before_settle: list[Any] | None = None,
-    member: str | None = None,
+    member: str | None = MEMBER,
 ) -> None:
     """The event ``PUT /tasks/{id}/assignees`` emits, through the real sink.
 
     *member* (H-240) is the assigner the gateway's emitter writes from the
-    session. ``None`` sends the event with no member key at all.
+    session. ``None`` sends the event with no member key at all. The cap of
+    H-444 gap 1 refuses that event, so the default names a member.
     """
     from gateway.routes.projects import agent_dispatch
 
@@ -390,6 +424,10 @@ def people(board):
             "CAST(:o AS uuid), :e, :me)"),
             {"g": str(uuid.uuid4()), "p": board.project, "o": board.org,
              "e": EDITOR, "me": MEMBER})
+        # H-444 gap 4: the sink checks `agents:run:<name>` before a run
+        # starts, as chat does. Both members may run the agent, so each test
+        # here still reaches the run.
+        _may_run(c, board.org, (EDITOR, OUTSIDER))
     return board
 
 
@@ -404,7 +442,7 @@ def gateway(monkeypatch):
     import types
 
     import skill_projects.client as client
-    from acb_auth import get_current_user
+    from acb_auth import deps, get_current_user
     from fastapi import FastAPI
     from gateway.routes.projects import router
 
@@ -416,7 +454,12 @@ def gateway(monkeypatch):
     async def who(request: Request) -> Any:
         email = request.headers.get("x-user-email", "")
         sent.append(email)
-        return member_user(email)
+        # H-444 gap 5: the run's `X-Run-Agent`, by the real rule of branch
+        # 1a. `test_projects_agent_dispatch_actor_r8.py` runs the real branch.
+        # Gap 4: the run's `X-Run-Task`, by the same rule.
+        return deps._with_run_agent(
+            member_user(email), request.headers.getlist("x-run-agent"),
+            request.headers.getlist("x-run-task"))
 
     app = FastAPI()
     app.include_router(router)
@@ -426,6 +469,8 @@ def gateway(monkeypatch):
         AsyncClient=lambda **kw: real(transport=httpx.ASGITransport(app=app), **kw),
     ))
     monkeypatch.setattr(client, "gateway_url", lambda: "http://gateway.test")
+    # H-444 gap 5: the run's header goes only with the internal bearer.
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", "dispatch-run-internal")
     approve(monkeypatch)
     return sent
 
@@ -448,13 +493,13 @@ def test_the_run_acts_as_the_assigner_and_writes_what_they_may(
 ) -> None:
     """H-240. The editor assigns the task. The run binds the editor as its
     VERIFIED member and as the acting user of the tools. The agent's comment
-    reaches the real route as the editor, and lands in the task's tenant
-    under the editor's name."""
+    reaches the real route as the editor, and lands in the task's tenant.
+    H-444 gap 5: the row names the agent, for the editor."""
     model.steps.append(_comment_step(people))
     _assign(people, member=EDITOR)
     assert model.who and set(model.who) == {(EDITOR, "1", EDITOR)}, model.who
     assert gateway and set(gateway) == {EDITOR}, gateway
-    assert _comments(people) == [(EDITOR, COMMENT)]
+    assert _comments(people) == [(f"agent:{AGENT}", COMMENT)]
     assert [r.meta.get("state") for r in _timeline(people)] == ["started", "finished"]
 
 
@@ -474,16 +519,17 @@ def test_the_run_of_a_member_who_may_not_open_the_task_changes_nothing(
     assert "not visible to you" in told, told
 
 
-def test_a_run_with_no_member_has_no_acting_user_and_writes_nothing(
+def test_an_event_with_no_member_starts_no_run_and_writes_nothing(
     people, model, gateway, app_engine,  # noqa: F811
 ) -> None:
     """An event with no member (an outside agent, a service caller, a
-    suspended member) runs as before H-240: no member, and each gateway call
-    refuses before it leaves the run."""
+    suspended member). Before H-444 gap 1 it started a run with no acting
+    user. Now the cap refuses it: the model is never called, no gateway call
+    leaves, and the task gets one ``capped`` row
+    (`test_projects_agent_dispatch_cap_r8.py`)."""
     model.steps.append(_comment_step(people))
-    _assign(people)
-    assert set(model.who) == {("", "", "")}, model.who
+    _assign(people, member=None)
+    assert model.who == [] and model.bodies == []
     assert gateway == []
     assert _comments(people) == []
-    told = json.dumps(model.bodies[-1]["messages"])
-    assert "No acting user" in told, told
+    assert [r.meta.get("state") for r in _timeline(people)] == ["capped"]

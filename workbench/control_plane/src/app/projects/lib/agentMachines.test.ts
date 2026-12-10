@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { describe, expect, it, vi } from "vitest";
 
 import { accentForHue } from "@/lib/statusAccent";
@@ -39,6 +42,16 @@ describe("the label match (MCAP-3, B6)", () => {
     expect(hostLabelMatches(null, null)).toBe(false);
     expect(hostLabelMatches("", "  ")).toBe(false);
     expect(hostLabelMatches("box", undefined)).toBe(false);
+  });
+  it("agrees with the server match on each shared pair (LIMIT-1c)", () => {
+    // `tests/fixtures/agent_label_pairs.json`: the R8 test of `limit_pause.limit_match_sql` reads it too.
+    const path = resolve(process.cwd(), "../../tests/fixtures/agent_label_pairs.json");
+    const { pairs } = JSON.parse(readFileSync(path, "utf-8")) as { pairs: { a: string; b: string; match: boolean }[] };
+    expect(pairs.length).toBeGreaterThan(5);
+    for (const { a, b, match } of pairs) {
+      expect(hostLabelMatches(a, b), `${JSON.stringify(a)} and ${JSON.stringify(b)}`).toBe(match);
+      expect(hostLabelMatches(b, a), `${JSON.stringify(b)} and ${JSON.stringify(a)}`).toBe(match);
+    }
   });
   it("finds the sessions of one member on one label, and no session of another member", () => {
     const map = mapOf([

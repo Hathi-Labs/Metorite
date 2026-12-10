@@ -85,7 +85,10 @@ def test_frame_caps_and_icons_come_from_the_model() -> None:
         "pages": sm.MAX_PAGES, "tabs_per_page": sm.MAX_TABS_PER_PAGE,
         "cells_per_list": sm.MAX_CELLS_PER_PAGE, "columns": sm.MAX_COLS,
         "nav_sections": sm.MAX_NAV_SECTIONS, "nav_rows_per_section": sm.MAX_NAV_ROWS,
-        "nav_counts": sm.MAX_NAV_COUNTS}
+        "nav_counts": sm.MAX_NAV_COUNTS, "sections_per_page": sm.MAX_SECTIONS_PER_PAGE,
+        "cells_per_section": sm.MAX_CELLS_PER_SECTION, "header_text_chars": sm.MAX_HEADER_TEXT,
+        "section_title_chars": sm.MAX_SECTION_TITLE, "count_label_chars": sm.MAX_COUNT_LABEL,
+        "form_steps": sm.MAX_FORM_STEPS, "step_title_chars": sm.MAX_STEP_TITLE}
     assert f["icons"] == list(sm.NAV_ICONS)
     text = " ".join(f["rules"])
     assert "A nav needs pages" in text and "page id that the manifest declares" in text
@@ -110,7 +113,9 @@ def test_the_caps_of_the_frame_part_move_with_the_model(monkeypatch) -> None:
     names = {"MAX_PAGES": "pages", "MAX_TABS_PER_PAGE": "tabs_per_page",
              "MAX_CELLS_PER_PAGE": "cells_per_list", "MAX_COLS": "columns",
              "MAX_NAV_SECTIONS": "nav_sections", "MAX_NAV_ROWS": "nav_rows_per_section",
-             "MAX_NAV_COUNTS": "nav_counts"}
+             "MAX_NAV_COUNTS": "nav_counts", "MAX_SECTIONS_PER_PAGE": "sections_per_page",
+             "MAX_CELLS_PER_SECTION": "cells_per_section", "MAX_HEADER_TEXT": "header_text_chars",
+             "MAX_SECTION_TITLE": "section_title_chars", "MAX_COUNT_LABEL": "count_label_chars"}
     for const, key in names.items():
         assert getattr(st, const) == getattr(sm, const)
         with monkeypatch.context() as m:
@@ -382,6 +387,26 @@ def test_the_frame_part_teaches_the_design_step() -> None:
         assert set(row) == {"audience", "layout", "note"}
 
 
+def test_the_design_step_asks_nothing_new_and_promises_nothing_missing() -> None:
+    """The faults of the first design step (task 3364, answer eaa42af0)."""
+    text = json.dumps(run(st.studio_describe("frame"))["frame"]["design"])
+    assert "not built" not in text and "at least 5" not in text
+    assert "Do not ask a second round" in text
+    field = [lay for a, lay, _n in st.DESIGN_SCREENS if a.startswith("Field staff")]
+    assert field == ["app_home"]
+
+
+def test_each_first_screen_is_a_layout_that_the_app_draws() -> None:
+    """R7: Mira never names a screen that shows "This layout is not drawn yet"."""
+    import re
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[2]
+           / "workbench/control_plane/src/components/studio/layouts/LayoutBody.tsx").read_text(encoding="utf-8")
+    drawn = re.findall(r'"(\w+)"', re.search(r"DRAWN_LAYOUTS[^=]*= \[(.*?)\];", src, re.S).group(1))
+    assert drawn and not [lay for _a, lay, _n in st.DESIGN_SCREENS if lay not in drawn]
+
+
 def test_each_first_screen_is_a_layout_that_the_validator_knows() -> None:
     for audience, layout, _note in st.DESIGN_SCREENS:
         assert layout in sm.LAYOUTS, (audience, layout)
@@ -408,3 +433,121 @@ def test_the_rubric_of_the_tool_equals_the_rubric_of_the_spec() -> None:
 def test_the_design_step_keeps_the_frame_part_inside_the_describe_cap() -> None:
     size = len(json.dumps(run(st.studio_describe("frame")), ensure_ascii=False, separators=(",", ":")))
     assert size <= st.MAX_MANIFEST_CHARS // 2, size
+
+
+# ── Page headers and sections (STU-AF7, task 4365) ────────────────────────────────────────────
+# Mutation: restore "A page has tabs or cells, not both." in `_describe_frame`, or drop one new
+# rule, cap or `sections_example`. A test below turns red.
+
+
+def _sectioned(page: dict | None = None) -> dict:
+    """`_base()` with the object `visit` and one page, the `sections_example` by default."""
+    ex = run(st.studio_describe("frame"))["frame"]["sections_example"]
+    return {**_base(), "objects": [{"name": "visit", "fields": [{"key": "title", "type": "text"}]}],
+            "pages": [copy.deepcopy(page or ex)]}
+
+
+def test_the_sections_example_validates_with_a_header_and_sections() -> None:
+    doc = _sectioned()
+    assert validate(doc) == [], validate(doc)
+    page = doc["pages"][0]
+    assert page["header"]["count"]["object"] == "visit" and len(page["sections"]) == 2
+    out = run(st.studio_patch(doc, []))
+    assert out["ok"] is True, out["errors"]
+    # "The tools add that action": the count of the header reads it.
+    assert any(a["uses"] == "object:visit.list" and "set" not in a for a in out["manifest"]["actions"])
+
+
+def test_the_frame_rules_name_each_key_of_a_header_and_a_section() -> None:
+    f = run(st.studio_describe("frame"))["frame"]
+    text = " ".join(f["rules"])
+    for model in (sm.HeaderDef, sm.HeaderCount, sm.SectionDef):
+        for key in model.model_fields:
+            assert f"`{key}`" in text, (model.__name__, key)
+    assert "`header`" in text and "`sections`" in text and "`object:<name>.list`" in text
+    assert "tabs or cells, not both" not in text
+    assert "a tab, a section or the side" in text
+    assert "no tabs, cells, sections or side" in f["layouts"]["note"]
+
+
+def _section_page(n: int, cells: int) -> dict:
+    return {"id": "today", "sections": [
+        {"id": f"s{i}", "title": "S", "cells": [{"view": "all-tasks"}] * cells} for i in range(n)]}
+
+
+def test_each_section_cap_of_the_frame_part_is_the_cap_of_the_validator() -> None:
+    caps = run(st.studio_describe("frame"))["frame"]["caps"]
+
+    def ok(page: dict) -> bool:
+        return validate(_sectioned(page)) == []
+
+    per_page, per_cell, in_all = (
+        caps["sections_per_page"], caps["cells_per_section"], caps["cells_per_list"])
+    assert ok(_section_page(per_page, 1)) and not ok(_section_page(per_page + 1, 1))
+    assert ok(_section_page(1, per_cell)) and not ok(_section_page(1, per_cell + 1))
+    assert not ok(_section_page(1, 0))
+    full = _section_page(in_all // per_cell, per_cell)
+    assert ok(full)
+    full["sections"].append({"id": "more", "title": "More", "cells": [{"view": "all-tasks"}]})
+    assert not ok(full)
+
+    def header(text: str, **count: str) -> dict:
+        head: dict = {"text": text}
+        if count:
+            head["count"] = {"object": "visit", **count}
+        return {"id": "today", "header": head, "cells": [{"view": "all-tasks"}]}
+
+    n, m, t = caps["header_text_chars"], caps["count_label_chars"], caps["section_title_chars"]
+    assert ok(header("a" * n)) and not ok(header("a" * (n + 1)))
+    assert ok(header("a", label="b" * m)) and not ok(header("a", label="b" * (m + 1)))
+    titled = _section_page(1, 1)
+    titled["sections"][0]["title"] = "c" * t
+    assert ok(titled)
+    titled["sections"][0]["title"] += "c"
+    assert not ok(titled)
+    for bad in (" ", "a\tb"):
+        assert not ok(header(bad)) and not ok(header("a", label=bad))
+        titled["sections"][0]["title"] = bad
+        assert not ok(titled)
+
+
+def test_the_page_rules_of_the_frame_part_are_the_refusals_of_the_validator() -> None:
+    sections = _section_page(1, 1)["sections"]
+    cells = [{"view": "all-tasks"}]
+    head = {"text": "Today."}
+    layout = {"id": "today", "layout": "table_workspace", "regions": {"main": ["all-tasks"]}}
+    assert validate(_sectioned({**layout, "header": head})) == []
+    for page in (
+        {**layout, "sections": sections},
+        {"id": "today", "cells": cells, "sections": sections},
+        {"id": "today", "tabs": [{"id": "a", "title": "A", "cells": cells}], "sections": sections},
+        {"id": "today", "sections": sections * 2},  # a repeated section id
+        {"id": "today", "cells": cells, "header": {**head, "count": {"object": "nothing"}}},
+    ):
+        assert validate(_sectioned(page)) != [], page
+    counted = _sectioned({"id": "today", "sections": sections})
+    counted["nav"] = [{"title": "Work", "rows": [{"page": "today", "count": True}]}]
+    assert validate(counted) == []
+
+
+def test_the_chat_texts_point_to_headers_and_sections() -> None:
+    from acb_skills.tool_packs import _STUDIO_RULES
+
+    assert 'page headers, folding sections or a left rail, call it with part "frame"' in _STUDIO_RULES
+    assert "header, section and rail rules" in (st.studio_describe.__doc__ or "")
+
+
+# ── Form steps (STU-LY-5a, task 3318) ───────────────────────────────────────
+
+
+def test_the_form_steps_example_validates() -> None:
+    f = run(st.studio_describe("frame"))["frame"]
+    ex = f["form_steps_example"]
+    fields = [{"key": "customer", "type": "text"}, {"key": "day", "type": "date"},
+              {"key": "notes", "type": "longText"}]
+    doc = {**_base(), "objects": [{"name": "visit", "fields": fields}], "views": [ex], "pages": []}
+    assert len(ex["steps"]) == 2
+    assert validate(doc) == [], validate(doc)
+    text = " ".join(f["rules"])
+    for words in ("`steps`", "exactly one step", "autonumber", "computed", "`inputs` or `lines` takes no `steps`"):
+        assert words in text, words

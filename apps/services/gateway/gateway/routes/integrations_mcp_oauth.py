@@ -25,14 +25,18 @@ discovery, registration, a new PKCE verifier, the signed state (purpose
 ``integrations.mcp.connect``, bound to the org and the member, ten minutes),
 and the pending flow in Redis under the nonce of the state, through
 ``TenantRedis``. The verifier never goes into the state or a URL. A DCR
-``client_secret`` is sealed before it goes to Redis.
+``client_secret`` is sealed before it goes to Redis. INT-SEC-1 release 2: for
+an org on ``MCP_URL_SEALED_ORGS``, the server URL and the resource are sealed
+there too, and the consent keeps the full resource in the token blob only.
 
 **The callback**, in the order of the Zoho callback
 (``routes/crm/connection.py``): the state first, then the pending flow, read
 and deleted in ONE command, so a replayed state finds nothing. Then ``iss``
 (RFC 9207), then a provider ``error``, then the code for tokens through the
 guard, then the save on the registry row under its row lock, then the revoke
-of the old refresh token, best effort, after the commit.
+of the old refresh token, best effort, after the commit. Last, a dark producer
+queues a profile of the server through the guard of
+``connections/profile_trigger.py`` (SEM-13e-3).
 
 **The admin's own client (IN-8e, §3.6.12).** For an org on
 ``MCP_OAUTH_OWN_CLIENT_ORGS``, the start reads an optional raw body of at most
@@ -55,14 +59,16 @@ code. Fences: ``tests/unit/test_mcp_oauth_*.py``.
 from __future__ import annotations
 
 import json
+import secrets
 from typing import Any
 
 from acb_auth import UserContext, get_current_user, require_feature_router, require_permission
 from acb_common import get_logger, tenant_redis
+from acb_common.url_mask import mask_server_url
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from gateway.connections import mcp as mcp_registry
-from gateway.connections import mcp_oauth, store
+from gateway.connections import mcp_oauth, profile_trigger, store
 from gateway.connections.mcp_oauth import OAuthFailed
 from gateway.db import tenant_session
 from gateway.routes.email.transport.signing import (
@@ -169,12 +175,26 @@ def _audit(user: UserContext, org: str, name: str, **payload: Any) -> None:
 
 def _pending_record(
     plan: mcp_oauth.Plan, client: mcp_oauth.Client, *, name: str, member: str,
-    verifier: str,
+    verifier: str, seal: bool = False,
 ) -> str:
+    """The pending flow as Redis keeps it for ten minutes.
+
+    INT-SEC-1 release 2 (task 5356): with *seal* (the org is on
+    ``MCP_URL_SEALED_ORGS``), the server URL and the resource are sealed with
+    the one key of the store, as the client secret is. The plain keys then
+    hold only their masks, so Redis holds no URL in clear. Off, the record is
+    the record of before."""
     sealed = store.seal_value(client.secret) if client.secret else ""
+    urls: dict[str, str] = {"server_url": plan.server_url, "resource": plan.resource}
+    if seal:
+        urls = {
+            "server_url": mask_server_url(plan.server_url),
+            "resource": mask_server_url(plan.resource),
+            "server_url_sealed": store.seal_value(plan.server_url),
+            "resource_sealed": store.seal_value(plan.resource),
+        }
     return json.dumps({
-        "name": name, "member": member, "server_url": plan.server_url,
-        "resource": plan.resource, "issuer": plan.issuer,
+        "name": name, "member": member, **urls, "issuer": plan.issuer,
         "iss_required": plan.iss_required, "token_endpoint": plan.token_endpoint,
         "revocation_endpoint": mcp_oauth.revocation_for(plan, client),
         "client_id": client.client_id, "registration": client.kind,
@@ -182,6 +202,17 @@ def _pending_record(
         "verifier": verifier, "client_secret_sealed": sealed,
         "authorization_endpoint": plan.authorization_endpoint,
     }, separators=(",", ":"))
+
+
+def _opened(data: Any, key: str) -> str | None:
+    """The plain value of the sealed *key* of a pending record, the plain
+    ``key`` of a record of before, or ``None`` when a sealed value does not
+    open. INT-SEC-1 release 2: it reads a sealed value flag or not, so a flag
+    change inside the ten minutes never loses a flow."""
+    sealed = data.get(f"{key}_sealed")
+    if sealed:
+        return store.open_value(str(sealed)) or None
+    return str(data[key])
 
 
 def _pending_from(raw: Any) -> mcp_oauth.Pending | None:
@@ -192,9 +223,12 @@ def _pending_from(raw: Any) -> mcp_oauth.Pending | None:
             secret = store.open_value(str(data["client_secret_sealed"])) or ""
             if not secret:
                 return None
+        server_url, resource = _opened(data, "server_url"), _opened(data, "resource")
+        if server_url is None or resource is None:
+            return None
         return mcp_oauth.Pending(
             name=str(data["name"]), member=str(data["member"]),
-            server_url=str(data["server_url"]), resource=str(data["resource"]),
+            server_url=server_url, resource=resource,
             issuer=str(data["issuer"]), iss_required=data["iss_required"] is True,
             token_endpoint=str(data["token_endpoint"]),
             revocation_endpoint=(str(data["revocation_endpoint"])
@@ -319,7 +353,8 @@ async def start_mcp_oauth(
     verifier = mcp_oauth.new_verifier()
     try:
         await _put_pending(org, opened["nonce"], _pending_record(
-            plan, client, name=name, member=member, verifier=verifier))
+            plan, client, name=name, member=member, verifier=verifier,
+            seal=mcp_registry.mcp_url_sealed_allowed(org)))
     except Exception as exc:  # the class only
         _log.warning("mcp.oauth_pending_unavailable", error=type(exc).__name__)
         raise HTTPException(status_code=503, detail="pending_unavailable") from None
@@ -393,14 +428,32 @@ async def mcp_oauth_callback(
     except OAuthFailed as exc:
         return _failed(exc.code)
     # 6. The save on the row of the server, under its row lock. The row must
-    #    still be the server that the consent was for.
+    #    still be the server that the consent was for. The check reads the
+    #    URL that a run sends to: the sealed URL of the row when it has one.
+    #    INT-SEC-1: a listed org seals that URL beside the new tokens. The
+    #    check proves that it is the URL of the row. Release 2: the full
+    #    resource goes in the blob too, and the plain meta keeps its mask.
+    #    With the flag off, the store still keeps the sealed URL of a row
+    #    whose meta holds only the mask.
     provider = mcp_registry.provider_for(pending.name)
+    if mcp_registry.mcp_url_sealed_allowed(org):
+        credential = mcp_oauth.seal_flow(credential, pending)
     async with tenant_session(org) as db:
         attached = await store.attach_oauth_credential(
             db, org, provider, mcp_registry.OWNING_APP, credential,
             connected_by=member, scopes=credential.scopes,
             check=lambda row: str(row.provider_meta.get("url") or "") == pending.server_url,
         )
+        if attached is not None:
+            # INT-WALK-2: a new consent is a new credential. An old Test result
+            # does not cover it, so the key goes in the same commit. A new
+            # consent id stops a Test that is still running with the old token
+            # from writing its result later (``mcp.record_test``).
+            await store.remove_meta_keys(
+                db, org, attached.after.id, [mcp_registry.LAST_TEST_KEY])
+            await store.merge_meta_by_key(
+                db, org, provider, mcp_registry.OWNING_APP,
+                {mcp_registry.CONSENT_KEY: secrets.token_hex(8)})
     if attached is None:
         _log.info("mcp.oauth_revoke", why="server_gone",
                   outcome=await mcp_oauth.revoke(credential))
@@ -412,6 +465,11 @@ async def mcp_oauth_callback(
     _audit(user, org, pending.name, registration=pending.registration,
            issuer=pending.issuer)
     _log.info("mcp.oauth_connected", name=pending.name, registration=pending.registration)
+    # 8. SEM-13e-3: queue a profile of the server, due 90 s later. Dark behind
+    #    CONNECTION_MODEL_ORGS and JOB_QUEUE. The org is of the session. The
+    #    trigger guards the import and the call, so a fault never changes
+    #    this answer.
+    await profile_trigger.queue_profile(org, pending.name, profile_trigger.CONNECT)
     return RedirectResponse(f"{RETURN_OK}{pending.name}", status_code=302)
 
 

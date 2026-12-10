@@ -65,6 +65,8 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 
 from acb_auth import access as access_module
@@ -190,8 +192,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
@@ -227,7 +229,7 @@ def world():
                                       ("pkg_paused", org_a, OWNER),
                                       ("pkg_b", org_b, STRANGER)):
                 async with tenant_session(org) as db:
-                    made = await packages_store.create_package(db, member, MANIFEST)
+                    made = await packages_store.create_package(db, member, MANIFEST, author=packages_store.NO_HISTORY)
                 setattr(w, name, made.id)
             async with tenant_session(org_a) as db:
                 assert await packages_store.pause_package(db, OWNER, w.pkg_paused) is not None

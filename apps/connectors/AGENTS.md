@@ -32,3 +32,15 @@ Build brief of the first one: `docs/tally_bridge_brief.md`.
 
 - `tally_bridge/`: the Tally bridge (TLY-1, task 3656). Its README lists what
   is built, and the Tally answers to record on a real TallyPrime.
+- `tally_bridge/tally_bridge/bc/`: Business Central on-premises, one more
+  connector kind of the same program (BC-OP, `integrations_console.md`
+  §3.8.15). `bc/reader/` reads BC and imports only `settings`.
+  `bc/tools/` holds the `bc_` read tools. It imports only `bc/reader/`,
+  `settings` and `tools/base.py`, and `bc/tools/guard.py` maps the BC
+  errors to sentences. `tools/base.py` holds the tool helpers of every
+  kind and imports no reader (BC-D8). `bc/credentials.py` holds the BC
+  credential stores. The BC kind stays off
+  until `bc_enabled` is on. Fence: `tests/unit/test_tally_bridge_fences.py`.
+- `tally_bridge/fixtures/bc/`: the SYNTHETIC answers of Business Central that
+  the fake BC server (`tests/unit/bc_fake_server.py`) serves.
+- `tally_bridge/update/`: the signed update (LNK-5, task 3662). `verify.py` is pure: Ed25519 over the exact manifest bytes, the version rules and the sha256 of the installer. `check.py` is the once-a-day check, with the clock, the HTTP client, the state and the install step behind seams. `pinned.py` holds the public key and ships EMPTY, so updates are off. The package imports nothing else of the program, and it holds no private key. Fence: `tests/unit/test_tally_bridge_update.py`.

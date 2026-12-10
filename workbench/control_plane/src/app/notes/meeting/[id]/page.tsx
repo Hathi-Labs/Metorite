@@ -19,6 +19,7 @@ import { tasksLink } from "@/app/projects/lib/tasksRedirect";
 import MeetingOutcomes from "../../components/MeetingOutcomes";
 import MeetingPrep from "../../components/MeetingPrep";
 import { speakerAvatar, speakerText } from "../../lib/speakers";
+import { isHeldAction } from "../../lib/held";
 import {
   approveAllActions,
   audioUrl,
@@ -313,7 +314,7 @@ export default function MeetingPage({
         flashToast(
           res.dispatch_ref?.startsWith("sent:")
             ? "Email sent"
-            : "Email drafted in your mailbox — recipient needs confirming"
+            : "Email drafted in your mailbox, not sent. Check the address, then send it from your mailbox."
         );
       } else if (res.kind === "document") {
         flashToast("Document drafted — view in Artifacts");
@@ -1040,7 +1041,7 @@ export default function MeetingPage({
                       Action items
                     </h2>
                     {actions.some(
-                      (a) => a.status === "draft" && a.confidence >= 0.8
+                      (a) => a.status === "draft" && a.confidence >= 0.8 && !isHeldAction(a)
                     ) && (
                       <Button variant="secondary" size="none" radius="keep" layout="" onClick={onApproveAll} disabled={actioning !== null} title="Tasks are created, emails sent (or drafted when the recipient is unclear), documents drafted" className="text-[11px] rounded-md px-2 py-1">
                         Dispatch all ≥80%
@@ -1092,7 +1093,16 @@ export default function MeetingPage({
                               To: {a.payload.email_to}
                             </p>
                           )}
-                          {a.dispatch_error && a.status !== "created" && (
+                          {isHeldAction(a) && a.status !== "created" && (
+                            <p
+                              data-testid="held-note"
+                              className="mt-1.5 flex items-start gap-1 rounded-md bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground"
+                            >
+                              <Icon name="Info" className="mt-0.5 w-3 h-3 shrink-0" />
+                              {a.dispatch_error}
+                            </p>
+                          )}
+                          {!isHeldAction(a) && a.dispatch_error && a.status !== "created" && (
                             <p className="mt-1.5 flex items-start gap-1 rounded-md bg-destructive/10 px-2 py-1 text-[11px] text-destructive">
                               <Icon name="AlertTriangle" className="mt-0.5 w-3 h-3 shrink-0" />
                               {a.dispatch_error}
@@ -1140,22 +1150,24 @@ export default function MeetingPage({
                           <div className="flex items-center gap-2 mt-2">
                             {a.status === "draft" && (
                               <>
-                                <button
-                                  onClick={() => onApprove(a)}
-                                  disabled={rowBusy}
-                                  className="flex-1 flex items-center justify-center gap-1 rounded-md bg-primary/10 text-primary px-2 py-1 text-xs hover:bg-primary/20 tech-transition disabled:opacity-60"
-                                >
-                                  {rowBusy ? (
-                                    <Icon name="Loader2" className="w-3.5 h-3.5 animate-spin" />
-                                  ) : (
-                                    <Icon name="Check" className="w-3.5 h-3.5" />
-                                  )}
-                                  {a.kind === "email"
-                                    ? "Approve → Send email"
-                                    : a.kind === "document"
-                                      ? "Approve → Draft doc"
-                                      : "Approve → Task"}
-                                </button>
+                                {!isHeldAction(a) && (
+                                  <button
+                                    onClick={() => onApprove(a)}
+                                    disabled={rowBusy}
+                                    className="flex-1 flex items-center justify-center gap-1 rounded-md bg-primary/10 text-primary px-2 py-1 text-xs hover:bg-primary/20 tech-transition disabled:opacity-60"
+                                  >
+                                    {rowBusy ? (
+                                      <Icon name="Loader2" className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Icon name="Check" className="w-3.5 h-3.5" />
+                                    )}
+                                    {a.kind === "email"
+                                      ? "Approve → Send email"
+                                      : a.kind === "document"
+                                        ? "Approve → Draft doc"
+                                        : "Approve → Task"}
+                                  </button>
+                                )}
                                 <button
                                   onClick={() => onReject(a.id)}
                                   disabled={rowBusy}
@@ -1173,7 +1185,7 @@ export default function MeetingPage({
                                   <Icon name="Mail" className="w-3.5 h-3.5" />
                                   {a.dispatch_ref?.startsWith("sent:")
                                     ? "Email sent"
-                                    : "Drafted in your mailbox"}
+                                    : "Drafted in your mailbox, not sent"}
                                 </span>
                               ) : a.kind === "document" ? (
                                 <Link

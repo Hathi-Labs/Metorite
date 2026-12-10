@@ -260,7 +260,7 @@ describe("after a busy end whose second read failed too", () => {
 
 describe("a delete leaves the page first", () => {
   it("navigates before it forgets the cache, and the page says the app was deleted", () => {
-    const btn = readFileSync(new URL("../../components/studio/DeletePackageButton.tsx", import.meta.url), "utf8");
+    const btn = readFileSync(new URL("../../components/studio/usePackageDelete.tsx", import.meta.url), "utf8");
     expect(btn).toContain("const gone = () => { onDeleted(); forgetPackage(id); };");
     const page = readFileSync(new URL("../../app/studio/package-preview/page.tsx", import.meta.url), "utf8");
     expect(page).toContain("This app was deleted.");
@@ -289,7 +289,7 @@ describe("a page that left stops the loop", () => {
   });
 
   it("the button aborts on unmount and never navigates after it", () => {
-    const src = readFileSync(new URL("../../components/studio/DeletePackageButton.tsx", import.meta.url), "utf8");
+    const src = readFileSync(new URL("../../components/studio/usePackageDelete.tsx", import.meta.url), "utf8");
     expect(src).toContain("stop.current?.abort()");
     expect(src).toContain("if (!alive.current");
   });
@@ -303,7 +303,7 @@ describe("a deleted package leaves no cached page", () => {
     expect(typeof forgetPackage).toBe("function");
     const page = readFileSync(new URL("../../app/studio/package-preview/page.tsx", import.meta.url), "utf8");
     expect(page).toContain("detail.error === STUDIO_OFF || (detail.error && detail.data === undefined)");
-    const btn = readFileSync(new URL("../../components/studio/DeletePackageButton.tsx", import.meta.url), "utf8");
+    const btn = readFileSync(new URL("../../components/studio/usePackageDelete.tsx", import.meta.url), "utf8");
     expect(btn).toContain("forgetPackage(id)");
   });
 
@@ -316,7 +316,7 @@ describe("a deleted package leaves no cached page", () => {
 });
 
 describe("the button", () => {
-  const src = readFileSync(new URL("../../components/studio/DeletePackageButton.tsx", import.meta.url), "utf8");
+  const src = readFileSync(new URL("../../components/studio/usePackageDelete.tsx", import.meta.url), "utf8");
   it("asks first: the preview opens the dialog, and the dialog confirms", () => {
     expect(src).toContain("readPreview(id)");
     expect(src).toContain("<ConfirmDialog");

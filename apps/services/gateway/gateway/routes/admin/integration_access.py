@@ -36,6 +36,7 @@ holds a stored rule clears it, also when the service has left the list.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -53,6 +54,7 @@ from acb_auth.integration_access import (
 )
 from fastapi import Depends, HTTPException, Request
 from gateway.routes.admin._common import (
+    ORG_RULE_LOCKS,
     _log,
     _tenant_session,
     get_org_id,
@@ -89,6 +91,25 @@ REMOVE_RULE_SQL = """
                COALESCE(settings -> 'integration_access', '{}'::jsonb) - CAST(:svc AS text))
      WHERE id = CAST(:org AS uuid)
 """
+
+#: The removal of the rule of a removed MCP server (task 5189). It writes
+#: only when the key exists, so a remove with no rule changes no settings.
+#: A value that is not an object stays. It already means admins only.
+FORGET_RULE_SQL = """
+    UPDATE organization
+       SET settings = jsonb_set(
+               settings, '{integration_access}',
+               (settings -> 'integration_access') - CAST(:svc AS text))
+     WHERE id = CAST(:org AS uuid)
+       AND jsonb_typeof(settings -> 'integration_access') = 'object'
+       AND (settings -> 'integration_access') ? CAST(:svc AS text)
+"""
+
+#: The org row lock of a rule write, with no read of the value. The remove of
+#: an MCP server takes it (:func:`lock_rules`).
+LOCK_RULES_SQL = (
+    "SELECT 1 FROM organization WHERE id = CAST(:org AS uuid)" + ORG_RULE_LOCKS["update"]
+)
 
 #: The write of the scrub of a member purge (:func:`scrub_member_rules`). It
 #: sets the whole value that the scrub read under its row lock. The key exists,
@@ -147,22 +168,40 @@ async def require_rule_admin(
     return admin
 
 
-async def closed_list(db: Any, org_id: str) -> dict[str, str]:
+async def closed_list(db: Any, org_id: str, *, connected_only: bool = False) -> dict[str, str]:
     """``{service: kind}`` for each service that may hold a rule in *org_id*.
+
+    The console lists each MCP row, whatever its status, because an admin may
+    set a rule on a disabled server. With *connected_only*, an MCP row whose
+    status is not ``connected`` stays off the list, as the chat attaches only
+    those rows (``connections.mcp._read``). The self view
+    (``my_integrations``, ACC-3b) asks for that. It is the same store read.
+    Task 5688: with *connected_only*, a ``link`` row also passes the flag gates
+    of the metadata read (``mcp._link_meta_pass``, ``"flag"``), so the self
+    view names no dark server.
 
     *kind* is ``mcp`` or ``api``. ⚠️ No key of ``acb_skills.integrations._REGISTRY``
     is on the list (ACC-1 fix round 2). A tool reads those credentials through
     ``credential()``, which reads the process environment first and checks no
     access. So a rule on such a key would stop nothing. ACC-Q4 of
     ``integrations_console.md`` §10 owns them.
+
+    API-8a (``api_connections.md`` §2.14): the ids of the org templates of
+    *org_id* join the T1 ids, through ``api_org_templates.org_ids``. It reads
+    no row while ``API_DISCOVERY_ORGS`` does not hold the org.
     """
     out: dict[str, str] = {}
     from gateway.connections import api as api_templates
-    from gateway.connections import mcp, store
+    from gateway.connections import api_org_templates, mcp, store
     from gateway.connections.mcp_tools import mcp_service
 
     out.update({f"api-{tid}": "api" for tid in api_templates.TEMPLATES})
-    for conn in await store.list_by_prefix(db, org_id, mcp.PREFIX, mcp.OWNING_APP):
+    out.update({f"api-{tid}": "api" for tid in await api_org_templates.org_ids(db, org_id)})
+    conns = await store.list_by_prefix(db, org_id, mcp.PREFIX, mcp.OWNING_APP)
+    if connected_only:
+        conns = [c for c in conns if c.status == store.STATUS_CONNECTED]
+        conns = await mcp._link_meta_pass(org_id, conns, "flag")
+    for conn in conns:
         out[mcp_service(conn.provider[len(mcp.PREFIX):])] = "mcp"
     return {name: kind for name, kind in out.items() if service_name_ok(name)}
 
@@ -285,6 +324,23 @@ async def _read_body(request: Request) -> RuleIn:
         ) from exc
 
 
+def parse_rule(raw: Any) -> tuple[str, list[str], list[str]]:
+    """``(mode, group slugs, addresses)`` of a rule body, or a 422.
+
+    The rule of the PUT body, for a caller that holds the rule inside a
+    larger body: the approval of a local connector (LNK-2, ``access``).
+    """
+    try:
+        rule = RuleIn.model_validate(raw)
+    except ValidationError as exc:
+        raise _unprocessable(
+            "The rule is {\"mode\": \"everyone\"|\"chosen\"|\"admins\", "
+            "\"groups\": [], \"people\": []}."
+        ) from exc
+    slugs, people = _clean_subjects(rule)
+    return rule.mode, slugs, people
+
+
 @router.put(
     "/integration-access/{service}", summary="Set who can use one integration",
     dependencies=[Depends(require_integration_access_flag)],
@@ -305,49 +361,121 @@ async def set_integration_access(
     if service == "org" or not service_name_ok(service):
         raise _unprocessable(f"Unknown service '{service}'.")
     slugs, people = _clean_subjects(rule)
-    subjects = [f"group:{s}" for s in slugs] + people
 
     async with _tenant_session() as db:
         org_id = await get_org_id(db, admin)
-        # ACC-1 fix round 1: the row lock first, before the checks that the
-        # groups and the people exist. A member write to a group, a group
-        # delete and a member purge each lock the same row first
-        # (`_common.ORG_RULE_LOCKS`). So none of them can run between the
-        # check and the write below.
-        stored, _readable = parse_rules(
-            await org_integration_rules(db, org_id, lock="update"))
-        services = await closed_list(db, org_id)
-        clearing_stale = rule.mode == "everyone" and service in stored
-        if service not in services and not clearing_stale:
-            raise _unprocessable(f"Unknown service '{service}'.")
-        await _check_known(db, org_id, slugs, people)
-
-        if rule.mode == "everyone":
-            result = await db.execute(text(REMOVE_RULE_SQL), {"svc": service, "org": org_id})
-        else:
-            value = rule_value(subjects, set_by=(admin.email or "").lower(),
-                               set_at=datetime.now(UTC).isoformat())
-            result = await db.execute(
-                text(SET_RULE_SQL),
-                {"svc": service, "rule": json.dumps(value), "org": org_id},
-            )
-        if getattr(result, "rowcount", 0) != 1:
-            raise HTTPException(status_code=500, detail="The rule was not saved.")
-
-        raw = await org_integration_rules(db, org_id)
-        after, readable = parse_rules(raw)
-        want = None if rule.mode == "everyone" else frozenset(subjects)
-        if not readable or after.get(service) != want:
-            raise HTTPException(status_code=500, detail="The rule did not read back.")
+        written = await write_rule(db, org_id, service, mode=rule.mode, slugs=slugs,
+                                   people=people, set_by=admin.email or "")
 
     record_admin_change(
         admin.email, "org.integration_access_set", f"integration:{service}",
-        mode=rule.mode, subjects=subjects,
+        mode=rule.mode, subjects=written.subjects,
     )
     invalidate_access()
     _log.info("integration_access_set", service=service, mode=rule.mode, by=admin.email)
-    return _item(service, services.get(service, ""), _decoded(raw).get(service),
-                 after.get(service), listed=service in services, readable=True)
+    return written.item
+
+
+@dataclass(frozen=True)
+class WrittenRule:
+    """What :func:`write_rule` wrote: the subjects, and the row of the answer."""
+
+    subjects: list[str]
+    item: dict[str, Any]
+
+
+async def write_rule(
+    db: Any, org_id: str, service: str, *, mode: str, slugs: list[str],
+    people: list[str], set_by: str,
+) -> WrittenRule:
+    """The ONE write of a rule, in the caller's session *db* (ACC-1).
+
+    The PUT above and the approval of a local connector
+    (``routes/integrations_connectors.py``, LNK-2) call it. It takes the org
+    row lock first (``_common.ORG_RULE_LOCKS``), checks the service against
+    the closed list and the groups and the people against the org, writes,
+    and reads the rule back. ``everyone`` deletes the key. ``admins`` stores
+    a rule with no subject. ``chosen`` stores the groups and the people.
+    *slugs* and *people* are the folded values of :func:`_clean_subjects`.
+    It raises ``HTTPException`` 422 or 500, so the caller's transaction rolls
+    back. The caller writes the audit line and clears the access cache after
+    its commit.
+    """
+    subjects = [f"group:{s}" for s in slugs] + people
+    # ACC-1 fix round 1: the row lock first, before the checks that the
+    # groups and the people exist. A member write to a group, a group
+    # delete and a member purge each lock the same row first
+    # (`_common.ORG_RULE_LOCKS`). So none of them can run between the
+    # check and the write below.
+    stored, _readable = parse_rules(
+        await org_integration_rules(db, org_id, lock="update"))
+    services = await closed_list(db, org_id)
+    clearing_stale = mode == "everyone" and service in stored
+    if service not in services and not clearing_stale:
+        raise _unprocessable(f"Unknown service '{service}'.")
+    await _check_known(db, org_id, slugs, people)
+
+    if mode == "everyone":
+        result = await db.execute(text(REMOVE_RULE_SQL), {"svc": service, "org": org_id})
+    else:
+        value = rule_value(subjects, set_by=(set_by or "").lower(),
+                           set_at=datetime.now(UTC).isoformat())
+        result = await db.execute(
+            text(SET_RULE_SQL),
+            {"svc": service, "rule": json.dumps(value), "org": org_id},
+        )
+    if getattr(result, "rowcount", 0) != 1:
+        raise HTTPException(status_code=500, detail="The rule was not saved.")
+
+    raw = await org_integration_rules(db, org_id)
+    after, readable = parse_rules(raw)
+    want = None if mode == "everyone" else frozenset(subjects)
+    if not readable or after.get(service) != want:
+        raise HTTPException(status_code=500, detail="The rule did not read back.")
+    return WrittenRule(subjects=subjects, item=_item(
+        service, services.get(service, ""), _decoded(raw).get(service),
+        after.get(service), listed=service in services, readable=True))
+
+
+async def lock_rules(db: Any, org_id: str) -> None:
+    """Take the ``update`` row lock of the rules of *org_id* (task 5189).
+
+    ``mcp.remove`` calls it before its first row lock, so the order stays the
+    org row first (``_common.ORG_RULE_LOCKS``). The lock holds to the end of
+    the caller's transaction.
+    """
+    await db.execute(text(LOCK_RULES_SQL), {"org": org_id})
+
+
+async def forget_rule(db: Any, org_id: str, service: str) -> bool:
+    """Delete the rule of *service* in *org_id*, in the caller's session *db*.
+
+    ``mcp.remove`` calls it in the transaction of the delete, after
+    :func:`lock_rules` (task 5189). The rule is keyed by the server name. If
+    it stayed, it would apply to a new server of the same name, and no admin
+    would see why. True when a rule was there. The caller clears the access
+    cache after its commit.
+    """
+    result = await db.execute(text(FORGET_RULE_SQL), {"svc": service, "org": org_id})
+    return bool(getattr(result, "rowcount", 0))
+
+
+#: The ``cause`` of the audit line of a rule that a server remove deleted.
+FORGOT_WITH_SERVER = "mcp_server_removed"
+
+
+def record_rule_forgotten(actor: str | None, org_id: str, service: str) -> None:
+    """The audit line of a rule that :func:`forget_rule` deleted (task 5189).
+
+    ``mcp.remove`` calls it after its commit, as the PUT records after its
+    own. The action and the shape are the PUT's for ``everyone``, plus a
+    ``cause``. The org comes from the remove, never from the request (R5).
+    Best effort, as :func:`record_admin_change` is.
+    """
+    record_admin_change(
+        actor, "org.integration_access_set", f"integration:{service}",
+        organization_id=org_id, mode="everyone", subjects=[], cause=FORGOT_WITH_SERVER,
+    )
 
 
 async def scrub_member_rules(db: Any, org_id: str, email: str) -> int:

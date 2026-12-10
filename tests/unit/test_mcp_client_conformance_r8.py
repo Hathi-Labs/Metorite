@@ -61,6 +61,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit.r8_roles import alter_role, member_of
+
 pytest.importorskip("sqlalchemy")
 
 import httpx
@@ -185,8 +187,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
@@ -506,7 +508,9 @@ class TestTheSecondTenant:
         """The same wall, one layer down: a tenant-bound session of org B reads
         no row of org A from ``pm_tasks`` or ``pm_agent_runs``."""
         a_task, _ = await self._org_a_run(world)
-        with world.admin.begin() as c:
+        # A login that is not a superuser (Cloud SQL) may SET ROLE only to a
+        # role it is a member of (AROH-1i 2c-g, task 5228).
+        with member_of(world.admin, _APP_ROLE), world.admin.begin() as c:
             c.execute(text(f"SET LOCAL ROLE {_APP_ROLE}"))
             c.execute(text("SELECT set_config('app.tenant_id', :t, true)"),
                       {"t": world.b.org})

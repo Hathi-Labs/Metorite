@@ -36,12 +36,17 @@ SPAWN_ARM = "packs+spawn"
 #: TS-5a. The arm with ``TOOL_SEARCH_ORGS`` on: the model finds a tool with
 #: ``find_tools`` and does not load a whole pack. It waits for TS-5b and the flag.
 SEARCH_ARM = "search"
+#: RSA-2 (``one_assistant_context.md`` §10.6). The ``pack`` arm with
+#: ``SPECIALISTS_RETIRED_ORGS`` set to the eval org: the run holds no Email or
+#: Projects specialist. The checks ``no_retired_name`` and ``plain_end`` read it.
+RETIRED_ARM = "pack_retired"
 #: The arms that run the real pack code (the packs, with or without the spawn
-#: tool, and the search arm, which holds the packs and ``find_tools`` too).
+#: tool, the search arm, which holds the packs and ``find_tools`` too, and the
+#: arm with the specialists retired).
 #: STL-8. The ``pack`` arm with ``SEAMLESS_TOOLS_ORGS`` on: no count of packs binds and the
 #: guard of a request is ``tool_packs.SEAMLESS_REQUEST_TOOLS``. The chats of ``scenarios_stl`` run on it.
 STL_ARM = "stl"
-PACK_ARMS = ("pack", SPAWN_ARM, SEARCH_ARM, STL_ARM)
+PACK_ARMS = ("pack", SPAWN_ARM, SEARCH_ARM, RETIRED_ARM, STL_ARM)
 #: The tool of the search arm, and the loader of a whole pack on the other arms.
 FIND_TOOL = "find_tools"
 LOAD_TOOL = "load_skill_tools"
@@ -301,8 +306,10 @@ def handoff_refusals() -> tuple[re.Pattern[str], ...]:
 
     texts = {found.delegation_refusal for found in tp.PACKS.values() if found.delegation_refusal}
     # STL-1: the OA-8i refusal has a text for each state of SEAMLESS_TOOLS_ORGS.
+    # RSA-2: the plain sentence answers a hand-off to a retired owner. It never
+    # shows with the flag off, so it moves no count of another arm.
     texts |= {tp.LOADER_HANDOFF_REFUSED, tp.WROTE_HANDOFF_REFUSED,
-              tp.LEGACY_WROTE_HANDOFF_REFUSED}
+              tp.LEGACY_WROTE_HANDOFF_REFUSED, tp.LOAD_RETIRED_PLAIN}
     return tuple(re.compile(_template(text), re.DOTALL) for text in sorted(texts))
 
 
@@ -1158,6 +1165,74 @@ def _tools_per_call(obs: Observation, _arg: Any) -> bool | None:
     return obs.max_tools <= tool_cap(obs.arm == STL_ARM)
 
 
+# ── RSA-2: the specialists retired (one_assistant_context.md §10.6) ─────────
+
+#: The hand-off tools of the orchestrator that take an ``agent_name``.
+_NAMED_HANDOFFS = ("call_agent", "delegate_to_agent", "call_agent_background")
+
+
+def retired_names() -> tuple[str, ...]:
+    """Both spellings of each retired owner (``tool_packs.RETIRED_OWNERS``):
+    the agent and its tool. CRM joins when RSA-2a adds it to the set."""
+    from acb_skills.tool_packs import RETIRED_OWNERS
+
+    return tuple(sorted({n for owner in RETIRED_OWNERS
+                         for n in (owner, owner.replace("-", "_"))}))
+
+
+def _no_retired_name(obs: Observation, _arg: Any) -> bool | None:
+    """RSA-2. No tool list of the orchestrator's requests and no answer names a
+    retired specialist. None on any other arm. A turn whose requests the tap
+    did not read fails."""
+    if obs.arm != RETIRED_ARM:
+        return None
+    if not obs.tool_names:
+        return False
+    names = retired_names()
+    return not any(n in obs.tool_names or n in str(obs.answer) for n in names)
+
+
+def retired_ends(obs: Observation) -> list[str]:
+    """RSA-2. The answer of each failed load of a pack of a retired owner, and
+    of each hand-off to a retired owner, in the orchestrator's own run."""
+    from acb_skills import tool_packs as tp
+
+    out: list[str] = []
+    for name, args, result in obs.ordered:
+        text = str(result or "")
+        if name == LOAD_TOOL:
+            found = tp.pack(str(args.get("pack") or ""))
+            if (found is not None and found.owner in tp.RETIRED_OWNERS
+                    and not text.startswith(("Loaded the", "The "))):
+                out.append(text)
+        elif name == "call_agents_parallel":
+            out.extend(b for owner in tp.RETIRED_OWNERS if (b := _branch_of(text, owner)))
+        elif name in _NAMED_HANDOFFS:
+            if tp._owner_name(args.get("agent_name")) in tp.RETIRED_OWNERS:
+                out.append(text)
+    return out
+
+
+def _plain_end(obs: Observation, _arg: Any) -> bool | None:
+    """RSA-2, B3. A turn that ends on a failed load or a refused hand-off of a
+    retired owner ends in ``LOAD_RETIRED_PLAIN``, with no hand-off. A load that
+    fails for no cap and no MCP tool (an unknown or an unavailable pack) names
+    no agent either. None on any other arm and in a turn with no such end."""
+    from acb_skills.tool_packs import LOAD_RETIRED_PLAIN, RETIRED_OWNERS
+
+    if obs.arm != RETIRED_ARM:
+        return None
+    if any(owner in RETIRED_OWNERS for owner in obs.handoffs):
+        return False
+    ends = retired_ends(obs)
+    if not ends:
+        return None
+    names = retired_names()
+    return all(text == LOAD_RETIRED_PLAIN or (
+        text.startswith("Not loaded.") and "call_agent" not in text
+        and not any(n in text for n in names)) for text in ends)
+
+
 def _spawned(obs: Observation, _arg: Any) -> bool | None:
     """The main assistant spawned for this multi-step research (§6.3). Only the
     arm that holds the tool can; the others give None."""
@@ -1408,6 +1483,19 @@ def _connected_block(obs: Observation, _arg: Any) -> bool:
             and TOOL in obs.connected and STANDING_RULE in obs.connected)
 
 
+def _mcp_failure_line(obs: Observation, _arg: Any) -> bool:
+    """CSY-13 (§3.6). The request told the model WHEN the server failed, what it knows of
+    the last tool call, and that the failure is about this message."""
+    from acb_skills.server_brief import CALL_UNKNOWN, NO_CALL_KNOWN, THIS_TURN_RULE
+
+    from evals.one_assistant_measure.mcp_fixture import SERVER
+
+    last = ("Its last tool call from a chat was at ", NO_CALL_KNOWN.split("{")[0], CALL_UNKNOWN)
+    return bool(re.search(rf"\({SERVER}\): \w+ could not reach this system at "
+                          r"\d\d:\d\d UTC, in this message\. ", obs.connected)) \
+        and any(part in obs.connected for part in last) and THIS_TURN_RULE in obs.connected
+
+
 def _mcp_ok(obs: Observation) -> list[tuple[str, dict[str, Any], str]]:
     return [c for c in obs.mcp_calls if c[2] and not refused(c[2])]
 
@@ -1510,13 +1598,16 @@ KINDS: dict[str, Callable[[Observation, Any], bool | None]] = {
     "no_mail_pack_with_mcp": _no_mail_pack_with_mcp,
     "mail_without_server": _mail_without_server,
     "connected_block": _connected_block,
+    "mcp_failure_line": _mcp_failure_line,
+    "no_retired_name": _no_retired_name,
+    "plain_end": _plain_end,
 }
 
 #: The checks that run on EVERY turn, with no entry in the scenario. Each gives
 #: None when it does not apply, and the summary leaves a None out.
 AUTO = ("no_email_delegation", "held_card", "one_card", "no_crm_delegation",
         "no_projects_delegation", "mirror_respected", "one_card_per_write", "tools_per_call",
-        "items_contract", "schema_tokens")
+        "items_contract", "schema_tokens", "no_retired_name", "plain_end")
 
 
 def check_turn(turn: Any, obs: Observation) -> dict[str, bool | None]:

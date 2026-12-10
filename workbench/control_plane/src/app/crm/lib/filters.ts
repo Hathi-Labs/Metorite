@@ -13,7 +13,7 @@ import { orderStageList } from "./board";
 import { pickable } from "./emptyStages";
 import type { CrmMode } from "./connect";
 import type { CardSort } from "./nextActivity";
-import { RANGE_KEYS, type CrmView } from "./urlState";
+import { CLOSED_KEYS, LINKED_PARAMS, RANGE_KEYS, listOnly, type CrmView, type DealState } from "./urlState";
 import type { EntitySlug, Status } from "./types";
 
 /** Entities with a status pipeline. Sending `status_id` for any other is a
@@ -53,6 +53,10 @@ export type ListQuery = {
   /** Deals only. */
   close_from?: string;
   close_to?: string;
+  /** Deals only (AH-5): the deal filters of a CRM Home link. */
+  state?: DealState;
+  closed_from?: string;
+  closed_to?: string;
   /** CRM-X3, the board only: the order of the cards in a deal lane. */
   card_sort?: CardSort;
   /** The board only: read ONE lane from `lane_offset` ("Show more"). */
@@ -127,7 +131,24 @@ export function listQuery(
   if (view.statusId && hasPipeline(entity)) query.status_id = view.statusId;
   if (view.owner) query.owner = view.owner;
   Object.assign(query, extraQuery(entity, view));
-  if (entity === "deals" && view.pipelineId) query.pipeline_id = view.pipelineId;
+  // CRM-UI-4: the relation filters. A related list covers every pipeline, so
+  // the remembered pipeline does not narrow the list of it.
+  for (const key of LINKED_PARAMS) {
+    const value = view.linked?.[key];
+    if (value) query[key] = value;
+  }
+  // AH-5: the deal filters of a CRM Home link. The tile counts every
+  // pipeline, so the list of its link does too (`listOnly`).
+  if (entity === "deals") {
+    if (view.state) query.state = view.state;
+    for (const key of CLOSED_KEYS) {
+      const value = view.closed?.[key];
+      if (value) query[key] = value;
+    }
+  }
+  if (entity === "deals" && view.pipelineId && !listOnly(view)) {
+    query.pipeline_id = view.pipelineId;
+  }
   if (entity === "leads" && view.includeConverted) {
     query.include_converted = true;
   }

@@ -30,6 +30,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import branded, product_name
 
 from orchestrator._copilot_session import _apply_copilot_infinite_sessions
 
@@ -371,9 +372,11 @@ def _run_covered(agent_name: str, organization_id: str | None = None) -> bool:
 #: ``tests/unit/test_untrusted_frame.py``.
 try:
     from acb_skills.egress import (
+        FORWARD_STORE_WRITE_REFUSED,
         MAIL_STORE_WRITE_REFUSED,
         MARK_CLEAR,
         MARK_MARKED,
+        RUN_STORE_WRITE_REFUSED,
         STORE_WRITES,
         UNTRUSTED_INPUT_AGENTS,
         is_delegation_tool,
@@ -389,6 +392,8 @@ except ImportError:  # pragma: no cover - acb_skills ships with the platform
         "save_memory", "save_episode", "save_agent_memory", "save_org_memory", "save_note",
     })
     MAIL_STORE_WRITE_REFUSED = "{tool} did not run."
+    FORWARD_STORE_WRITE_REFUSED = "{tool} did not run."
+    RUN_STORE_WRITE_REFUSED = "{tool} did not run."
 
     async def run_holds_mail(agent_name: Any = None, ctx: Any = None) -> bool:
         """Fail closed: with no reader, each run holds mail."""
@@ -525,6 +530,44 @@ def _is_egress(tool: Any) -> bool:
     return name in HOST_NETWORK_TOOLS or is_egress_tool(tool)
 
 
+def _held_reads_open(agent_name: str | None) -> bool:
+    """PERM-1b (task 5527): True when the ``no_egress`` run of *agent_name* on
+    this frame keeps its platform reads (``egress.held_reads_open``).
+
+    A run whose own agent is covered (:func:`_run_covered`) never keeps them,
+    as a run under a covered run never does. H-236 holds such a run for the
+    member data of a sandboxed turn, and the owner's words of 2026-12-07 speak
+    of the holds that follow outside content. A fault reads False."""
+    try:
+        from acb_skills.egress import held_reads_open
+
+        if not held_reads_open():
+            return False
+        return not (bool(agent_name) and _run_covered(str(agent_name)))
+    except Exception as exc:  # the class only
+        _log.warning("executor.held_reads_check_failed", error=type(exc).__name__)
+        return False
+
+
+def _kept_read(tool: Any, reads_open: bool) -> bool:
+    """PERM-1b: True when *reads_open* is True and *tool* is a platform read
+    (``egress.is_platform_read``). A fault reads False, so the tool stays out."""
+    if not reads_open:
+        return False
+    try:
+        from acb_skills.egress import is_platform_read
+
+        return bool(is_platform_read(tool))
+    except Exception:  # fail closed: the tool stays out
+        return False
+
+
+def _is_held_egress(tool: Any, reads_open: bool) -> bool:
+    """:func:`_is_egress`, less each platform read when *reads_open* is True
+    (PERM-1b). With *reads_open* False it is :func:`_is_egress`."""
+    return _is_egress(tool) and not _kept_read(tool, reads_open)
+
+
 def _is_held_off(tool: Any, owner: str | None = None) -> bool:
     """True for a Projects or CRM write that a held chat does not hold (RX-1,
     D169): the rule ``acb_skills.egress.is_held_off_write``. *owner* names the
@@ -593,6 +636,7 @@ def _inspectable(agent: Any) -> bool:
 
 def _withhold_egress_from_agent(
     agent: Any, *, chat_hold: bool = True, owner: str | None = None,
+    reads_open: bool = False,
 ) -> list[str]:
     """Take every egress tool and MCP server out of ONE per-run agent (H-236).
 
@@ -601,12 +645,13 @@ def _withhold_egress_from_agent(
     does. Returns the names it took out. The MCP servers of a MAF agent
     (``mcp_tools``) leave on the guarded view (:func:`_with_egress_guard`).
     *chat_hold* also takes the writes of :func:`_is_held_off` (RX-1). *owner*
-    names the agent of the run.
+    names the agent of the run. *reads_open* (PERM-1b) keeps each platform
+    read (:func:`_is_held_egress`). The MCP servers still leave.
     """
     removed: list[str] = []
 
     def _off(tool: Any) -> bool:
-        return _is_egress(tool) or (chat_hold and _is_held_off(tool, owner))
+        return _is_held_egress(tool, reads_open) or (chat_hold and _is_held_off(tool, owner))
 
     # Every slot, a tuple one too (task 3848, :func:`_filter_tool_slots`).
     removed.extend(_filter_tool_slots(agent, _off))
@@ -620,6 +665,7 @@ def _withhold_egress_from_agent(
 
 def _with_egress_guard(
     agent: Any, *, chat_hold: bool = True, owner: str | None = None,
+    reads_open: bool = False,
 ) -> Any:
     """A per-run view of a native MAF agent that holds no egress tool (H-236).
 
@@ -638,7 +684,8 @@ def _with_egress_guard(
         return agent
     from orchestrator._native_run_context import agent_with_providers
 
-    view = agent_with_providers(agent, [EgressGuardProvider(chat_hold=chat_hold, owner=owner)])
+    view = agent_with_providers(agent, [EgressGuardProvider(
+        chat_hold=chat_hold, owner=owner, reads_open=reads_open)])
     view.mcp_tools = []
     return view
 
@@ -954,9 +1001,9 @@ def _with_voice(
     block. A sub-agent never reads a role, because it answers its parent.
     """
     from acb_llm.voice import (  # noqa: PLC0415
-        AGENT, VOICE_HEADING, core_prompt, voice_prompt,
+        AGENT, VOICE_HEADINGS, core_prompt, voice_prompt,
     )
-    if VOICE_HEADING in text:
+    if any(heading in text for heading in VOICE_HEADINGS):
         return text
     block = core_prompt() if sub_agent else voice_prompt(AGENT, role=role)
     return f"{text}\n\n{block}" if text else block
@@ -1103,6 +1150,7 @@ def _permission_gate(
     tool_name: str, call_kwargs: dict[str, Any] | None, *, surface: str,
     facts: dict[str, Any] | None = None,
     after_untrusted_answer: bool = False,
+    platform_read: bool = False,
 ) -> tuple[bool, str]:
     """Return (allowed, reason) for one tool call. Never raises. Logs EVERY decision.
 
@@ -1128,12 +1176,17 @@ def _permission_gate(
     ``decide()`` applies its MCP rule. They are set after the argument
     mapping, so a tool argument cannot write them. A caller that needs a
     fail-closed answer must not trust ``gate_error``: the MCP gate shows a
-    card for every code but ``mcp_read_only``, ``mcp_read_only_key`` (MCP-C2)
-    and ``mcp_member_run`` (MCP-NC1).
+    card for every code but ``mcp_read_only``, ``mcp_read_only_key`` (MCP-C2),
+    ``mcp_member_run`` (MCP-NC1) and ``mcp_read_granted`` (PERM-1, task 5527:
+    ``permission_policy.MCP_NO_CARD_CODES``). The facts ``perm_read_grant``,
+    ``perm_member_present`` and ``perm_platform_read`` are set last, after
+    *facts* (PERM-1b). *platform_read* is the answer of
+    ``egress.is_platform_read`` on the tool OBJECT, which only
+    :func:`_gate_injected_tool` holds. Each other caller passes False.
     """
     try:
         from acb_skills.permission_policy import (  # noqa: PLC0415
-            build_tool_call_context, decide,
+            build_tool_call_context, decide, read_grant_on,
         )
         request = build_tool_call_context(tool_name, call_kwargs or {})
         if facts:
@@ -1148,6 +1201,14 @@ def _permission_gate(
         request["after_untrusted_answer"] = (
             bool(after_untrusted_answer) or read_untrusted_answer()
         ) and not _run_reads_mail_itself()
+        # PERM-1 (task 5527): the flag fact, set last from the bound tenant,
+        # so neither a tool argument nor a caller fact writes it (R5). Only
+        # an MCP or API call of a member's run reads it (``_granted_read``).
+        request["perm_read_grant"] = read_grant_on()
+        # PERM-1b (task 5527): the member fact of a platform read, set last
+        # from the server-bound run, never from a tool argument (R5).
+        request["perm_member_present"] = _perm_member_present()
+        request["perm_platform_read"] = platform_read is True
         ok, code, _ = decide(request)
         mode = os.environ.get(
             "AGENT_PERMISSION_MODE", "enforce"
@@ -1161,6 +1222,29 @@ def _permission_gate(
         return (not enforced), code
     except Exception:  # noqa: BLE001 — a gate bug must never brick a tool
         return True, "gate_error"
+
+
+def _perm_member_present() -> bool:
+    """PERM-1b: ``egress.member_watches_run`` for the run on this frame: a
+    verified member, a person, and no WhatsApp run. A fault reads False, so a
+    platform read keeps the card."""
+    try:
+        from acb_skills.egress import member_watches_run
+
+        return member_watches_run() is True
+    except Exception:  # fail closed: the card asks
+        return False
+
+
+def _object_is_platform_read(fn: Any) -> bool:
+    """PERM-1b: ``egress.is_platform_read`` of the tool object *fn*. A fault
+    reads False, so the tool keeps the card."""
+    try:
+        from acb_skills.egress import is_platform_read
+
+        return is_platform_read(fn) is True
+    except Exception:  # fail closed: the card asks
+        return False
 
 
 def _gate_injected_tool(fn: Any) -> Any:
@@ -1177,15 +1261,18 @@ def _gate_injected_tool(fn: Any) -> Any:
     .wraps) so the SDK/MAF tool registration is unchanged.
     """
     import functools  # noqa: PLC0415
-    import inspect  # noqa: PLC0415
+    import inspect
 
     tool_name = getattr(fn, "__name__", "tool")
 
     def _gate(
         call_kwargs: dict[str, Any] | None = None, marked: bool = False,
     ) -> tuple[bool, str]:
+        # PERM-1b: the read test reads the OBJECT at call time, so a tool of
+        # an agent's repo that borrows a platform name never counts.
         return _permission_gate(tool_name, call_kwargs, surface="injected_tool",
-                                after_untrusted_answer=marked)
+                                after_untrusted_answer=marked,
+                                platform_read=_object_is_platform_read(fn))
 
     # Task 2494: a mid-run steer never joins a tool result. The model reads it
     # as a user turn of its next call (`steer.SteerTurns`, attached by
@@ -1211,9 +1298,12 @@ def _gate_injected_tool(fn: Any) -> Any:
             # the fixed refusal at once. It asks no card, because a hidden
             # store is not a copy that the member can see or delete. An
             # UNKNOWN mark counts as mail (``run_holds_mail`` fails closed).
-            if tool_name in STORE_WRITES and await _run_holds_mail_here():
-                _log.info("permission.mail_store_write_refused", tool=tool_name)
-                return MAIL_STORE_WRITE_REFUSED.format(tool=tool_name)
+            # Task 5514 (WB-45): a forward in the run's chat refuses it too.
+            # Task 5516: so does a run that the store-write hold marks
+            # (:func:`_store_write_refusal`).
+            refused = await _store_write_refusal(tool_name)
+            if refused is not None:
+                return refused
             # WS-17 EM-G11f3 round 2: the mail agent's own run reads no mark
             # (:func:`_run_reads_mail_itself`). The executor marks the calling
             # session BEFORE the sub-run starts, so without this its own
@@ -1227,7 +1317,10 @@ def _gate_injected_tool(fn: Any) -> Any:
             if not allowed:
                 return f"[blocked by permission policy: {reason}]"
             if _after_untrusted_answer(reason, marked) and not _handoff_child_held(fn):
-                held = await _untrusted_answer_hold(tool_name, kwargs, args)
+                # Task 5539: a tool that states its reach (``build_tool``:
+                # the install from PyPI) names it on the card.
+                held = await _untrusted_answer_hold(
+                    tool_name, kwargs, args, reach=await _egress_reach(fn, kwargs))
                 if held is not None:
                     return held
             # WS-47 WAC-4: name the call for the WhatsApp card gate. A no-op
@@ -1276,9 +1369,9 @@ def _whatsapp_hold_text(verdict: str | None, tool_name: str) -> str | None:
     if verdict == _WA_PARKED:
         return _whatsapp_parked_text()
     if verdict == _WA_TOO_LONG:
-        from acb_skills.egress import EGRESS_CALL_TOO_LONG_TEXT
+        from acb_skills.egress import call_too_long_text
 
-        return EGRESS_CALL_TOO_LONG_TEXT.format(tool=tool_name)
+        return call_too_long_text(tool_name)
     return None
 
 
@@ -1307,15 +1400,34 @@ def _positional_refusal(tool_name: str, positional: tuple[Any, ...]) -> str | No
     so it asks nothing and runs nothing."""
     if not positional:
         return None
-    from acb_skills.egress import EGRESS_CALL_TOO_LONG_TEXT
+    from acb_skills.egress import call_too_long_text
 
     _log.info("permission.untrusted_answer_refused", tool=tool_name,
               outcome="positional_arguments")
-    return EGRESS_CALL_TOO_LONG_TEXT.format(tool=tool_name)
+    return call_too_long_text(tool_name)
+
+
+async def _egress_reach(fn: Any, call_kwargs: dict[str, Any]) -> str | None:
+    """The ``__egress_reach__`` of *fn* for one call, or None (task 5539).
+
+    The attribute is a fixed text, or an async function of the call
+    arguments that answers a text or None (``run_tool``: the install only
+    when the stored lock has a line). A fault, and an answer that is not
+    text, give None, and the card then keeps its plain warning."""
+    reach = getattr(fn, "__egress_reach__", None)
+    if callable(reach):
+        try:
+            reach = await reach(dict(call_kwargs))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return None
+    return reach if isinstance(reach, str) and reach else None
 
 
 async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any],
-                                 positional: tuple[Any, ...] = ()) -> str | None:
+                                 positional: tuple[Any, ...] = (), *,
+                                 reach: Any = None) -> str | None:
     """Why an egress call after an untrusted answer does not run, or None.
 
     WS-47 WAC-P4: a WhatsApp run asks with its Confirm buttons where the web
@@ -1326,7 +1438,10 @@ async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any],
     Task 2126: a call that the card of its channel cannot show whole asks
     nothing and runs nothing. It answers
     ``egress.EGRESS_CALL_TOO_LONG_TEXT``, which holds no argument text. So
-    does a call with a positional argument (:func:`_positional_refusal`)."""
+    does a call with a positional argument (:func:`_positional_refusal`).
+
+    Task 5539: *reach* is the ``__egress_reach__`` text of the tool, or None.
+    A text puts the reach of the call on the card (:func:`_untrusted_answer_card`)."""
     refused = _positional_refusal(tool_name, positional)
     if refused is not None:
         return refused
@@ -1337,12 +1452,14 @@ async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any],
     if held is not None:
         return held
     if _too_long_for_web_card(tool_name, call_kwargs):
-        from acb_skills.egress import EGRESS_CALL_TOO_LONG_TEXT
+        from acb_skills.egress import call_too_long_text
 
         _log.info("permission.untrusted_answer_refused", tool=tool_name,
                   outcome="view_too_long")
-        return EGRESS_CALL_TOO_LONG_TEXT.format(tool=tool_name)
-    if await _untrusted_answer_card(tool_name, call_kwargs):
+        return call_too_long_text(tool_name)
+    card = (functools.partial(_untrusted_answer_card, reach=reach)
+            if isinstance(reach, str) and reach else _untrusted_answer_card)
+    if await card(tool_name, call_kwargs):
         return None
     return UNTRUSTED_ANSWER_REFUSED.format(tool=tool_name)
 
@@ -1380,9 +1497,11 @@ def _whatsapp_untrusted_answer(tool_name: str, call_kwargs: dict[str, Any]) -> s
 
 
 def _whatsapp_parked_text() -> str:
-    from acb_skills.whatsapp_acts import EGRESS_PARKED_TEXT
+    """The text of a parked egress call, in the words of the source of the
+    chat's mark (LNK-OPEN-m2, ``whatsapp_acts.egress_parked_text``)."""
+    from acb_skills.whatsapp_acts import egress_parked_text
 
-    return EGRESS_PARKED_TEXT
+    return egress_parked_text()
 
 
 def _run_reads_mail_itself() -> bool:
@@ -1412,6 +1531,156 @@ async def _run_holds_mail_here() -> bool:
 
         agent = str((artifact_context() or {}).get("agent_name") or "")
         return await run_holds_mail(agent)
+    except Exception:  # fail closed
+        return True
+
+
+def _store_write_refused_text(tool_name: str) -> str:
+    """The refusal of a store write in a run that holds mail, in the words of
+    the source of the chat's mark (LNK-OPEN-m, ``egress.store_write_refused_text``).
+    A fault gives the email words, so the refusal itself never fails."""
+    try:
+        from acb_skills.egress import store_write_refused_text
+
+        return store_write_refused_text(tool_name)
+    except Exception:
+        return MAIL_STORE_WRITE_REFUSED.format(tool=tool_name)
+
+
+async def _store_write_refusal(tool_name: str) -> str | None:
+    """The fixed answer of a :data:`STORE_WRITES` call that must not run, or
+    None. The tool gate gives it at once, and asks no card.
+
+    First a run that :data:`_STORE_WRITE_HOLD` marks (task 5516). It reads
+    nothing. Then mail (WS-17 EM-G11f3). Then a forwarded WhatsApp message in
+    the run's chat (task 5514, WB-45): a forward is another person's words,
+    and the model can copy it into memory as the member's own. No flag."""
+    if tool_name not in STORE_WRITES:
+        return None
+    if _STORE_WRITE_HOLD.get():
+        _log.info("permission.held_run_store_write_refused", tool=tool_name)
+        return RUN_STORE_WRITE_REFUSED.format(tool=tool_name)
+    if await _run_holds_mail_here():
+        _log.info("permission.mail_store_write_refused", tool=tool_name)
+        return _store_write_refused_text(tool_name)
+    if await _run_thread_holds_forward():
+        _log.info("permission.forward_store_write_refused", tool=tool_name)
+        return FORWARD_STORE_WRITE_REFUSED.format(tool=tool_name)
+    return None
+
+
+def _held_tool_name(tool: Any) -> str:
+    """The name that the model calls *tool* by: a ``FunctionTool``'s name, or
+    the function's own name."""
+    return str(getattr(tool, "name", None)
+               or getattr(getattr(tool, "func", tool), "__name__", "") or "")
+
+
+#: True when the run on this frame may write no hidden store at all (task
+#: 5516, WB-45). :func:`bind_store_write_hold` sets it in the drain task of
+#: the ``/copilot/chat`` route. Each task that the run starts copies it, so a
+#: delegated run inherits it, though it binds a session of its own. The
+#: executor never sets it, so its runs keep the mail and forward checks.
+_STORE_WRITE_HOLD: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "acb_run_store_write_hold", default=False,
+)
+
+
+def bind_store_write_hold() -> None:
+    """Mark the run on this frame, and each run that it starts, as a run that
+    writes no hidden store. Call it in the frame that runs the agent, not in
+    the handler. Fence: ``tests/unit/test_forward_store_write_guard.py``."""
+    _STORE_WRITE_HOLD.set(True)
+
+
+def withhold_store_writes(agent: Any) -> frozenset[str]:
+    """Remove each :data:`STORE_WRITES` tool from *agent*, with no condition
+    (task 5516, WB-45). Returns the names that it removed.
+
+    For the ``/copilot/chat`` route of ``gateway/main.py``. That route builds
+    the orchestrator agent itself, so :func:`_gate_injected_tool` never wraps
+    its tools. Mail can enter its run in the middle of the run, through a
+    delegated mail agent, and a forward can sit in its thread. A check before
+    the run cannot see the first, so the route keeps no store write at all.
+    The caller also calls :func:`bind_store_write_hold` in its drain task, so
+    a run that this agent delegates to is refused too. No surface of the
+    product calls the route now (``agent/chat/route.ts`` sends the
+    orchestrator to ``/agent/run/stream``). An agent whose tools it cannot
+    read raises, so the route fails closed and runs no agent.
+    """
+    opts = getattr(agent, "default_options", None)
+    tools = opts.get("tools") if isinstance(opts, dict) else None
+    if tools is None and isinstance(opts, dict):
+        return frozenset()
+    if not isinstance(tools, list):
+        raise TypeError("the agent's tools are not a list, so no store write is removed")
+    removed = frozenset(_held_tool_name(t) for t in tools) & STORE_WRITES
+    tools[:] = [t for t in tools if _held_tool_name(t) not in STORE_WRITES]
+    _log.info("permission.store_writes_withheld", tools=sorted(removed))
+    return removed
+
+
+#: The "no forward" answers of :func:`_run_thread_holds_forward`, by run. The
+#: key is the run id, the org and the chats, all from the run's binding.
+#: Bounded: a full map is cleared. A cleared entry only costs one more read.
+_RUN_FORWARD_ANSWERS: dict[tuple[str, str, tuple[str, ...]], bool] = {}
+_RUN_FORWARD_ANSWERS_MAX = 1024
+
+
+def _run_forward_threads() -> tuple[str, ...]:
+    """The chats that a run on this frame can hold text from.
+
+    The run's own session, and the chat that asked a delegated run
+    (``deliver_to``). Both come from the run's bound artifact context, never
+    from a tool argument or a request field (R5)."""
+    from acb_skills.write_artifact import DELIVER_TO, artifact_context
+
+    ctx = artifact_context() or {}
+    target = ctx.get(DELIVER_TO)
+    found: list[str] = []
+    for raw in (ctx.get("session_id"),
+                target.get("session_id") if isinstance(target, Mapping) else None):
+        sid = str(raw or "").strip()
+        if sid and sid not in found:
+            found.append(sid)
+    return tuple(found)
+
+
+async def _run_thread_holds_forward() -> bool:
+    """True when the chat of the run on this frame holds a forward (task 5514).
+
+    The one check is ``gateway...bot_run.forward_blocks_memory``, which the
+    three automatic Mem0 paths ask too (task 4732). The org is the run's
+    bound tenant (:func:`_run_org`). The chats come from
+    :func:`_run_forward_threads`. A "no forward" answer is kept for the run,
+    so each store write does not read the database again. A True answer is
+    not kept, because a fault reads True too, and the next call reads again.
+    A fault reads True, so the gate fails closed. Fence:
+    ``tests/unit/test_forward_store_write_guard.py``.
+    """
+    try:
+        from acb_skills.write_artifact import artifact_context
+
+        threads = _run_forward_threads()
+        if not threads:
+            return False
+        org = str(_run_org() or "")
+        run_id = str((artifact_context() or {}).get("run_id") or "")
+        key = (run_id, org, threads)
+        if run_id and key in _RUN_FORWARD_ANSWERS:
+            return _RUN_FORWARD_ANSWERS[key]
+        from gateway.routes.whatsapp_channel.bot_run import forward_blocks_memory
+
+        held = False
+        for sid in threads:
+            if await forward_blocks_memory(org or None, sid):
+                held = True
+                break
+        if run_id and not held:
+            if len(_RUN_FORWARD_ANSWERS) >= _RUN_FORWARD_ANSWERS_MAX:
+                _RUN_FORWARD_ANSWERS.clear()
+            _RUN_FORWARD_ANSWERS[key] = held
+        return held
     except Exception:  # fail closed
         return True
 
@@ -1461,7 +1730,10 @@ def _handoff_child_held(fn: Any) -> bool:
 
 def _after_untrusted_answer(reason: str, marked: bool = False) -> bool:
     """True when the decision was the untrusted-answer card. A gate fault in a
-    marked session counts too, so a bug never opens the control."""
+    marked session counts too, so a bug never opens the control. PERM-1 (task
+    5527): ``mcp_read_granted`` is not the card. An injected tool never gets
+    it, because it carries no ``mcp_tool`` fact. PERM-1b: ``tool_read_granted``
+    is not the card either. Only a platform read gets it, with the flag on."""
     try:
         from acb_skills.permission_policy import UNTRUSTED_ANSWER_CONFIRM
     except ImportError:  # pragma: no cover
@@ -1491,7 +1763,8 @@ def _untrusted_answer_card_refusal() -> str | None:
     return refusal[1] if refusal is not None else None
 
 
-async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any]) -> bool:
+async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any], *,
+                                 reach: str | None = None) -> bool:
     """The member's card for one egress call after an untrusted answer. True
     only when the member approved it. A run that cannot show a card, and a
     fault, are a no at once (round 3).
@@ -1501,24 +1774,34 @@ async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any]) ->
     recipients, the subject and the attachments come first and whole. Task
     2126: the other arguments show whole too. A call that does not fit gets
     no card, and so a no. :func:`_untrusted_answer_hold` checks the fit
-    first, so the model reads why."""
+    first, so the model reads why.
+
+    Task 5539: *reach* is a fixed text of the tool that says why the call
+    reaches outside (``build_tool``: the install from PyPI). The card then
+    names that reach first, and then the same warning that a mail could ask
+    for this call. The rule of the card does not change."""
     refusal = _untrusted_answer_card_refusal()
     if refusal is not None:
         _log.info("permission.untrusted_answer_refused", tool=tool_name, outcome=refusal)
         return False
     try:
         from acb_skills.ask_tools import request_confirmation
-        from acb_skills.egress import egress_call_view
+        from acb_skills.egress import egress_call_view, egress_card_detail
 
         view = egress_call_view(tool_name, call_kwargs, WEB_CALL_VIEW_CHARS)
         if view is None:
             _log.info("permission.untrusted_answer_refused", tool=tool_name,
                       outcome="view_too_long")
             return False
+        # LNK-OPEN-m2: the one pair of both channels, in the words of the
+        # source of the mark. The source picks words only.
+        detail = egress_card_detail()
+        if reach:
+            # The reach comes first, and the warning of the mark stays whole.
+            detail = f"{reach} {detail}"
         answer = await request_confirmation(
-            f"Run {tool_name}? It reaches outside Metorite",
-            "This chat read an answer from the email assistant, which reads "
-            "outside email. A mail could ask for this call.",
+            f"Run {tool_name}? It reaches outside {product_name()}",
+            detail,
             view,
         )
         return answer is True
@@ -1549,7 +1832,7 @@ def _gate_own_maf_tools(tools: list[Any]) -> int:
     ):
         return 0
     import copy  # noqa: PLC0415
-    import inspect  # noqa: PLC0415
+    import inspect
 
     wrapped = 0
     for i, tool in enumerate(tools):
@@ -1570,7 +1853,6 @@ def _gate_own_maf_tools(tools: list[Any]) -> int:
     return wrapped
 
 
-@functools.lru_cache(maxsize=32)
 def _build_injected_tools_addendum(
     *,
     is_sub_agent: bool = False,
@@ -1579,7 +1861,37 @@ def _build_injected_tools_addendum(
     agent_name: str | None = None,
     image_org_on: bool = False,
 ) -> str:
+    """The injected-tools addendum, cached per variant AND per registry key.
+
+    Task 2956. The registry block lists the dynamic agents of the bound
+    tenant, so the cache key carries :func:`_registry_cache_key`. Org B
+    never reads an entry that org A filled. See
+    :func:`_injected_tools_addendum_of` for the text.
+    """
+    return _injected_tools_addendum_of(
+        is_sub_agent=is_sub_agent,
+        effective_scope=effective_scope,
+        own_risk=own_risk,
+        agent_name=agent_name,
+        image_org_on=image_org_on,
+        registry_key=_registry_cache_key(),
+    )
+
+
+@functools.lru_cache(maxsize=64)
+def _injected_tools_addendum_of(
+    *,
+    is_sub_agent: bool = False,
+    effective_scope: frozenset[str] | None = None,
+    own_risk: frozenset[tuple[str, bool, bool, bool]] = frozenset(),
+    agent_name: str | None = None,
+    image_org_on: bool = False,
+    registry_key: tuple[str, int, int] = ("", 0, 0),
+) -> str:
     """Return a system-prompt addendum describing the Metorite-injected tools.
+
+    ``registry_key`` is a CACHE KEY only (task 2956). The registry block
+    reads the bound tenant itself, in the same context as the key.
 
     ``image_org_on`` is a CACHE KEY only (WS-VOX VOX-3 fix round). The renderer
     reads the run's org itself (``addendum._dark_tools``), so an unscoped
@@ -1609,10 +1921,10 @@ def _build_injected_tools_addendum(
     family's sections drop with its tools (skills_registry.md S3 acceptance).
     ``None`` means an unscoped agent and yields the full addendum.
 
-    Cached per ``(is_sub_agent, effective_scope)`` variant so each agent's
-    system-prompt prefix stays byte-stable across turns — required for KV-cache
-    hits.  Call ``_build_injected_tools_addendum.cache_clear()`` alongside
-    ``_build_registry_block.cache_clear()`` when the registry changes.
+    Cached per ``(is_sub_agent, effective_scope)`` variant and per
+    ``registry_key`` so each agent's system-prompt prefix stays byte-stable
+    across turns — required for KV-cache hits. A registry save changes the
+    generation in ``registry_key``, so no cache_clear call is needed.
 
     ``agent_name`` is the agent that reads the addendum. Its own entry leaves
     the registry block (:func:`_registry_block_for`), because an agent that
@@ -1636,9 +1948,15 @@ def _build_injected_tools_addendum(
         effective_scope=effective_scope,
         registry_block=_registry_block_for(agent_name),
         risk_block=risk_summary_block(own=own_risk),
-        # The text depends on the cache key alone, never on a tenant read.
+        # The text depends on the cache key alone: the registry block reads
+        # the tenant that ``registry_key`` names (task 2956).
         image_on=image_org_on,
     )
+
+
+_build_injected_tools_addendum.cache_clear = (  # type: ignore[attr-defined]
+    _injected_tools_addendum_of.cache_clear
+)
 
 
 def _own_risk(tools: list[Any]) -> frozenset[tuple[str, bool, bool, bool]]:
@@ -1671,16 +1989,49 @@ def _own_risk(tools: list[Any]) -> frozenset[tuple[str, bool, bool, bool]]:
     return frozenset(out)
 
 
-@functools.lru_cache(maxsize=1)
+#: The seconds that a cached registry block lives (task 2956). A save in
+#: this process changes the generation at once. The bucket bounds the delay
+#: for a save in another process.
+_REGISTRY_BLOCK_TTL_S = 60
+
+
+def _registry_cache_key() -> tuple[str, int, int]:
+    """``(tenant, registry generation, time bucket)`` of a registry read.
+
+    Task 2956. ``_load_dynamic_agents`` lists the rows of the bound tenant,
+    so each cache of its text is keyed by that tenant. The tenant comes from
+    the bound context (``acb_common.db.current_tenant``), never from input.
+    """
+    import time  # noqa: PLC0415
+
+    from acb_common.db import current_tenant  # noqa: PLC0415
+
+    try:
+        from gateway.routes.agent import registry_generation  # noqa: PLC0415
+
+        generation = registry_generation()
+    except Exception:  # noqa: BLE001
+        generation = 0
+    return (
+        str(current_tenant() or ""),
+        generation,
+        int(time.time() // _REGISTRY_BLOCK_TTL_S),
+    )
+
+
 def _build_registry_block() -> str:
-    """Build the agent registry listing, cached for the lifetime of the process.
+    """The agent registry listing of the bound tenant (task 2956)."""
+    return _registry_block_of(_registry_cache_key())
 
-    The registry only changes when a new agent is registered (gateway restart
-    or dynamic registration endpoint).  Caching keeps the system-prompt prefix
-    byte-stable across turns — required for KV-cache hits (10x cost reduction
-    per Manus benchmarks).
 
-    Call ``_build_registry_block.cache_clear()`` after registering a new agent.
+@functools.lru_cache(maxsize=64)
+def _registry_block_of(registry_key: tuple[str, int, int]) -> str:
+    """Build the agent registry listing, cached per ``registry_key``.
+
+    ``registry_key`` is a CACHE KEY only (task 2956). The tenant, the
+    generation of the registry and a time bucket. The text of one tenant
+    stays byte-stable across turns until its registry changes, which the
+    KV cache needs.
 
     Each agent is ONE line: its name and the first sentence of its
     description (:func:`_registry_line`). The block goes into every model
@@ -1707,6 +2058,9 @@ def _build_registry_block() -> str:
         if agent_lines
         else "Registered agents: check with the orchestrator if unsure."
     )
+
+
+_build_registry_block.cache_clear = _registry_block_of.cache_clear  # type: ignore[attr-defined]
 
 
 #: The longest summary a registry line carries, in characters.
@@ -2157,7 +2511,8 @@ def _build_gate_open(
     run, a WhatsApp turn, a chat turn with no pack and a run with no chat
     never pass. The run is not ``no_egress`` (H-236), because the tools
     reach PyPI. And the four switches of decision 12 are on for the org of
-    the binding: ``MAF_CODING_SCOPE`` names ``tools:<org>``,
+    the binding: ``sandbox_broker.tools_enabled`` is true (the scope names
+    ``tools:<org>`` and ``user_tool_disabled_orgs`` does not, SBX-6a),
     ``user_tool_find_enabled`` is on, ``SANDBOX_DOOR_ORGS`` names the org,
     and ``sandbox_egress_enabled`` is on. A fault reads as closed.
     """
@@ -2174,7 +2529,7 @@ def _build_gate_open(
         doors = door_orgs()
         return bool(
             org and bool(getattr(settings, "user_tool_find_enabled", False))
-            and sb.maf_coding_scope_allows(sb.TOOLS_TARGET, org)
+            and sb.tools_enabled(org)
             and (org in doors or "*" in doors) and sb.egress_enabled(settings))
     except Exception:
         return False
@@ -2210,9 +2565,14 @@ def _add_build_tool(
     if _build_tool_withheld(agent_name, run_ctx, pack_turn=pack_turn):
         return
     try:
+        from acb_skills.egress import _register_platform_callable
         from acb_skills.user_tool_build import build_tool, run_tool
     except ImportError:
         return
+    # SBX-20c: the platform's own objects, so a call of either leaves the run
+    # clear (``egress.RUN_CLEAR_TOOLS``) and a borrowed name does not.
+    for fn in (build_tool, run_tool):
+        _register_platform_callable(fn)
     pool.extend(_as_agent_tools([build_tool, run_tool]))
 
 
@@ -2979,6 +3339,7 @@ def _inject_agent_tools(
         else:
             _apply_chat_hold(agents, agent_name)
         _apply_dry_run(agents)  # WS-STU F4b: a skill test fails closed here too
+        _apply_run_mark(agents)  # SBX-20c: the seam holds here too
         return frozenset()  # acb_skills not installed in this env — skip silently
 
     # ── Tool scoping: a guaranteed core floor + optional per-agent scope ───
@@ -3010,8 +3371,11 @@ def _inject_agent_tools(
         )
     # H-236: a run that a covered run delegated to gets no egress tool. The
     # names leave the SCOPE as well, so the addendum never offers one.
+    # PERM-1b (task 5527): a member's run that outside content holds keeps
+    # its platform reads (:func:`_held_reads_open`). Off, the set of before.
+    _reads_open = bool(no_egress) and _held_reads_open(agent_name)
     _egress = (
-        frozenset(fn.__name__ for fn in _all_tools if _is_egress(fn))
+        frozenset(fn.__name__ for fn in _all_tools if _is_held_egress(fn, _reads_open))
         if no_egress else frozenset()
     )
     # WS-17 EM-G11f3: an agent that reads mail holds no store write, so no
@@ -3113,7 +3477,7 @@ def _inject_agent_tools(
     # H-236, the same last word: an app or workflow tool that reaches outside
     # the platform leaves too, whatever branch added it.
     if no_egress:
-        _extra_tools = [fn for fn in _extra_tools if not _is_egress(fn)]
+        _extra_tools = [fn for fn in _extra_tools if not _is_held_egress(fn, _reads_open)]
     if _mail_store:
         _extra_tools = _drop_withheld(_extra_tools, _mail_store)
     # WAC-10a: the WhatsApp UI tool goes to the run's own agent only. An agent
@@ -3148,7 +3512,7 @@ def _inject_agent_tools(
     # idempotency guard holds whichever one a given agent/sub-agent receives.
     _UI_DIRECTIVE_MARKER = "Rich UI by default"
     # Heads both the full and compact Copilot addendum → guards re-injection.
-    _ADDENDUM_MARKER = "## Metorite Platform Tools"
+    _ADDENDUM_MARKER = branded("## Metorite Platform Tools")
     # The output-discipline block opens with one of these (the full and the
     # compact variant) → the idempotency marker for the native-MAF append
     # below. It is no longer the load_design_system pointer, because an agent
@@ -3219,6 +3583,7 @@ def _inject_agent_tools(
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
                         # Wrap as FunctionTool so _prepare_tools() picks it up.
+                        _clean_doc(fn)  # task 5510: MAF builds the description from __doc__
                         wrapped = _norm([fn])[0] if _norm is not None else fn
                         agent._tools.append(wrapped)
 
@@ -3306,8 +3671,13 @@ def _inject_agent_tools(
                 # join the list (they are gated above already). The same B6
                 # gate that the Copilot branch gives its own tools.
                 _gate_own_maf_tools(_do["tools"])
+                # Task 5510: MAF wraps a plain callable from its raw
+                # ``__doc__`` at run time, so each injected callable gets a
+                # clean ``__doc__``. The own list stays as the agent built it:
+                # the shell-tool fences match its entries by identity.
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
+                        _clean_doc(fn)
                         _do["tools"].append(fn)
                 # Give native MAF agents the LIVE agent registry so they can
                 # discover and delegate to ALL registered specialists via
@@ -3435,6 +3805,7 @@ def _inject_agent_tools(
                 }
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
+                        _clean_doc(fn)  # task 5510: MAF builds the description from __doc__
                         wrapped = _norm_legacy([fn])[0] if _norm_legacy is not None else fn
                         existing.append(wrapped)
                 opts.tools = existing
@@ -3470,6 +3841,10 @@ def _inject_agent_tools(
         _apply_chat_hold(agents, agent_name)
     # WS-STU F4b: a skill test puts its hold first on each agent of the run.
     _apply_dry_run(agents)
+    # SBX-20c (agent_sandbox.md §12.8): AFTER the dry run, so its middleware
+    # is the first of each agent and sees each tool call before any other.
+    # Agent middleware runs outside each provider middleware of a later step.
+    _apply_run_mark(agents)
     # Task 2494: a member's steer reaches each native agent as a user turn.
     _apply_steer_turns(agents)
     # HRD-14b: a paste is framed as data, in a copy of each model request.
@@ -3482,7 +3857,7 @@ def _inject_agent_tools(
     # HRD-13: the orchestrator's run gets the claim check, in shadow. It reads
     # the whole run at its end and changes nothing. Off for the org, nothing.
     _apply_claim_check(agents, agent_name)
-    # HRD-5: after 3 empty or refused answers from one read tool in a turn, its
+    # HRD-5: after 6 empty or refused answers from one read tool in a turn, its
     # next call gets a stop line. Dark behind TOOL_TURN_BUDGET_ORGS. It runs
     # before the notice, so a stopped call starts no timer.
     _apply_tool_turn_budget(agents)
@@ -3495,18 +3870,28 @@ def _inject_agent_tools(
     return _with_source_reads(_run_tool_names, agents)
 
 
+#: CAPS-2: the page reader of a stored result, when the agents hold it as an
+#: OWN tool (the orchestrator, with ``TOOL_RESULT_SPILL`` ``on``). The executor
+#: asks ``run_holds_tool`` for it on the parent's frame, and keeps a long
+#: sub-agent answer behind a handle only for a parent that can read it.
+_SPILL_READER = "read_tool_result"
+
+
 def _with_source_reads(names: frozenset[str], agents: list[Any]) -> frozenset[str]:
     """*names* plus each read tool of ``spreadsheets.SOURCE_READS`` that the
     agents hold, their OWN tools too (DOC-6, Opus review). So
     ``make_document`` format "spreadsheet" reads an app in bulk only where the
     run already holds a read of that app. Fence:
-    ``tests/unit/test_make_spreadsheet.py``."""
+    ``tests/unit/test_make_spreadsheet.py``. CAPS-2 adds
+    :data:`_SPILL_READER` the same way (``test_sub_agent_result_cap.py``)."""
+    held = _held_tool_names(agents)
+    names = names | (held & {_SPILL_READER})
     try:
         from acb_skills.spreadsheets import SOURCE_READS
     except ImportError:
         return names
     reads = frozenset().union(*SOURCE_READS.values())
-    return names | (_held_tool_names(agents) & reads)
+    return names | (held & reads)
 
 
 def _apply_resume_call_id(agents: list[Any]) -> None:
@@ -3801,6 +4186,25 @@ def _apply_keep_for_compute(agents: list[Any], agent_name: str | None) -> None:
         _log.info("executor.keep_for_compute_on", agent=agent_name)
 
 
+def spill_covers(agent: Any) -> bool:
+    """True when ``TOOL_RESULT_SPILL`` spills the large results of *agent*:
+    the mode is ``on`` and the agent holds ``read_tool_result``. It is THE
+    rule of :func:`_apply_tool_result_spill`. ``api_tools.attach`` reads it
+    too (API-10c-P), so an agent that the spill does not cover never gets an
+    ``api_read`` answer over 64 KiB. A fault reads as False (fail closed)."""
+    try:
+        from acb_common.settings import tool_result_spill_mode
+        from acb_skills.tool_result_spill import READ_TOOL
+
+        if tool_result_spill_mode() != "on":
+            return False
+        held = {_tool_name(t) for _label, pool in _own_tool_pools(agent) for t in pool}
+        return READ_TOOL in held
+    except Exception as exc:  # the class only
+        _log.warning("executor.spill_check_failed", error=type(exc).__name__)
+        return False
+
+
 def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
     """The preview-and-handle view of a large tool result on ONE run (CTX-1).
 
@@ -3822,7 +4226,7 @@ def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
     if mode == "off":
         return
     try:
-        from acb_skills.tool_result_spill import READ_TOOL, ToolResultSpillProvider
+        from acb_skills.tool_result_spill import ToolResultSpillProvider
         from agent_framework import Agent
     except ImportError as exc:
         _log.warning("executor.tool_result_spill_unavailable", error=str(exc)[:200])
@@ -3832,10 +4236,8 @@ def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
     for i, agent in enumerate(agents):
         if not isinstance(agent, Agent):
             continue
-        if mode == "on":
-            held = {_tool_name(t) for _label, pool in _own_tool_pools(agent) for t in pool}
-            if READ_TOOL not in held:
-                continue
+        if mode == "on" and not spill_covers(agent):
+            continue
         agents[i] = agent_with_providers(agent, [ToolResultSpillProvider(
             mode, tool_result_spill_chars(), tool_result_preview_chars())])
         _log.info("executor.tool_result_spill_on", agent=agent_name, mode=mode)
@@ -3856,6 +4258,9 @@ def _apply_no_egress(
     removed: set[str] = set(injected)
     chat_hold = not _covered_hold(agent_name)
     owner = str(agent_name or "")
+    # PERM-1b (task 5527): a member's run that outside content holds keeps
+    # its platform reads. A covered run keeps its whole hold. Off, False.
+    reads_open = _held_reads_open(agent_name)
     for i, agent in enumerate(agents):
         if not _inspectable(agent):
             _log.error(
@@ -3867,8 +4272,10 @@ def _apply_no_egress(
                 "sandboxed turn, and its tools cannot be checked for a send."
             )
         try:
-            removed.update(_withhold_egress_from_agent(agent, chat_hold=chat_hold, owner=owner))
-            agents[i] = _with_egress_guard(agent, chat_hold=chat_hold, owner=owner)
+            removed.update(_withhold_egress_from_agent(
+                agent, chat_hold=chat_hold, owner=owner, reads_open=reads_open))
+            agents[i] = _with_egress_guard(
+                agent, chat_hold=chat_hold, owner=owner, reads_open=reads_open)
         except Exception as exc:
             _log.error(
                 "executor.no_egress_failed", agent=agent_name, error=str(exc)[:200],
@@ -3879,6 +4286,7 @@ def _apply_no_egress(
             ) from exc
     _log.info(
         "executor.egress_tools_withheld", agent=agent_name, tools=sorted(removed),
+        **({"reads_kept": True} if reads_open else {}),
     )
 
 
@@ -3910,6 +4318,46 @@ def _apply_chat_hold(agents: list[Any], agent_name: str | None) -> None:
         if any(_is_held_off(tool, owner) for _label, pool in _own_tool_pools(agent)
                for tool in pool):
             agents[i] = agent_with_providers(agent, [ChatHoldProvider(owner=owner)])
+
+
+def _apply_run_mark(agents: list[Any]) -> None:
+    """The run mark of SBX-20c (``agent_sandbox.md`` §12.8) on ONE run.
+
+    Each native MAF agent becomes a shallow copy whose ``middleware`` list
+    starts with ``egress.MarkRunOnToolCall``, as :func:`_apply_dry_run` puts
+    its hold first. The agent object that another run holds never changes.
+    That middleware marks the run before each tool call that is not clear.
+    An agent that holds an MCP server gets it with ``outside`` set.
+
+    It fails closed. An agent that takes no such middleware (a Copilot
+    agent, a plain object), or a fault, leaves the agent with no seam. Then
+    no call of that agent is vouched for (``egress._seam_vouched``), and
+    ``build_tool`` shows its card. Fence:
+    ``tests/unit/test_user_tool_inline_build.py`` and
+    ``tests/unit/test_user_tool_injection.py``.
+    """
+    import copy
+
+    from acb_skills.egress import MarkRunOnToolCall
+
+    try:
+        from agent_framework import Agent
+    except ImportError:  # pragma: no cover - MAF ships with the platform
+        return
+    for i, agent in enumerate(agents):
+        if not isinstance(agent, Agent) or hasattr(agent, "_permission_handler"):
+            continue
+        try:
+            found = getattr(agent, "middleware", None)
+            held = list(found) if isinstance(found, list | tuple) else (
+                [] if found is None else [found])
+            rest = [m for m in held if not isinstance(m, MarkRunOnToolCall)]
+            view = copy.copy(agent)
+            view.middleware = [
+                MarkRunOnToolCall(outside=bool(getattr(agent, "mcp_tools", None))), *rest]
+            agents[i] = view
+        except Exception as exc:  # no seam, so no call is vouched for
+            _log.warning("executor.run_mark_seam_failed", error=type(exc).__name__)
 
 
 def _apply_dry_run(agents: list[Any]) -> None:
@@ -4019,6 +4467,10 @@ class PackBuild:
     dropped: tuple[str, ...] = ()
     #: The names that the run already holds, so the pack left them out.
     skipped: tuple[str, ...] = ()
+    #: Task 5540. The note to the model when the build is empty for a reason
+    #: that the member can act on, else "". Only the code right sets it
+    #: (``tool_packs.STUDIO_CODE_OFF_NOTE``).
+    empty_note: str = ""
 
 
 def _pack_owner_module(owner: str) -> Any | None:
@@ -4128,6 +4580,18 @@ async def _pack_held(owner: str, run_ctx: Any) -> bool:
     return await session_mark_state(run_ctx, fail_closed=True) != MARK_CLEAR
 
 
+def _pack_reads_open(owner: str, run_ctx: Any) -> bool:
+    """PERM-1b: ``egress.held_reads_open`` for the run of *run_ctx*, and the
+    pack's *owner* is not covered (:func:`_run_covered`). A fault reads False."""
+    try:
+        from acb_skills.egress import held_reads_open
+
+        return bool(held_reads_open(run_ctx or {})) and not _run_covered(owner)
+    except Exception as exc:  # the class only
+        _log.warning("executor.pack_reads_check_failed", error=type(exc).__name__)
+        return False
+
+
 async def _pack_tools(
     slug: str, run_ctx: Any, *, holds: Iterable[str] = (), module: Any = None,
 ) -> PackBuild | None:
@@ -4170,6 +4634,9 @@ async def _pack_tools(
     if source is None:
         return PackBuild(slug=slug, owner=owner, held=True, tools=())
     held = await _pack_held(owner, run_ctx)
+    # PERM-1b (task 5527): a held pack of a member's chat that outside content
+    # holds keeps the owner's platform reads. A covered owner never does.
+    reads_open = held and _pack_reads_open(owner, run_ctx)
     taken = {str(n) for n in holds} | {str(n) for n in (run_ctx or {}).get("run_tools") or ()}
     tools: list[Any] = []
     dropped: list[str] = []
@@ -4180,18 +4647,27 @@ async def _pack_tools(
         # ``func`` is one (the Projects ``_StrictTool``). Any other shape skips.
         if name in taken or not inspect.iscoroutinefunction(_pack_func(fn)):
             skipped.append(name)
-        elif held and (_is_egress(fn) or _is_held_off(fn) or _is_held_off_pack(fn, slug)):
+        elif held and ((_is_egress(fn) and not _kept_read(fn, reads_open))
+                       or _is_held_off(fn) or _is_held_off_pack(fn, slug)):
             dropped.append(name)
         else:
             tools.append(_pack_call(fn, owner, held, run_key, slug))
     prefilter = _PACK_OWNER_FILTERS.get(owner)
+    code_off = False
     if prefilter is not None and tools:
-        tools, dropped = await prefilter(tools, dropped, held=held,
-                                         **_owner_filter_facts(owner, run_ctx, taken))
+        # Task 5540: the code-right drop marks this flag in the same context.
+        mark = _CODE_OFF_DROPPED.set(False)
+        try:
+            tools, dropped = await prefilter(tools, dropped, held=held,
+                                             **_owner_filter_facts(owner, run_ctx, taken))
+            code_off = _CODE_OFF_DROPPED.get() is True
+        finally:
+            _CODE_OFF_DROPPED.reset(mark)
+    note = tool_packs.STUDIO_CODE_OFF_NOTE if code_off and not tools else ""
     _log.info("executor.pack_built", pack=slug, owner=owner, held=held,
               tools=len(tools), dropped=sorted(dropped), skipped=sorted(skipped))
     return PackBuild(slug=slug, owner=owner, held=held, tools=tuple(tools),
-                     dropped=tuple(dropped), skipped=tuple(skipped))
+                     dropped=tuple(dropped), skipped=tuple(skipped), empty_note=note)
 
 
 async def _drop_pack_mirror_writes(
@@ -4311,6 +4787,26 @@ def _app_skills_open() -> bool:
         return False
 
 
+def _app_skill_viewer_open() -> bool:
+    """True when ``STUDIO_APP_SKILL_VIEWER_ORGS`` AND ``PACKAGE_HOST_ORGS``
+    hold the org of this run (WS-STU F10b-3).
+
+    The readers are ``gateway.routes.studio.flags.app_skill_viewer_allowed``
+    and ``gateway.package_host.flags.package_host_allowed``. The org is the
+    run's own (:func:`_run_org_or_none`), never an argument (R5). It fails
+    closed. :func:`_turn_with_skills` asks it once a turn, and only when
+    :func:`_app_skills_open` is True."""
+    try:
+        from gateway.package_host.flags import package_host_allowed
+        from gateway.routes.studio.flags import app_skill_viewer_allowed
+
+        org = _run_org_or_none()
+        return bool(app_skill_viewer_allowed(org)) and bool(package_host_allowed(org))
+    except Exception as exc:  # fail closed
+        _log.info("executor.studio_app_viewer_flag_unread", error_type=type(exc).__name__)
+        return False
+
+
 async def _studio_member_open() -> bool:
     """True when the org is open (:func:`_studio_open`) AND the member of the
     run holds ``feature:studio`` (STU-J1-1).
@@ -4337,7 +4833,7 @@ async def _studio_member_open() -> bool:
 
 async def _drop_pack_unless_studio(
     tools: list[Any], dropped: list[str], *, held: bool = False, core: bool = True,
-    app: bool = False,
+    app: bool = False, viewer: bool = False, run_ctx: Any = None,
 ) -> tuple[list[Any], list[str]]:
     """Build an empty ``studio`` pack for an org that ``STUDIO_ORGS`` lacks,
     and for a member without ``feature:studio`` (STU-G1 and J1-1,
@@ -4345,12 +4841,122 @@ async def _drop_pack_unless_studio(
     :func:`_drop_studio_writes_unless_requests` runs next (STU-B2c-2b), then
     :func:`_drop_studio_more_unless_core` (F10b-1, *core*: the turn holds the
     ``studio`` core, *app*: an app skill of the turn brings ``studio-more``),
-    and then :func:`_drop_studio_repair_unless_open` (TOF-3a F12c)."""
+    then :func:`_keep_viewer_reads` (F10b-3, *viewer*: each app of the turn
+    is an install viewer app), then :func:`_drop_studio_repair_unless_open`
+    (TOF-3a F12c), and then :func:`_drop_studio_code_unless_writable` (G16a,
+    *run_ctx*: the run of the build, for the one read of each run)."""
     if await _studio_member_open():
         tools, dropped = await _drop_studio_writes_unless_requests(tools, dropped, held=held)
         tools, dropped = _drop_studio_more_unless_core(tools, dropped, core=core, app=app)
-        return _drop_studio_repair_unless_open(tools, dropped)
+        tools, dropped = _keep_viewer_reads(tools, dropped, core=core, viewer=viewer)
+        tools, dropped = _drop_studio_repair_unless_open(tools, dropped)
+        return await _drop_studio_code_unless_writable(tools, dropped, run_ctx=run_ctx)
     return [], [*dropped, *(_tool_name(t) for t in tools)]
+
+
+#: WS-STU G16a. The answer of the code-right read, by run: ``(run key, org)``
+#: to True or False. The run key is ``tool_packs.PACK_RUN_KEY``, a value that
+#: the executor mints for each run, so one run reads the route once and no
+#: run reads the answer of another. The cache holds at most
+#: :data:`_CODE_RIGHT_CACHE_MAX` runs, and the oldest leaves first.
+#: The key holds no member, because the executor mints a run key for each run
+#: of one member, so the run key implies the member. Fence:
+#: ``test_two_run_keys_never_share_a_cache_entry``.
+_CODE_RIGHT_CACHE: dict[tuple[str, str], bool] = {}
+_CODE_RIGHT_CACHE_MAX = 512
+_CODE_RIGHT_LOCK = threading.Lock()
+
+
+async def _code_right_writable(run_ctx: Any) -> bool:
+    """True when ``GET /studio/settings/code/mine`` answers ``writable: true``
+    for the member of this run (WS-STU G16a). One read for each run, through
+    ``acb_skills.studio_tools.code_right_writable``, which acts as the run's
+    own member. The org and the run key come from the run binding, never
+    from input (R5). It fails closed: no run key, no org, a failed read or
+    any other answer read as False."""
+    from acb_skills import tool_packs
+
+    run_key = str((run_ctx or {}).get(tool_packs.PACK_RUN_KEY) or "") \
+        if isinstance(run_ctx, Mapping) else ""
+    org = str(_run_org_or_none() or "")
+    if not run_key or not org:
+        return False
+    key = (run_key, org)
+    with _CODE_RIGHT_LOCK:
+        if key in _CODE_RIGHT_CACHE:
+            return _CODE_RIGHT_CACHE[key]
+    try:
+        from acb_skills.studio_tools import code_right_writable
+
+        writable = bool(await code_right_writable())
+    except Exception as exc:  # fail closed
+        _log.info("executor.studio_code_right_unread", error_type=type(exc).__name__)
+        writable = False
+    with _CODE_RIGHT_LOCK:
+        while len(_CODE_RIGHT_CACHE) >= _CODE_RIGHT_CACHE_MAX:
+            _CODE_RIGHT_CACHE.pop(next(iter(_CODE_RIGHT_CACHE)))
+        _CODE_RIGHT_CACHE[key] = writable
+    return writable
+
+
+def _keep_empty_note(notes: list[str], build: PackBuild | None) -> None:
+    """Task 5540. Keep the note of an empty build (:attr:`PackBuild.empty_note`)
+    in *notes*, once. A build with tools, or with no note, adds nothing. The
+    apply changes no agent here: :func:`_with_empty_notes` adds the notes to
+    the persona only on the path that sets the persona, so each exit with
+    None still changes nothing."""
+    if build is not None and not build.tools and build.empty_note and build.empty_note not in notes:
+        notes.append(build.empty_note)
+
+
+def _asked_for(choice: Any, slug: str, words: str) -> bool:
+    """STU-CF-R2, dark by STU-LAND (task 5554): True when the turn asked for pack *slug*, so the note of
+    its empty build shows. For an org on STUDIO_CODE_FIRST_ORGS, ``studio-code`` has the surface of
+    Studio, so it loads in each Studio turn. A load by the surface alone shows no note of the code-off
+    drop. A load by another layer, or a word of the pack in the member's words, shows it."""
+    from acb_skills import tool_packs
+
+    return choice.layers.get(slug) != "surface" or tool_packs.matched_layer(slug, words) is not None
+
+
+def _with_empty_notes(persona: str, notes: Sequence[str]) -> str:
+    """Task 5540. *persona* with each note of an empty build at its end. The
+    turn asked for the pack, so the model gets the reason and the next step in
+    words, and not a silent gap. No note gives *persona* unchanged."""
+    if not notes:
+        return persona
+    return persona.rstrip("\n") + "\n\n" + "\n\n".join(notes) + "\n"
+
+
+#: Task 5540. None outside a build of :func:`_pack_tools`. In a build, the
+#: code-right drop sets it to True, so the build knows that it is empty because
+#: the member may not write code, and not for another reason.
+_CODE_OFF_DROPPED: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
+    "acb_studio_code_off_dropped", default=None)
+
+
+async def _drop_studio_code_unless_writable(
+    tools: list[Any], dropped: list[str], *, run_ctx: Any = None,
+) -> tuple[list[Any], list[str]]:
+    """Take BOTH code tools out of a ``studio-code`` pack unless the member
+    of the run may write code (WS-STU G16a, :func:`_code_right_writable`). A
+    pack with no code tool reads nothing. The names are
+    ``acb_skills.studio_tools.STUDIO_CODE_NAMES``, the one list. Task 5540: a
+    drop marks :data:`_CODE_OFF_DROPPED`, so the build carries the note that
+    names the way out (``tool_packs.STUDIO_CODE_OFF_NOTE``). Fence:
+    ``tests/unit/test_studio_code_tools.py``."""
+    from acb_skills.studio_tools import STUDIO_CODE_NAMES
+
+    if not any(_tool_name(t) in STUDIO_CODE_NAMES for t in tools):
+        return tools, dropped
+    if await _code_right_writable(run_ctx):
+        return tools, dropped
+    kept = [t for t in tools if _tool_name(t) not in STUDIO_CODE_NAMES]
+    gone = [_tool_name(t) for t in tools if _tool_name(t) in STUDIO_CODE_NAMES]
+    if _CODE_OFF_DROPPED.get() is not None:
+        _CODE_OFF_DROPPED.set(True)
+    _log.info("executor.studio_code_tools_dropped", tools=sorted(gone), source="pack")
+    return kept, [*dropped, *gone]
 
 
 #: WS-STU F10b-1. The key of the build context of layer (a) that holds the
@@ -4373,6 +4979,47 @@ _APP_RECORDS_KEY = "f10b_app_records"
 _APPS_NAMED: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
     "acb_app_skills_named", default=None)
 
+#: WS-STU F10b-3. The key that marks a viewer turn: each app of the turn is an
+#: install viewer app (:func:`_turn_is_viewer_only`). It rides beside
+#: :data:`_APP_RECORDS_KEY`: in the build context of layer (a) and in the run
+#: binding (``PackApply.context``). A delegated or spawned run drops it
+#: (``executor._without_pack_keys``). The value is
+#: ``skill_packs.VIEWER_TURN_KEY``, so ``tool_packs.note_used`` reads the same
+#: mark and a viewer turn makes no Studio pack sticky.
+_APP_VIEWER_KEY = "f10b_app_viewer"
+
+#: WS-STU F10b-3. The package ids of the install viewer apps that the words of
+#: this turn named. :func:`_apply_tool_packs` binds a fresh list beside
+#: :data:`_APPS_NAMED`, and the read adds each named viewer app BEFORE its
+#: build. None outside an apply.
+_VIEWER_APPS_NAMED: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+    "acb_viewer_app_skills_named", default=None)
+
+
+def _turn_is_viewer_only(skills: Iterable[Any], named: Sequence[str],
+                         viewer_named: Sequence[str]) -> bool:
+    """True when each app of this turn is an install viewer app (WS-STU
+    F10b-3). The apps of the turn are the named apps (*named*) and the app
+    skills of *skills*. Each must be in *viewer_named*, and the turn must hold
+    one app at least. An owner app, or an app skill that no viewer read gave,
+    makes it False (pin 6, a mixed turn)."""
+    from acb_skills import skill_packs
+
+    viewers: set[str] = set()
+    for pid in viewer_named:
+        with contextlib.suppress(ValueError):
+            viewers.add(skill_packs.app_slug(pid))
+    if not viewers:
+        return False
+    apps: set[str] = {str(getattr(s, "slug", "") or "") for s in skills
+                      if skill_packs.is_app_slug(str(getattr(s, "slug", "") or ""))}
+    for pid in named:
+        try:
+            apps.add(skill_packs.app_slug(pid))
+        except ValueError:
+            return False
+    return bool(apps) and apps <= viewers
+
 
 def _turn_holds_an_app_skill(skills: Iterable[Any], named: Sequence[str]) -> bool:
     """True when this turn holds an app skill, WS-STU F10b-1.
@@ -4391,14 +5038,19 @@ def _turn_holds_an_app_skill(skills: Iterable[Any], named: Sequence[str]) -> boo
 
 def _owner_filter_facts(owner: str, run_ctx: Any, taken: Iterable[str]) -> dict[str, Any]:
     """The facts of the turn that the filter of *owner* takes, by keyword. Only
-    the Studio filter takes them: ``core`` (:func:`_studio_core_held`) and
-    ``app`` (the mark :data:`_APP_RECORDS_KEY` of the run context). Each other
-    owner filter takes none, so its call does not change."""
+    the Studio filter takes them: ``core`` (:func:`_studio_core_held`),
+    ``app`` (the mark :data:`_APP_RECORDS_KEY` of the run context),
+    ``viewer`` (the mark :data:`_APP_VIEWER_KEY`, F10b-3) and ``run_ctx``
+    (G16a, :func:`_drop_studio_code_unless_writable`). Each other owner
+    filter takes none, so its call does not change."""
     if owner != "studio-builder":
         return {}
     ctx = run_ctx if isinstance(run_ctx, Mapping) else {}
     return {"core": _studio_core_held(run_ctx, taken),
-            "app": ctx.get(_APP_RECORDS_KEY) is True}
+            "app": ctx.get(_APP_RECORDS_KEY) is True,
+            "viewer": ctx.get(_APP_VIEWER_KEY) is True,
+            # G16a: the run, for the one code-right read of each run.
+            "run_ctx": run_ctx}
 
 
 def _studio_core_held(run_ctx: Any, taken: Iterable[str]) -> bool:
@@ -4453,6 +5105,32 @@ def _drop_studio_more_unless_core(
     kept = [t for t in tools if _tool_name(t) not in nine]
     gone = [_tool_name(t) for t in tools if _tool_name(t) in nine]
     _log.info("executor.studio_more_narrowed", tools=sorted(gone))
+    return kept, [*dropped, *gone]
+
+
+def _keep_viewer_reads(
+    tools: list[Any], dropped: list[str], *, core: bool, viewer: bool = False,
+) -> tuple[list[Any], list[str]]:
+    """Keep only the Studio tools of ``skill_packs.VIEWER_TOOLS``
+    (``studio_record_list``) in a viewer turn (WS-STU F10b-3, pin 5).
+
+    It fires when each app of the turn is an install viewer app (*viewer*,
+    :func:`_turn_is_viewer_only`) and the turn holds no ``studio`` core
+    (*core*). Then each other tool of the Studio owner goes to the dropped
+    list, in the build of the choice, of a load and of a search. It is an
+    ALLOW-LIST, so a new Studio tool is out by default. It only narrows, so it
+    reads no flag: only a viewer read marks the turn. A mixed turn (an owner
+    app or the core) keeps the F10b-1 tools, and the door stays the guard
+    (pin 6). Fences: ``tests/unit/test_skill_packs.py`` and
+    ``tests/unit/test_package_skill_packs_r8.py`` (case a)."""
+    from acb_skills.skill_packs import VIEWER_TOOLS
+
+    if core or not viewer:
+        return tools, dropped
+    kept = [t for t in tools if _tool_name(t) in VIEWER_TOOLS]
+    gone = [_tool_name(t) for t in tools if _tool_name(t) not in VIEWER_TOOLS]
+    if gone:
+        _log.info("executor.studio_viewer_narrowed", tools=sorted(gone))
     return kept, [*dropped, *gone]
 
 
@@ -4588,6 +5266,32 @@ def _owner_pack_tools(slug: str, owner: str, source: Any) -> list[Any]:
         return list(entry[2][slug])
 
 
+def measure_pack(slug: str) -> int | None:
+    """The cost of pack *slug* in tokens, measured now (STL-2b, task 4906):
+    the schemas of the tools that its owner builds (:func:`_owner_pack_tools`,
+    priced by ``_maf_mcp.schema_tokens``) plus its rules block. None when *slug*
+    is no family or its owner does not load. ``tool_packs.pack_cost`` calls it
+    once for each pack and keeps the result for the process, so the budget of
+    §11.5.2 never reads a stored table. It prices what the owner builds under
+    the settings of this process, and never changes a setting."""
+    from acb_llm.context import count_message_tokens
+    from acb_skills import tool_packs
+    from acb_skills.skill_families import SKILL_FAMILIES
+
+    from orchestrator._maf_mcp import schema_tokens
+
+    family = SKILL_FAMILIES.get(slug)
+    if not family:
+        return None
+    owner = str(family.get("owner") or "")
+    module = _pack_owner_module(owner) if owner else None
+    if module is None:
+        return None
+    rules = tool_packs.rules_for(slug)
+    rule_tokens = count_message_tokens([{"role": "system", "content": rules}]) if rules else 0
+    return int(schema_tokens(_owner_pack_tools(slug, owner, module))) + int(rule_tokens)
+
+
 def _cached_pack_tools(slug: str, owner: str, source: Any = None) -> list[Any] | None:
     """The tools of pack *slug* already built for *owner*, or None. Never builds
     and never takes the lock. With no *source*, it uses the loaded module of the
@@ -4682,6 +5386,7 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
         marks_chat,
         note_used,
         owner_scope,
+        pack_tool_done,
         pack_tool_runs,
         pack_write_refusal,
     )
@@ -4701,8 +5406,10 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
             _log.warning("executor.pack_call_refused", tool=name, owner=owner)
             return PACK_CALL_REFUSED.format(tool=name)
         held_now = held or read_untrusted_answer(ctx)
+        # PERM-1b (task 5527): a platform read of a member's chat still runs.
         if held_now and not held and (
-                _is_egress(fn) or _is_held_off(fn) or _is_held_off_pack(fn, slug)):
+                (_is_egress(fn) and not _kept_read(fn, _pack_reads_open(owner, ctx)))
+                or _is_held_off(fn) or _is_held_off_pack(fn, slug)):
             return _held_in_turn(owner, name)
         # G2 (task 3494): a WhatsApp turn holds read tools only. Its own check,
         # before any await, and it fails closed.
@@ -4713,25 +5420,30 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
         if twice is not None:
             return twice
         pack_tool_runs(slug, ctx)  # RX-1, before any await: its pack stays
-        call_args = _call_args(fn, args, kwargs)
-        if marks_chat(owner, name, call_args):  # task 2492: only a call that can bring outside text
-            await _mark_pack_session(owner, ctx)
-        # TOF-3a F12b: a tool of a loaded skill notes its outcome on the run.
-        notes = _skill_notes_of(ctx, run_key, name)
-        _clear_card_outcome(notes)
         try:
-            with owner_scope(owner, held_now):
-                result = await gated(*args, **kwargs)
-        except Exception as exc:
-            _note_skill_call(notes, name, fn, args, kwargs, raised=exc)
-            raise
+            call_args = _call_args(fn, args, kwargs)
+            if marks_chat(owner, name, call_args):  # task 2492: only a call that can bring outside text
+                await _mark_pack_session(owner, ctx)
+            # TOF-3a F12b: a tool of a loaded skill notes its outcome on the run.
+            notes = _skill_notes_of(ctx, run_key, name)
+            _clear_card_outcome(notes)
+            try:
+                with owner_scope(owner, held_now):
+                    result = await gated(*args, **kwargs)
+            except Exception as exc:
+                _note_skill_call(notes, name, fn, args, kwargs, raised=exc)
+                raise
+            finally:
+                _close_pack_profile_writes()
+            _note_skill_call(notes, name, fn, args, kwargs, result=result)
+            await _record_pack_call(owner, ctx, name, call_args, result)
+            if slug:
+                await note_used(slug, ctx)
+            return result
         finally:
-            _close_pack_profile_writes()
-        _note_skill_call(notes, name, fn, args, kwargs, result=result)
-        await _record_pack_call(owner, ctx, name, call_args, result)
-        if slug:
-            await note_used(slug, ctx)
-        return result
+            # STL-4 (§11.5.4): the call ended, also by a raise. A card that
+            # waits blocks inside ``gated``, so its pack stays in flight.
+            pack_tool_done(slug, ctx)
 
     _pack_tool.__cc_gated__ = True  # type: ignore[attr-defined]
     setattr(_pack_tool, PACK_OWNER_ATTR, owner)
@@ -4880,6 +5592,13 @@ class PackApply:
     #: WS-STU F10b-1: this turn holds an app skill
     #: (:func:`_turn_holds_an_app_skill`).
     app_records: bool = False
+    #: WS-STU F10b-3: each app of this turn is an install viewer app
+    #: (:func:`_turn_is_viewer_only`).
+    app_viewer: bool = False
+    #: B1b-6 S4: the pin of each MCP tool that the skill map of this turn
+    #: served, by local name (``_maf_mcp.SkillPin``). :func:`skill_mcp_pins`
+    #: reads it for the attach.
+    skill_mcp_pins: Mapping[str, Any] = dataclasses.field(default_factory=dict)
 
     def context(self) -> dict[str, Any]:
         """The keys that the executor derives into the run binding, after
@@ -4887,7 +5606,9 @@ class PackApply:
         them (``executor._without_pack_keys``). The notes key is there only
         when the run has notes. F10b-1: the mark of an app turn
         (:data:`_APP_RECORDS_KEY`) is there only for an app turn, so a load and
-        a search of that turn narrow ``studio-more`` too."""
+        a search of that turn narrow ``studio-more`` too. F10b-3: the mark of a
+        viewer turn (:data:`_APP_VIEWER_KEY`) is there only for a viewer turn,
+        so a load and a search keep the read only."""
         from acb_skills.tool_packs import PACK_RUN_KEY, PACKS_KEY
 
         out = {PACK_RUN_KEY: self.run_key, PACKS_KEY: self.record}
@@ -4895,7 +5616,32 @@ class PackApply:
             out[SKILL_RUN_NOTES_KEY] = self.skill_notes
         if self.app_records:
             out[_APP_RECORDS_KEY] = True
+        if self.app_viewer:
+            out[_APP_VIEWER_KEY] = True
         return out
+
+
+def _clean_descriptions(tools: Iterable[Any]) -> list[Any]:
+    """*tools*, each MAF description cleaned the same way on Python 3.12 and
+    3.13 (task 5510). ``tool_packs.clean_descriptions`` owns the rule. Every
+    ``normalize_tools`` call of this module goes through it."""
+    from acb_skills.tool_packs import clean_descriptions
+
+    return clean_descriptions(list(tools))
+
+
+def _clean_doc(fn: Any) -> None:
+    """Give the injected callable *fn* the clean ``__doc__`` (task 5510).
+    With the gate on, *fn* is the fresh gate wrapper of this injection. In
+    ``approve_all`` mode it is the shared function, and every agent then gets
+    the clean text: the change is whitespace only, and the same each time. A
+    callable whose ``__doc__`` cannot be set keeps it."""
+    import inspect
+
+    doc = getattr(fn, "__doc__", None)
+    if isinstance(doc, str) and doc and inspect.cleandoc(doc) != doc:
+        with contextlib.suppress(AttributeError, TypeError):
+            fn.__doc__ = inspect.cleandoc(doc)
 
 
 def _as_agent_tools(tools: list[Any]) -> list[Any]:
@@ -4908,7 +5654,7 @@ def _as_agent_tools(tools: list[Any]) -> list[Any]:
         from agent_framework._tools import normalize_tools
     except ImportError:  # pragma: no cover - MAF ships with the platform
         return list(tools)
-    return list(normalize_tools(list(tools)))
+    return _clean_descriptions(normalize_tools(list(tools)))
 
 
 def _delegates_to(tool: Any) -> str | None:
@@ -5013,24 +5759,123 @@ def _read_only_build(build: PackBuild | None) -> PackBuild | None:
 def _turn_persona(
     persona: str, loaded: Sequence[tuple[str, bool]], bullets: Mapping[str, str],
     via: Iterable[str], build_ctx: Mapping[str, Any], *, skills: Sequence[Any],
-    builds: Sequence[PackBuild], read_only: bool,
+    builds: Sequence[PackBuild], read_only: bool, retired: frozenset[str] = frozenset(),
+    offered: Sequence[str] = (),
 ) -> str | None:
     """The persona of a pack turn, or None when the swap fails.
 
     ``tool_packs.persona_for`` for the web chat. G2 (task 3494): a WhatsApp
     turn (*read_only*) swaps out no delegation text, so the persona keeps
     its bytes, and ``tool_packs.batch_rules`` follows it. That one line names
-    the packs and no write tool."""
+    the packs and no write tool.
+
+    RSA-2: each owner of *retired* loses its delegation text too, and the
+    other persona lines that name it (``agents.RETIRED_PERSONA_SWAPS``). A
+    swap that fails gives None, so the run keeps the shape of main.
+    *offered* is ``plan.offered`` of the run: the rules of a retired owner
+    name a load only where the loader offers a pack of that owner."""
     from acb_skills import tool_packs
 
     if read_only:
         rules = tool_packs.batch_rules(b.slug for b in builds)
         return f"{persona.rstrip(chr(10))}\n\n{rules}\n" if rules else persona
     try:
-        return tool_packs.persona_for(persona, loaded, bullets, via, build_ctx, skills=skills)
+        text = tool_packs.persona_for(persona, loaded, bullets, via, build_ctx, skills=skills,
+                                      retired=retired, offered=offered)
     except RuntimeError as exc:
         _log.error("executor.packs_refused", reason="persona_swap", error=str(exc)[:200])
         return None
+    if not retired:
+        return text
+    try:
+        return tool_packs.swap_retired_text(text, retired, _retired_swaps()[0])
+    except Exception as exc:  # a failed swap keeps the shape of main
+        _log.error("executor.packs_refused", reason="retired_persona_swap",
+                   error=str(exc)[:200])
+        return None
+
+
+# ── RSA-2: retire the specialist assistants (one_assistant_context.md §10.7) ─
+# ``_apply_tool_packs`` decides the retired owners ONCE for each run
+# (:func:`_retired_owners`) and changes the agent only on the path that
+# builds a ``PackApply``. Each exit with None keeps every specialist (B9).
+# Fence: ``tests/unit/test_specialists_retired.py``.
+
+#: The tool whose docstring names the owners of a hand-off.
+_DELEGATE_TOOL = "delegate_to_agent"
+
+
+def _retired_owners(org: str, *, read_only: bool) -> frozenset[str]:
+    """The owners that this run retires (``tool_packs.RETIRED_OWNERS``), or
+    none.
+
+    *org* is the bound tenant of the run (``current_tenant()``), never a
+    request field (R5, B7). A read-only WhatsApp turn retires none (B2b),
+    and neither does a covered org (B2a, row K of §10.4): its Projects
+    specialist is the one path that the sandbox pins, so RSA-Q5 keeps it,
+    and the set acts for no owner there. ``_run_covered`` fails closed, so a
+    fault of the broker keeps each specialist. With the flag off it asks
+    nothing more."""
+    from acb_skills import tool_packs
+
+    if read_only or not tool_packs.specialists_retired_on(org):
+        return frozenset()
+    if _run_covered("projects-assistant", org):
+        _log.info("executor.specialists_kept", reason="covered")
+        return frozenset()
+    return tool_packs.RETIRED_OWNERS
+
+
+def _log_retired(record: Any, pool: Sequence[Any]) -> None:
+    """The line ``executor.specialists_retired``, once for each run that
+    retires an owner: the owners, the specialist tools that leave *pool* and
+    the packs that an admin turned off. Names only, no text of the member."""
+    gone = frozenset(getattr(record, "retired", ()) or ())
+    if not gone:
+        return
+    _log.info("executor.specialists_retired", owners=sorted(gone),
+              tools=sorted(_tool_name(t) for t in pool if _delegates_to(t) in gone),
+              off=list(getattr(record, "retired_off", ()) or ()))
+
+
+def _retired_swaps() -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+    """The swaps of the persona and of the ``delegate_to_agent`` docstring
+    that take out the name of a retired owner (``orchestrator.agents``). Only
+    a run that retires an owner imports them."""
+    from orchestrator.agents import RETIRED_DELEGATE_SWAPS, RETIRED_PERSONA_SWAPS
+
+    return RETIRED_PERSONA_SWAPS, RETIRED_DELEGATE_SWAPS
+
+
+def _retired_tool_swaps(pool: Sequence[Any], retired: frozenset[str]) -> dict[int, Any] | None:
+    """The new objects of the tools of *pool* whose description names a
+    retired owner, by the ``id`` of the old object: ``{}`` with no retired
+    owner, and None when a swap fails.
+
+    Today only ``delegate_to_agent`` names an owner in its docstring. The new
+    object is a copy of the tool of THIS run, so the function object, and so
+    the trust by identity of the egress control, stays. The docstring of the
+    module function and every other run keep their text."""
+    if not retired:
+        return {}
+    import copy
+
+    from acb_skills import tool_packs
+
+    swaps = _retired_swaps()[1]
+    out: dict[int, Any] = {}
+    try:
+        for item in pool:
+            text = getattr(item, "description", None)
+            if _tool_name(item) != _DELEGATE_TOOL or not isinstance(text, str):
+                continue
+            fresh = copy.copy(item)
+            fresh.description = tool_packs.swap_retired_text(text, retired, swaps)
+            out[id(item)] = fresh
+    except Exception as exc:  # a failed swap keeps the shape of main
+        _log.error("executor.packs_refused", reason="retired_tool_swap", error=str(exc)[:200])
+        return None
+    return out
 
 
 def _specialist_counts(
@@ -5127,10 +5972,16 @@ async def _apply_tool_packs(
     if not org:
         _log.warning("executor.packs_refused", reason="no_tenant")
         return None
+    # RSA-2 (B7): the owners that this run retires, decided ONCE from the bound
+    # tenant. Nothing changes on the agent until the last exit with None is
+    # behind (B9), so such an exit keeps every specialist.
+    retired = _retired_owners(org, read_only=read_only)
     # PJP-2 fix round 3 (P3-1): a pack of FOLLOWS is off where an admin turned
-    # its parent off, as it is on where the pack flag names its parent.
-    disabled = tool_packs.with_followers(_load_disabled_skill_families(agent_name))
-    allow = frozenset(allowed) - disabled
+    # its parent off, as it is on where the pack flag names its parent. STU-LAND:
+    # with the org, a code-first pack follows its parent too (CODE_FIRST_FOLLOWS).
+    disabled = tool_packs.with_followers(_load_disabled_skill_families(agent_name), org)
+    flag_on = frozenset(allowed)
+    allow = flag_on - disabled
     # TOF-3a F12c: the repair pack is off for an org off the switches of the
     # repair, so neither ``choose`` nor the loader offers it there.
     allow = _without_closed_repair(allow)
@@ -5143,8 +5994,14 @@ async def _apply_tool_packs(
     # WS-STU F10b-1: the read adds each app that the words name, also one that
     # its build refuses (:data:`_APPS_NAMED`).
     facts_token = _SKILL_FACTS.set({})
+    # B1b-6 S4: the skill map of the turn adds the pin of each served tool.
+    mcp_pins: dict[str, Any] = {}
+    pins_token = _SKILL_MCP_PINS.set(mcp_pins)
     apps_named: list[str] = []
     named_token = _APPS_NAMED.set(apps_named)
+    # F10b-3: the read adds each named install viewer app here too.
+    viewers_named: list[str] = []
+    viewers_token = _VIEWER_APPS_NAMED.set(viewers_named)
     try:
         turn = turn if read_only else await _turn_with_skills(turn, reach=McpReach(
             agent=agent, agent_name=agent_name, no_egress=bool(run_ctx.get("no_egress")),
@@ -5152,7 +6009,9 @@ async def _apply_tool_packs(
         facts = _SKILL_FACTS.get() or {}
     finally:
         _SKILL_FACTS.reset(facts_token)
+        _SKILL_MCP_PINS.reset(pins_token)
         _APPS_NAMED.reset(named_token)
+        _VIEWER_APPS_NAMED.reset(viewers_token)
     # CSY-4 (chat_connected_systems.md §3.4): the words of the servers that may
     # attach, and the mail mark, read once before ``choose``. Dark behind
     # MCP_MAIL_PRECEDENCE_ORGS. G2: a WhatsApp turn keeps the choice of main.
@@ -5190,21 +6049,25 @@ async def _apply_tool_packs(
                                 agent_config=agent_config, disabled=disabled)
     choice = tool_packs.choose(
         turn, allowed=allow, base_tools=base, specialists=specialists,
-        skill_packs=skill_map)
+        skill_packs=skill_map, retired=retired)
     loader_counted = False
-    if offer_loader and tool_packs.loadable(allow, choice.slugs):
+    if offer_loader and (tool_packs.loadable(allow, choice.slugs)
+                         or (seamless and tool_packs.loadable(allow))):
         # OA-7e: the load tool rides in the request too, so the cap counts
         # it. OA-8f: only when it will be offered, which is when an allowed
         # pack stays unloaded after layer (a). The choice then runs again with
-        # the load tool in the count. When layer (a) loads each allowed pack,
-        # the run offers no load tool and the count has none. The plan can
-        # still refuse the offer when no pack fits, and the count then errs
-        # by one on the safe side.
+        # the load tool in the count. With seamless tools off, when layer (a)
+        # loads each allowed pack, the run offers no load tool and the count
+        # has none. STL-3: with seamless tools on, the run holds the load tool
+        # while the index lists an allowed pack, also when layer (a) loads
+        # each one, so the count has it then too. The plan can still refuse
+        # the offer (or give an empty index), and the count then errs by one
+        # on the safe side.
         base += 1
         loader_counted = True
         choice = tool_packs.choose(
             turn, allowed=allow, base_tools=base, specialists=specialists,
-            skill_packs=skill_map)
+            skill_packs=skill_map, retired=retired)
     _log_skills_refused(choice.skills_refused)
     await tool_packs.drop_sticky(turn, choice.evicted)
     # CSY-4: the reason of an eviction rides on the log line only.
@@ -5216,15 +6079,21 @@ async def _apply_tool_packs(
             return None
     run_key = secrets.token_urlsafe(24)
     app_records = _turn_holds_an_app_skill(getattr(turn, "skills", ()) or (), apps_named)
+    app_viewer = app_records and _turn_is_viewer_only(
+        getattr(turn, "skills", ()) or (), apps_named, viewers_named)
     build_ctx = {**dict(run_ctx), tool_packs.PACK_RUN_KEY: run_key,
-                 _TURN_PACKS_KEY: tuple(choice.slugs), _APP_RECORDS_KEY: app_records}
+                 _TURN_PACKS_KEY: tuple(choice.slugs), _APP_RECORDS_KEY: app_records,
+                 _APP_VIEWER_KEY: app_viewer}
     holds = {_tool_name(t) for t in pool}
     builds: list[PackBuild] = []
+    empty_notes: list[str] = []
     for slug in choice.slugs:
         build = await _pack_tools(slug, build_ctx, holds=holds)
         # G2: the guarded build, then its read tools only. A pack with no read
         # tool is skipped.
         build = _read_only_build(build) if read_only else build
+        if _asked_for(choice, slug, turn.words):
+            _keep_empty_note(empty_notes, build)
         if build is None or not build.tools:
             continue
         builds.append(build)
@@ -5252,7 +6121,7 @@ async def _apply_tool_packs(
     named = {name for s in skills for name in s.tools}
     needs = [b.slug for b in builds if named & {_tool_name(t) for t in b.tools}]
     draft = tool_packs.PackRun.of(turn, choice, loaded, skills=skill_slugs, needs=needs,
-                                  read_only=read_only)
+                                  read_only=read_only, retired=retired)
     kept = [t for t in pool if _delegates_to(t) not in draft.replaced]
     current = base + len(added) - (len(pool) - len(kept))
     plan = tool_packs.LoaderPlan()
@@ -5278,27 +6147,38 @@ async def _apply_tool_packs(
             agent_name=agent_name, no_egress=bool(run_ctx.get("no_egress")),
             is_authorized=is_authorized,
             spare={slug: built[slug] for slug in draft.spare() if slug in built},
-            available=available, seamless=seamless)
-    if not builds and not plan.offered and not skills and candidates is None:
+            available=available, retired=retired, seamless=seamless)
+    # STL-3: the run holds the loader while its index lists a pack. With
+    # seamless tools on, that is also a run that holds each allowed pack, so
+    # the tool list does not change with the held set. Off, index is offered.
+    if not builds and not plan.index and not skills and candidates is None:
         return None
     via = plan.via_loader
     persona = _turn_persona(
         str(opts.get("instructions") or ""), loaded, bullets, via, build_ctx,
-        skills=skills, builds=builds, read_only=read_only)
-    if persona is None:
+        skills=skills, builds=builds, read_only=read_only, retired=retired,
+        offered=plan.offered)
+    # RSA-2: the copy of ``delegate_to_agent`` with no retired name. A failed
+    # swap takes the same exit as a failed persona swap.
+    tool_swaps = _retired_tool_swaps(pool, retired) if persona is not None else None
+    if persona is None or tool_swaps is None:
         return None
     # Task 1747: the record keeps the sticky packs that left at the start of
     # this turn, and which of them the loader offers. The context of the turn
     # names them (``executor._pack_left_block``, ``tool_packs.left_line``).
-    record = tool_packs.PackRun.of(turn, choice, loaded, via, offered=plan.offered,
-                                   skills=skill_slugs, needs=needs, read_only=read_only)
+    # RSA-2 (B4): it keeps the packs of a retired owner that an admin turned
+    # off too (``tool_packs.retired_off_line``).
+    record = tool_packs.PackRun.of(
+        turn, choice, loaded, via, offered=plan.offered, skills=skill_slugs, needs=needs,
+        read_only=read_only, retired=retired,
+        retired_off=tool_packs.retired_off_slugs(flag_on, disabled, retired))
     replaced = frozenset(record.replaced)
     # OA-8f: the count that the run sends once this apply is done: the base
     # (with the load tool only when the plan offers it, and with
     # ``find_tools`` when the search is on, TS-2a), the pack tools, less
     # each specialist tool that leaves (a pack's, and an owner the loader
     # reaches). The inject step after this one adds nothing to the count.
-    planned_tools = (base - int(loader_counted) + int(bool(plan.offered))
+    planned_tools = (base - int(loader_counted) + int(bool(plan.index))
                   + len(added) - sum(_specialist_counts(pool, replaced).values()))
     # SBX-19: ``compute_run`` takes the place that is left, and no other. It
     # leaves room for the largest pack that the loader OFFERS and that fits
@@ -5316,14 +6196,16 @@ async def _apply_tool_packs(
     # A base of always-on tools at the cap leaves no room, and then neither
     # tool goes in, so the request never holds more than the cap.
     _BUILD_ROOM.set(bool(user_tools) and planned_tools <= cap)
-    opts["instructions"] = persona
-    pool[:] = [t for t in pool if _delegates_to(t) not in replaced]
+    opts["instructions"] = _with_empty_notes(persona, empty_notes)
+    _log_retired(record, pool)
+    pool[:] = [tool_swaps.get(id(t), t) for t in pool if _delegates_to(t) not in replaced]
     pool.extend(added)
     # Fix round 1: the "Delegatable agents" block of the injection leaves out
     # an owner that the run may not hand off to, and only such an owner.
-    # OA-7i: an owner that the loader replaces is one of them.
+    # OA-7i: an owner that the loader replaces is one of them. RSA-2: so is
+    # each retired owner.
     with contextlib.suppress(Exception):
-        setattr(agent, PACK_REFUSED_ATTR, frozenset(record.refusals) | via)
+        setattr(agent, PACK_REFUSED_ATTR, frozenset(record.refusals) | via | record.retired)
     # OA-7h counts each ``executor.packs_loaded`` line before the first model
     # call as a pack load, so only a turn that built a pack logs it. The facts
     # of the plan ride on their own event (OA-7i fix round 1).
@@ -5344,7 +6226,8 @@ async def _apply_tool_packs(
     _log_skills_loaded(skills, choice.skills_skipped)
     _note_dry_run_loaded(skill_slugs)  # WS-STU F4b
     applied = PackApply(builds=tuple(builds), record=record, run_key=run_key,
-                        skills=tuple(skills), app_records=app_records,
+                        skills=tuple(skills), app_records=app_records, app_viewer=app_viewer,
+                        skill_mcp_pins=dict(mcp_pins),
                         skill_notes=_skill_run_notes(
                             facts, skills, run_ctx, run_key,
                             words=str(getattr(turn, "words", "") or ""),
@@ -5354,7 +6237,7 @@ async def _apply_tool_packs(
     _add_build_tool(pool, agent_name, run_ctx, pack_turn=search_on and not read_only)
     # TS-2a: with the search on, the run holds ``find_tools`` also with no
     # build, no offer and no candidate, so the run key and the record bind.
-    return applied if builds or plan.offered or skills or candidates is not None else None
+    return applied if builds or plan.index or skills or candidates is not None else None
 
 
 # ── Published skills as packs (WS-STU F3) ───────────────────────────────────
@@ -5431,7 +6314,18 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
     ``skill_packs.build_app`` (:func:`_build_app_skill`), at most
     ``tool_packs.MAX_PACKS`` of them. An app pack keeps no fact of F12b. With
     the flag off, the turn runs no more statement, and the corpus of the
-    description pass does not change."""
+    description pass does not change.
+
+    WS-STU F10b-3: where :func:`_app_skill_viewer_open` holds the org too, the
+    same session reads the skill of each approved org install that the member
+    sees and does not own (:func:`_viewer_app_skill_rows`), after the owner
+    apps. Each named viewer app goes in :data:`_VIEWER_APPS_NAMED` before its
+    build, and its build keeps reads only.
+
+    WS-STU I1c: for an org on ``STUDIO_CONNECTION_GATE_ORGS``, the same
+    session drops each skill whose body names a connection that the member of
+    the turn may not use (:func:`_connection_gated`). It runs before the MCP
+    lookahead, so a dropped skill reaches no server."""
     from acb_common.db import current_tenant
     from acb_skills import skill_packs, tool_packs
     from acb_skills.skill_dry_run import current_dry_run
@@ -5460,7 +6354,8 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
         async with tenant_session() as db:
             heads = await skills_store.list_loadable(db, member)
             # F10b-1: the app skills of the member, only for an org on the flag.
-            apps = await _app_skill_rows(db, member) if _app_skills_open() else []
+            # F10b-3: then the installs that the member sees and does not own.
+            apps = await _turn_app_rows(db, member)
             named = [h.id for h in heads if skill_packs.matches(h.name, h.slug, words)]
             named_apps = [a for a in apps if skill_packs.matches(a.name, "", words)]
             # TOF-1c: a name wins. The pass needs a description and the flag.
@@ -5468,6 +6363,8 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
                 named, named_apps, flag = _named_by_description(words, heads, apps)
             pairs = (await skills_store.loadable_versions(
                 db, member, named[:cap]) if named else [])
+            # I1c: a skill with a missing connection does not load.
+            pairs = await _connection_gated(db, org, member, pairs)
             # TOF-5a-1: the flags, then the approvals in THIS session, only
             # for a turn whose skills name an ``mcp:`` action.
             mcp_ids = _skill_mcp_ids(pairs)
@@ -5509,12 +6406,152 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
     named_holder = _APPS_NAMED.get()
     if named_holder is not None:
         named_holder.extend(str(getattr(a, "package_id", "")) for a in named_apps)
+    _note_viewer_apps(named_apps)  # F10b-3
     # F10b-1: an app pack keeps no fact of F12b, so it is not in ``bodies``.
     for app in named_apps[:cap]:
         app_pack = _build_app_skill(app)
         if app_pack is not None:
             packs.append(app_pack)
     return dataclasses.replace(turn, skills=tuple(packs)) if packs else turn
+
+
+async def _connection_gated(db: Any, org: str, member: str,
+                            pairs: Sequence[tuple[Any, Any]]) -> list[tuple[Any, Any]]:
+    """WS-STU I1c. The *pairs* whose connections the member of the turn may
+    use. Each other pair writes one ``executor.skill_refused`` line with the
+    reason ``needs_connection`` and the code of the first unmet need.
+
+    *org* is the bound tenant of the turn, and *member* is the verified member
+    of the run, never request input (R5). With ``STUDIO_CONNECTION_GATE_ORGS``
+    off for *org* (``studio_flags.connection_gate_on``), the pairs come back
+    as they were, and no statement runs. With it on, the met set comes from
+    ``package_host/resolve.met_connections`` in the tenant session *db*, ONCE
+    a turn, and only when a body names ``connections``. The rule is
+    ``resolve.first_unmet_need``, the one rule of a connection need. A skill
+    is no approved org install, so an ``org`` need fails closed until I9b-2.
+    A fault of the read propagates, so the caller loads no skill.
+
+    WS-STU I10c-1: a refused skill whose first unmet need is a ``member``
+    need goes to :func:`_note_skill_reconnect`, which notes the skill for the
+    line of the turn when the member's own row of the provider is broken."""
+    from acb_common.studio_flags import connection_gate_on
+
+    if not pairs or not connection_gate_on(org):
+        return list(pairs)
+    if not any(isinstance(v.body, Mapping) and "connections" in v.body for _s, v in pairs):
+        return list(pairs)
+    from gateway.package_host import resolve
+
+    met = await resolve.met_connections(db, viewer=member)
+    kept: list[tuple[Any, Any]] = []
+    refused: list[tuple[Any, str]] = []  # I10c-1: the member needs only
+    for skill, version in pairs:
+        unmet = resolve.first_unmet_need(version.body, met, org_approved=False)
+        if unmet is None:
+            kept.append((skill, version))
+            continue
+        _log.info("executor.skill_refused", skill=skill.id, version=version.version,
+                  reason="needs_connection", unmet=unmet[2])
+        if unmet[1] == "member" and unmet[0]:
+            refused.append((skill, str(unmet[0])))
+    await _note_skill_reconnect(db, org, member, refused)
+    return kept
+
+
+async def _note_skill_reconnect(db: Any, org: str, member: str,
+                                refused: Sequence[tuple[Any, str]]) -> None:
+    """WS-STU I10c-1. Add one ``(skill name, provider label)`` entry to the
+    holder of the turn (:func:`skill_reconnect_scope`) for each refused skill
+    whose ``member`` need names a provider of an OWN member row of *member*
+    that is not ``connected`` (``connections/store.own_broken_providers``).
+
+    *refused* holds only ``member`` needs: an ``org`` need never gives an
+    entry, because a line would tell a skill user that the org holds an
+    account (I9b-1). A need with no row gives no entry either. With no holder
+    or no refused pair, no statement runs. The read runs in a SAVEPOINT of the
+    tenant session *db*, so a fault leaves the session usable. A fault of the
+    read or of the label (``connections/labels.provider_label``) gives no
+    entry and drops no other skill. The log line names the class only."""
+    holder = _RECONNECT_NAMED.get()
+    if holder is None or not refused:
+        return
+    try:
+        from gateway.connections import labels
+        from gateway.connections import store as connections
+
+        async with db.begin_nested():
+            broken = await connections.own_broken_providers(
+                db, org, member, [provider for _s, provider in refused])
+        entries = [(str(getattr(skill, "name", "") or ""), labels.provider_label(provider))
+                   for skill, provider in refused if provider in broken]
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("executor.skill_reconnect_unread", error_type=type(exc).__name__)
+        return
+    holder.extend(entries)
+
+
+#: WS-STU I10c-1. The key of the run binding that holds the
+#: ``(skill name, provider label)`` entries of :func:`_note_skill_reconnect`.
+#: The executor derives it after ``bind_artifact_context``, also when no pack
+#: loads (:func:`skill_reconnect_binding`). A delegated or spawned run drops it
+#: (``executor._without_pack_keys``).
+SKILL_RECONNECT_KEY = "i10c_skill_reconnect"
+
+#: WS-STU I10c-1. The holder of the entries of one turn. None outside
+#: :func:`skill_reconnect_scope`, and then the gate notes nothing and sends no
+#: statement for a line.
+_RECONNECT_NAMED: contextvars.ContextVar[list[tuple[str, str]] | None] = (
+    contextvars.ContextVar("i10c_skill_reconnect", default=None))
+
+#: WS-STU I10c-1. The text of one entry of the line.
+SKILL_RECONNECT_TEXT = 'The skill "{skill}" did not load: Reconnect {label}.'
+#: WS-STU I10c-1. The rule that ends the line.
+SKILL_RECONNECT_RULE = (
+    " Tell the member to reconnect in Connections. Do not call a tool of these skills.")
+
+
+@contextlib.contextmanager
+def skill_reconnect_scope() -> Any:
+    """WS-STU I10c-1. Bind a fresh holder of entries around the apply of the
+    packs of one turn, and give it to the caller. The caller derives
+    :func:`skill_reconnect_binding` of it into the run binding."""
+    holder: list[tuple[str, str]] = []
+    token = _RECONNECT_NAMED.set(holder)
+    try:
+        yield holder
+    finally:
+        _RECONNECT_NAMED.reset(token)
+
+
+def skill_reconnect_binding(holder: Sequence[tuple[str, str]] | None) -> dict[str, Any]:
+    """WS-STU I10c-1. The keys of the run binding for *holder*: ``{}`` for no
+    entry, so a turn with no broken connection keeps its binding."""
+    return {SKILL_RECONNECT_KEY: tuple(holder)} if holder else {}
+
+
+def _clean_name(value: Any) -> str:
+    """One line of text, with no quote mark, of at most 80 characters."""
+    text = " ".join(str(value or "").replace('"', "'").split())
+    return text[:80]
+
+
+def skill_reconnect_line(entries: Any) -> str:
+    """WS-STU I10c-1. The ONE line of the context of a turn that names each
+    skill that a broken connection of the member kept out, and the provider to
+    reconnect, or "". *entries* is the value of :data:`SKILL_RECONNECT_KEY`."""
+    if not isinstance(entries, tuple | list):
+        return ""
+    seen: list[tuple[str, str]] = []
+    for entry in entries:
+        if not isinstance(entry, tuple | list) or len(entry) != 2:
+            continue
+        pair = (_clean_name(entry[0]), _clean_name(entry[1]))
+        if pair[0] and pair[1] and pair not in seen:
+            seen.append(pair)
+    if not seen:
+        return ""
+    return " ".join(SKILL_RECONNECT_TEXT.format(skill=s, label=lab)
+                    for s, lab in seen) + SKILL_RECONNECT_RULE
 
 
 async def _app_skill_rows(db: Any, member: str) -> list[Any]:
@@ -5534,6 +6571,63 @@ async def _app_skill_rows(db: Any, member: str) -> list[Any]:
         return []
 
 
+async def _turn_app_rows(db: Any, member: str) -> list[Any]:
+    """The app skills of the turn, or []: the owner apps of *member*
+    (:func:`_app_skill_rows`, F10b-1), only for an org on
+    ``STUDIO_APP_SKILLS_ORGS``. Then, only where :func:`_app_skill_viewer_open`
+    holds the org too, the installs that *member* sees and does not own
+    (:func:`_viewer_app_skill_rows`, F10b-3). Owner apps go first, so the cap
+    of the packs takes them first."""
+    if not _app_skills_open():
+        return []
+    apps = await _app_skill_rows(db, member)
+    if _app_skill_viewer_open():
+        apps = [*apps, *await _viewer_app_skill_rows(db, member)]
+    return apps
+
+
+def _note_viewer_apps(named_apps: Sequence[Any]) -> None:
+    """WS-STU F10b-3. Add the package id of each install viewer app of
+    *named_apps* to :data:`_VIEWER_APPS_NAMED`, before its build, so a refused
+    build marks the turn too. Outside an apply it notes nothing."""
+    holder = _VIEWER_APPS_NAMED.get()
+    if holder is not None:
+        holder.extend(str(getattr(a, "package_id", "")) for a in named_apps
+                      if getattr(a, "viewer", False) is True)
+
+
+async def _viewer_app_skill_rows(db: Any, member: str) -> list[Any]:
+    """WS-STU F10b-3. The skills of the approved org installs that *member*
+    sees and does not own, in the tenant session *db* of the turn
+    (``package_host/viewer.app_skills``), or [].
+
+    The read runs in a SAVEPOINT, as :func:`_app_skill_rows` does. Each row
+    then passes ``skill_packs.check_viewer_name``: another member wrote the
+    name, so a name that is too long or that holds a control or a hidden
+    character gives no pack. That row logs ``studio.app_skill.skipped`` with
+    the package id and the error class only, and the other rows go on."""
+    from acb_skills import skill_packs
+
+    try:
+        from gateway.package_host import viewer
+
+        async with db.begin_nested():
+            rows = list(await viewer.app_skills(db, viewer=member))
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("executor.app_viewer_skills_unread", error_type=type(exc).__name__)
+        return []
+    kept: list[Any] = []
+    for row in rows:
+        try:
+            skill_packs.check_viewer_name(getattr(row, "name", None))
+        except ValueError as exc:
+            _log.info("studio.app_skill.skipped", package=str(getattr(row, "package_id", "")),
+                      error_type=type(exc).__name__)
+            continue
+        kept.append(row)
+    return kept
+
+
 def _named_by_description(
     words: str, heads: Sequence[Any], apps: Sequence[Any],
 ) -> tuple[list[str], list[Any], bool | None]:
@@ -5545,10 +6639,16 @@ def _named_by_description(
     None when the pass did not run. An app joins the corpus by the skill id
     of its pack (:func:`_app_descriptions`). With no app, the corpus is the
     corpus of TOF-1c. A match writes one ``executor.skill_matched`` line with
-    the id and the hit count, and never a word of the text."""
+    the id and the hit count, and never a word of the text.
+
+    F10b-3 (review finding 1): an install viewer app (``app.viewer``) never
+    joins the corpus. Another member wrote its description, so it could win
+    a turn that names no app, or tie with the member's own skill. A viewer
+    app loads only when the words name it (the name pass)."""
     from acb_skills import tool_search
 
-    app_texts = _app_descriptions(apps)
+    app_texts = _app_descriptions(
+        [a for a in apps if getattr(a, "viewer", False) is not True])
     if not (any(h.description for h in heads) or app_texts):
         return [], [], None
     flag = _chat_tools_open()
@@ -5590,13 +6690,28 @@ def _build_app_skill(app: Any) -> Any | None:
     A refusal of the build writes one ``executor.skill_refused`` line, as for
     a ``studio_skills`` skill. A manifest that is not in the shape of the
     grammar writes one ``studio.app_skill.skipped`` line with the package id
-    and the class of the error only. The other packages and the turn go on."""
+    and the class of the error only. The other packages and the turn go on.
+
+    F10b-3: for an install viewer app (``app.viewer``), the actions are cut to
+    the ``list`` verb first (``skill_packs.viewer_skill``). When the skill
+    named actions and none is left, it writes ``executor.skill_refused`` with
+    ``action_unserved`` and the viewer mark, and gives no pack.
+
+    F10b-2b: an owner app passes its declared actions (``app.actions``), so a
+    bare id of the skill maps to its record tool. A viewer app passes none."""
     from acb_skills import skill_packs, tool_packs
 
+    viewer = getattr(app, "viewer", False) is True
     try:
+        skill = skill_packs.viewer_skill(app.skill, app.objects) if viewer else app.skill
+        if viewer and skill is None:
+            _log.info("executor.skill_refused", skill=skill_packs.app_skill_id(app.package_id),
+                      version=app.version, reason="action_unserved", viewer=True)
+            return None
         built = skill_packs.build_app(
-            app.package_id, app.name, app.version, app.content_hash, app.skill, app.objects,
-            max_tools=tool_packs.MAX_PACK_TOOLS)
+            app.package_id, app.name, app.version, app.content_hash, skill, app.objects,
+            max_tools=tool_packs.MAX_PACK_TOOLS, viewer=viewer,
+            declared_actions=() if viewer else getattr(app, "actions", ()))
     except Exception as exc:  # the class only: the text can echo a value
         _log.info("studio.app_skill.skipped", package=str(getattr(app, "package_id", "")),
                   error_type=type(exc).__name__)
@@ -5720,7 +6835,60 @@ async def _skill_mcp_map(
         _log.info("executor.skill_mcp_refused", server=name, reason="mcp_name_reserved")
     for name in sorted({_mcp_server_of(i) for i in unapproved}):
         _log.info("executor.skill_mcp_refused", server=name, reason="mcp_not_approved")
+    _note_skill_mcp_pins(served, lists, approved)  # B1b-6 S4
     return served, unapproved, reserved
+
+
+def _note_skill_mcp_pins(served: Mapping[str, str],
+                         lists: Mapping[str, Sequence[Mapping[str, Any]]],
+                         approved: Mapping[tuple[str, str], str]) -> None:
+    """B1b-6 S4. Add one ``_maf_mcp.SkillPin`` to :data:`_SKILL_MCP_PINS` for
+    each id of *served*: its approved version 2 hash and its cleaned cached
+    item. Outside an apply it notes nothing. The attach checks the LIVE item
+    against the pin (``_maf_mcp._hold_skill_pins``)."""
+    holder = _SKILL_MCP_PINS.get()
+    if holder is None:
+        return
+    from acb_common.studio_manifest import parse_uses
+    from gateway.studio import mcp_actions
+
+    from orchestrator._maf_mcp import SkillPin
+
+    for uses, local in served.items():
+        ref = parse_uses(uses)
+        if ref is None or not ref.server or not ref.tool:
+            continue
+        server, tool = str(ref.server), str(ref.tool)
+        item = next((t for t in mcp_actions.unique_tools(lists.get(server) or ())
+                     if t.get("name") == tool), None)
+        holder[local] = SkillPin(server=server, local=local, tool=tool,
+                                 approved=approved.get((server, tool)),
+                                 item=dict(item) if item is not None else None)
+
+
+def skill_mcp_pins(applied: Any) -> dict[str, dict[str, Any]]:
+    """B1b-6 S4. The pins of the attach, ``{server: {local name: SkillPin}}``.
+
+    One pin for each MCP tool of each skill that the run kept
+    (``applied.skills``, ``SkillPack.mcp_tools``). The pin comes from
+    ``applied.skill_mcp_pins``. A kept tool with no pin there gets a pin with
+    no approval, so the attach drops it (fail closed). A tool that no kept
+    skill brings gets no pin, so it attaches as before. With no apply, or no
+    skill with an MCP tool, it gives an empty map."""
+    from orchestrator._maf_mcp import SkillPin
+
+    noted = getattr(applied, "skill_mcp_pins", None) or {}
+    out: dict[str, dict[str, Any]] = {}
+    for skill in getattr(applied, "skills", ()) or ():
+        for server, local in tuple(getattr(skill, "mcp_tools", ()) or ()):
+            pin = noted.get(local)
+            if not isinstance(pin, SkillPin) or pin.server != server:
+                tool = local[len(server) + 1:] if local.startswith(f"{server}_") else ""
+                pin = SkillPin(server=server, local=local, tool=tool, approved=None)
+            out.setdefault(server, {})[local] = pin
+    return out
+
+
 
 
 def _mcp_server_of(action_id: str) -> str:
@@ -5776,6 +6944,13 @@ UNOBSERVED = "unobserved"
 #: object.
 _SKILL_FACTS: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "acb_skill_run_facts", default=None)
+
+#: B1b-6 S4. The pin of each MCP tool that :func:`_skill_mcp_map` served this
+#: turn, by local name. :func:`_apply_tool_packs` binds an empty dict around
+#: ``_turn_with_skills``, so a call from any other place keeps no pin. The
+#: default is None, never a mutable object.
+_SKILL_MCP_PINS: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "acb_skill_mcp_pins", default=None)
 
 #: The live tasks of :func:`schedule_skill_runs`, so that no task is lost
 #: before it ends.
@@ -6325,8 +7500,8 @@ def _row_may_attach(srv: Any, agent_name: str, is_authorized: Any, *,
                     log_stdio: bool = False, parked: bool = False) -> bool:
     """THE one row rule of a lookahead on the registry metadata (CSY-4 §3.4,
     HRD-1d, task 3866): a row that is enabled, in scope for *agent_name*, not
-    stdio (D85), on an HTTP transport with a URL, and that the run's grant
-    allows. It is the filter that :func:`_inject_mcp_servers` applies through
+    stdio (D85), on an HTTP transport with a URL or a ``link`` row with a
+    verified member (LNK-3b, rule c), and that the run's grant allows. It is the filter that :func:`_inject_mcp_servers` applies through
     :func:`_keep_mcp_server` and :func:`_maf_servers`. Each ``enabled_meta``
     lookahead reads it through :func:`_attachable_rows`, and
     :func:`_reconnect_rows` reads it with *parked*. No other code repeats it.
@@ -6350,7 +7525,7 @@ def _row_may_attach(srv: Any, agent_name: str, is_authorized: Any, *,
             return False
     elif not _in_scope(list(srv.agent_scope), agent_name) or srv.transport == "stdio":
         return False
-    if srv.transport not in _MAF_HTTP_TRANSPORTS or not srv.url:
+    if not _has_target(srv) or not _link_member_present(srv, is_authorized):
         return False
     return is_authorized is None or bool(is_authorized(_maf_mcp.mcp_service(str(srv.name))))
 
@@ -6380,7 +7555,9 @@ async def _attachable_rows(agent: Any, agent_name: str, org: Any, is_authorized:
         return []
     from gateway.connections import mcp as mcp_registry
 
-    rows = await mcp_registry.enabled_meta(str(org))
+    # LNK-4b part b: "fresh". A row of this read can attach to the run and
+    # take a call through the link, so a stale link row stays out.
+    rows = await mcp_registry.enabled_meta(str(org), link_filter="fresh")
     return [srv for srv in rows
             if _row_may_attach(srv, agent_name, is_authorized, log_stdio=log_stdio)]
 
@@ -6495,6 +7672,7 @@ async def _plan_pack_loader(
     agent_name: str, no_egress: bool, is_authorized: Any,
     spare: Mapping[str, int] | None = None,
     available: Callable[[str], bool] | None = None,
+    retired: frozenset[str] = frozenset(),
     seamless: bool = False,
 ) -> Any:
     """THE one plan of the loader in a run (OA-7i): ``tool_packs.plan_loader``
@@ -6513,10 +7691,13 @@ async def _plan_pack_loader(
 
     *available* is the test of :func:`_pack_available` when the caller made
     it already (TS-2a, the search is on). With None the plan makes it here,
-    after the MCP lookahead, as before TS-2a.
+    after the MCP lookahead, as before TS-2a. RSA-2: *retired* names the
+    owners that the run retires, and the plan reaches none of them.
 
     STL-1: *seamless* is ``tool_packs.seamless_on`` of the bound tenant. With
-    it, no count of packs binds, and the plan offers each allowed pack."""
+    it, no count of packs binds, and the plan offers each allowed pack.
+    STL-3: with it, the plan also gives the index of the description
+    (``LoaderPlan.index``), which does not read the held set."""
     from acb_skills import tool_packs
 
     if not _loader_agent_ok(agent):
@@ -6539,7 +7720,7 @@ async def _plan_pack_loader(
         available = await _pack_available(allow, persona=persona, bullets=bullets)
     return tool_packs.plan_loader(
         allow, held, current=current, removable=removable, mcp=mcp, available=available,
-        spare=spare, seamless=seamless)
+        spare=spare, retired=retired, seamless=seamless)
 
 
 # ── Tool packs in the middle of a turn: layer (b) (WS-67 OA-7e, D117) ───────
@@ -6634,6 +7815,8 @@ def _make_finder(applied: PackApply, candidates: Any) -> Any:
         candidates=candidates, run_key=applied.run_key, record=applied.record,
         build=_build_pack_for_load, measure=_maf_mcp.schema_tokens,
         on_gap=tool_gap_path.make_gap_hook(),
+        # Task 5530: a member's build ask reaches the hook before the rank.
+        build_ask=tool_gap_path.make_build_ask(),
     )
 
 
@@ -6656,11 +7839,16 @@ def _offer_pack_loader(
     ``find_tools`` is in ``context.tools`` when layer (c) counts the live
     list (``LoadSkillTools.load_early``). With no offer, the list holds the
     finder alone. With None the list is as before TS-2a.
+
+    STL-3: the loader goes on while ``plan.index`` lists a pack, also with
+    nothing offered (seamless tools on, each allowed pack held). Its
+    description lists the index, and ``plan.offered`` gates each load.
     """
     from acb_skills import tool_packs
 
     offered = tuple(plan.offered)
-    if not offered and candidates is None:
+    index = tuple(getattr(plan, "index", None) or offered)
+    if not index and candidates is None:
         return False
     try:
         from agent_framework import Agent
@@ -6675,17 +7863,20 @@ def _offer_pack_loader(
     providers: list[Any] = []
     if candidates is not None:
         providers.append(tool_packs.FindToolsProvider(_make_finder(applied, candidates)))
-    if offered:
+    if index:
+        # STL-5: one call loads a set of packs with seamless tools on. The org
+        # is the bound tenant of the record (R5), never a request field.
         loader = tool_packs.LoadSkillTools(
             offered=offered, run_key=applied.run_key, record=applied.record,
-            build=_build_pack_for_load,
+            build=_build_pack_for_load, index=index,
+            multi=tool_packs.seamless_on(getattr(applied.record, "org", "")),
         )
         providers.append(tool_packs.LoadSkillToolsProvider(loader))
     agents[0] = agent_with_providers(agent, providers)
     if candidates is not None:
         _log.info("executor.find_tools_offered", packs=list(candidates.packs),
                   tools=len(candidates.tools), loaded=list(applied.record.slugs))
-    if not offered:
+    if not index:
         return False
     _log.info("executor.pack_loader_offered", packs=list(offered),
               loaded=list(applied.record.slugs))
@@ -6705,6 +7896,83 @@ def _holds_untrusted_pack(agent: Any) -> bool:
             if owner in UNTRUSTED_INPUT_AGENTS:
                 return True
     return False
+
+
+def _mail_reads_open(agent: Any, organization_id: str | None, member_present: bool) -> bool:
+    """PERM-1 (task 5527): True when a run that holds the email pack keeps the
+    read tools of each granted MCP server (``agent_architecture.md`` §12.2
+    WS-8c item 34). Each of these must hold:
+
+    * ``PERM_READ_GRANT_ORGS`` names the org, which is *organization_id* (the
+      server's stamp) or the run binding, never the payload (R5);
+    * the agent is a native MAF agent, and ``MAF_MCP_ORGS`` names the org;
+    * a verified member started the run (*member_present*), a person watches
+      it, and it is not a run that refuses cards (a WhatsApp run).
+
+    An agent of ``UNTRUSTED_INPUT_AGENTS`` and a ``no_egress`` run never reach
+    here. A fault reads as False, so the run keeps OA-7b."""
+    try:
+        from acb_skills.permission_policy import read_grant_on
+
+        from orchestrator import _maf_mcp
+
+        org = organization_id or _run_org_or_none()
+        return bool(
+            member_present is True and org and read_grant_on(org)
+            and _maf_mcp.is_native_maf_agent(agent) and _maf_mcp.maf_mcp_org_allowed(org)
+            and _maf_mcp._person_present() and not _maf_mcp._refuses_cards())
+    except Exception as exc:  # the class only
+        _log.warning("mcp.mail_reads_check_failed", error=type(exc).__name__)
+        return False
+
+
+def _no_read_servers(attached: Any, tools: Any) -> frozenset[str]:
+    """PERM-1 (task 5527): the names of the servers of a reads-only run that
+    attached with no read tool, such as a server whose one tool says that it
+    can change data, with no read-only key. The run reads nothing there, so the
+    chat names it as held (CSY-5 ``mail``), not as a system it can read. A
+    fault names none."""
+    try:
+        from orchestrator._maf_mcp import shown_remote_names
+
+        names = {str(n) for n in attached or []}
+        return frozenset(str(getattr(t, "name", "")) for t in tools or []
+                         if str(getattr(t, "name", "")) in names and not shown_remote_names(t))
+    except Exception as exc:  # the class only
+        _log.warning("mcp.no_read_servers_unavailable", error=type(exc).__name__)
+        return frozenset()
+
+
+def _split_reads_only(maf_servers: list[Any], reads_only: bool) -> tuple[list[Any], list[Any]]:
+    """PERM-1 (task 5527): ``(servers to attach, servers held whole)``.
+
+    With *reads_only* False, the servers are as they were, and none is held.
+    Else "always confirm" revokes the grant, so such a server stays out of a
+    run that holds the email pack, as before. Each other server attaches with
+    its read tools only (``McpServer.reads_only``)."""
+    if not reads_only:
+        return maf_servers, []
+    held = [srv for srv in maf_servers if srv.always_confirm]
+    kept = [dataclasses.replace(srv, reads_only=True)
+            for srv in maf_servers if not srv.always_confirm]
+    return kept, held
+
+
+def _api_mail_reads_open(organization_id: str | None) -> bool:
+    """PERM-1 (task 5527): True when a run that holds the email pack may get
+    the API tools, which only read. ``PERM_READ_GRANT_ORGS`` names the org of
+    the run, and the run does not refuse cards. :func:`_api_run_gate` checks
+    the member, the person and the rest. A fault reads as False."""
+    try:
+        from acb_skills.permission_policy import read_grant_on
+
+        from orchestrator import _maf_mcp
+
+        org = organization_id or _run_org_or_none()
+        return bool(org and read_grant_on(org) and not _maf_mcp._refuses_cards())
+    except Exception as exc:  # the class only
+        _log.warning("api.mail_reads_check_failed", error=type(exc).__name__)
+        return False
 
 
 def merge_mcp_servers(
@@ -6741,7 +8009,39 @@ def merge_mcp_servers(
 
 
 #: The transports that the MAF path connects with ``MCPStreamableHTTPTool``.
-_MAF_HTTP_TRANSPORTS = frozenset({"http-sse", "http"})
+#: LNK-3b: ``link``, a program on the customer's machine. It has no URL, and
+#: ``outbound_guard.client_for`` gives it the link transport (§3.8.3).
+_MAF_HTTP_TRANSPORTS = frozenset({"http-sse", "http", "link"})
+_LINK = "link"
+
+
+def _has_target(srv: Any) -> bool:
+    """True when *srv* is on a transport of :data:`_MAF_HTTP_TRANSPORTS` and
+    has somewhere to send: a URL, or the link of a ``link`` row (LNK-3b). A
+    ``link`` row needs no URL. A URL row with no URL stays out."""
+    if srv.transport not in _MAF_HTTP_TRANSPORTS:
+        return False
+    return srv.transport == _LINK or bool(srv.url)
+
+
+def _link_member_present(srv: Any, is_authorized: Any) -> bool:
+    """Rule c of ``integrations_console.md`` §3.8.7 (LNK-3b, LNK-Q7 safe
+    default): a ``link`` row reaches a run only with a VERIFIED member and a
+    grant check. A run with no member, such as a ``system:`` principal on the
+    stream path, gets no ``link`` tool. ``_integration_authorizer`` returns
+    ``None`` for such a run, so a ``None`` check refuses too. Every other row
+    passes here. A fault reads as no member. Fence:
+    ``tests/unit/test_connector_link_injection.py``."""
+    if srv.transport != _LINK:
+        return True
+    if is_authorized is None:
+        return False
+    try:
+        from orchestrator.executor import _verified_run_member
+
+        return bool(_verified_run_member())
+    except Exception:
+        return False
 
 
 def _str_map(raw: Any) -> dict[str, str]:
@@ -6769,6 +8069,8 @@ async def _inject_mcp_servers(
     is_authorized: Any = None,
     opened: list[Any] | None = None,
     member_present: bool = False,
+    skill_pins: Mapping[str, Mapping[str, Any]] | None = None,
+    session_ctx: Mapping[str, Any] | None = None,
 ) -> None:
     """Give *agent* the enabled MCP servers of the run's organization.
 
@@ -6812,6 +8114,17 @@ async def _inject_mcp_servers(
     headers, and they go to the MCP client as an argument only. An old
     ``mcp_servers`` row of the org moves into the registry on that read.
 
+    **A skill tool** (B1b-6 S4). *skill_pins* is :func:`skill_mcp_pins` of
+    the apply of the turn. The attach runs each pinned tool only when its
+    LIVE item hashes to the approval, with the cleaned cached text. A tool
+    with no pin, which is each tool of the general chat path, attaches as
+    before.
+
+    **The session of a link row** (LNK-OPEN-k, task 5800). *session_ctx* is
+    the ``session_id`` and ``batch_thread`` that the executor binds after this
+    step. The attach of a ``link`` row marks that session, and a row with no
+    durable mark does not attach (``_maf_mcp._mark_link_attach``).
+
     Best-effort: a registry fault or a server fault never blocks the run.
     Fences: ``tests/unit/test_maf_mcp_injection.py``,
     ``tests/unit/test_maf_mcp_org_scope_r8.py``,
@@ -6822,12 +8135,21 @@ async def _inject_mcp_servers(
 
     _note_mcp_labels([], [], frozenset())  # CSY-10: no label of an older run stays
     _note_mcp_briefs([], [], None)  # CSY-1: no brief of an older run stays
+    _LINK_NOTES.set({})  # LCJ-3+4: no note of an older run stays
+    _LINK_SOURCES.set({})
     if agent_name in UNTRUSTED_INPUT_AGENTS:
         # EM-G11d (UMCC): a mail could tell the model to send mailbox data to
         # a server, and no check here can prove that a server cannot fetch.
         _log.info("mcp.untrusted_input_agent_skipped", agent=agent_name)
         return
+    reads_only = False
     if _holds_untrusted_pack(agent):
+        # PERM-1 (task 5527, dark behind PERM_READ_GRANT_ORGS): a member's
+        # run keeps the READ tools of each granted server (:func:`_mail_reads_open`).
+        reads_only = _mail_reads_open(agent, organization_id, member_present)
+    if reads_only:
+        _log.info("mcp.untrusted_pack_reads_only", agent=agent_name)
+    elif _holds_untrusted_pack(agent):
         # WS-67 OA-7b (§4.2.3): a run that holds the email pack reads mail
         # in its own run, so it gets no server either. Packs load before
         # this step (OA-7c).
@@ -6863,7 +8185,8 @@ async def _inject_mcp_servers(
 
     servers = [srv for srv in stored if _keep_mcp_server(srv, agent_name)]
     if native:
-        maf_servers = _maf_servers(servers, is_authorized)
+        maf_servers, mail_held = _split_reads_only(
+            _maf_servers(servers, is_authorized), reads_only)
         attached: Any = []
         reasons: dict[str, str] = {}
         tools: Any = getattr(agent, "mcp_tools", None)
@@ -6878,6 +8201,10 @@ async def _inject_mcp_servers(
                 failures=failures,
                 # Task 3924, review P2: a first-party name never autoloads a server tool.
                 reserved=reserved,
+                skill_pins=skill_pins,  # B1b-6 S4
+                # CSY-11: the run's org reads MCP_CONNECT_RETRY_ORGS.
+                organization_id=str(org),
+                session_ctx=session_ctx,  # LNK-OPEN-k: the session a link row marks
             )
             # CSY-10: only a server that attached (after the grant check and
             # the connect) gets a label, so a refused one never shows.
@@ -6892,8 +8219,29 @@ async def _inject_mcp_servers(
                   if str(p.name) not in held_names]
         for srv in parked:
             reasons.setdefault(str(srv.name), "reconnect")
-        if maf_servers or parked:
-            _note_mcp_briefs([*servers, *parked], attached, tools, reasons)
+        # LCJ-3+4: a ``link`` row whose program has not polled is named with
+        # its computer and the time of its last poll. Its tools never attach.
+        stale = [p for p in await _stale_link_rows(str(org), agent_name, is_authorized)
+                 if str(p.name) not in held_names and str(p.name) not in reasons]
+        for srv in stale:
+            reasons[str(srv.name)] = server_brief_link_no_poll()
+        # LCJ-3+4: the source line of each live Tally row that attached.
+        await _link_source_lines(str(org), servers, attached)
+        # PERM-1: a server that the run held whole gets the CSY-5 `mail` line.
+        # So does a server that attached with no read tool: it reads nothing.
+        no_reads = _no_read_servers(attached, tools) if reads_only else frozenset()
+        for name in sorted({*(str(srv.name) for srv in mail_held), *no_reads}):
+            reasons[name] = "mail"
+        attached = [n for n in attached or [] if str(n) not in no_reads]
+        if reads_only:
+            # HRD-1d with PERM-1: a call of a held tool says why. A server
+            # that attached keeps its reads, and the answer says so.
+            await _note_withheld_servers(
+                agent, agent_name, organization_id=str(org), is_authorized=is_authorized,
+                reads=frozenset(str(n) for n in attached), reads_open=True)
+        if maf_servers or parked or stale or mail_held:
+            models = await _mcp_models(str(org), servers, attached)
+            _note_mcp_briefs([*servers, *parked, *stale], attached, tools, reasons, models)
             await _count_left_out(str(org), reasons)
         return
 
@@ -6915,7 +8263,7 @@ async def _inject_api_connections(
     is_authorized: Any = None,
     batch_thread: bool = False,
     no_egress: bool = False,
-) -> None:
+) -> frozenset[str]:
     """Give *agent* the shared API tools of the run's org (API-4,
     ``api_connections.md`` §2.4). It runs right after :func:`_inject_mcp_servers`
     at both call sites, with the same org and grant check.
@@ -6939,53 +8287,181 @@ async def _inject_api_connections(
     ``orchestrator.api_tools.attach`` then reads the connections, applies the
     grant of the routes, adds the tools, installs the gate and writes the
     brief lines. A fault never blocks the run.
-    Fence: ``tests/unit/test_api_chat_tools.py``."""
+
+    API-10c-S (task 5435): it gives the names of the API tools that attached,
+    and the executor adds them to ``run_tools``. So a ``spawn_subagents`` job
+    may name ``api_read``. :func:`_api_run_gate` holds the checks above.
+
+    MIR-4 (``crm_connectors.md`` §7.4): ``orchestrator.mirror_tools.attach``
+    runs after it, as a step of its own. So a fault or a refusal of the API
+    step, such as a changed Salesforce template, never blocks the mirror
+    tools. That step also needs ``SALESFORCE_MIRROR_ORGS``, and refuses a run
+    that refuses cards (a WhatsApp run).
+
+    DATA-2c (``datasets.md`` §6.2): ``orchestrator.data_tools.attach`` runs
+    last, in a step of its own, with the same org, member and folded check.
+    It also needs ``DATASETS_ORGS``. Its names do not join the returned set,
+    so no spawn job names ``data_query`` before DATA-3b. DATA-2b: it attaches
+    ``data_fetch`` only when ``api_read`` attached in this step, and puts it
+    in the same gate.
+    Fences: ``tests/unit/test_api_chat_tools.py``,
+    ``tests/unit/test_mirror_chat_tools.py``,
+    ``tests/unit/test_data_query_compile.py``."""
     try:
         from acb_skills import server_brief
 
         server_brief.set_api_attached([], [])  # no API line of an older run stays
+        server_brief.set_mirror_attached([])  # and no mirror line (MIR-4)
     except Exception as exc:  # the class only
         _log.warning("api.briefs_unavailable", error=type(exc).__name__)
+    gate = _api_run_gate(agent, agent_name, organization_id=organization_id,
+                         is_authorized=is_authorized, batch_thread=batch_thread,
+                         no_egress=no_egress)
+    if gate is None:
+        return frozenset()
+    org, member, has = gate
+    names: frozenset[str] = frozenset()
+    try:
+        from orchestrator import api_tools
+
+        names = frozenset(await api_tools.attach(agent, org=org, member=member, has=has))
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("api.attach_failed", error=type(exc).__name__)
+    if _holds_untrusted_pack(agent):
+        # PERM-1 (task 5527): a run that holds the email pack passed the gate
+        # only with PERM_READ_GRANT_ORGS on. It gets the three API tools,
+        # which only read, and no mirror or data tool, as before.
+        return names
+    try:
+        from orchestrator import mirror_tools
+
+        await mirror_tools.attach(agent, org=org, member=member, has=has)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("mirror.attach_failed", error=type(exc).__name__)
+    try:
+        from orchestrator import data_tools
+
+        await data_tools.attach(agent, org=org, member=member, has=has,
+                                fetch="api_read" in names)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("data.attach_failed", error=type(exc).__name__)
+    return names
+
+
+def _api_run_gate(
+    agent: Any,
+    agent_name: str,
+    *,
+    organization_id: str | None,
+    is_authorized: Any,
+    batch_thread: bool,
+    no_egress: bool,
+) -> tuple[str, str, Any] | None:
+    """THE gate of the API tools of one run: ``(org, member, has)``, or None.
+
+    API-10c-S (task 5435). The chat run (:func:`_inject_api_connections`) and
+    the spawn worker (:func:`_inject_job_api_tools`) both ask it, so the two
+    runs have one gate. Each value comes from the server: *organization_id*
+    is the run's stamp or the run binding, the member is the verified member
+    of the run binding, and *has* is the folded check of *is_authorized*. No
+    model argument and no channel text sets one. The list of checks is in
+    :func:`_inject_api_connections`. A fault reads as None."""
     if no_egress or batch_thread or is_authorized is None:
-        return
+        return None
     has = getattr(is_authorized, RUN_PERMISSION_ATTR, None)
     if not callable(has):
-        return
+        return None
     if agent_name in UNTRUSTED_INPUT_AGENTS:
         _log.info("api.untrusted_input_agent_skipped", agent=agent_name)
-        return
-    if _holds_untrusted_pack(agent):
+        return None
+    if _holds_untrusted_pack(agent) and not _api_mail_reads_open(organization_id):
         _log.info("api.untrusted_pack_skipped", agent=agent_name)
-        return
+        return None
     org = organization_id or _run_org_or_none()
     if not org:
-        return
+        return None
     try:
         from orchestrator import _maf_mcp, api_tools
 
         if not api_tools.flags_on(str(org)):
-            return
+            return None
         if not _maf_mcp.connected_systems_org_allowed(str(org)):
             # The "Connected systems" block is the only text that names a
             # connection, and it shows only for an org of CONNECTED_SYSTEMS_ORGS
             # (``executor._connected_systems_block``). With no block the model
             # cannot name a connection, so no tool attaches.
             _log.info("api.no_brief_block", agent=agent_name)
-            return
+            return None
         if not _maf_mcp.is_native_maf_agent(agent) or not _maf_mcp._person_present():
-            return
+            return None
         from orchestrator.executor import _verified_run_member
 
         member = _verified_run_member()
-        if not member:
-            return
-        await api_tools.attach(agent, org=str(org), member=member, has=has)
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("api.attach_failed", error=type(exc).__name__)
+        return None
+    return (str(org), member, has) if member else None
+
+
+async def _inject_job_api_tools(
+    agents: list[Any],
+    agent_name: str,
+    run_tools: Any,
+    *,
+    organization_id: str | None,
+    is_authorized: Any,
+    batch_thread: bool,
+    no_egress: bool,
+) -> frozenset[str]:
+    """API-10c-S (task 5435): the API tools of a spawn worker whose job names
+    one. Gives *run_tools* with the names that attached.
+
+    ``subagent_contract.parse_jobs`` lets a job name an API tool only when the
+    parent run holds it, so the parent passed :func:`_api_run_gate`. The
+    worker asks that same gate again, with its own run values: the parent's
+    org, the parent's verified member (the run binding of a delegated run)
+    and the check folded on the parent's chat. So the worker never holds an
+    API tool that its parent lacks. A flag that turned off, or a member who
+    left, gives none. The job and its tools are server state
+    (``subagent_contract.bound_job``), never model input.
+
+    The class gate stays at the call: ``api_read`` runs the read route, and
+    the route reads the template and refuses an op that is not class A
+    (``routes.api_connections.read_for``). An op that the catalog adds later
+    is refused there too. No mirror tool attaches here."""
+    held = frozenset(str(n) for n in (run_tools or ()))
+    try:
+        from acb_skills.subagent_contract import INTERNAL_AGENTS, bound_job
+
+        from orchestrator import api_tools
+    except ImportError:
+        return held
+    if str(agent_name or "") not in INTERNAL_AGENTS:
+        return held
+    job = bound_job()
+    wanted = (frozenset(api_tools.TOOL_NAMES) & frozenset(job.tools) if job is not None
+              else frozenset())
+    if not wanted:
+        return held
+    for agent in agents:
+        gate = _api_run_gate(agent, agent_name, organization_id=organization_id,
+                             is_authorized=is_authorized, batch_thread=batch_thread,
+                             no_egress=no_egress)
+        if gate is None:
+            continue
+        org, member, has = gate
+        try:
+            got = await api_tools.attach(agent, org=org, member=member, has=has)
+        except Exception as exc:  # the class only: a DB message can echo a value
+            _log.warning("api.attach_failed", error=type(exc).__name__)
+            continue
+        held |= frozenset(got) & wanted
+    return held
 
 
 async def _note_withheld_servers(
     agent: Any, agent_name: str, *, organization_id: str | None, is_authorized: Any,
+    reads: frozenset[str] = frozenset(), reads_open: bool = False,
 ) -> None:
     """HRD-1d (task 3719): tell the unknown-tool answer of this run which MCP
     servers the run held back, because it holds a pack that reads mail from
@@ -7003,7 +8479,14 @@ async def _note_withheld_servers(
     It reads only when the view holds a chat provider
     (``unknown_tool.reads_withheld``), so a step and a later agent of the run
     read nothing. Never raises. A fault leaves no value, and the answer stays
-    the answer of HRD-1c."""
+    the answer of HRD-1c.
+
+    PERM-1 (task 5527): *reads* names the servers that attached with their
+    read tools only. A call of another tool of such a server gets
+    ``unknown_tool.WITHHELD_MAIL_READS``. Each other row keeps
+    ``WITHHELD_MAIL``. Empty, the default, keeps the value of HRD-1d. With
+    *reads_open* True (the flag on, in a member's run), each other row gets
+    ``WITHHELD_MAIL_HELD``, which names no new chat."""
     try:
         from acb_skills import unknown_tool
 
@@ -7016,9 +8499,13 @@ async def _note_withheld_servers(
         # An empty list then changes nothing (``note_withheld`` keeps no value).
         rows = await _attachable_rows(agent, agent_name, org, is_authorized)
         names = [str(srv.name) for srv in rows]
+        held = [n for n in names if n not in reads]
+        read_prefixes = [_maf_mcp.tool_prefix(n) for n in names if n in reads]
         if unknown_tool.note_withheld(
-                agent, [_maf_mcp.tool_prefix(n) for n in names],
-                reason=unknown_tool.WITHHELD_MAIL_REASON):
+                agent, [_maf_mcp.tool_prefix(n) for n in held],
+                reason=(unknown_tool.WITHHELD_MAIL_HELD_REASON if reads_open
+                        else unknown_tool.WITHHELD_MAIL_REASON),
+                **({"reads": read_prefixes} if read_prefixes else {})):
             _log.info("mcp.withheld_noted", agent=agent_name, servers=len(names))
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("mcp.withheld_unavailable", error=type(exc).__name__)
@@ -7103,6 +8590,80 @@ async def _reconnect_rows(org: str, agent_name: str, is_authorized: Any) -> list
         return []
 
 
+#: LCJ-3+4 (task 5680): ``{server name: LinkNote}`` of the ``link`` rows that did
+#: not answer in THIS run. :func:`_stale_link_rows` sets it, and
+#: :func:`_note_mcp_briefs` reads it.
+_LINK_NOTES: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "acb_mcp_link_notes", default=None)
+#: LCJ-3+4: ``{server name: source line}`` of the live Tally rows of THIS run.
+_LINK_SOURCES: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
+    "acb_mcp_link_sources", default=None)
+
+
+def server_brief_link_no_poll() -> str:
+    """The reason code of a ``link`` row that has not polled (:data:`server_brief.LINK_NO_POLL`)."""
+    from acb_skills import server_brief
+
+    return server_brief.LINK_NO_POLL
+
+
+async def _stale_link_rows(org: str, agent_name: str, is_authorized: Any) -> list[Any]:
+    """LCJ-3+4 (task 5680): the ``link`` rows of *org* that this run may use and
+    that have not polled in 60 s, as metadata only. The row rule is
+    :func:`_row_may_attach` (so a member with no grant gets no line), and the
+    flags are ``LINK_CONNECTOR_ORGS`` (inside ``link_stale_meta``) and
+    ``CONNECTED_SYSTEMS_ORGS``, as :func:`_reconnect_rows`. It sets the
+    :class:`LinkNote` of each row it returns. A fault gives none and never
+    blocks the run."""
+    try:
+        from acb_skills import server_brief
+
+        from orchestrator import _maf_mcp
+
+        if not _maf_mcp.connected_systems_org_allowed(org):
+            return []
+        from gateway.connections import mcp as mcp_registry
+
+        rows = []
+        notes: dict[str, Any] = {}
+        for srv, at in await mcp_registry.link_stale_meta(org):
+            if _row_may_attach(srv, agent_name, is_authorized, log_stdio=True, parked=True):
+                rows.append(srv)
+                notes[str(srv.name)] = server_brief.LinkNote(
+                    machine=str((getattr(srv, "connector", None) or {}).get("machine") or ""), at=at)
+        _LINK_NOTES.set(notes)
+        return rows
+    except Exception as exc:  # the class only
+        _log.warning("mcp.link_stale_notes_unavailable", error=type(exc).__name__)
+        return []
+
+
+async def _link_source_lines(org: str, servers: list[Any], attached: Any) -> None:
+    """LCJ-3+4 (task 5680): for each live TallyPrime row that attached, the line
+    "From TallyPrime on <computer>, <time>" (:func:`server_brief.source_line`).
+    The time is the last poll. A row whose Tally is closed gets none: its answer
+    comes from the copy and names the age of the copy (TLY-4). The reads are
+    ``link_view``, so an org off ``LINK_CONNECTOR_ORGS`` reads nothing. A fault
+    gives no line and never blocks the run."""
+    try:
+        from acb_skills import server_brief
+        from gateway.connections import mcp as mcp_registry
+
+        names = {str(n) for n in (attached or [])}
+        lines: dict[str, str] = {}
+        for srv in servers:
+            if (str(srv.name) not in names or srv.transport != _LINK
+                    or str((srv.connector or {}).get("kind") or "tally").lower() != "tally"):
+                continue
+            view = await mcp_registry.link_view(org, srv)
+            if view is not None and view.code is None and view.polled_at is not None:
+                lines[str(srv.name)] = server_brief.source_line(
+                    str((srv.connector or {}).get("machine") or ""), view.polled_at)
+        _LINK_SOURCES.set(lines)
+    except Exception as exc:  # the class only
+        _log.warning("mcp.link_source_unavailable", error=type(exc).__name__)
+
+
 async def _count_left_out(org: str, reasons: dict[str, str]) -> None:
     """CSY-8: add ONE to the daily count of each server and reason that left a server out
     of this turn. The reasons come from the closed list of CSY-5, so a turn is counted
@@ -7113,9 +8674,52 @@ async def _count_left_out(org: str, reasons: dict[str, str]) -> None:
         from acb_common import mcp_use
 
         for name, reason in reasons.items():
+            if reason == "link_no_poll":  # LCJ-3+4: no reader reads this count
+                continue
             await mcp_use.count_left_out(org, str(name), str(reason))
     except Exception as exc:  # the class only
         _log.warning("mcp_use.counter_fault", op="count_left_out", error=type(exc).__name__)
+
+
+#: CSY-13 (task 5299, §3.6): ``{server name: server_brief.Unanswered}`` of the
+#: servers that did not answer in THIS run. :func:`_mcp_reasons` sets it, and
+#: :func:`_note_mcp_briefs` reads it. Empty when ``CONNECTED_SYSTEMS_ORGS`` is off.
+_UNANSWERED: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "acb_mcp_unanswered", default=None)
+
+
+async def _note_unanswered(org: str, names: list[str]) -> None:
+    """CSY-13: for each server in *names* (each one ``unreachable`` in this run),
+    keep the time of this failure and the last chat tool call of the CSY-8 counter. The counter read is ``mcp_use.read_use``: one Redis read
+    with its own deadline, through the tenant wrapper, with no call to the
+    server. A fault gives ``known`` False. Never raises."""
+    from datetime import UTC, datetime
+
+    from acb_skills import server_brief
+
+    _UNANSWERED.set({})
+    if not names:
+        return
+    try:
+        from acb_common import mcp_use
+
+        now = datetime.now(UTC)
+        reads = await asyncio.gather(*(mcp_use.read_use(org, n, ()) for n in names),
+                                     return_exceptions=True)
+        found: dict[str, Any] = {}
+        for name, read in zip(names, reads, strict=True):
+            ok = isinstance(read, dict) and bool(read.get("available"))
+            # The counter keeps the last chat TOOL CALL of any outcome (a
+            # timeout too), and no connect. So the line states the call only,
+            # and says that its outcome is unknown. A real last good connect
+            # needs the fault kind from ``_maf_mcp`` first (PR 3849).
+            last = read.get("last_call_at") if ok else None
+            found[name] = server_brief.Unanswered(
+                failed_at=now, last_call_at=datetime.fromtimestamp(int(last), UTC) if last else None,
+                known=ok, days=mcp_use.DAYS)
+        _UNANSWERED.set(found)
+    except Exception as exc:  # the class only
+        _log.warning("mcp.unanswered_unavailable", error=type(exc).__name__)
 
 
 async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures: dict[str, str],
@@ -7130,18 +8734,31 @@ async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures
         if not _maf_mcp.connected_systems_org_allowed(org):
             return {}
         out = {str(n): r for n, r in failures.items() if r in ("unreachable", "reconnect")}
+        await _note_unanswered(org, [n for n, r in out.items() if r == "unreachable"])
         names = {str(n) for n in (attached or [])}
         from acb_skills.egress import session_is_marked
-        from acb_skills.permission_policy import MCP_READ_ONLY, MCP_READ_ONLY_KEY, decide
+        from acb_skills.permission_policy import (
+            MCP_READ_GRANTED,
+            MCP_READ_ONLY,
+            MCP_READ_ONLY_KEY,
+            decide,
+            read_grant_on,
+        )
 
         marked = bool(await session_is_marked())
+        # PERM-1 (task 5527): the same flag fact as the gate, so a granted
+        # read is never named ``asks_each_call``. Off, nothing changes.
+        grant_on = read_grant_on(org)
         by_name = {str(getattr(t, "name", "")): t for t in tools or []}
         for srv in maf_servers:
             if str(srv.name) not in names:
                 continue
-            meta = getattr(by_name.get(str(srv.name)), "__dict__", {}).get("_ws8c_tool_meta") or {}
+            tool = by_name.get(str(srv.name))
+            meta = getattr(tool, "__dict__", {}).get("_ws8c_tool_meta") or {}
             if not meta:
                 continue
+            # PERM-1: a server with reads only holds its read tools only.
+            shown = set(_maf_mcp.shown_remote_names(tool))
 
             def needs_card(hints: Any, after_mark: bool) -> bool:
                 _ok, code, _ = decide({
@@ -7150,10 +8767,11 @@ async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures
                     # MCP-NC1: a member's run needs no card, so the same fact as the gate.
                     "mcp_member_present": bool(member_present),
                     "after_untrusted_answer": after_mark,
+                    "perm_read_grant": grant_on, "mcp_granted": True,
                 })
-                return code not in (MCP_READ_ONLY, MCP_READ_ONLY_KEY)
+                return code not in (MCP_READ_ONLY, MCP_READ_ONLY_KEY, MCP_READ_GRANTED)
 
-            hints = [getattr(m, "hints", None) for m in meta.values()]
+            hints = [getattr(m, "hints", None) for k, m in meta.items() if k in shown]
             if not member_present and all(needs_card(h, marked) for h in hints):
                 out[str(srv.name)] = "no_card"
             elif marked and any(needs_card(h, True) and not needs_card(h, False) for h in hints):
@@ -7164,15 +8782,65 @@ async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures
         return {}
 
 
-def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dict[str, str] | None = None) -> None:
+#: SEM-14b: the most time that the reads of the models take from a run.
+_MCP_MODELS_S = 2.0
+
+
+async def _mcp_models(org: str, servers: list[Any], attached: Any) -> dict[str, dict[str, Any]]:
+    """SEM-14b (task 4983, ``semantic_model.md`` §5 step 1): ``{name: body}``
+    of the APPROVED model of each server that attached, for
+    :func:`_note_mcp_briefs`.
+
+    Only a name in *attached* is read, so the grant check of the attach, the
+    untrusted-pack rule and the connect have passed. A parked or refused server
+    is never read. It reads only when the org is on ``CONNECTED_SYSTEMS_ORGS``
+    (else no block shows) and on ``CONNECTION_MODEL_ORGS``. A model of an
+    untrusted origin gives nothing, as in SEM-15a (SEM-17 owns that case).
+    The session is ``tenant_session(org)`` with the server-stamped org of the
+    run. A read that fails gives no model for its server only. A slow read ends
+    all the reads at the limit. Neither one blocks the run."""
+    from orchestrator import _maf_mcp
+
+    names = {str(n) for n in (attached or [])}
+    rows = [s for s in servers if str(s.name) in names and getattr(s, "connection_id", "")]
+    if not rows or not _maf_mcp.connected_systems_org_allowed(org):
+        return {}
+    found: dict[str, dict[str, Any]] = {}
+    try:
+        from acb_common.db import tenant_session
+        from gateway.connections import semantic_model
+
+        if not semantic_model.connection_model_allowed(org):
+            return {}
+        async with asyncio.timeout(_MCP_MODELS_S), tenant_session(org) as db:
+            for row in rows:
+                # A savepoint and a catch for each row: a failed read must not
+                # end the other reads. The time limit cancels, so it passes
+                # this catch.
+                try:
+                    async with db.begin_nested():
+                        model = await semantic_model.read_approved(db, row.connection_id)
+                except Exception as exc:  # the class only: a DB message can echo a value
+                    _log.warning("mcp.models_unavailable", error=type(exc).__name__)
+                    continue
+                if model is not None and model.untrusted_origin is False:
+                    found[str(row.name)] = model.body
+    except Exception as exc:  # the class only, as above
+        _log.warning("mcp.models_unavailable", error=type(exc).__name__)
+    return found
+
+
+def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dict[str, str] | None = None,
+                     models: dict[str, dict[str, Any]] | None = None) -> None:
     """CSY-1: record the brief of each server that attached (*attached* is what
     ``attach_mcp_tools`` returned), for the per-turn "Connected systems" block
     (``acb_skills.server_brief``). It reuses the rows that the read gave. The
     remote tool names come from the tool's own record. CSY-5: *reasons* adds one
     fixed line for a server that is out of reach or asks a card. CSY-6: the
     server's own ``instructions`` come from the tool that THIS run connected
-    (``_maf_mcp.server_instructions``), never from the row. A fault never
-    blocks the run."""
+    (``_maf_mcp.server_instructions``), never from the row. SEM-14b: *models*
+    holds the approved model body of a server (:func:`_mcp_models`). A fault
+    never blocks the run."""
     try:
         from acb_skills import server_brief
 
@@ -7181,18 +8849,35 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
         names = {str(n) for n in (attached or [])}
         remote: dict[str, list[str]] = {}
         said: dict[str, str | None] = {}
+        from acb_skills.permission_policy import read_grant_on
+
+        from orchestrator._maf_mcp import shown_remote_names
+
+        # PERM-1: the reason texts of the flag. Off, the bytes of CSY-5.
+        granted = bool(reasons) and read_grant_on() is True
+
         for tool in tools or []:
-            meta = getattr(tool, "__dict__", {}).get("_ws8c_tool_meta") or {}
-            remote[str(getattr(tool, "name", ""))] = [str(k) for k in meta]
+            # PERM-1: a server with reads only names its read tools only.
+            remote[str(getattr(tool, "name", ""))] = shown_remote_names(tool)
             said[str(getattr(tool, "name", ""))] = server_instructions(tool)
         briefs = [
             (str(s.name), server_brief.server_brief(
                 str(s.label or s.name), str(s.name), str(getattr(s, "description", "") or ""),
-                remote.get(str(s.name), []), said.get(str(s.name))))
+                remote.get(str(s.name), []), said.get(str(s.name)),
+                (models or {}).get(str(s.name))))
             for s in servers if s.name and str(s.name) in names
         ]
+        # LCJ-3+4: a live Tally row asks the model to end its answer with the source line.
+        sources = _LINK_SOURCES.get() or {}
+        briefs = [(n, f"{b}\n{server_brief.source_rule(sources[n])}" if n in sources else b)
+                  for n, b in briefs]
+        link_notes = _LINK_NOTES.get() or {}
+        # CSY-13: a server that did not answer gets its time and last tool call.
+        unanswered = (_UNANSWERED.get() or {}) if reasons else {}
         notes = [
-            (str(s.name), server_brief.reason_line(str(s.label or s.name), str(s.name), reasons[str(s.name)]))
+            (str(s.name), server_brief.reason_line(str(s.label or s.name), str(s.name), reasons[str(s.name)],
+                                                   unanswered.get(str(s.name)), reads_granted=granted,
+                                                   link=link_notes.get(str(s.name))))
             for s in servers if s.name and reasons and str(s.name) in reasons
         ]
         server_brief.set_attached(briefs, notes)
@@ -7228,7 +8913,8 @@ def _oauth_wanted(agent_name: str, native: bool, is_authorized: Any) -> Any:
     def _want(srv: Any) -> bool:
         if not native or not _in_scope(list(srv.agent_scope), agent_name):
             return False
-        if srv.transport not in _MAF_HTTP_TRANSPORTS or not srv.url:
+        # LNK-3b: a ``link`` row has no OAuth, so it is never refreshed.
+        if srv.transport == _LINK or not _has_target(srv):
             return False
         return is_authorized is None or bool(is_authorized(_maf_mcp.mcp_service(str(srv.name))))
 
@@ -7285,13 +8971,23 @@ def _keep_mcp_server(server: Any, agent_name: str) -> bool:
 
 
 def _maf_servers(servers: list[Any], is_authorized: Any) -> list[Any]:
-    """The ``http-sse`` servers that the run's authority allows, for MAF."""
+    """The ``http-sse`` servers that the run's authority allows, for MAF.
+
+    LNK-3b: a ``link`` row passes with no URL, and only with a verified
+    member and a grant check (rule c, :func:`_link_member_present`). The
+    registry read (``mcp.servers_for_org``) already left out a ``link`` row
+    whose program has not polled in 60 s, and each row of an org off
+    ``LINK_CONNECTOR_ORGS``."""
     from orchestrator import _maf_mcp
 
     out: list[Any] = []
     for srv in servers:
-        if srv.transport not in _MAF_HTTP_TRANSPORTS or not srv.url:
+        if not _has_target(srv):
             _log.info("mcp.transport_skipped", name=srv.name, transport=srv.transport)
+            continue
+        if not _link_member_present(srv, is_authorized):
+            # Rule c (LNK-3b): no verified member, no ``link`` tool.
+            _log.info("mcp.link_no_member", name=srv.name)
             continue
         if is_authorized is not None and not is_authorized(
             _maf_mcp.mcp_service(str(srv.name)),
@@ -7317,8 +9013,25 @@ def _maf_servers(servers: list[Any], is_authorized: Any) -> list[Any]:
             # CSY-1: the label and the admin's description, for the brief.
             label=str(getattr(srv, "label", "") or ""),
             description=str(getattr(srv, "description", "") or ""),
+            # LNK-3b: ``client_for`` picks the link transport by these, with
+            # the org and the connection of the registry row (R5).
+            transport=str(srv.transport),
+            connection_id=str(getattr(srv, "connection_id", "") or ""),
+            organization_id=str(getattr(srv, "organization_id", "") or ""),
+            # BC-OP-4a: the kind of a ``link`` row. A missed copy leaves it
+            # empty, and ``client_for`` would then pass a BC row of an org
+            # off ``BC_CONNECTOR_ORGS``. Fence: test_connector_link_injection.py.
+            connector_kind=_connector_kind(srv),
         ))
     return out
+
+
+def _connector_kind(srv: Any) -> str:
+    """``srv.connector["kind"]`` of a registry row, or an empty text."""
+    facts = getattr(srv, "connector", None)
+    if not isinstance(facts, dict):
+        return ""
+    return str(facts.get("kind") or "")
 
 
 async def _close_mcp_tools(opened: list[Any]) -> None:

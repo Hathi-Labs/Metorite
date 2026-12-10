@@ -1,0 +1,78 @@
+// ── The forms API the UI uses (CRM-M10, task 4942) ─────────────────────────
+//
+// ONE seam: `getFormsApi()` gives the gateway client of the member routes under
+// `/api/crm/forms`. There is no environment switch and no mock in the app. A
+// test and the browser rig answer these routes with the contract stub of
+// `__fixtures__/formsStub.ts`.
+//
+// Each call goes through `call` of `../api`, so a refusal keeps
+// its status and its code. `formsErrors.ts` turns them into words.
+
+import { call, listLeadPipelines, listOwners, listPipelines } from "../api";
+import type {
+  Form,
+  FormEmbed,
+  FormFieldType,
+  FormIn,
+  FormPage,
+  FormTargetDef,
+  FormTestResult,
+  FormsApi,
+  FormsLists,
+  SubmissionPage,
+} from "./types";
+
+const at = (id: string) => `/forms/${encodeURIComponent(id)}`;
+const post = <T,>(path: string) => call<T>(path, { method: "POST" });
+
+/** The server stores `textarea` as the `studio_fields` type `longText`. The UI says `textarea`. */
+function typeOf(value: string): FormFieldType {
+  return (value === "longText" ? "textarea" : value) as FormFieldType;
+}
+
+export function createFormsApi(): FormsApi {
+  return {
+    list: (cursor) => call<FormPage>(`/forms${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
+    get: (id) => call<Form>(at(id)),
+    create: (input: FormIn) => call<Form>("/forms", { method: "POST", body: JSON.stringify(input) }),
+    update: (id, input, version) =>
+      call<Form>(at(id), { method: "PATCH", body: JSON.stringify({ ...input, version }) }),
+    publish: (id) => post<Form>(`${at(id)}/publish`),
+    pause: (id) => post<Form>(`${at(id)}/pause`),
+    close: (id) => post<Form>(`${at(id)}/close`),
+    rotateToken: (id) => post<{ token: string }>(`${at(id)}/rotate-token`),
+    remove: async (id) => {
+      await call<void>(at(id), { method: "DELETE" });
+    },
+    embed: (id) => call<FormEmbed>(`${at(id)}/embed`),
+    submissions: (id, cursor) =>
+      call<SubmissionPage>(`${at(id)}/submissions?detail=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
+    test: (id, body) => call<FormTestResult>(`${at(id)}/test`, { method: "POST", body: JSON.stringify(body) }),
+    // Built here and not read from `svg_url`: the browser reaches the gateway through the BFF only.
+    qrUrl: (id, tag) => `/api/crm${at(id)}/qr.svg${tag ? `?tag=${encodeURIComponent(tag)}` : ""}`,
+    async lists(): Promise<FormsLists> {
+      const [pipelines, leadPipelines, owners, targets] = await Promise.all([
+        listPipelines(),
+        listLeadPipelines(),
+        listOwners(),
+        call<{ items: FormTargetDef[] }>("/forms/targets"),
+      ]);
+      return {
+        pipelines: pipelines ?? [],
+        leadPipelines: leadPipelines ?? [],
+        // Only a member can own a lead (422 `owner_not_member`).
+        owners: owners.filter((o) => o.member),
+        targets: targets.items.map((t) => ({
+          ...t,
+          fields: t.fields.map((f) => ({ ...f, types: f.types.map(typeOf) })),
+        })),
+      };
+    },
+  };
+}
+
+const api = createFormsApi();
+
+export function getFormsApi(): FormsApi {
+  return api;
+}

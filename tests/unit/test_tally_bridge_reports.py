@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -20,38 +21,70 @@ REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO / "apps" / "connectors" / "tally_bridge"
 sys.path.insert(0, str(ROOT))
 
+from tally_bridge.reader import TallyRefused, records  # noqa: E402
 from tally_bridge.reader.parse import parse_answer  # noqa: E402
 from tally_bridge.settings import Settings  # noqa: E402
 from tally_bridge.tools import build_read_server  # noqa: E402
 
 SYNTHETIC = ROOT / "fixtures" / "synthetic"
+RECORDED = ROOT / "fixtures" / "recorded"
 ANSWERS = {
-    "Trial Balance": "SYNTHETIC_trial_balance.xml",
-    "Profit and Loss": "SYNTHETIC_profit_and_loss.xml",
-    "Ledger Vouchers": "SYNTHETIC_ledger_vouchers.xml",
-    "Bills Receivable": "SYNTHETIC_bills_receivable.xml",
-    "Bills Payable": "SYNTHETIC_bills_receivable.xml",
-    "Day Book": "SYNTHETIC_day_book.xml",
-    "Stock Summary": "SYNTHETIC_stock_summary.xml",
+    "Trial Balance": SYNTHETIC / "SYNTHETIC_trial_balance.xml",
+    "Profit and Loss": RECORDED / "RECORDED_SCRUBBED_R05_profit_and_loss.xml",
+    "Ledger Vouchers": SYNTHETIC / "SYNTHETIC_ledger_vouchers.xml",
+    "Bills Receivable": SYNTHETIC / "SYNTHETIC_bills_receivable.xml",
+    "Bills Payable": SYNTHETIC / "SYNTHETIC_bills_receivable.xml",
+    "Day Book": SYNTHETIC / "SYNTHETIC_day_book.xml",
+    "BridgeVouchersInRange": SYNTHETIC / "SYNTHETIC_day_book.xml",
+    "BridgeLedgerVouchers": SYNTHETIC / "SYNTHETIC_day_book.xml",
+    "BridgeOneLedger": SYNTHETIC / "SYNTHETIC_ledgers.xml",
+    "Stock Summary": SYNTHETIC / "SYNTHETIC_stock_summary.xml",
+    "BridgeVoucherTypes": SYNTHETIC / "SYNTHETIC_voucher_types.xml",
 }
 GUID = "a1b2c3d4-0000-1111-2222-333344445555-00000065"
 ONE = Settings(allowed_companies=("Alpha Co",))
 
 
+def _companies(books_from: str, *names: str):
+    """A companies answer in the shape of recorded R02, with its CMPINFO count."""
+    rows = "".join(
+        f'<COMPANY NAME="{n}"><STARTINGFROM TYPE="Date">{books_from}</STARTINGFROM>'
+        f'<BOOKSFROM TYPE="Date">{books_from}</BOOKSFROM><NAME TYPE="String">{n}</NAME></COMPANY>'
+        for n in names
+    )
+    return parse_answer(
+        f"<ENVELOPE><BODY><DESC><CMPINFO><COMPANY>61</COMPANY></CMPINFO></DESC>"
+        f"<DATA><COLLECTION>{rows}</COLLECTION></DATA></BODY></ENVELOPE>".encode()
+    )
+
+
 class FakeReader:
-    def __init__(self) -> None:
+    def __init__(self, filters: bool = True, books_from: str = "20250401") -> None:
         self.sent: list = []
+        # False: a Tally that ignores the filter of the request.
+        self.filters = filters
+        # The BOOKSFROM of every open company (TLR-7).
+        self.books_from = books_from
+        self.companies = ("Alpha Co", "Alpha Co 2024-25", "Not Allowed Ltd")
 
     async def is_up(self) -> bool:
         return True
 
     async def post(self, envelope: bytes):
         req = SafeET.fromstring(envelope)
+        if req.find("HEADER/ID").text == "BridgeCompanies":
+            # Asked by each dated tool first. Not kept in sent, so the tests
+            # of each report request stay as they were.
+            return _companies(self.books_from, *self.companies)
         self.sent.append(req)
-        kind = req.find("HEADER/TYPE").text
-        if kind == "Object":
-            return _one_voucher(req.find("HEADER/ID").text)
-        return parse_answer((SYNTHETIC / ANSWERS[req.find("HEADER/ID").text]).read_bytes())
+        if req.find("HEADER/ID").text == "BridgeVoucherByGuid":
+            guid = req.find("BODY/DESC/STATICVARIABLES/BridgeVchGuid").text
+            return _one_voucher(guid) if self.filters else _all_vouchers()
+        return parse_answer(ANSWERS[req.find("HEADER/ID").text].read_bytes())
+
+
+def _all_vouchers():
+    return parse_answer((SYNTHETIC / "SYNTHETIC_day_book.xml").read_bytes())
 
 
 def _one_voucher(guid: str):
@@ -111,13 +144,27 @@ def test_trial_balance_in_april_starts_the_same_april():
 
 
 def test_profit_and_loss_groups_and_net():
-    body = ok(call("profit_and_loss", {"from_date": "2025-04-01", "to_date": "2026-03-31"}))
-    assert body["groups"] == [
-        {"name": "Sales Accounts", "amount": "90000.00", "side": "Cr"},
-        {"name": "Purchase Accounts", "amount": "60000.00", "side": "Dr"},
-        {"name": "Indirect Expenses", "amount": "5000.25", "side": "Dr"},
+    # The recorded R05 of a real TallyPrime (scrubbed: amounts scaled).
+    body = ok(call("profit_and_loss", {"from_date": "2026-04-01", "to_date": "2026-11-30"}))
+    assert [(g["name"], g["level"]) for g in body["groups"]] == [
+        ("Sales Accounts", "group"),
+        ("Direct Incomes", "group"),
+        ("Cost of Sales :", "group"),
+        ("Opening Stock", "detail"),
+        ("Add: Purchase Accounts", "detail"),
+        ("Less: Closing Stock", "detail"),
+        ("Direct Expenses", "detail"),
+        ("Indirect Incomes", "group"),
+        ("Indirect Expenses", "group"),
     ]
-    assert body["net"] == {"amount": "24999.75", "side": "Cr", "result": "profit"}
+    assert body["groups"][0] == {
+        "name": "Sales Accounts",
+        "level": "group",
+        "amount": "6985969.09",
+        "side": "Cr",
+    }
+    # Group rows only: 6985969.09 - 2484556.59 + 25767.16 - 4807959.50.
+    assert body["net"] == {"amount": "280779.84", "side": "Dr", "result": "loss"}
 
 
 def test_profit_and_loss_refuses_more_than_a_year():
@@ -137,7 +184,15 @@ def test_ledger_statement_rows():
             reader=reader,
         )
     )
-    assert _statics(reader.sent[0])["LEDGERNAME"] == "Alpha Traders"
+    # TLR-5: the ledger with its balance on the to-date, then its vouchers.
+    # The name is a variable value, never TDL text.
+    assert [r.findtext("HEADER/ID") for r in reader.sent] == [
+        "BridgeOneLedger",
+        "BridgeLedgerVouchers",
+    ]
+    for r in reader.sent:
+        assert _statics(r)["BridgeLedgerName"] == "Alpha Traders"
+        assert (_statics(r)["SVFROMDATE"], _statics(r)["SVTODATE"]) == ("20260101", "20260131")
     assert body["rows"] == [
         {
             "date": "2026-01-03",
@@ -158,8 +213,55 @@ def test_ledger_statement_rows():
             "side": "Cr",
         },
     ]
-    # Not proven yet: Tally's opening and closing wait for recording R06.
-    assert body["opening"] is None and body["closing"] is None
+    # The closing is Tally's balance on the to-date (Dr 12500.50). The month
+    # moved Dr 11800.00 and Cr 10000.00, so the opening is Dr 10700.50.
+    assert body["closing"] == {"amount": "12500.50", "side": "Dr"}
+    assert body["opening"] == {"amount": "10700.50", "side": "Dr"}
+    assert "note" not in body
+
+
+def test_ledger_statement_of_a_quiet_month_says_no_entries():
+    body = ok(
+        call(
+            "ledger_statement",
+            {"ledger": "Beta & Sons", "from_date": "2026-01-01", "to_date": "2026-01-31"},
+        )
+    )
+    assert body["rows"] == [] and body["note"] == "No entries in this range."
+    # No movement, so the opening equals the closing.
+    assert body["opening"] == body["closing"] == {"amount": "7300.00", "side": "Cr"}
+
+
+def test_ledger_statement_of_an_empty_answer_says_no_entries():
+    # R06 answered <ENVELOPE></ENVELOPE>. For a ledger that exists, that is
+    # a range with no entries, not a parse error.
+    class Empty(FakeReader):
+        async def post(self, envelope: bytes):
+            req = SafeET.fromstring(envelope)
+            if req.findtext("HEADER/ID") == "BridgeLedgerVouchers":
+                self.sent.append(req)
+                return parse_answer(b"<ENVELOPE></ENVELOPE>")
+            return await super().post(envelope)
+
+    body = ok(
+        call(
+            "ledger_statement",
+            {"ledger": "Cash", "from_date": "2026-01-01", "to_date": "2026-01-31"},
+            reader=Empty(),
+        )
+    )
+    assert body["rows"] == [] and body["note"] == "No entries in this range."
+    assert body["opening"] == body["closing"] == {"amount": "1250.75", "side": "Dr"}
+
+
+def test_ledger_statement_names_a_ledger_that_does_not_exist():
+    text = err(
+        call(
+            "ledger_statement",
+            {"ledger": "Nobody", "from_date": "2026-01-01", "to_date": "2026-01-31"},
+        )
+    )
+    assert text == "The company 'Alpha Co' has no ledger named 'Nobody'."
 
 
 def test_brief_test_9_a_range_of_120_days_is_refused_by_name():
@@ -201,6 +303,7 @@ def test_outstanding_receivable_with_age_and_total():
         "party": "Alpha Traders",
         "due": "2026-01-31",
         "age_days": 59,
+        "overdue_days": 59,
         "amount": "11800.00",
         "side": "Dr",
     }
@@ -229,6 +332,53 @@ def test_outstanding_refuses_another_side():
 
 
 # --- list_vouchers and get_voucher --------------------------------------------------------
+
+
+def test_list_vouchers_sends_a_voucher_collection_with_the_period_and_named_fields():
+    reader = FakeReader()
+    ok(call("list_vouchers", {"from_date": "2026-01-10", "to_date": "2026-01-31"}, reader=reader))
+    req = reader.sent[0]
+    # R09, the Day Book report, ignored the range on a real Tally.
+    assert (req.find("HEADER/TYPE").text, req.find("HEADER/ID").text) == (
+        "Collection",
+        "BridgeVouchersInRange",
+    )
+    sv = req.find("BODY/DESC/STATICVARIABLES")
+    assert (sv.findtext("SVFROMDATE"), sv.findtext("SVTODATE")) == ("20260110", "20260131")
+    fetch = [f.strip() for f in req.find(".//COLLECTION/FETCH").text.split(",")]
+    assert "AllLedgerEntries" not in fetch and "AllLedgerEntries.Amount" in fetch
+
+
+def test_list_vouchers_drops_a_voucher_outside_the_range_whatever_tally_sends():
+    # The synthetic answer holds 3, 15 and 20 January. Ask from the 10th.
+    body = ok(call("list_vouchers", {"from_date": "2026-01-10", "to_date": "2026-01-31"}))
+    assert [v["date"] for v in body["vouchers"]] == ["2026-01-15", "2026-01-20"]
+
+
+class CountingReader(FakeReader):
+    """Answers a voucher collection as a real Tally does: DESC/CMPINFO with a
+    <VOUCHER> count first (recorded R13, 2026-12-02), then the vouchers."""
+
+    async def post(self, envelope: bytes):
+        self.sent.append(SafeET.fromstring(envelope))
+        body = (SYNTHETIC / "SYNTHETIC_day_book.xml").read_text(encoding="utf-8")
+        body = body.replace(
+            "<BODY>", "<BODY><DESC><CMPINFO><VOUCHER>342</VOUCHER></CMPINFO></DESC>", 1
+        )
+        assert "CMPINFO" in body
+        return parse_answer(body.encode())
+
+
+def test_list_vouchers_never_answers_the_cmpinfo_count_as_a_voucher():
+    body = ok(
+        call(
+            "list_vouchers",
+            {"from_date": "2026-01-01", "to_date": "2026-01-31"},
+            reader=CountingReader(),
+        )
+    )
+    assert [v["number"] for v in body["vouchers"]] == ["101", "7", "3"]
+    assert body["row_count"] == 3
 
 
 def test_list_vouchers_filters_and_pages():
@@ -280,11 +430,22 @@ def test_list_vouchers_cursor_moves_the_page(monkeypatch):
     assert [v["number"] for v in second["vouchers"]] == ["3"] and "next_cursor" not in second
 
 
+def test_get_voucher_by_guid_answers_one_voucher_when_tally_ignores_the_filter():
+    body = ok(call("get_voucher", {"guid": GUID}, reader=FakeReader(filters=False)))
+    assert body["guid"] == GUID and body["number"] == "101"
+
+
 def test_get_voucher_by_guid():
     reader = FakeReader()
     body = ok(call("get_voucher", {"guid": GUID}, reader=reader))
-    header = reader.sent[0].find("HEADER")
-    assert (header.find("TYPE").text, header.find("ID").get("TYPE")) == ("Object", "GUID")
+    req = reader.sent[0]
+    # R11, the object export by GUID, failed on a real Tally. The request is
+    # now a collection with the GUID as a variable value only.
+    assert (req.find("HEADER/TYPE").text, req.find("HEADER/ID").text) == (
+        "Collection",
+        "BridgeVoucherByGuid",
+    )
+    assert req.find("BODY/DESC/STATICVARIABLES/BridgeVchGuid").text == GUID
     assert body["number"] == "101" and body["party"] == "Alpha Traders"
     assert body["ledger_entries"][1] == {"ledger": "Sales", "amount": "10000.00", "side": "Cr"}
     assert body["stock_entries"] == [
@@ -472,3 +633,136 @@ def test_two_vouchers_with_one_number_ask_for_the_guid():
 
     text = err(call("get_voucher", {"voucher_type": "Sales", "number": "101"}, reader=Twice()))
     assert text == "2 vouchers have that type and number. Ask with the GUID from list_vouchers."
+
+
+# --- TLR-3: a refusal of TallyPrime is one plain sentence in every tool -------------------
+
+NOT_FOUND = ROOT / "fixtures" / "recorded" / "RECORDED_SCRUBBED_R11_voucher_not_found.xml"
+
+
+class RefusingReader(FakeReader):
+    """Every request gets the recorded R11 answer: ERRORMSG with RESPSTATUS 0."""
+
+    def __init__(self, resp_status: str | None) -> None:
+        super().__init__()
+        self.resp_status = resp_status
+
+    async def post(self, envelope: bytes):
+        self.sent.append(envelope)
+        return parse_answer(NOT_FOUND.read_bytes(), "text/xml; charset=utf-8", self.resp_status)
+
+
+@pytest.mark.parametrize("resp_status", ["0", None])
+@pytest.mark.parametrize("tool,args", CALLS)
+def test_each_tool_answers_errormsg_as_one_plain_sentence(tool, args, resp_status):
+    text = err(call(tool, args, reader=RefusingReader(resp_status)))
+    assert text == "TallyPrime has no record that matches."
+    assert "Voucher:" not in text and "74ccd082" not in text
+
+
+# --- TLR-7: one company for each financial year -------------------------------------
+# Recorded R02 (2026-12-02): the open company had BOOKSFROM 20260401, and a
+# range before it read nothing. TallyPrime keeps each year in its own company.
+
+TWO_YEARS = Settings(allowed_companies=("Alpha Co", "Alpha Co 2024-25"))
+
+
+def test_a_range_before_the_books_start_is_refused_and_names_the_open_companies():
+    reader = FakeReader(books_from="20260401")
+    text = err(
+        call(
+            "profit_and_loss",
+            {"from_date": "2026-01-01", "to_date": "2026-01-31", "company": "Alpha Co"},
+            settings=TWO_YEARS,
+            reader=reader,
+        )
+    )
+    assert text == (
+        "The books of 'Alpha Co' start on 2026-04-01. TallyPrime keeps each financial "
+        "year in its own company, so an earlier date is in another company. "
+        "Open companies: 'Alpha Co', 'Alpha Co 2024-25'."
+    )
+    # A company that the bridge may not read is never named.
+    assert "Not Allowed" not in text
+    assert reader.sent == []
+
+
+@pytest.mark.parametrize("tool", ["outstanding", "stock_summary"])
+def test_an_as_of_date_before_the_books_start_is_refused(tool):
+    args = {"as_of": "2026-03-31"}
+    if tool == "outstanding":
+        args["side"] = "receivable"
+    reader = FakeReader(books_from="20260401")
+    assert err(call(tool, args, reader=reader)).startswith(
+        "The books of 'Alpha Co' start on 2026-04-01."
+    )
+    assert reader.sent == []
+
+
+def test_a_range_that_starts_before_the_books_is_clamped_and_says_so():
+    reader = FakeReader(books_from="20260401")
+    body = ok(
+        call(
+            "list_vouchers",
+            {"from_date": "2026-03-20", "to_date": "2026-04-10"},
+            reader=reader,
+        )
+    )
+    sv = _statics(reader.sent[0])
+    assert (sv["SVFROMDATE"], sv["SVTODATE"]) == ("20260401", "20260410")
+    assert body["from"] == "2026-04-01"
+    assert body["range_note"] == (
+        "The range starts on 2026-04-01, the first day of the books of 'Alpha Co'. "
+        "Earlier dates are in another company."
+    )
+
+
+def test_the_trial_balance_starts_at_the_books_when_they_start_after_1_april():
+    reader = FakeReader(books_from="20260415")
+    body = ok(call("trial_balance", {"as_of": "2026-06-30"}, reader=reader))
+    assert _statics(reader.sent[0])["SVFROMDATE"] == "20260415"
+    assert "range_note" in body
+
+
+def test_a_range_inside_the_books_has_no_note():
+    body = ok(call("list_vouchers", {"from_date": "2026-01-01", "to_date": "2026-01-31"}))
+    assert "range_note" not in body
+
+
+def test_the_company_list_is_read_once_for_many_calls():
+    class Counting(FakeReader):
+        asked = 0
+
+        async def post(self, envelope: bytes):
+            if SafeET.fromstring(envelope).findtext("HEADER/ID") == "BridgeCompanies":
+                Counting.asked += 1
+            return await super().post(envelope)
+
+    reader = Counting()
+    server = build_read_server(reader, ONE)
+    for _ in range(3):
+        req = types.CallToolRequest(
+            method="tools/call",
+            params=types.CallToolRequestParams(
+                name="trial_balance", arguments={"as_of": "2026-01-31"}
+            ),
+        )
+        assert asyncio.run(server._mcp_server.request_handlers[types.CallToolRequest](req))
+    assert Counting.asked == 1
+
+
+def test_an_unreadable_company_list_leaves_the_range_as_it_is():
+    class NoCompanies(FakeReader):
+        async def post(self, envelope: bytes):
+            if SafeET.fromstring(envelope).findtext("HEADER/ID") == "BridgeCompanies":
+                raise TallyRefused("Unknown Request")
+            return await super().post(envelope)
+
+    reader = NoCompanies()
+    ok(call("list_vouchers", {"from_date": "2026-01-01", "to_date": "2026-01-31"}, reader=reader))
+    assert _statics(reader.sent[0])["SVFROMDATE"] == "20260101"
+
+
+def test_the_companies_answer_reads_books_from_and_skips_the_cmpinfo_count():
+    found = records.companies(_companies("20260401", "Alpha Co"))
+    assert found == [records.Company("Alpha Co", date(2026, 4, 1))]

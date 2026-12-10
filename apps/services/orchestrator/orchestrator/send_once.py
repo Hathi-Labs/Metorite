@@ -384,7 +384,8 @@ class SendClaim:
         with contextlib.suppress(Exception):
             from orchestrator.steer import was_stopped
 
-            return bool(await _step(was_stopped(self.thread_id)))
+            # The Stop mark is keyed by the org of this send (task 4348).
+            return bool(await _step(was_stopped(self.thread_id, organization_id=self.org)))
         return False
 
     async def settle_end(self, *, stopped: bool | None = None) -> None:
@@ -429,13 +430,15 @@ class Outcome:
     claim: SendClaim | None = None
 
 
-async def _stream_run_id(thread_id: str) -> str:
+async def _stream_run_id(thread_id: str, *, organization_id: str | None) -> str:
     """The ``runId`` of the first ``RUN_STARTED`` at the head of the thread's
     stream, or ``""``. One ``XRANGE``, which never blocks (the rule of
-    ``chat_fold``'s ``expect_run_id``)."""
+    ``chat_fold``'s ``expect_run_id``). *organization_id* is the session's
+    org (task 4348 slice 2b-2a)."""
     from orchestrator import stream_relay
 
-    events = await _step(stream_relay.stream_head(thread_id, count=5))
+    events = await _step(stream_relay.stream_head(
+        thread_id, count=5, organization_id=organization_id))
     started = next((e for e in events if e.get("type") == "RUN_STARTED"), None)
     return str((started or {}).get("runId") or "")
 
@@ -458,9 +461,9 @@ async def _named(r: Any, org: str, thread_id: str, run_id: str) -> bool:
     such a run is ever replayed (R1, R2)."""
     from orchestrator import stream_relay
 
-    if await _stream_run_id(thread_id) == run_id:
+    if await _stream_run_id(thread_id, organization_id=org) == run_id:
         return True
-    return bool(await _step(stream_relay.is_active(thread_id))) and \
+    return bool(await _step(stream_relay.is_active(thread_id, organization_id=org))) and \
         await _live_run_id(r, org, thread_id) == run_id
 
 
@@ -482,18 +485,19 @@ async def begin(
         return Outcome(BUSY)
 
 
-async def _is_stale(held: dict[str, str], thread_id: str) -> bool:
+async def _is_stale(held: dict[str, str], thread_id: str, *, organization_id: str | None) -> bool:
     """R3, after the wait of R5 ran out with nothing that names the value: the
     request of the value died or left before its run began.
 
     A claim (no run id) is stale when no run is live on the thread. A pending
     run is stale when it is :data:`PENDING_STALE_SECONDS` old.
+    *organization_id* is the session's org (task 4348 slice 2b-2a).
     """
     if held["run_id"]:
         return _age(held) >= PENDING_STALE_SECONDS
     from orchestrator import stream_relay
 
-    return not await _step(stream_relay.is_active(thread_id))
+    return not await _step(stream_relay.is_active(thread_id, organization_id=organization_id))
 
 
 async def _claim_step(r: Any, k: Any, claim_value: str) -> bool | None:
@@ -572,7 +576,7 @@ async def _begin(
                 if waiting:
                     await asyncio.sleep(POLL_SECONDS)
                     continue
-                if not await _is_stale(held, thread_id) or stale_takes >= MAX_STALE_TAKES:
+                if not await _is_stale(held, thread_id, organization_id=org) or stale_takes >= MAX_STALE_TAKES:
                     _log.info("send_once.busy", thread_id=thread_id[:12])
                     return Outcome(BUSY)
                 stale_takes += 1

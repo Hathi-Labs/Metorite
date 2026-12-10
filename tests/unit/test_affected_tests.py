@@ -1706,3 +1706,99 @@ def test_the_sql_glob_files_of_the_real_tree_are_no_longer_scanners() -> None:
     # CIV-33d moved the CRM route scan into test_crm_mirror_readonly_scan.py.
     for must in ("tests/unit/test_data_engine.py", "tests/unit/test_crm_mirror_readonly_scan.py"):
         assert must in scanners, must
+
+
+# CIV-34 (task 4885). A non-Python change selects the scanners of its file type.
+def test_a_non_python_change_selects_the_scanners_that_read_its_suffix(tmp_path: Path) -> None:
+    root = _gate_repo(tmp_path)
+    _write(root, "workbench/control_plane/e2e/x.spec.ts", "process.env.X\n")
+    _write(root, "scripts/run.sh", "echo\n")
+    _write(root, "docs/note.md", "text\n")
+    _write(root, "tests/unit/test_ts_walk.py", 'for r, d, f in os.walk(W):\n    f.endswith((".ts", ".tsx"))\n')
+    _write(root, "tests/unit/test_ts_glob.py", 'W.rglob("**/*.spec.ts")\n')
+    _write(root, "tests/unit/test_sh_walk.py", 'for r, d, f in os.walk(S):\n    f.endswith(".sh")\n')
+    _write(root, "tests/unit/test_ts_named.py", 'read("src/auth.ts")\n')  # names a file, scans nothing
+    ts = "workbench/control_plane/e2e/x.spec.ts"
+    for out in (sel.gate([ts], root)["files"], sel.select([ts], root)[0]):
+        assert "tests/unit/test_ts_walk.py" in out
+        assert "tests/unit/test_ts_glob.py" in out
+        assert "tests/unit/test_sh_walk.py" not in out
+        assert "tests/unit/test_ts_named.py" not in out
+    sh = sel.gate(["scripts/run.sh"], root)["files"]
+    assert "tests/unit/test_sh_walk.py" in sh
+    assert "tests/unit/test_ts_walk.py" not in sh
+    docs = sel.gate(["docs/note.md"], root)["files"]
+    assert not [f for f in docs if "_walk" in f or "_glob" in f]
+
+
+def test_a_tsx_literal_is_not_a_ts_literal() -> None:
+    assert sel.suffix_scanning_tests(["a/b.ts"], {"t": 'os.walk(W)\nx.endswith(".tsx")\n'}) == set()
+    assert sel.suffix_scanning_tests(["a/b.tsx"], {"t": 'os.walk(W)\nx.endswith(".tsx")\n'}) == {"t"}
+    assert sel.suffix_scanning_tests(["a/b.sql"], {"t": 'D.glob("*.sql")\n'}) == set()
+
+
+def test_the_real_e2e_spec_change_selects_the_env_fence() -> None:
+    """The KIT_FRAME_SHOTS red of main (PR 3409): a spec-only diff skipped it."""
+    spec = "workbench/control_plane/e2e/studio-kit-frame.spec.ts"
+    fence = "tests/unit/test_integrations_env_hardening.py"
+    assert (_ROOT / spec).exists() and (_ROOT / fence).exists()
+    assert fence in sel.gate([spec])["files"]
+    assert fence in sel.select([spec])[0]
+
+
+def test_a_test_text_is_searched_for_a_scan_idiom_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CIV-33d. Each ``gate()`` call searched every test file again."""
+    real, seen = sel._SCAN_IDIOM, []
+
+    class Counting:
+        def search(self, body: str):
+            seen.append(body)
+            return real.search(body)
+
+    monkeypatch.setattr(sel, "_SCAN_IDIOM", Counting())
+    tests = {"tests/unit/test_x.py": "D.iterdir()  # CIV-33d once-only probe\n"}
+    for _ in range(3):
+        assert sel.scanning_tests(tests) == set(tests)
+    assert len(seen) == 1
+
+
+# ── FLOW-1 (task 5702): --run never puts the selection on argv ─────────────
+
+WINDOWS_ARGV_LIMIT = 32767
+
+
+def test_run_command_with_5000_test_ids_stays_under_the_windows_limit(tmp_path: Path) -> None:
+    target = [f"tests/unit/test_synthetic_{i:04d}.py::test_case_with_a_long_name[{i}]" for i in range(5000)]
+    args_file = tmp_path / "args.txt"
+    cmd = sel.pytest_command([*target, "-q"], ["-x"], args_file)
+    assert len(" ".join(cmd)) < WINDOWS_ARGV_LIMIT
+    assert len(" ".join(target)) > WINDOWS_ARGV_LIMIT  # the old argv would have crashed
+    assert cmd[3] == f"@{args_file}"
+    assert args_file.read_text(encoding="utf-8").splitlines() == [*target, "-q"]
+
+
+def test_vitest_related_commands_split_below_the_limit() -> None:
+    files = [f"workbench/control_plane/src/deep/dir/file_{i:05d}.ts" for i in range(3000)]
+    cmds = sel.frontend_commands(files)
+    assert len(cmds) > 1
+    assert all(len(c) <= sel.CMD_LIMIT for c in cmds)
+    joined = " ".join(cmds)
+    assert all(f[len("workbench/control_plane/") :] in joined for f in files)
+
+
+def test_local_selection_is_the_gate_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Parity: the local picker calls the CI picker (`gate`), so a FULL diff is FULL."""
+    root = _repo(tmp_path)
+    monkeypatch.setattr(sel, "gate_diff", lambda base: "")
+    monkeypatch.setattr(sel, "gate_flag_texts", lambda base: {})
+    seen = {}
+
+    def fake_gate(changed, root=None, diff=None, texts=None):
+        seen["changed"] = changed
+        return {"full": True, "files": [], "reasons": ["pyproject.toml changed"]}
+
+    monkeypatch.setattr(sel, "gate", fake_gate)
+    files, full, _ = sel.local_selection(["pyproject.toml"], "origin/main")
+    assert seen["changed"] == ["pyproject.toml"]
+    assert files == [] and full == ["pyproject.toml changed"]
+    del root

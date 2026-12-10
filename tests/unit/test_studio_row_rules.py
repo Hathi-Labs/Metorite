@@ -61,10 +61,11 @@ _STORE = _ROOT / "apps/services/gateway/gateway/studio/objects_store.py"
 _DRAFT_EDIT = _ROOT / "workbench/control_plane/src/lib/studio/draftEdit.ts"
 #: The store calls that take a REQUIRED ``viewer``: the six of C8a, ``read_tree`` since
 #: its door (D18-2a), ``aggregate_records`` since C2d-a, ``list_record_changes``
-#: since C4a-2, and ``record_titles`` since REL-R1. The name stays ``_SIX``.
+#: since C4a-2, ``record_titles`` since REL-R1, and ``record_gate`` since D22c-1.
+#: The name stays ``_SIX``.
 _SIX = ("get_record", "query_records", "apply_writes", "create_record", "update_record",
         "delete_record", "read_tree", "aggregate_records", "list_record_changes",
-        "record_titles")
+        "record_titles", "record_gate")
 
 ME = "ana@x.test"
 SLIP_FIELDS = [
@@ -622,9 +623,12 @@ def test_each_call_of_the_six_passes_a_viewer() -> None:
     # serve route: it reads one record with the viewer, so a file never leaves for
     # a member who may not read its record. OPM-1b adds the catalog product of the
     # CRM: its list and its create pass a Viewer of the session member.
+    # OPM-1d adds the opening-stock loader: each read and create passes the
+    # Viewer of the member who runs the load.
     assert readers == {"apps/services/gateway/gateway/routes/studio/invoke.py",
                        "apps/services/gateway/gateway/routes/studio/files.py",
                        "apps/services/gateway/gateway/routes/crm/products.py",
+                       "apps/services/gateway/gateway/studio/ops_opening_load.py",
                        "apps/services/gateway/gateway/studio/batch_store.py",
                        "apps/services/gateway/gateway/studio/search.py"}
 
@@ -661,7 +665,7 @@ def test_the_second_list_of_hot_types_in_draft_edit_equals_the_first() -> None:
     "_GET_RECORD_SCOPED_SQL", "_LOCK_RECORD_SCOPED_SQL", "_LINE_PARENTS_SCOPED_SQL",
     "_SHARE_OBJECT_SQL", "_VIEW_SQL", "_SOURCE_ACCESS_SQL", "_OBJECT_ACCESS_SQL",
     "_SET_ACCESS_SQL", "_TREE_ALL_SCOPED_SQL", "_TREE_ROOT_SCOPED_SQL",
-    "_GET_RECORDS_SQL", "_GET_RECORDS_SCOPED_SQL",
+    "_GET_RECORDS_SQL", "_GET_RECORDS_SCOPED_SQL", "_CROSS_TARGETS_SQL",
 ])
 def test_each_statement_of_the_row_rules_names_the_org_and_the_package(name: str) -> None:
     sql = getattr(store, name)

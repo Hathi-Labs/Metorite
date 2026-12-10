@@ -130,6 +130,24 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/studio/packages"),
     ("GET", "/studio/packages/{package_id}"),
     ("PUT", "/studio/packages/{package_id}/draft"),
+    # WS-STU ONE-3, the draft as a folder (behind STUDIO_FOLDER_ORGS).
+    ("GET", "/studio/packages/{package_id}/tree"),
+    ("PUT", "/studio/packages/{package_id}/tree"),
+    # STU-ONE-5, the two checks and the create from a folder (same flag).
+    ("POST", "/studio/packages/{package_id}/tree/check"),
+    ("POST", "/studio/folder/check"),
+    ("POST", "/studio/packages/tree"),
+    # WS-STU G8a, the draft files of a package (behind the code-right gate).
+    ("GET", "/studio/packages/{package_id}/files"),
+    ("PUT", "/studio/packages/{package_id}/files"),
+    # WS-STU G16c-1, the compile results of the draft screens.
+    ("GET", "/studio/packages/{package_id}/files/check"),
+    ("PUT", "/studio/packages/{package_id}/files/check"),
+    # L1b D4: the screen files of the approved installed version that the caller sees.
+    ("GET", "/studio/packages/{package_id}/screen"),
+    # WS-STU LOOK-4c-1, the layout report of the first page of a draft.
+    ("GET", "/studio/packages/{package_id}/layout-report"),
+    ("PUT", "/studio/packages/{package_id}/layout-report"),
     # C11b, the CSV import of an object.
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import"),
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import/preview"),
@@ -138,6 +156,10 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/studio/packages/{package_id}/versions"),
     ("GET", "/studio/packages/{package_id}/versions"),
     ("GET", "/studio/packages/{package_id}/versions/{version}"),
+    # G17 routes (task 5293), the save history of a draft.
+    ("GET", "/studio/packages/{package_id}/revisions"),
+    ("GET", "/studio/packages/{package_id}/revisions/{seq}"),
+    ("POST", "/studio/packages/{package_id}/revisions/{seq}/revert"),
     # A5c-1, the package delete.
     ("GET", "/studio/packages/{package_id}/delete-preview"),
     ("DELETE", "/studio/packages/{package_id}"),
@@ -149,6 +171,11 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("DELETE", "/studio/packages/{package_id}/install"),
     # WS-STU B6a, the member of a run with no viewer.
     ("PUT", "/studio/packages/{package_id}/install/run-as"),
+    # WS-STU B6c-2, the consent of that member and its withdraw.
+    ("POST", "/studio/packages/{package_id}/install/run-as/consent"),
+    ("DELETE", "/studio/packages/{package_id}/install/run-as/consent"),
+    # STU-B6c-3b, the installs that name the session member in run_as.
+    ("GET", "/studio/run-as/consent"),
     # WS-STU J2b-2, the share with people.
     ("POST", "/studio/packages/{package_id}/share"),
     # WS-STU J2b-5, the per-person unshare.
@@ -162,7 +189,11 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval"),
     ("GET", "/studio/approvals"),
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval/approve"),
+    # WS-STU I9b-2: the approval of the org account of one version.
+    ("POST", "/studio/packages/{package_id}/versions/{version}/approval/account"),
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval/reject"),
+    # SBX-6c, the approver's read of one pending version.
+    ("GET", "/studio/approvals/{package_id}/versions/{version}"),
     # I8a, the connections of a draft (Connect in place).
     ("GET", "/studio/packages/{package_id}/connections"),
     # I8b-1a, the ask of an admin and its withdraw.
@@ -181,6 +212,13 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/studio/mcp/{server}/tools/{tool}/approve"),
     # SBX-1a, the gap view of an approver (agent_sandbox.md §9.2).
     ("GET", "/studio/tool-gaps"),
+    # WS-STU J7a, the admin routes of the code right.
+    ("GET", "/studio/settings/code"),
+    ("PUT", "/studio/settings/code"),
+    ("POST", "/studio/settings/code/pause"),
+    ("POST", "/studio/settings/code/resume"),
+    # WS-STU G16a, the gate for the caller (no admin right, writes nothing).
+    ("GET", "/studio/settings/code/mine"),
 )
 
 _PARAMS = {
@@ -188,6 +226,8 @@ _PARAMS = {
     "package_id": str(uuid.uuid4()),
     "app_id": str(uuid.uuid4()),
     "version": "1",
+    # G17 routes, a draft revision.
+    "seq": "1",
     "action": "peek",
     "email": "ben@example.test",
     "view_id": str(uuid.uuid4()),
@@ -250,6 +290,7 @@ def no_store(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return _fn
 
     from gateway.routes.studio import (
+        code_settings,
         connections,
         files,
         invoke,
@@ -259,7 +300,8 @@ def no_store(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         views,
     )
 
-    for module in (actions, connections, files, invoke, packages, skills, tool_gaps, views):
+    for module in (actions, code_settings, connections, files, invoke, packages, skills,
+                   tool_gaps, views):
         if hasattr(module, "_tenant_session"):
             monkeypatch.setattr(module, "_tenant_session", _trip(f"{module.__name__}.session"))
     monkeypatch.setattr(actions, "catalog_rows", _trip("catalog_rows"))

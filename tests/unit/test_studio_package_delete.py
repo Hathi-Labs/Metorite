@@ -1276,7 +1276,7 @@ def _user(org: str = ORG, email: str = ANA) -> UserContext:
                        access=build_access(["feature:studio"]), organization_id=org)
 
 
-@pytest.mark.parametrize("value", ["", "other-org", OTHER])
+@pytest.mark.parametrize("value", ["", "other-org", OTHER], ids=["empty", "a-word", "other-org-id"])
 def test_with_the_switch_off_both_routes_are_404_and_read_no_byte(
         world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     pid = world.add()

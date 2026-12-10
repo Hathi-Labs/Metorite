@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from acb_common.brand import branded
 from acb_common.paging import paged
 
 from acb_skills.crm_tools import (
@@ -114,7 +115,7 @@ _BLOCK_KEYS = ("rule", "revenue", "amount", "date", "status", "parent", "term", 
 
 
 def _line(row: dict[str, Any]) -> str:
-    by = row.get("set_by") or "Metorite"
+    by = row.get("set_by") or branded("Metorite")
     return f"- {row.get('meaning')} ({row.get('subject')}; set by {by})"
 
 
@@ -239,6 +240,10 @@ async def verified_run(text_: str) -> str | None:
         raise
 
 
+#: The app word of the connection facts (``gateway/connections/facts.py``).
+CONNECTION_APP = "connections"
+
+
 @_read_tool
 async def org_facts(app: str = "crm", query: str | None = None, offset: int = 0) -> str:
     """The fixed facts of the organization's data: what each CRM module is
@@ -254,7 +259,11 @@ async def org_facts(app: str = "crm", query: str | None = None, offset: int = 0)
     params = {"app": (app or "").strip() or None, "q": (query or "").strip() or None}
     body = await _get(ORG_FACTS_PATH, params)
     rows = [r for r in (body.get("facts") if isinstance(body, dict) else None) or []
-            if isinstance(r, dict) and r.get("meaning")]
+            if isinstance(r, dict) and r.get("meaning")
+            # SEM-15a: the tool shows no connection fact. The gateway cannot
+            # know whether this run holds an untrusted pack, so SEM-15b
+            # replaces this drop with a holder that the orchestrator sets.
+            and r.get("app") != CONNECTION_APP]
     if not rows:
         return ("No facts of this organization match. A CRM admin answers the open "
                 "questions of the CRM in CRM settings.")

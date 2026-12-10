@@ -45,7 +45,7 @@ import {
 import { productName } from "@/lib/brand";
 
 /** PDFs and Word docs have no renderer here — offer the download instead. */
-const UNDISPLAYABLE = new Set<ArtifactKind>(["pdf", "docx", "binary"]);
+const UNDISPLAYABLE = new Set<ArtifactKind>(["pdf", "docx", "sheet", "deck", "office", "binary"]);
 
 interface DocumentPaneProps {
   sessionId: string;
@@ -269,7 +269,7 @@ export default function DocumentPane({ sessionId, path, name, live }: DocumentPa
         <a
           href={fileUrl}
           download={name}
-          className="flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 transition"
+          className="flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary-hover transition"
         >
           <Icon name="Download" size={13} /> Download {name}
         </a>
