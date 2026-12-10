@@ -217,4 +217,4 @@ def test_the_keep_running_switches_start_on_until_the_connector_says_saved():
     page = (STATIC / "setup.html").read_text(encoding="utf-8")
     assert "Both switches are on." not in page
     assert "Turn both switches on." in page
-    assert "was found at" in page and "An administrator sets" not in page
+    assert "TallyPrime path:" in page and "An administrator sets" not in page
