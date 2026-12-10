@@ -1321,8 +1321,9 @@ A held chat does not change. The tools say no `card_write`, so the run assembly 
 
 **Open points.**
 
-1. **The docked chat of Mira has no form tool.** No pack holds the 13 form tools. Where the loader offers `crm-records`, the run drops the `crm_assistant` tool and refuses a hand-off to `crm-assistant`. So only a chat with the CRM Assistant itself reaches the form tools. A `crm-forms` pack closes the gap. A pack call runs in the chat of the member, so the gate above needs no change.
-2. **The publish card names no value of the form.** Before this slice, a card showed each value of a draft. Now the first card is the publish card, and it shows the name, the status and the effect only.
+1. **The docked chat of Mira has no form tool.** No pack holds the 13 form tools. Where the loader offers `crm-records`, the run drops the `crm_assistant` tool and refuses a hand-off to `crm-assistant`. So only a chat with the CRM Assistant itself saves a draft with no card. With the packs off, the hand-off works, but a delegated run shows the card. A `crm-forms` pack closes both gaps. A pack call runs in the chat of the member, so the gate above needs no change. The pack slice adds `crm_create_form` to `subagent_contract.DISPLAY_TOOLS`, because the tool sends a browser event.
+2. **The publish card names no value of the form.** Before this slice, a card showed each value of a draft. Now the first card is the publish card, and it shows the name, the status and the effect only. No CRM read marks a chat, and `crm_form_submissions` gives text of a visitor. So the owner decides whether the publish card shows the form.
+3. **No switch of its own.** The change is live where `CRM_FORMS_ORGS` is on.
 
 **Fences.** Sections 9 and 10 of `tests/unit/test_crm_form_write_tools.py`, the race case in `tests/unit/test_crm_form_tools_r8.py`, and `src/app/crm/lib/forms/followServer.test.ts`. A browser walk on the local stack passed on 2026-12-10. It covered the open editor, the two choices, the open of a new form and the page facts. No model ran in it.
 

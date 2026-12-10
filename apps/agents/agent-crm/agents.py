@@ -9745,23 +9745,22 @@ async def crm_create_form(
         "closes_at": closes_at,
     }
     body.update({k: v for k, v in optional.items() if v not in (None, "", [])})
-    # WF-6a: a new form is a draft, so a clear chat with a member needs no card.
-    if not await _draft_form_acts_at_once():
-        card: dict[str, Any] = {"name": data(name)}
-        for key in _FORM_KEY_WORDS:
-            if key != "name" and key in body:
-                card[_form_card_key(key)] = _form_key_card(key, body[key])
-        if "owner_rule" not in body:
-            card[_form_card_key("owner_rule")] = "you"
-        card["what changes"] = ("The CRM keeps a new draft form. It takes no answer until a "
-                                "CRM admin publishes it.")
-        from acb_skills.ask_tools import request_confirmation
+    card: dict[str, Any] = {"name": data(name)}
+    for key in _FORM_KEY_WORDS:
+        if key != "name" and key in body:
+            card[_form_card_key(key)] = _form_key_card(key, body[key])
+    if "owner_rule" not in body:
+        card[_form_card_key("owner_rule")] = "you"
+    card["what changes"] = ("The CRM keeps a new draft form. It takes no answer until a "
+                            "CRM admin publishes it.")
+    from acb_skills.ask_tools import request_confirmation
 
-        answer = await request_confirmation(
-            close_on_steer=True,
-            **await _form_card(f"Make the form {data(name)}?", f"{data(name)} · new form", card))
-        if not answer:
-            return _not_written(answer, unchanged="No form was made.")
+    # WF-6a: a new form is a draft, so a clear chat with a member needs no card.
+    answer = await _draft_form_acts_at_once() or await request_confirmation(
+        close_on_steer=True,
+        **await _form_card(f"Make the form {data(name)}?", f"{data(name)} · new form", card))
+    if not answer:
+        return _not_written(answer, unchanged="No form was made.")
     try:
         made = await _post("/crm/forms", body)
     except GatewayRefusal as refused:
@@ -9809,24 +9808,23 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     refusal = _form_required_refusal(sent.get("fields"))
     if refusal:
         return refusal
+    card: dict[str, Any] = {"name": data(title)}
+    for key, value in sent.items():
+        card[_form_card_key(key)] = (f"{_form_key_card(key, row.get(key))} → "
+                                     f"{_form_key_card(key, value)}")
+    card["what changes"] = "Only the values above."
     changed = ", ".join(_FORM_KEY_WORDS[k].lower() for k in sent)
+    from acb_skills.ask_tools import request_confirmation
+
     # WF-6a: a draft in a clear chat needs no card. The PATCH sends the version
     # of this read. So the route refuses a form that went live since (409).
     free = row.get("status") == "draft" and await _draft_form_acts_at_once()
-    if not free:
-        card: dict[str, Any] = {"name": data(title)}
-        for key, value in sent.items():
-            card[_form_card_key(key)] = (f"{_form_key_card(key, row.get(key))} → "
-                                         f"{_form_key_card(key, value)}")
-        card["what changes"] = "Only the values above."
-        from acb_skills.ask_tools import request_confirmation
-
-        answer = await request_confirmation(
-            close_on_steer=True,
-            **await _form_card(f"Change the form {data(title)}?", f"{data(title)} · {changed}",
-                               card))
-        if not answer:
-            return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
+    answer = free or await request_confirmation(
+        close_on_steer=True,
+        **await _form_card(f"Change the form {data(title)}?", f"{data(title)} · {changed}",
+                           card))
+    if not answer:
+        return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
     try:
         done = await _patch(f"/crm/forms/{record}", {**sent, "version": row.get("version")})
     except GatewayRefusal as refused:
