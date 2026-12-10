@@ -126,7 +126,7 @@ export function testWords(result: FormTestResult, form: Pick<Form, "target" | "d
   const kind = result.record_kind === "deal" ? "deal" : "lead";
   const values = result.record?.values ?? {};
   const person = valueText(values.lead_name ?? values.name).trim() || [values.first_name, values.last_name].map(valueText).filter(Boolean).join(" ");
-  const forWho = person ? ` for ${person}` : "";
+  const forWho = person ? `, for ${person}` : "";
   const ownerName = (email: string) => lists.owners?.find((o) => o.email.toLowerCase() === email.toLowerCase())?.name || email;
   let where = "";
   if (kind === "deal") {
@@ -148,7 +148,7 @@ export function testWords(result: FormTestResult, form: Pick<Form, "target" | "d
     case "linked":
       lines.push(
         result.record
-          ? `It would make a ${kind}${where}${forWho}, for a person you already have.`
+          ? `It would make a ${kind}${where}${forWho}. The person is already in your CRM.`
           : "It would add a note to a lead that you already have. It would make no new lead.",
       );
       break;
