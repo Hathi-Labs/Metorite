@@ -65,6 +65,7 @@ import {
 } from "@/lib/studio/realDoor";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { invalidate } from "@/lib/dataCache";
+import { APP_PAGE_KEY_PREFIX } from "@/lib/studio/liveKey";
 import { FEED_CACHE } from "@/lib/shell/feed";
 import { NEEDS_CACHE } from "@/lib/shell/needs";
 
@@ -110,7 +111,7 @@ const rereadNeeds = (): void => {
 
 function Records({ pkg, objectName, scope }: { pkg: string; objectName: string | null; scope: string }) {
   const router = useRouter();
-  const detail = useCachedResource(`studio:package-preview:pkg:${pkg}`, () => getPackage(pkg));
+  const detail = useCachedResource(`${APP_PAGE_KEY_PREFIX}${pkg}`, () => getPackage(pkg));
   // One door while the actions stay the same: a focus read of the package gives a new object,
   // and a new door would reset the edit store and the delete flow.
   const [keeper] = useState(() => createDoorKeeper());

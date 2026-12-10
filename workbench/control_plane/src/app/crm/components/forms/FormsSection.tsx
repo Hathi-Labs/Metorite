@@ -7,24 +7,34 @@
  * the list (`?tab=forms`), the editor of one form (`&form=<id>`, `&ftab=`) or
  * a new form (`&form=new`). It talks to `FormsApi`, and `formsApi.ts` gives it.
  *
+ * WF-6a (task 5905): a form is built by talking too. The open form follows a
+ * write of the chat, a form that the chat made opens here, and the assistant
+ * knows which form is open (`followServer.ts`, `assistantFacts.ts`).
+ *
  * A Mirror org and an org with the flag off get one honest line, never a
  * broken editor (`lib/forms/formsFlag.ts`).
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { EmptyState } from "@/components/EmptyState";
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
+import { useFrontendTool } from "@/hooks/useFrontendTool";
+import { useAssistantFacts } from "@/lib/shell/assistant";
+import { formsAssistantFacts } from "../../lib/forms/assistantFacts";
+import { newerDetail, OPEN_FORM_TOOL, openFormPlan, startSide } from "../../lib/forms/followServer";
 import type { FormsGate } from "../../lib/forms/formsFlag";
 import { getFormsApi } from "../../lib/forms/formsApi";
 import { codeOfError, FORM_GONE, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
+import { formsDirty } from "../../lib/forms/leaveGuard";
 import type { RowAction } from "../../lib/forms/listModel";
+import { publishWords } from "../../lib/forms/publishWords";
 import type { Form, FormIn, FormSummary, FormsLists } from "../../lib/forms/types";
 import { closeForm, NEW_FORM, openForm, selectFormTab, type CrmView } from "../../lib/urlState";
-import FormEditor, { CLOSE_WORDS, LIVE_WORDS, type StatusAction } from "./FormEditor";
+import FormEditor, { CLOSE_WORDS, type StatusAction } from "./FormEditor";
 import FormsList from "./FormsList";
 
 export const GATE_LINES: Record<"mirror" | "off", { message: string; hint: string }> = {
@@ -67,10 +77,15 @@ export default function FormsSection({
   const [loading, setLoading] = useState(true);
   // The full form that the editor opens. `form: null` with an `error` says why not.
   const [detail, setDetail] = useState<{ id: string; form: Form | null; error: string | null } | null>(null);
-  const [asking, setAsking] = useState<{ kind: "delete" | "publish" | "close"; row: FormSummary } | null>(null);
+  const [asking, setAsking] = useState<
+    { kind: "delete" | "close"; row: FormSummary } | { kind: "publish"; row: FormSummary; form: Form } | null
+  >(null);
   const on = gate === "on";
   // The form that a publish from the list refused for its privacy contact.
   const [contactFor, setContactFor] = useState<string | null>(null);
+
+  // The form that the chat opened last. The editor of that form starts on the Preview in a narrow pane.
+  const [chatOpened, setChatOpened] = useState<string | null>(null);
 
   const [attempt, setAttempt] = useState(0);
   const retry = () => {
@@ -117,6 +132,37 @@ export default function FormsSection({
     };
   }, [on, openId, held, attempt]);
 
+  // WF-6a: a reload (a write of the chat, a return to the tab) reads the open form again. The editor
+  // decides what to show. A read that fails keeps what is on screen, except a form that is gone.
+  const readAt = useRef(reloadToken);
+  useEffect(() => {
+    if (!on || !openId || !held || readAt.current === reloadToken) return;
+    readAt.current = reloadToken;
+    let live = true;
+    getFormsApi()
+      .get(openId)
+      .then((form) => live && setDetail((was) => newerDetail(was, form)))
+      .catch((e: unknown) => live && formsErrorMessage(e) === FORM_GONE && setDetail({ id: openId, form: null, error: FORM_GONE }));
+    return () => {
+      live = false;
+    };
+  }, [on, openId, held, reloadToken]);
+
+  useAssistantFacts(on ? formsAssistantFacts(held ? detail.form : null) : null);
+
+  useFrontendTool({
+    name: OPEN_FORM_TOOL,
+    description: "Open a web form in the Forms tab of the CRM.",
+    dispatched: true,
+    handler: (args) => {
+      const plan = openFormPlan(args, { on, openId, dirty: formsDirty() });
+      if ("stay" in plan) return plan.stay;
+      setChatOpened(plan.open);
+      onNavigate(openForm(view, plan.open));
+      return "opened";
+    },
+  });
+
   if (gate === "mirror" || gate === "off") {
     const line = GATE_LINES[gate];
     return <EmptyState icon="ClipboardList" message={line.message} hint={line.hint} />;
@@ -144,10 +190,21 @@ export default function FormsSection({
 
   const say = (title: string, variant: "success" | "error" = "success") => toast.show({ key: "crm:forms", variant, title });
 
-  async function status(id: string, action: StatusAction): Promise<Form> {
-    const out = adopt(await getFormsApi()[action](id));
+  /** `version` is the one that the member saw before a publish. */
+  async function status(id: string, action: StatusAction, version: number): Promise<Form> {
+    const api = getFormsApi();
+    const out = adopt(await (action === "publish" ? api.publish(id, version) : api[action](id)));
     say(STATUS_DONE[action]);
     return out;
+  }
+
+  /** Ask before a publish, with what the form does now (WF-6a). The row of the list does not hold it. */
+  async function askPublish(row: FormSummary) {
+    try {
+      setAsking({ kind: "publish", row, form: await getFormsApi().get(row.id) });
+    } catch (e) {
+      say(formsErrorMessage(e, "The form did not load."), "error");
+    }
   }
 
   function onRowAction(id: string, action: RowAction) {
@@ -155,13 +212,15 @@ export default function FormsSection({
     if (!row) return;
     // Open from a fresh read, so the editor holds the newest version.
     if (action === "edit" || action === "embed") {
+      setChatOpened(null);
       setDetail(null);
       return onNavigate(openForm(view, id, action === "embed" ? "embed" : "edit"));
     }
     if (action === "pause") {
-      void status(id, "pause").catch((e: unknown) => say(formsErrorMessage(e), "error"));
+      void status(id, "pause", 0).catch((e: unknown) => say(formsErrorMessage(e), "error"));
       return;
     }
+    if (action === "publish") return void askPublish(row);
     setAsking({ kind: action, row });
   }
 
@@ -175,10 +234,12 @@ export default function FormsSection({
         setRows((all) => (all ? all.filter((r) => r.id !== ask.row.id) : all));
         say("Form deleted");
       } else {
-        await status(ask.row.id, ask.kind);
+        await status(ask.row.id, ask.kind, ask.kind === "publish" ? ask.form.version : 0);
       }
     } catch (e) {
       say(formsErrorMessage(e), "error");
+      // Someone saved the form while the question was open. Ask again, with what it does now.
+      if (codeOfError(e) === "version_conflict") return void askPublish(ask.row);
       // Take the member to the field. A fresh read gives the editor the newest version.
       if (codeOfError(e) === PRIVACY_CODE) {
         setContactFor(ask.row.id);
@@ -213,7 +274,7 @@ export default function FormsSection({
         open={asking?.kind === "publish"}
         title="Go live?"
         subject={asking?.row.name}
-        body={LIVE_WORDS}
+        body={asking?.kind === "publish" ? publishWords(asking.form) : ""}
         confirmLabel="Go live"
         confirmVariant="primary"
         icon="Radio"
@@ -273,7 +334,9 @@ export default function FormsSection({
           tab={view.formTab ?? "edit"}
           onTab={(tab) => onNavigate(selectFormTab(view, tab), true)}
           contactRefused={contactFor === view.form}
+          startOn={startSide(chatOpened, isNew ? null : view.form)}
           onBack={() => {
+            setChatOpened(null);
             setContactFor(null);
             setDetail(null);
             onNavigate(closeForm(view));
@@ -291,8 +354,11 @@ export default function FormsSection({
             say("Form saved");
             return out;
           }}
-          onStatus={(action) => (current ? status(current.id, action) : Promise.reject(new Error("Save the form first.")))}
+          onStatus={(action, version) =>
+            current ? status(current.id, action, version) : Promise.reject(new Error("Save the form first."))
+          }
           onReload={async () => adopt(await getFormsApi().get(view.form as string))}
+          onApproveMail={async (version) => adopt(await getFormsApi().approveMail(view.form as string, version))}
           onRotate={async () => {
             const api = getFormsApi();
             const id = view.form as string;

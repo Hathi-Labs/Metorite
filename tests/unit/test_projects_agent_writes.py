@@ -479,6 +479,11 @@ DECISION = {"id": DECISION_ID, "subject_kind": "task", "subject_id": LIVE,
             "decider": "pm@fracktal.in", "question": "Ship it today?", "state": "open",
             "expires_at": "2026-11-09T00:00:00+00:00",
             "options": [{"key": "yes", "label": "Yes"}, {"key": "no", "label": "No"}]}
+#: WS-AP AP-9d. One open person ask that names the member: its answer is words.
+REPLY_ASK_ID = "e2f8fad5-d9cb-469f-a165-70867728950e"
+REPLY_ASK = {**DECISION, "id": REPLY_ASK_ID, "source": "person",
+             "question": "Is the drawing final?",
+             "options": [{"key": "reply", "label": "Reply"}, {"key": "not_me", "label": "Not me"}]}
 
 
 #: WS-39 LP-1a. One live update of the project UUID, which the member may delete.
@@ -658,13 +663,15 @@ def _aln2a_answers(call: dict) -> Any:
     if path == "/projects/decisions" and method == "GET":
         if call["params"].get("task_id"):
             return {"decisions": [], "waiting_on": [], "asks": [ASK]}
-        return {"decisions": [DECISION]}
+        return {"decisions": [DECISION, REPLY_ASK]}
     if path == f"/projects/tasks/{LIVE}/asks" and method == "POST":
         return {"decision": {**DECISION, "source": "person", "decider": call["json"]["addressee"]}}
     if path == f"/projects/asks/{ASK_ID}/withdraw" and method == "POST":
         return {"decision": {**DECISION, "state": "withdrawn"}}
     if path == f"/projects/decisions/{DECISION_ID}/answer" and method == "POST":
         return {"decision": {**DECISION, "state": "answered", "answer_key": "yes"}}
+    if path == f"/projects/decisions/{REPLY_ASK_ID}/answer" and method == "POST":
+        return {"decision": {**REPLY_ASK, "state": "answered", "answer_key": "reply"}}
     return None
 
 

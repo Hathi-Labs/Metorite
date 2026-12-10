@@ -332,6 +332,143 @@ export interface RunErrorView {
   ref: string | null;
   /** The raw failure text. Shown inside the fold, and copied, only. */
   raw: string;
+  /** The HTTP status of a refused REQUEST (task 5635). Absent for an error
+   *  inside a stream. `refusalWordsFor` reads it. */
+  status?: number;
+  /** The id of the member's turn that the server refused (task 5635). Retry
+   *  sends that same turn again, so the server saves no second row. */
+  turnId?: string;
+  /** When the one automatic retry of a 503 goes (epoch ms), if one waits. */
+  retryAt?: number;
+}
+
+/**
+ * The words of a refused chat request (task 5635, incident 2026-12-08).
+ *
+ * A new chat's first run got 403, and the chat showed nothing. A member on a
+ * chat of another organization got 403 seven times in one second, and saw
+ * nothing. Now each refusal of `/api/agent/chat` or of
+ * `/api/chat/sessions/{id}/messages` shows one row with these words and a
+ * Retry button.
+ *
+ * ⚠️ The 403 words are ONE constant, because the owner has an open question
+ * on them. They name no other organization and no other member. Change the
+ * words here only. Fence: `chatRefusal.test.ts`.
+ */
+export const CHAT_REFUSAL_WORDS = {
+  forbidden: {
+    title: "You cannot open this chat",
+    body:
+      "You cannot open this chat in this organization. If it belongs to another " +
+      "organization, switch to it, or start a new chat.",
+    retry: true,
+  },
+  unavailable: {
+    title: "Could not reach this chat",
+    body: "We could not reach this chat just now. Try again in a moment.",
+    retry: true,
+  },
+  server: {
+    title: "Something went wrong",
+    body: "Something went wrong on our side. Try again.",
+    retry: true,
+  },
+} as const satisfies Record<string, RunErrorWords>;
+
+/**
+ * A 403 that names the member's ROLE in a room the member can read, such as
+ * a viewer who may not send (`RoomAccess.denied` in `gateway/rooms.py`). It
+ * is not a refusal of the chat, so the chat words do not fit it.
+ */
+export function isRoomRoleRefusal(raw: string): boolean {
+  return /in this room, which cannot/i.test(raw);
+}
+
+/**
+ * The words for a refused request, or null when the code's own words fit.
+ * Only a view with a `status` gets them: a 403 that refused the chat, a 503,
+ * or another 5xx that has no better code.
+ */
+export function refusalWordsFor(view: RunErrorView): RunErrorWords | null {
+  const status = view.status;
+  if (typeof status !== "number") return null;
+  if (status === 403) {
+    return view.code === "permission" && !isRoomRoleRefusal(view.raw) ? CHAT_REFUSAL_WORDS.forbidden : null;
+  }
+  if (status === 503) return view.code === "connection" ? CHAT_REFUSAL_WORDS.unavailable : null;
+  if (status >= 500 && (view.code === "unknown" || view.code === "connection")) return CHAT_REFUSAL_WORDS.server;
+  return null;
+}
+
+/** The longest wait the chat takes from a `Retry-After` header. */
+export const RETRY_AFTER_MAX_MS = 30_000;
+
+/**
+ * A `Retry-After` header as a wait in ms: whole seconds, or an HTTP date.
+ * Null when it is absent or bad. The wait is held between 1 s and
+ * `RETRY_AFTER_MAX_MS`.
+ */
+export function retryAfterMs(header: string | null | undefined, now: number = Date.now()): number | null {
+  const v = (header ?? "").trim();
+  if (!v) return null;
+  let ms: number;
+  if (/^\d+$/.test(v)) ms = Number(v) * 1000;
+  else {
+    const at = Date.parse(v);
+    if (!Number.isFinite(at)) return null;
+    ms = at - now;
+  }
+  return Math.min(Math.max(ms, 1000), RETRY_AFTER_MAX_MS);
+}
+
+/**
+ * The header that names a 503 of the gateway's room check (task 5635). The
+ * gateway sets it in `RoomAccess.refusal_headers` (`gateway/rooms.py`). The
+ * chat proxies pass it on.
+ */
+export const REFUSAL_MARKER_HEADER = "x-refusal";
+
+/** The value of `REFUSAL_MARKER_HEADER` on a 503 of the room check. */
+export const ROOM_CHECK_REFUSAL = "room_check";
+
+/**
+ * The `Retry-After` of a room-check 503, or null for any other answer.
+ *
+ * Caddy's deploy page, the gateway's `db_busy` 503 and its directory 503
+ * also send a `Retry-After`. Those are an app update, so the chat must not
+ * read them as a refusal. Each read of a chat answer goes through this
+ * function, so only an answer with the marker gives a value. Fence:
+ * `chatRefusal.test.ts` ("only the room-check marker").
+ */
+export function roomCheckRetryAfter(headers: Pick<Headers, "get"> | null | undefined): string | null {
+  const marker = headers?.get?.(REFUSAL_MARKER_HEADER) ?? null;
+  if ((marker ?? "").trim().toLowerCase() !== ROOM_CHECK_REFUSAL) return null;
+  return headers?.get?.("retry-after") ?? null;
+}
+
+/**
+ * Does the chat show NO row for this refused load or save (task 5635)? A
+ * 403 that names the member's role in a room they can read shows none: the
+ * chat is open to them. `showSyncRefusal` and the save line both ask this.
+ * The save line stops only for a refusal with a row, because the row's
+ * Retry is the one way the line opens again.
+ */
+export function syncRefusalHidesRow(status: number | null, text: string): boolean {
+  return status === 403 && isRoomRoleRefusal(text);
+}
+
+/**
+ * Does a refused load, save or poll of a chat show its row (task 5635)?
+ * Yes for a 403, for a 503 that names a Retry-After (the gateway's room
+ * check could not answer), and for any other 5xx. The caller passes the
+ * value of `roomCheckRetryAfter`, never the raw header. No for an app update: a
+ * 502, a 504 or a bare 503. The shell shows its own notice for those, and
+ * the chat goes on as before.
+ */
+export function refusalShowsRow(status: number, retryAfter: string | null | undefined): boolean {
+  if (status === 403) return true;
+  if (status === 503) return retryAfterMs(retryAfter) !== null;
+  return status >= 500 && status !== 502 && status !== 504;
 }
 
 export function isRunErrorCode(v: unknown): v is RunErrorCode {
@@ -454,7 +591,13 @@ export function runErrorView(a: {
     : typeof a.status === "number"
       ? codeForStatus(a.status)
       : "unknown";
-  return { code: named, ref: typeof ref === "string" && ref ? ref : null, raw };
+  return {
+    code: named,
+    ref: typeof ref === "string" && ref ? ref : null,
+    raw,
+    // Task 5635: the card reads the status for the words of a refusal.
+    ...(typeof a.status === "number" ? { status: a.status } : {}),
+  };
 }
 
 /** Read a stored `__ERROR__` payload back. Anything malformed is `unknown`. */
@@ -465,6 +608,9 @@ export function parseStoredRunError(json: string): RunErrorView {
       code: isRunErrorCode(v.code) ? v.code : "unknown",
       ref: typeof v.ref === "string" && v.ref ? v.ref : null,
       raw: typeof v.raw === "string" ? v.raw : "",
+      ...(typeof v.status === "number" ? { status: v.status } : {}),
+      ...(typeof v.turnId === "string" && v.turnId ? { turnId: v.turnId } : {}),
+      ...(typeof v.retryAt === "number" ? { retryAt: v.retryAt } : {}),
     };
   } catch {
     return { code: "unknown", ref: null, raw: json };

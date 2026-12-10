@@ -304,6 +304,13 @@ jobs:
       - name: subagent-report hook (blocking)
         run: node --test .claude/hooks/subagent-report.test.mjs
 
+      # FORGE-1 (task 5930): the Foreman starts other coding agents. Its tests
+      # prove that no flag skips permissions, that a job stays in an allowed
+      # folder, that stop ends the whole tree, and that no network module is
+      # imported. R7 — this step is the fence of those rules.
+      - name: foreman fences and runner (blocking)
+        run: node --test apps/connectors/foreman/test/*.test.mjs
+
       # ── The process fences (two-speed CI, 2026-10-19) ─────────────────────
       #
       # These tests read files as text and guard consistency: naming, docs,

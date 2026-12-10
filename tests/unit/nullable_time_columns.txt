@@ -77,6 +77,8 @@ import_reached_at
 import_since
 initial_done_at
 insights_at
+insights_busy_since
+insights_chosen_at
 invalidated_at
 invite_backfill_at
 invite_graph_backfill_at

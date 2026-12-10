@@ -76,10 +76,10 @@ FETCH_TOOL = "data_fetch"
 TOOL_NAMES = (QUERY_TOOL, FETCH_TOOL)
 
 #: The most bytes of one answer, in UTF-8.
-MAX_ANSWER_BYTES = 32 * 1024
+MAX_ANSWER_BYTES = 56_000
 #: The longest text value of an answer, in characters. A longer one is cut,
 #: and the cut names the full length.
-MAX_VALUE_CHARS = 200
+MAX_VALUE_CHARS = 2000
 #: The risk note of the tool: it reads rows that Metorite keeps, and sends
 #: nothing off the platform (H-236).
 _LOCAL_READ_RISK = {"read_only": True, "destructive": False, "idempotent": True,
@@ -211,6 +211,16 @@ def flag_on(org: str) -> bool:
     from gateway.datasets.store import datasets_allowed
 
     return bool(org) and datasets_allowed(org)
+
+
+def child_query_on(org: str) -> bool:
+    """True when ``SUBAGENT_DATA_TOOLS_ORGS`` holds *org*
+    (``datasets/store.subagent_data_tools_allowed``). DATA-3b-1 (task 5416):
+    then a spawn job may name :data:`QUERY_TOOL`. No flag opens
+    :data:`FETCH_TOOL` to a child."""
+    from gateway.datasets.store import subagent_data_tools_allowed
+
+    return bool(org) and subagent_data_tools_allowed(org)
 
 
 def _caller(binding: Binding) -> tuple[Any, str | None]:
@@ -517,6 +527,7 @@ __all__ = [
     "attach",
     "build_fetch_tool",
     "build_tools",
+    "child_query_on",
     "fetch_answer_text",
     "fetch_refusal_text",
     "flag_on",

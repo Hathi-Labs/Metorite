@@ -11,6 +11,7 @@ import type {
   Form,
   FormEmbed,
   FormIn,
+  FormPreviewIn,
   FormStatus,
   FormSummary,
   FormTargetDef,
@@ -141,6 +142,7 @@ const base: FormIn = {
   privacy_contact: null,
   campaign_id: null,
   closes_at: null,
+  design: {},
 };
 
 function seedForm(id: string, status: FormStatus, patch: Partial<FormIn>, total: number): Form {
@@ -201,11 +203,20 @@ export type StubOptions = {
   mirror?: boolean;
   /** The page size of the list. */
   pageSize?: number;
+  /** True: a change of the thank-you mail answers 409 `mail_off` (S13b, `CRM_FORMS_MAIL_ORGS`). */
+  mailOff?: boolean;
+  /** The mailbox ids that the signed-in member owns. Default: `MY_MAILBOXES`. */
+  myMailboxes?: string[];
   /** The answers of each form id. Newest first. */
   submissions?: Record<string, Submission[]>;
   /** False: the org has no lead pipeline. */
   leadPipelines?: boolean;
 };
+
+/** The mailboxes of the signed-in member in the tests (the Email app lists them). */
+export const MY_MAILBOXES = ["mb-1", "mb-2"];
+/** `form_mail.mail_hash` is not rebuilt here. The stub keeps the four keys that the approval covers. */
+const MAIL_KEYS = ["enabled", "subject", "body", "mailbox_account_id"] as const;
 
 const json = (status: number, value: unknown): StubReply => ({ status, contentType: "application/json", body: JSON.stringify(value) });
 const refuse = (status: number, code: string, extra: Record<string, unknown> = {}) =>
@@ -252,7 +263,19 @@ export function createFormsStub(options: StubOptions = {}) {
   const tokenOf = (id: string) => `demo_form_${id.replace(/-/g, "_")}`;
 
   /** One `Form` answer: each carries `consent_wording`. */
-  const answer = (status: number, x: Form) => json(status, { ...x, consent_wording: wordingOf(x.privacy_contact) });
+  const answer = (status: number, x: Form) =>
+    json(status, { ...x, confirmation_mail: x.confirmation_mail ?? null, confirmation_mail_approval: approvalOf(x), consent_wording: wordingOf(x.privacy_contact) });
+
+  // `form_mail.approval_out`: the approval stands only while the text of now is the approved text.
+  const approved = new Map<string, { by: string; at: string; mail: string }>();
+  const mailKey = (m: Form["confirmation_mail"]) => JSON.stringify(m ? MAIL_KEYS.map((k) => m[k] ?? null) : null);
+  const approvalOf = (x: Form) => {
+    const hit = approved.get(x.id);
+    if (!x.confirmation_mail) return null;
+    const ok = !!hit && hit.mail === mailKey(x.confirmation_mail);
+    return { approved: ok, approved_by: ok ? hit.by : null, approved_at: ok ? hit.at : null };
+  };
+  const myMailboxes = options.myMailboxes ?? MY_MAILBOXES;
 
   const summary = (x: Form): FormSummary => ({
     id: x.id,
@@ -272,7 +295,7 @@ export function createFormsStub(options: StubOptions = {}) {
     return {
       hosted_url: url,
       script_snippet: `<script src="${HOST}/f/embed.js" data-form="${esc(token)}" async></script>`,
-      iframe_snippet: `<iframe src="${url}" title="${esc(x.name)}" width="100%" height="640" style="border:0" loading="lazy"></iframe>`,
+      iframe_snippet: `<iframe src="${url}" title="${esc(x.design?.headline || x.name)}" width="100%" height="640" style="border:0" loading="lazy"></iframe>`,
       links: tags.map((tag) => ({ tag, url: withTag(tag) })),
       qr: tags.map((tag) => ({ tag, svg_url: `/crm/forms/${x.id}/qr.svg${tag ? `?tag=${tag}` : ""}` })),
     };
@@ -315,6 +338,11 @@ export function createFormsStub(options: StubOptions = {}) {
     }
     if (method === "GET" && p === "/owners") return json(200, { owners: OWNERS });
     if (method === "GET" && p === "/forms/targets") return json(200, { items: TARGETS });
+    if (method === "POST" && p === "/forms/preview") {
+      const input = body as FormPreviewIn;
+      const title = esc(input.design?.headline || input.name || "Untitled form");
+      return { status: 200, contentType: "text/html; charset=utf-8", body: `<!doctype html><title>${title}</title><h1>${title}</h1>` };
+    }
     if (options.mirror && method !== "GET") return refuse(409, "mirror_mode_create");
     if (p === "/forms") {
       if (method === "POST") {
@@ -327,6 +355,7 @@ export function createFormsStub(options: StubOptions = {}) {
           status: "draft",
           version: 1,
           token: null,
+          confirmation_mail: input.confirmation_mail ?? null,
           submissions_total: 0,
           created_by: OWNERS[0].email,
           created_at: now(),
@@ -341,7 +370,7 @@ export function createFormsStub(options: StubOptions = {}) {
       const end = start + pageSize;
       return json(200, { items: rows.slice(start, end).map(summary), next_cursor: end < rows.length ? String(end) : null });
     }
-    const hit = /^\/forms\/([^/]+)(?:\/(publish|pause|close|rotate-token|embed|qr\.svg|submissions|test))?$/.exec(p);
+    const hit = /^\/forms\/([^/]+)(?:\/(publish|pause|close|rotate-token|embed|qr\.svg|submissions|test|confirmation-mail\/approve))?$/.exec(p);
     if (!hit) return NOT_FOUND();
     const form = forms.find((x) => x.id === decodeURIComponent(hit[1]));
     if (!form) return NOT_FOUND();
@@ -351,6 +380,18 @@ export function createFormsStub(options: StubOptions = {}) {
       form.token = status === "live" ? (form.token ?? tokenOf(form.id)) : null;
       return answer(200, form);
     };
+    if (method === "POST" && action === "confirmation-mail/approve") {
+      // S13b: a CRM admin who owns the mailbox. The body holds the version.
+      if (!admin) return refuse(403, "not_crm_admin");
+      if (options.mailOff) return refuse(409, "mail_off");
+      if ((body as { version?: number } | undefined)?.version !== form.version) return refuse(409, "version_conflict", { version: form.version });
+      const mailbox = form.confirmation_mail?.mailbox_account_id;
+      if (!mailbox) return refuse(422, "mailbox_required");
+      if (!myMailboxes.includes(mailbox)) return refuse(403, "not_mailbox_owner");
+      approved.set(form.id, { by: OWNERS[0].email, at: now(), mail: mailKey(form.confirmation_mail) });
+      Object.assign(form, { version: form.version + 1, updated_at: now() });
+      return answer(200, form);
+    }
     if (action === "submissions" && method === "GET") {
       const all = options.submissions?.[form.id] ?? [];
       const start = Number(url.searchParams.get("cursor") ?? 0);
@@ -375,6 +416,9 @@ export function createFormsStub(options: StubOptions = {}) {
         return json(200, { token });
       }
       if (action === "publish") {
+        // WF-6a: a publish names the version that its confirm showed. No body publishes the newest one.
+        const shown = (body as { version?: number } | undefined)?.version;
+        if (shown !== undefined && shown !== form.version) return refuse(409, "version_conflict", { version: form.version });
         if (form.status === "live") return answer(200, form);
         if (form.target === "deal") {
           // CRM-FORMS S7 (B2): a deal form needs its pipeline and an open stage.
@@ -411,14 +455,25 @@ export function createFormsStub(options: StubOptions = {}) {
         input.target !== form.target ||
         input.deal_pipeline_id !== form.deal_pipeline_id ||
         input.deal_stage_id !== form.deal_stage_id ||
-        input.lead_pipeline_id !== form.lead_pipeline_id;
-      // The route answers 409 to a move once the form is not a draft or has an answer.
-      if (moved && (form.status !== "draft" || (options.submissions?.[form.id]?.length ?? 0) > 0)) return refuse(409, "form_live");
+        input.lead_pipeline_id !== form.lead_pipeline_id ||
+        JSON.stringify(input.routing ?? null) !== JSON.stringify(form.routing ?? null);
+      // WF-2a: a form that is not a draft takes a change from a CRM admin only, and a closed form moves no more.
+      const answered = (options.submissions?.[form.id]?.length ?? 0) > 0;
+      if (form.status !== "draft" && !admin) return refuse(403, "not_crm_admin");
+      if (moved && form.status === "closed") return refuse(409, "form_closed");
+      if (moved && answered && !admin) return refuse(409, "form_live");
       const bad = check(input);
       if (bad) return bad;
       // A live or paused form takes the checks of a publish.
       if ((form.status === "live" || form.status === "paused") && !input.privacy_contact?.trim()) {
         return refuse(422, "privacy_contact_required");
+      }
+      if (input.confirmation_mail !== undefined && mailKey(input.confirmation_mail) !== mailKey(form.confirmation_mail)) {
+        if (options.mailOff && input.confirmation_mail?.enabled) return refuse(409, "mail_off");
+        const given = input.confirmation_mail;
+        if (given?.enabled && !given.mailbox_account_id) return refuse(422, "mailbox_required");
+        if (given?.mailbox_account_id && given.mailbox_account_id !== form.confirmation_mail?.mailbox_account_id
+          && !myMailboxes.includes(given.mailbox_account_id)) return refuse(403, "not_mailbox_owner");
       }
       Object.assign(form, copy(input), { version: form.version + 1, updated_at: now() });
       return answer(200, form);

@@ -107,7 +107,7 @@ export default function ChipsInput({
           }
         }}
         onBlur={() => commit(text)}
-        className="w-full sm:w-72"
+        className="w-full @md:w-72"
       />
       <p id={`${id}-hint`} className="text-xs text-muted-foreground">{hint}</p>
       {error ? <p className="text-xs text-destructive" role="alert">{error}</p> : null}

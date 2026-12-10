@@ -29,6 +29,9 @@ What this file holds:
   ``test_a_caller_who_may_not_decide_gets_no_card``.
 * M3. ``guarded._live_review_run``: return False always.
   ``test_an_approve_of_a_live_run_asks_are_you_sure``.
+* M6 (SW-18g). ``guarded.approve_agent_work``: show the old fixed impact lines.
+  ``test_the_approve_card_says_any_open_run_closes`` and
+  ``test_the_request_card_names_no_run_effect``.
 * M4. ``guarded._review_refusal``: drop the ``_REVIEW_CODES`` read.
   ``test_a_refusal_of_the_route_is_one_sentence``.
 * M5. ``guarded.approve_agent_work``: send no ``If-Match``.
@@ -274,6 +277,50 @@ async def test_a_request_for_changes_reads_no_run(monkeypatch) -> None:
     await _review(decision="request_changes", comment="Add the tests")
     assert guarded.ARE_YOU_SURE not in asked[0]["title"]
     assert not [c for c in calls if c["path"].endswith("/agent-runs")]
+
+
+def _impact(card: dict) -> str:
+    return card["context"].split("\n")[1]
+
+
+#: Every state of the run list: live, ended, none, runs off.
+_RUN_STATES = [
+    ([{"id": "x", "status": "in_progress"}], False),
+    ([{"id": "x", "status": "awaiting"}], False),
+    ([{"id": "x", "status": "completed"}], False),
+    ([], False),
+    ([], True),
+]
+_RUN_IDS = ["in_progress", "awaiting", "ended", "none", "runs_off"]
+
+
+@pytest.mark.parametrize("runs,runs_off", _RUN_STATES, ids=_RUN_IDS)
+async def test_the_approve_card_says_any_open_run_closes(runs: list, runs_off: bool,
+                                                          monkeypatch) -> None:
+    """SW-18g (task 6005). The card cannot know which run states the route
+    closes, so it says "any open agent run" in every state. It never claims a
+    run that may not exist. Mutation: put back the old fixed text, or one text
+    for no run, and this goes red."""
+    _gateway(monkeypatch, runs=runs, runs_off=runs_off)
+    asked = approve(monkeypatch)
+    await _review(decision="approve")
+    assert _impact(asked[0]) == ("impact: 1 task moves to done, and any open agent run "
+                                 "of the task closes. The chat cannot undo it")
+
+
+@pytest.mark.parametrize("runs,runs_off", _RUN_STATES, ids=_RUN_IDS)
+async def test_the_request_card_names_no_run_effect(runs: list, runs_off: bool,
+                                                    monkeypatch) -> None:
+    """SW-18g (task 6005). Whether a run wakes depends on the gateway: an
+    ended run wakes, a run with an open question refuses. So the card names no
+    run, and the result text says what happened. Mutation: put back "the agent
+    reads the comment on its run", and this goes red."""
+    _gateway(monkeypatch, runs=runs, runs_off=runs_off)
+    asked = approve(monkeypatch)
+    await _review(decision="request_changes", comment="Add the tests")
+    impact = _impact(asked[0])
+    assert impact == "impact: 1 task goes back to a work status, with your comment"
+    assert "run" not in impact
 
 
 async def test_the_post_carries_the_version_it_read(monkeypatch) -> None:

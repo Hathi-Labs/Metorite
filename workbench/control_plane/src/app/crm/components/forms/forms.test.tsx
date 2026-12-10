@@ -3,15 +3,18 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import { createFormsStub, OWNERS, PIPELINES, seedForms, TARGETS, wordingOf } from "../../lib/forms/__fixtures__/formsStub";
-import type { FormEmbed, FormStatus, FormSummary, FormsLists } from "../../lib/forms/types";
+import type { FormDesign, FormEmbed, FormStatus, FormSummary, FormsLists } from "../../lib/forms/types";
 import { BOX_NEEDS_EMAIL, BOX_OFF, NO_NOTICE_YET } from "./ConsentWordingView";
 import { FORM_ERROR_WORDS } from "../../lib/forms/formsErrors";
 import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInput";
 import EmbedTab, { copyText, EmbedCodes, STATUS_LINES } from "./EmbedTab";
-import FormEditor, { CLOSED_NOTE, PRIVACY_HINT } from "./FormEditor";
-import FormPreview, { LOCAL_PREVIEW_NOTE } from "./FormPreview";
+import FormEditor, { CLOSED_NOTE, NAME_HIDDEN, NAME_SHOWS, PRIVACY_HINT } from "./FormEditor";
+import FormPreview, { LOCAL_PREVIEW_NOTE, LocalFormPreview, PageFrame, PREVIEW_LOADING } from "./FormPreview";
 import FormsList, { FORMS_EMPTY } from "./FormsList";
+import LookCard, { NO_HEADLINE, NO_LOGO } from "./LookCard";
+import { LOOKS } from "../../lib/forms/design";
 import FormsSection, { GATE_LINES } from "./FormsSection";
+import NewerVersionNotice, { NEWER_WORDS } from "./NewerVersionNotice";
 import { DEFAULT_VIEW } from "../../lib/urlState";
 
 const lists: FormsLists = { pipelines: PIPELINES, owners: OWNERS, targets: TARGETS };
@@ -49,6 +52,19 @@ describe("FormsList", () => {
   });
 });
 
+describe("FormEditor start side (narrow pane)", () => {
+  const side = (startOn?: "settings" | "preview") =>
+    html(createElement(FormEditor, { ...editor, form: of("draft"), startOn }));
+  const settingsHidden = (out: string) => out.includes('class="@container hidden @4xl:block"');
+  const active = (out: string) => /aria-selected="true"[^>]*>[^<]*<\/button>/.exec(out.slice(out.indexOf("Settings</button>") - 400))?.[0] ?? "";
+  it("opens on the Settings by default and on the Preview when asked", () => {
+    expect(settingsHidden(side())).toBe(false);
+    expect(active(side())).toContain(">Settings<");
+    expect(settingsHidden(side("preview"))).toBe(true);
+    expect(active(side("preview"))).toContain(">Preview<");
+  });
+});
+
 const editor = { lists, tab: "edit" as const, onTab: noop, onSave: vi.fn(), onStatus: vi.fn(), onReload: vi.fn(), onRotate: vi.fn(), onBack: noop };
 /** The words of the status buttons in the header. */
 const moves = (out: string) => {
@@ -77,7 +93,11 @@ describe("FormEditor", () => {
       "Discard",
       "Save the form to publish it.",
       "Save the form first. Then the Share and Results tabs open.",
-      LOCAL_PREVIEW_NOTE,
+      PREVIEW_LOADING,
+      "Desktop",
+      "Phone",
+      "Headline",
+      NAME_SHOWS,
       "Not saved yet",
     ]) {
       expect(out).toContain(w);
@@ -94,8 +114,19 @@ describe("FormEditor", () => {
     expect(moves(at("closed"))).toEqual([]);
     expect(at("closed")).toContain(CLOSED_NOTE);
   });
-  it("shows the local preview for a saved form too", () => {
-    expect(html(createElement(FormEditor, { ...editor, form: of("live") }))).toContain(LOCAL_PREVIEW_NOTE);
+  it("waits for the page of the server for a saved form too", () => {
+    const out = html(createElement(FormEditor, { ...editor, form: of("live") }));
+    expect(out).toContain(PREVIEW_LOADING);
+    expect(out).not.toContain(LOCAL_PREVIEW_NOTE);
+  });
+  it("puts the look first, and says the truth about the name", () => {
+    const plain = html(createElement(FormEditor, { ...editor, form: of("live") }));
+    expect(plain.indexOf('aria-label="Look"')).toBeGreaterThan(0);
+    expect(plain.indexOf('aria-label="Look"')).toBeLessThan(plain.indexOf('aria-label="Name"'));
+    expect(plain).toContain(NAME_SHOWS);
+    const named = html(createElement(FormEditor, { ...editor, form: { ...of("live"), design: { headline: "Get a quote" } } }));
+    expect(named).toContain(NAME_HIDDEN);
+    expect(named).not.toContain(NAME_SHOWS);
   });
   it("draws a Deal form with the pipeline, the stage and the sentence", () => {
     const out = html(createElement(FormEditor, { ...editor, form: of("draft") }));
@@ -154,18 +185,79 @@ describe("the privacy contact and the consent wording (task 5201)", () => {
 });
 
 describe("FormPreview", () => {
-  it("draws each type, the box, the notice and Send, and never submits", () => {
+  it("draws each type, the box, the notice and Send, and never submits, when the page did not load", () => {
     const email = { key: "f9", label: "Email", type: "email" as const, required: true, maps_to: null };
-    const a = html(createElement(FormPreview, { form: { ...of("draft"), fields: [...of("draft").fields, email] } }));
+    const a = html(createElement(LocalFormPreview, { form: { ...of("draft"), fields: [...of("draft").fields, email] } }));
     // No Email field, no box (S4 build notes, B5).
-    expect(html(createElement(FormPreview, { form: of("draft") }))).not.toContain("marketing opt-in");
+    expect(html(createElement(LocalFormPreview, { form: of("draft") }))).not.toContain("marketing opt-in");
     for (const w of ["Demo request", "Contact name", "Choose one", "Send", "privacy notice", "marketing opt-in", LOCAL_PREVIEW_NOTE]) {
       expect(a).toContain(w);
     }
     expect(a).not.toMatch(/<form[^>]*action=/);
-    const b = html(createElement(FormPreview, { form: { ...of("live"), show_marketing_box: false } }));
+    const b = html(createElement(LocalFormPreview, { form: { ...of("live"), show_marketing_box: false } }));
     expect(b).not.toContain("marketing opt-in");
     expect(b).toContain('type="email"');
+  });
+  it("draws the words of the look in the local drawing", () => {
+    const out = html(createElement(LocalFormPreview, { form: { ...of("live"), design: { headline: "Get a quote", button: "Ask us" } } }));
+    expect(out).toContain("Get a quote");
+    expect(out).toContain("Ask us");
+    expect(out).not.toContain("Website contact form");
+  });
+  it("shows the page in a frame that has no right at all", () => {
+    const out = html(createElement(PageFrame, { html: "<script>alert(1)</script>", kind: "phone" }));
+    const frame = /<iframe[^>]*>/.exec(out)?.[0] ?? "";
+    expect(frame).toContain('sandbox=""');
+    expect(frame).not.toContain("allow-");
+    expect(frame).toContain('srcDoc="&lt;script&gt;');
+    expect(out).toContain("width:360px");
+  });
+  it("loads first, with the two widths and the thank-you switch", () => {
+    const out = html(createElement(FormPreview, { form: of("live") }));
+    for (const w of [PREVIEW_LOADING, "Desktop", "Phone", "Preview the thank-you"]) expect(out).toContain(w);
+    expect(out).not.toContain("<iframe");
+  });
+});
+
+describe("LookCard (WF-1a)", () => {
+  const card = (design: FormDesign, onChange: (p: Partial<FormDesign>) => void = noop) =>
+    html(createElement(LookCard, { design, formName: "Q4 internal test", onChange }));
+  it("has the words, five looks and one that is picked", () => {
+    const out = card({ look: "bold", headline: "Get a quote" });
+    for (const w of ["Headline", "Line under it", "Button words", "Pick a look", "Main colour", "Corners", "Columns", "Show your logo", "See-through background"]) {
+      expect(out).toContain(w);
+    }
+    for (const l of LOOKS) expect(out).toContain(`<span>${l.label}</span>`);
+    expect(out.match(/role="radio"/g)).toHaveLength(LOOKS.length);
+    expect(out.match(/aria-checked="true" /g)).toHaveLength(1);
+    expect(out).toContain('value="Get a quote"');
+  });
+  it("shows the form name as the headline of a form that has none", () => {
+    expect(card({})).toContain('placeholder="Q4 internal test"');
+    expect(card({})).toContain(NO_HEADLINE);
+  });
+  it("hides a choice that does nothing for the look", () => {
+    expect(card({ look: "quiet" })).not.toContain("Corners");
+    expect(card({ look: "night" })).not.toContain("See-through");
+  });
+  it("says why a logo does not show", () => {
+    const at = (design: FormDesign, noLogo: boolean) =>
+      html(createElement(LookCard, { design, formName: "Form", onChange: noop, noLogo }));
+    expect(at({ logo: true }, true)).toContain(NO_LOGO);
+    expect(at({ logo: true }, false)).not.toContain(NO_LOGO);
+    expect(at({}, true)).not.toContain(NO_LOGO);
+  });
+  it("labels each control", () => {
+    const out = card({ color: "red" });
+    for (const tag of out.match(new RegExp("<" + "input\\b[^>]*>", "g")) ?? []) {
+      const id = /\sid="([^"]+)"/.exec(tag)?.[1];
+      expect(/aria-label=/.test(tag) || (id && out.includes(`for="${id}"`)), tag).toBeTruthy();
+    }
+    expect(out).toContain("Use automatic");
+  });
+  it("paints a swatch only with a colour that is valid", () => {
+    expect(card({ color: "red;x" })).not.toContain("background-color");
+    expect(card({ color: "#1a7f5a" })).toContain("background-color:#1a7f5a");
   });
 });
 
@@ -223,6 +315,16 @@ describe("ChipsInput", () => {
     const out = html(createElement(ChipsInput, { label: "Tags", listLabel: "Source tags", values: ["x"], onChange: noop, take: takeTags, placeholder: "", hint: "h" }));
     expect(out).toContain('aria-label="Source tags"');
     expect(out).toContain('aria-label="Remove x"');
+  });
+});
+
+describe("NewerVersionNotice", () => {
+  it("says what happened in plain words and offers both ways", () => {
+    const out = html(createElement(NewerVersionNotice, { onShow: noop, onKeep: noop }));
+    for (const w of [NEWER_WORDS, "Show the new version", "Keep mine", 'role="status"']) expect(out).toContain(w);
+  });
+  it("is not on a form that has no newer version", () => {
+    expect(html(createElement(FormEditor, { ...editor, form: of("draft") }))).not.toContain("data-forms-newer");
   });
 });
 

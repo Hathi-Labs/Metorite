@@ -621,6 +621,17 @@ def mcp_2026_enabled() -> bool:
     return bool(get_settings().agent_mcp_2026_enabled)
 
 
+def mcp_tools_hint_enabled() -> bool:
+    """True when ``agent_mcp_tools_hint_enabled`` is on (task 2474, spec
+    §12.5b).
+
+    The ONE reader of the flag of the tool-list hint. Only the edge reads
+    it. While it is false, ``initialize`` mints the ``Mcp-Session-Id`` of
+    before, with no fingerprint, and no tool result gets the hint.
+    """
+    return bool(get_settings().agent_mcp_tools_hint_enabled)
+
+
 def box_tokens_enabled() -> bool:
     """True when ``agent_box_tokens_enabled`` is on (EA-19b, spec §10.9).
 
@@ -1386,6 +1397,23 @@ def fleet_playbook_allowed(organization_id: object) -> bool:
     if org is None or not playbook_allowed(org):
         return False
     orgs = _parse_orgs(str(get_settings().fleet_playbook_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
+def forge_playbook_allowed(organization_id: object) -> bool:
+    """True when BOTH ``playbook_orgs`` and ``forge_playbook_orgs`` allow
+    *organization_id*.
+
+    FORGE-2 (``metorite_forge.md`` section 14.1). The ONE reader of
+    ``forge_playbook_orgs``. It keeps the topic ``foreman`` and its text in the
+    prompt ``set_up_agent_team`` dark, also for an organization that has the
+    playbook. The default is empty. It reads the settings at each call. The
+    caller passes the organization of the token row, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None or not playbook_allowed(org):
+        return False
+    orgs = _parse_orgs(str(get_settings().forge_playbook_orgs or ""))
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -2766,6 +2794,7 @@ __all__ = [
     "effective_scopes",
     "enabled",
     "fleet_playbook_allowed",
+    "forge_playbook_allowed",
     "granted_scope",
     "image_upload_allowed",
     "is_allowed_redirect_uri",
@@ -2775,6 +2804,7 @@ __all__ = [
     "issuer",
     "mcp_2026_enabled",
     "mcp_sessions_enabled",
+    "mcp_tools_hint_enabled",
     "mint_scope",
     "name_kinds_open",
     "org_allowed",

@@ -207,14 +207,22 @@ describe("the save line", () => {
   });
 
   it("does not resend a body the server refused with a 4xx", async () => {
-    // A room member who may not send gets 403 (chat.py), and AgentChat saves
-    // on every change of a live run: about twelve times a second.
-    const calls = answers(403);
+    // A save the gateway cannot take (422) is refused for that body only.
+    const calls = answers(422);
     for (let i = 0; i < 12; i += 1) await queueSave("s1", "[1]", NO_WAIT, 0);
     expect(calls).toEqual(["[1]"]);
     // A new body is a new question, and it is sent.
     await queueSave("s1", "[2]", NO_WAIT, 0);
     expect(calls).toEqual(["[1]", "[2]"]);
+  });
+
+  it("stops every save of a session after a 403 (task 5635)", async () => {
+    // A room member who may not send gets 403 (chat.py), and AgentChat saves
+    // on every change of a live run: about twelve times a second. Each new
+    // body met the same 403: seven in one second in production.
+    const calls = answers(403);
+    for (let i = 0; i < 12; i += 1) await queueSave("s1", `[${i}]`, NO_WAIT, 0);
+    expect(calls).toEqual(["[0]"]);
   });
 
   it("keeps each session's line apart", async () => {
