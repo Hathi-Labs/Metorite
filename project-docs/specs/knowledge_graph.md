@@ -501,7 +501,7 @@ going on with <customer>". KG-12 adds questions for each new source.
 | Measure | Target | Fence |
 |---|---|---|
 | p50 of `GET /search/company` | Under 1.5 s | The `--fixture` verdict, from KG-3b |
-| p95 of `GET /search/company` | Under 3 s, also with the graph step | The `--fixture` verdict, from KG-3b. KG-6 keeps it |
+| p95 of `GET /search/company` | Under 3 s, also with the graph step. The wait for the embed counts in it (task 6027). Read `ms` and `read_ms` of `search.company.embed` to check it | The `--fixture` verdict, from KG-3b. KG-6 keeps it |
 | One source | 1.5 s (`SOURCE_TIMEOUT_S`) | As built |
 | The meaning half | 2.5 s for the embed, and 3.5 s with its vector reads | Task 6027, `test_company_search_meaning.py` |
 | The whole answer | 4 s (`TOTAL_BUDGET_S`) | As built |

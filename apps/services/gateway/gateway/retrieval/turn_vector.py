@@ -90,6 +90,8 @@ class _Embed:
     late: bool = False
     #: True when :func:`start` found the vector of an earlier search.
     cached: bool = False
+    #: True once a source asked for the vector.
+    waited: bool = False
     #: The ms of the slowest vector read, once one ends.
     read_ms: int | None = None
     #: The worst end of a vector read: ``None``, ``failed`` or ``timed_out``.
@@ -195,6 +197,7 @@ async def wait(org: str | None, words: str, budget_s: float | None = None) -> li
     state = _EMBED.get()
     if state is None or state.task is None or state.key != _key(org, words):
         return None
+    state.waited = True
     try:
         if budget_s is None:
             vector = await asyncio.shield(state.task)
@@ -234,6 +237,13 @@ def read_ms() -> int | None:
     """The milliseconds of the slowest vector read, or ``None`` with none."""
     state = _EMBED.get()
     return None if state is None else state.read_ms
+
+
+def waited() -> bool:
+    """True when a source asked for the vector. False on a ``timed_out`` line
+    means that no source needed the embed, so it is no real time-out."""
+    state = _EMBED.get()
+    return state is not None and state.waited
 
 
 def cached() -> bool:

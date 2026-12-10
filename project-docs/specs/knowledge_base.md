@@ -1744,7 +1744,7 @@ page.
      meaning half of Email and of Knowledge is its own ask (task 6027). It
      waits for that task, and the word hits of the source do not.
      The log line is `search.company.embed`, with `ms`, `read_ms`,
-     `budget_ms`, `cached` and `outcome`.
+     `budget_ms`, `cached`, `waited` and `outcome`.
   2. The answer says in `meaning` what became of that half: `ran`,
      `timed_out`, `failed` or `off`. A vector read that is late is `timed_out`.
   3. When every app that answered found nothing, and the query holds 2 to 5

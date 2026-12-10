@@ -233,12 +233,17 @@ class TestTheWaitHoldsNothing:
     def test_an_org_with_no_mail_vector_waits_for_no_embed(self, world, monkeypatch):
         from acb_common import get_settings
 
+        log = _Log()
+        monkeypatch.setattr(company, "_events", log)
         monkeypatch.setattr(get_settings(), "knowledge_embed", "", raising=False)
         world.mail_vectors = False
         world.door_delay = 10.0
         answer, took = _timed()
         assert "m-word" in _ids(answer)
         assert took < company.EMBED_BUDGET_S
+        # No source asked for the vector, so the line is no real time-out.
+        assert answer["meaning"] == "timed_out"
+        assert log.embed()["waited"] is False
 
     def test_a_page_found_by_meaning_alone_is_no_gap(self, world, monkeypatch):
         noted: list[int | None] = []
@@ -338,6 +343,7 @@ class TestTheLogLine:
         _timed()
         fields = log.embed()
         assert fields["outcome"] == "ran" and fields["cached"] is False
+        assert fields["waited"] is True
         assert fields["ms"] >= 250 and fields["read_ms"] >= 150
         assert fields["budget_ms"] == round(company.EMBED_BUDGET_S * 1000)
         assert "bill" not in repr(log.lines)

@@ -76,7 +76,8 @@ when no record holds both words. With the flag on:
 * the answer says in ``meaning`` what became of that half: ``ran``,
   ``timed_out``, ``failed`` or ``off``. The log line is
   ``search.company.embed`` with ``ms`` (the embed), ``read_ms`` (the slowest
-  vector read), ``budget_ms``, ``cached`` and ``outcome``;
+  vector read), ``budget_ms``, ``cached``, ``waited`` (a source asked for the
+  vector) and ``outcome``;
 * when every app that answered found nothing, and the query holds 2 to 5
   bare words, the route asks again with each word alone (:func:`alone_words`),
   inside :data:`BROADEN_BUDGET_S`. Only the apps that answered are asked,
@@ -860,7 +861,7 @@ async def _pass_one(
                 _events.info(
                     "search.company.embed", ms=turn_vector.embed_ms(), outcome=meaning,
                     read_ms=turn_vector.read_ms(), budget_ms=round(EMBED_BUDGET_S * 1000),
-                    cached=turn_vector.cached(),
+                    cached=turn_vector.cached(), waited=turn_vector.waited(),
                 )
             turn_vector.end_turn()
     if knowledge_hits is not None:

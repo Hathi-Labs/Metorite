@@ -206,7 +206,7 @@ Measured on production on 2026-11-14, over the last 3 days (task 3232):
 
 | # | Rung | What it does | When it runs | Budget | `matched_by` | Slices |
 |---|---|---|---|---|---|---|
-| 1 | Exact words | Each app's own search, with the whole query. Inside one app, each word may match a different field (HRD-18a) | Always, pass 1 | 1.5 s for a source. Pass 1 ends at 4.0 s | `exact` or `words` | KR-1, HRD-4, HRD-18a |
+| 1 | Exact words | Each app's own search, with the whole query. Inside one app, each word may match a different field (HRD-18a) | Always, pass 1 | 1.5 s for a source. Pass 1 ends at 2.0 s | `exact` or `words` | KR-1, HRD-4, HRD-18a |
 | 2 | Each word | Each content word alone, against each app that answered | On a miss, pass 2 | Shares 2.5 s with rung 3 | `word` | KR-ZERO, HRD-4 |
 | 3 | Near spelling | The near names of up to 3 words, from records the member can open. Then the query again with the best spelling | On a miss, pass 2 | 0.5 s for the lookup, inside the 2.5 s | `near` | HRD-18a, HRD-18b |
 | 4 | Related records | The records that link to the best hits: the contacts and the lead of a deal, the deals of a company, the mail from and to an address, and the mail of a company's own domain (no free-mail domain, the rule of KG-5) | When a pass found a person, contact, lead, deal or company | 1.0 s, at most 3 for each hit | `related` | FIND-3, then KG-6 |
@@ -258,11 +258,9 @@ Measured on production on 2026-11-14, over the last 3 days (task 3232):
 
 ```text
 0 s     pass 1: rung 1 on every source (4 at a time), rung 6, and the embed of rung 5
-2.5 s   the embed ends. Rung 5 reads the vectors, and it ends at 3.5 s
-4.0 s   pass 1 ends
-+2.5 s  pass 2, on a miss only: the near lookup of rung 3, then rungs 2 and 3 ask again
-+1.0 s  pass 3: rung 4 on the best 5 hits, and rung 7 on a miss
-6 s     the cap of the answer, or 8 s with rung 7
+2.0 s   pass 2, on a miss only: the near lookup of rung 3, then rungs 2 and 3 ask again
+4.5 s   pass 3: rung 4 on the best 5 hits, and rung 7 on a miss
+5.5 s   the merge and the answer. The cap is 6 s, or 8 s with rung 7
 ```
 
 These are limits, not the usual times. On staging the p50 of the route was
@@ -279,6 +277,9 @@ every word goes straight to pass 3.
 
 **Rung 5 (as built, task 6027).** The constants are in `retrieval/company.py`.
 
+- The code gives pass 1 a limit of 4 s (`TOTAL_BUDGET_S`), and not the 2.0 s
+  above. The embed ends at 2.5 s, and rung 5 ends at 3.5 s. So a late rung 5
+  leaves pass 2 its 2.5 s, and it leaves rung 4 no time.
 - The route starts one embed at 0 s, and every source shares it
   (`EMBED_BUDGET_S`). The same org keeps the vector of the same words for 10
   minutes in the process (`turn_vector.RECENT_S`).
@@ -289,7 +290,9 @@ every word goes straight to pass 3.
 - When rung 5 is late or fails, the word hits answer. The key `meaning` says
   `timed_out` or `failed`.
 - The log line `search.company.embed` holds `outcome`, `ms` (the embed),
-  `read_ms` (the slowest vector read), `budget_ms` and `cached`.
+  `read_ms` (the slowest vector read), `budget_ms`, `cached` and `waited`. A
+  `timed_out` line with `waited` false is no real time-out, because no source
+  asked for the vector.
 
 **Why a cap of 4.** One gateway process has 7 async sessions and 2 more
 (`db_pool_size`, `db_max_overflow` in `acb_common/settings.py`). Each source
