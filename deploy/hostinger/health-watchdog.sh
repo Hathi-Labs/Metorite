@@ -86,6 +86,120 @@ starting_up() {
   [ "$age" -lt "$GRACE_SECONDS" ]
 }
 
+# ── Task 5675: memory pressure and the memory alert ───────────────────────
+#
+# On 2026-12 acb-customer-console grew to 5.8 GB on a 7.9 GB box with no swap.
+# The gateway then stopped answering its probe, and the probe below restarted
+# the GATEWAY (986 MB). The unit that held the memory ran on. So this block
+# runs FIRST, and it acts on the unit that holds the memory.
+#
+# 1. ALERT. Each acb-* unit that holds MEM_ALERT_PCT % of RAM or more gets one
+#    line with the tag MEM_ALERT_TAG, in this log and in journald:
+#      journalctl -t acb-mem-alert
+#    The alert never restarts anything.
+# 2. RESTART. Only under pressure: MemAvailable is under MEM_PRESSURE_PCT % of
+#    MemTotal. Then the acb-* unit with the largest MemoryCurrent restarts, and
+#    the log names the unit and its MemoryCurrent. A box with no pressure gets
+#    no restart. A largest unit under MEM_RESTART_MIN_PCT % of RAM gets no
+#    restart either: the memory is elsewhere (Docker, an agent session), and a
+#    restart would only cut its users. A unit inside its startup grace waits.
+#
+# The probes below keep their gateway behaviour. A unit that this block
+# restarted is inside its grace for them.
+# Fence: tests/unit/test_bh2_strict_check.py (the task 5675 section).
+MEMINFO="${WATCHDOG_MEMINFO:-/proc/meminfo}"
+MEM_PRESSURE_PCT="${WATCHDOG_MEM_PRESSURE_PCT:-10}"
+MEM_ALERT_PCT="${WATCHDOG_MEM_ALERT_PCT:-60}"
+MEM_RESTART_MIN_PCT="${WATCHDOG_MEM_RESTART_MIN_PCT:-20}"
+MEM_ALERT_TAG="acb-mem-alert"
+
+# One field of /proc/meminfo, in kB. Empty when the file or the field is not
+# there.
+meminfo_kb() {
+  awk -v k="$1:" '$1 == k { print $2; exit }' "$MEMINFO" 2>/dev/null
+}
+
+# The acb-* service units that run now. The watchdog itself is not a
+# candidate.
+acb_running_units() {
+  systemctl list-units --type=service --state=running --plain --no-legend 'acb-*' 2>/dev/null \
+    | awk '$1 ~ /^acb-.*\.service$/ && $1 != "acb-health-watchdog.service" { print $1 }'
+}
+
+# MemoryCurrent of a unit in bytes. 0 when systemd has no number: an empty
+# value, "[not set]", or the max uint64 that means "no accounting".
+unit_memory_bytes() {
+  local v
+  v="$(systemctl show "$1" -p MemoryCurrent --value 2>/dev/null || true)"
+  case "$v" in
+    ''|*[!0-9]*|18446744073709551615) echo 0 ;;
+    *) echo "$v" ;;
+  esac
+}
+
+# A line in this log, and the same line in journald under MEM_ALERT_TAG.
+mem_log() {
+  log "$*"
+  logger -t "$MEM_ALERT_TAG" -p daemon.warning -- "$*" 2>/dev/null || true
+}
+
+memory_watch() {
+  local total avail unit bytes pct top="" top_bytes=0 top_pct avail_pct
+  total="$(meminfo_kb MemTotal)"
+  avail="$(meminfo_kb MemAvailable)"
+  case "$total" in
+    ''|*[!0-9]*|0) log "WARN    memory: no MemTotal in $MEMINFO, so no memory check"; return 0 ;;
+  esac
+  for unit in $(acb_running_units); do
+    bytes="$(unit_memory_bytes "$unit")"
+    [ "$bytes" -gt 0 ] || continue
+    pct=$(( bytes / 1024 * 100 / total ))
+    if [ "$pct" -ge "$MEM_ALERT_PCT" ]; then
+      mem_log "MEMALERT unit=$unit MemoryCurrent=$bytes ($(( bytes / 1048576 )) MiB) is ${pct}% of RAM, limit ${MEM_ALERT_PCT}%"
+    fi
+    if [ "$bytes" -gt "$top_bytes" ]; then
+      top="$unit"
+      top_bytes="$bytes"
+    fi
+  done
+  case "$avail" in
+    ''|*[!0-9]*) log "WARN    memory: no MemAvailable in $MEMINFO, so no pressure check"; return 0 ;;
+  esac
+  avail_pct=$(( avail * 100 / total ))
+  if [ "$avail_pct" -ge "$MEM_PRESSURE_PCT" ]; then
+    log "OK      memory available ${avail_pct}% ($(( avail / 1024 )) MiB of $(( total / 1024 )) MiB)"
+    return 0
+  fi
+  mem_log "PRESSURE memory available ${avail_pct}% ($(( avail / 1024 )) MiB of $(( total / 1024 )) MiB), floor ${MEM_PRESSURE_PCT}%"
+  if [ -z "$top" ]; then
+    mem_log "WARN    memory pressure, and no acb-* unit reports a MemoryCurrent. No restart"
+    return 0
+  fi
+  top_pct=$(( top_bytes / 1024 * 100 / total ))
+  if [ "$top_pct" -lt "$MEM_RESTART_MIN_PCT" ]; then
+    mem_log "WARN    memory pressure, but the largest acb-* unit $top holds only ${top_pct}% (MemoryCurrent=$top_bytes), under ${MEM_RESTART_MIN_PCT}%. No restart"
+    return 0
+  fi
+  if starting_up "$top"; then
+    log "WAIT    memory pressure, but $top started $(unit_age_seconds "$top")s ago (grace ${GRACE_SECONDS}s)"
+    return 0
+  fi
+  if [ "$DRY_RUN" = "1" ]; then
+    log "DRYRUN  would restart $top for memory, MemoryCurrent=$top_bytes ($(( top_bytes / 1048576 )) MiB, ${top_pct}% of RAM)"
+    return 0
+  fi
+  mem_log "ACTION  memory pressure: restarting $top, MemoryCurrent=$top_bytes ($(( top_bytes / 1048576 )) MiB, ${top_pct}% of RAM)"
+  if systemctl restart "$top"; then
+    ACTIONS=$((ACTIONS+1))
+  else
+    log "FAIL    could not restart $top"
+    FAILED=$((FAILED+1))
+  fi
+  return 0
+}
+
+memory_watch
+
 # ── Units that must be running ────────────────────────────────────────────
 # acb.service is the docker compose stack (postgres/redis). The gateway
 # Requires= it, so if it is down the gateway cannot come up — check it first
