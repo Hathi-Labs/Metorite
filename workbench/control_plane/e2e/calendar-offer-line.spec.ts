@@ -10,7 +10,7 @@ import { CONTEXTS } from "./visual/harness";
  * the member connects after a Later shows the line again. The mailbox menu
  * keeps "Sync its calendar…", also after Later.
  *
- * `CAPTURE_5908=<dir>` also writes the captures of the line in the five
+ * `CAPTURE_DIR=<dir>` also writes the captures of the line in the five
  * contexts of `visual/harness.ts`.
  */
 
@@ -72,7 +72,7 @@ test.describe("the calendar offer line in the mail sidebar (CE-10h)", () => {
     await expect(page.getByText("Also sync its calendar?")).toHaveCount(0);
     await expect(line(page).getByRole("link", { name: "Sync your calendars" })).toHaveAttribute("href", "/calendar?settings=1");
 
-    const out = process.env.CAPTURE_5908;
+    const out = process.env.CAPTURE_DIR;
     if (out) {
       const side = page.locator("[data-calendar-offer-line]").locator("xpath=ancestor::*[self::aside or self::nav][1]");
       for (const ctx of CONTEXTS) {
