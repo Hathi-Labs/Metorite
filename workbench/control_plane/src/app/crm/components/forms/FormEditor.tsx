@@ -122,6 +122,7 @@ export default function FormEditor({
   onApproveMail,
   onBack,
   contactRefused = false,
+  startOn = "settings",
 }: {
   /** Null makes a new form. A newer version of the open form follows `lib/forms/followServer.ts`. */
   form: Form | null;
@@ -141,6 +142,8 @@ export default function FormEditor({
   onBack: () => void;
   /** A publish from the list got 422 `privacy_contact_required`. Open at the field. */
   contactRefused?: boolean;
+  /** The side of a narrow pane that the editor opens on. It is read once, so it never moves under a member who types. */
+  startOn?: "settings" | "preview";
 }) {
   const uid = useId();
   const branding = useOrgBranding();
@@ -153,7 +156,7 @@ export default function FormEditor({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
-  const [mobilePreview, setMobilePreview] = useState(false);
+  const [mobilePreview, setMobilePreview] = useState(startOn === "preview");
   const [leaving, setLeaving] = useState(false);
   // A publish holds the form that its question shows, so a newer save of the chat does not go live unseen (WF-6a).
   const [asking, setAsking] = useState<"close" | "move" | { publish: Form } | null>(null);
@@ -729,7 +732,7 @@ export default function FormEditor({
       ) : (
         <>
           {/* The pane decides, not the window: the docked chat can leave the editor 500 px wide on a 1440 px screen. */}
-          <div className="@container flex min-h-0 flex-1 flex-col">
+          <div data-forms-pane="" className="@container flex min-h-0 flex-1 flex-col">
             <div className="flex items-center gap-2 border-b border-border px-4 py-2 @4xl:hidden">
               <Tabs
                 tabs={[
@@ -743,9 +746,9 @@ export default function FormEditor({
               />
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto p-4">
-              <div className="mx-auto grid max-w-6xl items-start gap-6 @4xl:grid-cols-[minmax(22rem,1fr)_minmax(0,28rem)]">
+              <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] items-start gap-6 @4xl:grid-cols-[minmax(22rem,1fr)_minmax(0,28rem)]">
                 <div className={`@container ${mobilePreview ? "hidden @4xl:block" : ""}`}>{settings}</div>
-                <div className={`${mobilePreview ? "" : "hidden @4xl:block"} @4xl:sticky @4xl:top-0`}>
+                <div className={`min-w-0 ${mobilePreview ? "" : "hidden @4xl:block"} @4xl:sticky @4xl:top-0`}>
                   <FormPreview form={model} wording={previewWording} />
                 </div>
               </div>
