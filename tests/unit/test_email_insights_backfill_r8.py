@@ -156,9 +156,13 @@ class TestTheRun:
         p, tag = promoted, uuid.uuid4().hex[:8]
         model = Model(monkeypatch)
 
+        from acb_auth.console_resolve import ConsoleRouterUnavailable
+
         async def _down(model_name, messages, *, max_tokens, feature=None, **_kw):
             model.calls.append(messages)
-            raise RuntimeError("router down")
+            # The shape of a 5xx on the Router path in production. A bare
+            # RuntimeError is a permanent error now, and it adds a try.
+            raise ConsoleRouterUnavailable("HTTP 502")
         monkeypatch.setattr(email_core, "_llm_json", _down)
         box = _box(p, p.org_b, tag)
         mid = _message(p.admin_engine, org=p.org_b, aid=box.aid, age=timedelta(days=5))
