@@ -136,6 +136,7 @@ MACHINE_SITES: dict[str, str] = {
     GW + "email/automation/senders.py::_llm_is_cold._old": "cold-sender classifier; its short reason is a label",
     GW + "email/automation/learning.py::_ai_confirms_sender_pattern._old": "yes or no",
     GW + "email/automation/replyzero.py::_llm_determine_thread_status._old": "thread status",
+    GW + "email/automation/insights_job.py::_extract": "JSON facts from a mail; a member never reads the model's text",
     GW + "notes/copilot.py::_decide": "act or stay silent, as JSON",
     GW + "tasks/ai.py::_llm_parent_check": "an index",
     GW + "tasks/ai.py::_llm_enrich": "enum and assignee fields",

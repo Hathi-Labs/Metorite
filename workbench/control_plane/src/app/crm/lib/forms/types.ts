@@ -72,6 +72,19 @@ export type MailIn = {
 /** The approval of the mail, from `form_mail.approval_out`. It reads false after any change of the mail. */
 export type MailApproval = { approved: boolean; approved_by: string | null; approved_at: string | null };
 
+/** One choice of the switch question, and where its answers go (WF-2b, `form_routing.Rule`). */
+export type RoutingRule = {
+  choice: string;
+  pipeline_id: string;
+  /** The stage of a new Deal. Null for a Lead. */
+  stage_id: string | null;
+  /** Null: the owner rule of the form. */
+  owner_rule: { kind: "member"; email: string } | null;
+};
+
+/** "Depends on an answer". "Anything else" is the form's own pipeline, stage and owner. */
+export type Routing = { field_key: string; rules: RoutingRule[] };
+
 /** The keys a member sends. */
 export type FormIn = {
   name: string;
@@ -92,6 +105,8 @@ export type FormIn = {
   campaign_id: string | null;
   closes_at: string | null;
   design?: FormDesign;
+  /** Null: one place (WF-2b). */
+  routing?: Routing | null;
   /**
    * The thank-you mail. Leave it out to keep the stored block. A null clears it,
    * so the editor sends the key only when a block exists (S13b, `new_block`).
@@ -189,6 +204,11 @@ export type FormTestResult = {
   record_kind: string | null;
   /** Set for a new lead or deal. */
   record: { values: Record<string, unknown>; owner_email: string | null } | null;
+  /**
+   * Where the new record lands, by name. `choice` is the answer whose rule picked it. `other` is
+   * "Anything else". `gone` says that the place of the form is gone. Null with no new record.
+   */
+  place?: { pipeline: string | null; stage: string | null; choice: string | null; other: boolean; gone: boolean } | null;
   /** An email, `match_owner`, or null. */
   task_to: string | null;
   consent: unknown[];

@@ -28,6 +28,7 @@ import {
   type UsersStatus,
 } from "./usedBy";
 import { productName } from "@/lib/brand";
+import { programName } from "./connectorPairing";
 
 export type ConnectionKind = "oauth" | "mailbox" | "whatsapp" | "mcp" | "api_key";
 /** WS-STU I8a: a calendar row and a Drive row name their own app (`_SETUP_HREF` of the gateway). */
@@ -55,6 +56,12 @@ export interface Connection {
    * in the store. Only the connect guide reads it.
    */
   link_first_poll_at?: string | null;
+  /**
+   * LCJ-5 (task 5879): a `link` row that needs an admin, by the one rule of the gateway
+   * (`mcp.link_down_states`), which the bell reads too. Null on each other row, and for an
+   * org off `CONNECT_GUIDE_ORGS`. The row then offers "Connect again".
+   */
+  link_attention?: "needs_pairing" | "not_polling" | null;
   last_error: string | null;
   setup_href: string | null;
   can_disconnect: boolean;
@@ -125,9 +132,9 @@ const ERROR_TEXT: Record<string, string> = {
   sync_failed: "The last sync failed.",
   template_unavailable: "This connection has no setup that can run. Nothing reads it.",
   // LNK-4b part (d): the codes of a local connector row (LNK-4c).
-  link_source_down: "TallyPrime is closed on the program's machine.",
-  link_no_poll: "The program has not polled in the last minute.",
-  link_revoked: "The program is not connected, or its connection ended.",
+  link_source_down: `TallyPrime is closed on the computer of the ${programName()}.`,
+  link_no_poll: `The ${programName()} has not polled in the last minute.`,
+  link_revoked: `The ${programName()} is not connected, or its connection ended.`,
 };
 
 // ── The last Test of an MCP row (INT-WALK-2, task 5187) ──────────────────
@@ -712,8 +719,8 @@ function baseDisconnectCopy(row: Connection, known?: RuleKnown): ConfirmCopy {
   // LNK-4: a local connector ends its link. The computer must connect again.
   if (row.kind === "mcp" && row.detail?.transport === "link") {
     return {
-      title: "Disconnect this connector?",
-      body: `The program stops getting calls. Connect the computer again to add it back.${rule}`,
+      title: "Disconnect this connection?",
+      body: `The ${programName()} stops getting calls. Connect the computer again to add it back.${rule}`,
       confirmLabel: "Disconnect",
     };
   }
@@ -1118,9 +1125,9 @@ const TEST_TEXT: Record<string, string> = {
   // WS-54 IN-8a: the stored OAuth token of the server has ended.
   token_expired: "The sign-in to this server has expired. Connect it again.",
   // LNK-4b part (d): the Test of a local connector reads its last poll. It calls nothing.
-  link_source_down: "The program polls, but TallyPrime is closed. Open TallyPrime on that machine.",
-  link_no_poll: "The program has not polled in the last minute. Check that it runs on that machine.",
-  link_revoked: "The program is not connected, or its connection ended. Connect it again from the program on that computer.",
+  link_source_down: `The ${programName()} polls, but TallyPrime is closed. Open TallyPrime on that computer.`,
+  link_no_poll: `The ${programName()} has not polled in the last minute. Check that it runs on that computer.`,
+  link_revoked: `The ${programName()} is not connected, or its connection ended. Connect it again from the ${programName()} on that computer.`,
   link_off: "Connecting a computer is not on for this organization.",
 };
 

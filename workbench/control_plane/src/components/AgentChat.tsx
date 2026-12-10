@@ -166,7 +166,7 @@ import {
 } from "@/lib/chatSteer";
 import { boxHadFocus, refocusAfterPress, refocusQuietly } from "@/lib/composerFocus";
 import { canRetry, retryPlan } from "@/lib/chatRetry";
-import { mergeCappedText } from "@/lib/chatTurnFailure";
+import { CHAT_SYNC_REFUSAL_ID, mergeCappedText } from "@/lib/chatTurnFailure";
 import { createHistoryHold, drainAssumesRun, type HistoryHold } from "@/lib/historyHold";
 import { EDIT_LOADING, editableLastUserId, submitEdit, withoutSuperseded, type EditOutcome } from "@/lib/chatEdit";
 import { describeToolStep } from "@/lib/toolSteps";
@@ -175,7 +175,7 @@ import { ShareSheet } from "@/components/room/ShareSheet";
 import { PresenceRail } from "@/components/room/PresenceRail";
 import { useRoom } from "@/hooks/useRoom";
 import { peopleOf } from "@/lib/rooms";
-import { getMessages, saveMessages, fetchMessagesFromDb, cacheMessages, type PersistedMessage } from "@/lib/sessions";
+import { getMessages, saveMessages, fetchMessagesFromDb, cacheMessages, isSaveBlocked, type PersistedMessage } from "@/lib/sessions";
 import { hydrateRows } from "@/lib/chatOrder";
 import { computeContextUsage, activeContextSlice, isCompactionCheckpoint, ringContextWindow } from "@/lib/tokenCount";
 import { serializeReasoning } from "@/lib/chatStream";
@@ -756,7 +756,7 @@ export default function AgentChat({
   const {
     messages, isLoading, error, sendMessage, steerMessage, stopGeneration, setMessages,
     stopping, stopError,
-    outage, retryHeld, run,
+    outage, retryHeld, retryRefused, run,
   } = useAgentChat({
     agentName: currentAgentName,
     threadId: sessionId,
@@ -1037,13 +1037,18 @@ export default function AgentChat({
   useEffect(() => {
     if (voicePhase === "asking") barLock.current = barRef.current?.offsetHeight ?? 0;
   }, [voicePhase]);
-  const putDictation = useCallback((text: string) => {
+  // VOX-9: a dictation that ends with a send word sends the box. The effect
+  // after `handleSubmit` reads this flag once the new text is in `input`.
+  const dictationSendRef = useRef(false);
+  const composerFormRef = useRef<HTMLFormElement>(null);
+  const putDictation = useCallback((text: string, opts?: { send: boolean }) => {
     const el = inputRef.current;
     const prev = el?.value ?? "";
     const next = insertAtCaret(prev, el?.selectionStart ?? prev.length, el?.selectionEnd ?? prev.length, text);
     // D-PZ-37: the member spoke these words and did not type them. A program
     // put them in the box, so a send of the box carries no typed mark.
     boxMarkRef.current = filled(boxMarkRef.current, false);
+    dictationSendRef.current = opts?.send === true;
     setInput(next.value);
     setComposerNotice(null);
     requestAnimationFrame(() => {
@@ -1872,7 +1877,10 @@ export default function AgentChat({
         todos: m.todos,
         segments: segmentsForCache(m.segments, m.customEvents),
       }));
-      // Use sendBeacon for reliable delivery during page unload
+      // Use sendBeacon for reliable delivery during page unload. A beacon
+      // cannot see its answer, so it does not go to a session whose saves a
+      // 403 stopped (task 5635). The local cache below still keeps the turns.
+      const blocked = isSaveBlocked(sessionId);
       const payload = toSave.map((m) => ({
         id: m.id,
         role: m.role,
@@ -1888,12 +1896,14 @@ export default function AgentChat({
           ? { author_kind: "agent", author_email: m.authorEmail }
           : {}),
       }));
-      try {
-        navigator.sendBeacon(
-          `/api/chat/sessions/${sessionId}/messages`,
-          JSON.stringify(payload)
-        );
-      } catch { /* best-effort */ }
+      if (!blocked) {
+        try {
+          navigator.sendBeacon(
+            `/api/chat/sessions/${sessionId}/messages`,
+            JSON.stringify(payload)
+          );
+        } catch { /* best-effort */ }
+      }
       // Also save to the local cache synchronously, in the member's namespace.
       cacheMessages(sessionId, toSave);
     };
@@ -2330,6 +2340,13 @@ export default function AgentChat({
     // Task 2867: a closed phone keyboard stays closed after Send.
     focusAfterPress();
   };
+  // VOX-9: the member said "send" at the end. The words are in `input` now,
+  // so the form submits them through `handleSubmit`, as the Send button does.
+  useEffect(() => {
+    if (!dictationSendRef.current) return;
+    dictationSendRef.current = false;
+    composerFormRef.current?.requestSubmit();
+  }, [input]);
 
   // Collapse the auto-grown textarea back to one line whenever the input is
   // cleared. The auto-grow sets the height IMPERATIVELY on the `onInput` event
@@ -2498,13 +2515,16 @@ export default function AgentChat({
   // The ONE retry path (`lib/chatRetry.ts`): an answer's "Retry" and a failed
   // turn's error-card "Retry" both land here.
   const handleRetryMessage = useCallback((m: ChatMessage) => {
+    // A refused request goes again as the same turn, or the refused load
+    // goes again (task 5635, `useAgentChat`'s `retryRefused`).
+    if (retryRefused(m.id)) return;
     const plan = retryPlan(messagesRef.current, m.id);
     if (!plan) return;
     // Regenerate: drop this turn AND its prompt, then re-send — no duplicate
     // user+assistant pair on top of the old (rejected or failed) turn.
     setMessages((prev) => prev.filter((x) => !plan.drop.includes(x.id)));
     submitText(plan.resend, HOLD_WORDS);
-  }, [submitText, setMessages]);
+  }, [submitText, setMessages, retryRefused]);
 
   // While the chat shows its own "Metorite is updating" notice, the shell's
   // toast stands down, so the member reads it once (review of #797).
@@ -3290,7 +3310,7 @@ export default function AgentChat({
                     : undefined}
                   onUndo={undoReject}
                   onUndoArchive={undoArchive}
-                  onRetryMessage={prevUserMsg ? handleRetryMessage : undefined} />}
+                  onRetryMessage={prevUserMsg || msg.id === CHAT_SYNC_REFUSAL_ID ? handleRetryMessage : undefined} />}
                 {/* Mailbox switch — everything below this line is about a
                     different inbox, and the assistant's per-account
                     instructions changed with it. */}
@@ -3364,7 +3384,7 @@ export default function AgentChat({
       </div>
 
       {/* ── Input area + VS Code-style bottom bar ─────────────────────── */}
-      <form onSubmit={handleSubmit} className={`shrink-0 border-t border-border bg-card/40 glass:border-transparent glass:bg-transparent ${phoneChrome ? "px-4" : "px-3 sm:px-4"} pt-2 pb-safe-full`}>
+      <form ref={composerFormRef} onSubmit={handleSubmit} className={`shrink-0 border-t border-border bg-card/40 glass:border-transparent glass:bg-transparent ${phoneChrome ? "px-4" : "px-3 sm:px-4"} pt-2 pb-safe-full`}>
         {/* VS Code-style Todos panel — latest assistant turn's todo list */}
         {(() => {
           for (let i = messages.length - 1; i >= 0; i--) {
@@ -3539,7 +3559,7 @@ export default function AgentChat({
               aria-label={`Message ${currentAgentLabel}`}
               placeholder={
                 voicePhase === "recording"
-                  ? "Listening… release to send"
+                  ? "Listening… tap the mic to stop"
                   : voicePhase === "transcribing"
                     ? "Transcribing…"
                     : loadingHistory

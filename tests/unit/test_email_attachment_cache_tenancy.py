@@ -199,7 +199,11 @@ def test_the_handler_no_longer_reaches_redis_by_hand() -> None:
     # EM-T11: the download route and the text route share the one owned
     # fetch, so the cache lives in that helper and in no route body. Review
     # round 1: the key holds the id of the ROW, never the path text.
-    handler = inspect.getsource(m._fetch_owned_attachment)
+    # EM-T14b-2: the cache lives in ONE inner fetch, ``_bytes_of_row``,
+    # which the member fetch and the job fetch of a mailbox both call.
+    handler = inspect.getsource(m._bytes_of_row)
+    for caller in (m._fetch_owned_attachment, m.fetch_attachment_for_account):
+        assert "_bytes_of_row(" in inspect.getsource(caller)
     assert "organization_scope(org_id)" in handler
     assert 'key("email-att", str(row.id))' in handler
     assert 'key("email-att", attachment_id)' not in handler

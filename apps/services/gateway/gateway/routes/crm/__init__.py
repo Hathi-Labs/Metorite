@@ -184,6 +184,9 @@ page that it links to.
 /crm/forms/{id}/preview`` and ``POST /crm/forms/preview``, the page of a saved
 form and of edits that are not saved. Both only read.
 
+``form_routing.py`` is CRM-FORMS WF-2b (task 5895): the rules that pick the
+pipeline, the stage and the owner of an answer. It has no route.
+
 ``form_test.py`` is CRM-M10-UX-4 (task 5014): ``POST /crm/forms/{id}/test``,
 the test submit of a CRM admin. It runs the one write of a post in a
 savepoint, answers what it did, and rolls the savepoint back.

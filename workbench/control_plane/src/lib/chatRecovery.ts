@@ -55,7 +55,21 @@ export const HEALTH_BACKOFF_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000,
  * arrived. With no response, only a network failure counts. The member
  * pressing Stop or leaving the page is an abort, and is not an outage.
  */
-export function isUpdateOutage(f: { status: number | null; gotResponse: boolean; err?: unknown }): boolean {
+export function isUpdateOutage(f: {
+  status: number | null;
+  gotResponse: boolean;
+  err?: unknown;
+  /**
+   * The `Retry-After` of a room-check 503: the value of
+   * `roomCheckRetryAfter` in `runErrors.ts`, never the raw header. Caddy's
+   * deploy page and the `db_busy` 503 send a raw one, and they are an update.
+   */
+  retryAfter?: string | null;
+}): boolean {
+  // Task 5635: a 503 of the room check is the gateway's own answer (its
+  // check could not answer), so the gateway is up. Held as an update, it
+  // went out again each second, and failed each time.
+  if (f.status === 503 && f.retryAfter) return false;
   if (f.status !== null && OUTAGE_STATUSES.has(f.status)) return true;
   if (f.gotResponse) return false;
   const err = f.err;

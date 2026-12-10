@@ -128,8 +128,11 @@ export function testWords(result: FormTestResult, form: Pick<Form, "target" | "d
   const person = valueText(values.lead_name ?? values.name).trim() || [values.first_name, values.last_name].map(valueText).filter(Boolean).join(" ");
   const forWho = person ? `, for ${person}` : "";
   const ownerName = (email: string) => lists.owners?.find((o) => o.email.toLowerCase() === email.toLowerCase())?.name || email;
+  const place = result.place;
   let where = "";
-  if (kind === "deal") {
+  if (place) {
+    if (place.pipeline) where = ` in ${place.pipeline}${kind === "deal" && place.stage ? `, at ${place.stage}` : ""}`;
+  } else if (kind === "deal") {
     const pipeline = lists.pipelines?.find((p) => p.id === form.deal_pipeline_id);
     const stage = pipeline?.stages.find((s) => s.id === form.deal_stage_id);
     if (pipeline) where = ` in ${pipeline.name}${stage ? `, at ${stage.name}` : ""}`;
@@ -143,6 +146,10 @@ export function testWords(result: FormTestResult, form: Pick<Form, "target" | "d
       lines.push(`It would make a ${kind}${where}${forWho}.`);
       break;
     case "needs_fix":
+      if (place?.gone) {
+        lines.push(`It would make a ${kind}${where}${forWho}, marked "Needs a fix". The place that the form names for this answer is gone. Pick another one in the Edit tab.`);
+        break;
+      }
       lines.push(`It would make a ${kind}${where}${forWho}, with only part of the answers. A field this form saves to has changed. Fix the mapping in the Edit tab.`);
       break;
     case "linked":
@@ -162,6 +169,8 @@ export function testWords(result: FormTestResult, form: Pick<Form, "target" | "d
     default:
       lines.push(`It would end as "${outcomeLabel(result.outcome)}".`);
   }
+  if (place?.choice) lines.push(`The answer "${place.choice}" picked this place.`);
+  else if (place?.other && !place.gone) lines.push('No rule fits this answer, so it goes to "Anything else".');
   if (result.task_to === MATCH_OWNER) lines.push("It would give a task to the owner of the person it matched.");
   else if (result.task_to) lines.push(`It would give a task to ${ownerName(result.task_to)}.`);
   if (result.mail_on) lines.push("The thank-you mail is on for this form. The test sent none.");

@@ -58,6 +58,7 @@ import {
   type Issue,
   type IssueSection,
 } from "../../lib/forms/editorState";
+import { addSwitchQuestion, asksBeforeMove, followChoices, moveWords, retarget, routingIssues, rulesSentence } from "../../lib/forms/routing";
 import { codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
 import { followRead, keepEdits, takeRead, type Held } from "../../lib/forms/followServer";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
@@ -71,6 +72,7 @@ import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInpu
 import EmbedTab from "./EmbedTab";
 import LeadPipelinePicker, { PLACE_LOCKED } from "./LeadPipelinePicker";
 import ResultsTab from "./ResultsTab";
+import RoutingRules from "./RoutingRules";
 import FieldRow from "./FieldRow";
 import FormPreview from "./FormPreview";
 import LookCard from "./LookCard";
@@ -83,6 +85,8 @@ export const SAVE_FIRST = "Save or discard your changes first.";
 export const PRIVACY_HINT = "Publish needs this address. The privacy notice tells visitors to write to it.";
 export const NAME_HIDDEN = "Your page shows the headline, not this name.";
 export const NAME_SHOWS = "Visitors read this name until you write a headline.";
+export const MOVE_TITLE = "Change where answers go?";
+export const MOVE_NOTE = "The link and the code on your website stay the same.";
 export type StatusAction = "publish" | "pause" | "close";
 const LIVE_ACK_KEY = "crm:forms:live-ack";
 
@@ -152,7 +156,7 @@ export default function FormEditor({
   const [mobilePreview, setMobilePreview] = useState(false);
   const [leaving, setLeaving] = useState(false);
   // A publish holds the form that its question shows, so a newer save of the chat does not go live unseen (WF-6a).
-  const [asking, setAsking] = useState<"close" | { publish: Form } | null>(null);
+  const [asking, setAsking] = useState<"close" | "move" | { publish: Form } | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
   const [saved, setSaved] = useState<Form | null>(form);
@@ -162,7 +166,8 @@ export default function FormEditor({
   const [contactAsk, setContactAsk] = useState(contactRefused ? 1 : 0);
 
   const dirty = isDirty(model, baseline);
-  const issues = useMemo(() => validate(model, lists), [model, lists]);
+  const ruleIssues = useMemo(() => routingIssues(model, lists), [model, lists]);
+  const issues = useMemo(() => [...validate(model, lists), ...ruleIssues], [model, lists, ruleIssues]);
   const bySection = (s: IssueSection) => (tried ? issues.filter((i) => i.section === s) : []);
   const fieldIssues = (key: string) => (tried ? issues.filter((i) => i.fieldKey === key).map((i) => i.message) : []);
   const looseFieldIssues = bySection("fields").filter((i) => !i.fieldKey);
@@ -216,11 +221,13 @@ export default function FormEditor({
 
   const set = (patch: Partial<FormModel>) => setModel((m) => patchModel(m, patch));
 
-  async function save() {
+  /** Save the edits. A save that moves a form in use asks first (WF-2a). */
+  async function save(moveAgreed = false) {
     setTried(true);
     setError(null);
     setStatusError(null);
     if (issues.length > 0) return;
+    if (!moveAgreed && asksBeforeMove(saved, model, baseline)) return setAsking("move");
     setSaving(true);
     try {
       replace(await onSave(toInput(model), saved?.version ?? null));
@@ -284,14 +291,14 @@ export default function FormEditor({
     else void act(() => onStatus("publish", saved.version));
   }
 
-  const asked = asking !== null && asking !== "close" ? asking.publish : null;
+  const asked = asking !== null && typeof asking === "object" ? asking.publish : null;
   const note = saveNote(!!saved, dirty);
   const title = saved?.name || model.name.trim() || "New form";
   const dealTargetDef = lists.targets.some((t) => t.target_id === "deal");
   const pipelines = [...lists.pipelines].sort((a, b) => a.position - b.position);
   const stages = openStages(pipelines.find((p) => p.id === model.deal_pipeline_id));
-  // The route answers 409 `form_live` to a move of the target or the pipeline once the form is not a draft or has answers.
-  const placeLocked = !!saved && (saved.status !== "draft" || saved.submissions_total > 0);
+  // A closed form takes no answers, so the route refuses a move of it (WF-2a).
+  const placeLocked = saved?.status === "closed";
 
   const staleContact = (model.privacy_contact?.trim() || null) !== (saved?.privacy_contact ?? null);
 
@@ -335,51 +342,62 @@ export default function FormEditor({
             activeTab={model.target}
             onTabChange={(id) => {
               if (placeLocked || (id === "deal" && !dealTargetDef)) return;
-              setModel((m) => setTarget(m, id, lists));
+              setModel((m) => retarget(setTarget(m, id, lists), lists));
             }}
             variant="segmented"
             chrome="inline"
           />
           {!dealTargetDef ? <p className="text-xs text-muted-foreground">Deals are not available for forms yet.</p> : null}
-          {model.target === "lead" ? (
-            <LeadPipelinePicker
-              id={`${uid}-leadpipe`}
-              pipelines={lists.leadPipelines ?? []}
-              value={model.lead_pipeline_id}
-              locked={placeLocked}
-              onChange={(v) => set({ lead_pipeline_id: v })}
-            />
-          ) : null}
           {placeLocked ? <p className="text-xs text-muted-foreground">{PLACE_LOCKED}</p> : null}
-          {model.target === "deal" ? (
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1">
-                <label htmlFor={`${uid}-pipe`} className="block text-xs font-medium text-foreground">Pipeline</label>
-                <SelectButton
-                  id={`${uid}-pipe`}
-                  label="Pipeline"
-                  value={model.deal_pipeline_id ?? ""}
-                  options={pipelines.map((p) => ({ value: p.id, label: p.name }))}
-                  onChange={(v) => set(dealPlace(lists, v))}
-                  disabled={placeLocked}
-                  widthClass="w-full"
-                />
+          <RoutingRules
+            key={generation}
+            model={model}
+            lists={lists}
+            locked={placeLocked}
+            issues={ruleIssues}
+            onStart={setModel}
+            onChange={(routing) => set({ routing })}
+            onAddQuestion={() => setModel((m) => addSwitchQuestion(m, lists))}
+          >
+            {model.target === "lead" ? (
+              <LeadPipelinePicker
+                id={`${uid}-leadpipe`}
+                pipelines={lists.leadPipelines ?? []}
+                value={model.lead_pipeline_id}
+                locked={placeLocked}
+                onChange={(v) => set({ lead_pipeline_id: v })}
+              />
+            ) : null}
+            {model.target === "deal" ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label htmlFor={`${uid}-pipe`} className="block text-xs font-medium text-foreground">Pipeline</label>
+                  <SelectButton
+                    id={`${uid}-pipe`}
+                    label="Pipeline"
+                    value={model.deal_pipeline_id ?? ""}
+                    options={pipelines.map((p) => ({ value: p.id, label: p.name }))}
+                    onChange={(v) => set(dealPlace(lists, v))}
+                    disabled={placeLocked}
+                    widthClass="w-full"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor={`${uid}-stage`} className="block text-xs font-medium text-foreground">Stage</label>
+                  <SelectButton
+                    id={`${uid}-stage`}
+                    label="Stage"
+                    value={model.deal_stage_id ?? ""}
+                    options={stages.map((s) => ({ value: s.id, label: s.name }))}
+                    onChange={(v) => set({ deal_stage_id: v })}
+                    disabled={placeLocked}
+                    widthClass="w-full"
+                  />
+                </div>
               </div>
-              <div className="space-y-1">
-                <label htmlFor={`${uid}-stage`} className="block text-xs font-medium text-foreground">Stage</label>
-                <SelectButton
-                  id={`${uid}-stage`}
-                  label="Stage"
-                  value={model.deal_stage_id ?? ""}
-                  options={stages.map((s) => ({ value: s.id, label: s.name }))}
-                  onChange={(v) => set({ deal_stage_id: v })}
-                  disabled={placeLocked}
-                  widthClass="w-full"
-                />
-              </div>
-            </div>
-          ) : null}
-          <p className="text-sm text-muted-foreground">{targetSentence(model, lists)}</p>
+            ) : null}
+          </RoutingRules>
+          <p className="break-words text-sm text-muted-foreground">{model.routing ? rulesSentence(model, lists) : targetSentence(model, lists)}</p>
           <IssueLines issues={bySection("target")} />
         </div>
       </Card>
@@ -396,7 +414,7 @@ export default function FormEditor({
                 target={model.target}
                 lists={lists}
                 issues={fieldIssues(f.key)}
-                onPatch={(patch) => setModel((m) => patchField(m, f.key, patch))}
+                onPatch={(patch) => setModel((m) => followChoices(m, patchField(m, f.key, patch)))}
                 onType={(type) => setModel((m) => setType(m, f.key, type, lists))}
                 onMap={(mapping) => setModel((m) => setMapping(m, f.key, mapping))}
                 onMove={(dir) => setModel((m) => moveField(m, f.key, dir))}
@@ -777,6 +795,20 @@ export default function FormEditor({
         onConfirm={() => {
           setAsking(null);
           if (asked) void act(() => onStatus("publish", asked.version), "publish");
+        }}
+        onCancel={() => setAsking(null)}
+      />
+      <ConfirmDialog
+        open={asking === "move"}
+        title={MOVE_TITLE}
+        body={moveWords(model, lists, saved?.submissions_total ?? 0)}
+        note={MOVE_NOTE}
+        confirmLabel="Send new answers there"
+        confirmVariant="primary"
+        icon="GitBranch"
+        onConfirm={() => {
+          setAsking(null);
+          void save(true);
         }}
         onCancel={() => setAsking(null)}
       />

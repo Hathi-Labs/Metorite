@@ -132,6 +132,21 @@ class RoomAccess:
         """
         return 503 if self.resolve_failed else 403
 
+    @property
+    def refusal_headers(self) -> dict[str, str] | None:
+        """The headers of a refusal: a retry hint and a marker on a 503, else none.
+
+        Task 5635. A 503 means "we could not check", and the client may try
+        again soon. A 403 is an answer, so it gets no hint. The marker
+        ``X-Refusal: room_check`` names this 503. Caddy's deploy page
+        and the ``db_busy`` 503 also send a ``Retry-After``, and the chat
+        treats those as an app update. So the chat keys on the marker, never
+        on ``Retry-After``.
+        """
+        if not self.resolve_failed:
+            return None
+        return {"Retry-After": _RETRY_AFTER_SECONDS, REFUSAL_MARKER_HEADER: ROOM_CHECK_REFUSAL}
+
     def denied(self, action: str) -> str:
         """A refusal that names the room rule, not just 'forbidden'."""
         if self.resolve_failed:
@@ -281,6 +296,46 @@ class SessionOfAnotherTenant(Exception):
 #: own new thread.
 _ELSEWHERE = object()
 
+#: The ``Retry-After`` value of a 503 room refusal, in seconds (task 5635).
+_RETRY_AFTER_SECONDS = "2"
+
+#: The header that names a 503 of the room check (task 5635). The Next
+#: proxies pass it on, and ``roomCheckRetryAfter`` in ``runErrors.ts`` reads it.
+REFUSAL_MARKER_HEADER = "X-Refusal"
+
+#: The value of ``REFUSAL_MARKER_HEADER`` on a 503 of the room check.
+ROOM_CHECK_REFUSAL = "room_check"
+
+#: How long the room resolve waits for the lock of a new chat id (task 5635).
+#: It is the value of ``routes.chat._NEW_CHAT_LOCK_TIMEOUT``. This module
+#: cannot import that one, because ``routes.chat`` imports this module. A test
+#: in ``test_chat_new_race.py`` keeps the two equal.
+_NEW_CHAT_LOCK_TIMEOUT = "10s"
+
+
+class SessionExistenceUnknown(Exception):
+    """``chat_session_exists`` answered NULL, so no one can tell where the id is.
+
+    ``_load_room`` raises it, and ``resolve_room_access`` answers
+    ``_undecidable()``: a 503 with a retry hint, not a 403 (task 5635). It
+    carries no org id.
+    """
+
+
+def session_exists_anywhere(s: Any, session_id: str) -> bool | None:
+    """Ask migration 222's ``chat_session_exists`` for one bit. For a bound session.
+
+    True: a row with this id exists in some tenant. False: no row exists.
+    None: the function cannot tell, because its definer guard cannot see
+    through RLS. The function never returns the row or its tenant.
+    """
+    from sqlalchemy import text
+
+    exists = s.execute(
+        text("SELECT public.chat_session_exists(:sid)"), {"sid": session_id},
+    ).scalar()
+    return None if exists is None else bool(exists)
+
 
 def session_exists_elsewhere(s: Any, session_id: str) -> bool:
     """True when this id may belong to another tenant. For a bound session only.
@@ -290,13 +345,19 @@ def session_exists_elsewhere(s: Any, session_id: str) -> bool:
     tenant". Migration 222's ``chat_session_exists`` can, and it returns one
     bit and never the row. ``NULL`` means the function cannot tell, and that
     counts as "elsewhere", so the caller denies. Only ``false`` is a new id.
+    The room resolve uses :func:`session_exists_anywhere`, which keeps NULL.
     """
-    from sqlalchemy import text
+    return session_exists_anywhere(s, session_id) is not False
 
-    exists = s.execute(
-        text("SELECT public.chat_session_exists(:sid)"), {"sid": session_id},
-    ).scalar()
-    return exists is not False
+
+#: The bound read of the session row in ``_load_room``.
+_ROOM_ROW_SQL = (
+    "SELECT user_id, agent_name, "
+    "       COALESCE(visibility, 'private')          AS visibility, "
+    "       COALESCE(floor_mode, 'open')             AS floor_mode, "
+    "       COALESCE(history_visibility, 'full')     AS history_visibility "
+    "FROM chat_session WHERE id = :sid"
+)
 
 
 def _load_room(
@@ -317,26 +378,40 @@ def _load_room(
 
     🔴 **A bound "no row" is not yet "a new thread"** (S15 fix round 1). A
     session of ANOTHER tenant also reads as no row. So when the bound read
-    finds nothing, this asks ``session_exists_elsewhere``. An id that exists
+    finds nothing, this asks ``session_exists_anywhere``. An id that exists
     elsewhere returns ``_ELSEWHERE``, and the caller denies. Only an id that
     exists nowhere returns ``None``.
+
+    🔴 **A create in flight is not "elsewhere"** (task 5635). ``POST
+    /chat/sessions`` makes the row in a transaction that holds the advisory
+    lock ``'chat_new:' || id``. Under READ COMMITTED, the bound read can miss
+    that row, and the existence check that follows can see it after the
+    commit. That answered 403 to the member's own new chat. So on no row,
+    this takes the same lock first. The lock waits for a create in flight to
+    commit, and then the bound read runs again. A lock wait that runs out
+    raises, and the caller answers 503. A NULL from the existence check raises
+    ``SessionExistenceUnknown``, and the caller answers 503 too.
     """
     from acb_graph import tenant_session
     from sqlalchemy import text
 
     with tenant_session(organization_id) as s:
-        row = s.execute(
-            text(
-                "SELECT user_id, agent_name, "
-                "       COALESCE(visibility, 'private')          AS visibility, "
-                "       COALESCE(floor_mode, 'open')             AS floor_mode, "
-                "       COALESCE(history_visibility, 'full')     AS history_visibility "
-                "FROM chat_session WHERE id = :sid"
-            ),
-            {"sid": session_id},
-        ).first()
+        row = s.execute(text(_ROOM_ROW_SQL), {"sid": session_id}).first()
         if row is None:
-            return _ELSEWHERE if session_exists_elsewhere(s, session_id) else None
+            s.execute(
+                text("SELECT set_config('lock_timeout', :t, true)"),
+                {"t": _NEW_CHAT_LOCK_TIMEOUT},
+            )
+            s.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended('chat_new:' || :id, 0))"),
+                {"id": session_id},
+            )
+            row = s.execute(text(_ROOM_ROW_SQL), {"sid": session_id}).first()
+        if row is None:
+            exists = session_exists_anywhere(s, session_id)
+            if exists is None:
+                raise SessionExistenceUnknown(session_id[:12])
+            return _ELSEWHERE if exists else None
 
         parts = s.execute(
             text(

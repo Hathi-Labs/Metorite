@@ -387,7 +387,8 @@ TEXT_RUN_CONFLICT = (
 #: A 409 of ``ask_on_task`` while a question of the run waits.
 TEXT_QUESTION_WAITS = (
     "A question on this run already waits for an answer. Call get_agent_run"
-    " with its run_id and wait_seconds 20.")
+    " with its run_id and wait_seconds 20. When its open_question.addressee_gone"
+    " is true, call finish_agent_run on that run first.")
 #: A 409 of the start: the key started a run on another task.
 TEXT_KEY_USED = "This idempotency_key started another run. Send a new key."
 #: CIV-14b fix round 3. A 409 of the question of ``ask_on_task`` when the
@@ -1218,6 +1219,12 @@ class Context:
     session: str | None = None
     batch: str | None = None
     handles: bool = False
+    #: Task 2474 (spec §12.5b). True when the ``Mcp-Session-Id`` of the
+    #: request carries a tool-list fingerprint that differs from
+    #: :func:`offered_fingerprint` of the caller, while ``agent_mcp_tools_hint_enabled`` is
+    #: on. Then :func:`call` adds the hint to ``my_work`` and ``whoami``.
+    #: Only ``mcp.py`` sets it. No tool input sets it.
+    tools_changed: bool = False
 
 
 #: SW-7 (spec §12.5). The sentences of a tool description that follow
@@ -3477,7 +3484,14 @@ AUTHOR_PERSON = "person"
 AUTHOR_SYSTEM = "system"
 #: SW-123. Why a run waits for an agent: the gateway's ``needs_agent``
 #: (``agent_runs._NEEDS_AGENT_REASON_SQL``). A pin test holds the copy.
-NEEDS_AGENT_REASONS: tuple[str, ...] = ("queued", "stopping", "answered", "stranded")
+#: SW-121e2: ``addressee_gone``, nobody can answer the open question.
+NEEDS_AGENT_REASONS: tuple[str, ...] = (
+    "queued", "stopping", "answered", "stranded", "addressee_gone")
+#: SW-121e2 (``agent_coordination.md`` §5.13.8, "The gone addressee"). The key
+#: of the open question that says nobody can answer it. The gateway sends it
+#: only with ``AGENT_ANSWER_ADDRESSEE_ORGS`` on, so the edge leaves it out
+#: while the flag is off. ``agent_runs.ADDRESSEE_GONE_KEY`` holds the same.
+ADDRESSEE_GONE_KEY = "addressee_gone"
 #: SW-123. The ``content`` key of a question that names the member it waits
 #: on (AP-16). ``agent_runs.ASK_FOR_KEY`` holds the same, and a pin test
 #: compares the two.
@@ -3532,6 +3546,8 @@ _QUESTION_SCHEMA = _object({
     # SW-121g. The kind of a question that only the addressee answers, or null.
     "giver_only": _GIVER_ONLY_SCHEMA,
 })
+# SW-121e2. Not required: the key is absent while the flag is off.
+_QUESTION_SCHEMA["properties"][ADDRESSEE_GONE_KEY] = {"type": "boolean"}
 _LINE_SCHEMA = _object({
     "type": {"type": "string"}, "body": _UNTRUSTED_OR_NULL,
     "action": _SHAPED_OR_NULL, "created_at": _NULLABLE_STRING,
@@ -3707,7 +3723,7 @@ def _question(row: Any) -> dict[str, Any] | None:
     if not isinstance(row, dict):
         return None
     content, meta = _dict(row.get("content")), _dict(row.get("signal_metadata"))
-    return {
+    out = {
         "id": str(row.get("id")),
         "seq": _int_or_none(row.get("seq")),
         "body": untrusted(content.get("body")),
@@ -3718,6 +3734,11 @@ def _question(row: Any) -> dict[str, Any] | None:
         "also_for": _member_of(content.get(ALSO_FOR_KEY)),
         "giver_only": _giver_only_of(content.get(GIVER_ONLY_KEY)),
     }
+    # SW-121e2: the gateway's own key, a bool, only while the flag is on.
+    gone = row.get(ADDRESSEE_GONE_KEY)
+    if isinstance(gone, bool):
+        out[ADDRESSEE_GONE_KEY] = gone
+    return out
 
 
 def _line(row: Any) -> dict[str, Any] | None:
@@ -6427,8 +6448,11 @@ MY_WORK_RUNS_PAGES = 3
 #: another machine, is never listed either (:func:`_my_runs`).
 HELD_STATE = "stale"
 #: The ``state`` of a run that waits for this client, and its ``reason``.
+#: SW-121e2: ``addressee_gone`` gives ``run_addressee_gone``. ``stranded``
+#: stays out of this map.
 WAITING_REASONS: Mapping[str, str] = {
     "queued": "run_queued", "answered": "run_answered", "stopping": "run_stopping",
+    "addressee_gone": "run_addressee_gone",
 }
 REASON_HELD = "held_by_you"
 REASON_ASSIGNED = "assigned"
@@ -7159,7 +7183,10 @@ MY_WORK = Tool(
         " or a line of the server. Read the run with get_agent_run to see which. If"
         " it is an answer, the answer is yours only when yours is true) or"
         " run_stopping"
-        " (a member asked you to stop). Then, when the organization turned on"
+        " (a member asked you to stop) or run_addressee_gone (nobody can answer"
+        " the open question of the run: call finish_agent_run on that run with"
+        " a short summary, then call ask_on_task on the same task with a new"
+        " for). Then, when the organization turned on"
         " the land rule, your open pull requests older than 24 hours"
         " (land_your_pr), with pr_number, pr_url and age_hours: land each one"
         " before new work.[[QUIET]] After them, a task that your"
@@ -12126,7 +12153,7 @@ SEARCH_RELATED_MAX = 15
 COMPANY_QUERY_MIN = 2
 COMPANY_QUERY_MAX = 300
 #: The hits of each app: ``company.DEFAULT_K`` and ``company.MAX_K``.
-COMPANY_K_DEFAULT = 5
+COMPANY_K_DEFAULT = 10
 COMPANY_K_MAX = 10
 #: The bounds of ``name``: ``names.NAME_MIN`` and ``names.NAME_MAX``.
 ENTITY_NAME_MIN = 2
@@ -13746,7 +13773,10 @@ LIST_AGENT_RUNS = Tool(
         " that a member asked to stop (state stopping), and a run that went"
         " quiet past its lease after one nudge to its member (stranded is set,"
         " and its note says why). needs_agent names the reason of each run"
-        " that waits for an agent: queued, stopping, answered or stranded. It is"
+        " that waits for an agent: queued, stopping, answered, stranded or"
+        " addressee_gone (nobody can answer the open question: call"
+        " finish_agent_run on that run, then call ask_on_task on the same task"
+        " with a new for). It is"
         " null for any other run. For a queued or stranded run, or a run that"
         " is yours, read it with get_agent_run and go on with the work, or give"
         " the task back with release_task. For an answered run, call this tool"
@@ -16636,6 +16666,79 @@ async def listed_for(ctx: Context) -> list[dict[str, Any]]:
                   organization_id=org, handles=ctx.handles)
 
 
+# ── The tool-list hint (task 2474, spec §12.5b) ────────────────────────────
+
+#: The length of a fingerprint of :func:`offered_fingerprint`, in lower-case
+#: hex characters.
+TOOLS_FINGERPRINT_CHARS = 12
+
+#: The only tools whose result gets the hint. An agent calls them at the
+#: start of a session and often after. No other result changes.
+TOOLS_HINT_TOOLS: frozenset[str] = frozenset({MY_WORK.name, WHOAMI.name})
+
+#: The text block that the hint adds, after the JSON block of the result.
+TEXT_TOOLS_CHANGED = branded(
+    "The Metorite tool list changed after this session connected."
+    " Reconnect the Metorite connection to see the new tools.")
+
+#: The key of the hint in the ``_meta`` of the result, for a client that
+#: reads it by machine.
+TOOLS_CHANGED_META_KEY = "com.metorite/toolsChanged"
+
+
+def _plain_schema(value: Any) -> Any:
+    """*value* as plain JSON data: a mapping as a dict, a tuple or a list
+    as a list, and a set as a sorted list. So one schema always gives one
+    text."""
+    if isinstance(value, Mapping):
+        return {str(k): _plain_schema(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_schema(v) for v in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted(_plain_schema(v) for v in value)
+    return value
+
+
+def tools_fingerprint(entries: Any) -> str:
+    """The fingerprint of a tool list (task 2474): the first
+    :data:`TOOLS_FINGERPRINT_CHARS` hex characters of the SHA-256 of each
+    ``name`` and ``inputSchema`` of the ``tools/list`` *entries*, sorted by
+    name. A description is not in it."""
+    rows = sorted(([e["name"], _plain_schema(e.get("inputSchema"))] for e in entries),
+                  key=lambda row: row[0])
+    text = json.dumps(rows, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:TOOLS_FINGERPRINT_CHARS]
+
+
+def offered_fingerprint(scopes: Any, organization_id: object) -> str:
+    """The fingerprint of the list that ``tools/list`` offers THIS caller
+    (task 2474, review P2). It reads :func:`listed`, the function of
+    ``tools/list``, so a dark tool is not in it, and a flag or an org list
+    that shows a tool changes it.
+
+    Two inputs stay fixed, so the fingerprint needs no gateway read and one
+    caller always gets one value. *delete_on* is True, so the member's
+    delete switch does not change it. *handles* is False, because only a
+    2026-07-28 request lists ``open_session``, and that request gets no hint.
+    ``mcp.py`` computes it at ``initialize``, and again only for a call of
+    ``my_work`` or ``whoami``."""
+    return tools_fingerprint(listed(frozenset(scopes), delete_on=True,
+                                    organization_id=organization_id))
+
+
+def with_tools_hint(result: dict[str, Any]) -> dict[str, Any]:
+    """*result* with the hint of task 2474: one more text block,
+    :data:`TEXT_TOOLS_CHANGED`, and :data:`TOOLS_CHANGED_META_KEY` in
+    ``_meta``. ``structuredContent`` does not change, so the output schema
+    still holds."""
+    meta = result.get("_meta")
+    return {**result,
+            "content": [*result.get("content", []),
+                        {"type": "text", "text": TEXT_TOOLS_CHANGED}],
+            "_meta": {**(meta if isinstance(meta, dict) else {}),
+                      TOOLS_CHANGED_META_KEY: True}}
+
+
 def call_timeout(tool: Tool, args: Mapping[str, Any]) -> float:
     """The limit of one call. :data:`TOOL_TIMEOUT_S`, or for a long poll its
     wait plus :data:`LONG_POLL_TOOL_MARGIN_S` (EA-12b, §12.1). MCP-G20: a
@@ -16680,7 +16783,12 @@ async def call(tool: Tool, ctx: Context, arguments: Any) -> dict[str, Any]:
     if isinstance(structured, ImageContent):
         return image_result(structured.structured, data=structured.data,
                             mime_type=structured.mime_type)
-    return success_result(structured)
+    result = success_result(structured)
+    if ctx.tools_changed and tool.name in TOOLS_HINT_TOOLS:
+        # Task 2474 (spec §12.5b): the session read its tool list before a
+        # release changed it. Only a success of my_work or whoami says so.
+        return with_tools_hint(result)
+    return result
 
 
 __all__ = [
@@ -17148,6 +17256,7 @@ __all__ = [
     "TEXT_TASK_HELD_SAME_CLIENT",
     "TEXT_TASK_NOT_FOUND",
     "TEXT_TOOLS_APP",
+    "TEXT_TOOLS_CHANGED",
     "TEXT_TOO_MANY_REQUESTS",
     "TEXT_TREE_RACE",
     "TEXT_TWO_FORMS",
@@ -17171,6 +17280,9 @@ __all__ = [
     "TIP_LINE_MAX",
     "TIP_RULES",
     "TOOLS",
+    "TOOLS_CHANGED_META_KEY",
+    "TOOLS_FINGERPRINT_CHARS",
+    "TOOLS_HINT_TOOLS",
     "TOOL_TIMEOUT_S",
     "TREE_RACE_DETAIL",
     "TYPE_KEYS",
@@ -17229,6 +17341,7 @@ __all__ = [
     "map_run",
     "map_session",
     "offered",
+    "offered_fingerprint",
     "plain_shape",
     "preview_id",
     "reference",
@@ -17242,9 +17355,11 @@ __all__ = [
     "text_nul",
     "text_of",
     "timeline_meta",
+    "tools_fingerprint",
     "untrusted",
     "updated_comment",
     "upload_type",
     "with_session_input",
+    "with_tools_hint",
     "write_limit_line",
 ]

@@ -35,6 +35,9 @@ import {
   clientHost,
   expiryText,
   payloadRows,
+  FILE_CHANGE_WORDS,
+  REFUSED_FILE_LINE,
+  REMOVES_WORD,
   type AppRequest,
 } from "@/lib/appRequest";
 
@@ -313,5 +316,159 @@ describe("who asks (STU-L1d D3)", () => {
     expect(out).toContain("lucide-bot");
     expect(out).not.toContain(APP_TEXT_MARK);
     expect(out).not.toContain("lucide-hammer");
+  });
+});
+
+// STU-FILE Q3 (slice 9, task 5777). The title holds server words only. The name of each file is a value under the
+// mark, and the card never shows a file id. D8 rule 1: each file field keeps its row, with one line for each
+// change. Mutations, each run once (2026-12-09): put the names in the title row -> "a name is a value and never
+// part of the title" turns red. Drop the masking of the file fields -> "never shows the id" turns red. Draw a
+// kept file with its id -> "shows each change of a field" turns red.
+describe("the card names the file (STU-FILE Q3)", () => {
+  const FID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+  const HELD = "1c9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+  const RID = "7d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
+  const NAME = "receipt <b>march</b>.png";
+  const filed = request({
+    source: "studio", app: "studio", client_via: "studio:door",
+    card: { app_name: "Expense claims", title: "Change a record of expense. Attach 1 file (PNG, 2.1 MB).", client: "Studio",
+      files: [{ field: "receipt", change: "add", name: NAME }] },
+    call: { method: "POST", path: "/studio/apps/p/actions/change", body: { id: RID, data: { amount: 120, receipt: { id: FID } } } },
+  });
+
+  it("a name is a value and never part of the title", () => {
+    const out = html({ request: filed, asker: "app" });
+    const title = out.slice(0, out.indexOf("data-app-request-payload"));
+    expect(title).toContain("Change a record of expense. Attach 1 file (PNG, 2.1 MB).");
+    expect(title).not.toContain("receipt &lt;b&gt;march");
+    const payload = out.slice(out.indexOf("data-app-request-payload"));
+    expect(payload.indexOf(APP_TEXT_MARK)).toBeLessThan(payload.indexOf('data-app-request-field="file:receipt"'));
+    expect(payload).toContain("receipt &lt;b&gt;march&lt;/b&gt;.png");
+    expect(out).not.toContain("<b>march</b>");
+  });
+
+  it("never shows the id of a file, and keeps each other value of the write", () => {
+    const out = html({ request: filed });
+    expect(out).not.toContain(FID);
+    expect(out).toContain("amount");
+    const rows = payloadRows(filed.call, filed.card.files);
+    expect(rows.map((r) => r.key)).toEqual(["target", "body:id", "body:data", "file:receipt"]);
+    expect(rows.find((r) => r.key === "body:data")?.value).toBe(JSON.stringify({ amount: 120 }, null, 2));
+    // A write of the file alone keeps no empty data row.
+    const alone = payloadRows({ body: { id: RID, data: { receipt: { id: FID } } } }, [{ field: "receipt", change: "add", name: "r.png" }]);
+    expect(alone.map((r) => r.key)).toEqual(["body:id", "file:receipt"]);
+  });
+
+  it("shows each change of a field: an added name, a kept file, a removed file and a refused id, and no id", () => {
+    const files = [
+      { field: "photos", change: "keep" as const }, { field: "photos", change: "add" as const, name: "front.jpg" },
+      { field: "photos", change: "remove" as const, name: "old back.jpg" }, { field: "photos", change: "remove" as const },
+      { field: "photos", change: "unknown" as const },
+    ];
+    const rows = payloadRows({ body: { id: RID, data: { photos: [{ id: HELD }, { id: FID }, { id: "x" }] } } }, files);
+    const row = rows.find((r) => r.key === "file:photos");
+    expect(row?.items).toEqual([
+      { words: FILE_CHANGE_WORDS.keep }, { name: "front.jpg" }, { words: REMOVES_WORD, name: "old back.jpg" },
+      { words: FILE_CHANGE_WORDS.remove }, { words: FILE_CHANGE_WORDS.unknown },
+    ]);
+    expect(row?.value).toBe([FILE_CHANGE_WORDS.keep, "front.jpg", "Removes old back.jpg", FILE_CHANGE_WORDS.remove,
+      FILE_CHANGE_WORDS.unknown].join("\n"));
+    expect(JSON.stringify(rows)).not.toContain(HELD);
+    expect(JSON.stringify(rows)).not.toContain(FID);
+  });
+
+  // Review P2-2 of PR 4227: the files of the lines of a save (C13). Mutations (2026-12-10): group by the field alone
+  // -> red. Drop `withoutLineFiles` -> the id shows, and this turns red.
+  it("shows the files of each line in a row of its own, with the place of the line and no id", () => {
+    const call = { method: "POST", path: "/studio/apps/p/actions/change", body: { id: RID, data: {
+      receipt: { id: HELD }, items: [{ data: { what: "Cab", receipt: { id: FID } } }, { id: RID, data: { photos: [{ id: HELD }] } }] } } };
+    const files = [
+      { field: "receipt", change: "keep" as const },
+      { field: "receipt", change: "add" as const, name: "taxi.pdf", list: "items", line: 1 },
+      { field: "photos", change: "add" as const, name: "new.jpg", list: "items", line: 2 },
+      { field: "photos", change: "remove" as const, name: "old.jpg", list: "items", line: 2 },
+    ];
+    const rows = payloadRows(call, files);
+    expect(rows.map((r) => r.key)).toEqual(["target", "body:id", "body:data", "file:receipt", "file:items:1:receipt", "file:items:2:photos"]);
+    // The other values of each line stay, so the member still reads them.
+    expect(JSON.parse(rows.find((r) => r.key === "body:data")?.value ?? "")).toEqual({ items: [{ data: { what: "Cab" } }, { id: RID, data: {} }] });
+    const line = rows.find((r) => r.key === "file:items:2:photos");
+    expect(line?.label).toMatch(/, line 2: /);
+    expect(line?.items).toEqual([{ name: "new.jpg" }, { words: REMOVES_WORD, name: "old.jpg" }]);
+    const out = html({ request: request({ source: "studio", app: "studio", client_via: "studio:door",
+      card: { app_name: "Claims", title: "Change a record of claim.", client: "Studio", files }, call }) });
+    expect(out).toContain("taxi.pdf");
+    expect(out).not.toContain(FID);
+    expect(out).not.toContain(HELD);
+    // The call itself does not change, and an entry with half a place is dropped.
+    expect(call.body.data.items[0].data).toEqual({ what: "Cab", receipt: { id: FID } });
+    expect(payloadRows(call, [{ field: "receipt", change: "keep", list: "items" }]).some((r) => r.key.startsWith("file:"))).toBe(false);
+  });
+
+  // Verifier P2-B. One bullet for each line. The server words are muted, and only a name has the style of a value.
+  // A card that names a refused file says so before the press, and Approve is not its main button.
+  // Mutations (2026-12-09): draw the words as a value -> "draws one bullet" turns red. Keep Approve primary with an
+  // unknown file -> "does not offer Approve as the main button" turns red.
+  it("draws one bullet for each file, the server words muted and the names as values", () => {
+    const req = request({
+      source: "studio", app: "studio", client_via: "studio:door",
+      card: { app_name: "Visits", title: "Change a record of visit. Remove 1 file.", client: "Studio", files: [
+        { field: "photos", change: "keep" }, { field: "photos", change: "remove", name: "old.jpg" }] },
+      call: { method: "POST", path: "/studio/apps/p/actions/change", body: { id: RID, data: { photos: [{ id: HELD }] } } },
+    });
+    const out = html({ request: req, asker: "app" });
+    const list = out.slice(out.indexOf("data-app-request-files"));
+    expect((list.match(/<li /g) ?? []).length).toBe(2);
+    expect(list).toContain(`data-app-request-words="">${FILE_CHANGE_WORDS.keep}</span>`);
+    expect(list).toContain(`data-app-request-words="">${REMOVES_WORD}</span>`);
+    expect(list).toContain("old.jpg");
+    expect(list.slice(0, list.indexOf("old.jpg"))).toContain("text-muted-foreground");
+    expect(out).not.toContain(HELD);
+    expect(out).not.toContain("data-app-request-refused");
+  });
+
+  it("does not offer Approve as the main button when a file will be refused, and says so first", () => {
+    const req = request({
+      source: "studio", app: "studio", client_via: "studio:door",
+      card: { app_name: "Visits", title: "Change a record of visit.", client: "Studio", files: [{ field: "photos", change: "unknown" }] },
+      call: { method: "POST", path: "/studio/apps/p/actions/change", body: { id: RID, data: { photos: [{ id: FID }] } } },
+    });
+    const out = html({ request: req });
+    expect(out).toContain(REFUSED_FILE_LINE);
+    expect(out.indexOf(REFUSED_FILE_LINE)).toBeLessThan(out.indexOf("data-app-request-approve"));
+    const tree = AppRequestCardView({ request: req, onDecide: () => undefined, armed: true, now: NOW });
+    const approve = elements(tree).find((el) => (el.props as Record<string, unknown>)["data-app-request-approve"] !== undefined);
+    expect((approve?.props as { variant?: string }).variant).toBe("secondary");
+    const plain = AppRequestCardView({ request: filed, onDecide: () => undefined, armed: true, now: NOW });
+    const main = elements(plain).find((el) => (el.props as Record<string, unknown>)["data-app-request-approve"] !== undefined);
+    expect((main?.props as { variant?: string }).variant).toBeUndefined();
+  });
+
+  it("drops each bidi control from a name, and draws a card with no files as before", () => {
+    const rows = payloadRows({ body: { data: { receipt: { id: FID } } } }, [{ field: "receipt", change: "add", name: "invoice\u202efdp.exe" }]);
+    expect(rows.at(-1)?.value).toBe("invoicefdp.exe");
+    expect(payloadRows(request().call)).toEqual(payloadRows(request().call, undefined));
+    expect(payloadRows(request().call, [{ bad: 1 } as never])).toEqual(payloadRows(request().call));
+  });
+});
+
+// Coordinator decision 2 (task 5777). A Studio card hides the `if_match` stamp of its record: the spend checks it, and a
+// member cannot act on it. The stored call keeps it, and an MCP card still shows its Version.
+// Mutation (2026-12-09): pass no `version` option from AppRequestCard -> red.
+describe("a Studio card hides the stamp of its record", () => {
+  const STAMP = "2026-12-09T08:01:02.123456+00:00";
+  it("draws no Version row for a Studio request, and keeps it for an MCP request", () => {
+    const studio = request({
+      source: "studio", app: "studio", client_via: "studio:door",
+      card: { app_name: "Visits", title: "Change a record of visit.", client: "Studio", files: [{ field: "photos", change: "keep" }] },
+      call: { method: "POST", path: "/studio/apps/p/actions/change", if_match: STAMP,
+        body: { id: "7d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a", data: { photos: [{ id: "x" }] } } },
+    });
+    const out = html({ request: studio, asker: "app" });
+    expect(out).not.toContain(STAMP);
+    expect(out).not.toContain('data-app-request-field="if_match"');
+    expect(studio.call.if_match).toBe(STAMP);
+    const mcp = html({ request: request() });
+    expect(mcp).toContain('data-app-request-field="if_match"');
   });
 });

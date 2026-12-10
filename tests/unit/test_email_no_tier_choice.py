@@ -88,7 +88,10 @@ def test_the_tier_table() -> None:
     """The best process, written once. A change here is a product decision."""
     assert dict(assistant_mod.EMAIL_TASK_TIERS) == {
         # compose: the owner chose tier-powerful on 2026-11-16 (task 3541).
-        "draft": "tier-powerful", "compose": "tier-powerful", "chat": "tier-powerful"}
+        "draft": "tier-powerful", "compose": "tier-powerful", "chat": "tier-powerful",
+        # insights: stage 2 of the Insights job on tier-fast (§13 cost model,
+        # D-EM-61 seam, task 5644).
+        "insights": "tier-fast"}
     with pytest.raises(TypeError):
         assistant_mod.EMAIL_TASK_TIERS["draft"] = "tier-fast"  # type: ignore[index]
 

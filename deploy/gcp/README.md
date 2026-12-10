@@ -119,6 +119,9 @@ secret. Each name starts with `aroh-test-`. No value is in git.
 | `auth-microsoft-id` | operator, optional | Microsoft sign-in for the app: the client ID of the Entra app (AROH-8, task 5001) |
 | `auth-microsoft-secret` | operator, optional | Microsoft sign-in for the app: the client secret of the Entra app. Keep the Entra default that removes an email of an unverified domain from the token. The app reads the `email` claim |
 | `resend-api-key` | operator, optional | Email sign-in by a code. It works only when `aroh-email-otp` is `on` (§5) |
+| `gmail-oauth-id` | operator, optional | Gmail mailbox connect: the client ID of the OAuth client of the mail app (task 5935). Its redirect URI is `https://app.<base>/api/email/oauth/gmail/callback`. Its scopes are `gmail.modify` and `gmail.settings.basic`. It works only when `aroh-gmail-connect-members` names a member (§5) |
+| `gmail-oauth-secret` | operator, optional | Gmail mailbox connect: the client secret of the same OAuth client |
+| `cc-org-key` | operator, optional | The AI Router: the organization key (`cc_live_`) that "New customer" on the operator console shows once (task 5952). It becomes `CUSTOMER_CONSOLE_ORG_KEY` of the gateway. It works only when `aroh-router-serving` is `on` (§5). One key names one organization, so a box with a second customer needs the deployment key instead |
 
 To add an operator secret, pipe the value in, so that no shell history holds it:
 
@@ -143,6 +146,8 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-sql-sslmode` | `verify-ca` | `require` if `verify-ca` fails on Cloud SQL |
 | `aroh-demo-email` | `dev@fracktal.in` | The seeded executive, as in `dev_up.sh` |
 | `aroh-email-otp` | `off` (always written) | `on` arms email sign-in, if `resend-api-key` exists. Set `AROH_EMAIL_OTP` in the conf file. The sender is `no-reply@<base host>`, so Resend must verify that domain first |
+| `aroh-router-serving` | `off` (always written) | `on` renders `ROUTER_SERVING_ENABLED=true`: the gateway sends each AI call through the AI Router of this box (task 5952). Set `AROH_ROUTER_SERVING` in the conf file. It needs the secret `cc-org-key`, and the operator console needs a vendor key and tiers. Off, or with no key, each AI call fails, because a box that is not `ACB_ENV=dev` has no direct model arm. ⚠️ The Router meters each call. An unpriced tier bills nothing |
+| `aroh-gmail-connect-members` | `none` (always written) | The members who may connect Gmail, separated by `;`. Set `AROH_GMAIL_CONNECT_MEMBERS` in the conf file. A list renders `EMAIL_GMAIL_CONNECT=true`, `EMAIL_GMAIL_CONNECT_MEMBERS` and `EMAIL_SYNC_ENABLED=true`. `none` renders all three off. No value turns Gmail on for every member (task 5935). ⚠️ `EMAIL_SYNC_ENABLED` applies to the whole box: it starts the sync of every mailbox of every organization at gateway start. An empty list stops that start sweep for all of them |
 
 To change one: `gcloud compute instances add-metadata aroh-app-test --zone=asia-south1-a
 --project=metorite-513907 --metadata=<key>=<value>`. Then run `infra.sh redeploy`.
@@ -325,8 +330,7 @@ Task 4257 holds the describe output of each resource.
    exists, Caddy retries its certificate, and the other hosts still serve.
 7. Start the VM on purpose:
    `gcloud compute instances start aroh-prod-1 --zone=asia-south1-a --project=aroh-prod`.
-   The first boot deploys. A later deploy is
-   `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh redeploy <ref>`.
+   The first boot deploys. A later deploy is the release of §12a.
 
 **The evidence** is in the serial port:
 `gcloud compute instances get-serial-port-output aroh-prod-1 --zone=asia-south1-a --project=aroh-prod | grep -a -E 'AROH-(DEPLOYED|EDGE|ORG|PROBE)'`.
@@ -355,7 +359,63 @@ in the app stays. To stop the step, do both of these, or `configure` and
 2. Remove the keys from the VM:
    `gcloud compute instances remove-metadata aroh-prod-1 --zone=asia-south1-a --project=aroh-prod --keys=aroh-org-name,aroh-org-domain,aroh-org-admins`.
 
-**Not done by these steps:** operator Google sign-in, and customer go-live.
-Each one waits on a decision of the owner.
+**Not done by these steps:** operator Google sign-in, which waits on a decision
+of the owner. Go-live waits on nothing (§12a).
 Before "New customer" works in the operator console, the Console needs a
 `deployment` row with the label `aroh-prod`. Without it, the console answers 404.
+
+## 12a. Release Aroh production at once (D269)
+
+**Aroh production may go live at any time.** The owner decided it on 2026-12-10.
+A release of `aroh.si` needs no release slot, no date and no new approval. The
+three slots of `project-docs/specs/staging_and_daily_release.md` §4.1b bind
+`metorite.com` only.
+
+Three checks stay, because a migration cannot roll back:
+
+- **A backup first.** Cloud SQL must show `SUCCESSFUL` before the redeploy.
+- **A tested commit.** Ship the commit that `metorite.com` serves, or `green/main`.
+  `green/main` is the newest commit that passed the full suite.
+- **The evidence after.** A command that ends is not a release.
+
+**Who can run it.** An account with rights in the project `aroh-prod`. The login
+of `aroh-dev-1` has none: it was refused on 2026-12-10.
+
+⚠️ **The release resets the VM.** `app.`, `api.`, `operator.`, `mcp.` and
+`forms.aroh.si` stop until the deploy ends. Tell the people who use it first.
+
+1. Pick the commit. The first command gives the commit of `metorite.com`:
+
+   ```bash
+   curl -s https://api.metorite.com/version    # its "sha", or:
+   git ls-remote origin refs/heads/green/main
+   ```
+
+2. Make the backup, and read that it is done:
+
+   ```bash
+   gcloud sql backups create --instance=aroh-sql-prod --project=aroh-prod
+   gcloud sql backups list --instance=aroh-sql-prod --project=aroh-prod --limit=1
+   ```
+
+   Stop here when the newest row does not show `SUCCESSFUL`.
+3. Release the commit:
+
+   ```bash
+   AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh redeploy <sha>
+   ```
+
+4. Read the evidence lines of §12 in the serial port. `AROH-DEPLOYED` must give
+   the commit of step 1.
+5. Read `curl -s https://api.aroh.si/version`. Its `sha` must be the same commit.
+   Then sign in at `https://app.aroh.si`.
+6. Report the release: the commit, the backup and the two versions.
+
+**When it fails.** A boot that stops early leaves the metadata on the new
+commit, and each reboot tries it again. Fix the cause on `main`, and release the
+fix the same way. A release of the older commit is safe only when the new
+commit adds no migration.
+
+**The public site is separate.** `aroh.si` and `www` are a Cloudflare Worker in
+the repository `Dewin-Solutions/aroh-web`. It also needs no slot: merge to its
+`main`, then run `npm run deploy` from a clean, pushed `main`.

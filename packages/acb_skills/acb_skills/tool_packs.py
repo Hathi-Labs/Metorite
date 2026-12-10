@@ -1675,6 +1675,8 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
 - DESIGN BAR. Use the tokens only: bg-card, text-muted-foreground, border-border,
   bg-primary/10. Write no colour literal. Read tokens for a canvas with getComputedStyle.
   Icons go through <Icon name="Save" />. Give each view one main action, a Button with variant "primary". Show an empty state for no rows. Give each control a real label.
+- ROOM. The app often runs 800 px wide, beside the chat. The main work shows first
+  there, with no scroll. Nothing that matters waits for lg:.
 - SAMPLE DATA. Put 5 to 8 real-looking rows in "samples" on each manifest
   object, never in screen code. Keys are field keys. Row n is s<n>: a link is
   {"id": "s2"}. Money is {"minor": 125000, "currency": "INR"}. Dates are
@@ -2585,10 +2587,12 @@ PACKS: dict[str, Pack] = {
     ),
     # WS-AP AP-10a: the ask of a member about a task. After the cycle pack, so
     # the cap drops it before the Projects packs that carry the daily work. It
-    # follows `projects` (FOLLOWS).
+    # follows `projects` (FOLLOWS). SW-18d (task 5833): the line names the
+    # review of agent work, so a turn such as "the agent finished, accept it"
+    # loads this pack and not projects-authority.
     "projects-waiting": Pack(
         slug="projects-waiting",
-        when="Load to ask a member a question about a task, to wait on someone, or to withdraw an ask.",
+        when="Load to ask a member about a task, wait on someone, withdraw an ask, or approve or send back agent work that waits for review.",
         rules=_PROJECTS_WAITING_RULES,
         words=_PROJECTS_WAITING_WORDS,
         replaces_core="projects",
@@ -3103,6 +3107,29 @@ def _pack_owners() -> frozenset[str]:
     return frozenset(str(SKILL_FAMILIES[slug].get("owner")) for slug in PACKS if is_pack(slug))
 
 
+#: STU-FILE Q10 (task 5776). The file rule of the code-first pack, for an org that is also on
+#: ``STUDIO_FILE_UPLOAD_ORGS`` (:func:`pack_rules`). Each other org reads no name of a file part,
+#: because the frame of its screens has no file method.
+_STUDIO_FILE_RULES = """
+- FILES. A file field holds {id}. Use FileField of @cc/ui/blocks: the member picks the file, and it gives {id}.
+  Save that {id} with door.run create or update. Show a file with FileView. Never put a File
+  in door.run args. FileDrop only picks files that the screen reads.
+  FileField({door,object,field,record,value,onChange,accept,label}). FileView({door,object,record,field,value}).
+  Give FileField the id of the record that the form edits, so another record starts with no picked file.
+"""
+
+
+def _file_upload_on(org: object) -> bool:
+    """True when *org* is on ``STUDIO_FILE_UPLOAD_ORGS`` too. It asks
+    ``acb_common.studio_flags.file_upload_on``, the one reader, and fails closed."""
+    try:
+        from acb_common.studio_flags import file_upload_on as _on
+
+        return bool(_on(str(org or "").strip() or None))
+    except Exception:  # never teach a part that the frame may not have
+        return False
+
+
 #: STU-LAND (task 5554): the rules of a pack for an org on ``STUDIO_CODE_FIRST_ORGS``
 #: (:func:`pack_rules`). Each other org reads :attr:`Pack.rules`, the text of before.
 CODE_FIRST_RULES: dict[str, str] = {
@@ -3124,7 +3151,10 @@ def pack_rules(found: Pack) -> str:
         except Exception:  # no binding reads as no org
             org = None
         if org and code_first_on(org):
-            return CODE_FIRST_RULES[found.slug]
+            rules = CODE_FIRST_RULES[found.slug]
+            if found.slug == "studio-code" and _file_upload_on(org):
+                return rules.rstrip() + _STUDIO_FILE_RULES
+            return rules
     return found.rules
 
 

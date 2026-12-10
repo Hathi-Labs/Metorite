@@ -113,9 +113,11 @@ from sqlalchemy import text
 from tests.unit.test_agent_ask_for_r8 import (  # noqa: F401 — fixtures
     ANSWER_REFUSED,
     ANSWER_REFUSED_FOR,
+    BLIND_ADMIN,
     CREATOR,
     LEAD,
     MEMBER,
+    NAMED_ADMIN,
     OUTSIDER,
     SECOND,
     _ask_for,
@@ -844,3 +846,442 @@ async def test_with_the_flag_off_also_for_is_as_on_main(loose) -> None:
     assert mine.status_code == 201, mine.text
     assert mine.json()["activity"]["content"]["answered_as"] == "member"
     assert mine.json()["activity"]["steers"] is None
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SW-121e2 (task 5834): the gone addressee
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# Spec §5.13.8, "The gone addressee". With ``AGENT_ANSWER_ADDRESSEE_ORGS`` on,
+# the run of a question that nobody can answer reads ``needs_agent``
+# ``addressee_gone``, and its open question carries ``addressee_gone``. The
+# mutations, each red in the named test:
+#
+# * M-e2-a. ``R`` ``_NEEDS_AGENT_REASON_SQL`` drops ``AND :addr_gone_on``.
+#   ``test_gone_with_the_flag_off_needs_agent_is_as_on_main``.
+# * M-e2-b. ``R`` ``addressee_gone_sql`` drops the ``also_for`` arm.
+#   ``test_gone_a_live_also_for_person_keeps_it_not_gone``.
+# * M-e2-c. ``R`` ``_runs_out`` drops the key. ``test_gone_an_addressee_with_no_active_user``.
+# * M-e2-d. ``R`` ``_read_run`` drops ``_gone_on_single_read``.
+#   ``test_gone_on_the_single_read_an_addressee_who_lost_the_grant``.
+# * M-e2-e. ``R`` ``_gone_on_single_read`` drops the stand-in arm.
+#   ``test_gone_on_the_single_read_a_stand_in_who_can_open_keeps_it``.
+# * M-e2-g. ``R`` ``_live_stand_in_sql`` adds a test that the giver is active.
+#   ``test_gone_a_departed_giver_with_a_live_stand_in_is_not_gone``.
+#
+# The owner answered yes on task 5834 (answer 02fbe6b3, 2026-12-10): a
+# stand-in who passes the four tests still answers for a giver who left.
+#
+# A run takes one open question (``_MOVES``). So the agent asks again on a NEW
+# run: it finishes the gone run, and ``ask_on_task`` starts a new run
+# (orchestrator, 2026-12-10). The two ``read`` cases write a row as the owner of
+# the table, and prove only the order of the read.
+
+GONE = agent_runs.ADDRESSEE_GONE_KEY
+
+
+@contextmanager
+def _suspended(w: Any, *emails: str):
+    """Each of *emails* has no active ``app_user`` for the block. The world
+    is of the module, so the block puts each status back."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE app_user SET status = 'suspended'"
+                       " WHERE lower(email) = ANY(:e)"), {"e": [e.lower() for e in emails]})
+    try:
+        yield
+    finally:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE app_user SET status = 'active'"
+                           " WHERE lower(email) = ANY(:e)"), {"e": [e.lower() for e in emails]})
+
+
+@contextmanager
+def _hidden_grant(w: Any, *emails: str):
+    """Each of *emails* opens the hidden task through a grant, for the block."""
+    ids: list[str] = []
+    with w.p.admin_engine.begin() as c:
+        for email in emails:
+            ids.append(str(c.execute(text(
+                "INSERT INTO pm_project_grants (organization_id, project_id, subject, created_by)"
+                " VALUES (CAST(:o AS uuid), CAST(:p AS uuid), :s, :e) RETURNING id"),
+                {"o": w.org, "p": w.hidden["id"], "s": email, "e": CREATOR}).scalar()))
+    try:
+        yield dict(zip(emails, ids, strict=True))
+    finally:
+        _drop_grants(w, ids)
+
+
+def _drop_grants(w: Any, ids: list[str]) -> None:
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_project_grants WHERE id = ANY(CAST(:i AS uuid[]))"),
+                  {"i": ids})
+
+
+def _stand_in(w: Any, giver: str, stand_in: str) -> None:
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_answer_stand_ins"))
+        c.execute(text(
+            "INSERT INTO pm_answer_stand_ins (organization_id, giver, stand_in, created_via)"
+            " VALUES (CAST(:o AS uuid), :g, :s, 'settings')"),
+            {"o": w.org, "g": giver, "s": stand_in})
+
+
+def _question_row(w: Any, run: str, named: str) -> str:
+    """A newer open question of *run* that names *named*, written as the owner
+    of the table. A READ test only: the route refuses a second question on an
+    ``awaiting`` run (``_MOVES``), and the agent asks on a new run instead."""
+    with w.p.admin_engine.begin() as c:
+        return str(c.execute(text(
+            "INSERT INTO pm_agent_run_activities (organization_id, run_id, task_id, type,"
+            " content, actor, actor_via)"
+            " SELECT r.organization_id, r.id, r.task_id, 'elicitation',"
+            " jsonb_build_object('body', 'Who else?', 'for', CAST(:n AS text)),"
+            " r.member_email, r.client_via FROM pm_agent_runs r WHERE r.id = CAST(:r AS uuid)"
+            " RETURNING id"), {"r": run, "n": named}).scalar())
+
+
+def _taken_row(w: Any, run: str, question: str, by: str) -> None:
+    """An ``addressed`` row of *by* on *question*, as the take writes it. A
+    READ test only: the route refuses a take of a question that names a
+    person (409 ``TAKE_HAS_DECIDER``)."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO pm_agent_run_activities (organization_id, run_id, task_id, type,"
+            " content, actor)"
+            " SELECT r.organization_id, r.id, r.task_id, 'addressed',"
+            " jsonb_build_object('body', 'Taken', 'for', CAST(:b AS text),"
+            "                    'question', CAST(:q AS text)),"
+            " CAST(:b AS text) FROM pm_agent_runs r WHERE r.id = CAST(:r AS uuid)"),
+            {"r": run, "q": question, "b": by})
+
+
+async def _gone_listed(w: Any, call: Any, run: str) -> dict[str, Any] | None:
+    """The row of *run* in the ``needs_agent=true`` list, as ``my_work`` reads
+    it, or None."""
+    got = await call(w.agent, "GET", "/projects/agent-runs?needs_agent=true")
+    assert got.status_code == 200, got.text
+    rows = [r for r in got.json()["rows"] if r["id"] == run]
+    return rows[0] if rows else None
+
+
+def _gone_of(body: dict[str, Any]) -> tuple[Any, Any]:
+    """``(needs_agent, open_elicitation.addressee_gone)`` of a run wire."""
+    question = body.get("open_elicitation") or {}
+    return body.get("needs_agent"), question.get(GONE, "absent")
+
+
+@pytest.fixture
+def gone(strict, monkeypatch):
+    """The flag on, and AGENT_ANSWER_STAND_INS_ORGS on too, with no record."""
+    monkeypatch.setattr(get_settings(), "agent_answer_stand_ins_orgs", "*")
+    with strict.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_answer_stand_ins"))
+    return strict
+
+
+@_DB_GATE
+async def test_gone_an_addressee_with_no_active_user(gone) -> None:
+    """Done when, item 1 and 2. The addressee has no active ``app_user``. The
+    single read, the list and the needs_agent list all say gone, and the edge
+    gives ``my_work`` the reason ``run_addressee_gone``."""
+    w = gone
+    async with _session(w.p) as call:
+        run, _q = await _asked(w, call, LEAD)
+        before = (await _run(w, call, run))["run"]
+        with _suspended(w, LEAD):
+            single = (await _run(w, call, run))["run"]
+            listed = await _listed(w, call, run)
+            needs = await _gone_listed(w, call, run)
+    assert before["status"] == "awaiting"
+    assert _gone_of(before) == (None, False)
+    assert _gone_of(single) == ("addressee_gone", True)
+    assert _gone_of(listed) == ("addressee_gone", True)
+    assert needs is not None and _gone_of(needs) == ("addressee_gone", True)
+    reason = edge_tools._waiting_reason(needs)
+    assert edge_tools.WAITING_REASONS[reason] == "run_addressee_gone"
+    projected = edge_tools.agent_run(single)
+    assert projected["needs_agent"] == "addressee_gone"
+    assert projected["open_question"][GONE] is True
+
+
+@_DB_GATE
+async def test_gone_the_agent_finishes_and_asks_on_a_new_run(gone) -> None:
+    """Done when, item 3, through the routes that the edge calls. The agent
+    finishes the gone run (``finish_agent_run``): it is ``completed``, and it
+    leaves ``needs_agent`` and ``my_work``. ``ask_on_task`` then starts a new
+    run on the task, and its question for an active person is not gone."""
+    w = gone
+    async with _session(w.p) as call:
+        old, _q = await _asked(w, call, LEAD)
+        with _suspended(w, LEAD):
+            first = (await _run(w, call, old))["run"]
+            done = await call(w.agent, "POST", f"/projects/agent-runs/{old}/finish",
+                              {"summary": "Lead left. I ask the admin.",
+                               "idempotency_key": _key()})
+            assert done.status_code == 200, done.text
+            ended = (await _run(w, call, old))["run"]
+            old_needs = await _gone_listed(w, call, old)
+            new, _q2 = await _asked(w, call, NAMED_ADMIN)
+            fresh = (await _run(w, call, new))["run"]
+            new_needs = await _gone_listed(w, call, new)
+    assert _gone_of(first) == ("addressee_gone", True)
+    assert ended["status"] == "completed"
+    assert ended["needs_agent"] is None and ended["open_elicitation"] is None
+    assert old_needs is None
+    assert new != old and fresh["status"] == "awaiting"
+    assert _gone_of(fresh) == (None, False) and new_needs is None
+
+
+@_DB_GATE
+async def test_gone_read_a_newer_question_row_is_the_one_the_rule_reads(gone) -> None:
+    """A READ test. A newer open question that names an active person is the
+    one that the rule reads, so the run leaves ``needs_agent``. The test
+    writes the row, because a route never writes it (``_MOVES``)."""
+    w = gone
+    async with _session(w.p) as call:
+        run, _q = await _asked(w, call, LEAD)
+        with _suspended(w, LEAD):
+            first = (await _run(w, call, run))["run"]
+            newer = _question_row(w, run, NAMED_ADMIN)
+            after = (await _run(w, call, run))["run"]
+            needs = await _gone_listed(w, call, run)
+    assert _gone_of(first) == ("addressee_gone", True)
+    assert after["open_elicitation"]["id"] == newer
+    assert _gone_of(after) == (None, False)
+    assert needs is None
+
+
+@_DB_GATE
+async def test_gone_read_order_the_newest_take_names_the_addressee(gone) -> None:
+    """A READ-ORDER test. ``addressee_sql`` reads the newest ``addressed`` row
+    first. A question with no ``for`` is never gone. A take by the route names
+    an active person, so the question stays not gone, and it goes gone when
+    that person leaves. The route refuses a take of a named question (409
+    ``TAKE_HAS_DECIDER``), so the last step writes the row. The order matters
+    only if a later slice allows such a take."""
+    w = gone
+    async with _session(w.p) as call:
+        run, q = await _asked(w, call, None)
+        with _suspended(w, LEAD):
+            no_for = (await _run(w, call, run))["run"]
+        took = await call(w.lead, "POST", f"/projects/agent-runs/{run}/questions/{q}/take")
+        assert took.status_code == 201, took.text
+        taken = (await _run(w, call, run))["run"]
+        with _suspended(w, LEAD):
+            left = (await _run(w, call, run))["run"]
+            _taken_row(w, run, q, NAMED_ADMIN)
+            again = (await _run(w, call, run))["run"]
+    assert _gone_of(no_for) == (None, False)
+    assert _gone_of(taken) == (None, False)
+    assert _gone_of(left) == ("addressee_gone", True)
+    assert _gone_of(again) == (None, False)
+
+
+@_DB_GATE
+async def test_gone_a_live_also_for_person_keeps_it_not_gone(gone) -> None:
+    """Done when, item 5 (Q24g, D249). The question is gone only when the
+    addressee and the person in ``also_for`` are both gone."""
+    w = gone
+    watch(w, SECOND)
+    async with _session(w.p) as call:
+        run, _q = await _asked(w, call, LEAD, also=SECOND)
+        with _suspended(w, LEAD):
+            one = (await _run(w, call, run))["run"]
+            one_listed = await _gone_listed(w, call, run)
+        with _suspended(w, LEAD, SECOND):
+            both = (await _run(w, call, run))["run"]
+    assert _gone_of(one) == (None, False) and one_listed is None
+    assert _gone_of(both) == ("addressee_gone", True)
+
+
+@_DB_GATE
+async def test_gone_on_the_single_read_an_addressee_who_lost_the_grant(gone) -> None:
+    """Done when, item 7. An ACTIVE addressee who cannot open the task reads
+    gone on the single read only. The list does not run the visibility test,
+    by design (spec, "The two reads can differ")."""
+    w = gone
+    async with _session(w.p) as call:
+        with _hidden_grant(w, NAMED_ADMIN) as grants:
+            run, _q = await _asked(w, call, NAMED_ADMIN, task=w.task_hidden)
+            sees = (await _run(w, call, run))["run"]
+            _drop_grants(w, list(grants.values()))
+            single = (await _run(w, call, run))["run"]
+            listed = await _listed(w, call, run)
+            needs = await _gone_listed(w, call, run)
+    assert _gone_of(sees) == (None, False)
+    assert _gone_of(single) == ("addressee_gone", True)
+    assert _gone_of(listed) == (None, False) and needs is None
+
+
+@_DB_GATE
+async def test_gone_on_the_single_read_a_stand_in_who_can_open_keeps_it(gone) -> None:
+    """Done when, item 6. An ACTIVE giver who lost the grant has a stand-in who
+    passes the four tests, so the question is not gone. When the stand-in
+    also cannot open the task, it is gone."""
+    w = gone
+    _stand_in(w, NAMED_ADMIN, BLIND_ADMIN)
+    try:
+        async with _session(w.p) as call:
+            with _hidden_grant(w, NAMED_ADMIN, BLIND_ADMIN) as grants:
+                run, _q = await _asked(w, call, NAMED_ADMIN, task=w.task_hidden)
+                _drop_grants(w, [grants[NAMED_ADMIN]])
+                kept = (await _run(w, call, run))["run"]
+                _drop_grants(w, [grants[BLIND_ADMIN]])
+                lost = (await _run(w, call, run))["run"]
+    finally:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM pm_answer_stand_ins"))
+    assert _gone_of(kept) == (None, False)
+    assert _gone_of(lost) == ("addressee_gone", True)
+
+
+@_DB_GATE
+async def test_gone_with_the_flag_off_needs_agent_is_as_on_main(loose) -> None:
+    """Done when, the flag off. ``needs_agent`` keeps its value of ``main``,
+    and the open question has no key, on the single read, the list and the
+    needs_agent list. Mutation M-e2-a turns it red."""
+    w = loose
+    async with _session(w.p) as call:
+        run, _q = await _asked(w, call, LEAD)
+        with _suspended(w, LEAD):
+            single = (await _run(w, call, run))["run"]
+            listed = await _listed(w, call, run)
+            needs = await _gone_listed(w, call, run)
+        with _hidden_grant(w, NAMED_ADMIN) as grants:
+            _clear_runs(w)
+            hidden, _q2 = await _asked(w, call, NAMED_ADMIN, task=w.task_hidden)
+            _drop_grants(w, list(grants.values()))
+            lost = (await _run(w, call, hidden))["run"]
+    for body in (single, listed, lost):
+        assert body["needs_agent"] is None, body["needs_agent"]
+        assert GONE not in body["open_elicitation"], body["open_elicitation"]
+    assert needs is None
+    assert GONE not in edge_tools.agent_run(single)["open_question"]
+
+
+@_DB_GATE
+async def test_gone_a_departed_giver_with_a_live_stand_in_is_not_gone(gone) -> None:
+    """Done when, item 6 (the owner answered yes on task 5834, answer
+    02fbe6b3). The giver has no active ``app_user``. A stand-in who passes the
+    four tests keeps the question not gone, on the list and on the single
+    read. With no record, the same question is gone."""
+    w = gone
+    _stand_in(w, LEAD, NAMED_ADMIN)
+    try:
+        async with _session(w.p) as call:
+            run, _q = await _asked(w, call, LEAD)
+            with _suspended(w, LEAD):
+                single = (await _run(w, call, run))["run"]
+                listed = await _listed(w, call, run)
+                needs = await _gone_listed(w, call, run)
+                with w.p.admin_engine.begin() as c:
+                    c.execute(text("DELETE FROM pm_answer_stand_ins"))
+                alone = (await _run(w, call, run))["run"]
+    finally:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM pm_answer_stand_ins"))
+    assert _gone_of(single) == (None, False)
+    assert _gone_of(listed) == (None, False) and needs is None
+    assert _gone_of(alone) == ("addressee_gone", True)
+
+
+@contextmanager
+def _moved(w: Any, email: str, org: str):
+    """*email* is an ACTIVE ``app_user`` of *org* for the block, and no longer
+    one of the world's org."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE app_user SET organization_id = CAST(:o AS uuid), status = 'active'"
+                       " WHERE lower(email) = :e AND organization_id = CAST(:w AS uuid)"),
+                  {"o": org, "e": email.lower(), "w": w.org})
+    try:
+        yield
+    finally:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE app_user SET organization_id = CAST(:w AS uuid)"
+                           " WHERE lower(email) = :e AND organization_id = CAST(:o AS uuid)"),
+                      {"o": org, "e": email.lower(), "w": w.org})
+
+
+@_DB_GATE
+async def test_gone_an_addressee_active_in_another_org_is_gone(gone) -> None:
+    """V3, the tenancy fence. An ``app_user`` that is active in ANOTHER org is
+    no active member of this one, so the question is gone on the list and on
+    the single read. Mutation: drop ``organization_id`` from
+    ``_active_member_sql`` or ``_ACTIVE_PEOPLE_SQL``. FORCE RLS hides the row
+    from the app role too, so the test also runs both texts as the owner of
+    the tables, where only the org test of the text holds."""
+    w = gone
+    async with _session(w.p) as call:
+        run, _q = await _asked(w, call, LEAD)
+        with _moved(w, LEAD, w.org_b):
+            single = (await _run(w, call, run))["run"]
+            listed = await _listed(w, call, run)
+            needs = await _gone_listed(w, call, run)
+            # FORCE RLS already hides the other org's row from the app role.
+            # So the texts run here as the owner of the tables, with the
+            # tenant bound, and the org test of each text must hold alone.
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": w.org})
+                gone_ids = [str(r[0]) for r in c.execute(
+                    text(agent_runs._gone_runs_sql()),
+                    {"ids": [run], agent_runs.STAND_INS_BIND: True})]
+                people = [r[0] for r in c.execute(
+                    text(agent_runs._ACTIVE_PEOPLE_SQL), {"people": [LEAD]})]
+    assert _gone_of(single) == ("addressee_gone", True)
+    assert _gone_of(listed) == ("addressee_gone", True)
+    assert needs is not None and needs["needs_agent"] == "addressee_gone"
+    assert gone_ids == [run] and people == []
+
+
+@_DB_GATE
+async def test_gone_a_stronger_reason_keeps_its_place_on_the_single_read(gone) -> None:
+    """V4. The single read writes ``addressee_gone`` only when the SQL gave no
+    other reason. A route cannot make an ``in_progress`` run with an open
+    question (a question moves its run to ``awaiting``). So the test sets the
+    status and the strand as the owner of the table, as the sweep would see
+    them. The addressee is active but lost the grant: the question reads
+    gone, and ``needs_agent`` keeps ``stranded``. Mutation: the override
+    writes when ``needs_agent`` is not None."""
+    w = gone
+    async with _session(w.p) as call:
+        with _hidden_grant(w, NAMED_ADMIN) as grants:
+            run, _q = await _asked(w, call, NAMED_ADMIN, task=w.task_hidden)
+            _drop_grants(w, list(grants.values()))
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_agent_runs SET status = 'in_progress'"
+                               " WHERE id = CAST(:r AS uuid)"), {"r": run})
+                c.execute(text(
+                    "INSERT INTO pm_agent_run_strands"
+                    " (organization_id, run_id, task_id, member_email, reason, seen_activity_at)"
+                    " SELECT r.organization_id, r.id, r.task_id, r.member_email, 'agent_quiet',"
+                    "        GREATEST(r.last_activity_at, r.last_signal_at)"
+                    "   FROM pm_agent_runs r WHERE r.id = CAST(:r AS uuid)"), {"r": run})
+            single = (await _run(w, call, run))["run"]
+    assert single["status"] == "in_progress"
+    assert _gone_of(single) == ("stranded", True)
+
+
+@_DB_GATE
+async def test_gone_a_poll_read_with_no_new_activity_still_reads_gone(gone) -> None:
+    """R2. The single read runs once, on the read that ends the long poll.
+    A poll after the cursor with no new activity ends by its deadline, so it
+    still runs the test "can open the task". The route takes ``wait_s`` (the
+    edge sends ``wait_seconds`` as ``wait_s``). Mutation R2a: ``_read_run``
+    runs the test only when it found activities."""
+    w = gone
+    async with _session(w.p) as call:
+        with _hidden_grant(w, NAMED_ADMIN) as grants:
+            run, _q = await _asked(w, call, NAMED_ADMIN, task=w.task_hidden)
+            _drop_grants(w, list(grants.values()))
+            first = await _run(w, call, run)
+            cursor = first["cursor"]
+            polls = []
+            for wait in (0, 1):
+                got = await call(w.agent, "GET",
+                                 f"/projects/agent-runs/{run}?after={cursor}&wait_s={wait}")
+                assert got.status_code == 200, got.text
+                polls.append(got.json())
+    assert _gone_of(first["run"]) == ("addressee_gone", True)
+    for body in polls:
+        assert body["activities"] == [], body["activities"]
+        assert _gone_of(body["run"]) == ("addressee_gone", True)
