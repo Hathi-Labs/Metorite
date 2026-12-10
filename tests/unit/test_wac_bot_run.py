@@ -137,9 +137,6 @@ class _Store:
             self.forwarded.add(mid)
         return sid
 
-    async def turn_forwarded(self, sid: str, mid: str) -> bool:
-        return mid in self.forwarded
-
     async def write_reply(self, req: bot_run.RunRequest, reply: str) -> None:
         assert current_tenant() == req.organization_id
         self.reply_writes += 1
@@ -224,11 +221,11 @@ class _Store:
 
     async def thread_turns(self, sid: str, mid: str):
         if sid in self.shared:   # the SQL guard: no run reads a room
-            return None, []
+            return None, [], False
         msgs = self.threads.get(sid, [])
         at = next((i for i, m in enumerate(msgs) if m["id"] == mid), None)
         if at is None:
-            return None, []
+            return None, [], False
         # The SQL's rule: the thread as it was at this turn. A bot reply
         # counts by the turn it answers.
         index = {m["id"]: i for i, m in enumerate(msgs)}
@@ -243,7 +240,7 @@ class _Store:
 
         history = [{"role": m["role"], "content": m["content"]}
                    for i, m in enumerate(msgs) if i != at and _before(i, m)]
-        return msgs[at]["content"], history
+        return msgs[at]["content"], history, mid in self.forwarded
 
     def inbound_rows(self) -> list[dict[str, Any]]:
         return [r for r in self.rows.values() if r["direction"] == "in"]
@@ -329,7 +326,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(bot_run, "_refuse", st.refuse)
     monkeypatch.setattr(bot_run, "_end", st.end)
     monkeypatch.setattr(bot_run, "_thread_turns", st.thread_turns)
-    monkeypatch.setattr(bot_run, "_turn_forwarded", st.turn_forwarded)
     monkeypatch.setattr(bot_run, "_executor", lambda: w.agent)
     monkeypatch.setattr(bot_run, "_RUNS", set())
     monkeypatch.setattr(bot_run, "_LIVE_ROWS", set())

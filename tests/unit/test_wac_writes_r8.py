@@ -55,6 +55,7 @@ from tests.unit.test_wac_bot_run_r8 import (  # noqa: F401
     _admin_rows,
     _change,
     _email,
+    _in_scope,
     _phone,
     _seed_link,
     _seed_member,
@@ -527,6 +528,66 @@ async def test_a_forwarded_confirm_voids_the_row_and_no_later_one_writes(writes_
     assert [tuple(r) for r in rows] == [("void", "forwarded")]
     assert not [c for c in w.gateway if c["method"] == "POST" and c["path"] == "/projects/tasks"]
     assert w.agent.calls == 4, "each later message is a normal one"
+
+
+async def test_a_fault_of_the_mark_read_keeps_the_act_and_a_retry_settles_it(
+    writes_bot, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 4715: a database fault in the read of the forward mark is no
+    forward. The try fails, the act stays, and the next try settles it."""
+    from contextlib import asynccontextmanager
+
+    from gateway.routes.whatsapp_channel import bot_run
+
+    w = writes_bot
+    p = w.bot.p
+    email, phone = _email(), _phone()
+    _seed_member(p.admin_engine, org=p.org_a, email=email)
+    _seed_link(p.admin_engine, org=p.org_a, email=email, phone=phone)
+    w.agent.script = [True]
+    await _webhook(w.bot, (_change(phone, "Add a task"),))
+
+    faults, real = [1], bot_run.tenant_session
+
+    class _Db:
+        def __init__(self, db: Any) -> None:
+            self._db = db
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._db, name)
+
+        async def execute(self, stmt: Any, *args: Any, **kw: Any) -> Any:
+            # The mark of this turn, and not of the history (which has a LIMIT).
+            if faults and '"forwarded"' in str(stmt) and "LIMIT" not in str(stmt):
+                faults.clear()
+                raise RuntimeError("the database went away")
+            return await self._db.execute(stmt, *args, **kw)
+
+    @asynccontextmanager
+    async def faulty(*args: Any, **kw: Any):
+        async with real(*args, **kw) as db:
+            yield _Db(db)
+
+    def _states() -> list[str]:
+        return [r[0] for r in _admin_rows(
+            w.bot, f"SELECT state FROM {_TABLE} WHERE wa_id = :w", w=phone)]
+
+    def _creates() -> list[dict]:
+        return [c for c in w.gateway if c["method"] == "POST" and c["path"] == "/projects/tasks"]
+
+    sent = len(w.sent)
+    monkeypatch.setattr(bot_run, "tenant_session", faulty)
+    await _webhook(w.bot, (_tap(phone, "Confirm", w.buttons[-1]),))
+    assert faults == [], "non-vacuity: the fault was raised"
+    assert _states() == ["pending"], "a fault closed the member's real Confirm"
+    assert _creates() == [] and len(w.sent) == sent, "the member heard something untrue"
+
+    (row,) = _admin_rows(
+        w.bot, "SELECT id::text, wamid, chat_session_id FROM whatsapp_bot_messages "
+        "WHERE wa_id = :w AND direction = 'in' AND state = 'received'", w=phone)
+    retry = bot_run.RunRequest(row[0], p.org_a, email, phone, row[1], row[2])
+    await _in_scope(w.bot, lambda: bot_run.run_message(retry))
+    assert _states() == ["done"] and len(_creates()) == 1
 
 
 # ── WS-47 WAC-P4: an egress act on the real table ───────────────────────────

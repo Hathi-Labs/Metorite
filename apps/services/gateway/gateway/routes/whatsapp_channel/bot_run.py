@@ -103,13 +103,12 @@ across processes.
 
 **A forward is not an order (WS-WB WB-45).** With
 ``WHATSAPP_FORWARD_GUARD_ORGS`` naming the link's org
-(``flags.forward_guard_on``), a turn that Meta marked forwarded settles no
-act and no CRM ask and opens no quick view. Its run holds no write, binds
-``no_egress`` and reads the forward as one ``FORWARDED MESSAGE`` block of an
-``UntrustedFrame``. A past forward in the history is a block of the same
-frame. With the flag off, a forward is still no answer to anything (task
-4715). It voids the act that waits, or drops the CRM ask that waits, and then
-runs as a normal message.
+(``flags.forward_guard_on``), a turn that Meta marked forwarded opens no
+quick view. Its run holds no write, binds ``no_egress`` and reads the forward
+as one ``FORWARDED MESSAGE`` block of an ``UntrustedFrame``. A past forward
+in the history is a block of the same frame. With the flag on or off, a
+forward is no answer to anything (task 4715). It voids the act that waits, or
+drops the CRM ask that waits, and then it runs.
 
 Fences: ``tests/unit/test_wac_bot_run.py`` (database-free) and
 ``tests/unit/test_wac_bot_run_r8.py`` (R8, FORCE RLS as a non-privileged role).
@@ -575,22 +574,21 @@ SELECT id::text AS id, organization_id::text AS organization_id,
 """
 
 #: The member's own turn. A shared room gives no row: no run reads a room.
+#: ``forwarded`` is the mark of :data:`FORWARDED_EVENT` (WS-63 PZ-6a fix round
+#: 2, WB-45). It is in this read, so a fault of it fails the try, and the try
+#: runs again. A read of its own had to guess on a fault, and "forwarded" then
+#: closed the member's real Confirm (task 4715).
 _TURN_SQL = f"""
-SELECT content, timestamp_ms FROM chat_message
+SELECT content, timestamp_ms,
+       COALESCE(custom_events, CAST('[]' AS jsonb))
+       @> CAST('[{{"name": "forwarded"}}]' AS jsonb) AS forwarded
+  FROM chat_message
  WHERE session_id = :sid AND id = :mid AND role = 'user'
    AND NOT EXISTS (SELECT 1 FROM chat_session s WHERE s.id = :sid AND {_ROOM_SQL})
 """
 
-#: Whether the member's turn is marked forwarded (WS-63 PZ-6a fix round 2).
-_FORWARDED_SQL = """
-SELECT COALESCE(custom_events, CAST('[]' AS jsonb))
-       @> CAST('[{"name": "forwarded"}]' AS jsonb)
-  FROM chat_message
- WHERE session_id = :sid AND id = :mid AND role = 'user'
-"""
-
 #: WB-45: True when a thread holds a member turn that Meta marked forwarded.
-#: The containment test of :data:`_FORWARDED_SQL`, over the whole thread.
+#: The containment test of :data:`_TURN_SQL`, over the whole thread.
 _THREAD_FORWARD_SQL = """
 SELECT EXISTS (
   SELECT 1 FROM chat_message
@@ -612,7 +610,7 @@ SELECT content FROM chat_message
 #: 200, so the reply to an older text is LATER than this turn and still
 #: belongs here, and the reply to a NEWER text does not (a retry).
 #: WB-45: the history read takes the forward mark of each member turn, with
-#: the containment test of :data:`_FORWARDED_SQL`. A reply never carries it.
+#: the containment test of :data:`_TURN_SQL`. A reply never carries it.
 _HISTORY_SQL = f"""
 SELECT role, content,
        (m.role = 'user'
@@ -1000,20 +998,6 @@ async def _waiting(session_id: str) -> list[RunRequest]:
     return [_request(r) for r in rows]
 
 
-async def _turn_forwarded(session_id: str, message_id: str) -> bool:
-    """True when the member's turn carries :data:`FORWARDED_EVENT`. A fault
-    reads as forwarded, so it fails closed: the turn grounds nothing."""
-    try:
-        async with tenant_session() as db:
-            return bool((await db.execute(
-                text(_FORWARDED_SQL), {"sid": session_id, "mid": message_id},
-            )).scalar())
-    except Exception as exc:  # the record names the class only
-        _log.warning("whatsapp_channel.run.forwarded_unread",
-                     error_type=type(exc).__name__)
-        return True
-
-
 async def thread_holds_forward(organization_id: str, session_id: str) -> bool:
     """True when the thread holds a forwarded member turn (WB-45).
 
@@ -1059,14 +1043,15 @@ async def forward_blocks_memory(organization_id: str | None, thread_id: str | No
 
 async def _thread_turns(
     session_id: str, message_id: str,
-) -> tuple[str | None, list[dict[str, str]]]:
-    """The member's turn, and the prior turns of the thread in order."""
+) -> tuple[str | None, list[dict[str, str]], bool]:
+    """The member's turn, the prior turns of the thread in order, and True
+    when the member's turn carries :data:`FORWARDED_EVENT`."""
     async with tenant_session() as db:
         turn = (await db.execute(
             text(_TURN_SQL), {"sid": session_id, "mid": message_id},
         )).mappings().first()
         if turn is None:
-            return None, []
+            return None, [], False
         rows = (await db.execute(text(_HISTORY_SQL), {
             "sid": session_id, "mid": message_id,
             "ts": int(turn["timestamp_ms"]), "n": HISTORY_TURNS,
@@ -1074,7 +1059,7 @@ async def _thread_turns(
     history = [{"role": str(r["role"]), "content": str(r["content"] or ""),
                 **({HISTORY_FORWARDED: True} if r.get("forwarded") is True else {})}
                for r in reversed(rows)]
-    return str(turn["content"] or ""), history
+    return str(turn["content"] or ""), history, bool(turn["forwarded"])
 
 
 # ── Before the 200 ──────────────────────────────────────────────────────────
@@ -1794,7 +1779,8 @@ async def _memory_preread(req: RunRequest, message: str, *, shared: bool) -> str
 
 async def _answer(req: RunRequest, attempt: _Attempt) -> None:
     """The claimed run: read the turn, run the assistant, write, send."""
-    message, history = await _thread_turns(req.chat_session_id, turn_id(req.wamid))
+    message, history, forwarded = await _thread_turns(
+        req.chat_session_id, turn_id(req.wamid))
     if not message:
         if await _end(req.message_id, "failed", "no_turn"):
             await _send(req, [REPLY_FAILED], kind="failed", attempt=attempt)
@@ -1813,18 +1799,15 @@ async def _answer(req: RunRequest, attempt: _Attempt) -> None:
         from acb_skills.whatsapp_ui import VIEW_MARK, thread_record
         from gateway.routes.whatsapp_channel import acts
 
-        # WB-45, task 4715: the forward mark is read FIRST, and once, with the
-        # guard on or off. Another person wrote a forward, so it is never the
-        # member's Confirm, Cancel, YES, NO or pick. With the guard on, a
-        # forward settles no act and no CRM ask, opens no quick view and runs
-        # with writes off. With the guard off, it USES UP the act or the ask
-        # that waits. A plain skip would leave it live, and a later typed
-        # word would then answer that stale one.
+        # WB-45, task 4715: another person wrote a forward, so it is never
+        # the member's Confirm, Cancel, YES, NO or pick. With the guard on or
+        # off, it USES UP the act or the CRM ask that waits. A plain skip
+        # would leave it live, and a later typed word would then answer that
+        # stale one. So the settle below reads `writes` as the org has it.
+        # With the guard on, the forward's own run holds no write, and it
+        # opens no quick view.
         guard = flags.forward_guard_on(req.organization_id)
-        forwarded = await _turn_forwarded(req.chat_session_id, turn_id(req.wamid))
         guarded = guard and forwarded
-        if guarded:
-            writes = False
 
         # WAC-4: a pending act is settled BEFORE any run. "Confirm" runs the
         # stored call with no model, "Cancel" closes it, and any other
@@ -1847,7 +1830,7 @@ async def _answer(req: RunRequest, attempt: _Attempt) -> None:
         # ("2", a label, or YES to save a rule), matched by code and never by
         # the model. A reply that matches nothing runs as a normal message.
         # Task 4715: a forward drops the question in place of an answer to it.
-        if outcome is None and not shared and not act_pending and not guarded:
+        if outcome is None and not shared and not act_pending:
             if forwarded:
                 await _drop_crm_ask(req)
             else:
@@ -1864,7 +1847,8 @@ async def _answer(req: RunRequest, attempt: _Attempt) -> None:
             reply, ui = view.text, list(view.ui)
         else:
             answered = await _model_answer(req, message, history, attempt, run_id,
-                                           native=native, writes=writes,
+                                           native=native,
+                                           writes=writes and not guarded,
                                            approved=approved, shared=shared,
                                            forwarded=forwarded,
                                            **({"guard": True} if guard else {}))
