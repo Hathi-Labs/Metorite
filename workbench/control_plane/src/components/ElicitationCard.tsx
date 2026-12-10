@@ -99,6 +99,8 @@ export const DECLINED_ICON = "CircleMinus";
 /** The line beside Submit. ASK-2 (task 5888): the chat draws none, because
  *  the message box already says "Answering: …". A host may pass its own. */
 export const SUBMIT_HINT = "";
+/** One option row: dense with a mouse, and the tap height of a Button on a phone. */
+const OPTION_ROW = "-mx-1.5 gap-2 px-1.5 py-1 text-left text-xs glass:pointer-coarse:min-h-10 glass:pointer-coarse:py-2.5";
 /** ASK-2: the last option of a card with options. It opens one text line. */
 export const SOMETHING_ELSE = "Something else…";
 
@@ -244,9 +246,21 @@ export default function ElicitationCard({
   };
   const openOther = (header: string, multi: boolean) => {
     if (locked) return;
-    setOtherOpen((prev) => ({ ...prev, [header]: !prev[header] }));
+    const closes = !!otherOpen[header];
+    setOtherOpen((prev) => ({ ...prev, [header]: !closes }));
+    // Closed, the line answers nothing: words that the member cannot see never go.
+    if (closes) setFreeformTexts((prev) => ({ ...prev, [header]: "" }));
     // One choice: the text replaces a pick, so the answer says one thing.
-    if (!multi) setAnswers((prev) => ({ ...prev, [header]: { ...prev[header], selected: [] } }));
+    else if (!multi) setAnswers((prev) => ({ ...prev, [header]: { ...prev[header], selected: [] } }));
+  };
+  // Enter in a text line sends the card. While another question still needs an
+  // answer, Enter goes to that question, so the keyboard never gets stuck.
+  const sectionRef = useRef<HTMLElement>(null);
+  const enterInLine = () => {
+    if (canSubmit) return handleSubmit();
+    sectionRef.current
+      ?.querySelector<HTMLElement>("[data-elicitation-unanswered] :is(button, input, textarea)")
+      ?.focus();
   };
   useEffect(() => {
     if (!pickRef) return;
@@ -308,6 +322,7 @@ export default function ElicitationCard({
       summary={declined ? declinedNote : (answered || undefined)}
     >
       <section
+        ref={sectionRef}
         aria-label={title}
         data-elicitation-card={declined ? "declined" : isAnswered ? "answered" : "open"}
         className={`${CARD_FRAME_CLASS} ${glassFrame}`}
@@ -390,7 +405,7 @@ export default function ElicitationCard({
                           }}
                           disabled={locked}
                           data-elicitation-option=""
-                          className="-mx-1.5 gap-2 px-1.5 py-1 text-left text-xs"
+                          className={OPTION_ROW}
                         >
                           <Icon name={mark} size={14} className="mt-px shrink-0" />
                           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -423,10 +438,10 @@ export default function ElicitationCard({
                       onClick={() => openOther(q.header, multi)}
                       disabled={locked}
                       data-elicitation-other=""
-                      className="-mx-1.5 gap-2 px-1.5 py-1 text-left text-xs"
+                      className={OPTION_ROW}
                     >
                       <Icon name="PencilLine" size={14} className="mt-px shrink-0" />
-                      <span className="min-w-0 flex-1 text-foreground">{SOMETHING_ELSE}</span>
+                      <span className={`min-w-0 flex-1 ${otherOpen[q.header] ? "" : "text-foreground"}`}>{SOMETHING_ELSE}</span>
                     </Button>
                     {otherOpen[q.header] && (
                       <Input
@@ -436,13 +451,15 @@ export default function ElicitationCard({
                         onKeyDown={(e) => {
                           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                             e.preventDefault();
-                            handleSubmit();
+                            enterInLine();
                           }
                         }}
                         disabled={locked}
                         aria-label="Your own answer"
                         placeholder="Type your answer"
                         inputSize="sm"
+                        // A phone: 16 px, or iOS zooms the page on the tap.
+                        className="glass:pointer-coarse:text-[16px]!"
                       />
                     )}
                   </div>

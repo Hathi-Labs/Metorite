@@ -107,7 +107,9 @@ export const NEXT_STEPS: Step[] = [
   { wait: "never" },
 ];
 
-export async function install(page: Page, initial: Partial<Srv> & { steps: Step[] }, opts: { build?: boolean } = {}) {
+/** `build`: true makes `/chat` draw this chat as a build thread. `dock` is the
+ *  Studio IDE itself, whose dock opens the build thread of its own app. */
+export async function install(page: Page, initial: Partial<Srv> & { steps: Step[] }, opts: { build?: boolean | "dock" } = {}) {
   await page.addInitScript(({ initial, build }) => {
     const KEY = "__e2e_srv";
     const raw = Storage.prototype.getItem;
@@ -124,7 +126,8 @@ export async function install(page: Page, initial: Partial<Srv> & { steps: Step[
     w.__srv = { read, write };
     const respond: unknown[] = [];
     w.__respond = respond;
-    if (build) {
+    if (build === "dock") localStorage.setItem("cc-shell-nav", "1");
+    if (build === true) {
       // The shell read carries the code-first fact, and the map names this chat as a build thread.
       localStorage.setItem("cc-shell-nav", "1");
       Storage.prototype.getItem = function (key: string) {
@@ -214,7 +217,7 @@ export async function install(page: Page, initial: Partial<Srv> & { steps: Step[
       }
       return orig(input, init);
     };
-  }, { initial, build: opts.build !== false });
+  }, { initial, build: opts.build ?? true });
   await page.route("**/api/agent/list", (r) => r.fulfill({ json: [] }));
   await page.route("**/api/models/all", (r) => r.fulfill({ json: { models: [], source: "mock" } }));
   await page.route(/.*\/api\/integrations\/status.*/, (r) => r.fulfill({ json: [] }));
