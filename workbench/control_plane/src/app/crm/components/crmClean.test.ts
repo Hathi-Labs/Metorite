@@ -1,0 +1,260 @@
+// The imported CRM reads clean, and colour follows the kind of a stage
+// (`project-docs/specs/crm_complete.md` slices 1c and 3b). One block for each
+// rule. The runner has no DOM, so a component draws to a string.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import type { FieldLayout } from "../lib/fieldLayout";
+import {
+  defaultColumns,
+  isImportedSystemField,
+  layoutGroups,
+  ownerName,
+  type FieldDef,
+} from "../lib/fields";
+import { nameFromEmail } from "../lib/format";
+import { nextActivityChip } from "../lib/nextActivity";
+import { laneChoices, shownChoice } from "../lib/phoneLane";
+import { createGroups } from "../lib/recordForm";
+import { barClass, ownerLabel } from "../lib/reports";
+import { ACTIONS, CONNECT_FROM_NATIVE, hubActions, removesRecords } from "../lib/setup";
+import { stageAccent } from "../lib/board";
+import { overviewEntries } from "./FieldsPanel";
+import { SetupHubView } from "./SetupHub";
+
+const CRM = fileURLToPath(new URL("..", import.meta.url));
+const source = (path: string) => readFileSync(join(CRM, path), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+
+const def = (key: string, over: Partial<FieldDef> = {}): FieldDef => ({
+  key,
+  label: key,
+  type: "text",
+  options: null,
+  position: 0,
+  visible: true,
+  source: "zoho",
+  api_name: key,
+  fill: 1,
+  ...over,
+});
+
+/** What an import brings: the stamps of Zoho, and two fields a person fills. */
+const FIELDS: FieldDef[] = [
+  def("Created_By", { label: "Created By", type: "lookup", lookup_target: null }),
+  def("Created_Time", { label: "Created Time", type: "datetime" }),
+  def("Last_Activity_Time", { label: "Last Activity Time", type: "datetime" }),
+  def("Full_Name", { label: "Full Name" }),
+  def("Locked__s", { label: "Locked", type: "boolean" }),
+  def("Visitor_Score", { label: "Visitor Score", type: "number" }),
+  def("Industry_Segment", { label: "Industry Segment" }),
+];
+const STAMPS = ["Created_By", "Created_Time", "Last_Activity_Time", "Full_Name", "Locked__s"];
+const layout = (fields: FieldDef[]): FieldLayout => ({
+  entity: "leads",
+  sections: [],
+  fields,
+  studio: true,
+  studio_admin: true,
+  empty_columns: null,
+});
+
+describe("1c · a field that an import brought and no person types", () => {
+  it("is found by the rule, for each stamp of the import", () => {
+    expect(FIELDS.filter((d) => isImportedSystemField(d)).map((d) => d.key)).toEqual(STAMPS);
+  });
+
+  it("reads the Zoho name, never the label", () => {
+    // A renamed label still hides, and a label that sounds like a stamp does not.
+    expect(isImportedSystemField(def("Created_Time", { label: "Made on" }))).toBe(true);
+    expect(isImportedSystemField(def("made_by", { label: "Created By" }))).toBe(false);
+  });
+
+  it("reads the Zoho name, whatever the case or the separator", () => {
+    expect(isImportedSystemField(def("created time", { api_name: null }))).toBe(true);
+    expect(isImportedSystemField(def("Record_Status__s"))).toBe(true);
+  });
+
+  it("does not read `source`, which the switch to Native turns to metorite", () => {
+    expect(isImportedSystemField(def("Created_By", { source: "native" }))).toBe(true);
+  });
+
+  it("hides a lookup with no target, and keeps one that has a target", () => {
+    expect(isImportedSystemField(def("Referrer", { type: "lookup", lookup_target: null }))).toBe(true);
+    expect(isImportedSystemField(def("Referrer", { type: "lookup", lookup_target: "contacts" }))).toBe(false);
+  });
+
+  it("never hides a system column, a required field or a plain field", () => {
+    expect(isImportedSystemField(def("Created_By", { is_system: true }))).toBe(false);
+    expect(isImportedSystemField(def("Full_Name", { required: true }))).toBe(false);
+    expect(isImportedSystemField(def("Visitor_Score", { type: "number" }))).toBe(false);
+    expect(isImportedSystemField(undefined)).toBe(false);
+  });
+
+  it("keeps the stamps out of the create form and keeps the rest", () => {
+    const keys = createGroups(layout(FIELDS)).flatMap((g) => g.fields.map((d) => d.key));
+    expect(keys).toEqual(["Visitor_Score", "Industry_Segment"]);
+  });
+
+  it("keeps every field on the Fields tab, which is the full list", () => {
+    const keys = layoutGroups(layout(FIELDS)).flatMap((g) => g.fields.map((d) => d.key));
+    expect(keys).toEqual(FIELDS.map((d) => d.key));
+  });
+
+  it("keeps the stamps out of Overview, and out of the default list columns", () => {
+    const record = {
+      id: "1",
+      custom: Object.fromEntries(FIELDS.map((d) => [d.key, "x"])),
+    };
+    const shown = overviewEntries("leads", record, layout(FIELDS))
+      .filter((e) => e.kind === "custom")
+      .map((e) => (e.kind === "custom" ? e.row.key : ""));
+    expect(shown).toEqual(["Visitor_Score", "Industry_Segment"]);
+    expect(defaultColumns(FIELDS)).toEqual(["Visitor_Score", "Industry_Segment"]);
+  });
+
+  it("draws the stamps read only on the Fields tab, never as an input", () => {
+    const panel = source("components/FieldsPanel.tsx");
+    expect(panel).toContain("locked={locked || isImportedSystemField(def)}");
+  });
+});
+
+describe("1c · one person has one name", () => {
+  it("makes a name from an address", () => {
+    expect(nameFromEmail("sneha.rao@fracktal.in")).toBe("Sneha Rao");
+    expect(nameFromEmail("Sneha.Rao@fracktal.in")).toBe("Sneha Rao");
+    expect(nameFromEmail("vj@x.in")).toBe("Vj");
+    expect(nameFromEmail(null)).toBe("—");
+  });
+
+  it("gives the same text for the list, the board, the record and the report", () => {
+    const row = { owner_email: "sneha.rao@fracktal.in" };
+    expect(ownerName(row)).toBe("Sneha Rao");
+    expect(ownerLabel(row.owner_email)).toBe(ownerName(row));
+    expect(ownerLabel(null)).toBe("Unassigned");
+  });
+
+  it("names an owner who is not a member, with the note, on every surface", () => {
+    expect(ownerName({ owner_email: null, custom: { _owner_name: "Ravi Kumar" } })).toBe(
+      "Ravi Kumar (Zoho only)",
+    );
+  });
+
+  it("is the one function that the four surfaces call", () => {
+    expect(source("components/KanbanBoard.tsx")).toContain("ownerName(");
+    expect(source("components/RecordList.tsx")).toContain("ownerName(r)");
+    expect(source("components/FieldsPanel.tsx")).toContain("ownerName(row)");
+    expect(source("lib/reports.ts")).toContain("nameFromEmail(email)");
+    for (const file of ["components/KanbanBoard.tsx", "components/RecordList.tsx"]) {
+      expect(source(file)).not.toContain("shortEmail");
+    }
+  });
+});
+
+describe("1c · red means late and nothing else", () => {
+  it("draws No next step muted", () => {
+    expect(nextActivityChip(null, "open")?.tone).toBe("muted");
+  });
+
+  it("draws an overdue task red and nothing else red", () => {
+    const now = new Date("2026-12-10T10:00:00Z");
+    const late = nextActivityChip({ type: "task", at: "2026-12-01T00:00:00Z", subject: "x", all_day: true }, "open", now);
+    expect(late?.tone).toBe("danger");
+    const soon = nextActivityChip({ type: "task", at: "2026-12-20T00:00:00Z", subject: "x", all_day: true }, "open", now);
+    expect(soon?.tone).not.toBe("danger");
+  });
+});
+
+describe("1c · the buttons that empty the CRM look dangerous", () => {
+  it("marks each action with a dialog", () => {
+    expect(removesRecords(ACTIONS["start-over"])).toBe(true);
+    expect(removesRecords(CONNECT_FROM_NATIVE)).toBe(true);
+    expect(removesRecords(ACTIONS["switch-to-metorite"])).toBe(true);
+    expect(removesRecords(ACTIONS["sync-now"])).toBe(false);
+    // Connect Zoho on an empty CRM has no dialog and removes nothing.
+    expect(removesRecords(ACTIONS["connect-zoho"])).toBe(false);
+  });
+
+  it("draws Connect Zoho and Start over in the danger style, in Native mode", () => {
+    const html = renderToStaticMarkup(
+      createElement(SetupHubView, {
+        state: "native",
+        mode: "native",
+        connection: { status: "disconnected" } as never,
+        sync: null,
+        counts: null,
+        busy: { syncing: false, connecting: false },
+        onAction: () => undefined,
+      }),
+    );
+    for (const label of ["Connect Zoho", "Start over"]) {
+      const button = html.match(new RegExp(`<button[^>]*>(?:(?!</button>).)*${label}`))?.[0] ?? "";
+      expect(button, label).toContain("text-destructive");
+    }
+    expect(hubActions("native", true).other.map((a) => a.id)).toEqual(["connect-zoho", "start-over"]);
+  });
+});
+
+describe("1c · the Ask bar never covers a page end", () => {
+  it("gives the room to the scroller of Reports", () => {
+    expect(source("components/Reports.tsx")).toMatch(/className="pb-askbar [^"]*overflow-y-auto/);
+  });
+
+  it("gives the room to the foot of the form editor, where Discard sits", () => {
+    expect(source("components/forms/FormEditor.tsx")).toMatch(/<footer className="pb-askbar /);
+  });
+});
+
+describe("1c · the phone opens on the first open stage", () => {
+  const lane = (id: string, type: "open" | "lost" | "won" | "ongoing", count = 1) => ({
+    count,
+    status: { id, name: id, type },
+  });
+  it("skips a lost stage that comes first", () => {
+    const choices = laneChoices(
+      [lane("Re-Evaluate", "lost"), lane("Qualification", "open"), lane("Won", "won")],
+      [],
+      "Won and lost",
+    );
+    expect(shownChoice(null, choices)).toBe("Qualification");
+  });
+
+  it("keeps the pick of the member", () => {
+    const choices = laneChoices([lane("Re-Evaluate", "lost"), lane("Qualification", "open")], [], "x");
+    expect(shownChoice("Re-Evaluate", choices)).toBe("Re-Evaluate");
+  });
+
+  it("falls back to the first lane when none is open", () => {
+    const choices = laneChoices([lane("Lost", "lost")], [], "x");
+    expect(shownChoice(null, choices)).toBe("Lost");
+  });
+});
+
+describe("3b · colour follows the kind of a stage", () => {
+  it("draws Discovery Meeting Done as open, not green", () => {
+    const open = stageAccent({ color: null as never, type: "open", name: "Discovery Meeting Done" }, "native");
+    const won = stageAccent({ color: null as never, type: "won", name: "PO Received" }, "native");
+    expect(open.dot).not.toBe(won.dot);
+    expect(open.dot).toContain("gray");
+  });
+
+  it("draws won green and lost red by the kind, whatever the words", () => {
+    const lost = stageAccent({ color: null as never, type: "lost", name: "Re-Evaluate" }, "native");
+    const won = stageAccent({ color: null as never, type: "won", name: "In progress" }, "native");
+    expect(lost.dot).toContain("red");
+    expect(won.dot).toContain("green");
+  });
+
+  it("draws the bars of a report on a neutral ramp, never the accent", () => {
+    const reports = source("components/Reports.tsx");
+    expect(reports).not.toMatch(/h-full rounded-full bg-primary/);
+    expect(reports.match(/barClass\(index\)/g)?.length).toBe(2);
+    for (let i = 0; i < 6; i++) {
+      expect(barClass(i)).toMatch(/^bg-muted-foreground\/\d+$/);
+    }
+    expect(barClass(0)).not.toBe(barClass(3));
+  });
+});
