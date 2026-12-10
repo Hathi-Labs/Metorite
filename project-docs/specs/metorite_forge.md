@@ -697,6 +697,8 @@ The name of the machine shows in the line only when the person has two or more.
 | FORGE-1 (task 5930) | The Foreman on one PC, for many CLIs. Local only | 1 | STANDARD | AGENT-SAFE | none | none | none |
 | FORGE-2 | The kit teaches a session to lead with the Foreman | 1 | STANDARD | AGENT-SAFE | `FORGE_PLAYBOOK_ORGS` | FORGE-1 | none |
 | FORGE-D1 | Flip `FORGE_PLAYBOOK_ORGS` for HathiLabs, then the demo of rung 1 | 1 | LOW | OWNER-GATE for the flip | `FORGE_PLAYBOOK_ORGS` | FORGE-2 | none |
+| FORGE-W1 (5944) | "Ask an agent" starts in seconds on the home box, and on the machine that the member picked | 2 | STANDARD | AGENT-SAFE to build, OWNER-GATE to install | none | none | none |
+| FORGE-W2 | The same on a PC, for any CLI: `foreman watch`, with the box token of EA-19 | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to install | none | FORGE-1, FORGE-W1 | none |
 | FORGE-3 | The start order: the store, its routes, the person check and the project check | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-0 | none |
 | FORGE-4 | The call of the Foreman: the report up, the orders down | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-5 | The claim with a start order, and one starter for each run | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
@@ -744,9 +746,16 @@ The name of the machine shows in the line only when the person has two or more.
 
 ### 14.2 Rung 2: the Foreman on one PC
 
+**FORGE-W1 and FORGE-W2 · The short way to the demo of rung 2 (audit, 2026-12-10).**
+- **The fact.** The answer watcher (CIV-14f, task 1731, `scripts/home_server/answer_watcher.py`) runs on metorite-home today. It reads the runs of its member with `needs_agent`, and "Ask an agent" makes such a run in the state `queued`. For each one it starts one fresh session. So the first demo needs no new table and no new route. The table of FORGE-3 pays for retries, a lease, a move and a customer.
+- **W1, scope.** A queued run that no agent wrote on starts at the next tick, with no quiet time. The tick comes every 30 seconds. A run whose `box` names another machine is left alone. An answered run keeps its quiet time.
+- **W1, done when.** The task 5944 holds the five checks. Fence: `tests/unit/test_answer_watcher.py`.
+- **W2, scope.** A command of the Foreman, on Windows and Linux. It reads the queued runs of its member that name this machine, with the box token of EA-19, and it starts each one through the Foreman of FORGE-1. It sends ids only, never the text of a run. It is the one module of the Foreman that uses the network. It reads, and it never writes to Metorite: the session that it starts does that.
+- **W2, done when.** With no editor open, a press of "Ask an agent" on the own PC starts an agent there inside 60 seconds. One press starts one session, also with two watchers. A run that names another machine starts nothing. The token never shows in a log, an argument or an environment of a session. Fence: a test of the Foreman for each of the four (new).
+
 **FORGE-3 · The start order.**
 - **Scope.** The migration of `pm_agent_run_starts` (§4.4), and one module, `routes/projects/agent_run_starts.py`. The routes are `POST` and `GET /projects/tasks/{id}/starts`, and `POST /projects/agent-run-starts/{id}/cancel`. A start opens the run in `created`, by the existing path of a member start. One function, `forge_checks`, holds the check of the person and the check of the project.
-- **Done when.** R8: one order for one task, and a second one gets 409. A task that the member cannot open gets 404. A seat of another member gets 403 `not_your_machine`. An order of organization B never shows to A. With the flag off, each route answers 404. An order 24 hours old reads `cancelled`.
+- **Done when.** R8: one order for one task, and a second one gets 409. A task that the member cannot open gets 404. A seat of another member gets 403 `not_your_machine`. An order of organization B never shows to A. With the flag off, each route answers 404. An order 24 hours old reads `cancelled`: a read derives it from the time, and no sweeper writes it. A start with no text gets the standard wish "Work on this task", because the start path refuses an empty one today (`agent_runs.py`). The check of the project is the visibility of the task only, and FORGE-24 adds the machine mode. A start by a session sends no `connection_id`, so it takes the seat by the rules of §4.4.
 - **Verify.** `uv run pytest tests/unit/test_forge_starts_r8.py tests/unit/test_forge_checks_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_tenancy_boundary.py tests/unit/test_projects_chat_coverage.py tests/unit/test_chat_parity.py -q`
 - **Fence.** `test_forge_starts_r8.py` and `test_forge_checks_r8.py` (new). Red first: drop the seat check, and drop FORCE RLS.
 
