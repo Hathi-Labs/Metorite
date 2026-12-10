@@ -11,7 +11,6 @@ import contextlib
 import json
 import logging
 import math
-import mimetypes
 import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Generator
@@ -631,6 +630,17 @@ _DRAWING_TYPES = frozenset({
     "image/tiff", "image/vnd.dwg", "image/vnd.dxf", "image/x-dwg", "image/x-dxf",
 })
 
+#: The type of a part that names none. ``mimetypes`` reads a table of the
+#: system, and the read of an IMAP file must find what the import found.
+_TYPE_OF_SUFFIX = {
+    **dict.fromkeys((".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".heic",
+                     ".ico", ".emf", ".wmf", ".emz", ".wmz"), "image/x-picture"),
+    **dict.fromkeys((".txt", ".htm", ".html"), "text/plain"),
+    ".ics": "text/calendar",
+    ".asc": "application/pgp-signature",
+    ".p7s": "application/pkcs7-signature",
+}
+
 
 def inline_document(filename: str | None, mime_type: str | None) -> bool:
     """True when an inline part is a file that a member wants, and no picture
@@ -644,7 +654,8 @@ def inline_document(filename: str | None, mime_type: str | None) -> bool:
     name = str(filename or "").strip()
     kind = str(mime_type or "").split(";", 1)[0].strip().lower()
     if kind in ("", "application/octet-stream"):
-        kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        kind = _TYPE_OF_SUFFIX.get(
+            "." + name.lower().rpartition(".")[2], "application/octet-stream")
     main = kind.partition("/")[0]
     if not name or kind in _INLINE_NO_FILE_TYPES:
         return False
