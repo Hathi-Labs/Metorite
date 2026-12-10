@@ -360,18 +360,34 @@ async def test_r8_a_read_that_fails_stores_the_answer_and_the_job_makes_the_reco
 
 async def test_r8_a_busy_store_retries_and_leaves_no_half(mods, monkeypatch) -> None:
     """The lock of the org is the one of each Studio write. A wait past its
-    bound makes no minimal record: the job makes the whole one."""
+    bound makes no minimal record: the job makes the whole one. The lock is
+    free right after the first wait, so a minimal record would go in.
+    Mutation: let a busy store fall to the minimal record -> red."""
+    from gateway.routes.crm import own_modules
     from gateway.studio import objects_store
 
     a = mods.org_a
     module = await _module(mods, a)
     form = await _live(mods, a, module)
     monkeypatch.setattr(objects_store, "ORG_LOCK_WAIT_MS", 100)
-    with mods.admin_engine.connect() as c, c.begin() as held:
+    real, waits = own_modules.write_record, []
+    with mods.admin_engine.connect() as c:
+        held = c.begin()
         c.execute(text("SELECT pg_advisory_xact_lock(hashtextextended("
                        "'studio_objects:' || :o, 0))"), {"o": a})
+
+        async def freed(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await real(*args, **kwargs)
+            except objects_store.StoreBusy:
+                waits.append(1)
+                if held.is_active:
+                    held.rollback()
+                raise
+
+        monkeypatch.setattr(own_modules, "write_record", freed)
         res = await _submit(mods, form, ASHA)
-        held.rollback()
+        assert waits == [1] and not held.is_active, "the post waited once"
     assert (res.status_code, res.json()) == (200, THANKS)
     assert _subs(mods, form)[0].outcome == "retrying"
     assert _contacts(mods, a) == [] and _records(mods, a) == []
