@@ -180,6 +180,10 @@ no SQL of its own.
 board lanes, the list builder and the My Day reads, so each number equals the
 page that it links to.
 
+``form_preview.py`` is CRM-FORMS S3 and WF-1a (tasks 4937 and 5891): ``GET
+/crm/forms/{id}/preview`` and ``POST /crm/forms/preview``, the page of a saved
+form and of edits that are not saved. Both only read.
+
 ``form_test.py`` is CRM-M10-UX-4 (task 5014): ``POST /crm/forms/{id}/test``,
 the test submit of a CRM admin. It runs the one write of a post in a
 savepoint, answers what it did, and rolls the savepoint back.
@@ -210,6 +214,7 @@ from gateway.routes.crm import field_rules as _field_rules  # noqa: F401
 from gateway.routes.crm import field_studio as _field_studio  # noqa: F401
 from gateway.routes.crm import fields as _fields  # noqa: F401
 from gateway.routes.crm import form_embed as _form_embed  # noqa: F401
+from gateway.routes.crm import form_preview as _form_preview  # noqa: F401
 from gateway.routes.crm import form_test as _form_test  # noqa: F401
 from gateway.routes.crm import forms as _forms  # noqa: F401
 from gateway.routes.crm import home as _home  # noqa: F401
