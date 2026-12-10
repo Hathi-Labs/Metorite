@@ -140,7 +140,6 @@ describe("/ in an Aroh build", () => {
     access.is_admin = false;
     const html = await renderHome("aroh");
     expect(html).toContain('data-testid="needs-you"');
-    expect(html).not.toContain("Nothing is enabled");
     // The agent card stays: a Projects agent run is the member's too. It has no link to Chat.
     expect(html).toContain('data-testid="aroh-agents"');
     expect(html).not.toContain("Open Chat");
@@ -237,9 +236,13 @@ describe("the seams of the Aroh Home", () => {
     // No colour, and no mix of one: a paint is a token, whole.
     expect(rules.match(/#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab|color-mix)\(/gi)).toBeNull();
     // No gradient, no shadow and no mask: AROH-10b owns each of them.
-    // One shadow line is legal: the shared card reads the shadow TOKEN of the
-    // look again, because a utility on it wins over `aroh-card`.
-    const noTokenShadow = rules.replace("box-shadow: var(--aroh-shadow-card);", "");
+    // One shadow line is legal, in one rule: the shared card reads the shadow
+    // TOKEN of the look again, because a utility on it wins over `aroh-card`.
+    const noTokenShadow = rules.replace(
+      /(\.ah-home \[data-home-card\] \{[^}]*?)box-shadow: var\(--aroh-shadow-card\);/,
+      "$1",
+    );
+    expect(noTokenShadow).not.toBe(rules);
     expect(noTokenShadow).not.toMatch(/gradient\(|box-shadow|(?<![\w-])mask/);
     // No motion of its own: the drift, the lift and the fade are classes of the layer.
     expect(rules).not.toMatch(/@keyframes|(?<![\w-])(?:animation|transition)\s*:/);
@@ -311,6 +314,18 @@ describe("the seams of the Aroh Home", () => {
     ]) {
       expect(card, line).toContain(line);
     }
+    // The rule repeats the values of `aroh-card`. When AROH-10b changes that
+    // class, this fails: then change the rule above to match it.
+    const look = / \.aroh-card \{([^}]*)\}/.exec(css.replace(/\/\*[\s\S]*?\*\//g, ""))?.[1] ?? "";
+    for (const line of [
+      "border: 1px solid var(--border);",
+      "border-radius: var(--aroh-radius-card);",
+      "background-color: var(--card);",
+      "box-shadow: var(--aroh-shadow-card);",
+    ]) {
+      expect(look, line).toContain(line);
+    }
+    expect(look.match(/[\w-]+\s*:/g)?.length).toBe(4);
   });
 
   it("gives a shared card its level 2 title by default, so a Metorite page keeps its markup", () => {

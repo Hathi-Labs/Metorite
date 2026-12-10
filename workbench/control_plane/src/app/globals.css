@@ -4594,9 +4594,11 @@ html[data-refresh] [data-drawer-row="active"] {
    LAYOUT ONLY. The look is the classes of the brand layer above (AROH-10b):
    `aroh-banner`, `aroh-card`, `aroh-card-glow`, `aroh-card-wave`,
    `aroh-icon-tile`, `aroh-lift` and `aroh-page-in`. This section holds no
-   colour, no gradient, no shadow, no keyframe and no transition. It sets the
+   colour of its own, no gradient, no keyframe and no transition. It sets the
    grid, the sizes and the space, so dark and light share every size (the one
    UX decision of the spec) and only the tokens differ.
+   One rule reads paint tokens: `.ah-home [data-home-card]` gives the shared
+   card the values of `aroh-card` again, the shadow token among them.
 
    Space: the 8 px system, with 32 px between sections.
    Layout: a container query on `.ah-home`, so the page follows the width it
