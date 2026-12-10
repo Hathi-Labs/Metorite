@@ -14,6 +14,7 @@ against the code first.
 |---|---|---|---|
 | `2026-11-final-review/` | 2026-11 | The final review of 2026-11-11 before the first swarm: the seams and their duplicates, the spec set, the board and swarm readiness. Its `README.md` lists each file | `specs/building_blocks.md`, D205 |
 | `2026-11-epic-research/` | 2026-11 | The research behind the epics of 2026-11-10: WhatsApp bots, knowledge everywhere, CRM complete and the CRM mirror. Its `README.md` lists each file | the spec slices WB-0, KS-0, CRX-0 and MIR-0 |
+| `crm_full_plan_2026-12/` | 2026-12 | The full CRM plan of 2026-12-09 and 2026-12-10: the evaluation, a live walk on production, the journey-log design, the screen mockups, the ladder and the owner decisions Q1 to Q10. Its `README.md` lists each file | `specs/crm_complete.md` (CRX-0, task 2733) |
 | `2026-11-plan-audit/` | 2026-11 | The plan audit of 2026-11-06: the 30 contradictions, the fork feature matrix, and six plans for the dark fork apps (Meetings, Dashboard, Memories, Agents, the builders, the delivery monitor and clean-up). Its `README.md` lists each file | `work_plan.md` D190 |
 | `multi_agent_topologies_2026-11.md` | 2026-11 | What Anthropic, LangChain, CrewAI, AG2, the OpenAI Agents SDK and Google ADK say about each multi-agent topology, with the links and what is not confirmed | `specs/orchestration_playbook.md` §6e |
 | `company_ontology_2026-12.md` | 2026-12 | How others build and keep a company model: vendors, interview methods, alert UX and change over time | `specs/company_model.md`, D257 |
