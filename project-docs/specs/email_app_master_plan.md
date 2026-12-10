@@ -1,5 +1,9 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-10, a file of an IMAP mailbox reads (task 6029, Rung 0, §10.4.12).** Built on branch `imap-files-6029`, not merged. No flag and no migration. Fence: `tests/unit/test_email_imap_files.py`.
+
+> The IMAP fetch read the stored ordinal of a file as a MIME section. So each IMAP file was wrong, and the text route refused it. The fetch now walks the mail as the import does. It checks the name and the size, and it gives the decoded bytes. A forward of an IMAP file still answers 422.
+
 > **Dated 2026-12-08, the default rules run by default (task 5636, D-EM-75, §12.3.13.7).** Owner 2026-12-08: "Have the default rules run by default." Built on branch `mailrules-5636`, not merged. Dark behind `EMAIL_DEFAULT_RULES_ORGS` (empty). Migration 656 adds `email_accounts.preset_rules_seeded_at`. For a listed org, a mailbox gets the preset rules once after its first sync, and a Gmail mailbox with no settings row reads Auto-run ON. `scripts/seed_default_email_rules.py` seeds the mailboxes with no rules (a dry run by default, `--apply` writes). Fences: `tests/unit/test_email_default_rules.py` and its `_r8` half.
 
 > **Dated 2026-12-08, a Send on a parked email card sends on the first press, once (task 5642, Rung 0, §18.9.2).** Built on branch `r0-5642-card-send-once`, not merged. No migration and no new flag. It acts where `CHAT_DURABLE_ASKS` is on, and a new-mail card also needs `EMAIL_EDIT_CARD_ORGS`. The claim of the card's ask row is one Postgres statement, so two presses send once. The record of a reply card and of a new-mail card now lives as long as its ask row. Fences: `tests/unit/test_late_card_send.py`, `tests/unit/test_late_card_send_r8.py` (R8) and `src/lib/cardSend.test.ts`.
@@ -5100,9 +5104,8 @@ because `read_email` frames nothing (`agents.py` ~:487-509).
 - No `.xlsx` and no HTML (EM-T11b). `openpyxl` is only a dev dependency. It reads the shared
   strings in full, with no cap on the unpacked size. HTML would change `SUPPORTED_SUFFIXES` for
   both callers, and `test_read_attachment.py` (~:264-266) pins `.xlsx` as refused.
-- IMAP. `imap.py` stores an ordinal as `provider_attachment_id` (~:715), and its fetch returns a
-  MIME section that is still encoded (~:518-522). The route answers `unsupported` for an IMAP
-  mailbox.
+- IMAP was a non-goal here. Task 6029 removed that limit on 2026-12-10. See "A file of an IMAP
+  mailbox" at the end of this section.
 - An attached mail (`.eml`) and a link to a cloud file. Outlook gives `b""` for an item or a
   reference attachment (`outlook.py` ~:2217, ~:2328-2337). Gmail lists `message/rfc822` as `.eml`
   (`gmail.py` ~:144-151). The route answers `unsupported` with a reason for empty bytes and for
@@ -5232,7 +5235,7 @@ fence red.
 | X4 | No size check after the fetch | `test_bytes_over_15_mb_are_413_after_the_fetch` |
 | X5 | The parse runs inside a session | `test_the_parse_runs_with_no_session_open` |
 | X6 | The helper writes empty bytes to the cache | `test_empty_provider_bytes_answer_unsupported_and_are_not_cached` |
-| X7 | No IMAP check | `test_an_imap_mailbox_is_unsupported` |
+| X7 | No IMAP check (task 6029 removed the check) | `test_an_imap_mailbox_is_unsupported` |
 | X8 | No check for an attached mail | `test_an_attached_mail_is_unsupported` |
 | X9 | No image check | `test_an_image_gives_no_text` |
 | X10 | No check for a PDF with no text layer | `test_a_pdf_with_no_text_layer_answers_no_text` |
@@ -5334,6 +5337,23 @@ and its limit is 8 s. This diff does not touch the code under that test.
 
 **The live check (🔴 OWNER-GATE).** The owner asks the Email chat, and then the Projects chat, to
 summarise a PDF that came in a mail. Each chat must quote the file.
+
+**A file of an IMAP mailbox (task 6029, 2026-12-10).** The text route and the download route read it as each other file. Before this, no file of an IMAP mailbox could be read, and a download gave the bytes of another part, still in base64.
+
+1. **The id.** The import numbers the files of a mail in `imap._file_parts`: the parts of `walk()` whose Content-Disposition holds "attachment", from 1. The read walks the mail with the same function, so the two never drift.
+2. **The guard.** The part at the ordinal must have the stored name and size. Else the one part that has both is the file. With none or several, the route answers 404 with words. A sender can copy a name and a size, so these two prove no file alone. Points 4 and 5 prove the mail first.
+3. **The size.** The import decodes a mail as UTF-8. So a file with raw 8-bit bytes has a wrong stored size. The read compares in that view, and it gives the bytes of a second parse.
+4. **The mail.** The mail at the UID must have the stored Message-ID. The read compares it in the parse of the import, so each shape of the header agrees. `core._stored_message_id_before_trash` gives the stored value. A row with no stored id has only the guard of point 2.
+5. **A moved mail.** Else the read looks in the other folders, for 15 s at most. The mail must have that Message-ID and the stored arrival date (INTERNALDATE), to the second. A sender can write the id and not the date. The search leaves out Junk, Trash and Drafts, and it refuses two such mails of different sizes. With no such mail it answers 404, "This mail moved or was deleted".
+6. **The cap.** The read asks `RFC822.SIZE` first. A mail over 35 MB (`FILE_MAIL_MAX_BYTES`) answers 413, and is never fetched.
+7. **The cost.** A read fetches a whole mail, and a pane asks for each picture at once. So `transport/imap_files.py` reads a mail once for all its files, and caches each one. No database session is open across the mail server.
+8. **The gate.** Two reads run at once in the process, and one for each member. Another read waits 20 s, and then answers 503. A refusal is kept for 5 minutes. A search that does not finish answers 503, and is not kept.
+9. **The cache.** The bytes have the namespace `email-att-imap`, so the old encoded bytes in `email-att` are never served.
+10. **The log.** `email.imap_file_refused` gives the reason: `moved_uid_gone`, `moved_other_mail`, `several_mails`, `search_failed`, `mismatch`, `ambiguous`, `too_large` or `busy`. It holds no name and no address. `email.imap_files_read` is a read that worked, and `email.imap_file_failed` is a fault of the server.
+
+Known limits: an inline file with a name (`Content-Disposition: inline`) is not imported. An attached mail gives no bytes. A send with a pasted file of an IMAP mailbox holds its database session during the read. Fence: `tests/unit/test_email_imap_files.py` (R8 too).
+
+**A download (task 6029).** It goes out in chunks of 64 KB, because one chunk for each line took 30 s for 26 MB. A file with no bytes, such as an attached mail, answers 422 with words. A fault of the mail server answers 502. The route sends an ASCII `filename` and the real name in `filename*`. Before this, a name outside Latin-1 answered 500, for each provider. Fence: `test_email_attachment_text.py::test_a_file_of_any_name_downloads`.
 
 #### 10.4.13 EM-T11b — the assistant reads an Excel file and an HTML file
 

@@ -71,7 +71,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from acb_common import name_match
 from acb_common.assistant_profile import READ_SQL, stored_profile
-from acb_common.db import current_tenant
+from acb_common.db import TenantUnbound, current_tenant
 from fastapi import Depends, HTTPException, Query
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes.admin.me import me_router
@@ -285,7 +285,8 @@ async def saved_names(user: UserContext, name: str) -> list[dict[str, str]]:
     org = current_tenant()
     wanted = fold(name)
     if not uid or not org:
-        raise HTTPException(status_code=503, detail="unavailable")
+        raise HTTPException(status_code=503, detail="unavailable") from TenantUnbound(
+            "no tenant bound")
     if not wanted:
         return []
     async with _tenant_session() as db:
@@ -351,7 +352,8 @@ async def resolve_person_for_assistant(
     directory = user.has_permission(PEOPLE_FEATURE)
     org = current_tenant()
     if not org:
-        raise HTTPException(status_code=503, detail="unavailable")
+        raise HTTPException(status_code=503, detail="unavailable") from TenantUnbound(
+            "no tenant bound")
     source: str | None = None
     found: list[dict[str, str]] = []
     truncated = False

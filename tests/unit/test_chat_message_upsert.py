@@ -59,6 +59,20 @@ def test_array_columns_are_never_blindly_overwritten(column: str) -> None:
     )
 
 
+def test_the_forward_mark_of_a_member_turn_is_never_taken_off() -> None:
+    """Task 4733 (WB-45). A save that names other events keeps the mark of a
+    WhatsApp forward. ``test_chat_write_under_rls.py`` runs the SQL (R8)."""
+    case = _MESSAGE_UPSERT_SQL[_MESSAGE_UPSERT_SQL.index("custom_events  = CASE"):]
+    case = " ".join(case[:case.index("ELSE chat_message.custom_events END")].split())
+    mark = "CAST('[{\"name\": \"forwarded\"}]' AS jsonb)"
+    assert "chat_message.role = 'user'" in case
+    assert f"chat_message.custom_events @> {mark}" in case
+    assert f"NOT EXCLUDED.custom_events @> {mark}" in case
+    append = "EXCLUDED.custom_events || CAST('[{\"name\": \"forwarded\", \"value\": {}}]' AS jsonb)"
+    # The append comes first. The plain overwrite must not win before it.
+    assert 0 < case.index(append) < case.index("THEN EXCLUDED.custom_events", case.index(append) + 1)
+
+
 @pytest.mark.parametrize("column", ["reasoning", "agent_state"])
 def test_nullable_columns_coalesce_to_stored(column: str) -> None:
     """A NULL from a lean writer must not erase stored reasoning/state."""

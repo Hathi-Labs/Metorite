@@ -212,8 +212,9 @@ _TRANSIENT_NAMES = ("Timeout", "Unavailable", "RefreshError", "Busy", "SignIn",
 _ORG_STATUS = frozenset({401, 402, 403, 429})
 _ORG_NAMES = ("SignIn", "Unavailable", "RefreshError", "Busy")
 
-#: The HTTP statuses that say a file is gone for good.
-_GONE_STATUS = frozenset({404, 410})
+#: The HTTP statuses that say a file is gone for good. 413 is a file or a
+#: mail that is too large to read, and no later batch reads it (task 6029).
+_GONE_STATUS = frozenset({404, 410, 413})
 
 
 def _status_of(exc: BaseException) -> int | None:
@@ -493,11 +494,13 @@ async def _read_file(account_id: str, att: Any) -> tuple[str, str, str, bool] | 
         MAX_TEXT_INPUT_BYTES,
         fetch_attachment_for_account,
     )
+    from gateway.routes.email.transport.imap_files import read_pending
 
     try:
         async with _tenant_session() as db:
             got = await fetch_attachment_for_account(
                 db, str(att.id), account_id, max_bytes=MAX_TEXT_INPUT_BYTES)
+        got = await read_pending(got)
     except Exception as exc:
         # A sign-in that expired, a provider outage or a 429 is no fault of
         # the mail. It waits for a later batch and keeps its tries. Only a
