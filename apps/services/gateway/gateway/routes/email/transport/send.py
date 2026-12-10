@@ -53,8 +53,10 @@ def _mail_server_refused(provider: object) -> Iterator[None]:
     except (OSError, ssl.SSLError, smtplib.SMTPException) as exc:
         if type(provider).__name__ != "IMAPProvider":
             raise
-        said_no = isinstance(
-            exc, (smtplib.SMTPResponseException, smtplib.SMTPRecipientsRefused))
+        # `SMTPNotSupportedError` comes before the mail leaves this machine.
+        said_no = isinstance(exc, (
+            smtplib.SMTPResponseException, smtplib.SMTPRecipientsRefused,
+            smtplib.SMTPNotSupportedError))
         if not said_no and getattr(provider, "mail_started", True) is not False:
             _log.warning("email.send_unconfirmed", error=type(exc).__name__)
             raise HTTPException(status_code=502, detail=SEND_UNCONFIRMED) from None

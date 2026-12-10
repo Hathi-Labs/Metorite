@@ -31,6 +31,7 @@ from acb_common.brand import branded, product_name
 from acb_common.paging import bounds, page_line, paged, prefix_limit, prefix_page
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
+    PROVIDER_DID_NOT_ANSWER,
     GatewayRefusal,
     RefusalVoice,
     refusals_as_text,
@@ -646,19 +647,19 @@ _SEND_UNCONFIRMED = (
 async def _post_mail(path: str, body: dict[str, Any]) -> Any:
     """A POST that sends a mail. It ends in 60 s, and the gateway can still
     send after that. So with no answer, or with a 5xx that says nothing, the
-    words never say that nothing was sent. A member then sends no mail twice."""
+    words never say that nothing was sent, and they never say "try again". A
+    503 with this code is the row of ``refusal_text`` that says so (HRD-20)."""
     try:
         return await _post(path, body)
     except httpx.TransportError as exc:  # a timeout is one
-        raise GatewayError(
-            f"Email POST {path} gave no answer.", 504, detail=_SEND_UNCONFIRMED,
-            route=route_template(path)) from exc
+        cause: Exception = exc
     except GatewayError as exc:
         if exc.status < 500 or exc.detail:
             raise
-        raise GatewayError(
-            str(exc), exc.status, detail=_SEND_UNCONFIRMED, fields=exc.fields,
-            route=exc.route) from exc
+        cause = exc
+    raise GatewayError(
+        f"Email POST {path} gave no clear answer.", 503, detail=_SEND_UNCONFIRMED,
+        route=route_template(path), code=PROVIDER_DID_NOT_ANSWER) from cause
 
 
 async def _patch(path: str, body: dict[str, Any]) -> Any:
@@ -5024,7 +5025,7 @@ async def compose_reply(
     # 2026-11-03: a reply that already left (sent from the Email app, or a
     # reply in the thread after the card) comes back as a fact, not a dict.
     try:
-        res = await _act_or_left(_post("/email/reply-card/act", {
+        res = await _act_or_left(_post_mail("/email/reply-card/act", {
             "message_id": email_id,
             "card_request_id": answer.request_id,
             "card_thread_id": answer.thread_id,
@@ -8794,7 +8795,7 @@ async def send_email(
             return line
         return _not_done(f"The {verb} was not sent.")
     try:
-        res = await _post("/email/send", payload)
+        res = await _post_mail("/email/send", payload)
     except _ThreadChanged as exc:
         # HRD-10d-3: this card saved no draft, so the text says so.
         return _thread_changed_text(subject, exc.newer, in_drafts=False)
@@ -9186,7 +9187,7 @@ async def _new_mail_answered(
     if refusal:
         return refusal.replace("Not sent.", "Nothing was sent or saved.", 1)
     try:
-        res = await _post("/email/new-card/act", {
+        res = await _post_mail("/email/new-card/act", {
             "card_id": answer.request_id, "card_thread_id": answer.thread_id,
             "answer": answer.answer,
         }) or {}
@@ -9733,7 +9734,8 @@ async def forward_email(
     files_note = f" with {len(sent)} attachment(s)" if sent else " with no attachments"
     return (
         f"Forwarded \"{_one_line(res.get('subject') or subject, 120)}\" to "
-        f"{', '.join(to)} from {sender}{files_note} (id={res.get('id', '')})."
+        f"{', '.join(_not_refused(to, res)) or 'nobody in To'} from {sender}{files_note} "
+        f"(id={res.get('id', '')}).{_refused_text(res)}"
     )
 
 
@@ -10049,7 +10051,14 @@ def _held_sent_text(res: dict[str, Any], lead: str) -> str:
     left = int(res.get("left_out") or 0)
     tail = (f" The member left {left} row(s) unticked, and those did not go."
             if left else "")
-    return f"{lead}: {'; '.join(parts)}.{tail}"
+    return f"{lead}: {'; '.join(parts)}.{tail}{_refused_text(res)}"
+
+
+def _refused_text(res: dict[str, Any]) -> str:
+    """The people that the mail server refused, or "". They got nothing."""
+    gone = res.get("refused")
+    return (f" The mail server refused {_addr_text(gone)}, so they got nothing."
+            if gone else "")
 
 
 def _sent_people(res: Any) -> list[str]:

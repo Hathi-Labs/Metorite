@@ -330,6 +330,53 @@ async def test_a_mail_that_is_gone_sends_the_stored_text_or_nothing(
     assert _parts(h.mail()) == []
 
 
+@pytest.mark.parametrize("why", ["old-sent-row", "odd-message-id"])
+async def test_with_no_message_id_no_body_of_the_server_goes_out(monkeypatch, why) -> None:
+    """The UID alone names the mail then. An old Sent or Drafts row holds a
+    bare UID and no Message-ID, and Python cuts the id ``<abc:def@x>`` so that
+    no key is left. Review of PR 4341, P1-1."""
+    a = _mail("A")
+    if why == "odd-message-id":
+        a.replace_header("Message-ID", "<abc:def@x>")
+    h = _Forward(monkeypatch, a, _secret(), text_body="Stored text of A.")
+    await h.store()
+    inbox = h.box.server.boxes["INBOX"]
+    if why == "old-sent-row":
+        h.stored_id, h.row.provider_message_id = None, "2"  # the INBOX UID of B
+    else:
+        h.box.server.rebuild([inbox[2][0], inbox[1][0]])
+    assert imap_mod._message_id_key(h.stored_id) == "", "this id has a key, so it proves nothing"
+    await h.send(include_attachments=False)
+    assert h.box.server.whole_reads() == 1, "the server was not asked"
+    assert "SALARY" not in _words(h.mail()) and "Stored text of A." in _words(h.mail())
+
+
+async def test_a_refused_person_is_in_the_answer(monkeypatch) -> None:
+    """One of three. The chat and its sent record then name the two that got
+    it. Review of PR 4341, P2-3."""
+    h = _Forward(monkeypatch, _nested(), html_body="<p>x</p>")
+    await h.store()
+    people = [TO, "gone@x.test", "c@x.test"]
+    monkeypatch.setattr(_Smtp, "send_message", lambda _s, _msg, to_addrs: {
+        to_addrs[1]: (550, b"no")})
+    out = await h.send(to=people, include_attachments=False)
+    assert out["refused"] == ["gone@x.test"]
+    act = await held_card._act_forward(
+        {"message_id": MAIL, "account_id": BOX}, {"to": people, "cc": [], "bcc": []}, [], _user())
+    assert (act["to"], act["refused"]) == ([TO, "c@x.test"], ["gone@x.test"])
+
+
+@pytest.mark.parametrize("mime", ["application/pdf\r\nX-Evil: 1", "application/p df", "pdf", ""])
+async def test_a_type_of_a_stranger_breaks_no_header(monkeypatch, mime) -> None:
+    h = _Forward(monkeypatch, _nested(), html_body="<p>x</p>")
+    [row] = await h.store()
+    row.mime_type = mime
+    await h.send()
+    [part] = [p for p in _every(h.mail()) if p.get_content_disposition() == "attachment"]
+    assert part.get_payload(decode=True) == PDF and "X-Evil" not in part
+    assert part.get_content_type() == "application/pdf"  # from the name of the file
+
+
 async def test_an_approved_card_whose_mail_moved_sends_the_right_file(monkeypatch) -> None:
     """The member moved the mail between the card and the approve."""
     h = _Forward(monkeypatch, _nested())
@@ -420,6 +467,7 @@ UNSURE = send.SEND_UNCONFIRMED
     ("login", TimeoutError("slow"), NO),
     ("mail", smtplib.SMTPDataError(552, b"too large"), NO),
     ("mail", smtplib.SMTPRecipientsRefused({TO: (550, b"no")}), NO),
+    ("mail", smtplib.SMTPNotSupportedError("SMTPUTF8"), NO),
     ("mail", smtplib.SMTPServerDisconnected("closed"), UNSURE),
     ("mail", TimeoutError("slow"), UNSURE),
     ("mail", ConnectionResetError(), UNSURE),

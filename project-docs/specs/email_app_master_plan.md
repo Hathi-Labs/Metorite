@@ -20454,7 +20454,8 @@ optional note, and `include_attachments` (true by default) or `attachment_ids`.
 9. **An IMAP mailbox** (task 6029). A forward goes to an outside person, and a stored UID can
    name another mail.
    - **The body.** The route reads the body and the files in one read through `imap_files`,
-     which proves the mail (§10.4.12). With no proof, the forward carries the stored text. It
+     which proves the mail by its stored Message-ID (§10.4.12). With no proof, and with no
+     stored Message-ID, the forward carries the stored text. It
      never takes the HTML cache of the pane, or `get_message_body`, because both read by the
      UID alone.
    - **The files.** A file that cannot be read stops the forward, with 422 or 503 and

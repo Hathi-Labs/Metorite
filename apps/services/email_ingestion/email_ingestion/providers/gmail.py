@@ -1046,10 +1046,10 @@ def _attachment_type(att: dict[str, Any]) -> tuple[str, str]:
     name (``mimetypes.guess_type``), else it is ``application/octet-stream``.
     """
     given = str(att.get("mime_type") or "").split(";", 1)[0].strip().lower()
-    if given and given != _OCTET_STREAM:
+    # A sender chose the type of a forwarded file, so it must be a type.
+    if given != _OCTET_STREAM and re.fullmatch(r"[\w.+-]+/[\w.+-]+", given, re.ASCII):
         main, _, sub = given.partition("/")
-        if main and sub:
-            return main, sub
+        return main, sub
     guessed, _ = mimetypes.guess_type(str(att.get("filename") or ""))
     if guessed:
         main, _, sub = guessed.partition("/")

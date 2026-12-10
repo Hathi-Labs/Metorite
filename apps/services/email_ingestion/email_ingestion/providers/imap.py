@@ -294,7 +294,8 @@ def _body_part(body_text: str, body_html: str | None) -> Any:
 
 
 class CheckedMail(NamedTuple):
-    """A mail that the read proved to be the stored one (task 6029)."""
+    """A mail that the read proved to be the stored one (task 6029). With no
+    stored Message-ID there is no proof of its body, so the body is empty."""
 
     files: list[bytes | ProviderFileRefused]
     body_text: str
@@ -1883,7 +1884,10 @@ def _read_files(
         raw, parsed = _mail_of_files(imap, mailbox, uid, wanted_id, arrived)
     finally:
         deadline.cancel()
-    return CheckedMail(_files_of_mail(raw, parsed, wanted), *_bodies(parsed))
+    # 🔴 With no stored Message-ID, only the UID names this mail, and that can be
+    # another one. A file has its name and size too. A body has no such proof.
+    body: tuple[str, str | None] = _bodies(parsed) if wanted_id else ("", None)
+    return CheckedMail(_files_of_mail(raw, parsed, wanted), *body)
 
 
 # -- IMAP message parsing helpers ----------------------------------------------

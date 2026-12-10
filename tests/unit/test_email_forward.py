@@ -591,15 +591,24 @@ class TestTheAnswerOfASend:
         httpx.ReadTimeout("60 s"), httpx.ConnectError("down"),
         agents.GatewayError("Email POST /email/forward failed (502)", 502),
     ], ids=["timeout", "no-gateway", "a-502-with-no-words"])
-    @pytest.mark.parametrize("path", ["/email/forward", "/email/held-card/act"])
-    async def test_no_answer_says_look_in_sent(self, monkeypatch, fault, path) -> None:
+    async def test_no_answer_says_look_in_sent(self, monkeypatch, fault) -> None:
+        """The WHOLE text that the model reads. A status of its own, such as a
+        504, adds "Next: Try again once", and the model then sends again."""
+        from acb_common.tool_refusals import refusals_as_text
+
         async def _post(_path: str, _body: Any) -> Any:
             raise fault
 
+        async def forward_email() -> Any:
+            return await agents._post_mail("/email/forward", {})
+
         monkeypatch.setattr(agents, "_post", _post)
-        with pytest.raises(agents.GatewayError) as exc:
-            await agents._post_mail(path, {})
-        assert "Look in Sent before you send it again" in exc.value.detail
+        out = await refusals_as_text(forward_email, agents.EMAIL_VOICE)()
+        assert "Look in Sent before you send it again" in out
+        assert out.splitlines()[-1] == (
+            "Next: The mail provider did not answer. Tell the member, and check Sent or "
+            "Drafts before you try again.")
+        assert "Try again once" not in out and "/email/forward" not in out
 
     async def test_a_refusal_keeps_its_own_words(self, monkeypatch) -> None:
         async def _post(_path: str, _body: Any) -> Any:
@@ -610,10 +619,18 @@ class TestTheAnswerOfASend:
             await agents._post_mail("/email/forward", {})
         assert (exc.value.status, exc.value.detail) == (422, "Nothing was sent.")
 
-    def test_each_send_of_the_forward_uses_it(self) -> None:
+    @pytest.mark.parametrize("path", [
+        "/email/forward", "/email/send", "/email/held-card/act", "/email/new-card/act",
+        "/email/reply-card/act"])
+    def test_each_send_of_the_chat_uses_it(self, path) -> None:
         src = (_AGENT_DIR / "agents.py").read_text(encoding="utf-8")
-        for path in ("/email/forward", "/email/held-card/act"):
-            assert f'_post("{path}"' not in src, path
+        assert f'_post_mail("{path}"' in src and f'_post("{path}"' not in src
+
+    async def test_a_refused_person_is_not_named_as_sent(self, monkeypatch) -> None:
+        res = {"id": "x", "to": ["a@x.test"], "refused": ["b@x.test"]}
+        assert agents._held_sent_text(res, "Forwarded") == (
+            "Forwarded: To a@x.test. The mail server refused b@x.test, so they got nothing.")
+        assert agents._sent_people(res) == ["a@x.test"]
 
 _ACCOUNTS = [
     {"id": BOX, "email_address": "dana@fracktal.in", "label": "Fracktal"},

@@ -270,7 +270,8 @@ async def forward_email(
 ):
     """Forward one of the caller's own mails, with its original files.
 
-    Answers ``{"id", "ok", "subject", "attachments", "bytes"}``. 404 for a
+    Answers ``{"id", "ok", "subject", "attachments", "bytes"}``, and ``refused``
+    for the people that the mail server refused. 404 for a
     mail or a file that is not the caller's, 413 for a mail that is too large,
     422 for a file the provider gives no bytes for or a subset on Outlook, and
     a reason for each other provider failure (:func:`_provider_refusal`).
@@ -407,9 +408,8 @@ async def _send_forward(
                 thread_id=None,
             )
         # Only this SMTP path can name a refused recipient (§21.15).
-        await _record_forward(
-            db, user, row, req,
-            refused=getattr(sess.provider, "last_refused", None) or ())
+        refused = sorted(getattr(sess.provider, "last_refused", None) or ())
+        await _record_forward(db, user, row, req, refused=refused)
 
     _log.info(
         "email.forwarded", account_id=account_id, message_id=mid,
@@ -421,6 +421,7 @@ async def _send_forward(
         "subject": subject,
         "attachments": [a["filename"] for a in attachments],
         "bytes": total,
+        **({"refused": refused} if refused else {}),
     }
 
 
