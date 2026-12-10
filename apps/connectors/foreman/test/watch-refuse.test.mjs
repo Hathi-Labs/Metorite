@@ -94,20 +94,6 @@ world('only an allowed folder, and only an agent that can sign in as this machin
   assert.equal(asks(f).length, 0);
 });
 
-// ---- An answer ----
-
-world('an answer starts one fresh session, and a second answer starts another', {}, async (f) => {
-  const acts = [{ id: 'q', seq: 1, type: 'elicitation', author: 'agent', for: null }, press({ seq: 2, in_reply_to: 'q' })];
-  const r = f.add(answered(), acts);
-  assert.equal(once(f).json.started.length, 1);
-  await ended(f);
-  assert.equal(once(f).json.started.length, 0);
-  f.set({ runs: [{ ...r, last_activity_at: new Date(Date.now() - 4 * 60000).toISOString() }] });
-  assert.equal(once(f).json.started.length, 1);
-  await ended(f);
-  assert.equal(asks(f).length, 2);
-});
-
 // ---- The switch ----
 
 world('off starts nothing and makes no call, on starts again, and status says it', {}, async (f) => {

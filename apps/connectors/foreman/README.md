@@ -59,12 +59,14 @@ Foreman does not start by itself when you sign in to the computer. That is a lat
 
 The watcher asks Metorite every 20 seconds which runs wait. It starts a job only when all of these are true:
 
-- A person pressed **Ask an agent**, and no agent wrote on the run yet. An answer to a question counts too, after 2 minutes.
+- A person pressed **Ask an agent**, and no agent wrote on the run yet. Or a person answered the question of an agent, 2 minutes ago or more.
 - The run is yours, and you pressed the button.
 - The run names this machine. Metorite gives the name, from the token. A run that names no machine starts nothing.
 - Foreman has room, at least 5000 MB of memory is free (or a quarter of the machine, if that is less), and the folder is allowed.
 
-One press starts one session. One file for each start, in `watch/attempts`, holds that rule over two watchers, a crash and a restart. The watcher only reads Metorite. The agent does the writing.
+A press goes before an answer. A run with a live job on this machine starts no second one.
+
+One press starts one session, and so does one answer. One file for each start, in `watch/attempts`, holds that rule over two watchers, a crash and a restart. The watcher only reads Metorite. The agent does the writing.
 
 When Metorite does not answer, the watcher says so one time and tries again more slowly. `watch/watch.log` holds its lines, with no token and no text of a run.
 

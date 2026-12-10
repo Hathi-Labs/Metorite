@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { until } from './helpers.mjs';
-import { asks, ended, once, run, world } from './forge-helpers.mjs';
+import { answered, asks, ended, once, press, run, world } from './forge-helpers.mjs';
 
 const MARKER = 'ANSWER WATCHER HAND-OFF for run';
 const attempts = (f) => path.join(f.home, 'watch', 'attempts');
@@ -87,30 +87,34 @@ world('a crash in the middle of a start: nothing at once, one session after two 
   assert.deepEqual(asks(f).map((j) => j.task), [r.task_id]);
 });
 
-world('a run with a live session here gets no second one, also when a person writes again', { extraEnv: { FAKE_MODE: 'HANG' } }, async (f) => {
+world('a run with a live session here gets no second one: new words, and an answer, wait for its end', { extraEnv: { FAKE_MODE: 'HANG' } }, async (f) => {
   f.set({ noClaim: true });
   const r = f.add(run());
   once(f);
   await until(() => f.records().length === 1);
-  f.set({ runs: [{ ...r, last_activity_at: new Date(Date.now() + 1000).toISOString() }] }); // a new wake
+  f.set({ runs: [{ ...r, last_activity_at: new Date(Date.now() + 1000).toISOString() }] }); // the person writes again
   once(f);
   assert.equal(asks(f).length, 1);
+  f.set({ runs: [{ ...answered(), id: r.id, task_id: r.task_id }] }); // the session asked, and the person answered
+  once(f);
+  assert.equal(asks(f).length, 1, 'the session lives, so it takes its own answer');
   f.run(['stop', '--all']);
   once(f);
-  assert.equal(asks(f).length, 2, 'the new words start one when the old session ended');
+  assert.equal(asks(f).length, 2, 'it ended, so a fresh one goes on');
   f.run(['stop', '--all']);
 });
 
-world('a job that a person forced to end frees its run for new words', { extraEnv: { FAKE_MODE: 'HANG' } }, async (f) => {
+world('a job that a person forced to end frees its run', { extraEnv: { FAKE_MODE: 'HANG' } }, async (f) => {
   f.set({ noClaim: true });
   const r = f.add(run());
   once(f);
   await until(() => f.records().length === 1);
-  const id = asks(f)[0].id;
-  fs.writeFileSync(path.join(f.home, 'jobs', id, 'gone.1'), ''); // what `foreman stop --force` leaves
-  f.set({ runs: [{ ...r, last_activity_at: new Date(Date.now() + 1000).toISOString() }] });
+  f.set({ runs: [{ ...answered(), id: r.id, task_id: r.task_id }] });
+  assert.equal(once(f).json.started.length, 0);
+  const gone = path.join(f.home, 'jobs', asks(f)[0].id, 'gone.1');
+  fs.writeFileSync(gone, ''); // what `foreman stop --force` leaves
   assert.equal(once(f).json.started.length, 1);
-  fs.unlinkSync(path.join(f.home, 'jobs', id, 'gone.1'));
+  fs.unlinkSync(gone);
   f.run(['stop', '--all']);
 });
 
@@ -132,13 +136,48 @@ world('a lost job blocks its run until the watcher saw it as lost for a time', {
   assert.ok(fs.existsSync(path.join(dir, 'stop.1.req')), 'the lost job stops if it ever wakes');
 });
 
-world('a wake that no session took up is tried again after two hours, and three times at most', {}, async (f) => {
+for (const [kind, make, minutes] of [['a press', run, 11], ['an answer', answered, 121]]) {
+  world(`${kind} that no session took up is tried again after ${minutes - 1} minutes, and three times at most`, {}, async (f) => {
+    f.set({ noClaim: true });
+    f.add(make());
+    const age = (m) => { for (const n of fs.readdirSync(attempts(f))) old(path.join(attempts(f), n), m * 60000); };
+    for (const want of [1, 2, 3, 3]) {
+      once(f); await ended(f);
+      age(minutes - 2); // too soon
+      once(f); await ended(f);
+      assert.equal(asks(f).length, want);
+      age(minutes);
+    }
+  });
+}
+
+// ---- An answer ----
+
+world('an answer starts one session after two minutes of quiet, none before, and a second answer starts one again', {}, async (f) => {
   f.set({ noClaim: true });
-  f.add(run());
-  for (const want of [1, 2, 3, 3]) {
-    once(f); once(f);
-    await ended(f);
-    assert.equal(asks(f).length, want);
-    for (const n of fs.readdirSync(attempts(f))) old(path.join(attempts(f), n), 3 * 3600000);
-  }
+  const acts = [{ id: 'q', seq: 1, type: 'elicitation', author: 'agent', for: null }, press({ seq: 2, in_reply_to: 'q' })];
+  const at = (s) => new Date(Date.now() - s * 1000).toISOString();
+  const r = f.add(answered({ last_activity_at: at(60) }), acts);
+  assert.deepEqual(once(f).json.started, [], 'too soon: a live session takes its own answer first');
+  assert.ok(!f.calls().some((c) => c.tool === 'get_agent_run'), 'and the watcher did not read the answer');
+  const first = { ...r, last_activity_at: at(121) };
+  f.set({ runs: [first] });
+  assert.deepEqual(once(f).json.started.map((x) => x.run), [r.id]);
+  await ended(f);
+  for (let i = 0; i < 2; i++) assert.deepEqual(once(f).json.started, [], 'one answer, one session');
+  f.set({ runs: [{ ...r, state: 'stale', last_activity_at: at(180) }], activities: { [r.id]: [...acts, press({ seq: 3 })] } });
+  assert.deepEqual(once(f).json.started.map((x) => x.run), [r.id], 'a second answer');
+  await ended(f);
+  assert.equal(asks(f).length, 2);
+  const [rec] = f.records();
+  assert.ok(rec.prompt.startsWith(`${MARKER} ${r.id} on task ${r.task_id}.`));
+  assert.match(rec.prompt, /call release_task with that run id, and claim the task again/);
+  assert.equal(rec.status, 200, 'it signed in as this machine');
+});
+
+world('a press goes before an answer when there is one place', { extraEnv: { FAKE_MODE: 'HANG' } }, async (f) => {
+  f.run(['config', 'maxRunning', '1']);
+  f.add(answered()); const r = f.add(run()); f.add(answered());
+  assert.deepEqual(once(f).json.started.map((x) => x.run), [r.id]);
+  f.run(['stop', '--all']);
 });

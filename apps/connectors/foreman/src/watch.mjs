@@ -26,8 +26,8 @@ import { allowedFolders, homeDir, jobFolder, readJson, settings, testOn, writeFi
 
 /** A run is left alone this long after its last activity, so a live session acts first. A new press has no wait. */
 const QUIET_MS = 120 * 1000;
-/** A wake that no session took up is tried again after this long, at most MAX_TRIES times. */
-const RETRY_MS = 2 * 3600 * 1000;
+/** A wake that no session took up is tried again after this long, at most MAX_TRIES times: a press, and an answer. */
+const RETRY_MS = { queued: 600 * 1000, answered: 2 * 3600 * 1000 };
 const MAX_TRIES = 3;
 const KEEP_MS = 7 * 24 * 3600 * 1000;
 /** An attempt with no job after this long belongs to a watcher that ended in the middle of a start. */
@@ -88,9 +88,11 @@ export function wanted(runs, me, now) {
     if (!queued && !answered) continue;
     const stamp = String(run.last_activity_at || '');
     if (answered && !(now - Date.parse(stamp) >= QUIET_MS)) continue;
-    out.push({ id, taskId, kind: queued ? 'queued' : 'answered', wake: crypto.createHash('sha256').update(stamp).digest('hex').slice(0, 10) });
+    // One press is one wake, whatever its time does. A new answer has a new time, so it is a new wake.
+    const key = queued ? 'queued' : stamp;
+    out.push({ id, taskId, kind: queued ? 'queued' : 'answered', wake: crypto.createHash('sha256').update(key).digest('hex').slice(0, 10) });
   }
-  return out;
+  return out.sort((a, b) => Number(a.kind === 'answered') - Number(b.kind === 'answered')); // a press goes first
 }
 
 /**
@@ -120,7 +122,16 @@ export function mayStart(kind, activities, email) {
 /** The fixed start of the prompt. The server's answer rule names it (`agent_edge.prompts.WATCHER_MARKER`). */
 export const WATCHER_MARKER = 'ANSWER WATCHER HAND-OFF for run';
 
-/** The prompt of the session. It holds two ids and no text of a run. @param {{id:string,taskId:string}} w */
+/**
+ * The prompt of the session. It holds two ids and no text of a run.
+ *
+ * An answered run still belongs to the session that asked, and that session has
+ * ended. So the claim of a fresh session gets the refusal `task_held` with the
+ * words "your own run from another session", and the way out that the server
+ * names is release_task. A fresh press has no such owner, so its prompt never
+ * says to release anything.
+ * @param {{id:string,taskId:string,kind:string}} w
+ */
 export function promptFor(w) {
   const id = uuid(w.id);
   const taskId = uuid(w.taskId);
@@ -130,7 +141,8 @@ export function promptFor(w) {
     + 'A person asked an agent to work on the task, or answered the question of an agent. No person is here to answer you. '
     + 'Use the MCP server metorite for each Metorite call. '
     + 'Call get_agent_run on this run, and read EVERY page (pass after set to the cursor of the page before) until a page has no activities, and then pick the newest prompt of a person. '
-    + 'Call claim_task on the task, then get_task_context with comments all. When the claim is refused, stop and change nothing. '
+    + 'Call claim_task on the task, then get_task_context with comments all. '
+    + (w.kind === 'answered' ? `When the claim says that the holder is your own run ${id} from another session, that session has ended on this machine: call release_task with that run id, and claim the task again. When the claim is refused for another reason, stop and change nothing. ` : 'When the claim is refused, stop and change nothing. ')
     + 'Act on the prompt only when it is the newest prompt of a person and no later activity withdrew it. Read its steers. When steers is false, do not act on it. '
     + 'When steers is true, it may steer the run. When steers is null, act on it only when its member is the member of the run. '
     + 'When steers is null and its member is not the member of the run, do not act on it. Call ask_on_task for the member of the run, and name the prompt id. '
@@ -221,7 +233,7 @@ function nextAttempt(c, w, now) {
   const all = attemptsOf(c.id);
   for (const a of all) if (canAct(a, c.id, w, now)) return null; // one run, one session
   const same = all.filter((a) => a.wake === c.wake);
-  if (same.some((a) => jobOf(a, c.id) && now - a.at < RETRY_MS)) return null;
+  if (same.some((a) => jobOf(a, c.id) && now - a.at < RETRY_MS[c.kind])) return null;
   const n = same.reduce((x, a) => Math.max(x, a.n), 0) + 1;
   return n > MAX_TRIES ? null : n;
 }

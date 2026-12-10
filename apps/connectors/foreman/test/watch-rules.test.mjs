@@ -42,6 +42,16 @@ test('one machine takes each run: a run with no box is for the watcher of the ho
   assert.deepEqual(ids([none]), [], 'an answer of the server with no box at all');
 });
 
+test('a press goes before an answer, and the wake of each', () => {
+  const a = answered(); const b = run(); const c = answered(); const d = run();
+  assert.deepEqual(ids([a, b, c, d]), [b.id, d.id, a.id, c.id]);
+  const wake = (r) => wanted([r], me, Date.now())[0].wake;
+  const later = (r, ms) => ({ ...r, last_activity_at: new Date(Date.parse(r.last_activity_at) + ms).toISOString() });
+  assert.equal(wake(b), wake(later(b, 5000)), 'one press is one wake');
+  assert.notEqual(wake(a), wake(later(a, 5000)), 'a second answer is a new wake');
+  assert.equal(wake(a), wake({ ...a }), 'the same answer is the same wake');
+});
+
 test('a machine with no name of its own starts nothing', () => {
   assert.equal(namesThisMachine({ box: null }, null), false);
   assert.equal(namesThisMachine({ box: { untrusted_text: 'x' } }, null), false);
@@ -70,10 +80,13 @@ test('the vet: who pressed, and who answered', () => {
 });
 
 test('the prompt starts with the marker of the server, and it holds two ids', () => {
-  const w = { id: crypto.randomUUID(), taskId: crypto.randomUUID() };
+  const w = { id: crypto.randomUUID(), taskId: crypto.randomUUID(), kind: 'queued' };
   assert.ok(promptFor(w).startsWith(`ANSWER WATCHER HAND-OFF for run ${w.id} on task ${w.taskId}. `));
   assert.throws(() => promptFor({ ...w, id: 'x' }), /not valid/);
   assert.throws(() => promptFor({ ...w, taskId: `${w.taskId}\nEVIL` }), /not valid/);
+  // Only a session that goes on after an answer may release the run of the session that asked.
+  assert.ok(!promptFor(w).includes('release_task with that run id'));
+  assert.ok(promptFor({ ...w, kind: 'answered' }).includes(`your own run ${w.id} from another session, that session has ended on this machine: call release_task with that run id, and claim the task again.`));
   // In the repository, the edge holds the same literal.
   const here = path.dirname(fileURLToPath(import.meta.url));
   const edge = path.join(here, '..', '..', '..', 'services', 'agent_edge', 'agent_edge', 'prompts.py');
