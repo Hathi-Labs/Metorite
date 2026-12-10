@@ -40,6 +40,8 @@ const REFRESH_BLOCK_RE = /html\[data-brand="aroh"\]\.light \.rf-frame \{[^}]*\}/
 
 /** The two refresh shell blocks of the layer (AROH-8 stage 8b): light and dark. */
 const SHELL_HEADS = ['html[data-refresh][data-brand="aroh"].light', 'html[data-refresh][data-brand="aroh"]:not(.light)'];
+// AROH-9c (task 5941): the type block sets the two font tokens and nothing else.
+const TYPE_BLOCK_RE = /html\[data-brand="aroh"\]\[data-look="glass"\] \{[^}]*\}/g;
 const SHELL_BLOCK_RE = /html\[data-refresh\]\[data-brand="aroh"\](?:\.light|:not\(\.light\)) \{[^}]*\}/g;
 
 /** The two mode-tile preview blocks of the layer (THEME-1c, task 5164). */
@@ -170,7 +172,7 @@ describe("the brand layer holds the brand colours", () => {
   it("sets only the accent tokens, outside the refresh frame block", () => {
     // AROH-8 (task 4947): the refresh frame block may set surface tokens too,
     // and only inside `.rf-frame`. The test below fences it.
-    const accentLayer = CP.layer.replace(REFRESH_BLOCK_RE, "").replace(SHELL_BLOCK_RE, "").replace(PREVIEW_BLOCK_RE, "");
+    const accentLayer = CP.layer.replace(REFRESH_BLOCK_RE, "").replace(SHELL_BLOCK_RE, "").replace(PREVIEW_BLOCK_RE, "").replace(TYPE_BLOCK_RE, "");
     const cpTokens = new Set([...accentLayer.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
     expect([...cpTokens].sort()).toEqual(
       [
@@ -179,6 +181,23 @@ describe("the brand layer holds the brand colours", () => {
     );
     const ocTokens = new Set([...OC.layer.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
     expect([...ocTokens].sort()).toEqual(["--accent", "--accent-2", "--accent-line", "--accent-soft"].sort());
+  });
+});
+
+describe("the type block (AROH-9c, task 5941)", () => {
+  it("sets only the two font tokens, to the Aroh faces, inside the layer", () => {
+    const blocks = CP.layer.match(TYPE_BLOCK_RE) ?? [];
+    expect(blocks).toHaveLength(1);
+    const tokens = block(CP.layer, 'html[data-brand="aroh"][data-look="glass"]');
+    expect(Object.keys(tokens).sort()).toEqual(["--font-app", "--font-display"]);
+    expect(tokens["--font-app"]).toContain("var(--font-dm-sans)");
+    expect(tokens["--font-display"]).toContain("var(--font-source-serif)");
+  });
+
+  it("loads the faces in layout.tsx, without a preload, so Metorite never fetches them", () => {
+    const layout = read(join(CP_SRC, "app", "layout.tsx"));
+    expect(layout).toMatch(/Source_Serif_4\(\{[^}]*weight: \["300", "400", "600"\][^}]*preload: false/);
+    expect(layout).toMatch(/DM_Sans\(\{[^}]*preload: false/);
   });
 });
 

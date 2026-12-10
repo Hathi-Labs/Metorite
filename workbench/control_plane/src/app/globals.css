@@ -729,6 +729,15 @@ html[data-refresh][data-brand="aroh"] [data-mode-preview="dark"] {
   --foreground: #e1ded4;
   --muted-foreground: #b7d2af;
 }
+/* AROH-9c (task 5941): the Aroh type. DM Sans for body and controls, Source
+   Serif (300, 400, 600) for the display face, which the heading rule reads through
+   --font-display. The attribute order differs from the accent block on
+   purpose: brandLayer.test.ts finds each block by its exact head. Both come from next/font in layout.tsx. */
+html[data-brand="aroh"][data-look="glass"] {
+  --font-app: var(--font-dm-sans), -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", system-ui, sans-serif;
+  --font-display: var(--font-source-serif), Georgia, "Times New Roman", serif;
+}
+
 /* BRAND-LAYER-END */
 
 /* The variant: `glass:<class>` applies only under the attribute. Under

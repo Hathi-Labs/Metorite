@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono, Inter } from "next/font/google";
+import { DM_Sans, Geist, Geist_Mono, Inter, Source_Serif_4 } from "next/font/google";
 import "./globals.css";
 import { GLASS_LOOK, LOOK_ATTRIBUTE } from "@/lib/theme/look";
 
@@ -23,6 +23,26 @@ const geistMono = Geist_Mono({
 // fetches it. A browser downloads a face only when text uses it.
 const inter = Inter({
   variable: "--font-inter",
+  subsets: ["latin"],
+  preload: false,
+  display: "swap",
+});
+
+// The Aroh brand's type (AROH-9c, task 5941): Source Serif for display and DM
+// Sans for body, from the 2026-12 guide. `preload: false`, so a Metorite page
+// never fetches them. They apply only to an Aroh build, by the data-brand attribute (the
+// brand layer of globals.css), and a browser downloads a face only when text
+// uses it.
+const sourceSerif = Source_Serif_4({
+  variable: "--font-source-serif",
+  subsets: ["latin"],
+  weight: ["300", "400", "600"],
+  preload: false,
+  display: "swap",
+});
+
+const dmSans = DM_Sans({
+  variable: "--font-dm-sans",
   subsets: ["latin"],
   preload: false,
   display: "swap",
@@ -65,7 +85,7 @@ export const viewport: Viewport = {
   viewportFit: "cover",
 };
 
-const fontVariables = [geistSans.variable, geistMono.variable, inter.variable]
+const fontVariables = [geistSans.variable, geistMono.variable, inter.variable, sourceSerif.variable, dmSans.variable]
   .filter(Boolean)
   .join(" ");
 
