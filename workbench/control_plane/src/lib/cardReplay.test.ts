@@ -273,5 +273,6 @@ describe("an approval card that was answered never comes back as waiting (ASK-1b
     expect(body).not.toMatch(/postRespondInput|submitText|answerConfirmation|APPROVE/);
     // A room can show the card of another member, so nothing settles there.
     expect(src).toContain("if (!shownCards || !listKeptRef.current || isRoom) return;");
+    expect(src).toContain('if (name === APPROVAL_MOVED && value && typeof value === "object" && threadId && !isRoom) {');
   });
 });
