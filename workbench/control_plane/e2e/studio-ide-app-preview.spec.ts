@@ -11,6 +11,9 @@ import { stubApi } from "./visual/harness";
  * The middle pane draws the real app frame with the DRAFT manifest on sample rows. The API is stubbed
  * (`e2e/visual/harness.ts`), so no seeded package is needed.
  *
+ * Task 6001 (owner, 2026-12-10): the pane runs on test data. A create, an update and a delete change sample rows in
+ * memory, and "Reset" puts them back. Nothing goes over the network.
+ *
  * The pane is dark behind `NEXT_PUBLIC_STUDIO_IDE_APP`, a build-time flag. The dev server of this run
  * must start with `NEXT_PUBLIC_STUDIO_IDE_APP=1` for the pane specs. Without it, the spec runs the one
  * flag-off proof: the Preview tab draws the Table and Board as before.
@@ -72,8 +75,9 @@ function manifest(extra = false) {
   };
 }
 
-const answer = (extra: boolean) => ({
-  package: { name: "Shop jobs", access: "owner", manifest: manifest(extra), manifest_hash: extra ? "m2" : "m1", live_version: null },
+/** `hash` moves with a save of code that leaves the fields as they are. */
+const answer = (extra: boolean, hash = extra ? "m2" : "m1") => ({
+  package: { name: "Shop jobs", access: "owner", manifest: manifest(extra), manifest_hash: hash, live_version: null },
   objects: [],
 });
 
@@ -90,7 +94,7 @@ interface Seen { method: string; path: string }
  */
 interface Opened { seen: Seen[]; shell: Set<string>; record: () => Promise<void> }
 
-async function open(page: Page, state: { extra: boolean }): Promise<Opened> {
+async function open(page: Page, state: { extra: boolean; hash?: string }): Promise<Opened> {
   const seen: Seen[] = [];
   const shell = new Set<string>();
   let on = false;
@@ -102,7 +106,7 @@ async function open(page: Page, state: { extra: boolean }): Promise<Opened> {
     else shell.add(`${r.method()} ${path}`);
   });
   await stubApi(page, { "auth/me": ADMIN, health: { gateway: "up" } }, { arrayPaths: /^(notes|chat|agent|apps|agents)\b/ });
-  await page.route(`**/api/studio/packages/${PKG}`, (route) => route.fulfill({ json: answer(state.extra) }));
+  await page.route(`**/api/studio/packages/${PKG}`, (route) => route.fulfill({ json: answer(state.extra, state.hash) }));
   await page.route(`**/api/studio/packages/${PKG}/connections*`, (route) => route.fulfill({ json: { connections: [] } }));
   await page.goto(`/studio/build?pkg=${PKG}`);
   const record = async () => {
@@ -117,10 +121,11 @@ const pane = (page: Page) => page.locator("[data-preview-frame]");
 
 /** No write, and no read but the draft, its connections, its files and the shell's own polls. */
 function onlyDraftReads({ seen, shell }: Pick<Opened, "seen" | "shell">) {
-  const allowed = new RegExp(`^studio/packages/${PKG}(/connections|/files)?$`);
+  // The History button of the bar reads the versions of the draft (a GET), and a save reads them again.
+  const allowed = new RegExp(`^studio/packages/${PKG}(/connections|/files|/revisions)?$`);
   // Live org data. No read of it, from page load on: the reads of the first draw count too (ONE-2b).
   const liveData = /^(crm|projects|people|tasks|workflows|records|search)\b/;
-  const live = new RegExp(`${liveData.source}|^studio\\/(?!packages\\/[^/]+(\\/connections|\\/files)?$)`);
+  const live = new RegExp(`${liveData.source}|^studio\\/(?!packages\\/[^/]+(\\/connections|\\/files|\\/revisions)?$)`);
   for (const line of shell) {
     expect(liveData.test(line.replace(/^\S+ /, "")), `before the pane: ${line}`).toBe(false);
   }
@@ -148,14 +153,14 @@ test.describe("the app pane of the Studio IDE", () => {
   test.describe.configure({ timeout: 120_000 });
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test("draws the draft in the app frame, refuses a write, and keeps the page and record over a save", async ({ page }) => {
+  test("draws the draft in the app frame, keeps its writes in memory, and keeps the page and record over a save", async ({ page }) => {
     const state = { extra: false };
     const opened = await open(page, state);
     const { seen, record } = opened;
     const app = pane(page);
     await expect(app).toHaveAttribute("data-preview-frame", "desktop", { timeout: 30_000 });
     await record();
-    await expect(page.getByText("Sample data. Nothing is saved.")).toBeVisible();
+    await expect(page.getByText("Draft · test data. Try anything, nothing is saved.")).toBeVisible();
     await expect(app.locator("[data-app-bar]")).toContainText("Shop jobs");
     const rail = app.getByRole("navigation", { name: "Pages" });
     await expect(rail.getByRole("button", { name: "Today" })).toBeVisible();
@@ -174,19 +179,58 @@ test.describe("the app pane of the Studio IDE", () => {
     await expect(page).toHaveURL(/[?&]rec=s1\b/);
     await expect(app.locator("[data-record-page]")).toBeVisible();
 
-    // A dialog opens. Its CRM picker offers sample names, and its write is refused. Nothing is saved.
+    // A dialog opens. Its CRM picker offers sample names, and its write stays in memory. Nothing goes out.
     await app.getByRole("button", { name: "New Job" }).first().click();
-    const dialog = page.getByRole("dialog");
+    const dialog = addDialog(page);
     await expect(dialog).toBeVisible();
     await dialog.getByLabel("Title").first().fill("A new job");
     await pickSample(dialog);
     await dialog.getByRole("button", { name: "Add record" }).click();
-    await expect(dialog.getByText("This is a sample. Nothing is saved.")).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText("Record added")).toBeVisible();
+    await expect(addDialog(page)).toHaveCount(0);
 
     onlyDraftReads(opened);
     expect(seen.some((s) => s.path === `studio/packages/${PKG}`)).toBe(true);
+  });
+
+  test("a new record shows at once, stays over a save of code, starts fresh when the fields change, and Reset puts the sample rows back", async ({ page }) => {
+    const state: { extra: boolean; hash?: string } = { extra: false };
+    const opened = await open(page, state);
+    await opened.record();
+    const app = pane(page);
+    const rail = app.getByRole("navigation", { name: "Pages" });
+    await rail.getByRole("button", { name: "Done" }).click();
+    const add = async (title: string) => {
+      await app.getByRole("button", { name: "New Job" }).first().click();
+      const dialog = addDialog(page);
+      await dialog.getByLabel("Title").first().fill(title);
+      await pickSample(dialog);
+      await dialog.getByRole("button", { name: "Add record" }).click();
+      await expect(addDialog(page)).toHaveCount(0);
+    };
+
+    // A create shows in the list at once. Reset puts the sample rows back.
+    await add("A new job");
+    await expect(app.getByText("A new job").first()).toBeVisible();
+    await page.getByRole("button", { name: "Reset", exact: true }).click();
+    await expect(app.getByText("A new job")).toHaveCount(0);
+    await expect(app.getByText("Title 1").first()).toBeVisible();
+
+    // A save of new code (a new hash, the same fields) keeps the row.
+    await add("Kept job");
+    await expect(app.getByText("Kept job").first()).toBeVisible();
+    state.hash = "m3";
+    await expect.poll(async () => (await page.evaluate(() => document.body.innerText)).includes("Kept job"), { timeout: 15_000 }).toBe(true);
+    await page.waitForTimeout(12_000);
+    await expect(app.getByText("Kept job").first()).toBeVisible();
+
+    // A save that changes the fields starts again from the sample rows.
+    state.extra = true;
+    await expect(app.getByText("Priority").first()).toBeVisible({ timeout: 15_000 });
+    await expect(app.getByText("Kept job")).toHaveCount(0);
+
+    // Nothing was written to the network.
+    onlyDraftReads(opened);
   });
 
   test("Phone draws the phone layout at 390 px: stacked rows, the pages sheet and the dialog inside the frame", async ({ page }) => {
@@ -232,6 +276,9 @@ test.describe("the app pane of the Studio IDE", () => {
     onlyDraftReads(opened);
   });
 });
+
+/** The dialog of "New Job". The Done page holds a docked panel that is a dialog too. */
+const addDialog = (page: Page) => page.getByRole("dialog").filter({ has: page.getByRole("button", { name: "Add record" }) });
 
 /** Open the Client picker of the New dialog. It offers sample company names, read from nothing. */
 async function pickSample(dialog: Locator) {

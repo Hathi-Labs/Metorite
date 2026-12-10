@@ -2954,6 +2954,19 @@ The note stays until the session that holds the task reads it with `get_task_con
 - **Verify.** `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_subtasks_s5.py`, with a database.
 - **Risk.** HIGH (a write on the bell of other members, and R8 on the wait). **Gate.** AGENT-SAFE dark. **Depends on.** SW-18e.
 
+#### SW-18g · The approve and request-changes cards claim no run effect that can be false
+
+- **Status.** Built and dark, 2026-12-10, on branch `sw18g`, not merged. No migration and no flag. `AGENT_REVIEW_ENABLED` keeps it dark.
+- **Metorite task.** 6005. It closes item 4 of task 5833.
+- **The fault.** The approve card said "the open agent run of the task closes". The request card said "the agent reads the comment on its run". Each line was false when the task had no run, or when runs were off.
+- **Why the client cannot say more.** The gateway decides what a run does. An ended run wakes. A run with an open question refuses the decision. A run that waits to start refuses it too. The client cannot see all of these without a new read.
+- **The two cards now.**
+  - Approve: "1 task moves to done, and any open agent run of the task closes. The chat cannot undo it". The route closes each open run, so "any" is true in every state.
+  - Request changes: "1 task goes back to a work status, with your comment". The card names no run. The result text after the decision says if an agent run woke, as it did before.
+- **Unchanged.** The "Are you sure?" of an approve while a run works. The refusals, the post body and the result text.
+- **Fence (R7).** `tests/unit/test_agent_review_tools.py`: `test_the_approve_card_says_any_open_run_closes` and `test_the_request_card_names_no_run_effect`. Both run on five run states. Mutation M6 sits in the header of that file.
+- **Risk.** STANDARD. **Gate.** AGENT-SAFE dark. **Depends on.** SW-18c.
+
 #### SW-36 · Agent-drafted project updates
 
 - **Scope.** As task 1053. An agent drafts a weekly update for a project from the merged pull requests, the done tasks, the open runs and the blocked tasks. Each line links its source. The draft waits for the project lead, who edits and posts it. It reuses the report surface that exists.
