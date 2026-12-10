@@ -857,7 +857,7 @@ async def test_only_the_members_own_web_chat_of_the_orchestrator_reads_packs(
     if why == "eligible":
         assert task is not None
         turn, allowed = await task
-        assert turn.stored and turn.turn == 1 and allowed == EVERY
+        assert turn.stored and turn.turn == 1 and allowed == EVERY - {"crm-modules"}
         assert _pack_calls(store), "the eligible run read the state"
     else:
         assert task is None
@@ -1354,7 +1354,7 @@ async def test_the_surface_changes_no_guard_of_the_pack_read(
         if why == "eligible":
             assert task is not None
             turn, allowed = await task
-            assert turn.surface == "email" and allowed == EVERY
+            assert turn.surface == "email" and allowed == EVERY - {"crm-modules"}
         else:
             assert task is None
             assert _pack_calls(store) == []
