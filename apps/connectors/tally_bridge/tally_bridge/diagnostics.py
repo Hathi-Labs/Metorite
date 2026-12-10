@@ -204,7 +204,9 @@ class RingHandler(logging.Handler):
             return
         try:
             when = datetime.fromtimestamp(record.created).isoformat(timespec="seconds")
-            self.lines.append(f"{when} {record.levelname} {record.name} {record.getMessage()[: MAX_INPUT * 2]}")
+            self.lines.append(
+                f"{when} {record.levelname} {record.name} {record.getMessage()[: MAX_INPUT * 2]}"
+            )
         except Exception:
             self.handleError(record)
 
