@@ -76,7 +76,7 @@ from sqlalchemy import text
 
 __all__ = [
     "BATCH",
-    "BUSY_LIMIT",
+    "BUSY_LIMIT_HOURS",
     "DOMAINS",
     "MAX_TRIES",
     "BatchStats",
@@ -172,21 +172,24 @@ class _Busy(Exception):
 
     ``counted`` is False when no Router call and no provider call happened
     (a cool-down, the screen mode off). Only a counted wait adds to the busy
-    streak of :func:`_note_busy`."""
+    clock of ``insights_busy_since``."""
 
     def __init__(self, counted: bool = True) -> None:
         super().__init__("busy")
         self.counted = counted
 
 
-#: The HTTP statuses that pass with time: a sign-in that expired (401, 403),
-#: a timeout (408, 425), a rate limit (429) and each server error (5xx). The
-#: credit refusal (402) goes through the cool-down of the screen instead.
-_TRANSIENT_STATUS = frozenset({401, 403, 408, 425, 429})
+#: The HTTP statuses that pass with time: a refusal for credits (402, the
+#: org buys more), a sign-in that expired (401, 403), a timeout (408, 425),
+#: a rate limit (429) and each server error (5xx).
+_TRANSIENT_STATUS = frozenset({401, 402, 403, 408, 425, 429})
 #: Class names of errors that pass with time, matched by name so that this
-#: module imports no provider library.
-_TRANSIENT_NAMES = ("Timeout", "Unavailable", "RefreshError", "Busy",
+#: module imports no provider library. ``SignIn`` covers the provider sign-in
+#: errors (``ProviderSignInUnchecked`` holds a 5xx of the probe as text only).
+_TRANSIENT_NAMES = ("Timeout", "Unavailable", "RefreshError", "Busy", "SignIn",
                     "TransportError", "ConnectError", "NetworkError")
+#: The HTTP statuses that say a file is gone for good.
+_GONE_STATUS = frozenset({404, 410})
 
 
 def _status_of(exc: BaseException) -> int | None:
@@ -199,15 +202,21 @@ def _status_of(exc: BaseException) -> int | None:
     return val if isinstance(val, int) else None
 
 
-def _transient(exc: BaseException) -> bool:
-    """True when the error passes with time: an outage, a timeout, a rate
-    limit or a sign-in that expired. Each other error is the fault of the
-    request or the mail, and costs a try (review of 6c2eee28e9, P1: a
-    permanent error must leave the queue)."""
+def _chain(exc: BaseException):
     seen: set[int] = set()
     cur: BaseException | None = exc
     while cur is not None and id(cur) not in seen:
         seen.add(id(cur))
+        yield cur
+        cur = cur.__cause__ or cur.__context__
+
+
+def _transient(exc: BaseException) -> bool:
+    """True when a stage 2 error passes with time: an outage, a timeout, a
+    rate limit, no credits or a sign-in that expired. Each other error is the
+    fault of the request or the mail, and costs a try (review of 6c2eee28e9,
+    P1: a permanent error must leave the queue)."""
+    for cur in _chain(exc):
         status = _status_of(cur)
         if status is not None:
             return status in _TRANSIENT_STATUS or status >= 500
@@ -216,37 +225,31 @@ def _transient(exc: BaseException) -> bool:
         name = type(cur).__name__
         if any(n in name for n in _TRANSIENT_NAMES):
             return True
-        cur = cur.__cause__ or cur.__context__
     return False
 
 
-#: After this many counted waits in a row for one message, the job adds a
-#: try. 288 cycles of 300 s is about one day, so a short outage costs no
-#: facts, and a wait that never ends leaves the queue after MAX_TRIES days.
-BUSY_LIMIT = 288
-#: The most messages that the streak map holds. Past it, the map starts again.
-_BUSY_MAP_MAX = 10_000
-#: Counted waits in a row for each message id, in this process only.
-_busy_streak: dict[str, int] = {}
-
-
-def _note_busy(message_id: str, counted: bool) -> bool:
-    """Count one wait. True when the streak reached :data:`BUSY_LIMIT`, and
-    the caller adds a try. The streak starts again after that."""
-    if not counted:
-        return False
-    if len(_busy_streak) >= _BUSY_MAP_MAX and message_id not in _busy_streak:
-        _busy_streak.clear()
-    n = _busy_streak.get(message_id, 0) + 1
-    if n >= BUSY_LIMIT:
-        _busy_streak.pop(message_id, None)
-        return True
-    _busy_streak[message_id] = n
+def _file_gone(exc: BaseException) -> bool:
+    """True only when the provider says that the file is gone for good: a
+    404 or a 410, or a "not found" answer (IMAP). Each other fetch error
+    waits (review of b860c28001, P1-a: a sign-in probe with no answer must
+    never lose the facts of a file)."""
+    for cur in _chain(exc):
+        status = _status_of(cur)
+        if status is not None:
+            return status in _GONE_STATUS
+        if isinstance(cur, (FileNotFoundError, LookupError)):
+            return True
+        if isinstance(cur, ValueError) and "not found" in str(cur).lower():
+            return True
     return False
 
 
-def _clear_busy(message_id: str) -> None:
-    _busy_streak.pop(message_id, None)
+#: A message that waits longer than this gets one try, and its wait starts
+#: again. So a wait that never ends leaves the queue after MAX_TRIES days.
+#: The start of the wait is in the database (``insights_busy_since``,
+#: migration 677), so a restart at a release slot does not reset it
+#: (review of b860c28001, P1-b).
+BUSY_LIMIT_HOURS = 24
 
 
 class _OptedOut(Exception):
@@ -306,6 +309,9 @@ _BATCH_SQL = text(
     f"AND (CAST(:backlog AS boolean) OR {_RECENT}) "
     "AND NOT (em.id = ANY(CAST(:skip_ids AS uuid[]))) "
     f"ORDER BY {_RECENT} DESC, "
+    # A mail that waits goes after the others, so ten waits never block the
+    # queue (review of 6c2eee28e9, P1).
+    "(em.insights_busy_since IS NOT NULL), "
     f"CASE WHEN {_RECENT} THEN em.received_at END DESC NULLS LAST, "
     "em.received_at ASC NULLS LAST, em.id "
     "LIMIT :limit")
@@ -319,16 +325,28 @@ _FILES_SQL = text(
 # A mark with no facts: a free filter, a screen with no domain, or the last
 # failed try. Only the job's own progress columns (D-EM-42).
 _MARK_READ_SQL = text(
-    "UPDATE email_messages SET insights_at = now() "
+    "UPDATE email_messages SET insights_at = now(), insights_busy_since = NULL "
     "WHERE account_id = CAST(:aid AS uuid) AND id = ANY(CAST(:ids AS uuid[])) "
     "AND insights_at IS NULL")
 
 _ADD_TRY_SQL = text(
     "UPDATE email_messages SET insights_tries = insights_tries + 1, "
+    "insights_busy_since = NULL, "
     "insights_at = CASE WHEN insights_tries + 1 >= :max_tries THEN now() "
     "ELSE insights_at END "
     "WHERE account_id = CAST(:aid AS uuid) AND id = CAST(:mid AS uuid) "
     "RETURNING insights_tries")
+
+
+# One counted wait. The first wait starts the clock. A wait past
+# BUSY_LIMIT_HOURS answers over = true, and the caller adds a try, which
+# clears the clock. Only the job's own progress columns (D-EM-42).
+_BUSY_SQL = text(
+    "UPDATE email_messages SET "
+    "insights_busy_since = COALESCE(insights_busy_since, now()) "
+    "WHERE account_id = CAST(:aid AS uuid) AND id = CAST(:mid AS uuid) "
+    "AND insights_at IS NULL "
+    "RETURNING insights_busy_since < now() - make_interval(hours => :hours) AS over")
 
 
 def _suffix(name: Any) -> str:
@@ -363,6 +381,16 @@ async def _mark_read(account_id: str, ids: list[str]) -> None:
         await db.execute(_MARK_READ_SQL, {"aid": account_id, "ids": ids})
 
 
+async def _note_busy(account_id: str, message_id: str) -> bool:
+    """Record one counted wait. True when the wait passed
+    :data:`BUSY_LIMIT_HOURS`, and the caller adds a try."""
+    async with _tenant_session() as db:
+        row = (await db.execute(_BUSY_SQL, {
+            "aid": account_id, "mid": message_id,
+            "hours": BUSY_LIMIT_HOURS})).fetchone()
+    return bool(row is not None and row.over)
+
+
 async def _add_try(account_id: str, message_id: str) -> int:
     async with _tenant_session() as db:
         row = (await db.execute(_ADD_TRY_SQL, {
@@ -389,10 +417,10 @@ async def _read_file(account_id: str, att: Any) -> tuple[str, str, str, bool] | 
                 db, str(att.id), account_id, max_bytes=MAX_TEXT_INPUT_BYTES)
     except Exception as exc:
         # A sign-in that expired, a provider outage or a 429 is no fault of
-        # the mail. It waits for a later batch and keeps its tries. Any other
-        # error (a file that the provider no longer has) skips this file
-        # only, so the mail and its other files still get facts.
-        if not _transient(exc):
+        # the mail. It waits for a later batch and keeps its tries. Only a
+        # file that the provider no longer has (404, 410, "not found") is
+        # skipped, so the mail and its other files still get facts.
+        if _file_gone(exc):
             _log.info("email.insights.file_skipped", account_id=account_id,
                       error_type=type(exc).__name__)
             return None
@@ -606,7 +634,6 @@ async def run_batch(
             break
         try:
             await _one_message(account_id, r, mine, owner, stats)
-            _clear_busy(str(r.id))
         except LLMBudgetExhausted:
             stats.stopped = "budget"
             break
@@ -616,19 +643,20 @@ async def run_batch(
         except _Busy as busy:
             stats.busy += 1
             stats.busy_ids.add(str(r.id))
-            if _note_busy(str(r.id), busy.counted):
-                # A wait that does not end: one try, so it leaves the queue
-                # after MAX_TRIES such streaks (review of 6c2eee28e9, P1).
-                stats.drops["busy_limit"] += 1
-                _log.info("email.insights.busy_limit", account_id=account_id,
-                          message_id=str(r.id))
-                try:
+            if not busy.counted:
+                continue
+            try:
+                if await _note_busy(account_id, str(r.id)):
+                    # A wait that does not end: one try, so it leaves the
+                    # queue after MAX_TRIES days (review of 6c2eee28e9, P1).
+                    stats.drops["busy_limit"] += 1
+                    _log.info("email.insights.busy_limit", account_id=account_id,
+                              message_id=str(r.id))
                     await _add_try(account_id, str(r.id))
-                except Exception as exc2:  # the next streak tries again
-                    _log.warning("email.insights.try_not_counted",
-                                 account_id=account_id, error_type=type(exc2).__name__)
+            except Exception as exc2:  # the next wait tries again
+                _log.warning("email.insights.busy_not_counted",
+                             account_id=account_id, error_type=type(exc2).__name__)
         except Exception as exc:  # one message, never the batch
-            _clear_busy(str(r.id))
             stats.failed += 1
             _log.warning("email.insights.message_failed", account_id=account_id,
                          message_id=str(r.id), error_type=type(exc).__name__)

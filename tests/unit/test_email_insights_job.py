@@ -181,6 +181,21 @@ def _row(admin, mid: str):
             "WHERE id = CAST(:m AS uuid)"), {"m": mid}).one()
 
 
+def _busy_since(admin, mid: str):
+    with admin.connect() as c:
+        return c.execute(text(
+            "SELECT insights_busy_since FROM email_messages "
+            "WHERE id = CAST(:m AS uuid)"), {"m": mid}).scalar_one()
+
+
+def _age_busy(admin, mid: str, hours: int) -> None:
+    with admin.begin() as c:
+        c.execute(text(
+            "UPDATE email_messages SET insights_busy_since = "
+            "now() - make_interval(hours => :h) WHERE id = CAST(:m AS uuid)"),
+            {"m": mid, "h": hours})
+
+
 def _facts(admin, aid: str) -> list:
     with admin.connect() as c:
         return list(c.execute(text(
@@ -519,7 +534,7 @@ class TestTheScreen:
         assert job._transient(exc) is transient
 
     @pytest.mark.parametrize(("status", "transient"), [
-        (400, False), (404, False), (422, False), (401, True), (403, True),
+        (400, False), (404, False), (422, False), (401, True), (402, True), (403, True),
         (408, True), (429, True), (500, True), (503, True),
     ])
     def test_each_status_has_one_class(self, status, transient):
@@ -532,6 +547,34 @@ class TestTheScreen:
         wrapped = RuntimeError("wrapped")
         wrapped.__cause__ = RoutedRefusal(status, "x")
         assert job._transient(wrapped) is transient
+
+    @pytest.mark.parametrize(("exc", "gone"), [
+        (ValueError("Attachment not found"), True),
+        (FileNotFoundError("x"), True),
+        (KeyError("k"), True),
+        (TimeoutError("t"), False),
+        (RuntimeError("provider down"), False),
+        (ValueError("bad"), False),
+    ])
+    def test_which_fetch_errors_mean_the_file_is_gone(self, exc, gone):
+        assert job._file_gone(exc) is gone
+
+    @pytest.mark.parametrize(("status", "gone"), [
+        (404, True), (410, True), (401, False), (429, False), (500, False), (503, False),
+    ])
+    def test_a_fetch_status_is_gone_only_for_404_and_410(self, status, gone):
+        http = Exception("http")
+        http.response = SimpleNamespace(status_code=status)  # type: ignore[attr-defined]
+        assert job._file_gone(http) is gone
+
+    def test_a_sign_in_probe_with_no_answer_waits(self):
+        """Review of b860c28001, P1-a: ``ProviderSignInUnchecked`` holds a
+        5xx of the probe as text only, with no status and no cause."""
+        from email_ingestion.providers.base import ProviderSignInUnchecked
+
+        exc = ProviderSignInUnchecked("gmail", "probe", "HTTP 503")
+        assert job._transient(exc) is True
+        assert job._file_gone(exc) is False
 
     def test_a_name_that_passes_with_time(self):
         class RefreshError(Exception):
@@ -631,13 +674,13 @@ class TestTheScreen:
     async def test_a_wait_that_never_ends_leaves_the_queue(
         self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
     ):
-        """Review of 6c2eee28e9, P1: each BUSY_LIMIT counted waits in a row
-        add one try, so a mail that is busy for ever leaves the queue."""
+        """Review of b860c28001, P1-b: the start of a wait is in the
+        database, so a restart never resets it. A wait past
+        BUSY_LIMIT_HOURS adds one try, so a mail that is busy for ever
+        leaves the queue after MAX_TRIES such waits."""
         p, tag = promoted, uuid.uuid4().hex[:8]
         box = _box(p, p.org_a, tag)
         model = Model(monkeypatch)
-        monkeypatch.setattr(job, "BUSY_LIMIT", 2)
-        monkeypatch.setattr(job, "_busy_streak", {})
 
         async def _down(model_name, messages, *, max_tokens, feature=None, **_kw):
             model.calls.append(messages)
@@ -647,18 +690,49 @@ class TestTheScreen:
         try:
             async with _as_app(p, p.org_a):
                 await job.extract_insights(box.aid)
-                assert _row(p.admin_engine, mid).insights_tries == 0
+            assert _row(p.admin_engine, mid).insights_tries == 0
+            first = _busy_since(p.admin_engine, mid)
+            assert first is not None
+            # A second wait inside the limit keeps the first start.
+            async with _as_app(p, p.org_a):
                 await job.extract_insights(box.aid)
-                assert _row(p.admin_engine, mid).insights_tries == 1
-                for _ in range(2 * (job.MAX_TRIES - 1)):
+            assert _busy_since(p.admin_engine, mid) == first
+            assert _row(p.admin_engine, mid).insights_tries == 0
+            for n in range(1, job.MAX_TRIES + 1):
+                _age_busy(p.admin_engine, mid, job.BUSY_LIMIT_HOURS + 1)
+                async with _as_app(p, p.org_a):
                     await job.extract_insights(box.aid)
+                assert _row(p.admin_engine, mid).insights_tries == n
+                assert _busy_since(p.admin_engine, mid) is None
+                if n < job.MAX_TRIES:
+                    async with _as_app(p, p.org_a):
+                        await job.extract_insights(box.aid)
             row = _row(p.admin_engine, mid)
             assert row.insights_tries == job.MAX_TRIES and row.insights_at is not None
-            assert len(model.calls) == 2 * job.MAX_TRIES
+            calls = len(model.calls)
             # The mail is read now: one more cycle makes no call.
             async with _as_app(p, p.org_a):
                 await job.extract_insights(box.aid)
-            assert len(model.calls) == 2 * job.MAX_TRIES
+            assert len(model.calls) == calls
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_mail_that_waits_goes_after_the_others(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """Review of 6c2eee28e9, P1: waits never block the queue."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        old = _message(p.admin_engine, org=p.org_a, aid=box.aid, age=timedelta(days=40))
+        new = _message(p.admin_engine, org=p.org_a, aid=box.aid, age=timedelta(days=30))
+        with p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_messages SET insights_busy_since = now() "
+                           "WHERE id = CAST(:m AS uuid)"), {"m": old})
+        try:
+            async with _as_app(p, p.org_a):
+                await job.run_batch(box.aid, limit=1, backlog=True)
+            assert [s["message_id"] for s in model.screens] == [new]
         finally:
             _purge(p.admin_engine, tag)
 
