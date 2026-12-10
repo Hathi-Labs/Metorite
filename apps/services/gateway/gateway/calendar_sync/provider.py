@@ -249,6 +249,7 @@ def clean_title(raw: str | None) -> str:
 
 
 __all__ = [
+    "CALLS",
     "METORITE_CALENDAR_NAME",
     "OWNING_APP",
     "TITLE_MAX",
@@ -256,12 +257,11 @@ __all__ = [
     "AccountIdentity",
     "CalendarInfo",
     "CalendarProvider",
-    "CALLS",
     "CursorExpired",
     "Guest",
     "NeedsReconnect",
-    "OutMeeting",
     "OutEvent",
+    "OutMeeting",
     "OutResult",
     "ProviderError",
     "RateLimited",

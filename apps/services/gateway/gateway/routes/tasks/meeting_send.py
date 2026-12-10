@@ -24,9 +24,8 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
-from gateway.calendar_sync import connections, flags
+from gateway.calendar_sync import connections, flags, meetings
 from gateway.calendar_sync import google as google_provider
-from gateway.calendar_sync import meetings
 from gateway.calendar_sync.outlook import TEAMS
 from gateway.routes.tasks.core import _tenant_session, router
 
@@ -72,7 +71,7 @@ async def send_options(
     try:
         cred = await meetings._credential_of(org, conn, provider)
         allowed = await provider.online_meeting_providers(cred) if cred is not None else ()
-    except Exception:  # noqa: BLE001 - an unknown answer offers no Teams
+    except Exception:
         allowed = ()
     if TEAMS in allowed:
         out["calls"] = ["teams"]
