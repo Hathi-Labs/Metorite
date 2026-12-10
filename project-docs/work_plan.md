@@ -7322,6 +7322,19 @@ What stays, because a migration cannot roll back (R6): a Cloud SQL backup first,
 
 Fence: advisory. No check can see when a person releases. `tests/unit/test_decision_ids.py` fails when two D269 entries merge. D267 and D268 sit in open PRs 4239 and 4245 on 2026-12-10. **Re-check this number at merge.**
 
+### D270 — Ishaan may approve each act that deploys Aroh production (DECIDED, owner, 2026-12-10)
+
+D270 (2026-12-10, owner, in chat: "Please give him full permission to be able to deploy Aroh". The owner then said "yes" to the limits below). Ishaan Pilar may approve and run each act that deploys Aroh production. A session of Ishaan does not wait for the owner on these acts.
+
+1. **Covered.** The Google project `aroh-prod`, the box `aroh-prod-1` and the hosts of `aroh.si`. On them: a release, a restart, a setting, a flag, a secret and a Console key. Paid AI on Aroh production is covered. A pull request that changes only `deploy/gcp/` is covered.
+2. **The gates it opens.** `specs/customer_console.md` §8 gates 5, 6 and 7, on the Console of Aroh production only.
+3. **Not covered.** `metorite.com`, its box, its database and its Console. A charge to a customer. Mail to a customer. A delete or a restore of data. The four acts that `CLAUDE.md` §3a seals.
+4. **How an agent asks.** A question about Aroh production names Ishaan or the owner in `for`. The first answer binds. The owner can end this at any time.
+
+This does not give a login. The Google admin gives the rights in `aroh-prod`.
+
+Owning doc: **`deploy/gcp/README.md`** §12a. Task 6020. Fence: advisory. No check can see who approves an act in Google Cloud. **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 

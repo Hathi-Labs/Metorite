@@ -561,35 +561,56 @@ async def _bell_reviewer(db: Any, user: UserContext, task_id: str, redirect: Red
     """ONE bell to the reviewer when a wait starts (SW-18c, G4).
 
     :data:`_REQUEST_SQL` matches once for each wait, so this runs once for
-    each wait. The recipient is the named reviewer, else the nearest lead of
-    the task's project (``authority.app_owner``). ``notifications.notify`` is
-    the one writer: it drops an agent and the actor, and keeps only a person
-    who can open the task. The actor is the agent's stamp, never the member's
-    email, so a member who reviews the work of the member's own agent still
-    gets the bell. In the route's transaction, so the wait and its bell land
-    together.
+    each wait. The actor is the agent's stamp, never the member's email, so a
+    member who reviews the work of the member's own agent still gets the
+    bell. In the route's transaction, so the wait and its bell land together.
+    :func:`_send_bell` holds the recipient rule and the write.
+    """
+    agent = getattr(user, "agent", None)
+    actor_id = str(getattr(agent, "actor_via", "") or "") or f"agent:{actor(user)}"
+    await _send_bell(db, user, task_id, redirect.reviewer, actor_id, line)
+
+
+async def _send_bell(db: Any, user: Any, task_id: str, reviewer: Any, actor_id: str,
+                     line: Any) -> list[str]:
+    """Write ONE review bell for *task_id*. The members who got it.
+
+    The recipient is the named *reviewer*, else the nearest lead of the
+    task's project (``authority.app_owner``). A named reviewer who gets no
+    bell, for example one who cannot open the task, falls back to the lead.
+    ``notifications.notify`` is the one writer: it drops an agent and the
+    actor, and keeps only a person who can open the task. *user* may be
+    ``None`` where a caller has only the email of the actor, because the
+    lead lookup reads no other field.
     """
     # Imported here: `notifications` imports `watchers`, and the package
     # imports this module through `tasks.py`. A local import keeps the
     # import order of the package as it is.
     from gateway.routes.projects.notifications import notify
 
-    recipient = redirect.reviewer
-    if not recipient:
-        project_id = (await db.execute(
-            text("SELECT project_id FROM pm_tasks WHERE id = CAST(:tid AS uuid)"),
-            {"tid": task_id},
-        )).scalar()
-        recipient = (await app_owner(db, user, project_id))[0]
-    if not recipient:
-        return
-    agent = getattr(user, "agent", None)
-    actor_id = str(getattr(agent, "actor_via", "") or "") or f"agent:{actor(user)}"
-    await notify(
-        db, recipients=[recipient], kind=BELL_KIND, task_id=task_id,
+    if reviewer:
+        sent = await notify(
+            db, recipients=[reviewer], kind=BELL_KIND, task_id=task_id,
+            actor_id=actor_id, activity_id=str(line.id) if line is not None else None,
+            excerpt=REQUESTED_BODY,
+        )
+        if (sent or {}).get("notified"):
+            return list(sent["notified"])
+    # No reviewer is named, or the named one cannot open the task now (SW-18f):
+    # the nearest lead gets the bell, so the wait is never silent.
+    project_id = (await db.execute(
+        text("SELECT project_id FROM pm_tasks WHERE id = CAST(:tid AS uuid)"),
+        {"tid": task_id},
+    )).scalar()
+    lead = (await app_owner(db, user, project_id))[0]
+    if not lead or lead == reviewer:
+        return []
+    sent = await notify(
+        db, recipients=[lead], kind=BELL_KIND, task_id=task_id,
         actor_id=actor_id, activity_id=str(line.id) if line is not None else None,
         excerpt=REQUESTED_BODY,
     )
+    return list((sent or {}).get("notified") or [])
 
 
 #: SW-18d (task 5833). The unread ``agent_review`` bell rows of one task, for
@@ -601,6 +622,23 @@ _REVIEW_BELLS_SQL = (
     "   AND n.task_id = CAST(:tid AS uuid)"
     f"  AND n.organization_id = {BOUND_ORG_SQL}"
 )
+
+
+async def _close_bells(db: Any, sql: str, params: dict[str, Any]) -> list[str]:
+    """Mark read the rows that *sql* selects, one ``mark_rows_read`` for each
+    recipient in sorted order. The sorted recipients it marked."""
+    # Imported here for the reason of `_send_bell`.
+    from gateway.routes.projects.notifications import mark_rows_read
+
+    rows = (await db.execute(text(sql), params)).fetchall()
+    by_recipient: dict[str, list[str]] = {}
+    for row in rows:
+        by_recipient.setdefault(str(row.recipient), []).append(str(row.id))
+    cleared: list[str] = []
+    for recipient in sorted(by_recipient):
+        if await mark_rows_read(db, recipient, sorted(by_recipient[recipient])):
+            cleared.append(recipient)
+    return cleared
 
 
 async def close_review_bells(db: Any, task_id: str) -> list[str]:
@@ -617,23 +655,86 @@ async def close_review_bells(db: Any, task_id: str) -> list[str]:
     task or of another kind stays as it is. The write goes through the ONE
     writer of ``read_at``, ``notifications.mark_rows_read``.
 
-    Three callers. The approve and the request for changes add the recipients
+    Two callers. The approve and the request for changes add the recipients
     to their ``cleared`` list, so ``bump_cleared`` moves their My Day after the
     commit. ``core.apply_status_transition`` calls it when a move by hand ends
-    a wait, and drops the list. Fence (R8): ``tests/unit/test_pm_agent_review_r8.py``.
+    a wait, and drops the list. A writer of many tasks calls
+    :func:`close_review_bells_many` instead. Fence (R8):
+    ``tests/unit/test_pm_agent_review_r8.py``.
     """
-    # Imported here for the reason of `_bell_reviewer`.
-    from gateway.routes.projects.notifications import mark_rows_read
+    return await _close_bells(db, _REVIEW_BELLS_SQL, {"tid": task_id})
 
-    rows = (await db.execute(text(_REVIEW_BELLS_SQL), {"tid": task_id})).fetchall()
-    by_recipient: dict[str, list[str]] = {}
-    for row in rows:
-        by_recipient.setdefault(str(row.recipient), []).append(str(row.id))
-    cleared: list[str] = []
-    for recipient in sorted(by_recipient):
-        if await mark_rows_read(db, recipient, by_recipient[recipient]):
-            cleared.append(recipient)
-    return cleared
+
+#: SW-18f (task 5946). :data:`_REVIEW_BELLS_SQL` for many tasks. The select
+#: locks the rows (``FOR UPDATE``) in the order of the sort: recipient, then
+#: row id. The write that follows locks nothing new, so the bell rows of two
+#: requests lock in one order. Another lock can still come first: the task
+#: rows of two bulk writes, or a mark-all-read that scans in its own order.
+#: A row that another request closed meanwhile drops out of the select.
+_REVIEW_BELLS_MANY_SQL = (
+    "SELECT n.id, n.recipient FROM pm_notifications n"
+    f" WHERE n.kind = '{BELL_KIND}' AND n.read_at IS NULL"
+    "   AND n.task_id = ANY(CAST(:tids AS uuid[]))"
+    f"  AND n.organization_id = {BOUND_ORG_SQL}"
+    " ORDER BY n.recipient, n.id FOR UPDATE OF n"
+)
+
+
+async def close_review_bells_many(db: Any, task_ids: Any) -> list[str]:
+    """:func:`close_review_bells` for many tasks, with ONE select and one
+    ordered write for each recipient (SW-18f, task 5946). The sorted
+    recipients it marked.
+
+    A writer that archives or ends the waits of many tasks calls this once
+    after its loop. Two requests on overlapping tasks then take the row locks
+    of the bells in one order: recipient, then row id. A close task by task
+    took them in the order of each caller, and two such callers could
+    deadlock. The tenant comes from the session (R5).
+    """
+    ids = sorted({str(t) for t in task_ids if _uuid_or_none(t) is not None})
+    if not ids:
+        return []
+    return await _close_bells(db, _REVIEW_BELLS_MANY_SQL, {"tids": ids})
+
+
+#: SW-18f (task 5946). The wait of a task that a restore put back on its
+#: board: the named reviewer and the project. The org arm is defence in depth
+#: beside FORCE RLS (R5).
+_RESTORED_WAIT_SQL = (
+    "SELECT t.project_id, t.agent_reviewer FROM pm_tasks t"
+    " WHERE t.id = CAST(:tid AS uuid) AND t.agent_review_requested_at IS NOT NULL"
+    "   AND t.archived_at IS NULL"
+    f"  AND t.organization_id = {BOUND_ORG_SQL}"
+)
+
+#: The stamp of the bell that a restore sends. It starts with ``agent:`` as
+#: the stamp of a request does, so a reviewer who restores the task still
+#: gets the card. The bell shows the word after the colon.
+RESTORE_ACTOR = "agent:review"
+
+
+async def restore_review_bell(db: Any, task_id: str, *, user: Any = None,
+                              line: Any = None) -> list[str]:
+    """Send the review bell again when a restore brings back a task that still
+    waits (SW-18f, task 5946). The members who got it, to move their My Day.
+
+    An archive closes the bells and keeps the wait (SW-18e). After the Undo
+    the wait asks again, but its bell row is read, so My Day would show no
+    card. This sends ONE new bell, in the caller's transaction, through
+    :func:`_send_bell`. It sends nothing in four cases. The flag
+    ``agent_review_enabled`` is off. The task holds no wait. The task is still
+    archived. An unread bell of the task exists, so a second Undo, or a task
+    that no archive closed, never gets a second card. *line* is the activity
+    line of the restore. Fence (R8): ``tests/unit/test_pm_agent_review_r8.py``.
+    """
+    if not review_on():
+        return []
+    wait = (await db.execute(text(_RESTORED_WAIT_SQL), {"tid": task_id})).fetchone()
+    if wait is None:
+        return []
+    if (await db.execute(text(_REVIEW_BELLS_SQL), {"tid": task_id})).fetchone() is not None:
+        return []
+    return await _send_bell(db, user, task_id, wait.agent_reviewer, RESTORE_ACTOR, line)
 
 
 #: SW-18e (task 5932). The tasks among ``:ids`` that hold a wait. The org arm
@@ -676,7 +777,7 @@ async def end_waits_out_of_lane(db: Any, task_ids: Any) -> list[str]:
     copy, a move of a node), the delete of a status (``admin.py``, after the
     DELETE, so the lane is the lane that stays), the bulk move
     (``move.move_tasks``) and the narrow move (``tasks.move_task_in``). The
-    bells close through :func:`close_review_bells`, the one bell close.
+    bells close through :func:`close_review_bells_many`, once after the loop.
 
     The tenant comes from the session, never from input (R5). A task id of
     another tenant matches no row. No flag gates it, as
@@ -697,8 +798,9 @@ async def end_waits_out_of_lane(db: Any, task_ids: Any) -> list[str]:
             continue
         if (await db.execute(text(_END_WAIT_SQL), {"tid": str(row.id)})).fetchone() is None:
             continue
-        await close_review_bells(db, str(row.id))
         ended.append(str(row.id))
+    # One close for all, in one lock order (SW-18f).
+    await close_review_bells_many(db, ended)
     return ended
 
 
