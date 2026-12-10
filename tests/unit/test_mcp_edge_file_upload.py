@@ -34,7 +34,7 @@ Run::
 * F2. ``L`` ``organization_of``: no check of the tag.
   ``test_f2_a_link_with_another_tag_never_reaches_the_store``.
 * F3. ``E/file_upload.py`` ``_serve``: no compare of the declared size.
-  ``test_f3_a_wrong_declared_size_is_refused``.
+  ``test_f3_a_wrong_declared_size_reads_no_byte``.
 * F4. ``E/file_upload.py`` ``_read``: no stop at the cap.
   ``test_f4_the_read_stops_at_the_promised_size``.
 * F5. ``E/file_upload.py`` ``_serve``: no ``read_live_connection``.
@@ -488,6 +488,13 @@ class TestTheSize:
                        world.gateway, 400, file_upload.TEXT_FILE_SIZE)
         # The link is spent: one use is one use.
         await _refused(await _send(link), world.gateway, 404, file_upload.TEXT_LINK_BAD)
+
+    @pytest.mark.parametrize("off", [-1, 1], ids=["shorter", "longer"])
+    async def test_f3_a_wrong_declared_size_reads_no_byte(self, world, off):
+        link = await _link()
+        status, _, reads = await _raw(link, len(PDF) + off, [PDF])
+        assert (status, reads) == (400, 0)
+        assert world.asked == [], "the size comes before the connection"
 
     async def test_a_body_with_no_length_is_refused_and_the_link_survives(self, world):
         link = await _link()
