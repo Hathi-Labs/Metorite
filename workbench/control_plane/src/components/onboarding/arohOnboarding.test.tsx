@@ -166,16 +166,21 @@ type Photo = keyof typeof pixels.photos;
 
 /**
  * Where text can be, as fractions of the frame: [x0, x1, y0, y1].
- * Wide: the text column is the left 6 of 11 parts. The text is centred in the
- * height, and three lines of heading with three lines of lead stay inside
- * 0.05 to 0.78. The card is in the right half, at any height.
+ * Wide: the text starts at the padding of the grid and ends at the `max-width`
+ * of `.ao-copy` (34rem). At 1440 px that is 72 px plus 544 px. The text is
+ * centred in the height, and three lines of heading with three lines of lead
+ * stay inside 0.05 to 0.78. The card is in the right half, at any height.
+ * The review measured that same box at 13 window sizes, from 320x568 to
+ * 3440x1440: the lowest value was 4.95. A wider zone holds only at these
+ * four windows, so the zone is the real text box and nothing more.
  * Phone: the text is at the top, above the card: 390 px of it or less. The
  * card can be anywhere.
  * The two tall windows are the set-up form, which is taller than the screen.
  */
+const WIDE_TEXT_END = (72 + 544) / 1440;
 const ZONES: Record<Window, { text: number[]; card: number[] }> = {
-  desktop: { text: [0, 0.56, 0.05, 0.78], card: [0.5, 1, 0, 1] },
-  desktopTall: { text: [0, 0.56, 0.05, 0.78], card: [0.5, 1, 0, 1] },
+  desktop: { text: [0, WIDE_TEXT_END, 0.05, 0.78], card: [0.5, 1, 0, 1] },
+  desktopTall: { text: [0, WIDE_TEXT_END, 0.05, 0.78], card: [0.5, 1, 0, 1] },
   phone: { text: [0, 1, 0.03, 0.46], card: [0, 1, 0, 1] },
   phoneTall: { text: [0, 1, 0.02, 0.33], card: [0, 1, 0, 1] },
 };

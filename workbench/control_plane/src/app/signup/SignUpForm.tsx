@@ -559,7 +559,8 @@ export default function SignUpForm({
           {/* THEME-1 (task 4966): the colour mode, with the design refresh
               only. The first screen after this page uses the answer. With
               the default brand this page stays light. An Aroh build shows
-              it in the mode of the browser (AROH-10f, task 6050). */}
+              it in the stored mode, or in the first mode of the brand
+              (AROH-10f, task 6050). */}
           {DESIGN_REFRESH && (
             <div className="flex flex-col gap-1.5 text-left">
               <span className="text-xs font-medium text-muted-foreground">{MODE_QUESTION}</span>

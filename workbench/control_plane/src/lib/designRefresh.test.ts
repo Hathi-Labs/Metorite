@@ -4,10 +4,15 @@
  */
 import { readFileSync } from "node:fs";
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { arohLook } from "./brand";
 import { DESIGN_REFRESH, onboardingFrameOn, refreshForcesLight } from "./designRefresh";
+
+// A failed test must not leave its brand stub for the next test.
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe("the design refresh flag", () => {
   it("is off when NEXT_PUBLIC_DESIGN_REFRESH is unset", () => {
