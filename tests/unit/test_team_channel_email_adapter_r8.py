@@ -36,7 +36,7 @@ Done-when → test:
 | 6 | ``test_dw6_the_mailbox_of_org_b_is_never_used``, ``test_dw6_a_channel_of_org_b_never_resolves_from_org_a`` |
 | 7 | ``test_dw7_an_outsider_between_the_check_and_the_send_pauses_the_post``, ``test_dw7_a_new_member_between_the_check_and_the_send_refuses`` |
 | 8 | ``test_dw8_a_raise_after_the_send_starts_goes_up_once``, ``test_dw8_a_sign_in_failure_refuses_before_the_send`` |
-| — | ``test_fix_f1_the_mailbox_read_names_the_bound_org_without_rls``, ``test_fix_f2_a_refused_address_is_no_plain_success``, ``test_fix_n3_a_reader_suspended_before_the_adapter_sends_nothing`` (the fix round) |
+| — | ``test_fix_f1_the_mailbox_read_names_the_bound_org_without_rls``, ``test_fix_f2_a_refused_address_is_no_plain_success``, ``test_fix_n3_a_reader_suspended_before_the_adapter_sends_nothing``, ``test_fix_a_the_reader_check_names_both_orgs_without_rls``, ``test_fix_a_a_reader_moved_to_org_b_before_the_adapter_sends_nothing`` (the fix rounds) |
 | — | ``test_a_channel_with_no_member_sends_nothing``, ``test_the_adapter_refuses_a_wrong_channel_or_no_sender`` (the other refusals of the adapter) |
 
 Run (real Postgres)::
@@ -679,4 +679,54 @@ async def test_fix_n3_a_reader_suspended_before_the_adapter_sends_nothing(
                    e=_email("carl"))
     assert not result.sent and result.reason == NO_READER
     assert result.verdict is not None and result.verdict.message is not None
+    assert ns.state["sends"] == []
+
+
+@_DB_GATE
+async def test_fix_a_the_reader_check_names_both_orgs_without_rls(world) -> None:
+    """Fix A: ``app_user`` has no RLS on a migrated ladder, so the two org
+    clauses of ``reader_is_active`` are its only tenant guard. The admin
+    engine bypasses RLS here. ``app_user`` is unique on ``lower(email)``
+    across all orgs, so Bob's one row is active in org B and nowhere else.
+    Fay is suspended in org A. Each case but the control reads False."""
+    from gateway.team_channels.email_adapter import reader_is_active
+
+    async def _check(bound: str, org: str, who: str) -> bool:
+        with world.p.admin_engine.begin() as c:
+            bypass = c.execute(text(
+                "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"
+            )).scalar()
+            assert bypass, "this test needs a connection that RLS does not filter"
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": bound})
+            return await reader_is_active(_SyncDb(c), org, _email(who))
+
+    a, b = world.a, world.b
+    assert await _check(b, b, "bob") is True  # the control
+    assert await _check(a, a, "bob") is False  # both clauses
+    assert await _check(b, a, "bob") is False  # the clause of the channel's org
+    assert await _check(a, b, "bob") is False  # the clause of the bound org
+    assert await _check(a, a, "fay") is False  # suspended in org A
+
+
+@_DB_GATE
+async def test_fix_a_a_reader_moved_to_org_b_before_the_adapter_sends_nothing(
+        ns, monkeypatch) -> None:
+    """Fix A, through the adapter: after the send check, Carl's one row
+    moves to org B, where he is active. In org A he is no member, so the
+    adapter refuses with ``reader_not_in_org``, and his org A mailbox stays
+    unused."""
+
+    async def _move(_db: Any) -> None:
+        _admin_sql(ns.p, ns.a, "UPDATE app_user SET organization_id = CAST(:b AS uuid) "
+                   "WHERE email = :e", b=ns.b, e=_email("carl"))
+
+    _between(monkeypatch, _move)
+    run = await _run(ns, "carl")
+    assert run is not None and run.scope.reason is None
+    try:
+        result = await _send(ns, run, "Hello team")
+    finally:
+        _admin_sql(ns.p, ns.a, "UPDATE app_user SET organization_id = CAST(:o AS uuid) "
+                   "WHERE email = :e", e=_email("carl"))
+    assert not result.sent and result.reason == NO_READER
     assert ns.state["sends"] == []

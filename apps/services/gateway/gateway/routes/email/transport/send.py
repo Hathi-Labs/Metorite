@@ -258,7 +258,7 @@ def refused_artifacts(
 
 
 def load_artifact_attachments(
-    refs: "list[ArtifactAttachment] | None",
+    refs: list[ArtifactAttachment] | None,
     user_email: str | None = None, *,
     organization_id: str | None = None, chat_files: bool = False,
 ) -> list[dict]:
