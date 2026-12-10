@@ -119,10 +119,12 @@ describe("the lockup (AROH-10c, task 6047)", () => {
     for (const mode of ["light", "dark"] as const) expect(dOf(lockup({ mode }))).toEqual(light);
   });
 
-  it("uses the box of the master and keeps its ratio", () => {
+  it("draws the word as tall as the mark, in a box that keeps its ratio", () => {
     expect(master("aroh-lockup.svg")).toContain('viewBox="658 410 595.438 260"');
-    expect(lockup({ height: 26 })).toContain('viewBox="658 410 595.438 260"');
-    expect(lockup({ height: 26 })).toContain('width="60"');
+    // The word is scaled to the mark's height (answer 2eaa6932), so the box is wider than the master's.
+    expect(lockup({ height: 26 })).toContain('viewBox="658 410 842.5 260"');
+    expect(lockup({ height: 26 })).toContain('width="84"');
+    expect(lockup()).toContain('transform="matrix(1.8446 0 0 1.8446 -807.94 -410.47)"');
   });
 
   it("is white in dark mode, gradient with an ink word in light mode, and unique per copy", () => {
