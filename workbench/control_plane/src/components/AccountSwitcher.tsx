@@ -68,7 +68,7 @@ import {
 import { fetchPublicKey, permissionState, pushSupport, thisDeviceEndpoint, type PushSupport } from "@/lib/push";
 import type { NavSection } from "@/lib/nav";
 import { TOUR_HREF, useGuideAllowed } from "@/lib/shell/guide";
-import { TAKE_TOUR_ITEM, accountMenu, type AccountLink, type AccountMenuItem } from "@/lib/shell/shellNav";
+import { TAKE_TOUR_ITEM, accountMenu, arohAccountMenu, type AccountLink, type AccountMenuItem } from "@/lib/shell/shellNav";
 import { CHANGE_LAYOUT } from "@/lib/shell/shellPrefs";
 import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
 import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
@@ -683,9 +683,8 @@ export function headBox(rect: { left: number; bottom: number }, innerHeight: num
  * **`placement="head"` is the Aroh member row** (AROH-10d, task 6048,
  * `aroh_look.md` §8.1). The same control sits under the lockup, in every
  * frame of an Aroh build. It shows the avatar, the name and an Online dot,
- * its menu opens DOWNWARD (`headBox`), and the menu takes the Aroh shape of
- * `accountMenu`: My Profile, the colour mode and Sign Out. The Aroh phone
- * drawer draws it too.
+ * its menu opens DOWNWARD (`headBox`), and the menu is `arohAccountMenu`:
+ * My Profile, the colour mode and Sign Out. `MemberRow` is its one caller.
  */
 export function AccountFoot({
   collapsed,
@@ -729,8 +728,9 @@ export function AccountFoot({
   // edge on the button's. ⚠️ Not AnchoredPanel, which places a flipped panel
   // by its top edge from its MAXIMUM height. A short menu then floated about
   // 200px above the button it belongs to.
-  const [box, setBox] = useState<FootBox | HeadBox | null>(null);
-  const boxOf = (r: DOMRect) => (head ? headBox(r, window.innerHeight) : footBox(r, window.innerHeight));
+  const [box, setBox] = useState<FootBox | null>(null);
+  // The head placement opens DOWNWARD, so it keeps its own box (`headBox`).
+  const [below, setBelow] = useState<HeadBox | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   // Plain functions, so `useDismiss` binds its two listeners again on each
   // render while the menu is open, which costs nothing here. A `useCallback`
@@ -752,7 +752,8 @@ export function AccountFoot({
     if (!open) return;
     const onResize = () => {
       const r = rootRef.current?.getBoundingClientRect();
-      if (r) setBox(boxOf(r));
+      if (r) setBox(footBox(r, window.innerHeight));
+      if (r) setBelow(headBox(r, window.innerHeight));
     };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
@@ -778,11 +779,30 @@ export function AccountFoot({
     if (!open) {
       void reload(true);
       const r = rootRef.current?.getBoundingClientRect();
-      if (r) setBox(boxOf(r));
+      if (r) setBox(footBox(r, window.innerHeight));
+      if (r) setBelow(headBox(r, window.innerHeight));
     }
     setOpen((o) => !o);
   };
 
+  // One menu for both placements. Only its place differs.
+  const menu = (
+    <AccountFootMenu
+      accounts={accounts}
+      orgName={orgName}
+      sections={sections}
+      layout={layout}
+      aroh={head}
+      assistant={assistant}
+      agents={agents}
+      tour={tour}
+      go={router.push}
+      onChanged={() => void reload(true)}
+      onCover={setCover}
+      onDone={close}
+      push={push}
+    />
+  );
   return (
     <div data-account-foot="" data-account-placement={head ? "head" : undefined} className={block}>
       <div ref={rootRef} className={collapsed ? "flex flex-col" : ""}>
@@ -850,7 +870,7 @@ export function AccountFoot({
         </button>
         {/* `position: fixed` inside the rail, so the rail's overflow does not
             clip it, and a click inside it is inside `rootRef`. */}
-        {open && box && (
+        {open && !head && box && (
           <div
             role="dialog"
             aria-label="Account and settings"
@@ -858,26 +878,22 @@ export function AccountFoot({
             // window. The header is not sticky: in a short window it would
             // take the room the rows need. The menu opens at its top, so the
             // header shows first, and the sign-out rows are a scroll away.
-            style={box}
-            className={`fixed z-[60] max-w-[calc(100vw-1.5rem)] overflow-y-auto overscroll-contain border border-border bg-card shadow-md ${
-              head ? "w-72 rounded-xl" : "w-80 rounded-md"
-            }`}
+            style={{ left: box.left, bottom: box.bottom, maxHeight: box.maxHeight }}
+            className="fixed z-[60] w-80 max-w-[calc(100vw-1.5rem)] overflow-y-auto overscroll-contain rounded-md border border-border bg-card shadow-md"
           >
-            <AccountFootMenu
-              accounts={accounts}
-              orgName={orgName}
-              sections={sections}
-              layout={layout}
-              aroh={head}
-              assistant={assistant}
-              agents={agents}
-              tour={tour}
-              go={router.push}
-              onChanged={() => void reload(true)}
-              onCover={setCover}
-              onDone={close}
-              push={push}
-            />
+            {menu}
+          </div>
+        )}
+        {open && head && below && (
+          <div
+            role="dialog"
+            aria-label="Account"
+            // The Aroh member row: the menu hangs under the trigger, and the
+            // cap is the room below it (`headBox`).
+            style={{ left: below.left, top: below.top, maxHeight: below.maxHeight }}
+            className="fixed z-[60] w-72 max-w-[calc(100vw-1.5rem)] overflow-y-auto overscroll-contain rounded-xl border border-border bg-card shadow-md"
+          >
+            {menu}
           </div>
         )}
         {cover && <SwitchingCover email={cover.email} message={cover.message} />}
@@ -943,7 +959,7 @@ export function AccountFootMenu({
   agents?: boolean;
   /** True adds "Take the tour" to Settings (WS-OB GD-5a). `AccountFoot` reads the guide's switch. */
   tour?: boolean;
-  /** The Aroh member menu (`accountMenu`, `aroh`). The Aroh member row passes it. */
+  /** The Aroh member menu (`arohAccountMenu`). The Aroh member row passes it. */
   aroh?: boolean;
   /**
    * Moves the page: the app router's `push`, which `AccountFoot` passes. Absent
@@ -987,7 +1003,9 @@ export function AccountFootMenu({
     }
   };
 
-  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, tour, aroh });
+  const groups = aroh
+    ? arohAccountMenu(sections, { switcher: accounts.enabled, others: others.length, pages, tour })
+    : accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, tour });
 
   const row = (item: AccountMenuItem) => {
     switch (item.kind) {
@@ -1196,6 +1214,17 @@ export function OrglessAccounts() {
       {cover && <SwitchingCover email={cover.email} message={cover.message} />}
     </section>
   );
+}
+
+/**
+ * The Aroh member row (AROH-10d, task 6048, `aroh_look.md` §8.1): the
+ * account control of an Aroh build. It sits under the lockup, in the sidebar
+ * and in the phone drawer. It is `AccountFoot` at its head placement, so the
+ * account state, the switch cover and the sign-out stay one implementation.
+ * Fence: `arohShell.test.ts`.
+ */
+export function MemberRow({ collapsed, sections }: { collapsed: boolean; sections: readonly NavSection[] }) {
+  return <AccountFoot collapsed={collapsed} sections={sections} layout={false} placement="head" />;
 }
 
 /**

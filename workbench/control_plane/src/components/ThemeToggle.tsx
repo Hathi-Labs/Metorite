@@ -20,7 +20,18 @@ import { useEffect, useState } from "react";
  * server copy of the appearance follows it (PKG-20).
  */
 
-export default function ThemeToggle() {
+export default function ThemeToggle({
+  iconSize = 15,
+  strokeWidth,
+  className,
+}: {
+  /** The glyph's edge in px. The Aroh header draws it at 20 (`aroh_look.md` §5). */
+  iconSize?: number;
+  /** The glyph's stroke. Absent: the icon seam's own. */
+  strokeWidth?: number;
+  /** Layout and shape only. */
+  className?: string;
+} = {}) {
   const { mode: theme, setMode: setTheme } = useMemberMode();
   const [mounted, setMounted] = useState(false);
 
@@ -37,8 +48,8 @@ export default function ThemeToggle() {
   const isDark = theme === "dark";
 
   return (
-    <Button variant="ghost" size="icon-sm" layout="" onClick={() => setTheme(isDark ? "light" : "dark")} aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"} title={isDark ? "Light mode" : "Dark mode"}>
-      {isDark ? <Icon name="Sun" size={15} /> : <Icon name="Moon" size={15} />}
+    <Button variant="ghost" size="icon-sm" layout="" onClick={() => setTheme(isDark ? "light" : "dark")} aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"} title={isDark ? "Light mode" : "Dark mode"} className={className}>
+      {isDark ? <Icon name="Sun" size={iconSize} strokeWidth={strokeWidth} /> : <Icon name="Moon" size={iconSize} strokeWidth={strokeWidth} />}
     </Button>
   );
 }

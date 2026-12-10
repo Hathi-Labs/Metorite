@@ -158,6 +158,7 @@ export function BellButton({
   open,
   onOpen,
   className = "",
+  dot = false,
 }: {
   /** The rows that need the member, or `undefined` before the feed answers. */
   count: number | undefined;
@@ -165,6 +166,12 @@ export function BellButton({
   onOpen: () => void;
   /** Layout only. */
   className?: string;
+  /**
+   * The Aroh header (`aroh_look.md` §8.1): a live dot in the accent in place
+   * of the count, and the glyph at 20 px and the one stroke of the look
+   * (§5). The button's name still says the count.
+   */
+  dot?: boolean;
 }) {
   const text = bellBadge(count);
   const label = bellLabel(count);
@@ -172,7 +179,7 @@ export function BellButton({
     <Button
       variant="ghost"
       size="icon-sm"
-      icon="Bell"
+      icon={dot ? undefined : "Bell"}
       data-shell-bell={text ? "count" : "quiet"}
       aria-label={label}
       title={label}
@@ -181,7 +188,14 @@ export function BellButton({
       onClick={onOpen}
       className={`relative glass:glass-chrome glass:glass-press glass:rounded-full ${className}`}
     >
-      {text ? (
+      {dot ? <Icon name="Bell" size={20} strokeWidth={1.75} aria-hidden /> : null}
+      {text && dot ? (
+        <span
+          aria-hidden
+          data-shell-bell-dot=""
+          className="pointer-events-none absolute right-2 top-2 h-2 w-2 rounded-full bg-primary ring-2 ring-background"
+        />
+      ) : text ? (
         <NavBadge
           count={count ?? 0}
           text={text}
@@ -202,11 +216,14 @@ export function BellButton({
 export function ShellBell({
   onBeforeOpen,
   className = "",
+  dot = false,
 }: {
   /** Runs first: the phone drawer closes itself before the sheet rises. */
   onBeforeOpen?: () => void;
   /** Layout only. */
   className?: string;
+  /** The Aroh header's live dot (`BellButton`, `dot`). */
+  dot?: boolean;
 }) {
   const { allowed, approvals } = useNeedsAllowed();
   const needs = useNeedsYou(allowed, approvals);
@@ -223,6 +240,7 @@ export function ShellBell({
         openBell();
       }}
       className={className}
+      dot={dot}
     />
   );
 }

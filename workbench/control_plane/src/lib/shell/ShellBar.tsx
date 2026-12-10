@@ -67,6 +67,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type R
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import Icon from "@/components/Icon";
+import ThemeToggle from "@/components/ThemeToggle";
 import { useAccess } from "@/components/AccessProvider";
 import { visibleSections } from "@/lib/nav";
 import { ActivityControl } from "./ActivityControl";
@@ -86,6 +87,7 @@ import { shellDockOn } from "./dockFlag";
 import { focusPageFilter, pageFilterTarget } from "./pageFilter";
 import { OPEN_COMMAND_BAR, contextPane, heldPanes } from "./registry";
 import { ShellBell } from "./ShellBell";
+import { arohShell } from "./shellNav";
 import { useShellPrefs } from "./shellPrefs";
 
 export { FILL_PAGE_FILTER, OPEN_COMMAND_BAR } from "./registry";
@@ -154,7 +156,12 @@ export function ShellFrame({
   const { open, seed, openWith, close, toggle } = useCommandBarState();
 
   // D99: the chat bar's key. Read once, as the flags below are.
-  const [chatOn] = useState(() => shellChatOn());
+  // AROH-10d (`aroh_look.md` §8.1): the Aroh header holds the wide search, the
+  // bell and the colour mode switch, and nothing else. An Aroh build has no
+  // assistant dock (`AppShell` gives it the `column` frame), so this frame
+  // has no chat key and no one field there: the search opens the one palette.
+  const aroh = arohShell();
+  const [chatOn] = useState(() => shellChatOn() && !arohShell());
   // D102: with the chat on, a desktop has ONE field, in the middle of this
   // row (owner, 2026-10-14). ⌘K, `/` and "search everywhere for …" put the
   // cursor there with the results open. The row is above the assistant, so
@@ -246,7 +253,7 @@ export function ShellFrame({
   return (
     <>
       {/* The phone draws no row: its Menu drawer opens the same bar (§9). */}
-      {bar && row ? (
+      {bar && row && !aroh ? (
         <ShellBarRow
           here={here}
           onOpen={() => openWith("")}
@@ -255,6 +262,17 @@ export function ShellFrame({
           assistant={chatOn ? <ShellAssistantButton /> : null}
           bell={dockOn ? <ShellBell /> : null}
           activity={<ActivityControl />}
+        />
+      ) : null}
+      {/* Aroh: the slim header, in every frame that has the shell bar. A
+          phone gets its short form (§8.5), where `lead` is the lockup. */}
+      {aroh && (bar ? row : true) ? (
+        <ArohBarRow
+          onOpen={() => openWith("")}
+          lead={lead}
+          bell={dockOn ? <ShellBell dot className={AROH_ROUND} /> : null}
+          mode={<ThemeToggle iconSize={20} strokeWidth={AROH_STROKE} className={AROH_ROUND} />}
+          phone={!bar}
         />
       ) : null}
       {children}
@@ -270,6 +288,12 @@ export function ShellFrame({
     </>
   );
 }
+
+/** The one stroke of the Aroh header's icons (`aroh_look.md` §5). */
+const AROH_STROKE = 1.75;
+
+/** An Aroh header control: a 40 px circle with a thin neutral line, never an accent line (§6). */
+const AROH_ROUND = "h-10! w-10! rounded-full! border border-border";
 
 /** "⌘K" on a Mac, "Ctrl K" elsewhere. Read after mount, so the server agrees. */
 function useShortcutLabel(): string {
@@ -386,6 +410,82 @@ export function ShellBarRow({
         {assistant}
         {bell}
         {activity}
+      </div>
+    </header>
+  );
+}
+
+/**
+ * The Aroh header (AROH-10d, task 6048, `aroh_look.md` §8.1 and §8.5). Only
+ * `ShellFrame` mounts it, and only in an Aroh build, in place of
+ * `ShellBarRow`.
+ *
+ * - **Desktop:** the wide search at the left, then the bell and the colour
+ *   mode switch at the right. Nothing else: no lead zone, no scope chip, no
+ *   assistant button and no activity control.
+ * - **Phone:** the lockup (`lead`), a search icon, the bell and the switch.
+ *
+ * The search is a fake field, as in `ShellBarRow`: a press calls `onOpen`,
+ * and `ShellFrame` opens the one palette. This row adds no key handler.
+ * Fence: `arohShell.test.ts`.
+ */
+export function ArohBarRow({
+  onOpen,
+  lead,
+  bell,
+  mode,
+  phone = false,
+}: {
+  onOpen: () => void;
+  /** The phone's lockup. The desktop row has none: the sidebar holds it. */
+  lead?: ReactNode;
+  /** The shell's one bell (NS-6), in its dot form. */
+  bell?: ReactNode;
+  /** The colour mode switch. */
+  mode?: ReactNode;
+  phone?: boolean;
+}) {
+  const shortcut = useShortcutLabel();
+  // "⌘ + K" on a Mac, "Ctrl + K" elsewhere, as the spec prints it.
+  const keys = shortcut.replace("⌘K", "⌘ + K").replace("Ctrl K", "Ctrl + K");
+  if (phone) {
+    return (
+      <header data-shell-bar data-shell-bar-look="aroh-phone" className="flex h-14 shrink-0 items-center gap-2 border-b border-border bg-background px-3">
+        <div className="min-w-0 flex-1">{lead}</div>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          layout=""
+          onClick={onOpen}
+          aria-haspopup="dialog"
+          aria-label="Search anything"
+          title="Search anything"
+          data-shell-search=""
+          className={AROH_ROUND}
+        >
+          <Icon name="Search" size={20} strokeWidth={AROH_STROKE} />
+        </Button>
+        {bell}
+        {mode}
+      </header>
+    );
+  }
+  return (
+    <header data-shell-bar data-shell-bar-look="aroh" className="flex h-16 shrink-0 items-center gap-4 bg-background px-6">
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-haspopup="dialog"
+        aria-label={`Search anything (${keys})`}
+        data-shell-search=""
+        className="cc-link flex h-11 w-full min-w-0 max-w-md items-center gap-3 rounded-full border border-border bg-card px-4 text-left text-sm text-muted-foreground tech-transition hover:text-foreground"
+      >
+        <Icon name="Search" size={20} strokeWidth={AROH_STROKE} className="shrink-0" />
+        <span className="min-w-0 flex-1 truncate">Search anything… ({keys})</span>
+      </button>
+      <div className="ml-auto flex shrink-0 items-center gap-2">
+        {bell}
+        {mode}
       </div>
     </header>
   );
