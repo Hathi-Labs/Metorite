@@ -778,21 +778,18 @@ def test_each_workflow_has_its_own_row() -> None:
     assert not any(i[:8] in text.replace("a" * 64, "") for i in ids), "no id"
 
 
-async def test_the_card_reads_the_names_of_the_saved_workflows(gw, card) -> None:  # noqa: F811
+async def test_the_card_reads_the_names_of_the_saved_workflows(gw, card, monkeypatch) -> None:  # noqa: F811
+    """The names come from ``GET /workflows``, as the member. A read that fails hides no workflow."""
     wid = "0f3f6a52-5b1c-4b1e-9d38-5a1f0c6d7e81"
-    app = {**_visit(), "connections": []}
-    del app["connections"]
-    for named in (True, False):
-        pid = _app(gw, manifest=_visit("a" if named else "b"))
-        gw.workflows = [{"id": wid, "name": "Remind the customer"}] if named else None
-        real = st.studio_publish_card.workflow_ids
-        st.studio_publish_card.workflow_ids = lambda old, new: [wid]
-        try:
-            assert (await st.studio_publish(pid))["ok"]
-        finally:
-            st.studio_publish_card.workflow_ids = real
-        assert await st._workflow_names([wid]) == ({wid: "Remind the customer"} if named else {})
-    assert await st._workflow_names([]) == {}
+    kept: list[Any] = []
+    real = pc.publish_card_data
+    monkeypatch.setattr(pc, "workflow_ids", lambda old, new: [wid])
+    monkeypatch.setattr(pc, "publish_card_data", lambda *a, **k: kept.append(k["workflows"]) or real(*a, **k))
+    gw.workflows = [{"id": wid.upper(), "name": "Remind the customer"}, {"id": "x", "name": "Another"}]
+    assert (await st.studio_publish(_app(gw)))["ok"]
+    gw.workflows = None
+    assert (await st.studio_publish(_app(gw, manifest=_visit("another"))))["ok"]
+    assert kept == [{wid: "Remind the customer"}, {}]
 
 
 def test_a_row_that_widens_the_app_never_hides() -> None:
