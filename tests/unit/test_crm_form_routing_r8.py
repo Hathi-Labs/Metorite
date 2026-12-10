@@ -49,6 +49,7 @@ from sqlalchemy.exc import DBAPIError
 from tests.unit import _r8_lists as r8_lists
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_crm_form_routing import migration
+from tests.unit.test_crm_forms_audit_r8 import _rows as _history
 from tests.unit.test_crm_forms_r8 import (
     _admin,
     _admin_email,
@@ -631,11 +632,16 @@ class TestTheMove:
         assert tuple(kept) == tuple(old), "no value of the old deal changed"
 
     async def test_a_paused_form_moves_and_rules_come_and_go_on_a_live_one(self, ns) -> None:  # noqa: F811
+        """A move by the rules alone leaves its row in Change history (UX-7a).
+        Mutation: take ``routing`` out of ``HISTORY_KEYS`` -> red."""
         a = ns.org_a
         form, pipes = await _split_lead(ns)
         await _send(ns, form, _person("Asha", need="Spare parts"))
         res = await _patch(ns, form, routing=None)
         assert res.status_code == 200 and res.json()["routing"] is None
+        row = _history(ns, a, form["id"])[-1]
+        assert (row.before, row.after) == ({"routing": form["routing"]}, {"routing": None})
+        assert row.actor_email == _admin_email(a)
         await _send(ns, form, _person("Ben", need="Spare parts"))
         await _call(ns, _admin(a), "POST", f"/forms/{form['id']}/pause")
         res = await _patch(ns, form, lead_pipeline_id=pipes["A printer"])
