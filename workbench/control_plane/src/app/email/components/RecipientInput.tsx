@@ -37,6 +37,7 @@ export function RecipientInput({
   wrapperClassName = "relative flex-1 min-w-0",
   ariaLabel,
   readOnly = false,
+  onKnown,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -49,6 +50,12 @@ export function RecipientInput({
   ariaLabel?: string;
   /** No edit, and no suggestion list: a forward in flight freezes its fields. */
   readOnly?: boolean;
+  /**
+   * Called with every address that a lookup returns, before the field's own
+   * addresses are filtered out. The Calendar's guest field marks an address
+   * that no lookup returned as new (MEET-2). Mail does not pass it.
+   */
+  onKnown?: (emails: string[]) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [items, setItems] = useState<ContactSuggestion[]>([]);
@@ -86,6 +93,7 @@ export function RecipientInput({
         () => [] as ContactSuggestion[],
       );
       if (mySeq !== seq.current) return; // a newer keystroke superseded us
+      onKnown?.(found.map((f) => f.email));
       const usable = found.filter(
         (f) => f.email.toLowerCase() !== q.toLowerCase() && !taken.has(f.email.toLowerCase()),
       );
@@ -93,7 +101,7 @@ export function RecipientInput({
       setHi(0);
       setOpen(usable.length > 0);
     }, DEBOUNCE_MS);
-  }, [accountId, close]);
+  }, [accountId, close, onKnown]);
 
   useEffect(() => () => {
     if (debounce.current) clearTimeout(debounce.current);

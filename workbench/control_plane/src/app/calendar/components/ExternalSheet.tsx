@@ -16,6 +16,7 @@ import Modal from "@/components/ui/Modal";
 import { ANSWERS, answerMeeting, replyToInvite, type Answer } from "../lib/answerMeeting";
 import { sheetFacts, type ExternalView, type SheetFacts } from "../lib/externalEntries";
 import { AnswerButtons } from "./AnswerButtons";
+import { MeetingActions } from "./MeetingActions";
 
 export const replyNote = (to: string) => `Your answer goes by mail to ${to}.`;
 
@@ -77,8 +78,13 @@ export function ExternalSheet({
   zone,
   onClose,
   onAnswered,
+  onCopy,
+  onRetry,
 }: {
   entry: ExternalView;
+  /** The call link of a meeting that Metorite sent (MEET-2). */
+  onCopy?: (url: string) => void;
+  onRetry?: (id: string) => void;
   zone: string;
   onClose: () => void;
   /** Read the events again after an answer. */
@@ -139,6 +145,11 @@ export function ExternalSheet({
           else void send(a);
         }}
       />
+      {entry.meeting && (
+        <div className="px-3 pb-3">
+          <MeetingActions view={entry} showJoin={false} onCopy={(u) => onCopy?.(u)} onRetry={(id) => onRetry?.(id)} />
+        </div>
+      )}
     </Modal>
   );
 }

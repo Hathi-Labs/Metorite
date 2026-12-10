@@ -2,7 +2,7 @@
 
 > **Booking (D205.2, D206.2).** §13 is the booking section, written by BK-0 (task 2676) on 2026-11-30. §13.10 holds the rows BK-1 to BK-8 and BK-1a, each with its gate.
 
-> **Meetings from Metorite (owner, 2026-12-10, epic 5914).** §8.5 holds the send of a meeting with a Google Meet or Teams link, and the rows MEET-1 to MEET-6 (tasks 5915 to 5922). MEET-1 is BUILT, 2026-12-10, dark behind `CALENDAR_SEND_INVITES_ORGS` (migration 675).
+> **Meetings from Metorite (owner, 2026-12-10, epic 5914).** §8.5 holds the send of a meeting with a Google Meet or Teams link, and the rows MEET-1 to MEET-6 (tasks 5915 to 5922). MEET-1 is BUILT, 2026-12-10, dark behind `CALENDAR_SEND_INVITES_ORGS` (migration 675). MEET-2 is BUILT, 2026-12-10, dark behind the same flag (`NewEventModal.tsx`, `lib/newEvent.ts`, `lib/meetingSend.ts`).
 
 <!-- ste-tier: strict -->
 
@@ -2112,7 +2112,7 @@ doing this and plan that out as well.
 | Row | Task | Gate | Scope | Accept | Fence (R7) |
 |---|---|---|---|---|---|
 | **MEET-1** The send | 5915 | HIGH, dark. Migration 675 (R1, R6) | Rules 1 to 12, server only | With recorded answers, one create gives one provider event and one row. A retry after a lost answer gives no second event. Another member's `connection_id` is a 422. The flag off sends no request and takes no guests | `tests/unit/test_calendar_sync_write.py` (new, with R8) |
-| **MEET-2** The New event window | 5916 | STANDARD UI, owner preview | The Event part of the composer of §6.1: title, time, guests, call, and the account to send from | Vitest for each state. The keyboard alone makes a meeting | Vitest in `src/app/calendar`, and a visual review |
+| **MEET-2** The New event window — ✅ **BUILT 2026-12-10, dark** | 5916 | STANDARD UI, owner preview | The Event part of the composer of §6.1: title, time, guests, call, and the account to send from | Vitest for each state. The keyboard alone makes a meeting | Vitest in `src/app/calendar`, and a visual review |
 | **MEET-3** Change or cancel | 5917 | HIGH, dark. After MEET-1 and MEET-2 | A move, a new title, a guest added or removed, and a cancel, after one confirm that names who gets mail | One change sends one update. Only the owner changes it. The flag off sends nothing | `tests/unit/test_calendar_sync_write.py` |
 | **MEET-D1** Rung 1 demo | 5918 | 🔴 Owner | One Google Meet and one Teams meeting from Metorite on production | A guest joins each | — |
 | **MEET-4** The chat sets up a meeting | 5919 | HIGH, dark. After MEET-D1 | One card, and one press sends | The chat sends nothing without the press | To be named in its PR |

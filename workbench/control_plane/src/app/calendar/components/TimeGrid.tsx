@@ -57,6 +57,7 @@ import {
 } from "../lib/reminders";
 import { STRIP_SHARE_DAY, STRIP_SHARE_WEEK, allDayRow, laneSegments, entryLabel, segmentsForDay, splitByTasks, taskInset, type ExternalView } from "../lib/externalEntries";
 import { ExternalAllDayRow } from "./ExternalAllDayRow";
+import { MeetingActions } from "./MeetingActions";
 import { externalLook } from "./externalLook";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
@@ -147,6 +148,8 @@ export function TimeGrid({
   onResolveReminder,
   externals = [],
   onOpenExternal,
+  onMeetingCopy,
+  onMeetingRetry,
   reserveAllDay = false,
 }: {
   days: Date[];
@@ -202,6 +205,10 @@ export function TimeGrid({
   /** Google and Outlook events (CE-5a). Read only: no handle, no lane of a task. */
   externals?: ExternalView[];
   onOpenExternal?: (id: string) => void;
+  /** Copy the call link of a meeting (MEET-2). */
+  onMeetingCopy?: (url: string) => void;
+  /** Try the send of a failed meeting again (MEET-2). */
+  onMeetingRetry?: (id: string) => void;
   /** Flag on: keep the all-day row's height, so the body does not jump on a load. */
   reserveAllDay?: boolean;
 }) {
@@ -706,6 +713,45 @@ export function TimeGrid({
                     const x = seg.entry;
                     const span = strip ? stripShare * 100 : 100;
                     const from = strip ? 100 - span : 0;
+                    // MEET-2: a meeting that Metorite sends. The block holds the title as a
+                    // button and, under it, the send state with Join, Copy link or Try again.
+                    if (x.meeting) {
+                      return (
+                        <div
+                          key={`ex-${x.id}-${seg.startMin}`}
+                          data-external-strip={strip ? "" : undefined}
+                          data-meeting-state={x.meeting.state}
+                          className={`absolute flex flex-col overflow-hidden rounded-md px-1.5 py-0.5 text-[11px] leading-tight ${strip ? "z-10" : ""} ${externalLook(x)}`}
+                          style={{
+                            top: Math.max(0, top) + 1,
+                            height,
+                            left: `calc(${from + (lane / lanes) * span}% + 2px)`,
+                            width: `calc(${span / lanes}% - 4px)`,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenExternal?.(x.id);
+                            }}
+                            title={x.title}
+                            aria-label={entryLabel(x)}
+                            className="min-w-0 rounded text-left focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <span className="line-clamp-2 break-words font-medium">{x.title}</span>
+                          </button>
+                          {height >= 40 && (
+                            <MeetingActions
+                              view={x}
+                              compact
+                              onCopy={(url) => onMeetingCopy?.(url)}
+                              onRetry={(id) => onMeetingRetry?.(id)}
+                            />
+                          )}
+                        </div>
+                      );
+                    }
                     return (
                       <button
                         key={`ex-${x.id}-${seg.startMin}`}

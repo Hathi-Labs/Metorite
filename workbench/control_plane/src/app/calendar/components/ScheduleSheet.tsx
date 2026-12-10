@@ -35,6 +35,7 @@ export function ScheduleSheet({
   onSchedule,
   onDoNow,
   onPlan,
+  onNewEvent,
   onClose,
 }: {
   day: Date;
@@ -49,6 +50,8 @@ export function ScheduleSheet({
   /** the 2-minute rule: just do it — mark done without ever scheduling. */
   onDoNow: (t: MyTask) => void;
   onPlan: () => void;
+  /** A press on an empty slot offers "New at 14:30" (MEET-2). Absent with events off. */
+  onNewEvent?: (at: Date) => void;
   onClose: () => void;
 }) {
   const dueDays = new Map(dueSoon.map((d) => [d.item.id, d.days]));
@@ -146,6 +149,14 @@ export function ScheduleSheet({
             Rebuild my day with AI
           </Button>
         </div>
+
+        {onNewEvent && at && (
+          <div className="px-3 pb-2">
+            <Button variant="secondary" size="sm" icon="CalendarPlus" type="button" onClick={() => onNewEvent(at)} className="w-full">
+              {`New at ${fmtClock(at)}`}
+            </Button>
+          </div>
+        )}
 
         <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
           {tasks.length === 0 ? (
