@@ -6,7 +6,7 @@ Gate: AGENT-SAFE. Prerequisite MT-1g-2 holds the OWNER-GATE step OD-9. Each flag
 
 Verified against code at `9e9466147b` (`origin/stu-landing`), 2026-12-09. Task 5760. Rounds 2 and 3 apply the findings of an independent review and its re-review.
 
-**Status (2026-12-10).** Slices 1, 3 and 4 are built and dark: tasks 5769, 5771 and 5772. Their migrations are 673 and 674. An independent verifier passed them at `fe2f306909`. Slices 2 and 5 wait on the owner questions Q1 to Q3, so no route stages a file.
+**Status (2026-12-10).** Slices 1 to 4 are built and dark: tasks 5769 to 5772. Their migrations are 673 and 674. Slices 1, 3 and 4 merged in PR 4219. Slice 5, the sweep, is task 5773. The owner answered the questions Q1 to Q3 on 2026-12-09, and each answer is the recommendation.
 
 ## What
 
@@ -177,7 +177,7 @@ So a later publish that hides the field hides the file too. With a version compa
 | Uploads in flight | 2 for each member, 3 for each org and 6 in all, in the process | Upload slots in the shape of `invoke._slot`, before session A. The BFF has its own bound (Q6) |
 | Encodes at one time | 1 for Studio, of the 2 children of `signature_image.MAX_CHILDREN` | A Studio semaphore around `encode_capture` |
 | Rate | 30 uploads for each member in each minute, and 500 in each day, in one package | The upload rows of `app_audit`, in session B |
-| Org total | The pooled quota of D108 item 5. Owner question Q1 | One SUM of `size_bytes` of the org, under the org lock |
+| Org total | The pooled quota of D108 item 5: 5 GB for each org until PLN-15 (owner, 2026-12-09) | One SUM of `size_bytes` of the org, under the org lock |
 
 A refusal names the limit and the next step. The org total answers 429 `storage_quota_exhausted`, the code of `routes/apps/runtime.py`, with "This workspace is at its storage limit. Remove old files, then try again."
 
@@ -438,6 +438,14 @@ Gate: AGENT-SAFE. A migration, so the full loop of a HIGH slice binds.
 
 Gate: AGENT-SAFE. The flag ships empty. Its flip is `enforcement-flip`, after MT-1g-2 and slice 5.
 
+🔨 **BUILT, dark (2026-12-10, task 5770).** No migration. Read these notes before you change it:
+
+- **The pool of the store.** The review of PR 4219 found that the store shared the default thread pool of the gateway. A slow store could then stop each other `to_thread` call. Now each call of `acb_common/object_store.py` runs in one pool of 12 threads of its own. Fence: `test_object_store.py::test_a_stalled_store_never_holds_the_default_thread_pool`.
+- **A PNG named `x.pdf`.** Q5 says that the route reads no name, and its list refuses this file. So the magic bytes decide the type, and the name can only refuse. A PDF name on image bytes gets 415, and an image name on PDF bytes too. No other name changes the answer.
+- **The codes of the limits.** The row names no code for two of them. The staged cap answers 429 `too_many_staged`. The rate answers 429 `upload_rate`, and the rate of a minute adds `Retry-After: 60`.
+- **A refusal between the two sessions** writes its audit row with `record_app_audit_bound`, because no session is open then.
+- **The two locks of session B** are `objects_store.lock_package`, the first two locks of `lock_record`.
+
 - **Files.** `routes/studio/files.py` (the POST, the order of Q2, the upload slots and the Studio encode semaphore), `routes/studio/flags.py`, `flag_registry.py`, `docs/flag_reload.md`, `apps/services/gateway/AGENTS.md`.
 - **Done when.**
   - A dark org gets 404 with no session.
@@ -611,7 +619,13 @@ Gate: AGENT-SAFE.
 - **Rung 2, one line.** A `many` photo set in the kit, a `FileField` in the block Form of the parent, and the answers of the owner questions.
 - **Rung 3, one line.** Larger files with PLN-14, restricted files with C9 and FO-10, and uploads by viewers when the door opens writes to viewers.
 
-## Owner questions
+## Owner questions: answered
+
+The owner answered on 2026-12-09: "Approve all three recommendations". So option A of each question binds. The options stay here as the record.
+
+- **Q1:** the pooled quota of D108. It is 5 GB for each org until PLN-15.
+- **Q2:** only the 2048 px copy of a photo, with no metadata.
+- **Q3:** a removed file goes at the next daily sweep.
 
 **Q1. Which storage limit holds Studio upload files?**
 

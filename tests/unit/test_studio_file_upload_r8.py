@@ -3,19 +3,19 @@
 Row: ``project-docs/specs/ai_studio_rows/STU-FILE.md``. Code:
 ``gateway/studio/files_store.py`` (slice 1), ``gateway/studio/objects_store.py``
 (``_apply_write``, the claim and the release, slice 3) and
-``gateway/routes/studio/files.py`` (the serve route, slice 4), over the
-migrations that add the upload columns and the rate index (673 and 674 at
+``gateway/routes/studio/files.py`` (the upload route, slice 2, and the serve
+route, slice 4), over the migrations that add the upload columns and the rate index (673 and 674 at
 build), found by CONTENT, never by number (R1). The hermetic twins are
 ``tests/unit/test_studio_record_files.py`` and
 ``tests/unit/test_studio_file_field_check.py``.
 
 Each case runs on a phase-4 promoted scratch database, as the app role with
 NOBYPASSRLS, so FORCE RLS binds each statement. Org A has Owen (the owner of
-the packages), Ana and Ben. Org B has Zed. The upload route (slice 2) is not
-built, so a staged row comes from ``files_store.stage_file`` directly, with a
-key in the shape of the store and no put. The serve cases of slice 4 read the
-bytes from a fake of the seam (``object_store.iter_chunks``), because no CI
-job runs a real S3 server (row: "Which fence runs where").
+the packages), Ana and Ben. Org B has Zed. In the cases of slices 1, 3 and 4,
+a staged row comes from ``files_store.stage_file`` directly, with a key in the
+shape of the store and no put. The cases of slices 2 and 4 run on a fake of the
+seam (``object_store.put_bytes`` and ``iter_chunks``), because no CI job runs a
+real S3 server (row: "Which fence runs where").
 
 **Slice 1 (task 5769).**
 
@@ -57,6 +57,15 @@ k. An upload row streams to the owner with ``attachment``, ``Content-Security-
    viewer. A missing object is the one 404. The real seam, off as it ships,
    gives 503 ``files_off`` only after the door passed.
 
+**Slice 2 (task 5770).**
+
+l. The upload route, with the real door and the real locks. A staged row and
+   its audit row commit together, and a write then claims the row. A refusal
+   commits its audit row and writes no file row. A viewer and a member of
+   another org upload nothing. Two uploads past the org total give one
+   refusal. The 31st upload in a minute is refused, also after a loop of
+   claims, replaces and sweeps. An upload and a package delete never deadlock.
+
 Run (a PRIVATE ladder database, one R8 suite at a time, because the
 ``promoted`` fixture drops ``<db>_h3rls``)::
 
@@ -85,7 +94,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_auth import UserContext, UserRole, build_access, direct_proof
-from acb_common import get_settings
+from acb_common import get_settings, object_store
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_common.studio_access import Viewer
 from acb_common.studio_fields import FieldError
@@ -93,7 +102,7 @@ from fastapi import HTTPException, Response
 from fastapi.responses import JSONResponse
 from gateway import app_requests
 from gateway.routes.studio import files, invoke, packages
-from gateway.studio import files_store, objects_store
+from gateway.studio import files_store, objects_store, packages_store
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 
@@ -1175,8 +1184,6 @@ def test_r8_a_card_claims_only_an_upload_of_the_member_who_spends_it(world, card
 @pytest.fixture
 def store(monkeypatch) -> dict[str, bytes]:
     """The objects of the fake store, by key."""
-    from acb_common import object_store
-
     objects: dict[str, bytes] = {}
 
     async def _chunks(data: bytes) -> Any:
@@ -1389,3 +1396,337 @@ def test_r8_the_real_seam_off_is_503_files_off_only_after_the_door(world, monkey
     assert off[0] == 503 and off[1]["code"] == "files_off"
     assert hidden == (404, NOT_FOUND)
     assert files._STREAMS_IN_FLIGHT == {}
+
+
+# ── l. The upload route (slice 2) ──────────────────────────────────────────
+#
+# The real handler, door, locks and SQL. The put is a fake of the seam that
+# makes its key with the real ``new_key``, so the tenant check of the seam and
+# the CHECKs of the table both bind the key.
+
+
+class _UploadRequest:
+    def __init__(self, data: bytes) -> None:
+        self._data, self.headers = data, {"content-length": str(len(data))}
+
+    async def stream(self) -> Any:
+        yield self._data
+
+
+@pytest.fixture
+def uploads(world, monkeypatch) -> Any:
+    """Uploads open for each org. ``objects`` holds each put, by key. ``on_put``
+    is awaited in each put, where no session is open."""
+    w = SimpleNamespace(objects={}, on_put=None)
+    monkeypatch.setattr(get_settings(), "studio_file_upload_orgs", "*")
+
+    async def _put(app: str, data: bytes, *, content_type: str,
+                   organization_id: str | None = None) -> object_store.StoredObject:
+        key = object_store.new_key(app, organization_id=organization_id)
+        w.objects[key] = data
+        if w.on_put is not None:
+            await w.on_put()
+        return object_store.StoredObject(key, len(data), content_type,
+                                         hashlib.sha256(data).hexdigest())
+
+    monkeypatch.setattr(files.object_store, "enabled", lambda: True)
+    monkeypatch.setattr(files.object_store, "put_bytes", _put)
+    yield w
+    assert files._UPLOADS_IN_FLIGHT == {} and files._MEMBER_UPLOADS == {}
+
+
+async def _send(world: Any, email: str = OWEN, data: bytes = PDF, *, org: str | None = None,
+                pid: str | None = None, field: str = "pdf",
+                obj: str = "invoice") -> tuple[int, Any, dict[str, str]]:
+    """The real upload route."""
+    token = bind_tenant(org or world.a)
+    try:
+        got = await files.upload_record_file(
+            pid or world.pid, obj, _UploadRequest(data), field=field,  # type: ignore[arg-type]
+            name="Receipt 1.pdf", user=_user(org or world.a, email))
+    except HTTPException as exc:
+        return exc.status_code, exc.detail, dict(exc.headers or {})
+    finally:
+        release_tenant(token)
+    return 201, got, {}
+
+
+def _uploads_of(world: Any, pid: str | None = None) -> list[dict[str, Any]]:
+    """The upload rows of ``app_audit``, with the member."""
+    rows = _admin(world, "SELECT detail, user_email, organization_id::text FROM app_audit "
+                         "WHERE app_id = CAST(:p AS uuid) AND detail->>'op' = 'upload' "
+                         "ORDER BY id", p=pid or world.pid)
+    return [{**r[0], "user_email": r[1], "org": r[2]} for r in rows]
+
+
+def _files_of(world: Any, pid: str | None = None) -> int:
+    return int(_admin(world, "SELECT count(*) FROM studio_record_files "
+                             "WHERE package_id = CAST(:p AS uuid)", p=pid or world.pid)[0][0])
+
+
+def test_r8_an_upload_stages_a_row_with_its_audit_row_and_a_write_claims_it(
+        world, uploads) -> None:
+    """The whole path. The row is a staged upload of the member, its key is in
+    the prefix of the org, and the audit row counts for the rate."""
+    # The session spells the address in capitals, and the audit row does not.
+    status, got, _ = _run(world, lambda: _send(world, f" {OWEN.upper()} "))
+    assert status == 201, got
+    assert got == {"id": got["id"], "name": "Receipt 1.pdf", "mime": "application/pdf",
+                   "size_bytes": len(PDF)}
+    row = _row(world, got["id"])
+    [key] = uploads.objects
+    digest = hashlib.sha256(PDF).hexdigest()
+    assert row is not None and row["record_id"] is None and row["no_content"] is True
+    assert (row["source"], row["object_key"], row["sha256"]) == ("upload", key, digest)
+    assert key.startswith(f"{world.a}/studio-files/")
+    [audit] = _uploads_of(world)
+    assert audit == {"op": "upload", "outcome": "ok", "object": "invoice", "field": "pdf",
+                     "file_id": got["id"], "size_bytes": len(PDF), "mime": "application/pdf",
+                     "sha256": digest, "user_email": OWEN, "org": world.a}
+
+    async def rate() -> Any:
+        async with tenant_session(world.a) as db:
+            return await files_store.upload_rate(db, f" {OWEN.upper()}", package_id=world.pid)
+
+    assert _run(world, rate) == (1, 1)
+    status, _ = _door(world, "change", {"id": world.r1, "data": {"pdf": {"id": got["id"]}}})
+    assert status == 200 and _row(world, got["id"])["record_id"] == world.r1
+
+
+def test_r8_a_refused_upload_commits_its_audit_row_and_writes_no_file_row(
+        world, uploads) -> None:
+    """Session A and session B. An ``HTTPException`` inside the block would
+    roll the audit row back. Mutation: raise inside the session, and this goes
+    red."""
+    assert _run(world, lambda: _send(world, OWEN, field="title"))[0] == 422
+    assert _run(world, lambda: _send(world, OWEN, obj="ticket"))[0] == 403
+    assert _run(world, lambda: _send(world, OWEN, b"<svg/>"))[0] == 415
+    assert [a["reason"] for a in _uploads_of(world)] == [
+        "field_invalid", "not_declared", "file_type"]
+    assert uploads.objects == {} and _files_of(world) == 0
+
+    async def change() -> None:
+        # The app pauses while the bytes move.
+        await asyncio.to_thread(
+            _admin, world, "UPDATE apps SET paused_at = now(), paused_by = owner_email "
+                           "WHERE id = CAST(:p AS uuid)", p=world.pid)
+
+    uploads.on_put = change
+    status, detail, _ = _run(world, lambda: _send(world, OWEN))
+    assert (status, detail["code"]) == (423, "package_paused")
+    assert len(uploads.objects) == 1 and _files_of(world) == 0
+    assert _uploads_of(world)[-1]["reason"] == "package_paused"
+    assert all(a["outcome"] != "ok" for a in _uploads_of(world))
+
+
+def test_r8_a_viewer_and_another_org_upload_nothing(installed, uploads) -> None:
+    """Ana reads the app through an install. Zed is in org B. Neither stages a
+    file in the app of Owen, and the refused row of Ana holds her address in
+    lower case. Zed still uploads to the app of Zed."""
+    world = installed
+    status, detail, _ = _run(world, lambda: _send(world, ANA))
+    assert (status, detail["code"]) == (403, "read_only")
+    assert _run(world, lambda: _send(world, ZED, org=world.b))[:2] == (404, "Not found")
+    assert uploads.objects == {} and _files_of(world) == 0
+    [audit] = _uploads_of(world)
+    assert (audit["user_email"], audit["reason"]) == (ANA_LOW, "read_only")
+    status, got, _ = _run(world, lambda: _send(world, ZED, org=world.b, pid=world.pid_b))
+    assert status == 201, got
+    [key] = uploads.objects
+    assert key.startswith(f"{world.b}/studio-files/")
+    owner = _admin(world, "SELECT organization_id::text FROM studio_record_files "
+                          "WHERE id = CAST(:f AS uuid)", f=got["id"])
+    assert owner == [(world.b,)]
+    assert [a["org"] for a in _uploads_of(world, world.pid_b)] == [world.b]
+
+
+def _barrier(count: int) -> Callable[[], Awaitable[None]]:
+    """Each caller waits until *count* callers are here."""
+    here = {"n": 0}
+    opened = asyncio.Event()
+
+    async def wait() -> None:
+        here["n"] += 1
+        if here["n"] >= count:
+            opened.set()
+        await asyncio.wait_for(opened.wait(), 20)
+
+    return wait
+
+
+def _slow_stage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hold each session B open after its INSERT, so a second one that takes no
+    lock reads the limits before the first one commits."""
+    real = files_store.stage_file
+
+    async def _stage_slow(*args: Any, **kw: Any) -> str:
+        fid = await real(*args, **kw)
+        await asyncio.sleep(0.4)
+        return fid
+
+    monkeypatch.setattr(files.files_store, "stage_file", _stage_slow)
+
+
+@pytest.mark.parametrize(("limit", "code"), [
+    ("total", "storage_quota_exhausted"), ("staged", "too_many_staged"),
+    ("rate", "upload_rate")])
+def test_r8_two_uploads_past_a_limit_give_one_refusal(
+        world, uploads, monkeypatch, limit, code) -> None:
+    """STU-FILE Q5. The room of the limit is for one file. Both uploads pass
+    session A, and the org lock of session B lets one through. Mutation: skip
+    ``lock_package``, and both answer 201."""
+    async def held() -> int:
+        async with tenant_session(world.a) as db:
+            return await files_store.org_bytes(db)
+
+    if limit == "total":
+        monkeypatch.setattr(files, "ORG_FILE_BYTES", _run(world, held) + len(PDF))
+    else:
+        monkeypatch.setattr(files, "MAX_STAGED" if limit == "staged" else "UPLOADS_PER_MINUTE", 1)
+    _slow_stage(monkeypatch)
+
+    async def go() -> Any:
+        uploads.on_put = _barrier(2)
+        return await asyncio.gather(_send(world), _send(world))
+
+    got = sorted(_run(world, go), key=lambda g: g[0])
+    assert [g[0] for g in got] == [201, 429], got
+    assert got[1][1]["code"] == code
+    assert len(uploads.objects) == 2, "the refused object waits for the sweep"
+    assert _files_of(world) == 1
+    assert sorted(a["outcome"] for a in _uploads_of(world)) == ["ok", "refused"]
+
+
+def test_r8_the_31st_upload_in_a_minute_is_429_also_after_claims_and_replaces(
+        world, uploads) -> None:
+    """STU-FILE Q5. Each upload is claimed by the same field, so it releases
+    the one before it, and a sweep then deletes the released rows. The audit
+    rows stay, so the 31st upload is refused. Mutation: count the live rows,
+    and this goes red."""
+    async def loop() -> list[int]:
+        seen = []
+        for _ in range(30):
+            invoke._IN_FLIGHT.clear()
+            status, got, _ = await _send(world)
+            seen.append(status)
+            async with tenant_session(world.a) as db:
+                assert await objects_store.update_record(
+                    db, OWEN, world.inv, world.r1, {"pdf": {"id": got["id"]}},
+                    package_id=world.pid, viewer=Viewer(OWEN)) is not None
+        async with tenant_session(world.a) as db:
+            assert await files_store.drop_released(
+                db, cutoff=datetime.now(UTC) + timedelta(minutes=1)) == 29
+        return seen
+
+    assert _run(world, loop) == [201] * 30
+    assert _files_of(world) == 1
+    status, detail, headers = _run(world, lambda: _send(world))
+    assert (status, detail["code"], headers) == (429, "upload_rate", {"Retry-After": "60"})
+    # A refused upload does not count, and the rate is for one package.
+    assert _run(world, lambda: _send(world, pid=world.pid2))[0] == 201
+    _admin(world, "UPDATE app_audit SET at = at - interval '2 minutes' "
+                  "WHERE app_id = CAST(:p AS uuid)", p=world.pid)
+    assert _run(world, lambda: _send(world))[0] == 201
+    # The day: 31 uploads so far, and 469 more make 500.
+    _admin(world, "INSERT INTO app_audit (organization_id, app_id, user_email, kind, detail, at) "
+                  "SELECT CAST(:o AS uuid), CAST(:p AS uuid), :e, 'action', "
+                  "CAST(:d AS jsonb), now() - interval '2 hours' FROM generate_series(1, 469)",
+           o=world.a, p=world.pid, e=OWEN, d=json.dumps({"op": "upload", "outcome": "ok"}))
+    status, detail, _ = _run(world, lambda: _send(world))
+    assert (status, detail["code"]) == (429, "upload_rate") and "in a day" in detail["message"]
+
+
+def test_r8_the_21st_staged_file_is_429_and_an_old_one_does_not_count(world, uploads) -> None:
+    async def fill() -> list[str]:
+        return [await _stage(world.a, OWEN, world.pid, world.inv) for _ in range(20)]
+
+    ids = _run(world, fill)
+    status, detail, _ = _run(world, lambda: _send(world))
+    assert (status, detail["code"]) == (429, "too_many_staged")
+    _admin(world, "UPDATE studio_record_files SET created_at = now() - interval '49 hours' "
+                  "WHERE id = CAST(:f AS uuid)", f=ids[0])
+    assert _run(world, lambda: _send(world))[0] == 201
+
+
+def _waiters(world: Any) -> int:
+    """The locks of this database that some session waits for now."""
+    return int(_admin(world, "SELECT count(*) FROM pg_locks WHERE NOT granted")[0][0])
+
+
+def test_r8_an_upload_that_waits_for_the_apps_row_holds_no_org_lock(world, uploads) -> None:
+    """The one lock order. The holder plays a package delete: the ``apps`` row
+    ``FOR UPDATE``, then the org lock. Session B of the upload starts between
+    the two, and it waits at the ``apps`` row. It must hold no org lock there,
+    so the holder gets that lock with no wait. Mutation: take the org lock
+    first in ``lock_package``, and the try-lock answers false."""
+    async def go() -> tuple[bool, Any]:
+        ready, go_on = asyncio.Event(), asyncio.Event()
+
+        async def put() -> None:
+            ready.set()
+            await go_on.wait()
+
+        uploads.on_put = put
+        task = asyncio.create_task(_send(world))
+        await asyncio.wait_for(ready.wait(), 20)
+        async with tenant_session(world.a) as hold:
+            assert await packages_store.get_package(hold, OWEN, world.pid, for_update=True)
+            go_on.set()
+            # The wait of the upload lasts 1 s at most, so look until it waits.
+            while not await asyncio.to_thread(_waiters, world):
+                assert not task.done(), "the upload never waited for the apps row"
+                await asyncio.sleep(0.01)
+            got = (await hold.execute(text(objects_store._ORG_LOCK_SQL.replace(
+                "pg_advisory_xact_lock", "pg_try_advisory_xact_lock")))).scalar_one()
+        return bool(got), await task
+
+    free, (status, detail, headers) = _run(world, go)
+    assert free is True
+    assert status in (201, 503), detail
+    if status == 503:
+        assert detail["code"] == "store_busy" and headers["Retry-After"] == "1"
+
+
+async def _delete_package(world: Any, pid: str) -> tuple[int, Any, dict[str, str]]:
+    """The real delete route, with the token of its own preview."""
+    token = bind_tenant(world.a)
+    response = Response()
+    try:
+        seen = await packages.delete_preview(package_id=pid, user=_user(world.a, OWEN))
+        got = await packages.delete_package(
+            package_id=pid, request=_Request({"confirm": seen["confirm"]}), response=response,
+            user=_user(world.a, OWEN))
+        return response.status_code or 200, got, {}
+    except HTTPException as exc:
+        return exc.status_code, exc.detail, dict(exc.headers or {})
+    finally:
+        release_tenant(token)
+
+
+def test_r8_an_upload_and_a_package_delete_never_deadlock(world, uploads) -> None:
+    """Six rounds. Two uploads and a delete of one package at once, on real
+    connections, with the delete before the uploads in each second round. A
+    racer may get 404 (the package went) or 503 ``store_busy`` (a bounded
+    wait). No racer raises 40P01, and no file row outlives its package."""
+    async def go() -> list[Any]:
+        rounds = []
+        for i in range(6):
+            pid = await _package(world.a, OWEN, f"stufile{TAG}-race{i}")
+            calls = [_send(world, pid=pid), _send(world, pid=pid), _delete_package(world, pid)]
+            if i % 2:
+                calls.reverse()
+            got = await asyncio.gather(*calls, return_exceptions=True)
+            if i % 2:
+                got.reverse()
+            rounds.append((pid, got))
+        return rounds
+
+    for pid, (one, two, gone) in _run(world, go):
+        for answer, ok in ((one, (201, 404)), (two, (201, 404)), (gone, (200, 202, 409))):
+            assert not isinstance(answer, BaseException), repr(answer)
+            assert answer[0] in (*ok, 503), answer
+            if answer[0] == 503:
+                assert answer[1]["code"] == "store_busy" and answer[2].get("Retry-After"), answer
+        left = _admin(world, "SELECT count(*) FROM apps WHERE id = CAST(:p AS uuid)", p=pid)
+        if left == [(0,)]:
+            assert _files_of(world, pid) == 0
