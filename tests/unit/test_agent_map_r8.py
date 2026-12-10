@@ -687,6 +687,8 @@ class TestThePlaceOfASession:
         assert _place_of_node(_node(body, LABEL_1)) == (
             "led-server", "server", "reported", "Opus 5.5")
 
+
+@_DB_GATE
 class TestTheNameOfASessionLeaksNoTitle:
     """FORGE-W3 (spec §11.4). A session with no label is named ``#<number> <title>``
     on the read. The title must come only from a task that THIS reader sees."""
