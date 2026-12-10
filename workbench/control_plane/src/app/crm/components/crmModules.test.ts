@@ -314,6 +314,8 @@ describe("3. the board by stage", () => {
   it("uses the Studio Board, with no second board", () => {
     const board = src("./OwnModuleBoard.tsx");
     expect(board).toContain('from "@/components/studio/StudioBoard"');
+    // A board with more stages than the width holds says so, with the cue of the Studio layouts.
+    expect(board).toContain("<ScrollCue>");
     expect(src("./ModuleList.tsx")).toContain("<OwnModuleBoard");
   });
 });

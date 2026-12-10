@@ -16,6 +16,7 @@
 
 import { useMemo } from "react";
 
+import ScrollCue from "@/components/studio/layouts/ScrollCue";
 import StudioBoard from "@/components/studio/StudioBoard";
 import { withMeta, type StudioDataDoor } from "@/lib/studio/dataDoor";
 import { CrmError } from "../lib/api";
@@ -66,7 +67,10 @@ export default function OwnModuleBoard({
         }
       }}
     >
-      <StudioBoard data={data} rows={rows} door={door} />
+      {/* More stages than the width holds: the cue says "More columns to the right" and scrolls. */}
+      <ScrollCue>
+        <StudioBoard data={data} rows={rows} door={door} />
+      </ScrollCue>
     </div>
   );
 }
