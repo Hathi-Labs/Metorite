@@ -68,6 +68,7 @@ import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInpu
 import EmbedTab from "./EmbedTab";
 import FieldRow from "./FieldRow";
 import FormPreview from "./FormPreview";
+import { ThankYouMailSection } from "./ThankYouMailCard";
 
 export const LIVE_WORDS = "Anyone with the link can send you a submission.";
 export const CLOSE_WORDS = "Closing is final. The form takes no more answers, and it cannot open again.";
@@ -106,6 +107,7 @@ export default function FormEditor({
   onStatus,
   onReload,
   onRotate,
+  onApproveMail,
   onBack,
   contactRefused = false,
 }: {
@@ -121,6 +123,8 @@ export default function FormEditor({
   onReload: () => Promise<Form>;
   /** Replace the public token, and answer the form after it. */
   onRotate: () => Promise<Form>;
+  /** Approve the saved thank-you mail (S13d). It answers the form after it. */
+  onApproveMail?: (version: number) => Promise<Form>;
   onBack: () => void;
   /** A publish from the list got 422 `privacy_contact_required`. Open at the field. */
   contactRefused?: boolean;
@@ -141,6 +145,8 @@ export default function FormEditor({
   const [statusError, setStatusError] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
   const [saved, setSaved] = useState<Form | null>(form);
+  // The server answered 409 `mail_off`: the thank-you mail is off for the org (S13d).
+  const [mailOff, setMailOff] = useState(false);
   // Counts the refusals that name the privacy contact. 0: none. Each new one moves the focus again.
   const [contactAsk, setContactAsk] = useState(contactRefused ? 1 : 0);
 
@@ -201,6 +207,11 @@ export default function FormEditor({
     } catch (e) {
       if (codeOfError(e) === "version_conflict") setConflict(true);
       else setError(formsErrorMessage(e, "The form was not saved."));
+      // The rest of the form must still save, so the mail goes back to what is saved.
+      if (codeOfError(e) === "mail_off") {
+        setMailOff(true);
+        setModel((m) => patchModel(m, { confirmation_mail: baseline.confirmation_mail }));
+      }
       pointToContact(e);
     } finally {
       setSaving(false);
@@ -501,6 +512,22 @@ export default function FormEditor({
           <IssueLines issues={bySection("thanks")} />
         </div>
       </Card>
+
+      <ThankYouMailSection
+        mail={model.confirmation_mail ?? null}
+        saved={saved}
+        fields={model.fields}
+        formName={model.name}
+        dirty={dirty}
+        unavailable={mailOff}
+        issues={bySection("mail").map((i) => i.message)}
+        onChange={(confirmation_mail) => set({ confirmation_mail })}
+        onApprove={async (version) => {
+          if (!onApproveMail) return;
+          replace(await onApproveMail(version));
+        }}
+        onUnavailable={() => setMailOff(true)}
+      />
 
       <Card title="Consent and limits">
         <div className="space-y-3 p-4">

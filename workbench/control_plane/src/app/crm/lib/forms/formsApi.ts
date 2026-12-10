@@ -30,6 +30,8 @@ export function createFormsApi(): FormsApi {
     pause: (id) => post<Form>(`${at(id)}/pause`),
     close: (id) => post<Form>(`${at(id)}/close`),
     rotateToken: (id) => post<{ token: string }>(`${at(id)}/rotate-token`),
+    approveMail: (id, version) =>
+      call<Form>(`${at(id)}/confirmation-mail/approve`, { method: "POST", body: JSON.stringify({ version }) }),
     remove: async (id) => {
       await call<void>(at(id), { method: "DELETE" });
     },
