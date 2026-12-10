@@ -114,8 +114,9 @@ class ModuleSummary(BaseModel):
     label: str
     #: The singular label, as the record page names one record ("Product").
     singular_label: str | None = None
-    #: The records of the module that the mirror holds.
-    count: int = 0
+    #: The records of the module that the mirror holds. Absent on the record page
+    #: of a module that the company made, because that read does not count.
+    count: int | None = Field(default=0, exclude_if=lambda value: value is None)
     #: CRX-1a: True for a module that the company made. Absent otherwise.
     own: bool = Field(default=False, exclude_if=lambda value: not value)
 

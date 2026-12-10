@@ -318,10 +318,20 @@ def _clean(value: str) -> str:
 
 
 def _plain(value: str, most: int) -> bool:
-    """True for 1 to *most* characters of text with a letter or a digit in it."""
+    """True for 1 to *most* characters of text with a letter or a digit in it,
+    and with no hidden character."""
     return (1 <= len(value) <= most and storable_text(value)
             and any(c.isalnum() for c in value)
-            and not any(unicodedata.category(c) == "Cc" for c in value))
+            and not any(_hidden(c) for c in value))
+
+
+def _hidden(c: str) -> bool:
+    """True for a control character, and for a format character such as a
+    zero-width space. The two joiners and the tags of a flag stay, because an
+    emoji and some Indian scripts need them."""
+    return (unicodedata.category(c) == "Cc"
+            or (unicodedata.category(c) == "Cf" and c not in "\u200c\u200d"
+                and not "\U000e0020" <= c <= "\U000e007f"))
 
 
 def _field_key(label: str, taken: set[str]) -> str:
@@ -346,7 +356,8 @@ def _stages_of(given: list[str] | None) -> list[str]:
                        f"A module has at most {STAGES_MAX} stages.", "stages")
     if not all(_plain(s, STAGE_MAX) for s in stages):
         raise _refused(422, "stage_invalid",
-                       f"The name of a stage is 1 to {STAGE_MAX} characters.", "stages")
+                       f"The name of a stage is 1 to {STAGE_MAX} characters, and none is hidden.",
+                       "stages")
     if len({packages_store.org_label_key(s) for s in stages}) != len(stages):
         raise _refused(422, "stage_invalid", "Two stages have the same name.", "stages")
     return stages
@@ -357,7 +368,8 @@ def _field_of(asked: ModuleFieldIn, used: set[str], taken: set[str]) -> dict[str
     label = _clean(asked.label)
     if not _plain(label, MAX_LABEL_CHARS):
         raise _refused(422, "field_invalid",
-                       f"The name of a field is 1 to {MAX_LABEL_CHARS} characters.", label[:80])
+                       f"The name of a field is 1 to {MAX_LABEL_CHARS} characters, and none is "
+                       "hidden.", label[:80])
     if packages_store.org_label_key(label) in used:
         raise _refused(422, "field_invalid",
                        f'The module has a field with the name "{label}" already.', label)
@@ -380,7 +392,7 @@ def module_entry(body: ModuleIn) -> dict[str, Any]:
     name = _clean(body.name)
     if not _plain(name, NAME_MAX):
         raise _refused(422, "name_invalid",
-                       f"The name of a module is 1 to {NAME_MAX} characters.", "name")
+                       f"The name of a module is 1 to {NAME_MAX} characters, and none is hidden.", "name")
     fields = base_fields(_stages_of(body.stages))
     if len(body.fields) > FIELDS_MAX:
         raise _refused(422, "field_invalid",
@@ -491,7 +503,7 @@ async def patch_module(
                 ), via=via)
     except _REFUSALS as exc:
         _store_refusal(exc)
-    return OwnModuleOut(**own.summary().model_dump(), stages=own.stages,
+    return OwnModuleOut(**own.summary(None).model_dump(), count=None, stages=own.stages,
                         field_defs=own.field_defs())
 
 
@@ -515,7 +527,8 @@ class OwnModule:
         field = next((f for f in self.obj.fields if f.key == "stage"), None)
         return list(field.options or ()) if field is not None else []
 
-    def summary(self, count: int = 0) -> ModuleSummary:
+    def summary(self, count: int | None = 0) -> ModuleSummary:
+        """The module in a list. *count* None is a count that nothing read."""
         label = self.obj.label or self.name
         return ModuleSummary(api_name=self.name, label=label, singular_label=label,
                              count=count, own=True)
@@ -689,7 +702,7 @@ async def _page_of(db: Any, own: OwnModule, record: objects_store.Record) -> Mod
     if contact is not None and contact in names:
         links["contact"] = ModuleLink(
             kind="record", entity="contacts", id=contact, name=names[contact])
-    return ModuleRecordPage(module=own.summary(), record=record_out(own, record, names),
+    return ModuleRecordPage(module=own.summary(None), record=record_out(own, record, names),
                             field_defs=own.field_defs(), links=links)
 
 

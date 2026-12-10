@@ -1373,8 +1373,11 @@ def is_org_object(name: object) -> bool:
 
 
 def org_label_key(label: object) -> str:
-    """*label* in one form, so "Event  sign-up" and "event sign-up" are one."""
-    return unicodedata.normalize("NFKC", " ".join(str(label or "").split())).casefold()
+    """*label* in one form, so "Event  sign-up" and "event sign-up" are one. A
+    character that no person sees (a joiner, a variation selector) is out of it."""
+    plain = "".join(c for c in unicodedata.normalize("NFKC", str(label or ""))
+                    if unicodedata.category(c) != "Cf" and not "\ufe00" <= c <= "\ufe0f")
+    return " ".join(plain.split()).casefold()
 
 
 def _objects_of(doc: Mapping[str, Any]) -> list[Any]:

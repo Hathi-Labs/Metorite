@@ -1960,7 +1960,7 @@ A see-through page shows the website of the customer. The server cannot see that
 1. **The repair.** `ensure_system_package` gives the sync the objects of the code and then the objects of the company. Its fast path hashes the part of the code only. So a new release keeps each module, and `/crm/products` still answers. The store never checks a stored module again (`keep`), so a stricter rule of a later release refuses a new module only.
 2. **The lock order** is the one of a publish: the `apps` row, and then the org lock. The cap and the name are read under the row lock.
 3. **The id.** The server makes `m_` and 12 hex digits. An object of the code never starts with `m_`.
-4. **A name is used once.** Two modules cannot have one name, in any case. Nothing deletes a module yet, so a copy would stay.
+4. **A name is used once.** Two modules cannot have one name, in any case. Nothing deletes a module yet, so a copy would stay. A name takes no hidden character. A joiner of an emoji is legal, and the comparison of two names leaves it out.
 5. **Six fields.** Each module has `name`, `stage`, `added_at`, `owner`, `contact` and `answers`. The first three are hot. A field of the company is never hot.
 6. **The field types** are `text`, `longText`, `number`, `money`, `date`, `datetime`, `checkbox`, `email`, `phone`, `url`, `person` and `rating`. A dropdown is refused, because only the stages have a route that changes choices.
 7. **The server checks the owner and the contact.** The Studio store checks only their shape. `added_at` is the time of the server.

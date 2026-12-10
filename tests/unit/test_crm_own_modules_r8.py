@@ -766,6 +766,42 @@ async def test_r8_the_anchor_row_of_products_is_the_one_of_the_modules(ns, app_e
     assert _anchor_id(ns, ns.org_a) == pid and _anchor_rows(ns, ns.org_a) == 1
 
 
+@pytest.mark.parametrize("sql", ["_SYSTEM_ID_SQL", "_SYSTEM_GET_SQL"])
+async def test_r8_the_read_of_the_package_names_the_org_with_no_rls(
+        ns, app_engine, sql: str) -> None:
+    """The owner role passes row level security, so only the filter of the
+    statement keeps the row of another company out."""
+    from gateway.studio import packages_store as store
+
+    for org in (ns.org_a, ns.org_b):
+        await _make(ns, org, "Theirs")
+    assert _anchor_id(ns, ns.org_a) != _anchor_id(ns, ns.org_b)
+    with ns.admin_engine.connect() as c:
+        seen = c.execute(text("SELECT count(*) FROM apps WHERE owner_email = 'system:crm'"))
+        assert seen.scalar_one() >= 2, "the session reads each company"
+        for org in (ns.org_a, ns.org_b):
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
+            rows = c.execute(text(getattr(store, sql)), {"owner": "system:crm"}).all()
+            assert [r[0] for r in rows] == [_anchor_id(ns, org)]
+
+
+async def test_r8_a_record_page_gives_no_count_of_the_module(ns, app_engine) -> None:
+    """The page does not count the records, so it never says 0."""
+    module = (await _make(ns, ns.org_a, "Repairs", stages=["New", "Done"]))["api_name"]
+    record = await _add(ns, ns.org_a, module, "one")
+    path = f"{MODULES}/{module}/records"
+    for method, at, body in (("GET", f"{path}/{record['id']}", None),
+                             ("PATCH", f"{path}/{record['id']}", {"name": "two"}),
+                             ("POST", path, {"name": "three"})):
+        r = await _call(ns, _member(ns.org_a), method, at, body)
+        assert r.status_code in (200, 201), r.text
+        assert r.json()["module"]["label"] == "Repairs" and "count" not in r.json()["module"]
+    r = await _call(ns, _admin(ns.org_a), "PATCH", f"{MODULES}/{module}", {"stages": ["Done", "New"]})
+    assert r.status_code == 200 and "count" not in r.json()
+    r = await _call(ns, _member(ns.org_a), "GET", MODULES)
+    assert {m["label"]: m["count"] for m in r.json()}["Repairs"] == 2, "the list counts"
+
+
 # ── 7. The stages (review of CRX-1a, P2-1) ──────────────────────────────────
 
 
