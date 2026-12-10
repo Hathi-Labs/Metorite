@@ -1870,6 +1870,11 @@ A see-through page shows the website of the customer. The server cannot see that
 8. **The order** is `added_at`, the newest first. The list also sorts by `name` and `stage`, and it filters by text, email, person and stage.
 9. **No Undo.** The Change history keeps one row of each new module, in the area `module`.
 10. **No way back.** A release from before CRX-1a answers 503 on `/crm/products` for a company with a module. So do not flip the flag before that release is final.
+11. **The type words.** `field_defs` uses the words of the CRM screens. `longText` reads as `textarea`, `checkbox` as `boolean`, `relation` as `lookup`, `person` as `text` and `rating` as `number`. A money value stays `{minor, currency}`, and its word is `money`.
+12. **What CRX-1b must handle.** With the flag on, the rail of today shows the modules. Its sorts "Owner" and "Modified" give 422 on a module of the company. The totals, the field list and the company search do not read such a module yet.
+13. **The limits of a list.** The owner filter works up to 5,000 records, because `owner` is not hot. The list reaches 10,000 records.
+14. **A contact that is gone.** A delete of the contact, or a start over of the CRM, leaves the id on the record. The record then shows no link.
+15. **The other names.** A module cannot take the name of a record type or of an imported module.
 
 Fences: `test_crm_own_modules.py` and `test_crm_own_modules_r8.py` (R8).
 
