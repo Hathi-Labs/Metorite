@@ -1,5 +1,5 @@
 -- ============================================================================
--- 688_artifact_source.sql — a file keeps the chat it came from, after the
+-- 694_artifact_source.sql — a file keeps the chat it came from, after the
 -- chat is deleted (WS-60 AM-10, task 6041).
 --
 -- What: two nullable columns on `artifacts`.

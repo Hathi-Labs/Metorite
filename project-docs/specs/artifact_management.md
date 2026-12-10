@@ -13,7 +13,7 @@ read routes are under `/artifacts`. `scripts/backfill_artifacts.py` registers
 what exists. The flag is off everywhere.
 
 **AM-10 is BUILT, 2026-12-11, dark** (task 6041, branch `am10-kept-files`,
-migration 688, behind the same flag). With the flag on, a chat delete keeps the
+migration 694, behind the same flag). With the flag on, a chat delete keeps the
 chat's files. `GET /artifacts/{id}/content` reads them, and the delete dialog
 says that they stay. ⚠️ **Do not turn the flag on before the list in §11 AM-10
 is closed:** no screen shows a kept file yet, and no act removes one.
