@@ -438,6 +438,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # of run_my_fleet. The text tells an agent how to switch accounts on a
     # machine, so only the operator writes it.
     "FLEET_PLAYBOOK_ORGS",
+    # FORGE-2: FORGE_PLAYBOOK_ORGS is the second flag of the topic `foreman`.
+    # The text tells an agent to start other agents on the machine, so only the
+    # operator writes it.
+    "FORGE_PLAYBOOK_ORGS",
     # SW-68a: MY_WORK_PLAN_ORDER_ORGS turns on the plan order of `my_work`. It
     # changes which task an agent takes first, so only the operator writes it.
     "MY_WORK_PLAN_ORDER_ORGS",
