@@ -43,6 +43,7 @@ from acb_common import failure_log, get_logger, get_settings
 from acb_common.child_env import child_env, copilot_env
 from acb_common.no_person import no_person_present
 from acb_common.settings import internal_auth_headers, internal_service_token
+from acb_llm.context import MAX_HISTORY_TURNS as _MAX_HISTORY_TURNS
 from acb_llm.run_errors import classify_run_error, run_error_event
 from acb_skills import run_phase as _run_phase
 from acb_skills import step_narration as _step_narration
@@ -12079,7 +12080,7 @@ def _compose_maf_run(
 
     The bound (§15.9.6): ``assemble_run_context`` fits the model's window, with
     the context block counted, and :func:`_cap_structured_history` then holds
-    the earlier turns to ``_HISTORY_MAX_TOKENS``. So the history is capped at
+    the earlier turns to the tier's ceiling (:func:`_history_max_tokens`). So the history is capped at
     the smaller of the two, the same minimum the string path takes.
 
     The structured branch runs the assembler ONCE. It does not call
@@ -12300,8 +12301,8 @@ def _native_history_cap(model: str, reserve_tokens: int = 0) -> int:
     """The token cap of a native session's history (§15.9.6).
 
     The smaller of two numbers: the budget of
-    ``acb_llm.context.fit_messages_to_context`` for *model*, and
-    ``_HISTORY_MAX_TOKENS``. The same minimum that the string path takes in
+    ``acb_llm.context.fit_messages_to_context`` for *model*, and the ceiling
+    of its tier (:func:`_history_max_tokens`). The same minimum that the string path takes in
     :func:`_history_char_budget`. *reserve_tokens* is room held back for the
     context block and the current turn, when a loaded session is fitted.
     """
@@ -12311,7 +12312,7 @@ def _native_history_cap(model: str, reserve_tokens: int = 0) -> int:
     budget = window - _reserved_output_tokens(model) - 512
     if budget < 1024:
         budget = max(1024, window - 1024 - 512)
-    return max(1024, min(budget, _HISTORY_MAX_TOKENS) - max(0, reserve_tokens))
+    return max(1024, min(budget, _history_max_tokens(model)) - max(0, reserve_tokens))
 
 
 def _native_session_skip(
@@ -13117,11 +13118,12 @@ def _with_tier_policy(view: Any, policy: Any) -> Any:
 def _cap_structured_history(
     turns: list[dict[str, Any]], model: str, *, has_current: bool,
 ) -> list[dict[str, Any]]:
-    """Hold the earlier turns of a structured run input to ``_HISTORY_MAX_TOKENS``.
+    """Hold the earlier turns of a structured run input to the history ceiling.
 
     ``maf_coding_engine.md`` §15.9.6: the history is capped at the smaller of
-    the window budget and ``_HISTORY_MAX_TOKENS``. ``assemble_run_context``
-    already fitted the window, so this applies the other half, as
+    the window budget and the ceiling of the tier
+    (:func:`_history_max_tokens`). ``assemble_run_context`` already fitted
+    the window, so this applies the other half, as
     :func:`_history_char_budget` does for the string path. An uncapped history
     on a 1M-token window is a cost bug.
 
@@ -13129,25 +13131,40 @@ def _cap_structured_history(
     is never dropped. The oldest earlier turns drop first. One earlier turn
     that alone passes the cap is trimmed, not dropped, so the turn right
     before the current one survives.
+
+    Task 5883: a binary search finds the first turn to keep, so a long thread
+    costs a few counts and not one count for each dropped turn. The count of
+    a suffix never grows as the suffix gets shorter, so the search keeps
+    exactly the turns that the old one-by-one drop kept.
     """
     from acb_llm import compress_message_content, count_message_tokens
 
+    cap = _history_max_tokens(model)
     if has_current and turns:
         history, tail = list(turns[:-1]), [turns[-1]]
     else:
         history, tail = list(turns), []
+    if len(history) > 1 and count_message_tokens(history, model) > cap:
+        lo, hi = 0, len(history) - 1
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if count_message_tokens(history[mid:], model) <= cap:
+                hi = mid
+            else:
+                lo = mid + 1
+        history = history[lo:]
     for _ in range(_HISTORY_MAX_MESSAGES + 8):
         if not history:
             break
         tokens = count_message_tokens(history, model)
-        if tokens <= _HISTORY_MAX_TOKENS:
+        if tokens <= cap:
             break
         if len(history) > 1:
             history.pop(0)
             continue
         only = history[0]
         content = str(only.get("content") or "")
-        target = max(200, int(len(content) * _HISTORY_MAX_TOKENS / tokens * 0.9))
+        target = max(200, int(len(content) * cap / tokens * 0.9))
         shrunk = compress_message_content(content, target)
         if len(shrunk) >= len(content):
             break  # no progress left to make
@@ -13164,8 +13181,13 @@ _HISTORY_WINDOW_FRACTION: float = float(
 )
 # Floor so a tiny/unknown window still carries usable history, and a hard stop
 # so a pathological thread can't walk unbounded.
+#
+# Task 5883: the hard stop is `acb_llm.context.MAX_HISTORY_TURNS` (2000), the
+# one turn bound of the chat path. It was 400 here and 50 in the assembler.
+# The token budget binds first in any real chat, so a long thread is cut by
+# tokens and not by a count.
 _HISTORY_MIN_CHARS: int = 8_000
-_HISTORY_MAX_MESSAGES: int = 400
+_HISTORY_MAX_MESSAGES: int = _MAX_HISTORY_TURNS
 
 # Absolute ceiling on history, independent of how big the model is.
 #
@@ -13180,7 +13202,73 @@ _HISTORY_MAX_MESSAGES: int = 400
 # order of magnitude above the flat caps this budgeting replaced), so it binds
 # only on the huge-window models where the fraction turns absurd. It does not
 # reduce what any current tier gets.
+#
+# Task 5883 (owner, 2026-12-10: "ensure that we have the full token
+# context"): this is now the ceiling of a tier with no ceiling of its own.
+# The Claude chains of `tier-balanced`, `tier-powerful` and `tier-code` hold
+# a 1,000,000-token window, and each takes 500,000 tokens of history
+# (`_HISTORY_MAX_TOKENS_BY_TIER`). `tier-fast` keeps this value on purpose:
+# Haiku 5.5 bills each input token at 5x above 100K tokens.
 _HISTORY_MAX_TOKENS: int = int(os.environ.get("HISTORY_MAX_TOKENS", "96000"))
+
+#: The history ceiling of each tier, in tokens, when the default must not
+#: apply. ``HISTORY_MAX_TOKENS_BY_TIER`` replaces the whole map, as a comma
+#: list of ``tier:tokens`` pairs (``tier-balanced:500000,tier-code:400000``).
+#: An entry that does not parse is skipped. Unset or empty: the map below.
+#: Each other tier, and a concrete model id, keeps ``_HISTORY_MAX_TOKENS``.
+_HISTORY_MAX_TOKENS_BY_TIER_DEFAULT: dict[str, int] = {
+    "tier-balanced": 500_000,
+    "tier-powerful": 500_000,
+    "tier-code": 500_000,
+}
+
+
+def _parse_tier_ceilings(raw: str | None) -> dict[str, int]:
+    """The ``HISTORY_MAX_TOKENS_BY_TIER`` map, or the default for an empty value."""
+    text = (raw or "").strip()
+    if not text:
+        return dict(_HISTORY_MAX_TOKENS_BY_TIER_DEFAULT)
+    out: dict[str, int] = {}
+    for part in text.split(","):
+        tier, sep, value = part.partition(":")
+        tier = tier.strip()
+        try:
+            tokens = int(value.strip())
+        except ValueError:
+            tokens = 0
+        if not sep or not tier or tokens <= 0:
+            _log.warning("executor.history_tier_ceiling_skipped", entry=part.strip()[:60])
+            continue
+        out[tier] = tokens
+    return out
+
+
+_HISTORY_MAX_TOKENS_BY_TIER: dict[str, int] = _parse_tier_ceilings(
+    os.environ.get("HISTORY_MAX_TOKENS_BY_TIER")
+)
+
+
+def _history_max_tokens(model: str) -> int:
+    """The history ceiling of *model*, in tokens (task 5883).
+
+    A tier with an entry in ``_HISTORY_MAX_TOKENS_BY_TIER`` takes it. The
+    model is mapped by ``acb_llm.routed.router_tier`` first, so ``tier2`` and
+    ``tier2-sonnet`` read the ``tier-balanced`` entry. Each other model takes
+    ``_HISTORY_MAX_TOKENS``. Both globals are read at call time. Never raises.
+    """
+    ceilings = _HISTORY_MAX_TOKENS_BY_TIER
+    name = (model or "").strip()
+    if ceilings and name:
+        try:
+            from acb_llm.routed import router_tier
+
+            slug = router_tier(name)
+        except Exception:
+            slug = name
+        tokens = ceilings.get(slug) or ceilings.get(name)
+        if tokens:
+            return int(tokens)
+    return _HISTORY_MAX_TOKENS
 
 # Room to hold back for the model's own reply when budgeting a prompt.
 #
@@ -13218,8 +13306,10 @@ def _history_char_budget(model: str) -> int:
     model's REAL window (tokens → chars at the repo's 4-chars/token heuristic).
 
     Bounded below by a floor (a tiny window still gets usable history) and above
-    by ``_HISTORY_MAX_TOKENS`` (a 1M-token window must not bill 500K tokens of
-    history per turn just because it can).
+    by the ceiling of the tier (:func:`_history_max_tokens`). A tier with no
+    ceiling of its own takes ``_HISTORY_MAX_TOKENS``, so a 1M-token window on
+    a cheap tier does not bill 500K tokens of history per turn just because it
+    can.
 
     Fails open to the floor if the window can't be resolved — never raises.
     """
@@ -13230,7 +13320,7 @@ def _history_char_budget(model: str) -> int:
         win = 0
     if win <= 0:
         return _HISTORY_MIN_CHARS
-    tokens = min(int(win * _HISTORY_WINDOW_FRACTION), _HISTORY_MAX_TOKENS)
+    tokens = min(int(win * _HISTORY_WINDOW_FRACTION), _history_max_tokens(model))
     return max(_HISTORY_MIN_CHARS, tokens * 4)
 
 

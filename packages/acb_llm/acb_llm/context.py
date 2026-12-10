@@ -74,6 +74,13 @@ def _infer_app_source(max_depth: int = 12) -> str | None:
         depth += 1
     return None
 
+#: The one turn bound of the chat path (task 5883). The token budget binds
+#: first in any real chat, so this is only a hard stop for a pathological
+#: thread. It was 50 here (the assembler) and 400 in the executor's string
+#: path, so a long thread lost its old turns to a count while the window
+#: still had room. The executor and the gateway's history loader read it.
+MAX_HISTORY_TURNS = 2000
+
 # Model limits (context window, max output) resolve through ONE place:
 # acb_llm.model_limits.get_limits — imported at the top of this module, and the
 # home of the fallback window table and the default window that used to sit
@@ -901,7 +908,7 @@ def assemble_run_context(
     model: str = "",
     max_output_tokens: int = 1024,
     history_loader: Callable[[], list[dict[str, Any]]] | None = None,
-    max_turns: int = 50,
+    max_turns: int = MAX_HISTORY_TURNS,
     reserve_tokens: int = 0,
 ) -> list[dict[str, Any]]:
     """Assemble a token-budgeted OpenAI-format ``messages`` list for a run.
@@ -983,13 +990,26 @@ def assemble_run_context(
     # current turn are never dropped — only historical turns.
     budget = context_window_for(model) - max_output_tokens - 512 - reserve_tokens
     budget = max(1024, budget)
+    tail = [current_turn] if current_turn else []
+
+    def _fits(first: int) -> bool:
+        return count_message_tokens(messages + hist_turns[first:] + tail, model) <= budget
+
+    # Task 5883: the first turn to keep, by a binary search. The count of a
+    # suffix never grows as the suffix gets shorter, so this keeps exactly
+    # the turns that the old one-by-one drop kept. It costs a few counts and
+    # not one count for each dropped turn, which matters at 2000 turns.
     dropped = 0
-    while hist_turns:
-        trial = messages + hist_turns + ([current_turn] if current_turn else [])
-        if count_message_tokens(trial, model) <= budget:
-            break
-        hist_turns.pop(0)  # drop the oldest historical turn
-        dropped += 1
+    if hist_turns and not _fits(0):
+        lo, hi = 1, len(hist_turns)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if _fits(mid):
+                hi = mid
+            else:
+                lo = mid + 1
+        dropped = lo
+        hist_turns = hist_turns[lo:]
 
     assembled = messages + hist_turns + ([current_turn] if current_turn else [])
     fitted, truncated = fit_messages_to_context(

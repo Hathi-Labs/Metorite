@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -1645,6 +1646,45 @@ async def list_provider_models(
 _TIER_CONTEXT_WINDOWS = FALLBACK_CONTEXT_WINDOWS
 
 
+def _put_tier_windows(out: dict[str, int], put: Callable[[str, int], None]) -> None:
+    """The tier ids and "auto" of the context-window map (task 5883).
+
+    Resolved dynamically, so the ring tracks the model that really serves the
+    tier. With routing on, that is the Router's table, for the aliases, the
+    picker's wire ids and each tier the Router reported (``tier-code`` too).
+
+    * The static fallback (``_TIER_CONTEXT_WINDOWS``) never overrides a window
+      that the Router reported: it pinned ``tier2-sonnet`` at 200,000 while
+      the Router served that tier at 1,000,000.
+    * ``auto`` means the platform picks the model at runtime, so it is never
+      pinned to a (mis)matched window. With the Router's table, the least
+      window over every tier fits each tier that an ``auto`` turn can take.
+      Without it, the frontend applies a conservative default.
+    """
+    router_ids: set[str] = set()
+    floor: int | None = None
+    try:
+        from acb_llm.client import _TIER_ALIAS_MAP
+        from acb_llm.model_limits import get_limits, router_chat_floor, router_tier_table
+        from acb_llm.routed import PICKER_WIRE_IDS
+
+        for alias in dict.fromkeys([*_TIER_ALIAS_MAP, *PICKER_WIRE_IDS, *router_tier_table()]):
+            limits = get_limits(alias)
+            if limits.context_window > 0:
+                put(alias, limits.context_window)
+                if limits.context_source == "router":
+                    router_ids.add(alias)
+        floor = router_chat_floor()
+    except Exception:
+        pass
+    for mid, cw in _TIER_CONTEXT_WINDOWS.items():
+        if mid not in router_ids:
+            put(mid, cw)
+    out.pop("auto", None)
+    if floor:
+        out["auto"] = floor
+
+
 @router.get("/llm/context-windows")
 async def get_context_windows(
     _user: UserContext = Depends(get_current_user),
@@ -1657,11 +1697,17 @@ async def get_context_windows(
       2. The live provider-models cache (covers refreshed provider lists, e.g.
          the full OpenRouter catalogue with real context sizes).
       3. Tier routing aliases (``tier-fast`` / ``tier-balanced`` /
-         ``tier-powerful``).
+         ``tier-powerful``), the picker's wire ids (``tier2-sonnet`` and the
+         other two) and each tier that the Router reported.
 
     Keys are stored under both their full id and their bare suffix (after the
     last ``/``) so lookups succeed regardless of provider-prefix differences
     between the picker id and the capability key.
+
+    Task 5883: with routing on, a tier's window is the Router's (the least
+    window over its live chain, ``acb_llm.model_limits``). The static fallback
+    never overrides it, and ``auto`` gets the least window over every Router
+    tier, because the platform picks the tier of an ``auto`` turn.
     """
     out: dict[str, int] = {}
 
@@ -1695,24 +1741,8 @@ async def get_context_windows(
     for mid, caps in _MODEL_CAPABILITIES.items():
         _put_with_bare(mid, int(caps.get("context_window", 0) or 0))
 
-    # 3. Tier aliases — resolved dynamically so the ring tracks the currently-
-    #    configured model (Settings UI changes propagate immediately).
-    try:
-        from acb_llm.client import _TIER_ALIAS_MAP
-        from acb_llm.context import context_window_for as _cwf
-        for alias in _TIER_ALIAS_MAP:
-            cw = _cwf(alias)
-            if cw > 0:
-                _put_with_bare(alias, cw)
-    except Exception:
-        pass
-    # Static fallback for legacy / non-gateway tier aliases.
-    for mid, cw in _TIER_CONTEXT_WINDOWS.items():
-        _put_with_bare(mid, cw)
-
-    # "auto" means the SDK picks the model at runtime — never pin it to a
-    # (mis)matched window; let the frontend apply a conservative default.
-    out.pop("auto", None)
+    # 3. Tier ids, and the picker's "auto".
+    _put_tier_windows(out, _put_with_bare)
 
     return out
 

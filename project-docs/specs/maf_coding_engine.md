@@ -5687,12 +5687,21 @@ table. WS-43t2 adds it to the source scan of
 #### 15.9.6 The bounds and the compaction
 
 **The cap.** The history is capped at the smaller of two numbers: the
-budget of `acb_llm.context.fit_messages_to_context`, and
-`_HISTORY_MAX_TOKENS` (96000, `executor.py:5491`). The window budget alone is
-not today's bound. The text path caps at `_history_char_budget`
-(`executor.py:5524`), which takes the same minimum, because an uncapped
-history on a 1M-token window is a cost bug (`:5529`). The cap applies twice:
-in the structured branch of WS-43t1, and before each save of WS-43t2.
+budget of `acb_llm.context.fit_messages_to_context`, and the history ceiling
+of the tier (`executor._history_max_tokens`). The window budget alone is
+not today's bound. The text path caps at `_history_char_budget`, which takes
+the same minimum, because an uncapped history on a 1M-token window is a cost
+bug. The cap applies twice: in the structured branch of WS-43t1, and before
+each save of WS-43t2.
+
+**The ceiling of the tier** (task 5883, owner 2026-12-10). `tier-balanced`,
+`tier-powerful` and `tier-code` take 500,000 tokens, half of the 1,000,000-token
+window that the Router serves. Each other tier takes 96,000 tokens
+(`HISTORY_MAX_TOKENS`). `tier-fast` is one of them on purpose, because Haiku
+5.5 bills each input token at 5x above 100,000 tokens.
+`HISTORY_MAX_TOKENS_BY_TIER` (`tier:tokens` pairs) replaces the map. The turn
+bound is `acb_llm.context.MAX_HISTORY_TURNS` (2000), so tokens cut a long
+thread and a count does not. Fence: `tests/unit/test_router_tier_limits.py`.
 
 **The compaction.** Before each save, MAF's `TokenBudgetComposedStrategy`
 runs with the cap, over two strategies in this order:

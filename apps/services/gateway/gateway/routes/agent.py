@@ -2163,6 +2163,31 @@ def _stamp_tier_routing(agents: list[dict]) -> None:
             a["tier_routed"] = False
 
 
+def _stamp_ring_window(agents: list[dict]) -> None:
+    """Set ``context_window`` on each covered entry (task 5883).
+
+    A covered agent's chat fetches no model list, so its context ring had no
+    server window and drew 128,000 tokens. It then compacted the chat at about
+    102,000 tokens while the Router served a 1,000,000-token chain. The value
+    is the least window over every Router tier
+    (``acb_llm.model_limits.router_chat_floor``), because the platform picks
+    the tier of each turn. A number of tokens only, never a tier or a model.
+    With routing off, or before the Router answered, no entry gets the field,
+    and the ring keeps its static default.
+    """
+    try:
+        from acb_llm.model_limits import router_chat_floor
+
+        floor = router_chat_floor()
+    except Exception:
+        floor = None
+    if not floor:
+        return
+    for a in agents:
+        if a.get("tier_routed"):
+            a["context_window"] = int(floor)
+
+
 @router.get("", summary="List all registered agents")
 async def list_agents(
     user: UserContext = Depends(get_current_user),
@@ -2245,6 +2270,8 @@ async def list_agents(
     # WS-45 S3: which agents the tier policy covers, so the chat can drop
     # its model picker for exactly those, and name none itself.
     _stamp_tier_routing(merged)
+    # Task 5883: the ring window of a covered agent, from the Router's table.
+    _stamp_ring_window(merged)
 
     # ── Access filter (org access control, enforcement seam 2) ────────────
     # This list feeds both the chat agent picker and the /agents management
@@ -3920,9 +3947,13 @@ async def run_agent_stream_endpoint(
         _hist_uid = (user.email or "").strip() or "anonymous"
 
         def _load_history_from_store() -> list[dict[str, str]]:
+            from acb_llm.context import MAX_HISTORY_TURNS
             from gateway.routes.chat import _get_messages  # noqa: PLC0415
+            # Task 5883: the one turn bound of the chat path, not 50. The
+            # assembler's token budget then decides how much reaches the model.
             rows = _get_messages(
-                thread_id, _hist_uid, limit=50, organization_id=_room_org,
+                thread_id, _hist_uid, limit=MAX_HISTORY_TURNS,
+                organization_id=_room_org,
             )
             return [
                 {"role": str(r.get("role") or "user"),

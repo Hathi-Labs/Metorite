@@ -14,6 +14,11 @@ are dark behind `DECIDE_ENABLED`.
 CP-13h, Jev through the AI/ML API reseller, is BUILT on branch `cp13-aimlapi`
 (2026-09-24). CP-13e to CP-13g are SPEC ONLY. **§6A.14** is the contract.
 
+🆕 **§6A.17d, the tier window read, is BUILT on branch
+`ctx1-tier-window-5883` (task 5883, 2026-12-10).** `POST /v1/tiers/windows`
+tells a box the live chat chain of each tier and the least window over it. It
+has no flag, and it bills nothing. **§6A.17d** is the contract.
+
 🆕 **CP-EMB, the embedding door, is BUILT on branch `console-embed-door`
 (2026-10-17).** `POST /v1/embeddings` serves `tier-embed` on the AI/ML API
 account, and `kb_index` moves onto it. Migration 037 seeds the binding.
@@ -11515,6 +11520,46 @@ mirrored". So the gateway setting `sandbox_meter_mode` has a third value,
 `(tier-sandbox, sandbox)` is not read, and no `sandbox_step` row is written.
 The doors and the card stay as they are, for the mode `on`.
 `agent_sandbox.md` §12.9 decision 9 owns the rule.
+
+### 6A.17d The tier window read — BUILT, no flag (task 5883, 2026-12-10)
+
+**Why.** The Router picks the model of a tier from its own chain. The box
+budgets each prompt, so it must know the window of the tier. Before this door
+the box read a stale tier map of its own (`acb_llm.client._TIER_MODEL`).
+Measured on production, 2026-12-10: the Router served `tier-balanced` from
+Claude Sonnet 5.5 with a 1,000,000-token window, and the box budgeted it at
+131,072 tokens. The owner asked for the full window of the served model.
+
+**The door.** `POST /v1/tiers/windows`, with an empty body. It answers
+`{"task": "chat", "tiers": {<tier>: {"models", "context_window",
+"max_output", "partial"}}}`.
+
+- `router.tier_windows` reads the live chain of each chat tier through
+  `router.resolve_chain`, so the newest set, the tombstone and a future date
+  apply as they apply when the Router serves.
+- `context_window` is the LEAST `model_profile.context_window` over the whole
+  chain, because a failover step can serve the call. `max_output` follows the
+  same rule.
+- A step with no profile window is left out of the minimum, and the tier says
+  `partial: true`. A tier with no known window is left out.
+
+**The credential.** The credential that the box presents to the Router: an
+organization key with `can_use_ai`, or a deployment key with `serve`
+(`auth.router_reader`). It takes no member, because the answer names no
+organization. The door refuses an operator token. The route reads only. It writes no
+usage row and no refusal row.
+
+**The reader.** `acb_llm.model_limits` is the one reader on the box, through
+`routed.router_tier_windows`. The gateway reads the door once at the start,
+with a timeout of 3 seconds, and then a daemon thread reads it every 5
+minutes. A failed read keeps the last good table. Before the first good read,
+the old path answers and `model_limits.router_tiers_cold` logs once. With
+routing on, `get_limits` answers a tier with the source `router`, and an
+`ACB_LIMITS__<ALIAS>__*` override still wins.
+
+**Fences.** `tests/unit/test_router_tier_windows_r8.py` (R8) holds the chain
+minimum, the live set, the tombstone and the door's credential.
+`tests/unit/test_router_tier_limits.py` holds the box side.
 
 ### 6A.18 Model setup in one step (MS) — MS-1 BUILT, MS-2 BUILT, MS-3 AND MS-4 SPEC ONLY (2026-11-09, Metorite epic task 2458)
 

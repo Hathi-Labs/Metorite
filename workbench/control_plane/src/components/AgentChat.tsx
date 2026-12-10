@@ -177,7 +177,7 @@ import { useRoom } from "@/hooks/useRoom";
 import { peopleOf } from "@/lib/rooms";
 import { getMessages, saveMessages, fetchMessagesFromDb, cacheMessages, type PersistedMessage } from "@/lib/sessions";
 import { hydrateRows } from "@/lib/chatOrder";
-import { computeContextUsage, activeContextSlice, isCompactionCheckpoint } from "@/lib/tokenCount";
+import { computeContextUsage, activeContextSlice, isCompactionCheckpoint, ringContextWindow } from "@/lib/tokenCount";
 import { serializeReasoning } from "@/lib/chatStream";
 import { useAgentEvents } from "@/lib/agentEvents";
 import { buildFrontendToolsAddendum, runFrontendToolEvent } from "@/hooks/useFrontendTool";
@@ -1144,7 +1144,11 @@ export default function AgentChat({
   );
   // Real per-model context window (dynamically loaded from the gateway via
   // /api/models/all).  Falls back to the static estimate when unknown.
-  const currentModelContextWindow = selectedModel?.contextWindow;
+  // Task 5883: a covered agent fetches no models, so its window comes from
+  // the agent list entry, which the gateway stamps from the AI Router.
+  const currentModelContextWindow = ringContextWindow(
+    modelPlan.covered, coverageEntry?.context_window, selectedModel?.contextWindow,
+  );
   // A covered agent has no chosen model, so the ring estimates on the
   // default window and names no model (WS-45 S3).
   const ringModel = modelPlan.covered ? "auto" : currentModel;

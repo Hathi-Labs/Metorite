@@ -448,6 +448,23 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.console_bootstrap_skipped", error=str(exc))
 
+    # Task 5883: the window of each chat tier comes from the Router's live
+    # chain, not from the stale tier map of this box. One warm read with a
+    # short timeout, on a worker thread so the loop never waits on the
+    # network, then the daemon refresh thread (every 5 minutes). Both do
+    # nothing with routing off. A failure keeps the start going, and the
+    # limits then take the old path until a read succeeds.
+    try:
+        from acb_llm import model_limits as _model_limits
+
+        await _asyncio.wait_for(
+            _asyncio.to_thread(_model_limits.warm_router_tiers),
+            timeout=_model_limits.ROUTER_WARM_TIMEOUT_SECONDS + 2.0,
+        )
+        _model_limits.start_router_tier_refresh()
+    except Exception as exc:
+        _log.warning("gateway.router_tiers_skipped", error=type(exc).__name__)
+
     # Start the ingestion event-bus consumer — drains ingestion:{zoho,
     # gmail} through the same event-sink registry the receivers emit to
     # (FOUNDATION_BUILDOUT_CHECKLIST.md §BO-20, BO-20a; §BO-20.0 Option A: the
@@ -1044,6 +1061,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from acb_auth.console_resolve import stop_console_bootstrap
         await stop_console_bootstrap()
+    except Exception:
+        pass
+
+    # Stop the tier window refresh thread (task 5883). It is a daemon thread,
+    # so this only ends its wait sooner.
+    try:
+        from acb_llm.model_limits import stop_router_tier_refresh
+        stop_router_tier_refresh()
     except Exception:
         pass
 

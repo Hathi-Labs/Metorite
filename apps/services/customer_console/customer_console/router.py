@@ -75,6 +75,7 @@ __all__ = [
     "resolve_tier_rate",
     "set_provider_call",
     "speech_audio",
+    "tier_windows",
     "usage_from_frame",
     "usage_from_response",
     "vendor_cost_per_unit_usd",
@@ -215,6 +216,79 @@ def resolve_chain(conn: Connection, tier: str, task: str = "chat") -> list[Resol
     if not rows:
         raise TierUnknown(f"no binding for tier {tier!r} on task {task!r}")
     return [ResolvedTier(tier=tier, model=r[0], task=task, rank=int(r[1])) for r in rows]
+
+
+# ── The window of each tier (task 5883) ──────────────────────────────────────
+
+
+def tier_windows(conn: Connection, task: str = CHAT_TASK) -> dict[str, dict[str, Any]]:
+    """The live chain of each tier of *task*, and the window that fits all of it.
+
+    Task 5883. The tenant side budgets a prompt against the window of a tier.
+    It must not guess the model that serves the tier, because this Router picks
+    the model from its own chain. So this function answers the question once,
+    from the same chain that serves the call.
+
+    For each tier, the answer holds:
+
+    * ``models``: the live chain, in rank order. :func:`resolve_chain` reads
+      it, so the newest set, the tombstone and a future date apply exactly as
+      they apply when the Router serves.
+    * ``context_window``: the LEAST ``model_profile.context_window`` over the
+      chain. A failover step can serve the call, so the prompt must fit the
+      smallest step. The whole chain counts, not only the first
+      ``MAX_CHAIN_ATTEMPTS`` steps, because the walk drops a step with no key
+      before it applies the cap.
+    * ``max_output``: the least ``model_profile.max_output`` over the chain,
+      or ``None`` when no step has one.
+    * ``partial``: True when a step has no profile window. That step is left
+      out of the minimum.
+
+    A tier with no known window at all is left out. A NULL window means that
+    nobody told us (``012_model_profile.sql``), so it never reads as zero.
+    Read only. One query lists the tiers, one per tier reads its chain, and
+    one reads the profiles.
+    """
+    tiers = [
+        str(r[0])
+        for r in conn.execute(
+            text("SELECT DISTINCT tier FROM tier_binding WHERE task = :task ORDER BY tier"),
+            {"task": task},
+        ).all()
+    ]
+    chains: dict[str, list[str]] = {}
+    for tier in tiers:
+        try:
+            chains[tier] = [step.model for step in resolve_chain(conn, tier, task)]
+        except TierUnknown:
+            # Unbound now (a tombstone), or bound only from a future date.
+            continue
+    models = sorted({m for chain in chains.values() for m in chain})
+    profiles: dict[str, tuple[int | None, int | None]] = {}
+    if models:
+        for model, window, output in conn.execute(
+            text(
+                "SELECT model, context_window, max_output FROM model_profile "
+                "WHERE model = ANY(:models)"
+            ),
+            {"models": models},
+        ).all():
+            profiles[str(model)] = (window, output)
+    out: dict[str, dict[str, Any]] = {}
+    for tier, chain in chains.items():
+        windows = [profiles.get(m, (None, None))[0] for m in chain]
+        outputs = [profiles.get(m, (None, None))[1] for m in chain]
+        known = [int(w) for w in windows if w]
+        if not known:
+            continue
+        known_out = [int(o) for o in outputs if o]
+        out[tier] = {
+            "models": chain,
+            "context_window": min(known),
+            "max_output": min(known_out) if known_out else None,
+            "partial": len(known) < len(chain),
+        }
+    return out
 
 
 # ── D-AI-2: an image follows the chat model when it can (§3.2) ──────────────
