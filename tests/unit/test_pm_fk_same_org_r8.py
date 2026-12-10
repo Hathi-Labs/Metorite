@@ -193,6 +193,13 @@ def _notice(**extra: Any) -> dict[str, Any]:
             "sender_email": _ME, "idempotency_key": f"probe-{uuid.uuid4().hex}", **extra}
 
 
+def _start_order(**extra: Any) -> dict[str, Any]:
+    """FORGE-3 (686): one start order of a run. The state is `ended`, so the
+    unique index of one open order for each run never refuses a probe row."""
+    return {"run_id": _RUN, "task_id": _T, "member_email": _ME, "ordered_by": "member",
+            "state": "ended", **extra}
+
+
 PROBES: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {
     ("pm_activities", "parent_id"): ("pm_activities", {
         "type": "comment", "created_by": _ME, "task_id": _T, "parent_id": _A}),
@@ -215,6 +222,9 @@ PROBES: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {
     ("pm_agent_run_notices", "run_id"): ("pm_agent_runs", _notice()),
     ("pm_agent_run_notices", "sender_run_id"): ("pm_agent_runs",
                                                 _notice(sender_run_id=_RUN2)),
+    # FORGE-3 (686, task 5956): a start order, its run and its task.
+    ("pm_agent_run_starts", "run_id"): ("pm_agent_runs", _start_order()),
+    ("pm_agent_run_starts", "task_id"): ("pm_tasks", _start_order()),
     ("pm_agent_run_strands", "run_id"): ("pm_agent_runs", {
         "run_id": _RUN, "task_id": _T, "member_email": _ME, "reason": "agent_quiet",
         "seen_activity_at": _NOW}),
@@ -259,6 +269,10 @@ LATER_ATTACHMENTS = frozenset({
     # keys.
     ("pm_agent_run_notices", "run_id"),
     ("pm_agent_run_notices", "sender_run_id"),
+    # FORGE-3 (686, task 5956): the file that adds the table attaches its two
+    # keys.
+    ("pm_agent_run_starts", "run_id"),
+    ("pm_agent_run_starts", "task_id"),
 })
 
 # A NULL key makes a valid row here. `status_id` is NOT NULL. A run or a run

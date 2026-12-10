@@ -226,6 +226,9 @@ EXPECTED_SCOPED = {
     # WS-MCP SW-64 (2026-12-08, task 5462): migration 655, the notices to a
     # running agent, keyed at CREATE time, FORCE RLS.
     "pm_agent_run_notices",
+    # FORGE-3 (2026-12-10, task 5956): migration 686, the start orders of
+    # Metorite Forge, keyed at CREATE time, FORCE RLS.
+    "pm_agent_run_starts",
 }
 
 #: ⚠️ FROZEN at 113 — it was 114 until 2026-09-21, when `people`
