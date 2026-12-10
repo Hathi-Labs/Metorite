@@ -19,6 +19,10 @@ export interface PackageCard {
   href: string;
   /** The last change, as the gateway wrote it. Null when it wrote none. */
   changedAt: string | null;
+  /** The purpose of the app. Empty when it has none. */
+  purpose: string;
+  /** The stamp of the app logo, or "" for none. */
+  logo: string;
 }
 
 /** An App Workshop app, as far as the merge reads it. */
@@ -42,6 +46,8 @@ export function packageCard(p: PackageSummary): PackageCard {
     state: p.live_version != null ? "live" : "draft",
     href: previewHref(p.id),
     changedAt: p.updated_at,
+    purpose: (p.description ?? "").trim(),
+    logo: p.logo ?? "",
   };
 }
 

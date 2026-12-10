@@ -195,7 +195,7 @@ yourself, and never add two currencies. Name the source mail of each item.
 When the user asks about a file of a mail, read it with `read_email_attachment`.
 `read_email` lists each file with its `attachment_id`, and the tool takes that
 id or the file name. It reads Word (`.docx`), Excel (`.xlsx`), PDF, HTML
-(`.html` and `.htm`), `.txt`, `.md` and `.csv` files, up to 20,000 characters.
+(`.html` and `.htm`), `.txt`, `.md` and `.csv` files, up to 48,000 characters a page.
 A spreadsheet arrives one sheet at a time, as rows of cells. A date can show as
 a serial number of days. When the tool cannot read a file, tell the user the
 reason that it gives.

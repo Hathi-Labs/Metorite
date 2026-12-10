@@ -115,8 +115,20 @@ member is ``user.email``. No body key and no query names either. Each
 statement runs in the one ``tenant_session``, so RLS binds it.
 ``created_by`` is text, so a removed member leaves the form as it is (FX-56).
 
-Fences: ``tests/unit/test_crm_forms.py`` and ``tests/unit/test_crm_forms_r8.py``
-(R8).
+**The history** (CRM-M10-UX-7a, task 5670, FX-55). Each of the 8 write
+routes calls :func:`_log_form` in the session of its write, so a refused or
+rolled back write leaves no row of ``crm_change_log``. The area is
+``form``, ``entity_id`` is the form id, and no row can be undone. The ladder
+is ``company`` for the create, the PATCH and the pause, and ``always_ask``
+for the publish, the close, the new link, the delete and the approval.
+``before`` and ``after`` hold :data:`HISTORY_KEYS` only, through
+:func:`history_values`. They hold no token and no visitor value. A new link
+stores ``{"token": "old"}`` and ``{"token": "new"}``. A publish of a live
+form and a pause of a paused form change nothing and log nothing. A chat
+write logs ``via='chat'`` through ``change_log.via_of``.
+
+Fences: ``tests/unit/test_crm_forms.py``, ``tests/unit/test_crm_forms_r8.py``
+(R8) and ``tests/unit/test_crm_forms_audit_r8.py`` (R8, the history).
 """
 
 from __future__ import annotations
@@ -138,7 +150,7 @@ from fastapi import Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse
 from gateway import form_targets, public_door
-from gateway.routes.crm import flags, form_consent, form_mail, form_page
+from gateway.routes.crm import change_log, flags, form_consent, form_mail, form_page
 from gateway.routes.crm import form_targets as crm_form_targets
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
@@ -440,6 +452,59 @@ async def _out(db: Any, row: Any) -> dict[str, Any]:
     """:func:`form_out` with ``consent_wording``, read in the session of the
     request. The org is the bound tenant, never a value of the request."""
     return form_out(row, await form_consent.org_name(db, current_tenant()))
+
+
+#: The keys of a form that a Change history row holds (CRM-M10-UX-7a). Never
+#: the token, the door, the counts or a visitor value.
+HISTORY_KEYS: tuple[str, ...] = (
+    "name", "status", "target", "lead_pipeline_id", "deal_pipeline_id", "deal_stage_id",
+    "fields", "owner_rule", "allowed_origins", "thank_you", "show_marketing_box",
+    "source_tags", "daily_cap", "privacy_contact", "campaign_id", "closes_at",
+    "confirmation_mail",
+)
+#: The keys of one field in a history row.
+HISTORY_FIELD_KEYS: tuple[str, ...] = (
+    "key", "label", "type", "required", "placeholder", "options", "maps_to",
+)
+#: The area of a form in ``crm_change_log``.
+HISTORY_AREA = "form"
+
+
+def history_values(row: Any) -> dict[str, Any]:
+    """The :data:`HISTORY_KEYS` of a stored form, for ``before`` or ``after``.
+    The mail block keeps its member keys and the approver, and never the
+    approval hash."""
+    out = form_out(row)
+    values = {key: out[key] for key in HISTORY_KEYS if key not in ("fields", "confirmation_mail")}
+    values["fields"] = [{key: f.get(key) for key in HISTORY_FIELD_KEYS} for f in out["fields"]]
+    mail = form_mail.stored_block(getattr(row, "confirmation_mail", None))
+    values["confirmation_mail"] = None if mail is None else {
+        **(form_mail.input_of(mail) or {}),
+        "approved_by": mail.get("approved_by"),
+        "approved_at": mail.get("approved_at"),
+    }
+    return {key: values[key] for key in HISTORY_KEYS}
+
+
+async def _log_form(db: Any, user: UserContext, via: str, form_id: str, *, action: str,
+                    ladder: str, summary: str, before: dict[str, Any] | None = None,
+                    after: dict[str, Any] | None = None) -> None:
+    """One Change history row of a form write, in the session of the write.
+    A value past ``change_log.VALUE_MAX_BYTES`` becomes its key names."""
+    before, after = change_log.bounded(before, after)
+    await change_log.log_change(db, user, change_log.Change(
+        area=HISTORY_AREA, action=action, summary=summary, ladder=ladder,
+        entity_id=form_id, before=before, after=after, reversible=False,
+    ), via=via)
+
+
+async def _log_status(db: Any, user: UserContext, via: str, old: Any, new: Any, *,
+                      verb: str, ladder: str) -> None:
+    """The row of a publish, a pause, a close or an approval: the keys that changed."""
+    before, after = change_log.diff(history_values(old), history_values(new))
+    await _log_form(db, user, via, str(new.id), action=change_log.CHANGE, ladder=ladder,
+                    summary=f"{verb} the form {change_log.quoted(new.name)}",
+                    before=before, after=after)
 
 
 def _form_in_of(row: Any) -> dict[str, Any]:
@@ -853,11 +918,19 @@ STUCK_FAILED_SQL = (
 
 _SUBMISSIONS_SQL = (
     f"SELECT s.id, s.created_at, {STUCK_FAILED_SQL} AS outcome, s.tag, s.utm, "
-    "s.record_kind, s.record_id "
+    "s.record_kind, s.record_id, s.page_url, s.answers "
     "FROM crm_form_submissions s WHERE s.form_id = CAST(:id AS uuid) "
     "AND (CAST(:after_at AS timestamptz) IS NULL "
     "     OR (s.created_at, s.id) < (CAST(:after_at AS timestamptz), CAST(:after_id AS uuid))) "
     "ORDER BY s.created_at DESC, s.id DESC LIMIT :limit"
+)
+
+
+#: The count of the stored submissions of one form for each source tag. The
+#: Results tab reads it with ``?detail=1`` (CRM-M10-UX-2).
+_SUBMISSION_COUNTS_SQL = (
+    "SELECT s.tag, count(*) AS n FROM crm_form_submissions s "
+    "WHERE s.form_id = CAST(:id AS uuid) GROUP BY s.tag"
 )
 
 
@@ -997,6 +1070,7 @@ async def list_targets(user: UserContext = Depends(get_current_user)) -> dict[st
 async def create_form(request: Request, user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
     """Save a new draft form. A member with CRM access drafts."""
     member = _member(user)
+    via = await change_log.via_of(request)
     try:
         body = FormIn.model_validate(await _read_json(request))
     except ValidationError as exc:
@@ -1006,6 +1080,10 @@ async def create_form(request: Request, user: UserContext = Depends(get_current_
         values = await check_form(db, body, member)
         values["confirmation_mail"] = await check_mail(db, user, body.confirmation_mail, None)
         row = (await db.execute(text(_INSERT_SQL), {**values, "created_by": member})).first()
+        await _log_form(db, user, via, str(row.id), action=change_log.CREATE,
+                        ladder=change_log.COMPANY,
+                        summary=f"Made the form {change_log.quoted(row.name)}",
+                        after=history_values(row))
         out = await _out(db, row)
     _log.info("crm.forms.created", form_id=str(row.id), target=row.target)
     return out
@@ -1028,6 +1106,7 @@ async def patch_form(form_id: str, request: Request,
     checks of a publish."""
     member = _member(user)
     fid = _form_id(form_id)
+    via = await change_log.via_of(request)
     raw = await _read_json(request)
     if not isinstance(raw, dict):
         raise RequestValidationError([{"type": "dict_type", "loc": ("body",),
@@ -1074,17 +1153,27 @@ async def patch_form(form_id: str, request: Request,
                 await public_door.set_door_origins(db, str(row.door_id), values["allowed_origins"])
             except public_door.DoorMissing:
                 raise _door_missing() from None
+        before, after = change_log.diff(history_values(row), history_values(updated))
+        # A save that changes no value writes no row: a row of the history can
+        # never be removed, so it must name what changed.
+        if after:
+            await _log_form(db, user, via, fid, action=change_log.CHANGE, ladder=change_log.COMPANY,
+                            summary=(f"Changed the form {change_log.quoted(updated.name)}: "
+                                     f"{', '.join(after)}"),
+                            before=before, after=after)
         return await _out(db, updated)
 
 
 @router.post("/forms/{form_id}/publish", dependencies=_GATE)
-async def publish_form(form_id: str, user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
+async def publish_form(form_id: str, request: Request,
+                       user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
     """Make a form live: a draft opens its door, a paused form takes posts
     again. A live form answers with no change. A draft and a paused form
     take the checks of a publish. A CRM admin only."""
     _require_admin(user)
     member = _member(user)
     fid = _form_id(form_id)
+    via = await change_log.via_of(request)
     async with _tenant_session() as db:
         await _refuse_mirror(db)
         row = await _load(db, fid, lock=True)
@@ -1095,24 +1184,30 @@ async def publish_form(form_id: str, user: UserContext = Depends(get_current_use
         body = FormIn.model_validate(_form_in_of(row))
         values = await check_publish(db, body, member)
         if row.status == "paused":
-            row = (await db.execute(text(_STATUS_SQL), {"status": "live", "id": fid})).first()
-            return await _out(db, row)
+            resumed = (await db.execute(text(_STATUS_SQL), {"status": "live", "id": fid})).first()
+            await _log_status(db, user, via, row, resumed, verb="Published",
+                              ladder=change_log.ALWAYS_ASK)
+            return await _out(db, resumed)
         door_id, token = await public_door.create_door(
             db, kind=DOOR_KIND, ref_id=fid, allowed_origins=values["allowed_origins"],
             created_by=member)
-        row = (await db.execute(text(_PUBLISH_SQL), {"door": door_id, "token": token,
-                                                     "id": fid})).first()
-        out = await _out(db, row)
+        live = (await db.execute(text(_PUBLISH_SQL), {"door": door_id, "token": token,
+                                                      "id": fid})).first()
+        await _log_status(db, user, via, row, live, verb="Published",
+                          ladder=change_log.ALWAYS_ASK)
+        out = await _out(db, live)
     _log.info("crm.forms.published", form_id=fid)
     return out
 
 
 @router.post("/forms/{form_id}/pause", dependencies=_GATE)
-async def pause_form(form_id: str, user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
+async def pause_form(form_id: str, request: Request,
+                     user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
     """Stop the posts of a live form for a time. The door stays live, so the
     page can say so (S3). A CRM admin only."""
     _require_admin(user)
     fid = _form_id(form_id)
+    via = await change_log.via_of(request)
     async with _tenant_session() as db:
         await _refuse_mirror(db)
         row = await _load(db, fid, lock=True)
@@ -1122,16 +1217,19 @@ async def pause_form(form_id: str, user: UserContext = Depends(get_current_user)
             raise _refused("form_not_live", "This form is not live.", status=409)
         if row.status == "paused":
             return await _out(db, row)
-        row = (await db.execute(text(_STATUS_SQL), {"status": "paused", "id": fid})).first()
-        return await _out(db, row)
+        paused = (await db.execute(text(_STATUS_SQL), {"status": "paused", "id": fid})).first()
+        await _log_status(db, user, via, row, paused, verb="Paused", ladder=change_log.COMPANY)
+        return await _out(db, paused)
 
 
 @router.post("/forms/{form_id}/close", dependencies=_GATE)
-async def close_form(form_id: str, user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
+async def close_form(form_id: str, request: Request,
+                     user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
     """Close a live or paused form for good. The door stays live, so the
     page can say "This form is closed" (S3). A CRM admin only."""
     _require_admin(user)
     fid = _form_id(form_id)
+    via = await change_log.via_of(request)
     async with _tenant_session() as db:
         await _refuse_mirror(db)
         row = await _load(db, fid, lock=True)
@@ -1139,17 +1237,20 @@ async def close_form(form_id: str, user: UserContext = Depends(get_current_user)
             raise _refused("form_closed", "This form is closed.", status=409)
         if row.status == "draft":
             raise _refused("form_not_live", "This form is not live.", status=409)
-        row = (await db.execute(text(_STATUS_SQL), {"status": "closed", "id": fid})).first()
-        return await _out(db, row)
+        closed = (await db.execute(text(_STATUS_SQL), {"status": "closed", "id": fid})).first()
+        await _log_status(db, user, via, row, closed, verb="Closed", ladder=change_log.ALWAYS_ASK)
+        return await _out(db, closed)
 
 
 @router.post("/forms/{form_id}/rotate-token", dependencies=_GATE)
-async def rotate_form_token(form_id: str,
+async def rotate_form_token(form_id: str, request: Request,
                             user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
     """Give a live or paused form a new token. The old token gives the flat
-    404 at once (FX-42). A CRM admin only."""
+    404 at once (FX-42). A CRM admin only. The history row holds the words
+    ``old`` and ``new``, never a token."""
     _require_admin(user)
     fid = _form_id(form_id)
+    via = await change_log.via_of(request)
     async with _tenant_session() as db:
         await _refuse_mirror(db)
         row = await _load(db, fid, lock=True)
@@ -1162,6 +1263,9 @@ async def rotate_form_token(form_id: str,
         except public_door.DoorMissing:
             raise _door_missing() from None
         await db.execute(text(_TOKEN_SQL), {"token": token, "id": fid})
+        await _log_form(db, user, via, fid, action=change_log.CHANGE, ladder=change_log.ALWAYS_ASK,
+                        summary=f"Made a new link for the form {change_log.quoted(row.name)}",
+                        before={"token": "old"}, after={"token": "new"})
     _log.info("crm.forms.token_rotated", form_id=fid)
     return {"token": token}
 
@@ -1175,6 +1279,7 @@ async def approve_confirmation_mail(form_id: str, request: Request,
     _require_admin(user)
     member = _member(user)
     fid = _form_id(form_id)
+    via = await change_log.via_of(request)
     raw = await _read_json(request)
     version = raw.get("version") if isinstance(raw, dict) else None
     if not isinstance(version, int) or isinstance(version, bool) or version < 1:
@@ -1197,18 +1302,23 @@ async def approve_confirmation_mail(form_id: str, request: Request,
         if not await form_mail.owns_mailbox(db, str(mailbox), str(user.email or "")):
             raise _not_mailbox_owner()
         approved = form_mail.approve_block(block, member)
-        row = (await db.execute(text(_MAIL_SQL), {"mail": json.dumps(approved), "id": fid})).first()
-        out = await _out(db, row)
+        updated = (await db.execute(text(_MAIL_SQL), {"mail": json.dumps(approved),
+                                                      "id": fid})).first()
+        await _log_status(db, user, via, row, updated, verb="Approved the thank-you mail of",
+                          ladder=change_log.ALWAYS_ASK)
+        out = await _out(db, updated)
     _log.info("crm.forms.mail_approved", form_id=fid)
     return out
 
 
 @router.delete("/forms/{form_id}", status_code=204, dependencies=_GATE)
-async def delete_form(form_id: str, user: UserContext = Depends(get_current_user)) -> Response:
+async def delete_form(form_id: str, request: Request,
+                      user: UserContext = Depends(get_current_user)) -> Response:
     """Delete a draft or a closed form. The delete is soft: the submissions
     stay, and the door row closes. A live or paused form is 409 ``form_live``.
     A member deletes a draft. A closed form needs a CRM admin."""
     fid = _form_id(form_id)
+    via = await change_log.via_of(request)
     async with _tenant_session() as db:
         await _refuse_mirror(db)
         row = await _load(db, fid, lock=True)
@@ -1222,6 +1332,10 @@ async def delete_form(form_id: str, user: UserContext = Depends(get_current_user
                 await public_door.close_door(db, str(row.door_id))
             except public_door.DoorMissing:
                 raise _door_missing() from None
+        await _log_form(db, user, via, fid, action=change_log.DELETE,
+                        ladder=change_log.ALWAYS_ASK,
+                        summary=f"Deleted the form {change_log.quoted(row.name)}",
+                        before=history_values(row))
     _log.info("crm.forms.deleted", form_id=fid)
     return Response(status_code=204)
 
@@ -1230,27 +1344,44 @@ async def delete_form(form_id: str, user: UserContext = Depends(get_current_user
 async def list_submissions(
     form_id: str,
     cursor: str | None = Query(default=None, max_length=200),
+    detail: bool = Query(default=False),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """One page of the submissions of one form, newest first. The answers are
-    not in the list."""
+    not in the list, so the chat tool never reads them. The Results tab sends
+    ``detail=1``. Then each item also holds ``page_url`` and ``answers`` (by
+    field key, outside data), and the answer holds ``counts``: the ``total``
+    and one count for each source tag. ``counts`` is the whole form, never the
+    page."""
     fid = _form_id(form_id)
     after_at, after_id = decode_cursor(cursor)
+    counts: list[Any] = []
     async with _tenant_session() as db:
         await _load(db, fid)
         rows = (await db.execute(text(_SUBMISSIONS_SQL), {
             "id": fid, "after_at": after_at, "after_id": after_id, "limit": PAGE_SIZE + 1,
         })).fetchall()
+        if detail:
+            counts = list((await db.execute(text(_SUBMISSION_COUNTS_SQL), {"id": fid})).fetchall())
     page = rows[:PAGE_SIZE]
     items = [{
         "id": str(r.id), "created_at": _iso(r.created_at), "outcome": r.outcome, "tag": r.tag,
         "utm": _json(r.utm),
         "record": ({"kind": r.record_kind, "id": str(r.record_id)}
                    if r.record_id is not None else None),
+        **({"page_url": r.page_url, "answers": _json(r.answers) or {}} if detail else {}),
     } for r in page]
     more = len(rows) > PAGE_SIZE
-    return {"items": items,
-            "next_cursor": encode_cursor(page[-1].created_at, page[-1].id) if more else None}
+    out: dict[str, Any] = {
+        "items": items,
+        "next_cursor": encode_cursor(page[-1].created_at, page[-1].id) if more else None}
+    if detail:
+        out["counts"] = {
+            "total": sum(int(c.n) for c in counts),
+            "by_tag": sorted(({"tag": c.tag, "count": int(c.n)} for c in counts),
+                             key=lambda c: (-c["count"], str(c["tag"] or ""))),
+        }
+    return out
 
 
 @router.get("/forms/{form_id}/preview", dependencies=_GATE)

@@ -146,6 +146,23 @@ export function sendsTextOnly(form: { held?: true; maxBody?: number }, openMax: 
 
 // ── What the card shows ─────────────────────────────────────────────────────
 
+/** The Markdown marks that the converter draws: bold, italic, code, a link,
+ *  a heading, a list line, a quote or a table row. */
+const MAIL_MARKS: readonly RegExp[] = [
+  /\*\*[^*\n]+\*\*/, /__[^_\n]+__/, /(^|[\s(])\*[^*\s][^*\n]*\*/m, /(^|[\s(])_[^_\s][^_\n]*_(?=[\s).,!?]|$)/m,
+  /`[^`\n]+`/, /\[[^\]\n]+\]\([^)\s]+\)/, /^\s{0,3}#{1,6}\s/m, /^\s{0,3}(?:[-*+]|\d{1,3}[.)])\s+\S/m,
+  /^\s{0,3}>\s/m, /^\s*\|.*\|\s*$/m,
+];
+
+/**
+ * True when *text* has a Markdown mark, so its preview differs from the text
+ * (task 5909). A text with no mark is edited in place, with no preview: the
+ * member reads and types the same words.
+ */
+export function hasMailMarks(text: string): boolean {
+  return MAIL_MARKS.some((re) => re.test(text));
+}
+
 /** A preview of the gateway, and the body that it was made for. */
 export interface PreviewOf {
   body: string;

@@ -677,6 +677,22 @@ def test_rollback_copies_the_old_manifest_into_a_new_version_and_the_draft() -> 
     assert audit["draft_overwritten"] is True and db.calls[7][1]["kind"] == "rollback"
 
 
+
+def test_rollback_keeps_the_logo_stamp_of_the_draft() -> None:
+    """STU-LOGO (PR 4187 review P2-1). The store holds only the logo of now, and no version keeps an
+    old one. So the copy takes the stamp of the draft, in the new version and in the draft. Mutation:
+    copy ``old.manifest`` as it is -> the stamp is gone -> red."""
+    stamp = "0123456789ab"
+    old = _manifest(name="Old name")
+    cur = {**_manifest(name="New name"), "logo": stamp}
+    db = _FakeDb(_pkg_row(cur, live=2), _ver_row(old, 1), (None,), (None, None), _ver_row(old, 3))
+    new = _run(store.rollback(db, "ana@x.test", str(uuid.uuid4()), 1, catalog={},
+                              author=store.NO_HISTORY))
+    assert new is not None
+    encoded = store.check_manifest({**old, "logo": stamp})
+    assert db.calls[4][1]["manifest"] == encoded
+    assert db.calls[5][1]["manifest"] == encoded and db.calls[5][1]["name"] == "Old name"
+
 def test_rollback_refuses_the_live_version_and_a_missing_one() -> None:
     doc = _manifest()
     live = _FakeDb(_pkg_row(doc, live=2), _ver_row(doc, 2))
@@ -1471,6 +1487,17 @@ def test_off_code_first_a_save_that_keeps_the_stored_samples_passes() -> None:
     assert [e.path for e in store.dark_key_errors(moved, stored, {"samples": False})] == ["$.objects[0].samples"]
 
 
+def test_off_the_logo_flag_a_new_logo_gets_mains_refusal() -> None:
+    with_logo = {**_DARK_BASE, "logo": "abcdefabcdef"}
+    got = store.dark_key_errors(with_logo, None, {"logo": False})
+    assert [(e.path, e.message) for e in got] == [("$.logo", _main_unknown_key("$.logo", "logo"))]
+    assert store.dark_key_errors(with_logo, None, {"logo": True}) == []
+    stored = {**_DARK_BASE, "logo": "abcdefabcdef"}
+    assert store.dark_key_errors(dict(stored), stored, {"logo": False}) == []
+    assert [e.path for e in store.dark_key_errors({**stored, "logo": "000000000000"}, stored, {"logo": False})] == [
+        "$.logo"]
+
+
 def _folder_save(open_keys: dict[str, bool]) -> tuple[Any, _FakeDb]:
     """One folder save (``save_draft_tree``) of :func:`_samples_draft` over a stored draft with no samples, on
     the fake database. Answers the refusal or None, and the database."""
@@ -1509,10 +1536,12 @@ def test_each_route_that_takes_a_manifest_passes_the_flags_of_the_session_org(mo
     org = "22222222-2222-4222-8222-222222222222"
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
     monkeypatch.setattr(get_settings(), "studio_code_first_orgs", org if on else "")
+    monkeypatch.setattr(get_settings(), "studio_logo_orgs", org if on else "")
     user = UserContext(email="ana@land.test", role=UserRole.EMPLOYEE, access=build_access(["feature:studio"]),
                        organization_id=org)
     keys = route._dark_keys_open(user)["open_keys"]
     assert keys["samples"] is on
+    assert keys["logo"] is on
     src = inspect.getsource(route)
     assert src.count("**_dark_keys_open(user)") == 3
     assert "store.create_package(db, user.email, manifest, author=_draft_author(user),\n" in src
