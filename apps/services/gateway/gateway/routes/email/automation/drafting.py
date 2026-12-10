@@ -3556,8 +3556,23 @@ async def _update_provider_draft(
                 detail="This mailbox cannot change a draft without its text.",
             ) from None
         # No in-place update primitive → fresh draft, drop the old.
+        # Task 5648 (verify D3): the old draft names its parent as its last
+        # reference. A thread key of D-EM-76 is no Message-ID, so the new
+        # draft names that parent, not the key.
+        # A failed read never stops the save: the draft then threads by the
+        # rule of task 4965.
+        try:
+            refs = (await db.execute(text(
+                "SELECT thread_refs FROM email_messages WHERE id = :id "
+                "AND account_id = :aid"), {"id": local_id, "aid": account_id},
+            )).scalar_one_or_none()
+        except Exception:
+            refs = None
+        if not isinstance(refs, list):
+            refs = None
         provider_id = await provider.create_draft(
             to=to, subject=subject, body_text=body,
+            reply_to_message_id=(refs[-1] if refs else None),
             thread_id=thread_id or None, cc=cc, bcc=bcc,
             attachments=attachments or None, exact_to=True,
         )
@@ -4603,7 +4618,8 @@ async def send_draft_endpoint(
         await _lock_draft_send(db, req.draft_id)
         drow = (await db.execute(text(
             "SELECT provider_message_id, subject, to_addresses, cc_addresses,"
-            " bcc_addresses, body_text, thread_id, internet_message_id"
+            " bcc_addresses, body_text, thread_id, internet_message_id,"
+            " thread_refs"
             " FROM email_messages WHERE id = :id AND account_id = :aid"
             " AND LOWER(folder) IN ('drafts', 'draft')"
         ), {"id": req.draft_id, "aid": req.account_id})).fetchone()
@@ -4658,7 +4674,12 @@ async def send_draft_endpoint(
                     to=to, subject=drow.subject or "",
                     body_text=send_text, body_html=send_html,
                     cc=cc or None, bcc=bcc or None,
-                    reply_to_message_id=drow.thread_id or None,
+                    # Task 5648: an IMAP draft keeps the id of the mail it
+                    # answers as its last reference. A thread key of D-EM-76
+                    # is no Message-ID, so it never names the parent.
+                    reply_to_message_id=(
+                        drow.thread_refs[-1] if getattr(drow, "thread_refs", None)
+                        else drow.thread_id) or None,
                     thread_id=drow.thread_id or None)
                 try:  # task 4100: the draft's own Message-ID
                     await trash_checked(provider, drow.provider_message_id,

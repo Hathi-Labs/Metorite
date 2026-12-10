@@ -1316,6 +1316,19 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_email_new_mail_card.py.
     email_edit_card_orgs: str = ""
 
+    # ── IMAP threading (email_app_master_plan.md §25, task 5648) ────────────
+    #
+    # `email_imap_threading_orgs` lists the organization ids whose IMAP mail
+    # takes the thread of its conversation, or `*` for each one. Empty means
+    # off, the default: a new IMAP mail keeps its own Message-ID as its
+    # thread, as before, and `scripts/rethread_imap_mail.py` refuses the org.
+    # The one reader is `email_ingestion.imap_threads.imap_threading_on`, and
+    # it fails closed. The name ends in `_orgs`, so a SIGHUP applies a change
+    # with no restart. A value on a box is an `enforcement-flip`: name the flag
+    # and the box in the same message.
+    # Fence: tests/unit/test_imap_threading.py.
+    email_imap_threading_orgs: str = ""
+
     email_insights_orgs: str = ""
 
     # ── Mark done in Email (email_app_master_plan.md §6.6, task 3995) ───────
