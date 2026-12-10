@@ -1651,8 +1651,8 @@ def _is_file_part(part: Any) -> bool:
     """True when the import stores this part as an attachment.
 
     ⚠️ Each stored ordinal comes from this test. A change of it gives a stored
-    ordinal to another file. So an inline file has its own test
-    (:func:`_inline_file`) and its own ids."""
+    ordinal to another file. So an inline file has its own test, and its own
+    ids (:func:`_inline_files`)."""
     return "attachment" in str(part.get("Content-Disposition", ""))
 
 
@@ -1675,28 +1675,36 @@ def _inline_file(part: Any) -> tuple[str, int] | None:
 
 
 def _file_parts(parsed: Any) -> list[_FilePart]:
-    """The files of a parsed mail, in the order of the import (task 6029).
+    """The attachments of a parsed mail, in the order of the import (task 6029).
 
     The import and the read of a file share it, so the two never drift. The
-    stored id of an attachment is its place among the attachments, from 1. The
-    id of an inline file is ``i`` and its place in ``walk()``, so it moves no
-    ordinal that is stored, and a change of :func:`_inline_file` moves no
-    id at all (task 6040). ``walk()`` also enters an attached mail, so the
-    files of that mail count too."""
+    stored id of a file is its place in this list, from 1. ``walk()`` also
+    enters an attached mail, so the files of that mail count too. An inline
+    file is not here (:func:`_inline_files`)."""
     found: list[_FilePart] = []
     if not parsed.is_multipart():
         return found
-    attached = 0
     for index, part in enumerate(parsed.walk()):
-        if _is_file_part(part):
-            payload = part.get_payload(decode=True)
-            name = part.get_filename() or f"attachment-{attached}"
-            attached += 1
-            found.append(_FilePart(
-                index, part, name, len(payload) if payload else 0, f"{attached}"))
-        elif (inline := _inline_file(part)) is not None:
-            found.append(_FilePart(index, part, *inline, f"i{index}"))
+        if not _is_file_part(part):
+            continue
+        payload = part.get_payload(decode=True)
+        found.append(_FilePart(
+            index, part, part.get_filename() or f"attachment-{len(found)}",
+            len(payload) if payload else 0, f"{len(found) + 1}"))
     return found
+
+
+def _inline_files(parsed: Any) -> list[_FilePart]:
+    """The inline files of a parsed mail (task 6040).
+
+    The stored id is ``i`` and the place of the part in ``walk()``. So it
+    moves no ordinal of :func:`_file_parts` that is stored, and a change of
+    :func:`_inline_file` moves no id at all."""
+    if not parsed.is_multipart():
+        return []
+    return [_FilePart(index, part, *inline, f"i{index}")
+            for index, part in enumerate(parsed.walk())
+            if not _is_file_part(part) and (inline := _inline_file(part)) is not None]
 
 
 def _parse_as_import(raw: bytes) -> Any:
@@ -1766,7 +1774,7 @@ def _files_of_mail(
         # The two parses split the mail on the same lines. If not, refuse.
         if len(exact) != sum(1 for _ in parsed.walk()):
             return [ProviderFileRefused("mismatch", _FILE_NOT_FOUND) for _ in wanted]
-    files = _file_parts(parsed)
+    files = _file_parts(parsed) + _inline_files(parsed)
     return [_one_file(files, exact, want) for want in wanted]
 
 
@@ -2057,14 +2065,14 @@ def _parse_imap_raw_message(
 
     # Task 6029: the id of a file is its place in this walk, and the read of
     # the file walks the mail again with the same function.
-    for found in _file_parts(parsed):
+    for place, found in enumerate(_file_parts(parsed), start=1):
         attachments.append(Attachment(
-            id=f"{uid}_{found.place}",
+            id=f"{uid}_{place}",
             filename=found.filename,
             mime_type=found.part.get_content_type(),
             size_bytes=found.size,
-            provider_attachment_id=found.place,
-            provider_part_id=found.place,
+            provider_attachment_id=f"{place}",
+            provider_part_id=f"{place}",
         ))
 
     if parsed.is_multipart():
@@ -2117,6 +2125,13 @@ def _parse_imap_raw_message(
     unsubscribe_link = _parse_list_unsubscribe(
         str(parsed.get("List-Unsubscribe", ""))
     ) or find_unsubscribe_link_in_html(body_html)
+
+    # Task 6040: the inline files come last, with ids of their own.
+    attachments += [Attachment(
+        id=f"{uid}_{f.place}", filename=f.filename,
+        mime_type=f.part.get_content_type(), size_bytes=f.size,
+        provider_attachment_id=f.place, provider_part_id=f.place,
+    ) for f in _inline_files(parsed)]
 
     return EmailMessage(
         provider_message_id=uid,

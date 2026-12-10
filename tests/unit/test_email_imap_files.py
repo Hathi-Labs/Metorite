@@ -187,8 +187,8 @@ MAILS: dict[str, tuple[Any, list[tuple[str, bytes]]]] = {
     "attached-mail": (_attached_mail, [
         ("attachment-0", _inner().as_bytes()), ("inner.pdf", PDF_2), ("outer.pdf", PDF)]),
     "inline-files": (_inline_files, [
-        ("inline.pdf", PDF_2), ("quote.pdf", PDF), ("scan.xls", b"PK sheet"),
-        ("photo.png", PHOTO), ("last.pdf", PDF[::-1])]),
+        ("quote.pdf", PDF), ("last.pdf", PDF[::-1]), ("inline.pdf", PDF_2),
+        ("scan.xls", b"PK sheet"), ("photo.png", PHOTO)]),
 }
 
 
@@ -415,11 +415,16 @@ def test_an_inline_file_moves_no_stored_ordinal(name) -> None:
     parts = list(parsed.walk())
     before = [i for i, p in enumerate(parts)
               if "attachment" in str(p.get("Content-Disposition", ""))]
-    files = imap_mod._file_parts(parsed)
-    assert [(f.place, f.index) for f in files if f.place.isdigit()] == [
+    assert [(f.place, f.index) for f in imap_mod._file_parts(parsed)] == [
         (str(n), i) for n, i in enumerate(before, start=1)]
-    assert [f.place for f in files if not f.place.isdigit()] == [
-        f"i{f.index}" for f in files if f.index not in before]
+    inline = imap_mod._inline_files(parsed)
+    assert not {f.index for f in inline} & set(before)
+    assert [f.place for f in inline] == [f"i{f.index}" for f in inline]
+    stored = imap_mod._parse_imap_raw_message(
+        MAILS[name][0]().as_bytes().decode("utf-8", "replace"), "1", [], "")
+    assert stored is not None
+    assert [a.provider_part_id for a in stored.attachments] == [
+        *(str(n) for n in range(1, len(before) + 1)), *(f.place for f in inline)]
 
 
 def test_a_part_with_a_broken_name_is_no_file_and_never_raises(monkeypatch) -> None:
