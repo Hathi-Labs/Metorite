@@ -159,6 +159,12 @@ describe("describeToolStep — a step in words", () => {
     const silent = remember(refused("no_offer", "For the assistant: nothing is saved."));
     expect(silent).toMatchObject({ status: "done", label: NO_OFFER_LABEL });
     expect(silent.label).not.toMatch(/Saved/);
+    // Task 6026: an offer that tells the member reads as its receipt does.
+    // Mutation: drop `profileMemberLine`, and it reads "Nothing to save".
+    const told = remember(refused("no_offer",
+      "I did not keep that in your profile. You can add it in Settings → Assistant.\n" +
+      "For the assistant: tell the member the line above once."));
+    expect(told).toMatchObject({ status: "done", label: PROFILE_REFUSED_LABEL });
 
     for (const reason of ["not_your_words", "learning_off", "marked"]) {
       const row = remember(refused(reason, "Not saved."));

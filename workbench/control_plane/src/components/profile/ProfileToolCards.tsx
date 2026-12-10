@@ -24,6 +24,8 @@
  * existing confirm card. Its receipt reads "Replaced in your profile", and
  * its Undo PATCHes the old text back. A card that the member declined reads
  * "Not saved" in the neutral tone: the member chose it, and nothing failed.
+ * An offer that did not show (`no_offer`, task 6026) reads "Not saved" in
+ * the same neutral tone, with the one line that says where to add it.
  *
  * A refusal can carry a line for the model, after the member's line. It
  * starts "For the assistant:", and the card never shows it (incident
@@ -78,16 +80,17 @@ function isOffer(args: Record<string, unknown> | undefined): boolean {
  * mark and a refused mark draw nothing (PZ-30). A failed interview call and
  * every other profile write, refused or not, still draw.
  *
- * PZ-32: a `no_offer` refusal draws nothing. The offer did not show, so the
- * member saw no question and needs no answer. An offer of a fact that the
- * profile holds ("Already saved") draws nothing too: the member did not ask
- * to save it.
+ * Task 6026: a `no_offer` refusal draws "Not saved" with its member line.
+ * Nothing fails without a word to the member. Only an old result with no
+ * member line (before task 6026) still draws nothing. An offer of a fact
+ * that the profile holds ("Already saved") draws nothing: the member lost
+ * nothing.
  */
 export function drawsReceipt(e: ToolEvent): boolean {
   if (!isProfileCardTool(e.name)) return false;
   if (e.name === "profile_remember" && e.status !== "error") {
-    const { status, reason } = readProfileResult(e.result || "");
-    if (status === "refused" && reason === "no_offer") return false;
+    const { status, reason, text } = readProfileResult(e.result || "");
+    if (status === "refused" && reason === "no_offer" && !text) return false;
     if (status === "duplicate" && isOffer(e.args)) return false;
   }
   if (e.name !== "profile_interview") return true;
@@ -307,7 +310,10 @@ export function ProfileResultCard({ event: e }: { event: ToolEvent }) {
   const fromArgs = e.name === "profile_set" || e.name === "profile_alias";
   const text = fromArgs && status === "saved" ? profileReceiptBody(e.name, e.args) : parsed.text;
   // The member said no on the confirm card (PZ-6b): not saved, and no error.
-  const declined = e.status !== "error" && status === "refused" && reason === "declined";
+  // An offer that did not show (task 6026) is no error either: the member
+  // did not ask, and the line says where to add it.
+  const declined =
+    e.status !== "error" && status === "refused" && (reason === "declined" || reason === "no_offer");
   // A refusal is never "Saved to your profile" (fix round 1, P1).
   const failed = e.status === "error" || (status === "refused" && !declined);
   const neutral = !failed && (declined || status === "duplicate" || status === "unknown");
