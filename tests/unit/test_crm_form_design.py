@@ -421,7 +421,7 @@ def test_the_csp_lets_an_image_in_only_for_a_logo(world, monkeypatch) -> None:  
     res = world.client.get(f"/f/{world.add(_form(design={'logo': True}))}")
     assert f'<img class="logo" src="{_uri(_png())}" alt="{ORG_NAME}">' in res.text
     assert "img-src data:" in res.headers["content-security-policy"]
-    assert asked == [{"org": ORG}], "the organization of the door, and no other"
+    assert asked == [{"org": ORG, "dark": False}], "the organization of the door, and no other"
     blob["logo"] = {"dataUri": "https://evil.test/x.png"}
     for design in ({"logo": True}, {}):
         res = world.client.get(f"/f/{world.add(_form(design=design))}")
