@@ -1662,11 +1662,14 @@ output schema, the read scopes and the write scopes of the version that it
 repairs. A change to any of them is a new version that the owner asks for.
 So a repair never needs a new review of its scopes.
 
-**Writes that landed.** A run can write before it fails. The run of the new
-version is a new run, and each write waits for a new card (§5.3). That card
-names the writes of the failed run that landed. So the member does not
-approve one write twice. 12b1 (task 4888) may change this sentence: see
-§12.12 D9.
+**Writes that landed.** A run can write before it fails. The repair build of
+the new version makes no write, because its test and its first run are dry.
+The repair card and the repair answer name the writes of the failed run that
+landed (§12.12 SBX-12b1, D3 and D4). The card of the next run of the new
+version does not name them, because no store holds them.
+
+Each write of the new version waits for a new card (§5.3). So the member
+reads which writes landed before the member ticks a write again.
 
 **The three levels.**
 
@@ -6978,9 +6981,10 @@ name the flag.
 where the build differs from this text.
 
 SBX-12b is audited: GO-NARROWED (task 4888, 2026-12-10). "SBX-12b1" below
-holds the narrowed slice. Its rows D1, D2, D5 and D8 are final. Its rows
-D3, D4, D6, D7 and D9 wait for the owner answer to Q1 and Q4. SBX-12b is not
-built. SBX-12c is not started.
+holds the narrowed slice. The owner answered Q1 and Q4 on 2026-12-10 (answer
+`877bcb0c`): q1a and q4a. So its rows D1 to D9 are final. SBX-12b1 is in
+build in the PR of task 4888, and it ships dark: the setting
+`user_tool_repair_writes` is off by default. SBX-12c is not started.
 
 **Status (2026-12-02):** Not built. The Opus spec audit of 2026-12-02
 (task 3427, read only, `main` `7a0b2d1fa`) gave NO-GO for code until this
@@ -7002,7 +7006,7 @@ option (a): the narrowing of signal 3. Decisions 2 to 10 merged with PR 3436
 | Slice | Task | Work | Depends on | Tier |
 |---|---|---|---|---|
 | SBX-12a | 3427 | Level (a) for a read-only tool: the signals, the cap, the contract check and version N+1 of the owner | SBX-5 (merged) | HIGH |
-| SBX-12b | 4888 | Level (a) for a tool that writes. The card of the new run names the writes of the failed run that landed (§6.7). SBX-12b1 below holds the narrowed spec | SBX-12a and SBX-5c2 (both merged), and the owner answer to Q1 and Q4 | HIGH |
+| SBX-12b | 4888 | Level (a) for a tool that writes. The repair card and the repair answer name the writes of the failed run that landed (§6.7). SBX-12b1 below holds the narrowed spec. 12b1 is in build in the PR of task 4888, dark | SBX-12a and SBX-5c2 (both merged). The owner answered Q1 and Q4 (q1a, q4a) on 2026-12-10 | HIGH |
 | SBX-12c | 4889 | Level (b): a repair version of a member who is not the owner, and its private pin (§8.2) | SBX-12a, SBX-6b (task 4800) | HIGH |
 
 SBX-12 does not need SBX-9 or BH-3. Each slice ships dark. SBX-12b and
@@ -7755,14 +7759,13 @@ to build from. This section is the narrowed slice, SBX-12b1. The code anchors
 below were read at `main` `bbb4c38d00`. The rows D1 to D9 belong to SBX-12b1.
 They are not the gaps D1 to D9 of §12.6.
 
-**State of the rows.** The rows D1, D2, D5 and D8 are final. They do not
-depend on the open questions. The rows D3, D4, D6, D7 and D9 are marked
-PENDING OWNER ANSWER (Q1, Q4). Each one holds the recommended text.
+**State of the rows.** All rows D1 to D9 are final. The rows D1, D2, D5 and
+D8 never depended on the open questions. The rows D3, D4, D6, D7 and D9
+followed the owner answer to question `323714c1` on task 4888. The owner
+chose q1a and q4a on 2026-12-10 (answer `877bcb0c`).
 
-The owner answers question `323714c1` on task 4888. A later commit then makes
-those rows final, or changes them. The build of SBX-12b1 starts after that
-answer. The build must not ship D1 and D2 alone. The repair card of D3 is the
-place where the member reads that the tool writes.
+The build of SBX-12b1 does not ship D1 and D2 alone. The repair card of D3 is
+the place where the member reads that the tool writes.
 
 **What a failed run of a write tool leaves, and where it lives.** The
 failed run of version N can have made writes before it exited 1. Each
@@ -7803,18 +7806,19 @@ each card already shows each row result (`publish_card_rows`).
 4. A write that did not land cleanly in the failed run stops the repair
    before the claim (D5).
 5. Version N+1 stores the `tool.json` of version N (D8).
-6. Pending Q1: the repair card and the repair answer name the landed writes
-   (D3, D4, D7, D9).
-7. Pending Q4: a platform setting gates the repair of a write tool (D6).
+6. Owner answer q1a: the repair card and the repair answer name the landed
+   writes (D3, D4, D7, D9).
+7. Owner answer q4a: a platform setting gates the repair of a write tool (D6).
 
 **Not in SBX-12b1.**
 
 - No change to `sandbox_batch.py`, `sandbox_dry_writes.py`,
   `packages_store.py` and `sandbox_capabilities.py`. So the digest of
   `test_sandbox_door_identity.py` stays.
-- No migration, no table and no new route. Under option q1b, a later slice
-  (SBX-12b2) adds one tenant table and one migration. Its number is taken at
-  build time (R1).
+- No migration, no table and no new route. The owner chose q1a, so the
+  landed writes live in memory only. Option q1b would need a later slice
+  (SBX-12b2) with one tenant table and one migration. That slice is not
+  planned.
 - No write by version N+1 during the repair. Each write of N+1 asks on its own
   card in the next `run_tool` call.
 - No undo of a write that landed, and no automatic dedupe (Q3 below).
@@ -7857,19 +7861,19 @@ member ticks it again.
 
 | # | Question | Option a (recommended) | Option b |
 |---|---|---|---|
-| Q1 | Where does the member read the writes that landed? | q1a: on the repair card and in the repair answer, from memory. No store holds them | q1b: on the card of the next run of N+1. It needs a new tenant store and a migration (SBX-12b2) |
-| Q4 | Does a platform setting gate the repair of a write tool? | q4a: yes. `user_tool_repair_writes: bool = False`, beside `user_tool_repairs_per_run` (`settings.py:1592`) | q4b: no. `user_tool_repairs_per_run` gates both |
+| Q1 | Where does the member read the writes that landed? | q1a: on the repair card and in the repair answer, from memory. No store holds them. **Chosen (Vijay, 2026-12-10, answer `877bcb0c`)** | q1b: on the card of the next run of N+1. It needs a new tenant store and a migration (SBX-12b2) |
+| Q4 | Does a platform setting gate the repair of a write tool? | q4a: yes. `user_tool_repair_writes: bool = False`, beside `user_tool_repairs_per_run` (`settings.py:1592`). **Chosen (Vijay, 2026-12-10, answer `877bcb0c`)** | q4b: no. `user_tool_repairs_per_run` gates both |
 
 **Files (re-verify at dispatch).**
 
 | File | What changes |
 |---|---|
-| `packages/acb_skills/acb_skills/user_tool_build.py` | `_repair` drops the early return and passes `approved_writes` (D1). A new check of the watch report runs before the claim (D5). `_repair_task` lists the approved write scopes. The comment of `ToolBuild.approved_writes` changes. Pending: `_repair_card`, a new fixed answer, and the gate of D6 |
-| `packages/acb_skills/acb_skills/sandbox_held.py` | `WatchReport` keeps the status of each row (D5). Pending: it keeps the landed list with the labels (D7) |
-| `packages/acb_common/acb_common/settings.py` | Pending, under q4a only: `user_tool_repair_writes`, default False |
-| `tests/unit/test_user_tool_repair.py` | D1, D2, D5, and the pending D3, D4 and D6 |
-| `tests/unit/test_user_tool_repair_r8.py` | D8 |
-| `tests/unit/test_sandbox_held_card.py` | D5 (the row statuses), and the pending D7 |
+| `packages/acb_skills/acb_skills/user_tool_build.py` | `_repair` drops the early return of a write tool and passes `approved_writes` (D1). A check of the watch report runs before the claim (D5). `_repair_task` lists the approved write scopes. The comment of `ToolBuild.approved_writes` changes. `_repair_card` and the fixed answer `REPAIRED_WRITES` name the landed writes (D3, D4). `_repair_writes_on`, `_repair_gates` and the persist gate read the setting (D6) |
+| `packages/acb_skills/acb_skills/sandbox_held.py` | `WatchReport` keeps one `RowResult` for each delivered row (D5), with its label (D7), and the `landed` list |
+| `packages/acb_common/acb_common/settings.py` | `user_tool_repair_writes`, default False (D6) |
+| `tests/unit/test_user_tool_repair.py` | D1 to D6 |
+| `tests/unit/test_user_tool_repair_r8.py` | D8, and the persist gate of D6 |
+| `tests/unit/test_sandbox_held_card.py` | D5 (the row statuses) and D7 |
 
 **Verification commands.** Name each file. Run at most two workers.
 
@@ -7890,8 +7894,8 @@ uv run mypy packages/acb_skills/acb_skills/user_tool_build.py \
 bash scripts/premerge.sh
 ```
 
-A run with any skipped R8 test fails the slice. `test_user_tool_progress_line.py`
-joins the list when D4 changes `INLINE_TEXTS` (see D4).
+A run with any skipped R8 test fails the slice. D4 leaves `INLINE_TEXTS` as it
+is, so `test_user_tool_progress_line.py` stays out of the list.
 
 **Done when (SBX-12b1).** Tests are in `tests/unit/test_user_tool_repair.py`
 unless a row names another file.
@@ -7922,6 +7926,9 @@ D5. A write tool gets no repair and no claim when any of these is true:
      did not tick (`sandbox_write_refused`) and a row that timed out
      (`sandbox_approval_timeout`).
    - A shown card has no result in `done`.
+   - The result rows of a shown card are not exactly the rows that the card
+     offered. This includes a missing row, a repeated row, a row that the card
+     did not offer and a card with no row.
    - The watch report is None.
 
    The check fails closed, and it runs before the claim. A run that shows no
@@ -7936,46 +7943,76 @@ D8 (R8). A repair of a write tool persists N+1 with the `tool.json` of N,
    the same write scopes for N+1. Test:
    `tests/unit/test_user_tool_repair_r8.py::test_a_write_repair_persists_the_same_contract`.
 
-**PENDING OWNER ANSWER (Q1, Q4).** The rows below hold the recommended text,
-which is q1a and q4a. Do not build them before the answer.
+The rows below follow the owner answer q1a and q4a (2026-12-10).
 
-D3. (PENDING Q1) The repair card of a write tool shows the read scopes and the
-   write scopes, fenced. It also names the writes of the failed run that
-   landed, each with its label. The text of `REPAIR_CARD_SANDBOX` says that
-   the write scopes do not change and that version N+1 makes no write during
-   the repair. Test:
-   `test_the_write_repair_card_names_the_landed_writes`.
+D3. The repair card of a write tool shows the read scopes and the write
+   scopes, fenced. It also names the writes of the failed run that landed,
+   each with its label, fenced. A write tool gets its own text,
+   `REPAIR_CARD_SANDBOX_WRITES`. It says that the write scopes do not change
+   and that version N+1 makes no write during the repair.
 
-D4. (PENDING Q1) The answer after a repair of a write tool is a new fixed
-   text. It names version N+1 and says that no write was made. It tells the
-   model to call `run_tool` with the `pkg:` id, and it names the writes that
-   landed. A read-only tool keeps `RAN` and `RAN_INLINE`.
+   A read-only tool keeps `REPAIR_CARD_SANDBOX`. The card names at most
+   `REPAIR_LANDED_MAX` writes and counts the rest.
 
-   **Conflict to settle with the answer.** The audit said that the inline
-   form joins `INLINE_TEXTS`. That breaks the fence SBX-F28. The scan of
-   `TOOL_TALK` in `test_user_tool_progress_line.py` refuses a text that names
-   a tool, a `pkg:` id or a version. The same file counts 7 texts at `:432`.
+   Tests: `test_the_write_repair_card_names_the_landed_writes` and
+   `test_the_write_repair_card_with_no_landed_write_and_many`.
 
-   The recommendation is to keep the text out of `INLINE_TEXTS`, as `SAY_RUN`
-   and `SAVED_WRITES` stay out. A test of its own pins it.
+D4. The answer after a repair of a write tool is a new fixed text,
+   `REPAIRED_WRITES`. It names version N+1 and says that no write was made. It
+   tells the model to tell the member about the writes that landed, and it
+   names them, or says that none landed. That instruction comes first. Then it
+   tells the model to call `run_tool` with the `pkg:` id.
 
-   Test: `test_a_write_repair_answer_says_no_write_was_made`.
+   It says that a new run writes again, because the card of that run does not
+   name the landed writes. A read-only tool keeps `RAN` and `RAN_INLINE`.
 
-D6. (PENDING Q4) With `user_tool_repair_writes` off, a write tool gets no
-   repair. The default is False. With it on, D1 to D5 apply. The test of
-   decision 12 changes: `test_no_repair_for_writes_others_or_a_marked_session`
-   keeps its write case for the setting off.
+   The text stays out of `INLINE_TEXTS`, as `SAY_RUN` stays out. Fence SBX-F28
+   scans each inline text with `TOOL_TALK`, and it refuses a text that names a
+   tool, a `pkg:` id or a version. The same file counts 7 texts. A test of its
+   own pins the count.
 
-D7. (PENDING Q1) The watcher keeps one entry for each row that landed: the
-   card id, the row id, the label and the 2xx status. It joins the label of
-   `_show` with the status of `_deliver_results`, in memory. Test:
-   `tests/unit/test_sandbox_held_card.py::test_the_report_keeps_the_landed_rows`.
+   Tests: `test_a_write_repair_answer_says_no_write_was_made` and
+   `test_a_write_repair_answer_with_no_landed_write`.
 
-D9. (PENDING Q1) §6.7, "Writes that landed", follows the answer. Under q1a,
-   the build changes that sentence in the same PR. It then says that the
-   repair card and the repair answer name the landed writes. Under q1b,
-   §6.7 stays as it is. A source scan of this spec is not a test, so the
-   review of the PR reads the sentence.
+D6. With `user_tool_repair_writes` off, a write tool gets no repair. The
+   default is False, and only the value True reads as on. With it on, D1 to
+   D5 apply. Three places read it: `_repair`, `_repair_gates` (before the card
+   and after it) and the persist gate of `_repair_persist`.
+
+   A change of the setting needs a restart, as for `user_tool_repairs_per_run`.
+   The reads after the card matter inside one process only.
+
+   The test of decision 12 keeps its write case for the setting off:
+   `test_no_repair_for_writes_others_or_a_marked_session`.
+
+   Tests: `test_the_write_repair_setting_reads_as_off_unless_true`,
+   `test_a_write_repair_follows_the_setting` and, on R8,
+   `test_a_write_repair_persist_follows_the_setting`.
+
+D7. The watcher keeps one `RowResult` for each delivered row: the card id, the
+   row id, the status, the code and the label. It joins the label of `_show`
+   with the status of `_deliver_results`, in memory. `WatchReport.landed`
+   lists the rows with a 2xx status. Tests:
+   `tests/unit/test_sandbox_held_card.py::test_the_report_keeps_the_landed_rows`
+   and `test_a_result_row_with_no_integer_status_never_lands`.
+
+D9. §6.7, "Writes that landed", says that the repair card and the repair
+   answer name the landed writes. It says that the card of the next run does
+   not. The same PR changed that sentence. A source scan of this spec is not a
+   test, so the review of the PR reads the sentence.
+
+**Build notes (SBX-12b1).** The build differs from the text above in four
+places.
+
+- The new fixed texts are the constants `REPAIR_CARD_SANDBOX_WRITES`,
+  `REPAIRED_WRITES`, `REPAIR_LANDED` and `REPAIR_LANDED_NONE`. `INLINE_TEXTS`
+  keeps its 7 texts.
+- `_repair_gates` and the persist gate read the setting too. A change of the
+  setting needs a restart. Inside one process, a change while the card waits
+  stops the repair before the claim.
+- `_repair_signal` gets the argument `writes`. The check of the report is the
+  function `_writes_settled`, and it fails closed.
+- `_session_task` and `_repair_task` share the helper `_write_lines`.
 
 **Fences and tenancy.** SBX-F17 (`test_user_tool_repair.py`) binds the rows
 D1, D2 and D5. The org, the member, the run and the thread come from the run

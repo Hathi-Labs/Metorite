@@ -1,3 +1,4 @@
+import { mailIssues, tidy as tidyMail } from "./mailModel";
 import { normaliseOrigin } from "./origins";
 import type {
   FieldMapping,
@@ -141,6 +142,7 @@ export function blankModel(lists: Pick<FormsLists, "owners">): FormModel {
     privacy_contact: null,
     campaign_id: null,
     closes_at: null,
+    confirmation_mail: null,
   };
 }
 
@@ -162,6 +164,7 @@ export function modelOf(form: Form | FormModel): FormModel {
     privacy_contact: form.privacy_contact ?? null,
     campaign_id: form.campaign_id ?? null,
     closes_at: form.closes_at ?? null,
+    confirmation_mail: form.confirmation_mail ?? null,
   };
   return JSON.parse(JSON.stringify(model)) as FormModel;
 }
@@ -260,8 +263,11 @@ export function optionsOfText(text: string): string[] {
 
 /** What the API takes: trimmed, with no empty placeholder and options only on a dropdown list. */
 export function toInput(m: FormModel): FormIn {
+  const { confirmation_mail: mail, ...rest } = m;
   return {
-    ...m,
+    ...rest,
+    // A null would clear the stored mail. Leave the key out when there is no block (S13d).
+    ...(mail ? { confirmation_mail: tidyMail(mail) } : {}),
     name: m.name.trim(),
     owner_rule:
       m.owner_rule.kind === "member"
@@ -292,7 +298,7 @@ export function isDirty(model: FormModel, baseline: FormModel): boolean {
 
 // ── Validation ─────────────────────────────────────────────────────────────
 
-export type IssueSection = "name" | "target" | "fields" | "owner" | "origins" | "thanks" | "consent" | "tags";
+export type IssueSection = "name" | "target" | "fields" | "owner" | "origins" | "thanks" | "consent" | "tags" | "mail";
 export type Issue = { section: IssueSection; message: string; fieldKey?: string };
 
 const LEAD_IDENTITY = new Set(["first_name", "last_name", "email", "phone"]);
@@ -392,6 +398,7 @@ export function validate(m: FormModel, lists: FormsLists): Issue[] {
   if (contact && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact)) {
     out.push({ section: "consent", message: "The privacy contact is an email address." });
   }
+  for (const i of mailIssues(m.confirmation_mail)) out.push({ section: "mail", message: i.message });
   return out;
 }
 

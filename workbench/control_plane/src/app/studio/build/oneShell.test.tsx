@@ -15,6 +15,13 @@ import type { DraftFiles } from "@/lib/studio/useDraftFiles";
 
 import OneShell from "./components/OneShell";
 
+// STU-LOGO: the shell fact `studio_logo`, which the test sets. The other facts are the real module's.
+const fact = vi.hoisted(() => ({ logo: false }));
+vi.mock("@/lib/shell/shellPrefs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/shell/shellPrefs")>()),
+  useStudioLogoOn: () => fact.logo,
+}));
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: () => {}, replace: () => {} }),
   usePathname: () => "/studio/build",
@@ -41,6 +48,7 @@ function draw(load: Load, filesOn = true): string {
     editor: null, bars: null, panel: { problems: [] }, problemCount: 0, problemsOpen: false, onProblemsOpen: () => {},
     change: null, changed: false, versions: null, publishBlock: null, onPublish: () => {}, onRun: () => {}, menu: [], menuBusy: false,
     rail: { open: true, onToggle: () => {}, noun: "the files" }, phone: false, view: "app", onView: () => {}, dialogs: null,
+    onLogoChanged: () => {},
   };
   return renderToStaticMarkup(createElement(OneShell, props));
 }
@@ -74,5 +82,26 @@ describe("the files of the one IDE", () => {
     expect(html).not.toContain(FILES_LOADING);
     expect(html).not.toContain(FILES_WAITING);
     expect(html).toContain(WAITING_LINE);
+  });
+});
+
+describe("the logo of the bar (STU-LOGO)", () => {
+  // Mutation: mount LogoMenu with no check of the fact. "off the flag" turns red.
+  it("off the flag shows no logo menu, so no Generate and no Upload", () => {
+    fact.logo = false;
+    const html = draw("ok");
+    expect(html).not.toContain("data-logo-menu");
+    expect(html).not.toContain("Logo of Loan tracker");
+  });
+
+  it("on the flag shows the logo menu beside the name", () => {
+    fact.logo = true;
+    try {
+      const html = draw("ok");
+      expect(html).toContain("data-logo-menu");
+      expect(html).toContain('aria-label="Logo of Loan tracker"');
+    } finally {
+      fact.logo = false;
+    }
   });
 });
