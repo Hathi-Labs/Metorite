@@ -302,8 +302,14 @@ describe("3b · colour follows the kind of a stage", () => {
 
   it("keeps a colour that a person chose, because it differs from the words", () => {
     expect(stageAccent(stage("violet", "open", "Discovery Meeting Done"), "native")).toBe(accentForHue("violet"));
-    expect(stageAccent(stage("gray", "open", "Done"), "native")).toBe(accentForHue("gray"));
+    // The default gray is no pick, so a won "Payment Complete" nobody coloured is green.
+    expect(stageAccent(stage("gray", "won", "Payment Complete"), "native")).toBe(accentForHue("green"));
     expect(stageAccent(stage("amber", "won", "PO Received"), "native")).toBe(accentForHue("amber"));
+  });
+
+  it("keeps a Mirror pick that equals the hue of the name", () => {
+    const mirror = { color: "gray", ui_color: "amber", type: "open" as const, name: "Waiting on PO" };
+    expect(stageAccent(mirror, "mirror")).toBe(accentForHue("amber"));
   });
 
   it("gives the Home bar, which holds no stored colour, the same answer as the board", () => {

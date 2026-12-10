@@ -113,7 +113,7 @@ names its deal. The history still sits in Zoho while the Zoho account lives.
 - **Migration:** no. **Flag:** none. **Tier:** LOW. **Fence:** `crmUx0.test.ts`, `crmListPolish.test.ts` and a new `crmClean.test.ts` that lists the hidden keys.
 - **Done when:** a capture at light mode, compact density and 390 px shows the form with no system field.
 - **Note:** `workbench/control_plane/DESIGN_SYSTEM.md` binds. Look at it beside its neighbour.
-- **As built:** `crmClean.test.ts` holds the fences. The rule for a system field reads the Zoho name, never the label: `isImportedSystemField` in `lib/fields.ts`. One owner name: `ownerName` in `lib/fields.ts`. The member name in the report of owners needs the server, so a Zoho-only owner still reads Unassigned there.
+- **As built:** `crmClean.test.ts` holds the fences. The rule for a system field reads the Zoho name, never the label: `isImportedSystemField` in `lib/fields.ts`. One owner name: `ownerName` in `lib/fields.ts`. Build note: in Native mode a stored colour that equals the hue of the stage name, or `gray`, reads as automatic, because no read tells a pick from a seed. An admin pick of that exact hue shows by kind. Mirror passes `ui_color` unchanged. The member name in the report of owners needs the server, so a Zoho-only owner still reads Unassigned there.
 
 **Close of rung 1.** The live walk in the Fracktal org shows four things. The funnel
 narrows. The win rate is true. A converted lead opens its deal. The form is clean.
