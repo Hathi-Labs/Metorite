@@ -361,12 +361,14 @@ def test_the_token_set_is_the_set_of_the_door():
 
 
 def test_the_door_serves_only_the_methods_the_site_lets_through():
-    """GET for the page (HEAD comes with it), POST for the submit. No route of
-    the door needs OPTIONS: the form posts to its own origin."""
+    """GET for the page, GET and HEAD for the embed script (S6), POST for the
+    submit. No route of the door needs OPTIONS: the form posts to its own
+    origin. A new route fails here until the site's allowlist passes it."""
     from gateway.routes import public_door as door_routes
 
     got = {(r.path, frozenset(r.methods)) for r in door_routes.router.routes}
-    assert got == {("/f/{token}", frozenset({"GET"})),
+    assert got == {("/f/embed.js", frozenset({"GET", "HEAD"})),
+                   ("/f/{token}", frozenset({"GET"})),
                    ("/f/{token}/submit", frozenset({"POST"}))}
 
 
