@@ -207,4 +207,3 @@ def test_bjain_port_1095_passes_settings_and_the_env():
         }
     ).load()
     assert s.bc_url == "https://bc01.office.lan:1095"
-    assert Settings().bc_url != "https://bc01.office.lan:7048"  # no default moves

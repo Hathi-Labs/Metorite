@@ -907,6 +907,4 @@ def test_bjain_port_1095_hides_the_port_note_and_the_default_stays_7048():
     script = (static / "setup.js").read_text(encoding="utf-8")
     # The note shows only for an empty port and for 7048, so 1095 hides it.
     assert '$("bc-port-note").hidden = port !== "" && port !== "7048";' in script
-    port = "1095"
-    assert (port != "" and port != "7048") is True  # the same rule: 1095 hides the note
     assert 'id="bc-port" type="text" inputmode="numeric" autocomplete="off" value="7048"' in page
