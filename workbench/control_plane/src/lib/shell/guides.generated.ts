@@ -122,4 +122,17 @@ export const GENERATED_GUIDES: readonly Guide[] = [
     ],
     doTool: null,
   },
+  {
+    id: "integrations.connect-tally",
+    app: "integrations",
+    feature: null,
+    adminOnly: true,
+    title: "Connect Tally",
+    asks: ["connect tally", "link my tally", "tally books", "set up tally", "connect business central"],
+    steps: [
+      { kind: "open", say: "Open Connections.", path: "/integrations?view=connections" },
+      { kind: "point", say: "Click Add. Then pick Connect Tally. A dialog lists the steps for your computer.", anchor: "integrations.add" },
+    ],
+    doTool: null,
+  },
 ];

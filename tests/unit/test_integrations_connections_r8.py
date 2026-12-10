@@ -289,7 +289,9 @@ async def test_the_rows_carry_the_contract_fields_and_sort(ns, app_engine) -> No
             # WS-STU I9b-2: the id and the consent of an org row of the registry.
             "connection_id", "consent_id",
             # FLOW-1 (§3.11.3): the state of an api: row. None on each other row.
-            "attention", "reasons", "missing"}
+            "attention", "reasons", "missing",
+            # LCJ-1b (task 5826): the first fresh poll of a paired link row.
+            "link_first_poll_at"}
     assert all(set(r) == keys for r in rows)
     assert all(r["attention"] is None and r["reasons"] == [] for r in rows
                if not r["provider"].startswith("api:"))

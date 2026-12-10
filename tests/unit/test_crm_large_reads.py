@@ -181,11 +181,12 @@ async def test_a_long_read_keeps_its_count_even_when_it_runs_out_of_time(monkeyp
         "code": "aggregate_timeout",
         "message": "The total took longer than 3 minutes, so the CRM stopped it. Narrow "
                    "the date range, or split it into shorter ranges."}})
-    _fake_gateway(monkeypatch, [_timeout(True), long_timeout] * 9, calls)
+    budget = tools.AGGREGATE_BUDGET
+    _fake_gateway(monkeypatch, [_timeout(True), long_timeout] * (budget + 1), calls)
     outs = [await tools.crm_aggregate("module:Invoices", measure="sum", field="Grand_Total")
-            for _ in range(9)]
-    # Eight calls ran a long read and spent the budget, so the ninth reads nothing.
-    assert len(calls) == 16 and reads.aggregates == tools.AGGREGATE_BUDGET
+            for _ in range(budget + 1)]
+    # Each call of the budget ran a long read and spent it, so the next reads nothing.
+    assert len(calls) == 2 * budget and reads.aggregates == budget
     assert outs[-1].startswith("BUDGET:")
     assert "shorter ranges" in outs[0] and "ask again" not in outs[0].lower()
 

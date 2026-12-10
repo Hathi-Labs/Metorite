@@ -51,6 +51,7 @@ import { noteToolEnd, noteToolStart } from "@/lib/assistantWrites";
 import { agentAuthor } from "@/lib/projectsAgent";
 import { applyStateSnapshot, applyStateDelta } from "@/hooks/useAgentState";
 import { applyStreamEvent, applySubAgentEvent, nanoid, parseReasoning, PROGRESS_EVENT, QUIET_STEP_EVENT, quietStepOf, RUN_PHASE_EVENT, withCustomEvent, withProgressNotice, type StreamFold } from "@/lib/chatStream";
+import { STEP_NARRATION_EVENT } from "@/lib/stepNarration";
 import { isInterruptedReply } from "@/lib/chatInterrupted";
 import {
   RUN_CAP_NOTICE_ID,
@@ -880,6 +881,13 @@ export function useAgentChat({
                   // A phase proves nothing moved: no run event follows it.
                   continue;
                 }
+                // Task 5843: the step-line mark stays on the message, so the
+                // turn splits its step lines. It proves nothing moved, so no
+                // run event follows it, and a later phase still shows.
+                if (evtName === STEP_NARRATION_EVENT) {
+                  upd((m) => withCustomEvent(m, evtName, evt.value ?? evt.data));
+                  continue;
+                }
                 // SBX-21c: a quiet step shows fixed words on the run row. Only
                 // the boolean `on` is read, and the event is never kept.
                 if (evtName === QUIET_STEP_EVENT) {
@@ -1443,6 +1451,12 @@ export function useAgentChat({
                     updLast((m) => (m.content.trim() || (m.toolEvents?.length ?? 0) > 0 ? m : { ...m, phaseWord: word }));
                   }
                   // A phase proves nothing moved: no run event follows it.
+                  continue;
+                }
+                // Task 5843: the step-line mark, as in the live loop: kept, and
+                // no run event follows it.
+                if (evtName === STEP_NARRATION_EVENT) {
+                  updLast((m) => withCustomEvent(m, evtName, evt.value ?? evt.data));
                   continue;
                 }
                 // SBX-21c: the replay brings each quiet "on" and "off" in order,

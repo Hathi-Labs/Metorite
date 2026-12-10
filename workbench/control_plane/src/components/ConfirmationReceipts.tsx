@@ -12,6 +12,10 @@
  * WT-6a: the line of an approved archive card offers Undo too, while the
  * server's `confirmation_undo` named its row (`lib/archiveUndo.ts`). It uses
  * the same button as the Undo of a held Reject.
+ *
+ * Task 5642: an email card never reads "Approved". Its line says "Sending…",
+ * then "Sent 14:05" or one refusal (`lib/cardSend.ts`). The press of a live
+ * card takes the neutral look, because its reply says if the mail went.
  */
 
 import Icon from "@/components/Icon";
@@ -44,7 +48,8 @@ export default function ConfirmationReceipts({
   return (
     <ul className="mt-1 space-y-0.5" aria-label="Answered approvals">
       {receipts.map((r) => {
-        const look = LOOK[r.kind];
+        // Task 5642: the press of a live email card is no success yet.
+        const look = r.mail && !r.card && r.kind === "approved" ? LOOK.closed : LOOK[r.kind];
         const undo = r.undo && onUndo
           ? () => onUndo(r.key)
           : archiveUndoOffered(r.archive?.state) && onUndoArchive

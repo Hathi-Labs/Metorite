@@ -444,9 +444,11 @@ _MINE_FOR_UPDATE_SQL = (
 #: The ONE rule of who sees an entry (§4.1, D138 Q2), in two arms: the
 #: owner, or a member with an attendee row that names them in
 #: `member_email`. The attendee arm reads `member_email` only, so a guest row
-#: never matches a member.
+#: never matches a member. CE-10g: the attendee arm never matches a synced
+#: copy (`external`). The copy is the owner's alone, and it may be a private
+#: event at Google or Outlook. Fence: ``test_calendar_private_events_r8.py``.
 OWNER_ARM = "e.owner_email = :me"
-ATTENDEE_ARM = "x.member_email = :me"
+ATTENDEE_ARM = "x.member_email = :me AND e.kind <> 'external'"
 
 
 def _visible_ids(conditions: tuple[str, ...]) -> str:
@@ -535,10 +537,12 @@ def _same_event(a: str, b: str) -> str:
 
 def trusted_invite(invite: str) -> str:
     """True when the organizer that *invite* claims may be believed: its sender
-    is known, or the organizer mailed it. ``writer._CANCEL_INVITE_SQL`` holds
-    the same rule."""
-    return (f"(COALESCE({invite}.invite_list, 'grid') = 'grid' "
-            f"OR {invite}.invite_sender = {invite}.organizer_email)")
+    is known, or the organizer mailed it. A mail whose sender check failed is
+    never believed (CE-16i item 1). ``writer._CANCEL_INVITE_SQL`` holds the
+    same rule."""
+    return (f"((COALESCE({invite}.invite_list, 'grid') = 'grid' "
+            f"OR {invite}.invite_sender = {invite}.organizer_email) "
+            f"AND {invite}.sender_auth IS DISTINCT FROM 'fail')")
 
 
 def _invite_of(invite: str, synced: str) -> str:
@@ -571,9 +575,12 @@ _NOT_SHADOWED_INVITE = (
 
 #: Google and Outlook may both hold one meeting. One copy shows: a live copy
 #: before a cancelled one, then the copy that I answered best (CE-18), then a
-#: fixed order. Two rows of ONE account are the
-#: provider's own two events, so both stay. The two copies must also start
-#: together. A stranger who knows a UID can put an event with it in one
+#: fixed order. Two rows of ONE calendar of one account are the
+#: provider's own two events, so both stay. Two calendars of one account may
+#: hold the same meeting (CE-10e), so one copy shows: the copy of the
+#: member's own (primary) calendar first. A row from before CE-10e
+#: has no calendar, and such a pair of one account both stay. The two copies
+#: must also start together. A stranger who knows a UID can put an event with it in one
 #: account, and one account may not hold a move yet. In each case both show.
 def _answer_rank(row: str) -> str:
     """0 for an accept or no question, up to 3 for a decline."""
@@ -589,20 +596,76 @@ _NOT_SECOND_COPY = (
     "AND EXISTS (SELECT 1 FROM calendar_entries t "
     "WHERE t.organization_id = e.organization_id AND t.owner_email = :me "
     f"AND t.kind = 'external' AND {_same_event('t', 'e')} "
-    "AND t.connection_id <> e.connection_id "
+    "AND (t.connection_id <> e.connection_id "
+    "OR t.external_calendar_id <> e.external_calendar_id) "
     "AND t.starts_at IS NOT DISTINCT FROM e.starts_at "
     "AND t.start_date IS NOT DISTINCT FROM e.start_date "
-    f"AND (t.status = 'cancelled', {_answer_rank('t')}, t.source, t.connection_id) "
-    f"< (e.status = 'cancelled', {_answer_rank('e')}, e.source, e.connection_id)))"
+    "AND (t.status = 'cancelled', COALESCE(t.external_calendar_primary, true) = false, "
+    f"{_answer_rank('t')}, t.source, t.connection_id, COALESCE(t.external_calendar_id, '')) "
+    "< (e.status = 'cancelled', COALESCE(e.external_calendar_primary, true) = false, "
+    f"{_answer_rank('e')}, e.source, e.connection_id, COALESCE(e.external_calendar_id, ''))))"
 )
 
+# ── One meeting from two senders (CE-16k, §8.4 rule 3) ─────────────────────
+#
+# An entry belongs to the address that sent it. When the organizer and a known
+# colleague (or a delegate) both mail one meeting, I hold two grid rows. A READ
+# rule shows one, and nothing is deleted.
+
+
+def _twin_rank(row: str) -> str:
+    """The order of the invites of one meeting. The lowest row shows: a trusted
+    row, then the row that the organizer mailed, then a checked sender, then
+    the higher SEQUENCE, then the newer DTSTAMP, then the id."""
+    return (
+        f"(NOT {trusted_invite(row)}, "
+        f"{row}.invite_sender IS DISTINCT FROM {row}.organizer_email, "
+        f"{row}.sender_auth IS DISTINCT FROM 'pass', "
+        f"-COALESCE({row}.ical_sequence, 0), "
+        f"COALESCE(-extract(epoch FROM {row}.ical_dtstamp)::float8, "
+        "'Infinity'::float8), "
+        f"{row}.id)")
+
+
+def _twin_of(twin: str, row: str) -> str:
+    """True when *twin* is another of my invites of the meeting of *row* (one
+    UID, one instance and one organizer), and it may hide *row*. Only a trusted row on the grid hides: a row of "New
+    invites" that I did not add, a dismissed row and a failed sender never do.
+    A cancelled twin still hides, so the struck meeting never gives way to a
+    live copy of another sender."""
+    return (
+        f"{twin}.organization_id = {row}.organization_id "
+        f"AND {twin}.owner_email = :me AND {twin}.kind = 'invite' "
+        f"AND {twin}.id <> {row}.id AND {_same_event(twin, row)} "
+        # Review P1: a meeting of another organizer with the same UID is
+        # another meeting. It shows beside this one, and it hides nothing.
+        f"AND {twin}.organizer_email = {row}.organizer_email "
+        f"AND {trusted_invite(twin)} "
+        f"AND (COALESCE({twin}.invite_list, 'grid') = 'grid' "
+        f"OR {twin}.member_choice IS NOT DISTINCT FROM 'added') "
+        f"AND {twin}.member_choice IS DISTINCT FROM 'dismissed'")
+
+
+#: Of my invites of one meeting, one shows. Each EXISTS reads the whole table,
+#: never the window, as CE-17 does.
+_NOT_TWIN_INVITE = (
+    "NOT (e.kind = 'invite' AND e.owner_email = :me AND e.ical_uid IS NOT NULL "
+    "AND EXISTS (SELECT 1 FROM calendar_entries t "
+    f"WHERE {_twin_of('t', 'e')} AND {_twin_rank('t')} < {_twin_rank('e')}))"
+)
+
+
 #: The mail of the invite, on the synced copy that took its place. Only on my
-#: own row, from my own invite.
+#: own row, from my own invite. An invite with no mail takes the mail of a
+#: twin that it hides (CE-16k).
 _LINKED_MAIL = (
     "(SELECT i.mail_message_id FROM calendar_entries i "
-    "WHERE e.owner_email = :me AND e.connection_id IS NOT NULL "
+    "WHERE e.owner_email = :me "
     "AND i.organization_id = e.organization_id AND i.owner_email = :me AND i.kind = 'invite' AND i.mail_message_id IS NOT NULL "
-    f"AND {_invite_of('i', 'e')} "
+    f"AND ((e.connection_id IS NOT NULL AND {_invite_of('i', 'e')}) "
+    "OR (e.kind = 'invite' AND e.mail_message_id IS NULL AND i.id <> e.id "
+    f"AND {_same_event('i', 'e')} AND i.organizer_email = e.organizer_email "
+    f"AND {trusted_invite('i')})) "
     "ORDER BY (i.recurrence_id IS NULL), i.created_at, i.id LIMIT 1)"
 )
 
@@ -625,7 +688,8 @@ def _read_sql(invites: bool) -> str:
         return sql + " WHERE e.kind <> 'invite'" + _ORDER_SQL
     sql = sql.replace(
         "SELECT e.*, ", f"SELECT e.*, {_LINKED_MAIL} AS linked_mail_id, ", 1)
-    where = " AND ".join((_ON_THE_GRID, _NOT_SHADOWED_INVITE, _NOT_SECOND_COPY))
+    where = " AND ".join((
+        _ON_THE_GRID, _NOT_SHADOWED_INVITE, _NOT_TWIN_INVITE, _NOT_SECOND_COPY))
     return sql + " WHERE " + where + _ORDER_SQL
 
 
@@ -678,7 +742,7 @@ _NEW_INVITES_SQL = (
         "AND (e.ends_at > now() OR e.starts_at > now() OR e.end_date > CURRENT_DATE)",
     ))
     + " WHERE e.owner_email = :me AND " + _NOT_SHADOWED_INVITE
-    + _ORDER_SQL + " LIMIT :limit"
+    + " AND " + _NOT_TWIN_INVITE + _ORDER_SQL + " LIMIT :limit"
 )
 NEW_INVITES_MAX = 50
 

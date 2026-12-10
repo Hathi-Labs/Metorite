@@ -148,7 +148,7 @@ class TestTheMessage:
     def _build(self, **kw: Any) -> Any:
         args: dict[str, Any] = {"notification_id": NID, "task_id": TASK,
                                 "task_title": "Ship  the\nAcme deal", "org_name": "Acme",
-                                "hide_details": False}
+                                "hide_details": False, "org_id": ORG}
         args.update(kw)
         return push_message.build_interrupt("agent_question", **args)
 
@@ -157,7 +157,7 @@ class TestTheMessage:
         data = json.loads(msg.payload())
         assert data == {"title": "Ship the Acme deal",
                         "body": "An agent asked you a question · Acme",
-                        "url": f"/projects?task={TASK}", "tag": f"interrupt-{NID}",
+                        "url": f"/projects?task={TASK}&org={ORG}", "tag": f"interrupt-{NID}",
                         "renotify": True}
         assert msg.ttl == push_message.INTERRUPT_TTL_S
 
@@ -174,4 +174,5 @@ class TestTheMessage:
     def test_an_unknown_kind_raises(self):
         with pytest.raises(KeyError):
             push_message.build_interrupt("comment", notification_id=NID, task_id=TASK,
-                                         task_title="t", org_name="o", hide_details=False)
+                                         task_title="t", org_name="o", hide_details=False,
+                                         org_id=ORG)

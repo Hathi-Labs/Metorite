@@ -1163,7 +1163,7 @@ class TestTheWrite:
                               "chat_topics": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
-                              "app_home": False}
+                              "app_home": False, "studio_code_first": False}
         [(sql, params)] = _writes(fake)
         assert sql.startswith("UPDATE user_settings SET shell_prefs = NULL")
         assert params == {"uid": "ana@alpha.example"}
@@ -1211,7 +1211,7 @@ class TestTheRead:
                               "chat_topics": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
-                              "app_home": False}
+                              "app_home": False, "studio_code_first": False}
 
     def test_a_failed_read_is_503_never_the_empty_layout(self, fake: _FakeDB) -> None:
         fake.fail = True
@@ -1231,7 +1231,7 @@ class TestTheRead:
                         "chat_topics": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
-                              "app_home": False}
+                              "app_home": False, "studio_code_first": False}
 
     def test_a_stale_known_entry_is_dropped_not_refused(self, fake: _FakeDB) -> None:
         fake.stored = json.dumps({"answered": "answered", "preset": "engineer",
@@ -1318,3 +1318,47 @@ class TestOneVocabulary:
         assert len(ts_ids) >= 10
         assert me._job_ids() == ts_ids
         assert {j.id for j in JOBS} == ts_ids
+
+
+def _code_first_orgs(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", raw, raising=False)
+
+
+class TestTheStudioCodeFirstFact:
+    """STU-LAND (task 5554): the shell read says `studio_code_first: true` only for an org on
+    STUDIO_CODE_FIRST_ORGS. The Studio screens, the frame of a screen and the Studio cards read it, and
+    each is main's while it is false. `acb_common.studio_flags.code_first_on` is the one reader, and the
+    org is the session's. Mutation: answer True always, or read another flag -> red."""
+
+    @pytest.mark.parametrize(("raw", "org", "on"), [
+        ("*", "org-a", True),
+        ("org-b, ORG-A", "org-a", True),
+        ("org-b", "org-a", False),
+        ("", "org-a", False),
+        ("*", None, False),
+    ])
+    def test_the_read_says_code_first_for_the_session_s_org(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch, raw: str, org: str | None, on: bool,
+    ) -> None:
+        _code_first_orgs(monkeypatch, raw)
+        _app_home_orgs(monkeypatch, "*")
+        body = _client(_in_org(org)).get("/auth/me/shell").json()
+        assert body["studio_code_first"] is on
+
+    def test_the_org_comes_from_the_session_never_the_request(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _code_first_orgs(monkeypatch, "org-b")
+        res = _client(_in_org("org-a")).get(
+            "/auth/me/shell?organization_id=org-b", headers={"X-Organization-Id": "org-b"},
+        )
+        assert res.json()["studio_code_first"] is False
+
+    def test_the_layout_model_refuses_the_key(self) -> None:
+        from pydantic import ValidationError
+
+        assert "studio_code_first" in me.READ_ONLY_ANSWER_KEYS
+        with pytest.raises(ValidationError, match="studio_code_first"):
+            me.ShellPrefs.model_validate({"studio_code_first": True})

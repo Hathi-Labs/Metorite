@@ -298,11 +298,12 @@ from __future__ import annotations
 import dataclasses
 import difflib
 import hashlib
+import inspect
 import json
 import math
 import re
 import uuid
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -965,7 +966,8 @@ def holds_screen_files(paths: object) -> bool:
 class ToolPersistRefused(Exception):
     """:func:`persist_tool` found no ``no_match`` gap row of the bound org to
     move to ``built``. The caller's transaction must roll back, so no package
-    and no version stay (SBX-5b3)."""
+    and no version stay (SBX-5b3). :func:`persist_repair` raises it for each
+    refusal of a repair version (SBX-12a), before any write."""
 
 
 class DraftChanged(Exception):
@@ -1168,8 +1170,53 @@ def _package(row: Any) -> Package:
         paused_by=None if row[12] is None else str(row[12]))
 
 
+def _not_a_key(path: str, key: str) -> ManifestError:
+    """Main's refusal of a key that v1 does not know (``extra_forbidden`` of ``validate_manifest``)."""
+    return ManifestError(path=path, message=f"`{key}` is not a v1 manifest key. Remove it.")
+
+
+def dark_key_errors(manifest: Any, stored: Any, open_keys: Mapping[str, bool] | None = None) -> list[ManifestError]:
+    """The keys that a save of an org off their flag may not ADD (STU-LAND, task 5554).
+
+    *open_keys* names each gated key and whether the org may add it. A key that it does not name is open.
+    ``samples`` follows ``STUDIO_CODE_FIRST_ORGS`` (STU-CF-R3).
+    Off, a key that the stored draft does not hold with the same value
+    gets main's refusal of an unknown key, so an org that is off sees main's check. A key that the
+    stored draft already holds, with the same value, passes: a save after a flip to off keeps working,
+    and it widens nothing. The callers that take input pass the flags of the bound tenant
+    (``routes/studio/packages.py``)."""
+    out: list[ManifestError] = []
+    if not isinstance(manifest, dict):
+        return out
+    before = stored if isinstance(stored, dict) else {}
+    keys = open_keys or {}
+    if keys.get("samples", True) is False:
+        out.extend(_new_samples(manifest, before))
+    return out
+
+
+def _new_samples(manifest: dict[str, Any], before: dict[str, Any]) -> list[ManifestError]:
+    """Main's refusal for each object whose ``samples`` the stored draft does not hold as they are."""
+    out: list[ManifestError] = []
+    kept = {o.get("name"): o for o in before.get("objects") or [] if isinstance(o, dict)}
+    for i, o in enumerate(manifest.get("objects") or []):
+        if not (isinstance(o, dict) and "samples" in o):
+            continue
+        old = kept.get(o.get("name")) or {}
+        if not ("samples" in old and old.get("samples") == o.get("samples")):
+            out.append(_not_a_key(f"$.objects[{i}].samples", "samples"))
+    return out
+
+
+def _refuse_new_dark_keys(manifest: Any, stored: Any, open_keys: Mapping[str, bool] | None) -> None:
+    errors = dark_key_errors(manifest, stored, open_keys)
+    if errors:
+        raise PackageStoreError("The manifest is not valid.", errors)
+
+
 async def create_package(db: Any, member: str, manifest: dict[str, Any], *,
-                         author: Author | _NoHistory) -> Package:
+                         author: Author | _NoHistory,
+                         open_keys: Mapping[str, bool] | None = None) -> Package:
     """Create a package of *member* from *manifest*: private, a draft, no files.
 
     The name is ``manifest["name"]`` and the description is
@@ -1192,6 +1239,7 @@ async def create_package(db: Any, member: str, manifest: dict[str, Any], *,
         raise PackageStoreError(RESERVED_OWNER_TEXT)
     who = _author(author)
     encoded = check_manifest(manifest)
+    _refuse_new_dark_keys(manifest, None, open_keys)
     params = {"name": manifest["name"], "desc": manifest["purpose"], "m": m,
               "manifest": encoded}
     for _ in range(SLUG_TRIES):
@@ -1473,7 +1521,8 @@ async def update_manifest(db: Any, member: str, package_id: str,
                           manifest: dict[str, Any], *,
                           author: Author | _NoHistory,
                           expected_hash: str | None = None,
-                          message: str = "") -> Package | None:
+                          message: str = "",
+                          open_keys: Mapping[str, bool] | None = None) -> Package | None:
     """Replace the manifest of the package *package_id* of *member*.
 
     The name and the description follow the new manifest. The slug, the
@@ -1514,6 +1563,7 @@ async def update_manifest(db: Any, member: str, package_id: str,
     _expect(current.manifest, expected_hash)
     if current.manifest.get("id") != manifest["id"]:
         raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
+    _refuse_new_dark_keys(manifest, current.manifest, open_keys)
     if asked:
         await _check_held(db, m, current, manifest, asked)
     row = (await db.execute(text(_UPDATE_SQL), {
@@ -2313,6 +2363,95 @@ async def persist_tool(db: Any, member: str, *, gap_id: str, manifest: dict[str,
     if not moved:
         raise ToolPersistRefused("The gap row did not move to built.")
     return package, version
+
+
+#: The notes of a repair version (SBX-12a, ``agent_sandbox.md`` §12.12
+#: decision 7).
+REPAIR_NOTES = "A repair of the version before it, after a failed run of the tool."
+
+#: The locked read of a repair (SBX-12a, §12.12 decision 7): the package row
+#: of the member and version ``:v`` of it, in one statement. It locks the
+#: ``apps`` row, as a pause does (``_STOP_ROW_SQL``), so a pause and a repair
+#: wait for each other. Each table names the bound org, and ``owner_email``
+#: names the member, so a package of another member or org gives no row.
+_REPAIR_BASE_SQL = (
+    "SELECT a.paused_at IS NOT NULL, a.status, a.live_version, v.manifest, "
+    "v.files_sha256 "
+    "FROM apps a JOIN app_versions v ON v.app_id = a.id "
+    f"AND v.version = :v AND v.organization_id = {_BOUND_ORG} "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND a.format = 'manifest' "
+    "AND a.owner_email = :m AND a.id = CAST(:id AS uuid) "
+    "FOR UPDATE OF a"
+)
+
+
+async def persist_repair(db: Any, member: str, package_id: str, *, base_version: int,
+                         base_sha256: str, files: Mapping[str, str],
+                         catalog: Mapping[str, str], gates: Callable[[], Any],
+                         repair_of: str) -> PackageVersion:
+    """Store version N+1 of a tool of *member* after a repair (SBX-12a,
+    ``agent_sandbox.md`` §12.12 decision 7). *base_version* is version N,
+    the version of the failed run, and *base_sha256* is the files hash that
+    the run read (``CheckedCopy.sha256``).
+
+    *db* is ONE session that the caller opened with ``tenant_session(org)``,
+    with the org of the run binding. *member* is the member of the run
+    binding, never a tool argument (R5). *catalog* is the map of
+    ``gateway/studio/catalog.load_catalog``, read before the session.
+    *gates* is a callable of the caller that answers True while the switches
+    of a repair are on. The store does not import ``acb_skills``, so the
+    caller passes the check. *repair_of* is the id of the failed run.
+
+    First :func:`check_files` validates *files*. Then ``_REPAIR_BASE_SQL``
+    locks the package row and reads version N. Under that lock each of these
+    raises :class:`ToolPersistRefused` and writes nothing: no row (a package
+    of another member or org, or no version N), a paused or an archived
+    package, a ``live_version`` that is not N, a files hash of N that is not
+    *base_sha256*, and *gates* that do not answer True. Then version N+1
+    takes the manifest of version N, never the draft. It does not call
+    :func:`publish_version`, so ``apps.manifest`` and the draft files stay
+    as they are. ``live_version`` moves to N+1, and one ``app_audit`` row of
+    kind ``publish`` names ``repair_of``. One transaction holds each write.
+    """
+    m = _member(member)
+    pid = _package_id(package_id)
+    base = _version_number(base_version)
+    known = _catalog(catalog)
+    if not callable(gates):
+        raise PackageStoreError("gates is required: pass the check of the repair switches")
+    if not isinstance(base_sha256, str) or not base_sha256:
+        raise PackageStoreError("base_sha256 is required")
+    try:
+        failed = str(uuid.UUID(str(repair_of)))
+    except ValueError:
+        raise PackageStoreError("repair_of must be the id of the failed run") from None
+    if files is None:
+        raise _bad_files("$.files", "A stored tool needs its files.")
+    stored = check_files(files)
+    row = (await db.execute(text(_REPAIR_BASE_SQL), {"m": m, "id": pid, "v": base})).first()
+    if row is None:
+        raise ToolPersistRefused("not_found")
+    paused, status, live_version, manifest, files_sha = row
+    if bool(paused):
+        raise ToolPersistRefused(TOOL_PAUSED)
+    if str(status) == "archived":
+        raise ToolPersistRefused(TOOL_ARCHIVED)
+    if live_version is None or int(live_version) != base:
+        raise ToolPersistRefused("live_version_moved")
+    if files_sha is None or str(files_sha) != base_sha256:
+        raise ToolPersistRefused("files_hash_mismatch")
+    answer = gates()
+    if inspect.isawaitable(answer):
+        answer = await answer
+    if answer is not True:
+        raise ToolPersistRefused("gates_off")
+    encoded = _check_publishable(_json_doc(manifest), known)
+    version = await _append_version(db, m, pid, encoded, REPAIR_NOTES, files=stored)
+    await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": version.version})
+    await _audit(db, m, pid, version.version, "publish", {
+        "version": version.version, "sha256": version.bundle_sha256,
+        "notes": REPAIR_NOTES, "base_version": base, "repair_of": failed})
+    return version
 
 
 async def list_versions(db: Any, member: str, package_id: str, *,
@@ -4066,7 +4205,8 @@ def _code_files(files: Mapping[str, str]) -> dict[str, str]:
 async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[str, Any],
                           files: Mapping[str, str], *, base: str,
                           author: Author | _NoHistory,
-                          studio_held: bool | None) -> DraftTree | None:
+                          studio_held: bool | None,
+                          open_keys: Mapping[str, bool] | None = None) -> DraftTree | None:
     """Save a joined folder as the draft of the package *package_id* of
     *member*: the manifest and the files, under ONE row lock, with ONE
     revision (ONE-3, ``ai_studio.md`` §6.5 rule 5).
@@ -4079,7 +4219,8 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
        *manifest* (as :func:`update_manifest`).
     2. The row lock (:data:`_DRAFT_TREE_LOCK_SQL`). A stored draft whose
        ``tree_sha`` is not *base* raises :class:`DraftChanged`.
-    3. The id rule (:data:`ID_FIXED`) and the held targets (:func:`_check_held`).
+    3. The id rule (:data:`ID_FIXED`), the keys that an org off their flag may not add
+       (:func:`dark_key_errors` with *open_keys*, STU-LAND), and the held targets (:func:`_check_held`).
     4. Only when the file map changed: the module files must stay byte-equal
        (:class:`ModuleReadOnly`), the code-right gate runs when the code files
        (:func:`_code_files`) changed and are not empty (:class:`CodeRefused`),
@@ -4107,6 +4248,7 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
         raise DraftChanged(DRAFT_CHANGED_TEXT)
     if current.manifest.get("id") != manifest["id"]:
         raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
+    _refuse_new_dark_keys(manifest, current.manifest, open_keys)
     if asked:
         await _check_held(db, m, current, manifest, asked)
     after = stored

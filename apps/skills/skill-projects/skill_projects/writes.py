@@ -236,6 +236,17 @@ async def _held_chat() -> bool:
     return await chat_is_held()
 
 
+def _cut_refusal_words(body: object) -> str:
+    """``cut_refusal`` in the words of the source of the chat's mark
+    (LNK-OPEN-m2, ``egress.held_cut_refusal``). With no platform package, the
+    email words of before."""
+    try:
+        from acb_skills.egress import held_cut_refusal
+    except ImportError:
+        return cut_refusal(body)
+    return held_cut_refusal(body)
+
+
 async def _held_param_refusal(tool: str, param: str) -> str:
     """The answer of *tool* to *param* in a held chat, or ``""`` (RX-1). The
     parameter is one of ``egress.HELD_REFUSED_PARAMS``."""
@@ -256,7 +267,7 @@ async def _check_card(context: str) -> None:
             "the change, and call the tool once more."
         )
     if is_cut(context) and await _held_chat():
-        raise GatewayRefusal(cut_refusal(context))
+        raise GatewayRefusal(_cut_refusal_words(context))
 
 
 async def _confirm(

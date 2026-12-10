@@ -1,23 +1,33 @@
-"""WS-STU D13b-2 — the store checks each file id that a write sets, the hermetic half.
+"""WS-STU D13b-2 and STU-FILE — the store checks each file id that a write sets, the hermetic half.
 
-Spec: ``project-docs/specs/ai_studio.md`` §14, row ``ai_studio_rows/D13b-2.md``.
-Code: ``objects_store._apply_write``, ``_refuse_files_on_create`` and
-``_check_files``, over ``files_store.held_files``. The R8 half is
-``tests/unit/test_studio_file_field_check_r8.py``.
+Spec: ``project-docs/specs/ai_studio.md`` §14, rows ``ai_studio_rows/D13b-2.md``
+and ``ai_studio_rows/STU-FILE.md`` (slice 3, task 5771). Code:
+``objects_store._apply_write``, ``_file_moves``, ``_claim_files`` and
+``_check_files``, over ``files_store.held_files``, ``files_store.claim_staged``
+and ``files_store.release_files``. The R8 halves are
+``tests/unit/test_studio_file_field_check_r8.py`` and
+``tests/unit/test_studio_file_upload_r8.py``.
 
 **R7.** Each rule names the test that fails when the rule breaks:
 
-* ``_apply_write`` calls the check on the create path and on the update path,
-  after the access check and before the formulas:
-  ``test_apply_write_calls_the_check_on_the_create_path`` and
+* ``_apply_write`` claims on the create path, after the INSERT, and checks on
+  the update path, after the access check and before the formulas:
+  ``test_apply_write_claims_on_the_create_path_after_the_insert`` and
   ``test_apply_write_calls_the_check_on_the_update_path``.
 * The SQL lives in ``files_store.py`` and binds the org, the package, the
-  object, the record and the field key, with ONE statement for each write:
+  object, the record and the field key, with ONE statement for each read:
   ``test_the_sql_lives_in_files_store_and_binds_each_column`` and
   ``test_one_statement_reads_every_id_of_the_write``.
 * A key that the update does not name, and an id that the field held before,
   run no statement: ``test_a_key_that_the_update_does_not_name_runs_no_statement``
   and ``test_an_id_that_the_field_held_before_is_not_checked_again``.
+* STU-FILE Q3. An id that the record does not hold goes to ONE claim of the
+  member, and an id that neither reads is refused:
+  ``test_an_id_that_the_record_does_not_hold_is_claimed_once``. An upload that
+  the update takes out of a field is released:
+  ``test_an_update_releases_each_id_that_it_takes_out``.
+* STU-FILE Q5. A ``many`` file field holds at most 20 files:
+  ``test_a_many_field_refuses_a_21st_file``.
 * ``studio_fields._file`` stays pure: ``test_the_field_check_stays_pure``.
 * Each write path reaches the one batch: ``test_each_write_path_reaches_the_one_batch``.
 """
@@ -50,6 +60,7 @@ RID = "00000000-0000-0000-0000-0000000000cc"
 F1 = "00000000-0000-0000-0000-000000000001"
 F2 = "00000000-0000-0000-0000-000000000002"
 F3 = "00000000-0000-0000-0000-000000000003"
+F4 = "00000000-0000-0000-0000-000000000004"
 
 
 def _held() -> Any:
@@ -59,28 +70,54 @@ def _held() -> Any:
     return store._Held(name="invoice", fields=fields, rules=())
 
 
+ANA = "ana@example.test"
+#: The files that the record holds, and the staged uploads that a claim finds.
+HELD = {("pdf", F1), ("photos", F1), ("photos", F2)}
+STAGED = {("pdf", F4), ("photos", F4)}
+
+
 @pytest.fixture
-def reads(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """Each call of ``held_files``. A pair in ``found`` is a file of the record."""
-    calls: list[dict[str, Any]] = []
+def reads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
+    """Each call of the store, by name. A pair in ``HELD`` is a file of the
+    record. A pair in ``STAGED`` is a staged upload that a claim takes."""
+    calls: list[tuple[str, dict[str, Any]]] = []
 
     async def _held_files(db: Any, **kw: Any) -> set[tuple[str, str]]:
-        calls.append(kw)
-        return {("pdf", F1), ("photos", F1), ("photos", F2)} & set(kw["wanted"])
+        calls.append(("held", kw))
+        return HELD & set(kw["wanted"])
+
+    async def _claim(db: Any, member: str, **kw: Any) -> set[tuple[str, str]]:
+        calls.append(("claim", {"member": member, **kw}))
+        return STAGED & set(kw["wanted"])
+
+    async def _release(db: Any, **kw: Any) -> int:
+        calls.append(("release", kw))
+        return len(kw["released"])
 
     monkeypatch.setattr(store.files_store, "held_files", _held_files)
+    monkeypatch.setattr(store.files_store, "claim_staged", _claim)
+    monkeypatch.setattr(store.files_store, "release_files", _release)
     return calls
 
 
-def _check(changes: dict[str, Any], before: dict[str, Any] | None = None) -> Any:
+def _batch() -> Any:
+    return SimpleNamespace(pid=PID, who=ANA, files_claimed=0, files_released=0)
+
+
+def _check(changes: dict[str, Any], before: dict[str, Any] | None = None,
+           batch: Any = None) -> Any:
     held = _held()
     checked = store.validate_record(held.fields, {**(before or {}), **changes})
     try:
-        asyncio.run(store._check_files(object(), SimpleNamespace(pid=PID), OID, RID, held,
+        asyncio.run(store._check_files(object(), batch or _batch(), OID, RID, held,
                                        changes, before, checked))
     except FieldError as exc:
         return exc
     return None
+
+
+def _held_reads(reads: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+    return [kw for name, kw in reads if name == "held"]
 
 
 # ── The behaviour, with a stand-in read ────────────────────────────────────
@@ -88,23 +125,55 @@ def _check(changes: dict[str, Any], before: dict[str, Any] | None = None) -> Any
 
 def test_one_statement_reads_every_id_of_the_write(reads) -> None:
     assert _check({"pdf": {"id": F1}, "photos": [{"id": F1}, {"id": F2}]}) is None
-    assert reads == [{"package_id": PID, "object_id": OID, "record_id": RID,
-                      "wanted": [("pdf", F1), ("photos", F1), ("photos", F2)]}]
+    assert reads == [("held", {"package_id": PID, "object_id": OID, "record_id": RID,
+                               "wanted": [("pdf", F1), ("photos", F1), ("photos", F2)]})]
 
 
 def test_an_id_that_names_no_file_of_the_field_is_refused_on_its_key(reads) -> None:
     got = _check({"pdf": {"id": F2}})
     assert isinstance(got, FieldError) and got.field == "pdf"
-    assert got.message == store._FILE_NOT_HELD.format(key="pdf")
+    assert got.message == store._FILE_NOT_CLAIMED.format(key="pdf")
+    assert got.message == ("Field `pdf` takes a file that you uploaded to this field. "
+                           "Upload it again.")
     # One bad id in a `many` list refuses the list.
     got = _check({"photos": [{"id": F1}, {"id": F3}]})
     assert isinstance(got, FieldError) and got.field == "photos"
 
 
+def test_an_id_that_the_record_does_not_hold_is_claimed_once(reads) -> None:
+    """STU-FILE Q3. The held read runs first. Each other id goes to ONE claim,
+    bound to the member of the batch and the record. The batch counts the
+    claim. Mutation: claim before the held read, or claim each id alone, and
+    this goes red."""
+    batch = _batch()
+    assert _check({"pdf": {"id": F4}, "photos": [{"id": F1}, {"id": F4}]}, batch=batch) is None
+    assert [name for name, _ in reads] == ["held", "claim"]
+    assert reads[1][1] == {"member": ANA, "package_id": PID, "object_id": OID,
+                           "record_id": RID, "wanted": [("pdf", F4), ("photos", F4)]}
+    assert (batch.files_claimed, batch.files_released) == (2, 0)
+
+
 def test_a_key_that_the_update_does_not_name_runs_no_statement(reads) -> None:
     assert _check({"title": "x"}, before={"pdf": {"id": F3}}) is None
-    # A cleared file names no id.
-    assert _check({"pdf": None}, before={"pdf": {"id": F3}}) is None
+    assert reads == []
+
+
+def test_an_update_releases_each_id_that_it_takes_out(reads) -> None:
+    """STU-FILE Q3. A clear and a replace release the old id of the field. An
+    id that stays is not released. A key that the update does not name
+    releases nothing. Mutation: drop the release, and this goes red."""
+    batch = _batch()
+    assert _check({"pdf": None}, before={"pdf": {"id": F3}}, batch=batch) is None
+    assert reads == [("release", {"package_id": PID, "object_id": OID, "record_id": RID,
+                                  "released": [("pdf", F3)]})]
+    assert batch.files_released == 1
+    reads.clear()
+    assert _check({"photos": [{"id": F1}, {"id": F4}]},
+                  before={"photos": [{"id": F1}, {"id": F2}, {"id": F3}]}) is None
+    assert [name for name, _ in reads] == ["held", "claim", "release"]
+    assert reads[2][1]["released"] == [("photos", F2), ("photos", F3)]
+    reads.clear()
+    assert _check({"title": "y"}, before={"pdf": {"id": F3}, "title": "x"}) is None
     assert reads == []
 
 
@@ -113,21 +182,41 @@ def test_an_id_that_the_field_held_before_is_not_checked_again(reads) -> None:
     assert reads == []
     got = _check({"photos": [{"id": F3}, {"id": F1}]}, before={"photos": [{"id": F3}]})
     assert got is None
-    assert [r["wanted"] for r in reads] == [[("photos", F1)]]
+    assert [r["wanted"] for r in _held_reads(reads)] == [[("photos", F1)]]
     # An id that another field held is checked.
+    reads.clear()
     assert isinstance(_check({"photos": [{"id": F3}]}, before={"pdf": {"id": F3}}),
                       FieldError)
 
 
-def test_a_create_that_names_a_file_id_is_refused_with_no_statement() -> None:
+def test_a_create_adds_each_id_and_runs_no_statement_before_the_insert() -> None:
+    """STU-FILE Q3. A create names no old value, so each id of each file field
+    is added. The claim itself runs after the INSERT (the source fence)."""
     held = _held()
-    for data in ({"pdf": {"id": F1}}, {"photos": [{"id": F1}]}):
-        with pytest.raises(FieldError) as err:
-            store._refuse_files_on_create(held, store.validate_record(held.fields, data))
-        key = next(iter(data))
-        assert (err.value.field, err.value.message) == (
-            key, store._FILE_ON_CREATE.format(key=key))
-    store._refuse_files_on_create(held, store.validate_record(held.fields, {"title": "x"}))
+    checked = store.validate_record(held.fields, {"pdf": {"id": F1}, "title": "x",
+                                                  "photos": [{"id": F2}, {"id": F3}]})
+    moves = store._file_moves(held, None, None, checked)
+    assert moves.added == [("pdf", F1), ("photos", F2), ("photos", F3)]
+    assert moves.removed == []
+
+
+def test_a_many_field_refuses_a_21st_file(reads) -> None:
+    """STU-FILE Q5. A ``many`` file field holds at most 20 files, on a create
+    and on an update, before any statement. Mutation: raise the cap, and this
+    goes red."""
+    assert store.MAX_FILES_PER_FIELD == 20
+    held = _held()
+    ids = [str(uuid.UUID(int=i + 100)) for i in range(21)]
+    got = _check({"photos": [{"id": f} for f in ids]})
+    assert isinstance(got, FieldError) and got.field == "photos"
+    assert got.message == "Field `photos` holds at most 20 files."
+    assert reads == []
+    with pytest.raises(FieldError):
+        store._file_moves(held, None, None,
+                          store.validate_record(held.fields, {"photos": [{"id": f} for f in ids]}))
+    twenty = store._file_moves(held, None, None, store.validate_record(
+        held.fields, {"photos": [{"id": f} for f in ids[:20]]}))
+    assert len(twenty.added) == 20
 
 
 def test_held_files_refuses_a_bad_id_before_a_statement_and_skips_an_empty_list() -> None:
@@ -160,11 +249,17 @@ def _apply_write_parts() -> tuple[str, str]:
     return create, change
 
 
-def test_apply_write_calls_the_check_on_the_create_path() -> None:
+def test_apply_write_claims_on_the_create_path_after_the_insert() -> None:
+    """STU-FILE Q3. A create reads its file ids after the access check, and
+    claims them after the INSERT gives the record its id, in the same
+    SAVEPOINT, before the history row. The refusal of D13b-2 is gone."""
     create, _ = _apply_write_parts()
-    assert "_refuse_files_on_create(held, checked)" in create
-    assert create.index("_check_write(held, None, checked") < create.index(
-        "_refuse_files_on_create(") < create.index("_CREATE_RECORD_SQL")
+    assert "_refuse_files_on_create" not in create
+    moves = "file_moves = _file_moves(held, None, None, checked)"
+    claim = "await _claim_files(db, batch, oid, made.id, file_moves.added, held_first=False)"
+    assert create.index("_check_write(held, None, checked") < create.index(moves) < \
+        create.index("_CREATE_RECORD_SQL") < create.index(claim) < create.index(
+            "_record_change(db, batch, 'create'")
 
 
 def test_apply_write_calls_the_check_on_the_update_path() -> None:
@@ -174,7 +269,11 @@ def test_apply_write_calls_the_check_on_the_update_path() -> None:
     assert change.index("_check_write(held, mark.after, checked)") < change.index(
         call) < change.index("_formulas(") < change.index("_UPDATE_RECORD_SQL")
     calls = ast.unparse(_function(_STORE, "_check_files"))
-    assert "files_store.held_files(" in calls
+    assert "_claim_files(db, batch, oid, rid, moves.added, held_first=True)" in calls
+    assert "files_store.release_files(" in calls
+    claim = ast.unparse(_function(_STORE, "_claim_files"))
+    assert claim.index("files_store.held_files(") < claim.index("files_store.claim_staged(")
+    assert "batch.who" in claim
 
 
 def test_the_sql_lives_in_files_store_and_binds_each_column() -> None:

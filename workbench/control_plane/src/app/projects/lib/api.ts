@@ -3886,7 +3886,15 @@ export interface NotificationRow {
   id: string;
   /** `agent_question`: an outside agent asks on a task (WS-55 EA-12c).
    *  `decision`: one person decides (WS-ALN ALN-2a). */
-  kind: "assigned" | "mention" | "comment" | "nudge" | "agent_question" | "decision";
+  kind:
+    | "assigned"
+    | "mention"
+    | "comment"
+    | "nudge"
+    | "agent_question"
+    | "decision"
+    // SW-18c: an agent's done waits for this member to review it.
+    | "agent_review";
   task_id: string;
   actor: string;
   excerpt?: string | null;

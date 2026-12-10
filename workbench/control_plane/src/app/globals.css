@@ -1,4 +1,7 @@
 @import "tailwindcss";
+/* DEVX-LOCAL (task 5594): never scan the Next build cache. In a git worktree `.git` is a file, so the scanner can
+   miss .gitignore and read Turbopack's compressed cache, which turns random bytes into invalid utilities. */
+@source not "../../.next";
 @plugin "@tailwindcss/typography";
 
 /* ── The Metorite design system — HSL colour tokens ──────────────────────
@@ -178,6 +181,10 @@
   --term-path: hsl(156 72% 67%);
   --term-keyword: hsl(199 95% 74%);
   --term-output: hsl(168 53% 55%);
+  /* STU-CHAT (task 5842): a status on the black block. `text-destructive` and
+     `text-success` flip with the mode, so red went dark on black in light mode. */
+  --term-success: hsl(142 69% 58%);
+  --term-error: hsl(0 91% 71%);
 
   --radius: 0.75rem;
 
@@ -813,6 +820,8 @@ html[data-refresh][data-brand="aroh"] [data-mode-preview="dark"] {
   --color-term-path: var(--term-path);
   --color-term-keyword: var(--term-keyword);
   --color-term-output: var(--term-output);
+  --color-term-success: var(--term-success);
+  --color-term-error: var(--term-error);
   --color-sidebar: var(--sidebar-background);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-primary: var(--sidebar-primary);
@@ -2710,8 +2719,12 @@ html[data-look="glass"] .sidebar-rail[data-collapsed="true"]:not([data-peek="ope
 .sidebar-rail[data-peek="open"] [data-rail-corner] {
   opacity: 0;
 }
-/* While it peeks, the names read as the open sidebar's do. */
-html[data-look="glass"] .sidebar-rail[data-peek] [data-rail-row]:not([aria-current="page"]) [data-rail-label] {
+/* While it peeks, the names read as the open sidebar's do. The selected row
+   keeps its own ink: a pane row and the Chat row mark it by the class
+   `glass:bg-sidebar-accent` and set no `aria-current`, and the 85 % sidebar
+   ink on the accent fill read 2.3 to 3.4 : 1 (task 5649). The class adds no
+   specificity inside `:not()`, so the other rows do not change. */
+html[data-look="glass"] .sidebar-rail[data-peek] [data-rail-row]:not([aria-current="page"], .glass\:bg-sidebar-accent) [data-rail-label] {
   color: color-mix(in srgb, var(--sidebar-foreground) 85%, transparent);
 }
 /* One material, folded or peeking (owner, 2026-11-01: "it sort of changes
@@ -4152,9 +4165,11 @@ aside[data-design-refresh] nav a svg {
   height: 1.25rem;
 }
 /* The active row takes the accent, so a member's or an org's accent still
-   recolours it. Under Aroh the default accent is Evergreen. */
+   recolours it. Under Aroh the default accent is Evergreen. The surface is
+   `--primary-fill`, the shade that carries `--primary-foreground` (UI-INK).
+   The raw tint gave 3.65 : 1 in dark glass with the default blue (task 5645). */
 aside[data-design-refresh] .glass\:bg-sidebar-accent {
-  background-color: var(--primary);
+  background-color: var(--primary-fill, var(--primary));
   color: var(--primary-foreground);
 }
 aside[data-design-refresh] .glass\:bg-sidebar-accent svg {
@@ -4168,13 +4183,19 @@ html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent a {
   color: inherit;
 }
 /* The classic sidebar puts a note under each item. On the accent fill of the
-   active row, the note takes the accent's own ink at full strength, so it passes AA. */
-aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 {
+   active row, the note takes the accent's own ink at full strength, so it passes AA.
+   The selector starts with `html[data-refresh]`, because the THEME-1f dim rule
+   (0,4,1) beat the shorter form and painted the second ink on the fill (task
+   5639). Fence: `refreshTextFloor.test.ts`. */
+html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 {
   color: var(--primary-foreground);
 }
+/* A count pill on the active row is the row's pair, turned around: the ink is
+   the pill and the fill is its text, so it reads as well as the row does. A
+   24 % wash of the ink gave about 3.1 : 1 in dark (task 5647). */
 aside[data-design-refresh] .glass\:bg-sidebar-accent [class*="bg-primary"] {
-  background-color: color-mix(in srgb, var(--primary-foreground) 24%, transparent);
-  color: var(--primary-foreground);
+  background-color: var(--primary-foreground);
+  color: var(--primary-fill, var(--primary));
 }
 
 /* THEME-1o (task 5453): the shell chrome keeps the 12 px floor and a readable
@@ -4689,6 +4710,17 @@ html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-rail="tasks"] [
   font-size: max(12px, 0.75rem);
 }
 
+/* THEME-1n (task 5452): the warning buttons of the day banners and of the
+   startup ritual. `text-warning` on `bg-warning/20` read 3.59 to 3.94 : 1 in
+   light. The letters and the icon take the heading ink, and the tint keeps the
+   warning colour. */
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-warn] {
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-warn="sheet"] {
+  font-size: max(12px, 0.75rem);
+}
+
 /* ── DESIGN REFRESH, stage 8c: the Chat page (AROH-8, task 4947) ──────────
    `chat/page.tsx` sets `data-design-refresh="chat"` on its page root and
    `data-chat-sessions` on its list of conversations. `AgentChat.tsx` and
@@ -4920,9 +4952,10 @@ html[data-refresh] [data-design-refresh="people"] [data-rf-group] {
   background: var(--rf-card);
   box-shadow: var(--rf-card-shadow);
 }
-html[data-refresh] [data-design-refresh="people"] [data-rf-group] > h2 {
+/* `h2.text-xs`, so the size beats the THEME-1f 12 px floor on `.text-xs`. */
+html[data-refresh] [data-design-refresh="people"] [data-rf-group] > h2.text-xs {
   padding-block: 0.25rem;
-  font-size: 0.875rem;
+  font-size: max(12px, var(--text-subhead));
   font-weight: 600;
   color: var(--rf-ink);
 }

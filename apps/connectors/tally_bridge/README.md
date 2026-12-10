@@ -10,21 +10,24 @@ An MCP server that runs on the machine with TallyPrime. It reads Tally on
   differ, the spec wins.
 - Task: TLY-1, Metorite task 3656.
 - The three-number check on a real office PC, and how to get the installer: `CHECK.md`.
+- The test of the Aroh Connector by a person: `TESTING-windows.md` and
+  `TESTING-macos.md`.
 
 ## The three modules
 
 | Module | Job | It may import |
 |---|---|---|
 | `tally_bridge/reader/` | Talks to TallyPrime over HTTP | `settings` only |
-| `tally_bridge/tools/` | The MCP tools | `reader`, `settings` |
+| `tally_bridge/tools/` | The MCP tools of Tally. `tools/base.py` holds the helpers of every kind, and imports no reader (BC-D8) | `reader`, `settings` |
 | `tally_bridge/transport/` | How Metorite reaches the tools (address mode now, link mode in rung 2) | `tools`, `reader`, `setup`, `settings`, `secret_store` |
 | `tally_bridge/setup/` | The setup page on 127.0.0.1 (brief §6.7) | `reader`, `settings`, `secret_store` |
 | `tally_bridge/bc/reader/` | Reads Business Central on-premises over HTTP (BC-OP-2, `integrations_console.md` §3.8.15) | `settings` only |
+| `tally_bridge/bc/tools/` | The ten `bc_` read tools (BC-OP-3, §3.8.15.5). `guard.py` maps each BC error to one sentence | `bc/reader/`, `settings`, `tools/base.py` |
 | `tally_bridge/bc/credentials.py` | The stores of the BC user and its key or password: `bc.bin` (DPAPI) on Windows, `--dev-bc-file` (DEV ONLY) on a dev box | `transport/link/store.py` (`Blob` only) |
 
 The BC kind is dark. The setting `BC_ENABLED` is off, and `validate` refuses
-`KIND=business-central` while it is off. The BC tools (BC-OP-3) and the BC
-setup steps (BC-OP-4b) come later.
+`KIND=business-central` while it is off. The program does not serve the BC
+tools yet. The BC setup steps and `_serve` of the BC kind come in BC-OP-4b.
 
 `settings.py` and `secret_store.py` each hold a store interface. A dev box
 reads the environment. Step 4 of the build order adds the Windows stores
@@ -221,7 +224,8 @@ powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Version 0.1.0
 ```
 
 The build installs only the versions in `uv.lock`, PyInstaller included (the
-`build` dependency group). The output is `dist\TallyBridgeSetup-0.1.0.exe`. It
+`build` dependency group). The output is `dist\MetoriteConnectorSetup-0.1.0.exe`,
+or `dist\ArohConnectorSetup-0.1.0.exe` with `-Brand aroh`. It
 is not signed yet, because signing waits for the owner's certificate (brief
 §10 question 8). The installer does these steps in this order:
 

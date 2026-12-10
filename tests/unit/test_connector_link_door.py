@@ -1577,7 +1577,9 @@ async def test_a_9th_act_gives_up_at_the_deadline_as_a_redis_fault(act, monkeypa
                 with pytest.raises(tenant_redis.OUTAGE_ERRORS):
                     await start()
         took = time.monotonic() - started
-        assert 0.15 <= took < 5.0
+        # It waited for DOOR_SLOT_WAIT_S. The timeout above is the upper bound:
+        # a wall-clock budget here fails on a stalled runner (clock-flake fence, rule B).
+        assert took >= 0.15
         assert sum(redis.calls.values()) == sent_before  # no command went out
         assert slots._value == 0  # the 8 holders still hold, and the 9th took none
     finally:

@@ -243,7 +243,7 @@ describe("the refresh shell blocks (AROH-8 stage 8b, task 4947)", () => {
 
   it("fills the active sidebar row with the accent, so a member's accent still wins", () => {
     const rule = CP.rest.match(/aside\[data-design-refresh\] \.glass\\:bg-sidebar-accent \{([^}]*)\}/);
-    expect(rule?.[1]).toMatch(/background-color:\s*var\(--primary\)/);
+    expect(rule?.[1]).toMatch(/background-color:\s*var\(--primary-fill, var\(--primary\)\)/);
     expect(rule?.[1]).toMatch(/color:\s*var\(--primary-foreground\)/);
   });
 });

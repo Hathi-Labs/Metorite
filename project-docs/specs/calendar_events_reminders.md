@@ -4,7 +4,7 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** **Events (§3, §4, §8) are DECIDED, 2026-10-29 (D138).** **§8.4, invites from a connected inbox (CE-16 to CE-19, tasks 3771 to 3775, docs task 3776): CE-17, CE-16a and CE-16b are BUILT, 2026-12-03, and CE-16c is BUILT, 2026-12-04, dark behind `CALENDAR_INVITES_ORGS`. CE-17 is the match. CE-16a is the parser and the writer. CE-16b feeds it from Gmail, and CE-16c from Outlook. CE-18, my answer from the provider, is BUILT, 2026-12-03, dark. CE-19, my answer to an Outlook meeting from Metorite, is BUILT, 2026-12-03, dark. CE-16d is BUILT, 2026-12-04, with a read-only "New invites" list. CE-19b, my answer to a mailed invite, is BUILT, 2026-12-04, dark. CE-19c is not built. The owner answers Q11 to Q13.** **Reminders
+- **Status:** **Events (§3, §4, §8) are DECIDED, 2026-10-29 (D138).** **CE-10e (§8.1a point 6, task 5839) is BUILT, 2026-12-09, behind `CALENDAR_SYNC_READ`. It reads each calendar that the member owns or may edit (migration 669).** **§8.4, invites from a connected inbox (CE-16 to CE-19, tasks 3771 to 3775, docs task 3776): CE-17, CE-16a and CE-16b are BUILT, 2026-12-03, and CE-16c is BUILT, 2026-12-04, dark behind `CALENDAR_INVITES_ORGS`. CE-17 is the match. CE-16a is the parser and the writer. CE-16b feeds it from Gmail, and CE-16c from Outlook. CE-18, my answer from the provider, is BUILT, 2026-12-03, dark. CE-19, my answer to an Outlook meeting from Metorite, is BUILT, 2026-12-03, dark. CE-16d is BUILT, 2026-12-04, with a read-only "New invites" list. CE-19b, my answer to a mailed invite, is BUILT, 2026-12-04, dark. CE-19c is not built. The owner answers Q11 to Q13.** **Reminders
   (§5) are DECIDED, 2026-10-25 (D114).** **PN-1 (the web push platform) is
   BUILT, 2026-10-25, dark behind `WEB_PUSH_ENABLED`** (migration 306,
   `gateway/push/`, `public/sw.js`). **RM-1 (the reminder store and API) is
@@ -1111,7 +1111,7 @@ Calendar read. No second gate applies.
 
 The tools go into `skill_projects` beside `create_personal_task`.
 `test_projects_chat_coverage.py` walks the `/projects` router, so each new
-route needs a manifest row in `skill_projects/manifest.py` in the PR that
+route needs a manifest row in `acb_common/app_manifests/projects.py` in the PR that
 adds the route. RM-1 added each row as a planned tool. RM-3 made it real.
 
 | Tool | Does | Confirm |
@@ -1786,6 +1786,10 @@ CE-11 and CE-13.
    the member owns or may edit, except holiday and birthday calendars and
    the calendar "Metorite". The member may untick a calendar in settings.
    The first sync reads the primary calendar first, so events show fast.
+   BUILT (CE-10e): one cursor for each calendar in `provider_meta.sync_cursors`.
+   Each synced row names its calendar in `calendar_entries.external_calendar_id`.
+   The tick list is "Calendars to show". Fence:
+   `tests/unit/test_calendar_all_calendars.py`.
 7. **The calendar "Metorite".** At connect, Metorite makes one calendar
    named "Metorite" in the member's Google or Outlook account, when
    `CALENDAR_SYNC_WRITE` is on. Otherwise the loop makes it on the first
@@ -1820,6 +1824,19 @@ CE-11 and CE-13.
    A revoked token shows "Reconnect" and stops the loop for that row.
 10. **The guide.** `docs/calendar_connect.md` holds the member steps and the
     admin steps (CE-14). The panel "How to connect" shows the same steps.
+
+11. **Private events (CE-10g, task 5841).** A synced copy (`external`) is
+    the owner's alone. No other member sees it, even with a seat on it. The
+    attendee arm of `_visible_ids` never matches an `external` row. Fence:
+    `tests/unit/test_calendar_private_events_r8.py`. The sync does not read
+    Google `visibility` or Outlook `sensitivity` yet. A later lens that
+    shows the time of one member to another must read them, and must show
+    "Busy" for a private or confidential event.
+12. **Reminders of synced events (CE-10g).** A synced event gets no Metorite
+    reminder by default. Google and Outlook already remind the member, and a
+    second default doubles the alert. A lead time that the member sets by
+    hand on the copy (`lead_minutes`, §2) fires through CE-6 `event_soon`,
+    when CE-6 ships.
 
 ### 8.2 Write with read (CE-11)
 
@@ -1943,6 +1960,7 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - The owner, the address and the shared mark come from the mailbox row. Mail in `SENT`, `DRAFTS`, `TRASH`, `JUNK` or `SPAM` makes no invite.
 - A higher `SEQUENCE` wins. In one `SEQUENCE`, a newer `DTSTAMP` wins. A cancel of a whole series takes each date.
 - An entry belongs to the address that sent it (`invite_sender`). Only that sender changes or cancels it. Another sender with the same UID makes a second entry, so it never blocks the first. A change that a delegate sends makes a second entry too.
+- **One row shows (CE-16k, task 5806, 2026-12-09).** When two trusted senders mail one meeting, the read shows one of my invite rows with one UID, one instance and one organizer. A meeting of another organizer with the same UID shows beside it. The order: a trusted row, then the row that the organizer mailed, then a checked sender (`sender_auth = 'pass'`), then the higher SEQUENCE, then the newer DTSTAMP, then the id. Only a trusted row on the grid hides another. A row of "New invites" that I did not add, a dismissed row and a failed sender never hide one. A cancelled row still hides its twins, so a struck meeting never gives way to a live copy of another sender. The rule is a read rule, and it deletes nothing. A hidden twin cannot be answered, and my answer goes on each hidden twin with no higher SEQUENCE. Fence: `tests/unit/test_calendar_mail_invites.py`.
 - The match with a synced copy uses the `ORGANIZER` of the invite. An invite in the list `new` matches only when its organizer mailed it.
 - A known address is a member of the org, a contact that a person added, or an address that the member wrote to. When the sender or the organizer is not known, the entry goes to the list `new`. The `entries` key leaves it out.
 - A synced copy hides, links or cancels an invite only when both name the same organizer, under that rule. So a stranger's copy with a known UID shows beside the invite, and it changes nothing.
@@ -1951,12 +1969,12 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 **What CE-16b builds (2026-12-03).** Gmail mail reaches the writer.
 
 - The sync marks a new mail row that holds a `text/calendar` part, an `application/ics` part or an `.ics` file (migration 609, `email_messages.invite_tries`). A part inside an attached mail does not count.
-- After the sync, `email_ingestion.mail_invites` reads the part and calls the writer through the post-sync registry. A cycle reads 20 mails at most, with 2 requests for each. It takes the fewest failed reads first, then the oldest mail. "Load older" marks its mails too.
+- After the sync, `email_ingestion.mail_invites` reads the part and calls the writer through the post-sync registry. A cycle reads 20 mails at most, with 2 requests for each. CE-16h changes the order: see below. "Load older" marks its mails too.
 - The mark goes only in the transaction that wrote the entry. So a failed write is read again, also after the provider cursor moved. A rate limit counts no try. After 100 failed reads a mail waits.
 - A part over 256 KiB, a part that is no invite and a mail that is gone clear the mark.
 - An import takes only future events. The mail path makes no new row for a request of one meeting that is over, with one day of margin for an all-day date. A series stays. An old cancel with no stored row keeps a row that no screen draws, so an older request cannot bring the meeting back. A change or a cancel of a stored row still applies.
 - A mail in spam, junk, trash or drafts waits. When it leaves that folder, the next cycle reads it.
-- With the flag off for the org, no mail is marked and no request goes out. Mail that arrives while it is off is never read. A shared mailbox costs no read.
+- With the flag off for the org, no mail is marked and no request goes out. A shared mailbox costs no read. CE-16h reads the mail that arrived before the flip of 2026-12-09, one time.
 
 **What CE-16c builds (2026-12-04).** Outlook mail reaches the same writer.
 
@@ -1965,12 +1983,31 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - A raw mail over 2 MiB, or a calendar part over 256 KiB, makes no invite. A rate limit counts no try.
 - The tests use recorded replies. Fence: `tests/unit/test_calendar_mail_invites_outlook.py`.
 
+**What CE-16h builds (2026-12-09, task 5781).** The one-time read of the invites that arrived while the flag was off. The owner flipped `CALENDAR_INVITES_ORGS=*` on 2026-12-09 at 06:02 UTC.
+
+- The post-sync step marks the old invite mail of a mailbox one time, under the lock of the mailbox. It takes mail of the last 60 days, received before the flip, with a stored `.ics`, `text/calendar` or `application/ics` file. A shared mailbox and a mailbox made after the flip get no marks. The step sends no request.
+- `email_accounts.invite_backfill_at` (migration 661) records the run in the same transaction as the marks. So a second run marks nothing. A mark that waits keeps its count of failed reads.
+- The marks go through the same queue and the same writer. So rule 8 holds, and a meeting that is over makes no row.
+- The queue reads a fresh mail that was not tried first: 48 hours or newer, the newest first. Then it reads the other marks by failed reads, the newest first. So a fresh invite never waits behind the marks of an import.
+- A cancel with no time that finds no row writes nothing, and the writer answers `unmatched`. When an older mail of the mailbox still waits, the step counts one try and keeps the mark. The cancel then sorts after the older mail, which can hold its request.
+- The log gives the org, the mailbox and the count of marks. It gives no subject, address or title.
+- **Not found by the one-time read.** It finds an invite only by a stored file row. Gmail stores a file only when the part has a name, so a `text/calendar` part with no name (Exchange sends one) is not found. The Graph message list stores no files, so most Outlook invites are not found. CE-16h2 closes the Outlook case. Outlook puts a meeting request on the Outlook calendar, and a calendar connection syncs it. New mail is not affected: the sync marks it from the provider data.
+
+**What CE-16h2 builds (2026-12-09, task 5807).** The one-time Outlook read. The read of CE-16h marks no Outlook mail, because Graph keeps the calendar data of a meeting mail out of the attachments.
+
+- A provider with `list_invite_ids` (Outlook) gets a second one-time read. Its record is `email_accounts.invite_graph_backfill_at` (migration 665). The record of CE-16h stays, so no Gmail mail is marked twice.
+- The first transaction only asks whether the read is due. One Graph list then runs with no session open: `/me/messages` in the 60 days before the flip, `$select=id`, at most 40 pages of 500. The `@odata.type` of each item decides, as in the sync.
+- A second transaction marks the stored rows with those ids, under the rules of CE-16h: no Sent, Drafts, Junk or Trash mail, no shared mailbox, no row that already waits. It writes the record in the same transaction.
+- A 429 or a failure that can pass writes no record, so the next cycle lists again. A 400, 403 or 404 writes the record.
+- The log line `sync.invite_backfill ... source=graph listed=N marked=M` gives counts only.
+- Fence: `tests/unit/test_calendar_invite_backfill_outlook.py`.
+
 **Open before any flip of `CALENDAR_INVITES_ORGS`.**
 
 - Check one real Graph invite. No test proves that Graph sends `@odata.type` on the message list and on the delta, or that `$value` holds the calendar part (CE-16c).
 - A plain mail with an `.ics` file that Exchange did not turn into a meeting mail is not read by Outlook.
 - A meeting mail with a file that takes it over 2 MiB makes no invite.
-- The parse of a raw mail runs on the loop of the sync. A hostile 2 MiB mail costs about 0.5 s of that loop. Move it to a thread before the flip.
+- ~~The parse of a raw mail runs on the loop of the sync. A hostile 2 MiB mail costs about 0.5 s of that loop~~. Closed by CE-16i: the parse runs in a worker thread.
 - A move of an Outlook mail changes its id. The sweep gives the same row the new id, and the mark stays. A read of the old id answers 404, which counts one try. A move after the read does not read the mail again.
 - A mail that is gone keeps its mark, and it is read 100 times at most.
 
@@ -1978,23 +2015,37 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - A cancel from a second sender makes its own cancelled entry. CE-16d decides how the screen draws it.
 - A mail service that is not known, and that mails for a host, goes to `new` and matches no synced copy.
 - A synced copy that a read stored before CE-16a has no organizer, so its invite shows beside it. A full read of the connection repairs it.
-- A sender can forge a From line. Metorite reads no `Authentication-Results` yet.
+- ~~A sender can forge a From line. Metorite reads no `Authentication-Results` yet~~. CE-16i closes it. A mail that fails the check is a stranger's. A forged mail with no check at all (`none`) still follows the other rules.
 - A stranger who copies the UID, the organizer and the start of a meeting can still put a copy that passes the match.
 - The demo asks for 2 minutes, and the mail poll is 300 seconds.
 - What a disconnect of the mailbox does to its invites.
 - The chat has no tool for **Add to calendar** or **Dismiss** (CE-16g, task 5071).
-- An added invite of a stranger reaches the calendar read of the chat. Check its framing (§6.7) before the flip.
+- ~~An added invite of a stranger reaches the calendar read of the chat. Check its framing (§6.7) before the flip~~. Checked by CE-16i: the events read frames the title and the place, and it gives no link.
 - An added invite keeps its place when the stranger changes the title or the link. After the Undo toast goes, no act takes it back.
 - A dismissed invite stays dismissed when the sender changes it or one date of it. After the Undo toast goes, no act brings it back.
 - The chat reads the "New invites" list in `my_tasks_list_events` (CE-16e, task 5050): framed text, and the host of a call link only. A dispatched run reads nothing.
 - The list holds 50 invites at most, by start time. Many invites of strangers can push a later one off it.
 - A repeating invite shows only its first start until CE-8.
-- No index serves `upper(folder)` in the known-address read. So each invite from a stranger can read all the mail of the owner.
+- ~~No index serves `upper(folder)` in the known-address read. So each invite from a stranger can read all the mail of the owner~~. Closed by CE-16i: the read uses `idx_email_messages_account_folder`.
 - A title keeps the escape and the right-to-left override characters in the database. CE-16d cleans them on the screen.
 - The Outlook sync stores the folder names `junk` and `trash`, which are in the list above. A user folder keeps its own name.
 - The mail poll is 300 seconds, so an invite can miss the 2 minutes of the demo.
-- A first import or "Load older" can mark more than 1,000 mails. The read takes the oldest first, so a new invite can wait some hours. Read new mail before import mail, before the flip.
+- ~~A first import or "Load older" can mark more than 1,000 mails. The read takes the oldest first, so a new invite can wait some hours.~~ Closed by CE-16h: fresh mail goes first.
 - A mail purge that reads a mailbox again marks its mails again. The writer answers `unchanged`, and the entry can then name a mail row that is gone.
+
+**What CE-16i builds (2026-12-09, task 5782).** The open items of the flip, after the owner flipped the flag for all orgs.
+
+- **The sender check.** The read of a mail keeps its first `Authentication-Results` header. The receiving service writes that header on top, so a header of the sender is never the first one. `email_ingestion.sender_auth` gives one word for the From domain: `pass`, `fail` or `none`. `calendar_entries.sender_auth` keeps it (migration 662).
+- `pass`: DMARC passed for the From domain. With no DMARC result, DKIM or SPF passed for a domain that aligns with it.
+- `fail`: no aligned pass, and a check says fail, softfail or permerror, or a check passed for another domain. Microsoft `compauth=fail` counts too. The invite is then a stranger's: it goes to "New invites", and the match with a synced copy does not trust it. It never changes or cancels a row of a checked mail, and a forged cancel writes nothing. A checked mail of the same sender takes the row of a forged mail over, whatever the numbers of the forged mail say.
+- `none`: no header, or only results that are neither a pass nor a fail. Mail inside one organization often has no check, so the other rules apply.
+- The parse drops quoted strings and comments first, because a receiver can echo text of the sender in them. A quote or a comment with no end gives `fail`. A DMARC fail wins over a DMARC pass.
+- A Google Workspace with no DKIM key of its own signs with `<domain with dashes>.<date>.gappssmtp.com`. It aligns with the From domain, so a Google Calendar invite of a colleague in such an org gets `pass`. Nobody has verified that Google signs with it only for that domain. The map is not one to one: `a.co.in` and `a-co.in` both give `a-co-in`. So a twin domain can pass when the victim has no DMARC record (owner question on task 5782). A forged mail never takes the choice that I made on another date of the same invite.
+- **Speed.** The parse of the raw Outlook mail runs in a worker thread. So do the decode of the Gmail part and the parse of the invite. The bounds stay the same.
+- **Order.** CE-16h built it (#4120): fresh mail goes before the marks of an import.
+- **The chat.** The events read of the chat frames the title and the place of an added invite, and it gives no link. The "New invites" block gives the host of a call link only (CE-16e).
+- **The known-address read** joins the mail by `folder IN ('sent', 'SENT', 'Sent')`. The equality of text is leakproof, so the index serves it under FORCE row level security.
+- **Still open.** A check of one real Graph invite. The 50 rows of "New invites". The replay of an old cancel with no time. A forged mail gets `none` only when no check of the receiver passed or failed. Then its known sender still puts it on the grid. Alignment takes any parent domain, not the domain from the public suffix list. A neutral SPF result for the domain of an attacker, with no DKIM and no DMARC, gives `none` at Gmail (owner question on task 5782).
 
 **What CE-16d builds (2026-12-04).** The screen of rules 4 and 8.
 

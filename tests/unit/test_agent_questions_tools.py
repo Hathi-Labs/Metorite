@@ -121,6 +121,19 @@ def test_the_read_lists_the_path_the_options_and_the_run_and_fences_agent_text(m
     assert "answer_agent_question" in out
 
 
+def test_a_stand_in_row_names_the_addressee(monkeypatch) -> None:
+    """SW-121e. A stand-in reads "you answer for <name>", with the name of the
+    addressee fenced, and "a member" when the directory holds no name."""
+    _gateway(monkeypatch, rows=[
+        {**ROW, "why": "stand_in", "addressee": {"name": "Asha", "is_you": False}},
+        {**ROW, "run_id": str(uuid.uuid4()), "why": "stand_in", "addressee": None},
+    ])
+    out = _run(skill_projects.agent_questions())
+    assert "you answer for «Asha»" in out
+    assert "you answer for a member" in out
+    assert "{name}" not in out
+
+
 def test_a_row_the_member_cannot_answer_says_so(monkeypatch) -> None:
     _gateway(monkeypatch, rows=[{**ROW, "can_answer": False}])
     out = _run(skill_projects.agent_questions())

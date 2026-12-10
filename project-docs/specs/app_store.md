@@ -2,7 +2,7 @@
 
 > **Product:** Metorite · **Feature:** how an app reaches the App Store from outside the Metorite repository · **Updated:** 2026-12-08 · **Owner:** vjvarada
 
-> **Status:** 🆕 **ACTIVE, 2026-12-08 (D259, PUB-0, task 5576). PUB-2a-1 (task 5598) is built: the path and size rules of the draft store live in `acb_common/studio_paths.py`. PUB-2a-2 (task 5599) is built: `listing.json` is a named file of the draft store, and it is not code (§4 items 3 to 6). PUB-2a-3 (task 5600) and PUB-2a-4 (task 5601, with fix round 1) are built: `acb_common/app_release.py`, `041_app_release_catalog.sql` and `customer_console/app_releases.py`. The GitHub reader, the sync job and each other slice are open.**
+> **Status:** 🆕 **ACTIVE, 2026-12-08 (D259, PUB-0, task 5576). PUB-2a-1 (task 5598) is built: the path and size rules of the draft store live in `acb_common/studio_paths.py`. PUB-2a-2 (task 5599) is built: `listing.json` is a named file of the draft store, and it is not code (§4 items 3 to 6). PUB-2a-3 (task 5600) is built: the pure release checks live in `acb_common/app_release.py`, with the golden release in `tests/fixtures/app_release/`. PUB-2a-4 (task 5601) is built: `041_app_release_catalog.sql` and `customer_console/app_releases.py`. The GitHub reader, the sync job and each other slice are open.**
 
 > **Board:** WS-STU in `work_plan.md` §2. Epic STU-PUB, task 5575, in the AI Studio project. §10 holds the slices.
 

@@ -18,6 +18,12 @@ other than empty on a box is an ``enforcement-flip``.
 connect route of an org template, and the loader reads an org row only while
 it holds the org. It is empty by default, and its flip is owner-only.
 
+``SANDBOX_DOOR_API_ORGS`` (SBX-2d, ``agent_sandbox.md`` §12.2) has the same
+grammar. It opens the one API read of the sandbox door,
+``POST /connections/api/{name}/read``. The door also needs
+``SANDBOX_DOOR_ORGS``, because ``API_CONNECTIONS_ORGS=*`` alone cannot keep
+that read dark. It is empty by default, and a flip is ``enforcement-flip``.
+
 The org comes from the session or the run, never from request input (R5). A
 fault reads as off.
 """
@@ -70,4 +76,27 @@ def api_discovery_allowed(organization_id: str | None) -> bool:
     return _listed("api_discovery_orgs", organization_id)
 
 
-__all__ = ["api_chat_allowed", "api_connections_allowed", "api_discovery_allowed"]
+def sandbox_door_api_allowed(organization_id: str | None) -> bool:
+    """True when ``SANDBOX_DOOR_API_ORGS`` holds the org, or holds ``*``
+    (SBX-2d). Default OFF. It reads this one switch only. The door gate of
+    ``acb_auth.deps`` reads it for the org of the capability row, after
+    ``SANDBOX_DOOR_ORGS`` admitted that org."""
+    return _listed("sandbox_door_api_orgs", organization_id)
+
+
+def sandbox_door_api_on() -> bool:
+    """True when ``SANDBOX_DOOR_API_ORGS`` lists any org, or ``*`` (SBX-2d).
+    The body cap of the sandbox door reads it before any org is known, so a
+    door with the switch empty answers the 404 of the gate for any body. A
+    fault reads as off."""
+    try:
+        from acb_common import get_settings
+
+        raw = str(getattr(get_settings(), "sandbox_door_api_orgs", "") or "")
+    except Exception:
+        return False
+    return bool(_parse_orgs(raw))
+
+
+__all__ = ["api_chat_allowed", "api_connections_allowed", "api_discovery_allowed",
+           "sandbox_door_api_allowed", "sandbox_door_api_on"]
