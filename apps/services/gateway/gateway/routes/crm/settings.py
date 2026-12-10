@@ -131,7 +131,12 @@ from gateway.routes.crm.fill_rank import (
     entity_states,
     source_labels,
 )
-from gateway.routes.crm.flags import crm_mirror_allowed, forms_allowed, pipelines_allowed
+from gateway.routes.crm.flags import (
+    crm_mirror_allowed,
+    forms_allowed,
+    modules_allowed,
+    pipelines_allowed,
+)
 from gateway.routes.crm.records import refuse_nul
 from gateway.routes.crm.seed import seed_native_pipeline
 from gateway.routes.projects.core import validate_grant_subject
@@ -446,6 +451,13 @@ class CrmModeModel(BaseModel):
     forms: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX-1b (task 2734): ``true`` when ``CRM_MODULES_ORGS`` lets this Native
+    #: CRM make modules of its own. The rail shows "New module" to an admin
+    #: only then. Each other CRM leaves it OUT. Each module route checks the
+    #: flag again (404).
+    modules: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 #: CRM-Z10b: a Native CRM that the switch made. Read in Native mode only.
@@ -490,6 +502,7 @@ async def get_crm_mode(
         cutover_done=True if switched else None,
         pipeline_create=True if mode == "native" and pipelines_allowed(org) else None,
         forms=True if mode == "native" and forms_allowed(org) else None,
+        modules=True if mode == "native" and modules_allowed(org) else None,
     )
 
 
