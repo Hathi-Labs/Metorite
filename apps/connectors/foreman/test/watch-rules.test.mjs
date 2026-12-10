@@ -23,6 +23,25 @@ test('a press and an old answer that name this machine may start', () => {
   assert.deepEqual(ids([null, 3]), []);
 });
 
+test('one machine takes each run: a run with no box is for the watcher of the home box, and never for this one', () => {
+  // `box` is null when the member picked a connection that is not a box token.
+  // The rule of the home box (`other_box` of answer_watcher.py, FORGE-W1): it takes a run
+  // that names no machine, or its own machine.
+  const homeBoxTakes = (box) => { const t = box && typeof box === 'object' ? box.untrusted_text : box; return typeof t !== 'string' || !t.trim() || t === 'metorite-home'; };
+  const named = (t) => ({ untrusted_text: t });
+  for (const [box, taker] of [[null, 'home'], [undefined, 'home'], [named(''), 'home'], [named(' '), 'home'], [named(null), 'home'], [{}, 'home'], [named('metorite-home'), 'home'], [named('My PC'), 'here'], [named('Other PC'), 'none']]) {
+    for (const r of [run({ box }), answered({ box })]) {
+      const here = ids([r]).length === 1;
+      assert.equal(here, taker === 'here', `${JSON.stringify(box)} ${r.status}`);
+      assert.ok(!(here && homeBoxTakes(box)), 'never both');
+      assert.equal(here || homeBoxTakes(box), taker !== 'none', JSON.stringify(box));
+    }
+  }
+  const { box, ...none } = run();
+  assert.ok(box);
+  assert.deepEqual(ids([none]), [], 'an answer of the server with no box at all');
+});
+
 test('a machine with no name of its own starts nothing', () => {
   assert.equal(namesThisMachine({ box: null }, null), false);
   assert.equal(namesThisMachine({ box: { untrusted_text: 'x' } }, null), false);

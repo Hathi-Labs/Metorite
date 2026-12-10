@@ -25,6 +25,17 @@ world('DONE WHEN 3: no refused run starts anything, with the real watcher', {}, 
   assert.equal(once(f).json.started.length, 1);
 });
 
+world('a press on a connection that is not a box token is left alone, and only the run of this machine starts', {}, async (f) => {
+  const mine = run();
+  f.add(run({ box: null })); f.add(answered({ box: null })); f.add(run({ box: { untrusted_text: 'metorite-home' } })); f.add(mine);
+  assert.deepEqual(once(f).json.started.map((s) => s.run), [mine.id]);
+  await ended(f);
+  assert.deepEqual(once(f).json.started, []);
+  assert.equal(asks(f).length, 1);
+  // It does not read the other runs either, so it marks no answer of theirs as read.
+  assert.ok(f.calls().filter((c) => c.tool === 'get_agent_run').every((c) => c.args.run_id === mine.id));
+});
+
 world('a machine with no name from the server starts nothing', {}, async (f) => {
   f.set({ who: { connection_name: null } });
   f.add(run({ box: null })); f.add(run());
