@@ -311,7 +311,7 @@ def _fmt_message(m: dict[str, Any]) -> str:
 #: The characters of one message, and of one whole result (task 5890,
 #: 2026-12-10). Before, each message was cut at 200 characters with no mark.
 _MSG_CHARS = 4000
-_RESULT_CHARS = 56000
+_RESULT_CHARS = 55000  # 56,000 less room for the notes and the paging line
 
 
 def _newest_within(lines: list[str]) -> tuple[list[str], int]:
@@ -349,7 +349,7 @@ async def read_whatsapp_chat(chat_id: str, limit: int = 20, offset: int = 0) -> 
         note = (f"[Left out the {dropped} oldest of these messages, for length. "
                 f"Call again with offset={start + len(lines)} to read them.]")
         lines.insert(0, note)
-    if page.line:
+    elif page.line:
         lines.append(page.line)
     return "\n".join(lines)
 
@@ -392,7 +392,7 @@ async def search_whatsapp(query: str, account_id: str | None = None,
     if len(shown) < len(found):
         lines.append(f"[Left out {len(found) - len(shown)} later matches, for "
                      f"length. Call again with offset={start + len(shown)}.]")
-    if page.line:
+    if len(shown) == len(found) and page.line:
         lines.append(page.line)
     return "\n".join(lines)
 

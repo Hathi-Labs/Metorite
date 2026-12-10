@@ -164,6 +164,7 @@ async def test_read_chat_keeps_the_newest_within_the_total(monkeypatch) -> None:
              "kind": "text", "body_text": "q" * 4000} for i in range(1, 31)]
     _patch(monkeypatch, get=msgs)
     out = await _M.read_whatsapp_chat("c1", limit=30)
-    assert len(out) <= 56_500
+    assert len(out) <= 56_000
     assert "P30:" in out and "P01:" not in out
     assert "oldest of these messages" in out and "offset=" in out
+    assert out.count("offset=") == 1, "one paging hint, built from the kept count"

@@ -721,8 +721,10 @@ _CACHED_FIELDS = ("kind", "text", "truncated", "chars", "reason")
 
 #: The most characters of one file that the cache holds and that an offset
 #: can reach (review of #1220, P2). A 2,000,000-character entry can take
-#: about 12 MB of Redis after JSON escapes. 1,000,000 is about 21 pages.
+#: about 12 MB of Redis after JSON escapes. 1,000,000 is about 300 pages of a document.
 MAX_CACHED_TEXT_CHARS = 1_000_000
+#: The cap before task 5890. An entry cut there is a miss (see :func:`_cached_text`).
+_OLD_CACHE_CAP = 200_000
 
 
 def _text_part(answer: AttachmentTextModel, offset: int) -> AttachmentTextModel:
@@ -772,6 +774,8 @@ async def _cached_text(
         data = json.loads(raw)
         if data.get("whole") is not True:
             return None
+        if data.get("truncated") and data.get("chars") == _OLD_CACHE_CAP:
+            return None  # cut at the old cap: read again, the cap is higher now
         return AttachmentTextModel(**_base(row), **{f: data[f] for f in _CACHED_FIELDS})
     except Exception:
         return None

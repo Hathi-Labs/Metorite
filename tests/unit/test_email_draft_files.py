@@ -423,3 +423,24 @@ async def test_the_rule_path_hands_the_files_to_the_drafter(monkeypatch) -> None
         user_email="dana@fracktal.test", account_id="",
     )
     assert got and got[0]["_files"] is files
+
+
+async def test_a_file_reads_on_past_one_page(monkeypatch) -> None:
+    """Task 5890: a page is 48,000 characters and a file may take 60,000.
+    ``_read_text`` reads the next page. Mutation: read one page only."""
+    import gateway.routes.email.transport.attachments as at
+
+    calls: list[int] = []
+
+    async def fake(aid, user, ocr=False, offset=0):
+        calls.append(offset)
+        body = "a" * 100_000
+        part = body[offset:offset + 48_000]
+        nxt = offset + 48_000 if offset + 48_000 < len(body) else None
+        return SimpleNamespace(text=part, kind="txt", truncated=nxt is not None,
+                               next_offset=nxt)
+
+    monkeypatch.setattr(at, "attachment_text", fake)
+    got = await df._read_text("a1", USER)
+    assert calls == [0, 48_000]
+    assert len(got.text) == 96_000 and got.truncated is True

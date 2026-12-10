@@ -131,7 +131,7 @@ def test_a_thread_over_the_budget_drops_the_oldest_mail_first(monkeypatch, ea) -
     out = asyncio.run(ea.read_thread(thread_id="t1"))
     assert "x30@y.io" in out and "x1@y.io" not in out
     assert "w" * 7000 in out and "[Cut at" not in out
-    assert len(out) <= 56_500
+    assert len(out) <= 56_000
     shown = out.count("From: None <")
     assert 7 <= shown < 30
     first = 30 - shown + 1

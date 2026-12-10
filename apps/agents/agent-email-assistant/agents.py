@@ -2027,6 +2027,8 @@ _THREAD_BODY_CHARS = 8000
 #: One read_thread result stays at or under this many characters (task 5890,
 #: 2026-12-10). The OLDEST mails of a page drop first, and the paging line says so.
 _THREAD_TOTAL_CHARS = 56000
+#: Room kept for the header, the frame and the paging line.
+_THREAD_RESERVE_CHARS = 2000
 
 
 def _text_window(text: str, offset: Any, limit: int, more: str) -> str:
@@ -2461,7 +2463,7 @@ async def read_thread(email_id: str = "", thread_id: str = "",
     kept: list[str] = []
     used = 0
     for block in reversed(blocks):
-        if kept and used + len(block) > _THREAD_TOTAL_CHARS:
+        if kept and used + len(block) > _THREAD_TOTAL_CHARS - _THREAD_RESERVE_CHARS:
             break
         kept.append(block)
         used += len(block) + 2

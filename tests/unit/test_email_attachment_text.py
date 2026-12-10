@@ -387,6 +387,17 @@ class TestTheTextRoute:
         rest = await m.attachment_text(ATT_ID, _user(), offset=48_000)
         assert rest.text == body.decode()[48_000:]
 
+    async def test_an_entry_cut_at_the_old_cap_is_a_miss(self, monkeypatch) -> None:
+        """Task 5890: an entry cut at 200,000 reads again, since the cap is higher."""
+        body = ("0123456789" * 40_000).encode()
+        h = _Harness(monkeypatch, filename="huge.txt", payload=body)
+        h.text_redis.store[f"cc:{ORG_A}:email-att-text:{ATT_ID}"] = json.dumps({
+            "kind": "txt", "text": body.decode()[:200_000], "truncated": True,
+            "chars": 200_000, "reason": None, "whole": True,
+        })
+        rest = await m.attachment_text(ATT_ID, _user(), offset=240_000)
+        assert rest.text == body.decode()[240_000:288_000]
+
     async def test_an_offset_reads_past_the_old_200000_end(self, monkeypatch) -> None:
         """Task 5890: the cache holds 1,000,000 characters, so a page past
         the old 200,000 end reads on. Mutation: cap the cache at 200,000."""

@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 from acb_auth import UserContext
@@ -176,7 +177,22 @@ async def _read_text(aid: str, user: UserContext) -> Any:
     """
     from gateway.routes.email.transport.attachments import attachment_text  # noqa: PLC0415
 
-    return await attachment_text(aid, user, ocr=False)
+    first = await attachment_text(aid, user, ocr=False)
+    # One page is 48,000 characters, and a file may take MAX_FILE_CHARS, so
+    # read on while the file has more and the room is not full (task 5890).
+    text = str(getattr(first, "text", "") or "")
+    last = first
+    while (len(text) < MAX_FILE_CHARS and getattr(last, "next_offset", None)
+           and isinstance(last.next_offset, int)):
+        last = await attachment_text(aid, user, ocr=False, offset=last.next_offset)
+        more = str(getattr(last, "text", "") or "")
+        if not more:
+            break
+        text += more
+    if last is first:
+        return first
+    return SimpleNamespace(text=text, kind=getattr(first, "kind", ""),
+                           truncated=bool(getattr(last, "truncated", False)))
 
 
 async def _read_image(aid: str, user: UserContext, mime: str) -> str | None:
