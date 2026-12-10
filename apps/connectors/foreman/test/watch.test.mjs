@@ -101,6 +101,36 @@ world('a run with a live session here gets no second one, also when a person wri
   f.run(['stop', '--all']);
 });
 
+world('a job that a person forced to end frees its run for new words', { extraEnv: { FAKE_MODE: 'HANG' } }, async (f) => {
+  f.set({ noClaim: true });
+  const r = f.add(run());
+  once(f);
+  await until(() => f.records().length === 1);
+  const id = asks(f)[0].id;
+  fs.writeFileSync(path.join(f.home, 'jobs', id, 'gone.1'), ''); // what `foreman stop --force` leaves
+  f.set({ runs: [{ ...r, last_activity_at: new Date(Date.now() + 1000).toISOString() }] });
+  assert.equal(once(f).json.started.length, 1);
+  fs.unlinkSync(path.join(f.home, 'jobs', id, 'gone.1'));
+  f.run(['stop', '--all']);
+});
+
+world('a lost job blocks its run until the watcher saw it as lost for a time', { extraEnv: { FOREMAN_LOST_SEEN_MS: '1500', FOREMAN_STOP_WAIT_MS: '200' } }, async (f) => {
+  f.set({ noClaim: true });
+  const r = f.add(run());
+  // The power failed one hour ago: the job has no heartbeat and no end.
+  const dir = path.join(f.home, 'jobs', 'aaaaaaaa');
+  fs.mkdirSync(dir, { recursive: true });
+  const at = new Date(Date.now() - 3600000).toISOString();
+  fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify({ id: 'aaaaaaaa', agent: 'claude', name: 'x', folder: f.work, status: 'running', turn: 1, startedAt: at, turnStartedAt: at }));
+  fs.mkdirSync(attempts(f), { recursive: true });
+  fs.writeFileSync(path.join(attempts(f), `${r.id}.0123456789.1`), JSON.stringify({ job: 'aaaaaaaa' }));
+  once(f); once(f);
+  assert.equal(asks(f).length, 0, 'one look is not enough: a PC that just woke looks the same');
+  f.start(['watch']);
+  await until(() => asks(f).length === 1, 30000);
+  assert.ok(fs.existsSync(path.join(dir, 'stop.1.req')), 'the lost job stops if it ever wakes');
+});
+
 world('a wake that no session took up is tried again after two hours, and three times at most', {}, async (f) => {
   f.set({ noClaim: true });
   f.add(run());

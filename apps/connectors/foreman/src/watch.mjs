@@ -43,6 +43,7 @@ const MAX_WAIT_MS = 300 * 1000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const testNumber = (name) => { const v = Number(process.env[name]); return testOn() && process.env[name] && Number.isFinite(v) ? v : null; };
 const tickMs = () => testNumber('FOREMAN_TICK_MS') ?? 20000;
+const lostSeenMs = () => testNumber('FOREMAN_LOST_SEEN_MS') ?? 60000;
 const freeMb = () => testNumber('FOREMAN_TEST_FREE_MB') ?? os.freemem() / 1048576;
 const floorMb = () => Math.min(MIN_FREE_MB, os.totalmem() / 1048576 / 4);
 
@@ -181,11 +182,11 @@ export function attemptsOf(runId) {
   return out;
 }
 
-/** `open`: the job can still act. `lost`: its heartbeat stopped. `gone`: it ended, or it has no folder. @param {string} id */
+/** `open`: the job can still act. `lost`: its heartbeat stopped. `gone`: it ended, a person forced its end, or it has no folder. @param {string} id */
 function jobState(id) {
   try {
     const s = loadJob(id).status;
-    return FINAL.has(s) ? 'gone' : s === 'lost' ? 'lost' : 'open';
+    return FINAL.has(s) || s === 'gone' ? 'gone' : s === 'lost' ? 'lost' : 'open';
   } catch { return 'gone'; }
 }
 
@@ -207,7 +208,7 @@ async function canAct(a, runId, w, now) {
   const s = jobState(job);
   if (s !== 'lost') { w.lostSince.delete(job); return s === 'open'; }
   if (!w.lostSince.has(job)) w.lostSince.set(job, now);
-  if (now - w.lostSince.get(job) < 60000) return true;
+  if (now - w.lostSince.get(job) < lostSeenMs()) return true;
   await stopJob(job); // if it ever wakes, it stops
   return false;
 }
