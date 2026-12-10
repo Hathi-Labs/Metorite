@@ -218,7 +218,8 @@ class TestTheBoxOnARealDatabase:
         assert await _read(w, run_id) == (None, None)
         with w.p.admin_engine.begin() as c:
             c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": w.org})
-            row = c.execute(text(agent_runs._LOAD_TASK_RUN_SQL), {"rid": run_id}).one()
+            row = c.execute(text(agent_runs._LOAD_TASK_RUN_SQL),
+                            {"rid": run_id, **agent_runs.needs_agent_binds(None)}).one()
         assert row.box is None
         [stored] = _rows(w.p, "SELECT connection_id FROM pm_agent_runs"
                               " WHERE id = CAST(:i AS uuid)", i=run_id)

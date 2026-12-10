@@ -748,6 +748,9 @@ class TestTheChecks:
                                                  "answered_as", "on_behalf_of",
                                                  # SW-16b: an input of create_task.
                                                  "idempotency_key",
+                                                 # SW-121e2: a key of a run, and
+                                                 # its key of the gone addressee.
+                                                 "open_question", "addressee_gone",
                                                  *tools.MY_WORK_REASONS}
             assert not unknown, unknown
         assert {"answered_as", "on_behalf_of"} <= set(tools.RUN_ACTIVITY_KEYS)
@@ -1246,6 +1249,31 @@ class TestTheAnswerRule:
         # "member" names the run's member in the rules of today (item 3). It is
         # never the value of answered_as in the steers rule.
         assert "member" not in prompts.STEERS_RULE
+
+    #: SW-121e2 (spec §5.13.8, "The gone addressee"). The agent reads
+    #: ``addressee_gone``, finishes the run, and asks on a new run. Mutations,
+    #: each red here: M-e2-5 ``prompts.GONE_RULE`` drops the finish or the new
+    #: ``for``. M-e2-6 a body drops ``GONE_RULE``.
+    GONE = ("When open_question.addressee_gone is true, nobody can answer it.",
+            "Call finish_agent_run on that run with a short summary.",
+            "Then call ask_on_task on the same task with a new for.",
+            "A new run carries the new question.")
+
+    def test_the_gone_rule_sits_beside_the_steers_rule(self):
+        self._has(prompts.GONE_RULE, self.GONE)
+        for body in (prompts.ANSWER_BODY_ON, prompts.ANSWER_BODY_OFF):
+            assert body.count(prompts.GONE_RULE) == 1
+            assert prompts.STEERS_RULE + prompts.GONE_RULE in body
+        flat = " ".join(prompts.GONE_RULE.split())
+        for word in self.STAMP_WORDS:
+            assert re.search(rf"\b{re.escape(word)}\b", flat, re.I) is None, (word, flat)
+
+    @pytest.mark.parametrize("on", [True, False])
+    async def test_the_gone_rule_shows_in_each_text(self, armed, monkeypatch, on):
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", on)
+        for text in (await _prompt_text(),
+                     tools.TOOLS["my_work"].describe()["description"]):
+            self._has(text, self.GONE)
 
     def test_the_watcher_exception_reads_steers(self):
         flat = " ".join(prompts.WATCHER_EXCEPTION.split())
