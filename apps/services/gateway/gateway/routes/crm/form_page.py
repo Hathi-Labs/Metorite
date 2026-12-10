@@ -252,12 +252,15 @@ def _head(title: str, nonce: str, design: Mapping[str, Any], *, preview: bool = 
             "; img-src data:" if image else "")
         meta = f'<meta http-equiv="Content-Security-Policy" content="{esc(policy)}">'
     css = form_design.page_css(design, opaque=preview)
+    # The button of a preview is off. It keeps its colour, because the member
+    # picks that colour here.
+    off = "button[disabled]{opacity:1}" if preview else ""
     return (
         f'<!doctype html><html lang="en"><head><meta charset="utf-8">{meta}'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         '<meta name="robots" content="noindex">'
         f"<title>{esc(title)}</title><style nonce=\"{esc(nonce)}\">{css}{_STYLE}"
-        f"{form_design.look_css(design)}</style></head>"
+        f"{form_design.look_css(design)}{off}</style></head>"
     )
 
 
