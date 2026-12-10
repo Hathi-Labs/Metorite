@@ -699,7 +699,7 @@ def keep_in_session(
        move. The bytes and the hashes do not change. A kept file of the same
        name with other bytes keeps its name, and the new one takes
        ``name (n).ext``. So no move replaces a kept file.
-    3. Each kept file with no ``artifacts`` row gets one, owned by
+    3. Each kept file with no true ``artifacts`` row gets one, owned by
        *owner_email*. Without it no reader could find the file again: a run
        with no verified member stores a file and registers none. A name that
        *listable* refuses stays stored, with no row.
@@ -865,11 +865,13 @@ def _register_kept(
     s: Any, *, kept: str, instance: str, session_id: str, owner_email: str,
     listable: Callable[[str], bool],
 ) -> None:
-    """Give each kept file with no ``artifacts`` row one (AM-10).
+    """Give each kept file a true ``artifacts`` row (AM-10).
 
-    It raises when one gets none, so a delete never hides a file. An older
-    ``''`` row that the row of *instance* shadows gets none, because no chat
-    could read it either.
+    A file with no row gets one. A row that names other bytes, or that is in
+    the trash while its file is back, takes the bytes of the file. It raises
+    when a file gets no row, so a delete never hides one. An older ``''`` row
+    that the row of *instance* shadows gets none, because no chat could read it
+    either.
     """
     from sqlalchemy import text
 
@@ -884,7 +886,8 @@ def _register_kept(
             "  ORDER BY h.created_at LIMIT 1) "
             "FROM agent_blob b WHERE left(b.path, length(:kp)) = :kp "
             "AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.agent_name = b.agent_name "
-            " AND a.instance = b.instance AND a.path = b.path) "
+            " AND a.instance = b.instance AND a.path = b.path "
+            " AND a.sha256 = b.sha256 AND a.status = 'active') "
             "AND NOT (b.instance = '' AND EXISTS (SELECT 1 FROM agent_blob k "
             " WHERE k.agent_name = b.agent_name AND k.instance = :i AND k.path = b.path)) "
             "ORDER BY b.path"

@@ -219,6 +219,7 @@ def test_the_header_name_holds_no_quote_line_break_or_wide_character() -> None:
 
 # ═════════════════════════ R8 ═══════════════════════════════════════════════
 
+from tests.unit.test_chat_deploy_recovery import fake_redis  # noqa: E402,F401
 from tests.unit.test_chat_write_under_rls import (  # noqa: E402,F401 — fixtures by name
     _ALICE,
     _BOB,
@@ -430,7 +431,7 @@ def _tails(files: dict[str, tuple[str, bytes]]) -> dict[str, bytes]:
 
 @_DB_GATE
 def test_a_deleted_chat_keeps_its_files_for_its_owner_and_for_nobody_else(
-    graph_as_app, disk, registry_on,  # noqa: F811
+    graph_as_app, disk, registry_on, fake_redis,  # noqa: F811
 ) -> None:
     """The done-when of AM-10: two outputs, one upload and one zip."""
     from gateway.routes.agent import _guard_run_thread
@@ -696,7 +697,7 @@ def test_a_file_that_a_run_writes_during_the_delete_is_kept_too(
 @_DB_GATE
 @pytest.mark.parametrize("door", ["chat-create", "run"])
 def test_a_file_after_the_delete_stays_its_owners_when_the_id_comes_back(
-    graph_as_app, disk, registry_on, door,  # noqa: F811
+    graph_as_app, disk, registry_on, door, fake_redis,  # noqa: F811
 ) -> None:
     """Row 7. The run's write lands after the delete ended. Its owner reads it.
     Then Bob makes a chat with the same id: he gets nothing, and the owner
@@ -708,6 +709,7 @@ def test_a_file_after_the_delete_stays_its_owners_when_the_id_comes_back(
     alice = _chat_and_files(_user(_ALICE, a))
     files = _chat_with_files(graph_as_app, disk, alice, a, _ALICE, sid, "Plans")
     assert alice.delete(f"/chat/sessions/{sid}").status_code == 204
+    first = _registry(graph_as_app, a, sid)
     stray = _run(disk, a, sid, _ALICE, lambda: wa.write_artifact("plan.md", "STRAY"))["path"]
     row = next(r for r in _registry(graph_as_app, a, sid) if r["path"] == stray)
     assert _content(graph_as_app, _user(_ALICE, a), row["id"]) == (200, b"STRAY")
@@ -725,7 +727,9 @@ def test_a_file_after_the_delete_stays_its_owners_when_the_id_comes_back(
     assert again["source_deleted_at"] is not None
     assert _content(graph_as_app, _user(_ALICE, a), row["id"]) == (200, b"STRAY")
     assert _content(graph_as_app, _user(_BOB, a), row["id"]) == (404, b"")
-    assert set(_tails(files).values()) <= set(_read_all(graph_as_app, _ALICE, a, sid).values())
+    for old in first:  # the files of the delete itself did not move again
+        status, body = _content(graph_as_app, _user(_ALICE, a), old["id"])
+        assert (status, body) == (200, _tails(files)[_tail(old["path"])]), old
 
 
 @_DB_GATE
@@ -830,7 +834,7 @@ def test_a_loose_file_goes_with_the_chat_that_wrote_it_and_leaks_to_nobody(
     tag = uuid.uuid4().hex[:6]
     mine, theirs, carols = (f"outputs/{n}-{tag}.md" for n in ("mine", "theirs", "carols"))
     for path, writes in ((mine, [(sid, b"MINE")]),
-                         (theirs, [(sid, b"FIRST"), ("s-bob", b"BOB AFTER")]),
+                         (theirs, [(sid, b"FIRST"), ("s-bob", tag.encode())]),
                          (carols, [("s-carol", b"CAROL"), (sid, b"ALICE ADDS")])):
         for who, data in writes:
             _seed_blob(a, path, data, session_id=who, actor="agent")
@@ -843,7 +847,7 @@ def test_a_loose_file_goes_with_the_chat_that_wrote_it_and_leaks_to_nobody(
     assert (ws / carols).read_bytes() == b"ALICE ADDS"
     with graph_as_app.admin_engine.connect() as c:
         kept = c.execute(text(
-            "SELECT count(*) FROM agent_blob WHERE content = :b"), {"b": b"BOB AFTER"}).scalar()
+            "SELECT count(*) FROM agent_blob WHERE content = :b"), {"b": tag.encode()}).scalar()
     assert kept == 0, "another session's bytes are in a kept folder"
 
 
@@ -925,6 +929,9 @@ def test_with_the_registry_off_the_delete_purges_and_leaves_no_row_with_no_bytes
     alice = _chat_and_files(_user(_ALICE, a))
     files = _chat_with_files(graph_as_app, disk, alice, a, _ALICE, sid, "Old way")
     assert len(_registry(graph_as_app, a, sid)) == 3
+    kept = "SELECT count(*) FROM agent_blob WHERE left(path, 14) = 'outputs/.kept/'"
+    with graph_as_app.admin_engine.connect() as c:
+        before = c.execute(text(kept)).scalar()
     monkeypatch.setattr(get_settings(), "artifact_registry_enabled", False)
     assert alice.delete(f"/chat/sessions/{sid}").status_code == 204
     ws = _tenant_dir(a)
@@ -933,10 +940,7 @@ def test_with_the_registry_off_the_delete_purges_and_leaves_no_row_with_no_bytes
         assert _rows(graph_as_app, path) == [], path
     assert _registry(graph_as_app, a, sid) == [], "a purge left a row with no bytes"
     with graph_as_app.admin_engine.connect() as c:
-        held = c.execute(text(
-            "SELECT count(*) FROM agent_blob WHERE content = :b"),
-            {"b": files["plan"][1]}).scalar()
-    assert held == 0
+        assert c.execute(text(kept)).scalar() == before, "the flag off kept a file"
 
 
 @_DB_GATE
