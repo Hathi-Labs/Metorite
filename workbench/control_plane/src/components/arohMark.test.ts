@@ -33,6 +33,7 @@ describe("the mark is the brand master's, once", () => {
     const dark = pathOf(master("aroh-logo-dark.svg"));
     expect(light.length).toBeGreaterThan(1000);
     expect(dark).toBe(light);
+    expect(pathsOf(html()).length).toBeGreaterThan(0);
     for (const tag of pathsOf(html())) expect(/\sd="([^"]+)"/.exec(tag)?.[1]).toBe(light);
   });
 
