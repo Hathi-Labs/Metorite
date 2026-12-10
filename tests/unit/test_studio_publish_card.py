@@ -529,8 +529,9 @@ async def test_the_whole_build_of_a_new_app_shows_the_plan_once_and_the_publish_
     assert "studio_publish once" in saved["note"] and "plan card" not in saved["note"]
     assert (await st.studio_plan(m, package_id=pid))["decision"] == "approved"
     gw.packages[pid]["files"] = {"screens/visits/index.tsx": SCREEN}
-    again = await st.studio_plan({**m, "purpose": "A new purpose."}, package_id=pid)
-    assert again["ok"] and "decision" not in again and again["note"] == st._PLAN_HELD_ALREADY, again
+    for kw in ({"package_id": pid}, {}):  # Mira may leave the package out
+        again = await st.studio_plan({**m, "purpose": "A new purpose."}, **kw)
+        assert again["ok"] and "decision" not in again and again["note"] == st._PLAN_HELD_ALREADY, again
     assert (await st.studio_publish(pid))["version"] == 1
     assert [c["title"] for c in card.shown] == ["Build «Install visits»?", "Publish Install visits?"]
     # The update. Mira saves the manifest and the files, and asks for a plan out of habit.

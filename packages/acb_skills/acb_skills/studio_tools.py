@@ -4289,7 +4289,9 @@ async def _plan_not_needed(pid: str | None, doc: dict[str, Any]) -> dict[str, An
         return None  # the refusals of :func:`_plan_files`
     if live and found is None:
         return _refusal(_PLAN_WHICH_APP, code=_PACKAGE_EXISTS)
-    held = plan is not None and (plan.pid is None or plan.pid == found)
+    # With no package known, the approval on record is the approval of the draft with this manifest id, so
+    # no second card shows. A plan opens no publish, so that is safe.
+    held = plan is not None and (plan.pid is None or found is None or plan.pid == found)
     if not live and not held:
         return None
     extra = {"package_id": found} if found else {}
