@@ -9710,8 +9710,7 @@ async def crm_create_form(
 ) -> str:
     """Make a new web form of the CRM, as a draft. It saves at once. A draft
     takes no answer until a CRM admin publishes it (crm_publish_form). A chat
-    that cannot prove that it read no outside text shows a card first. A held
-    chat does not offer this tool.
+    that read outside text shows a card first, or does not offer this tool.
 
     Build the form yourself: choose the questions that fit, map each one to
     its CRM field and pick the pipeline. Ask one question at most. The member
