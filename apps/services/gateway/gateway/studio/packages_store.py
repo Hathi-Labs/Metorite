@@ -116,6 +116,12 @@ runs. It reads in the caller's one tenant session, in this order:
 2. A member who is not the owner, with their OWN active private install of
    the package (the repair pin), runs the version of that install. It needs
    ``published_by`` = the member, or ``review_status`` = ``approved``.
+   SBX-12c (owner answer q1a, 2026-12-10): the pin runs only while another
+   active install still reaches the member, and only while its version is
+   above that install's version. "That install" is the widest install that
+   reaches the member, and it ends the pin only when it is approved and at
+   or above the version of the pin (the build notes of §12.12). Else branch
+   3 decides.
 3. Else the widest active install that reaches the member
    (``package_host/resolve.reaching_installs`` and ``widest_per_app``, so a
    share with people counts). Its version must be ``approved``.
@@ -295,8 +301,8 @@ its own. The chat tool of a delete is ``acb_skills.studio_tools``
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
-import difflib
 import hashlib
 import inspect
 import json
@@ -311,6 +317,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.app_manifests import crm_objects
+from acb_common.bounded_diff import Budget, TooFar, unified_diff
 from acb_common.brand import branded
 from acb_common.secret_shapes import (
     CODE_KEY_SHAPES,
@@ -2500,6 +2507,207 @@ async def persist_repair(db: Any, member: str, package_id: str, *, base_version:
     return version
 
 
+#: The notes of a repair version of a member who is not the owner (SBX-12c,
+#: ``agent_sandbox.md`` §12.12, SBX-12c store function).
+MEMBER_REPAIR_NOTES = (
+    "A repair of the version before it, by a member who runs the tool, after a failed run.")
+#: The op of the audit row of a member repair.
+REPAIR_PIN_OP = "package.repair_pin"
+
+#: The locked read of a member repair (SBX-12c): :data:`_REPAIR_BASE_SQL` with
+#: no owner filter, and with the owner of the package. It locks the ``apps``
+#: row ``FOR UPDATE OF a`` FIRST, so the lock order is the order of a publish
+#: (the row, then the org lock of the install store). The member is not the
+#: owner, so no other column names them. Each table names the bound org, so a
+#: package of another org gives no row.
+_MEMBER_REPAIR_BASE_SQL = (
+    "SELECT a.paused_at IS NOT NULL, a.status, a.live_version, v.manifest, "
+    "v.files_sha256, lower(a.owner_email) "
+    "FROM apps a JOIN app_versions v ON v.app_id = a.id "
+    f"AND v.version = :v AND v.organization_id = {_BOUND_ORG} "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND a.format = 'manifest' "
+    "AND a.id = CAST(:id AS uuid) "
+    "FOR UPDATE OF a"
+)
+
+
+#: A private install row of one member for one package, in any state
+#: (SBX-12c). The gate of a repair reads it to tell a pin that is paused,
+#: archived or ended from no pin. It writes nothing and takes no lock.
+_MEMBER_PIN_ROW_SQL = (
+    "SELECT 1 FROM package_install "
+    f"WHERE organization_id = {_BOUND_ORG} AND app_id = CAST(:id AS uuid) "
+    "AND scope_kind = 'private' AND scope_subject = :m"
+)
+
+
+async def member_pin_row_exists(db: Any, member: str, package_id: str) -> bool:
+    """True when *member* holds a private install row of the package, in any
+    state (SBX-12c). With :attr:`RunnableToolFiles.pin_version` None, such a
+    row is a pin that is paused, archived or ended, and a repair refuses it
+    (``pin_not_active``). *db* is ONE session that the caller opened with
+    ``tenant_session(org)``. A read, no lock."""
+    row = (await db.execute(text(_MEMBER_PIN_ROW_SQL), {
+        "id": _package_id(package_id), "m": _member(member)})).first()
+    return row is not None
+
+
+def _member_repair_refusal(row: Sequence[Any], live: RunnableToolFiles | None, pin: Any,
+                           base: int, base_sha256: str, base_via: str) -> str | None:
+    """The code of the first refusal of a member repair that the locked read
+    and the read under both locks give, or None (SBX-12c store function,
+    step 6). A pure check: it writes nothing and reads nothing."""
+    paused, status, _live, _manifest, files_sha, _owner = row
+    if bool(paused):
+        return TOOL_PAUSED
+    if str(status) == "archived":
+        return TOOL_ARCHIVED
+    if live is None:
+        return "not_found"
+    if live.refusal is not None:
+        return str(live.refusal)
+    if live.version != base:
+        return "version_moved"
+    if (files_sha is None or str(files_sha) != base_sha256
+            or live.files_sha256 is None or str(live.files_sha256) != base_sha256):
+        return "files_hash_mismatch"
+    if live.via != base_via:
+        return "via_changed"
+    if pin is not None and live.pin_version is None:
+        # A pin row that the read does not list is paused, archived or ended.
+        # A pin that a newer approved install retired is still listed, and
+        # the repair moves it (P2-1).
+        return "pin_not_active"
+    return None
+
+
+def _writes_declared(files: Any) -> bool:
+    """True when ``tool.json`` of *files* names a write scope, or holds a
+    ``write_scopes`` value that is not an empty list. A missing key, None and
+    an empty list read as no write scope."""
+    loaded = _loaded(files)
+    if not is_tool_version(loaded):
+        return False
+    try:
+        doc = json.loads(loaded[TOOL_MARKER])
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(doc, dict):
+        return False
+    return doc.get("write_scopes") not in (None, [])
+
+
+def _member_writes_refusal(live: RunnableToolFiles, stored: Mapping[str, str]) -> str | None:
+    """``not_owner_writes`` when version N or the new files name a write scope
+    (q4a: level (b) does not cover a tool that writes), else None. A pure
+    check, and the second layer under the gate of the build."""
+    if _writes_declared(live.files) or _writes_declared(stored):
+        return "not_owner_writes"
+    return None
+
+
+async def persist_member_repair(db: Any, member: str, package_id: str, *, base_version: int,
+                                base_sha256: str, base_via: str, files: Mapping[str, str],
+                                catalog: Mapping[str, str], gates: Callable[[], Any],
+                                repair_of: str) -> PackageVersion:
+    """Store version N+1 of a tool of ANOTHER member for *member*, and pin it
+    to *member* only (SBX-12c, ``agent_sandbox.md`` §12.12, level (b) of
+    §6.7). This is the one exception to D180.2 (D187.3(b)): a member who is
+    not the owner writes a version into the package of the owner.
+
+    *db* is ONE session that the caller opened with ``tenant_session(org)``,
+    with the org of the run binding. *member* is the member of the run
+    binding, never a tool argument (R5). *base_version* and *base_sha256* are
+    the version of the failed run and its files hash. *base_via* is
+    :data:`VIA_INSTALL` or :data:`VIA_PIN`, the way that the first read gave
+    the version. *gates* answers True while the switches of a member repair
+    are on, as for :func:`persist_repair`.
+
+    The order, in one transaction. First :func:`check_files`. Then
+    :data:`_MEMBER_REPAIR_BASE_SQL` locks the ``apps`` row. An owner caller
+    raises :class:`ToolPersistRefused` (``owner_path``), because the owner
+    keeps :func:`persist_repair`. Then ``install_at_scope`` takes the org lock
+    of the install store and reads the private install of *member*, and
+    :func:`runnable_tool_files` reads the version that *member* runs again,
+    under both locks. Each of these raises :class:`ToolPersistRefused` and
+    writes nothing: no row, a paused or an archived package, a refusal of the
+    read, a version that is not *base_version*, a files hash that is not
+    *base_sha256*, a way that is not *base_via*, a pin row that is not
+    active (``pin_not_active``: it is paused, archived or ended), a version N
+    or new files with a write scope (``not_owner_writes``, q4a), and *gates*
+    that do not answer True.
+
+    Then version N+1 takes the manifest of version N, with
+    ``published_by`` = *member* and ``review_status = 'auto'``. With no pin
+    row, a private install of *member* at N+1 is made. With an active pin
+    row, the install moves to N+1. This holds also when a newer approved
+    install retired the pin: N+1 is above each install, so the pin runs
+    again. One ``app_audit`` row (kind ``publish``, op
+    :data:`REPAIR_PIN_OP`, ``user_email`` = *member*) names ``repair_of``.
+
+    It never runs ``_PUBLISH_POINT_SQL`` and never calls
+    :func:`publish_version`. So ``apps.live_version``, ``apps.manifest`` and
+    ``apps.status`` of the owner stay, and no other install moves.
+    """
+    from gateway.package_host import store as install_store
+
+    m = _member(member)
+    pid = _package_id(package_id)
+    base = _version_number(base_version)
+    known = _catalog(catalog)
+    if not callable(gates):
+        raise PackageStoreError("gates is required: pass the check of the repair switches")
+    if not isinstance(base_sha256, str) or not base_sha256:
+        raise PackageStoreError("base_sha256 is required")
+    if base_via not in (VIA_PIN, VIA_INSTALL):
+        raise PackageStoreError("base_via must be the way of a member who is not the owner")
+    try:
+        failed = str(uuid.UUID(str(repair_of)))
+    except ValueError:
+        raise PackageStoreError("repair_of must be the id of the failed run") from None
+    if files is None:
+        raise _bad_files("$.files", "A stored tool needs its files.")
+    stored = check_files(files)
+    row = (await db.execute(text(_MEMBER_REPAIR_BASE_SQL), {"id": pid, "v": base})).first()
+    if row is None:
+        raise ToolPersistRefused("not_found")
+    if str(row[5] or "") == m:
+        raise ToolPersistRefused("owner_path")
+    # The org lock of the install store, after the ``apps`` row (the order of
+    # a publish). It also reads the private install of the member, if any.
+    try:
+        pin = await install_store.install_at_scope(
+            db, app_id=pid, scope_kind="private", scope_subject=m)
+    except install_store.ScopeRefused:
+        raise ToolPersistRefused("bad_member") from None
+    live = await runnable_tool_files(db, m, pid)
+    code = _member_repair_refusal(row, live, pin, base, base_sha256, base_via)
+    if code is None and live is not None:
+        code = _member_writes_refusal(live, files)
+    if code is not None:
+        raise ToolPersistRefused(code)
+    answer = gates()
+    if inspect.isawaitable(answer):
+        answer = await answer
+    if answer is not True:
+        raise ToolPersistRefused("gates_off")
+    encoded = _check_publishable(_json_doc(row[3]), known)
+    version = await _append_version(db, m, pid, encoded, MEMBER_REPAIR_NOTES, files=stored)
+    if pin is None:
+        await install_store.install(
+            db, app_id=pid, version=version.version, scope_subject=m, scope_kind="private",
+            installed_by=m, ends_at=None, contributions=())
+    elif await install_store.set_version(
+            db, app_id=pid, version=version.version, scope_subject=m, scope_kind="private",
+            contributions=()) is None:
+        raise ToolPersistRefused("pin_not_active")
+    await _audit(db, m, pid, version.version, "publish", {
+        "op": REPAIR_PIN_OP, "version": version.version, "sha256": version.bundle_sha256,
+        "notes": MEMBER_REPAIR_NOTES, "base_version": base, "repair_of": failed,
+        "via": base_via})
+    return version
+
+
 async def list_versions(db: Any, member: str, package_id: str, *,
                         limit: int = MAX_VERSIONS_PAGE,
                         before: int | None = None) -> list[PackageVersion]:
@@ -2534,6 +2742,16 @@ async def version_files_sha256(db: Any, member: str, package_id: str,
     row = (await db.execute(text(_VERSION_FILES_SHA_SQL), {
         "m": _member(member), "id": _package_id(package_id), "v": v})).first()
     return None if row is None or row[0] is None else str(row[0])
+
+
+async def version_files(db: Any, member: str, package_id: str, version: int) -> dict[str, str]:
+    """The files of one version of a package of *member*: path to text. Empty
+    when the version holds no files or no such version exists. A read: no lock.
+    The statement names the owner and the bound org, as :func:`get_version` does."""
+    v = _version_number(version)
+    row = (await db.execute(text(_ROLLBACK_TARGET_FILES_SQL), {
+        "m": _member(member), "id": _package_id(package_id), "v": v})).first()
+    return {} if row is None else _files_doc(row[0])
 
 
 #: The codes of a stored tool that a member may not run (SBX-6b, §12.7
@@ -2620,8 +2838,11 @@ class RunnableToolFiles:
 
     ``refusal`` is None, or :data:`TOOL_PAUSED`, :data:`TOOL_ARCHIVED` or
     :data:`TOOL_NOT_APPROVED` for a member who is not the owner. ``via`` says
-    how the member reaches the version. The row names no owner, so no caller
-    can mint for the owner or write a run row in the owner's name."""
+    how the member reaches the version. ``pin_version`` is the version of the
+    ACTIVE private install of the member (the repair pin), also when a newer
+    approved install retired it, else None (SBX-12c). The row names no owner,
+    so no caller can mint for the owner or write a run row in the owner's
+    name."""
 
     package_id: str
     status: str
@@ -2631,6 +2852,7 @@ class RunnableToolFiles:
     files_sha256: str | None = None
     refusal: str | None = None
     via: str = VIA_OWNER
+    pin_version: int | None = None
 
 
 def _loaded(files: Any) -> Any:
@@ -2659,8 +2881,12 @@ async def runnable_tool_files(db: Any, member: str,
 
     The order: the owner runs the live version. A member who is not the owner
     runs their own active private install (the repair pin) when its version
-    is theirs or approved. Else the widest active install that reaches them,
-    when its version is approved. Branches 2 and 3 need
+    is theirs or approved. The pin ends while no other active install reaches
+    the member, and while the widest install that reaches them (the install
+    that runs without the pin) is approved and at or above the version of the
+    pin (SBX-12c, q1a). An install that is not approved never ends the pin.
+    Else the widest active
+    install that reaches them, when its version is approved. Branches 2 and 3 need
     :func:`tool_share_open` of the bound org."""
     who = _member(member)
     pid = _package_id(package_id)
@@ -2681,7 +2907,21 @@ async def runnable_tool_files(db: Any, member: str,
     reach = [r for r in seen if r.app_id == pid and r.version is not None]
     pin = next((r for r in reach if r.scope_kind == "private" and r.scope_subject == who),
                None)
-    chosen = pin if pin is not None else (widest_per_app(reach)[0] if reach else None)
+    # SBX-12c (q1a): "that install" is the install that RUNS for the member
+    # without the pin: the widest one that reaches them, as the menus pick it.
+    # The pin ends while no other install reaches the member, and while that
+    # install is APPROVED and at or above the version of the pin. An install
+    # that is not approved never ends a working pin. An approved install at a
+    # lower version does not end it. A narrower install at a newer version
+    # does not end it either, because it is not the install that runs.
+    pin_version = None if pin is None else int(pin.version or 0)
+    rest = [r for r in reach if r is not pin]
+    other = widest_per_app(rest)[0] if rest else None
+    if pin is not None and (other is None or (
+            other.review_status == "approved"
+            and int(other.version or 0) >= int(pin.version or 0))):
+        pin = None
+    chosen = pin if pin is not None else other
     if chosen is None:
         return await _not_running(db, who, pid, status, paused, groups)
     version = int(chosen.version or 0)
@@ -2693,11 +2933,12 @@ async def runnable_tool_files(db: Any, member: str,
     via = VIA_PIN if pin is not None else VIA_INSTALL
     if not approved:
         return RunnableToolFiles(package_id=pid, status=status, paused=paused,
-                                 version=version, refusal=TOOL_NOT_APPROVED, via=via)
+                                 version=version, refusal=TOOL_NOT_APPROVED, via=via,
+                                 pin_version=pin_version)
     files, sha = _tool_files(found[0], found[1])
     return RunnableToolFiles(
         package_id=pid, status=status, paused=paused, version=version,
-        files=files, files_sha256=sha, via=via)
+        files=files, files_sha256=sha, via=via, pin_version=pin_version)
 
 
 async def _not_running(db: Any, who: str, pid: str, status: str, paused: bool,
@@ -3642,6 +3883,8 @@ REVERT_SAME = "The draft already holds that revision. Nothing was written."
 #: The diff text of a diff that is too large to store.
 DIFF_TOO_LARGE = ("The diff is larger than 256 KiB, so it is not stored. Compare the two "
                   "revisions.")
+#: The text of a file whose change has no line diff (task 5988).
+DIFF_FILE_TOO_LARGE = "This change is too large to list here. Compare the two revisions."
 #: The message of a file save (G17b).
 FILES_SAVED_TEXT = "Saved the draft files."
 #: The message of a file save that clears the files (G17b).
@@ -3853,16 +4096,20 @@ _REVISION_GET_SQL = (
 )
 
 
-def _file_diff(path: str, before: str | None, after: str | None, seq: int) -> str:
+def _file_diff(path: str, before: str | None, after: str | None, seq: int,
+               budget: Budget | None = None) -> str:
     """The unified diff of one file of the draft (G17b). An added file comes
     from ``/dev/null``, and a removed file goes to it. A change of the line
     ends only, which the line diff cannot show, gives a short note."""
     old = f"revision {seq}/{path}" if before is not None else "/dev/null"
     new = f"revision {seq + 1}/{path}" if after is not None else "/dev/null"
-    out = "\n".join(difflib.unified_diff(
-        [] if before is None else before.splitlines(),
-        [] if after is None else after.splitlines(),
-        fromfile=old, tofile=new, lineterm=""))
+    try:
+        out = "\n".join(unified_diff(
+            [] if before is None else before.splitlines(),
+            [] if after is None else after.splitlines(),
+            old, new, budget or Budget(), 3))
+    except TooFar:  # task 5988: no line diff, and the text says so
+        return f"--- {old}\n+++ {new}\n@@ {DIFF_FILE_TOO_LARGE} @@"
     return out or f"--- {old}\n+++ {new}\n@@ The line ends changed. @@"
 
 
@@ -3887,9 +4134,12 @@ def revision_diff(before: dict[str, Any] | None, after: dict[str, Any],
 
     seq = before_seq or 0
     parts: list[str] = []
-    head = "\n".join(difflib.unified_diff(
-        lines(before), lines(after), fromfile=f"revision {seq}",
-        tofile=f"revision {seq + 1}", lineterm=""))
+    budget = Budget()  # task 5988: one stop for the manifest and every file
+    try:
+        head = "\n".join(unified_diff(
+            lines(before), lines(after), f"revision {seq}", f"revision {seq + 1}", budget, 3))
+    except TooFar:
+        head = f"--- revision {seq}\n+++ revision {seq + 1}\n@@ {DIFF_FILE_TOO_LARGE} @@"
     if head:
         parts.append(head)
     size = len(head.encode("utf-8", "surrogatepass"))
@@ -3898,7 +4148,7 @@ def revision_diff(before: dict[str, Any] | None, after: dict[str, Any],
         a, b = old_files.get(path), new_files.get(path)
         if a == b:
             continue
-        part = _file_diff(path, a, b, seq)
+        part = _file_diff(path, a, b, seq, budget)
         size += len(part.encode("utf-8", "surrogatepass")) + 1
         if size > MAX_DIFF_BYTES:
             return DIFF_TOO_LARGE
@@ -3945,7 +4195,10 @@ async def _insert_revision(db: Any, m: str, pid: str, manifest: dict[str, Any], 
                            restores: int | None = None) -> DraftRevision:
     """Append one revision. *before* is the newest revision, or None. *files*
     are the full draft files of the revision (G17b)."""
-    diff = revision_diff(
+    # Task 5988: in a thread, so a slow diff never stops the event loop. The function is
+    # pure: it touches no session and no context variable.
+    diff = await asyncio.to_thread(
+        revision_diff,
         None if before is None else before.manifest, manifest,
         None if before is None else before.seq,
         before_files=None if before is None or before.files is None else before.files.doc,

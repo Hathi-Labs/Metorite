@@ -3,26 +3,32 @@
 /**
  * The running app in the middle of the one Studio IDE (STU-CF-R2, task 5548).
  *
- * Interaction: the member sees the app of the draft as it runs. A screen of the draft files runs in
- * the one sandboxed frame (`CustomScreen`), and the declared app draws in the app frame
- * (`PreviewTab`). Both read SAMPLE rows from a door that refuses each write. With nothing built, the
+ * Interaction: the member sees the app of the draft as it runs, and presses its own buttons. A screen of the draft
+ * files runs in the one sandboxed frame (`CustomScreen`), and the declared app draws in the app frame
+ * (`PreviewTab`). Both read SAMPLE rows from the test door (`makeTestDoor`, task 6001): a create, an update and a
+ * delete change the rows in memory, and the lists show it at once. A send, a connection, a workflow, AI and a file
+ * upload stay refused, and the member reads "Not sent. This is the test view." One line over the app says so, with
+ * a Reset that puts the sample rows back. With nothing built, the
  * middle says that the app appears as Mira builds it. With Select on, a click on a part of the app
  * puts the name of that part in Mira's composer.
  *
  * A screen draws from the STORED files, so typing in a file does not restart the app. A screen of a
  * sandboxed frame is one part for Select, because the page cannot read inside the frame.
  */
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
 import type { CcConsoleEvent } from "@/app/build/apps/lib/ccBridge";
 import { EmptyState } from "@/components/EmptyState";
 import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScreen";
+import { ScreenFactContext, type ScreenFact } from "@/components/studio/screenFact";
+import { runTestAsk } from "@/components/studio/screenAskModel";
+import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { frameDoorActions, frameDoorFields, frameDoorSamples } from "@/lib/studio/draftFrame";
-import { pickWordsOf } from "@/lib/studio/filePick";
 import { APP_PAGE, FILES_FAILED, WAITING_LINE, partOf, type IdeScreen } from "@/lib/studio/ideShell";
-import { FRAME_SAMPLE_LABEL, makeRefusingDoor } from "@/lib/studio/sampleRows";
+import { TEST_LINE, type TestDoor } from "@/lib/studio/sampleRows";
 import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
+import { useTestDoor } from "@/lib/studio/useTestDoor";
+import type { ScreenAskHandler } from "@/app/build/apps/lib/ccBridge";
 
 import PreviewTab from "./PreviewTab";
 
@@ -58,6 +64,8 @@ export interface StageProps {
   selecting: boolean;
   onSelected: (label: string) => void;
   onConsole: (e: CcConsoleEvent) => void;
+  /** Task 6001. The frame on the stage says that it loaded, painted or died. The bar reads it for its state. */
+  onFact?: (fact: ScreenFact) => void;
 }
 
 interface Box {
@@ -86,22 +94,13 @@ function Waiting({ line }: { line: string }) {
   );
 }
 
-function ScreenRun({ screen, pkg, manifest, hash, device, runKey, screensOn, onConsole }: {
-  screen: IdeScreen; pkg: string; manifest: unknown; hash: string; device: StageDevice; runKey: number;
+function ScreenRun({ screen, door, device, runKey, resetKey, screensOn, onConsole }: {
+  screen: IdeScreen; door: TestDoor; device: StageDevice; runKey: number; resetKey: number;
   screensOn: boolean; onConsole: (e: CcConsoleEvent) => void;
 }) {
-  // STU-LAND (task 5554): the code-first parts of the sample door only on the fact of the org.
-  const codeFirst = useStudioCodeFirstOn();
-  const door = useMemo(() => makeRefusingDoor(`${pkg}:${hash}:${runKey}`, frameDoorFields(manifest), {
-    samples: frameDoorSamples(manifest), actions: frameDoorActions(manifest), codeFirst,
-  }), [pkg, hash, manifest, runKey, codeFirst]);
+  // Task 6001: a write of the screen runs on the memory of the test door, with no card. Nothing leaves the page.
+  const onAsk = useCallback<ScreenAskHandler>((action, args, gone) => runTestAsk(door, action, args, gone), [door]);
   const phone = device === "phone";
-  // STU-FILE Q6: the words of the button "Choose a file for <field> in <app>", from the draft manifest.
-  const pickWords = useMemo(() => {
-    const m = manifest && typeof manifest === "object" ? (manifest as { name?: unknown }) : {};
-    const fields = frameDoorFields(manifest);
-    return pickWordsOf(typeof m.name === "string" ? m.name : "", Object.entries(fields).map(([name, f]) => ({ name, fields: f })));
-  }, [manifest]);
   return (
     <div className="flex min-h-full flex-col items-center gap-2 p-4">
       <div data-part-label={screen.name} data-preview-frame={device}
@@ -111,9 +110,9 @@ function ScreenRun({ screen, pkg, manifest, hash, device, runKey, screensOn, onC
           : "w-full max-w-3xl rounded-xl border border-border bg-background p-3 shadow-sm"}
         style={phone ? { width: 390, maxWidth: "100%", height: 780 } : undefined}>
         {screensOn ? (
-          <ScreenCellBoundary key={`${screen.name}:${runKey}`}>
-            <CustomScreen key={`${screen.name}:${runKey}`} screenId={`screen:${screen.name}`} files={screen.files} entry={screen.entry}
-              door={door} author onNavigate={STAY} onConsoleEvent={onConsole} pickWords={pickWords} />
+          <ScreenCellBoundary key={`${screen.name}:${runKey}:${resetKey}`}>
+            <CustomScreen key={`${screen.name}:${runKey}:${resetKey}`} screenId={`screen:${screen.name}`} files={screen.files} entry={screen.entry}
+              door={door} author onNavigate={STAY} onConsoleEvent={onConsole} onAsk={onAsk} />
           </ScreenCellBoundary>
         ) : (
           <p role="status" className="p-4 text-sm text-muted-foreground">
@@ -121,12 +120,14 @@ function ScreenRun({ screen, pkg, manifest, hash, device, runKey, screensOn, onC
           </p>
         )}
       </div>
-      <p className="text-[11px] text-muted-foreground">{FRAME_SAMPLE_LABEL}</p>
     </div>
   );
 }
 
 export default function Stage(p: StageProps) {
+  // Task 6001: one test door for the stage. It keeps its rows over a save that keeps the tables.
+  const codeFirst = useStudioCodeFirstOn();
+  const test = useTestDoor(p.pkg, p.manifest, codeFirst);
   const wrap = useRef<HTMLDivElement | null>(null);
   const content = useRef<HTMLDivElement | null>(null);
   const screen = p.screens.find((s) => s.name === p.page) ?? null;
@@ -146,9 +147,17 @@ export default function Stage(p: StageProps) {
     return { key: boxKey, label: part.label, left: r.left - o.left, top: r.top - o.top, width: r.width, height: r.height };
   };
 
+  const shownLine = p.status === null && p.page !== null;
   return (
-    <div ref={wrap} className="relative min-h-0 flex-1 overflow-hidden bg-background" data-stage={p.page ?? "waiting"}>
-      <div ref={content} className="h-full overflow-auto" onScroll={() => setBox(null)}>
+    <ScreenFactContext.Provider value={p.onFact ?? null}>
+    <div ref={wrap} className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-background" data-stage={p.page ?? "waiting"}>
+      {shownLine ? (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-1" data-test-line>
+          <p role="status" className="text-xs text-muted-foreground">{TEST_LINE}</p>
+          <Button variant="ghost" size="sm" icon="RotateCcw" title="Put the sample rows back" onClick={test.reset}>Reset</Button>
+        </div>
+      ) : null}
+      <div ref={content} className="min-h-0 flex-1 overflow-auto" onScroll={() => setBox(null)}>
         {p.status === "loading" ? <Waiting line={APP_LOADING} /> : null}
         {p.status === "failed" ? (
           <EmptyState icon="TriangleAlert" message={FILES_FAILED} hint="Check the connection, then try again."
@@ -156,11 +165,11 @@ export default function Stage(p: StageProps) {
         ) : null}
         {p.status === null && p.page === null ? <Waiting line={WAITING_LINE} /> : null}
         {p.page === APP_PAGE ? (
-          <PreviewTab key={p.runKey} manifest={p.manifest} hash={p.hash} filesKey={p.filesKey} pkg={p.pkg} object={p.object} onObject={p.onObject}
+          <PreviewTab key={`${p.runKey}:${test.resetKey}`} testDoor={test.door} manifest={p.manifest} hash={p.hash} filesKey={p.filesKey} pkg={p.pkg} object={p.object} onObject={p.onObject}
             live={p.live} device={p.device} />
         ) : null}
         {screen ? (
-          <ScreenRun screen={screen} pkg={p.pkg} manifest={p.manifest} hash={p.hash} device={p.device} runKey={p.runKey}
+          <ScreenRun screen={screen} door={test.door} device={p.device} runKey={p.runKey} resetKey={test.resetKey}
             screensOn={p.screensOn} onConsole={p.onConsole} />
         ) : null}
       </div>
@@ -183,5 +192,6 @@ export default function Stage(p: StageProps) {
         </div>
       ) : null}
     </div>
+    </ScreenFactContext.Provider>
   );
 }
