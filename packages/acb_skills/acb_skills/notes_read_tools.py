@@ -450,24 +450,32 @@ async def notes_meeting(meeting_id: str, segments_offset: int = 0,
         {**_pick(r, ("kind", "status", "stage", "created_at", "finished_at")),
          **({"error": _RUN_FAILED} if not _empty(r.get("error")) else {})}
         for r in run_page.items]
-    transcript = [_pick(s, _SEGMENT_FIELDS) for s in seg_page.items]
-    body["transcript"] = transcript
-    line = seg_page.line
-    # The whole result stays under MAX_RESULT_CHARS. Long texts come down first,
-    # then the page gives up its last segments, and the line names where to go on.
-    if len(_block("MEETING", body)[0]) > MAX_RESULT_CHARS:
+    segs = [_pick(s, _SEGMENT_FIELDS) for s in seg_page.items]
+    body["transcript"] = segs
+
+    def answer() -> dict[str, Any]:
+        shown = len(segs)
+        line = seg_page.line if shown == len(seg_page.items) else page_line(
+            seg_page.total, seg_page.offset, shown,
+            noun="transcript segments", param="segments_offset")
+        return _framed("MEETING", body, "meeting", meeting_id=mid,
+                       transcript_total=seg_page.total, transcript_shown=shown,
+                       transcript_page=line)
+
+    def size() -> int:
+        return len(json.dumps(answer(), ensure_ascii=False))
+
+    # CTX-2 (task 5890): the whole answer, as it is sent, stays under
+    # MAX_RESULT_CHARS. The page gives up its last segments first, and its line
+    # names the offset to go on with. Only then do the long texts come down.
+    while len(segs) > 1 and size() > MAX_RESULT_CHARS:
+        del segs[max(1, len(segs) * 3 // 4):]
+    if size() > MAX_RESULT_CHARS:
         for key in ("summary_md", "scratch_notes", "copilot_brief"):
             if key in body:
                 body[key] = _long(data[key], 12_000)
-    while len(body["transcript"]) > 1 and len(_block("MEETING", body)[0]) > MAX_RESULT_CHARS:
-        body["transcript"] = body["transcript"][: max(1, len(body["transcript"]) * 3 // 4)]
-    if len(body["transcript"]) < len(seg_page.items):
-        line = page_line(seg_page.total, seg_page.offset, len(body["transcript"]),
-                         noun="transcript segments", param="segments_offset")
     await _mark_read()
-    return _framed("MEETING", body, "meeting", meeting_id=mid,
-                   transcript_total=seg_page.total, transcript_shown=len(body["transcript"]),
-                   transcript_page=line)
+    return answer()
 
 
 @annotate(read_only=True, idempotent=True, open_world=False)

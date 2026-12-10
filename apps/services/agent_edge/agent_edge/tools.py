@@ -12127,7 +12127,7 @@ COMPANY_QUERY_MIN = 2
 COMPANY_QUERY_MAX = 300
 #: The hits of each app: ``company.DEFAULT_K`` and ``company.MAX_K``.
 COMPANY_K_DEFAULT = 10
-COMPANY_K_MAX = 20
+COMPANY_K_MAX = 10
 #: The bounds of ``name``: ``names.NAME_MIN`` and ``names.NAME_MAX``.
 ENTITY_NAME_MIN = 2
 ENTITY_NAME_MAX = 60

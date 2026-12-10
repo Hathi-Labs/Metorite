@@ -327,7 +327,7 @@ async def generate_module(
         role = str(turn.get("role") or "")
         content = str(turn.get("content") or "")
         if role in ("user", "assistant") and content:
-            messages.append({"role": role, "content": content[:20_480]})
+            messages.append({"role": role, "content": content[:8000]})
     prompt = body.prompt.strip()
     if body.current_code:
         prompt = (

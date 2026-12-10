@@ -980,9 +980,11 @@ async def get_timeline(entity: str, record_id: str, limit: int = 20,
     entries = (data or {}).get("entries") or []
     line = page_line(None, start, len(entries), more=bool((data or {}).get("has_more")),
                      noun="entries")
+    deep_note = ""
     if deep:
-        line = (f"The timeline reads back at most {_TIMELINE_OFFSET_MAX} entries, "
-                f"so this page starts at offset={_TIMELINE_OFFSET_MAX}. {line}").strip()
+        deep_note = (f"The timeline reads back at most {_TIMELINE_OFFSET_MAX} entries, "
+                     f"so this page starts at offset={_TIMELINE_OFFSET_MAX}. ")
+        line = f"{deep_note}{line}".strip()
     if not entries:
         return line or f"No activity recorded on this {ENTITY_LABELS[slug].lower()} yet."
     out = [f"{ENTITY_LABELS[slug]} timeline ({len(entries)} entries, newest first):"]
@@ -1034,15 +1036,18 @@ async def get_timeline(entity: str, record_id: str, limit: int = 20,
             + (f" — {_fenced(f'{body:.4000}') if fence else f'{body:.4000}'}" if body else "")
             + (f" (by {act['created_by']})" if act.get("created_by") else "")
         )
+    # CTX-2 (task 5890): the whole read stays under the spill size. Whole
+    # entries leave from the end, and the page line names where to go on.
+    size = sum(len(item) + 1 for item in out)
+    if size > _TIMELINE_RESULT_MAX - 400:
+        while len(out) > 2 and size > _TIMELINE_RESULT_MAX - 400:
+            size -= len(out.pop()) + 1
+        cut = page_line(None, start, len(out) - 1, more=True, noun="entries")
+        out[0] = out[0].replace(f"({len(entries)} entries", f"({len(out) - 1} entries", 1)
+        line = f"{deep_note}{cut}".strip()
     if line:
         out.append(line)
-    text = "\n".join(out)
-    if len(text) > _TIMELINE_RESULT_MAX:
-        # CTX-2 (task 5890): the whole read stays under the spill size.
-        mark = (f"\n[cut: this page is longer than {_TIMELINE_RESULT_MAX} characters. "
-                f"Call again with a smaller limit to read the rest.]")
-        text = text[: _TIMELINE_RESULT_MAX - len(mark)] + mark
-    return text
+    return "\n".join(out)
 
 
 # ── Write tools (WS-26d-write) ───────────────────────────────────────────────

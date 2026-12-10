@@ -233,12 +233,6 @@ ALLOWED: dict[str, str] = {
         'The stat tiles of a report CARD. The report text the model reads (report_render) prints every section.',
     'packages/acb_skills/acb_skills/code_tools.py::_cap::text[:half]':
         'Text: the head of a long command output. The cut is marked.',
-    'apps/agents/agent-crm/agents.py::get_timeline::text[:_TIMELINE_RESULT_MAX - len(mark)]':
-        'Text: the whole page cut at 56,000 characters, with a mark that says how to read the rest (CTX-2, task 5890).',
-    'apps/skills/skill-projects/skill_projects/reads.py::_whole::text[:RESULT_MAX - len(mark)]':
-        'Text: one task read cut at 56,000 characters, with a mark (CTX-2, task 5890).',
-    "packages/acb_skills/acb_skills/notes_read_tools.py::notes_meeting::body['transcript'][:max(1, len(body['transcript']) * 3 // 4)]":
-        'The page gives up its last segments to fit 56,000 characters, and transcript_page names the offset to go on (CTX-2, task 5890).',
     'packages/acb_skills/acb_skills/history_tools.py::query_history::val[:_CONTENT_CAP]':
         "Text: one message body, cut and marked '...'.",
     'packages/acb_skills/acb_skills/sandbox_tools.py::_long_line::text[:FILE_READ_CHARS]':
@@ -382,7 +376,7 @@ ALLOWED: dict[str, str] = {
 #: Task 4902 (G16c-1) added one: the error lines of studio_check_screen, at most 20
 #: with a last line that counts the rest (101).
 #: IN-10b added one: the names on the disconnect card, with 'and K more.' (102).
-ALLOWED_CEILING = 106  # CTX-2 (task 5890) added three: 56,000-character cuts with a mark
+ALLOWED_CEILING = 103  # PERM-1 (task 5527): the skipped-call line
 
 
 def _stringy(node: ast.AST) -> bool:

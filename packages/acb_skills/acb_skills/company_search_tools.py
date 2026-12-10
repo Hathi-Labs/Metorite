@@ -879,7 +879,28 @@ def format_answer(body: Any, *, dated: bool = False) -> str:
     if skipped and not dated:
         names = ", ".join(_line(s) for s in skipped)
         lines.append(f"Not searched (the app failed, refused or ran out of time): {names}.")
-    return "\n".join(lines)
+    return _bounded_answer(lines)
+
+
+#: The most characters of one answer (CTX-2, task 5890, owner 2026-12-10). A hit
+#: holds up to 2,000 characters, so 10 hits for each of 9 apps can pass it.
+ANSWER_MAX = 56_000
+
+
+def _bounded_answer(lines: list[str]) -> str:
+    """*lines* as one text of at most :data:`ANSWER_MAX` characters.
+
+    A longer answer drops whole lines from the end, never half a hit. A last
+    line says how many were left out, and how to read them."""
+    size = sum(len(line) + 1 for line in lines)
+    if size <= ANSWER_MAX:
+        return "\n".join(lines)
+    kept = list(lines)
+    note = "[cut: the answer is longer than 56,000 characters. N lines are not shown. Search again with apps=, naming one or two apps.]"
+    while len(kept) > 1 and size > ANSWER_MAX - len(note):
+        size -= len(kept.pop()) + 1
+    left = len(lines) - len(kept)
+    return "\n".join([*kept, note.replace("N lines", f"{left} lines")])
 
 
 # ── The explain trace (FIND-4, ``find_engine.md`` §3.7) ────────────────────

@@ -9,6 +9,7 @@ fit, and a long task read ends with a cut mark.
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -63,7 +64,7 @@ def test_a_long_meeting_read_fits_whole() -> None:
         out = asyncio.run(n.notes_meeting("m", 0, 1000))
     finally:
         n._read_meeting, n._mark_read = real_read, real_mark
-    assert out["ok"] and len(out["meeting"]) <= WHOLE
+    assert out["ok"] and len(json.dumps(out, ensure_ascii=False)) <= WHOLE
     assert 0 < out["transcript_shown"] < 1000
     assert "segments_offset=" in out["transcript_page"]
 
@@ -73,10 +74,13 @@ def test_the_task_read_cuts_with_a_mark() -> None:
 
     assert (reads.DESCRIPTION_CHARS, reads.COMMENT_CHARS, reads.RESULT_MAX) == (
         20_000, 4_000, WHOLE)
-    short = "a" * 100
-    assert reads._whole(short) == short
-    cut = reads._whole("b" * 90_000)
-    assert len(cut) <= WHOLE and cut.endswith("characters]")
+    short = ["a" * 100, "b" * 100]
+    assert reads._whole(short) == "\n".join(short)
+    items = ["head"] + [f"- row {i} " + "x" * 3_000 for i in range(30)]
+    cut = reads._whole(items)
+    assert len(cut) <= WHOLE and cut.splitlines()[-1].startswith("[cut:")
+    kept = cut.splitlines()[:-1]
+    assert kept[0] == "head" and kept == items[: len(kept)]  # whole items, from the front
 
 
 def test_the_my_tasks_comment_is_4000() -> None:
@@ -108,7 +112,7 @@ def test_the_retrieval_numbers() -> None:
     from gateway.retrieval import company, sources
 
     assert query.TEXT_CHARS == sources.SNIPPET_CHARS == 2_000
-    assert (company.DEFAULT_K, company.MAX_K) == (10, 20)
+    assert (company.DEFAULT_K, company.MAX_K) == (10, 10)
 
 
 def test_the_studio_app_read_limit() -> None:
@@ -141,7 +145,7 @@ def test_the_history_numbers() -> None:
 def test_the_module_copilot_reads_the_modules_real_maximum() -> None:
     src = (ROOT / "apps/services/gateway/gateway/routes/workflows/modules.py").read_text(
         encoding="utf-8")
-    assert src.count("[:20_480]") == 2 and "[:8000]" not in src
+    assert src.count("[:20_480]") == 1 and src.count("content[:8000]") == 1
 
 
 def test_the_brain_dump_and_memory_limits() -> None:
@@ -149,3 +153,44 @@ def test_the_brain_dump_and_memory_limits() -> None:
     assert "text_.strip()[:40_000]" in ai
     mem = (ROOT / "packages/acb_memory/acb_memory/mem0_client.py").read_text(encoding="utf-8")
     assert "query: str, limit: int = 20)" in mem
+
+
+def test_a_company_answer_is_bounded_by_whole_lines() -> None:
+    from acb_skills import company_search_tools as cs
+
+    hits = [{"app": "email", "kind": "email", "id": f"e{i}", "title": f"Mail {i}",
+             "hint": "Email", "snippet": "w" * 2000, "href": f"/email?email=e{i}"}
+            for i in range(60)]
+    out = cs.format_answer({"hits": hits})
+    assert len(out) <= cs.ANSWER_MAX == WHOLE
+    assert out.splitlines()[-1].startswith("[cut:")
+    assert 'full_id: email:e0' in out
+    # No hit is cut in half: each full_id line keeps its closing quote.
+    assert all(line.endswith('"') for line in out.splitlines() if "full_id:" in line)
+
+
+def test_a_crm_timeline_drops_whole_entries_and_says_where_to_go_on(monkeypatch) -> None:
+    import importlib.util
+
+    path = ROOT / "apps/agents/agent-crm/agents.py"
+    spec = importlib.util.spec_from_file_location("ctx2_crm_agents", path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    entries = [{"kind": "activity", "at": f"2026-01-{(i % 28) + 1:02d}",
+                "activity": {"id": f"a{i}", "type": "note", "subject": f"n{i}",
+                             "body": "z" * 5000, "created_by": "a@b.test"}}
+               for i in range(40)]
+
+    async def fake_get(path, params=None):
+        return {"entries": entries, "has_more": False}
+
+    monkeypatch.setattr(mod, "_get", fake_get)
+    monkeypatch.setattr(mod, "_record_uuid", lambda r: r)
+    out = asyncio.run(mod.get_timeline("deal", "00000000-0000-0000-0000-000000000001", limit=40))
+    assert len(out) <= WHOLE
+    shown = sum(1 for line in out.splitlines() if line.startswith("• "))
+    assert 0 < shown < 40
+    assert f"({shown} entries" in out.splitlines()[0]
+    assert f"offset={shown}" in out.splitlines()[-1]
+    assert all(len(line) > 4000 for line in out.splitlines() if line.startswith("• "))
