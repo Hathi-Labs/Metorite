@@ -1078,12 +1078,13 @@ def test_caddy_serves_the_mcp_host_to_the_edge():
     assert block, "no mcp.{{BASE}} site"
     body = block.group(1)
     assert "{{TLS}}" in body
-    assert re.search(r"request_body \{\s*max_size 6MiB\s*\}", body)
+    # FORGE-W6: 10MiB, one file of `attach_task_file` at the edge.
+    assert re.search(r"request_body \{\s*max_size 10MiB\s*\}", body)
     assert "reverse_proxy 127.0.0.1:8091 {" in body
     assert "lb_try_duration 30s" in body and "lb_try_interval 250ms" in body
     # The same cap as production.
     prod = _read(HOSTINGER / "caddy" / "Caddyfile")
-    assert re.search(r"mcp\.metorite\.com \{\s*request_body \{\s*max_size 6MiB", prod)
+    assert re.search(r"mcp\.metorite\.com \{\s*request_body \{\s*max_size 10MiB", prod)
 
 
 def test_bootstrap_installs_the_edge_and_its_sandbox():
@@ -1571,3 +1572,84 @@ def test_router_hop_reaches_the_metadata_only_from_the_conf(tmp_path: Path, conf
     assert key in out
     other = "aroh-router-serving=off" if key.endswith("=on") else "aroh-router-serving=on"
     assert other not in out
+
+
+# ── CRM and Knowledge for listed orgs only (task 5936) ──────────────────────
+
+DEWIN_ORG = "ecdb2d7b-c865-433b-80ad-ec791f89c422"
+
+
+def test_crm_and_knowledge_template_lines():
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    assert app["CRM_ENABLED"] == "{{var:CRM_ENABLED}}"
+    assert app["CRM_ORGS"] == "{{var:CRM_ORGS}}"
+    assert app["KNOWLEDGE_ENABLED"] == "{{var:KNOWLEDGE_ENABLED}}"
+    assert app["KNOWLEDGE_ORGS"] == "{{var:KNOWLEDGE_ORGS}}"
+    assert "KNOWLEDGE_EMBED" not in app, "a vector index spends embed credits: not from this path"
+    readme = _read(GCP / "README.md")
+    assert "| `aroh-crm-orgs` | `none` (always written) |" in readme
+    assert "| `aroh-knowledge-orgs` | `none` (always written) |" in readme
+
+
+def test_crm_and_knowledge_are_on_only_for_listed_org_ids():
+    render = _read(GCP / "render_env.sh")
+    assert 'crm_orgs="$(org_ids aroh-crm-orgs)" || exit 1' in render
+    assert 'knowledge_orgs="$(org_ids aroh-knowledge-orgs)" || exit 1' in render
+    assert 'if [ -n "$crm_orgs" ]; then crm_enabled=true; else crm_enabled=false; fi' in render
+    assert 'if [ -n "$knowledge_orgs" ]; then knowledge_enabled=true; else knowledge_enabled=false; fi' in render
+    for k, v in (("CRM_ENABLED", "crm_enabled"), ("CRM_ORGS", "crm_orgs"),
+                 ("KNOWLEDGE_ENABLED", "knowledge_enabled"), ("KNOWLEDGE_ORGS", "knowledge_orgs")):
+        assert f'[{k}]="${v}"' in render
+    assert render.index("crm_orgs=") < render.index("\ndeclare -A var=(")
+    lib = _read(GCP / "lib.sh")
+    assert "org_ids() {" in lib
+    assert "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" in lib
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(("conf", "crm", "kb"), [
+    ("gcp.prod.conf", f"aroh-crm-orgs={DEWIN_ORG}", f"aroh-knowledge-orgs={DEWIN_ORG}"),
+    ("gcp.conf", "aroh-crm-orgs=none", "aroh-knowledge-orgs=none"),
+])
+def test_crm_and_knowledge_reach_the_metadata_only_from_the_conf(tmp_path: Path, conf: str, crm: str, kb: str):
+    """Production lists Dewin. The test stack lists none. An exported list
+    never reaches the metadata, and both keys are always written."""
+    bin_dir = _fake_gcloud(tmp_path)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
+           "AROH_CRM_ORGS": "*", "AROH_KNOWLEDGE_ORGS": "*"}
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    out = r.stdout.replace("\\,", ",")
+    assert crm in out
+    assert kb in out
+    assert "aroh-crm-orgs=*" not in out and "aroh-knowledge-orgs=*" not in out
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("bad", ["*", "dewin", DEWIN_ORG.upper(), f"{DEWIN_ORG};*"])
+def test_org_ids_refuses_a_star_and_a_typo(tmp_path: Path, bad: str):
+    """lib.sh org_ids is the last check before the gateway: "*" would turn CRM
+    on for every org of the box."""
+    script = (f'set -euo pipefail; AROH_RUN="{tmp_path}"; . "{GCP / "lib.sh"}"; '
+              f'md_key() {{ printf "%s" "$BAD"; }}; org_ids aroh-crm-orgs')
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, encoding="utf-8",
+                       env={**os.environ, "BAD": bad}, timeout=30)
+    assert r.returncode != 0
+    assert "is not an org id" in (r.stderr + r.stdout)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(("value", "want"), [
+    (DEWIN_ORG, DEWIN_ORG),
+    (f"{DEWIN_ORG};{DEWIN_ORG[:-1]}0", f"{DEWIN_ORG},{DEWIN_ORG[:-1]}0"),
+    ("none", ""),
+    ("", ""),
+])
+def test_org_ids_renders_a_comma_list(tmp_path: Path, value: str, want: str):
+    script = (f'set -euo pipefail; AROH_RUN="{tmp_path}"; . "{GCP / "lib.sh"}"; '
+              f'md_key() {{ printf "%s" "$VAL"; }}; org_ids aroh-crm-orgs')
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, encoding="utf-8",
+                       env={**os.environ, "VAL": value}, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == want

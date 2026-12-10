@@ -132,6 +132,13 @@ for a password or a card number is 422 ``asks_for_secret``.
 a key of ``FormIn`` (``form_design.FormDesign``). ``form_design`` is its one
 reader and writer, and ``form_page`` draws with it.
 
+**The install check** (CRM-M10-UX-5, task 5015, migration 686). Each ``Form``
+answer carries ``seen_on``, the websites that loaded the form
+(``form_seen.shown``): the host, and never a page. It is no key of ``FormIn``
+and not in the history. A new link clears it. A list row carries
+``seen_host``, the newest website. Both leave out a website that is not on the
+list of allowed sites now.
+
 **Tenancy (R5).** The org is the bound session of the request, and the
 member is ``user.email``. No body key and no query names either. Each
 statement runs in the one ``tenant_session``, so RLS binds it.
@@ -178,6 +185,7 @@ from gateway.routes.crm import (
     form_landing,
     form_mail,
     form_routing,
+    form_seen,
 )
 from gateway.routes.crm import form_targets as crm_form_targets
 from gateway.routes.crm.access import ADMIN_PERMISSION
@@ -478,6 +486,8 @@ def form_out(row: Any, org_name: str | None = None) -> dict[str, Any]:
         "created_by": row.created_by,
         "created_at": _iso(row.created_at),
         "updated_at": _iso(row.updated_at),
+        # UX-5: the websites that loaded the form. A claim of the browser.
+        "seen_on": form_seen.shown(getattr(row, "seen_on", None), row.allowed_origins),
     }
     if org_name is not None:
         out["consent_wording"] = form_consent.wording_out(org_name, row.privacy_contact)
@@ -912,7 +922,7 @@ _COLUMNS = (
     "owner_rule, allowed_origins, thank_you, show_marketing_box, source_tags, landing, "
     "daily_cap, privacy_contact, campaign_id, closes_at, status, version, door_id, "
     "token, submissions_total, created_by, created_at, updated_at, confirmation_mail, design, "
-    "routing"
+    "routing, seen_on"
 )
 
 _INSERT_SQL = (
@@ -959,8 +969,10 @@ _PUBLISH_SQL = (
     f"WHERE id = CAST(:id AS uuid) RETURNING {_COLUMNS}"
 )
 
+#: UX-5: the old code stops at once, so no website is connected any more.
 _TOKEN_SQL = (
-    "UPDATE crm_forms SET token = :token, version = version + 1, updated_at = now() "
+    "UPDATE crm_forms SET token = :token, seen_on = NULL, version = version + 1, "
+    "updated_at = now() "
     "WHERE id = CAST(:id AS uuid)"
 )
 
@@ -978,6 +990,7 @@ _HAS_SUBMISSION_SQL = "SELECT 1 FROM crm_form_submissions WHERE form_id = CAST(:
 
 _LIST_SQL = (
     "SELECT f.id, f.name, f.target, f.status, f.submissions_total, f.updated_at, "
+    "f.seen_on, f.allowed_origins, "
     "(SELECT count(*) FROM crm_form_submissions s WHERE s.form_id = f.id "
     " AND s.created_at > now() - interval '7 days') AS submissions_7d "
     "FROM crm_forms f WHERE f.deleted_at IS NULL "
@@ -1131,6 +1144,7 @@ async def list_forms(
         "id": str(r.id), "name": r.name, "target": r.target, "status": r.status,
         "submissions_7d": int(r.submissions_7d), "submissions_total": int(r.submissions_total),
         "updated_at": _iso(r.updated_at),
+        "seen_host": next((s["host"] for s in form_seen.shown(r.seen_on, r.allowed_origins)), None),
     } for r in page]
     more = len(rows) > PAGE_SIZE
     return {"items": items,

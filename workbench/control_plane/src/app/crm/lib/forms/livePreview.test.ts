@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFormsStub } from "./__fixtures__/formsStub";
 import { blankModel } from "./editorState";
 import { getFormsApi } from "./formsApi";
-import { frameScale, PREVIEW_DELAY_MS, previewInput, startPreview } from "./livePreview";
+import { defaultKind, FRAME_WIDTHS, frameScale, NARROW_PANE, PREVIEW_DELAY_MS, previewInput, startPreview } from "./livePreview";
 
 const model = () => ({ ...blankModel({ owners: [] }), name: "Contact us", design: { headline: "Get a quote" } });
 
@@ -68,6 +68,27 @@ describe("the frame", () => {
   it("shows a phone smaller than life, and smaller still in a narrow room", () => {
     expect(frameScale(800, "phone")).toBe(0.78);
     expect(frameScale(180, "phone")).toBe(0.5);
+  });
+});
+
+describe("the frame fits its pane", () => {
+  it("is never wider than the room it is in, for either page, in any pane", () => {
+    for (const kind of ["desktop", "phone"] as const) {
+      for (const narrow of [false, true]) {
+        for (let room = 120; room <= 1200; room += 10) {
+          expect(FRAME_WIDTHS[kind] * frameScale(room, kind, narrow)).toBeLessThanOrEqual(room + 1e-9);
+        }
+      }
+    }
+  });
+  it("starts on the Phone page in a narrow pane, at true size, and on Desktop in a wide one", () => {
+    expect(defaultKind(390)).toBe("phone");
+    expect(defaultKind(NARROW_PANE - 1)).toBe("phone");
+    expect(defaultKind(NARROW_PANE)).toBe("desktop");
+    expect(defaultKind(1180)).toBe("desktop");
+    expect(defaultKind(0)).toBe("desktop");
+    expect(frameScale(390, "phone", true)).toBe(1);
+    expect(frameScale(800, "phone")).toBe(0.78);
   });
 });
 

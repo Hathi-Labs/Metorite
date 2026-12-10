@@ -72,7 +72,7 @@ import RollupCard, { RollupBody, RollupHeader } from "@/components/RollupCard";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import { CARD_FRAME_CLASS } from "@/components/ui/Collapsible";
-import { Textarea } from "@/components/ui/Input";
+import Input, { Textarea } from "@/components/ui/Input";
 import { cardExit, DECLINED_TITLE, declinedNoteFor } from "@/lib/declineAnswer";
 import { plainTitle } from "@/lib/fencedText";
 import {
@@ -96,8 +96,24 @@ export const ANSWERED_ICON = "CircleCheck";
 export const ANSWERED_TITLE = "Answered";
 /** The icon of a declined card ("Not now"). */
 export const DECLINED_ICON = "CircleMinus";
-/** The line beside Submit. */
-export const SUBMIT_HINT = "The assistant waits for your answer.";
+/** The line beside Submit. ASK-2 (task 5888): the chat draws none, because
+ *  the message box already says "Answering: …". A host may pass its own. */
+export const SUBMIT_HINT = "";
+/** One option row: dense with a mouse, and the tap height of a Button on a phone. */
+const OPTION_ROW = "-mx-1.5 gap-2 px-1.5 py-1 text-left text-xs glass:pointer-coarse:min-h-10 glass:pointer-coarse:py-2.5";
+/** ASK-2: the last option of a card with options. It opens one text line. */
+export const SOMETHING_ELSE = "Something else…";
+
+/**
+ * ASK-2: one tap answers a card of ONE question with ONE choice. A card with
+ * several choices, several questions, or a CRM question (its pick saves a
+ * rule) keeps Submit. Pure, so the node-env vitest holds it.
+ */
+export function oneTapCard(questions: readonly ElicitationQuestion[]): boolean {
+  if (questions.length !== 1) return false;
+  const q = questions[0];
+  return !!q.options && q.options.length > 0 && !q.multiSelect && !q.crm_question;
+}
 /** The mark of a question that still blocks Submit. */
 export const NEEDS_ANSWER = "Needs an answer";
 /** The mark of a question the member may skip (`required: false`). */
@@ -148,6 +164,13 @@ interface ElicitationCardProps {
    * card that mounts again shows what the member sent.
    */
   initial?: ElicitationAnswers;
+  /**
+   * ASK-1 (task 5887): the card's picks and typed text as they change. The
+   * chat sends them with words that the member writes in the message box.
+   */
+  onPicksChange?: (answers: ElicitationAnswers) => void;
+  /** ASK-2: the chat sends a one-choice card on the tap. Other hosts keep Submit. */
+  tapToAnswer?: boolean;
 }
 
 export default function ElicitationCard({
@@ -162,6 +185,8 @@ export default function ElicitationCard({
   title: openTitle,
   retryToken = 0,
   initial,
+  onPicksChange,
+  tapToAnswer = false,
 }: ElicitationCardProps) {
   const [answers, setAnswers] = useState<ElicitationAnswers>(() => initial ?? {});
   const [freeformTexts, setFreeformTexts] = useState<Record<string, string>>(() =>
@@ -194,6 +219,42 @@ export default function ElicitationCard({
     },
     [locked],
   );
+
+  useEffect(() => {
+    onPicksChange?.(collectAnswers(questions, answers, freeformTexts));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [answers, freeformTexts]);
+
+  // ASK-2: "Something else…" opens one text line. A card that comes back
+  // with typed text opens it at once.
+  const [otherOpen, setOtherOpen] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries(Object.entries(initial ?? {}).flatMap(([h, v]) => (v.freeform ? [[h, true]] : []))));
+  const oneTap = tapToAnswer && oneTapCard(questions);
+  const tapAnswer = (label: string) => {
+    if (locked) return;
+    const h = questions[0].header;
+    const picked = { [h]: { selected: [label] } };
+    setAnswers(picked);
+    exit.current.submit(() => onSubmit(collectAnswers(questions, picked, {})));
+  };
+  const openOther = (header: string, multi: boolean) => {
+    if (locked) return;
+    const closes = !!otherOpen[header];
+    setOtherOpen((prev) => ({ ...prev, [header]: !closes }));
+    // Closed, the line answers nothing: words that the member cannot see never go.
+    if (closes) setFreeformTexts((prev) => ({ ...prev, [header]: "" }));
+    // One choice: the text replaces a pick, so the answer says one thing.
+    else if (!multi) setAnswers((prev) => ({ ...prev, [header]: { ...prev[header], selected: [] } }));
+  };
+  // Enter in a text line sends the card. While another question still needs an
+  // answer, Enter goes to that question, so the keyboard never gets stuck.
+  const sectionRef = useRef<HTMLElement>(null);
+  const enterInLine = () => {
+    if (canSubmit) return handleSubmit();
+    sectionRef.current
+      ?.querySelector<HTMLElement>("[data-elicitation-unanswered] :is(button, input, textarea)")
+      ?.focus();
+  };
 
   const unanswered = unansweredQuestions(questions, answers, freeformTexts);
   const canSubmit = unanswered.length === 0;
@@ -243,6 +304,7 @@ export default function ElicitationCard({
       summary={declined ? declinedNote : (answered || undefined)}
     >
       <section
+        ref={sectionRef}
         aria-label={title}
         data-elicitation-card={declined ? "declined" : isAnswered ? "answered" : "open"}
         className={`${CARD_FRAME_CLASS} ${glassFrame}`}
@@ -314,10 +376,18 @@ export default function ElicitationCard({
                           size="none"
                           layout="flex items-start justify-start"
                           selected={on}
-                          onClick={() => toggleOption(q.header, opt.label, multi)}
+                          onClick={() => {
+                            if (oneTap) return tapAnswer(opt.label);
+                            toggleOption(q.header, opt.label, multi);
+                            // One choice: a pick closes the text line and drops its words.
+                            if (!multi && otherOpen[q.header]) {
+                              setOtherOpen((prev) => ({ ...prev, [q.header]: false }));
+                              setFreeformTexts((prev) => ({ ...prev, [q.header]: "" }));
+                            }
+                          }}
                           disabled={locked}
                           data-elicitation-option=""
-                          className="-mx-1.5 gap-2 px-1.5 py-1 text-left text-xs"
+                          className={OPTION_ROW}
                         >
                           <Icon name={mark} size={14} className="mt-px shrink-0" />
                           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -339,7 +409,44 @@ export default function ElicitationCard({
                   </div>
                 )}
 
-                {q.allowFreeformInput !== false && !closed && (
+                {hasOptions && q.allowFreeformInput !== false && !closed && (
+                  <div className="flex flex-col gap-1">
+                    <Button
+                      variant="ghost"
+                      size="none"
+                      layout="flex items-start justify-start"
+                      selected={!!otherOpen[q.header]}
+                      aria-expanded={!!otherOpen[q.header]}
+                      onClick={() => openOther(q.header, multi)}
+                      disabled={locked}
+                      data-elicitation-other=""
+                      className={OPTION_ROW}
+                    >
+                      <Icon name="PencilLine" size={14} className="mt-px shrink-0" />
+                      <span className={`min-w-0 flex-1 ${otherOpen[q.header] ? "" : "text-foreground"}`}>{SOMETHING_ELSE}</span>
+                    </Button>
+                    {otherOpen[q.header] && (
+                      <Input
+                        autoFocus
+                        value={ft}
+                        onChange={(e) => setFreeformTexts((prev) => ({ ...prev, [q.header]: e.target.value }))}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                            e.preventDefault();
+                            enterInLine();
+                          }
+                        }}
+                        disabled={locked}
+                        aria-label="Your own answer"
+                        placeholder="Type your answer"
+                        inputSize="sm"
+                        // A phone: 16 px, or iOS zooms the page on the tap.
+                        className="glass:pointer-coarse:text-[16px]!"
+                      />
+                    )}
+                  </div>
+                )}
+                {!hasOptions && q.allowFreeformInput !== false && !closed && (
                   <Textarea
                     value={ft}
                     onChange={(e) => setFreeformTexts((prev) => ({ ...prev, [q.header]: e.target.value }))}
@@ -357,6 +464,7 @@ export default function ElicitationCard({
 
           {!closed && (
             <div className="flex flex-wrap items-center gap-2">
+              {(!oneTap || otherOpen[questions[0].header]) && (
               <Button
                 size="sm"
                 icon="Send"
@@ -367,6 +475,7 @@ export default function ElicitationCard({
               >
                 Submit
               </Button>
+              )}
               {canDecline && <NotNowButton onClick={handleDecline} disabled={disabled} />}
               {/* Always mounted, so a screen reader hears it change. */}
               <span
@@ -375,9 +484,10 @@ export default function ElicitationCard({
                 data-elicitation-blocked=""
                 className="text-[10px] font-medium text-foreground empty:hidden"
               >
-                {blockedReason ?? ""}
+                {/* ASK-2: a one-tap card has no Submit, so it names no reason. */}
+                {oneTap && !otherOpen[questions[0].header] ? "" : (blockedReason ?? "")}
               </span>
-              <span className="text-[10px] text-muted-foreground">{hint}</span>
+              {hint && <span className="text-[10px] text-muted-foreground">{hint}</span>}
             </div>
           )}
         </RollupBody>

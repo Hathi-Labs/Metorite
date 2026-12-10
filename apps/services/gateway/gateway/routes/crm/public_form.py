@@ -31,6 +31,10 @@ and rolls the transaction back.
   path of ``page_url`` (with its ``utm_*`` keys) and of ``referrer``. With
   ``embed=1``, :func:`resize_target` picks the origin that the page posts its
   height to, as ``pm`` in the value of the script, or None for no message.
+* The install check (UX-5, task 5015): the last act of a live page is
+  ``form_seen.record``. It keeps the website that loaded the form, so the
+  Share tab says "Connected". It never raises, and the page never waits for
+  it. No other state of a form calls it.
 
 **A post** (``POST /f/{token}/submit``), :meth:`FormSurface.submit`, in order:
 
@@ -186,7 +190,8 @@ session of the door, and each call that takes an org gets the door's org.
 **Cookies.** None. The door strips a ``Set-Cookie`` and reads none.
 
 This module and ``routes/crm/forms.py`` are the two that run SQL on
-``crm_forms`` and ``crm_form_submissions``. ``routes/crm/form_test.py`` runs
+``crm_forms`` and ``crm_form_submissions``. ``routes/crm/form_seen.py`` is the
+one writer of ``crm_forms.seen_on``. ``routes/crm/form_test.py`` runs
 them through :func:`lock_form_by_id` and :func:`write_post`. Fences:
 ``tests/unit/test_crm_public_form.py``,
 ``tests/unit/test_crm_public_form_r8.py`` (R8),
@@ -222,6 +227,7 @@ from gateway.routes.crm import (
     form_mail,
     form_page,
     form_routing,
+    form_seen,
 )
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import is_mirror_mode
@@ -660,7 +666,7 @@ _FORM_COLUMNS = (
     "id, name, target, lead_pipeline_id, deal_pipeline_id, deal_stage_id, fields, owner_rule, "
     "rr_cursor, allowed_origins, thank_you, show_marketing_box, source_tags, daily_cap, landing, "
     "privacy_contact, closes_at, status, door_id, created_by, deleted_at, confirmation_mail, "
-    "design, routing"
+    "design, routing, seen_on"
 )
 _FORM_SQL = (
     f"SELECT {_FORM_COLUMNS} FROM crm_forms WHERE id = CAST(:id AS uuid) "
@@ -950,12 +956,15 @@ class FormSurface:
         if design.get("logo"):
             logo = await form_design.read_logo(db, org, await form_consent.org_name(db, org),
                                                design)
-        return _page(form_page.render_form(form.name, fields, nonce, config,
+        page = _page(form_page.render_form(form.name, fields, nonce, config,
                                            notice=wording.notice, box=box, design=design,
                                            embedded=embedded,
                                            landing=await _landing(db, org, form, embedded),
                                            logo=logo),
                      form_page.page_csp(nonce, origins, script=True, image=logo is not None))
+        # UX-5: last, so a sighting holds the form row for the commit only.
+        await form_seen.record(req, form)
+        return page
 
     async def submit(self, req: public_door.DoorRequest) -> Response:
         db, org = req.db, req.door.organization_id

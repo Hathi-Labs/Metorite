@@ -20,7 +20,7 @@ import { Input, Textarea } from "@/components/ui/Input";
 import { SelectButton } from "@/components/ui/SelectButton";
 import type { FormModel } from "../../lib/forms/editorState";
 import { getFormsApi } from "../../lib/forms/formsApi";
-import { FRAME_WIDTHS, frameScale, PREVIEW_DELAY_MS, previewInput, startPreview, type FrameKind } from "../../lib/forms/livePreview";
+import { defaultKind, FRAME_WIDTHS, frameScale, NARROW_PANE, PREVIEW_DELAY_MS, previewInput, startPreview, type FrameKind } from "../../lib/forms/livePreview";
 import { previewModel, type PreviewField } from "../../lib/forms/previewModel";
 import type { ConsentWording, FormIn, FormPreviewIn } from "../../lib/forms/types";
 
@@ -112,7 +112,7 @@ export function LocalFormPreview({ form, wording }: { form: PreviewSource; wordi
  * no form post, no link and an origin of its own. The page also says its own
  * CSP in a tag, because a `srcDoc` frame has no response header.
  */
-export function PageFrame({ html, kind }: { html: string; kind: FrameKind }) {
+export function PageFrame({ html, kind, narrow = false }: { html: string; kind: FrameKind; narrow?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState(0);
   useEffect(() => {
@@ -123,9 +123,9 @@ export function PageFrame({ html, kind }: { html: string; kind: FrameKind }) {
     return () => watch.disconnect();
   }, []);
   const width = FRAME_WIDTHS[kind];
-  const scale = frameScale(room, kind);
+  const scale = frameScale(room, kind, narrow);
   return (
-    <div ref={box} className="overflow-hidden rounded-b-xl bg-secondary/40" style={{ height: FRAME_HEIGHT }} data-forms-page={kind}>
+    <div ref={box} className="w-full min-w-0 overflow-hidden rounded-b-xl bg-secondary/40" style={{ height: FRAME_HEIGHT }} data-forms-page={kind}>
       <iframe
         title="Form preview"
         srcDoc={html}
@@ -159,11 +159,23 @@ function usePreviewPage(input: FormPreviewIn): Page {
 
 export default function FormPreview({ form, wording }: { form: FormModel; wording?: ConsentWording | null }) {
   const [thanks, setThanks] = useState(false);
-  const [kind, setKind] = useState<FrameKind>("desktop");
+  const [picked, setPicked] = useState<FrameKind | null>(null);
+  // The pane decides the first page: a narrow pane shows the Phone page, at true size (no window breakpoint).
+  const section = useRef<HTMLElement>(null);
+  const [pane, setPane] = useState(0);
+  useEffect(() => {
+    const el = section.current?.closest("[data-forms-pane]") ?? section.current?.parentElement;
+    if (!el) return;
+    const watch = new ResizeObserver(([entry]) => setPane(entry.contentRect.width));
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  const narrow = pane > 0 && pane < NARROW_PANE;
+  const kind = picked ?? defaultKind(pane);
   const page = usePreviewPage(previewInput(form));
   const model = previewModel(form, wording);
   return (
-    <section aria-label="Form preview" className="rounded-xl border border-border bg-card" data-forms-preview="">
+    <section ref={section} aria-label="Form preview" className="min-w-0 rounded-xl border border-border bg-card" data-forms-preview="">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
         <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Preview</h3>
         <div className="flex flex-wrap items-center gap-2">
@@ -174,7 +186,7 @@ export default function FormPreview({ form, wording }: { form: FormModel; wordin
                 { id: "phone", label: "Phone" },
               ]}
               activeTab={kind}
-              onTabChange={(id) => setKind(id as FrameKind)}
+              onTabChange={(id) => setPicked(id as FrameKind)}
               variant="segmented"
               chrome="inline"
             />
@@ -203,7 +215,7 @@ export default function FormPreview({ form, wording }: { form: FormModel; wordin
       ) : page.html === null ? (
         <p className="px-4 py-6 text-sm text-muted-foreground" role="status" style={{ height: FRAME_HEIGHT }}>{PREVIEW_LOADING}</p>
       ) : (
-        <PageFrame html={page.html} kind={kind} />
+        <PageFrame html={page.html} kind={kind} narrow={narrow} />
       )}
     </section>
   );

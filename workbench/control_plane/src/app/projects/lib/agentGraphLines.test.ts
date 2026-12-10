@@ -9,7 +9,7 @@
 import { describe, expect, it } from "vitest";
 
 import { flowEdges, hitLines, litForLines } from "../components/AgentGraphLens";
-import { linesAt } from "./agentLines";
+import { CURVE_R, branchFromTrunk, cleanPoints, levelEnds, linesAt, roundedPath } from "./agentLines";
 import { lineLabel } from "./agentTeams";
 import { type Graph, type GraphEdge, type GraphNode, type GraphOptions, layoutGraph } from "./agentGraph";
 import { buildLensModel } from "./agentLenses";
@@ -548,13 +548,20 @@ describe("a tree trunk lights nothing (AMR-26)", () => {
   const fan = graph.edges.filter((e) => e.route?.fan === person.route!.fan);
   const dataOf = (lit: ReadonlySet<string> | null) => new Map(flowEdges(graph, lit).map((d) => [d.id, d.data as unknown as Drawn]));
   const fromCard = (d: Drawn) => d.points[0].x === person.route!.points[0].x;
-  it("draws one dot for each branch, and the trunk with two lines only", () => {
+  // AMR-27: no dot. A branch that is not at the end of the trunk peels off it, one radius before its turn.
+  it("draws no dot, and a branch peels off its trunk; the trunk with two lines only", () => {
     const drawn = fan.map((e) => dataOf(null).get(e.id)!);
     expect(drawn.length).toBe(10);
-    expect(drawn.every((d) => d.dot)).toBe(true);
-    // The highest and the lowest branch draw from the card. The other 8 start at their dot.
+    expect(drawn.every((d) => d.dot === undefined)).toBe(true);
+    // The highest and the lowest branch draw from the card. The other 8 start on the trunk.
     expect(drawn.filter(fromCard).length).toBe(2);
-    for (const d of drawn.filter((x) => !fromCard(x))) expect(d.points[0]).toEqual(d.dot);
+    for (const [i, e] of fan.entries()) {
+      const d = drawn[i];
+      if (fromCard(d)) continue;
+      const dot = e.route!.dot!;
+      expect(d.points[0].x, e.id).toBeCloseTo(dot.x, 5);
+      expect(Math.abs(d.points[0].y - dot.y), e.id).toBeLessThanOrEqual(CURVE_R + 0.01);
+    }
     for (const [i, e] of fan.entries()) expect(drawn[i].points[drawn[i].points.length - 1], e.id).toEqual(e.route!.points[e.route!.points.length - 1]);
   });
   it("draws a lit line whole, from the card to the child", () => {
@@ -585,7 +592,7 @@ function crossings(graph: Graph): number {
 /** The crossings of the parent of AMR-26, in the order: [machine, 1], [none, 1], [machine, 0.92], [none, 0.92]. */
 const CROSSINGS_BEFORE: Array<[string, () => AgentMap, number[]]> = [
   ["fleetOf(24)", () => fleetOf(24), [95, 51, 92, 53]],
-  ["fleetOf(36)", () => fleetOf(36), [190, 92, 184, 92]],
+  ["fleetOf(36)", () => fleetOf(36), [191, 92, 184, 92]],
   ["fleetOf(48)", () => fleetOf(48), [308, 139, 295, 150]],
   ["fleetOf(52)", () => fleetOf(52), [308, 139, 295, 150]],
   ["rigFleet(25)", () => rigFleet(25), [78, 91, 81, 91]],
@@ -622,5 +629,93 @@ describe.each(Object.keys(GOLDEN_CASES))("a small map keeps its geometry: %s", (
     const want = (golden as Record<string, { nodes: unknown[]; edges: unknown[] }>)[`${name} | ${byMachine}`];
     expect(g.nodes.map((n) => [n.id, n.x, n.y])).toEqual(want.nodes);
     expect(g.edges.map((e) => [e.id, e.route ? e.route.points.map((p) => [p.x, p.y]) : null])).toEqual(want.edges);
+  });
+});
+
+/* ── AMR-27: the lines curve like the Timeline ─────────────────────────────── */
+
+/** The points of the path that `roundedPath` draws: each `Q` sampled at 16 steps. */
+function sampleRounded(d: string): Pt[] {
+  const out: Pt[] = [];
+  let at: Pt = { x: 0, y: 0 };
+  for (const part of d.match(/[MLQ][^MLQ]*/g) ?? []) {
+    const n = part.slice(1).trim().split(/[\s,]+/).map(Number);
+    if (part[0] === "Q") {
+      const [cx, cy, ex, ey] = n;
+      for (let i = 1; i <= 16; i++) {
+        const t = i / 16;
+        out.push({ x: (1 - t) ** 2 * at.x + 2 * (1 - t) * t * cx + t * t * ex, y: (1 - t) ** 2 * at.y + 2 * (1 - t) * t * cy + t * t * ey });
+      }
+      at = { x: ex, y: ey };
+    } else {
+      at = { x: n[0], y: n[1] };
+      out.push(at);
+    }
+  }
+  return out;
+}
+
+describe("AMR-27: round turns, no dot, a head only where work moves", () => {
+  const cases = [true, false].flatMap((byMachine) => [24, 36].map((n) => [byMachine, n] as const));
+  it.each(cases)("no curve enters a card it does not join (byMachine %s, %i agents)", (byMachine, n) => {
+    const graph = layoutGraph(buildLensModel(fleetOf(n), new Map(), { email: "ana@x.test" }), options(byMachine));
+    const cards = graph.nodes.filter((c) => c.kind === "session" || c.kind === "orch" || c.kind === "person" || c.kind === "machine");
+    const bad: string[] = [];
+    for (const d of flowEdges(graph, null)) {
+      if (!d.data) continue;
+      const data = d.data as unknown as { points: Pt[]; open?: boolean };
+      for (const p of sampleRounded(roundedPath(data.points, CURVE_R, data.open === true))) {
+        for (const c of cards) {
+          if (c.id === d.source || c.id === d.target) continue;
+          if (p.x > c.x + 0.5 && p.x < c.x + c.w - 0.5 && p.y > c.y + 0.5 && p.y < c.y + c.h - 0.5) bad.push(`${d.id} in ${c.id}`);
+        }
+      }
+    }
+    expect([...new Set(bad)]).toEqual([]);
+  });
+  it("draws every turn of a trunk line with a curve, and no dot", () => {
+    const graph = layoutGraph(buildLensModel(fleetOf(24), new Map(), { email: "ana@x.test" }), options(false));
+    for (const d of flowEdges(graph, null)) {
+      const data = d.data as unknown as { points?: Pt[]; open?: boolean; dot?: unknown } | undefined;
+      if (!data?.points) continue;
+      expect(data.dot, d.id).toBeUndefined();
+      const path = roundedPath(data.points, CURVE_R, data.open === true);
+      const turns = (path.match(/ Q /g) ?? []).length;
+      // A square turn has no `Q`. Every corner of the route is one `Q`.
+      expect(turns, d.id).toBe(cleanPoints(data.points).length - 2);
+      expect(path.includes("NaN"), d.id).toBe(false);
+    }
+  });
+  it("gives a tree line no head, and a dispatch line one", () => {
+    const graph = layoutGraph(buildLensModel(fleetOf(24), new Map(), { email: "ana@x.test" }), options(true));
+    const kind = new Map(graph.edges.map((e) => [e.id, e.kind]));
+    const flow = flowEdges(graph, null);
+    expect(flow.filter((e) => kind.get(e.id) === "tree").every((e) => e.markerEnd === undefined)).toBe(true);
+    expect(flow.filter((e) => kind.get(e.id) === "dispatch").every((e) => e.markerEnd !== undefined)).toBe(true);
+  });
+  it("rounds the turn of a branch on a trunk with the full radius", () => {
+    const route: Pt[] = [
+      { x: 0, y: 100 },
+      { x: 26, y: 100 },
+      { x: 26, y: 0 },
+      { x: 90, y: 0 },
+    ];
+    const peeled = branchFromTrunk(route, { x: 26, y: 0 });
+    expect(peeled.open).toBe(true);
+    expect(peeled.points[0]).toEqual({ x: 26, y: CURVE_R });
+    // The curve starts at the first point, so no stroke doubles the trunk, and it ends at the head run.
+    expect(roundedPath(peeled.points, CURVE_R, true)).toBe(`M 26,24 L 26,24 Q 26,0 50,0 L 90,0`);
+  });
+  it("a small step is one soft S, and under 6 it is straight", () => {
+    const step = (dy: number): Pt[] => [
+      { x: 0, y: 0 },
+      { x: 30, y: 0 },
+      { x: 30, y: dy },
+      { x: 90, y: dy },
+    ];
+    expect(levelEnds(step(4))).toEqual([{ x: 0, y: 0 }, { x: 90, y: 0 }]);
+    expect(levelEnds(step(12))).toEqual(step(12));
+    // 12 apart: two turns of 6 each, so the line is one S and meets in the middle.
+    expect(roundedPath(step(12), CURVE_R)).toBe("M 0,0 L 24,0 Q 30,0 30,6 L 30,6 Q 30,12 36,12 L 90,12");
   });
 });

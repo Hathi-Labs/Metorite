@@ -38,6 +38,8 @@
 
 **SW-18f (task 5946) is built and dark, 2026-12-10, on branch `sw18f`, not merged. It stacks on SW-18e. It adds no migration. An Undo of an archive sends the review bell again.**
 
+**SW-18h (task 6006) is built and dark, 2026-12-10. It adds no migration. The archive of an area and a merge close the review bell of the tasks that no longer ask.**
+
 **SW-7b (a display label for each session) is built, 2026-11-11 (task 2858). migration 418.**
 
 **AMR-1 to AMR-3 (the lenses and the phone view of the Agents view, §3.12.8) are built and dark, 2026-11-26, behind `AGENT_LENSES_ORGS`.** **AMR-4 (the Agents view at scale, §3.12.9) is built and dark behind the same flag, 2026-11-26.** **AMR-5a (task 4098, only the cards that draw count toward the overview) is built, 2026-11-27, and AMR-5 replaces it.** **AMR-5 (one Agents map, owner 2026-11-27) replaces the three lenses and the overview.** **AMR-5b (task 4111, §3.12.8) is merged, 2026-11-28 (PR 2971), with its owner preview open, and SW-107c P8 amends it.**
@@ -1402,6 +1404,16 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
     - **The draw.** The tree colour is partly transparent. So only the highest branch and the lowest branch draw the stub and the trunk. A lit line draws its whole route.
     - **Light.** A tree trunk lights nothing under the pointer, and a pick on it dims nothing.
     - **The SW-106 map.** No change. Its tree lines are curves of React Flow from one handle at the middle of the card.
+
+11. **The lines curve like the Timeline (AMR-27, task 6021, owner, 2026-12-10).** This rule amends rules 1, 3, 8, 9 and 10. The routes do not change. The drawing and the gaps do.
+   - **Round turns.** Each turn of each line has a radius of up to 24 (`CURVE_R` in `lib/agentLines.ts`), and never more than half of the shorter run beside it. A trunk line turns round too. The router keeps `ROUTE.radius` (8), so no route moves.
+   - **A branch peels off.** It starts on its trunk one radius before its turn (`branchFromTrunk`), with the same curve. No dot marks it. Only the highest and the lowest branch of a tree trunk draw the stem and the trunk, as in rule 10.
+   - **A small step.** Two ends less than two radii apart in height draw as one soft S. Two ends less than 6 apart draw as one straight line (`levelEnds`, tree lines).
+   - **Room to curve.** The gap right of a person, a machine and an agent is at least 64 (`CURVE_GAP`, `TREE_X_BY_MACHINE`, `TREE_X`). The trunk stands 26 right of its card (`TRUNK_OFF`). The rail moves right by the same amount. The gap after the root card (142 wide) is 64 too: the person column and every column right of it, the rail too, stand 40 right of their first place, so the root trunk stands 26 right of its card as the other trunks do. `GRAPH_X`, the map of one person, keeps its own gaps. The rows and rings of a team keep `COLUMN_GAP` (32).
+   - **A head means movement.** A tree line (person, machine, agent, sub-agent) has no head and a quiet colour. A dispatch line, a baton and a line that waits on a person keep the one head. The dispatch line is brighter than the tree line.
+   - **The Legend** shows "Belongs to" (no head) and "Dispatched" (a head). The SW-106 map draws the same round turns and no dot.
+   - **What each rule loses.** Rule 1 loses the head on a tree line. Rule 3 loses the 8-radius turn. Rule 8 loses "a tree line too" in "one head on every line". Rule 9 loses the dot where a branch leaves the trunk, and the square corners of a trunk line. Rule 10 loses its dot and its square trunk. It keeps the one origin and the two carriers.
+   - **Fence.** `lib/agentGraphLines.test.ts` (no square turn, no dot, no head on a tree line, no curve that enters a card it does not join) and `lib/agentActiveMap.test.ts`.
 
 **Not in this slice.** The old map of SW-106 keeps its lines.
 
@@ -2954,6 +2966,19 @@ The note stays until the session that holds the task reads it with `get_task_con
 - **Verify.** `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_subtasks_s5.py`, with a database.
 - **Risk.** HIGH (a write on the bell of other members, and R8 on the wait). **Gate.** AGENT-SAFE dark. **Depends on.** SW-18e.
 
+#### SW-18h · The area archive and a merge keep the review bell true
+
+- **Status.** Built and dark, 2026-12-10, task 6006. No migration. The flag `AGENT_REVIEW_ENABLED` is unchanged and keeps it dark.
+- **Why (D265).** A bell that says "needs you" must be true, or a person learns to ignore the bell.
+- **Fix 1, the area archive.** `personal.remove_my_area` archives an area that holds tasks. It stamps ONLY the area row, as `tree.archive_node` does for a node. Both decisions refuse a task in an archived project, so the area now closes the bells of the waiting tasks that sit directly in it. It runs `close_review_bells_many` in the same transaction, and only when the UPDATE stamped the area. The My Day of each recipient moves after the commit. The wait stays.
+- **The restore.** An area is a `pm_projects` row with `archived_root_id` equal to its id. So the generic `tree.unarchive_node` restores it, and it already sends one new bell for each waiting task. No change was needed there. The R8 case proves the round trip.
+- **Fix 2, the merge.** `_MOVE` in `merge.py` moves the `pm_notifications` rows of a merged source to the survivor. A source that waits kept an unread bell, and it moved to a survivor that may not wait. That is a false card, and its approve is refused.
+- **Decided (lead).** The merged source is archived, so it asks no more. `merge_tasks` closes the bells of ALL sources with ONE call of `close_review_bells_many`, before the first move. The survivor keeps its own bell if it waits. A merge has no undo, so nothing sends the bell again. The close sits in the transaction of the merge, and the bump runs after the commit. The read rows still move to the survivor with the rest of the history.
+- **Flag.** `close_review_bells_many` has no flag gate, as in SW-18f. It closes nothing when no bell is unread, so it does nothing with the flag off.
+- **Fence (R7).** `tests/unit/test_pm_agent_review_r8.py`: `TestAnAreaArchiveAndAMergeKeepTheBellTrue` (mutations A1, M1, F1). The hermetic area tests in `tests/unit/test_projects_areas.py` stay green.
+- **Verify.** `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_projects_areas.py tests/unit/test_projects_merge.py`, with a database.
+- **Risk.** HIGH (a write on the bell of other members). **Gate.** AGENT-SAFE dark. **Depends on.** SW-18f.
+
 #### SW-18g · The approve and request-changes cards claim no run effect that can be false
 
 - **Status.** Built and dark, 2026-12-10, on branch `sw18g`, not merged. No migration and no flag. `AGENT_REVIEW_ENABLED` keeps it dark.
@@ -4105,6 +4130,15 @@ They keep their own gates.
 - **Fence.** `lib/agentGraphLines.test.ts`.
 - **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE. D200 captures on the task. **Depends on.** AMR-23, AMR-25.
 - **Built, 2026-12-08.** Built, client only. On the fixtures of 25 to 52 agents, no cell of the line crossings is above the old code. One cell outside that range is above it. It is rigFleet 24 with the grouping off, which goes from 78 to 80 crossings. The golden geometry of `lib/agentGraphGolden.json` has new points for the tree lines only.
+
+#### AMR-27 · The lines curve like the Timeline
+
+- **Metorite task.** 6021. Decision: the owner, 2026-12-10, delegated the look. metorite-78 kept the one trunk and drew it with curves.
+- **Scope.** §3.12.17 rule 11. Client only (`lib/agentLines.ts`, `lib/agentGraph.ts`, `components/AgentGraphLens.tsx`, `components/AgentMapView.tsx`).
+- **Non-goals.** No route change, no read change, no flag, no migration.
+- **Done when.** Each turn is round, no line has a dot, a tree line has no head, and no curve enters a card it does not join.
+- **Fence.** `lib/agentGraphLines.test.ts` and `lib/agentActiveMap.test.ts`.
+- **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE. D200 captures on the task. **Depends on.** AMR-26.
 
 #### SW-39 · Child runs
 
