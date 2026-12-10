@@ -8287,6 +8287,12 @@ the metered door. A Sonnet builder, because Opus was rate-limited until 2026-11-
 migration, no flag and no new route. BUILT 2026-11-09 on branch
 `mt-ae7b5305-wave`, and it waits for the pull request.
 
+> **REPLACED IN PART by VOX-9 (task 5641, owner 2026-12-08).** The control
+> model of VOX-7 is gone. That is the Stop button, the "Tap ■ to finish" hint
+> and the hold to talk of 2026-11-21. VOX-9 below is the control model now.
+> The wave, the timer, the reduced-motion meter, the box kept mounted and the
+> words at the caret stay as VOX-7 says.
+
 - **Why:** the owner asked for a better recording state than a bar, on
   2026-11-09: "can you think of a better animation for the voice input mode
   instead of just a bar? Maybe like a sound wave … do something a little bit
@@ -8404,6 +8410,46 @@ stays deferred. VLANG adds its own member preference.
   `tests/unit/test_chat_transcribe.py` (the VLANG cases),
   `tests/unit/test_profile_write_tools.py` (`TestVoiceLanguage`) and
   `tests/unit/test_assistant_profile_r8.py`.
+
+**VOX-9 (task 5641). Tap to talk.** STANDARD. A front-end slice with no
+migration, no flag and no new route. Rung 0: the hold button stuck on.
+
+- **Why:** the owner asked for it in chat on 2026-12-08. Hold to talk did not
+  always work. The browser's mic prompt took the `pointerup` of the press, so
+  the button stayed in the recording state, and no press turned it off. The
+  owner wants to tap, talk and stop talking, as other apps do. The owner also
+  wants to say "send" to send. The owner decided this, so do not reopen hold to
+  talk.
+- **Files:** `lib/tapToTalk.ts` (it was `lib/holdToTalk.ts`),
+  `components/VoiceInputButton.tsx`, `hooks/useVoiceDictation.ts` and
+  `components/AgentChat.tsx`.
+- **Do:**
+  - A tap starts listening after the browser grants the mic. A second tap stops
+    it and transcribes. Space and Enter click the focused button. One `onClick`
+    handler maps a tap to `tapAction(phase)`. No state waits on a `pointerup`.
+  - A tap while the browser asks for the mic cancels. A refused or closed
+    prompt sets the button to idle and shows the refusal notice. Escape
+    discards.
+  - The meter feeds `listenStep`. A block at or above `SPEECH_LEVEL` (0.08) is
+    loud. After 250 ms of loud blocks, a silence of `SILENCE_MS` (1.5 s) stops
+    the recording, and the text goes in at the caret.
+  - With no speech for `NOTHING_HEARD_MS` (8 s), the recording stops. No clip
+    goes to the transcribe door. The box says "I didn't hear anything. Tap the
+    mic to try again."
+  - `parseSendWord` reads the end of the transcript. When the last words are
+    "send", "send it", "send message", "send now", "bhejo" or "bhej do", with
+    any case and any closing mark, it removes them. The Devanagari forms count
+    too. The composer puts the rest in the box and sends it through its one
+    `handleSubmit`. When no other words are left, nothing is sent.
+  - The labels: idle "Tap to talk", recording "Listening. Tap to stop". The
+    "Hold to talk" popover is gone.
+  - Keep the 120 s cap, the layered wave, the timer, the reduced-motion meter,
+    the box kept mounted and the words at the caret.
+- **Fence (R7):** `src/lib/tapToTalk.test.ts` tests the silence rule, the
+  nothing-heard rule, the tap map and the send-word parser. Its source fence
+  refuses an `onPointerUp` in `VoiceInputButton.tsx`. `voiceWave.test.ts`,
+  `voiceDictation.test.ts`, `audioCapture.test.ts` and `chatAttachments.test.ts`
+  stay green.
 
 ### 31.6 Owner calls
 
