@@ -9173,6 +9173,8 @@ def _form_lines(form: dict[str, Any]) -> list[str]:
     if form.get("deal_pipeline_id"):
         out.append(f"Deal pipeline id: {form.get('deal_pipeline_id')}, "
                    f"stage id: {form.get('deal_stage_id') or 'none'}.")
+    if form.get("routing"):
+        out.append(f"Depends on an answer: {_form_routing_words(form, {})}.")
     out.append(f"New records go to {_owner_words(form.get('owner_rule'))}.")
     out.append(f"After a submit the visitor sees {_thank_words(form.get('thank_you'))}.")
     out.append("Marketing box: " + ("shown" if form.get("show_marketing_box") else "not shown") + ".")
@@ -9401,8 +9403,8 @@ _FORM_CODE_WORDS: dict[str, str] = {
         "Someone else saved this form after the chat read it. Read the form "
         "again, and ask once more."),
     "form_live": (
-        "This form is in use. Close a live form before you delete it. To send "
-        "answers somewhere else, make a new form."),
+        "This form is in use. Close a live form before you delete it. Only a CRM "
+        "admin changes where its answers go."),
     "form_closed": "This form is closed. A closed form cannot open again.",
     "form_not_live": "This form is a draft. Publish it first.",
     "door_missing": "The public link of this form is gone. Make a new form.",
@@ -9424,6 +9426,12 @@ _FORM_CODE_WORDS: dict[str, str] = {
     "pipeline_not_found": "The pipeline of this form is not in the CRM. Pick another pipeline.",
     "stage_not_in_pipeline": "The stage does not belong to the pipeline. Pick the stage again.",
     "stage_closed": "The stage is won or lost. Pick an open stage.",
+    "routing_question": (
+        "The question that picks the pipeline is gone, or it is not a dropdown. "
+        "Pick another question."),
+    "routing_choice": (
+        "A rule names a choice that the question does not offer. Change the rule "
+        "or remove it."),
     "bad_origin": (
         "A website address is not valid. Use an https:// address with no path "
         "and no *."),
@@ -9453,7 +9461,12 @@ _FORM_KEY_WORDS: dict[str, str] = {
     "show_marketing_box": "Marketing box", "source_tags": "Source tags",
     "daily_cap": "Daily cap", "privacy_contact": "Privacy contact",
     "campaign_id": "Campaign", "closes_at": "Closes at", "design": "Look",
+    "routing": "Depends on an answer",
 }
+
+#: The keys that say where the answers of a form go (``forms.TARGET_KEYS``).
+_FORM_PLACE_KEYS: tuple[str, ...] = (
+    "target", "lead_pipeline_id", "deal_pipeline_id", "deal_stage_id", "routing")
 
 #: The keys of ``forms.FormIn`` that the chat never writes (CRM-FORMS S13b, S13
 #: build notes B1 and B2): the text of the thank-you mail is set and approved by
@@ -9574,9 +9587,80 @@ def _form_key_card(key: str, value: Any) -> str:
         return _thank_words(value)
     if key == "design":
         return _look_words(value)
+    if key == "routing":
+        return _form_routing_words({"routing": value}, {})
     if key in ("allowed_origins", "source_tags") and isinstance(value, list):
         return ", ".join(data(v) for v in value) or "none"
     return _form_value(value)
+
+
+async def _form_place_names() -> dict[str, str]:
+    """The name of each pipeline and each stage by id, for a card (WF-2b). An id
+    with no name that the chat can read shows as the id."""
+    names: dict[str, str] = {}
+    for params in (None, {"kind": "lead"}):
+        try:
+            rows = _rows_of(await _get("/crm/pipelines", params))
+        except GatewayRefusal:
+            continue
+        for row in rows:
+            for item in (row, *_rows_of(row.get("stages"))):
+                names[str(item.get("id"))] = str(item.get("name") or "")
+    return names
+
+
+def _form_spot_words(target: Any, pipeline: Any, stage: Any, names: dict[str, str]) -> str:
+    """One place: the pipeline, and the stage of a deal. Each name is fenced."""
+    if not pipeline:
+        return "no pipeline" if target == "deal" else "the leads, with no pipeline"
+    out = data(names.get(str(pipeline)) or pipeline)
+    return f"{out}, at {data(names.get(str(stage)) or stage)}" if stage else out
+
+
+def _form_routing_words(form: dict[str, Any], names: dict[str, str]) -> str:
+    """The rules of a form in words (WF-2b). A value of another shape shows
+    whole, so a card hides nothing. The route refuses such a value."""
+    routing = form.get("routing")
+    if routing is None:
+        return "no, one place"
+    given = routing.get("rules") if isinstance(routing, dict) else None
+    rules = _rows_of(given)
+    known = {"choice", "pipeline_id", "stage_id", "owner_rule"}
+    if (not rules or len(rules) != len(given) or set(routing) - {"field_key", "rules"}
+            or any(set(r) - known for r in rules)):
+        return _form_value(routing)
+    key = routing.get("field_key")
+    label = next((f.get("label") for f in _rows_of(form.get("fields")) if f.get("key") == key),
+                 None)
+    each = []
+    for rule in rules:
+        spot = _form_spot_words(form.get("target") or ("deal" if rule.get("stage_id") else "lead"),
+                                rule.get("pipeline_id"), rule.get("stage_id"), names)
+        owner = rule.get("owner_rule")
+        each.append(f"{data(rule.get('choice'))} goes to {spot}"
+                    + (f", owned by {_owner_words(owner)}" if owner else ""))
+    return (f"the answer to {data(label or key)} picks the place: " + "; ".join(each)
+            + "; anything else goes to the place of the form")
+
+
+def _form_move_words(row: dict[str, Any], after: dict[str, Any], sent: dict[str, Any],
+                     names: dict[str, str]) -> str:
+    """What a change of the place does to a form that is in use (WF-2a), or "".
+    The form editor asks with the same words (``lib/forms/routing.ts``)."""
+    total = int(row.get("submissions_total") or 0)
+    status = row.get("status")
+    if status not in ("live", "paused") and not (status == "draft" and total):
+        return ""
+    deal = after.get("target") == "deal"
+    place = _form_spot_words(after.get("target"),
+                             after.get("deal_pipeline_id" if deal else "lead_pipeline_id"),
+                             after.get("deal_stage_id") if deal else None, names)
+    if after.get("routing"):
+        place = "the places above" if "routing" in sent else f"{place} for anything else"
+    stay = ("This form has no answers yet." if total == 0 else
+            "The 1 answer you have stays where it is." if total == 1 else
+            f"The {total} answers you have stay where they are.")
+    return f" New answers go to {place}. {stay}"
 
 
 def _form_card_key(key: str) -> str:
@@ -9651,6 +9735,7 @@ async def crm_create_form(
     privacy_contact: str = "",
     closes_at: str = "",
     design: dict[str, Any] | None = None,
+    routing: dict[str, Any] | None = None,
 ) -> str:
     """Make a new web form of the CRM, as a draft. A draft takes no answer
     until a CRM admin publishes it (crm_publish_form). The person you act for
@@ -9672,8 +9757,13 @@ async def crm_create_form(
     requests. ``closes_at`` is an ISO time. ``design`` is what visitors see:
     headline (with none, they read ``name``), intro, button, look (clean,
     soft, bold, quiet, night), columns (1, 2), corners (square, soft, round),
-    color (#rrggbb), background (auto, clear) and logo (true). The CRM checks
-    each value and names what it refuses."""
+    color (#rrggbb), background (auto, clear) and logo (true). ``routing``
+    sends answers to more than one pipeline by the answer to one select field:
+    ``{"field_key", "rules": [{"choice", "pipeline_id", "stage_id",
+    "owner_rule"}]}``. A choice is an option of that field. A deal rule needs
+    ``stage_id``. An ``owner_rule`` is one member, or none. Any other answer
+    goes to the pipeline and the owner of the form. The CRM checks each value
+    and names what it refuses."""
     refusal = await _forms_write_gate() or _form_required_refusal(fields)
     if refusal:
         return refusal
@@ -9685,13 +9775,15 @@ async def crm_create_form(
         "deal_stage_id": deal_stage_id, "owner_rule": owner_rule,
         "allowed_origins": allowed_origins, "thank_you": thank_you,
         "source_tags": source_tags, "privacy_contact": privacy_contact,
-        "closes_at": closes_at, "design": design,
+        "closes_at": closes_at, "design": design, "routing": routing,
     }
     body.update({k: v for k, v in optional.items() if v not in (None, "", [], {})})
     card: dict[str, Any] = {"name": data(name)}
     for key in _FORM_KEY_WORDS:
         if key != "name" and key in body:
             card[_form_card_key(key)] = _form_key_card(key, body[key])
+    if "routing" in body:
+        card[_form_card_key("routing")] = _form_routing_words(body, await _form_place_names())
     if "owner_rule" not in body:
         card[_form_card_key("owner_rule")] = "you"
     card["what changes"] = ("The CRM keeps a new draft form. It takes no answer until a "
@@ -9724,9 +9816,11 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     the shape of crm_create_form: name, target, lead_pipeline_id,
     deal_pipeline_id, deal_stage_id, fields, owner_rule, allowed_origins,
     thank_you, show_marketing_box, source_tags, daily_cap, privacy_contact,
-    campaign_id, closes_at or design. ``fields`` is the whole new list of
-    fields. ``design`` holds only the look keys that change, and null clears
-    one. The CRM checks each value and names what it refuses."""
+    campaign_id, closes_at, design or routing. ``fields`` is the whole new list
+    of fields. ``design`` holds only the look keys that change, and null clears
+    one. ``routing`` is the whole new set of rules, and null sends each answer
+    to one place. A live form may change where its answers go: the old ones
+    stay. The CRM checks each value and names what it refuses."""
     row, record, refusal = await _form_for_write(form)
     if row is None:
         return refusal
@@ -9759,6 +9853,12 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
         card[_form_card_key(key)] = (f"{_form_key_card(key, row.get(key))} → "
                                      f"{_form_key_card(key, value)}")
     card["what changes"] = "Only the values above."
+    if any(k in sent for k in _FORM_PLACE_KEYS):
+        after, names = {**row, **sent}, await _form_place_names()
+        if "routing" in sent:
+            card[_form_card_key("routing")] = (f"{_form_routing_words(row, names)} → "
+                                               f"{_form_routing_words(after, names)}")
+        card["what changes"] += _form_move_words(row, after, sent, names)
     changed = ", ".join(_FORM_KEY_WORDS[k].lower() for k in sent)
     from acb_skills.ask_tools import request_confirmation
 
@@ -10028,6 +10128,21 @@ def _form_test_mail(got: dict[str, Any], outcome: str) -> str:
     return "Thank-you mail: the CRM could not queue it in this test, so no mail would go."
 
 
+def _form_test_place(place: dict[str, Any], kind: str) -> str:
+    """Where the new record of a test would land, and which rule picked it."""
+    pipeline, stage = place.get("pipeline"), place.get("stage")
+    out = (f"The {kind} would land in the pipeline {data(pipeline)}" if pipeline
+           else f"The {kind} would land in no pipeline")
+    out += f", at {data(stage)}." if stage else "."
+    if place.get("choice"):
+        out += f" The answer {data(place.get('choice'))} picks this place."
+    elif place.get("gone"):
+        out += " The place that the form names for this answer is gone. An admin must pick another."
+    elif place.get("other"):
+        out += " No rule of the form fits the answer, so this is the place of anything else."
+    return out
+
+
 def _form_test_lines(got: dict[str, Any], record: str) -> list[str]:
     """The answer of a test as lines. Each value of a record is fenced."""
     outcome = str(got.get("outcome") or "")
@@ -10052,6 +10167,9 @@ def _form_test_lines(got: dict[str, Any], record: str) -> list[str]:
         out += [f"  - {data(k)}: {_form_value(v)}" for k, v in values.items()] or ["  (no value)"]
         owner = rec.get("owner_email")
         out.append(f"Its owner would be {data(owner)}." if owner else "It would have no owner.")
+    place = got.get("place") if isinstance(got.get("place"), dict) else None
+    if place is not None:
+        out.append(_form_test_place(place, kind))
     task_to = got.get("task_to")
     if task_to == "match_owner":
         out.append("A task would go to the owner of that person in the CRM.")

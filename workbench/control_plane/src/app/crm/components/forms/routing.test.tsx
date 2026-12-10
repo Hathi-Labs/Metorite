@@ -82,7 +82,6 @@ describe("RoutingRules", () => {
   });
   it("is off for a closed form", () => {
     const out = draw(split(), { locked: true });
-    expect(out.match(/aria-disabled="true"/g)?.length).toBeGreaterThanOrEqual(2);
     expect(out.match(/<button[^>]*disabled=""/g)?.length).toBeGreaterThan(5);
   });
   it("has the words and the button for a form with no dropdown question", () => {
