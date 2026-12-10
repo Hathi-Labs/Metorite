@@ -75,6 +75,7 @@ import ResultsTab from "./ResultsTab";
 import RoutingRules from "./RoutingRules";
 import FieldRow from "./FieldRow";
 import FormPreview from "./FormPreview";
+import LandingCard from "./LandingCard";
 import LookCard from "./LookCard";
 import { ThankYouMailSection } from "./ThankYouMailCard";
 import NewerVersionNotice from "./NewerVersionNotice";
@@ -101,8 +102,8 @@ function liveAcked(): boolean {
 function IssueLines({ issues }: { issues: Issue[] }) {
   return (
     <>
-      {issues.map((i) => (
-        <p key={i.message} className="text-xs text-destructive" role="alert">
+      {issues.map((i, n) => (
+        <p key={`${n}-${i.message}`} className="text-xs text-destructive" role="alert">
           {i.message}
         </p>
       ))}
@@ -123,6 +124,7 @@ export default function FormEditor({
   onBack,
   onSeen,
   contactRefused = false,
+  landingOn = false,
   startOn = "settings",
 }: {
   /** Null makes a new form. A newer version of the open form follows `lib/forms/followServer.ts`. */
@@ -145,6 +147,8 @@ export default function FormEditor({
   onSeen?: (id: string, seen: NonNullable<Form["seen_on"]>) => void;
   /** A publish from the list got 422 `privacy_contact_required`. Open at the field. */
   contactRefused?: boolean;
+  /** `form_landing` of `GET /crm/mode`: the Page card shows (WF-4). Off: no card. */
+  landingOn?: boolean;
   /** The side of a narrow pane that the editor opens on. It is read once, so it never moves under a member who types. */
   startOn?: "settings" | "preview";
 }) {
@@ -337,6 +341,12 @@ export default function FormEditor({
       >
         <IssueLines issues={bySection("look")} />
       </LookCard>
+
+      {landingOn ? (
+        <LandingCard landing={model.landing ?? null} onChange={(landing) => setModel((m) => patchModel(m, { landing }))}>
+          <IssueLines issues={bySection("landing")} />
+        </LandingCard>
+      ) : null}
 
       <Card title="Name" note={model.design?.headline?.trim() ? NAME_HIDDEN : NAME_SHOWS}>
         <div className="space-y-1 p-4">
@@ -779,7 +789,7 @@ export default function FormEditor({
               <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] items-start gap-6 @4xl:grid-cols-[minmax(22rem,1fr)_minmax(0,28rem)]">
                 <div className={`@container ${mobilePreview ? "hidden @4xl:block" : ""}`}>{settings}</div>
                 <div className={`min-w-0 ${mobilePreview ? "" : "hidden @4xl:block"} @4xl:sticky @4xl:top-0`}>
-                  <FormPreview form={model} wording={previewWording} />
+                  <FormPreview form={model} wording={previewWording} landing={landingOn} />
                 </div>
               </div>
             </div>
@@ -824,7 +834,7 @@ export default function FormEditor({
       <ConfirmDialog
         open={asked !== null}
         title="Go live?"
-        body={asked ? publishWords(asked) : ""}
+        body={asked ? publishWords(asked, landingOn) : ""}
         confirmLabel="Go live"
         confirmVariant="primary"
         icon="Radio"
