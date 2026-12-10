@@ -845,3 +845,6 @@ UPDATE studio_draft_revisions SET organization_id = (SELECT id FROM organization
 
 UPDATE studio_org_account_approvals SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
+
+UPDATE studio_package_logos SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;

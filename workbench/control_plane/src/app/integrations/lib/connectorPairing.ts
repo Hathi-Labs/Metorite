@@ -376,6 +376,29 @@ export interface ApproveForm {
   confirmReplace: boolean;
 }
 
+/**
+ * LCJ-5: "Connect again" pairs a link row again. The form starts on that row's name and label, so
+ * the approval replaces the row (behind the replace confirmation) and never adds a second one.
+ * A name that no row holds, or a code of the other product (Tally against BC), keeps the
+ * suggested form.
+ */
+export function reconnectForm(
+  base: ApproveForm,
+  rows: readonly Connection[] | null | undefined,
+  name: string | null | undefined,
+  kind: string | null | undefined,
+): ApproveForm {
+  if (!name) return base;
+  const row = (rows ?? []).find(
+    (r) =>
+      r.kind === "mcp" &&
+      r.detail?.transport === "link" &&
+      r.detail?.name === name &&
+      isBcKind(r.detail?.connector_kind) === isBcKind(kind),
+  );
+  return row ? { ...base, name, label: row.label ?? "" } : base;
+}
+
 /** The first state of the approval: Only these people, with the admin chosen. */
 export function defaultForm(
   adminEmail: string,
@@ -410,12 +433,39 @@ export function nameClash(name: string, rows: readonly Connection[]): NameClash 
   return { kind: "url" };
 }
 
-export function replaceWarning(clash: { kind: "link"; machine: string }, name: string): string {
+/**
+ * LCJ-6: the question and the cost of a move to a new computer. `clash.machine`
+ * is the computer of the old row, and `newMachine` is the computer of the code.
+ */
+export function replaceWarning(
+  clash: { kind: "link"; machine: string },
+  name: string,
+  newMachine: string,
+): string {
+  const old = clash.machine || name;
   return (
-    `This replaces the connector on ${clash.machine || name}. The program there stops until you connect it again. ` +
+    `Replace ${old} with ${newMachine || "the new computer"}? ` +
+    `The program on ${old} stops until you connect it again. ` +
     "This form sets who may use it again."
   );
 }
+
+/** LCJ-6: a name that no row holds. `tally-office` then reads `tally-office-2`. */
+export function freeName(name: string, rows: readonly Connection[] | null): string {
+  if (nameClash(name, rows ?? []).kind === "none") return name;
+  for (let n = 2; n < 100; n += 1) {
+    const tail = `-${n}`;
+    const next = `${name.slice(0, 50 - tail.length).replace(/-+$/g, "")}${tail}`;
+    if (NAME_RE.test(next) && nameClash(next, rows ?? []).kind === "none") return next;
+  }
+  return name;
+}
+
+/** LCJ-6: the words of the "Change the companies" note on a connector row. */
+export const COMPANIES_NOTE =
+  "The program on that computer keeps the list of companies. " +
+  "Open its setup page on that computer, at http://127.0.0.1:8765/setup. " +
+  "Choose the companies there. This page needs no change.";
 
 /** A change of the form. A new name clears the replace tick, so it never carries over. */
 export function editForm(form: ApproveForm, patch: Partial<ApproveForm>): ApproveForm {
