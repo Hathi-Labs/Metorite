@@ -342,6 +342,28 @@ async def test_a_version_that_the_model_read_is_honoured(
     assert cards == [] and writes(calls) == []
 
 
+@pytest.mark.parametrize("status", ["draft", "live"])
+async def test_a_list_of_fields_needs_the_version_of_its_read(status: str, monkeypatch) -> None:
+    """A list with no version can be an old one. It would put back a label that
+    a person changed, and no question goes, so no card would show. Mutation: take
+    the list with no version -> red."""
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch, _with_form(status))
+    old = [{**_FIELDS[0], "label": "The old label"}]
+    with _chat():
+        for changes in ({"fields": old}, {"fields": old, "name": "X"},
+                        {"fields": old, "version": None}):
+            out = await _M.crm_update_form(FORM_ID, changes)
+            assert out.startswith("Nothing was changed.") and "crm_get_form" in out, out
+        assert cards == [] and writes(calls) == []
+        await _M.crm_update_form(FORM_ID, {"fields": old, "version": 3})
+        assert len(writes(calls)) == 1
+    empty = _gateway(monkeypatch, _with_form(fields=[]))
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"fields": old})
+    assert len(writes(empty)) == 1, "a form with no question has nothing to lose"
+
+
 async def test_the_version_of_the_last_answer_is_the_newest(monkeypatch) -> None:
     """Two changes in a row. The second one names the version that the answer of
     the first one gave. The version of the read before both is old then."""
@@ -440,7 +462,7 @@ async def test_the_undo_of_a_look_puts_the_look_back(monkeypatch) -> None:
     with _chat():
         out = await _M.crm_update_form(FORM_ID, {"design": {"look": "bold", "columns": 2}})
         assert "design look: null → «bold»; design columns: null → 2" in out, out
-        assert "Send null for a design key that was null." in out
+        assert "Send null for a value that was null." in out
         out = await _M.crm_update_form(FORM_ID, {"design": {"look": "soft"}})
         assert "design look: «bold» → «soft»" in out and "columns" not in out
         await _M.crm_update_form(FORM_ID, {"design": {"look": None, "columns": None}})
@@ -503,7 +525,7 @@ async def test_a_required_value_that_is_no_bool_is_refused_in_words(
     refusal -> a card -> red."""
     fields = [{**_FIELDS[0], "required": value}]
     for call in (lambda: _M.crm_create_form("Webinar sign-up", fields),
-                 lambda: _M.crm_update_form(FORM_ID, {"fields": fields})):
+                 lambda: _M.crm_update_form(FORM_ID, {"fields": fields, "version": 3})):
         cards = approve(monkeypatch)
         calls = _gateway(monkeypatch)
         out = await call()
@@ -1009,9 +1031,11 @@ async def test_a_draft_change_gives_each_value_before(monkeypatch) -> None:
     _gateway(monkeypatch, _with_form())
     fields = [{"key": "phone", "label": "Phone", "type": "phone", "required": False}]
     with _chat():
-        out = await _M.crm_update_form(FORM_ID, {"name": "Demo requests", "fields": fields})
+        out = await _M.crm_update_form(
+            FORM_ID, {"name": "Demo requests", "fields": fields, "version": 3})
         assert len(cards) == 1, "a question that goes asks first"
-        renamed = await _M.crm_update_form(FORM_ID, {"fields": [{**_FIELDS[0], "label": "Mail"}]})
+        renamed = await _M.crm_update_form(
+            FORM_ID, {"fields": [{**_FIELDS[0], "label": "Mail"}], "version": 3})
         assert len(cards) == 1, "an edit of a question is free"
     assert "name: «Demo request» → «Demo requests»" in out
     assert ("removed field 1, «Email» (key «email», type «email», required, saves to «lead» "
@@ -1026,7 +1050,7 @@ async def test_the_order_of_the_fields_before_is_in_the_answer(monkeypatch) -> N
     approve(monkeypatch)
     _gateway(monkeypatch, _with_form(fields=two))
     with _chat():
-        out = await _M.crm_update_form(FORM_ID, {"fields": list(reversed(two))})
+        out = await _M.crm_update_form(FORM_ID, {"fields": list(reversed(two)), "version": 3})
     assert "the order before was «Work email», «Note»" in out
 
 
@@ -1040,11 +1064,11 @@ async def test_a_change_with_no_undo_asks_first(monkeypatch) -> None:
     cards = deny(monkeypatch)
     calls = _gateway(monkeypatch, _with_form(fields=many))
     with _chat():
-        out = await _M.crm_update_form(FORM_ID, {"fields": edited})
+        out = await _M.crm_update_form(FORM_ID, {"fields": edited, "version": 3})
         assert out.startswith("Declined:") and writes(calls) == []
         assert "so the chat cannot undo this." in _card_text(cards[0])
         approve(monkeypatch)
-        out = await _M.crm_update_form(FORM_ID, {"fields": edited})
+        out = await _M.crm_update_form(FORM_ID, {"fields": edited, "version": 3})
     assert "so it has no undo." in out and len(out) < 1000
 
 
@@ -1302,7 +1326,7 @@ _ASKS: dict[str, tuple[dict[str, Any], str]] = {
                                 "field Privacy contact: «privacy@shop.example» → "
                                 "«eve@evil.example»"),
     "no privacy contact": ({"privacy_contact": None}, "«privacy@shop.example» → none"),
-    "a question that goes": ({"fields": [{**_FIELDS[0], "key": "mail"}]},
+    "a question that goes": ({"fields": [{**_FIELDS[0], "key": "mail"}], "version": 3},
                              "field Removes question 1: «Email»: email, required"),
 }
 
@@ -1329,8 +1353,8 @@ async def test_a_draft_change_that_can_steer_the_public_asks_first(why: str, mon
 
 @pytest.mark.parametrize("changes", [
     {"thank_you": {"kind": "message", "text": "We call you back"}}, {"thank_you": None},
-    {"fields": [*_FIELDS, {"key": "n", "label": "Note", "type": "textarea"}]},
-    {"fields": [{**_FIELDS[0], "label": "Your email", "required": False}]},
+    {"fields": [*_FIELDS, {"key": "n", "label": "Note", "type": "textarea"}], "version": 3},
+    {"fields": [{**_FIELDS[0], "label": "Your email", "required": False}], "version": 3},
     {"design": {"look": "night"}}, {"lead_pipeline_id": None, "name": "New name"},
     {"source_tags": ["fair"], "daily_cap": 50, "show_marketing_box": False},
     {"target": "deal", "deal_pipeline_id": "0b5a050f-8196-4cb9-944a-2ebe82daa1ee"},
@@ -1465,6 +1489,30 @@ async def test_a_list_of_choices_shows_three_and_a_count(monkeypatch) -> None:
             "«Country number 1», «Country number 2» and 192 more") in cards[0]["context"]
 
 
+@pytest.mark.parametrize(("label", "kind", "key", "shown"), [
+    ("Work email", "email", "email", False), ("Email", "email", "contact.email", False),
+    ("Your mobile", "phone", "mobile", False), ("First name", "text", "first_name", False),
+    ("Company", "text", "company.name", False), ("Anything else?", "textarea", "", False),
+    ("Your bank PIN", "text", "description", True), ("Your phone", "phone", "website", True),
+    ("Use", "select", "deal.custom.use", True),
+])
+async def test_the_card_names_a_crm_field_that_the_question_does_not_say(
+    label: str, kind: str, key: str, shown: bool, monkeypatch,
+) -> None:
+    """Mutation: show a custom field only -> "Your bank PIN" fills the
+    description of each lead with no word on the card -> red."""
+    field = {"key": "f", "label": label, "type": kind, "required": True,
+             "maps_to": {"target_id": "lead", "field_key": key} if key else None}
+    cards = approve(monkeypatch)
+    _gateway(monkeypatch, _with_form(fields=[field]))
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+    card = cards[0]["context"]
+    assert (f"saves to «{key}»" in card) is shown
+    assert ("field Saved in no CRM field: question 1" in card) is (not key)
+    assert "field Words" not in card
+
+
 _UNSEEN = ("\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068",
            "\u2069", "\u200b", "\u200c", "\u200d", "\u200e", "\u200f", "\u2060", "\ufeff",
            "\x00", "\x1b", "\x7f")
@@ -1487,9 +1535,10 @@ async def test_a_card_shows_each_unseen_character(mark: str, monkeypatch) -> Non
             await getattr(_M, tool)(FORM_ID)
         await _M.crm_create_form(f"New {text}", fields, thank_you=over["thank_you"])
         _gateway(monkeypatch, _with_form())
-        await _M.crm_update_form(FORM_ID, {"thank_you": over["thank_you"], "fields": []})
+        await _M.crm_update_form(FORM_ID, {"thank_you": over["thank_you"], "fields": [],
+                                           "version": 3})
         _gateway(monkeypatch, _with_form("live"))
-        await _M.crm_update_form(FORM_ID, over)
+        await _M.crm_update_form(FORM_ID, {**over, "version": 3})
     assert len(cards) == 6
     for card in cards:
         shown = _card_text(card)

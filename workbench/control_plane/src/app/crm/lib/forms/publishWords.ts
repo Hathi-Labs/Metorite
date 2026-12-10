@@ -32,6 +32,10 @@ export function publishWords(form: Form): string {
   }
   const rule = form.owner_rule;
   out.push("", `New records go to ${(rule.kind === "member" ? [rule.email] : rule.emails).map(plain).join(", ")}.`);
+  // "Depends on an answer" can give the answers of one choice to another owner (WF-2b).
+  for (const each of form.routing?.rules ?? []) {
+    if (each.owner_rule) out.push(`The answer “${plain(each.choice)}” goes to ${plain(each.owner_rule.email)}.`);
+  }
   const contact = plain(form.privacy_contact ?? "");
   if (contact) out.push(`Privacy requests go to ${contact}.`);
   return out.join("\n");

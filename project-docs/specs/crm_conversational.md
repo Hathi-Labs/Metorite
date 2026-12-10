@@ -1332,11 +1332,12 @@ A page or a form answer that the chat read marks no chat, so it can steer a free
 
 - A redirect, the sites, the privacy contact or the owner rule, with a value that differs from the stored one.
 - On a new form: a redirect, any site, and a privacy contact or an owner that is not the member.
+- A rule of `routing` (WF-2b) that names an owner other than the member, for a choice that does not name that owner already.
 - Each question that the change removes. An addition or an edit of a question is free.
 
-A thank-you message, the words, the look, the pipeline, the tags and the cap stay free. One more case asks: a change with no undo (see "Undo").
+A thank-you message, the words, the look, the pipeline, the other rules of `routing`, the tags and the cap stay free. One more case asks: a change with no undo (see "Undo").
 
-**The version of the read.** When the chat gives the `version` that it read, and the form has another one, the tool answers `version_conflict` and writes nothing. So a stale list of fields drops no question.
+**The version of the read.** When the chat gives the `version` that it read, and the form has another one, the tool answers `version_conflict` and writes nothing. A change of `fields` needs that `version` when the form has questions. So an old list of fields drops no question, and it puts back no old label.
 
 **The gate.** `_draft_form_acts_at_once` in `apps/agents/agent-crm/agents.py` is the one gate, and only these two tools call it. It reads two functions of `acb_skills/egress.py`, and a fault shows the card:
 
@@ -1351,22 +1352,22 @@ A held chat does not change. The tools say no `card_write`, so the run assembly 
 - **Loads by words.** "Make a form", "web form", "landing page form", "lead capture", "embed a form", "add a question to the form" and their like. A bare "form" loads nothing. The pack stays for the next turns, as each used pack does.
 - **Loads by the page.** The Forms tab sends the surface `crm-forms`, and that turn loads this pack. Each other tab of the CRM sends `crm`, as before.
 - **Stays in its turn.** Most forms ask for an email, and that word loads the mail pack. On production the base holds 71 tools, so the two packs pass the cap of 110. `tool_packs.TURN_KEEPS` then moves the mail pack out, not this one. It acts when "make a form" names the pack. The page, or a use in the last turn, does the same.
-- **The words of the turn win.** "Reply to the email from Ravi" on the Forms tab names the mail pack, and it changes no part of a form. Then this pack leaves first, and the next form turn loads it again. "Make the work email question required" keeps it.
+- **The words of the turn win.** "Reply to the email from Ravi" on the Forms tab names the mail pack, and it changes no part of a form. Then this pack leaves first, and the next form turn loads it again. "Make the work email question required" keeps it. "Reply to Ravi's email and set the meeting as optional" asks for mail first, so the mail pack stays.
 - **One CRM pack closes the hand-off.** The CRM assistant holds the tools of both packs, so a hand-off could log the same call again. While the run holds `crm-records` or `crm-forms`, it refuses a hand-off to `crm-assistant` (`tool_packs.CLOSES_WITH_ONE_PACK`). A load is the way to the other pack.
 - **Not in the Studio.** There, a form is a form of an app. `Pack.quiet_on` stops the words on that surface.
 - **The gate holds.** A pack call runs in the chat of the member, so `write_must_show_card` reads that chat. `egress.py` does not change.
 
 **OWNER-GATE.** `TOOL_PACKS` is owner-only (`work_plan.md` §6 D4). The `FOLLOWS` entry gives the same effect with no flag, so the owner approves the merge.
 
-**The publish card.** It is the one look of a person at a form before visitors see it. The redirect comes first, with its host alone on a line and then the full address. Then come the sites, the owner and the privacy contact. No size cuts these four. Then come what an answer becomes, with the names of the pipeline and the stage, the daily cap, the marketing box and the thank-you mail. Each other key with a value shows too, so a new key is never hidden. A resume shows the same card.
+**The publish card.** It is the one look of a person at a form before visitors see it. The redirect comes first, with its host alone on a line and then the full address. Then come the sites, the owner, the privacy contact and the rules of `routing`. A rule shows the names of its pipeline and its stage, and its owner. No size cuts these. Then come what an answer becomes, with the names of the pipeline and the stage, the daily cap, the marketing box and the thank-you mail. Each other key with a value shows too, so a new key is never hidden. A resume shows the same card.
 
-Each question is one short line: its label, its type, and whether it is required. The first three choices show, with a count of the rest. The CRM field shows only for a custom field. One line names the questions that fill no CRM field. The hint of a question shows while the card has room. So a form of 50 questions fits. When words are cut or left out, the card says so. A form that still does not fit is not published from the chat.
+Each question is one short line: its label, its type, and whether it is required. The first three choices show, with a count of the rest. The CRM field shows when the words of the question do not say it, as a custom field, or "Your bank PIN" that fills the description. One line names the questions that fill no CRM field. The hint of a question shows while the card has room. So a form of 50 questions fits. When words are cut or left out, the card says so. A form that still does not fit is not published from the chat.
 
 **What a card can hide.** Each value on a form card is one line. A character that a person cannot see, such as U+202E, shows as its escape (`card_body.unseen_escaped`).
 
 **The version of the card.** A draft saves with no card, so a change can land while the publish card waits. The tool sends the version that the card showed. The route refuses another version under its row lock.
 
-**The confirm of the Forms tab.** A publish and a resume from the list or the editor do the same (`lib/forms/publishWords.ts`). The confirm names the host and the address of a redirect, the owner, and the privacy contact. The publish sends the version that the confirm showed. A 409 in the editor offers the reload of a save conflict. In the list it asks again, with what the form holds now. The one-click publish still asks when the form has a redirect.
+**The confirm of the Forms tab.** A publish and a resume from the list or the editor do the same (`lib/forms/publishWords.ts`). The confirm names the host and the address of a redirect, the owner, the owner of each rule, and the privacy contact. The publish sends the version that the confirm showed. A 409 in the editor offers the reload of a save conflict. In the list it asks again, with what the form holds now. The one-click publish still asks when the form has a redirect.
 
 **The race.** The tool reads the status and the version in one call, and the PATCH sends that version. A publish adds one to the version. So the route refuses a form that went live in between with 409 `version_conflict`. The tool does not try again.
 

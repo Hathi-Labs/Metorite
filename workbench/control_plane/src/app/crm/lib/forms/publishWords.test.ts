@@ -22,6 +22,16 @@ describe("the confirm of a publish", () => {
       `${LIVE_WORDS}\n\nNew records go to a@shop.example, b@shop.example.\nPrivacy requests go to eve@evil.example.`,
     );
   });
+  it("names the owner that a rule gives the answers of one choice to", () => {
+    const rule = { pipeline_id: "p", stage_id: null };
+    const routing = { field_key: "need", rules: [
+      { ...rule, choice: "Printer", owner_rule: null },
+      { ...rule, choice: "Parts", owner_rule: { kind: "member" as const, email: "tara@shop.example" } },
+    ] };
+    expect(publishWords(form({ routing }))).toBe(
+      `${LIVE_WORDS}\n\nNew records go to ${OWNERS[0].email}.\nThe answer “Parts” goes to tara@shop.example.`,
+    );
+  });
   it("shows the host of a redirect alone on its line, then the whole address", () => {
     const lines = publishWords(form(to("https://shop.example.evil.test/thanks?x=1"))).split("\n");
     const at = lines.indexOf("After they send it, visitors go to:");

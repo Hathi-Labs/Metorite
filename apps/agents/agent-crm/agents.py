@@ -9810,26 +9810,54 @@ def _form_removed(before: Any, after: Any) -> list[tuple[int, dict[str, Any]]]:
             if str(f.get("key")) not in kept]
 
 
+def _form_is_me(email: Any) -> bool:
+    """True when *email* is the address of the member that the run acts for."""
+    me = _current_user_email().strip().casefold()
+    return bool(me) and str(email or "").strip().casefold() == me
+
+
+def _form_owner_is_me(rule: Any) -> bool:
+    """True when an owner rule names the member that the run acts for, alone."""
+    return (isinstance(rule, dict) and rule.get("kind") == "member"
+            and _form_is_me(rule.get("email")))
+
+
+def _form_rule_owners(routing: Any) -> list[tuple[str, Any]]:
+    """The choice and the owner of each rule of *routing* that names an owner
+    (WF-2b). A value of a shape that nobody knows counts as one."""
+    if not routing:
+        return []
+    rules = routing.get("rules") if isinstance(routing, dict) else None
+    if not isinstance(rules, list):
+        return [("", routing)]
+    return [(str(r.get("choice")), r["owner_rule"]) if isinstance(r, dict) else ("", r)
+            for r in rules if not isinstance(r, dict) or r.get("owner_rule")]
+
+
+def _form_rules_ask(before: Any, after: Any) -> bool:
+    """True when a rule of *after* names an owner that is not the member, and
+    the rules of *before* do not name that owner for the same choice."""
+    stored = _form_rule_owners(before)
+    return any(each not in stored and not _form_owner_is_me(each[1])
+               for each in _form_rule_owners(after))
+
+
 def _form_create_asks(body: dict[str, Any]) -> dict[str, Any]:
     """The card lines of a new draft that needs a yes (WF-6a), else {}: where
     visitors are sent, who may show the form, who owns the leads and who
     answers privacy mail. The member's own address needs none. A page that the
     chat read can steer these, and a form that goes live then acts on them."""
-    me = _current_user_email().strip().casefold()
-
-    def mine(email: Any) -> bool:
-        return bool(me) and str(email or "").strip().casefold() == me
-
     card = _form_redirect_card(body.get("thank_you"))
     rule = body.get("owner_rule")
-    if rule and not (isinstance(rule, dict) and rule.get("kind") == "member"
-                     and mine(rule.get("email"))):
+    if rule and not _form_owner_is_me(rule):
         card[_form_card_key("owner_rule")] = _form_key_card("owner_rule", rule)
+    if _form_rules_ask(None, body.get("routing")):
+        card[_form_card_key("routing")] = _form_key_card("routing", body["routing"])
     if body.get("allowed_origins"):
         card[_form_card_key("allowed_origins")] = _form_key_card(
             "allowed_origins", body["allowed_origins"])
     contact = body.get("privacy_contact")
-    if contact and not mine(contact):
+    if contact and not _form_is_me(contact):
         card[_form_card_key("privacy_contact")] = data(contact)
     return card
 
@@ -9845,6 +9873,8 @@ def _form_draft_asks(row: dict[str, Any], sent: dict[str, Any], before: str) -> 
         if key in sent:
             card[_form_card_key(key)] = (f"{_form_key_card(key, row.get(key))} → "
                                          f"{_form_key_card(key, sent[key])}")
+    if "routing" in sent and _form_rules_ask(row.get("routing"), sent["routing"]):
+        card[_form_card_key("routing")] = _form_key_card("routing", sent["routing"])
     if "fields" in sent:
         for n, field in _form_removed(row.get("fields"), sent["fields"]):
             card[f"field Removes question {n}"] = _form_question(field, 60, 20)
@@ -9919,13 +9949,17 @@ def _form_draft_change(row: dict[str, Any], sent: dict[str, Any]) -> str:
             bits += _form_field_changes(row.get("fields"), value)
         elif key == "design" and isinstance(value, dict):
             bits += _form_look_changes(row.get("design"), value)
+        elif key == "routing":
+            bits.append("routing: " + " → ".join(
+                "null" if v is None else _form_value(v) for v in (row.get(key), value)))
         else:
             bits.append(f"{_FORM_KEY_WORDS[key].lower()}: {_form_key_card(key, row.get(key))} "
                         f"→ {_form_key_card(key, value)}")
     line = "; ".join(bits)
     if len(line) > _FORM_BEFORE_MAX:
         return ""
-    null = " Send null for a design key that was null." if "design" in sent else ""
+    null = (" Send null for a value that was null."
+            if "design" in sent or "routing" in sent else "")
     return (f"{line}. To undo it, send the values before the change back with "
             f"crm_update_form.{null}")
 
@@ -9978,22 +10012,38 @@ _FORM_LIVE_KEYS = ("daily_cap", "show_marketing_box")
 #: The keys that the card of a publish shows in words of their own.
 _FORM_LIVE_OWN_WORDS = frozenset({"name", "fields", "target", "lead_pipeline_id",
                                   "deal_pipeline_id", "deal_stage_id", "thank_you",
-                                  *_FORM_LIVE_FIRST})
+                                  "routing", *_FORM_LIVE_FIRST})
 
 #: The sizes that the card of a publish tries, the widest first: the characters
-#: of a label, of a choice, of a longer value and of a hint. A choice of 0 shows
-#: the count, and a hint of 0 shows nothing.
-_FORM_LIVE_ROOMS = ((122, 60, 600, 122), (122, 24, 400, 0), (60, 24, 200, 0), (36, 12, 120, 0),
-                    (24, 0, 80, 0), (14, 0, 60, 0))
+#: of a label, of a choice, of a longer value, of a hint and of a CRM field. A
+#: choice of 0 shows the count, and a hint or a CRM field of 0 shows nothing.
+_FORM_LIVE_ROOMS = ((122, 60, 600, 122, 60), (122, 24, 400, 0, 60), (60, 24, 200, 0, 40),
+                    (36, 12, 120, 0, 24), (24, 0, 80, 0, 0), (14, 0, 60, 0, 0))
 
 #: How many choices of a question the card of a publish shows.
 _FORM_LIVE_CHOICES = 3
 
 
-def _form_question(field: dict[str, Any], label: int, choice: int, hint: int = 0) -> str:
+def _form_saves_plainly(field: dict[str, Any]) -> bool:
+    """True when the CRM field of a question is the one that its own words say,
+    such as "Work email" and ``contact.email``, so a card need not name it."""
+    maps = field.get("maps_to")
+    key = str(maps.get("field_key") or "").lower() if isinstance(maps, dict) else ""
+    if not key or "custom." in key:
+        return not key
+    kind = str(field.get("type") or "")
+    if kind in ("email", "phone"):
+        return key.rsplit(".", 1)[-1] in (kind, "mobile" if kind == "phone" else kind)
+    said = set(re.findall(r"[a-z]+", str(field.get("label") or "").lower()))
+    return bool(said & set(re.findall(r"[a-z]+", key)))
+
+
+def _form_question(field: dict[str, Any], label: int, choice: int, hint: int = 0,
+                   saves: int = 48) -> str:
     """One question on a card, in one short line: the words that a visitor
-    reads, its type, whether it is required and its first choices. Each value is
-    fenced. *label*, *choice* and *hint* are the most characters of each."""
+    reads, its type, whether it is required, its first choices, and the CRM
+    field that its words do not say. Each value is fenced. *label*, *choice*,
+    *hint* and *saves* are the most characters of each."""
     kind = str(field.get("type") or "")
     bits = [kind if kind.isalpha() else f"type {_form_cut(data(kind), 24)}",
             "required" if field.get("required") is True else "optional"]
@@ -10006,10 +10056,8 @@ def _form_question(field: dict[str, Any], label: int, choice: int, hint: int = 0
         shown = ", ".join(_form_cut(data(o), choice) for o in first)
         more = (f" and {rest} more" if first else f"{rest}") if rest else ""
         bits.append(f"choices {shown}{more}" if first else f"{more} choices")
-    maps = field.get("maps_to")
-    key = str(maps.get("field_key") or "") if isinstance(maps, dict) else ""
-    if "custom." in key:
-        bits.append(f"saves to {_form_cut(data(key), 48)}")
+    if saves and not _form_saves_plainly(field):
+        bits.append(f"saves to {_form_cut(data(field['maps_to'].get('field_key')), saves)}")
     return f"{_form_cut(data(field.get('label')), label)}: {', '.join(bits)}"
 
 
@@ -10033,6 +10081,20 @@ async def _form_answer_becomes(row: dict[str, Any]) -> str:
         named = next((s for s in _rows_of(found.get("stages")) if s.get("id") == stage), {})
         out += f", at the stage {data(named.get('name') or stage)}"
     return out
+
+
+async def _form_live_rules(row: dict[str, Any]) -> str:
+    """The rules of a form for the card of a publish (WF-2b), with the name of
+    each pipeline and stage. A place whose name the chat cannot read says so,
+    because an id alone tells a person nothing."""
+    routing = row.get("routing")
+    names = await _form_place_names()
+    for rule in _rows_of(routing.get("rules") if isinstance(routing, dict) else None):
+        for key, word in (("pipeline_id", "pipeline"), ("stage_id", "stage")):
+            place = str(rule.get(key) or "")
+            if place and not names.get(place):
+                names[place] = f"a {word} with no name here, id {place}"
+    return _form_routing_words(row, names)
 
 
 async def _form_live_rest(row: dict[str, Any], title: str) -> dict[str, Any]:
@@ -10060,26 +10122,28 @@ async def _form_live_card(row: dict[str, Any], form: str) -> dict[str, Any]:
 
     A draft saves with no card, so this card is the one look of a person at
     the form before visitors see it. Where visitors are sent, the sites, the
-    owner and the privacy contact come first, and no size cuts them. Then each
-    question is one short line, so a form of 50 questions fits. It raises
-    ``CardWontFit`` for a form that no card can hold."""
+    owner, the privacy contact and the rules of an answer come first, and no
+    size cuts them. Then each question is one short line, so a form of 50
+    questions fits. It raises ``CardWontFit`` for a form that no card can hold."""
     title = str(row.get("name") or form)
     first = _form_redirect_card(row.get("thank_you"))
     first.update({_form_card_key(k): _form_key_card(k, row.get(k)) for k in _FORM_LIVE_FIRST})
+    if row.get("routing"):
+        first[_form_card_key("routing")] = await _form_live_rules(row)
     rest = await _form_live_rest(row, title)
     fields = _rows_of(row.get("fields"))
     loose = [str(n) for n, f in enumerate(fields, start=1) if not isinstance(f.get("maps_to"), dict)]
     if loose:
         rest["field Saved in no CRM field"] = "question " + ", ".join(loose)
 
-    def lines(label: int, choice: int, value: int, hint: int) -> dict[str, Any]:
+    def lines(label: int, choice: int, value: int, hint: int, saves: int) -> dict[str, Any]:
         return {**first, **{k: _form_cut(v, value) for k, v in rest.items()},
-                **{f"field Question {n}": _form_question(f, label, choice, hint)
+                **{f"field Question {n}": _form_question(f, label, choice, hint, saves)
                    for n, f in enumerate(fields, start=1)}}
 
-    def sized(size: tuple[int, int, int, int]) -> dict[str, Any]:
+    def sized(size: tuple[int, int, int, int, int]) -> dict[str, Any]:
         card = lines(*size)
-        if card != lines(CARD_CLIP, CARD_CLIP, CARD_CLIP, CARD_CLIP):
+        if card != lines(*[CARD_CLIP] * 5):
             card["field Words"] = "Some words are cut or left out here. The editor shows them all."
         return card
 
@@ -10208,13 +10272,13 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     the shape of crm_create_form: name, target, lead_pipeline_id,
     deal_pipeline_id, deal_stage_id, fields, owner_rule, allowed_origins,
     thank_you, show_marketing_box, source_tags, daily_cap, privacy_contact,
-    campaign_id, closes_at, design or routing. With ``fields``, which is the
-    whole new list, read crm_get_form first, and add the newest ``version`` that
-    an answer gave. So a change of another person is not lost. ``design`` holds
-    only the look keys that change. Null clears one, and {} clears the whole
-    look. ``routing`` is the whole new set of rules, and null sends each answer
-    to one place. A live form may change where its answers go: the old ones
-    stay. The CRM checks each value and names what it refuses."""
+    campaign_id, closes_at, design or routing. ``fields`` is the whole new list
+    of fields. It needs ``version``, the newest one that a tool gave, so read
+    crm_get_form first. Then a change of another person is not lost.
+    ``design`` holds only the look keys that change. Null clears one, and {}
+    clears the whole look. ``routing`` is the whole new set of rules, and null
+    sends each answer to one place. A live form may change where its answers
+    go: the old ones stay. The CRM checks each value and names what it refuses."""
     row, record, refusal = await _form_for_write(form)
     if row is None:
         return refusal
@@ -10236,6 +10300,10 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     sent = _form_sent(row, given)
     if not sent:
         return f"The form {data(title)} has those values already. Nothing was changed."
+    if read is None and "fields" in sent and _rows_of(row.get("fields")):
+        # An old list of fields would put back a label that a person changed.
+        return (f"Nothing was changed. The form {data(title)} has questions already. Read it "
+                "with crm_get_form, and send fields with the version of that read.")
     refusal = _form_required_refusal(sent.get("fields"))
     if refusal:
         return refusal

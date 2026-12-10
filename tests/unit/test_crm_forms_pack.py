@@ -213,7 +213,10 @@ def test_a_mail_turn_keeps_the_mail_tools(production) -> None:
 #: Requests for mail that a member can type while the Forms tab is open.
 MAIL_ASKS = ("Reply to the email from Ravi", "check my inbox", "any new mail from Acme?",
              "forward the email about the contact form to Priya",
-             "send Ravi an email with the quote")
+             "send Ravi an email with the quote",
+             "Reply to Ravi's email and set the meeting as optional",
+             "Reply to Ravi\u2019s email, then change the options of the meeting",
+             "please forward the mail with the form fields to Priya and mark it required")
 
 
 @pytest.mark.parametrize("seamless", [False, True])
@@ -254,6 +257,7 @@ def test_an_old_pack_leaves_before_the_form_tools_do(production) -> None:
 @pytest.mark.parametrize("words", [
     "make the work email question required", "add an email", "ask for a work email",
     "rename the email field", "remove the question about the project",
+    "add a question: may we send you an email?", "set the email as optional",
 ])
 def test_a_change_of_a_question_on_the_tab_keeps_the_form_tools(words: str, production) -> None:
     """A mail word inside a question is no request for mail. Mutation: let each

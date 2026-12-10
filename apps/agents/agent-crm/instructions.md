@@ -231,7 +231,7 @@ around.
   owner, the privacy contact, and a question that goes.
   "This form" is the form that the member has open. Use the id that the page
   or the task gives. Before you change its questions, read the form with
-  `crm_get_form`. Add to the change the newest `version` that a tool gave.
+  `crm_get_form`. A change of `fields` needs the newest `version` that a tool gave.
   After a change of a draft, say in your answer what each value was before.
   When the member says undo, send those values back with `crm_update_form`.
   Send only the keys that change. `crm_pause_form` pauses a live form.

@@ -437,8 +437,8 @@ No CRM agent exists to hand a task to.
   crm_publish_form makes it live. Publish only when the member asks for it.
 - "This form" is the form that the page shows. Use the form id of the page. For
   a change, read the form with crm_get_form, and send only the keys that
-  change, with the newest version that a tool gave. The key fields is the whole
-  new list.
+  change. The key fields is the whole new list, and it needs the newest version
+  that a tool gave.
 - After a change of a draft, say what each value was before. On "undo", send
   those values back with crm_update_form.
 - A draft asks on a card only for where visitors are sent, the sites, the
@@ -474,9 +474,16 @@ _FORM_LIVE = re.compile(
 )
 _FORM_LINK = re.compile(r"/crm\?(?:[^\s()\[\]]*&)?form=[^\s&()\[\]]+")
 #: A change of a part of a form that names no form ("make the work email question
-#: required", "add an email"). It loads nothing. It tells a turn of the Forms tab
-#: that edits a form from one that asks for other work ("Reply to the email from
-#: Ravi", :data:`TURN_KEEPS`).
+#: required", "add an email"). ``_MAIL_ASK`` is a request for mail at the start of
+#: a clause ("Reply to Ravi's email"). Neither loads a pack. They tell a turn of
+#: the Forms tab that edits a form from one that asks for mail
+#: (:func:`_changes_a_form`).
+_MAIL_ASK = re.compile(
+    r"(?i)(?:^|[.?!,;:\n]\s*|\b(?:and|then|also|please|you|me)\s+)"
+    r"(?:reply|respond|answer|forward|send|check|read|search|find|summari[sz]e|open|show|draft|write)"
+    r"\b[^.?!\n]{0,40}?\b(?:e-?mails?|mails?|inbox|mailbox)\b"
+    r"(?!\s+(?:questions?|fields?|labels?|address|box|column|input|type|hint|required|optional)\b)"
+)
 _FORM_PART = re.compile(
     r"(?i)\b(?:add|put|remove|delete|drop|change|rename|edit|update|move|make|mark|set|turn|"
     r"ask\s+for)\b[^.?!\n]{0,60}?\b(?:questions?|fields?|labels?|choices|options?|checkbox|dropdown|"
@@ -4831,6 +4838,11 @@ def _main_order_victim(
 SURFACE_KEEPS: frozenset[str] = frozenset({"studio-code"})
 
 
+def _changes_a_form(words: str) -> bool:
+    """True when *words* change a part of a form and ask for no mail."""
+    return bool(_FORM_PART.search(words)) and not _MAIL_ASK.search(words)
+
+
 #: CRM-FORMS WF-6a (task 5905): the packs whose work names the things of other
 #: apps. "Make a quote form with a work email" loads the mail pack by a word, and
 #: the two packs do not fit beside the base of production (71 tools). So the cap
@@ -4838,10 +4850,10 @@ SURFACE_KEEPS: frozenset[str] = frozenset({"studio-code"})
 #: a pack. The Forms tab, or a use in the last member turn, does the same, but the
 #: words of the turn win over both. A pack that the words name ("Reply to the email
 #: from Ravi") then stays, and this pack leaves before it, unless the words change
-#: a part of the form (the pattern here, "make the work email question required").
+#: a part of the form (the rule here, "make the work email question required").
 #: A plain word is not enough: "reply to the mail about the contact form" keeps the
 #: mail pack. Fence: ``tests/unit/test_crm_forms_pack.py``.
-TURN_KEEPS: Mapping[str, re.Pattern[str]] = {"crm-forms": _FORM_PART}
+TURN_KEEPS: Mapping[str, Callable[[str], bool]] = {"crm-forms": _changes_a_form}
 
 
 def _turn_kept(turn: PackTurn, order: Sequence[str],
@@ -4857,7 +4869,7 @@ def _turn_kept(turn: PackTurn, order: Sequence[str],
         if layer is not None and matched_layer(slug, turn.words) == "reference":
             keeps.add(slug)
         elif layer == "surface" or (slug in sticky and turn.turn - sticky[slug].used <= 1):
-            mine = not other or TURN_KEEPS[slug].search(str(turn.words or ""))
+            mine = not other or TURN_KEEPS[slug](str(turn.words or ""))
             (keeps if mine else gives).add(slug)
     return frozenset(keeps), frozenset(gives)
 
