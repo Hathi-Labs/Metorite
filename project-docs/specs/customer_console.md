@@ -2144,6 +2144,8 @@ these operator doors call it.
 **The mint CLI.** `python -m customer_console.deployment_keys` mints a key for
 any box (`mint`) and adds capabilities to a live key (`grant`). The runbook
 `deploy/hostinger/CUSTOMER_CONSOLE.md` step 4 uses it.
+Its third command, `register`, writes the row of a box and mints nothing (task
+6003). Each Aroh release runs it, because "New customer" needs the row.
 
 **Gate.** Building and testing all of it is AGENT-SAFE. Applying migration 038,
 minting a real key, growing a real key and turning Aroh on for a real
