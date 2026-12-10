@@ -491,7 +491,9 @@ def _parse(answer: bytes | None, kind: str = "") -> Encoded:
         # A capture has its own sentences for ``size`` and ``too_big``.
         table = {**_REASONS, **_CAPTURE_REASONS} if kind == CAPTURE else _REASONS
         message, status = table.get(value, _REASONS["failed"])
-        raise SignatureImageError(message, status)
+        # The one fault of this server among the answers of the child.
+        fault = value if value == "unavailable" else ""
+        raise SignatureImageError(message, status, code=fault)
     content_type = value.get("content_type")
     if content_type not in _MAGIC or not isinstance(value.get("data"), str):
         raise _bad()

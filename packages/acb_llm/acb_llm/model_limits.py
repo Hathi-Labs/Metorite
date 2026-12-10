@@ -50,8 +50,14 @@ answer for this fleet, so a value we maintain outranks it.
 from __future__ import annotations
 
 import os
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+
+from acb_common import get_logger
+
+_log = get_logger("acb_llm.model_limits")
 
 # Marker written by ``acb_llm.client.ensure_model_registered`` onto the minimal
 # entries it injects into litellm's ``model_cost`` so litellm can ROUTE a model
@@ -71,9 +77,10 @@ DEFAULT_MAX_OUTPUT = 8_192
 # private endpoints, legacy non-gateway aliases).
 #
 # Gateway tier aliases (tier-fast / tier-balanced / tier-powerful) are
-# intentionally ABSENT: they resolve through ``_TIER_MODEL`` at call time so the
-# window tracks whatever the Settings UI currently points the tier at. Pinning
-# them here would go stale the moment a tier is re-assigned.
+# intentionally ABSENT: with routing on, the Router's table answers them
+# (task 5883, below), and else they resolve through ``_TIER_MODEL`` at call
+# time, so the window tracks whatever the Settings UI currently points the
+# tier at. Pinning them here would go stale the moment a tier is re-assigned.
 FALLBACK_CONTEXT_WINDOWS: dict[str, int] = {
     "tier1-local-qwen3": 32_768,   # local Qwen3 via vLLM (not in litellm)
     "tier2-sonnet": 200_000,       # legacy alias for Claude Sonnet tiers
@@ -209,7 +216,7 @@ class ModelLimits:
     """Resolved limits for a model, with provenance.
 
     ``context_source`` / ``max_output_source`` name the winning source
-    ("curated" / "litellm" / "fallback" / "default" / "env"). They exist so a
+    ("router" / "curated" / "litellm" / "fallback" / "default" / "env"). They exist so a
     surprising budget can be traced to whatever claimed it, instead of being
     re-derived by hand across five files.
     """
@@ -268,6 +275,252 @@ def _env_override(model: str, field: str) -> int:
         return 0
 
 
+# -- The Router's tier windows (task 5883) ----------------------------------
+#
+# 🔴 **With routing on, the Router picks the model of a tier, not this box.**
+# Measured on production, 2026-12-10: the Router served `tier-balanced` from
+# a Claude Sonnet 5.5 chain with a 1,000,000-token window, and this module
+# resolved the same alias through the stale `client._TIER_MODEL` to
+# `deepseek/deepseek-chat` at 131,072. So each prompt budget on the chat path
+# was a seventh of the real window.
+#
+# So the Router answers (`acb_llm.routed.router_tier_windows`): the least
+# window over the live chain of each chat tier. A refresh thread reads it,
+# never the event loop and never a call. A failed read keeps the last good
+# table. Before the first good read, the old path answers and
+# `model_limits.router_tiers_cold` logs once.
+
+#: Seconds between two reads of the Router's table.
+ROUTER_REFRESH_SECONDS = 300.0
+#: The timeout of the warm read at process start. Short, so a Console that
+#: does not answer delays the start by no more than this.
+ROUTER_WARM_TIMEOUT_SECONDS = 3.0
+#: The timeout of each read on the refresh thread.
+ROUTER_FETCH_TIMEOUT_SECONDS = 10.0
+#: Seconds between two reads while no good table exists. A release restarts
+#: the gateway and the Console together, so the first read may fail, and five
+#: minutes on the old limits would be a long time.
+ROUTER_COLD_RETRY_SECONDS = 30.0
+
+#: The last good table, by tier slug. ``None`` until the first good read.
+#: Replaced whole on each good read, so a reader never sees half a table.
+_router_tiers: dict[str, ModelLimits] | None = None
+#: True after this process logged ``model_limits.router_tiers_cold``.
+_cold_logged = False
+#: The models that this process logged as ``model_limits.router_tier_partial``.
+_partial_logged: set[str] = set()
+_refresh_lock = threading.Lock()
+_refresh_thread: threading.Thread | None = None
+_refresh_stop = threading.Event()
+
+
+def _default_router_fetch(timeout: float) -> dict[str, dict[str, Any]]:
+    """The Router's table, through the one Console client. Blocking."""
+    from acb_llm.routed import router_tier_windows
+
+    return router_tier_windows(timeout)
+
+
+#: The read of the Router's table. A test replaces it, so no unit test makes
+#: a real HTTP call.
+_router_fetch: Callable[[float], dict[str, dict[str, Any]]] = _default_router_fetch
+
+
+def _unprofiled_window(model: str) -> int:
+    """The window of a chain model that the Console has no profile for.
+
+    litellm's number when it knows *model*, and else the default. The model
+    can serve a call, so leaving it out of the minimum would over-claim.
+    """
+    info = _litellm_info(model) or {}
+    window = int(info.get("max_input_tokens") or info.get("max_tokens") or 0)
+    return window if window > 0 else DEFAULT_CONTEXT_WINDOW
+
+
+def _limits_of_row(tier: str, row: dict[str, Any]) -> ModelLimits | None:
+    """The :class:`ModelLimits` of one Router row, or ``None`` with no window.
+
+    The row's window is the least one over the models that the Console has a
+    profile for. A model with no profile (``unprofiled``) joins the minimum
+    with :func:`_unprofiled_window`, and the process logs it once.
+    """
+    try:
+        window = int(row.get("context_window") or 0)
+        output = int(row.get("max_output") or 0)
+    except (TypeError, ValueError):
+        return None
+    if window <= 0:
+        return None
+    for model in row.get("unprofiled") or []:
+        guess = _unprofiled_window(str(model))
+        window = min(window, guess)
+        if model not in _partial_logged:
+            _partial_logged.add(model)
+            _log.warning(
+                "model_limits.router_tier_partial",
+                tier=tier, model=model, window_used=guess,
+            )
+    if output > 0:
+        return ModelLimits(window, output, "router", "router")
+    return ModelLimits(window, DEFAULT_MAX_OUTPUT, "router", "default")
+
+
+def refresh_router_tiers(timeout: float = ROUTER_FETCH_TIMEOUT_SECONDS) -> bool:
+    """Read the Router's table once. True on a good read. Never raises.
+
+    A BLOCKING call. Run it on a thread, never on the event loop. A failed
+    read keeps the last good table, so a Console outage never sends a tier
+    back to the stale map once the Router has answered. An EMPTY table is a
+    failed read too: a Console with no chain and no profile tells nothing.
+    """
+    global _router_tiers
+    try:
+        raw = _router_fetch(timeout)
+        if not isinstance(raw, dict):
+            raise TypeError("the Router answered no table")
+        table = {
+            str(tier): limits
+            for tier, row in raw.items()
+            if isinstance(row, dict)
+            and (limits := _limits_of_row(str(tier), row)) is not None
+        }
+        if not table:
+            raise ValueError("the Router answered an empty table")
+    except Exception as exc:  # a read never fails a caller
+        _log.warning(
+            "model_limits.router_tiers_refresh_failed",
+            error=type(exc).__name__, kept=_router_tiers is not None,
+        )
+        return False
+    before = _router_tiers
+    _router_tiers = table
+    if before != table:
+        _log.info(
+            "model_limits.router_tiers_loaded",
+            tiers={
+                tier: {"context_window": lim.context_window, "max_output": lim.max_output}
+                for tier, lim in sorted(table.items())
+            },
+        )
+    return True
+
+
+def _refresh_loop(interval: float) -> None:
+    """The refresh thread: read now, then every *interval* seconds.
+
+    While no good table exists, it reads every ``ROUTER_COLD_RETRY_SECONDS``.
+    """
+    while not _refresh_stop.is_set():
+        refresh_router_tiers()
+        wait = interval if _router_tiers is not None else min(interval, ROUTER_COLD_RETRY_SECONDS)
+        _refresh_stop.wait(wait)
+
+
+def start_router_tier_refresh(interval: float = ROUTER_REFRESH_SECONDS) -> bool:
+    """Start the daemon refresh thread once per process. True if it started.
+
+    Idempotent. The gateway lifespan calls it after :func:`warm_router_tiers`.
+    It does nothing when routing is off, because then no tier serves through
+    the Router.
+    """
+    global _refresh_thread
+    if not _routing_on():
+        return False
+    with _refresh_lock:
+        if _refresh_thread is not None and _refresh_thread.is_alive():
+            return False
+        _refresh_stop.clear()
+        _refresh_thread = threading.Thread(
+            target=_refresh_loop, args=(interval,),
+            name="model-limits-router-refresh", daemon=True,
+        )
+        _refresh_thread.start()
+    return True
+
+
+def warm_router_tiers(timeout: float = ROUTER_WARM_TIMEOUT_SECONDS) -> bool:
+    """One read at process start, with a short timeout. Never raises.
+
+    A BLOCKING call: the gateway lifespan runs it with ``asyncio.to_thread``.
+    Does nothing when routing is off.
+    """
+    if not _routing_on():
+        return False
+    return refresh_router_tiers(timeout)
+
+
+def stop_router_tier_refresh() -> None:
+    """Stop the refresh thread. For a test, and for a clean shutdown."""
+    _refresh_stop.set()
+
+
+def reset_router_tiers() -> None:
+    """Forget the table and the cold note. For a test only."""
+    global _router_tiers, _cold_logged
+    _router_tiers = None
+    _cold_logged = False
+    _partial_logged.clear()
+
+
+def router_tier_table() -> dict[str, ModelLimits]:
+    """A copy of the last good table, or an empty one. Never reads the network."""
+    return dict(_router_tiers or {})
+
+
+def _routing_on() -> bool:
+    """:func:`acb_llm.routed.routing_is_on`, read lazily. Never raises."""
+    try:
+        from acb_llm.routed import routing_is_on
+
+        return bool(routing_is_on())
+    except Exception:  # no settings means no routing
+        return False
+
+
+def _router_limits(model: str) -> ModelLimits | None:
+    """The Router's limits for *model* when it names a tier the Router reported.
+
+    *model* is mapped by ``routed.router_tier`` first, so a legacy id
+    (``tier2``) and a picker wire id (``tier2-sonnet``) read the same row as
+    ``tier-balanced``. A tier that only the Router knows (``tier-code``)
+    reads its own row. ``None`` when routing is off, before the first good
+    read, or for a model that is not such a tier.
+    """
+    global _cold_logged
+    if not _routing_on():
+        return None
+    table = _router_tiers
+    if table is None:
+        if not _cold_logged:
+            _cold_logged = True
+            _log.info("model_limits.router_tiers_cold", model=model)
+        return None
+    if not table:
+        return None
+    try:
+        from acb_llm.routed import router_tier
+
+        slug = router_tier(model)
+    except Exception:  # no map means the literal name
+        slug = model
+    return table.get(slug) or table.get(model)
+
+
+def router_chat_floor() -> int | None:
+    """The least window over every tier the Router reported, or ``None``.
+
+    Task 5883. The chat ring of an agent whose tier the platform picks, and of
+    the picker's "auto", has no one tier. So the window that fits every tier
+    is the safe one. ``None`` with routing off or before the first good read.
+    """
+    if not _routing_on():
+        return None
+    table = _router_tiers
+    if not table:
+        return None
+    return min(lim.context_window for lim in table.values())
+
+
 def get_limits(model: str) -> ModelLimits:
     """Resolve ``model``'s context window and max output tokens.
 
@@ -275,12 +528,29 @@ def get_limits(model: str) -> ModelLimits:
     litellm id (``deepseek/deepseek-v4-pro``); aliases resolve through the live
     tier mapping first, so a Settings-UI tier change takes effect immediately.
 
+    🔴 **With routing on, the Router's table wins for a tier** (task 5883).
+    The source is then ``"router"``. Only an ``ACB_LIMITS__<ALIAS>__*`` env
+    override beats it. See :func:`_router_limits`.
+
     See the module docstring for why the two fields use opposite resolution
     rules. Always returns positive integers.
     """
     m = (model or "").strip()
     if not m:
         return ModelLimits(DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT)
+
+    routed = _router_limits(m)
+    if routed is not None:
+        ctx_env = _env_override(m, "context_window")
+        out_env = _env_override(m, "max_output")
+        if ctx_env > 0 or out_env > 0:
+            return ModelLimits(
+                ctx_env or routed.context_window,
+                out_env or routed.max_output,
+                "env" if ctx_env > 0 else routed.context_source,
+                "env" if out_env > 0 else routed.max_output_source,
+            )
+        return routed
 
     # Tier alias -> the model it currently routes to.
     try:

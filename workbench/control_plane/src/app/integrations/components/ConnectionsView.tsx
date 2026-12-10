@@ -62,6 +62,7 @@ import {
   switchesSavedText,
   testMessage,
   type AppFilter,
+  type Connection,
   type HeldSwitches,
   type McpOAuthClient,
   type McpSwitches,
@@ -116,10 +117,16 @@ export function refreshConnectionsList(): void {
 export default function ConnectionsView({
   canManage,
   catalog = false,
+  guideOn = false,
+  onLinkReconnect,
 }: {
   canManage: boolean;
   /** INT-UX: the page passes the shell switch. With it, Browse is the home. */
   catalog?: boolean;
+  /** LCJ-5: the connect guide is on (`connect_guide` and `link_connectors`). */
+  guideOn?: boolean;
+  /** LCJ-5: "Connect again" of a link row. The page opens the guide dialog on the code step. */
+  onLinkReconnect?: (row: Connection) => void;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -550,6 +557,8 @@ export default function ConnectionsView({
         canManage={canManage}
         onApiReconnect={(row) => void reconnectApi(row.provider)}
         reconnecting={reconnecting}
+        guideOn={guideOn}
+        onLinkReconnect={onLinkReconnect}
         onOpen={setOpenId}
         onClearFilters={() => {
           setApp("all");
