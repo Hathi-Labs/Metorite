@@ -954,8 +954,12 @@ async def test_r8_a_refusal_that_is_no_size_is_never_no_room(ns, app_engine, mon
 
     await _make(ns, ns.org_a, "Alpha")
 
-    def broken(_doc: Any) -> str:
-        raise store.PackageStoreError("The manifest is not valid.")
+    real = store._manifest_text
+
+    def broken(doc: Any) -> str:
+        if sum(store.is_org_object(o["name"]) for o in doc.get("objects", ())) > 1:
+            raise store.PackageStoreError("The manifest is not valid.")  # the merged one
+        return real(doc)
 
     monkeypatch.setattr(store, "_manifest_text", broken)
     r = await _call(ns, _admin(ns.org_a), "POST", MODULES, {"name": "Beta"})
