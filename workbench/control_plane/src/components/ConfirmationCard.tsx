@@ -83,6 +83,8 @@ export const ARM_MS = 400;
 export const CONFIRM_TITLE = "Approval";
 /** The line beside Approve and Reject. */
 export const CONFIRM_HINT = "The assistant waits for your decision.";
+/** The line beside the buttons of a plan card in a code-first org (STU-PLAN-CARD). */
+export const PLAN_HINT = "or tell me what to change in the chat";
 /** The title row of a reply card (EM-CR). Its summary names the sender. */
 export const REPLY_TITLE = "Reply";
 /** The title row of the card of a new mail (§18.10). */
@@ -444,11 +446,13 @@ export default function ConfirmationCard({
   const taskEdited = !!(taskForm && task.edits && !isUnchanged(taskForm.values, task.edits));
   const isReply = reply !== undefined;
   const newMail = isNewMail(reply);
+  // STU-PLAN-CARD: the plan of a code-first org is ONE title, "Build <name>?", in the header, and Approve only starts the build.
+  const buildPlan = plan?.first === true && !isReply ? plan : null;
   return (
     <RollupCard
       id={id ?? "confirm"}
-      title={newMail ? NEW_MAIL_TITLE : isReply ? REPLY_TITLE : CONFIRM_TITLE}
-      icon={newMail ? "Mail" : isReply ? "Reply" : "ShieldCheck"}
+      title={newMail ? NEW_MAIL_TITLE : isReply ? REPLY_TITLE : buildPlan ? `Build ${buildPlan.name}?` : CONFIRM_TITLE}
+      icon={newMail ? "Mail" : isReply ? "Reply" : buildPlan ? buildPlan.icon ?? "Boxes" : "ShieldCheck"}
       header="own"
       pending
     >
@@ -509,7 +513,7 @@ export default function ConfirmationCard({
         )}
         {/* A reply card draws its own summary: who gets the reply NOW, as the
             member toggles Reply and Reply all (review of #1191). */}
-        {!slot && !isReply && (
+        {!slot && !isReply && !buildPlan && (
         <div className="min-w-0">
           <p className="break-words text-xs font-medium leading-relaxed text-foreground">
             <CardText text={summary} fenced={fenced} />
@@ -743,7 +747,7 @@ export default function ConfirmationCard({
           aria-disabled={!armed || undefined}
           data-confirmation-approve=""
         >
-          {error ? "Retry" : publish ? "Publish" : "Approve"}
+          {error ? "Retry" : publish ? "Publish" : buildPlan ? "Build it" : "Approve"}
         </Button>
         <Button
           variant="secondary"
@@ -755,7 +759,7 @@ export default function ConfirmationCard({
           aria-disabled={!armed || undefined}
           autoFocus={cameBack}
         >
-          {publish ? "Not yet" : "Reject"}
+          {publish ? "Not yet" : buildPlan ? "Not now" : "Reject"}
         </Button>
         {error ? (
           <span role="alert" className="text-[10px] text-destructive" data-confirmation-error="">
@@ -763,7 +767,7 @@ export default function ConfirmationCard({
           </span>
         ) : (
           <span className="text-[10px] text-muted-foreground" data-confirmation-hint="">
-            {formProblem || (taskEdited ? TASK_EDITED_HINT : noRecipientHint(rows) || CONFIRM_HINT)}
+            {formProblem || (taskEdited ? TASK_EDITED_HINT : noRecipientHint(rows) || (buildPlan ? PLAN_HINT : CONFIRM_HINT))}
           </span>
         )}
       </div>

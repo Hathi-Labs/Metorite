@@ -198,3 +198,19 @@ def test_a_custom_piece_past_the_cap_still_shows_as_more() -> None:
     plan = plan_card_data(MANIFEST, pieces=pieces)
     assert len(plan["custom"]) == MAX_CUSTOM and plan["custom_more"] == 3
     assert plan_card_data(MANIFEST, pieces=pieces[:2])["custom_more"] == 0
+
+
+def test_first_mode_payload_uses_plain_words() -> None:
+    """STU-PLAN-CARD (task 5554): with ``first`` the payload holds no type mark, no parts count, no tables
+    line, no menu line and no cost line, and it says ``first``. Without it the payload is the one of before.
+    Mutation: drop the ``first`` arm of ``_data``, ``_runtime`` or the tables line -> red."""
+    manifest = {**MANIFEST, "objects": [{"name": "meal", "label": "Meal", "fields": [
+        {"key": "kind", "label": "Meal", "type": "select"}, {"key": "how", "label": "How to feed", "type": "longText"}]}]}
+    plan = plan_card_data(manifest, parts=3, tables="Fields: 12 (3 hot, 6 required). Rules: 0.", runtime="none", first=True)
+    assert plan["first"] is True
+    assert plan["data"][0]["fields"] == ["Meal", "How to feed"]
+    assert plan["parts"] == 0 and plan["tables"] == "" and plan["nav"] == "" and plan["cost"] == "" and plan["runtime"] == ""
+    assert plan_card_data(manifest, runtime="sandbox", first=True)["runtime"] == "Part of it runs on a server."
+    old = plan_card_data(manifest, parts=3, tables="Fields: 12.", first=False)
+    assert old["first"] is False and old["data"][0]["fields"] == ["Meal (choice)", "How to feed (long text)"]
+    assert old["parts"] == 3 and old["cost"] == "Build cost: not priced yet."
