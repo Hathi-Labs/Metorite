@@ -7,7 +7,8 @@ Spec: ``project-docs/specs/customer_console.md`` §8 gates 7 and 8, and §6
 🔴 **OWNER-GATE.** Minting a REAL key, and growing a real key's capabilities,
 is the owner's act. This module is the tool for that act. It is safe for an
 agent to build it and to run it against a scratch database. It is not safe for
-an agent to run it against the live Console database.
+an agent to run ``mint`` or ``grant`` against the live Console database.
+``register`` mints nothing, and each Aroh release runs it (below).
 
 **Why a CLI and not a route.** The Console has deliberately NO HTTP route that
 issues or widens a deployment key (``customer_console/AGENTS.md``): a route
@@ -35,10 +36,12 @@ Three commands::
 stored, so a lost token is replaced by a new mint, never read back. Each
 command needs ``CUSTOMER_CONSOLE_DATABASE_URL``.
 
-``register`` is not the owner's act (task 6003). It writes one row that names a
-box, as ``mint`` does for a new box. It opens no door: a key does that, and
-``register`` makes none. An operator needs the row before "New customer" can
-place an organization on the box.
+``register`` writes one row that names a box, as ``mint`` does for a new box
+(task 6003). It mints no key. It lets an OPERATOR place an organization on this
+box: ``POST /orgs/provision`` answers 404 before the row and works after it.
+So the row gives a person with the operator credential one more box to choose,
+and it gives nobody a credential. Gates 6 and 7 of ``customer_console.md`` §8
+stay as they are.
 """
 from __future__ import annotations
 

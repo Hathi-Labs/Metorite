@@ -348,8 +348,9 @@ error from the metadata server, stops the boot. It never seeds.
 - `AROH-ORG` gives the first org: its id, its name, its domain, the count of
   organizations, and each active owner or admin.
 - `AROH-CONSOLE` gives the row of this box in the Console registry (step 8d):
-  `state=created` or `state=present`. With `state=failed`, the app still serves,
-  but "New customer" answers 404. The line above it gives the reason.
+  `state=created` or `state=present`. With `state=failed`, the app still serves.
+  "New customer" then answers 404, unless an earlier release made the row. The
+  line above it gives the reason.
 
 **Step 8c does the first setup only.** It renames the org while it still has
 the ladder's name, and sets the domain while it is still `fracktal.in` or blank.

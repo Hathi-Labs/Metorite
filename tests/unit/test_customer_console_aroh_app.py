@@ -803,7 +803,6 @@ class TestTheRegisterCli:
         with db.connect() as c:
             trans = c.begin()
             try:
-                keys = c.execute(text("SELECT count(*) FROM deployment_key")).scalar_one()
                 assert dk.register(c, deployment_label=label,
                                    base_url="https://api.x.invalid") is True
                 assert dk.register(c, deployment_label=label,
@@ -811,12 +810,15 @@ class TestTheRegisterCli:
                 rows = c.execute(text(
                     "SELECT base_url, app FROM deployment WHERE label = :l"),
                     {"l": label}).all()
-                after = c.execute(text("SELECT count(*) FROM deployment_key")).scalar_one()
+                keys = c.execute(text(
+                    "SELECT count(*) FROM deployment_key k JOIN deployment d "
+                    "ON d.id = k.deployment_id WHERE d.label = :l"),
+                    {"l": label}).scalar_one()
             finally:
                 trans.rollback()
-        # One row, the FIRST base_url, no app, and not one key more.
+        # One row, the FIRST base_url, no app, and no key of this box.
         assert [tuple(r) for r in rows] == [("https://api.x.invalid", None)]
-        assert after == keys
+        assert keys == 0
 
     @pytest.mark.parametrize(("label", "url"), [
         ("  ", "https://x.invalid"),

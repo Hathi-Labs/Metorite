@@ -395,10 +395,12 @@ fi
 # ⚠️ It mints NO key. A deployment key is the owner's act (customer_console.md
 # §8 gate 7), and no step of this file makes one.
 # A failure prints state=failed and the deploy goes on: the app serves without
-# the row. The error text goes to a root-only file, and one line of it goes to
-# the log with any password of a database URL taken out.
+# the row. The error text goes to a root-only file. One line of it goes to the
+# log, with any password of a database URL taken out: the last line that names
+# an error, never a line of source code from a traceback.
 say "8d. This box in the Console registry"
 console_state=failed
+console_rc=0
 console_label=""
 console_err="$AROH_RUN/console-register.err"
 : > "$console_err"
@@ -406,16 +408,18 @@ if console_label="$(deployment_label 2>>"$console_err")"; then
   # shellcheck disable=SC2016  # $1 to $4 expand in the acb shell
   console_state="$(as_acb timeout 120 bash -c '. "$2"
     export_names "$1/apps/services/customer_console/.env" CUSTOMER_CONSOLE_DATABASE_URL PGSSLROOTCERT
+    export PGCONNECT_TIMEOUT=10
     cd "$1" && exec /home/acb/.local/bin/uv run python -m customer_console.deployment_keys register \
       --deployment-label "$3" --base-url "$4"' \
     sh "$APP" "$GCP_DIR/envfile.sh" "$console_label" "$API_URL" 2>>"$console_err" </dev/null | tr -d '\r' | tail -1)" \
-    || console_state=failed
+    || { console_rc=$?; console_state=failed; }
 fi
 case "$console_state" in
   created|present) ;;
   *) console_state=failed
-     console_why="$(grep -a -m1 -iE 'error|refused|denied|not set|missing' "$console_err" || tail -n 1 "$console_err")"
-     note "the Console row was not made: $(printf '%s' "$console_why" | sed -E 's#://[^@[:space:]]*@#://***@#g' | cut -c1-200)" ;;
+     console_why="$(grep -a -E '^([A-Za-z_][A-Za-z0-9_.]*(Error|Exception|Expired)|refused|error):|^!!' "$console_err" | tail -n 1 || true)"
+     console_why="${console_why:-no error text}"
+     note "the Console row was not made (exit $console_rc): $(printf '%s' "$console_why" | sed -E 's#://[^@[:space:]]*@#://***@#g' | cut -c1-200)" ;;
 esac
 printf 'AROH-CONSOLE deployment=%s state=%s\n' "${console_label:-unknown}" "$console_state"
 

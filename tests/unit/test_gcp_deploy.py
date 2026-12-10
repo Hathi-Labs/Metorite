@@ -1263,6 +1263,92 @@ def test_the_console_row_step_reports_and_never_stops(tmp_path, out, err, rc, la
     assert "cc_depl_secret" not in r.stdout + r.stderr
 
 
+_TRACEBACK = (
+    "Traceback (most recent call last):\n"
+    '  File "x.py", line 1, in <module>\n'
+    "    raise RuntimeError(\n"
+    "{last}\n"
+    "(Background on this error at: https://sqlalche.me/e/20/e3q8)"
+)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(
+    ("err", "rc", "reason"),
+    [
+        (_TRACEBACK.format(last="RuntimeError: CUSTOMER_CONSOLE_DATABASE_URL is not set"), 1,
+         "(exit 1): RuntimeError: CUSTOMER_CONSOLE_DATABASE_URL is not set"),
+        (_TRACEBACK.format(last="sqlalchemy.exc.OperationalError: (psycopg.OperationalError) timeout"), 1,
+         "(exit 1): sqlalchemy.exc.OperationalError: (psycopg.OperationalError) timeout"),
+        ("refused: the base URL must start with https://", 2,
+         "(exit 2): refused: the base URL must start with https://"),
+        ("!! /opt/x/.env is missing or is a symlink", 1, "(exit 1): !! /opt/x/.env is missing or is a symlink"),
+        # A hang that `timeout` kills writes nothing.
+        ("", 124, "(exit 124): no error text"),
+    ],
+)
+def test_the_console_row_step_names_the_reason(tmp_path, err, rc, reason):
+    """Nobody can open a shell on the box, so this one line is the diagnosis."""
+    (tmp_path / "err.txt").write_text(err, encoding="utf-8", newline="\n")
+    script = tmp_path / "step.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        f"AROH_RUN='{tmp_path.as_posix()}' APP=/nowhere GCP_DIR=/nowhere API_URL=https://api.x.invalid\n"
+        "say() { :; }\nnote() { printf 'NOTE %s\\n' \"$*\"; }\n"
+        "deployment_label() { printf aroh-prod; }\n"
+        f"as_acb() {{ cat '{(tmp_path / 'err.txt').as_posix()}' >&2; return {rc}; }}\n"
+        + _console_row_step(),
+        encoding="utf-8", newline="\n",
+    )
+    r = subprocess.run(["bash", script.as_posix()], capture_output=True, text=True,
+                       encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert f"NOTE the Console row was not made {reason}" in r.stdout.splitlines()
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_the_console_row_step_runs_the_cli_with_the_right_arguments(tmp_path):
+    """The inner command runs for real, with a stand-in for uv alone."""
+    app = tmp_path / "app"
+    env_dir = app / "apps" / "services" / "customer_console"
+    env_dir.mkdir(parents=True)
+    (env_dir / ".env").write_text(
+        "CUSTOMER_CONSOLE_DATABASE_URL=postgresql+psycopg://acb:s3cretpw@10.44.0.10:5432/customer_console?sslmode=verify-ca\n"
+        "PGSSLROOTCERT=/etc/aroh/ca.pem\nCUSTOMER_CONSOLE_OPERATOR_TOKEN=never-exported\n",
+        encoding="utf-8", newline="\n")
+    uv = tmp_path / "uv"
+    uv.write_text(
+        "#!/bin/bash\n"
+        f"{{ pwd; printf '%s\\n' \"$*\" \"$CUSTOMER_CONSOLE_DATABASE_URL\" \"$PGSSLROOTCERT\""
+        f" \"$PGCONNECT_TIMEOUT\" \"${{CUSTOMER_CONSOLE_OPERATOR_TOKEN:-unset}}\"; }} > '{tmp_path.as_posix()}/seen'\n"
+        "echo created\n", encoding="utf-8", newline="\n")
+    uv.chmod(uv.stat().st_mode | stat.S_IEXEC)
+    step = _console_row_step()
+    assert step.count("/home/acb/.local/bin/uv") == 1
+    script = tmp_path / "step.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        f"AROH_RUN='{tmp_path.as_posix()}' APP='{app.as_posix()}' GCP_DIR='{GCP.as_posix()}' API_URL=https://api.x.invalid\n"
+        "say() { :; }\nnote() { printf 'NOTE %s\\n' \"$*\"; }\n"
+        "deployment_label() { printf aroh-prod; }\nas_acb() { \"$@\"; }\n"
+        + step.replace("/home/acb/.local/bin/uv", uv.as_posix()),
+        encoding="utf-8", newline="\n",
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CUSTOMER_CONSOLE_")}
+    r = subprocess.run(["bash", script.as_posix()], capture_output=True, text=True,
+                       encoding="utf-8", timeout=60, env=env)
+    assert r.returncode == 0, r.stderr
+    assert "AROH-CONSOLE deployment=aroh-prod state=created" in r.stdout.splitlines()
+    cwd, args, dsn, ca, wait, token = (tmp_path / "seen").read_text(encoding="utf-8").splitlines()
+    assert Path(cwd).resolve() == app.resolve()
+    assert args == ("run python -m customer_console.deployment_keys register "
+                    "--deployment-label aroh-prod --base-url https://api.x.invalid")
+    assert dsn.endswith("sslmode=verify-ca") and ca == "/etc/aroh/ca.pem" and wait == "10"
+    # Only the two names that the CLI needs leave the env file.
+    assert token == "unset"
+    assert "s3cretpw" not in r.stdout + r.stderr
+
+
 def test_a_comma_in_a_metadata_value_stops_infra():
     text = _read(GCP / "infra.sh")
     assert 'case "$v" in *,*) fail "the setting' in text
