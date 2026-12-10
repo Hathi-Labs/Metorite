@@ -123,7 +123,7 @@ Each line was read at `3ebf0e8883`. Re-verify each anchor at dispatch.
 | **Start order** | "Start agent X in folder Y on task Z, at this seat." One run can have more than one: the first start, and one after each answer | A new tenant table, `pm_agent_run_starts`. It hangs from the run, as the notices (655) and the strands (305) do |
 | **Machine** | One computer | The machine record. No second machine table (`building_blocks.md` §2) |
 | **Seat** | One login of one person on one machine | One row of `agent_box_health`, which is one box connection |
-| **Foreman** | The program at a seat | `apps/connectors/foreman/` (FORGE-1 builds it, not on `main` at this commit) |
+| **Foreman** | The program at a seat | `apps/connectors/foreman/` (FORGE-1 built it. It is on `main` from `929f14bed1`) |
 
 **Why not the dispatch record.** Its rule is that it grants nothing (SW-108b-1, P7). A start order makes a machine start a process, so it must not share that row. A start also writes a dispatch record, so the map draws its line.
 
@@ -376,7 +376,7 @@ aroh-dev-1        20 of 67 GB free, shared by 2 people
 
 ## 7. Many CLIs: one adapter contract
 
-**FORGE-1 (task 5930) builds the contract now, in one table of the Foreman.** It is not on `main` at this commit. This spec owns the rules that the table must keep.
+**FORGE-1 (task 5930) built the contract, in one table of the Foreman.** It is on `main` from `929f14bed1`. This spec owns the rules that the table must keep.
 
 | Part of an adapter | Rule |
 |---|---|
@@ -760,6 +760,10 @@ The name of the machine shows in the line only when the person has two or more.
 - **Done when.** R8: one order for one task, and a second one gets 409. A task that the member cannot open gets 404. A seat of another member gets 403 `not_your_machine`. An order of organization B never shows to A. With the flag off, each route answers 404. An order 24 hours old reads `cancelled`: a read derives it from the time, and no sweeper writes it. A start with no text gets the standard wish "Work on this task", because the start path refuses an empty one today (`agent_runs.py`). The check of the project is the visibility of the task only, and FORGE-24 adds the machine mode. A start by a session sends no `connection_id`, so it takes the seat by the rules of §4.4.
 - **Verify.** `uv run pytest tests/unit/test_forge_starts_r8.py tests/unit/test_forge_checks_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_tenancy_boundary.py tests/unit/test_projects_chat_coverage.py tests/unit/test_chat_parity.py -q`
 - **Fence.** `test_forge_starts_r8.py` and `test_forge_checks_r8.py` (new). Red first: drop the seat check, and drop FORCE RLS.
+- **Status (2026-12-10).** Built, dark behind `FORGE_ORGS` (empty by default). Migration 686 makes the table. The `POST` and the `GET` are built, and the cancel route is not.
+- **Open item 1: the seat of a session start.** A start by a session sends no `connection_id`, and §4.4 holds no rule that picks a seat. So FORGE-3 refuses a signed agent with 403 `member_only`.
+- **Open item 2: the cancel route.** No "Done when" line covers `POST /projects/agent-run-starts/{id}/cancel`. So FORGE-3 leaves the route out until the spec gives one.
+- **Open item 3: an order 24 hours old.** A read shows `cancelled`, but its run stays `created` and keeps the task. A new start of the task gets 409 until a person stops that run.
 
 **FORGE-4 · The call of the Foreman.**
 - **Scope.** The route `POST /foreman/sync` on the edge, beside `connector_link.py`, and its signed call to the gateway. The pair joins `BOX_WRITE_ROUTES`, with a named exception in `test_mcp_edge_coverage.py`, because it has no tool. The report goes to the one writer in `box_health.py`. The columns are `foreman_version`, `agents` and `folders`. The account check and the room check join `forge_checks`. The 401 of a token that a person revoked gets the code `revoked`.
@@ -909,7 +913,7 @@ Run these for each slice, with the files that §14 names.
 - **The CLIs.** This spec read no vendor page. FORGE-1 names a page and a date for each flag, and FORGE-13 does it for the sandbox.
 - **The numbers of §8.** They are a calculation. FORGE-29 measures them.
 - **The machine number inside a container, and in a Linux that runs inside Windows.**
-- **The code of FORGE-1.** It was in build on the day of this spec.
+- **The code of FORGE-1.** It was in build on the day of this spec. It merged later as `929f14bed1`.
 
 ---
 
