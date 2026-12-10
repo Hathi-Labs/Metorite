@@ -84,7 +84,7 @@ log = logging.getLogger("tally_bridge.setup")
 MAX_COMPANIES = 50
 MAX_NAME = 200
 #: TLY-2d: the page never sets the path of TallyPrime (see ``machine``).
-ADMIN_PATH = "Ask an administrator to set the path of TallyPrime (TALLY_EXE in the settings file)."
+ADMIN_PATH = "This computer did not find TallyPrime. Ask your administrator for help."
 #: The kind whose reader answers the Tally steps of this page.
 TALLY = "tally"
 RESTART = "Restart the connector to use the new kind. Then connect it."
@@ -364,7 +364,7 @@ class _SetupApi:
         if (no := self._refused_api(request, post=True)) is not None:
             return None, no
         if self._link is None or self._link.state().get("mode") == "off":
-            return None, _json({"error": "Link mode is off. Set LINK_URL first."}, 409)
+            return None, _json({"error": "Connecting is off on this computer. Ask your administrator for help."}, 409)
         try:
             body = await request.json()
         except ValueError:
@@ -403,7 +403,7 @@ class _SetupApi:
             return no
         company = body.get("company") if body else None
         if not isinstance(company, str) or not 0 < len(company) <= MAX_NAME:
-            return _json({"error": "Type the company name that the pairing showed."}, 400)
+            return _json({"error": "Type the company name that this page showed."}, 400)
         state, error = self._link.confirm(company)
         return _json({"error": error, "link": state}, 409) if error else _json({"link": state})
 
