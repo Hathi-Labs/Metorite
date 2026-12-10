@@ -356,6 +356,8 @@ describe("images on a question (CIV-14b, external_agent_access.md §12.9)", () =
     expect(html).not.toMatch(/<img[^>]*object-cover/);
     expect(html).toContain(">layout one.png</span>");
     expect(html).toContain("overflow-x-auto");
+    // The row scrolls, so no picture shrinks to fit: each item holds its size.
+    expect(html).toMatch(/<li class="shrink-0"/);
   });
 
   // Fix round 1, item 6. The runner has no DOM, and `Modal` draws nothing on

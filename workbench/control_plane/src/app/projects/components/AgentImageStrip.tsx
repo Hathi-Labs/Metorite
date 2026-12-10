@@ -90,7 +90,7 @@ export function AgentImageStripView({
         {images.map((file, index) => {
           const gone = broken.has(file.attachment_id);
           return (
-            <li key={file.attachment_id}>
+            <li key={file.attachment_id} className="shrink-0">
               {gone ? (
                 <button
                   type="button"
@@ -125,7 +125,7 @@ export function AgentImageStripView({
                     data-agent-image={file.attachment_id}
                   />
                   {/* `w-0 min-w-full` keeps a long name from widening the picture. */}
-                  <span className="w-0 min-w-full truncate text-xs text-muted-foreground" data-agent-image-name>
+                  <span className="w-0 min-w-full line-clamp-2 break-words text-xs text-muted-foreground" data-agent-image-name>
                     {file.name}
                   </span>
                 </button>
