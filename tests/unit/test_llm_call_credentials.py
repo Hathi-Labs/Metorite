@@ -1043,6 +1043,9 @@ _ENV_WRITE_SITES: dict[tuple[str, str], tuple[int, str]] = {
     ("packages/acb_memory/acb_memory/_gateway_env.py", "gateway_only_env"): (
         1, "restores the operator's own env values after a mem0 or graphiti "
            "call. It copies no stored key."),
+    ("packages/acb_skills/acb_skills/attachment_ocr_worker.py", "_preload"): (
+        1, "turns the telemetry of onnxruntime off in the OCR child process "
+           "(task 6040)."),
     ("packages/acb_skills/acb_skills/web_reader_worker.py", "_limit_self"): (
         1, "thread-count limits of the reader worker process."),
     ("scripts/check_whatsapp_calling.py", "load_env"): (
