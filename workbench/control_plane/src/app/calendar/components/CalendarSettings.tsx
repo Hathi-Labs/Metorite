@@ -21,7 +21,8 @@ import Tabs, { type TabDef } from "@/components/Tabs";
 import { useAction } from "@/lib/useAction";
 import type { TaskSettings } from "@/app/tasks/lib/api";
 
-import type { ReturnNotice } from "../lib/calendarConnections";
+import { isEnabled, type ReturnNotice } from "../lib/calendarConnections";
+import { useCalendarConnections } from "../lib/useCalendarConnect";
 import { ConnectedCalendarsSection } from "./CalendarConnections";
 import { FocusTab, PlannerTab, WorkingHoursTab } from "./CalendarSettingsTabs";
 
@@ -54,11 +55,18 @@ export function CalendarSettings({
   /** Open the How to connect guide expanded. */
   guideOpen?: boolean;
 }) {
-  const [tab, setTab] = useState<SettingsTabId>("calendars");
+  const [picked, setTab] = useState<SettingsTabId>("calendars");
+  // The calendar connect feature ships dark: a 404 gives null, and then the Calendars tab would be empty.
+  const conns = useCalendarConnections().data;
+  const hideCalendars = conns === null || (conns !== undefined && !isEnabled(conns));
+  const tabs = hideCalendars ? SETTINGS_TABS.filter((t) => t.id !== "calendars") : [...SETTINGS_TABS];
+  const tab: SettingsTabId = hideCalendars && picked === "calendars" ? "hours" : picked;
   const save = useAction();
   // The write goes out at once, as before. The mark only reports it. A busy mark skips itself, never the write.
   const change = (patch: Partial<TaskSettings>) => {
     const sent = Promise.resolve(onChange(patch));
+    // A write that fails shows on the mark. A skipped run must not leave an unhandled rejection.
+    sent.catch(() => undefined);
     void save.run({ write: () => sent });
   };
 
@@ -75,7 +83,7 @@ export function CalendarSettings({
       <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
         <nav aria-label="Calendar settings" className="shrink-0 border-b border-border px-2 pt-1 sm:w-56 sm:border-b-0 sm:border-r sm:p-2">
           <Tabs
-            tabs={[...SETTINGS_TABS]}
+            tabs={tabs}
             activeTab={tab}
             onTabChange={(id) => setTab(id as SettingsTabId)}
             variant="underline"

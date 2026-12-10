@@ -171,13 +171,13 @@ export default function Tabs({
     };
     return (
       <div
-        className={`flex items-center ${dense ? "gap-0" : "gap-1"} pb-0 shrink-0 overflow-x-auto scrollbar-hide ${rail ? "sm:flex-col sm:items-stretch sm:gap-0.5 sm:overflow-x-visible sm:overflow-y-auto" : ""} ${CONTAINER} ${className}`}
+        className={`flex items-center ${dense ? "gap-0" : "gap-1"} pb-0 shrink-0 overflow-x-auto scrollbar-hide${rail ? " sm:flex-col sm:items-stretch sm:gap-0.5 sm:overflow-x-visible sm:overflow-y-auto" : ""} ${CONTAINER} ${className}`}
         role="tablist"
         onKeyDown={onKeyDown}
       >
         {tabs.map((t) => {
           const active = activeTab === t.id;
-          const cls = `flex items-center gap-1.5 ${dense ? "px-2" : "px-3"} py-2 text-sm font-medium rounded-t-lg border-b-2 tech-transition whitespace-nowrap ${rail ? "sm:rounded-lg sm:border-b-0 sm:border-l-2 sm:rounded-l-none" : ""} ${
+          const cls = `flex items-center gap-1.5 ${dense ? "px-2" : "px-3"} py-2 text-sm font-medium rounded-t-lg border-b-2 tech-transition whitespace-nowrap${rail ? " sm:rounded-lg sm:border-b-0 sm:border-l-2 sm:rounded-l-none" : ""} ${
             active
               ? "border-primary text-foreground bg-primary/5"
               : "border-transparent text-muted-foreground hover:text-foreground hover:bg-secondary/50"

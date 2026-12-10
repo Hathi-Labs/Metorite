@@ -96,6 +96,11 @@ describe("the window", () => {
     expect(view).toContain("onOpenSettings={openConnectSettings}");
   });
 
+  it("hides the Calendars tab while the connect feature is off, and opens Working hours", () => {
+    expect(src).toContain("hideCalendars");
+    expect(src).toContain('hideCalendars && picked === "calendars" ? "hours"');
+  });
+
   it("writes through the one onChange and no other store", () => {
     expect(src).toContain("onChange(patch)");
     expect(src).not.toContain("fetch(");
