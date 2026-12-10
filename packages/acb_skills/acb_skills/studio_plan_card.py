@@ -257,8 +257,11 @@ def _files(lines: list[str] | None) -> list[dict[str, Any]]:
     return rows[:MAX_FILES]
 
 
-def approve_line(held: bool) -> str:
-    """What Approve does, in one sentence, for the member."""
+def approve_line(held: bool, first: bool = False) -> str:
+    """What Approve does, in one sentence, for the member. With *first* (an org on
+    ``STUDIO_CODE_FIRST_ORGS``) the plan card publishes nothing: a publish shows its own card."""
+    if first:
+        return "Approve starts the build. Nothing goes live: you approve the publish later, on its own card."
     if held:
         return ("Approve starts the build. This chat read outside mail, so a save and a publish each show one more "
                 "card. When the app is published, its tables are made in your organization.")
@@ -269,7 +272,7 @@ def approve_line(held: bool) -> str:
 def plan_card_data(manifest: Any, *, held: bool = False, added: list[dict[str, str]] | None = None,
                    skipped: list[str] | None = None, pieces: Any = None, audience: Any = None,
                    files: list[str] | None = None, runtime: str = "none", parts: int = 0,
-                   tables: str = "") -> dict[str, Any]:
+                   tables: str = "", first: bool = False) -> dict[str, Any]:
     """The sections of the plan card, from the manifest that the member approves.
 
     Each section of the text of the card (``studio_tools.plan_card_text``) has its twin here, so the card
@@ -311,6 +314,6 @@ def plan_card_data(manifest: Any, *, held: bool = False, added: list[dict[str, s
         "notes": notes,
         "runtime": _runtime(runtime),
         "cost": "Build cost: not priced yet.",
-        "approve": approve_line(held),
+        "approve": approve_line(held, first),
         "held": bool(held),
     }

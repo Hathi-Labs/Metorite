@@ -2536,6 +2536,16 @@ async def version_files_sha256(db: Any, member: str, package_id: str,
     return None if row is None or row[0] is None else str(row[0])
 
 
+async def version_files(db: Any, member: str, package_id: str, version: int) -> dict[str, str]:
+    """The files of one version of a package of *member*: path to text. Empty
+    when the version holds no files or no such version exists. A read: no lock.
+    The statement names the owner and the bound org, as :func:`get_version` does."""
+    v = _version_number(version)
+    row = (await db.execute(text(_ROLLBACK_TARGET_FILES_SQL), {
+        "m": _member(member), "id": _package_id(package_id), "v": v})).first()
+    return {} if row is None else _files_doc(row[0])
+
+
 #: The codes of a stored tool that a member may not run (SBX-6b, §12.7
 #: decision 5). ``acb_skills.user_tool_build`` answers with the same text.
 TOOL_PAUSED = "paused"
