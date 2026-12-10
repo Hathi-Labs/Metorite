@@ -229,7 +229,8 @@ def _expected(name: str, kwargs: dict[str, Any], *, module: str = _MODULE,
 # a. Each listed write stores its call at the card
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("name", sorted(eg.HELD_CARD_WRITE_TOOLS))
+# FORGE-W4: less the tools that each time need a press of their own.
+@pytest.mark.parametrize("name", sorted(set(eg.HELD_CARD_WRITE_TOOLS) - eg.PRESS_ONLY_TOOLS))
 def test_a_plain_card_of_each_listed_write_stores_its_call(
     name, durable_on, resume_on, liveness, no_persist,
 ):
@@ -246,6 +247,22 @@ def test_a_plain_card_of_each_listed_write_stores_its_call(
     assert row["stored_call"] == _expected(name, kwargs)
     assert set(row["stored_call"]) == _PARTS
     assert pending_ask._STORED == {}, "the map keeps nothing after the card"
+
+
+@pytest.mark.parametrize("name", sorted(eg.PRESS_ONLY_TOOLS))
+def test_a_card_that_needs_its_own_press_stores_no_call(
+    name, durable_on, resume_on, liveness, no_persist,
+):
+    """FORGE-W4: a start of a coding agent, and its stop. A late Approve finds no
+    call, so nothing runs and no text says that a record changed. Mutation:
+    empty ``egress.PRESS_ONLY_TOOLS`` -> the parametrize is empty, and
+    ``test_start_agent_tool.py`` is red."""
+    params = eg.HELD_CARD_WRITE_TOOLS[name]
+    fn = _stand_in(name, params)
+    out = _run(liveness, f"t-res-press-{name}", fn, _args(params))
+    assert out["result"] == "done"
+    row = _row(durable_on, out["rid"])
+    assert row["kind"] == "confirmation" and not row.get("stored_call")
 
 
 def test_a_per_run_module_reads_as_the_agent(durable_on, resume_on, liveness, no_persist):
