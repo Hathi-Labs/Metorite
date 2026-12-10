@@ -54,13 +54,25 @@ pytestmark = _DB_GATE
 
 
 def _admin_check() -> Any:
-    """The folded check of a run whose member holds both rights of the Add menu."""
+    """The folded check of a run whose member holds both rights of the Add menu
+    and the admin right that ``guide_tools.may_run`` needs for the guide."""
+    from orchestrator import guide_tools
+
     def _authorized(_svc: str) -> bool:
         return True
 
-    _authorized.has_permission = (  # type: ignore[attr-defined]
-        lambda p: p in ("feature:integrations", "integrations:manage"))
+    rights = ("feature:integrations", "integrations:manage", guide_tools.ADMIN_PAGE_PERMISSION)
+    _authorized.has_permission = lambda p: p in rights  # type: ignore[attr-defined]
     return _authorized
+
+
+async def _offer(monkeypatch: Any, org: str, check: Any) -> str:
+    """The offer of an orchestrator run of *org*. The guide flag reads the run's org."""
+    from orchestrator import _tool_injection as ti
+    from orchestrator import executor
+
+    monkeypatch.setattr(executor, "_current_run_org", lambda: org)
+    return await ti._tally_offer(org, check, ti._BUILD_AGENT)
 
 
 @pytest.fixture
@@ -82,26 +94,24 @@ async def test_the_suite_runs_as_the_app_role_with_no_bypass(offer_on, app_engin
     _assert_non_priv(app_engine)
 
 
-async def test_only_the_org_with_no_tally_row_gets_the_offer(offer_on) -> None:
+async def test_only_the_org_with_no_tally_row_gets_the_offer(offer_on, monkeypatch) -> None:
     from gateway.connections import mcp
-    from orchestrator import _tool_injection as ti
-
     p = offer_on
     check = _admin_check()
     # No row in either org: both get the offer.
     assert await mcp.tally_link_present(p.org_a) is False
     assert await mcp.tally_link_present(p.org_b) is False
-    assert await ti._tally_offer(p.org_a, check) == sb.TALLY_OFFER_LINE
+    assert await _offer(monkeypatch, p.org_a, check) == sb.TALLY_OFFER_LINE
 
     # Org A pairs a computer. The row waits for its first poll: it counts.
     name = _name("offer")
     credential, connection_id, _ = await _pair(p, p.org_a, name)
     assert _row(p, p.org_a, name)["status"] == "needs_reconnect"
     assert await mcp.tally_link_present(p.org_a) is True
-    assert await ti._tally_offer(p.org_a, check) == ""
+    assert await _offer(monkeypatch, p.org_a, check) == ""
     # The row of org A never changes the answer of org B (R5).
     assert await mcp.tally_link_present(p.org_b) is False
-    assert await ti._tally_offer(p.org_b, check) == sb.TALLY_OFFER_LINE
+    assert await _offer(monkeypatch, p.org_b, check) == sb.TALLY_OFFER_LINE
 
     # A live row and a stale row of org A both count.
     assert (await _poll_once(credential)).status_code == 200
@@ -111,8 +121,8 @@ async def test_only_the_org_with_no_tally_row_gets_the_offer(offer_on) -> None:
     assert await mcp.tally_link_present(p.org_a) is True
     await _age_health(p.org_a, connection_id)
     assert [s.name for s, _ in await mcp.link_stale_meta(p.org_a)] == [name]
-    assert await ti._tally_offer(p.org_a, check) == ""
-    assert await ti._tally_offer(p.org_b, check) == sb.TALLY_OFFER_LINE
+    assert await _offer(monkeypatch, p.org_a, check) == ""
+    assert await _offer(monkeypatch, p.org_b, check) == sb.TALLY_OFFER_LINE
 
 
 async def test_an_org_off_the_link_flag_reads_none(offer_on, monkeypatch) -> None:

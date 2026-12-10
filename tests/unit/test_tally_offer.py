@@ -38,7 +38,7 @@ pytest.importorskip("agent_framework", reason="agent_framework not installed")
 
 from gateway.connections import mcp as registry
 from gateway.connections import store as conn_store
-from orchestrator import _maf_mcp, executor
+from orchestrator import _maf_mcp, executor, guide_tools
 from orchestrator import _tool_injection as ti
 
 ORG = "8a6f0c3e-1b2d-4c5e-9f70-0123456789ab"
@@ -52,9 +52,11 @@ EXPECTED = (
 
 
 def _flags(monkeypatch: Any, *, off: str = "") -> None:
-    """Each flag holds the org, except the flag named *off*."""
+    """Each flag holds the org, except the flag named *off*. The run's org is
+    ORG, as ``guide_tools.may_run`` reads the guide flag for the run's org."""
     for name in FLAGS:
         monkeypatch.setattr(get_settings(), name, "" if name == off else ORG, raising=False)
+    monkeypatch.setattr(executor, "_current_run_org", lambda: ORG)
 
 
 def _authz(*rights: str) -> Any:
@@ -66,7 +68,10 @@ def _authz(*rights: str) -> Any:
     return _authorized
 
 
-ADMIN = _authz("feature:integrations", "integrations:manage")
+ADMIN = _authz("feature:integrations", "integrations:manage", guide_tools.ADMIN_PAGE_PERMISSION)
+#: The two rights of the Add menu, with no admin right: a custom role.
+MANAGER = _authz("feature:integrations", "integrations:manage")
+ORCH = ti._BUILD_AGENT
 
 
 def _present(monkeypatch: Any, value: bool | None) -> list[str]:
@@ -115,41 +120,58 @@ def test_no_server_name_can_take_the_offer_key() -> None:
 async def test_a_manager_of_an_org_with_no_tally_row_gets_the_line(monkeypatch) -> None:
     _flags(monkeypatch)
     reads = _present(monkeypatch, False)
-    assert await ti._tally_offer(ORG, ADMIN) == EXPECTED
+    assert await ti._tally_offer(ORG, ADMIN, ORCH) == EXPECTED
     assert reads == [ORG]
 
 
 async def test_a_member_without_integrations_manage_gets_no_line(monkeypatch) -> None:
     _flags(monkeypatch)
     reads = _present(monkeypatch, False)
-    assert await ti._tally_offer(ORG, _authz("feature:integrations")) == ""
+    assert await ti._tally_offer(ORG, _authz("feature:integrations"), ORCH) == ""
     assert reads == []  # no right, no read
 
 
 async def test_a_member_without_the_feature_gets_no_line(monkeypatch) -> None:
     _flags(monkeypatch)
     _present(monkeypatch, False)
-    assert await ti._tally_offer(ORG, _authz("integrations:manage")) == ""
+    assert await ti._tally_offer(ORG, _authz("integrations:manage"), ORCH) == ""
 
 
 @pytest.mark.parametrize("authz", [None, lambda _svc: True, lambda _svc: False])
 async def test_a_run_with_no_folded_check_gets_no_line(monkeypatch, authz: Any) -> None:
     _flags(monkeypatch)
     _present(monkeypatch, False)
-    assert await ti._tally_offer(ORG, authz) == ""
+    assert await ti._tally_offer(ORG, authz, ORCH) == ""
+
+
+async def test_a_manager_with_no_admin_right_gets_no_line_and_no_read(monkeypatch) -> None:
+    """The guide is admin_only, so show_guide refuses this member (review P2)."""
+    _flags(monkeypatch)
+    reads = _present(monkeypatch, False)
+    assert await ti._tally_offer(ORG, MANAGER, ORCH) == ""
+    assert reads == []
+
+
+@pytest.mark.parametrize("agent_name", ["mira", "crm_agent", "", None])
+async def test_an_agent_with_no_guide_tool_gets_no_line_and_no_read(monkeypatch, agent_name: Any) -> None:
+    """Only build_orchestrator_agent holds find_guide and show_guide (review P2)."""
+    _flags(monkeypatch)
+    reads = _present(monkeypatch, False)
+    assert await ti._tally_offer(ORG, ADMIN, agent_name) == ""
+    assert reads == []
 
 
 async def test_a_live_tally_row_gives_no_line(monkeypatch) -> None:
     _flags(monkeypatch)
     _present(monkeypatch, True)
-    assert await ti._tally_offer(ORG, ADMIN) == ""
+    assert await ti._tally_offer(ORG, ADMIN, ORCH) == ""
 
 
 @pytest.mark.parametrize("flag", FLAGS)
 async def test_each_flag_off_gives_no_line_and_no_read(monkeypatch, flag: str) -> None:
     _flags(monkeypatch, off=flag)
     reads = _present(monkeypatch, False)
-    assert await ti._tally_offer(ORG, ADMIN) == ""
+    assert await ti._tally_offer(ORG, ADMIN, ORCH) == ""
     assert reads == []
 
 
@@ -160,7 +182,7 @@ async def test_a_read_fault_gives_no_line(monkeypatch) -> None:
         raise RuntimeError("db down")
 
     monkeypatch.setattr(registry, "tally_link_present", _boom)
-    assert await ti._tally_offer(ORG, ADMIN) == ""
+    assert await ti._tally_offer(ORG, ADMIN, ORCH) == ""
 
 
 async def test_a_check_fault_gives_no_line(monkeypatch) -> None:
@@ -174,7 +196,7 @@ async def test_a_check_fault_gives_no_line(monkeypatch) -> None:
         raise RuntimeError("identity down")
 
     _authorized.has_permission = _raise  # type: ignore[attr-defined]
-    assert await ti._tally_offer(ORG, _authorized) == ""
+    assert await ti._tally_offer(ORG, _authorized, ORCH) == ""
 
 
 # ── The reader: tally_link_present ──────────────────────────────────────────
@@ -261,7 +283,7 @@ async def test_a_stale_row_gives_no_offer_and_its_own_line_stands_alone(rows, mo
     counts it, so the run gives the computer line and no offer."""
     _flags(monkeypatch)
     rows.append(_row("tally"))
-    assert await ti._tally_offer(ORG, ADMIN) == ""
+    assert await ti._tally_offer(ORG, ADMIN, ORCH) == ""
 
 
 # ── The wire: _inject_mcp_servers ───────────────────────────────────────────
@@ -302,8 +324,8 @@ def _server(name: str) -> Any:
              transport="http-sse", url="https://x.test")
 
 
-async def _inject(authz: Any = ADMIN) -> str:
-    await ti._inject_mcp_servers(S(mcp_tools=[], tools=[]), "mira", organization_id=ORG,
+async def _inject(authz: Any = ADMIN, agent_name: str = ORCH) -> str:
+    await ti._inject_mcp_servers(S(mcp_tools=[], tools=[]), agent_name, organization_id=ORG,
                                  is_authorized=authz)
     return sb.attached_block()
 
@@ -334,6 +356,29 @@ async def test_a_flag_off_keeps_the_block_byte_for_byte(monkeypatch, flag: str) 
     before = sb.block([("crm", sb.server_brief("Crm", "crm", "crm data", [], None, None))])
     assert await _inject() == before
     assert reads == []
+
+
+async def test_a_specialist_run_keeps_the_block_byte_for_byte(monkeypatch) -> None:
+    _flags(monkeypatch)
+    reads = _present(monkeypatch, False)
+    _world(monkeypatch, [_server("crm")], ["crm"])
+    before = sb.block([("crm", sb.server_brief("Crm", "crm", "crm data", [], None, None))])
+    assert await _inject(agent_name="crm_agent") == before
+    assert reads == []
+
+
+async def test_a_manager_with_no_admin_right_gets_no_block(monkeypatch) -> None:
+    _flags(monkeypatch)
+    _present(monkeypatch, False)
+    _world(monkeypatch, [], [])
+    assert await _inject(MANAGER) == ""
+
+
+async def test_an_admin_orchestrator_run_gets_the_line(monkeypatch) -> None:
+    _flags(monkeypatch)
+    _present(monkeypatch, False)
+    _world(monkeypatch, [], [])
+    assert await _inject(ADMIN, ORCH) == f"{sb.BLOCK_HEADER}\n{EXPECTED}"
 
 
 async def test_a_member_without_the_right_keeps_the_block_byte_for_byte(monkeypatch) -> None:
