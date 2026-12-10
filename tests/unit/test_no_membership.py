@@ -300,6 +300,33 @@ class TestWhoAmI:
         assert r.status_code == 503, r.text
         assert "no_membership" not in r.text
 
+    def test_a_bug_that_drops_the_organization_never_locks_a_member_out(
+        self, client, identity, monkeypatch,
+    ) -> None:
+        """The directory names an organization, and a bug of ours loses it on
+        the way to the ``UserContext``. The app stays, and the log says so."""
+        from types import SimpleNamespace
+
+        real = UserContext.with_access
+        monkeypatch.setattr(
+            UserContext, "with_access",
+            lambda self, access, **kw: real(
+                self, access, **{**kw, "organization_id": None}),
+        )
+        lost: list[str] = []
+        quiet = lambda *_a, **_k: None  # noqa: E731
+        monkeypatch.setattr(me, "_log", SimpleNamespace(
+            error=lambda event, **kw: lost.append(
+                f"{event} {kw['extra']['tenant_path']}"),
+            warning=quiet, info=quiet,
+        ))
+        identity["org"] = _ORG
+        identity["access"] = build_access(["feature:chat"], roles=["member"])
+        r = client.get("/auth/me", headers=_HEADERS)
+        assert r.status_code == 200, r.text
+        assert r.json()["no_membership"] is False
+        assert lost == ["tenant.lost_for_a_member /auth/me"]
+
     def test_a_membership_with_no_account_is_that_answer_too(
         self, client, identity, monkeypatch,
     ) -> None:

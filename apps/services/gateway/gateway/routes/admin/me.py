@@ -19,7 +19,12 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from acb_auth import UserContext, get_current_user, identity_read_failed
+from acb_auth import (
+    UserContext,
+    get_current_user,
+    identity_has_no_org,
+    identity_read_failed,
+)
 from acb_auth.permissions import CAPABILITIES
 from acb_common import get_logger
 from acb_common.app_manifests.shell_manifest import load_vocabulary
@@ -271,10 +276,18 @@ async def get_me(user: UserContext = Depends(get_current_user)) -> dict[str, Any
     # Task 6025: the workbench shows "not a member of any company" on
     # `no_membership` below, and that screen replaces the whole app. So an
     # unread directory must never look like it. 503 means "keep what you have".
-    no_membership = lacks_membership(user)
-    if no_membership and identity_read_failed():
+    # A bug of ours that drops the organization of a real member must not look
+    # like it either, so it needs the fact of the identity read.
+    lacks = lacks_membership(user)
+    if lacks and identity_read_failed():
         raise HTTPException(
             status_code=503, detail="unavailable", headers={"Retry-After": "2"},
+        )
+    no_membership = lacks and identity_has_no_org(user.email)
+    if lacks and not no_membership:
+        _log.error(
+            "tenant.lost_for_a_member",
+            extra={"tenant_path": "/auth/me", "tenant_method": "GET"},
         )
 
     # `str | None` since CP-2j: `registry_status` and `trial_ends_at` are
