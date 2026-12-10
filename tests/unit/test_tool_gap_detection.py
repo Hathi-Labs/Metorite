@@ -718,7 +718,8 @@ async def test_build_tool_refuses_each_bad_gap(chat, case) -> None:  # noqa: F81
         assert told.startswith("build_tool refused: the gap"), told
 
 
-@pytest.mark.parametrize("scopes", [[], ["crm:write"], ["crm:read"] * 9, "crm:read", [7]])
+# Task 6028: [] is a tool that reads no data, so it is not here.
+@pytest.mark.parametrize("scopes", [["crm:write"], ["crm:read"] * 9, "crm:read", [7]])
 async def test_build_tool_refuses_bad_scopes_before_any_read(chat, scopes) -> None:  # noqa: F811
     w = chat
     told = await w.ute.build_tool(GAP, scopes, BRIEF, INPUTS)

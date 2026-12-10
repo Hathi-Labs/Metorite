@@ -5739,7 +5739,8 @@ async def test_a_bad_write_scopes_argument_refuses_before_the_card(chat: Any, ba
     studio = await w.ute.build_tool(None, ["crm:read"], BRIEF, None, package_id=STORED_PKG,
                                     based_on="empty", module="count",
                                     write_scopes=["crm:write"])
-    assert studio == w.ute.REFUSED_INPUT.format(why="write_scopes is for a tool build only")
+    assert studio == w.ute.REFUSED_INPUT.format(
+        why="write_scopes is for a tool build only. Send no write_scopes for a Studio build")
     assert w.cards == [] and _acquired(w) == 0
 
 
@@ -6103,3 +6104,399 @@ def test_the_saved_answer_and_the_run_tool_description_use_one_id_form() -> None
     assert "The pkg: id from the answer of find_tools or of build_tool" in doc
     for text in (told, ute.CARD_SANDBOX_WRITES):
         assert "own card" not in text and "card for each write" not in text
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Task 6028 (Rung 0): build_tool made 0 tools in 9 tries on production.
+# Item 1: a tool that reads no data sends no read scope, and gets no read.
+# Item 2: a model that ends its turn after a failed round gets more turns.
+# Item 4: each refusal of build_tool names the next step of the model.
+# Item 3 (the settle retry) is in test_sandbox_broker_tools.py.
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _no_read_files() -> dict[str, bytes]:
+    """A package that reads no data: ``read_scopes`` is ``[]``, the lock is empty."""
+    return package_files(tool_json=_tool(read_scopes=[]), lock="")
+
+
+def test_t6028_clean_scopes_takes_no_scope_as_no_read() -> None:
+    """No value and ``[]`` give ``()``, never a default scope. Each other
+    fault still refuses. Mutation: give a default scope for ``[]``, or
+    refuse ``[]`` again -> red."""
+    from acb_skills import user_tool_build as ute
+
+    assert ute._clean_scopes(None) == ()
+    assert ute._clean_scopes([]) == ()
+    assert ute._clean_scopes(()) == ()
+    for bad in ("crm:read", [7], ["crm:write"], ["crm:read"] * 9, ["artifacts:read"]):
+        assert ute._clean_scopes(bad) is None, bad
+    why = ute._scopes_why("crm:read")
+    assert f"0 to {ute.SCOPES_MAX}" in why and "Send [] for a tool that reads no data" in why
+    doc = " ".join((ute.build_tool.__doc__ or "").split())
+    assert "Send [] for a tool that reads no data of this organization" in doc
+
+
+async def test_t6028_an_empty_read_scopes_mints_no_read(engine: Any) -> None:
+    """Item 1, the security half. A build with no approved scope mints a
+    smoke capability with NO read scope, for the org, the member and the
+    thread of the run binding (R5). A ``tool.json`` that names a read scope
+    under an empty approval fails the package check, and mints nothing.
+
+    Mutations: mint with a default scope when ``read_scopes`` is empty, or
+    let the package check pass a scope that the card did not show -> red."""
+    ute = engine.ute
+    passing(engine.broker)
+    async with ute.start_build(()) as build:
+        assert build.approved == frozenset()
+        write_package(engine.tool_data / "pkg", package_files(lock=""))
+        refused = await build.run_smoke()
+        assert (refused.passed, refused.error_class) == (False, ute.READ_SCOPE_NOT_APPROVED)
+        assert engine.stores.mints == [], "a refused package mints no capability"
+        write_package(engine.tool_data / "pkg", _no_read_files())
+        result = await build.run_smoke()
+    assert result.passed, result
+    (mint,) = engine.stores.mints
+    assert tuple(mint["read_scopes"]) == () and tuple(mint["write_scopes"]) == ()
+    assert mint["phase"] == "smoke"
+    assert (mint["org"], mint["member"], mint["thread_id"]) == (
+        ENGINE_ORG, ENGINE_MEMBER, engine.thread)
+
+
+async def test_t6028_build_tool_with_no_scope_builds_a_tool_that_reads_nothing(
+        chat: Any) -> None:
+    """Item 1, end to end on the fake broker. ``build_tool`` with ``[]``
+    shows a card that says the tool reads no data, starts a build with an
+    empty approval, and saves the tool. Each capability of the build and of
+    the first run holds no read scope. The org of each mint is the org of
+    the binding. Mutation: refuse ``[]`` in ``_call_refusal``, or widen the
+    approval -> red."""
+    w = chat
+    starts: list[frozenset[str]] = []
+
+    async def script(build: Any) -> None:
+        starts.append(build.approved)
+        passing(w.broker)
+        write_package(build.tool_data / "pkg", _no_read_files())
+        await build.run_smoke()
+
+    w.script = script
+    told = await w.ute.build_tool(GAP, [], BRIEF, INPUTS)
+    assert told.startswith("The tool of the gap"), told
+    [card] = w.cards
+    assert w.ute.CARD_NO_READS in card["detail"] and w.ute.CARD_NO_READS in card["context"]
+    assert starts == [frozenset()] and w.sessions[0][2] == ()
+    mints = w.engine.stores.mints
+    assert {m["phase"] for m in mints} == {"smoke", "run"}
+    assert all(tuple(m["read_scopes"]) == () for m in mints), mints
+    assert all(m["org"] == ENGINE_ORG for m in mints)
+    task = w.ute._session_task(NEED, BRIEF, ())
+    assert "The approved read scopes: none." in task and "- none" in task
+    assert "GET /" not in task, "no route of the door is offered"
+
+
+class _TurnModel:
+    """A scripted build model for the turns of one session. Each ``run`` is
+    one turn: it calls ``plan[turn]`` with the session tools, then ends the
+    turn, as a model that answers in text does."""
+
+    def __init__(self, ute: Any, build: Any, done: asyncio.Event,
+                 plan: list[Any]) -> None:
+        self.tools = {t.name: t for t in ute._session_tools(build, done)}
+        self.build = build
+        self.plan = plan
+        self.texts: list[str] = []
+        self.sessions: list[Any] = []
+        self.replies: list[str] = []
+
+    def create_session(self) -> Any:
+        return object()
+
+    async def run(self, text: str, *, session: Any) -> None:
+        self.texts.append(text)
+        self.sessions.append(session)
+        step = self.plan[min(len(self.texts), len(self.plan)) - 1]
+        await step(self)
+
+
+def _turns(engine: Any, monkeypatch: pytest.MonkeyPatch, plan: list[Any]) -> list[Any]:
+    made: list[Any] = []
+
+    def agent(build: Any, done: asyncio.Event) -> Any:
+        made.append(_TurnModel(engine.ute, build, done, plan))
+        return made[-1]
+
+    monkeypatch.setattr(engine.ute, "_session_agent", agent)
+    return made
+
+
+_TRACEBACK = ("Traceback (most recent call last):\n  File \"main.py\", line 3\n"
+              "ZeroDivisionError: division by zero\n")
+
+
+def _smoke_fails(engine: Any) -> None:
+    """The smoke command exits 1 with a traceback on its output."""
+    _fail_with(engine.broker, engine.ute.SMOKE_COMMAND, "x" * 9000 + "\n" + _TRACEBACK)
+
+
+async def _write_and_smoke(model: Any, files: dict[str, bytes]) -> None:
+    write_package(model.build.tool_data / "pkg", files)
+    model.replies.append(await model.tools["smoke_test"].func())
+
+
+async def test_t6028_a_failed_round_gets_another_turn_with_its_error(
+        engine: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Item 2. The model writes code that fails, reads the error in the
+    answer of ``smoke_test`` and ends its turn. The session gives it one
+    more turn in the SAME session, with a fixed text. It repairs the code,
+    and round 2 passes. The answer of the failed round holds the tail of the
+    output (the traceback), cut to ``SESSION_OUTPUT_MAX``.
+
+    Mutation: drop the loop of turns in ``_build_session`` (one turn only,
+    as before) -> red: the build ends after 1 round."""
+    ute = engine.ute
+
+    async def fail(model: Any) -> None:
+        _smoke_fails(engine)
+        await _write_and_smoke(model, _no_read_files())
+
+    async def repair(model: Any) -> None:
+        passing(engine.broker)
+        await _write_and_smoke(model, _no_read_files())
+
+    made = _turns(engine, monkeypatch, [fail, repair])
+    async with ute.start_build(()) as build:
+        await ute._build_session(build, need=NEED, brief=BRIEF, scopes=())
+        assert build.passed and build.rounds == 2
+    (model,) = made
+    assert len(model.texts) == 2 and model.sessions[0] is model.sessions[1]
+    assert model.texts[1] == ute.SESSION_NUDGE_FAILED.format(round=1, cap=ute.MAX_ROUNDS)
+    first = model.replies[0]
+    assert first.startswith(f"smoke_test failed: {ute.EXIT_CODE} (round 1 of {ute.MAX_ROUNDS}).")
+    assert "ZeroDivisionError: division by zero" in first, "the model reads its error"
+    body = _framed_once(first, first.split("\n", 1)[0])
+    assert len(body) <= ute.SESSION_OUTPUT_MAX, "the output is cut to its bound"
+    assert model.replies[1].startswith("smoke_test passed")
+
+
+async def test_t6028_the_turns_stop_at_the_round_cap(
+        engine: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Item 2, the hard bound. A model that fails each round gets
+    ``MAX_ROUNDS`` rounds in ``SESSION_TURNS_MAX`` turns, and no more. A
+    model that never calls ``smoke_test`` gets ``SESSION_TURNS_MAX`` turns.
+    A model that runs two rounds in one turn gets no turn after the third
+    round. A turn that raises ends the session. The cap holds twice:
+    ``_session_smoke`` sets ``done`` at the cap, and ``_session_goes_on``
+    counts the rounds. Mutations: raise ``SESSION_TURNS_MAX``, or drop both
+    checks of ``_session_goes_on`` -> red."""
+    ute = engine.ute
+    assert ute.SESSION_TURNS_MAX == ute.MAX_ROUNDS == 3
+
+    async def fail(model: Any) -> None:
+        _smoke_fails(engine)
+        await _write_and_smoke(model, _no_read_files())
+
+    made = _turns(engine, monkeypatch, [fail])
+    async with ute.start_build(()) as build:
+        await ute._build_session(build, need=NEED, brief=BRIEF, scopes=())
+        assert not build.passed and build.rounds == ute.MAX_ROUNDS
+    assert len(made[-1].texts) == ute.SESSION_TURNS_MAX
+    smokes = [c for c in engine.broker.execs() if c[1] == ute.SMOKE_COMMAND]
+    assert len(smokes) == ute.MAX_ROUNDS
+
+    async def fail_twice(model: Any) -> None:
+        _smoke_fails(engine)
+        await _write_and_smoke(model, _no_read_files())
+        if model.build.rounds < ute.MAX_ROUNDS:
+            await _write_and_smoke(model, _no_read_files())
+
+    made = _turns(engine, monkeypatch, [fail_twice])
+    async with ute.start_build(()) as build:
+        await ute._build_session(build, need=NEED, brief=BRIEF, scopes=())
+        assert build.rounds == ute.MAX_ROUNDS
+    assert len(made[-1].texts) == 2, "no turn after the round cap"
+
+    async def idle(model: Any) -> None:
+        return None
+
+    made = _turns(engine, monkeypatch, [idle])
+    async with ute.start_build(()) as build:
+        await ute._build_session(build, need=NEED, brief=BRIEF, scopes=())
+        assert build.rounds == 0
+    assert made[-1].texts[1:] == [ute.SESSION_NUDGE_NONE] * (ute.SESSION_TURNS_MAX - 1)
+
+    async def boom(model: Any) -> None:
+        raise RuntimeError("the model is down")
+
+    made = _turns(engine, monkeypatch, [boom])
+    async with ute.start_build(()) as build:
+        await ute._build_session(build, need=NEED, brief=BRIEF, scopes=())
+    assert len(made[-1].texts) == 1, "a fault of the model ends the session"
+
+
+async def test_t6028_no_turn_after_the_budget(
+        engine: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Item 2: the build budget still binds. A turn that ends with no time
+    left gets no next turn. Mutation: drop the budget check of
+    ``_session_goes_on`` -> red."""
+    ute = engine.ute
+
+    async def fail_and_spend(model: Any) -> None:
+        _smoke_fails(engine)
+        await _write_and_smoke(model, _no_read_files())
+        model.build.deadline = 0.0
+
+    made = _turns(engine, monkeypatch, [fail_and_spend])
+    async with ute.start_build(()) as build:
+        await ute._build_session(build, need=NEED, brief=BRIEF, scopes=())
+        assert build.rounds == 1 and build.timed_out
+    assert len(made[-1].texts) == 1
+
+
+# ── Item 4: each refusal of build_tool names the next step ──────────────────
+
+#: A next step: an imperative at the start of a sentence, or after "so".
+_NEXT_STEP = re.compile(
+    r"(?:(?:^|[.!?:]\s+)(?:Send|Call|Try|Tell|Answer|Ask|Fix|Read|Make|Write|Use)"
+    r"|\bso (?:ask|send|call|try|tell|make|fix|change|read|open))\b")
+#: The functions of build_tool that answer the model.
+_BUILD_ANSWERERS = frozenset({
+    "build_tool", "_call_refusal", "_studio_call_refusal", "_studio_target",
+    "_studio_draft_refusal", "_enter_chat_build", "_build_run_persist", "_studio_build",
+    "_studio_merge", "_studio_declined", "_call_writes", "_scopes_why", "_meter_text"})
+#: The answers of a tool or a module that was made. They are not refusals.
+_BUILD_SUCCESS = frozenset({"SAVED", "SAVED_WRITES", "SAVED_INLINE", "STUDIO_SAVED"})
+#: The templates whose next step is in their ``why``. Each ``why`` is checked
+#: on its own below.
+_WHY_CARRIERS = frozenset({"REFUSED_INPUT", "STUDIO_CODE", "STUDIO_WRITE_CODE"})
+
+
+def _answer_names(source: str) -> tuple[set[str], list[str]]:
+    """The module text constants that the answerers of build_tool name, and
+    each literal ``why`` that they pass to a carrier."""
+    import ast
+
+    from acb_skills import user_tool_build as ute
+
+    tree = ast.parse(source)
+    names: set[str] = set()
+    whys: list[str] = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        if fn.name not in _BUILD_ANSWERERS:
+            continue
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Name) and node.id.isupper():
+                value = getattr(ute, node.id, None)
+                if isinstance(value, str) and " " in value:
+                    names.add(node.id)
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "format"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in _WHY_CARRIERS):
+                for kw in node.keywords:
+                    if kw.arg != "why":
+                        continue
+                    parts = ([kw.value] if isinstance(kw.value, ast.Constant)
+                             else list(kw.value.values) if isinstance(kw.value, ast.JoinedStr)
+                             else [])
+                    text = "".join(str(p.value) for p in parts if isinstance(p, ast.Constant))
+                    if text:
+                        whys.append(text)
+    return names, whys
+
+
+def _refusals_without_a_step(source: str) -> list[str]:
+    from acb_skills import sandbox_meter
+    from acb_skills import user_tool_build as ute
+
+    names, whys = _answer_names(source)
+    fill = {"gap": "G", "why": "W", "rounds": 1, "module": "m", "reason": "R.",
+            "version": 1, "package": "p", "result": "r", "based_on": "b", "writes": 1}
+    missing: list[str] = []
+    for name in sorted(names - _BUILD_SUCCESS - _WHY_CARRIERS):
+        text = getattr(ute, name).format(**fill)
+        if not _NEXT_STEP.search(text):
+            missing.append(name)
+    for why in whys:
+        if not _NEXT_STEP.search(why):
+            missing.append(f"why: {why}")
+    from acb_common.studio_limits import ERROR_CODES
+
+    dynamic = {
+        "scopes_why_type": ute._scopes_why("crm:read"),
+        "scopes_why_many": ute._scopes_why(["crm:read"] * 9),
+        "scopes_why_unknown": ute._scopes_why(["artifacts:read"]),
+        "writes_tool": ute._call_writes(["x"], studio=False)[1] or "",
+        "writes_studio": ute._call_writes(["crm:write"], studio=True)[1] or "",
+        "code_off": ERROR_CODES["code_off"], "code_paused": ERROR_CODES["code_paused"],
+        **{f"meter_{t}": ute._meter_text(sandbox_meter.MeterRefused("r", t))
+           for t in (sandbox_meter.CAP_TEXT, sandbox_meter.UNPRICED_TEXT,
+                     sandbox_meter.UNAVAILABLE_TEXT, sandbox_meter.QUEUE_TEXT)},
+        "tool_package": "x. " + ute.STUDIO_TOOL_PACKAGE_NEXT,
+    }
+    missing += [k for k, v in dynamic.items() if not v or not _NEXT_STEP.search(v)]
+    return missing
+
+
+def test_t6028_each_refusal_of_build_tool_names_a_next_step() -> None:
+    """Item 4. The fence reads the source: each text constant that an
+    answerer of build_tool names, and each literal ``why`` that it passes to
+    a carrier, must hold a next step ("Send", "Call", "Try", "Tell", ...).
+    So a new refusal with no next step turns this red. The success answers
+    are the only exception."""
+    from acb_skills import user_tool_build as ute
+
+    source = Path(ute.__file__).read_text(encoding="utf-8")
+    names, whys = _answer_names(source)
+    for must in ("REFUSED_OFF", "REFUSED_GAP", "NOT_STARTED", "DECLINED", "FAILED",
+                 "STUDIO_NOT_YOURS", "STUDIO_STALE", "STUDIO_UNREADABLE", "STUDIO_NOT_STARTED",
+                 "STUDIO_DECLINED", "STUDIO_FAILED", "INLINE_USED", "FAILED_INLINE",
+                 "NOT_STARTED_INLINE", "REFUSED_INLINE", "REFUSED_INPUT"):
+        assert must in names, f"the scan lost {must}"
+    assert len(whys) >= 5 and "_BRIEF_WHY" in names, whys
+    assert _refusals_without_a_step(source) == []
+
+
+def test_t6028_the_next_step_fence_turns_red() -> None:
+    """Mutations of item 4: a new refusal constant with no step, and a
+    literal ``why`` with no step, each turn the fence red."""
+    from acb_skills import user_tool_build as ute
+
+    source = Path(ute.__file__).read_text(encoding="utf-8")
+    no_step_why = source.replace(
+        'why="set exactly one of gap_id and package_id. Send "\n'
+        '                                        "gap_id for a tool build, or package_id for '
+        'a Studio "\n                                        "build")',
+        'why="set exactly one of gap_id and package_id")')
+    assert no_step_why != source, "the mutation found its text"
+    assert "why: set exactly one of gap_id and package_id" in _refusals_without_a_step(
+        no_step_why)
+    old = ute.NOT_STARTED
+    try:
+        ute.NOT_STARTED = "build_tool could not start the build ({why}). The gap {gap} is open."
+        assert "NOT_STARTED" in _refusals_without_a_step(source)
+    finally:
+        ute.NOT_STARTED = old
+
+
+async def test_t6028_a_container_that_did_not_settle_answers_not_started(
+        chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Items 3 and 4. When the broker refuses a start after its one settle
+    retry, build_tool answers ``NOT_STARTED`` with its next step. No raw
+    error of the broker reaches the model, and the gap stays open.
+    Mutation: drop ``SandboxUnavailable`` from the catch of
+    ``_enter_chat_build`` -> red (the error goes up)."""
+    from orchestrator import sandbox_broker as sb
+
+    w = chat
+
+    async def unsettled() -> Any:
+        raise sb.SandboxUnavailable("The sandbox container did not settle after start.")
+
+    monkeypatch.setattr(w.broker, "acquire_tool", unsettled)
+    told = await w.ute.build_tool(GAP, [], BRIEF, INPUTS)
+    assert told == w.ute.NOT_STARTED.format(gap=GAP, why="SandboxUnavailable"), told
+    assert "Try build_tool once more" in told
+    assert w.moves == [] and w.sessions == []

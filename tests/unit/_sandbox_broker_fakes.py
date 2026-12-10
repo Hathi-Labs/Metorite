@@ -47,6 +47,9 @@ class FakeDocker:
         self.fail_run = False
         self.ps_ids: list[str] = []
         self.sweep_results: list[sb.DockerResult] = []
+        #: Task 6028: the answers of the settle probe, one for each probe.
+        #: Empty answers the one PID of a settled container.
+        self.probe_results: list[sb.DockerResult] = []
         self.stream_results: list[Any] = []
         self.inspect_labels: dict[str, str] = {}
         self.name_in_use_once = False
@@ -78,7 +81,7 @@ class FakeDocker:
             self.started += 1
             return sb.DockerResult(0, f"cid-{self.started}\n", "")
         if verb == "exec" and sb.PID_PROBE in argv:
-            return sb.DockerResult(0, "7\n", "")
+            return self._probe()
         if verb == "exec" and sb.KILL_SWEEP in argv:
             if self.block_sweep is not None:
                 await self.block_sweep.wait()
@@ -98,6 +101,12 @@ class FakeDocker:
         if verb == "rm" and self.block_rm is not None:
             await self.block_rm.wait()
         return sb.DockerResult(0, "", "")
+
+    def _probe(self) -> sb.DockerResult:
+        """The next answer of the settle probe, or one settled PID."""
+        if self.probe_results:
+            return self.probe_results.pop(0)
+        return sb.DockerResult(0, "7\n", "")
 
     async def stream(
         self, args: Sequence[str], *, timeout: float, head: int, tail: int,

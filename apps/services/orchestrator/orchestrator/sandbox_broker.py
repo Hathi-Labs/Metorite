@@ -2190,6 +2190,11 @@ def _process_ids() -> tuple[int, int]:
 #: the command is one argv entry and no host shell ever reads it.
 EXEC_WRAPPER = 'exec timeout -s KILL "$1" bash -o pipefail -c "$2" 2>&1'
 
+#: Task 6028: the tries of the settle probe after a start, and the pause
+#: between them. One retry only, then the start refuses.
+SETTLE_TRIES = 2
+SETTLE_RETRY_S = 1.0
+
 #: Prints every PID except PID 1 and itself. At start, the one PID it prints
 #: is the keep-alive.
 PID_PROBE = (
@@ -4876,17 +4881,28 @@ class SandboxBroker:
         await self._remove_container(stale_id.strip(), "")
 
     async def _probe_keepalive(self, name: str) -> int:
-        result = await self._docker.run(
-            ["exec", name, "bash", "-c", PID_PROBE], timeout=_SMALL_TIMEOUT_SECONDS,
-        )
-        pids = [line.strip() for line in result.stdout.splitlines() if line.strip()]
-        if result.rc != 0 or len(pids) != 1 or not pids[0].isdigit():
+        """The PID of the keep-alive of a container that just started.
+
+        Task 6028: a container can need a moment after ``docker run`` before
+        its keep-alive is the one PID (a slow runtime such as gVisor). So
+        the probe runs at most :data:`SETTLE_TRIES` times, with
+        :data:`SETTLE_RETRY_S` between them. Each try asks for exactly one
+        PID, as before. After the last try it raises the same refusal.
+        """
+        for attempt in range(1, SETTLE_TRIES + 1):
+            result = await self._docker.run(
+                ["exec", name, "bash", "-c", PID_PROBE], timeout=_SMALL_TIMEOUT_SECONDS,
+            )
+            pids = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+            if result.rc == 0 and len(pids) == 1 and pids[0].isdigit():
+                return int(pids[0])
             _log.warning(
                 "sandbox_broker.probe_failed", name=name, rc=result.rc,
-                pids=pids[:5], error=result.stderr[-300:],
+                pids=pids[:5], error=result.stderr[-300:], attempt=attempt,
             )
-            raise SandboxUnavailable("The sandbox container did not settle after start.")
-        return int(pids[0])
+            if attempt < SETTLE_TRIES:
+                await asyncio.sleep(SETTLE_RETRY_S)
+        raise SandboxUnavailable("The sandbox container did not settle after start.")
 
     async def _restart(self, handle: SandboxHandle, reason: str) -> None:
         """Remove the container and start it again with the SAME mounts.

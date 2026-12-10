@@ -978,11 +978,11 @@ async def test_an_inline_build_with_a_lock_fails_and_grants_no_pypi(inline: Any)
     # 5539 changed the lock rule: the model writes pins, and the host adds hashes.
     # Its fix round 2 added the allowed licences, the age rule and the advice to
     # prefer a pure-Python package. The owner added MIT-CMU to that list on
-    # 2026-12-08.
+    # 2026-12-08. Task 6028 added the rule of an empty `read_scopes`.
     import hashlib
 
     assert hashlib.sha256(w.ute._session_instructions().encode()).hexdigest() == (
-        "b29ae406d7230749c200dbae82c72c976093fad3cc93d266cf7913dd2bc7aa9d")
+        "768ae6b2ed901e30977ab0d78f5447799f668beabd3adc5c09c7bfdbdff0d5af")
     assert "{lock_rule}" not in w.ute._session_instructions()
 
 

@@ -2,7 +2,9 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** ACTIVE, 2026-10-27. SBX-12a is merged dark (task 3427, PR
+- **Status:** ACTIVE, 2026-10-27. Task 6028 (2026-12-10) is built on branch
+  `t6028-build-tool`, and it is not merged (§12.4 decision 17).
+  SBX-12a is merged dark (task 3427, PR
   4158, `3115e58c83`, 2026-12-09, §12.12). SBX-12b1 is merged dark (task
   4888, docs PR 4209 and code PR 4251, `668e5bc84a`, 2026-12-10). The
   setting `user_tool_repair_writes` keeps it off. SBX-12c (task 4889) is
@@ -3904,6 +3906,39 @@ these on the dev stack. None of them is set on a production box.
   not exist. The card shows the gap need, the read scopes and the PyPI line.
   The owner clicks Approve, and the chat shows the smoke pass, which reads
   two pages through the door.
+
+**17. The fixes of task 6028 (Rung 0, 2026-12-10).** On production,
+`build_tool` made 0 tools in 9 tries. Task 6028 changes four rules.
+
+- **A tool that reads no data sends no read scope.** The code refused an
+  empty `read_scopes`. A QR code maker has no scope to name, so six calls
+  refused. Now `read_scopes` holds 0 to 8 scopes, and no value is `[]`. The
+  description of the tool says so. An empty set is no read. No default scope,
+  no wildcard and no fall back to the grants of the member apply. The package
+  check then refuses each read scope in `tool.json`. Each capability of the
+  build holds `read_scopes = '{}'`, so the door answers 403 `sandbox_scope`
+  to each read. The tenant of the capability is the org of the run binding,
+  as before (R5). The card shows the line "none, the tool reads no data of
+  your organization". Fences: `test_user_tool_build.py::test_t6028_an_empty_read_scopes_mints_no_read`
+  and `test_sandbox_capability.py::TestTask6028NoReadScope` (R8).
+- **A model that ends its turn after a failed round gets another turn.**
+  The session ended when the model answered in text, so two builds ended
+  after round 1. The model already read the tail of the output, scrubbed and
+  cut to 8,000 characters. Now `_build_session` sends a fixed text in the same
+  session and asks for a repair. At most `SESSION_TURNS_MAX` (3) turns run.
+  The cap of decision 8 and the budget of 600 s still bind. A pass, the round
+  cap, a closed build or a fault of the model ends the session. The chat model
+  still gets the plain reason of task 5539, and never the sandbox output.
+  Fence: `test_user_tool_build.py::test_t6028_the_turns_stop_at_the_round_cap`.
+- **A container that does not settle gets one more probe.** The broker
+  probes the same container again after `SETTLE_RETRY_S` (1 s). After a
+  second failure, it refuses as before and removes the container. Then
+  `build_tool` answers `NOT_STARTED`, and the raw error does not reach the
+  model. Fence: `test_sandbox_broker_tools.py`, the tests named `t6028`.
+- **Each refusal names the next step.** Each refusal text of `build_tool`
+  tells the model what to send or do next. Fence:
+  `test_user_tool_build.py::test_t6028_each_refusal_of_build_tool_names_a_next_step`.
+  It reads the source, so a new refusal with no next step fails it.
 
 #### Files (re-verify at dispatch)
 

@@ -526,8 +526,8 @@ async def test_the_age_rule_reads_each_hash_of_a_line() -> None:
 
 
 @pytest.mark.parametrize(("scopes", "fault"), [
-    (None, "read_scopes is missing or empty"),
-    ([], "read_scopes is missing or empty"),
+    # Task 6028: no value and [] are a tool that reads no data, not a fault.
+    ("crm:read", "read_scopes is not a list"),
     (["artifacts:read"], "read_scopes names a scope that is not a read scope of the door"),
     (["crm:read"] * 9, "read_scopes names more than 8 scopes"),
 ])
@@ -544,7 +544,7 @@ async def test_a_bad_read_scopes_says_what_is_missing_and_what_to_send(
     told = await w.ute.build_tool(GAP, scopes, BRIEF, INPUTS)
     assert told.startswith("build_tool refused: " + fault), told
     assert ", ".join(sorted(SANDBOX_BUILD_READ_SCOPES)) in told
-    assert "still sends one scope" in told and told.endswith("Nothing started.")
+    assert "Send [] for a tool that reads no data" in told and told.endswith("Nothing started.")
     assert w.cards == [] and w.sessions == []
 
 

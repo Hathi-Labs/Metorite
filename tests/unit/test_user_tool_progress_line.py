@@ -81,9 +81,10 @@ MAIN_RUN_TEXTS = {
 #: The sha256 of the flag-off texts of ``build_tool`` on main, joined by "\n"
 #: in the order of :data:`MAIN_BUILD_NAMES`. Task 5539 changed DECLINED,
 #: NOT_STARTED and FAILED: a plain reason, and no route to another agent.
+#: Task 6028 gave REFUSED_OFF, DECLINED and NOT_STARTED a next step.
 MAIN_BUILD_NAMES = ("REFUSED_OFF", "REFUSED_INPUT", "REFUSED_GAP", "DECLINED", "NOT_STARTED",
                     "FAILED", "SAVED")
-MAIN_BUILD_SHA = "1ac4af55982aed6db32dc3bdb4106a406c573898a0ab0d8a3d5b1ccb6c75e32f"
+MAIN_BUILD_SHA = "f2487b2acc31eb4e12e469105a8e0ef15a97c1b7b4f71621bb442471acf7a2e4"
 #: ``INLINE_USED`` on main. It named the tool, and done-when 5 must catch it.
 MAIN_INLINE_USED = ("build_tool refused: this request had its one new tool already. Answer the "
                     "parts of the request that you can. Then say plainly which part you could "

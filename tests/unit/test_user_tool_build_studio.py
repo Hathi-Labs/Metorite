@@ -410,7 +410,9 @@ async def test_a_bad_studio_call_is_refused_before_any_read(studio: Any, case: s
         "bad_module": {"module": "Count"},
         "slash_module": {"module": "a/b"},
         "bad_based_on": {"based_on": "abc"},
-        "no_scopes": {"read_scopes": []},
+        # Task 6028: [] is a module that reads no data. A value that is not
+        # a list still refuses.
+        "no_scopes": {"read_scopes": "crm:read"},
         "no_brief": {"brief": " "},
     }[case]
     told = await _studio_call(w, **over)
@@ -466,7 +468,7 @@ async def test_each_merge_answer_maps_to_one_text(studio: Any, case: str) -> Non
     w.merge_none = case == "gone"
     told = await _studio_call(w)
     want = {
-        "tool_version": store.TOOL_MODULE_REFUSED_TEXT,
+        "tool_version": f"{store.TOOL_MODULE_REFUSED_TEXT} {ute.STUDIO_TOOL_PACKAGE_NEXT}",
         "code_off": ute.STUDIO_WRITE_CODE.format(why=ERROR_CODES["code_off"]),
         "code_paused": ute.STUDIO_WRITE_CODE.format(why=ERROR_CODES["code_paused"]),
         "too_large": ute.STUDIO_CAP,
@@ -517,7 +519,9 @@ async def test_a_stored_tool_package_is_refused_before_the_card(studio: Any) -> 
     w = studio
     w.live_tool[(ENGINE_ORG, ENGINE_MEMBER, PKG)] = _files()
     told = await _studio_call(w)
-    assert told == store.TOOL_MODULE_REFUSED_TEXT
+    from acb_skills import user_tool_build as ute
+
+    assert told == f"{store.TOOL_MODULE_REFUSED_TEXT} {ute.STUDIO_TOOL_PACKAGE_NEXT}"
     assert w.cards == [] and w.live_reads == [(ENGINE_ORG, ENGINE_MEMBER, PKG)]
     _nothing_started(w)
 

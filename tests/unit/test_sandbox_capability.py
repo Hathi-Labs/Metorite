@@ -785,6 +785,33 @@ class TestDoneWhen2TheReadsOfTheMember:
 
 
 @_DB_GATE
+class TestTask6028NoReadScope:
+    """Task 6028 item 1, on a real database. A tool that reads no data gets
+    a capability with NO read scope. The row holds ``'{}'``, its tenant is
+    the org of the mint (R5), and the door answers 403 ``sandbox_scope`` to
+    each read. Mutation: give an empty mint a default scope -> red."""
+
+    async def test_an_empty_read_scopes_reads_nothing(self, door):
+        from sqlalchemy import text
+
+        w = door.world
+        minted = await _mint(w, run_id="run-noread", phase="smoke", read_scopes=())
+        with w.admin.connect() as c:
+            row = c.execute(text(
+                "SELECT organization_id::text, read_scopes, write_scopes"
+                " FROM sandbox_capabilities WHERE token_sha256 = :h"),
+                {"h": agent_tokens.hash_token(minted.token)}).one()
+        assert (row[0], list(row[1]), list(row[2])) == (w.org_a, [], [])
+        found = await _scoped(w, lambda: sandbox_capabilities.lookup(minted.token))
+        assert found is not None and found.read_scopes == ()
+        assert found.organization_id == w.org_a and found.member_email == M
+        for path in ("/crm/leads", "/projects/tasks"):
+            answer = await _get(door, minted.token, path)
+            assert answer.status_code == 403, (path, answer.text)
+            assert sandbox_capabilities.SCOPE in answer.text, answer.text
+
+
+@_DB_GATE
 class TestDoneWhen3TheEnd:
     async def test_revoke_ends_the_capability(self, door):
         w = door.world

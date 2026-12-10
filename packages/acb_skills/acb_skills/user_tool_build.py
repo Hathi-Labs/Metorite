@@ -2014,6 +2014,8 @@ BUILD_REACH = ("This call may install Python packages from PyPI (pypi.org and "
 PYPI_REACH = ("This call installs Python packages from PyPI (pypi.org and "
               "files.pythonhosted.org) into a sandbox.")
 CARD_MARKED = "This request came after content from outside your organization."
+#: Task 6028: the read scopes line of a card for a tool that reads no data.
+CARD_NO_READS = "none, the tool reads no data of your organization"
 CARD_SANDBOX = (branded("Metorite builds and tests the tool in a sandbox, then runs it once for this "
                 "request. The test and the run can only read with the scopes above. A tool "
                 "that works is saved as your private tool."))
@@ -2044,7 +2046,9 @@ SESSION_TOOLS: frozenset[str] = (SESSION_FILE_TOOLS | {"run_command", "smoke_tes
                                  | SESSION_STUDIO_TOOLS)
 
 #: The fixed refusals of the chat tool. Only ids fill them.
-REFUSED_OFF = "build_tool refused: tool builds are not on for this chat. Nothing started."
+REFUSED_OFF = ("build_tool refused: tool builds are not on for this chat. Nothing started. "
+               "Tell the member that no new tool can be built in this chat, and answer the "
+               "parts of the request that you can.")
 REFUSED_INPUT = "build_tool refused: {why}. Nothing started."
 REFUSED_GAP = ("build_tool refused: the gap {gap} cannot start a build ({why}). Call "
                "find_tools again for a new gap id. Nothing started.")
@@ -2052,9 +2056,12 @@ REFUSED_GAP = ("build_tool refused: the gap {gap} cannot start a build ({why}). 
 #: that failed is not a reason to send the member to another agent.
 NO_OTHER_AGENT = "Do not send the member to another agent for this."
 DECLINED = ("The member did not approve the build ({why}). The gap {gap} is closed. "
-            "Nothing started. " + NO_OTHER_AGENT)
+            "Nothing started. Tell the member that no tool was built, and answer the parts "
+            "of the request that you can. " + NO_OTHER_AGENT)
+#: Task 6028: each refusal names the next step of the model.
 NOT_STARTED = ("build_tool could not start the build ({why}). The gap {gap} stays open. "
-               + NO_OTHER_AGENT)
+               "Try build_tool once more with the same arguments. If it fails again, tell "
+               "the member that the build could not start now. " + NO_OTHER_AGENT)
 #: Task 5539: *reason* is :func:`plain_reason` of the code, fixed text only.
 FAILED = ("The build of the gap {gap} failed after {rounds} smoke round(s) ({why}). The "
           "reason: {reason} The gap is closed. Tell the member that no tool was made, "
@@ -2433,8 +2440,9 @@ def _card(need: str, scopes: tuple[str, ...], marked: bool,
     is the card of SBX-4b2."""
     from acb_common.tool_refusals import data
 
-    detail = f"Read scopes: {', '.join(data(s) for s in scopes)}."
-    lines = [f"The need: {data(need)}", "Read scopes:", *(f"- {data(s)}" for s in scopes)]
+    reads = [str(data(s)) for s in scopes] or [CARD_NO_READS]
+    detail = f"Read scopes: {', '.join(reads)}."
+    lines = [f"The need: {data(need)}", "Read scopes:", *(f"- {r}" for r in reads)]
     if writes:
         detail += f" Write scopes: {', '.join(data(s) for s in writes)}."
         lines += ["Write scopes:", *(f"- {data(s)}" for s in writes)]
@@ -2451,7 +2459,16 @@ def _clean_scopes(read_scopes: Any) -> tuple[str, ...] | None:
     # (test_sbx2d_clean_scopes_refuses_the_post_read_scope).
     from acb_common.app_manifests import SANDBOX_BUILD_READ_SCOPES as SANDBOX_READ_SCOPES
 
-    if not isinstance(read_scopes, list | tuple) or not read_scopes:
+    # Task 6028: a tool that reads no data of the organization (a QR code
+    # maker) names no scope. No value and an empty list give ``()``. An
+    # empty set is NO read: no default scope, no wildcard, and no fall back
+    # to the grants of the member. The package check then refuses each read
+    # scope of ``tool.json``, and the capability holds no read scope, so the
+    # door answers 403 to each read. Fence: test_user_tool_build.py
+    # (test_t6028_an_empty_read_scopes_mints_no_read).
+    if read_scopes is None or (isinstance(read_scopes, list | tuple) and not read_scopes):
+        return ()
+    if not isinstance(read_scopes, list | tuple):
         return None
     if len(read_scopes) > SCOPES_MAX:
         return None
@@ -2486,7 +2503,8 @@ def _call_writes(write_scopes: Any, *, studio: bool) -> tuple[tuple[str, ...], s
     if writes is not None and not (studio and writes):
         return writes, None
     if studio and writes:
-        return (), "write_scopes is for a tool build only"
+        return (), ("write_scopes is for a tool build only. Send no write_scopes for a Studio "
+                    "build")
     known = ", ".join(sorted(SANDBOX_WRITE_SCOPES))
     return (), (f"write_scopes must be a list of at most {SCOPES_MAX} scopes from this list: "
                 f"{known}. Send no write_scopes for a tool that only reads")
@@ -2499,16 +2517,16 @@ def _scopes_why(read_scopes: Any) -> str:
     # SBX-2d: the same build set as `_clean_scopes`, until the client slice.
     from acb_common.app_manifests import SANDBOX_BUILD_READ_SCOPES as SANDBOX_READ_SCOPES
 
-    if not isinstance(read_scopes, list | tuple) or not read_scopes:
-        fault = "read_scopes is missing or empty"
+    if not isinstance(read_scopes, list | tuple):
+        fault = "read_scopes is not a list"
     elif len(read_scopes) > SCOPES_MAX:
         fault = f"read_scopes names more than {SCOPES_MAX} scopes"
     else:
         fault = "read_scopes names a scope that is not a read scope of the door"
     known = ", ".join(sorted(SANDBOX_READ_SCOPES))
-    return (f"{fault}. Send read_scopes as a list of 1 to {SCOPES_MAX} scopes from this "
-            f"list: {known}. A tool that reads no data of this organization still sends "
-            "one scope of the list")
+    # Task 6028: 0 to 8 scopes. A tool that reads no data sends [].
+    return (f"{fault}. Send read_scopes as a list of 0 to {SCOPES_MAX} scopes from this "
+            f"list: {known}. Send [] for a tool that reads no data of this organization")
 
 
 def _log_build(org: str, run: str, gap: str, outcome: str, wall_ms: int, rounds: int) -> None:
@@ -2695,7 +2713,10 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
 
     Args:
         gap_id: The gap id from the answer of find_tools. A tool build only.
-        read_scopes: The read scopes the tool needs, for example ["crm:read"].
+        read_scopes: The read scopes the tool needs, 0 to 8, for example
+            ["crm:read"]. Send [] for a tool that reads no data of this
+            organization, such as a QR code maker. Then the tool can read
+            no data of the organization.
         brief: What the tool must do, for the build session. Name the keys
             of inputs here too. The card does not show it.
         inputs: The input of this request for the first run, a JSON object
@@ -2848,6 +2869,17 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
         _OPEN_GAPS.discard(key)
 
 
+#: Task 6028: the next step after a fixed text of the meter. The meter
+#: texts are shared with ``compute_run``, so this module adds the step.
+METER_NEXT = ("Tell the member this in plain words, and answer the parts of the request "
+              "that you can.")
+
+
+def _meter_text(exc: sandbox_meter.MeterRefused) -> str:
+    """The fixed text of a meter refusal, and the next step of the model."""
+    return f"{exc.text} {METER_NEXT}"
+
+
 async def _enter_chat_build(stack: contextlib.AsyncExitStack, start: Any,
                             turn: tuple[str, str, str, str], *, gap: str, inline: bool,
                             started: float) -> ToolBuild | str:
@@ -2869,8 +2901,11 @@ async def _enter_chat_build(stack: contextlib.AsyncExitStack, start: Any,
                    int((time.monotonic() - started) * 1000), 0)
         if inline:
             _INLINE_RUNS.pop((org, run), None)
-        return exc.text
-    except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
+        return _meter_text(exc)
+    except (sb.SandboxBusy, sb.SandboxRefused, sb.SandboxUnavailable, ValueError) as exc:
+        # Task 6028: a container that did not settle (SandboxUnavailable,
+        # after the one retry of the broker) answers NOT_STARTED with its
+        # next step, as a busy box does, and no raw error reaches the model.
         await stack.aclose()
         # The build did not start, so no build row holds the gap, and
         # an inline run keeps its one build (decision 10).
@@ -2957,14 +2992,22 @@ STUDIO_CARD_SANDBOX = (branded(
 #: The fixed model texts of a Studio build. Only ids and fixed codes fill
 #: them. None holds file text.
 STUDIO_NOT_YOURS = ("build_tool refused: no package of yours has this id, or AI Studio is "
-                    "not open to you. Nothing started.")
+                    "not open to you. Nothing started. Send the package_id of an AI Studio "
+                    "app of the member, or tell the member that AI Studio is not open to them.")
 STUDIO_STALE = ("build_tool refused: the draft changed after your read, so based_on is old. "
                 "Call studio_files with no path for a new based_on. Nothing started.")
-STUDIO_UNREADABLE = "build_tool could not read the draft of the package. Nothing started."
+STUDIO_UNREADABLE = ("build_tool could not read the draft of the package. Nothing started. "
+                     "Try build_tool once more with the same arguments. If it fails again, "
+                     "tell the member that the build could not start now.")
 STUDIO_CODE = "build_tool refused: {why} Nothing started."
-STUDIO_DECLINED = "The member did not approve the build of the module ({why}). Nothing started."
+STUDIO_DECLINED = ("The member did not approve the build of the module ({why}). Nothing "
+                   "started. Tell the member that the module was not built.")
 STUDIO_NOT_STARTED = ("build_tool could not start the build of the module {module} ({why}). "
-                      "Nothing was written.")
+                      "Nothing was written. Try build_tool once more with the same arguments. "
+                      "If it fails again, tell the member that the build could not start now.")
+#: Task 6028: the next step after ``packages_store.TOOL_MODULE_REFUSED_TEXT``.
+STUDIO_TOOL_PACKAGE_NEXT = ("Send the package_id of an AI Studio app that is not a stored "
+                            "tool.")
 #: Task 5563: *reason* is :func:`plain_reason` of the code, as in :data:`FAILED`.
 STUDIO_FAILED = ("The build of the module {module} failed after {rounds} smoke round(s) "
                  "({why}). The reason: {reason} Nothing was written. Tell the member that "
@@ -2976,12 +3019,14 @@ STUDIO_SAVED = ("The module {module} passed its smoke test in round {rounds}. It
 STUDIO_DRAFT_CHANGED = ("The draft changed during the build. Nothing was written. Read the "
                         "files again for a new based_on.")
 STUDIO_GONE = ("No package of yours has this id now, so the module was not saved. Nothing "
-               "was written.")
+               "was written. Tell the member that the app is gone and the module was not "
+               "saved.")
 STUDIO_WRITE_CODE = "{why} Nothing was written."
 STUDIO_CAP = ("The module does not fit in the draft: the draft would pass its size limit, or "
               "a file breaks a rule of the draft files. Nothing was written. Make the module "
               "or the draft smaller.")
-STUDIO_WRITE_FAILED = "The module could not be saved in the draft. Nothing was written."
+STUDIO_WRITE_FAILED = ("The module could not be saved in the draft. Nothing was written. "
+                       "Tell the member that the module was not saved.")
 #: The ``based_on`` of a draft with no files, as ``studio_files`` gives it
 #: (``studio_tools.EMPTY_DRAFT``). A copy, so the engine does not import the
 #: large Studio tool module at load. Fence:
@@ -3036,25 +3081,28 @@ def _studio_call_refusal(gap_id: Any, read_scopes: Any, brief: Any, package_id: 
     """The cleaned scopes, the package id and the draft hash of a Studio
     call, or the fixed refusal of a bad argument. It reads nothing."""
     if gap_id is not None or package_id is None:
-        return REFUSED_INPUT.format(why="set exactly one of gap_id and package_id")
+        return REFUSED_INPUT.format(why="set exactly one of gap_id and package_id. Send "
+                                        "gap_id for a tool build, or package_id for a Studio "
+                                        "build")
     scopes = _clean_scopes(read_scopes)
     if scopes is None:
         return REFUSED_INPUT.format(why=_scopes_why(read_scopes))
     if not isinstance(brief, str) or not brief.strip() or len(brief) > BRIEF_MAX:
-        return REFUSED_INPUT.format(why=f"brief must hold 1 to {BRIEF_MAX} characters")
+        return REFUSED_INPUT.format(why=_BRIEF_WHY)
     pid = package_ref(package_id)
     if pid is None:
-        return REFUSED_INPUT.format(why="package_id must be the id of your AI Studio app")
+        return REFUSED_INPUT.format(why="package_id must be the id of your AI Studio app. Send "
+                                        "the package_id of an AI Studio app of the member")
     if not _studio_module_ok(module):
         return REFUSED_INPUT.format(
             why="module must start with a letter a to z, and hold only a to z, 0 to 9 and _, "
-                "at most 40 characters")
+                "at most 40 characters. Send a module name of that form")
     if based_on is None or based_on == STUDIO_EMPTY_DRAFT:
         return scopes, pid, None
     if not isinstance(based_on, str) or not _STUDIO_HASH.fullmatch(based_on):
         return REFUSED_INPUT.format(
             why='based_on must be the value that studio_files gave: 64 hexadecimal digits, '
-                'or "empty"')
+                'or "empty". Call studio_files with no path, and send its based_on value')
     return scopes, pid, based_on
 
 
@@ -3105,7 +3153,7 @@ async def _studio_draft_refusal(target: _StudioTarget) -> str | None:
     if draft is None:
         return STUDIO_NOT_YOURS
     if live is not None and packages_store.is_tool_version(live.files):
-        return packages_store.TOOL_MODULE_REFUSED_TEXT
+        return f"{packages_store.TOOL_MODULE_REFUSED_TEXT} {STUDIO_TOOL_PACKAGE_NEXT}"
     if draft.refusal is not None:
         return STUDIO_CODE.format(why=_studio_code_text(draft.refusal))
     if draft.sha256 != target.based_on:
@@ -3144,10 +3192,10 @@ def _studio_card(target: _StudioTarget, marked: bool) -> tuple[str, str, str]:
     brief of the model is never here."""
     from acb_common.tool_refusals import data
 
-    detail = (f"Module: {data(target.module)}. "
-              f"Read scopes: {', '.join(data(s) for s in target.scopes)}.")
+    reads = [str(data(s)) for s in target.scopes] or [CARD_NO_READS]
+    detail = f"Module: {data(target.module)}. Read scopes: {', '.join(reads)}."
     lines = [f"The package: {data(target.package_id)}", f"The module: {data(target.module)}",
-             "Read scopes:", *(f"- {data(s)}" for s in target.scopes), CARD_PYPI,
+             "Read scopes:", *(f"- {r}" for r in reads), CARD_PYPI,
              STUDIO_CARD_SANDBOX]
     if marked:
         lines.append(CARD_MARKED)
@@ -3180,8 +3228,8 @@ async def _studio_build(target: _StudioTarget, start: Any, started: float) -> st
         except sandbox_meter.MeterRefused as exc:
             await stack.aclose()
             _studio_log(target, "not_started", started, 0)
-            return exc.text
-        except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
+            return _meter_text(exc)
+        except (sb.SandboxBusy, sb.SandboxRefused, sb.SandboxUnavailable, ValueError) as exc:
             await stack.aclose()
             _studio_log(target, "not_started", started, 0)
             return STUDIO_NOT_STARTED.format(module=target.module, why=type(exc).__name__)
@@ -3281,7 +3329,8 @@ async def _studio_merge(target: _StudioTarget, build: ToolBuild, started: float)
     except store.DraftChanged:
         answer, outcome = STUDIO_DRAFT_CHANGED, "draft_changed"
     except store.ToolPublishRefused:
-        answer, outcome = store.TOOL_MODULE_REFUSED_TEXT, "tool_version"
+        answer = f"{store.TOOL_MODULE_REFUSED_TEXT} {STUDIO_TOOL_PACKAGE_NEXT}"
+        outcome = "tool_version"
     except store.CodeRefused as exc:
         answer, outcome = STUDIO_WRITE_CODE.format(why=_studio_code_text(exc.code)), exc.code
     except (store.FilesLimitExceeded, store.PackageStoreError):
@@ -3299,23 +3348,29 @@ async def _studio_merge(target: _StudioTarget, build: ToolBuild, started: float)
     return answer
 
 
+#: The reason of a bad brief (task 6028: with its next step).
+_BRIEF_WHY = (f"brief must hold 1 to {BRIEF_MAX} characters. Send a brief that says what "
+              f"the tool must do, in 1 to {BRIEF_MAX} characters")
+
+
 def _call_refusal(gap_id: Any, read_scopes: Any, brief: Any, inputs: Any,
                   ) -> tuple[tuple[str, ...] | None, str | None, str | None]:
     """The cleaned scopes and the gap id of a call, or the fixed refusal of
     a bad argument, before the card and the acquire. A write scope is not a
     read scope of the door, so it refuses here as a read scope, on each path
     (SBX-20b, decision 12). The write scopes of a call have their own
-    argument (:func:`_clean_write_scopes`, SBX-5c2b). A tool that only
-    writes still sends one read scope."""
+    argument (:func:`_clean_write_scopes`, SBX-5c2b). Task 6028: a tool that
+    reads no data sends no read scope, and then it gets no read."""
     scopes = _clean_scopes(read_scopes)
     if scopes is None:
         return None, None, REFUSED_INPUT.format(why=_scopes_why(read_scopes))
     if not isinstance(brief, str) or not brief.strip() or len(brief) > BRIEF_MAX:
-        return None, None, REFUSED_INPUT.format(why=f"brief must hold 1 to {BRIEF_MAX} characters")
+        return None, None, REFUSED_INPUT.format(why=_BRIEF_WHY)
     # Decision 11: an object of at most 16 KiB, before the card and the acquire.
     if inputs_text(inputs) is None:
         return None, None, REFUSED_INPUT.format(
-            why=f"inputs must be a JSON object of at most {INPUTS_MAX_BYTES} bytes")
+            why=f"inputs must be a JSON object of at most {INPUTS_MAX_BYTES} bytes. Send "
+                "inputs as one JSON object that fits the input_schema of the tool")
     gap = tool_gaps_id(gap_id)
     if gap is None:
         return None, None, REFUSED_GAP.format(gap="(none)", why="not_a_gap_id")
@@ -4522,7 +4577,7 @@ It is the only step that can read Metorite data. You have at most 3 smoke tests.
 The package holds exactly these five files:
 1. `tool.json`: one JSON object with `input_schema`, `output_schema`, \
 `read_scopes` and `write_scopes`. `read_scopes` holds only scopes of the list \
-below. {write_rule}
+below. It is `[]` when the first message approves no read scope. {write_rule}
 2. `main.py`: it reads its input from `/workspace/.run/input.json` and \
 writes one JSON value to `/workspace/outputs/result.json`. It reads Metorite \
 data with `import metorite_door as md` and `md.Door(timeout_s=30).get(path)`.
@@ -4564,6 +4619,10 @@ _WRITE_RULE = ("`write_scopes` holds only the write scopes that the first messag
                "counts it. `main.py` must not stop with an error on that answer. It must put "
                "in its result what it tried to write. Each write of the saved tool later asks "
                "the member on a card.")
+#: Task 6028: the approved read scopes of a build with none. The tool then
+#: reads no Metorite data, and each door read answers 403.
+SESSION_NO_READS = ("none. The tool reads no Metorite data, so `read_scopes` in tool.json "
+                    "is `[]` and main.py does not use `metorite_door`")
 _LOCK_RULE_IMAGE_ONLY = ("leave it empty. This build may use only the packages that the image "
                          "holds, and the check refuses a lock with a line.")
 
@@ -4599,9 +4658,9 @@ def _session_task(need: str, brief: str, scopes: tuple[str, ...],
     granted = tuple(sorted(writes))
     lines = [
         f"The need of the member: {data(need)}",
-        f"The approved read scopes: {', '.join(scopes)}",
+        f"The approved read scopes: {', '.join(scopes) or SESSION_NO_READS}",
         "The routes that the tool may read:",
-        *(f"- {r}" for r in routes),
+        *(f"- {r}" for r in routes or ("none",)),
         *_write_lines(granted),
     ]
     lines.append(f"The brief: {data(brief)}")
@@ -5012,21 +5071,56 @@ async def _build_session(build: ToolBuild, *, need: str, brief: str,
     done = asyncio.Event()
     agent = _session_agent(build, done)
     session = agent.create_session()
-    first = task if task is not None else _session_task(need, brief, scopes,
-                                                         build.approved_writes)
-    work = asyncio.ensure_future(agent.run(first, session=session))
-    stop = asyncio.ensure_future(done.wait())
-    try:
-        await asyncio.wait({work, stop}, timeout=max(build.remaining(), 0.0),
-                           return_when=asyncio.FIRST_COMPLETED)
-    finally:
-        for pending in (work, stop):
-            pending.cancel()
-        for pending in (work, stop):
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await pending
+    text = task if task is not None else _session_task(need, brief, scopes,
+                                                        build.approved_writes)
+    # Task 6028: a model that ends its turn after a failed smoke round gets
+    # one more turn in the same session, so it keeps the answer of that
+    # round and can repair its code. MAX_ROUNDS, the build budget and
+    # SESSION_TURNS_MAX bound it.
+    for turn in range(SESSION_TURNS_MAX):
+        if turn:
+            text = _session_nudge(build)
+        work = asyncio.ensure_future(agent.run(text, session=session))
+        stop = asyncio.ensure_future(done.wait())
+        try:
+            await asyncio.wait({work, stop}, timeout=max(build.remaining(), 0.0),
+                               return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            ended = work.done() and not work.cancelled() and work.exception() is None
+            for pending in (work, stop):
+                pending.cancel()
+            for pending in (work, stop):
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await pending
+        if not ended or not _session_goes_on(build, done):
+            break
     if build.remaining() <= 0 and not build.passed:
         build.timed_out = True
+
+
+#: Task 6028: the most turns of one build session: the first message and at
+#: most two more. Each turn after the first is one fixed text of this module.
+SESSION_TURNS_MAX = MAX_ROUNDS
+SESSION_NUDGE_FAILED = ("The build is not done. smoke_test failed in round {round} of {cap}. "
+                        "Read its answer above, repair the package, and call smoke_test again.")
+SESSION_NUDGE_NONE = "The build is not done. Write the five files, then call smoke_test."
+
+
+def _session_nudge(build: ToolBuild) -> str:
+    """The fixed text of a turn after the first (task 6028). It holds no
+    output of the sandbox: the session has the answer of the round already."""
+    if build.rounds:
+        return SESSION_NUDGE_FAILED.format(round=build.rounds, cap=MAX_ROUNDS)
+    return SESSION_NUDGE_NONE
+
+
+def _session_goes_on(build: ToolBuild, done: asyncio.Event) -> bool:
+    """True when a turn of the model ended with no pass, and the build can
+    still run a round (task 6028). A pass, the round cap, a closed build, a
+    stop of ``smoke_test`` and the end of the budget each end the session."""
+    if build.passed or done.is_set() or build.remaining() <= 0:
+        return False
+    return build.rounds < MAX_ROUNDS and build.closed_class() is None
 
 
 __all__ = [

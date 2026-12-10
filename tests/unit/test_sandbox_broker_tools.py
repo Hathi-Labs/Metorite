@@ -174,6 +174,55 @@ async def test_acquire_tool_keys_the_container_on_user_tool(
     await broker.stop()
 
 
+def _probes(docker: FakeDocker) -> list[list[str]]:
+    return [c for c in docker.calls if c[0] == "exec" and sb.PID_PROBE in c]
+
+
+@pytest.mark.parametrize("first", [
+    sb.DockerResult(0, "", ""),            # the keep-alive is not there yet
+    sb.DockerResult(0, "7\n9\n", ""),      # a second process, still in its start
+    sb.DockerResult(1, "", "container is not running"),
+])
+async def test_t6028_a_container_that_did_not_settle_gets_one_more_probe(
+    broker: sb.SandboxBroker, docker: FakeDocker, tools_on: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch, first: sb.DockerResult,
+) -> None:
+    """Task 6028 item 3. The first settle probe fails, the broker waits
+    ``SETTLE_RETRY_S`` and probes the SAME container once more. It settles,
+    so the start succeeds with one ``docker run`` and no removal.
+    Mutation: set ``SETTLE_TRIES`` to 1 -> red."""
+    assert sb.SETTLE_RETRY_S > 0, "the retry waits for the container"
+    monkeypatch.setattr(sb, "SETTLE_RETRY_S", 0.0)
+    docker.probe_results = [first]
+    with bound_run(ORG, thread=_thread()):
+        handle = await broker.acquire_tool()
+    assert handle.keepalive_pid == 7
+    assert len(_probes(docker)) == 2 and len(docker.runs()) == 1
+    assert docker.removals() == []
+    await broker.release_tool(handle)
+    await broker.stop()
+
+
+async def test_t6028_a_second_failed_probe_refuses_as_before(
+    broker: sb.SandboxBroker, docker: FakeDocker, tools_on: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 6028 item 3: one retry only. Two failed probes give the same
+    refusal as before, and the broker removes the container of that start.
+    No third probe runs. Mutation: raise ``SETTLE_TRIES`` -> red."""
+    monkeypatch.setattr(sb, "SETTLE_RETRY_S", 0.0)
+    assert sb.SETTLE_TRIES == 2
+    docker.probe_results = [sb.DockerResult(0, "", "")] * 3
+    with bound_run(ORG, thread=_thread()), pytest.raises(
+        sb.SandboxUnavailable, match="did not settle after start",
+    ):
+        await broker.acquire_tool()
+    assert len(_probes(docker)) == 2 and len(docker.runs()) == 1
+    assert docker.removals() == ["cid-1"], "the container of the start is removed"
+    assert len(docker.probe_results) == 1
+    await broker.stop()
+
+
 async def test_one_build_at_a_time_in_a_thread(
     broker: sb.SandboxBroker, docker: FakeDocker, tools_on: dict[str, Any],
 ) -> None:
