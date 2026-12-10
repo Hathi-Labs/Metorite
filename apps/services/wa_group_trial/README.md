@@ -24,10 +24,10 @@ The request is `POST {WA_GROUP_TRIAL_GATEWAY}/internal/team-chats/ingest`.
 The HMAC runs over the time, one dot and the raw bytes of the body. Its key is `WA_GROUP_TRIAL_SECRET`, as UTF-8 text. Check the raw bytes, and never a body that you parsed and wrote again. Use this example in a test:
 
 ```text
-secret     0123456789abcdef0123456789abcdef
+secret     example-example-example-example-
 time       1765432100
 body       {"group_id":"120363000000000001@g.us","messages":[]}
-signature  sha256=0699e786cc8b6a14a6dbb17bffc9ad2c436d4271db3fd342179615f2506dc5cf
+signature  sha256=866290b8ac49a9acf97bba5b2e58fc7dfc2180d0536146bcc1982b6e5e30b793
 ```
 
 The example shows the signature only. A real batch holds one message or more. The body names no organization, because the gateway knows which one (TR1).

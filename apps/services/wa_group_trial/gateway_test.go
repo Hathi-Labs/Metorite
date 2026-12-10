@@ -53,7 +53,7 @@ func TestTheWireMatchesTheContract(t *testing.T) {
 // The same numbers stand in README.md, for the other side.
 func TestTheSignatureOfTheContract(t *testing.T) {
 	got := sign(testSecret, "1765432100", []byte(`{"group_id":"120363000000000001@g.us","messages":[]}`))
-	const want = "sha256=0699e786cc8b6a14a6dbb17bffc9ad2c436d4271db3fd342179615f2506dc5cf"
+	const want = "sha256=866290b8ac49a9acf97bba5b2e58fc7dfc2180d0536146bcc1982b6e5e30b793"
 	if got != want {
 		t.Errorf("got %s", got)
 	}

@@ -10,7 +10,8 @@ import (
 	"testing"
 )
 
-const testSecret = "0123456789abcdef0123456789abcdef"
+// Not random, so that no scan takes it for a real secret.
+var testSecret = strings.Repeat("example-", 4)
 
 // goodEnv is an environment that the service accepts.
 func goodEnv(t *testing.T) map[string]string {
