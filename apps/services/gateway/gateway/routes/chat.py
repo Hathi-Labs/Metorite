@@ -391,6 +391,26 @@ async def prepare_new_session(
 _NEW_CHAT_LOCK_TIMEOUT = "10s"
 
 
+def _lock_chat_id(s: Any, session_id: str) -> None:
+    """Take the lock of one chat id for the life of the transaction of *s*.
+
+    A step that makes a chat with the id (:func:`open_new_session`) and a
+    delete that keeps the files of one (:func:`_delete_and_keep`) both hold
+    it, so the second waits and then reads what the first did. A wait past
+    :data:`_NEW_CHAT_LOCK_TIMEOUT` raises.
+    """
+    from sqlalchemy import text
+
+    s.execute(
+        text("SELECT set_config('lock_timeout', :t, true)"),
+        {"t": _NEW_CHAT_LOCK_TIMEOUT},
+    )
+    s.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended('chat_new:' || :id, 0))"),
+        {"id": session_id},
+    )
+
+
 def _open_new_session_locked(
     session_id: str, organization_id: str, insert: Any,
 ) -> bool:
@@ -407,17 +427,9 @@ def _open_new_session_locked(
     sync pool, and two steps cannot starve each other.
     """
     from acb_graph import tenant_session  # noqa: PLC0415
-    from sqlalchemy import text  # noqa: PLC0415
 
     with tenant_session(organization_id) as s:
-        s.execute(
-            text("SELECT set_config('lock_timeout', :t, true)"),
-            {"t": _NEW_CHAT_LOCK_TIMEOUT},
-        )
-        s.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended('chat_new:' || :id, 0))"),
-            {"id": session_id},
-        )
+        _lock_chat_id(s, session_id)
         if _refuse_if_elsewhere(s, session_id):
             return False  # Another door made the row first, so it is no new chat.
         asyncio.run(prepare_new_session(session_id, organization_id, db=s))
@@ -728,23 +740,99 @@ def _delete_session(
     session_id: str, user_id: str, *, organization_id: str | None,
 ) -> bool:
     from acb_graph import tenant_session  # noqa: PLC0415
-    from sqlalchemy import text  # noqa: PLC0415
 
     with tenant_session(organization_id) as s:
-        result = s.execute(
-            text("DELETE FROM chat_session s WHERE " + _MAY_DELETE_SQL),
-            {"id": session_id, "uid": user_id},
-        )
-        deleted = result.rowcount > 0
-        if deleted:
-            # WS-51 S2 (review of #813): a deleted chat asks nothing more. Its
-            # questions close in the SAME transaction, so no "needs you" and
-            # no late answer can bring the chat back.
-            from orchestrator import pending_ask  # noqa: PLC0415
+        return _delete_session_row(s, session_id, user_id)
 
-            if pending_ask.durable_asks_enabled():
-                pending_ask.close_thread_asks(s, session_id)
-        return deleted
+
+def _delete_session_row(s: Any, session_id: str, user_id: str) -> bool:
+    """The body of :func:`_delete_session`, on a bound session *s*."""
+    from sqlalchemy import text
+
+    result = s.execute(
+        text("DELETE FROM chat_session s WHERE " + _MAY_DELETE_SQL),
+        {"id": session_id, "uid": user_id},
+    )
+    deleted = result.rowcount > 0
+    if deleted:
+        # WS-51 S2 (review of #813): a deleted chat asks nothing more. Its
+        # questions close in the SAME transaction, so no "needs you" and
+        # no late answer can bring the chat back.
+        from orchestrator import pending_ask
+
+        if pending_ask.durable_asks_enabled():
+            pending_ask.close_thread_asks(s, session_id)
+    return deleted
+
+
+#: How many times a delete looks for a file that a run wrote meanwhile (AM-10).
+_LATE_KEEPS = 3
+
+
+def _delete_and_keep(session_id: str, member: str, *, organization_id: str) -> bool:
+    """Delete the chat and keep its files (WS-60 AM-10). False when it is not
+    *member*'s to delete. One worker thread, so a cancelled request still ends it.
+
+    **One transaction** moves the files to the kept folder in the store AND
+    deletes the row, under the lock of the chat id. So a failure changes
+    nothing: the chat and every file stay, and the member can try again. The
+    second of two deletes at once finds no row.
+
+    **Then the disk**, in :func:`_keep_late`. Only a file whose bytes the
+    commit kept goes, so no order of failures loses one. A failure there does
+    not undo the delete: the files are kept, and the door of a new chat with
+    this id clears what is left (``workspace.purge_thread_files``).
+    """
+    from acb_graph import tenant_session
+    from gateway import chat_keep
+    from sqlalchemy import text
+
+    files = chat_keep.locate(session_id, organization_id, member=member)
+    with tenant_session(organization_id) as s:
+        _lock_chat_id(s, session_id)
+        row = s.execute(
+            text("SELECT s.title FROM chat_session s WHERE " + _MAY_DELETE_SQL),
+            {"id": session_id, "uid": member},
+        ).first()
+        if row is None:
+            return False
+        kept = chat_keep.move(s, files, owner=member, title=row[0])
+        if not _delete_session_row(s, session_id, member):
+            raise RuntimeError("the chat changed while its files moved")
+    _log.info("chat.deleted_files_kept", session_id=session_id[:12], moved=kept.moved)
+    try:
+        _keep_late(session_id, member, organization_id, files, kept.safe, row[0])
+    except Exception as exc:
+        _log.warning(
+            "chat.keep_late_failed", session_id=session_id[:12], error=str(exc)[:200],
+        )
+    return True
+
+
+def _keep_late(
+    session_id: str, member: str, organization_id: str, files: Any,
+    safe: frozenset[tuple[str, str, str]], title: str | None,
+) -> None:
+    """Clear the disk of a deleted chat, and keep a file that a run wrote
+    meanwhile. Each pass holds the lock of the id, and stops when a new chat
+    has it: the files there are that chat's own.
+    """
+    from acb_graph import tenant_session
+    from gateway import chat_keep
+    from sqlalchemy import text
+
+    for _ in range(_LATE_KEEPS):
+        with tenant_session(organization_id) as s:
+            _lock_chat_id(s, session_id)
+            if s.execute(
+                text("SELECT 1 FROM chat_session WHERE id = :id"), {"id": session_id},
+            ).first():
+                return
+            chat_keep.clear(files, safe)
+            late = chat_keep.move(s, files, owner=member, title=title)
+        if not late.moved:
+            return
+        safe |= late.safe
 
 
 def _pin_session(
@@ -1769,6 +1857,7 @@ async def delete_session(
     session_id: str,
     user: UserContext = Depends(get_current_user),
 ) -> None:
+    from acb_memory import artifacts as registry
     from gateway.routes.workspace import ThreadPurgeFailed, purge_thread_files
 
     email, org = user.email or "default", user.organization_id
@@ -1776,6 +1865,27 @@ async def delete_session(
         _may_delete_session, session_id, email, organization_id=org,
     ):
         raise HTTPException(status_code=404, detail="Session not found")
+    # WS-60 AM-10 (D162.8): with the registry on, the chat goes and its files
+    # STAY, in the library of the member who deletes. With it off no row could
+    # find a moved file, so the files are purged, as below.
+    if registry.enabled() and org and "@" in email:
+        try:
+            kept = await asyncio.to_thread(
+                _delete_and_keep, session_id, email, organization_id=org,
+            )
+        except Exception as exc:
+            _log.warning(
+                "chat.delete_keep_failed", session_id=session_id[:12], error=str(exc)[:200],
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="The files of this chat could not be moved to Files, "
+                       "so the chat is kept. Try again.",
+            ) from None
+        if not kept:
+            raise HTTPException(status_code=404, detail="Session not found")
+        await _bump_my_day_after_delete(org)
+        return
     # H-227 (PR #616 review): a client chooses a session id, so a member who
     # knows this id could make a new session with it. The files of the chat
     # go first, so a failed purge keeps the chat and the member can try

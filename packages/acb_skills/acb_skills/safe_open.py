@@ -56,6 +56,7 @@ __all__ = [
     "read_bytes",
     "remove_links",
     "remove_nested_git",
+    "remove_empty_tree",
     "remove_tree",
     "replace_bytes",
     "replace_stream",
@@ -804,6 +805,70 @@ def remove_tree(root: Path, rel: str) -> bool:
             return True
     except FileNotFoundError:
         return False
+
+
+def remove_empty_tree(root: Path, rel: str) -> bool:
+    """Remove the links and the empty dirs at and below ``root/rel``.
+
+    Unlike :func:`remove_tree` it never removes a file: a dir that holds one
+    stays, with its parents. So a file that a run writes at this moment is
+    safe. No link is followed. True when ``root/rel`` is gone. The chat delete
+    of AM-10 calls it after it removed the files whose bytes it kept.
+    """
+    parts = split_rel(rel)
+    if not parts:
+        raise UnsafePath("The root itself is never removed.")
+    if not _FD_WALK:
+        try:
+            parent = _windows_dir(root, parts[:-1], create=False)
+        except FileNotFoundError:
+            return True
+        _prune_path(parent / parts[-1])
+        return not os.path.lexists(parent / parts[-1])
+    try:
+        with _dir_fd(root, parts[:-1]) as parent_fd:
+            return _prune_at(parent_fd, parts[-1])
+    except FileNotFoundError:
+        return True
+
+
+def _prune_at(parent_fd: int, name: str) -> bool:
+    """:func:`remove_empty_tree` of *name* in *parent_fd*. True when it is gone."""
+    try:
+        st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return True
+    if _stat.S_ISLNK(st.st_mode):
+        os.unlink(name, dir_fd=parent_fd)
+        return True
+    if not _stat.S_ISDIR(st.st_mode):
+        return False
+    fd = os.open(name, _DIR_FLAGS, dir_fd=parent_fd)
+    try:
+        for child in os.listdir(fd):
+            _prune_at(fd, child)
+    finally:
+        os.close(fd)
+    try:
+        os.rmdir(name, dir_fd=parent_fd)
+    except OSError as exc:
+        if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
+            return False  # a file is in it, so the dir stays
+        raise
+    return True
+
+
+def _prune_path(target: Path) -> None:
+    """:func:`_prune_at` for a box with no ``dir_fd`` (a Windows dev box)."""
+    if target.is_symlink() or target.is_junction():
+        target.unlink()
+        return
+    if not target.is_dir():
+        return
+    for child in list(target.iterdir()):
+        _prune_path(child)
+    with contextlib.suppress(OSError):
+        target.rmdir()
 
 
 def remove_links(root: Path, *, skip: Collection[str] = (".git",)) -> list[str]:

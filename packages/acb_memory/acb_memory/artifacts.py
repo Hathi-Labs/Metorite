@@ -43,11 +43,14 @@ __all__ = [
     "Provenance",
     "can_read",
     "classify_kind",
+    "close_source_in_session",
     "enabled",
     "extract_text",
     "get_artifact",
     "list_artifacts",
+    "move_in_session",
     "open_artifacts",
+    "purge_in_session",
     "register_in_session",
     "title_of",
     "trash_in_session",
@@ -257,6 +260,7 @@ def register_in_session(
     sha256: str,
     mime_type: str,
     prov: Provenance,
+    size: int | None = None,
 ) -> str | None:
     """Register one stored file. THE one writer of ``artifacts`` (§4.5).
 
@@ -269,6 +273,9 @@ def register_in_session(
     ``version`` when the sha changed. A write onto a TRASHED row makes it a
     new artifact on the old name: the owner, title, door, labels and scope
     come from the write, and the version starts at 1 (review, 2026-10-15).
+
+    *size* is the size of the file when *data* is only its first bytes (the
+    chat delete of AM-10 reads no more than the index needs).
     """
     if not enabled():
         return None
@@ -284,7 +291,8 @@ def register_in_session(
     index_text = " ".join([title, " ".join(labels), extract_text(kind, data)])[: _INDEX_BYTES + 1024]
     params = {
         "owner": prov.owner_email, "agent": agent_name, "instance": instance,
-        "path": clean, "sha": sha256, "size": len(data), "mime": mime_type,
+        "path": clean, "sha": sha256, "size": len(data) if size is None else size,
+        "mime": mime_type,
         "kind": kind, "title": title, "made_by": prov.made_by, "via": prov.via,
         "session_id": prov.session_id, "run_id": prov.run_id,
         "project_id": prov.project_id, "task_id": prov.task_id,
@@ -329,13 +337,127 @@ def trash_in_session(session: Any, *, agent_name: str, instance: str, path: str)
         return 0
 
 
+# ── The delete of a chat (AM-10, §7.3, D162.8) ──────────────────────────────
+#
+# The blob store calls these inside the transaction of its own purge or keep,
+# so the registry and the store change together or not at all. Unlike the
+# register and the trash they RAISE, and they do not read the flag: a row with
+# no bytes is a defect whatever the flag says.
+
+#: The longest ``source_title`` a delete writes, the same as ``title``.
+_SOURCE_TITLE_MAX = 500
+
+
+def purge_in_session(
+    session: Any, *, instance: str, prefixes: tuple[str, ...],
+    paths: tuple[tuple[str, str], ...], kept: str,
+) -> int:
+    """Delete the rows of the files that a chat purge deletes (AM-10 item 5).
+
+    The same rows as the purge of ``agent_blob``: under each thread folder of
+    *prefixes*, of any agent, and at each ``(agent, path)`` of *paths*, under
+    *instance* and the older ``''`` key. A row in the kept folder *kept* never
+    goes. A share and a member overlay go by cascade. Returns the rows deleted.
+    """
+    from sqlalchemy import text
+
+    gone = 0
+    for prefix in prefixes:
+        gone += session.execute(
+            text(
+                "DELETE FROM artifacts WHERE instance IN (:i, '') "
+                "AND left(path, length(:p)) = :p AND left(path, length(:kept)) <> :kept"
+            ),
+            {"i": instance, "p": prefix, "kept": kept},
+        ).rowcount or 0
+    for agent, path in paths:
+        gone += session.execute(
+            text(
+                "DELETE FROM artifacts WHERE agent_name = :a AND instance IN (:i, '') "
+                "AND path = :p AND left(path, length(:kept)) <> :kept"
+            ),
+            {"a": agent, "i": instance, "p": path, "kept": kept},
+        ).rowcount or 0
+    return gone
+
+
+def move_in_session(session: Any, *, agent_name: str, instance: str, path: str, to: str) -> None:
+    """Move the row of one file to the kept path *to* (AM-10 item 3).
+
+    The id, the owner, the chat, the star and every other column stay. A row
+    can stand at *to* already, after an earlier pass. It names the same bytes
+    (the blob store picks *to*), or it is the trashed row of a deleted file.
+    A trashed row gives way to an active one. Else the row at *path* goes, so
+    nothing collides on ``artifacts_store_key``.
+    """
+    from sqlalchemy import text
+
+    key = {"a": agent_name, "i": instance, "p": path, "to": to}
+    at = "agent_name = :a AND instance = :i AND path ="
+    session.execute(
+        text(
+            f"DELETE FROM artifacts WHERE {at} :to AND status = 'trashed' "
+            f"AND EXISTS (SELECT 1 FROM artifacts WHERE {at} :p AND status = 'active')"
+        ),
+        key,
+    )
+    session.execute(
+        text(
+            f"DELETE FROM artifacts WHERE {at} :p "
+            f"AND EXISTS (SELECT 1 FROM artifacts WHERE {at} :to)"
+        ),
+        key,
+    )
+    session.execute(
+        text(f"UPDATE artifacts SET path = :to, updated_at = now() WHERE {at} :p"), key,
+    )
+
+
+def close_source_in_session(
+    session: Any, *, session_id: str, kept: str, owner_email: str | None,
+    source_title: str | None,
+) -> None:
+    """Name the deleted chat on its rows (AM-10, §7.3).
+
+    Each row in the kept folder *kept* belongs to *owner_email*, the member
+    who deleted the chat, and names the chat when it named none. With no
+    *owner_email* (a new chat took the id, and no member deletes), each row
+    keeps its owner.
+
+    Each row of the chat that names no deleted chat yet gets the chat's title
+    and the time of the delete. So ``GET /artifacts`` with the chat's id lists
+    none of them for a new chat with that id. A row of an older chat with the
+    same id keeps its own title.
+    """
+    from sqlalchemy import text
+
+    title = (source_title or "").strip()[:_SOURCE_TITLE_MAX] or None
+    params = {"sid": session_id, "kp": kept, "owner": owner_email, "title": title}
+    session.execute(
+        text(
+            "UPDATE artifacts SET owner_email = COALESCE(CAST(:owner AS text), owner_email), "
+            " session_id = COALESCE(session_id, :sid), updated_at = now() "
+            "WHERE left(path, length(:kp)) = :kp"
+        ),
+        params,
+    )
+    session.execute(
+        text(
+            "UPDATE artifacts SET source_title = CAST(:title AS text), source_deleted_at = now() "
+            "WHERE source_deleted_at IS NULL "
+            "AND (session_id = :sid OR left(path, length(:kp)) = :kp)"
+        ),
+        params,
+    )
+
+
 # ── Reads (AM-1 half of §5.2 and §8) ─────────────────────────────────────────
 
 _COLUMNS = (
     "id, owner_email, agent_name, instance, path, sha256, size, mime_type, "
     "version, kind, title, made_by, via, session_id, run_id, project_id, "
     "task_id, scope, labels, status, keep, expires_at, trashed_at, created_at, "
-    "updated_at, last_activity_at"
+    "updated_at, last_activity_at, source_title, source_deleted_at"
 )
 
 
@@ -355,6 +477,8 @@ def can_read(row: dict[str, Any], member_email: str) -> bool:
 def _row(r: Any) -> dict[str, Any]:
     d = dict(r._mapping) if hasattr(r, "_mapping") else dict(r)
     d["id"] = str(d["id"])
+    # AM-10: the chat the file came from is deleted. Its title stays.
+    d["source_deleted"] = d.get("source_deleted_at") is not None
     for key in ("project_id", "task_id"):
         if d.get(key) is not None:
             d[key] = str(d[key])
@@ -410,7 +534,9 @@ async def list_artifacts(
         where.append("via = :via")
         params["via"] = via[:80]
     if session_id:
-        where.append("session_id = :sid")
+        # AM-10: a file of a DELETED chat with this id is not this chat's. A
+        # client chooses a chat's id, so a new chat can reuse an old id.
+        where.append("session_id = :sid AND source_deleted_at IS NULL")
         params["sid"] = session_id[:200]
     if scope in ("personal", "project", "org"):
         where.append("scope = :scope")

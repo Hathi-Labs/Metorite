@@ -35,7 +35,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import Iterator
+import mimetypes
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from dataclasses import dataclass
@@ -52,6 +53,14 @@ STORE_FOLDERS = ("agent-data", "inputs", "outputs")
 # Sentinel sha for delete history rows (so a delete never dedupe-collides with a
 # prior content version at the same path).
 _DELETE_SHA = "0" * 64
+
+
+#: The kept folder of deleted chats (WS-60 AM-10, D162.8). It is a copy of
+#: ``acb_skills.agent_paths.KEPT_PREFIX``, because this package sits below
+#: acb_skills. ``tests/unit/test_am10_kept_chat_files.py`` checks that the two
+#: agree. A kept row is the library's and no agent's: it is never written to a
+#: working dir, and no chat reads it.
+KEPT_PREFIX = "outputs/.kept/"
 
 
 def _sha256(data: bytes) -> str:
@@ -110,6 +119,34 @@ def _caller_tenant(organization_id: str | None) -> str | None:
 # Internal sync core (runs in a thread; each helper opens its own session)
 # ---------------------------------------------------------------------------
 
+#: A row outside the kept folder. Bind ``:kept`` to :data:`KEPT_PREFIX`. A kept
+#: row keeps the session id of its deleted chat, so no purge and no read of a
+#: session's paths may reach it. Without this, a new chat with the same id
+#: would delete the kept files (AM-10 item 4).
+_NOT_KEPT = "left(path, length(:kept)) <> :kept"
+
+#: Upsert the current content of one file. :func:`_sync_put` and the keep of a
+#: deleted chat (:func:`keep_in_session`) run it.
+_PUT_BLOB_SQL = (
+    "INSERT INTO agent_blob "
+    "(agent_name, instance, path, folder, content, sha256, size, "
+    " mime_type, updated_at) "
+    "VALUES (:a, :i, :p, :f, :c, :sha, :sz, :m, now()) "
+    "ON CONFLICT (agent_name, instance, path) DO UPDATE SET "
+    "content = EXCLUDED.content, sha256 = EXCLUDED.sha256, "
+    "size = EXCLUDED.size, mime_type = EXCLUDED.mime_type, "
+    "updated_at = now()"
+)
+#: Append one version-history row, deduped per instance, so two people who
+#: write byte-identical content each keep their own provenance.
+_PUT_HISTORY_SQL = (
+    "INSERT INTO agent_file_history "
+    "(agent_name, instance, path, folder, sha256, size, mime_type, "
+    " action, run_id, session_id, actor) "
+    "VALUES (:a, :i, :p, :f, :sha, :sz, :m, :act, :rid, :sid, :actor) "
+    "ON CONFLICT (agent_name, instance, path, sha256, action) DO NOTHING"
+)
+
 
 def _sync_put(
     agent_name: str,
@@ -134,31 +171,13 @@ def _sync_put(
     sha = _sha256(data)
     size = len(data)
     with tenant_session(organization_id) as s:
-        # Upsert current content.
         s.execute(
-            text(
-                "INSERT INTO agent_blob "
-                "(agent_name, instance, path, folder, content, sha256, size, "
-                " mime_type, updated_at) "
-                "VALUES (:a, :i, :p, :f, :c, :sha, :sz, :m, now()) "
-                "ON CONFLICT (agent_name, instance, path) DO UPDATE SET "
-                "content = EXCLUDED.content, sha256 = EXCLUDED.sha256, "
-                "size = EXCLUDED.size, mime_type = EXCLUDED.mime_type, "
-                "updated_at = now()"
-            ),
+            text(_PUT_BLOB_SQL),
             {"a": agent_name, "i": instance, "p": path, "f": folder, "c": data,
              "sha": sha, "sz": size, "m": mime_type},
         )
-        # Append a version-history row (deduped per instance, so two people
-        # writing byte-identical content each keep their own provenance).
         s.execute(
-            text(
-                "INSERT INTO agent_file_history "
-                "(agent_name, instance, path, folder, sha256, size, mime_type, "
-                " action, run_id, session_id, actor) "
-                "VALUES (:a, :i, :p, :f, :sha, :sz, :m, :act, :rid, :sid, :actor) "
-                "ON CONFLICT (agent_name, instance, path, sha256, action) DO NOTHING"
-            ),
+            text(_PUT_HISTORY_SQL),
             {"a": agent_name, "i": instance, "p": path, "f": folder, "sha": sha,
              "sz": size, "m": mime_type, "act": action, "rid": run_id,
              "sid": session_id, "actor": actor},
@@ -207,9 +226,12 @@ def _sync_list(
 
     sql = (
         "SELECT path, folder, sha256, size, mime_type FROM agent_blob "
-        "WHERE agent_name = :a AND instance = :i"
+        "WHERE agent_name = :a AND instance = :i "
+        # AM-10: a kept file of a deleted chat is the library's, and no file of
+        # the agent. So the rehydrate never writes one into a working dir.
+        f"AND {_NOT_KEPT}"
     )
-    params: dict = {"a": agent_name, "i": instance}
+    params: dict = {"a": agent_name, "i": instance, "kept": KEPT_PREFIX}
     if prefix:
         sql += " AND path LIKE :pfx"
         params["pfx"] = prefix.rstrip("/") + "/%"
@@ -352,6 +374,9 @@ def _sync_history(
     ]
 
 
+#: A row under ``inputs/`` or ``outputs/``, the folders a chat writes. (The
+#: "kept" of this name is the folders that the store keeps. It is NOT the kept
+#: folder of AM-10, :data:`KEPT_PREFIX`.)
 _IN_KEPT_TREE = "(left(path, 7) = 'inputs/' OR left(path, 8) = 'outputs/')"
 
 #: A row that a run with no chat wrote, which no chat may claim or purge
@@ -366,6 +391,13 @@ _RUN_ROW = (
 )
 
 
+#: Every other history row of a deleted chat. A kept row stays (AM-10).
+_PURGE_SESSION_SQL = (
+    "DELETE FROM agent_file_history WHERE session_id = :sid "
+    f"AND NOT {_RUN_ROW} AND instance IN (:i, '') AND {_IN_KEPT_TREE} AND {_NOT_KEPT}"
+)
+
+
 def _sync_session_paths(
     session_id: str, instance: str, organization_id: str | None, db: Any = None,
 ) -> list[tuple[str, str]]:
@@ -376,9 +408,10 @@ def _sync_session_paths(
             text(
                 "SELECT DISTINCT agent_name, path FROM agent_file_history "
                 "WHERE session_id = :sid AND instance IN (:i, '') "
-                f"AND action <> 'delete' AND NOT {_RUN_ROW} AND {_IN_KEPT_TREE}"
+                f"AND action <> 'delete' AND NOT {_RUN_ROW} AND {_IN_KEPT_TREE} "
+                f"AND {_NOT_KEPT}"
             ),
-            {"sid": session_id, "i": instance},
+            {"sid": session_id, "i": instance, "kept": KEPT_PREFIX},
         ).fetchall()
     return [(str(r[0]), str(r[1])) for r in rows]
 
@@ -390,8 +423,15 @@ def _sync_purge(
 ) -> int:
     from sqlalchemy import text
 
+    from acb_memory import artifacts as _artifacts
+
     gone = 0
     with _bound(db, organization_id) as s:
+        # AM-10 item 5: the registry rows of the same paths go in the same
+        # transaction, so no `artifacts` row is left with no bytes.
+        gone += _artifacts.purge_in_session(
+            s, instance=instance, prefixes=prefixes, paths=paths, kept=KEPT_PREFIX,
+        )
         for prefix in prefixes:
             # left() and not LIKE: a slug may hold '_', which LIKE reads as
             # any one character.
@@ -399,26 +439,23 @@ def _sync_purge(
                 gone += s.execute(
                     text(
                         f"DELETE FROM {table} WHERE instance IN (:i, '') "
-                        "AND left(path, length(:p)) = :p"
+                        f"AND left(path, length(:p)) = :p AND {_NOT_KEPT}"
                     ),
-                    {"i": instance, "p": prefix},
+                    {"i": instance, "p": prefix, "kept": KEPT_PREFIX},
                 ).rowcount or 0
         for agent, path in paths:
             for table in ("agent_blob", "agent_file_history"):
                 gone += s.execute(
                     text(
                         f"DELETE FROM {table} WHERE agent_name = :a "
-                        "AND instance IN (:i, '') AND path = :p"
+                        f"AND instance IN (:i, '') AND path = :p AND {_NOT_KEPT}"
                     ),
-                    {"a": agent, "i": instance, "p": path},
+                    {"a": agent, "i": instance, "p": path, "kept": KEPT_PREFIX},
                 ).rowcount or 0
         if session_id:
             gone += s.execute(
-                text(
-                    "DELETE FROM agent_file_history WHERE session_id = :sid "
-                    f"AND NOT {_RUN_ROW} AND instance IN (:i, '') AND {_IN_KEPT_TREE}"
-                ),
-                {"sid": session_id, "i": instance},
+                text(_PURGE_SESSION_SQL),
+                {"sid": session_id, "i": instance, "kept": KEPT_PREFIX},
             ).rowcount or 0
         if db is None:
             s.commit()  # A caller's session commits with the caller.
@@ -585,9 +622,11 @@ async def purge_files(
     * every row at each ``(agent, path)`` of *paths* (the loose files the chat
       began);
     * every history row of *session_id* under ``inputs/`` or ``outputs/``,
-      except a row of a run with no chat (``_RUN_ROW``), which no chat wrote.
+      except a row of a run with no chat (``_RUN_ROW``), which no chat wrote;
+    * the ``artifacts`` rows of the same files (AM-10 item 5).
 
-    Unlike :func:`delete_file` it keeps no delete row: a chat id can come back
+    A row in the kept folder (:data:`KEPT_PREFIX`) never goes. Unlike
+    :func:`delete_file` it keeps no delete row: a chat id can come back
     from a client, and a row that names it would hand the next owner of the
     id its files. Returns the rows deleted. Raises on a database error, so
     the caller can log that the purge did not finish. With *db* (H-242) the
@@ -597,6 +636,276 @@ async def purge_files(
         _sync_purge, instance, _caller_tenant(organization_id),
         prefixes=tuple(prefixes), paths=tuple(paths), session_id=session_id, db=db,
     )
+
+
+# ---------------------------------------------------------------------------
+# The keep — a chat's files outlive the chat (WS-60 AM-10, D162.8)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DiskFile:
+    """One file of a deleted chat on disk, with its way to its bytes (AM-10).
+
+    The store is the source of truth, but the disk can hold what the store does
+    not: a sandbox file over the sweep's size, a zip, a file whose mirror
+    failed. *read* gives the bytes, or ``None`` when the file is gone by then.
+    """
+
+    agent_name: str
+    path: str
+    sha256: str
+    read: Callable[[], bytes | None]
+
+
+@dataclass(frozen=True)
+class KeepResult:
+    """What one :func:`keep_in_session` moved.
+
+    *safe* holds ``(agent, old path, sha256)`` of each file whose bytes the
+    store now holds in the kept folder. After the commit, and only then, the
+    caller may remove a disk file that is in it.
+    """
+
+    safe: frozenset[tuple[str, str, str]]
+    moved: int
+
+
+#: The rows of one thread folder, and of one loose file, for :func:`_kept_keys`.
+_UNDER_PREFIX = "instance IN (:i, '') AND left(path, length(:p)) = :p"
+_AT_PATH = "agent_name = :a AND instance IN (:i, '') AND path = :p"
+
+
+def keep_in_session(
+    s: Any, *, instance: str, kept: str, session_id: str,
+    to: Callable[[str], str], prefixes: tuple[str, ...] = (),
+    paths: tuple[tuple[str, str], ...] = (), disk: tuple[DiskFile, ...] = (),
+    owner_email: str | None, source_title: str | None = None,
+    listable: Callable[[str], bool] = lambda _rel: True,
+) -> KeepResult:
+    """Move the stored files of a deleted chat into its kept folder (AM-10).
+
+    SYNC, in the caller's open tenant session *s*, as one transaction that the
+    CALLER commits. It raises on every error, and then nothing changed. The
+    scope is that of :func:`purge_files`: under *instance* and the older ``''``
+    key, every row under each thread folder of *prefixes*, and the rows of each
+    loose ``(agent, path)`` of *paths*. *kept* is ``outputs/.kept/<id>/``, and
+    *to* gives the kept path of a path (``acb_skills.agent_paths.kept_rel``).
+
+    1. Each file of *disk* that the store does not hold with the same bytes is
+       stored at its own path first. So the move loses no byte that only the
+       disk holds.
+    2. Each file's ``agent_blob``, ``agent_file_history`` and ``artifacts`` rows
+       move. The bytes and the hashes do not change. A kept file of the same
+       name with other bytes keeps its name, and the new one takes
+       ``name (n).ext``. So no move replaces a kept file.
+    3. Each kept file with no ``artifacts`` row gets one, owned by
+       *owner_email*. Without it no reader could find the file again: a run
+       with no verified member stores a file and registers none. A name that
+       *listable* refuses stays stored, with no row.
+    4. The chat's other history rows go, as in the purge, so no new chat with
+       this id claims a file through one. Each ``artifacts`` row of the chat
+       gets ``source_title`` and ``source_deleted_at``.
+
+    With no *owner_email* (a new chat takes the id, and no member deletes) it
+    moves the files that have an active ``artifacts`` row, and each row keeps
+    its owner. The purge that follows does the rest.
+    """
+    from sqlalchemy import text
+
+    from acb_memory import artifacts as _artifacts
+
+    if not kept.startswith(KEPT_PREFIX) or not kept.endswith("/") or kept == KEPT_PREFIX:
+        raise ValueError("a keep needs its own kept folder")
+    if owner_email:
+        for found in disk:
+            _keep_disk_bytes(s, found, instance=instance, session_id=session_id)
+    safe: set[tuple[str, str, str]] = set()
+    keys = _kept_keys(s, instance, prefixes, paths, registered=not owner_email)
+    for agent, inst, path in keys:
+        sha = _blob_sha(s, agent, inst, path)
+        target = to(path)
+        if not target.startswith(kept):
+            raise ValueError("a keep moves into its own kept folder")
+        _move_key(s, agent, inst, path, _free_kept_path(s, agent, inst, target, sha))
+        if sha:
+            safe.add((agent, path, sha))
+    if owner_email:
+        _register_kept(
+            s, kept=kept, instance=instance, session_id=session_id,
+            owner_email=owner_email, listable=listable,
+        )
+        s.execute(
+            text(_PURGE_SESSION_SQL),
+            {"sid": session_id, "i": instance, "kept": KEPT_PREFIX},
+        )
+    _artifacts.close_source_in_session(
+        s, session_id=session_id, kept=kept, owner_email=owner_email,
+        source_title=source_title,
+    )
+    return KeepResult(frozenset(safe), len(keys))
+
+
+def _blob_sha(s: Any, agent: str, instance: str, path: str) -> str | None:
+    from sqlalchemy import text
+
+    row = s.execute(
+        text("SELECT sha256 FROM agent_blob WHERE agent_name = :a AND instance = :i AND path = :p"),
+        {"a": agent, "i": instance, "p": path},
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
+def _keep_disk_bytes(s: Any, found: DiskFile, *, instance: str, session_id: str) -> None:
+    """Store the bytes of *found* at its own path, unless the store holds them.
+
+    The disk wins over the store: a chat reads its file from the disk. A row
+    under the older ``''`` key counts only when *instance* holds none, as in
+    the rehydrate.
+    """
+    from sqlalchemy import text
+
+    held = _blob_sha(s, found.agent_name, instance, found.path)
+    if held is None:
+        held = _blob_sha(s, found.agent_name, "", found.path)
+    if held == found.sha256:
+        return
+    data = found.read()
+    if data is None:
+        return  # gone since the walk
+    sha = _sha256(data)
+    if sha == held:
+        return
+    folder = folder_of(found.path)
+    if folder is None:
+        raise ValueError("a chat's file lies in inputs/ or outputs/")
+    mime = mimetypes.guess_type(found.path)[0] or "application/octet-stream"
+    params = {"a": found.agent_name, "i": instance, "p": found.path, "f": folder,
+              "sha": sha, "sz": len(data), "m": mime}
+    s.execute(text(_PUT_BLOB_SQL), {**params, "c": data})
+    s.execute(text(_PUT_HISTORY_SQL),
+              {**params, "act": "modify", "rid": None, "sid": session_id, "actor": "agent"})
+
+
+def _kept_keys(
+    s: Any, instance: str, prefixes: tuple[str, ...],
+    paths: tuple[tuple[str, str], ...], *, registered: bool,
+) -> list[tuple[str, str, str]]:
+    """``(agent, instance, path)`` of each file that a keep moves, sorted.
+
+    *registered* keeps the files that a member's library holds: an active
+    ``artifacts`` row with bytes in the store.
+    """
+    from sqlalchemy import text
+
+    wheres = [(_UNDER_PREFIX, {"i": instance, "p": prefix}) for prefix in prefixes]
+    wheres += [(_AT_PATH, {"i": instance, "a": agent, "p": path}) for agent, path in paths]
+    keys: set[tuple[str, str, str]] = set()
+    for where, params in wheres:
+        if registered:
+            sql = (
+                "SELECT agent_name, instance, path FROM agent_blob "
+                "WHERE (agent_name, instance, path) IN (SELECT agent_name, instance, path "
+                f"FROM artifacts WHERE {where} AND status = 'active')"
+            )
+        else:
+            sql = " UNION ".join(
+                f"SELECT agent_name, instance, path FROM {table} WHERE {where}"
+                for table in ("agent_blob", "agent_file_history", "artifacts")
+            )
+        keys |= {(str(r[0]), str(r[1]), str(r[2])) for r in s.execute(text(sql), params).fetchall()}
+    return sorted(k for k in keys if not k[2].startswith(KEPT_PREFIX))
+
+
+def _free_kept_path(s: Any, agent: str, instance: str, target: str, sha: str | None) -> str:
+    """*target*, or ``name (n).ext`` beside it: a kept name that this file may take.
+
+    A name is free when the store holds no file there, or the same bytes. A
+    file with no bytes (its history, a trashed row) joins what stands at
+    *target*. So a kept file is never replaced by another one.
+    """
+    from pathlib import PurePosixPath
+
+    if sha is None:
+        return target
+    p = PurePosixPath(target)
+    for n in range(10_000):
+        name = target if n == 0 else str(p.with_name(f"{p.stem} ({n}){p.suffix}"))
+        held = _blob_sha(s, agent, instance, name)
+        if held is None or held == sha:
+            return name
+    raise RuntimeError(f"no free kept name near {target[:120]}")
+
+
+def _move_key(s: Any, agent: str, instance: str, path: str, to: str) -> None:
+    """Move the three kinds of row of one file to the path *to*.
+
+    What stands at *to* names the same bytes (:func:`_free_kept_path`), so a
+    row that would collide there goes first.
+    """
+    from sqlalchemy import text
+
+    from acb_memory import artifacts as _artifacts
+
+    key = {"a": agent, "i": instance, "p": path, "to": to}
+    at = "agent_name = :a AND instance = :i AND path = :p"
+    s.execute(text(
+        f"DELETE FROM agent_blob WHERE {at} AND EXISTS (SELECT 1 FROM agent_blob t "
+        "WHERE t.agent_name = :a AND t.instance = :i AND t.path = :to)"), key)
+    s.execute(text(f"UPDATE agent_blob SET path = :to, folder = 'outputs' WHERE {at}"), key)
+    s.execute(text(
+        f"DELETE FROM agent_file_history src WHERE {at} AND EXISTS ("
+        "SELECT 1 FROM agent_file_history t WHERE t.agent_name = :a AND t.instance = :i "
+        "AND t.path = :to AND t.sha256 = src.sha256 AND t.action = src.action)"), key)
+    s.execute(text(f"UPDATE agent_file_history SET path = :to, folder = 'outputs' WHERE {at}"), key)
+    _artifacts.move_in_session(s, agent_name=agent, instance=instance, path=path, to=to)
+
+
+def _register_kept(
+    s: Any, *, kept: str, instance: str, session_id: str, owner_email: str,
+    listable: Callable[[str], bool],
+) -> None:
+    """Give each kept file with no ``artifacts`` row one (AM-10).
+
+    It raises when one gets none, so a delete never hides a file. An older
+    ``''`` row that the row of *instance* shadows gets none, because no chat
+    could read it either.
+    """
+    from sqlalchemy import text
+
+    from acb_memory import artifacts as _artifacts
+
+    rows = s.execute(
+        text(
+            "SELECT b.agent_name, b.instance, b.path, b.sha256, b.size, b.mime_type, "
+            " substring(b.content from 1 for 65536), "
+            " (SELECT h.actor FROM agent_file_history h WHERE h.agent_name = b.agent_name "
+            "  AND h.instance = b.instance AND h.path = b.path AND h.action <> 'delete' "
+            "  ORDER BY h.created_at LIMIT 1) "
+            "FROM agent_blob b WHERE left(b.path, length(:kp)) = :kp "
+            "AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.agent_name = b.agent_name "
+            " AND a.instance = b.instance AND a.path = b.path) "
+            "AND NOT (b.instance = '' AND EXISTS (SELECT 1 FROM agent_blob k "
+            " WHERE k.agent_name = b.agent_name AND k.instance = :i AND k.path = b.path)) "
+            "ORDER BY b.path"
+        ),
+        {"kp": kept, "i": instance},
+    ).fetchall()
+    for agent, inst, path, sha, size, mime, head, actor in rows:
+        if not listable(str(path)[len(kept):]):
+            continue
+        by_member = actor == "user"
+        got = _artifacts.register_in_session(
+            s, agent_name=str(agent), instance=str(inst), path=str(path),
+            data=bytes(head or b""), sha256=str(sha), mime_type=str(mime or ""),
+            size=int(size or 0),
+            prov=_artifacts.Provenance(
+                owner_email=owner_email, made_by="member" if by_member else str(agent),
+                via="upload" if by_member else "chat", session_id=session_id,
+            ),
+        )
+        if got is None:
+            raise RuntimeError("a kept file got no registry row")
 
 
 # ---------------------------------------------------------------------------
