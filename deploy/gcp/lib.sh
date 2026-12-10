@@ -153,6 +153,25 @@ org_admins() {
   printf '%s' "${a//;/ }"
 }
 
+# The members who may connect Gmail (task 5935, the live test of EM-G7b).
+# infra.sh writes the key always, with `none` for no list. A missing, empty
+# or `none` key prints nothing, and the render then keeps Gmail off. The
+# function checks each address as org_admins does. It prints the list with a
+# comma between addresses, the form of EMAIL_GMAIL_CONNECT_MEMBERS.
+gmail_connect_members() {
+  local a e out=""
+  a="$(md_key instance/attributes/aroh-gmail-connect-members)" || exit 1
+  [ "$a" != none ] || a=""
+  local IFS=$'; \t\n'
+  set -f
+  for e in $a; do
+    [[ "$e" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail "aroh-gmail-connect-members holds '$e', which is not an address"
+    out="${out:+$out,}$e"
+  done
+  set +f
+  printf '%s' "$out"
+}
+
 # The private address of the Cloud SQL instance, from the metadata that infra.sh set.
 sql_host() {
   local h
