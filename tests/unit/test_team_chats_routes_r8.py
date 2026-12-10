@@ -1626,18 +1626,16 @@ async def test_no_log_line_holds_a_text_a_name_a_phone_or_a_title(ns, logs) -> N
 
 
 @_DB_GATE
-@pytest.mark.parametrize("where", ["add", "search"])
+@pytest.mark.parametrize("where", ["title", "search"])
 async def test_a_database_error_holds_no_value(ns, logs, monkeypatch, where: str) -> None:
     """The text of a database error holds the values of the statement. The
     route turns it into one that holds none, with no link to the first one."""
     chat = await _group(ns, "asha", title="Target")
     await _fill(ns, chat, [_msg("k", _noon())])
-    if where == "add":
-        # A statement that names a column that does not exist.
-        from gateway.team_channels import store
-
-        monkeypatch.setattr(store, "_INSERT_CHANNEL_SQL", store._INSERT_CHANNEL_SQL.replace(
-            "created_by, keep_days)", "created_by, no_such_column)"))
+    # Each statement names a column that does not exist.
+    if where == "title":
+        monkeypatch.setattr(chat_admin, "_TITLE_SQL", chat_admin._TITLE_SQL.replace(
+            "AND state = 'active'", "AND no_such_column = 'active'"))
         call = _form(_export(*_day(3)), title=SECRET_TITLE)
         args: tuple[Any, ...] = ("admin", "POST", "/team-chats")
     else:
@@ -1653,6 +1651,25 @@ async def test_a_database_error_holds_no_value(ns, logs, monkeypatch, where: str
     assert str(exc.value) == "ProgrammingError:42703"
     assert exc.value.__cause__ is None and exc.value.__context__ is None
     assert not _leaks(trace), trace
+    assert not _leaks(logs())
+
+
+@_DB_GATE
+@pytest.mark.parametrize("name", ["_INSERT_CHANNEL_SQL", "_PEOPLE_SQL", "_READABLE_SQL"])
+async def test_a_refusal_of_the_store_is_a_503_and_never_a_500(
+        ns, logs, monkeypatch, name: str) -> None:
+    """``TeamStoreError``: the database refused a statement of the store."""
+    from gateway.team_channels import chat_read, store
+
+    before = _all(ns)
+    module = chat_read if name == "_READABLE_SQL" else store
+    monkeypatch.setattr(module, name, f"SELECT no_such_column /* {name} */")
+    for r in (await _add(ns, title=SECRET_TITLE), *(
+            [await _http(ns, "asha", "GET", path) for path in (
+                "/team-chats", "/team-chats/search?q=x", f"/team-chats/{MISSING}/messages")]
+            if name == "_READABLE_SQL" else [])):
+        assert (r.status_code, _code(r)) == (503, "store_failed"), r.text
+    assert _all(ns) == before
     assert not _leaks(logs())
 
 

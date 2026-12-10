@@ -50,6 +50,11 @@ the Python files of the platform are in ``test_team_chats_structure.py``.
 | M23 | ``NEWEST_FIRST`` orders by ``id`` after the time | ``test_dw2_the_messages_of_one_minute_keep_the_order_of_the_file``, ``test_dw10_the_newest_20000_rows_use_the_index`` |
 | M24 | ``_digits`` reads a LID as a phone | ``test_dw2_a_lid_is_never_a_phone`` |
 | M25 | ``archive_channel`` keeps the provider id | ``test_dw8_a_removed_group_gives_its_provider_id_back`` |
+| M26 | ``chat_read`` matches the email with LIKE | ``test_dw5_an_address_with_a_wildcard_reads_nothing`` |
+| M27 | ``chat_read`` takes a participant of the channel too | ``test_dw5_a_participant_who_is_not_named_reads_nothing`` |
+| M28 | ``set_readers`` takes no lock on the channel | ``test_dw6_two_reader_lists_take_turns`` |
+| M29 | The PATCH back to ``active`` drops no naming | ``test_dw6_the_way_back_to_active_ends_the_naming_too`` |
+| M30 | ``_execute`` lets the database error go up | ``test_dw11_a_naming_that_times_out_shows_no_address``, ``test_dw11_a_refused_import_record_shows_no_address`` |
 
 Run (real Postgres)::
 
@@ -82,7 +87,7 @@ pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.team_channels", reason="gateway not installed")
 
 import structlog
-from gateway.team_channels import ingest
+from gateway.team_channels import add_participant, channel_audience, ingest
 from gateway.team_channels.chat_read import NEWEST_FIRST, readable_channels
 from gateway.team_channels.ingest import (
     IngestCounts,
@@ -96,6 +101,7 @@ from gateway.team_channels.store import (
     ReaderError,
     TeamChannel,
     TeamChannelError,
+    TeamStoreError,
     archive_channel,
     create_channel,
     rename_channel,
@@ -353,7 +359,8 @@ def world(promoted):  # noqa: F811 - a fixture
     w = SimpleNamespace(
         p=p, a=a, b=b, uid={},
         dsn=p.app_url.render_as_string(hide_password=False))
-    for key in ("asha", "ben", "owner", "auditor"):
+    # Under LIKE, the address of "ash_" also fits the address of "asha".
+    for key in ("asha", "ash_", "ben", "owner", "auditor"):
         w.uid[key] = _person(p, a, key)
     for status in ("suspended", "invited", "removed"):
         w.uid[status] = _person(p, a, status, status)
@@ -529,6 +536,7 @@ async def test_dw1_a_value_that_is_no_address_is_a_typed_error(ns, readers: list
 @_DB_GATE
 @pytest.mark.parametrize(("over", "code"), [
     ({"title": "   "}, "bad_title"), ({"title": "x" * 121}, "bad_title"),
+    ({"title": "\x00 \x00"}, "bad_title"), ({"created_by": "a\x00@x.test"}, "bad_actor"),
     ({"keep_days": 31}, "bad_keep_days"), ({"keep_days": 0}, "bad_keep_days"),
     ({"keep_days": True}, "bad_keep_days"), ({"created_by": ""}, "bad_actor")])
 async def test_dw1_a_bad_field_is_a_typed_error(ns, over: dict[str, Any], code: str) -> None:
@@ -707,11 +715,17 @@ async def test_dw2_a_lid_is_never_a_phone(ns) -> None:
     await _add(ns, made.id, [
         _message("a", sender_id="98765432109876@lid"),
         _message("b", sender_address="98765432109876@lid", sender_id="U02ABC\x00" + "x" * 300),
-        _message("c", sender_address="+91 98123 45678")], source="trial")
+        _message("c", sender_address="+91 98123 45678"),
+        _message("d", sender_address="919812345678:12@s.whatsapp.net"),
+        _message("e", sender_address="98765432109876@hosted.lid"),
+        _message("f", sender_address="98765432109876:3@LID"),
+        _message("g", sender_address="120363041234567890@g.us"),
+        _message("h", sender_address="U02ABC")], source="trial")
     rows = _rows(ns.p, ns.a, "SELECT sender_id, sender_address FROM team_channel_messages "
                              "WHERE channel_id = CAST(:c AS uuid) ORDER BY source_key", c=made.id)
     assert rows == [("98765432109876@lid", None), ("U02ABC" + "x" * 249, None),
-                    (None, "919812345678")]
+                    (None, "919812345678"), (None, "919812345678"), (None, None),
+                    (None, None), (None, None), (None, None)]
     note = _rows(ns.p, ns.a, "SELECT col_description('team_channel_messages'::regclass, attnum) "
                              "FROM pg_attribute WHERE attname = 'sender_id' "
                              "AND attrelid = 'team_channel_messages'::regclass")[0][0]
@@ -878,6 +892,46 @@ async def test_dw5_an_owner_who_is_not_named_reads_nothing(ns) -> None:
 
 
 @_DB_GATE
+async def test_dw5_an_address_with_a_wildcard_reads_nothing(ns) -> None:
+    """``_`` is legal in an address, and LIKE reads it as any character."""
+    made = await _make(ns, "asha")
+    assert re.fullmatch(_email("ash_").replace("_", "."), _email("asha")), "the premise"
+    assert await _reads(ns, "ash_") == []
+    async with _as(ns) as db:
+        await set_readers(db, made.id, [_email("ash_")], changed_by=_email("owner"))
+    assert await _reads(ns, "ash_") == [made.id]
+    assert await _reads(ns, "asha") == []
+
+
+@_DB_GATE
+@pytest.mark.parametrize("kind", ["whatsapp_group", "email"])
+async def test_dw5_a_participant_who_is_not_named_reads_nothing(ns, kind: str) -> None:
+    """Ben is in the group, and the org knows that it is Ben. The list of the
+    people in a group decides a post (D-TCH-3), and never a read."""
+    made = await _make(ns, "asha")
+    phone = f"9198{uuid.uuid4().int % 10**8:08d}"
+    if kind == "email":
+        _admin(ns.p, ns.a, "UPDATE team_channels SET kind = 'email', provider_id = NULL "
+                           "WHERE id = CAST(:c AS uuid)", c=made.id)
+    _admin(ns.p, ns.a, "INSERT INTO whatsapp_member_links (organization_id, member_email, wa_id, "
+                       "status, linked_at) VALUES (CAST(:o AS uuid), :e, :w, 'active', now())",
+           e=_email("ben"), w=phone)
+    try:
+        async with _as(ns) as db:
+            await add_participant(
+                db, made.id, source="maker", address_kind="email" if kind == "email" else "wa_id",
+                address=_email("ben") if kind == "email" else phone)
+            await ingest_messages(db, made.id, "trial", [
+                _message("k", sender_label=_email("ben"), sender_address=phone)])
+            audience = await channel_audience(db, made.id)
+        assert audience.members == (_email("ben"),), "the premise: the org maps the address"
+        assert await _reads(ns, "ben") == []
+        assert await _reads(ns, "asha") == [made.id]
+    finally:
+        _admin(ns.p, ns.a, "DELETE FROM whatsapp_member_links WHERE wa_id = :w", w=phone)
+
+
+@_DB_GATE
 async def test_dw5_a_holder_of_data_org_read_reads_nothing(ns) -> None:
     assert _rows(ns.p, ns.a, "SELECT permission, effect FROM user_permission_override "
                              "WHERE user_id = CAST(:u AS uuid)",
@@ -1026,6 +1080,45 @@ async def test_dw6_a_member_who_is_removed_must_be_named_again(ns) -> None:
         assert await _reads(ns, "ben") == []
     finally:
         _set_status(ns, "ben", "active")
+    assert await _reads(ns, "asha") == [made.id]
+
+
+@_DB_GATE
+async def test_dw6_the_way_back_to_active_ends_the_naming_too(ns, quiet) -> None:
+    """A suspension by hand-run SQL drops no row. The PATCH that ends it does."""
+    made = await _make(ns, "ben")
+    try:
+        _set_status(ns, "ben", "suspended")
+        assert _of(ns, made.id)[1] == 1, "the premise: the row is still there"
+        await _patch(ns, "ben", status="active")
+        assert _of(ns, made.id)[1] == 0
+        assert await _reads(ns, "ben") == []
+    finally:
+        _set_status(ns, "ben", "active")
+
+
+@_DB_GATE
+async def test_dw6_two_reader_lists_take_turns(ns) -> None:
+    """Two admins set the list at one time. The last one is the whole list.
+    Without the lock, the second one reads the list before the first commits,
+    so the auditor stays on it."""
+    from acb_common.db import tenant_session
+
+    made = await _make(ns, "asha")
+    asha, auditor = _email("asha"), _email("auditor")
+
+    async def second() -> Any:
+        async with tenant_session(ns.a) as db:
+            return await set_readers(db, made.id, [asha], changed_by=_email("owner"))
+
+    async with tenant_engine_scope(ns.dsn):
+        async with tenant_session(ns.a) as db:
+            await set_readers(db, made.id, [asha, auditor], changed_by=_email("owner"))
+            later = asyncio.create_task(second())
+            done, _ = await asyncio.wait({later}, timeout=1)
+            assert not done, "the second list did not wait"
+        assert (await later).removed == (auditor,)
+    assert await _reads(ns, "auditor") == []
     assert await _reads(ns, "asha") == [made.id]
 
 
@@ -1463,3 +1556,51 @@ async def test_dw11_a_failed_import_shows_no_text_name_or_phone(ns, logs, monkey
     assert "team_chats.ingest_failed" in shown and "IntegrityError:23514" in shown
     assert not _leaks(shown), shown
     assert _of(ns, made.id)[0] == 0
+
+
+def _shows_no_address(error: BaseException) -> None:
+    shown = "".join(traceback.format_exception(error))
+    assert TAG not in shown, shown
+    assert error.__context__ is None and error.__cause__ is None
+
+
+@_DB_GATE
+@pytest.mark.parametrize("what", ["make", "change"])
+async def test_dw11_a_naming_that_times_out_shows_no_address(ns, what: str) -> None:
+    """The naming waits for a change of the member. The text of the timeout
+    holds the addresses of the statement."""
+    made = await _make(ns, "asha")
+    with ns.p.admin_engine.connect() as c, c.begin():
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": ns.a})
+        c.execute(text("UPDATE app_user SET display_name = 'x' WHERE id = CAST(:u AS uuid)"),
+                  {"u": ns.uid["ben"]})
+        with pytest.raises(TeamStoreError) as exc:
+            async with _as(ns) as db:
+                await db.execute(text("SET LOCAL lock_timeout = '200ms'"))
+                if what == "make":
+                    await create_channel(db, title="x", created_by=_email("owner"),
+                                         readers=[_email("ben")])
+                await set_readers(db, made.id, [_email("ben")], changed_by=_email("owner"))
+    assert exc.value.code == "store_failed" and "55P03" in str(exc.value)
+    _shows_no_address(exc.value)
+
+
+@_DB_GATE
+async def test_dw11_a_refused_import_record_shows_no_address(ns) -> None:
+    made = await _make(ns, "asha")
+
+    async def record(tz: str, read: int) -> None:
+        async with _as(ns) as db:
+            await record_import(db, made.id, import_id=uuid.uuid4(), imported_by=_email("asha"),
+                                tz=tz, counts=IngestCounts(read, 0, 0, 0))
+
+    for tz in ("", "x" * 65, "Asia\x00/Kolkata"):
+        with pytest.raises(TeamChannelError) as exc:
+            await record(tz, 0)
+        assert exc.value.code == "bad_tz"
+        _shows_no_address(exc.value)
+    # A refusal by the database itself, through the CHECK of the counts.
+    with pytest.raises(TeamStoreError) as refused:
+        await record("Asia/Kolkata", -1)
+    assert "IntegrityError:23514" in str(refused.value)
+    _shows_no_address(refused.value)

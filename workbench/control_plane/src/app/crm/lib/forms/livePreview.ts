@@ -14,8 +14,8 @@ export type FrameKind = keyof typeof FRAME_WIDTHS;
 
 /** The keys that change the page. An owner or a tag changes nothing that a visitor sees. */
 export function previewInput(m: FormModel): FormPreviewIn {
-  const { name, fields, show_marketing_box, privacy_contact, design } = toInput(m);
-  return { name, fields, show_marketing_box, privacy_contact, design };
+  const { name, fields, show_marketing_box, privacy_contact, design, landing } = toInput(m);
+  return { name, fields, show_marketing_box, privacy_contact, design, landing };
 }
 
 /** A phone shows smaller than life, so that more of a long form fits in the frame. */

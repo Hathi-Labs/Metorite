@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 CHANNEL_KINDS: tuple[str, ...] = ("whatsapp_group", "email", "slack", "teams")
 ADDRESS_KINDS: tuple[str, ...] = ("wa_id", "wa_user_id", "email", "slack_user", "teams_user")
@@ -90,6 +91,29 @@ class ReaderError(TeamChannelError):
     def __init__(self, code: str, message: str, emails: Iterable[str] = ()) -> None:
         super().__init__(code, message)
         self.emails = tuple(emails)
+
+
+class TeamStoreError(TeamChannelError):
+    """The database refused a statement that holds the address of a member. The
+    error holds no value of it, and no link to the error of the database."""
+
+
+def _failure(exc: SQLAlchemyError) -> str:
+    """The class and the SQLSTATE of a database error. Its text holds the
+    values of the statement, so it never leaves the package."""
+    state = getattr(getattr(exc, "orig", None), "sqlstate", None)
+    return f"{type(exc).__name__}:{state}" if state else type(exc).__name__
+
+
+async def _execute(db: Any, sql: str, params: dict[str, Any]) -> Any:
+    """Run a statement that holds the address of a member. A timeout or a
+    refusal raises :class:`TeamStoreError`, which shows no address."""
+    try:
+        return await db.execute(text(sql), params)
+    except SQLAlchemyError as exc:
+        failed = _failure(exc)
+    # Outside the `except`, so the new error keeps no link to the old one.
+    raise TeamStoreError("store_failed", f"the database refused the statement ({failed})")
 
 
 @dataclass(frozen=True)
@@ -432,7 +456,8 @@ def clean_text(value: str, limit: int) -> str:
 
 
 def _title(title: str) -> str:
-    value = clean_text((title or "").strip(), _MAX_TITLE + 1)
+    # The NUL goes first. Else a title of NULs and spaces is empty in the table only.
+    value = clean_text(title or "", len(title or "")).strip()
     if not value or len(value) > _MAX_TITLE:
         raise TeamChannelError("bad_title", "a title has 1 to 120 characters")
     return value
@@ -448,7 +473,7 @@ def _keep(keep_days: int | None) -> int | None:
 
 def _actor(email: str) -> str:
     value = (email or "").strip().lower()
-    if not 3 <= len(value) <= _MAX_ADDRESS:
+    if not 3 <= len(value) <= _MAX_ADDRESS or not value.isprintable():
         raise TeamChannelError("bad_actor", "a write names the member who did it")
     return value
 
@@ -462,7 +487,7 @@ async def _people(db: Any, readers: Iterable[str]) -> dict[str, str]:
         raise ReaderError("no_readers", "a group needs one reader or more")
     # `isprintable` keeps a NUL out of the statement. No address holds one.
     asked = [e for e in wanted if _EMAIL.match(e) and e.isprintable()]
-    rows = (await db.execute(text(_PEOPLE_SQL), {"emails": asked})).all()
+    rows = (await _execute(db, _PEOPLE_SQL, {"emails": asked})).all()
     found = {r._mapping["email"]: r._mapping for r in rows}
     unknown = [e for e in wanted if e not in found]
     if unknown:
@@ -498,13 +523,13 @@ async def create_channel(
     """
     name, keep, by = _title(title), _keep(keep_days), _actor(created_by)
     people = {} if readers is None else await _people(db, readers)
-    row = (await db.execute(text(_INSERT_CHANNEL_SQL), {
+    row = (await _execute(db, _INSERT_CHANNEL_SQL, {
         "provider": f"{IMPORT_PREFIX}{uuid.uuid4()}", "title": name, "by": by, "keep": keep,
     })).one()
     channel = _channel(row)
     if people:
-        await db.execute(text(_ADD_READERS_SQL),
-                         {"cid": channel.id, "ids": list(people), "by": by})
+        await _execute(
+            db, _ADD_READERS_SQL, {"cid": channel.id, "ids": list(people), "by": by})
     return channel
 
 
@@ -554,7 +579,7 @@ async def set_readers(
     if gone:
         await db.execute(text(_DROP_READERS_SQL), {"cid": cid, "ids": gone})
     if new:
-        await db.execute(text(_ADD_READERS_SQL), {"cid": cid, "ids": new, "by": by})
+        await _execute(db, _ADD_READERS_SQL, {"cid": cid, "ids": new, "by": by})
     return ReaderChange(cid, tuple(sorted(people[u] for u in new)),
                         tuple(sorted(before[u] for u in gone)))
 

@@ -33,7 +33,7 @@ from gateway.team_channels import chat_admin
 from gateway.team_channels.chat_read import ReadableChannel, readable_channels
 from gateway.team_channels.flags import team_chats_allowed
 from gateway.team_channels.ingest import IngestError
-from gateway.team_channels.store import ReaderError, TeamChannelError
+from gateway.team_channels.store import ReaderError, TeamChannelError, TeamStoreError
 from gateway.team_channels.whatsapp_export import ExportError
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -96,6 +96,7 @@ _WORDS: dict[str, tuple[int, str]] = {
     ExportError.E_ZIP_MANY_CHATS: (422, "The zip file holds more than one chat. Add one group "
                                         "at a time."),
     ExportError.E_BAD_TIMEZONE: (422, "The time zone is not known."),
+    "bad_tz": (422, "The time zone is not known."),
     ExportError.E_BAD_DATE_ORDER: (422, "The date order is dmy or mdy."),
 }
 
@@ -104,6 +105,8 @@ def _refusal(exc: TeamChannelError | ExportError) -> HTTPException:
     code = exc.code
     if code == "no_channel":
         return no_chat()
+    if isinstance(exc, TeamStoreError):
+        return refuse(503, "store_failed", "This did not work. Try again in a minute.")
     if isinstance(exc, IngestError) or code not in _WORDS:
         return refuse(500, "import_failed",
                       "The import did not finish, and nothing was saved. Try again.")

@@ -1,6 +1,6 @@
 """Who may read a team chat (TC-2a, task 6036).
 
-Spec: ``project-docs/specs/team_chats.md`` §4. Migration 689
+Spec: ``project-docs/specs/team_chats.md`` §4. Migration 693
 (``team_channel_readers``).
 
 :func:`readable_channels` is the ONE read rule of a team chat. Each read of a
@@ -30,9 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import text
-
-from gateway.team_channels.store import _BOUND_ORG
+from gateway.team_channels.store import _BOUND_ORG, _execute
 
 #: The order of each read of ``team_channel_messages``. Two messages of one
 #: minute can hold one ``sent_at``, because an Android export has no seconds.
@@ -79,7 +77,7 @@ async def readable_channels(db: Any, email: str) -> tuple[ReadableChannel, ...]:
     who = (email or "").strip().lower()
     if not who:
         return ()
-    rows = (await db.execute(text(_READABLE_SQL), {"email": who})).all()
+    rows = (await _execute(db, _READABLE_SQL, {"email": who})).all()
     return tuple(
         ReadableChannel(
             id=m["id"], title=m["title"], kind=m["kind"], keep_days=m["keep_days"],

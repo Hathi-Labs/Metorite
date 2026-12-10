@@ -1,6 +1,6 @@
 """How a message comes into a team chat (TC-2a, task 6036).
 
-Spec: ``project-docs/specs/team_chats.md`` §5. Migration 689
+Spec: ``project-docs/specs/team_chats.md`` §5. Migration 693
 (``team_channel_messages`` and ``team_channel_imports``).
 
 :func:`ingest_messages` is the ONE writer of ``team_channel_messages``. Each
@@ -45,9 +45,12 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from gateway.team_channels.store import (
     _BOUND_ORG,
+    _PHONE_CHARS,
     TeamChannelError,
     _actor,
     _channel_uuid,
+    _execute,
+    _failure,
     clean_text,
 )
 
@@ -66,6 +69,7 @@ MAX_LABEL = 200
 MAX_MEDIA_NAME = 255
 _MAX_KEY = 255
 _MAX_ID = 255
+_MAX_TZ = 64
 _MAX_DIGITS = 20
 
 
@@ -210,10 +214,19 @@ def _opt(value: str | None, limit: int) -> str | None:
 
 
 def _digits(address: str | None) -> str | None:
-    """The digits of a phone. A WhatsApp LID is no phone, so it gives None."""
-    if "@lid" in (address or "").lower():
+    """The digits of a plain phone, or of a WhatsApp id on ``s.whatsapp.net``.
+
+    The id can carry a device after a ``:``. Each other server gives None: the
+    number of a ``@lid`` or a ``@hosted.lid`` is no phone, and it could be the
+    phone of another person.
+    """
+    user, at, server = (address or "").strip().partition("@")
+    if at and server.lower() != "s.whatsapp.net":
         return None
-    digits = "".join(c for c in address or "" if c in "0123456789")
+    phone = user.partition(":")[0]
+    if not _PHONE_CHARS.match(phone):
+        return None
+    digits = "".join(c for c in phone if c in "0123456789")
     return digits if 0 < len(digits) <= _MAX_DIGITS else None
 
 
@@ -308,13 +321,6 @@ async def _without_held_edges(
     return [r for r in rows if not (r["repeat_edge"] and held[_edge(r)])]
 
 
-def _failure(exc: SQLAlchemyError) -> str:
-    """The class and the SQLSTATE of a database error. Its text holds the
-    values of the statement, so it never leaves here."""
-    state = getattr(getattr(exc, "orig", None), "sqlstate", None)
-    return f"{type(exc).__name__}:{state}" if state else type(exc).__name__
-
-
 async def ingest_messages(
     db: Any,
     channel_id: Any,
@@ -386,13 +392,15 @@ async def record_import(
     counts: IngestCounts,
 ) -> None:
     """Write the record of one file, after :func:`ingest_messages` and in the
-    same transaction. Raises ``bad_import`` or ``no_channel``."""
+    same transaction. Raises ``bad_import``, ``bad_tz`` or ``no_channel``."""
     cid, iid = _channel_uuid(channel_id), _channel_uuid(import_id)
     if iid is None:
         raise TeamChannelError("bad_import", "an import id is a uuid")
+    if not tz or len(tz) > _MAX_TZ or not tz.isprintable():
+        raise TeamChannelError("bad_tz", "a time zone has 1 to 64 characters")
     row = None
     if cid is not None:
-        row = (await db.execute(text(_RECORD_SQL), {
+        row = (await _execute(db, _RECORD_SQL, {
             "id": iid, "cid": cid, "by": _actor(imported_by), "tz": tz,
             "read": counts.read, "added": counts.added, "skipped": counts.skipped,
             "too_old": counts.too_old, "first_sent_at": counts.first_sent_at,
@@ -409,4 +417,4 @@ async def forget_importer(db: Any, email: str) -> int:
     who = (email or "").strip().lower()
     if not who:
         return 0
-    return int((await db.execute(text(_FORGET_SQL), {"email": who})).rowcount or 0)
+    return int((await _execute(db, _FORGET_SQL, {"email": who})).rowcount or 0)

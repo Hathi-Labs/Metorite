@@ -16,6 +16,9 @@ and leaves out the others. It is a POST because a form does not fit in a URL.
 ⚠️ It is a READ. It stores nothing, so a Mirror org may call it, and no
 version, history or bell row comes from it.
 
+**The landing page** (WF-4, task 5900). Both previews draw it where the org is
+on ``CRM_FORM_LANDING_ORGS`` (``form_landing.shown``).
+
 **Tenancy (R5).** The org is the bound session of the request. The body names
 no org. This module runs no SQL of its own.
 
@@ -32,7 +35,7 @@ from acb_auth import UserContext, get_current_user
 from fastapi import Depends, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse
-from gateway.routes.crm import flags, form_consent, form_design, form_page
+from gateway.routes.crm import flags, form_consent, form_design, form_landing, form_page
 from gateway.routes.crm.core import _tenant_session, current_tenant, router
 from gateway.routes.crm.forms import (
     FIELDS_MAX,
@@ -67,9 +70,10 @@ def draft_fields(raw: Any) -> list[dict[str, Any]]:
 
 
 def draft_page(raw: dict[str, Any], org_name: str, nonce: str,
-               logo: form_design.Logo | None = None) -> bytes:
+               logo: form_design.Logo | None = None, org: str | None = None) -> bytes:
     """The preview of a form that is not saved. *raw* is the body of the
-    member, with the keys of ``forms.FormIn``. Each part that is valid shows."""
+    member, with the keys of ``forms.FormIn``. Each part that is valid shows.
+    *org* is the bound tenant, which the flag of a landing page reads."""
     name = raw.get("name")
     contact = raw.get("privacy_contact")
     # A letter that UTF-8 has not becomes "?", as the page does it.
@@ -79,17 +83,20 @@ def draft_page(raw: dict[str, Any], org_name: str, nonce: str,
         name.strip()[:80] if isinstance(name, str) and name.strip() else "Untitled form",
         draft_fields(raw.get("fields")), raw.get("show_marketing_box", True) is True,
         contact if form_consent.is_email(contact) else "", org_name, nonce,
-        form_design.design_of(raw.get("design")), logo)
+        form_design.design_of(raw.get("design")), logo,
+        form_landing.shown(raw.get("landing"), org))
 
 
 def _preview_page(name: str, fields: list[dict[str, Any]], show_box: bool, contact: str,
                   org_name: str, nonce: str, design: dict[str, Any],
-                  logo: form_design.Logo | None) -> bytes:
+                  logo: form_design.Logo | None,
+                  landing: dict[str, Any] | None) -> bytes:
     """The page of a preview: the hosted page with submit off and no script."""
     wording = form_consent.render(org_name, contact or PREVIEW_NO_CONTACT)
     box = wording.box if form_consent.box_shows(fields, show_box) else None
     return form_page.render_form(name, fields, nonce, None, notice=wording.notice, box=box,
-                                 design=design, logo=logo)
+                                 design=design, logo=logo,
+                                 landing=form_landing.Page(landing, org_name) if landing else None)
 
 
 def _preview_answer(page: bytes, nonce: str, logo: form_design.Logo | None) -> Response:
@@ -118,7 +125,8 @@ async def preview_form(form_id: str, user: UserContext = Depends(get_current_use
         logo = await form_design.read_logo(db, org, name, design)
     nonce = secrets.token_urlsafe(16)
     page = _preview_page(row.name, list(_json(row.fields) or []), row.show_marketing_box,
-                         str(row.privacy_contact or "").strip(), name, nonce, design, logo)
+                         str(row.privacy_contact or "").strip(), name, nonce, design, logo,
+                         form_landing.shown(getattr(row, "landing", None), org))
     return _preview_answer(page, nonce, logo)
 
 
@@ -138,7 +146,7 @@ async def preview_draft(request: Request,
         logo = await form_design.read_logo(db, org, name,
                                            form_design.design_of(raw.get("design")))
     nonce = secrets.token_urlsafe(16)
-    return _preview_answer(draft_page(raw, name, nonce, logo), nonce, logo)
+    return _preview_answer(draft_page(raw, name, nonce, logo, org), nonce, logo)
 
 
 __all__ = ["PREVIEW_NO_CONTACT", "draft_fields", "draft_page", "preview_draft", "preview_form"]
