@@ -36,6 +36,20 @@ for (const [name, patch] of [['a 500', { status: 500 }], ['an answer that is not
   });
 }
 
+world('one run that Metorite cannot show does not stop the others', {}, async (f) => {
+  const bad = f.add(run());
+  const good = f.add(run());
+  f.set({ detail: { [bad.id]: 'error' } });
+  const w = f.start(['watch']);
+  await until(() => asks(f).length === 1, 30000);
+  assert.equal(asks(f)[0].task, good.task_id);
+  await sleep(1500);
+  assert.equal(w.out.match(/did not show run/g).length, 1, w.out);
+  assert.ok(!/does not answer/.test(w.out));
+  f.set({ detail: {} });
+  assert.deepEqual(once(f).json.started.map((s) => s.run), [bad.id]);
+});
+
 world('a 429 waits for the time that the server names', {}, async (f) => {
   f.set({ status: 429, retryAfter: 4 });
   f.start(['watch']);

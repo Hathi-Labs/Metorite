@@ -336,7 +336,15 @@ export async function tick(w) {
     if (n === null) continue;
     if (runningCount() >= settings().maxRunning) { waits = true; sayOnce(w, 'full', `${settings().maxRunning} jobs run here, which is the limit. The next one waits.`); break; }
     if (freeMb() < floorMb()) { waits = true; sayOnce(w, 'full', `Less than ${Math.round(floorMb())} MB of memory is free. The next job waits.`); break; }
-    const found = await readRun(w.reader, c.id);
+    let found;
+    try {
+      found = await readRun(w.reader, c.id);
+    } catch (e) {
+      if (!(e instanceof MetoriteError) || e.kind !== 'down') throw e;
+      later(w, c.id, now); // one run that Metorite cannot show does not stop the others
+      w.say(`Metorite did not show run ${c.id}. Foreman tries it again later.`);
+      continue;
+    }
     // The run may have changed since the list: another session took it, or a person pressed Stop.
     const still = found && wanted([found.run], me, now).find((x) => x.id === c.id && x.wake === c.wake && x.kind === c.kind);
     if (!still) continue;
@@ -346,6 +354,12 @@ export async function tick(w) {
   }
   if (!waits) w.said.delete('full');
   return started;
+}
+
+/** Leave one run alone for a time: 20 seconds at first, and then twice as long each time, up to 10 minutes. */
+function later(w, id, now) {
+  const wait = Math.min(600000, (w.notBefore.get(id)?.wait ?? 10000) * 2);
+  w.notBefore.set(id, { at: now + wait, wait });
 }
 
 /** Take the attempt and start the job. Returns the job, or null. @param {Watcher} w @param {Wake} c @param {number} n @param {number} now */
@@ -361,8 +375,7 @@ function startOne(w, c, n, now) {
     job = startJob({ agent: w.agent, folder: w.folder, job: promptFor(c), name: jobName(c.id, c.wake, n), task: c.taskId, mcp: mcpConfig() });
   } catch (e) {
     dropAttempt(mine); // the job did not start, so the press is still free
-    const wait = Math.min(600000, (w.notBefore.get(c.id)?.wait ?? 30000) * 2);
-    w.notBefore.set(c.id, { at: now + wait, wait });
+    later(w, c.id, now);
     w.say(`Run ${c.id} did not start. ${String(e && e.message).split('\n')[0]}`);
     return null;
   }

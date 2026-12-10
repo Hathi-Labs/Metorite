@@ -38,7 +38,7 @@ http.createServer((req, res) => {
     }
     if (tool === 'get_agent_run') {
       const acts = ((st.activities || {})[args.run_id] || []).filter((a) => args.after === undefined || a.seq > args.after);
-      out = { run: (st.detail || {})[args.run_id] || runs.find((r) => r.id === args.run_id), activities: acts, cursor: acts.length ? acts[acts.length - 1].seq : args.after ?? null };
+      if ((st.detail || {})[args.run_id] !== 'error') out = { run: (st.detail || {})[args.run_id] || runs.find((r) => r.id === args.run_id), activities: acts, cursor: acts.length ? acts[acts.length - 1].seq : args.after ?? null };
     }
     if (tool === 'claim_task') { for (const r of st.runs || []) if (r.task_id === args.task_id && !st.noClaim) claimed.add(wake(r)); out = { claimed: true }; }
     const result = out && !st.toolError ? { content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out, isError: false } : { content: [{ type: 'text', text: 'busy' }], isError: true, ...(st.toolError && st.toolError.retry_after ? { structuredContent: st.toolError } : {}) };
