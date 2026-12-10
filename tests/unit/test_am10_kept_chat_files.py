@@ -771,11 +771,12 @@ def test_bytes_that_only_the_disk_or_only_the_store_holds_are_kept(
 
 
 @_DB_GATE
-def test_a_file_too_large_to_open_stays_on_the_disk(
+def test_a_file_that_the_store_cannot_hold_stays_on_the_disk(
     graph_as_app, disk, registry_on, monkeypatch,  # noqa: F811
 ) -> None:
-    """No route opens a file over the cap today. The delete does not read it
-    into memory and does not remove it. It leaves it, for the door to clear."""
+    """No route opens a file over the cap today, and no text column holds a
+    name that is not text. The delete still works. It removes neither file,
+    and the door of a new chat clears them."""
     from acb_skills.agent_paths import thread_slug
     from gateway.routes import workspace
 
@@ -786,11 +787,45 @@ def test_a_file_too_large_to_open_stays_on_the_disk(
     doc = _run(disk, a, sid, _ALICE, lambda: wa.write_artifact("doc.md", "SMALL"))["path"]
     big = _tenant_dir(a) / f"outputs/{thread_slug(sid)}/big.bin"
     big.write_bytes(b"x" * 64)
+    odd = os.fsencode(str(big.parent)) + b"/bad\xff.bin"
+    if os.name == "posix":
+        Path(os.fsdecode(odd)).write_bytes(b"ODD")
     monkeypatch.setattr(workspace, "_MAX_FILE_BYTES", 32)
     assert alice.delete(f"/chat/sessions/{sid}").status_code == 204
     assert big.read_bytes() == b"x" * 64
+    assert os.name != "posix" or Path(os.fsdecode(odd)).read_bytes() == b"ODD"
     assert not (_tenant_dir(a) / doc).exists()
     assert _read_all(graph_as_app, _ALICE, a, sid) == {"outputs/doc.md": b"SMALL"}
+
+
+@_DB_GATE
+def test_a_personal_chat_keeps_its_zip_and_its_dir_is_untouched(
+    graph_as_app, disk, registry_on,  # noqa: F811
+) -> None:
+    """A personal agent's dir is its member's own, so the delete leaves its
+    files, as today. Only the chat's zip lies in a thread folder there. It is
+    kept, under the tenant's store key, and its disk copy goes."""
+    from acb_skills.agent_paths import agent_state_dir, thread_slug
+    from gateway.routes import workspace
+
+    a = graph_as_app.org_a
+    sid = _sid()
+    alice = _chat_and_files(_user(_ALICE, a))
+    made = alice.post("/chat/sessions", json={
+        "id": sid, "agent_name": _P, "title": "Mine", "last_preview": None, "message_count": 0})
+    assert made.status_code == 200, made.text
+    ws = agent_state_dir(_P, f"u:{_ALICE}")
+    folder = ws / "outputs" / thread_slug(sid)
+    folder.mkdir(parents=True)
+    (ws / "outputs" / "doc.md").write_bytes(b"MY DOC")
+    (folder / "bundle.zip").write_bytes(b"PK ZIP")
+    assert workspace._get_workspace_path(sid, _ALICE, a).resolve() == ws.resolve()
+    assert alice.delete(f"/chat/sessions/{sid}").status_code == 204
+    assert _read_all(graph_as_app, _ALICE, a, sid) == {"outputs/bundle.zip": b"PK ZIP"}
+    [row] = _registry(graph_as_app, a, sid)
+    assert row["instance"] == f"o:{a}" and row["owner_email"] == _ALICE
+    assert (ws / "outputs" / "doc.md").read_bytes() == b"MY DOC"
+    assert not folder.exists()
 
 
 @_DB_GATE
