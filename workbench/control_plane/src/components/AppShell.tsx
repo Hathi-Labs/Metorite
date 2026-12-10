@@ -180,8 +180,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerContent, setDrawerContent] = useState<ReactNode>(null);
   const [drawerKind, setDrawerKind] = useState<DrawerKind>("sheet");
-  const drawerKindRef = useRef<DrawerKind>("sheet");
-  drawerKindRef.current = drawerKind;
   const pathname = usePathname();
   const { access, loading: accessLoading } = useAccess();
 
@@ -249,7 +247,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   // NS-6: the one bell, behind its own flag. Read once, as above.
   const [dockOn] = useState(() => shellDockOn());
   // D99: the chat bar and the one assistant, behind their own flag.
-  const [chatOn] = useState(() => shellChatOn());
+  const [chatOn] = useState(() => shellChatOn() && !arohLook());
 
   // Task 4807: the one host of the page, and the ref that puts it in a frame's `<main>`.
   const [pageHost] = useState(makePageHost);
@@ -271,7 +269,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   // too. A sheet of a tab stays, as before.
   const sideDrawer = aroh && drawerKind === "menu";
   useEffect(() => {
-    if (aroh) setDrawerOpen((was) => (was && drawerKindRef.current === "menu" ? false : was));
+    if (aroh && drawerKind === "menu") setDrawerOpen(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the page alone starts it
   }, [pathname]);
 
@@ -628,7 +626,7 @@ function MobileBottomNavInner({
   // NS-6: the one bell sits beside the activity control here, as on the bar.
   const [dockOn] = useState(() => shellDockOn());
   // D99: the chat bar replaces each app's own assistant tab.
-  const [chatOn] = useState(() => shellChatOn());
+  const [chatOn] = useState(() => shellChatOn() && !arohLook());
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [launcherHint, setLauncherHint] = useState<string | undefined>(undefined);
   // STORE-1: the phone half of the store's open request (the Sidebar holds the desktop half).
@@ -692,6 +690,11 @@ function MobileBottomNavInner({
         <div className="min-w-0 flex-1">
           <OrgBrandLockup fallbackCaption="Control Plane" height={24} maxWidth={176} compact />
         </div>
+        {/* The run panel has no other steady door on a phone: the Aroh header
+            holds the search, the bell and the mode only (§8.1). With the bar
+            flag off the phone has no header, so the one bell sits here. */}
+        {dockOn && !shellBarOn() ? <ShellBell onBeforeOpen={close} className="h-10 w-10 shrink-0" /> : null}
+        <ActivityControl onBeforeOpen={close} className="h-10 w-10 shrink-0" />
         <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close the menu" title="Close" onClick={close} />
       </div>
       <MemberRow collapsed={false} sections={navSections} />
@@ -728,8 +731,8 @@ function MobileBottomNavInner({
       </nav>
       <div className="mt-auto pt-4">
         <ArohSettingsFoot collapsed={false} active={inSettingsArea(pathname)} onNavigate={close}>
-          <Button variant="ghost" size="none" layout="flex items-center" onClick={() => { toggleView(); close(); }} className="mt-1 w-full gap-3 rounded-xl px-3 py-2.5 text-[15px] font-medium text-sidebar-foreground/85">
-            <AppIcon name="Monitor" size={20} strokeWidth={1.75} className="shrink-0 text-muted-foreground" />
+          <Button variant="ghost" size="none" layout="flex items-center" onClick={() => { toggleView(); close(); }} className="mt-1 w-full gap-3 rounded-xl px-3 py-2.5 text-[15px] font-medium text-sidebar-foreground">
+            <AppIcon name="Monitor" size={20} strokeWidth={1.75} className="shrink-0 text-sidebar-foreground/80" />
             Desktop view
           </Button>
         </ArohSettingsFoot>

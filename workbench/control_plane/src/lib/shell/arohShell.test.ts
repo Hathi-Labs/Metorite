@@ -112,12 +112,12 @@ describe("the Aroh row (§8.1)", () => {
     expect(html).toContain("text-sidebar-foreground");
   });
 
-  it("every other app: no fill, no bar, and an icon in the second text colour", () => {
+  it("every other app: no fill, no bar, and an icon in the row's own ink", () => {
     const html = row({ aroh: true, pathname: "/crm" });
     expect(html).not.toContain("aria-current");
     expect(html).not.toContain("bg-primary/15");
     expect(html).not.toContain("before:w-[3px]");
-    expect(html).toMatch(/<svg[^>]*class="[^"]*\btext-muted-foreground\b/);
+    expect(html).toMatch(/<svg[^>]*class="[^"]*\btext-sidebar-foreground\/80/);
   });
 
   it("draws a 20 px icon at the one stroke, open or folded", () => {
@@ -308,6 +308,20 @@ describe("the phone (§8.5)", () => {
     expect(drawer).toMatch(/<ArohSettingsFoot collapsed=\{false\} active=\{inSettingsArea\(pathname\)\}/);
     expect(APP_SHELL).toMatch(/aroh\s*\? arohSidebar\(navSections, home\)/);
   });
+
+  // Review of AROH-10d: `activityControl.test.ts` rule 7 reads the Metorite
+  // drawer only. The Aroh drawer keeps the same door to the run panel.
+  it("the drawer keeps the activity control, and the bell when the phone has no header", () => {
+    const drawer = APP_SHELL.slice(APP_SHELL.indexOf("const arohMenu = ("), APP_SHELL.indexOf("const menuContent = "));
+    expect(drawer.indexOf("<ActivityControl onBeforeOpen={close}")).toBeGreaterThan(-1);
+    expect(drawer.indexOf("<ActivityControl")).toBeLessThan(drawer.indexOf("<nav"));
+    expect(drawer).toMatch(/\{dockOn && !shellBarOn\(\) \? <ShellBell onBeforeOpen=\{close\}/);
+  });
+
+  it("the page change closes the Menu drawer with no ref write in render", () => {
+    expect(APP_SHELL).toMatch(/if \(aroh && drawerKind === "menu"\) setDrawerOpen\(false\);/);
+    expect(APP_SHELL).not.toMatch(/drawerKindRef/);
+  });
 });
 
 describe("the frame", () => {
@@ -317,6 +331,33 @@ describe("the frame", () => {
 
   it("an Aroh frame has no chat key and no one field", () => {
     expect(SHELL_BAR).toMatch(/const \[chatOn\] = useState\(\(\) => shellChatOn\(\) && !arohLook\(\)\);/);
+  });
+
+  // One answer on the desktop and on the phone: no frame of an Aroh build
+  // mounts the assistant dock.
+  it("the phone frame and the desktop frame mask the chat flag the same way", () => {
+    expect(APP_SHELL.match(/const \[chatOn\] = useState\(\(\) => shellChatOn\(\) && !arohLook\(\)\);/g) ?? []).toHaveLength(2);
+    expect(APP_SHELL).not.toMatch(/useState\(\(\) => shellChatOn\(\)\)/);
+  });
+
+  it("the needs counts read the masked nav flag on the desktop and on the phone", () => {
+    expect(SIDEBAR).toMatch(/useNavNeeds\(navOn && canPoll, heldHrefs\)/);
+    expect(APP_SHELL).toMatch(/const \[shellNav\] = useState\(\(\) => shellNavOn\(\) && !arohLook\(\)\);/);
+  });
+
+  // The Aroh header is 64px high. The `end` panels hang under it.
+  it("a panel at the end placement hangs under the Aroh header, and under the shell bar elsewhere", () => {
+    const modal = code(read("components/ui/Modal.tsx"));
+    expect(SHELL_BAR).toMatch(/data-shell-bar-look="aroh" className="flex h-16 /);
+    expect(modal).toMatch(/const AROH_END = "items-start justify-end p-2 pt-16";/);
+    expect(modal).toMatch(/end: "items-start justify-end p-2 pt-12",/);
+    expect(modal).toMatch(/placement === "end" && arohLook\(\) \? AROH_END : PLACEMENT\[placement\]/);
+  });
+
+  it("the mode switch holds its size before it mounts, so the bell does not move", () => {
+    const toggle = code(read("components/ThemeToggle.tsx"));
+    expect(toggle).toMatch(/className=\{className \? `rounded-lg p-1\.5 text-muted-foreground \$\{className\}` : "rounded-lg p-1\.5 text-muted-foreground"\}/);
+    expect(toggle).toMatch(/<div style=\{\{ width: iconSize, height: iconSize \}\} \/>/);
   });
 });
 
@@ -345,7 +386,28 @@ describe("the member row (§8.1)", () => {
     expect(b.top + b.maxHeight).toBe(592);
     expect(headBox({ left: 2, bottom: 598 }, 600)).toEqual({ left: 8, top: 604, maxHeight: 0 });
     expect(SWITCHER).toMatch(/style=\{\{ left: below\.left, top: below\.top, maxHeight: below\.maxHeight \}\}/);
-    expect(SWITCHER.match(/setBelow\(headBox\(r, window\.innerHeight\)\)/g) ?? []).toHaveLength(2);
+    expect(SWITCHER.match(/setBelow\(headBox\(r, roomBelow\(\)\)\)/g) ?? []).toHaveLength(2);
+  });
+
+  // Review of AROH-10d. The phone's bottom bar paints above the Menu drawer.
+  it("on a phone the room below ends at the bottom bar, so Sign Out stays in reach", () => {
+    const room = SWITCHER.slice(SWITCHER.indexOf("function roomBelow()"), SWITCHER.indexOf("export function headBox"));
+    expect(room).toMatch(/document\.querySelector\("\[data-phone-nav-bar\]"\)/);
+    expect(room).toMatch(/window\.innerHeight - \(bar \? bar\.getBoundingClientRect\(\)\.height : 0\)/);
+    expect(APP_SHELL).toMatch(/<div data-phone-nav-bar=""/);
+  });
+
+  // The verifier measured 1.71 : 1 in dark mode with the mark on. The design
+  // refresh sets the heading ink on `[data-account-avatar]`.
+  it("the avatar keeps the text colour of the primary fill: it carries no refresh mark", () => {
+    const avatar = SWITCHER.slice(SWITCHER.indexOf("function Avatar("), SWITCHER.indexOf("{...(DESIGN_REFRESH ?"));
+    const brandForm = avatar.slice(avatar.indexOf("if (brand) {"));
+    expect(brandForm).toMatch(/bg-primary font-semibold text-primary-foreground/);
+    expect(brandForm.slice(0, brandForm.indexOf("return (", brandForm.indexOf("return (") + 1))).not.toMatch(/data-account-avatar/);
+  });
+
+  it("its name starts with the text that the member sees", () => {
+    expect(SWITCHER).toMatch(/\{\.\.\.\(head \? \{ "aria-label": `\$\{name \?\? active\.email\}, Online\. Account menu` \} : \{\}\)\}/);
   });
 });
 

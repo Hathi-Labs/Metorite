@@ -318,12 +318,24 @@ function Avatar({
         : size === "xs"
           ? "h-6 w-6 text-[11px]"
           : "h-8 w-8 text-sm";
+  // The brand form carries no avatar mark. The design refresh sets the heading
+  // ink on a marked avatar, for a letter on a pale tint. On the primary fill
+  // that ink fails AA, so the letter keeps `--primary-foreground`.
+  if (brand) {
+    return (
+      <span
+        aria-hidden
+        data-avatar-fill="primary"
+        className={`flex shrink-0 items-center justify-center rounded-full bg-primary font-semibold text-primary-foreground ${box}`}
+      >
+        {initial(name, email)}
+      </span>
+    );
+  }
   return (
     <span
       aria-hidden
-      className={`flex shrink-0 items-center justify-center rounded-full border font-semibold ${box} ${
-        brand ? "border-transparent bg-primary text-primary-foreground" : categoricalAccent(email).chip
-      }`}
+      className={`flex shrink-0 items-center justify-center rounded-full border font-semibold ${box} ${categoricalAccent(email).chip}`}
       {...(DESIGN_REFRESH ? { "data-account-avatar": "" } : {})}
     >
       {initial(name, email)}
@@ -646,9 +658,19 @@ export function footBox(rect: { left: number; top: number }, innerHeight: number
  * The same menu under a trigger at the sidebar's HEAD (AROH-10d, the Aroh
  * member row): its TOP edge sits 6px under the trigger, and its height is
  * capped by the room BELOW it, less 8px. The menu scrolls inside itself.
- * Fence: `shellAccount.test.ts`.
+ * Fence: `arohShell.test.ts`.
  */
 export type HeadBox = { left: number; top: number; maxHeight: number };
+
+/**
+ * The height that a menu under the member row may use. On a phone the bottom
+ * bar paints above the Menu drawer, so the room ends at the bar's top edge.
+ * On the desktop no bar is there, and the room is the window.
+ */
+function roomBelow(): number {
+  const bar = document.querySelector("[data-phone-nav-bar]");
+  return window.innerHeight - (bar ? bar.getBoundingClientRect().height : 0);
+}
 
 export function headBox(rect: { left: number; bottom: number }, innerHeight: number): HeadBox {
   const top = rect.bottom + 6;
@@ -753,7 +775,7 @@ export function AccountFoot({
     const onResize = () => {
       const r = rootRef.current?.getBoundingClientRect();
       if (r) setBox(footBox(r, window.innerHeight));
-      if (r) setBelow(headBox(r, window.innerHeight));
+      if (r) setBelow(headBox(r, roomBelow()));
     };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
@@ -780,7 +802,7 @@ export function AccountFoot({
       void reload(true);
       const r = rootRef.current?.getBoundingClientRect();
       if (r) setBox(footBox(r, window.innerHeight));
-      if (r) setBelow(headBox(r, window.innerHeight));
+      if (r) setBelow(headBox(r, roomBelow()));
     }
     setOpen((o) => !o);
   };
@@ -813,11 +835,14 @@ export function AccountFoot({
           aria-haspopup="dialog"
           aria-expanded={open}
           aria-label={`Account and settings: ${active.email}`}
+          // The Aroh member row shows the name and "Online". Its accessible
+          // name starts with that text (WCAG 2.5.3), and it names no settings.
+          {...(head ? { "aria-label": `${name ?? active.email}, Online. Account menu` } : {})}
           data-rail-row={collapsed ? "" : undefined}
           title={tip}
-          className={`cc-link group flex items-center text-left hover:bg-sidebar-accent tech-transition ${
+          className={`cc-link group flex items-center ${
             head ? "rounded-xl" : "rounded-lg"
-          } ${
+          } text-left hover:bg-sidebar-accent tech-transition ${
             collapsed ? "w-full justify-center p-1.5" : head ? "w-full gap-3 px-2 py-2" : "w-full gap-2.5 px-2 py-1.5"
           }`}
         >
@@ -845,6 +870,7 @@ export function AccountFoot({
               <Icon
                 name="ChevronDown"
                 size={16}
+                strokeWidth={1.75}
                 className={`shrink-0 text-muted-foreground tech-transition ${open ? "rotate-180" : ""}`}
               />
             </>

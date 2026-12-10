@@ -109,6 +109,7 @@ import { useEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
+import { arohLook } from "@/lib/brand";
 import { useFloor } from "@/lib/floorContext";
 import { useModalContainer } from "@/lib/modalContainer";
 
@@ -155,6 +156,13 @@ const PLACEMENT: Record<ModalPlacement, string> = {
   end: "items-start justify-end p-2 pt-12",
   sheet: "items-end justify-center px-2 pt-2 pb-safe-full",
 };
+
+/**
+ * `end` under the Aroh header (AROH-10d, `aroh_look.md` §8.1). That header is
+ * 64px high and the shell bar is 44px, so the panel hangs 16px lower. Fence:
+ * `src/lib/shell/arohShell.test.ts`.
+ */
+const AROH_END = "items-start justify-end p-2 pt-16";
 
 /**
  * Which layer the dialog paints on.
@@ -435,7 +443,7 @@ export default function Modal({
         {/* `Dialog.Viewport`, not a hand-written positioning div: it is
             `role="presentation"`, hidden while unmounted, and drops its own
             pointer events when closed. A raw div does none of that. */}
-        <Dialog.Viewport className={`fixed inset-0 ${LAYERS[layer]} flex ${PLACEMENT[placement]}`}>
+        <Dialog.Viewport className={`fixed inset-0 ${LAYERS[layer]} flex ${placement === "end" && arohLook() ? AROH_END : PLACEMENT[placement]}`}>
           <Dialog.Popup
             aria-label={title ? undefined : label}
             // Base UI does not set this. It is a hint for assistive tech that

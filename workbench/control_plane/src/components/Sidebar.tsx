@@ -234,7 +234,7 @@ export default function Sidebar() {
   // an app the sidebar does not show, and a chat run that waits, counts on
   // My Day, the one surface. The 2026-10-11 rule put it on Add apps.
   const heldHrefs = sections.flatMap((s) => s.items.map((p) => p.href));
-  const navNeeds = useNavNeeds(shellNav && canPoll, heldHrefs);
+  const navNeeds = useNavNeeds(navOn && canPoll, heldHrefs);
   const appNeeds = navNeeds.counts;
 
   // Per-category fold state, kept per ACCOUNT (owner, 2026-10-11), so a
@@ -759,12 +759,15 @@ export const AROH_ICON_STROKE = 1.75;
 export function arohRowTone(active: boolean): string {
   return active
     ? "relative bg-primary/15 text-sidebar-foreground before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-primary before:content-['']"
-    : "text-sidebar-foreground/85 hover:bg-sidebar-accent hover:text-sidebar-foreground";
+    : "text-sidebar-foreground hover:bg-sidebar-accent";
 }
 
-/** The icon of an Aroh row: the accent on the open app, the second text colour elsewhere. */
+/**
+ * The icon of an Aroh row: the accent on the open app, and the row's own ink
+ * elsewhere, as the mockups draw it. §3.3 keeps the accent for the open row.
+ */
 export function arohIconTone(active: boolean): string {
-  return active ? "text-primary" : "text-muted-foreground";
+  return active ? "text-primary" : "text-sidebar-foreground/80";
 }
 
 /**
@@ -1180,7 +1183,7 @@ export function NavSectionBlock({
     : section.items;
 
   return (
-    <div className={aroh ? "px-3 pt-4 pb-1" : "px-2 py-1.5"} data-nav-section={section.id}>
+    <div className={aroh ? "px-3 py-2.5" : "px-2 py-1.5"} data-nav-section={section.id}>
       {/* Aroh: the cap is a plain name. The group is always open. */}
       {aroh ? (
         <div
@@ -1443,7 +1446,7 @@ export function NavLink({
         aria-current={aroh && active ? "page" : undefined}
         // With a menu, the ROW carries the tone, so the "···" sits on the
         // same tint. The link keeps the full width at rest.
-        className={`${aroh ? "rounded-xl px-3 py-2.5" : "rounded-lg glass:rounded-row px-3 py-2"} tech-transition text-sm ${onRowMenu ? "min-w-0 flex-1" : tone}`}
+        className={`${aroh ? "rounded-xl tech-transition px-3 py-2.5" : "rounded-lg glass:rounded-row tech-transition px-3 py-2"} text-sm ${onRowMenu ? "min-w-0 flex-1" : tone}`}
       >
         <div className={`flex items-center ${aroh ? "gap-3" : "gap-2.5"}`}>
           {aroh ? (

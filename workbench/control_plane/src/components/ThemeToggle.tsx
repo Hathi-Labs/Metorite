@@ -39,8 +39,8 @@ export default function ThemeToggle({
 
   if (!mounted) {
     return (
-      <button className="rounded-lg p-1.5 text-muted-foreground" aria-label="Toggle colour mode">
-        <div className="w-4 h-4" />
+      <button className={className ? `rounded-lg p-1.5 text-muted-foreground ${className}` : "rounded-lg p-1.5 text-muted-foreground"} aria-label="Toggle colour mode">
+        {className ? <div style={{ width: iconSize, height: iconSize }} /> : <div className="w-4 h-4" />}
       </button>
     );
   }
