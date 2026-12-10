@@ -88,13 +88,7 @@ from urllib.parse import quote
 import httpx
 from acb_common import studio_expr, studio_fields, studio_rules
 from acb_common.app_manifests import door_op
-from acb_common.bounded_diff import (
-    Budget,
-    TooFar,
-    bounded_unified_diff,
-    count_words,
-    unified_or_summary,
-)
+from acb_common.bounded_diff import Budget, diff_many
 from acb_common.card_body import (
     CARD_CLIP,
     CUT_MARK,
@@ -11467,7 +11461,13 @@ def _card_code(before: dict[str, str], after: dict[str, str],
     nothing. At most :data:`MAX_FILE_DIFF_LINES` lines in all, with a last
     line that counts the rest. Each code row follows the row of its path."""
     out: list[tuple[str, str]] = []
-    budget = Budget()  # task 5988: one ceiling for the whole card
+    # Task 5988: one ceiling for the whole card. The smallest file gets the matcher
+    # first. A file with no budget left shows every changed line (a plain hunk).
+    wanted = [(i, row["path"]) for i, row in enumerate(rows, start=1)
+              if row["path"] in after and row["path"] in before and "patch" in row["op"]]
+    shown_diffs = diff_many([(before[p].splitlines(), after[p].splitlines(), "", "")
+                             for _, p in wanted], Budget())
+    patch_diffs = {i: shown_diffs[k] for k, (i, _) in enumerate(wanted)}
     left = MAX_FILE_DIFF_LINES
     rest = 0
     for i, row in enumerate(rows, start=1):
@@ -11476,13 +11476,8 @@ def _card_code(before: dict[str, str], after: dict[str, str],
         if path not in after:
             continue
         if path in before and "patch" in row["op"]:
-            old_lines, new_lines = before[path].splitlines(), after[path].splitlines()
-            try:
-                diff = bounded_unified_diff(old_lines, new_lines, "", "", budget)
-                pairs = [(d[0], d[1:]) for d in diff
-                         if d.startswith(("-", "+")) and not d.startswith(("---", "+++"))]
-            except TooFar:  # too large: the count, in words
-                pairs = [("~", count_words(old_lines, new_lines))]
+            pairs = [(d[0], d[1:]) for d in patch_diffs[i]
+                     if d.startswith(("-", "+")) and not d.startswith(("---", "+++"))]
         else:
             lines = after[path].splitlines()
             pairs = [("+", line) for n, line in enumerate(lines) if n < MAX_CARD_WRITE_LINES]
@@ -11503,13 +11498,11 @@ def _file_diff(before: dict[str, str], after: dict[str, str],
     """The diff of the changed files, at most :data:`MAX_FILE_DIFF_LINES`
     lines with the last line that counts the rest. Each line is cut. It never
     holds a whole file of more than the room."""
-    lines: list[str] = []
-    budget = Budget()  # task 5988: one ceiling for the whole save
-    for row in rows:
-        path = row["path"]
-        lines.extend(unified_or_summary(
-            before.get(path, "").splitlines(), after.get(path, "").splitlines(),
-            f"a/{path}", f"b/{path}", budget))
+    # Task 5988: one ceiling for the whole save, the smallest file first.
+    paths = [row["path"] for row in rows]
+    lines: list[str] = [d for part in diff_many(
+        [(before.get(p, "").splitlines(), after.get(p, "").splitlines(), f"a/{p}", f"b/{p}")
+         for p in paths], Budget()) for d in part]
     if len(lines) <= MAX_FILE_DIFF_LINES:
         return [_clip(d, MAX_FILE_DIFF_LINE_CHARS) for d in lines]
     shown: list[str] = []
