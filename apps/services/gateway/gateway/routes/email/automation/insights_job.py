@@ -265,6 +265,29 @@ def _org_wide(exc: BaseException) -> bool:
     return False
 
 
+#: The texts of ``ConsoleRouterUnavailable`` that come from the org or the
+#: Console set-up. Each other text (a transport error, "HTTP 5xx") is a fault
+#: of this one call.
+_ROUTER_ORG_TEXTS = frozenset({"HTTP 401", "HTTP 402", "HTTP 403", "HTTP 429", "unwired"})
+
+
+def _stage2_org_wide(exc: BaseException) -> bool:
+    """:func:`_org_wide` for a stage 2 call. Stage 2 runs only after a screen
+    that the Router answered, so the Router is up. A timeout or a 5xx then is
+    a fault of this call, and runs the busy clock, even when the Router path
+    names it ``ConsoleRouterUnavailable`` (review of a0d7719645, P1)."""
+    for cur in _chain(exc):
+        status = _status_of(cur)
+        if status is not None:
+            return status in _ORG_STATUS
+        name = type(cur).__name__
+        if name == "ConsoleRouterUnavailable":
+            return str(cur) in _ROUTER_ORG_TEXTS
+        if "SignIn" in name or "RefreshError" in name:
+            return True
+    return False
+
+
 def _file_gone(exc: BaseException) -> bool:
     """True only when the provider says that the file is gone for good: a
     404 or a 410, or a "not found" answer (IMAP). Each other fetch error
@@ -524,7 +547,7 @@ async def _extract(source: Source, domains: tuple[str, ...], stats: BatchStats) 
         # call stays counted, so max_calls stays a hard cap.
         stats.screen["extract_wait"] += 1
         _log.info("email.insights.extract_busy", error_type=type(exc).__name__)
-        raise _Busy(counted=not _org_wide(exc)) from exc
+        raise _Busy(counted=not _stage2_org_wide(exc)) from exc
     checked = check_answer(data, source, domains=domains)
     stats.drops.update(checked.drops)
     if data is None or checked.drops.get("bad_answer"):
