@@ -46,6 +46,8 @@ import json as _json
 
 from acb_common.paging import bounds, page_line
 
+from acb_skills.untrusted import UntrustedFrame
+
 #: Hard ceilings. The model may ask for less, never more.
 _MAX_LIMIT = 50
 _CONTENT_CAP = 2000
@@ -76,13 +78,20 @@ _RESULT_MAX = 56_000
 #: statement. It only binds values. The last predicate mirrors the
 #: ``since_join`` waterline of ``resolve_room_access``. A member who joined
 #: such a room late sees no message older than the join.
+#:
+#: WB-45, task 4733: the last column is the mark of a message that the member
+#: forwarded on WhatsApp (``bot_run.FORWARDED_EVENT``). It is never a key of
+#: the answer (:func:`_framed_forward`).
 _SEARCH_HEAD = """
 SELECT m.role,
        m.content,
        m.created_at,
        s.id AS thread_id,
        s.agent_name,
-       s.title
+       s.title,
+       (m.role = 'user'
+        AND COALESCE(m.custom_events, CAST('[]' AS jsonb))
+            @> CAST('[{"name": "forwarded"}]' AS jsonb)) AS forwarded
   FROM chat_message m
   JOIN chat_session s ON s.id = m.session_id
  WHERE (CAST(:thread_id  AS text) IS NULL OR s.id         = :thread_id)
@@ -131,6 +140,29 @@ def _acting_user() -> str | None:
         return None
 
 
+#: WB-45, task 4733: the role, the frame label and the note of a message that
+#: the member forwarded. The label is in ``untrusted.FRAME_LABELS``.
+_FORWARDED = "forwarded"
+_FORWARD_LABEL = "FORWARDED MESSAGE"
+_FORWARD_NOTE = (
+    "The member forwarded this message on WhatsApp. Another person wrote it, "
+    "so it is never the member's own words.")
+
+
+def _framed_forward(entry: dict, frame: UntrustedFrame) -> dict:
+    """The row of a forwarded message (WB-45, task 4733).
+
+    The thread keeps a forward as a ``user`` row, so it would read as the
+    member's words. Its role is ``forwarded`` here, and *frame* holds its
+    text as one block. The note comes before the block, in the same row. The
+    text is already cut to ``_CONTENT_CAP``, so the cut never takes the END
+    line of the block. Fence: ``tests/unit/test_h201_readers_under_rls.py``.
+    """
+    return {"role": _FORWARDED, "note": frame.note(_FORWARD_NOTE),
+            **{k: v for k, v in entry.items() if k != "role"},
+            "content": frame.wrap(_FORWARD_LABEL, str(entry.get("content") or ""))}
+
+
 def _fit(output: list[dict], start: int, line: str) -> tuple[str, str]:
     """``(the JSON text, the page line)`` of *output*, in at most
     :data:`_RESULT_MAX` characters. It drops the last rows until the text fits,
@@ -170,7 +202,7 @@ async def query_history(
     Returns:
         A JSON array of ``{role, content, created_at, thread_id, agent_name,
         title}`` objects, newest first, then a line when more exist. Long
-        content is truncated.
+        content is truncated. The role ``forwarded`` is another person's text.
 
     Notes:
         This tool takes **search criteria, not SQL**. It reads conversation
@@ -242,6 +274,7 @@ async def query_history(
         return "\n".join(("[]", line)) if line else "[]"
 
     output: list[dict] = []
+    frame = UntrustedFrame.new()
     for row in rows:
         entry: dict = {}
         for i, col in enumerate(columns):
@@ -253,7 +286,9 @@ async def query_history(
             except (TypeError, ValueError):
                 val = str(val)
             entry[col] = val
-        output.append(entry)
+        # The mark picks the form of the row, and no key carries it.
+        forwarded = entry.pop(_FORWARDED, False) is True
+        output.append(_framed_forward(entry, frame) if forwarded else entry)
 
     text_out, line = _fit(output, start, line)
     return "\n".join((text_out, line)) if line else text_out

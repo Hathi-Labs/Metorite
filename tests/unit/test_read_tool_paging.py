@@ -1556,6 +1556,60 @@ def test_query_history_trims_a_page_to_the_whole_result_bound(history: dict[str,
     assert "More messages exist" in line and f"offset={len(rows)}" in line
 
 
+def test_query_history_bounds_a_page_of_forwards_and_closes_each_block(
+    history: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 4733 (WB-45): the note and the two marker lines of a forward count
+    in the bound of the whole answer, and each block that stays is whole."""
+    from acb_skills.history_tools import query_history
+    from acb_skills.untrusted import open_blocks
+
+    monkeypatch.setattr(_HistoryResult, "keys", lambda self: [
+        "role", "content", "created_at", "thread_id", "agent_name", "title", "forwarded"])
+    history["rows"] = [("user", "x" * 5000, "2026-10-01", "t1", "orchestrator", "T", k % 2 == 0)
+                       for k in range(60)]
+    out = run(query_history(limit=50))
+    rows, line = _history_rows(out)
+    assert 2 < len(rows) < 50 and len(out) <= 56_000
+    assert [r["role"] for r in rows] == ["forwarded" if k % 2 == 0 else "user"
+                                         for k in range(len(rows))]
+    for row in rows:
+        assert "forwarded" not in row
+        if row["role"] == "user":
+            assert len(row["content"]) == 2003 and "note" not in row
+        else:
+            assert row["content"].startswith("<<<FORWARDED MESSAGE ")
+            assert "x" * 2000 + "...\n<<<END FORWARDED MESSAGE " in row["content"]
+            assert list(row).index("note") < list(row).index("content")
+    assert open_blocks(out) == []
+    assert "More messages exist" in line and f"offset={len(rows)}" in line
+
+
+def test_the_injected_query_history_keeps_the_block_of_a_forward(
+    history: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 4733: through the REAL wrapper of an injected tool, the model
+    reads the block whole, and a page with no forward reads as before."""
+    import orchestrator._tool_injection as ti
+    from acb_skills.history_tools import query_history
+    from acb_skills.untrusted import open_blocks
+
+    tool = ti._gate_injected_tool(query_history)
+    history["rows"] = [_said(0)]
+    plain = run(tool())
+    assert plain == run(query_history()) and "<<<" not in plain
+
+    monkeypatch.setattr(_HistoryResult, "keys", lambda self: [
+        "role", "content", "created_at", "thread_id", "agent_name", "title", "forwarded"])
+    history["rows"] = [(*_said(0), True)]
+    out = run(tool())
+    (row,) = json.loads(out)
+    assert row["role"] == "forwarded"
+    assert row["content"].startswith("<<<FORWARDED MESSAGE ")
+    assert "\nmessage 0\n<<<END FORWARDED MESSAGE " in row["content"]
+    assert open_blocks(out) == []
+
+
 def _notes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str) -> Any:
     from acb_skills import note_tools
 

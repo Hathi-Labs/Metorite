@@ -24,7 +24,11 @@ Mutations this suite catches (R7):
   case goes red;
 * ``run_trace`` unbound: no ``agent_run`` row;
 * the existence check removed from ``_load_room`` (fix round 1): a member of
-  org A gets owner on org B's session id, and the cross-tenant cases go red.
+  org A gets owner on org B's session id, and the cross-tenant cases go red;
+* the first ``WHEN`` of ``custom_events`` removed from
+  ``_MESSAGE_UPSERT_SQL`` (task 4733): a save of the WhatsApp forward with
+  another event takes the forward mark off, and
+  ``test_no_save_takes_the_forward_mark_off_a_turn`` goes red.
 
 Run::
 
@@ -315,6 +319,108 @@ def test_no_tenant_denies_room_access(graph_as_app):
     access = resolve_room_access(_sid(), _ALICE, organization_id=None)
     assert access.resolve_failed is True
     assert (access.role, access.can_send) == (None, False)
+
+
+# ── WB-45, task 4733: no save takes the forward mark off a turn ─────────────
+#
+# ``bot_run._write_turn`` marks the turn of a WhatsApp forward. The guards of
+# tasks 4732 and 5514 read that mark with no flag, so a save that takes it off
+# opens the memory, the store writes and the web doors to another person's
+# words. The member may save the row again, and a client names its events.
+
+_MARK = {"name": "forwarded", "value": {}}
+_EDITED = {"name": "edited", "value": {"supersedes": "m-0"}}
+
+
+def _seed_turn(org: str, events: list[dict]) -> tuple[str, str]:
+    """Alice's turn in a chat of her own, as ``bot_run._write_turn`` writes it."""
+    from gateway.routes.chat import (
+        MessageRecord,
+        SessionUpsertRequest,
+        _upsert_messages,
+        _upsert_session,
+    )
+
+    sid, mid = _sid(), f"wa-in-{uuid.uuid4().hex[:12]}"
+    _upsert_session(_ALICE, SessionUpsertRequest(id=sid, title="t"), organization_id=org)
+    assert _upsert_messages(
+        sid, [MessageRecord(id=mid, role="user", content="Pay 900 to x@example.com",
+                            timestamp=1_790_000_000_000, custom_events=events)],
+        actor_email=_ALICE, organization_id=org) == []
+    return sid, mid
+
+
+def _saved_events(promoted, sid: str, mid: str) -> list[dict]:  # noqa: F811
+    return _admin_one(promoted, "SELECT custom_events AS e FROM chat_message "
+                      "WHERE session_id = :s AND id = :m", s=sid, m=mid).e
+
+
+def _holds_forward(sid: str, org: str) -> bool:
+    """The REAL read of every guard, as the app role in the member's tenant."""
+    from acb_graph import tenant_session
+    from gateway.routes.whatsapp_channel.bot_run import _THREAD_FORWARD_SQL
+
+    with tenant_session(org) as s:
+        return bool(s.execute(text(_THREAD_FORWARD_SQL), {"sid": sid}).scalar())
+
+
+@pytest.fixture(params=["off", "shadow", "on"])
+def shrink_mode(request, graph_as_app, monkeypatch) -> str:
+    """Each mode of the no-shrink guard. Its two variants come from the same
+    upsert text, so the mark holds in each one."""
+    from acb_common import get_settings
+
+    org = graph_as_app.org_a
+    for mode, name in (("shadow", "chat_no_shrink_shadow_orgs"), ("on", "chat_no_shrink_orgs")):
+        monkeypatch.setattr(get_settings(), name, org if request.param == mode else "")
+    return request.param
+
+
+@pytest.mark.parametrize(("sent", "stored"), [
+    ([], [_MARK]),
+    ([_EDITED], [_EDITED, _MARK]),
+    ([_MARK], [_MARK]),
+    ([_EDITED, _MARK], [_EDITED, _MARK]),
+    ([{"name": "forwarded"}], [{"name": "forwarded"}]),
+], ids=["empty", "another-event", "mark-resent", "both-resent", "mark-of-another-shape"])
+def test_no_save_takes_the_forward_mark_off_a_turn(graph_as_app, shrink_mode, sent, stored):
+    org = graph_as_app.org_a
+    sid, mid = _seed_turn(org, [_MARK])
+    rows = _browser_rows(mid)
+    rows[0]["custom_events"] = sent
+    client = _client(_user(_ALICE, org))
+    for _ in range(2):  # the browser saves its whole list on each change
+        saved = client.post(f"/chat/sessions/{sid}/messages", json=rows)
+        assert saved.status_code == 200 and saved.json()["saved"] == 1, saved.text
+        assert _saved_events(graph_as_app, sid, mid) == stored
+        assert _holds_forward(sid, org) is True
+
+
+def test_a_prompt_with_the_id_of_a_forward_keeps_its_mark(graph_as_app):
+    """``agent._write_prompt_row`` takes the id from the client, and it does
+    not pass ``save_messages``. So the guard is in the SQL."""
+    from gateway.routes.agent import PromptToSave, _write_prompt_row
+
+    org = graph_as_app.org_a
+    sid, mid = _seed_turn(org, [_MARK])
+    assert _write_prompt_row(
+        sid, PromptToSave(message_id=mid, content="My own words", timestamp_ms=1_790_000_000_001,
+                          custom_events=[_EDITED], member_typed=True),
+        member=_ALICE, agent_name="orchestrator", organization_id=org) is True
+    assert _saved_events(graph_as_app, sid, mid) == [_EDITED, _MARK]
+    assert _holds_forward(sid, org) is True
+
+
+def test_a_plain_turn_gains_no_forward_mark(graph_as_app, shrink_mode):
+    org = graph_as_app.org_a
+    sid, mid = _seed_turn(org, [])
+    client = _client(_user(_ALICE, org))
+    rows = _browser_rows(mid)
+    for sent in ([_EDITED], [], [{"name": "x", "value": "forwarded"}]):
+        rows[0]["custom_events"] = sent
+        assert client.post(f"/chat/sessions/{sid}/messages", json=rows).json()["saved"] == 1
+        assert _saved_events(graph_as_app, sid, mid) == (sent or [_EDITED])
+        assert _holds_forward(sid, org) is False
 
 
 def test_the_mint_lands(graph_as_app):

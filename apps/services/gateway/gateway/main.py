@@ -1858,6 +1858,17 @@ if _HAS_MAF:
             # consumed only when ``ACB_GRAPH_TENANT_BIND`` is ON.
             _organization_id = getattr(user, "organization_id", None)
 
+            # WB-45 (task 4733): a web door asks before it builds an agent. For
+            # an org of WHATSAPP_FORWARD_GUARD_ORGS, a thread that holds a
+            # forwarded WhatsApp turn gets 409 ``forwarded_thread``. The org is
+            # the session's (R5). With the flag off, it reads no row. Fence:
+            # tests/unit/test_wa_forward_path.py.
+            from gateway.routes.agent import _refuse_forward_thread
+
+            await _refuse_forward_thread(
+                input_data.get("thread_id") or input_data.get("threadId"),
+                _organization_id)
+
             # ── Set user context for memory tools (remember / save_memory / etc.) ──
             try:
                 from acb_skills.memory_tools import _set_memory_user_id

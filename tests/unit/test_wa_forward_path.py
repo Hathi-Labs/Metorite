@@ -34,7 +34,8 @@ R7 fences named here:
   empty ``member_message``, and the CRM number check takes no forwarded
   number as sourced. ``test_delegation_no_egress.py`` runs the real executor.
 * ``wb45-web-door`` (A12): with the guard on, no web door runs in a thread
-  that holds a forward. With the flag off, the door reads no row.
+  that holds a forward. With the flag off, the door reads no row. Task 4733
+  adds ``/copilot/chat`` and the supersede route, which deletes rows.
 * ``wb45-parent-context`` (T6) and ``wb45-batch-history`` (T8): the bind of
   ``no_egress`` and ``member`` changes no other value of the run, and the
   batch run reads the history of the payload.
@@ -48,6 +49,7 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import orchestrator._tool_injection as ti
@@ -593,18 +595,137 @@ async def test_a_web_door_refuses_a_thread_that_holds_a_forward(
 def test_both_web_doors_ask_before_any_run() -> None:
     """A12: the stream door asks right after its room check, before the agent
     and the run. ``_guard_run_thread`` (``/agent/run`` and ``/run/async``)
-    asks after its room check."""
-    route = (REPO / "apps/services/gateway/gateway/routes/agent.py").read_text(
-        encoding="utf-8")
-    tree = ast.parse(route)
-    funcs = {n.name: n for n in tree.body
-             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
-    for name, after, before in (
-            ("run_agent_stream_endpoint", "room.denied", "_address_agent("),
-            ("_guard_run_thread", "room.denied", "_prepare_if_new_thread(")):
-        body = ast.get_source_segment(route, funcs[name]) or ""
+    asks after its room check. Task 4733: ``/copilot/chat`` asks before it
+    builds the agent, and the supersede route asks after its room checks and
+    before it deletes a row."""
+    gateway = REPO / "apps/services/gateway/gateway"
+    for file, name, after, before in (
+            ("routes/agent.py", "run_agent_stream_endpoint", "room.denied", "_address_agent("),
+            ("routes/agent.py", "_guard_run_thread", "room.denied", "_prepare_if_new_thread("),
+            ("main.py", "copilot_chat", "_organization_id = ", "build_orchestrator_agent(\n"),
+            ("routes/chat.py", "supersede_message", "refuse_run_of_another_org(",
+             "await supersede_turn(")):
+        source = (gateway / file).read_text(encoding="utf-8")
+        (func,) = [n for n in ast.walk(ast.parse(source))
+                   if isinstance(n, ast.AsyncFunctionDef) and n.name == name]
+        body = ast.get_source_segment(source, func) or ""
         at = body.index("await _refuse_forward_thread(")
         assert body.index(after) < at < body.index(before), name
+
+
+@pytest.fixture()
+def held(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Each thread holds a forward. The list is each read of a web door."""
+    asked: list[tuple[str, str]] = []
+
+    async def thread_holds_forward(org: str, sid: str) -> bool:
+        asked.append((org, sid))
+        return True
+
+    monkeypatch.setattr(bot_run, "thread_holds_forward", thread_holds_forward)
+    return asked
+
+
+@pytest.mark.parametrize("key", ["thread_id", "threadId"])
+async def test_the_copilot_door_refuses_before_it_builds_an_agent(
+    held: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch, key: str,
+) -> None:
+    """Task 4733 (A12): the REAL ``/copilot/chat`` handler."""
+    import gateway.main as main
+    import orchestrator.agents as agents
+    from agent_framework_ag_ui import AGUIRequest
+    from fastapi import BackgroundTasks, HTTPException
+
+    class _Built(Exception):
+        """The door went on to the agent build."""
+
+    def build(**_kw: Any) -> Any:
+        raise _Built
+
+    monkeypatch.setattr(agents, "build_orchestrator_agent", build)
+    (door,) = [r for r in main.app.routes if getattr(r, "path", "") == "/copilot/chat"]
+    body = AGUIRequest.model_validate(
+        {"messages": [{"role": "user", "content": "Summarise that"}], key: "wa-thread-1"})
+
+    async def call(org: str | None) -> Any:
+        return await door.endpoint(body, BackgroundTasks(),
+                                   user=SimpleNamespace(email=MEMBER, organization_id=org))
+
+    with pytest.raises(_Built):
+        await call(ORG_A)
+    assert held == [], "the flag-off door read a row"
+
+    _guard(monkeypatch, ORG_A)
+    with pytest.raises(HTTPException) as refused:
+        await call(ORG_A)
+    assert refused.value.status_code == 409
+    assert refused.value.detail["error"] == "forwarded_thread"
+    assert held == [(ORG_A, "wa-thread-1")]
+    with pytest.raises(_Built):
+        await call(ORG_B)  # off for B
+
+
+async def test_the_supersede_route_deletes_no_forward(
+    held: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 4733 (A12): an edit deletes the row that holds the mark. Then
+    the web door would open on the edited text, so this route asks first."""
+    import gateway.chat_supersede as supersede
+    from fastapi import HTTPException
+    from gateway.routes import chat
+
+    deleted: list[str] = []
+
+    async def supersede_turn(session_id: str, superseded_id: str, **_kw: Any) -> Any:
+        deleted.append(superseded_id)
+        return SimpleNamespace(removed_ids=[superseded_id])
+
+    async def no_run(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(supersede, "supersede_turn", supersede_turn)
+    monkeypatch.setattr(chat, "refuse_run_of_another_org", no_run)
+    monkeypatch.setattr(chat, "resolve_room_access",
+                        lambda *_a, **_k: SimpleNamespace(can_send=True, is_shared=False))
+
+    async def call(org: str) -> Any:
+        return await chat.supersede_message(
+            "wa-thread-1", chat.SupersedeRequest(superseded_id="wa-in-1"),
+            user=SimpleNamespace(email=MEMBER, organization_id=org))
+
+    assert await call(ORG_A) == {"ok": True, "removed": ["wa-in-1"]}
+    assert held == [] and deleted == ["wa-in-1"], "the flag off changed the route"
+
+    deleted.clear()
+    _guard(monkeypatch, ORG_A)
+    with pytest.raises(HTTPException) as refused:
+        await call(ORG_A)
+    assert refused.value.status_code == 409
+    assert refused.value.detail["error"] == "forwarded_thread"
+    assert held == [(ORG_A, "wa-thread-1")] and deleted == []
+    assert (await call(ORG_B))["removed"] == ["wa-in-1"]  # off for B
+
+
+async def test_the_service_caller_has_no_org_so_no_forward_check_can_run(
+    held: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 4733, item 3b: a written decision (``whatsapp_bots.md`` §14.3).
+    ``/agent/run`` and ``/run/async`` let the service caller pass before the
+    forward check. A check for it would read nothing, because branch 1b of
+    ``get_current_user`` builds that caller with no org. Give that caller an
+    org, and this pin goes red. Then the check must come first."""
+    from acb_auth.deps import get_current_user
+    from gateway.routes import agent as agent_route
+    from gateway.routes.workspace import _is_service_caller
+
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", "t-4733-service")
+    _guard(monkeypatch, "*")
+    user = await get_current_user(authorization="Bearer t-4733-service")
+    assert user.email == "system:internal" and _is_service_caller(user)
+    assert user.organization_id is None
+    await agent_route._guard_run_thread(user, "wa-thread-1", "orchestrator")
+    await agent_route._refuse_forward_thread("wa-thread-1", user.organization_id)
+    assert held == []
 
 
 def test_build_payload_with_no_frame_drops_the_mark_and_frames_nothing() -> None:
