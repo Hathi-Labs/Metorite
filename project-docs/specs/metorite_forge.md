@@ -650,7 +650,7 @@ The name of the machine shows in the line only when the person has two or more.
 
 | # | Decision of today | What the Forge needs | Who decided it | Slice |
 |---|---|---|---|---|
-| 1 | **D237.5** and `software_factory.md` §2: "advice only", "Metorite starts no session", "Metorite runs no agent" | A person orders a start in Metorite, and a program on the own machine does it. Metorite still runs no agent, and advice still starts nothing | Owner | FORGE-3 |
+| 1 | **D237.5** and `software_factory.md` §2: "advice only", "Metorite starts no session", "Metorite runs no agent" | A person orders a start in Metorite, and a program on the own machine does it. Metorite still runs no agent, and advice still starts nothing. **Decided: the owner, 2026-12-10, in chat, "yes, let Ask an agent start it right away" (D268.8)** | Owner | FORGE-3 |
 | 2 | **FLEET rule F1, D252.1** (2026-12-04): the outside orchestrator holds the reach to each machine | With a Foreman, the orchestrator needs no reach for a start, a stop or a move. D252.2 to D252.5 stay: no key, no login, no switch | Owner | FORGE-7 |
 | 3 | **D186.6** and SW-78: the runner is local, in `scripts/home_server/`, and release 2 waits for SW-64, SW-67 and SW-68 | It stays local. Its home is the Foreman. It waits for none of the three. A move uses SW-64 | Agent default of D186 | FORGE-7 |
 | 4 | **The owner decision on task 1731**: the watcher has a read-only token and wakes no old session | The fresh session stays. The Foreman uses `box:runner`, as D186.14 and Q18 allow | Owner | FORGE-6 |
