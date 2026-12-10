@@ -718,6 +718,8 @@ export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataD
     // Round 4 (task 5554): the preview's viewer is the sample viewer of its base door, never the signed-in
     // member. Without it every "My …" view of a preview read the session's address and showed nothing.
     me: base.me,
+    // Task 6001: a test door stays a test door under the live read, so a screen write still runs on memory.
+    ...((base as { test?: unknown }).test === true ? { test: true as const } : {}),
 
     async read(source: StudioSource): Promise<Row[]> {
       const action = source?.action;

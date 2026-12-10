@@ -1,7 +1,7 @@
 {
   "name": "CRM Assistant",
   "app": "crm",
-  "description": "Works the native CRM — finds leads, deals, contacts and organizations, reads the pipeline by stage, opens a record and reads its history, totals and reports; and creates a lead, moves a deal between stages, logs a note/call/meeting/task and converts a lead into a deal. Every write asks the acting user to approve it first and does nothing if nobody is there to ask.",
+  "description": "Works the native CRM — finds leads, deals, contacts and organizations, reads the pipeline by stage, opens a record and reads its history, totals and reports; and creates a lead, moves a deal between stages, logs a note/call/meeting/task and converts a lead into a deal. Every write asks the acting user to approve it first and does nothing if nobody is there to ask. A draft web form saves with no card while the member watches the chat.",
   "version": "0.1.0",
   "author": "Metorite",
   "tags": [
