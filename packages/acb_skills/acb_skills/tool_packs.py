@@ -1581,6 +1581,7 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   screen in screens/<name>/index.tsx on the kit, and add a view {"id": "main",
   "block": "code", "screen": "<name>"}. Use ready-made views only when the member
   asks for a quick start.
+- NAME. Name the app for its thing: "Cat feeding", not the member's words.
 - ORDER. 1 Keep the interview first: group 2 to 4 questions on one card, each
   with a recommended option (set its recommended flag; never write
   "(Recommended)" in a label). 2 Draft the manifest with the objects and the code
@@ -1649,8 +1650,7 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   FilterBar. KPIs are StatTile. Lists are DataTable. Charts are
   BarChartCard, LineChartCard, AreaChartCard or DonutChartCard; for another
   chart, import recharts and take colours from chartTheme(). Dates use
-  CalendarMonth. Empty states use EmptyState. StudioTable, StudioBoard, StudioForm and StudioDetail stay for quick
-  data views.
+  CalendarMonth. Empty states use EmptyState. StudioTable, StudioBoard, StudioForm and StudioDetail stay for quick data views.
 - NO CEILING. The kit is where you start, not a limit. When the app needs
   something that the kit lacks, write any layout or component yourself.
 - DESIGN BAR. Use the tokens only: bg-card, text-muted-foreground, border-border,
