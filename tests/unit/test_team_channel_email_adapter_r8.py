@@ -19,8 +19,8 @@ Two halves.
   which mailbox sent.
 
 The world. Org A holds Asha, Ben and Dora, the three members of the email
-channel and of the bound group, plus Carl (active, not in the channel) and
-Fay (suspended). Asha has one private mailbox and one shared mailbox. Ben has
+channel and of the bound group, plus Carl (active, not in the channel or the
+group, with one private mailbox) and Fay (suspended). Asha has one private mailbox and one shared mailbox. Ben has
 only a shared mailbox. Dora has two private mailboxes. Org B holds Bob and
 its own channel, and a mailbox for Asha's address.
 
@@ -36,6 +36,7 @@ Done-when → test:
 | 6 | ``test_dw6_the_mailbox_of_org_b_is_never_used``, ``test_dw6_a_channel_of_org_b_never_resolves_from_org_a`` |
 | 7 | ``test_dw7_an_outsider_between_the_check_and_the_send_pauses_the_post``, ``test_dw7_a_new_member_between_the_check_and_the_send_refuses`` |
 | 8 | ``test_dw8_a_raise_after_the_send_starts_goes_up_once``, ``test_dw8_a_sign_in_failure_refuses_before_the_send`` |
+| — | ``test_fix_f1_the_mailbox_read_names_the_bound_org_without_rls``, ``test_fix_f2_a_refused_address_is_no_plain_success``, ``test_fix_n3_a_reader_suspended_before_the_adapter_sends_nothing`` (the fix round) |
 | — | ``test_a_channel_with_no_member_sends_nothing``, ``test_the_adapter_refuses_a_wrong_channel_or_no_sender`` (the other refusals of the adapter) |
 
 Run (real Postgres)::
@@ -248,6 +249,7 @@ def world(promoted):  # noqa: F811 - a fixture
     _mailbox(p, a, _email("dora"), _blob("dora-1"))
     _mailbox(p, a, _email("dora"), _blob("dora-2"))
     _mailbox(p, a, _email("fay"), _blob("fay-a"))
+    _mailbox(p, a, _email("carl"), _blob("carl-a"))
     _mailbox(p, b, _email("asha"), _blob("asha-b"))
     _mailbox(p, b, _email("bob"), _blob("bob-b"))
     yield w
@@ -278,6 +280,8 @@ class _Provider:
 
     async def send_message(self, **kw: Any) -> str:
         self.state["sends"].append((self.blob, kw))
+        # The SMTP provider names the addresses that the server refused.
+        self.last_refused = list(self.state["refused"])
         if self.state["raise"] is not None:
             raise self.state["raise"]
         return f"provider-{len(self.state['sends'])}"
@@ -295,7 +299,7 @@ def ns(world, monkeypatch):
         unregister_email_adapter,
     )
 
-    state: dict[str, Any] = {"auth": True, "raise": None, "sends": []}
+    state: dict[str, Any] = {"auth": True, "raise": None, "sends": [], "refused": []}
     monkeypatch.setattr(get_settings(), "team_channels_orgs", world.a, raising=False)
     monkeypatch.setattr(get_settings(), "email_shared_mailbox", True, raising=False)
     monkeypatch.setattr(core, "_decrypt_credentials", lambda blob: ({"blob": blob}, None))
@@ -605,4 +609,74 @@ async def test_the_adapter_refuses_a_wrong_channel_or_no_sender(ns) -> None:
         return codes
 
     assert await _in(ns, ns.a, _cases) == ["wrong_channel", "wrong_channel", "no_sender"]
+    assert ns.state["sends"] == []
+
+
+# ── R8: the fix round (2026-12-10) ──────────────────────────────────────────
+
+class _SyncDb:
+    """An awaitable ``execute`` over one sync connection, for the call of
+    an async read on the admin engine."""
+
+    def __init__(self, conn: Any) -> None:
+        self.conn = conn
+
+    async def execute(self, statement: Any, params: Any = None) -> Any:
+        return self.conn.execute(statement, params or {})
+
+
+@_DB_GATE
+async def test_fix_f1_the_mailbox_read_names_the_bound_org_without_rls(world) -> None:
+    """F1: on a migrated database ``email_accounts`` has no FORCE RLS, so the
+    clause of the bound org is the only tenant guard of the mailbox read.
+    The admin engine bypasses RLS here. Asha has a private mailbox in org A
+    and in org B. Bound to org A, the read gives the org A mailbox only."""
+    from gateway.team_channels.email_adapter import private_mailbox_of
+
+    with world.p.admin_engine.begin() as c:
+        bypass = c.execute(text(
+            "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"
+        )).scalar()
+        assert bypass, "this test needs a connection that RLS does not filter"
+        both = c.execute(text(
+            "SELECT count(*) FROM email_accounts WHERE user_id = :u AND shared_since IS NULL"),
+            {"u": _email("asha")}).scalar()
+        assert both == 2, "Asha needs a private mailbox in each org"
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": world.a})
+        got = await private_mailbox_of(_SyncDb(c), _email("asha"))
+    assert got == world.box_asha
+
+
+@_DB_GATE
+async def test_fix_f2_a_refused_address_is_no_plain_success(ns) -> None:
+    """F2: the mail server refuses one address after the send. The mail went
+    to the others, so the result is not a plain success. It names the count,
+    and nothing tries the send again (B8)."""
+    ns.state["refused"] = [_email("ben")]
+    result = await _send(ns, await _run(ns, "asha"), "Hello team")
+    assert not result.sent and result.reason == "partial_refused:1"
+    assert len(ns.state["sends"]) == 1
+
+
+@_DB_GATE
+async def test_fix_n3_a_reader_suspended_before_the_adapter_sends_nothing(
+        ns, monkeypatch) -> None:
+    """Reviewer nit 3: Carl reads the channel. An admin suspends him after
+    the send check. The adapter checks the reader again before it reads the
+    mailbox, and nothing goes from Carl's private mailbox."""
+
+    async def _suspend(_db: Any) -> None:
+        _admin_sql(ns.p, ns.a, "UPDATE app_user SET status = 'suspended' WHERE email = :e",
+                   e=_email("carl"))
+
+    _between(monkeypatch, _suspend)
+    run = await _run(ns, "carl")
+    assert run is not None and run.scope.reason is None
+    try:
+        result = await _send(ns, run, "Hello team")
+    finally:
+        _admin_sql(ns.p, ns.a, "UPDATE app_user SET status = 'active' WHERE email = :e",
+                   e=_email("carl"))
+    assert not result.sent and result.reason == NO_READER
+    assert result.verdict is not None and result.verdict.message is not None
     assert ns.state["sends"] == []

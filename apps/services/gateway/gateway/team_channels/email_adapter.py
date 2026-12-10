@@ -11,10 +11,15 @@ Rules that must stay true:
   message only, and it sends the text that the send check left.
 * The flag is read again here: while ``TEAM_CHANNELS_ORGS`` does not hold the
   org of the channel, nothing goes out.
-* The sender is the reader of the run. The mailbox is the ONE private
-  mailbox of the reader in the bound org (``mailbox_access.private_predicate``
-  and the bound org). No mailbox, or more than one, refuses. A shared mailbox
-  is never used, whatever ``EMAIL_SHARED_MAILBOX`` says.
+* The sender is the reader of the run. Just before the mailbox read, the
+  adapter checks again that the reader is an active member of the channel's
+  org, and it refuses with ``reader_not_in_org`` when not.
+* The mailbox is the ONE private mailbox of the reader in the bound org
+  (``mailbox_access.private_predicate`` and the bound org). No mailbox, or
+  more than one, refuses. A shared mailbox is never used, whatever
+  ``EMAIL_SHARED_MAILBOX`` says. ⚠️ The clause of the bound org is the only
+  tenant guard of that read on a database where ``email_accounts`` has no
+  FORCE RLS. Do not remove it.
 * The addresses come from ``audience.channel_audience``, read again at send
   time. A paused channel, a ``participants_version`` that is not the one of
   the check, and an empty allowed set each refuse. The adapter reads no
@@ -23,6 +28,9 @@ Rules that must stay true:
 * A refusal before the send starts raises
   :class:`~gateway.team_channels.adapters.ChannelSendRefused`. A raise after
   the send starts goes up as it is, because the mail may have gone (B8).
+* When the mail server refuses some addresses, the mail went to the others.
+  The adapter raises ``ChannelSendRefused("partial_refused:<n>")``, so the
+  send does not read as a plain success, and nothing tries it again (B8).
 * Nothing registers this adapter at startup yet. :func:`register_email_adapter`
   has one caller, the test. CH-TEAM-2b wires the startup.
 
@@ -42,6 +50,7 @@ from gateway.team_channels.adapters import (
 )
 from gateway.team_channels.audience import channel_audience
 from gateway.team_channels.flags import team_channels_allowed
+from gateway.team_channels.read_scope import NO_READER
 from gateway.team_channels.send_check import CheckedMessage, SendRefused, is_checked
 from gateway.team_channels.store import _BOUND_ORG, TeamChannel
 
@@ -61,6 +70,21 @@ MANY_MAILBOXES = "many_mailboxes"
 #: The start of the code when the mailbox did not load or sign in. The code
 #: of ``PlainSendNotStarted`` follows it.
 NOT_STARTED = "send_not_started:"
+#: The start of the code when the mail server refused some addresses after
+#: the send. The count of refused addresses follows it. The mail went to
+#: each other address.
+PARTLY_REFUSED = "partial_refused:"
+
+#: An active member of the bound org, with the email of the reader. The
+#: channel's org must be the bound org too.
+_ACTIVE_READER_SQL = f"""
+SELECT 1 FROM app_user
+ WHERE organization_id = {_BOUND_ORG}
+   AND organization_id = CAST(:org AS uuid)
+   AND status = 'active'
+   AND lower(email) = :email
+ LIMIT 1
+"""
 
 
 def _mailbox_sql() -> str:
@@ -73,6 +97,14 @@ def _mailbox_sql() -> str:
         + private_predicate(uid="uid")
         + f" AND organization_id = {_BOUND_ORG} ORDER BY id LIMIT 2"
     )
+
+
+async def reader_is_active(db: Any, organization_id: str, reader: str) -> bool:
+    """True when *reader* is an active member of *organization_id*, and that
+    org is the bound org. *reader* is in lower case."""
+    row = (await db.execute(text(_ACTIVE_READER_SQL),
+                            {"org": organization_id, "email": reader})).first()
+    return row is not None
 
 
 async def private_mailbox_of(db: Any, reader: str) -> str:
@@ -102,6 +134,7 @@ class EmailChannelAdapter:
         # Inside the function, for the reason of ``_mailbox_sql``.
         from gateway.routes.email.transport.send import (
             PlainSendNotStarted,
+            PlainSendPartlyRefused,
             send_plain_to_many_as_owner,
         )
 
@@ -124,12 +157,17 @@ class EmailChannelAdapter:
         to = list(audience.allowed)
         if not to:
             raise ChannelSendRefused(NO_AUDIENCE)
+        if not await reader_is_active(db, channel.organization_id, reader):
+            raise ChannelSendRefused(NO_READER)
         account_id = await private_mailbox_of(db, reader)
         try:
             await send_plain_to_many_as_owner(
                 db, reader, account_id, to, channel.title, message.text)
         except PlainSendNotStarted as exc:
             raise ChannelSendRefused(NOT_STARTED + exc.code) from exc
+        except PlainSendPartlyRefused as exc:
+            # The mail went to the others. Nothing tries it again (B8).
+            raise ChannelSendRefused(f"{PARTLY_REFUSED}{len(exc.refused)}") from exc
 
 
 def register_email_adapter() -> EmailChannelAdapter:

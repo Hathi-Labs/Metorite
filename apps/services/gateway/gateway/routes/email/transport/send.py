@@ -475,6 +475,20 @@ class PlainSendNotStarted(Exception):
         super().__init__(code)
 
 
+class PlainSendPartlyRefused(Exception):
+    """The mail server took the send of :func:`send_plain_to_many_as_owner`,
+    but it refused some addresses.
+
+    The mail went to each other address, so the caller never tries the send
+    again (B8). ``refused`` holds the refused addresses, sorted, and
+    ``provider_id`` holds the provider id of the sent mail."""
+
+    def __init__(self, refused: list[str], provider_id: str) -> None:
+        self.refused = refused
+        self.provider_id = provider_id
+        super().__init__(f"{len(refused)} refused")
+
+
 def _not_started_code(exc: BaseException) -> str:
     if isinstance(exc, HTTPException) and exc.status_code == 404:
         return "mailbox_not_found"
@@ -528,7 +542,12 @@ async def send_plain_to_many_as_owner(
     It opens :func:`provider_session` with *owner*, never with no user (B1).
     A failure before the send call raises :class:`PlainSendNotStarted`. A
     raise after the send call starts goes up as it is, and no code tries the
-    send again (B8). Returns the provider id of the sent mail."""
+    send again (B8).
+
+    When the mail server refuses some addresses (``provider.last_refused``,
+    as :func:`send_email` reads it), it raises :class:`PlainSendPartlyRefused`
+    after the session closes. Else it returns the provider id of the sent
+    mail."""
     if not str(owner or "").strip():
         raise ValueError("a plain send needs the mailbox owner")
     addresses = [str(a).strip() for a in to if str(a or "").strip()]
@@ -541,12 +560,16 @@ async def send_plain_to_many_as_owner(
         async with provider_session(db, owner, account_id=account_id) as sess:
             started = True
             with _mail_too_large(), _mail_server_refused(sess.provider):
-                return await sess.provider.send_message(
+                msg_id = await sess.provider.send_message(
                     to=addresses, subject=subject, body_text=body_text, body_html=None)
+            refused = sorted(getattr(sess.provider, "last_refused", None) or ())
     except Exception as exc:
         if started:
             raise
         raise PlainSendNotStarted(_not_started_code(exc)) from exc
+    if refused:
+        raise PlainSendPartlyRefused(refused, str(msg_id or ""))
+    return msg_id
 
 
 #: The 404 of a reply whose mail is not in the sending mailbox (EM-T8a).

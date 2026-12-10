@@ -45,10 +45,13 @@ from gateway.team_channels.store import CHANNEL_KINDS, TeamChannel, resolve_chan
 
 
 class ChannelSendRefused(Exception):
-    """An adapter refused a send before the send started. No message went.
+    """An adapter did not send the message as a whole.
 
-    ``code`` is a short code, and :func:`send_to_channel` gives it as the
-    reason of its :class:`SendResult`."""
+    Most codes mean a refusal before the send started, and no message went.
+    A code that starts ``partial_refused:`` means that the mail server
+    refused some addresses after the send, and the message went to the
+    others. No code tries the send again (B8). ``code`` is a short code, and
+    :func:`send_to_channel` gives it as the reason of its :class:`SendResult`."""
 
     def __init__(self, code: str) -> None:
         self.code = code
