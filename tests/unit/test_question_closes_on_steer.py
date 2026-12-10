@@ -169,6 +169,8 @@ def test_a_new_steer_closes_the_ask_user_card(monkeypatch):
     assert result == {"answer": at.QUESTION_CLOSED_TEXT + " " + at.END_TURN_TEXT,
                       "wasFreeform": True}
     assert '"question_resolved"' in pushed[-1] and at.QUESTION_CLOSED_BY_MESSAGE in pushed[-1]
+    # The model asked for no text box, and the card draws one anyway.
+    assert json.loads(pushed[0].split("data: ", 1)[-1])["value"]["allowFreeform"] is True
     _clean()
 
 

@@ -3941,11 +3941,12 @@ def _make_user_input_handler(thread_id: str) -> Any:
         if isinstance(request, dict):
             question = request.get("question", "") or ""
             choices = request.get("choices") or []
-            allow_freeform = request.get("allowFreeform", True)
         else:
             question = getattr(request, "question", "") or ""
             choices = getattr(request, "choices", None) or []
-            allow_freeform = getattr(request, "allowFreeform", True)
+        # ASK-1: every question card takes typed text. The model cannot turn
+        # the text box off (an ask_user card is never a CRM card).
+        allow_freeform = True
 
         request_id = _uuid.uuid4().hex
         payload: dict[str, Any] = {
@@ -10431,6 +10432,11 @@ async def run_agent_stream(
                                         _entry["default"] = _card_default(_q)
                                     if _crm_tag(_q):
                                         _entry["crm_question"] = _crm_tag(_q)
+                                    else:
+                                        # ASK-1: every question card takes
+                                        # typed text. Only a CRM card keeps
+                                        # the model's choice.
+                                        _entry["allowFreeformInput"] = True
                                     _valid.append(_entry)
                             if _valid:
                                 _req_id = uuid.uuid4().hex
