@@ -282,6 +282,16 @@ class TestTheStartOrder:
         assert read.status_code == 404, read.text
         assert _count(f.p, "SELECT count(*) FROM pm_agent_runs") == 0
 
+    async def test_with_the_flag_off_a_malformed_body_is_404_and_not_422(
+            self, f, monkeypatch) -> None:
+        """A 422 would show that the dark route exists. The gate is a route
+        dependency, so it runs before FastAPI reads the body. Mutation: move
+        the gate back into the handler and this case goes red."""
+        monkeypatch.setattr(get_settings(), "forge_orgs", "")
+        async with _session(f.p) as call:
+            got = await call(f.a, "POST", _route(f.task_a), {})
+        assert got.status_code == 404, got.text
+
     async def test_the_flag_of_another_org_does_not_open_this_one(
             self, f, monkeypatch) -> None:
         monkeypatch.setattr(get_settings(), "forge_orgs", str(f.p.org_b))

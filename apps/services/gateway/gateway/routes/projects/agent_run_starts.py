@@ -86,8 +86,6 @@ MEMBER_ONLY_TEXT = "Only a person orders a start of an agent here."
 START_EXISTS = "start_exists"
 START_EXISTS_TEXT = "You already have an open agent run on this task."
 
-_ENABLED = [Depends(require_agent_runs)]
-
 
 class StartOrderIn(BaseModel):
     """``POST /projects/tasks/{id}/starts``. The member and the tenant never
@@ -179,7 +177,19 @@ def _require_forge(user: UserContext) -> None:
         raise HTTPException(status_code=404, detail="Not Found")
 
 
-@router.post("/tasks/{task_id}/starts", status_code=201, dependencies=_ENABLED)
+async def _forge_gate(user: UserContext = Depends(get_current_user)) -> None:
+    """A route dependency, so the 404 comes before FastAPI reads the body.
+
+    A handler check alone lets a malformed POST get 422 with the flag off,
+    and that shows the dark route exists.
+    """
+    _require_forge(user)
+
+
+_GATES = [Depends(require_agent_runs), Depends(_forge_gate)]
+
+
+@router.post("/tasks/{task_id}/starts", status_code=201, dependencies=_GATES)
 async def post_start_order(
     task_id: str, payload: StartOrderIn,
     user: UserContext = Depends(get_current_user),
@@ -232,7 +242,7 @@ async def post_start_order(
     return {"start": start_out(row), "run": run, "created": True}
 
 
-@router.get("/tasks/{task_id}/starts", dependencies=_ENABLED)
+@router.get("/tasks/{task_id}/starts", dependencies=_GATES)
 async def list_start_orders(
     task_id: str, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:

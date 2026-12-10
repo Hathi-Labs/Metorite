@@ -764,6 +764,8 @@ The name of the machine shows in the line only when the person has two or more.
 - **Open item 1: the seat of a session start.** A start by a session sends no `connection_id`, and §4.4 holds no rule that picks a seat. So FORGE-3 refuses a signed agent with 403 `member_only`.
 - **Open item 2: the cancel route.** No "Done when" line covers `POST /projects/agent-run-starts/{id}/cancel`. So FORGE-3 leaves the route out until the spec gives one.
 - **Open item 3: an order 24 hours old.** A read shows `cancelled`, but its run stays `created` and keeps the task. A new start of the task gets 409 until a person stops that run.
+- **Open item 4: two start doors.** The chat start of FORGE-W4 posts to `POST /tasks/{id}/agent-runs` and writes no order. So no Foreman starts a process for a run that began there. FORGE-4 or FORGE-9 must choose one door for the chat, before the UI uses `/starts`.
+- **Open item 5: a double click.** Two starts of one member at once can leave a second prompt on the run of the first, and then answer 409. This is a defect of `start_agent_run`, which FORGE-3 does not refactor. A later slice adds a flag that stops the prompt.
 
 **FORGE-4 · The call of the Foreman.**
 - **Scope.** The route `POST /foreman/sync` on the edge, beside `connector_link.py`, and its signed call to the gateway. The pair joins `BOX_WRITE_ROUTES`, with a named exception in `test_mcp_edge_coverage.py`, because it has no tool. The report goes to the one writer in `box_health.py`. The columns are `foreman_version`, `agents` and `folders`. The account check and the room check join `forge_checks`. The 401 of a token that a person revoked gets the code `revoked`.
