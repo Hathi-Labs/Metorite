@@ -222,6 +222,18 @@ describe("the row words", () => {
     expect(whyTag(null)).toBeNull();
   });
 
+  it("SW-121e: a stand-in reads the reason and the name of the addressee", () => {
+    const row = questionsPage({
+      rows: [wire({ why: "stand_in", addressee: { name: "Asha", is_you: false } })],
+    }).rows[0];
+    expect(row.why).toBe("stand_in");
+    expect(whyTag(row.why, row.addressee)).toBe("You answer for Asha");
+    expect(whyTag("stand_in", { name: null, is_you: false })).toBe("You answer for a member");
+    expect(whyTag("stand_in")).toBe("You answer for a member");
+    // The other reasons do not read the addressee.
+    expect(whyTag("asked_you", row.addressee)).toBe("The agent asked you");
+  });
+
   it("words the ages", () => {
     expect(ageText("2026-11-11T09:00:00Z", NOW)).toBe("3 h");
     expect(ageText("2026-11-11T11:48:00Z", NOW)).toBe("12 m");

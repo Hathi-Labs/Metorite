@@ -228,8 +228,10 @@ def _marks(w: Any) -> dict[str, int | None]:
 
 
 def test_the_migration_is_expand_only() -> None:
-    sql = next(p.read_text(encoding="utf-8") for p in _INFRA.glob("*.sql")
-               if "invite_tries" in p.read_text(encoding="utf-8"))
+    # The file that adds the column, by name. Migration 661 names
+    # invite_tries in a comment, so the first glob hit depended on the order
+    # of the file system (release gate of 2026-12-09, task 5808).
+    sql = (_INFRA / "609_email_invite_pending.sql").read_text(encoding="utf-8")
     assert "ADD COLUMN IF NOT EXISTS invite_tries SMALLINT NULL" in sql
     assert "lock_timeout" in sql and "DEFAULT" not in sql.split("BEGIN;")[1]
 

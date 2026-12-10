@@ -365,14 +365,18 @@ async def test_an_input_over_128_mib_is_refused_before_docker(
 def test_the_output_tar_keeps_only_flat_valid_regular_files() -> None:
     raw = tar_of({
         "ok.csv": b"1", "chart.png": b"\x89PNG", "d.json": b"{}", "n.txt": b"t",
+        "book.xlsx": b"PK\x03\x04", "sub/nested.xlsx": b"x",
         "evil.sh": b"x", "noext": b"x", "a.PY": b"x",
         "link.csv": ("sym", "/etc/passwd"), "hard.txt": ("hard", "ok.csv"),
         "sub/nested.csv": b"x", "../up.csv": b"x", "/abs.csv": b"x",
         "dots..csv": b"x", ".hidden.csv": b"x",
     })
+    # SBX-CX2: an xlsx file in out/ is kept. One outside out/ (a nested name) is still lost.
     assert sb.parse_compute_tar(raw) == {
         "ok.csv": b"1", "chart.png": b"\x89PNG", "d.json": b"{}", "n.txt": b"t",
+        "book.xlsx": b"PK\x03\x04",
     }
+    assert sb.parse_compute_tar(tar_of({"BOOK2.XLSX": b"PK"})) == {"BOOK2.XLSX": b"PK"}
 
 
 def test_the_output_tar_caps_the_count_and_the_sizes() -> None:

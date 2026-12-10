@@ -204,7 +204,11 @@ jobs:
       contents: read
       pull-requests: read
     steps:
+      # Depth 2 holds the first parent of the merge ref. The process-fence
+      # ratchet (D260) runs the failed fences on it.
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
 
       # CIV-23 (D201). The box runners share one home, and a job's `uv cache
       # prune` deleted an archive that another job was installing ("Failed to
@@ -312,6 +316,15 @@ jobs:
       # goes on. Label the PR `harden` for the hardening pass, and they block.
       # The shards skip them (`pytest-ignore`).
       #
+      # The ratchet (D260, owner, 2026-12-08, task 5619 option A). A process
+      # fence that PASSES on the PR base and fails on the PR BLOCKS, with no
+      # label. PR 3885 and PR 3953 merged past a warning and turned main red.
+      # An OLD failure (it fails on the base too) stays a warning. The base is
+      # the first parent of the merge ref, as in `changes` and `gate`: it is
+      # main as GitHub merged it. scripts/process_fence_ratchet.py runs the
+      # failed files there. It fails OPEN: no merge ref, or a base run with no
+      # verdict, gives a warning and no block.
+      #
       # The SAFETY fences are not here. They stay in the shards, blocking, as
       # before: without a database half of them skip, so a second copy here
       # would cost about 4 minutes and prove less.
@@ -319,11 +332,14 @@ jobs:
       #
       # The label is read LIVE, not from the event: a rerun replays the event
       # of the first run, so a label added later would not count.
-      - name: Process fences (advisory in build, blocking with the `harden` label)
+      - name: Process fences (a NEW failure blocks, an OLD one warns, all block with the `harden` label)
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
-        run: bash scripts/ci_advisory.sh "process fence" -- uv run python scripts/fences.py run process
+        run: |
+          base=""
+          git rev-parse -q --verify HEAD^2 >/dev/null 2>&1 && base="$(git rev-parse HEAD^1)"
+          bash scripts/ci_advisory.sh --ratchet "$base" "process fence" -- uv run python scripts/fences.py run process
 
       # Non-blocking report: the FULL ruff check (all configured rules incl. the
       # ~1.3k-finding style backlog + C901 complexity hotspots). This is the
@@ -452,6 +468,22 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # Task 5796 (LNK-R8P). A real Redis 7 for the link suites. Without
+      # LINK_R8_REDIS_URL, TestTheClaimOnARealRedis of test_connector_link_r8.py
+      # skips, and the link and transport suites run on a fake. Each test
+      # makes its own two orgs (uuid4), and it deletes only their `lnk` keys,
+      # so the four xdist workers of a shard share this one server safely.
+      # deploy.yml's `r8-suite` starts the same service.
+      # Fence: test_deploy_pipeline.py.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       # CIV-23 (D201). The ports in these two DSNs are PLACEHOLDERS that match
       # deploy.yml's `r8-suite` (fixed ports, the fence compares them). The
@@ -485,9 +517,11 @@ jobs:
         env:
           CC_PORT: ${{ job.services.platform-postgres.ports['5432'] }}
           TENANT_PORT: ${{ job.services.tenant-postgres.ports['5432'] }}
+          REDIS_PORT: ${{ job.services.redis.ports['6379'] }}
         run: |
           echo "CUSTOMER_CONSOLE_DATABASE_URL=postgresql+psycopg://cc:cc@127.0.0.1:${CC_PORT}/cc_platform" >> "$GITHUB_ENV"
           echo "TENANT_LADDER_DATABASE_URL=postgresql+psycopg://acb:acb@127.0.0.1:${TENANT_PORT}/acb_tenant" >> "$GITHUB_ENV"
+          echo "LINK_R8_REDIS_URL=redis://127.0.0.1:${REDIS_PORT}/0" >> "$GITHUB_ENV"
 
       # CIV-23 (D201). The box runners share one home, and a job's `uv cache
       # prune` deleted an archive that another job was installing ("Failed to

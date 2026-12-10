@@ -19,7 +19,7 @@ import {
   endedPillText,
 } from "./AgentLenses";
 import { type AgentMapQuery, agentMapQuery, mapDetail } from "../lib/api";
-import { Legend, panToShow, startViewport } from "./AgentGraphLens";
+import { Legend, leftClipped, panToShow, startAgain, startViewport } from "./AgentGraphLens";
 import { refreshMap } from "./AgentsAtWork";
 import { AgentsPhone, type AgentsPhoneProps } from "./AgentsPhone";
 import { AgentProgramStrip } from "./AgentProgramStrip";
@@ -268,6 +268,43 @@ describe("the view of the graph", () => {
   it("pans a selected node past the right edge into view, and leaves a visible one", () => {
     expect(panToShow({ x: 500, w: 300 }, { x: 0, zoom: 1 }, 600)).toBe(-224);
     expect(panToShow({ x: 100, w: 300 }, { x: 0, zoom: 1 }, 600)).toBeNull();
+  });
+});
+
+describe("the person column stays inside the box (AMR-5e)", () => {
+  const box = { width: 1440, height: 800 };
+  const first = [
+    { x: 0, y: 0, w: 240, h: 90 },
+    { x: 320, y: 0, w: 1560, h: 90 },
+  ];
+  // A refresh puts a wider person card in the left column: the graph grows to the left.
+  const grown = [
+    { x: -180, y: 0, w: 420, h: 90 },
+    { x: 320, y: 0, w: 1560, h: 90 },
+  ];
+  const key = "ana|people||";
+
+  it("cuts the person card when the old view meets the grown graph", () => {
+    const view = startViewport(first, box);
+    expect(leftClipped(first, view)).toBe(false);
+    expect(leftClipped(grown, view)).toBe(true);
+  });
+  it("sets the first view again under the same key, and then the card is whole", () => {
+    const view = startViewport(first, box);
+    expect(startAgain({ key, left: 0 }, key, grown, view)).toBe(true);
+    expect(leftClipped(grown, startViewport(grown, box))).toBe(false);
+  });
+  it("moves nothing when the left edge is the same, or when the change cuts nothing", () => {
+    const view = startViewport(first, box);
+    expect(startAgain({ key, left: 0 }, key, first, view)).toBe(false);
+    const wider = [{ x: -2, y: 0, w: 242, h: 90 }, first[1]];
+    expect(startAgain({ key, left: 0 }, key, wider, view)).toBe(false);
+  });
+  it("always starts on the first draw and on a new key", () => {
+    const view = { x: 0, y: 0, zoom: 1 };
+    expect(startAgain(null, key, first, view)).toBe(true);
+    expect(startAgain({ key, left: 0 }, "ben|people||", first, view)).toBe(true);
+    expect(startAgain(null, key, [], view)).toBe(false);
   });
 });
 

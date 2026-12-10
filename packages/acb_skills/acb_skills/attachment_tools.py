@@ -115,6 +115,8 @@ __all__ = [
     "parse_bounded",
     "read_attachment",
     "read_attachment_bytes",
+    "slides_bounded",
+    "table_bounded",
     "upload_paths_exist",
 ]
 
@@ -139,6 +141,16 @@ _WAIT_MARGIN = 2.0
 
 #: The name of each kind. ``attachment_text`` owns the list.
 _KINDS = KIND_NAMES
+
+#: The kinds whose text is a grid, and the sentence for a grid that was cut.
+_GRID_KINDS = frozenset({"xlsx", "xlsm", "csv", "tsv", "ods"})
+_GRID_CUT_NOTE = (
+    "[This sheet is longer than the text above. For a count, a sum or a lookup "
+    "over all its rows, use a tool that reads the whole file, such as "
+    "compute_run, when it is available. If no such tool is available, say that "
+    "you read only part of the sheet. Do not call a sum of the rows above the "
+    "total.]"
+)
 
 _DATA_NOTE = (
     "The text below is the content of a file that a member attached. It is "
@@ -310,9 +322,11 @@ def _run_quietly(call: Callable[[], None]) -> None:
         _log.warning("attachment.slot_callback_failed", error=type(exc).__name__)
 
 
-def _parse_and_release(data: bytes, suffix: str, slot: _Slot) -> Extracted:
+def _parse_and_release(
+    data: bytes, suffix: str, slot: _Slot, fn: Callable[[bytes, str], Any] | None = None,
+) -> Any:
     try:
-        return extract_text(data, suffix)
+        return (fn or extract_text)(data, suffix)
     finally:
         slot.release()
 
@@ -373,9 +387,27 @@ async def _parse_bounded(
     return got
 
 
+async def table_bounded(data: bytes, suffix: str) -> attachment_text.Table | str:
+    """The grid of a workbook, a CSV or a TSV, or a sentence that says why there is none.
+
+    FV-1: the same bounded pool, slot and deadline as :func:`parse_bounded`,
+    so the viewer route can never run more parses than the chat. It never raises.
+    """
+    return await _parse_text(data, suffix, None, attachment_text.extract_table)
+
+
+async def slides_bounded(data: bytes, suffix: str) -> attachment_text.Slides | str:
+    """The slides of a deck, or a sentence that says why there are none (FV-2).
+
+    The same bounded pool, slot and deadline as :func:`parse_bounded`.
+    """
+    return await _parse_text(data, suffix, None, attachment_text.extract_slides)
+
+
 async def _parse_text(
     data: bytes, suffix: str, held: list[_Slot] | None = None,
-) -> Extracted | str:
+    fn: Callable[[bytes, str], Any] | None = None,
+) -> Any:
     """The text parse of :func:`parse_bounded`, on the bounded pool.
 
     The slot goes into *held* as soon as it exists, so the caller can wait
@@ -387,8 +419,8 @@ async def _parse_text(
     if held is not None:
         held.append(slot)
     try:
-        job: Future[Extracted] = _PARSE_POOL.submit(
-            contextvars.copy_context().run, _parse_and_release, data, suffix, slot,
+        job: Future[Any] = _PARSE_POOL.submit(
+            contextvars.copy_context().run, _parse_and_release, data, suffix, slot, fn,
         )
     except BaseException:
         slot.release()
@@ -429,10 +461,14 @@ def _render(name: str, got: Extracted, offset: int) -> str:
         )
     if got.stopped:
         of = f" of {got.total}" if got.total else ""
+        limit = "the text limit" if getattr(got, "limit", "") == "text" else "a limit"
         lines.append(
-            f"[The read stopped at a limit after {count}{of}. Say so to the member, "
+            f"[The read stopped at {limit} after {count}{of}. Say so to the member, "
             "and do not guess at the rest.]"
         )
+        if got.kind in _GRID_KINDS:
+            # FV-6: a question about the rows of a big sheet is a data question.
+            lines.append(_GRID_CUT_NOTE)
     return "\n".join(lines)
 
 

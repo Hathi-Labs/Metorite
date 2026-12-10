@@ -831,7 +831,7 @@ def _inline_rule_findings(fn: ast.AsyncFunctionDef) -> list[str]:
                for t in n.targets if isinstance(t, ast.Name)}
     rule = assigns.get("inline")
     ok = (isinstance(rule, ast.BoolOp) and isinstance(rule.op, ast.And)
-          and len(rule.values) == 4
+          and len(rule.values) == 5
           and isinstance(rule.values[0], ast.Call)
           and getattr(rule.values[0].func, "id", "") == "inline_on"
           and isinstance(rule.values[1], ast.UnaryOp)
@@ -841,14 +841,19 @@ def _inline_rule_findings(fn: ast.AsyncFunctionDef) -> list[str]:
           and isinstance(rule.values[2], ast.UnaryOp)
           and isinstance(rule.values[2].op, ast.Not)
           and getattr(rule.values[2].operand, "id", "") == "pypi"
-          # Task 5530 fix round 3: a gap of a build ask always shows the card.
+          # SBX-5c2b: a tool that writes always shows the card, because the
+          # card is where the member approves its write scopes.
           and isinstance(rule.values[3], ast.UnaryOp)
           and isinstance(rule.values[3].op, ast.Not)
-          and isinstance(rule.values[3].operand, ast.Call)
-          and getattr(rule.values[3].operand.func, "id", "") == "asked_gap")
+          and getattr(rule.values[3].operand, "id", "") == "writes"
+          # Task 5530 fix round 3: a gap of a build ask always shows the card.
+          and isinstance(rule.values[4], ast.UnaryOp)
+          and isinstance(rule.values[4].op, ast.Not)
+          and isinstance(rule.values[4].operand, ast.Call)
+          and getattr(rule.values[4].operand.func, "id", "") == "asked_gap")
     if not ok:
         found.append("inline is not `inline_on(...) and not marked and not pypi "
-                     "and not asked_gap(...)`")
+                     "and not writes and not asked_gap(...)`")
     if _mark_reads(assigns.get("marked")) != {"session_is_marked", "run_read_outside_text"}:
         found.append("marked is not `egress.run_read_outside_text() or "
                      "await egress.session_is_marked()`")
@@ -895,6 +900,12 @@ def test_only_an_unmarked_inline_build_skips_the_card() -> None:
     ``image_only``. A start with ``app_id`` outside that body, or a Studio
     start with ``image_only``, is red."""
     assert _inline_rule_findings(_build_tool_tree()) == []
+    # SBX-5c2b mutation: drop `not writes` from the rule -> red.
+    unparsed = ast.unparse(_build_tool_tree())
+    assert " and (not writes)" in unparsed
+    no_writes = ast.parse(unparsed.replace(" and (not writes)", "", 1)).body[0]
+    assert isinstance(no_writes, ast.AsyncFunctionDef)
+    assert any("not writes" in f for f in _inline_rule_findings(no_writes))
     for drop in ("marked = await egress.session_is_marked()\n",
                  "marked = egress.run_read_outside_text()\n"):
         one = ast.parse("async def build_tool():\n    " + drop).body[0]
@@ -966,11 +977,12 @@ async def test_an_inline_build_with_a_lock_fails_and_grants_no_pypi(inline: Any)
     # so a change of the wording fails here and not silently (review P3). Task
     # 5539 changed the lock rule: the model writes pins, and the host adds hashes.
     # Its fix round 2 added the allowed licences, the age rule and the advice to
-    # prefer a pure-Python package.
+    # prefer a pure-Python package. The owner added MIT-CMU to that list on
+    # 2026-12-08.
     import hashlib
 
     assert hashlib.sha256(w.ute._session_instructions().encode()).hexdigest() == (
-        "7cdc0d1639b58eaf018e728091d9cc90be2beaa77c1d5bb6964504d54e203dbf")
+        "b29ae406d7230749c200dbae82c72c976093fad3cc93d266cf7913dd2bc7aa9d")
     assert "{lock_rule}" not in w.ute._session_instructions()
 
 

@@ -47,7 +47,7 @@ from typing import Any
 from urllib.parse import unquote, urlencode
 
 import httpx
-from acb_auth import UserContext, agent_oauth, sandbox_capabilities
+from acb_auth import UserContext, agent_oauth, sandbox_capabilities, sandbox_dry_writes
 from acb_auth.agent_oauth import ACTOR_VIA_PATTERN
 from acb_auth.deps import get_current_user, require_internal_auth
 from acb_common import app_manifests, get_logger, get_settings, tenant_redis
@@ -325,16 +325,16 @@ def _check_row(app: Any, index: int, raw: object, write_scopes: Iterable[str]) -
                 query=dict(query), body=body, cls=cls)
 
 
-async def _check_batch(request: Request, user: UserContext) -> list[_Row]:
-    """Each check of decision 4, before anything is held."""
-    scope = user.sandbox
-    assert scope is not None
-    # 1. The capability is not in the smoke phase.
-    if scope.phase == "smoke":
-        raise _Refused(403, sandbox_capabilities.READ_ONLY)
-    # 2. The capability holds a write scope.
-    if not scope.write_scopes:
-        raise _Refused(403, sandbox_capabilities.SCOPE)
+def is_dry(scope: Any) -> bool:
+    """True when a batch of *scope* is a dry batch (SBX-5c2a, B3 part (a),
+    option a1): a capability of a phase other than ``run``, or with no write
+    scope. The smoke round and a run with ``write_scopes=()`` are dry."""
+    return scope.phase != sandbox_capabilities.WRITE_PHASE or not scope.write_scopes
+
+
+async def _batch_rows(request: Request) -> list[object]:
+    """The rows of the body, before any row check. A body that is not one
+    JSON object with a list of 1 to :data:`MAX_ROWS` rows is refused."""
     raw = await _read_body(request)
     try:
         parsed = json.loads(raw)
@@ -347,6 +347,19 @@ async def _check_batch(request: Request, user: UserContext) -> list[_Row]:
         raise _Refused(422, sandbox_capabilities.BAD_BATCH)
     if len(rows) > MAX_ROWS:
         raise _Refused(422, sandbox_capabilities.BATCH_CAP)
+    return rows
+
+
+async def _check_batch(request: Request, user: UserContext) -> list[_Row]:
+    """Each check of decision 4, before anything is held. Only a batch that
+    is not dry (:func:`is_dry`) comes here."""
+    scope = user.sandbox
+    assert scope is not None
+    if is_dry(scope):
+        # The route sends a dry batch to _dry_batch. This guard keeps a
+        # capability with no write scope off the hold path.
+        raise _Refused(403, sandbox_capabilities.READ_ONLY)
+    rows = await _batch_rows(request)
     return [_check_row(request.app, i, row, scope.write_scopes) for i, row in enumerate(rows)]
 
 
@@ -602,6 +615,8 @@ async def sandbox_batch(
     scope = user.sandbox
     if scope is None:
         raise HTTPException(status_code=404, detail="Not Found")
+    if is_dry(scope):
+        return await _dry_batch(request, user)
     try:
         rows = await _check_batch(request, user)
     except _Refused as refused:
@@ -653,6 +668,71 @@ async def sandbox_batch(
                                    record, wait_s, stamp, held_id, end)
     finally:
         await _close_batch(org, capability.token_sha256)
+
+
+# ── The dry batch (SBX-5c2a, B3 part (a), option a1) ────────────────────────
+
+
+async def _dry_batch(request: Request, user: UserContext) -> Response:
+    """A batch from a capability with no write scope. It checks each row as
+    for a write scope, counts it, and runs nothing.
+
+    Each row that passes gets 403 ``sandbox_read_only``, and adds 1 to the
+    dry count of the write scope that it needs. Each row that a check
+    refuses keeps its status and code, and adds 1 to the dry refusal count.
+    A batch that a check refuses as a whole keeps its answer, and adds 1 to
+    the dry refusal count. Nothing is held, no ticket is issued and no row
+    runs. A count that cannot be written answers 503 (fail closed)."""
+    scope = user.sandbox
+    assert scope is not None
+    batch_refused: _Refused | None = None
+    entries: list[dict[str, Any]] = []
+    scopes: dict[str, int] = {}
+    refused = 0
+    try:
+        raws = await _batch_rows(request)
+    except _Refused as whole:
+        batch_refused = whole
+        raws = []
+        refused = 1
+    for index, raw in enumerate(raws):
+        try:
+            row = _check_row(request.app, index, raw, sandbox_capabilities.SANDBOX_WRITE_SCOPES)
+        except _Refused as one:
+            refused += 1
+            entries.append({"i": index, "status": one.status, "code": one.code})
+            continue
+        needed = app_manifests.sandbox_write_scope((row.method, row.template))
+        assert needed is not None
+        scopes[needed] = scopes.get(needed, 0) + 1
+        entries.append({"i": index, "status": 403, "code": sandbox_capabilities.READ_ONLY})
+
+    # The live row of this request: the token hash, its org and its life.
+    raw_capability = request.headers.get("x-sandbox-capability") or ""
+    capability = await sandbox_capabilities.lookup(raw_capability)
+    if (capability is None or capability.organization_id != user.organization_id
+            or capability.run_id != scope.run_id):
+        raise HTTPException(status_code=401, detail="Authentication required")
+    org, run_id, phase = capability.organization_id, capability.run_id, capability.phase
+    try:
+        await sandbox_dry_writes.count_dry(
+            org=org, token_sha256=capability.token_sha256,
+            seconds_left=capability.seconds_left, scopes=scopes, refusals=refused)
+    except Exception as exc:  # the class only: a value never reaches a log
+        _log.warning("sandbox.dry_batch_failed", org=org, run=run_id,
+                     error=type(exc).__name__)
+        return JSONResponse(status_code=503,
+                            content={"detail": "The batch could not be counted."},
+                            headers={"Retry-After": "2"})
+    _log.info("sandbox.door.dry", org=org, run=run_id, phase=phase,
+              rows=sum(scopes.values()), refused=refused)
+    if batch_refused is not None:
+        sandbox_capabilities.log_door_call(
+            status=batch_refused.status, code=batch_refused.code, method="POST",
+            template=app_manifests.SANDBOX_BATCH_PAIR[1], org=org, run_id=run_id,
+            phase=phase, warn=True)
+        return batch_refused.answer()
+    return JSONResponse(status_code=200, content={"rows": entries})
 
 
 async def _open_batch(org: str, token_sha256: str, held_id: str, ttl: int) -> bool:

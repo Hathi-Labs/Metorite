@@ -79,6 +79,8 @@ initial_done_at
 insights_at
 insights_chosen_at
 invalidated_at
+invite_backfill_at
+invite_graph_backfill_at
 invited_at
 joined_at
 labeled_at
@@ -132,6 +134,7 @@ paused_at
 pinned_at
 planned_end
 pr_updated_at
+preset_rules_seeded_at
 provider_updated
 published_at
 pushed_at

@@ -28,6 +28,8 @@ export interface CardMenuProps {
   /** The name of the thing, for the accessible name of the control. */
   name: string;
   items: readonly CardMenuItem[];
+  /** A quiet line above the items. It is not a control. */
+  note?: string;
   busy?: boolean;
   className?: string;
 }
@@ -35,7 +37,7 @@ export interface CardMenuProps {
 /** The width that `ContextMenu` takes at the least. The menu hangs by its right edge. */
 const MENU_WIDTH = 196;
 
-export default function CardMenu({ name, items, busy = false, className }: CardMenuProps) {
+export default function CardMenu({ name, items, note, busy = false, className }: CardMenuProps) {
   const trigger = useRef<HTMLSpanElement>(null);
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
 
@@ -57,10 +59,13 @@ export default function CardMenu({ name, items, busy = false, className }: CardM
         ? createPortal(
           <div onKeyDown={(e) => { if (e.key === "Tab") { e.preventDefault(); close(); } }}>
             <ContextMenu x={at.x} y={at.y} autoFocus onClose={close}
-              items={items.map((item) => ({
-                kind: "item" as const, label: item.label, icon: themedIcon(item.icon),
-                onSelect: item.onSelect, danger: item.danger,
-              }))} />
+              items={[
+                ...(note ? [{ kind: "label" as const, label: note }] : []),
+                ...items.map((item) => ({
+                  kind: "item" as const, label: item.label, icon: themedIcon(item.icon),
+                  onSelect: item.onSelect, danger: item.danger,
+                })),
+              ]} />
           </div>,
           document.body,
         )

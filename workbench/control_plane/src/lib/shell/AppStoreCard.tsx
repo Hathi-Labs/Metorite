@@ -1,0 +1,80 @@
+"use client";
+
+/**
+ * One card of the app store (STORE-1, task 5573). Every section draws its
+ * cards with this frame, so the store has one card look.
+ *
+ * The card: a logo, a name that wraps to two lines, the purpose of the app
+ * in two lines, a publisher badge and one main action. The name and the
+ * purpose wrap, so a long name such as "Purchase orders for the second
+ * warehouse" stays readable.
+ *
+ * `StoreCardLogo` is the ONE logo slot of the store. Today it draws the
+ * icon. Task 5588 (branch `stu-local-logo`) exports `PackageLogo`, the
+ * AI-made logo with the icon as its fallback. That change swaps the body of
+ * `StoreCardLogo` alone, and no card changes.
+ *
+ * `StoreCardBody` is the top half (logo, name and purpose). The Installed section wraps
+ * it in the link of the app, and the other sections draw it in a `div`.
+ */
+import type { ReactNode } from "react";
+
+import Icon from "@/components/Icon";
+import Badge from "@/components/ui/Badge";
+import { PUBLISHER_LABEL, type Publisher } from "./appStore";
+
+/** The outline of a card. `here` marks the app the member is in. */
+export function storeCardFrame(here = false): string {
+  return `flex h-full flex-col gap-2 rounded-lg border px-3 py-2.5 tech-transition ${
+    here ? "border-primary/40 bg-primary/10" : "border-border hover:border-primary/30 hover:bg-secondary"
+  }`;
+}
+
+/**
+ * The logo slot. Each card of the store draws its logo here, and nowhere
+ * else. Task 5588 puts `PackageLogo` in this place.
+ */
+export function StoreCardLogo({ icon }: { icon: string }) {
+  return (
+    <span data-store-logo="" className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
+      <Icon name={icon} size={16} />
+    </span>
+  );
+}
+
+/** The logo, the name in two lines at most, and the purpose in two lines at most. */
+export function StoreCardBody({ icon, name, line, padEnd = false }: { icon: string; name: string; line: string; padEnd?: boolean }) {
+  return (
+    <span className={`flex min-w-0 items-start gap-3 ${padEnd ? "pr-7" : ""}`}>
+      <StoreCardLogo icon={icon} />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span data-store-name="" className="line-clamp-2 break-words text-sm font-medium leading-snug text-foreground">
+          {name}
+        </span>
+        {/* Two lines, kept even when empty, so the cards of a row line up (M1). */}
+        <span data-store-purpose="" className="line-clamp-2 min-h-[2lh] break-words text-xs leading-snug text-muted-foreground">
+          {line}
+        </span>
+      </span>
+    </span>
+  );
+}
+
+/**
+ * The foot: the publisher badge and the state of an app of the member (such
+ * as "Draft"), then the one action at the end. The state never takes the
+ * place of the purpose (STORE-1 review, P1-1).
+ */
+export function StoreCardFoot({ publisher, state, children }: { publisher: Publisher; state?: string; children?: ReactNode }) {
+  return (
+    <span className="mt-auto flex min-h-7 flex-wrap items-center justify-between gap-x-2 gap-y-1">
+      <span className="flex min-w-0 items-center gap-1.5">
+        <Badge tone={publisher === "aroh" ? "primary" : "neutral"} size="xs">
+          {PUBLISHER_LABEL[publisher]}
+        </Badge>
+        {state && <span data-store-state="" className="text-[11px] text-muted-foreground">{state}</span>}
+      </span>
+      {children}
+    </span>
+  );
+}

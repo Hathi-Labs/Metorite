@@ -1,15 +1,16 @@
-"""Attachment inserts must name a real ON CONFLICT arbiter.
+"""Attachment inserts must dedupe on a real key.
 
 A bare ``ON CONFLICT DO NOTHING`` on email_attachments was dead code: the only
 unique constraint was the primary key on a freshly generated ``id``, so it never
-fired and every re-hydration re-inserted the same files. Migration 88 adds
-UNIQUE (message_id, provider_attachment_id); these tests pin that both
-insert sites reference it as their arbiter, so the dedupe can never silently
-regress to the bare form again. The two inserts of the open route are one
-helper, ``_insert_attachments``, since 2026-10-28.
+fired and every re-hydration re-inserted the same files. Migration 88 added
+UNIQUE (message_id, provider_attachment_id).
 
-The ON CONFLICT *behaviour* itself is a Postgres guarantee exercised against the
-live database; here we guard the call sites, which is what regressed before.
+Task 5779: that key never matched for Gmail, because Gmail gives a new
+``attachmentId`` on each fetch. Migration 660 adds ``provider_part_id`` and
+its partial unique index. Both insert sites now run the ONE upsert of
+``email_ingestion.persist``, which keys on the part and adopts a legacy row.
+``test_email_attachment_part_key_r8.py`` proves the behaviour on Postgres.
+Here we guard the call sites, which is what regressed before.
 """
 from __future__ import annotations
 
@@ -17,7 +18,6 @@ import re
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[2]
-_ARBITER = "ON CONFLICT (message_id, provider_attachment_id)"
 
 _INSERT_SITES = [
     _ROOT / "apps/services/email_ingestion/email_ingestion/persist.py",
@@ -28,26 +28,18 @@ _INSERT_SITES = [
 def _attachment_insert_blocks(src: str) -> list[str]:
     """Every `INSERT INTO email_attachments ... ` statement in a source file,
     up to the closing triple-quote of its SQL string."""
-    blocks = []
-    for m in re.finditer(r"INSERT INTO email_attachments.*?\"\"\"", src, re.S):
-        blocks.append(m.group(0))
-    return blocks
+    return [m.group(0) for m in
+            re.finditer(r"INSERT INTO email_attachments.*?\"\"\"", src, re.S)]
 
 
-def test_every_attachment_insert_names_the_arbiter() -> None:
-    total = 0
-    for path in _INSERT_SITES:
-        src = path.read_text(encoding="utf-8")
-        blocks = _attachment_insert_blocks(src)
-        assert blocks, f"no attachment INSERT found in {path.name}"
-        for block in blocks:
-            total += 1
-            assert _ARBITER in block, (
-                f"{path.name}: attachment INSERT does not name the "
-                f"(message_id, provider_attachment_id) arbiter — a bare "
-                f"ON CONFLICT DO NOTHING never dedupes:\n{block}"
-            )
-    assert total == 2, f"expected 2 attachment insert sites, found {total}"
+def test_one_attachment_insert_keyed_on_the_part() -> None:
+    blocks = [b for p in _INSERT_SITES
+              for b in _attachment_insert_blocks(p.read_text(encoding="utf-8"))]
+    assert len(blocks) == 1, f"expected ONE attachment insert, found {len(blocks)}"
+    block = blocks[0]
+    assert "provider_part_id" in block
+    assert "ON CONFLICT (message_id, provider_attachment_id)" not in block
+    assert block.rstrip('"').rstrip().endswith("ON CONFLICT DO NOTHING")
 
 
 def test_migration_88_creates_the_unique_index() -> None:

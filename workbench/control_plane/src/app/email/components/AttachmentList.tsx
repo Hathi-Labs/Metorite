@@ -9,6 +9,7 @@ import { getAttachmentDownloadUrl } from "../lib/api";
 import { formatBytes } from "../lib/utils";
 import { chipsInRow } from "../lib/attachmentRow";
 import ArtifactViewerModal from "@/components/ArtifactViewerModal";
+import { CopyRefButton } from "@/components/CopyRefButton";
 import type { FileEntry } from "@/components/ArtifactSidebar";
 
 /**
@@ -214,6 +215,10 @@ export function AttachmentList({
                   </div>
                 )}
               </button>
+              <CopyRefButton
+                refToCopy={{ kind: "email_attachment", id: att.id, name: att.filename, size: att.sizeBytes }}
+                imageUrl={att.mimeType === "image/png" ? url : undefined}
+              />
               <a
                 href={url}
                 target="_blank"

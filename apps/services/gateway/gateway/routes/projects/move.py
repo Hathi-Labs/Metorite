@@ -107,6 +107,7 @@ from gateway.routes.projects.landing import (
 )
 from gateway.routes.projects.notifications import project_grant_holders
 from gateway.routes.projects.tasks import MoveTask, move_task_in
+from gateway.routes.projects.write_fence import check_task
 from pydantic import BaseModel, field_validator
 from sqlalchemy import text
 
@@ -807,6 +808,9 @@ async def move_tasks(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         plan = await _plan(db, vis, payload, user)
+        # SW-16b: each task of the move is inside the write fence. After
+        # `_plan`, which loads each one through the visibility seam.
+        await check_task(db, user, *payload.task_ids)
         # WS-55 MCP-G1, fix round 1. An agent never widens who sees a task.
         # Before any write, and before the drops: the member makes this move.
         # Fail closed: an agent moves only on a KNOWN same or narrower

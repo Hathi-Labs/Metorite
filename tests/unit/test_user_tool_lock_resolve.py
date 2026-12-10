@@ -536,12 +536,14 @@ async def test_a_bad_read_scopes_says_what_is_missing_and_what_to_send(
     """Proof 3: the first call sent no read scope and got a short refusal.
     Now the refusal names the fault and the scopes to send, and it starts
     nothing. Mutation: answer the old text -> red."""
-    from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES
+    # The build vocabulary leaves out the POST-read scope until the client
+    # slice (SBX-2d decision 6), so the refusal names SANDBOX_BUILD_READ_SCOPES.
+    from acb_common.app_manifests import SANDBOX_BUILD_READ_SCOPES
 
     w = chat
     told = await w.ute.build_tool(GAP, scopes, BRIEF, INPUTS)
     assert told.startswith("build_tool refused: " + fault), told
-    assert ", ".join(sorted(SANDBOX_READ_SCOPES)) in told
+    assert ", ".join(sorted(SANDBOX_BUILD_READ_SCOPES)) in told
     assert "still sends one scope" in told and told.endswith("Nothing started.")
     assert w.cards == [] and w.sessions == []
 
@@ -747,8 +749,8 @@ def _old_and_young(old: tuple[str, ...], young: tuple[str, ...]) -> dict[str, An
     # The qrcode case: no expression, and a classifier outside the list.
     ({"license_expression": None,
       "classifiers": ["License :: Other/Proprietary License"]}, "licence_outside"),
-    # The pillow case: an SPDX id that is not on the list.
-    ({"license_expression": "MIT-CMU"}, "licence_outside"),
+    # An SPDX id that is not on the list. HPND is the parent of MIT-CMU.
+    ({"license_expression": "HPND"}, "licence_outside"),
     ({"license_expression": None, "classifiers": []}, "licence_missing"),
 ])
 async def test_a_build_round_refuses_a_licence_before_the_grant(
@@ -799,7 +801,7 @@ def test_the_lock_rule_names_the_licences_and_prefers_pure_python() -> None:
 
     text = ute._session_instructions()
     assert pc.ALLOWED_LICENCES_TEXT in text
-    for name in ("MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC", "MPL-2.0"):
+    for name in ("MIT", "MIT-CMU", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC", "MPL-2.0"):
         assert name in pc.ALLOWED_LICENCES_TEXT
         low = name.lower()
         assert low in pc._ALLOWED_SPDX or pc._BSD_SPDX.fullmatch(low)

@@ -130,8 +130,16 @@ def _mend(p: Any, org: str) -> None:
 
 #: The clock of the worker: each try runs 2 hours after the last one, so
 #: each backoff (at most 1 hour) has passed. The age rules read the database
-#: clock, so this clock moves none of them.
-_T0 = datetime.now(UTC) + timedelta(minutes=5)
+#: clock, so this clock moves none of them. ``_pin_t0`` sets it at the start
+#: of each test, not at import: CI runs a file up to 30 minutes after import
+#: (the clock-flake fence, ``test_no_new_clock_flakes.py`` rule A).
+_T0: datetime
+
+
+@pytest.fixture(autouse=True)
+def _pin_t0() -> None:
+    global _T0
+    _T0 = datetime.now(UTC) + timedelta(minutes=5)
 
 
 def _at(n: int) -> datetime:

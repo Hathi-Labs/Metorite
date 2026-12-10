@@ -48,6 +48,7 @@ function row(over: Partial<CalendarConnection> = {}): CalendarConnection {
     metorite_calendar: true,
     entry_count: 12,
     push_tasks: true,
+    calendars: [],
     ...over,
   };
 }
@@ -427,5 +428,80 @@ describe("the switch of the task write-out (CE-10c follow-up)", () => {
     const row = listOf({ push_tasks: false })!;
     expect(connectedLine(row)).toContain("Your tasks do not go to this calendar.");
     expect(connectedLine(row)).not.toContain("Metorite' calendar");
+  });
+});
+
+describe("CE-10e: the calendars of a connection", () => {
+  it("parses the tick list and drops a bad row", async () => {
+    const { parseList } = await import("./calendarConnections");
+    const list = parseList({
+      enabled: true,
+      providers: {},
+      connections: [{
+        id: "3f1c2a9e-1b2d-4c3e-8f4a-5b6c7d8e9f01", provider: "google", status: "connected",
+        calendars: [
+          { id: "a@x", name: "A", primary: true, on: true },
+          { id: "b", name: "", primary: false, on: false },
+          { id: 5, name: "bad" },
+          "junk",
+        ],
+      }],
+    });
+    expect(list?.connections[0].calendars).toEqual([
+      { id: "a@x", name: "A", primary: true, on: true },
+      { id: "b", name: "Calendar", primary: false, on: false },
+    ]);
+  });
+
+  it("an old answer with no calendars gives an empty list", async () => {
+    const { parseList } = await import("./calendarConnections");
+    const list = parseList({ enabled: true, providers: {}, connections: [
+      { id: "3f1c2a9e-1b2d-4c3e-8f4a-5b6c7d8e9f01", provider: "outlook", status: "connected" }] });
+    expect(list?.connections[0].calendars).toEqual([]);
+  });
+
+  it("setCalendarTick sends one tick and reads the row back", async () => {
+    const { setCalendarTick } = await import("./calendarConnections");
+    const id = "3f1c2a9e-1b2d-4c3e-8f4a-5b6c7d8e9f01";
+    let sent: unknown = null;
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      sent = JSON.parse(String(init?.body));
+      return new Response(JSON.stringify({ id, provider: "google", status: "connected", calendars: [] }), { status: 200 });
+    }) as typeof fetch;
+    const r = await setCalendarTick(id, "team@group", false, fetchImpl);
+    expect(sent).toEqual({ calendars: [{ id: "team@group", on: false }] });
+    expect(r.kind).toBe("ok");
+    const bad = await setCalendarTick(id, "x", true, (async () => new Response("", { status: 422 })) as typeof fetch);
+    expect(bad.kind).toBe("error");
+  });
+});
+
+describe("CE-10f: admin consent", () => {
+  it("shows the block for admin_consent, and for an Outlook decline only", async () => {
+    const { showsAdminConsent } = await import("./calendarConnections");
+    expect(showsAdminConsent({ kind: "error", code: "admin_consent", provider: null })).toBe(true);
+    expect(showsAdminConsent({ kind: "error", code: "consent_declined", provider: "outlook" })).toBe(true);
+    expect(showsAdminConsent({ kind: "error", code: "consent_declined", provider: "google" })).toBe(false);
+    expect(showsAdminConsent({ kind: "connected", provider: "outlook" })).toBe(false);
+    expect(showsAdminConsent(null)).toBe(false);
+  });
+
+  it("the note holds the permissions and the link, or the admin center steps", async () => {
+    const { adminConsentNote } = await import("./calendarConnections");
+    const { ADMIN_NOTE } = await import("./connectGuide");
+    const withLink = adminConsentNote("https://login.microsoftonline.com/x", ADMIN_NOTE);
+    expect(withLink).toContain("Calendars.ReadWrite, User.Read, offline_access");
+    expect(withLink).toContain("https://login.microsoftonline.com/x");
+    const without = adminConsentNote(null, ADMIN_NOTE);
+    expect(without).toContain("Grant admin consent");
+    expect(without).not.toContain("https://");
+  });
+
+  it("the return code reads as the company approval sentence", async () => {
+    const { errorCopy, returnNotice } = await import("./calendarConnections");
+    expect(errorCopy("admin_consent", "outlook").text).toContain("must approve Metorite once");
+    expect(returnNotice(new URLSearchParams("calendar_error=admin_consent"))).toEqual({
+      kind: "error", code: "admin_consent", provider: null,
+    });
   });
 });

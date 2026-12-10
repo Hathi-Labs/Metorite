@@ -786,7 +786,8 @@ def test_the_rules_say_files_go_into_out() -> None:
     from acb_skills import addendum
 
     assert "out/" in addendum.COMPUTE_RULE and "out/result.csv" in addendum.COMPUTE_RULE
-    assert "out/" in cr.compute_run.__doc__
+    assert "xlsx" in addendum.COMPUTE_RULE  # SBX-CX2
+    assert "out/" in cr.compute_run.__doc__ and "xlsx" in cr.compute_run.__doc__
 
 
 def test_the_tool_text_says_to_call_it_at_once() -> None:
@@ -857,12 +858,12 @@ class TestTheBrokerContract:
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w") as tar:
             for name, data in (("./result.csv", b"a,b\n1,2\n"), ("./chart.png", b"\x89PNG-x" * 10),
-                               ("./notes.exe", b"nope")):
+                               ("./book.xlsx", b"PK\x03\x04xl"), ("./notes.exe", b"nope")):
                 info = tarfile.TarInfo(name)
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
         parsed = broker.parse_compute_tar(buf.getvalue())
-        assert set(parsed) == {"result.csv", "chart.png"}  # the .exe is dropped by the broker
+        assert set(parsed) == {"result.csv", "chart.png", "book.xlsx"}  # the .exe is dropped by the broker
         box["result"] = _Result(files=parsed)
 
         out = await cr.compute_run("print(1)", [ref])
@@ -870,8 +871,10 @@ class TestTheBrokerContract:
         assert broker.build_compute_tar(files)  # (1) every name passes the real check
         assert set(files) == {"main.py", f"inputs/{ref}.txt"}
         assert {(f["name"], f["size"]) for f in out["files"]} == {
-            ("result.csv", 8), ("chart.png", 60)}
-        assert sorted(p for p, _ in box["written"]) == ["outputs/chart.png", "outputs/result.csv"]
+            ("result.csv", 8), ("chart.png", 60), ("book.xlsx", 6)}
+        assert sorted(p for p, _ in box["written"]) == [
+            "outputs/book.xlsx", "outputs/chart.png", "outputs/result.csv"]
+        assert all(f["shown_in_chat"] for f in out["files"])  # SBX-CX2: the xlsx is a card
 
     def test_the_signature_and_the_fields_are_what_the_tool_reads(self) -> None:
         import inspect
