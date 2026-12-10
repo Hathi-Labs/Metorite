@@ -73,9 +73,10 @@ also when that person is not the reviewer or a lead. An agent ends a wait
 only by a move to another open lane or by ``release_task``, and neither gives
 done. Whether the PATCH refuses the done of such a person on a waiting task
 is an open choice of the owner, before ``AGENT_POLICY_ORGS`` names an org
-(spec SW-18a, "Who decides"). A move across projects with two status sets
-writes ``status_id`` directly and does not clear the wait. The next status
-move does (a known gap, with the flag off).
+(spec SW-18a, "Who decides"). A write that sets ``status_id`` directly (a
+move across projects with two status sets, a remap of the status set, the
+delete of a status) ends a wait that it leaves out of the review lane, and
+keeps a wait that stays in it (:func:`end_waits_out_of_lane`, SW-18e).
 
 Dark twice: while ``agent_review_enabled`` is off (``agent_oauth.agent_review_enabled``,
 the one reader), the approve answers 404 and :func:`redirect_for` returns None.
@@ -149,6 +150,13 @@ NO_REVIEW_LANE_NOTE = (
 #: The detail codes of the approve.
 NOT_WAITING = "not_waiting"
 NO_DONE_STATUS = "no_done_status"
+#: SW-18e (task 5932). The 409 of an approve of an archived task. A request
+#: for changes refuses it too, with :data:`TASK_CLOSED`.
+TASK_ARCHIVED = "task_archived"
+APPROVE_ARCHIVED_TEXT = (
+    "This task is archived, so nobody decides its review. Restore the task "
+    "first, then decide."
+)
 #: The 403 of a signed agent on the approve.
 AGENT_REFUSED = "A person decides this. An agent connection cannot."
 
@@ -628,6 +636,72 @@ async def close_review_bells(db: Any, task_id: str) -> list[str]:
     return cleared
 
 
+#: SW-18e (task 5932). The tasks among ``:ids`` that hold a wait. The org arm
+#: is defence in depth beside FORCE RLS (R5).
+_WAITING_SQL = (
+    "SELECT t.id, t.project_id, t.status_id FROM pm_tasks t"
+    " WHERE t.id = ANY(CAST(:ids AS uuid[]))"
+    "   AND t.agent_review_requested_at IS NOT NULL"
+    f"  AND t.organization_id = {BOUND_ORG_SQL}"
+    " ORDER BY t.id"
+)
+
+#: SW-18e. End one wait: the clear of :data:`_CLAIM_SQL` with no ``:seen``,
+#: because the caller holds the row lock of its own status write.
+_END_WAIT_SQL = (
+    "UPDATE pm_tasks SET agent_reviewer = NULL, agent_review_requested_at = NULL,"
+    " updated_at = now()"
+    " WHERE id = CAST(:tid AS uuid)"
+    "   AND agent_review_requested_at IS NOT NULL"
+    f"  AND organization_id = {BOUND_ORG_SQL}"
+    " RETURNING id"
+)
+
+
+async def end_waits_out_of_lane(db: Any, task_ids: Any) -> list[str]:
+    """End each wait among *task_ids* that a direct status write left out of
+    its review lane, and close its bells (SW-18e, task 5932). The sorted ids
+    of the tasks whose wait ended.
+
+    **The rule.** A wait is valid only while the task sits in the review lane
+    of its own status set: :func:`review_lane_of_set` of
+    ``core.status_owner_id`` of the task's project, as the task is NOW. That
+    is the lane that :data:`_REQUEST_SQL` requires. So a task whose status is
+    not that lane loses its wait, and a task whose status is that lane keeps
+    it. A set with no review lane keeps no wait.
+
+    **The callers.** Each writer of ``status_id`` that does not go through
+    ``core.apply_status_transition`` calls it AFTER its write, in its own
+    transaction: ``core.remap_task_statuses`` (a switch of the status set, a
+    copy, a move of a node), the delete of a status (``admin.py``, after the
+    DELETE, so the lane is the lane that stays), the bulk move
+    (``move.move_tasks``) and the narrow move (``tasks.move_task_in``). The
+    bells close through :func:`close_review_bells`, the one bell close.
+
+    The tenant comes from the session, never from input (R5). A task id of
+    another tenant matches no row. No flag gates it, as
+    ``apply_status_transition`` clears a wait with no flag.
+    """
+    ids = sorted({str(t) for t in task_ids if _uuid_or_none(t) is not None})
+    if not ids:
+        return []
+    waiting = (await db.execute(text(_WAITING_SQL), {"ids": ids})).fetchall()
+    lanes: dict[str, str | None] = {}
+    ended: list[str] = []
+    for row in waiting:
+        owner = await status_owner_id(db, str(row.project_id))
+        if owner not in lanes:
+            lane = await review_lane_of_set(db, owner)
+            lanes[owner] = str(lane.id) if lane is not None else None
+        if lanes[owner] == str(row.status_id):
+            continue
+        if (await db.execute(text(_END_WAIT_SQL), {"tid": str(row.id)})).fetchone() is None:
+            continue
+        await close_review_bells(db, str(row.id))
+        ended.append(str(row.id))
+    return ended
+
+
 def _merge_cleared(*lists: list[str]) -> list[str]:
     """One sorted list of the members whose My Day moves, each once."""
     return sorted({email for each in lists for email in each})
@@ -867,7 +941,8 @@ async def _approve_in(db: Any, user: UserContext, task_id: str, seen: Any
                       ) -> tuple[dict, Any, list[str]]:
     """The approve (SW-18a), in the route's transaction: clear the wait,
     move the task to done and close the open agent run. A second approve
-    finds no wait: 409, and nothing changes. Returns the answer, the move
+    finds no wait: 409, and nothing changes. An archived task gets 409
+    :data:`TASK_ARCHIVED` (SW-18e). Returns the answer, the move
     and the members whose question rows or review bell rows (SW-18d) the
     decision marked read."""
     from gateway.routes.projects.agent_runs import close_reviewed_run, lock_open_task_run
@@ -878,6 +953,14 @@ async def _approve_in(db: Any, user: UserContext, task_id: str, seen: Any
                ).fetchone()
     if claimed is None:
         raise HTTPException(status_code=409, detail=NOT_WAITING)
+    # SW-18e. An archived task is decided by nobody: the request for changes
+    # refuses it (`_task_closed`), so the approve does too. After the claim,
+    # which holds the task row, so the read is exact. The raise rolls the
+    # claim back with the transaction, and the wait stays.
+    if getattr(claimed, "archived_at", None) is not None:
+        raise HTTPException(status_code=409, detail={
+            "error": TASK_ARCHIVED, "message": APPROVE_ARCHIVED_TEXT,
+        })
     status = await require_row(db, "pm_task_statuses", str(claimed.status_id), "Status")
     if status.category not in CLOSING_CATEGORIES:
         done = await _done_lane(db, claimed)

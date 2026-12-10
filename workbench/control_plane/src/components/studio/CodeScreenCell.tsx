@@ -27,6 +27,7 @@ import { useScreenAsk } from "@/components/studio/ScreenAskCard";
 import StudioBlockState from "@/components/studio/StudioBlockState";
 import Button from "@/components/ui/Button";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
+import type { PickWords } from "@/lib/studio/filePick";
 import type { PackageAccess } from "@/lib/studio/realDoor";
 import { type HeldScreen, type ScreenLoad, loadScreen, nextScreen, screenCacheKey, screenText } from "@/lib/studio/screenFiles";
 import { useCachedResource } from "@/lib/useCachedResource";
@@ -49,9 +50,11 @@ export interface CodeScreenCellProps {
    * the new files arrive.
    */
   version?: string | null;
+  /** STU-FILE Q6. The app name and the field labels of the button "Choose a file for <field> in <app>". */
+  pickWords?: PickWords;
 }
 
-function ScreenRead({ pkg, access, screen, door, version = null }: CodeScreenCellProps) {
+function ScreenRead({ pkg, access, screen, door, version = null, pickWords }: CodeScreenCellProps) {
   const router = useRouter();
   const ask = useScreenAsk(door);
   const read = useCachedResource<ScreenLoad>(screenCacheKey(pkg, access, screen, version),
@@ -74,7 +77,7 @@ function ScreenRead({ pkg, access, screen, door, version = null }: CodeScreenCel
           </div>
         ) : null}
         <CustomScreen screenId={`screen:${screen}`} files={source.files} entry={source.entry} door={door} author={access === "owner"}
-          onNavigate={(href) => router.push(href)} onAsk={ask.onAsk} />
+          onNavigate={(href) => router.push(href)} onAsk={ask.onAsk} pickWords={pickWords} />
         {ask.card}
       </div>
     );

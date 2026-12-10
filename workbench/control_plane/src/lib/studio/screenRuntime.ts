@@ -17,6 +17,10 @@
  * the broker of the parent, as the viewer (D4). STU-L1c D2: `run` goes through
  * `cc.door.run`. The parent asks the member on a card, and the frame gets the
  * answer of the write after Approve, or a refusal. The frame never writes direct.
+ * STU-FILE Q6 (task 5775): `pickFile`, `file` and `download` go through `cc.door` too. The parent opens the
+ * picker and uploads the file, so no byte goes from the frame to the parent. A `run` whose args hold a
+ * `Blob`, a `File` or an `ArrayBuffer` is refused here, before any post, and the frame logs the reason
+ * with `console.error`, so the render check of a draft fails that screen.
  * This file runs only in the frame. No page of the app imports it.
  * Fence: `frameRuntime.test.ts` and `e2e/studio-custom-screen.spec.ts`.
  */
@@ -33,6 +37,8 @@ import { runLayoutLint } from "@/lib/studio/layoutLint";
 import { runViewWalk } from "@/lib/studio/viewWalk";
 import { codeFirstFrame } from "@/lib/studio/frameFact";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
+import { BYTES_REASON, holdsBytes } from "@/lib/studio/outsideKit/writeBody";
+import type { FileBytes, FileRef, PickRequest, PickedFile } from "@/lib/studio/fileRef";
 import { UNKNOWN_ACTION } from "@/lib/studio/doorVet";
 import { CHANGE_REFUSED_WORDS, isMemberReason } from "@/lib/studio/screenMemberWords";
 import { readResult } from "@/lib/studio/readResult";
@@ -42,6 +48,10 @@ interface ScreenSdk {
   door: {
     read(source: StudioSource): Promise<unknown>;
     run(action: string, args?: Record<string, unknown>): Promise<unknown>;
+    /** STU-FILE Q6. Old pages have none. */
+    pickFile?(req: PickRequest): Promise<unknown>;
+    file?(ref: FileRef): Promise<unknown>;
+    download?(ref: FileRef): Promise<unknown>;
   };
   /** STU-CF-R4: the member who views the screen, `{ email, name }`. Read it with `useMe()` of the kit. Old pages have none. */
   me?: { email: string; name: string };
@@ -141,9 +151,51 @@ function sdk(): ScreenSdk {
   return cc;
 }
 
+/** STU-FILE Q6. The answer of a pick, as the frame reads it, or null for a cancel. */
+function pickedOf(answer: unknown): PickedFile | null {
+  if (!answer || typeof answer !== "object") return null;
+  const a = answer as Record<string, unknown>;
+  return {
+    id: typeof a.id === "string" ? a.id : null,
+    name: typeof a.name === "string" ? a.name : "",
+    mime: typeof a.mime === "string" ? a.mime : "",
+    size: typeof a.size === "number" ? a.size : 0,
+    preview: a.preview instanceof ArrayBuffer ? a.preview : null,
+  };
+}
+
+/** STU-FILE Q6. The answer of `door.file`, or a throw when it holds no bytes. */
+function bytesOf(answer: unknown): FileBytes {
+  const a = (answer && typeof answer === "object" ? answer : {}) as Record<string, unknown>;
+  if (!(a.bytes instanceof ArrayBuffer)) throw new Error("The door gave no file.");
+  return {
+    name: typeof a.name === "string" ? a.name : "file",
+    mime: typeof a.mime === "string" ? a.mime : "application/octet-stream",
+    size: a.bytes.byteLength,
+    bytes: a.bytes,
+  };
+}
+
+/**
+ * STU-FILE Q6. The file methods of the door, only when the SDK of the frame holds them: an org on
+ * STUDIO_CODE_FIRST_ORGS and STUDIO_FILE_UPLOAD_ORGS. With none, `FileField` says that the page takes no file.
+ */
+function fileMethods(): Pick<StudioDataDoor, "pickFile" | "file" | "download"> {
+  // A frame with no window is a test of the mount: no SDK, so no file method.
+  const door = typeof window === "undefined" ? undefined : (window as unknown as { cc?: ScreenSdk }).cc?.door;
+  if (!door || !door.pickFile || !door.file || !door.download) return {};
+  const { pickFile, file, download } = door;
+  return {
+    pickFile: async (req: PickRequest): Promise<PickedFile | null> => pickedOf(await pickFile(req)),
+    file: async (ref: FileRef): Promise<FileBytes> => bytesOf(await file(ref)),
+    download: async (ref: FileRef): Promise<boolean> => (await download(ref)) === true,
+  };
+}
+
 /** The door of the frame: each read goes to the parent over the bridge. */
 export function frameDoor(): StudioDataDoor {
   const on = codeFirstFrame();
+  const files = fileMethods();
   return {
     scope: "screen:frame",
     // STU-CF-R4: the viewer. A screen that reads `door.me` gets what `useMe()` gives, and never a name that is made up.
@@ -163,6 +215,12 @@ export function frameDoor(): StudioDataDoor {
       return on ? readResult(rows as Row[]) : (rows as Row[]);
     },
     async run(action: string, args?: Record<string, unknown>): Promise<ActionResult> {
+      // STU-FILE Q6: a file never rides in a write. The screen code is at fault, so the frame logs it. A frame with
+      // no file method keeps the run of before.
+      if (files.pickFile && holdsBytes(args)) {
+        console.error(BYTES_REASON);
+        return { ok: false, message: BYTES_REASON };
+      }
       try {
         return resultOf(await sdk().door.run(action, args));
       } catch (err) {
@@ -170,6 +228,7 @@ export function frameDoor(): StudioDataDoor {
         return { ok: false, message: on ? refusedWords(err) : mainRefusedWords(err) };
       }
     },
+    ...files,
   };
 }
 

@@ -5355,6 +5355,8 @@ _FILE_NOT_CLAIMED = ("Field `{key}` takes a file that you uploaded to this field
 #: STU-FILE Q5. The most files of one ``many`` file field.
 MAX_FILES_PER_FIELD = 20
 _TOO_MANY_FILES = "Field `{key}` holds at most {n} files."
+#: The same sentence, for the card of an ask (``invoke._ask_files``), so the card and the store refuse alike.
+TOO_MANY_FILES_TEXT = _TOO_MANY_FILES
 
 
 def _file_ids(value: Any) -> list[str]:

@@ -36,6 +36,15 @@
  * A page reads on mount, on focus and on refresh, and none of those may write.
  * Fence: `realDoor.test.ts`.
  *
+ * STU-FILE Q6 (task 5774). Three file methods, which only the PARENT page calls:
+ *  - `upload(object, field, file)` posts the bytes of one picked file to the upload route, as
+ *    `application/octet-stream`, with the name in the query. The BFF signs no proof for it.
+ *  - `file(ref)` reads the serve route. It refuses an answer with no `Content-Disposition`, and a file past
+ *    `MAX_FILE_BYTES`: it checks `Content-Length` first, and it stops a read that goes past the cap.
+ *  - `fileUrl(ref)` gives the serve URL.
+ * `fileRef.ts` checks each part against its grammar and builds each path. This file builds none.
+ * The door still has no Gallery address. `writeBody` refuses a write that holds bytes.
+ *
  * ⚠️ A refusal never shows the raw text of an error. The member reads one of
  * the sentences below.
  *
@@ -50,7 +59,11 @@ import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutRep
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
 import { unknownActionMessage } from "./doorVet";
-import { writeBody } from "./outsideKit/writeBody";
+import { BytesInWriteError, writeBody } from "./outsideKit/writeBody";
+import {
+  FILE_TOO_LARGE_TO_READ, FileRefError, MAX_FILE_BYTES, NOT_A_FILE, UUID_PART, dispositionName, servePath, uploadPath,
+  type FileBytes, type FileRef, type UploadedFile,
+} from "./fileRef";
 
 /** The one shape of a source that a read may name. */
 const READ_SOURCE = /^object:[a-z][a-z0-9_]{0,47}\.(?:list|get|aggregate|tree|history|runs)$/;
@@ -320,6 +333,51 @@ export function busySentence(retryAfter: string | null | undefined): string {
   return `This app is busy now. Try again${wait}.`;
 }
 
+/**
+ * STU-FILE Q2 and Q5. The codes of a refused upload whose `message` the member reads as the gateway wrote
+ * it. Each sentence is a constant of the route that names the limit and the next step, and no value.
+ */
+const UPLOAD_OWN_CODES: ReadonlySet<string> = new Set([
+  "file_too_large", "file_type", "file_invalid", "field_invalid", "files_off", "store_unavailable",
+  "residency_refused", "storage_quota_exhausted", "access_denied", "package_paused", "upload_rate",
+]);
+
+/** STU-FILE Q2. The sentence of a refused upload: the own sentence of the route, else the door words. */
+export function uploadRefusal(status: number, body: unknown, retryAfter?: string | null): string {
+  const d = detailOf(body);
+  if (typeof d.code === "string" && UPLOAD_OWN_CODES.has(d.code) && text(d.message)) return d.message as string;
+  return mapAnswer(status, body, retryAfter).message ?? ACTION_FAILED;
+}
+
+/** Read at most `cap` bytes of an answer. A longer answer throws, and the rest is never read. */
+async function boundedBytes(res: Response, cap: number): Promise<ArrayBuffer> {
+  const reader = res.body?.getReader?.();
+  if (!reader) {
+    const whole = await res.arrayBuffer();
+    if (whole.byteLength > cap) throw new DoorReadError(FILE_TOO_LARGE_TO_READ, 413);
+    return whole;
+  }
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > cap) {
+      await reader.cancel().catch(() => undefined);
+      throw new DoorReadError(FILE_TOO_LARGE_TO_READ, 413);
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.byteLength;
+  }
+  return out.buffer;
+}
+
 /** The codes of a 409 or a 413 whose `message` the member reads as the door wrote it (STU-D13d). */
 const OWN_SENTENCE_CODES: ReadonlySet<string> = new Set([
   "record_changed", "app_changed", "not_published", "render_too_large",
@@ -498,7 +556,9 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
         // {id, data} and {id}. Off the code-first fact the body is main's: the arguments as they came.
         const out = await post(id, opts.codeFirst ? writeBody(action, args) : args ?? {}, runOpts?.view);
         return mapAnswer(out.status, out.body, out.wait);
-      } catch {
+      } catch (err) {
+        // STU-FILE Q6: a write that holds a file sends nothing.
+        if (err instanceof BytesInWriteError) return { ok: false, message: err.message };
         return { ok: false, message: ACTION_FAILED };
       }
     },
@@ -519,7 +579,8 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
           return { state: "awaiting", requestId: b.request_id, expiresAt: typeof b.expires_at === "string" ? b.expires_at : null };
         }
         return doorAnswer(out.status, out.body, out.wait);
-      } catch {
+      } catch (err) {
+        if (err instanceof BytesInWriteError) return { ok: false, message: err.message, status: 0 };
         return { ok: false, message: ACTION_FAILED, status: 0 };
       }
     },
@@ -538,6 +599,64 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
         return { ok: false, message: ACTION_FAILED, status: 0 };
       }
     },
+
+    // STU-FILE Q6. The upload of one file that the parent picked. `uploadPath` checks the object and the
+    // field and encodes each part. The body is the file itself, so the parent holds no copy of the bytes.
+    async upload(object: string, field: string, file: Blob & { name?: string }): Promise<UploadedFile> {
+      const name = typeof file.name === "string" ? file.name : "";
+      let res: Response;
+      try {
+        // `uploadPath` checks each part first, so a bad part throws before any fetch.
+        res = await fetchImpl(uploadPath(opts.packageId, object, field, name), {
+          method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
+        });
+      } catch (err) {
+        if (err instanceof FileRefError) throw err;
+        throw new DoorReadError(ACTION_FAILED, 0);
+      }
+      const body: unknown = await res.json().catch(() => ({}));
+      if (res.status !== 201 && res.status !== 200) {
+        throw new DoorReadError(uploadRefusal(res.status, body, res.headers?.get?.("Retry-After") ?? null), res.status);
+      }
+      const b = isObject(body) ? body : {};
+      if (typeof b.id !== "string" || !UUID_PART.test(b.id) || typeof b.name !== "string" || typeof b.mime !== "string"
+        || typeof b.size_bytes !== "number") {
+        throw new DoorReadError(ACTION_FAILED, 502);
+      }
+      return { id: b.id, name: b.name, mime: b.mime, size: b.size_bytes };
+    },
+
+    // STU-FILE Q6 and Q7. The bytes of one file. Only an answer of the serve route passes: it always
+    // sends a Content-Disposition. Content-Length comes first, then a read that stops at the cap.
+    async file(ref: FileRef): Promise<FileBytes> {
+      let res: Response;
+      try {
+        // `servePath` checks each part first, so a bad part throws before any fetch.
+        res = await fetchImpl(servePath(opts.packageId, ref), { method: "GET" });
+      } catch (err) {
+        if (err instanceof FileRefError) throw err;
+        throw new DoorReadError(ACTION_FAILED, 0);
+      }
+      if (!res.ok) {
+        const body: unknown = await res.json().catch(() => ({}));
+        throw new DoorReadError(mapAnswer(res.status, body, res.headers?.get?.("Retry-After") ?? null).message ?? ACTION_FAILED, res.status);
+      }
+      const disposition = res.headers.get("Content-Disposition");
+      if (!disposition) {
+        await res.body?.cancel?.().catch(() => undefined);
+        throw new DoorReadError(NOT_A_FILE, 502);
+      }
+      const length = res.headers.get("Content-Length");
+      if (length !== null && !(Number(length) <= MAX_FILE_BYTES)) {
+        await res.body?.cancel?.().catch(() => undefined);
+        throw new DoorReadError(FILE_TOO_LARGE_TO_READ, 413);
+      }
+      const bytes = await boundedBytes(res, MAX_FILE_BYTES);
+      const mime = (res.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase() || "application/octet-stream";
+      return { name: dispositionName(disposition) ?? "file", mime, size: bytes.byteLength, bytes };
+    },
+
+    fileUrl: (ref: FileRef): string => servePath(opts.packageId, ref),
   };
 }
 
