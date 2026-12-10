@@ -1837,6 +1837,7 @@ CE-11 and CE-13.
     second default doubles the alert. A lead time that the member sets by
     hand on the copy (`lead_minutes`, §2) fires through CE-6 `event_soon`,
     when CE-6 ships.
+13. **One offer line (CE-10h, task 5908).** The mail sidebar and the Calendar page show one line, "Sync your calendars · Later", and Later is kept in the member pref `calendar_offer_later`. Calendar settings and the mailbox menu keep each offer. Fence: `AlsoSyncCalendar.test.tsx`.
 
 ### 8.2 Write with read (CE-11)
 

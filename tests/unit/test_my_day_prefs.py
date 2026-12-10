@@ -114,7 +114,7 @@ class TestTheAllowlist:
     def test_the_keys_are_the_spec_s(self) -> None:
         assert prefs.PREF_KEYS == ("mutes", "open_in_app", "corrections",
                                    "hide_push_details", "push_prompt", "rule_mutes",
-                                   "block_notify", "setup")
+                                   "block_notify", "setup", "calendar_offer_later")
         assert set(prefs._CLEAN) == set(prefs.PREF_KEYS)
 
     @pytest.mark.parametrize("body", [
@@ -504,3 +504,37 @@ class TestSetup:
         res = _put({"key": "setup", "value": {"hidden_at": self._AT, "later_field": 1}})
         assert res.status_code == 422, res.text
         assert fake.sql == []
+
+
+
+# ── CE-10h (task 5908): the calendar offers put off with "Later" ────────────
+
+
+class TestCalendarOfferLater:
+    def test_a_list_of_offers_is_stored_in_lower_case_once(self, fake: _FakeDB) -> None:
+        res = _put({"key": "calendar_offer_later",
+                    "value": ["Google:Jane@Acme.test", "outlook:jane@acme.test",
+                              "google:jane@acme.test"]})
+        assert res.status_code == 200, res.text
+        (_sql, params), = _writes(fake)
+        assert json.loads(params["pval"]) == ["google:jane@acme.test", "outlook:jane@acme.test"]
+
+    @pytest.mark.parametrize("value", [
+        "google:jane@acme.test",            # not a list
+        [5],
+        ["jane@acme.test"],                 # no provider
+        ["imap:jane@acme.test"],            # not a calendar provider
+        ["google:jane"],                    # not an address
+        ["google:jane @acme.test"],
+        ["google:a@b@c.test"],
+        ["google:x@y.test"] * (prefs.OFFER_LATER_MAX + 1),
+    ])
+    def test_a_bad_list_is_refused(self, fake: _FakeDB, value: Any) -> None:
+        res = _put({"key": "calendar_offer_later", "value": value})
+        assert res.status_code == 422, res.text
+        assert fake.sql == []
+
+    def test_the_read_drops_a_bad_entry_and_keeps_the_rest(self) -> None:
+        out = prefs.stored_prefs({"calendar_offer_later": ["google:a@b.test", "bad", 3,
+                                                            "OUTLOOK:A@B.TEST"]})
+        assert out["calendar_offer_later"] == ["google:a@b.test", "outlook:a@b.test"]

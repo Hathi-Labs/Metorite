@@ -1,6 +1,8 @@
 "use client";
 
-import AlsoSyncCalendar from "@/app/calendar/components/AlsoSyncCalendar";
+import { CalendarOfferLine } from "@/app/calendar/components/AlsoSyncCalendar";
+import { MENU_OFFER_LABEL, offerFor, type MailboxOffer } from "@/app/calendar/lib/calendarConnections";
+import { useCalendarConnections, useConnect } from "@/app/calendar/lib/useCalendarConnect";
 import AppIcon, { themedIcon } from "@/components/Icon";
 import { ContextMenu, type CtxItem } from "@/components/ContextMenu";
 import Badge from "@/components/ui/Badge";
@@ -78,6 +80,9 @@ export function accountMenuItems(
     onToggleSeparate?: (id: string, pooled: boolean) => void;
     onDisconnect?: (account: EmailAccount) => void;
     historyLine?: (account: EmailAccount) => string | null;
+    /** CE-10h: the calendar offer of a mailbox, or null. The item ignores Later. */
+    calendarOffer?: (account: EmailAccount) => MailboxOffer | null;
+    onSyncCalendar?: (offer: MailboxOffer) => void;
   },
 ): CtxItem[] {
   const { onEditMailbox, onImportOlder, onSetDefault, onToggleSeparate, onDisconnect } = on;
@@ -99,6 +104,17 @@ export function accountMenuItems(
       label: IMPORT_OLDER_LABEL,
       icon: themedIcon("History"),
       onSelect: () => onImportOlder(account),
+    });
+  }
+  // CE-10h: "Sync its calendar…" while the gateway lists an offer for this mailbox.
+  const offer = on.calendarOffer?.(account) ?? null;
+  if (offer && on.onSyncCalendar) {
+    const sync = on.onSyncCalendar;
+    items.push({
+      kind: "item",
+      label: MENU_OFFER_LABEL,
+      icon: themedIcon("Calendar"),
+      onSelect: () => sync(offer),
     });
   }
   if (!account.isDefault && onSetDefault) {
@@ -192,6 +208,9 @@ export function AccountSidebar({
   const shownFolders = viewAll ? allInboxesFolders(folders, folderSums) : folders;
   // The account menu: which account, and where to draw it.
   const [menu, setMenu] = useState<{ account: EmailAccount; x: number; y: number } | null>(null);
+  // CE-10h: the mailbox menu offers "Sync its calendar…" from the same cached list.
+  const calendars = useCalendarConnections();
+  const { connect: connectCalendar } = useConnect();
 
   return (
     <div className="flex flex-col h-full bg-sidebar text-sidebar-foreground overflow-hidden" {...(DESIGN_REFRESH ? { "data-rf-mail-rail": "" } : {})}>
@@ -349,8 +368,9 @@ export function AccountSidebar({
                 )}
               </div>
             ))}
-            {/* CE-10d: a connected mailbox can also sync its calendar. Draws nothing when none can. */}
-            <AlsoSyncCalendar className="mt-2 px-1" />
+            {/* CE-10h: ONE line for the mailboxes that can sync their calendar, with Later.
+                Draws nothing when none can, or when the member put each one off. */}
+            <CalendarOfferLine className="mt-1 px-1" />
           </div>
         )}
       </div>
@@ -361,6 +381,8 @@ export function AccountSidebar({
           y={menu.y}
           items={accountMenuItems(menu.account, accounts, {
             onEditMailbox, onImportOlder, onSetDefault, onToggleSeparate, onDisconnect, historyLine,
+            calendarOffer: (a) => offerFor(calendars.data, a.emailAddress),
+            onSyncCalendar: (o) => void connectCalendar(o.provider, o.address),
           })}
           onClose={() => setMenu(null)}
         />

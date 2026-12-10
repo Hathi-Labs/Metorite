@@ -35,6 +35,12 @@ Key                Value
                    a time with no offset and an unknown field are a 422.
                    ``setup_status`` reads ``skipped``. The card reads all
                    three.
+``calendar_offer_  The calendar offers that the member put off with "Later"
+later``            (CE-10h, task 5908): a list of ``provider:address``, 20 at
+                   most, lower case. The provider is ``google`` or
+                   ``outlook``. The mail sidebar and the Calendar page hide
+                   the one-line offer while each offer is in the list. The
+                   mailbox menu and Calendar settings ignore it.
 =================  ==========================================================
 
 A kind is a row of ``feed_rank.BASE``, the one table of the feed's kinds.
@@ -84,7 +90,8 @@ logger = logging.getLogger(__name__)
 #: The keys of ``my_day_prefs``: three of §16 MD-2d, and ``hide_push_details``
 #: (WS-66 RE-9a), a boolean.
 PREF_KEYS: tuple[str, ...] = ("mutes", "open_in_app", "corrections", "hide_push_details",
-                              "push_prompt", "rule_mutes", "block_notify", "setup")
+                              "push_prompt", "rule_mutes", "block_notify", "setup",
+                              "calendar_offer_later")
 #: The longest list of kinds that ``mutes`` and ``open_in_app`` take.
 MAX_KINDS = 37
 #: The most lines that ``corrections`` takes.
@@ -273,9 +280,44 @@ def _rule_mutes(value: Any) -> list[str]:
     return _unique(value)
 
 
+#: The most offers that ``calendar_offer_later`` holds (CE-10h).
+OFFER_LATER_MAX = 20
+#: The providers of a calendar offer (``calendarConnections.PROVIDERS``).
+OFFER_PROVIDERS = ("google", "outlook")
+
+
+def _offer_key(v: Any) -> str | None:
+    """``provider:address`` in lower case, or None when it is not one."""
+    if not isinstance(v, str) or len(v) > 340:
+        return None
+    provider, sep, address = v.strip().lower().partition(":")
+    if not sep or provider not in OFFER_PROVIDERS:
+        return None
+    if address.count("@") != 1 or any(c.isspace() or unicodedata.category(c) == "Cc" for c in address):
+        return None
+    local, _, domain = address.partition("@")
+    return f"{provider}:{address}" if local and domain else None
+
+
+def _offer_later(value: Any) -> list[str]:
+    """The offers put off with "Later" (CE-10h): strict on write."""
+    if not isinstance(value, list):
+        raise ValueError("the value is a list of provider:address")
+    if len(value) > OFFER_LATER_MAX:
+        raise ValueError(f"at most {OFFER_LATER_MAX} offers")
+    out: list[str] = []
+    for v in value:
+        key = _offer_key(v)
+        if key is None:
+            raise ValueError("each offer is provider:address, with google or outlook")
+        out.append(key)
+    return _unique(out)
+
+
 _CLEAN = {"mutes": _kinds, "open_in_app": _kinds, "corrections": _corrections,
           "hide_push_details": _flag, "push_prompt": _push_prompt,
-          "rule_mutes": _rule_mutes, "block_notify": _flag, "setup": _setup}
+          "rule_mutes": _rule_mutes, "block_notify": _flag, "setup": _setup,
+          "calendar_offer_later": _offer_later}
 
 
 class PrefPut(BaseModel):
@@ -284,7 +326,7 @@ class PrefPut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     key: Literal["mutes", "open_in_app", "corrections", "hide_push_details", "push_prompt",
-                 "rule_mutes", "block_notify", "setup"]
+                 "rule_mutes", "block_notify", "setup", "calendar_offer_later"]
     value: Any
 
     @model_validator(mode="after")
@@ -325,6 +367,10 @@ def stored_prefs(raw: Any) -> dict[str, Any]:
         # stale kind does. The member sees the sheet again.
         with contextlib.suppress(ValueError):
             out["push_prompt"] = _push_prompt(raw["push_prompt"])
+    v = raw.get("calendar_offer_later")
+    if isinstance(v, list):
+        out["calendar_offer_later"] = _unique(
+            [k for k in (_offer_key(x) for x in v) if k])[:OFFER_LATER_MAX]
     if isinstance(raw.get("setup"), dict):
         # Same rule: a stored object that fails the check drops, and the card
         # shows again. An unknown step id in a stored mark drops alone.

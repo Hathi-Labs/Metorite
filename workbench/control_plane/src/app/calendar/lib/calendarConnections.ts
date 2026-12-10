@@ -100,6 +100,59 @@ export function visibleOffers(list: ConnectionsList | null | undefined): Mailbox
   return (list.mailbox_offers ?? []).filter((o) => list.providers[o.provider]?.available);
 }
 
+// ── The one-line offer and "Later" (CE-10h, task 5908) ──────────────────────
+
+/** The member pref that holds the offers put off with "Later" (`shell/prefs.py`). */
+export const OFFER_LATER_KEY = "calendar_offer_later";
+/** The most offers that the pref holds. The gateway refuses more. */
+export const OFFER_LATER_MAX = 20;
+/** Where the line goes: Calendar settings, at Connected calendars. */
+export const OFFER_SETTINGS_HREF = "/calendar?settings=1";
+export const LATER_LABEL = "Later";
+/** The mailbox menu item. It ignores Later. */
+export const MENU_OFFER_LABEL = "Sync its calendar…";
+/** Calendar settings says it before the list: the gateway keeps one calendar for each provider (D215 point 5). */
+export const ONE_OUTLOOK_LINE = "One Outlook calendar can sync at a time.";
+
+/** The stored key of one offer: `provider:address`, in lower case. */
+export function offerKey(o: MailboxOffer): string {
+  return `${o.provider}:${o.address.trim().toLowerCase()}`;
+}
+
+/** The words of the one line. */
+export function nudgeLine(count: number): string {
+  return count === 1 ? "Sync your calendar" : "Sync your calendars";
+}
+
+/**
+ * The offers that the one line stands for: each visible offer that the member did not put off.
+ * A mailbox that the member connects after a Later is not in the list, so the line comes back
+ * for it alone. `later` null means the pref is not read yet, and the line waits.
+ */
+export function nudgeOffers(list: ConnectionsList | null | undefined, later: readonly string[] | null): MailboxOffer[] {
+  if (later === null) return [];
+  const off = new Set(later);
+  return visibleOffers(list).filter((o) => !off.has(offerKey(o)));
+}
+
+/** The pref after a Later on *offers*: the new keys last, and the oldest drop past the cap. */
+export function laterValue(prev: readonly string[], offers: readonly MailboxOffer[]): string[] {
+  const next = [...prev.filter((k) => !offers.some((o) => offerKey(o) === k)), ...offers.map(offerKey)];
+  return next.slice(-OFFER_LATER_MAX);
+}
+
+/** The pref as the server returns it: a list of strings, else empty. */
+export function readLater(prefs: Readonly<Record<string, unknown>> | null): string[] {
+  const v = prefs?.[OFFER_LATER_KEY];
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+}
+
+/** The offer of one mailbox, for the mailbox menu, or null. */
+export function offerFor(list: ConnectionsList | null | undefined, address: string): MailboxOffer | null {
+  const a = address.trim().toLowerCase();
+  return visibleOffers(list).find((o) => o.address.trim().toLowerCase() === a) ?? null;
+}
+
 /** Read the offers of the wire. Garbage, a missing key and a wrong type give an empty list. */
 export function parseOffers(v: unknown): MailboxOffer[] {
   if (!Array.isArray(v)) return [];

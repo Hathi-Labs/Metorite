@@ -8,11 +8,17 @@
 
 import { useRef, useState } from "react";
 
+import { put } from "@/lib/dataCache";
+import { loadFeedPrefs, saveFeedPref } from "@/lib/shell/feed";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import {
   CONNECTIONS_KEY,
+  OFFER_LATER_KEY,
   getConnections,
+  laterValue,
+  readLater,
+  type MailboxOffer,
   rememberStarted,
   startConnect,
   type ConnectionsList,
@@ -52,4 +58,26 @@ export function useConnect() {
     inFlight.current = false;
   }
   return { connecting, error, connect };
+}
+
+/** The cache key of the offers put off with "Later" (CE-10h). */
+const LATER_CACHE_KEY = "calendar:offer-later";
+
+/**
+ * The offers that the member put off with "Later" (CE-10h, task 5908). The server holds them in
+ * the member's prefs, so a Later holds on each device. `later` is null until the first read, and
+ * an empty list when the read failed, so the line shows rather than hide for good. `putOff`
+ * saves a Later. A failed save keeps the line.
+ */
+export function useOfferLater() {
+  const res = useCachedResource<string[]>(LATER_CACHE_KEY, async () => readLater(await loadFeedPrefs()));
+  const later = res.data ?? (res.error ? [] : null);
+  async function putOff(offers: readonly MailboxOffer[]) {
+    const next = laterValue(later ?? [], offers);
+    put(LATER_CACHE_KEY, next);
+    const saved = await saveFeedPref(OFFER_LATER_KEY, next);
+    if (saved) put(LATER_CACHE_KEY, readLater(saved));
+    else put(LATER_CACHE_KEY, later ?? []);
+  }
+  return { later, putOff };
 }

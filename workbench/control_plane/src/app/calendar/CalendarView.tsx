@@ -817,6 +817,7 @@ export function CalendarView() {
           setGuideOpen(true);
           setSettingsOpen(true);
         }}
+        onOpenSettings={openConnectSettings}
       />
 
       {/* Startup ritual offer — once per local day, dismissible. Habits form
