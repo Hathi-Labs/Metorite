@@ -223,13 +223,17 @@ test.describe("a typed message answers the one waiting question", () => {
     await expect(page.locator('[data-elicitation-card="open"]')).toBeVisible();
   });
 
-  test("ask_questions of one pick-only question: a typed message steers", async ({ page }) => {
+  // ASK-1 (task 5887): words typed while a question card waits never sit
+  // unread. A one-question card takes them as its answer even when it offers
+  // picks only, and the model reads them under the question's header. Only a
+  // CRM question (its pick saves a rule) still steers: typedAnswer.test.ts.
+  test("ask_questions of one pick-only question: a typed message answers it", async ({ page }) => {
     await install(page, [{ kind: "questions", rid: "f".repeat(32), options: ["#22", "#23"], freeform: false }]);
     await startTurn(page);
 
     await expect(page.locator('[data-elicitation-card="open"]')).toBeVisible({ timeout: 15_000 });
     await page.getByRole("textbox", { name: /^Message / }).fill("also tidy the old ones");
-    await expect(page.locator("[data-steer-caption]")).toHaveText("Adds to the current reply");
+    await expect(page.locator("[data-steer-caption]")).toHaveText("Answers the question above");
   });
 });
 
