@@ -418,7 +418,7 @@ class DoorRequest:
     no script can post to its own door (CRM-FORMS S13a). ``referer`` and
     ``fetch_dest`` are the ``Referer`` and the ``Sec-Fetch-Dest`` headers,
     NOT checked: a client can send any value. A form reads them to show a
-    member where its page loads, and for nothing else (CRM-M10-UX-5)."""
+    member which website loads it, and for nothing else (CRM-M10-UX-5)."""
 
     door: Door
     action: str

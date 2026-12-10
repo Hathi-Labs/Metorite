@@ -2102,7 +2102,9 @@ Only a CRM admin does either act. A lawyer still reads D2, D4, the identity chec
 
 **The answers.** Each `Form` answer carries `seen_on`. It is no key of `FormIn`, and it is not in the history. A list row carries `seen_host`. Both leave out a website that is not an allowed site now. A new link clears the list, because the old code stops at once.
 
-**The Share tab.** "Waiting for your website" reads again every 15 seconds while the tab is in view. "Connected" shows the website and the time, and it reads once a minute. After 10 minutes in view the reads end, and "Check again" shows. After 14 days with no load, it says "Not seen for a while". A read that fails says "We could not check". The reads never touch unsaved edits.
+**The Share tab.** "Waiting for your website" reads again every 15 seconds while the tab is in view. "Connected" shows the website and the time, and it reads once a minute. After 10 minutes in view the reads end, and "Check again" shows. The reads never touch unsaved edits.
+
+**The other two states.** After 14 days with no load, the tab says "Not seen for a while". A read that fails says "We could not check".
 
 **The help.** "It does not show up?" gives the likely reasons. It holds the exact policy line for a web person, with the real forms host. It names the allowed sites, and never the refused site, because the server keeps no record of it. It also says that a preview can count, and that the form loads at the scroll.
 
@@ -2110,7 +2112,9 @@ Only a CRM admin does either act. A lawyer still reads D2, D4, the identity chec
 
 **The chat.** `crm_get_form` says where the form was seen, in one line. The website is fenced as outside data.
 
-**Known limits.** A website with `http://` never counts. A site that hides its address never counts. A builder that puts the code in a `srcdoc` frame does not count. A preview on the host of the website itself looks like the website. So it can turn the mark green before the person publishes. The help says so.
+**Known limits.** A website with `http://` never counts. A site that hides its address never counts. A builder that puts the code in a `srcdoc` frame does not count.
+
+**A false green.** A preview on the host of the website itself looks like the website. So it can turn the mark green before the person publishes. The help says so.
 
 **Fence.** `tests/unit/test_crm_form_seen.py`, `tests/unit/test_crm_form_seen_r8.py` (R8, two orgs), `lib/forms/embedDiagnose.test.ts` and `components/forms/connected.test.tsx`.
 
