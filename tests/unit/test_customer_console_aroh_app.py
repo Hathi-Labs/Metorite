@@ -793,6 +793,80 @@ class TestTheMintCli:
         assert out.getvalue() == "" and "unknown capabilities" in err.getvalue()
 
 
+class TestTheRegisterCli:
+    """Task 6003. A box gets its registry row with no key."""
+
+    def test_it_makes_the_row_once_and_mints_no_key(self, db):
+        from customer_console import deployment_keys as dk
+
+        label = f"reg-box-{uuid.uuid4().hex[:6]}"
+        with db.connect() as c:
+            trans = c.begin()
+            try:
+                keys = c.execute(text("SELECT count(*) FROM deployment_key")).scalar_one()
+                assert dk.register(c, deployment_label=label,
+                                   base_url="https://api.x.invalid") is True
+                assert dk.register(c, deployment_label=label,
+                                   base_url="https://other.x.invalid") is False
+                rows = c.execute(text(
+                    "SELECT base_url, app FROM deployment WHERE label = :l"),
+                    {"l": label}).all()
+                after = c.execute(text("SELECT count(*) FROM deployment_key")).scalar_one()
+            finally:
+                trans.rollback()
+        # One row, the FIRST base_url, no app, and not one key more.
+        assert [tuple(r) for r in rows] == [("https://api.x.invalid", None)]
+        assert after == keys
+
+    @pytest.mark.parametrize(("label", "url"), [
+        ("  ", "https://x.invalid"),
+        ("reg-box-bad", ""),
+        ("reg-box-bad", "http://x.invalid"),
+    ])
+    def test_it_refuses_a_blank_label_and_a_url_with_no_tls(self, db, label, url):
+        from customer_console import deployment_keys as dk
+
+        with db.connect() as c:
+            trans = c.begin()
+            try:
+                with pytest.raises(dk.KeyRefused):
+                    dk.register(c, deployment_label=label, base_url=url)
+            finally:
+                trans.rollback()
+
+    def test_main_prints_one_word_that_the_deploy_reads(self, db):
+        from customer_console import deployment_keys as dk
+
+        label = f"reg-box-{uuid.uuid4().hex[:6]}"
+        argv = ["register", "--deployment-label", label,
+                "--base-url", "https://api.x.invalid"]
+        try:
+            for word in ("created", "present"):
+                out, err = io.StringIO(), io.StringIO()
+                assert dk.main(argv, out=out, err=err, engine=db) == 0
+                assert out.getvalue() == f"{word}\n"
+                assert err.getvalue() == ""
+        finally:
+            with db.begin() as c:
+                c.execute(text("DELETE FROM deployment WHERE label = :l"), {"l": label})
+
+    def test_new_customer_accepts_the_box_after_register(self, client, db):
+        """The live fault of 2026-12-10: 404 `no deployment 'aroh-prod'`."""
+        from customer_console import deployment_keys as dk
+
+        label = f"reg-box-{uuid.uuid4().hex[:6]}"
+        slug = f"reg-{uuid.uuid4().hex[:8]}"
+        body = {"slug": slug, "name": "Reg Co", "owner_email": f"o@{slug}.invalid",
+                "core_seats": 1, "deployment_label": label}
+        before = client.post("/orgs/provision", headers=OP, json=body)
+        assert before.status_code == 404 and label in before.text, before.text
+        assert dk.main(["register", "--deployment-label", label,
+                        "--base-url", "https://api.x.invalid"],
+                       out=io.StringIO(), err=io.StringIO(), engine=db) == 0
+        after = client.post("/orgs/provision", headers=OP, json=body)
+        assert after.status_code in (200, 201), after.text
+
+
 # ── "Connect Aroh": mint, push, rotate, disconnect (owner request 2026-10-30) ─
 
 HUB_TOKEN = "hub-operator-token-0123456789"

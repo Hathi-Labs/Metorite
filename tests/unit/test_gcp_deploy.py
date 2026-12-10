@@ -1191,6 +1191,78 @@ def test_the_first_org_step_uses_the_gateway_and_one_guarded_sql_write():
     assert _names(_read(ENV / "app.env.template"), commented=False)["MEMBER_INVITE_EMAIL_ENABLED"] == "false"
 
 
+# ── Task 6003: the row of this box in the Console registry ───────────────────
+
+
+def _console_row_step() -> str:
+    deploy = _read(GCP / "deploy.sh")
+    return deploy[deploy.index("# ── 8d. This box in the Console registry"):deploy.index("# ── 9. The evidence")]
+
+
+def test_the_deploy_registers_its_box_and_mints_no_key():
+    """A deployment key is the owner's act (customer_console.md §8 gate 7)."""
+    step = _console_row_step()
+    assert "customer_console.deployment_keys register" in step
+    for path in sorted(GCP.rglob("*.sh")):
+        assert not re.search(r"deployment_keys\s+(mint|grant)", _read(path)), path.name
+    assert '"$console_label" "$API_URL"' in step, "the label and the address of THIS stack"
+    # The database URL holds a password. It never goes on a command line.
+    assert "export_names" in step and "--database" not in step
+    assert "AROH-CONSOLE deployment=%s state=%s" in step
+    # It runs after the gateway and the Console are up, and before the evidence.
+    deploy = _read(GCP / "deploy.sh")
+    assert deploy.index("wait_ready acb-customer-console") < deploy.index("# ── 8d.")
+    assert "fail " not in "\n".join(
+        ln for ln in step.splitlines() if not ln.lstrip().startswith("#")), "it never stops the deploy"
+
+
+def test_the_first_org_line_gives_the_id_of_the_org():
+    deploy = _read(GCP / "deploy.sh")
+    assert "SELECT o.id, o.display_name," in deploy and "GROUP BY o.id, o.display_name, o.domain" in deploy
+    assert "IFS='|' read -r o_id o_name o_domain o_count o_admins" in deploy
+    assert 'AROH-ORG slug=default id=%s name=' in deploy
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(
+    ("out", "err", "rc", "label_rc", "state"),
+    [
+        ("created", "", 0, 0, "created"),
+        ("present", "", 0, 0, "present"),
+        # uv prints above the answer: only the last line counts.
+        ("noise\npresent", "", 0, 0, "present"),
+        ("", "OperationalError: connection to postgresql://acb:s3cretpw@10.44.0.10/customer_console failed", 1, 0, "failed"),
+        # The word of a run that failed does not count.
+        ("created", "refused: x", 2, 0, "failed"),
+        ("cc_depl_secret", "", 0, 0, "failed"),
+        ("", "", 0, 0, "failed"),
+        ("created", "", 0, 1, "failed"),
+    ],
+)
+def test_the_console_row_step_reports_and_never_stops(tmp_path, out, err, rc, label_rc, state):
+    """The step runs against stubs: it prints one state, and the deploy goes on."""
+    script = tmp_path / "step.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        f"AROH_RUN='{tmp_path.as_posix()}' APP=/nowhere GCP_DIR=/nowhere API_URL=https://api.x.invalid\n"
+        "say() { :; }\nnote() { printf 'NOTE %s\\n' \"$*\"; }\n"
+        f"deployment_label() {{ [ {label_rc} = 0 ] || {{ echo 'no clear answer' >&2; exit 1; }}; printf aroh-prod; }}\n"
+        f"as_acb() {{ printf '%s\\n' '{out}'; printf '%s\\n' '{err}' >&2; return {rc}; }}\n"
+        + _console_row_step()
+        + "\necho THE-DEPLOY-GOES-ON\n",
+        encoding="utf-8", newline="\n",
+    )
+    r = subprocess.run(["bash", script.as_posix()], capture_output=True, text=True,
+                       encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stderr
+    label = "unknown" if label_rc else "aroh-prod"
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith("AROH-CONSOLE")]
+    assert lines == [f"AROH-CONSOLE deployment={label} state={state}"]
+    assert "THE-DEPLOY-GOES-ON" in r.stdout
+    assert "s3cretpw" not in r.stdout + r.stderr, "no password of a database URL reaches the log"
+    assert "cc_depl_secret" not in r.stdout + r.stderr
+
+
 def test_a_comma_in_a_metadata_value_stops_infra():
     text = _read(GCP / "infra.sh")
     assert 'case "$v" in *,*) fail "the setting' in text

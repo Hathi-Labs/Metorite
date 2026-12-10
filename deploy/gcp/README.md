@@ -333,7 +333,7 @@ Task 4257 holds the describe output of each resource.
    The first boot deploys. A later deploy is the release of §12a.
 
 **The evidence** is in the serial port:
-`gcloud compute instances get-serial-port-output aroh-prod-1 --zone=asia-south1-a --project=aroh-prod | grep -a -E 'AROH-(DEPLOYED|EDGE|ORG|PROBE)'`.
+`gcloud compute instances get-serial-port-output aroh-prod-1 --zone=asia-south1-a --project=aroh-prod | grep -a -E 'AROH-(DEPLOYED|EDGE|ORG|CONSOLE|PROBE)'`.
 
 - `AROH-DEPLOYED` gives the commit and the HTTP code of each host.
 - `AROH-EDGE` gives the state of the MCP edge. `http=404` is the dark edge (§7a).
@@ -345,8 +345,11 @@ Task 4257 holds the describe output of each resource.
 `metorite-513907`. A VM elsewhere that reads no `aroh-seed` key, or that gets an
 error from the metadata server, stops the boot. It never seeds.
 
-- `AROH-ORG` gives the first org: its name, its domain, the count of
+- `AROH-ORG` gives the first org: its id, its name, its domain, the count of
   organizations, and each active owner or admin.
+- `AROH-CONSOLE` gives the row of this box in the Console registry (step 8d):
+  `state=created` or `state=present`. With `state=failed`, the app still serves,
+  but "New customer" answers 404. The line above it gives the reason.
 
 **Step 8c does the first setup only.** It renames the org while it still has
 the ladder's name, and sets the domain while it is still `fracktal.in` or blank.
@@ -361,8 +364,11 @@ in the app stays. To stop the step, do both of these, or `configure` and
 
 **Not done by these steps:** operator Google sign-in, which waits on a decision
 of the owner. Go-live waits on nothing (§12a).
-Before "New customer" works in the operator console, the Console needs a
-`deployment` row with the label `aroh-prod`. Without it, the console answers 404.
+
+**Step 8d registers the box (task 6003).** "New customer" in the operator
+console needs a `deployment` row with the label `aroh-prod`. Each release makes
+the row when it is missing. It makes no key, because a deployment key is the act
+of the owner (`project-docs/specs/customer_console.md` §8 gate 7).
 
 ## 12a. Release Aroh production at once (D269)
 
