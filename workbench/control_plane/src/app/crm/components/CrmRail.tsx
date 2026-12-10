@@ -211,7 +211,7 @@ export default function CrmRail({
           <RailRow
             label={MODULE_GROUP_LABEL}
             tier="group"
-            meta={sections.modules.length}
+            meta={sections.modules.length > 0 ? sections.modules.length : null}
             // Folded over the module on screen, the group holds the highlight.
             selected={!open && activeInGroup}
             icon={<Icon name="Boxes" className="h-4 w-4 shrink-0" />}
