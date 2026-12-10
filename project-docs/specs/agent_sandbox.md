@@ -9,6 +9,9 @@
   tool is dry, and each write asks on a card in `run_tool`. SBX-5c2b has no
   flag of its own. The build of a write tool opens wherever the `build_tool`
   switches are on. So §12.11 decision 7 needs the new card words (O5) first.
+  SBX-2d (task 3993, 2026-12-09) is built dark on branch
+  `sbx2d-spec-mt-623f1a35`, and it is not merged. The owner approved its
+  seven decisions (answer `4fc938df`).
   Task 5546 (2026-12-08) adds seven packages
   to the image (§6.9) and the route for a missing package (§12.4 decision 12).
   It is built and not merged, and no box holds the new image yet.
@@ -1228,7 +1231,7 @@ wait for that call.
 | Route class (`projects_ai_chat.md` §5.2) | What the door does |
 |---|---|
 | **A**, a read | Runs at once |
-| **B**, a write the app can undo | Holds the request. A write reaches the door only as a row of `POST /sandbox/v1/batch`. A direct non-GET answers 403 `sandbox_read_only`. The member's chat shows the confirmation card. On approval, the gateway runs the request as the member, through the route's own handler. On a refusal or a timeout, the code gets 403 |
+| **B**, a write the app can undo | Holds the request. A write reaches the door only as a row of `POST /sandbox/v1/batch`. A direct non-GET answers 403 `sandbox_read_only`. SBX-2d makes one exception: the class A read `POST /connections/api/{name}/read`, which is not a write (§12.2). The member's chat shows the confirmation card. On approval, the gateway runs the request as the member, through the route's own handler. On a refusal or a timeout, the code gets 403 |
 | **C**, a write that is hard to undo | As B, one card for each request, with the counts first |
 | **X**, excluded | 403 always. Deletes, grants, member and role writes, billing, sign-in, connector connect and disconnect, and admin routes |
 
@@ -2591,6 +2594,11 @@ the ONE digest pin (`_BRANCH_ZERO_DIGESTS`, `:1210`) cover the sibling.
   (`sandbox_broker.py:805`).
 - SBX-2 flips nothing. The production value joins the SBX-9 checklist, and
   each flip there is an owner act (SBX-G1).
+- **SBX-2d adds `SANDBOX_DOOR_API_ORGS`**, default empty, in the same
+  grammar. The door answers 404 for `POST /connections/api/{name}/read`
+  unless this flag and `SANDBOX_DOOR_ORGS` both hold the org of the row. Its
+  one reader is `acb_common.api_connections_flag.sandbox_door_api_allowed`.
+  A flip is OWNER-GATE (`enforcement-flip`).
 - **A note for the SBX-9 checklist.** The Caddy block of the public host
   strips each `X-Sandbox-` header, so the door answers on the private
   network only. That is a `deploy/` change, and an owner act.
@@ -2791,6 +2799,10 @@ wait would not help.
   sync engine and the connection test call `fresh_zoho_credential`
   (`connection.py:659`). So in Mirror mode a tool reads the mirror, as old as
   its last sync. The tool gets no live Zoho read, and no Zoho credential.
+- **API connections are the exception (SBX-2d).** By the owner decision
+  above, the gateway calls a connector with the stored credential. So
+  `POST /connections/api/{name}/read` gives a tool a live read of an API
+  connection, such as Zoho Books. The tool still gets no credential.
 - **Deferred by name.** Each is a slice of its own. The dispatcher makes
   each task and writes its number.
 
@@ -2798,7 +2810,133 @@ wait would not help.
 |---|---|---|
 | **SBX-2b** (task 3991) | Email reads through the door, and the CRM timelines that hold mail | `email.py` of MCP-P2a (`external_agent_access.md` §19.10). It is not built. Then `sandbox=True` on the Email rows of class A |
 | **SBX-2c** (task 3992) | Calendar reads through the door | A Calendar manifest. §19.1 of `external_agent_access.md` says that Calendar joins only with its own manifest (MCP-P4, MCP-P5). A decision on its classes comes first |
-| **SBX-2d** (task 3993) | `POST /connections/api/{name}/read` (`routes/api_connections.py:539`), dark behind `API_CONNECTIONS_ORGS` | A rule for a class A POST on the door: a body cap, and no write. It also needs a manifest row for the route. The route needs `integrations:use:api-<name>` and `integrations:manage` today (`api_connections.py:194`) |
+| **SBX-2d** (task 3993) | `POST /connections/api/{name}/read` (`read_operation` in `routes/api_connections.py`). **The slice below holds the spec.** It stays dark behind the new flag `SANDBOX_DOOR_API_ORGS`, because production holds `API_CONNECTIONS_ORGS=*`. 🔨 **BUILT dark** (2026-12-09, branch `sbx2d-spec-mt-623f1a35`), not merged. The door side only. The door client is a later slice (decision 6) | A rule for a class A POST on the door, a body cap, and no write of member data. The owner approved the decisions (answer `4fc938df`) |
+
+**SBX-2d — API-connection reads through the door (task 3993).** Audit of
+2026-12-09 (Opus, task 3993). Risk tier HIGH. It edits the Route type, the
+door gate in `acb_auth/deps.py` and the branch-0 digest pin. Re-verify each
+anchor at dispatch, because the audit read `main` at `f48ea96dc7`.
+
+No migration. The owner approved the seven decisions on 2026-12-09 (answer
+`4fc938df`). The build of 2026-12-09 read `main` at `2706d4054c`.
+
+*What the build made.*
+
+- `Route.sandbox_post_read` in `app_manifests/base.py`. The app
+  `CONNECTIONS_DOOR` in `app_manifests/connections.py`. The hand-held set
+  `SANDBOX_POST_READ_PAIRS` in `app_manifests/__init__.py`.
+  `SANDBOX_ROUTES` keeps the 68 GET rows only.
+- Step 5 of `_sandbox_gate` in `acb_auth/deps.py`. The body cap in
+  `gateway/sandbox_door.py`. It reads the body before the app runs, so the
+  422 comes before any dependency.
+- The walk refusal in `read_operation`: 403 `sandbox_walk_refused`.
+- Fences: `test_sandbox_door_api.py`, `test_sandbox_door_api_r8.py` (R8),
+  `test_sandbox_routes_coverage.py` and the digest pin.
+- The scope is `connections:read`, not `connections_door:read`.
+  `APP_ID_PATTERN` (`[a-z]{1,32}`) refuses the underscore, and the scope of
+  an app is `<id>:read`. So the app id is `connections`, as the id of
+  `PROJECTS_DOOR` is `projects`.
+
+*Facts, from the code.*
+
+- The route exists: `read_operation` in `routes/api_connections.py`. It calls
+  `read_for` with the body of the request. It reads upstream with the stored
+  credential, and it returns `{connection, op, status, data}`.
+- No manifest row and no App covers `/connections/api`.
+- A POST read cannot pass the door today. `Route.__post_init__` allows
+  `sandbox=True` only on a class A GET. Step 5 of `_sandbox_gate` refuses
+  each non-GET with 403 `sandbox_read_only`.
+- The route reads `await request.body()` with no cap. The batch route caps
+  its stream at 512 KiB.
+- `API_CONNECTIONS_ORGS` is `*` on production (owner, 2026-12-01). That flag
+  does not keep the door dark. Only `SANDBOX_DOOR_ORGS` does, and it also
+  opens the CRM and Projects reads.
+
+*Scope.*
+
+- A Route marker for a POST read of class A: `sandbox_post_read=True`.
+  `__post_init__` allows it only on a POST of class A with no `sends`.
+- A new App `CONNECTIONS_DOOR`, with the app id `connections`, and one row
+  for `POST /connections/api/{name}/read`. Its read scope is
+  `connections:read`, because `APP_ID_PATTERN` refuses an underscore.
+  Decision 2 changed in name only.
+- Step 5 of `_sandbox_gate` admits a non-GET with no ticket only for the pair
+  set of that marker. Every other non-GET still gets 403.
+- A new flag `SANDBOX_DOOR_API_ORGS`, default empty. The route answers 404
+  unless both `SANDBOX_DOOR_ORGS` and `SANDBOX_DOOR_API_ORGS` hold the org.
+- The body cap of 64 KiB in `SandboxDoorLimits`. A larger body gets 422 with
+  the fixed code `sandbox_body_too_large`, before the route runs.
+
+*Not in SBX-2d.*
+
+- No write. The route reads upstream with GET only (the template validator
+  forces it). "No write" means no upstream non-GET and no write of member
+  data. The Redis counters and the token refresh of `fresh_credential` are
+  allowed.
+- No `GET /connections/api/{name}/ops` (decision 5), and no `total` or
+  `summary` walk (decision 4), unless the owner says so.
+- No change of the door client and no new box image (decision 6).
+
+*Decisions.* The owner approved each one on task 3993 (answer `4fc938df`).
+
+1. **The flag.** Use `SANDBOX_DOOR_API_ORGS`, default empty, next to
+   `SANDBOX_DOOR_ORGS`. `API_CONNECTIONS_ORGS` stays the flag of the route.
+2. **The App and the scope.** App `CONNECTIONS_DOOR`, scope
+   `connections:read` (the build changed the name, see above). A capability
+   names no single connection. The
+   member grant `integrations:use:api-<name>` still decides each call.
+3. **The body cap.** 64 KiB, in `SandboxDoorLimits`, code
+   `sandbox_body_too_large`.
+4. **Walks.** The door refuses `total` and `summary` at first. One door call
+   can cost many upstream calls and up to `WALK_SECONDS`.
+5. **The ops route.** `GET /connections/api/{name}/ops` stays off the door.
+6. **The door client.** The client keeps GET only. A POST read in the client
+   changes SBX-F22 and needs a new box image, which is an owner act. So SBX-2d
+   builds the door side only, and a later slice adds the client.
+7. **The budget.** A door call spends the same member limiter and the same
+   daily budget as chat. A door read then cannot spend more than the member
+   can spend in chat.
+
+*Done when.*
+
+1. T1. The pair set of the marker is exactly
+   `{("POST", "/connections/api/{name}/read")}`, a constant that a person
+   holds by hand. The marker on a GET, on class B, C or X, or with `sends`
+   raises. `Route(method="POST", cls="A", sandbox=True)` without the marker
+   still raises.
+2. T2. Through the real door, a POST to `/connections/api/{name}/write`,
+   `/crm/leads` and `/crm/mapping/preview` still gets 403
+   `sandbox_read_only`.
+3. T3. A body over the cap gets 422 before the route runs. A spy shows that
+   no `request.body()` runs and no upstream call goes.
+4. T4. A capability without the scope gets 403 `sandbox_scope`.
+5. T5. With the flag off for the org, the door gives 404, with no row read
+   and no upstream call.
+6. T6 (R8, a real database, the NOBYPASSRLS role). Org A and org B each hold
+   a connection with the same name. A capability of org A reads the row of
+   org A only, against a fake upstream. The credential of org B never loads.
+   A member of org A without `integrations:use:api-<name>` gets 404.
+7. T7. The door answer and the `sandbox.door.call` line hold no form of
+   the access token, refresh token or client secret.
+8. T8. The new digest pin of `_sandbox_gate` in
+   `tests/unit/test_tenant_request_binding.py`, with the Opus review in the
+   commit that moves it.
+
+*Verify with.* `bash scripts/dev_db.sh`, then `timeout 900 uv run pytest`
+on `test_sandbox_routes_coverage.py`, `test_sandbox_door_identity.py`,
+`test_sandbox_door_writes.py`, `test_sandbox_capability.py`,
+`test_sandbox_door_log_lines.py`, `test_tenant_request_binding.py`,
+`test_sandbox_door_client.py`, `test_api_call_egress.py`,
+`test_api_call_limits.py`, `test_api_connections_r8.py`,
+`test_api_chat_tools.py` and `test_api_no_env_credentials.py`, with
+`-n 2 -q -rs`. Then the new fences.
+
+*Amendments the build makes.* §5.3 ("A direct non-GET answers 403
+`sandbox_read_only`") names the one POST read. §12.2 decision 10 ("The tool
+gets no live Zoho read") says that an API connection read is the exception,
+by the owner decision of 2026-11-26. The flag table of §12.2 gets
+`SANDBOX_DOOR_API_ORGS`. Gate: AGENT-SAFE to build. Each flag flip is
+OWNER-GATE (`enforcement-flip`).
 
 **11. SBX-F2 is deny by default.** No route reaches the door unless its
 manifest row says `sandbox=True`. So a new gateway route needs no entry in

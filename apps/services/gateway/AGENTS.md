@@ -1170,6 +1170,21 @@ the send. `sandbox_capabilities.door_counts` reads the counts. Fence:
 public Caddy vhost must strip each `X-Sandbox-` header before the flip (an
 owner act on the SBX-9 checklist).
 
+**The API read of the sandbox door (SBX-2d, `agent_sandbox.md` §12.2).** One
+POST read joins the door: `POST /connections/api/{name}/read`. Step 5 of
+`_sandbox_gate` admits a POST with no ticket only for a pair of the hand-held
+set `app_manifests.SANDBOX_POST_READ_PAIRS`. Every other non-GET keeps 403
+`sandbox_read_only`. The pair is 404 unless `SANDBOX_DOOR_API_ORGS` holds the
+org of the row, beside `SANDBOX_DOOR_ORGS`.
+
+- `SandboxDoorLimits` reads the body of that pair from `receive` before the
+  app runs, and plays it again. A body over 64 KiB gets 422
+  `sandbox_body_too_large`, and the route never runs.
+- The route refuses `total` and `summary` for a door call with 403
+  `sandbox_walk_refused`. A door call spends the member limiter and the daily
+  budget of chat.
+- Fences: `test_sandbox_door_api.py`, `test_sandbox_door_api_r8.py` (R8).
+
 **The writes of the sandbox door (SBX-3a, `agent_sandbox.md` §12.5).** Code in
 the sandbox writes only through `POST /sandbox/v1/batch`
 (`gateway/sandbox_batch.py`). A direct non-GET keeps 403 `sandbox_read_only`.
