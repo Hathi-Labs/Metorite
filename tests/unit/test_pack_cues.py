@@ -85,6 +85,8 @@ WHEN = {
     # WS-STU LOOK-4c-1 (task 5074): the one-tool pack of the look check, of the studio owner.
     "studio-look": (
         "Load to check the look of the first page of a Studio app against the look rubric."),
+    # WS-STU STU-LOGO (task 5588): the one-tool pack of the app logo, of the studio owner.
+    "studio-logo": "Load to make or replace the logo of a Studio app.",
     # TOF-3a F12c: the small pack of the repair of a skill, of the studio owner.
     "studio-repair": "Load to fix a skill that failed, or to undo the newest version of a skill.",
     # WS-STU J2d: the small pack of the share of a skill, of the studio owner.
