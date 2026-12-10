@@ -72,8 +72,9 @@ things through three slots. Each slot leaves a Metorite build unchanged.
 
 Rules for the slots:
 
-- A brand changes the accent and nothing else. It adds no surface colour, no
-  gradient and no font.
+- A brand sets the accent, its surfaces, its ink and (AROH-9c) its type and
+  weights. It sets no layout, spacing or radius. The owner widened this rule
+  on 2026-12-10 (epic 4236, answer B).
 - A brand colour appears only in the brand blocks.
   `workbench/control_plane/src/lib/brandLayer.test.ts` fails on any other copy.
 - A member's accent still wins over the brand accent.
@@ -81,11 +82,12 @@ Rules for the slots:
   place.
 - A change to the icon files or to `BRAND` needs a new `next build`.
 
-## The Aroh files (AROH-3e, task 4689)
+## The Aroh files (AROH-3e, task 4689; rebuilt by AROH-9, task 5940)
 
-The source is the repo `Dewin-Solutions/aroh-web` at `cbb796d`. Its
-`brand/figure/aroh-figure-solid.svg` is the mark, and its
-`brand/palette/tokens.json` holds the colours.
+The source is the 2026-12 brand guide (Dewin, Figma 2026-12-09). The repo
+`Dewin-Solutions/aroh-web` cuts the mark from it with `tools/mark/extract_mark.py`
+(`brand/figure/aroh-mark*.svg`), and its `brand/palette/tokens.json` holds the
+colours.
 
 | File | Use |
 |---|---|

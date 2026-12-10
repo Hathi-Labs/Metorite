@@ -595,8 +595,8 @@ html[data-look="glass"].light {
 
    CONTRAST DECIDES THE ROLE, NOT THE NAME. Growth on Warm Ivory is 1.87 : 1,
    so Growth is a fill, and the text of the light accent is Forest (9.5 : 1).
-   On the dark canvas Growth is 9 : 1 and carries text and the ring. Soft Lime
-   is a highlight on the dark canvas only: on ivory it is 1.1 : 1, so the
+   On the dark canvas Growth is 8.1 : 1 and carries text and the ring. Soft Lime
+   is a highlight on the dark canvas only: on ivory it is 1.0 : 1, so the
    light dot takes Lime-500. Sky Blue is a status tint and never text. */
 html[data-look="glass"][data-brand="aroh"] {
   /* Ink by accentInk(): Growth Green is light, so the ink is Aroh ink
