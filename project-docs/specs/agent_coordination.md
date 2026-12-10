@@ -36,6 +36,8 @@
 
 **SW-18e (task 5932) is built and dark, 2026-12-10, on branch `sw18e`, not merged. It adds migration 684 (an index), and it ends a wait that a direct status write leaves out of the review lane.**
 
+**SW-18f (task 5946) is built and dark, 2026-12-10, on branch `sw18f`, not merged. It stacks on SW-18e. It adds no migration. An Undo of an archive sends the review bell again.**
+
 **SW-7b (a display label for each session) is built, 2026-11-11 (task 2858). migration 418.**
 
 **AMR-1 to AMR-3 (the lenses and the phone view of the Agents view, §3.12.8) are built and dark, 2026-11-26, behind `AGENT_LENSES_ORGS`.** **AMR-4 (the Agents view at scale, §3.12.9) is built and dark behind the same flag, 2026-11-26.** **AMR-5a (task 4098, only the cards that draw count toward the overview) is built, 2026-11-27, and AMR-5 replaces it.** **AMR-5 (one Agents map, owner 2026-11-27) replaces the three lenses and the overview.** **AMR-5b (task 4111, §3.12.8) is merged, 2026-11-28 (PR 2971), with its owner preview open, and SW-107c P8 amends it.**
@@ -2924,10 +2926,8 @@ The note stays until the session that holds the task reads it with `get_task_con
      - `tasks.move_task_in`, the narrow move, which also carries the subtasks of a bulk move.
   3. **An archived task.** Nobody decides the review of an archived task. Request changes refused it (409 `task_closed`). Approve now refuses it too, with 409 `task_archived`, after the claim. Each task archive closes the review bells of the task: `tasks.archive_task_in`, `cascade.archive_subtree` and the bulk archive. The wait stays. A restore brings the question back, and the bell row stays read.
   4. **One request.** A task holds a wait outside the review lane. Then an agent's done ends the old wait and starts a new one, in one transaction. The old bell is read and the new bell stays unread. After item 2 no route makes that state, so the test plants it with SQL.
-- **Open gaps (not built).**
-  - A project archive (`tree.py`) archives no task. Its waiting tasks keep an unread bell, and both decisions refuse them (ARC-2b). A fix needs a second write in the archive of a node.
-  - The intake decline and the intake duplicate archive a task without `close_review_bells`. Such a task normally sits in triage with no wait.
-- **Deferred.** Items 5 and 6 of task 5932: a note on the 40P01 deadlock, and the two fixed card texts of `approve_agent_work`.
+- **Open gaps.** SW-18f (task 5946) closes the gaps of a project archive and of an intake ruling.
+- **Deferred.** Items 5 and 6 of task 5932: a note on the 40P01 deadlock, and the two fixed card texts of `approve_agent_work`. SW-18f orders the bell rows of one close. A deadlock can still come from the task rows of two bulk writes, or from a mark-all-read.
 - **Fence (R7).** The classes of `tests/unit/test_pm_agent_review_r8.py`:
   - `TestTheBellIndexFile`: expand only, and the key.
   - `TestTheBellIndexOnARealDatabase`: the plan as the app role.
@@ -2936,6 +2936,23 @@ The note stays until the session that holds the task reads it with `get_task_con
   - `TestOneRequestEndsAWaitAndStartsOne`: mutations I1 and I2.
 - **Verify.** `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_projects_notifications.py tests/unit/test_projects_move_routes.py`, with a database.
 - **Risk.** HIGH (a migration, and a write on the wait and the bell). **Gate.** AGENT-SAFE dark. **Depends on.** SW-18d.
+
+#### SW-18f · The review bell after an Undo, a project archive and an intake ruling
+
+- **Status.** Built and dark, 2026-12-10, on branch `sw18f`, not merged. It stacks on SW-18e (PR 4262). No migration and no flag. `AGENT_REVIEW_ENABLED` and `AGENT_POLICY_ORGS` keep it dark.
+- **Metorite task.** 5946. It follows SW-18e (task 5932).
+- **What Undo does now.** An archive closes the bell and keeps the wait (SW-18e). The Undo brings the wait back, so `agent_review.restore_review_bell` sends ONE new bell, in the same transaction. Three doors call it: `tasks.unarchive_task`, the bulk `unarchive` action and the `undo-duplicate` route.
+  - The recipient is the named reviewer, else the nearest lead. `_send_bell` is the one writer, and `_bell_reviewer` calls it too.
+  - It sends nothing in four cases. The flag is off. The task holds no wait. The task is still archived. An unread bell of the task exists. So a second Undo never gets a second card, and neither does a task that no archive closed.
+  - The stamp of the actor is `agent:review`. A reviewer who restores the task still gets the card.
+  - The My Day of each recipient moves after the commit.
+- **Decided, item 2.** A task that holds a wait can reach a project archive and an intake ruling. The project archive keeps each task row (D-PM-26). Both decisions refuse a task in an archived project (ARC-2b). So `tree.archive_node` closes the bells of the waits below the node. `tree.unarchive_node` sends them again for each task of a node that is open again. The intake decline and the intake duplicate close the bell of their task. The `undo-duplicate` route sends it again. The R8 case also pins the 409 of the approve while the project is archived.
+- **Decided, item 3.** `close_review_bells_many` closes the bells of many tasks with ONE select and one write for each recipient. The select uses `FOR UPDATE` in the order recipient, then row id. So two requests on overlapping tasks lock the rows in one order. The writers call it once, after their loop: `tasks.archive_task_in` (the task and its subtasks), the bulk archive, `end_waits_out_of_lane` and the project archive. `cascade.archive_subtree` no longer closes a bell, and its caller does. `close_review_bells` keeps its signature for the approve, the request for changes and `apply_status_transition`.
+- **Decided, item 4.** Four routes bump the My Day of the closed recipients after the commit. They are the task archive, the bulk edit, the project archive and the intake ruling. The move callers (`end_waits_out_of_lane`) still drop the list. My Day reads the unread rows at its next read. A move by hand drops the list too.
+- **Decided, item 5.** A named reviewer who cannot open the task gets no bell, so `_send_bell` falls back to the nearest lead. The request of a wait uses it too. The two fixed card texts of `approve_agent_work` are NOT DONE. They live in the chat skill, outside this slice.
+- **Fence (R7).** `tests/unit/test_pm_agent_review_r8.py`: `TestAnUndoSendsTheBellAgain` (mutations U1 to U5), `TestAProjectArchiveAndAnIntakeRuling` (P1, P2, I1, I2) and `TestACloseOfManyTasksLocksInOneOrder` (L1). `tests/unit/test_subtasks_s5.py` pins one close for each archive.
+- **Verify.** `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_subtasks_s5.py`, with a database.
+- **Risk.** HIGH (a write on the bell of other members, and R8 on the wait). **Gate.** AGENT-SAFE dark. **Depends on.** SW-18e.
 
 #### SW-18g · The approve and request-changes cards claim no run effect that can be false
 

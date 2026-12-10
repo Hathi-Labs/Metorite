@@ -19,6 +19,8 @@
 #   8. the demo seed, once: two made-up organizations, as dev_up.sh seeds,
 #      and nothing at all when the metadata says aroh-seed=none (production),
 #      8c. with no seed: the first org's name, domain and admins (AROH-ORG),
+#      8d. the row of this box in the Console registry, with no key
+#          (AROH-CONSOLE). A failure does not stop the deploy,
 #   9. the evidence: the SHA and each public URL with its HTTP code
 #      (AROH-DEPLOYED), then the database read (AROH-PROBE). Step 7 prints
 #      the edge line (AROH-EDGE).
@@ -366,18 +368,18 @@ SQL
   # The evidence, read-only: the org, its domain, the count of organizations,
   # and each active owner or admin.
   org_line="$( { printf '%s\n' "$bind_sql"; cat <<'SQL'; } | org_sql | tail -1
-SELECT o.display_name, coalesce(o.domain, ''), (SELECT count(*) FROM organization),
+SELECT o.id, o.display_name, coalesce(o.domain, ''), (SELECT count(*) FROM organization),
        coalesce(string_agg(lower(u.email) || ':' || r.slug, ',' ORDER BY u.email), '')
   FROM organization o
   LEFT JOIN app_user u ON u.organization_id = o.id AND u.status = 'active'
   LEFT JOIN user_role ur ON ur.user_id = u.id
   LEFT JOIN org_role r ON r.id = ur.role_id AND r.slug IN ('owner', 'admin')
  WHERE o.slug = 'default'
- GROUP BY o.display_name, o.domain;
+ GROUP BY o.id, o.display_name, o.domain;
 SQL
 )" || fail "8c: could not read the org"
-  IFS='|' read -r o_name o_domain o_count o_admins <<<"$org_line"
-  printf 'AROH-ORG slug=default name="%s" domain=%s orgs=%s admins=%s\n' "$o_name" "$o_domain" "$o_count" "$o_admins"
+  IFS='|' read -r o_id o_name o_domain o_count o_admins <<<"$org_line"
+  printf 'AROH-ORG slug=default id=%s name="%s" domain=%s orgs=%s admins=%s\n' "$o_id" "$o_name" "$o_domain" "$o_count" "$o_admins"
   # A name or domain that a person changed later is theirs, so only the
   # ladder's own values count as a failed setup.
   if [ -z "${no_owner:-}" ]; then
@@ -385,6 +387,41 @@ SQL
     [ "$o_domain" != "fracktal.in" ] || [ -z "$org_domain_v" ] || fail "8c: the org domain is still fracktal.in, not '$org_domain_v'"
   fi
 fi
+
+# ── 8d. This box in the Console registry (task 6003) ────────────────────────
+# "New customer" in the operator console places an organization on a box by its
+# label, and it answers 404 while the Console has no row for that label. This
+# step makes the row when it is missing, and changes nothing after that.
+# ⚠️ It mints NO key. A deployment key is the owner's act (customer_console.md
+# §8 gate 7), and no step of this file makes one.
+# A failure prints state=failed and the deploy goes on: the app serves without
+# the row. The error text goes to a root-only file. One line of it goes to the
+# log, with any password of a database URL taken out: the last line that names
+# an error, never a line of source code from a traceback.
+say "8d. This box in the Console registry"
+console_state=failed
+console_rc=0
+console_label=""
+console_err="$AROH_RUN/console-register.err"
+: > "$console_err"
+if console_label="$(deployment_label 2>>"$console_err")"; then
+  # shellcheck disable=SC2016  # $1 to $4 expand in the acb shell
+  console_state="$(as_acb timeout 120 bash -c '. "$2"
+    export_names "$1/apps/services/customer_console/.env" CUSTOMER_CONSOLE_DATABASE_URL PGSSLROOTCERT
+    export PGCONNECT_TIMEOUT=10
+    cd "$1" && exec /home/acb/.local/bin/uv run python -m customer_console.deployment_keys register \
+      --deployment-label "$3" --base-url "$4"' \
+    sh "$APP" "$GCP_DIR/envfile.sh" "$console_label" "$API_URL" 2>>"$console_err" </dev/null | tr -d '\r' | tail -1)" \
+    || { console_rc=$?; console_state=failed; }
+fi
+case "$console_state" in
+  created|present) ;;
+  *) console_state=failed
+     console_why="$(grep -a -E '^([A-Za-z_][A-Za-z0-9_.]*(Error|Exception|Expired)|refused|error):|^!!' "$console_err" | tail -n 1 || true)"
+     console_why="${console_why:-no error text}"
+     note "the Console row was not made (exit $console_rc): $(printf '%s' "$console_why" | sed -E 's#://[^@[:space:]]*@#://***@#g' | cut -c1-200)" ;;
+esac
+printf 'AROH-CONSOLE deployment=%s state=%s\n' "${console_label:-unknown}" "$console_state"
 
 # ── 9. The evidence ─────────────────────────────────────────────────────────
 # Each public host, through Caddy on this VM, so the line proves the TLS

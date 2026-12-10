@@ -452,6 +452,14 @@ describe("the package routes", () => {
     expect(none.views).toEqual([]);
     expect(none.pages).toEqual([]);
   });
+  it("getPackage names the published version: live_version for the owner, version for a viewer", async () => {
+    const read = async (pkg: Record<string, unknown>) =>
+      (await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "V", manifest: {}, ...pkg }, objects: [] }).impl)).liveVersion;
+    expect(await read({ live_version: 3, status: "live" })).toBe(3);
+    expect(await read({ live_version: null, status: "draft" })).toBeUndefined();
+    expect(await read({ access: "viewer", version: 2, live_version: 9 })).toBe(2);
+  });
+
   it("getPackage gives the access of each manifest object, by name, and null for an open object (AF-3b)", async () => {
     const access = [{ role: "hr", read: "all" }];
     const manifest = { actions: ACTIONS, objects: [{ name: "pay", access }, { name: "note" }] };
