@@ -120,7 +120,7 @@ import { useModalContainer } from "@/lib/modalContainer";
  * and a 340 px fields column side by side, and it was `max-w-4xl` before it
  * moved onto this primitive.
  */
-export type ModalSize = "sm" | "md" | "lg" | "xl" | "2xl" | "3xl" | "4xl" | "6xl";
+export type ModalSize = "sm" | "md" | "lg" | "xl" | "2xl" | "3xl" | "4xl" | "6xl" | "full";
 
 const SIZES: Record<ModalSize, string> = {
   sm: "max-w-sm",
@@ -133,6 +133,8 @@ const SIZES: Record<ModalSize, string> = {
   // A reader with a list beside it, such as the page history of Knowledge
   // (WS-61 KB-2g).
   "6xl": "max-w-6xl",
+  // A picture viewer: nearly the whole window (`AttachmentViewer`).
+  full: "max-w-[96vw]",
 };
 
 /**
