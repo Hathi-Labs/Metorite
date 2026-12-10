@@ -20,6 +20,9 @@ R7 fences named here:
   gets the failure reply with no lookup.
 * ``wac-ws20-unchanged``: in a mixed batch, only the other numbers reach
   ``_ingest_number``.
+* ``wb45-forwarded-link-code`` (task 4733): a forwarded "Link me:" message
+  redeems nothing, for a linked and an unlinked phone. No lookup runs, no
+  failure counts, and no turn holds the code.
 """
 from __future__ import annotations
 
@@ -57,6 +60,8 @@ FAILED_TEXT = ("That link code did not work. Open My Profile in Metorite and "
                "get a new link.")
 OTHER_PERSON_TEXT = ("This phone is already linked to another Metorite "
                      "account. Unlink it there first.")
+FORWARDED_LINK_TEXT = ("A forwarded message cannot link this phone. Open My Profile "
+                       "in Metorite and get your own link.")
 
 
 class _Result:
@@ -440,6 +445,57 @@ def test_the_redelivery_record_is_bounded(monkeypatch) -> None:
     assert list(inbound._HANDLED) == [(PHONE, "w2"), (PHONE, "w3"), (PHONE, "w4")]
     assert inbound.handled_reply(PHONE, "w0") is None
     assert inbound.handled_reply("919990000009", "w4") is None
+
+
+# ── wb45-forwarded-link-code (task 4733) ────────────────────────────────────
+
+def _forwarded_link(mark: str = "forwarded", **kw: Any) -> dict[str, Any]:
+    change = _message(f"Link me: {CODE}", **kw)
+    change["value"]["messages"][0]["context"] = {mark: True}
+    return change
+
+
+@pytest.mark.parametrize("mark", ["forwarded", "frequently_forwarded"])
+@pytest.mark.parametrize("linked", [False, True], ids=["unlinked", "linked"])
+def test_a_forwarded_link_code_links_nothing_and_goes_to_no_run(
+    world: _World, monkeypatch: pytest.MonkeyPatch, linked: bool, mark: str,
+) -> None:
+    """Another person wrote a forward, so its code is not the member's to
+    redeem. A live code in the thread would also reach the model, so no turn
+    holds it. No per-org flag gates this, because no link names the org yet."""
+    world.code_rows = [_pending()]
+    if linked:
+        world.phone_links = [{"organization_id": ORG_B, "member_email": MEMBER,
+                              "is_current": True}]
+    recorded: list[str] = []
+
+    async def _record(links, wa_id, wamid, body, **_kw):
+        recorded.append(body)
+        return None
+
+    monkeypatch.setattr(inbound.bot_run, "record_inbound", _record)
+    for _ in range(6):
+        assert _post(_forwarded_link(mark)).status_code == 200
+
+    assert world.code_reads == [], "a forwarded code was looked up"
+    assert world.writes() == [] and world.sessions == 0, "a forwarded code linked the phone"
+    assert recorded == [], "a forwarded code went into the thread"
+    assert inbound._FAILED == {} and not inbound.is_limited(PHONE), "a forward counted as a failure"
+    assert world.sent == [(PHONE, FORWARDED_LINK_TEXT)] * 6
+
+    # The control: the member's own message still redeems the code.
+    _post(_message(f"Link me: {CODE}"))
+    assert world.code_reads == [(link.code_hash(CODE), PHONE)]
+    assert world.sent[-1][1].startswith("Linked to Fracktal Works as Alice Rao.")
+
+
+def test_a_link_message_that_only_quotes_is_not_a_forward(world: _World) -> None:
+    """Meta gives a swipe reply a ``context`` too. It holds no forward mark."""
+    world.code_rows = [_pending()]
+    change = _message(f"Link me: {CODE}")
+    change["value"]["messages"][0]["context"] = {"from": BOT, "id": "wamid.q"}
+    _post(change)
+    assert world.sent[-1][1].startswith("Linked to Fracktal Works as Alice Rao.")
 
 
 # ── wac-sender-limit ────────────────────────────────────────────────────────
