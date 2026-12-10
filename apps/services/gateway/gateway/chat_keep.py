@@ -28,8 +28,9 @@ chat the old files (H-227). No client can name the kept folder: the server
 makes its UUID, and every session route refuses the path.
 
 **What stays behind.** A file over the cap of the file routes (50 MB) opens for
-nobody today. It stays on disk where it is, with a log line. A hidden, secret
-or build file that no file route serves goes, as the purge takes it.
+nobody today. It stays on disk where it is, with a log line, and so does one
+whose name is not text. A hidden, secret or build file that no file route
+serves goes, as the purge takes it.
 """
 from __future__ import annotations
 
@@ -93,6 +94,7 @@ def locate(session_id: str, organization_id: str, *, member: str) -> ChatFiles:
     """
     from acb_skills.agent_paths import tenant_instance
     from acb_skills.write_artifact import workspace_agent_name
+
     from gateway.routes import workspace
 
     slug = _slug_of(session_id)
@@ -115,6 +117,7 @@ def move(s: Any, files: ChatFiles, *, owner: str, title: str | None) -> Any:
     """
     from acb_memory import keep_in_session, purge_files
     from acb_skills.agent_paths import kept_rel
+
     from gateway.routes import workspace
 
     # The store calls are async on this one session, one after another, as in
@@ -182,6 +185,7 @@ def clear(files: ChatFiles, safe: frozenset[tuple[str, str, str]]) -> None:
     """
     from acb_skills import safe_open
     from acb_skills.agent_paths import is_blocked_rel
+
     from gateway.routes.workspace import _safe_sha256
 
     for agent, ws, rel, _size in _walk(files):
@@ -204,6 +208,10 @@ def _listable(rel: str) -> bool:
     """True when a file route would serve *rel*, so the library may list it."""
     from acb_skills.agent_paths import is_blocked_rel
 
+    try:
+        rel.encode("utf-8")
+    except UnicodeEncodeError:
+        return False  # a name that no text column can hold
     return not is_blocked_rel(rel)
 
 
@@ -252,6 +260,7 @@ def _disk_files(
     from acb_memory import DiskFile
     from acb_skills import safe_open
     from acb_skills.agent_paths import is_loose_rel
+
     from gateway.routes.workspace import _MAX_FILE_BYTES, _safe_sha256
 
     probe = ChatFiles(

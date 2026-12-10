@@ -37,6 +37,11 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - A session of a shared agent sees only its own `outputs/<thread slug>/` and `inputs/<thread slug>/`. `agent_paths.is_other_thread_rel` is the one rule. A loose file opens only for the session that began it.
    - `_tenant_history` takes the store key from the path and the caller's tenant, never from the `.cc-instance` marker.
    - A chat delete purges the chat's files BEFORE it deletes the row. A failed purge answers 503 and keeps the chat.
+   - **The keep (WS-60 AM-10, `artifact_management.md` §11).** With `ARTIFACT_REGISTRY_ENABLED` on, the delete keeps the files. `chat._delete_and_keep` moves them to `outputs/.kept/<uuid>/` in the store and deletes the chat row in ONE transaction, under the lock of the chat id. `chat_keep.py` holds the three steps.
+     - ⚠️ The store goes before the disk. `chat_keep.clear` removes a disk file only when the store holds its bytes. Do not remove a thread folder any other way on that path.
+     - ⚠️ A pass after the delete stops when a new chat holds the id. Otherwise it moves a colleague's files to the member who deleted.
+     - `GET /artifacts/{id}/content` is the ONE reader of a kept file. Every session route refuses a kept path through `is_other_thread_rel`.
+     - Fence: `test_am10_kept_chat_files.py` (R8).
    - ⚠️ A new door that makes a chat row from a client id makes it through `chat.open_new_session`, or mints the id on the server. Advisory: no test finds a new door.
    - ⚠️ `POST /chat/sessions` and the three run doors make a new chat through `chat.open_new_session` (H-242). In one transaction it takes `pg_advisory_xact_lock` on the id (key `chat_new:<id>`), checks again for the row, purges and inserts the row. A door that comes second finds the row and purges nothing. The purge then runs in that session (`db=`), so it takes no second connection. A failed purge or insert answers 503, and no run starts. Only the internal service caller skips the step on a room of `None`. Fence: `test_h227_thread_scope.py` (R8).
    - A purge deletes each loose file that the chat began, also when another session wrote its newest bytes. Those bytes can hold the chat's text.

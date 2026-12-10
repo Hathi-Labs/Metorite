@@ -12,6 +12,12 @@ the one writer. The blob store registers in the same transaction. The two
 read routes are under `/artifacts`. `scripts/backfill_artifacts.py` registers
 what exists. The flag is off everywhere.
 
+**AM-10 is BUILT, 2026-12-11, dark** (task 6041, branch `am10-kept-files`,
+migration 688, behind the same flag). With the flag on, a chat delete keeps the
+chat's files. `GET /artifacts/{id}/content` reads them, and the delete dialog
+says that they stay. ⚠️ **Do not turn the flag on before the list in §11 AM-10
+is closed:** no screen shows a kept file yet, and no act removes one.
+
 **What this spec owns.** What an artifact is, where its row lives, and who
 can see it. How a member finds it again, and how long it stays. How every
 surface reaches the same artifact: chat, Projects, Email, WhatsApp and
@@ -479,14 +485,15 @@ deleting its generated files".
 - **So the delete moves them.** The chat's folders, its loose files and its
   zips move to a kept folder that the server names with a new UUID, owned by
   the member who deletes. No client can name it. The blob rows, the history
-  rows and the `artifacts` rows move with them, and the bytes and their
-  hashes do not change.
+  rows and the `artifacts` rows move, and the bytes and their hashes do not
+  change. The kept folder is a key of the store. No kept file is on a disk.
 - **The source stays.** Each `artifacts` row keeps `session_id`, and gets
   `source_title`, the chat's title at the delete, and `source_deleted_at`.
 - **A room.** Only a member who may delete the chat deletes it
   (`_may_delete_session`), and that member keeps the files.
 - **A failed move** keeps the chat, as a failed purge does today, and the
-  member can try again.
+  member can try again. The move and the delete of the chat are one
+  transaction, so a failure changes nothing.
 
 ### 7.4 The sweep
 
@@ -611,9 +618,10 @@ provenance strip, the CSV table view and the read-only storage meter. The
 chat card gets its three acts.
 The "Chats" filter keeps slice 6c's door. Behind `NEXT_PUBLIC_ARTIFACT_LIBRARY`.
 
-**First:** `_sync_purge` (`acb_memory/blob_store.py:329`) deletes the blob and
+**First:** ~~`_sync_purge` (`acb_memory/blob_store.py:329`) deletes the blob and
 history rows and leaves the `artifacts` row. With the registry on, a deleted
-chat would list files with no bytes. Fix this before the flag flips.
+chat would list files with no bytes. Fix this before the flag flips.~~ **Done
+by AM-10, 2026-12-11.**
 
 Done when: a search for a word inside a markdown artifact finds it. A star
 sets `keep`. Trash hides it from All and shows it in Trash with a purge date.
@@ -692,7 +700,52 @@ Closes Metorite task #137 with #116's memory work.
 `artifact_versions` with the last five bodies for text kinds under 1 MB, the
 version stepper and a diff view on the artifact page.
 
-### AM-10 · A chat's files outlive the chat — AGENT-SAFE, HIGH tier (D162.8)
+### AM-10 · A chat's files outlive the chat — AGENT-SAFE, HIGH tier (D162.8) · BUILT 2026-12-11, dark
+
+**What the build decided**, inside the work items below:
+
+- **The store goes first, and the disk second.** Item 3 says the disk first. The
+  order changed, because a file can be on the disk alone. A sandbox file over 2 MB
+  and a zip are never in the store. With the disk first, a failure between the
+  two steps leaves such a file where no one can read it.
+- **One transaction** moves the files in the store and deletes the chat row, under
+  the lock of the chat id (H-242). So there is no half-done move. After the commit,
+  `chat_keep.clear` removes a disk copy only when the store holds those bytes.
+- **The kept prefix is `outputs/.kept/`.** No thread slug can be `.kept`. A kept
+  file has no disk copy, and the rehydrate makes none. So no container and no
+  disk quota holds it.
+- **Every kept file gets a row.** The delete stores a file that only the disk holds,
+  and registers a file that has no row. A run with no verified member makes one.
+- **A kept file is never replaced.** A late file with the same name and other bytes
+  takes `name (1).ext`.
+- **A new chat with the old id** finds nothing, and it destroys nothing. A run can
+  write after its chat was deleted. Its file leaves the new chat's reach, and it
+  stays in its owner's library (`chat_keep.rescue`).
+- **A loose file** whose newest bytes another session wrote goes, as today. The
+  member who deletes may not read those bytes.
+- **A name that no route serves** (a secret, a dotfile, build output) is not kept.
+  A file over 50 MB opens for nobody today, and it stays on the disk.
+- **The content route** also asks the chat room for a file of a live chat. A row keeps
+  its owner, so a member who left a room could else read a later version.
+
+**What the flag still needs before it goes on:**
+
+1. **A screen.** No page lists or opens a kept file, and no BFF route reads the
+   content route. The dialog says "Files", and there is no such place until AM-2.
+2. **A way to delete.** With the flag on, a chat delete no longer removes the files,
+   and no route removes a kept file. A member then cannot remove their own data.
+3. **AM-5 must not expire a kept file.** Its text trashes a file after 90 days of no
+   use. The owner asked for the file to stay, so the sweep must leave it out.
+4. **The trash has no bytes.** A file that a member deletes in a chat loses its bytes
+   at once, and only its row goes to the trash. A Restore button would be false.
+5. **The backfill is not a gate for AM-10.** The delete registers what has no row. But
+   the backfill also lists secret names, and it gives an old loose file to the
+   chat that began it.
+6. **The size of the database.** A kept file lives in Postgres, up to 50 MB each, and
+   no quota counts it (§7.5).
+7. **A member who is purged** leaves their rows and their kept files behind.
+8. **A role with no `feature:artifacts`** (a guest) keeps files that it cannot open.
+9. **A link from company search** to a kept file opens the address of the deleted chat.
 
 Audited GO-NARROWED on 2026-11-02 (spec-auditor). HIGH tier: it deletes,
 moves and guards member files, so it takes the full loop with Opus.
@@ -842,6 +895,7 @@ Owner, 2026-12-09: a workbook opened as hex. The viewer must read an Excel file,
 |---|---|
 | Only `register_artifact` writes `artifacts` | `tests/unit/test_artifact_registry.py`: a grep over the tree for `INSERT INTO artifacts` outside `acb_memory/artifacts.py` fails |
 | Every new table is tenant-scoped | `tests/unit/test_tenant_coverage.py` (exists) |
+| A deleted chat's files stay readable for their owner, and reach no new chat, member or company (AM-10) | `tests/unit/test_am10_kept_chat_files.py` (R8) |
 | No second subject grammar | `tests/unit/test_subject_grammar.py`: `artifact_shares.subject` writes go through the one validator |
 | No bytes without `can_read` | `tests/unit/test_artifact_routes.py`: every bytes route refuses a second member on a personal row, with the two-org fixture (R8) |
 | The sweep never purges a kept row | `tests/unit/test_artifact_sweep.py`, verified red first |

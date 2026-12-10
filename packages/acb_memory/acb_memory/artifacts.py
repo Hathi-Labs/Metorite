@@ -384,23 +384,16 @@ def purge_in_session(
 def move_in_session(session: Any, *, agent_name: str, instance: str, path: str, to: str) -> None:
     """Move the row of one file to the kept path *to* (AM-10 item 3).
 
-    The id, the owner, the chat, the star and every other column stay. A row
-    can stand at *to* already, after an earlier pass. It names the same bytes
-    (the blob store picks *to*), or it is the trashed row of a deleted file.
-    A trashed row gives way to an active one. Else the row at *path* goes, so
-    nothing collides on ``artifacts_store_key``.
+    The id, the owner, the chat, the star and every other column stay. When a
+    row stands at *to* already, after an earlier pass, the row at *path* goes,
+    so nothing collides on ``artifacts_store_key``. The row at *to* names the
+    same bytes (the blob store picks *to*), or it is the trashed row of a
+    deleted file, which the keep then registers again.
     """
     from sqlalchemy import text
 
     key = {"a": agent_name, "i": instance, "p": path, "to": to}
     at = "agent_name = :a AND instance = :i AND path ="
-    session.execute(
-        text(
-            f"DELETE FROM artifacts WHERE {at} :to AND status = 'trashed' "
-            f"AND EXISTS (SELECT 1 FROM artifacts WHERE {at} :p AND status = 'active')"
-        ),
-        key,
-    )
     session.execute(
         text(
             f"DELETE FROM artifacts WHERE {at} :p "

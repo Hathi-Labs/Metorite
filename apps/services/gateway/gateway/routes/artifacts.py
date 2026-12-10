@@ -106,13 +106,17 @@ def _never_served(path: str) -> bool:
 
 
 async def _chat_admits(row: dict[str, Any], user: UserContext) -> bool:
-    """False when *row* is a file of a live chat that *user* may not read now.
+    """False when *row* is a file of a chat that *user* may not read now.
 
-    The registry never widens what the chat room narrowed (§5.2). A row keeps
+    The registry never widens what H-201 and H-227 narrowed (§5.2). A row keeps
     its owner, so a member who left a room could else read what a later run
     wrote at the same path. A kept file left its chat, and an ``org`` file was
     shared with each member, so the owner rule is enough for both. A chat that
     is gone, or that never had a row, narrows nothing.
+
+    A LOOSE file of a shared agent's tenant dir (from before the thread
+    folders) opens here for nobody. Another session can have written its newest
+    bytes, and only the session routes read the history that tells.
     """
     from acb_skills.agent_paths import is_kept_rel, is_tenant_instance, thread_file_parts
     from gateway.rooms import resolve_room_access
@@ -121,11 +125,10 @@ async def _chat_admits(row: dict[str, Any], user: UserContext) -> bool:
     if row.get("scope") == "org" or is_kept_rel(path) or not is_tenant_instance(row["instance"]):
         return True
     found = thread_file_parts(path)
-    session_id = found[1] if found else str(row.get("session_id") or "")
-    if not session_id:
-        return True
+    if found is None:
+        return False
     room = await asyncio.to_thread(
-        resolve_room_access, session_id, user.email or "",
+        resolve_room_access, found[1], user.email or "",
         organization_id=user.organization_id,
     )
     return not room.resolve_failed and (room.unknown_session or room.can_read)

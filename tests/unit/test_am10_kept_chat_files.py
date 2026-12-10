@@ -459,6 +459,10 @@ def test_a_deleted_chat_keeps_its_files_for_its_owner_and_for_nobody_else(
     # The same bytes and the same SHA-256, through the content route.
     assert _read_all(graph_as_app, _ALICE, a, sid) == _tails(files)
     moved = {r["id"] for r in kept}
+    from acb_memory import artifacts as reg
+
+    one = _scoped(graph_as_app, a, lambda: reg.get_artifact(kept[0]["id"], _ALICE))
+    assert one["source_deleted"] is True and one["source_title"] == "Q3 plan"
     assert set(before.values()) <= moved, "a moved row keeps its id"
     for path, _data in files.values():
         assert not (ws / path).exists(), path
@@ -468,6 +472,8 @@ def test_a_deleted_chat_keeps_its_files_for_its_owner_and_for_nobody_else(
         # Another member, and a member of another organization, read nothing.
         assert _content(graph_as_app, _user(_BOB, a), row["id"]) == (404, b"")
         assert _content(graph_as_app, _user(_CAROL, b), row["id"]) == (404, b"")
+        # The same address in another organization is another member.
+        assert _content(graph_as_app, _user(_ALICE, b), row["id"]) == (404, b"")
         assert _history_rows(graph_as_app, row["path"]), row["path"]
     assert moved <= _listed(graph_as_app, _ALICE, a), "the library lists the kept files"
     assert not moved & _listed(graph_as_app, _ALICE, a, session_id=sid)
@@ -531,8 +537,9 @@ def test_a_failure_in_the_store_keeps_the_chat_and_a_second_delete_finishes_it(
                 commit = s.commit
 
                 def _commit() -> None:
-                    if s.execute(text("SELECT count(*) FROM chat_session WHERE id = :s"),
-                                 {"s": sid}).scalar() == 0:
+                    # The transaction that moved the files, and no other one.
+                    if s.execute(text("SELECT count(*) FROM artifacts WHERE session_id = :s "
+                                      "AND source_deleted_at IS NOT NULL"), {"s": sid}).scalar():
                         raise RuntimeError("the commit failed")
                     commit()
 
@@ -889,6 +896,21 @@ def test_the_content_route_never_widens_what_the_room_narrowed(
     doc = _run(disk, a, sid, _ALICE, lambda: wa.write_artifact("mine.md", "MINE"))["path"]
     own = next(r for r in _registry(graph_as_app, a, sid) if r["path"] == doc)
     assert _content(graph_as_app, _user(_ALICE, a), own["id"]) == (200, b"MINE")
+    # A loose file that Alice's chat began, with Bob's bytes in it now. The
+    # backfill gives its row to Alice. Her chat does not open it, nor does this.
+    from acb_memory.artifacts import Provenance
+    from acb_memory.blob_store import _sync_put
+    from acb_skills.agent_paths import tenant_instance
+
+    loose = f"outputs/loose-{uuid.uuid4().hex[:6]}.md"
+    _seed_blob(a, loose, b"ALICE BEGAN", session_id=sid, actor="agent")
+    meta = _sync_put(
+        _S, loose, b"BOB WROTE", "text/markdown", action="modify", run_id=None,
+        session_id="s-bob", actor="agent", instance=tenant_instance(a), organization_id=a,
+        provenance=Provenance(owner_email=_ALICE, made_by=_S, session_id=sid),
+    )
+    assert meta is not None and meta.artifact_id
+    assert _content(graph_as_app, _user(_ALICE, a), meta.artifact_id) == (404, b"")
 
 
 @_DB_GATE
