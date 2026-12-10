@@ -432,6 +432,10 @@ No CRM agent exists to hand a task to.
   lead or a deal. When the member asks for a form, call crm_create_form now.
   Choose its name and the questions that fit, map each one to a CRM field of
   crm_form_targets, and pick the pipeline yourself. Ask one question at most.
+- A landing page is a form with the key landing. Make it in one call: a
+  headline, two to four parts and the form. Write it from what the member said.
+  Never make up a fact, a number, a price, a customer or a quote. Use a quote
+  part only for words that the member gave. Say what the member can add.
 - crm_create_form and crm_update_form save a draft at once. Say what you made,
   that it is a draft, and give its link. A draft takes no answer until
   crm_publish_form makes it live. Publish only when the member asks for it.
@@ -456,7 +460,8 @@ No CRM agent exists to hand a task to.
 #: The member's words that load ``crm-forms`` by the act. ``_FORM_ACT`` is "make
 #: a", and, at most three words later, "form". ``_FORM_EDIT`` is a change of a
 #: question of a form ("add a question to the form"). ``_FORM_LIVE`` is an act on
-#: a form as a whole ("publish the form"). So "fill in this form", "make the form
+#: a form as a whole ("publish the form"). ``_LANDING_ACT`` is "make a landing
+#: page", or "turn this form into one" (WF-4, task 5900). So "fill in this form", "make the form
 #: blue" and "create a task to send the form" load nothing. The last pattern is
 #: the in-app link of a form. Fence: ``test_crm_forms_pack.py``.
 _FORM_ACT = re.compile(
@@ -470,7 +475,12 @@ _FORM_EDIT = re.compile(
 )
 _FORM_LIVE = re.compile(
     r"(?i)\b(?:publish|unpublish|pause|resume|embed)\s+(?:the|this|that|my|our)"
-    r"(?:\s+[\w'\u2019-]+){0,3}?\s+(?:web\s?)?forms?\b"
+    r"(?:\s+[\w'\u2019-]+){0,3}?\s+(?:(?:web\s?)?forms?|(?:landing|launch)\s+pages?)\b"
+)
+_LANDING_ACT = re.compile(
+    r"(?i)\b(?:make|build|create|design|draft|write|set\s+up|do|add|needs?|want)\s+(?:me\s+|us\s+)?"
+    r"(?:a|an|another|one|new|my|our)(?:\s+[\w'\u2019-]+){0,2}?\s+(?:landing|launch)\s+pages?\b"
+    r"|\b(?:make|turn)\s+(?:this|that|the|my|our|it)\b[^.?!\n]{0,40}?\ba\s+landing\s+page\b"
 )
 _FORM_LINK = re.compile(r"/crm\?(?:[^\s()\[\]]*&)?form=[^\s&()\[\]]+")
 #: A change of a part of a form that names no form ("make the work email question
@@ -487,7 +497,8 @@ _MAIL_ASK = re.compile(
 _FORM_PART = re.compile(
     r"(?i)\b(?:add|put|remove|delete|drop|change|rename|edit|update|move|make|mark|set|turn|"
     r"ask\s+for)\b[^.?!\n]{0,60}?\b(?:questions?|fields?|labels?|choices|options?|checkbox|dropdown|"
-    r"placeholder|hint|redirect|required|optional|headline|button|thank[- ]you|(?:web\s?)?forms?)\b"
+    r"placeholder|hint|redirect|required|optional|headline|button|thank[- ]you|landing\s+pages?|"
+    r"(?:web\s?)?forms?)\b"
     r"|\b(?:add|ask\s+for|collect|require)\s+(?:(?:an?|the|their|work|business|company)\s+){0,2}"
     r"e-?mail\b(?!\s+(?:rules?|accounts?|to|from)\b)"
 )
@@ -2540,13 +2551,15 @@ PACKS: dict[str, Pack] = {
     # "form" is out, because "fill in the form" of a mail must not load it.
     "crm-forms": Pack(
         slug="crm-forms",
-        when="Load to make, change, publish, embed or read a web form that captures leads, or its submissions.",
+        when=("Load to make, change, publish, embed or read a web form or a landing page that "
+              "captures leads, or its submissions."),
         rules=_CRM_FORMS_RULES,
-        references=(_FORM_LINK, _FORM_ACT, _FORM_EDIT, _FORM_LIVE),
+        references=(_FORM_LINK, _FORM_ACT, _FORM_EDIT, _FORM_LIVE, _LANDING_ACT),
         words=(
             "web form", "web forms", "webform", "webforms", "website form", "form on my website",
             "form on our website", "form for my website", "form for our website",
-            "form for the website", "landing page form", "lead form", "lead forms",
+            "form for the website", "landing page form", "the landing page", "this landing page",
+            "my landing page", "our landing page", "landing page for", "lead form", "lead forms",
             "lead capture", "capture leads", "contact form", "contact us form", "quote form",
             "demo form", "demo request form", "enquiry form", "inquiry form", "sign-up form",
             "sign up form", "signup form", "registration form", "feedback form",

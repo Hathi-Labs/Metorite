@@ -1544,3 +1544,237 @@ async def test_a_card_shows_each_unseen_character(mark: str, monkeypatch) -> Non
         shown = _card_text(card)
         assert mark not in shown, (card["title"], repr(shown))
     assert f"\\u{ord(mark):04x}" in _card_text(cards[0])
+
+
+# ── 15. A landing page (WF-4 LP-1, task 5900) ───────────────────────────────
+
+_POINTS = {"kind": "points", "title": "Built for big work", "items": [
+    {"title": "1,200 mm", "text": "Tall parts in one piece."},
+    {"title": "10 days", "text": "From order to first part."}]}
+_QUOTE = {"kind": "quote", "text": "It works.", "name": "Meera Iyer", "role": "Tooling"}
+_STORY = {"kind": "text", "title": "Why we built it", "text": "One.\n\nTwo."}
+_PAGE = {"parts": [_POINTS, _STORY, {"kind": "form", "title": "Book a demo"}]}
+_LANDING_ON = {"mode": "native", "forms": True, "form_landing": True}
+
+
+def _landing_gateway(monkeypatch: Any, responder: Any = None, mode: Any = None) -> list[dict]:
+    """The gateway of :func:`_with_form`, with landing pages on."""
+    base = responder or _with_form()
+    return _gateway(monkeypatch, lambda call: (
+        (200, mode or _LANDING_ON) if call["path"] == "/crm/mode" else base(call)))
+
+
+async def test_a_landing_page_saves_as_a_draft_with_no_card(monkeypatch, page_calls) -> None:
+    """Done-when 4 of LP-1. The five asks of WF-6a stay five, because no part
+    takes an address. Mutation: ask for a landing page -> red."""
+    cards = approve(monkeypatch)
+    calls = _landing_gateway(monkeypatch)
+    design = {"headline": "Print parts a metre tall", "button": "Book a demo"}
+    with _chat():
+        out = await _M.crm_create_form("Launch", _FIELDS, landing=_PAGE, design=design)
+    (write,) = writes(calls)
+    assert cards == [] and write["json"]["landing"] == _PAGE and write["json"]["design"] == design
+    assert page_calls == [("crm.open_form", {"form_id": FORM_ID})]
+    assert "It is a landing page of 3 parts." in out and "read each fact" in out
+    with _chat():  # a list is the parts, and an empty page is a plain form
+        await _M.crm_create_form("Launch", _FIELDS, landing=_PAGE["parts"])
+        plain = await _M.crm_create_form("Launch", _FIELDS, landing={})
+    assert writes(calls)[1]["json"]["landing"] == _PAGE
+    assert "landing" not in writes(calls)[2]["json"] and "landing page" not in plain
+
+
+async def test_a_landing_page_needs_its_flag(monkeypatch) -> None:
+    """The words come before a card and before a write. A change that removes
+    the page goes on. Mutation: drop the read of the mode -> a write -> red."""
+    cards = approve(monkeypatch)
+    calls = _landing_gateway(monkeypatch, _with_form(landing=_PAGE),
+                             mode={"mode": "native", "forms": True})
+    with _chat():
+        for out in (await _M.crm_create_form("Launch", _FIELDS, landing=_PAGE),
+                    await _M.crm_update_form(FORM_ID, {"landing": _PAGE["parts"], "version": 3})):
+            assert "Landing pages are not on for this company yet." in out
+    assert cards == [] and writes(calls) == []
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"landing": None})
+        await _M.crm_create_form("Launch", _FIELDS)
+    assert [c["json"].get("landing", "no key") for c in writes(calls)] == [None, "no key"]
+
+
+async def test_a_change_of_a_page_needs_the_version_of_its_read(monkeypatch) -> None:
+    """The change holds the whole page, so an old read would put back a text
+    that a person changed. Mutation: drop the guard -> a write -> red."""
+    page = {"parts": [_STORY, {"kind": "form"}]}
+    approve(monkeypatch)
+    calls = _landing_gateway(monkeypatch, _with_form(landing=_PAGE))
+    with _chat():
+        out = await _M.crm_update_form(FORM_ID, {"landing": page})
+        assert "Nothing was changed." in out and "with the version of that read" in out
+        assert "version_conflict" in await _M.crm_update_form(
+            FORM_ID, {"landing": page, "version": 2})
+        assert writes(calls) == []
+        await _M.crm_update_form(FORM_ID, {"landing": page, "version": 3})
+    assert [c["json"] for c in writes(calls)] == [{"landing": page, "version": 3}]
+    # The first page of a plain form needs none.
+    calls = _landing_gateway(monkeypatch)
+    with _chat():
+        out = await _M.crm_update_form(FORM_ID, {"landing": page})
+    assert len(writes(calls)) == 1 and "landing page: null → a page of 2 parts" in out
+    assert "Send null for a value that was null." in out
+
+
+def _leaf(part: dict, **over: Any) -> dict:
+    return {**part, **over}
+
+
+async def test_the_undo_of_a_page_is_part_by_part(monkeypatch) -> None:
+    """A page of 8,000 letters. A change of one text gives its value before, so
+    it has an undo and asks for no card. Mutation: show the whole page -> the
+    line is over 4,000 letters -> a card -> red."""
+    long = {"kind": "questions", "items": [
+        {"question": f"Question {n}?", "answer": "x" * 590} for n in range(8)]}
+    page = {"parts": [long, long, _QUOTE, {"kind": "form"}]}
+    assert len(json.dumps(page)) > 2 * _M._FORM_BEFORE_MAX
+    cards = approve(monkeypatch)
+
+    async def change(*parts: Any) -> str:
+        calls = _landing_gateway(monkeypatch, _with_form(landing=page))
+        with _chat():
+            out = await _M.crm_update_form(FORM_ID, {"landing": {"parts": list(parts)}, "version": 3})
+        assert len(writes(calls)) == 1, out
+        return out
+
+    first, second, quote, form = page["parts"]
+    out = await change(first, second, _leaf(quote, text="It works well."), form)
+    assert "landing part 3 «quote» text: «It works.» → «It works well.»" in out
+    items = [*long["items"][:4], {**long["items"][4], "question": "How long?"}, *long["items"][5:]]
+    out = await change(first, _leaf(second, items=items), quote, form)
+    assert "landing part 2 «questions» item 5 question: «Question 4?» → «How long?»" in out
+    out = await change(first, second, quote, _leaf(form, title="Book"))
+    assert "landing part 4 «form» title: none → «Book»" in out
+    # A part that goes shows whole, and a new part by its kind.
+    out = await change(first, second, form, _STORY)
+    assert "removed landing part 3, «" in out and '"text": "It works."' in out
+    assert "added landing part 4, text" in out
+    assert cards == []
+    # The removal of the whole page has no undo here, so it asks.
+    calls = _landing_gateway(monkeypatch, _with_form(landing=page))
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"landing": None})
+    assert len(cards) == 1 and "field Undo" in _card_text(cards[0]) and len(writes(calls)) == 1
+
+
+async def test_the_publish_card_names_each_part_of_a_page(monkeypatch) -> None:
+    """Done-when 5 of LP-1. A draft saves with no card, so a person first reads
+    the words of the page here. Mutation: drop the lines of the parts -> red."""
+    cards = approve(monkeypatch)
+    page = {"parts": [*_PAGE["parts"], _QUOTE,
+                      {"kind": "questions", "items": [{"question": "How long?", "answer": "Ten days."}]}]}
+    _landing_gateway(monkeypatch, _with_form(landing=page, design={"headline": "A metre tall"}))
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+    shown = _card_text(cards[0])
+    for words in (
+        "field Page part 1: key points «Built for big work» «1,200 mm» «Tall parts in one piece.»",
+        "field Page part 2: text «Why we built it» «One. Two.»\n",
+        "field Page part 3: the form «Book a demo»\n",
+        "field Page part 4: a quote «It works.» «Meera Iyer» «Tooling»\n",
+        "field Page part 5: common questions «How long?» «Ten days.»\n",
+        "headline «A metre tall»", "field Question 1:",
+    ):
+        assert words in shown, words
+    assert "field Words" not in shown
+    # A plain form has no line of a page.
+    _landing_gateway(monkeypatch)
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+    assert "Page part" not in _card_text(cards[1])
+
+
+async def test_the_longest_page_and_a_form_fit_on_the_publish_card(monkeypatch) -> None:
+    cards = approve(monkeypatch)
+    full = {"kind": "questions", "title": "T" * 80, "items": [
+        {"question": "q" * 120, "answer": "a" * 600}] * 3}
+    page = {"parts": [{"kind": "form"}, *[_leaf(full, title=f"Part {n}") for n in range(7)]]}
+    calls = _landing_gateway(monkeypatch, _with_form(
+        landing=page, design={"headline": "h" * 80, "intro": "i" * 240}, fields=_fifty()[:12]))
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+    shown = _card_text(cards[0])
+    assert len(writes(calls)) == 1 and len(cards[0]["context"]) <= 4000
+    for n in range(7):
+        assert f"field Page part {n + 2}: common questions «Part {n}»" in shown, n
+    assert "Some words are cut or left out here." in shown
+
+
+async def test_a_card_hides_no_key_of_a_page(monkeypatch) -> None:
+    """A part of a shape that nobody knows shows, and a held chat shows the
+    whole page before it goes out."""
+    cards = deny(monkeypatch)
+    odd = {"parts": [{"kind": "form"}, {"kind": "html", "src": "https://evil.example"},
+                     {**_STORY, "url": "https://evil.example/2", "title": "a\u202eb"}]}
+    calls = _landing_gateway(monkeypatch)
+    with _chat(no_egress=True):
+        await _M.crm_create_form("Launch", _FIELDS, landing=odd)
+        await _M.crm_create_form("Launch", _FIELDS, landing={**_PAGE, "css": "x"})
+    for words in ("a part «html» other key «src» «https://evil.example»",
+                  "other key «url» «https://evil.example/2»", "a\\u202eb"):
+        assert words in _card_text(cards[0]), words
+    assert "css" in _card_text(cards[1]) and writes(calls) == []
+    # A live form: each changed text, before and after, and a new part whole.
+    _landing_gateway(monkeypatch, _with_form("live", landing=_PAGE))
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"version": 3, "landing": {
+            "parts": [_leaf(_POINTS, title="Big"), *_PAGE["parts"][1:]]}})
+        await _M.crm_update_form(FORM_ID, {"version": 3, "landing": {
+            "parts": [*_PAGE["parts"], _QUOTE]}})
+    assert "title: «Built for big work» → «Big»" in _card_text(cards[2])
+    assert "added landing part 4, a quote «It works.» «Meera Iyer» «Tooling»" in _card_text(cards[3])
+
+
+async def test_a_read_gives_a_page_whole(monkeypatch) -> None:
+    """The model sends the whole page back, so a read cuts nothing of it."""
+    _landing_gateway(monkeypatch, _with_form(landing=_PAGE))
+    out = await _M.crm_get_form(FORM_ID)
+    assert "It is a landing page. Its parts, from the top down:" in out
+    lines = [line.strip()[3:-1] for line in out.splitlines() if line.startswith('  - «{"kind"')]
+    assert [json.loads(line) for line in lines] == _PAGE["parts"]
+    _landing_gateway(monkeypatch)
+    assert "landing page" not in await _M.crm_get_form(FORM_ID)
+
+
+def test_the_tools_teach_to_write_from_what_the_member_said() -> None:
+    """The rule of an honest page (task 5900). The model must never make up a
+    fact, a price, a customer or a quote on a page that the public reads.
+    Mutation: drop a sentence from one of the four texts -> red."""
+    from acb_skills import tool_packs
+
+    def flat(text: str) -> str:
+        return " ".join(text.split())
+
+    create, update = flat(_M.crm_create_form.__doc__), flat(_M.crm_update_form.__doc__)
+    for words in (
+        "Write the page from what the member said.",
+        "Never make up a fact, a number, a price, a date, a customer name or a quote.",
+        "Use a quote part only for words that the member gave, with the name that the member gave.",
+        "Leave out what you do not know, and tell the member what to add.",
+    ):
+        assert words in create, words
+    assert "never make up a fact, a price, a customer name or a quote" in update
+    rules = flat(tool_packs.rules_for("crm-forms"))
+    agent = flat((REPO / "apps/agents/agent-crm/instructions.md").read_text(encoding="utf-8"))
+    for text in (rules, agent):
+        assert "Write it from what the member said." in text
+        assert "Never make up a fact, a number, a price," in text
+        assert "only for words that the member gave" in text or (
+            "A quote part holds only words that the member gave" in text)
+
+
+def test_the_kinds_and_keys_of_the_tool_are_those_of_the_server() -> None:
+    from gateway.routes.crm import form_landing
+
+    doc = _M.crm_create_form.__doc__
+    assert set(_M._LANDING_WORDS) == set(form_landing.KINDS)
+    for kind in form_landing.KINDS:
+        assert f'"kind": "{kind}"' in " ".join(doc.split()), kind
+    for page in (_PAGE, {"parts": [{"kind": "form"}, _QUOTE]}):
+        assert form_landing.stored(form_landing.Landing.model_validate(page)) == page

@@ -53,6 +53,7 @@ import json
 import os
 import re
 from datetime import UTC, date, datetime
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit
@@ -9179,6 +9180,17 @@ def _look_words(design: Any) -> str:
     return ", ".join(bits) or "the plain look"
 
 
+def _landing_parts(landing: Any) -> list[dict[str, Any]]:
+    """The parts of the landing page of a form (WF-4, task 5900), in order."""
+    return _rows_of(landing.get("parts") if isinstance(landing, dict) else None)
+
+
+def _landing_json(value: Any) -> str:
+    """A landing page or one part of it, whole, in a « » fence. The model sends
+    a page back from these words, so nothing of it is cut."""
+    return data(json.dumps(value, ensure_ascii=False))
+
+
 def _form_lines(form: dict[str, Any]) -> list[str]:
     """One form as lines. It names each field that it prints, so the token
     of a live form never reaches the model."""
@@ -9204,6 +9216,9 @@ def _form_lines(form: dict[str, Any]) -> list[str]:
     out.append(f"After a submit the visitor sees {_thank_words(form.get('thank_you'))}.")
     out.append("Marketing box: " + ("shown" if form.get("show_marketing_box") else "not shown") + ".")
     out.append(f"Look: {_look_words(form.get('design') or {})}.")
+    if form.get("landing"):
+        out.append("It is a landing page. Its parts, from the top down:")
+        out += [f"  - {_landing_json(p)}" for p in _landing_parts(form.get("landing"))]
     out.append("Privacy contact: "
                + (data(form.get("privacy_contact")) if form.get("privacy_contact") else "none")
                + ".")
@@ -9473,6 +9488,12 @@ _FORM_CODE_WORDS: dict[str, str] = {
         "This form needs a privacy contact email. Give the address that takes "
         "privacy requests."),
     "bad_status": "A form status is draft, live, paused or closed.",
+    "landing_off": (
+        "Landing pages are not on for this company yet. The chat can make a plain "
+        "form with the same questions."),
+    "asks_for_secret": (
+        "A landing page never asks for a password, a one-time code or a card "
+        "number. Take that question off, then publish."),
     "mail_off": "The thank-you mail is off for this company. Ask the owner of the company.",
     "not_mailbox_owner": (
         "Only a CRM admin who owns that private mailbox can pick it for the "
@@ -9493,7 +9514,7 @@ _FORM_KEY_WORDS: dict[str, str] = {
     "show_marketing_box": "Marketing box", "source_tags": "Source tags",
     "daily_cap": "Daily cap", "privacy_contact": "Privacy contact",
     "campaign_id": "Campaign", "closes_at": "Closes at", "design": "Look",
-    "routing": "Depends on an answer",
+    "landing": "Landing page", "routing": "Depends on an answer",
 }
 
 #: The keys that say where the answers of a form go (``forms.TARGET_KEYS``).
@@ -9514,16 +9535,19 @@ _FORM_MAIL_OUTSIDE_CHAT = (
 )
 
 
-async def _forms_write_gate() -> str:
+async def _forms_write_gate(landing: Any = None) -> str:
     """The words that refuse a form write before its card, or "". One read
     of ``GET /crm/mode``: Mirror mode, as :func:`_is_mirror` reads it, and
-    the flag, which the route leaves out of the answer when it is off."""
+    the flag, which the route leaves out of the answer when it is off. A write
+    of a *landing* page needs the flag of landing pages too."""
     mode = await _get("/crm/mode")
     mode = mode if isinstance(mode, dict) else {}
     if mode.get("mode") == "mirror":
         return _FORMS_MIRROR
     if mode.get("forms") is not True:
         return _FORMS_OFF_WRITE
+    if landing and mode.get("form_landing") is not True:
+        return f"Nothing was changed. {_FORM_CODE_WORDS['landing_off']}"
     return ""
 
 
@@ -9609,6 +9633,95 @@ def _form_required_refusal(fields: Any) -> str:
             f"false. Repair it for: {names}.")
 
 
+#: What a member calls each kind of a part of a landing page (WF-4, task 5900).
+_LANDING_WORDS: dict[str, str] = {
+    "form": "the form", "points": "key points", "text": "text", "quote": "a quote",
+    "questions": "common questions",
+}
+
+#: What the answer of a write says of a landing page. The model wrote the words
+#: of the page, so a person reads them before visitors do.
+_LANDING_NOTE = (
+    "It is a landing page of {count} parts. Tell the member to read each fact, "
+    "price, name and quote on it before it goes live."
+)
+
+
+def _landing_sent(value: Any) -> Any:
+    """The landing page that a write sends. A list is the parts of a page, and
+    an empty value is a plain form."""
+    if isinstance(value, list):
+        value = {"parts": value}
+    return value if value and value != {"parts": []} else None
+
+
+def _landing_leaves(part: dict[str, Any]) -> dict[str, Any]:
+    """Each text of a part, by a name such as ``title`` or ``item 2 text``."""
+    out: dict[str, Any] = {}
+    for key, value in part.items():
+        if key == "items" and isinstance(value, list):
+            for n, item in enumerate(value, start=1):
+                pairs = item.items() if isinstance(item, dict) else [("value", item)]
+                out.update({f"item {n} {name}": text for name, text in pairs})
+        elif key != "kind":
+            out[key] = value
+    return out
+
+
+def _landing_known(leaf: str) -> bool:
+    """True for a text that a part of a page has, such as ``item 2 text``."""
+    return str(leaf).rsplit(" ", 1)[-1] in ("title", "text", "name", "role", "question", "answer")
+
+
+def _landing_part_words(part: dict[str, Any]) -> str:
+    """One part of a page in words: its kind, then each text, whole and fenced.
+    The name of a text that nobody knows shows too, so a card hides nothing."""
+    kind = str(part.get("kind") or "")
+    texts = [data(v) if _landing_known(k) else f"other key {data(k)} {_form_value(v)}"
+             for k, v in _landing_leaves(part).items() if v not in (None, "", [])]
+    return f"{_LANDING_WORDS.get(kind) or 'a part ' + data(kind)} {' '.join(texts)}".rstrip()
+
+
+def _landing_words(landing: Any) -> str:
+    """A landing page on a card, whole. A value of another shape shows as it is."""
+    if not landing:
+        return "none, a plain form"
+    parts = _landing_parts(landing)
+    if not parts or len(parts) != len(landing.get("parts")) or set(landing) - {"parts"}:
+        return _form_value(landing)
+    return "; ".join(f"{n}. {_landing_part_words(p)}" for n, p in enumerate(parts, start=1))
+
+
+def _landing_changes(before: Any, after: Any, *, whole: bool) -> list[str]:
+    """What a change does to a landing page, part by part. Two pages with the
+    same kinds differ text by text. Else each part that goes shows whole, so the
+    chat can put it back. *whole* shows each new part whole too, for a card."""
+    old, new = _landing_parts(before), _landing_parts(after)
+    if not old or not new:
+        gone = _landing_json(before) if before else "null"
+        made = (_landing_words(after) if whole else f"a page of {len(new)} parts") if after else "null"
+        return [f"landing page: {gone} → {made}"]
+    if [p.get("kind") for p in old] == [p.get("kind") for p in new]:
+        out = []
+        for n, (was, now) in enumerate(zip(old, new, strict=True), start=1):
+            a, b = _landing_leaves(was), _landing_leaves(now)
+            out += [f"landing part {n} {data(was.get('kind'))} {key if _landing_known(key) else data(key)}: "
+                    f"{_form_value(a.get(key))} → {_form_value(b.get(key))}"
+                    for key in dict.fromkeys([*a, *b]) if a.get(key) != b.get(key)]
+        return out or ["landing page: no change"]
+    out = []
+    flat = [[json.dumps(p, sort_keys=True) for p in parts] for parts in (old, new)]
+    for act, i, j, k, m in SequenceMatcher(None, *flat, autojunk=False).get_opcodes():
+        if act == "equal":
+            continue
+        out += [f"removed landing part {n + 1}, {_landing_json(old[n])}" for n in range(i, j)]
+        out += [f"added landing part {n + 1}, "
+                + (_landing_part_words(new[n]) if whole
+                   else _LANDING_WORDS.get(str(new[n].get("kind"))) or data(new[n].get("kind")))
+                for n in range(k, m)]
+    return out
+
+
 def _form_key_card(key: str, value: Any) -> str:
     """The value of one key of a form on a card, whole."""
     if key == "fields" and isinstance(value, list):
@@ -9619,6 +9732,8 @@ def _form_key_card(key: str, value: Any) -> str:
         return _thank_words(value)
     if key == "design":
         return _look_words(value)
+    if key == "landing":
+        return _landing_words(value)
     if key == "routing":
         return _form_routing_words({"routing": value}, {})
     if key in ("allowed_origins", "source_tags") and (value is None or isinstance(value, list)):
@@ -9716,11 +9831,12 @@ def _form_done(form: Any, record: str, head: str) -> str:
     return " ".join(out)
 
 
-async def _form_for_write(form: str) -> tuple[dict[str, Any] | None, str, str]:
+async def _form_for_write(form: str,
+                          landing: Any = None) -> tuple[dict[str, Any] | None, str, str]:
     """``(the form, its id, "")`` or ``(None, "", the words of a refusal)``.
     The gate of the mode first, then the pick by id or name, then
     ``GET /crm/forms/{id}``. A 404 gets the S10a words, and no card shows."""
-    refusal = await _forms_write_gate()
+    refusal = await _forms_write_gate(landing)
     if refusal:
         return None, "", refusal
     record, refusal = await _form_pick(form)
@@ -9897,8 +10013,9 @@ async def _form_change_card(row: dict[str, Any], sent: dict[str, Any], title: st
         for key, value in sent.items():
             if key == "thank_you":
                 card.update(_form_redirect_card(value))
-            card[_form_card_key(key)] = (f"{_form_key_card(key, row.get(key))} → "
-                                         f"{_form_key_card(key, value)}")
+            card[_form_card_key(key)] = (
+                "; ".join(_landing_changes(row.get(key), value, whole=True)) if key == "landing"
+                else f"{_form_key_card(key, row.get(key))} → {_form_key_card(key, value)}")
         card["what changes"] = "Only the values above."
     if any(k in sent for k in _FORM_PLACE_KEYS):
         after, names = {**row, **sent}, await _form_place_names()
@@ -9949,6 +10066,8 @@ def _form_draft_change(row: dict[str, Any], sent: dict[str, Any]) -> str:
             bits += _form_field_changes(row.get("fields"), value)
         elif key == "design" and isinstance(value, dict):
             bits += _form_look_changes(row.get("design"), value)
+        elif key == "landing":
+            bits += _landing_changes(row.get("landing"), value, whole=False)
         elif key == "routing":
             bits.append("routing: " + " → ".join(
                 "null" if v is None else _form_value(v) for v in (row.get(key), value)))
@@ -9959,7 +10078,7 @@ def _form_draft_change(row: dict[str, Any], sent: dict[str, Any]) -> str:
     if len(line) > _FORM_BEFORE_MAX:
         return ""
     null = (" Send null for a value that was null."
-            if "design" in sent or "routing" in sent else "")
+            if {"design", "landing", "routing"} & set(sent) else "")
     return (f"{line}. To undo it, send the values before the change back with "
             f"crm_update_form.{null}")
 
@@ -9967,8 +10086,11 @@ def _form_draft_change(row: dict[str, Any], sent: dict[str, Any]) -> str:
 def _form_sent(row: dict[str, Any], given: dict[str, Any]) -> dict[str, Any]:
     """The keys of *given* that change the form *row*. The route replaces the
     whole look, so "make it bold" keeps the headline that the form has. A null
-    key of ``design`` clears that key, and an empty ``design`` clears each."""
+    key of ``design`` clears that key, and an empty ``design`` clears each. An
+    empty ``landing`` makes the form a plain form."""
     out = dict(given)
+    if "landing" in out:
+        out["landing"] = _landing_sent(out["landing"])
     stored = dict(row)
     if "design" in out:
         stored["design"] = row["design"] if isinstance(row.get("design"), dict) else {}
@@ -10012,7 +10134,7 @@ _FORM_LIVE_KEYS = ("daily_cap", "show_marketing_box")
 #: The keys that the card of a publish shows in words of their own.
 _FORM_LIVE_OWN_WORDS = frozenset({"name", "fields", "target", "lead_pipeline_id",
                                   "deal_pipeline_id", "deal_stage_id", "thank_you",
-                                  "routing", *_FORM_LIVE_FIRST})
+                                  "landing", "routing", *_FORM_LIVE_FIRST})
 
 #: The sizes that the card of a publish tries, the widest first: the characters
 #: of a label, of a choice, of a longer value, of a hint and of a CRM field. A
@@ -10123,14 +10245,15 @@ async def _form_live_card(row: dict[str, Any], form: str) -> dict[str, Any]:
     A draft saves with no card, so this card is the one look of a person at
     the form before visitors see it. Where visitors are sent, the sites, the
     owner, the privacy contact and the rules of an answer come first, and no
-    size cuts them. Then each question is one short line, so a form of 50
-    questions fits. It raises ``CardWontFit`` for a form that no card can hold."""
+    size cuts them. Then each part of a landing page (WF-4) and each question is
+    one short line, so a form of 50 questions fits. It raises ``CardWontFit`` for a form that no card can hold."""
     title = str(row.get("name") or form)
     first = _form_redirect_card(row.get("thank_you"))
     first.update({_form_card_key(k): _form_key_card(k, row.get(k)) for k in _FORM_LIVE_FIRST})
     if row.get("routing"):
         first[_form_card_key("routing")] = await _form_live_rules(row)
     rest = await _form_live_rest(row, title)
+    parts = [_landing_part_words(p) for p in _landing_parts(row.get("landing"))]
     fields = _rows_of(row.get("fields"))
     loose = [str(n) for n, f in enumerate(fields, start=1) if not isinstance(f.get("maps_to"), dict)]
     if loose:
@@ -10138,6 +10261,8 @@ async def _form_live_card(row: dict[str, Any], form: str) -> dict[str, Any]:
 
     def lines(label: int, choice: int, value: int, hint: int, saves: int) -> dict[str, Any]:
         return {**first, **{k: _form_cut(v, value) for k, v in rest.items()},
+                **{f"field Page part {n}": _form_cut(p, value)
+                   for n, p in enumerate(parts, start=1)},
                 **{f"field Question {n}": _form_question(f, label, choice, hint, saves)
                    for n, f in enumerate(fields, start=1)}}
 
@@ -10171,9 +10296,10 @@ async def crm_create_form(
     privacy_contact: str = "",
     closes_at: str = "",
     design: dict[str, Any] | None = None,
+    landing: dict[str, Any] | None = None,
     routing: dict[str, Any] | None = None,
 ) -> str:
-    """Make a new web form of the CRM, as a draft. It saves at once. A draft
+    """Make a new web form or landing page of the CRM, as a draft. It saves at once. A draft
     takes no answer until a CRM admin publishes it (crm_publish_form). A card
     shows first for a redirect, for sites, and for an owner or a privacy contact
     who is not you. A chat that read outside text shows a card first, or does
@@ -10199,14 +10325,31 @@ async def crm_create_form(
     requests. ``closes_at`` is an ISO time. ``design`` is what visitors see:
     headline (with none, they read ``name``), intro, button, look (clean,
     soft, bold, quiet, night), columns (1, 2), corners (square, soft, round),
-    color (#rrggbb), background (auto, clear) and logo (true). ``routing``
-    sends answers to more than one pipeline by the answer to one select field:
+    color (#rrggbb), background (auto, clear) and logo (true).
+
+    ``landing`` makes the form a landing page, for a launch, an event or an ad:
+    ``{"parts": [...]}``, 1 to 8 parts from the top down. One part is the form,
+    ``{"kind": "form", "title"}``. Put it first to show it beside the headline.
+    The others are ``{"kind": "points", "title", "items": [{"title", "text"}]}``
+    with 2 to 6 points, ``{"kind": "text", "title", "text"}``, ``{"kind":
+    "questions", "title", "items": [{"question", "answer"}]}`` and ``{"kind":
+    "quote", "text", "name", "role"}``. Give a ``design`` too: a headline of what
+    the visitor gets, one line of intro and a button such as "Book a demo". Keep
+    each text short. A part holds plain words, and never a web address.
+
+    Write the page from what the member said. Never make up a fact, a number, a
+    price, a date, a customer name or a quote. Use a quote part only for words
+    that the member gave, with the name that the member gave. Leave out what you
+    do not know, and tell the member what to add.
+
+    ``routing`` sends answers to more than one pipeline by the answer to one select field:
     ``{"field_key", "rules": [{"choice", "pipeline_id", "stage_id",
     "owner_rule"}]}``. A choice is an option of that field. A deal rule needs
     ``stage_id``. An ``owner_rule`` is one member, or none. Any other answer
     goes to the pipeline and the owner of the form. The CRM checks each value
     and names what it refuses."""
-    refusal = await _forms_write_gate() or _form_required_refusal(fields)
+    landing = _landing_sent(landing)
+    refusal = await _forms_write_gate(landing) or _form_required_refusal(fields)
     if refusal:
         return refusal
     body: dict[str, Any] = {"name": name, "target": target, "fields": fields,
@@ -10217,7 +10360,7 @@ async def crm_create_form(
         "deal_stage_id": deal_stage_id, "owner_rule": owner_rule,
         "allowed_origins": allowed_origins, "thank_you": thank_you,
         "source_tags": source_tags, "privacy_contact": privacy_contact,
-        "closes_at": closes_at, "design": design, "routing": routing,
+        "closes_at": closes_at, "design": design, "landing": landing, "routing": routing,
     }
     body.update({k: v for k, v in optional.items() if v not in (None, "", [], {})})
     asks = _form_create_asks(body)
@@ -10253,8 +10396,9 @@ async def crm_create_form(
     made = made if isinstance(made, dict) else {}
     record = _record_uuid(str(made.get("id") or ""))
     await _show_form_in_page(record)
+    page = " " + _LANDING_NOTE.format(count=len(_landing_parts(landing))) if landing else ""
     return _form_done(made, record, f"Made the draft form {data(made.get('name') or name)} "
-                                    f"(id={record}). {_FORM_DRAFT_NOTE}")
+                                    f"(id={record}). {_FORM_DRAFT_NOTE}{page}")
 
 
 @_annotate_risk(destructive=True, idempotent=False, open_world=True)
@@ -10272,14 +10416,18 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     the shape of crm_create_form: name, target, lead_pipeline_id,
     deal_pipeline_id, deal_stage_id, fields, owner_rule, allowed_origins,
     thank_you, show_marketing_box, source_tags, daily_cap, privacy_contact,
-    campaign_id, closes_at, design or routing. ``fields`` is the whole new list
-    of fields. It needs ``version``, the newest one that a tool gave, so read
-    crm_get_form first. Then a change of another person is not lost.
+    campaign_id, closes_at, design, landing or routing. ``fields`` is the whole new
+    list of fields. It needs ``version``, the newest one that a tool gave, so read
+    crm_get_form first. Then a change of another person is not lost. ``landing`` is
+    the whole new landing page, so keep each part that stays. It needs ``version``
+    too, and null makes the form a plain form. The rule of crm_create_form holds:
+    never make up a fact, a price, a customer name or a quote.
     ``design`` holds only the look keys that change. Null clears one, and {}
     clears the whole look. ``routing`` is the whole new set of rules, and null
     sends each answer to one place. A live form may change where its answers
     go: the old ones stay. The CRM checks each value and names what it refuses."""
-    row, record, refusal = await _form_for_write(form)
+    row, record, refusal = await _form_for_write(
+        form, changes.get("landing") if isinstance(changes, dict) else None)
     if row is None:
         return refusal
     title = str(row.get("name") or form)
@@ -10304,6 +10452,10 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
         # An old list of fields would put back a label that a person changed.
         return (f"Nothing was changed. The form {data(title)} has questions already. Read it "
                 "with crm_get_form, and send fields with the version of that read.")
+    if read is None and sent.get("landing") and row.get("landing"):
+        # An old page would put back a text that a person changed (WF-4).
+        return (f"Nothing was changed. The form {data(title)} is a landing page already. Read it "
+                "with crm_get_form, and send landing with the version of that read.")
     refusal = _form_required_refusal(sent.get("fields"))
     if refusal:
         return refusal
@@ -10329,8 +10481,10 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
         return _form_write_refusal(refused)
     if clear:
         said = before or f"{changed}. The values before are too long to show, so it has no undo."
+        page = (" " + _LANDING_NOTE.format(count=len(_landing_parts(sent["landing"])))
+                if sent.get("landing") else "")
         return _form_done(done, record, f"Changed the draft form {data(title)}: {said} "
-                                        f"{_FORM_DRAFT_NOTE}")
+                                        f"{_FORM_DRAFT_NOTE}{page}")
     return _form_done(done, record, f"Changed the form {data(title)}: {changed}.")
 
 

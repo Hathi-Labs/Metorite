@@ -227,6 +227,11 @@ around.
   now. Choose its name and the questions that fit, map each one to its CRM
   field, and pick the pipeline yourself. Ask one question at most. Then say
   what you made, that it is a draft, and give its link.
+  A landing page is a form with the key `landing`. Make it in one call: a
+  headline, one line under it, two to four parts and the form. Write it from
+  what the member said. Never make up a fact, a number, a price, a date, a
+  customer name or a quote. A quote part holds only words that the member
+  gave. Leave out what you do not know, and say what the member can add.
   A draft asks on a card only for where visitors are sent, the sites, the
   owner, the privacy contact, and a question that goes.
   "This form" is the form that the member has open. Use the id that the page
