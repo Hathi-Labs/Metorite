@@ -7660,6 +7660,17 @@ and one thing that cannot be written until a second person exists.
 > `specs/agent_coordination.md` §5.11 SW-64 is the authority. No plan-guard
 > rule names this flag, so this text is the only fence.
 >
+> **Forge — `AGENT_CHAT_START_ORGS`, the chat starts a coding agent.**
+> *(Registered 2026-12-10 with FORGE-W4, task 5993. Gate id `enforcement-flip`.)*
+> With the flag on, a member may start, see and stop a coding agent from the
+> chat. Each start and each stop shows one card, and only the press of that
+> member counts.
+>
+> An agent on a machine holds a shell, so the flip is an owner act. The owner
+> approves it after a preview (D218 step 4). `specs/metorite_forge.md` §11.5 is
+> the authority. No plan-guard rule names this flag, so this text is the only
+> fence.
+>
 > **WS-MCP — `MCP_FILE_UPLOAD_ORGS`, an agent attaches a file to a task.**
 > *(Registered 2026-12-10 with FORGE-W6, task 5995. Gate id `enforcement-flip`.)*
 > With the flag on, an outside agent may put a file of a closed list on a task

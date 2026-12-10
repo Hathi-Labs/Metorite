@@ -58,12 +58,15 @@ def test_memory_client_disabled_when_mem0_not_enabled() -> None:
 
     # Force mem0_enabled=False on the settings instance
     settings = get_settings()
+    was = settings.mem0_enabled
     settings.mem0_enabled = False
     try:
         mc = MemoryClient()
         assert mc._get_client() is None
     finally:
-        settings.mem0_enabled = True  # Restore — .env says true
+        # The value of before. A fixed True left the memory on for the rest of the
+        # worker, and test_setup_marker_redaction.py then failed.
+        settings.mem0_enabled = was
 
 
 @pytest.mark.asyncio
