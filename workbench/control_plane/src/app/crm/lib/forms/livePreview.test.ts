@@ -1,0 +1,84 @@
+// The preview of unsaved edits (WF-1a, task 5891).
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createFormsStub } from "./__fixtures__/formsStub";
+import { blankModel } from "./editorState";
+import { getFormsApi } from "./formsApi";
+import { FRAME_WIDTHS, frameScale, PREVIEW_DELAY_MS, previewInput, startPreview } from "./livePreview";
+
+const model = () => ({ ...blankModel({ owners: [] }), name: "Contact us", design: { headline: "Get a quote" } });
+
+describe("what the preview sends", () => {
+  it("holds only what a visitor can see", () => {
+    expect(Object.keys(previewInput(model())).sort()).toEqual(["design", "fields", "name", "privacy_contact", "show_marketing_box"]);
+    const same = JSON.stringify(previewInput(model()));
+    expect(JSON.stringify(previewInput({ ...model(), source_tags: ["poster"], daily_cap: 3 }))).toBe(same);
+    expect(JSON.stringify(previewInput({ ...model(), design: { look: "bold" } }))).not.toBe(same);
+  });
+});
+
+describe("the load of the page", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("waits for a pause, and a newer edit stops the older one", async () => {
+    const load = vi.fn(async () => "<p>1</p>");
+    const page = vi.fn();
+    const stop = startPreview(load, PREVIEW_DELAY_MS, { page, fail: vi.fn() });
+    await vi.advanceTimersByTimeAsync(PREVIEW_DELAY_MS - 1);
+    stop();
+    await vi.advanceTimersByTimeAsync(PREVIEW_DELAY_MS);
+    expect(load).not.toHaveBeenCalled();
+    startPreview(load, PREVIEW_DELAY_MS, { page, fail: vi.fn() });
+    await vi.advanceTimersByTimeAsync(PREVIEW_DELAY_MS);
+    expect(page).toHaveBeenCalledWith("<p>1</p>");
+  });
+  it("drops the answer of an edit that is old, and the failure of its stop", async () => {
+    let answer: (html: string) => void = () => {};
+    let refuse: (e: Error) => void = () => {};
+    const on = { page: vi.fn(), fail: vi.fn() };
+    const a = startPreview(() => new Promise((ok) => (answer = ok)), 0, on);
+    await vi.advanceTimersByTimeAsync(0);
+    a();
+    answer("<p>old</p>");
+    const b = startPreview(() => new Promise((_, no) => (refuse = no)), 0, on);
+    await vi.advanceTimersByTimeAsync(0);
+    b();
+    refuse(new Error("aborted"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(on.page).not.toHaveBeenCalled();
+    expect(on.fail).not.toHaveBeenCalled();
+  });
+  it("says a load that failed", async () => {
+    const on = { page: vi.fn(), fail: vi.fn() };
+    startPreview(() => Promise.reject(new Error("502")), 0, on);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(on.fail).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the frame", () => {
+  it("shrinks a wide page and never grows a narrow one", () => {
+    expect(frameScale(360, FRAME_WIDTHS.desktop)).toBe(0.5);
+    expect(frameScale(800, FRAME_WIDTHS.phone)).toBe(1);
+    expect(frameScale(0, FRAME_WIDTHS.desktop)).toBe(1);
+  });
+});
+
+describe("the client", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("posts the edits and reads a page", async () => {
+    const stub = createFormsStub();
+    vi.stubGlobal("fetch", stub.fetch);
+    expect(await getFormsApi().preview(previewInput(model()))).toContain("<h1>Get a quote</h1>");
+    expect(stub.calls[0]).toMatchObject({ method: "POST", path: "/api/crm/forms/preview" });
+  });
+  it.each([
+    ["a refusal", new Response("{}", { status: 404, headers: { "Content-Type": "application/json" } })],
+    ["an answer that is no page", new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } })],
+    ["a sign-in page", Object.defineProperty(new Response("<p>", { headers: { "Content-Type": "text/html" } }), "redirected", { value: true })],
+  ])("throws for %s", async (_name, res) => {
+    vi.stubGlobal("fetch", async () => res);
+    await expect(getFormsApi().preview(previewInput(model()))).rejects.toThrow();
+  });
+});

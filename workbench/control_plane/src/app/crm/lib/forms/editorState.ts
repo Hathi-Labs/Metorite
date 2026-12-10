@@ -1,3 +1,4 @@
+import { cleanDesign, colorIssue } from "./design";
 import { normaliseOrigin } from "./origins";
 import type {
   FieldMapping,
@@ -141,6 +142,7 @@ export function blankModel(lists: Pick<FormsLists, "owners">): FormModel {
     privacy_contact: null,
     campaign_id: null,
     closes_at: null,
+    design: {},
   };
 }
 
@@ -162,6 +164,7 @@ export function modelOf(form: Form | FormModel): FormModel {
     privacy_contact: form.privacy_contact ?? null,
     campaign_id: form.campaign_id ?? null,
     closes_at: form.closes_at ?? null,
+    design: form.design ?? {},
   };
   return JSON.parse(JSON.stringify(model)) as FormModel;
 }
@@ -282,6 +285,7 @@ export function toInput(m: FormModel): FormIn {
     }),
     daily_cap: m.daily_cap ?? CAP_DEFAULT,
     privacy_contact: m.privacy_contact?.trim() || null,
+    design: cleanDesign(m.design),
   };
 }
 
@@ -292,7 +296,7 @@ export function isDirty(model: FormModel, baseline: FormModel): boolean {
 
 // ── Validation ─────────────────────────────────────────────────────────────
 
-export type IssueSection = "name" | "target" | "fields" | "owner" | "origins" | "thanks" | "consent" | "tags";
+export type IssueSection = "look" | "name" | "target" | "fields" | "owner" | "origins" | "thanks" | "consent" | "tags";
 export type Issue = { section: IssueSection; message: string; fieldKey?: string };
 
 const LEAD_IDENTITY = new Set(["first_name", "last_name", "email", "phone"]);
@@ -310,6 +314,8 @@ export const isHttpsUrl = (value: string): boolean => {
 
 export function validate(m: FormModel, lists: FormsLists): Issue[] {
   const out: Issue[] = [];
+  const color = colorIssue(m.design);
+  if (color) out.push({ section: "look", message: color });
   const name = m.name.trim();
   if (!name) out.push({ section: "name", message: "Give the form a name." });
   else if (name.length > NAME_MAX) out.push({ section: "name", message: `The name has ${NAME_MAX} letters at most.` });

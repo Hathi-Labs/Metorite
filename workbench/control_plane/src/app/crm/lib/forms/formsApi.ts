@@ -34,6 +34,20 @@ export function createFormsApi(): FormsApi {
       await call<void>(at(id), { method: "DELETE" });
     },
     embed: (id) => call<FormEmbed>(`${at(id)}/embed`),
+    // Not `call`: the answer is a page and not JSON, and a preview changes
+    // nothing, so it must not drop the counts of the saved views.
+    preview: async (input, signal) => {
+      const res = await fetch("/api/crm/forms/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+        signal,
+      });
+      // A lapsed sign-in answers with the page of another route.
+      const html = res.headers.get("content-type")?.startsWith("text/html");
+      if (!res.ok || res.redirected || !html) throw new Error("The preview did not load.");
+      return res.text();
+    },
     // Built here and not read from `svg_url`: the browser reaches the gateway through the BFF only.
     qrUrl: (id, tag) => `/api/crm${at(id)}/qr.svg${tag ? `?tag=${encodeURIComponent(tag)}` : ""}`,
     async lists(): Promise<FormsLists> {

@@ -44,6 +44,22 @@ export type ThankYou =
 
 export type FormStatus = "draft" | "live" | "paused" | "closed";
 
+export type FormLook = "clean" | "soft" | "bold" | "quiet" | "night";
+
+/** The words and the look of the public page (WF-1a). No key is the plain page. */
+export type FormDesign = {
+  headline?: string | null;
+  intro?: string | null;
+  button?: string | null;
+  look?: FormLook | null;
+  columns?: 1 | 2 | null;
+  corners?: "square" | "soft" | "round" | null;
+  /** `#rrggbb`. */
+  color?: string | null;
+  background?: "auto" | "clear" | null;
+  logo?: boolean | null;
+};
+
 /** The keys a member sends. */
 export type FormIn = {
   name: string;
@@ -63,7 +79,11 @@ export type FormIn = {
   privacy_contact: string | null;
   campaign_id: string | null;
   closes_at: string | null;
+  design?: FormDesign;
 };
+
+/** The keys that the preview of unsaved edits reads. */
+export type FormPreviewIn = Pick<FormIn, "name" | "fields" | "show_marketing_box" | "privacy_contact" | "design">;
 
 /** The consent texts of a form, for members only (`form_consent.wording_out`). */
 export type ConsentWording = {
@@ -138,6 +158,8 @@ export interface FormsApi {
   rotateToken(id: string): Promise<{ token: string }>;
   remove(id: string): Promise<void>;
   embed(id: string): Promise<FormEmbed>;
+  /** The page of unsaved edits, as HTML. Show it in a sandboxed frame only. */
+  preview(input: FormPreviewIn, signal?: AbortSignal): Promise<string>;
   /** The BFF address of the QR image of one source tag. */
   qrUrl(id: string, tag: string | null): string;
   lists(): Promise<FormsLists>;
