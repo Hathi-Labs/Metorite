@@ -618,10 +618,11 @@ def card_text(data: Mapping[str, Any], *, manifest_hash: str, files_hash: str | 
 
 
 def fit_card(data: dict[str, Any], room: int, *, manifest_hash: str,
-             files_hash: str | None) -> tuple[dict[str, Any], str] | None:
+             files_hash: str | None, whole: bool = False) -> tuple[dict[str, Any], str] | None:
     """The payload and the text of a card that fits in *room* characters, or None. It tries fewer
-    rows in each group, and each cut leaves a count. The lines of "New access" are never cut."""
-    for most in (MAX_ROWS, 12, 6, 3):
+    rows in each group, and each cut leaves a count. The lines of "New access" are never cut. With
+    *whole* (a chat that read outside mail, D169) no row gives way to a count."""
+    for most in (room,) if whole else (MAX_ROWS, 12, 6, 3):  # a card of *room* characters holds fewer rows
         shown = fitted(data, most)
         text = card_text(shown, manifest_hash=manifest_hash, files_hash=files_hash)
         if len(text) <= room:

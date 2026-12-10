@@ -1226,7 +1226,8 @@ _STUDIO_CODE_FIRST_SWAPS: tuple[tuple[str, str], ...] = (
   that read outside mail, studio_save shows one card first.
 - For "approved", the app is live. For "revised", the member wrote in the chat: do
   what the message asks, check it, then call studio_publish again. For "stopped",
-  nothing was published: say so, and publish only when the member asks.
+  nothing was published: say so, and publish only when the member asks. For
+  "no_card", nothing was published: ask the member to publish it in Studio.
 """),
     ("""  Fix the manifest with studio_patch, save it, show the plan card again with
   studio_plan, then publish. When a save or a publish may have worked, call

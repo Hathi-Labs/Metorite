@@ -3862,6 +3862,9 @@ _PUBLISH_REVISED = ("The member wrote in the chat in place of an answer, so noth
                     "Show no plan card.")
 _PUBLISH_STOPPED = ("The member pressed Not yet, so nothing was published. The draft is saved. Ask "
                     "what to change, and publish only when the member asks for it.")
+_PUBLISH_HELD_WONT_FIT = ("This chat read outside mail, and the list of changes does not fit on one card, so "
+                          "no card was shown and nothing was published. Ask the member to publish it in "
+                          "AI Studio, or to ask again in a new chat.")
 _FILES_NO_PLAN_FIRST = ("This new app has no approved plan card, so nothing was saved. Show the plan "
                         "card once with studio_plan, with the manifest and the package_id. Save files "
                         "after the member approves it.")
@@ -5168,10 +5171,12 @@ async def _publish_card(
     data = await asyncio.to_thread(
         studio_publish_card.publish_card_data, old, now.manifest, old_files, now.files,
         version=version, replaces=now.live or None, notes=notes, since=since)
+    # A chat that read outside mail never gets a cut card (D169 item 9), so no change hides in a count.
+    held = await _chat_is_held() or await _must_ask()
     fit = studio_publish_card.fit_card(data, CARD_CLIP, manifest_hash=now.hash,
-                                       files_hash=now.files_hash)
+                                       files_hash=now.files_hash, whole=held)
     if fit is None:
-        return _refusal(_PKG_WONT_FIT, package_id=pid)
+        return _refusal(_PUBLISH_HELD_WONT_FIT if held else _PKG_WONT_FIT, package_id=pid)
     shown, context = fit
     title = studio_publish_card.publish_title(now.manifest.get("name"), version, first=not now.live)
     decision = await _decide(title, shown["effect"], context, plan=shown)

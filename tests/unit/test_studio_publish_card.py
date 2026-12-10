@@ -607,6 +607,28 @@ def test_the_new_access_is_never_cut() -> None:
     assert pc.fit_card(data, 4_000, manifest_hash="a" * 64, files_hash=None) is None
 
 
+async def test_a_held_chat_never_gets_a_cut_publish_card(gw, card, mark) -> None:  # noqa: F811
+    """D169 item 9. In a clear chat a long list ends with a count. In a chat that read outside mail, no
+    change hides in a count: the card shows each one, or no card shows. Mutation: drop ``whole=held`` -> red."""
+    pid = await _live(gw, card)
+    p = gw.packages[pid]
+    p["files"] = {f"screens/s{n}/index.tsx": SCREEN for n in range(60)}
+    mark.held = True
+    card.answer = False
+    out = await st.studio_publish(pid)
+    assert out["decision"] == "stopped", out
+    [shown] = card.shown
+    code = shown["plan"]["groups"][0]
+    assert code["more"] == 0 and len(code["rows"]) == 61, "60 new screens, and the one that went"
+    p["files"] = {f"screens/screen_with_a_long_name_{n}/index.tsx": SCREEN for n in range(120)}
+    out = await st.studio_publish(pid)
+    assert out["ok"] is False and _msg(out) == st._PUBLISH_HELD_WONT_FIT and len(card.shown) == 1, out
+    mark.held = False
+    out = await st.studio_publish(pid)
+    assert out["decision"] == "stopped" and card.shown[1]["plan"]["groups"][0]["more"] > 0, out
+    assert gw.versions[pid] == [1]
+
+
 async def test_a_card_that_does_not_fit_publishes_nothing(gw, card, monkeypatch) -> None:  # noqa: F811
     pid = _app(gw)
     monkeypatch.setattr(pc, "fit_card", lambda *a, **k: None)
