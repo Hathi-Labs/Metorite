@@ -51,7 +51,9 @@ export async function DELETE(
     const res = await gatewayFetch(`${GATEWAY_URL}/chat/sessions/${sessionId}`, {
       method: "DELETE",
       headers: await gatewayHeaders(),
-      signal: AbortSignal.timeout(5_000),
+      // WS-60 AM-10: with the artifact registry on, the gateway first moves
+      // the chat's files to the library. Many files take longer than a row.
+      signal: AbortSignal.timeout(30_000),
     });
     return new NextResponse(null, { status: res.status });
   } catch (err) {

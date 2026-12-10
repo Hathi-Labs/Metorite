@@ -26,6 +26,7 @@ import SessionRunDot from "@/components/SessionRunDot";
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { useActiveSessions, useNeedsInputIds, useUnreadIds } from "@/hooks/useActiveSessions";
+import { confirmDeleteChat } from "@/lib/chatDelete";
 import type { ChatSession } from "@/lib/sessions";
 
 import {
@@ -43,6 +44,9 @@ import {
 } from "./chatHistory";
 
 // ── The session picker ───────────────────────────────────────────────────────
+
+/** The delete question while the artifact registry is off (`lib/chatDelete.ts`). */
+const deleteAsk = (title: string) => `Delete "${title}" and its files? This cannot be undone.`;
 
 /**
  * The acts of one row as menu items, for a touch device (task 3566). The same
@@ -82,7 +86,7 @@ export function sessionRowMenuItems(a: {
       icon: themedIcon("Trash2"),
       danger: true,
       onSelect: () => {
-        if (window.confirm(`Delete "${a.title}" and its files? This cannot be undone.`)) onRemove();
+        void confirmDeleteChat(a.session.id, deleteAsk(a.title)).then((yes) => { if (yes) onRemove(); });
       },
     });
   }
@@ -235,7 +239,7 @@ function SessionRow({
             aria-label={`Delete ${title}`}
             title="Delete for good"
             onClick={() => {
-              if (window.confirm(`Delete "${title}" and its files? This cannot be undone.`)) onRemove();
+              void confirmDeleteChat(session.id, deleteAsk(title)).then((yes) => { if (yes) onRemove(); });
             }}
           />
         ) : null}

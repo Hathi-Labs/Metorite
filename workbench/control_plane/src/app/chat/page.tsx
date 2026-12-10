@@ -21,6 +21,7 @@ import {
   buildEmailAssistantPersona,
   type PersonaAccountSettings,
 } from "@/app/email/lib/emailAssistantPersona";
+import { confirmDeleteChat } from "@/lib/chatDelete";
 import { getAssistantSettings } from "@/app/email/lib/api";
 import { EMAIL_CHAT_TIER } from "@/app/email/lib/assistantSettings";
 import AgentChat from "@/components/AgentChat";
@@ -996,16 +997,13 @@ function ChatPageInner() {
   }, []);
 
   const handleDeleteSession = useCallback(
-    (id: string) => {
+    async (id: string) => {
       const deleted = getSessions().find((s) => s.id === id);
       // The delete control is now always tappable on touch, and deletion is
       // irreversible (it wipes the conversation's history) — confirm first so a
       // stray tap can't destroy a thread.
       const label = deleted?.title ?? deleted?.name ?? "this conversation";
-      if (typeof window !== "undefined" &&
-          !window.confirm(`Delete "${label}"? This can't be undone.`)) {
-        return;
-      }
+      if (!(await confirmDeleteChat(id, `Delete "${label}"? This can't be undone.`))) return;
       deleteSession(id);
       const remaining = getSessions();
       setSessions(remaining);

@@ -630,6 +630,13 @@ async def _new_topic(member: str, name: Any) -> dict[str, Any]:
 # ── delete_chat ─────────────────────────────────────────────────────────────
 
 
+def _files_stay() -> bool:
+    """True when a chat delete keeps the chat's files (WS-60 AM-10)."""
+    from acb_memory import artifacts
+
+    return artifacts.enabled()
+
+
 @annotate(read_only=False, destructive=True, idempotent=False, open_world=False)
 async def delete_chat(chat_id: str) -> dict[str, Any]:
     """Delete one archived chat of your chat list for good, after one card. Only its owner can delete it.
@@ -658,8 +665,10 @@ async def delete_chat(chat_id: str) -> dict[str, Any]:
         return _refusal(_DELETE_OWNER_ONLY)
     if not row.get("archivedAt"):
         return _refusal(_ARCHIVE_FIRST)
-    detail = (f"{_shown(row.get('title'))} and its messages and files go for good. "
-              "You cannot undo it.")
+    # WS-60 AM-10: with the artifact registry on, the delete keeps the files.
+    goes = "messages go for good. Its files stay in Files." if _files_stay() else (
+        "messages and files go for good.")
+    detail = f"{_shown(row.get('title'))} and its {goes} You cannot undo it."
     sharing = _sharing(row)
     if sharing == "org":
         detail += " Each member of the organization who can open it loses it too."

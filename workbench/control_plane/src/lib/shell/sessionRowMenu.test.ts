@@ -55,17 +55,22 @@ describe("sessionRowMenuItems", () => {
     expect(labels(items)).toEqual(["Rename", "Restore", "Delete for good"]);
   });
   // Mutation: call onRemove without the confirm and the cancelled case fails.
-  it("keeps the confirm on Delete", () => {
+  it("keeps the confirm on Delete", async () => {
     const removed: string[] = [];
     const items = sessionRowMenuItems({ session: chat(), title: "Plan", onRenameStart: noop, onRemove: () => removed.push("x") });
     const del = items.find((i) => i.kind === "item" && i.label === "Delete for good");
     if (!del || del.kind !== "item") throw new Error("no delete");
-    vi.stubGlobal("window", { confirm: () => false });
+    // AM-10: the words come from the registry first, so the question is async.
+    vi.stubGlobal("fetch", async () => new Response("{}", { status: 404 }));
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("window", { confirm });
     del.onSelect();
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
     expect(removed).toEqual([]);
     vi.stubGlobal("window", { confirm: () => true });
     del.onSelect();
-    expect(removed).toEqual(["x"]);
+    await vi.waitFor(() => expect(removed).toEqual(["x"]));
   });
   it("runs Rename through onRenameStart", () => {
     let started = 0;
