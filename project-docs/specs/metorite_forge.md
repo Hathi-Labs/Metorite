@@ -302,7 +302,7 @@ Today `GET /agent-machines` shows every field of every machine to a holder of `d
 | Mode | Where its jobs run |
 |---|---|
 | **Open** (the default) | Each seat of the member: the own PC, and each company machine that no project has for itself |
-| **Own machines first** | The machines on the list of the project. When those are full, the company machines that no project has for itself |
+| **Own machines first** (later, no screen) | The machines on the list of the project. When those are full, the company machines that no project has for itself |
 | **Own machines only** | The machines on the list, and nothing else. Never a personal PC |
 
 - **The store.** Two new keys of the policy store (SW-94): `machine_mode` and `machine_list`. Both sit on the auth path, so only an admin writes them.
@@ -485,7 +485,7 @@ It passes when each line is true:
 
 ## 9. From a bug report to a fix
 
-D237 (`software_factory.md`) owns the report, the verdict, the count and the "fixed" notice. **The Forge adds one thing: the "Fix it" start.**
+D237 (`software_factory.md`) owns the report, the verdict, the count and the "fixed" notice. **The Forge adds one thing: the start of a fix.** The button is "Ask an agent" (§11, UX-1). Older text says "Fix it" for this start.
 
 | # | Rule | Fence | Binds? |
 |---|---|---|---|
@@ -530,38 +530,56 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 
 ## 11. The screens
 
-**No new nav entry.** `launch_surface.md` §2 holds fourteen entries, and its fence counts them. `agent_coordination.md` §2.2 puts every agent surface inside Projects or Settings. The Forge is a way to work on a task. It has no reader who does not start at a task, a bug or a machine. So each of its parts belongs on a screen that exists.
+**Owner, 2026-12-10, in chat:** the screens of the Forge must not become too complicated, and the experience must be really good. **So the Forge adds no screen and no button to a task.** This section binds each slice that draws something.
 
-| What the person does | Route and screen | Component | Slice |
-|---|---|---|---|
-| Starts a job on a task, watches it, stops it | `/projects`, the task panel | `AgentRunPanel.tsx`. A "Run on…" button, and the job card | FORGE-9 |
-| Answers the question of an agent | `/waiting`, My Day and the phone | As today (`waiting_on_me.md`). No change | None |
-| Connects a machine | `/integrations`, AI agents | `BoxConnect.tsx` | FORGE-8 |
-| Sees the machines, and the people on each one | `/projects`, Agents, Machines | `MachinesPanel.tsx` | FORGE-18 |
-| Stops or empties a machine | The same panel, the row of the machine | `MachinesPanel.tsx` | FORGE-20, FORGE-22 |
-| Approves a company machine | The same panel, for an admin | `MachinesPanel.tsx` | FORGE-19 |
-| Fixes a bug | The strip after Accept on the Triage rail, and the panel of a Bug | `TriageRail.tsx`, `AgentRunPanel.tsx` | FORGE-14 |
-| Sees which agent runs where | `/projects`, Agents, the map | `AgentMapView.tsx`, `AgentLenses.tsx` | FORGE-18 |
-| Sets the machines of a project | `/projects`, Settings, a new section "Machines" | `ProjectsSettings.tsx`, `SpaceSettings.tsx` | FORGE-25 |
+**"Ask an agent" is the one start.** It is live for every organization since 2026-10-15 (EA-12d, `external_agent_access.md`): in the task panel, in the menu of a card and in the bulk bar. Today it puts a run in a queue, and the run waits until the editor of the member looks. With the Forge, the same press starts the run. A second button, such as "Run" or "Fix it", is a defect.
 
-**The states.**
+### 11.1 The rules
 
-| State | The task panel | The Machines panel |
+| # | Rule | Fence |
 |---|---|---|
-| **Empty** | No "Run on…" button before the member has a seat. The panel does not change | "No machine reports yet", and a link "Connect a machine" for each member |
-| **Loading and failed** | The skeleton and the calm line of the panel, as today | As today |
-| **Waits** | "Waits for room on aroh-dev-1, number 2 in line", with Cancel | The row says "2 in line" |
-| **Runs** | "Claude Code on aroh-dev-1, 12 min", with Stop | The count under the person |
-| **Offline** | "aroh-dev-1 is silent since 12 min", with Move and Wait | Muted, with "offline 12 min" as today |
-| **Full account** | "The Claude account is full until 14:00. The job waits." | The limit badge of today |
-| **Refused** | The words of §5, and one next step | None |
-| **Stopping** | "Stop waits for aroh-dev-1" | The same words |
+| UX-1 | **No second way.** No new nav entry, no new route of a page, and no other start button. The label of the start is `ASK_COPY.open`, also on a bug | `nav.test.ts`, and a vitest that scans `src/app/projects` for a second start (new, FORGE-9) |
+| UX-2 | **Two presses.** "Ask an agent", then "Start". The instruction is optional, and Metorite fills in the agent and the machine: the last choice of the person on this project, else the one with the most room. "Change" opens the choice | The vitest of FORGE-9 |
+| UX-3 | **A choice shows only when there are two.** With one agent and one machine, the dialog shows no list. "Change" is absent | The same vitest |
+| UX-4 | **One line for the state.** The task shows one of the sentences of §11.3, with at most two buttons. A person never has to open the map or the machines to know the state | The same vitest, one case for each sentence |
+| UX-5 | **Plain words.** A screen says "agent" and "machine". It never says Forge, Foreman, lane, seat, run, job, runner or order. The install step of FORGE-8 is the one exception: it names "Metorite Foreman" | A vitest over the copy files (new, FORGE-9) |
+| UX-6 | **Invisible until wanted.** A member with no connected agent sees no change on any screen | The vitest of FORGE-9 |
+| UX-7 | **Setup asks one question, when it helps.** The question "Keep working when you close your editor?" comes the first time that an editor closes while its agent works. A "Not now" hides it. A token, a scope or a folder is never a question to a member: the install sets each one, and the settings page shows them | The vitest of FORGE-8 |
+| UX-8 | **Nothing new on the Agents map.** The Forge adds no chip, filter or tab there. The Machines panel gets the names of the people on a machine, and nothing else | `AgentLenses.test.ts`, extended in FORGE-18 |
 
-**The phone.** Each part uses the bottom sheet of the shared `Modal`, as the Machines panel does now. "Run on…" opens a sheet with two lists: the agent and the machine. It picks the last choice, so a start takes two taps. Stop sits on the card. The map keeps its list view on a phone.
+**The gate of each demo.** Before a rung goes to a customer, a person who never saw it tries it. That person starts the first agent in two minutes, with no help. If not, the screen changes first. The demo task records the time.
 
-**The chat twin.** Each new act gets a chat twin or a named row in the parity list (`test_chat_parity.py`). The MCP gets `start_job`, `stop_job` and `move_job`.
+### 11.2 Where each thing is
 
-**The one look.** No new colour and no new control. `statusAccent.ts` gives each tone. A member who has no coding agent never sees the word Forge.
+| What the person does | Where | Component | Slice | New? |
+|---|---|---|---|---|
+| Starts an agent, also on a bug | The task, "Ask an agent" | `AskAgentDialog.tsx`, `AgentRunPanel.tsx`, `TaskCardActions.tsx`, `BulkBar.tsx` | FORGE-9, FORGE-14 | No. The dialog gets shorter |
+| Sees the state, stops it | The task | `AgentRunPanel.tsx` | FORGE-9 | No |
+| Answers a question | The bell, the phone, the task | As today | None | No |
+| Connects an editor | Integrations, AI agents | `BoxConnect.tsx` | FORGE-8 | One question |
+| Sees, stops or empties a machine | Projects, Agents, Machines | `MachinesPanel.tsx` | FORGE-18, 19, 20, 22 | The names of the people |
+| Keeps a project to its own machines | Project settings | `ProjectsSettings.tsx` | FORGE-25 | One switch, for an admin, and only when the company has a shared machine |
+
+### 11.3 The sentences
+
+| State | The line on the task | Buttons |
+|---|---|---|
+| Works | "Claude Code works on it, 12 minutes" | Stop |
+| Asks | The question, with its answers as buttons | The answers |
+| Waits for room | "Waits for a free machine, number 2 in line" | Stop |
+| Account full | "Waits until 14:00. Your Claude account is full." | Stop |
+| Machine silent | "Your PC does not answer. Continue on another machine?" | Yes, Wait |
+| Refused | The reason in one sentence, and the next step | One |
+| Ready | "Ready for you to check" | Look, Approve |
+| Stopped | "Stopped" | Ask an agent |
+
+The name of the machine shows in the line only when the person has two or more.
+
+**The phone.** The same line and the same buttons, in the bottom sheet of the shared `Modal`.
+
+**The chat twin.** Each act gets a chat twin or a named row in the parity list (`test_chat_parity.py`). The MCP gets `start_job`, `stop_job` and `move_job`.
+
+**The one look.** No new colour and no new control. `statusAccent.ts` gives each tone.
 
 ---
 
@@ -573,7 +591,7 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 | I have no coding agent | You never see the Forge |
 | I cannot install a program | The local jobs of FORGE-1 and the MCP still work. The work stops when you close the editor |
 | I lead from two sessions at one time | Each one sees the jobs of the other. Metorite refuses a second agent on one task |
-| My editor session already holds the task | "Run on…" gives 409 and names the holder. Release the task first |
+| My editor session already holds the task | "Ask an agent" gives 409 and names the holder. Release the task first |
 | I use Claude, Codex and Antigravity | Each job names its agent. Your session picks it, or you do |
 | I press Run two times | One order. The second press gets 409, and the card shows the first |
 | I run two Foremen with one login | A lock file allows one. The second one ends at once |
@@ -685,13 +703,13 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 | FORGE-6 | An answer makes a new start order | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-5 | The watcher of task 1731, on a machine with a Foreman |
 | FORGE-7 | The Foreman talks to Metorite: the loop, the journal, the stop, its own checks | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-1, FORGE-4, FORGE-5 | **Task 1924 (SW-78)** |
 | FORGE-8 | Connect a machine: the dialog, the two tokens, the start at sign-in | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | none |
-| FORGE-9 | "Run on…" and the job card, on a desk and on a phone | 2 | STANDARD | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
+| FORGE-9 | "Ask an agent" starts the agent, and the one line on the task, on a desk and on a phone | 2 | STANDARD | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-10 | Recover the jobs of a machine after a restart | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | **Task 1925 (SW-79)** |
 | FORGE-11 | Flip: `FORGE_ORGS` and `AGENT_BOX_HEALTH_ORGS` for HathiLabs, two tokens, and the Foreman on one PC | 2 | LOW | OWNER-GATE | `FORGE_ORGS` | FORGE-3 to FORGE-10 | none |
 | FORGE-D2 | Demo of rung 2 | 2 | LOW | AGENT-SAFE | none | FORGE-11, FORGE-D1 | none |
 | FORGE-12 | The fix order: who may start it, and what its agent may reach | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-5 | none |
 | FORGE-13 | The clean room of the Foreman | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-7 | none |
-| FORGE-14 | The "Fix it" button, and the result on the card | 3 | STANDARD | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-9, FORGE-12 | none |
+| FORGE-14 | "Ask an agent" on a bug, and the result on the card | 3 | STANDARD | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-9, FORGE-12 | none |
 | FORGE-15 | The second agent verifies | 3 | STANDARD | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-12 | none |
 | FORGE-16 | Flip: `FORGE_FIX_ORGS` for HathiLabs | 3 | LOW | OWNER-GATE | `FORGE_FIX_ORGS` | FORGE-12 to FORGE-15 | none |
 | FORGE-D3 | Demo of rung 3 | 3 | LOW | AGENT-SAFE | none | FORGE-16, FORGE-D2 | none |
@@ -704,7 +722,7 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 | FORGE-23 | Flip: `FORGE_FLEET_ORGS`, `AGENT_NOTICES_ORGS` and `AGENT_POLICY_ORGS` for HathiLabs, and the Foreman on a second machine | 4 | LOW | OWNER-GATE | `FORGE_FLEET_ORGS` | FORGE-17 to FORGE-22 | none |
 | FORGE-D4 | Demo of rung 4 | 4 | LOW | AGENT-SAFE | none | FORGE-23, FORGE-D3 | none |
 | FORGE-24 | The machine mode of a project | 5 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-19, SW-94 (built, dark) | none |
-| FORGE-25 | The section "Machines" in the settings of a project | 5 | STANDARD | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-24 | none |
+| FORGE-25 | One switch in the settings of a project: "Only this project's machines" | 5 | STANDARD | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-24 | none |
 | FORGE-26 | The caps and the fair line | 5 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-4 | none |
 | FORGE-27 | "Alive" with no row each minute, and counts of sub-agents | 5 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-7 | none |
 | FORGE-28 | The own service, its own pool, and the held call | 5 | HIGH | AGENT-SAFE to build, OWNER-GATE to install | `FORGE_FLEET_ORGS` | FORGE-4, FORGE-27 | none |
@@ -763,9 +781,9 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 - **Verify.** `cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/integrations`, and `uv run pytest tests/unit/test_box_connect_served.py tests/unit/test_box_token_secret_rules.py -q`
 - **Fence.** `BoxConnect.test.tsx`, `test_box_token_secret_rules.py`.
 
-**FORGE-9 · "Run on…" and the job card.**
+**FORGE-9 · "Ask an agent" starts the agent.**
 - **Scope.** §11, the task panel. The MCP tools `start_job` and `stop_job`, and the chat twin.
-- **Done when.** Each state of §11 shows in the task panel, at 390, 1024 and 1440 pixels, in light and in dark. A start takes two taps on a phone. A member with no seat sees no button.
+- **Done when.** Each sentence of §11.3 shows on the task, at 390, 1024 and 1440 pixels, in light and in dark. A start takes two presses, with no text typed (UX-2). One agent and one machine show no choice (UX-3). A member with no Foreman keeps the queue of today, with the same button. No second start button exists (UX-1).
 - **Verify.** `cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/projects`, then the visual review.
 - **Fence.** A vitest of each state (new), `test_chat_parity.py`, `test_mcp_edge_coverage.py`.
 
@@ -791,8 +809,8 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 - **Verify.** The test command of FORGE-1.
 - **Fence.** The tests of the Foreman.
 
-**FORGE-14 · The "Fix it" button.**
-- **Scope.** The button on the strip after Accept in `TriageRail.tsx`, and on the panel of a task of the type Bug. The result on the card: the cause, the two pictures, the pull request and the check.
+**FORGE-14 · "Ask an agent" on a bug.**
+- **Scope.** On a task of the type Bug, the dialog of "Ask an agent" starts with the wish "Fix this bug" (UX-1). The strip after Accept in `TriageRail.tsx` opens the same dialog. The connection of rule B4 is made by the first press, with one question, and the person never names a token or a scope (UX-7). The result on the card: the cause, the two pictures, the pull request and the check.
 - **Done when.** A press starts one fix. A second press shows the first. The button names the machine and the CLI before the press. It is absent for a reader who may not write the task.
 - **Verify.** `cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/projects`, then the visual review.
 - **Fence.** `TriageRail.test.ts`, extended.
