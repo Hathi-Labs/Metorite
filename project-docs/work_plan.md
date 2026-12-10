@@ -7282,9 +7282,17 @@ D268 (2026-12-10, owner, in chat: "ok, i like the shape, go ahead with the built
 8. **"Ask an agent" starts the agent right away** (owner, 2026-12-10, in chat: "yes, let Ask an agent start it right away"). It amends D237.5 and "Metorite starts no session" in one point. The press of a person, or the session of a person that acts as that person, may start an agent. It starts one only on a machine that the person may use. Advice and a timer still start nothing.
 9. **The screens stay simple** (owner, 2026-12-10). "Ask an agent" is the one start. No new screen, and no new button on a task (`specs/metorite_forge.md` §11).
 
-**What it amends.** Each amendment waits for its slice, and until then the older rule binds. `specs/metorite_forge.md` §13 lists all of them. The owner decided the first one, D237.5 (point 8). The others wait: D252.1, the owner decision on task 1731, and the thought each minute of D135. The owner approved the shape, and not that list.
+**What it amends.** Each amendment waits for its slice, and until then the older rule binds. `specs/metorite_forge.md` §13 lists all of them. The owner decided the first one, D237.5 (point 8), and it starts with FORGE-W1. The others wait: D252.1, the owner decision on task 1731, and the thought each minute of D135. The owner approved the shape, and not that list.
 
 Fence: `tests/unit/test_foreman_wire.py` and `tests/unit/test_forge_checks_r8.py` (planned, FORGE-3 and FORGE-4). Until they exist, it is advisory (R7). D267 sits in open PR 4239 on 2026-12-10. **Re-check this number at merge.**
+
+### D269 — Aroh production may go live at once, with no release slot (DECIDED, owner, 2026-12-10)
+
+D269 (2026-12-10, owner, in chat: "change the runbook to allow aroh.si to go live immidiately as well"). A release of Aroh production (`aroh.si`) needs no release slot, no date and no new approval. The three slots of D194 bind `metorite.com` only.
+
+What stays, because a migration cannot roll back (R6): a Cloud SQL backup first, a commit that passed the full suite, and the evidence after. Owning doc: **`deploy/gcp/README.md`** §12a. Task 5942.
+
+Fence: advisory. No check can see when a person releases. `tests/unit/test_decision_ids.py` fails when two D269 entries merge. D267 and D268 sit in open PRs 4239 and 4245 on 2026-12-10. **Re-check this number at merge.**
 
 ## 4. Single-owner registry (who owns duplicated work)
 

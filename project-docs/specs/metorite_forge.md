@@ -58,7 +58,7 @@ one), not only Claude Code.
 2. The four checks and their fences (§5).
 3. The identity of a machine, and the seats on it (§6).
 4. The network half of the Foreman. FORGE-1 (task 5930) builds the local half.
-5. The "Fix it" start of a bug (§9). D237 owns the rest of the bug path.
+5. The start of a fix of a bug, with "Ask an agent" (§9). D237 owns the rest of the bug path.
 6. The load rules and the load test (§8).
 
 **Not in scope.**
@@ -67,7 +67,8 @@ one), not only Claude Code.
 - **An automatic switch of an account**, and a sale of it. The vendors forbid a shared login.
 - **A hosted sandbox.** `agent_sandbox.md` owns it.
 - **An automatic start.** Advice stays advice (D237.5). A person, or the session of a person, orders each job.
-- **A pull start of ready work** (SW-100, task 2527) and the lane records (SW-67, SW-68). They may use the Forge later. No slice of the Forge waits for them.
+- **A pull start of ready work** (SW-100, task 2527). It may use the Forge later, and no slice waits for it.
+- **A second lane record.** SW-67 and SW-68 own the lane records. The Forge makes none of its own. It reads theirs when it needs a lane, and no slice waits for them.
 - **A merge.** The Forge opens pull requests and never merges one.
 - **A new nav entry.** §11 says why.
 - **The text of a log.** A log stays on its machine. A read of it from Metorite is later work, and it is HIGH.
@@ -107,7 +108,7 @@ Each line was read at `3ebf0e8883`. Re-verify each anchor at dispatch.
 - The runner (SW-78, task 1924) and the recover step (SW-79, task 1925).
 - A start order, or any route that a Foreman could ask for work.
 - An identity of a machine. The map compares names only (`hostNameKey` in `agentMap.ts:1284`).
-- A machine setting on a project, and a "Fix it" button.
+- A machine setting on a project, and a start of a fix from a bug.
 - A test of the load of many machines.
 
 ---
@@ -538,7 +539,7 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 
 | # | Rule | Fence |
 |---|---|---|
-| UX-1 | **No second way.** No new nav entry, no new route of a page, and no other start button. The label of the start is `ASK_COPY.open`, also on a bug | `nav.test.ts`, and a vitest that scans `src/app/projects` for a second start (new, FORGE-9) |
+| UX-1 | **No second way.** No new nav entry, no new route of a page, and no other start button. The label of the start is "Ask an agent" (`ASK_COPY.open`, and the menu of a card), also on a bug | `nav.test.ts`, and a vitest that scans `src/app/projects` for a second start (new, FORGE-9) |
 | UX-2 | **Two presses.** "Ask an agent", then "Start". The instruction is optional, and Metorite fills in the agent and the machine: the last choice of the person on this project, else the one with the most room. "Change" opens the choice | The vitest of FORGE-9 |
 | UX-3 | **A choice shows only when there are two.** With one agent and one machine, the dialog shows no list. "Change" is absent | The same vitest |
 | UX-4 | **One line for the state.** The task shows one of the sentences of §11.3, with at most two buttons. A person never has to open the map or the machines to know the state | The same vitest, one case for each sentence |
@@ -553,7 +554,7 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 
 | What the person does | Where | Component | Slice | New? |
 |---|---|---|---|---|
-| Starts an agent, also on a bug | The task, "Ask an agent" | `AskAgentDialog.tsx`, `AgentRunPanel.tsx`, `TaskCardActions.tsx`, `BulkBar.tsx` | FORGE-9, FORGE-14 | No. The dialog gets shorter |
+| Starts an agent, also on a bug | The task, "Ask an agent" | `AskAgentDialog.tsx`, `AgentRunPanel.tsx`, `TaskBoard.tsx`, `BulkBar.tsx` | FORGE-9, FORGE-14 | No. The dialog gets shorter |
 | Sees the state, stops it | The task | `AgentRunPanel.tsx` | FORGE-9 | No |
 | Answers a question | The bell, the phone, the task | As today | None | No |
 | Connects an editor | Integrations, AI agents | `BoxConnect.tsx` | FORGE-8 | One question |
@@ -593,7 +594,7 @@ The name of the machine shows in the line only when the person has two or more.
 | I lead from two sessions at one time | Each one sees the jobs of the other. Metorite refuses a second agent on one task |
 | My editor session already holds the task | "Ask an agent" gives 409 and names the holder. Release the task first |
 | I use Claude, Codex and Antigravity | Each job names its agent. Your session picks it, or you do |
-| I press Run two times | One order. The second press gets 409, and the card shows the first |
+| I press "Start" two times | One order. The second press gets 409, and the card shows the first |
 | I run two Foremen with one login | A lock file allows one. The second one ends at once |
 | I run the Foreman as root or as an administrator | It refuses to start |
 | The folder of a job has work that is not saved | The job gets its own worktree, so it never touches that work |
@@ -646,11 +647,11 @@ The name of the machine shows in the line only when the person has two or more.
 
 ## 13. Conflicts with earlier decisions
 
-**The owner approved the shape. He did not read this list.** D268 records the decision and names these rows. No row changes another spec here. The slice of each row changes the text that it names, in the same pull request. Until then, the older rule binds.
+**The owner approved the shape, and not this list.** D268 records the decision and names these rows. No row changes another spec here. The slice of each row changes the text that it names, in the same pull request. Until then, the older rule binds.
 
 | # | Decision of today | What the Forge needs | Who decided it | Slice |
 |---|---|---|---|---|
-| 1 | **D237.5** and `software_factory.md` §2: "advice only", "Metorite starts no session", "Metorite runs no agent" | A person orders a start in Metorite, and a program on the own machine does it. Metorite still runs no agent, and advice still starts nothing. **Decided: the owner, 2026-12-10, in chat, "yes, let Ask an agent start it right away" (D268.8)** | Owner | FORGE-3 |
+| 1 | **D237.5** and `software_factory.md` §2: "advice only", "Metorite starts no session", "Metorite runs no agent" | A person orders a start in Metorite, and a program on the own machine does it. Metorite still runs no agent, and advice still starts nothing. **Decided: the owner, 2026-12-10, in chat, "yes, let Ask an agent start it right away" (D268.8)** | Owner | FORGE-W1, then FORGE-W2 and FORGE-3 |
 | 2 | **FLEET rule F1, D252.1** (2026-12-04): the outside orchestrator holds the reach to each machine | With a Foreman, the orchestrator needs no reach for a start, a stop or a move. D252.2 to D252.5 stay: no key, no login, no switch | Owner | FORGE-7 |
 | 3 | **D186.6** and SW-78: the runner is local, in `scripts/home_server/`, and release 2 waits for SW-64, SW-67 and SW-68 | It stays local. Its home is the Foreman. It waits for none of the three. A move uses SW-64 | Agent default of D186 | FORGE-7 |
 | 4 | **The owner decision on task 1731**: the watcher has a read-only token and wakes no old session | The fresh session stays. The Foreman uses `box:runner`, as D186.14 and Q18 allow | Owner | FORGE-6 |
@@ -677,8 +678,8 @@ The name of the machine shows in the line only when the person has two or more.
 | Rung | The demo |
 |---|---|
 | 1 | **One PC, many CLIs.** A session starts agents of two different CLIs on two tasks, and both show on the Agents map |
-| 2 | **The Foreman on one PC.** The editor is closed. The owner answers a question on the phone, and an agent continues |
-| 3 | **Fix a bug.** The owner presses "Fix it" on a bug. Later the card has the cause, two pictures and a checked pull request |
+| 2 | **The Foreman on one PC.** The editor is closed. The owner presses "Ask an agent" on the phone, and an agent starts on the PC |
+| 3 | **Fix a bug.** The owner presses "Ask an agent" on a bug. Later the card has the cause, two pictures and a checked pull request |
 | 4 | **Several machines.** The owner sends a job to another machine, sees one server with two people on it, and empties a PC |
 | 5 | **A company.** Two projects have their own machines, and neither one sees the other. The load test passed |
 
@@ -698,7 +699,7 @@ The name of the machine shows in the line only when the person has two or more.
 | FORGE-2 | The kit teaches a session to lead with the Foreman | 1 | STANDARD | AGENT-SAFE | `FORGE_PLAYBOOK_ORGS` | FORGE-1 | none |
 | FORGE-D1 | Flip `FORGE_PLAYBOOK_ORGS` for HathiLabs, then the demo of rung 1 | 1 | LOW | OWNER-GATE for the flip | `FORGE_PLAYBOOK_ORGS` | FORGE-2 | none |
 | FORGE-W1 (5944) | "Ask an agent" starts in seconds on the home box, and on the machine that the member picked | 2 | STANDARD | AGENT-SAFE to build, OWNER-GATE to install | none | none | none |
-| FORGE-W2 | The same on a PC, for any CLI: `foreman watch`, with the box token of EA-19 | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to install | none | FORGE-1, FORGE-W1 | none |
+| FORGE-W2 (5945) | The same on a PC, for any CLI: `foreman watch`, with the box token of EA-19 | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to install | none | FORGE-1, FORGE-W1 | none |
 | FORGE-3 | The start order: the store, its routes, the person check and the project check | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-0 | none |
 | FORGE-4 | The call of the Foreman: the report up, the orders down | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-5 | The claim with a start order, and one starter for each run | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
@@ -708,13 +709,13 @@ The name of the machine shows in the line only when the person has two or more.
 | FORGE-9 | "Ask an agent" starts the agent, and the one line on the task, on a desk and on a phone | 2 | STANDARD | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-10 | Recover the jobs of a machine after a restart | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | **Task 1925 (SW-79)** |
 | FORGE-11 | Flip: `FORGE_ORGS` and `AGENT_BOX_HEALTH_ORGS` for HathiLabs, two tokens, and the Foreman on one PC | 2 | LOW | OWNER-GATE | `FORGE_ORGS` | FORGE-3 to FORGE-10 | none |
-| FORGE-D2 | Demo of rung 2 | 2 | LOW | AGENT-SAFE | none | FORGE-11, FORGE-D1 | none |
+| FORGE-D2 | Demo of rung 2. The short way is enough for it | 2 | LOW | AGENT-SAFE | none | FORGE-W1, FORGE-W2, FORGE-D1 | none |
 | FORGE-12 | The fix order: who may start it, and what its agent may reach | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-5 | none |
 | FORGE-13 | The clean room of the Foreman | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-7 | none |
 | FORGE-14 | "Ask an agent" on a bug, and the result on the card | 3 | STANDARD | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-9, FORGE-12 | none |
 | FORGE-15 | The second agent verifies | 3 | STANDARD | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-12 | none |
 | FORGE-16 | Flip: `FORGE_FIX_ORGS` for HathiLabs | 3 | LOW | OWNER-GATE | `FORGE_FIX_ORGS` | FORGE-12 to FORGE-15 | none |
-| FORGE-D3 | Demo of rung 3 | 3 | LOW | AGENT-SAFE | none | FORGE-16, FORGE-D2 | none |
+| FORGE-D3 | Demo of rung 3 | 3 | LOW | AGENT-SAFE | none | FORGE-11, FORGE-16, FORGE-D2 | none |
 | FORGE-17 | The identity of a machine, and the grouped read | 4 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-4 | none |
 | FORGE-18 | One machine with many people, on the panel and the map | 4 | STANDARD | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-17 | none |
 | FORGE-19 | A company machine: the offer and the approval | 4 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-17 | none |
@@ -748,9 +749,10 @@ The name of the machine shows in the line only when the person has two or more.
 
 **FORGE-W1 and FORGE-W2 · The short way to the demo of rung 2 (audit, 2026-12-10).**
 - **The fact.** The answer watcher (CIV-14f, task 1731, `scripts/home_server/answer_watcher.py`) runs on metorite-home today. It reads the runs of its member with `needs_agent`, and "Ask an agent" makes such a run in the state `queued`. For each one it starts one fresh session. So the first demo needs no new table and no new route. The table of FORGE-3 pays for retries, a lease, a move and a customer.
-- **W1, scope.** A queued run that no agent wrote on starts at the next tick, with no quiet time. The tick comes every 30 seconds. A run whose `box` names another machine is left alone. An answered run keeps its quiet time.
+- **The machine.** The member picks one in the "Ask an agent" dialog. The run stores the pick as `connection_id`, and a read gives its name as `box` (SW-50).
+- **W1, scope.** A queued run that no agent wrote on starts at the next tick, with no quiet time. W1 moves the timer from 2 minutes to 30 seconds. A run whose `box` names another machine is left alone. An answered run keeps its quiet time.
 - **W1, done when.** The task 5944 holds the five checks. Fence: `tests/unit/test_answer_watcher.py`.
-- **W2, scope.** A command of the Foreman, on Windows and Linux. It reads the queued runs of its member that name this machine, with the box token of EA-19, and it starts each one through the Foreman of FORGE-1. It sends ids only, never the text of a run. It is the one module of the Foreman that uses the network. It reads, and it never writes to Metorite: the session that it starts does that.
+- **W2, scope.** A command of the Foreman, on Windows and Linux. With the box token of EA-19, it reads the queued runs of its member that name this machine. It starts each one through the Foreman of FORGE-1. It sends ids only, never the text of a run. It is the one module of the Foreman that uses the network. It reads, and it never writes to Metorite: the session that it starts does that.
 - **W2, done when.** With no editor open, a press of "Ask an agent" on the own PC starts an agent there inside 60 seconds. One press starts one session, also with two watchers. A run that names another machine starts nothing. The token never shows in a log, an argument or an environment of a session. Fence: a test of the Foreman for each of the four (new).
 
 **FORGE-3 · The start order.**

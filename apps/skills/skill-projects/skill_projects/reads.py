@@ -2385,7 +2385,12 @@ ATTENTION_KINDS = {
     "blocked": "blocked by parked work: the blocker is in the backlog, and nobody holds it",
     # WS-MCP SW-44. The row names a project, not a task.
     "no_lead": "an app project has open tasks and no lead",
+    # SW-62. ONE row for a backlog of runs that no session holds.
+    "digest": "agent runs that no live session holds",
 }
+
+#: SW-62. The most runs that the chat read prints of one digest row.
+ATTENTION_DIGEST_RUNS = 10
 
 #: The next action of each row, for the model to say. No chat tool takes
 #: either write yet (`resume_agent_run` and `release_agent_run` are PLANNED).
@@ -2426,6 +2431,8 @@ def _hours_ago(hours: Any) -> str:
 def _attention_lines(row: dict[str, Any]) -> list[str]:
     """One row: the task line, then its ids. Titles and names are fenced."""
     kind = str(row.get("kind") or "")
+    if kind == "digest":
+        return _digest_lines(row)
     if kind == "no_lead":
         # SW-44. A project row: the name, the open count and the project id.
         count = row.get("open_tasks")
@@ -2476,6 +2483,27 @@ def _attention_lines(row: dict[str, Any]) -> list[str]:
     return out
 
 
+def _digest_lines(row: dict[str, Any]) -> list[str]:
+    """SW-62. One digest row: the count, then up to
+    :data:`ATTENTION_DIGEST_RUNS` runs, the epic holds apart. Each title is
+    fenced. The server lists only the runs that the member may end."""
+    count = row.get("run_count")
+    out = [f"- {count if isinstance(count, int) else '?'} {ATTENTION_KINDS['digest']}",
+           f"  next: {ATTENTION_ACTIONS['close_run']}, one run at a time"]
+    groups = (("runs", ""), ("epic_holds", " · holds an epic with open subtasks"))
+    shown = 0
+    for key, note in groups:
+        for run in row.get(key) or []:
+            if shown >= ATTENTION_DIGEST_RUNS:
+                break
+            shown += 1
+            out.append(f"  - {_number(run)} {data(run.get('title'))}{note}"
+                       f" · run_id: {run.get('run_id')} · full_id: {run.get('task_id')}")
+    if isinstance(count, int) and count > shown:
+        out.append(f"  and {count - shown} more runs")
+    return out
+
+
 @_annotate(read_only=True, idempotent=True, open_world=False)
 async def needs_attention(project_id: str = "", mine: bool = False, offset: int = 0) -> str:
     """What is stuck and needs a person: agent runs that stopped and have a
@@ -2504,6 +2532,8 @@ async def needs_attention(project_id: str = "", mine: bool = False, offset: int 
         f" {counts.get('dangling', 0)}, blocked by parked work {counts.get('blocked', 0)},"
         f" app projects with no lead {counts.get('no_lead', 0)}).",
     ]
+    if counts.get("digest"):
+        out.append("One row lists agent runs that no live session holds.")
     for row in rows:
         out.extend(_attention_lines(row))
     if not rows and start == 0:
