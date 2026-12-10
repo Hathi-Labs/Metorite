@@ -6196,7 +6196,7 @@ async def _apply_tool_packs(
             agent_name=agent_name, no_egress=bool(run_ctx.get("no_egress")),
             is_authorized=is_authorized,
             spare={slug: built[slug] for slug in draft.spare() if slug in built},
-            available=available, retired=retired, seamless=seamless)
+            available=available, retired=retired, seamless=seamless, run_ctx=run_ctx)
     # STL-3: the run holds the loader while its index lists a pack. With
     # seamless tools on, that is also a run that holds each allowed pack, so
     # the tool list does not change with the held set. Off, index is offered.
@@ -7723,6 +7723,7 @@ async def _plan_pack_loader(
     available: Callable[[str], bool] | None = None,
     retired: frozenset[str] = frozenset(),
     seamless: bool = False,
+    run_ctx: Mapping[str, Any] | None = None,
 ) -> Any:
     """THE one plan of the loader in a run (OA-7i): ``tool_packs.plan_loader``
     with the facts of this run. Its answer drives the offer
@@ -7746,7 +7747,13 @@ async def _plan_pack_loader(
     STL-1: *seamless* is ``tool_packs.seamless_on`` of the bound tenant. With
     it, no count of packs binds, and the plan offers each allowed pack.
     STL-3: with it, the plan also gives the index of the description
-    (``LoaderPlan.index``), which does not read the held set."""
+    (``LoaderPlan.index``), which does not read the held set.
+
+    Task 6023: when ``tool_packs.mail_joins_connected`` is True for the bound
+    tenant and *run_ctx* (the run context that the server bound), a mail pack
+    loads beside a connected system. Then no MCP server keeps the specialist
+    of a mail owner, so the plan skips the lookahead."""
+    from acb_common.db import current_tenant
     from acb_skills import tool_packs
 
     if not _loader_agent_ok(agent):
@@ -7761,15 +7768,17 @@ async def _plan_pack_loader(
     reads_mail = any(
         str(tool_packs.SKILL_FAMILIES[slug].get("owner")) in UNTRUSTED_INPUT_AGENTS
         for slug in unheld)
-    if len(held) < tool_packs.pack_cap(seamless) and reads_mail:
+    joins = tool_packs.mail_joins_connected(current_tenant(), run_ctx)
+    if len(held) < tool_packs.pack_cap(seamless) and reads_mail and not joins:
         mcp = await _mcp_may_attach(
             agent, agent_name, no_egress=no_egress, is_authorized=is_authorized,
             held_untrusted=_builds_read_mail(builds))
     if available is None:
         available = await _pack_available(allow, persona=persona, bullets=bullets)
-    return tool_packs.plan_loader(
+    plan = tool_packs.plan_loader(
         allow, held, current=current, removable=removable, mcp=mcp, available=available,
         spare=spare, retired=retired, seamless=seamless)
+    return dataclasses.replace(plan, mail_joins=True) if joins else plan
 
 
 # ── Tool packs in the middle of a turn: layer (b) (WS-67 OA-7e, D117) ───────
@@ -7919,6 +7928,8 @@ def _offer_pack_loader(
             offered=offered, run_key=applied.run_key, record=applied.record,
             build=_build_pack_for_load, index=index,
             multi=tool_packs.seamless_on(getattr(applied.record, "org", "")),
+            # Task 6023: the description then drops the note of a mail pack.
+            mail_joins=bool(getattr(plan, "mail_joins", False)),
         )
         providers.append(tool_packs.LoadSkillToolsProvider(loader))
     agents[0] = agent_with_providers(agent, providers)
@@ -7947,10 +7958,10 @@ def _holds_untrusted_pack(agent: Any) -> bool:
     return False
 
 
-def _mail_reads_open(agent: Any, organization_id: str | None, member_present: bool) -> bool:
-    """PERM-1 (task 5527): True when a run that holds the email pack keeps the
-    read tools of each granted MCP server (``agent_architecture.md`` §12.2
-    WS-8c item 34). Each of these must hold:
+def _mail_servers_open(agent: Any, organization_id: str | None, member_present: bool) -> bool:
+    """PERM-1 (task 5527) and task 6023: True when a run that holds the email
+    pack keeps its MCP servers (``agent_architecture.md`` §12.2 WS-8c items 34
+    and 36). Each of these must hold:
 
     * ``PERM_READ_GRANT_ORGS`` names the org, which is *organization_id* (the
       server's stamp) or the run binding, never the payload (R5);
@@ -7973,38 +7984,6 @@ def _mail_reads_open(agent: Any, organization_id: str | None, member_present: bo
     except Exception as exc:  # the class only
         _log.warning("mcp.mail_reads_check_failed", error=type(exc).__name__)
         return False
-
-
-def _no_read_servers(attached: Any, tools: Any) -> frozenset[str]:
-    """PERM-1 (task 5527): the names of the servers of a reads-only run that
-    attached with no read tool, such as a server whose one tool says that it
-    can change data, with no read-only key. The run reads nothing there, so the
-    chat names it as held (CSY-5 ``mail``), not as a system it can read. A
-    fault names none."""
-    try:
-        from orchestrator._maf_mcp import shown_remote_names
-
-        names = {str(n) for n in attached or []}
-        return frozenset(str(getattr(t, "name", "")) for t in tools or []
-                         if str(getattr(t, "name", "")) in names and not shown_remote_names(t))
-    except Exception as exc:  # the class only
-        _log.warning("mcp.no_read_servers_unavailable", error=type(exc).__name__)
-        return frozenset()
-
-
-def _split_reads_only(maf_servers: list[Any], reads_only: bool) -> tuple[list[Any], list[Any]]:
-    """PERM-1 (task 5527): ``(servers to attach, servers held whole)``.
-
-    With *reads_only* False, the servers are as they were, and none is held.
-    Else "always confirm" revokes the grant, so such a server stays out of a
-    run that holds the email pack, as before. Each other server attaches with
-    its read tools only (``McpServer.reads_only``)."""
-    if not reads_only:
-        return maf_servers, []
-    held = [srv for srv in maf_servers if srv.always_confirm]
-    kept = [dataclasses.replace(srv, reads_only=True)
-            for srv in maf_servers if not srv.always_confirm]
-    return kept, held
 
 
 def _api_mail_reads_open(organization_id: str | None) -> bool:
@@ -8191,13 +8170,14 @@ async def _inject_mcp_servers(
         # a server, and no check here can prove that a server cannot fetch.
         _log.info("mcp.untrusted_input_agent_skipped", agent=agent_name)
         return
-    reads_only = False
+    after_mail = False
     if _holds_untrusted_pack(agent):
-        # PERM-1 (task 5527, dark behind PERM_READ_GRANT_ORGS): a member's
-        # run keeps the READ tools of each granted server (:func:`_mail_reads_open`).
-        reads_only = _mail_reads_open(agent, organization_id, member_present)
-    if reads_only:
-        _log.info("mcp.untrusted_pack_reads_only", agent=agent_name)
+        # PERM-1 (task 5527) and task 6023, dark behind PERM_READ_GRANT_ORGS:
+        # a member's run keeps its servers whole, and the gate asks the card as
+        # in a chat that read mail (:func:`_mail_servers_open`).
+        after_mail = _mail_servers_open(agent, organization_id, member_present)
+    if after_mail:
+        _log.info("mcp.untrusted_pack_attached", agent=agent_name)
     elif _holds_untrusted_pack(agent):
         # WS-67 OA-7b (§4.2.3): a run that holds the email pack reads mail
         # in its own run, so it gets no server either. Packs load before
@@ -8234,8 +8214,9 @@ async def _inject_mcp_servers(
 
     servers = [srv for srv in stored if _keep_mcp_server(srv, agent_name)]
     if native:
-        maf_servers, mail_held = _split_reads_only(
-            _maf_servers(servers, is_authorized), reads_only)
+        maf_servers = _maf_servers(servers, is_authorized)
+        if after_mail:
+            maf_servers = [dataclasses.replace(srv, after_mail=True) for srv in maf_servers]
         attached: Any = []
         reasons: dict[str, str] = {}
         tools: Any = getattr(agent, "mcp_tools", None)
@@ -8259,7 +8240,8 @@ async def _inject_mcp_servers(
             # the connect) gets a label, so a refused one never shows.
             _note_mcp_labels(servers, attached, reserved)
             tools = getattr(agent, "mcp_tools", None)
-            reasons = await _mcp_reasons(str(org), maf_servers, attached, failures, tools, member_present)
+            reasons = await _mcp_reasons(
+                str(org), maf_servers, attached, failures, tools, member_present, after_mail)
         # Task 3866: a row in needs_reconnect is not read for a run, so it is
         # named from a metadata read. Its tools never attach.
         held_names = {str(srv.name) for srv in servers}
@@ -8276,19 +8258,7 @@ async def _inject_mcp_servers(
             reasons[str(srv.name)] = server_brief_link_no_poll()
         # LCJ-3+4: the source line of each live Tally row that attached.
         await _link_source_lines(str(org), servers, attached)
-        # PERM-1: a server that the run held whole gets the CSY-5 `mail` line.
-        # So does a server that attached with no read tool: it reads nothing.
-        no_reads = _no_read_servers(attached, tools) if reads_only else frozenset()
-        for name in sorted({*(str(srv.name) for srv in mail_held), *no_reads}):
-            reasons[name] = "mail"
-        attached = [n for n in attached or [] if str(n) not in no_reads]
-        if reads_only:
-            # HRD-1d with PERM-1: a call of a held tool says why. A server
-            # that attached keeps its reads, and the answer says so.
-            await _note_withheld_servers(
-                agent, agent_name, organization_id=str(org), is_authorized=is_authorized,
-                reads=frozenset(str(n) for n in attached), reads_open=True)
-        if maf_servers or parked or stale or mail_held:
+        if maf_servers or parked or stale:
             models = await _mcp_models(str(org), servers, attached)
             _note_mcp_briefs([*servers, *parked, *stale], attached, tools, reasons, models)
             await _count_left_out(str(org), reasons)
@@ -8378,11 +8348,11 @@ async def _inject_api_connections(
         names = frozenset(await api_tools.attach(agent, org=org, member=member, has=has))
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("api.attach_failed", error=type(exc).__name__)
-    if _holds_untrusted_pack(agent):
-        # PERM-1 (task 5527): a run that holds the email pack passed the gate
-        # only with PERM_READ_GRANT_ORGS on. It gets the three API tools,
-        # which only read, and no mirror or data tool, as before.
-        return names
+    # PERM-1 (task 5527): a run that holds the email pack passed the gate only
+    # with PERM_READ_GRANT_ORGS on. Task 6023: it gets the mirror tools and
+    # ``data_query`` too, because each one only reads. ``data_fetch`` stays
+    # out, because it keeps a copy of the rows (``datasets.md`` §4.4).
+    mail = _holds_untrusted_pack(agent)
     try:
         from orchestrator import mirror_tools
 
@@ -8393,7 +8363,7 @@ async def _inject_api_connections(
         from orchestrator import data_tools
 
         got = await data_tools.attach(agent, org=org, member=member, has=has,
-                                      fetch="api_read" in names)
+                                      fetch="api_read" in names and not mail)
         if data_tools.QUERY_TOOL in got and data_tools.child_query_on(org):
             names |= {data_tools.QUERY_TOOL}
     except Exception as exc:  # the class only: a DB message can echo a value
@@ -8531,7 +8501,6 @@ async def _inject_job_api_tools(
 
 async def _note_withheld_servers(
     agent: Any, agent_name: str, *, organization_id: str | None, is_authorized: Any,
-    reads: frozenset[str] = frozenset(), reads_open: bool = False,
 ) -> None:
     """HRD-1d (task 3719): tell the unknown-tool answer of this run which MCP
     servers the run held back, because it holds a pack that reads mail from
@@ -8549,14 +8518,7 @@ async def _note_withheld_servers(
     It reads only when the view holds a chat provider
     (``unknown_tool.reads_withheld``), so a step and a later agent of the run
     read nothing. Never raises. A fault leaves no value, and the answer stays
-    the answer of HRD-1c.
-
-    PERM-1 (task 5527): *reads* names the servers that attached with their
-    read tools only. A call of another tool of such a server gets
-    ``unknown_tool.WITHHELD_MAIL_READS``. Each other row keeps
-    ``WITHHELD_MAIL``. Empty, the default, keeps the value of HRD-1d. With
-    *reads_open* True (the flag on, in a member's run), each other row gets
-    ``WITHHELD_MAIL_HELD``, which names no new chat."""
+    the answer of HRD-1c."""
     try:
         from acb_skills import unknown_tool
 
@@ -8569,13 +8531,9 @@ async def _note_withheld_servers(
         # An empty list then changes nothing (``note_withheld`` keeps no value).
         rows = await _attachable_rows(agent, agent_name, org, is_authorized)
         names = [str(srv.name) for srv in rows]
-        held = [n for n in names if n not in reads]
-        read_prefixes = [_maf_mcp.tool_prefix(n) for n in names if n in reads]
         if unknown_tool.note_withheld(
-                agent, [_maf_mcp.tool_prefix(n) for n in held],
-                reason=(unknown_tool.WITHHELD_MAIL_HELD_REASON if reads_open
-                        else unknown_tool.WITHHELD_MAIL_REASON),
-                **({"reads": read_prefixes} if read_prefixes else {})):
+                agent, [_maf_mcp.tool_prefix(n) for n in names],
+                reason=unknown_tool.WITHHELD_MAIL_REASON):
             _log.info("mcp.withheld_noted", agent=agent_name, servers=len(names))
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("mcp.withheld_unavailable", error=type(exc).__name__)
@@ -8793,11 +8751,14 @@ async def _note_unanswered(org: str, names: list[str]) -> None:
 
 
 async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures: dict[str, str],
-                       tools: Any, member_present: bool) -> dict[str, str]:
+                       tools: Any, member_present: bool,
+                       after_mail: bool = False) -> dict[str, str]:
     """CSY-5: ``{server name: reason}`` for each server of this run that is out of reach or
     asks a card, from the closed list of ``server_brief.REASONS``. Only for an org with
     ``CONNECTED_SYSTEMS_ORGS`` on. A server that the grant refused never reached here
-    (:func:`_maf_servers` dropped it), so it gets no line. Never raises."""
+    (:func:`_maf_servers` dropped it), so it gets no line. Task 6023: with
+    *after_mail* the run holds the email pack, so it counts as marked, as the
+    gate counts it (``_maf_mcp.server_after_mail``). Never raises."""
     try:
         from orchestrator import _maf_mcp
 
@@ -8815,7 +8776,7 @@ async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures
             read_grant_on,
         )
 
-        marked = bool(await session_is_marked())
+        marked = after_mail or bool(await session_is_marked())
         # PERM-1 (task 5527): the same flag fact as the gate, so a granted
         # read is never named ``asks_each_call``. Off, nothing changes.
         grant_on = read_grant_on(org)
@@ -8827,7 +8788,6 @@ async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures
             meta = getattr(tool, "__dict__", {}).get("_ws8c_tool_meta") or {}
             if not meta:
                 continue
-            # PERM-1: a server with reads only holds its read tools only.
             shown = set(_maf_mcp.shown_remote_names(tool))
 
             def needs_card(hints: Any, after_mark: bool) -> bool:
@@ -8927,7 +8887,6 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
         granted = bool(reasons) and read_grant_on() is True
 
         for tool in tools or []:
-            # PERM-1: a server with reads only names its read tools only.
             remote[str(getattr(tool, "name", ""))] = shown_remote_names(tool)
             said[str(getattr(tool, "name", ""))] = server_instructions(tool)
         briefs = [

@@ -1406,6 +1406,15 @@ class FlagRegistry(BaseSettings):
     # section 9.3.
     focus_log_orgs: str = ""
 
+    # FORGE-2 (task 5953, `metorite_forge.md` section 14.1): the second flag of
+    # the topic `foreman` and of its text in the prompt `set_up_agent_team`.
+    # It needs PLAYBOOK_ORGS too, as FLEET_PLAYBOOK_ORGS does. Ids with a comma
+    # between them, or `*`. Empty, the default, keeps the topic dark. The one
+    # reader is `acb_auth.agent_oauth.forge_playbook_allowed`, and only the
+    # edge calls it. A SIGHUP reload applies a change (docs/flag_reload.md).
+    # Fence: tests/unit/test_mcp_edge_prompts.py, tests/unit/test_flag_reload.py.
+    forge_playbook_orgs: str = ""
+
     # ── The App for each organization (WS-MCP SW-53, agent_coordination.md) ─
     #
     # A comma list of organization ids, or `*` for each one. The master
@@ -1685,6 +1694,19 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_maf_mcp_connect_retry.py.
     mcp_connect_retry_orgs: str = ""
 
+    # FORGE-W6 (metorite_forge.md §11.7): the organizations where an outside
+    # agent may attach a file to a task (`attach_task_file`): a PDF, an Office
+    # file, a ZIP, a text file or an image, of at most 10 MB. The same shape as
+    # `agent_access_orgs`: ids with a comma between them, or `*`. Empty, the
+    # default, keeps it dark: the edge hides the tool, its upload door answers
+    # 404, and the upload route takes no such file of a signed agent. The
+    # gateway reads it at each call, so a SIGHUP reload applies a change there.
+    # The edge reads its flags at start, so a flip sets the same value in both
+    # env files and restarts the edge (`docs/flag_reload.md`).
+    # `acb_auth.agent_oauth.file_upload_allowed` is the one reader. 🔴 A change
+    # on a box is gate `enforcement-flip`.
+    mcp_file_upload_orgs: str = ""
+
     # CIV-14b (external_agent_access.md §12.9): the organizations where an
     # outside agent may upload an image to a task (`upload_task_image`) and
     # put up to 4 images on a question or an activity (`attachment_ids`). The
@@ -1869,8 +1891,8 @@ class FlagRegistry(BaseSettings):
     # PERM_READ_GRANT_ORGS: a comma list of organization ids, or `*`. Empty: off,
     # the default. On, in a member's chat, a READ of a granted MCP server or API
     # connection runs with no card, also after the chat read an untrusted
-    # answer. A run that holds the email pack keeps the read tools of each
-    # granted server, and the answer names each call that did not run.
+    # answer. A run that holds the email pack keeps each granted server, and
+    # the answer names each call that did not run.
     # "Always confirm" on a server revokes its grant. Off, each rule stays as
     # it was, byte for byte. The one reader is
     # `acb_skills.permission_policy.read_grant_on`, on the run's org. A SIGHUP
@@ -2841,6 +2863,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     decide_feature_modes
     due_push_orgs
     fleet_playbook_orgs
+    forge_playbook_orgs
     github_app_orgs
     github_writeback_orgs
     headless_turn_orgs

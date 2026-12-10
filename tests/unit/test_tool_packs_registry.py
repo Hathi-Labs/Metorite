@@ -103,7 +103,7 @@ def test_both_email_families_name_the_email_assistant_as_owner() -> None:
     """Mutation: drop the ``owner`` key, which turns a pack into an injected
     family that the drift gate then refuses."""
     assert sf.pack_slugs() == (
-        "email", "email-setup", "crm-records",
+        "email", "email-setup", "crm-records", "crm-forms",
         "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "projects-waiting",
         "calendar-day", "mail-tasks", "calendar-day-state", "projects-cycles", "settings", "studio",
@@ -281,7 +281,8 @@ PRODUCTION_TOOL_PACKS = (
     "projects-bulk,projects-reminders")
 #: The packs of ``tool_packs.FOLLOWS``: each is on wherever its parent is on.
 FOLLOWERS = frozenset({"projects-reports", "projects-authority", "projects-cycles",
-                       "projects-waiting", "calendar-day", "mail-tasks", "calendar-day-state"})
+                       "projects-waiting", "calendar-day", "mail-tasks", "calendar-day-state",
+                       "crm-forms"})
 
 
 def test_a_following_pack_is_on_wherever_its_parent_is_on(_flag) -> None:
@@ -330,7 +331,8 @@ def test_each_following_pack_has_a_parent_of_its_own_owner() -> None:
                           "calendar-day": "projects",
                           "mail-tasks": "projects",  # P-1b (task 3922)
                           "calendar-day-state": "projects",  # CAL-6a (task 1680)
-                          "studio-more": "studio"}  # WS-67 TS-1b
+                          "studio-more": "studio",  # WS-67 TS-1b
+                          "crm-forms": "crm-records"}  # CRM-FORMS WF-6a (task 5905)
     # STU-J2b-3a: studio-approvals is NOT here. It ships dark (tool_packs.FOLLOWS).
     # STU-LAND (task 5554): studio-code follows studio only for an org on STUDIO_CODE_FIRST_ORGS
     # (tool_packs.CODE_FIRST_FOLLOWS), never for every org.
@@ -631,8 +633,8 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # (CRM-M10 S10b, task 5352), and the test submit of a form (CRM-M10-UX-4,
     # task 5014).
     # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 = 93.
-    # The owner chooses the pack of a tool, so those are in no pack yet: with
-    # the 12 shared reads, 80 tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3
+    # The owner chooses the pack of a tool, so those are not in crm-records: with
+    # the 12 shared reads, 80 tools are not in it (12 + 2 + 5 + 6 + 6 + 3 + 3
     # + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 = 80).
     assert len(scope) == 93, "non-vacuity: the owner declares 93 tools"
     family = sf.SKILL_FAMILIES["crm-records"]
@@ -664,16 +666,15 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     assert scope - set(family["tools"]) >= {
         "crm_cutover_preview", "crm_cutover_status", "crm_settings", "crm_record_counts",
         "crm_rename_records"}
-    # CRM-M10 S10a (task 4943): the five reads of the web forms are in no pack.
-    assert scope - set(family["tools"]) >= {
+    # CRM-FORMS WF-6a (task 5905): the 13 tools of the web forms are in crm-forms,
+    # and not in crm-records. So 67 of the 80 are in no pack.
+    forms = set(sf.SKILL_FAMILIES["crm-forms"]["tools"])
+    assert len(forms) == 13 and forms <= scope and not forms & set(family["tools"])
+    assert forms == {
         "crm_list_forms", "crm_form_targets", "crm_get_form", "crm_form_submissions",
-        "crm_form_embed"}
-    # CRM-M10 S10b (task 5352): the seven writes of the web forms are in no pack.
-    assert scope - set(family["tools"]) >= {
-        "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
-        "crm_close_form", "crm_new_form_link", "crm_delete_form"}
-    # CRM-M10-UX-4 (task 5014): the test submit of a form is in no pack.
-    assert "crm_test_form" in scope - set(family["tools"])
+        "crm_form_embed", "crm_create_form", "crm_update_form", "crm_pause_form",
+        "crm_publish_form", "crm_close_form", "crm_new_form_link", "crm_delete_form",
+        "crm_test_form"}
     assert len(scope - set(family["tools"])) == 80
     assert "crm_change_history" in family["tools"]
     assert "crm_change_history" not in _orchestrator_scope()

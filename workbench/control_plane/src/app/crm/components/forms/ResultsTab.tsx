@@ -91,7 +91,7 @@ export function ResultRow({ item, fields, defaultOpen = false }: { item: Submiss
         <dl id={panel} className="mt-2 space-y-2 border-t border-border pt-2" data-forms-answers="">
           {rows.length === 0 ? <p className="text-xs text-muted-foreground">{NO_ANSWERS_LINE}</p> : null}
           {rows.map((r) => (
-            <div key={r.key} className="grid gap-0.5 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)] sm:gap-3">
+            <div key={r.key} className="grid gap-0.5 @md:grid-cols-[minmax(0,12rem)_minmax(0,1fr)] @md:gap-3">
               <dt className={`min-w-0 break-words text-xs ${r.removed ? "italic text-muted-foreground" : "font-medium text-foreground"}`}>{r.label}</dt>
               <dd className="min-w-0 whitespace-pre-wrap break-words text-sm text-foreground">{r.value || "No answer"}</dd>
             </div>

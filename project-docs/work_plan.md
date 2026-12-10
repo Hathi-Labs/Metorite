@@ -7308,6 +7308,7 @@ D268 (2026-12-10, owner, in chat: "ok, i like the shape, go ahead with the built
 7. **The load follows the machines.** No customer gets it before 1,000 pretend Foremen pass on a test stack.
 8. **"Ask an agent" starts the agent right away** (owner, 2026-12-10, in chat: "yes, let Ask an agent start it right away"). It amends D237.5 and "Metorite starts no session" in one point. The press of a person, or the session of a person that acts as that person, may start an agent. It starts one only on a machine that the person may use. Advice and a timer still start nothing.
 9. **The screens stay simple** (owner, 2026-12-10). "Ask an agent" is the one start. No new screen, and no new button on a task (`specs/metorite_forge.md` §11).
+10. **The chat starts an agent too, each place and session has a clear name, and the results come back to the task card** (owner, 2026-12-10, in chat). `specs/metorite_forge.md` §11.4 to §11.7 hold it. The chat uses the one route, with one card and a person present.
 
 **What it amends.** Each amendment waits for its slice, and until then the older rule binds. `specs/metorite_forge.md` §13 lists all of them. The owner decided the first one, D237.5 (point 8), and it starts with FORGE-W1. The others wait: D252.1, the owner decision on task 1731, and the thought each minute of D135. The owner approved the shape, and not that list.
 
@@ -7640,6 +7641,16 @@ and one thing that cannot be written until a second person exists.
 > owner act. The owner approves the flip after a preview (D218 step 4).
 > `specs/agent_coordination.md` §5.11 SW-64 is the authority. No plan-guard
 > rule names this flag, so this text is the only fence.
+>
+> **WS-MCP — `MCP_FILE_UPLOAD_ORGS`, an agent attaches a file to a task.**
+> *(Registered 2026-12-10 with FORGE-W6, task 5995. Gate id `enforcement-flip`.)*
+> With the flag on, an outside agent may put a file of a closed list on a task
+> that it can write. A flip sets the same value in two env files of the box:
+> `.env` and `apps/services/agent_edge/.env`. The gateway and the agent edge
+> each read their own. `scripts/flag_flip.py` writes both. Flip it only after the
+> release that installs the Caddyfile of FORGE-W6, because the old one refuses a
+> file over 6 MiB. The grant `enforcement-flip` covers the flip.
+> `specs/metorite_forge.md` §11.7 is the authority.
 >
 > **WS-44 — the shell flags and `COMMAND_BAR_AI`.** *(Registered 2026-10-05
 > with D87 to D89.)* To build NS-1 to NS-7 is AGENT-SAFE, and each slice ships
