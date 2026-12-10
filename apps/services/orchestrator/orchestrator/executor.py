@@ -11970,6 +11970,12 @@ def _compose_maf_run_input(
                 model=_model,
                 max_output_tokens=_reserved_output_tokens(_model),
                 history_loader=_loader if callable(_loader) else None,
+                # Task 5883: the result is discarded, and this runs on the
+                # event loop. So it keeps the old bound of 50 turns, and not
+                # MAX_HISTORY_TURNS, which would count a 300,000-token thread
+                # for about half a second on each turn. The string path's own
+                # bound is `_render_history_block`.
+                max_turns=50,
             )
         except Exception:
             pass
