@@ -7,7 +7,8 @@
 import { useCallback, useReducer, useRef } from "react";
 
 import type { DraftWatch } from "./draftWatch";
-import { CLEAN, codeKey, changeCount, codeValue, commitSave, editLocked, isDirty, newerDraft, reduce, shownManifest, type EditState } from "./draftEditor";
+import { CLEAN, codeKey, changeCount, codeValue, commitSave, editLocked, editTextOf, isDirty, newerDraft, reduce, shownManifest, type EditState } from "./draftEditor";
+import type { JsonFault } from "./draftSave";
 import { useLeaveGuard } from "./useLeaveGuard";
 
 export interface DraftEditor {
@@ -21,6 +22,8 @@ export interface DraftEditor {
   edit: (manifest: unknown) => void;
   /** The text of the Code tab. */
   typeCode: (text: string) => void;
+  /** ONE-4: hold a text of one form part that the draft cannot take, as a fault with its line. */
+  hold: (part: string, text: string, fault: JsonFault) => void;
   /** The tabs take no edit: the Code text does not parse, or a save is in flight. */
   locked: boolean;
   /** The text of the Code tab, or null to show the manifest. */
@@ -48,6 +51,7 @@ export function useDraftEditor(pkg: string, watch: DraftWatch, pendingText = 0):
 
   const edit = useCallback((manifest: unknown) => { if (draft) dispatch({ type: "edit", manifest, draft }); }, [draft]);
   const typeCode = useCallback((text: string) => { if (draft) dispatch({ type: "code", text, draft }); }, [draft]);
+  const hold = useCallback((part: string, text: string, fault: JsonFault) => { if (draft) dispatch({ type: "hold", part, text, fault, draft }); }, [draft]);
   const revert = useCallback(() => dispatch({ type: "revert" }), []);
   const reload = useCallback(() => { dispatch({ type: "revert" }); watch.refresh(); }, [watch]);
   const save = useCallback(() => {
@@ -67,7 +71,7 @@ export function useDraftEditor(pkg: string, watch: DraftWatch, pendingText = 0):
     state, dirty, shown: shownManifest(state, draft), newer: newerDraft(state, draft),
     locked: editLocked(state), codeText: codeValue(state, draft), codeKey: codeKey(state, draft),
     changes: changeCount(state, draft),
-    editText: state.code ?? JSON.stringify(shownManifest(state, draft), null, 2),
-    edit, typeCode, save, revert, reload,
+    editText: editTextOf(state, draft),
+    edit, typeCode, hold, save, revert, reload,
   };
 }

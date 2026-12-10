@@ -665,7 +665,8 @@ class TestNoMemoryWriteToDefault:
         """The Mem0 writes outside ``routes/email`` key on a member, an agent or
         a room. None of them builds a mailbox key, so no purge owes them."""
         outside = {k for k in _gateway_writers() if not k.startswith("routes/email/")}
-        assert outside == {"main.py", "routes/agent.py"}, (
+        # Task 5519: /copilot/chat (main.py) keeps no Mem0 write at run end.
+        assert outside == {"routes/agent.py"}, (
             f"a new Mem0 writer: {outside}. Check its key against the purge")
         tools = (_REPO / "packages/acb_skills/acb_skills/memory_tools.py")
         for path in [*(_GATEWAY / k for k in outside), tools]:

@@ -2,9 +2,10 @@
 
 Python, the golden file and the two TypeScript twins hold the same data.
 The numbers are proposed. Only the source size has an enforcement point
-today. The manifest cap ``MAX_DOC_BYTES`` and the gateway cap
-``MAX_MANIFEST_BYTES`` in ``packages_store.py`` must equal the table, so
-the caps and the table cannot drift.
+today. The manifest cap ``MAX_DOC_BYTES`` and the store cap
+``MAX_MANIFEST_BYTES`` must equal the table, so the caps and the table
+cannot drift. PUB-2a moved the store cap to ``acb_common/studio_paths.py``,
+and the gateway ``packages_store.py`` imports it from there.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from acb_common.studio_manifest import MAX_DOC_BYTES
 ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = ROOT / "tests/unit/golden/studio_code_errors.json"
 TS_DIR = ROOT / "workbench/control_plane/src/lib/studio"
-STORE = ROOT / "apps/services/gateway/gateway/studio/packages_store.py"
+STORE = ROOT / "packages/acb_common/acb_common/studio_paths.py"
 
 CODES = [
     "compile_failed",

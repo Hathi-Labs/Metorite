@@ -52,6 +52,8 @@
 8. **No version range between apps.** A dependency names an app, never a range.
 9. **No new package system.** `package_host.md` owns the registry, the scopes, the lifetimes and the contribution points.
 
+**Amended by D259 (2026-12-08).** Items 1, 3, 4 and 7 change for apps that come from the catalog or from GitHub, and so do §3 (stage 3) and §5.1 (one registry). `app_store.md` §13 holds each change. They stand as written for a repository bundle.
+
 ---
 
 ## 2. Terms
@@ -201,6 +203,8 @@ An unmet connection makes the install `needs_setup` (`package_host.md` §5.4). I
 ### 6.3 The approval of a reviewed bundle (MKT-Q5)
 
 Today an organization install needs an approved version. The publisher and the owner cannot approve it (PKG-Q10). A company with one admin would then never finish an install.
+
+**Amended 2026-12-07 (owner, "yes go", epic 5541).** PKG-Q10 has one exception now, the solo org install of STU-CF-1a (`package_host.md` §6.2). The owner of a package approves their own version in the org install of their own org, behind `STUDIO_SELF_INSTALL_ORGS`. It does not cover a listing of the App Store. A bundle from another origin still needs this review or a second holder of `studio:publish`.
 
 **The owner decided this on 2026-11-30 (MKT-Q5, task 2820).** The review of Metorite approves a version when its `manifest_hash` is a released hash of the lock file. This holds for the exact reviewed bytes only.
 

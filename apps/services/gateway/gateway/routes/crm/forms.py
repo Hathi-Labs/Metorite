@@ -60,7 +60,8 @@ each field spec (``studio_fields.validate_field_spec``, after the form keys
 and stage, and the owner members. ``textarea`` is stored as ``longText``.
 A refusal is 422 with a code: ``unknown_target``, ``bad_origin``,
 ``bad_redirect``, ``invalid_field_spec`` (with ``problems``),
-``unknown_field_key``, ``duplicate_mapping`` (FX-2), ``pipeline_not_found``,
+``unknown_field_key``, ``duplicate_mapping`` (FX-2), ``choice_not_in_list``
+or ``choice_ambiguous`` (FX-6, each with ``choices``), ``pipeline_not_found``,
 ``stage_not_in_pipeline``, ``owner_not_member`` or
 ``privacy_contact_required`` (a ``privacy_contact`` that is not an email
 address). Publish adds ``target_not_ready``, ``required_unmapped`` (FX-1)
@@ -93,6 +94,16 @@ admin who owns the mailbox approves. The ``Form`` answer carries
 of a live or paused form runs the checks of a publish too, so a change that
 publish would refuse is refused, with the same code, and nothing changes. A
 resume from paused runs the same checks.
+
+**A picklist that changes** (FX-6). A choice that leaves the CRM list after
+the save, or that then names two options, refuses the next PATCH, publish or
+resume. Pause and close still work. The live form keeps taking posts, because
+no post runs :func:`check_mappings`. For a choice that left the list, the
+full write of a new record fails and the minimal write of ``form_lead`` or
+``form_deal`` keeps the person only. A lead keeps the name, the email, the
+phone, the mobile and each answer in ``description``. The outcome is
+``needs_fix``. A lead form post of a person who exists is ``linked``. A choice
+that names two options is not written, and the other answers are.
 
 **A delete** is soft. It sets ``deleted_at``, and the form leaves each list
 and read. The submissions stay (the key from a submission to its form keeps
@@ -516,8 +527,9 @@ def spec_problems(fields: list[FormFieldIn]) -> list[dict[str, Any]]:
 
 async def check_mappings(db: Any, target: form_targets.FormTarget,
                          fields: list[FormFieldIn]) -> dict[str, form_targets.TargetField]:
-    """Each mapping names a field of the target that takes the form type, and
-    no two fields map to one target field (FX-2). Returns the fields of the
+    """Each mapping names a field of the target that takes the form type, no
+    two fields map to one target field (FX-2), and each choice of a dropdown
+    that saves to a picklist names one option of that list (FX-6). Returns the fields of the
     target by key."""
     by_key = {f.field_key: f for f in await target.fields(db)}
     taken: dict[str, int] = {}
@@ -538,6 +550,18 @@ async def check_mappings(db: Any, target: form_targets.FormTarget,
             raise _refused("duplicate_mapping", f"Two fields save to {tf.label}. Pick one.",
                            field=index, field_key=key)
         taken[key] = index
+        if tf.choices is not None:
+            missing = [o for o in field.options or [] if o not in tf.choices]
+            if missing:
+                raise _refused("choice_not_in_list",
+                               f"Choice '{missing[0]}' is not in the CRM list. Add it or remove it.",
+                               field=index, field_key=key, choices=missing)
+            twice = [o for o in field.options or [] if tf.ambiguous(o)]
+            if twice:
+                raise _refused("choice_ambiguous",
+                               f"Choice '{twice[0]}' matches two options in the CRM list. "
+                               "Rename an option in the CRM, or change the form choice.",
+                               field=index, field_key=key, choices=twice)
     return by_key
 
 
@@ -815,12 +839,33 @@ _LIST_SQL = (
     "ORDER BY f.updated_at DESC, f.id DESC LIMIT :limit"
 )
 
+#: A ``retrying`` row older than this many seconds reads as ``failed``
+#: (UX-1b, ``public_form.RETRY_STUCK``). A lost lease on the last try of the
+#: retry job leaves such a row.
+RETRY_STUCK_SECONDS = 3600
+#: The outcome of a submission as a member reads it: a stuck ``retrying``
+#: row is ``failed``. ``s`` is the alias of ``crm_form_submissions``. The
+#: bell and the submissions list read it.
+STUCK_FAILED_SQL = (
+    "(CASE WHEN s.outcome = 'retrying' AND s.created_at < now() - "
+    f"interval '{RETRY_STUCK_SECONDS} seconds' THEN 'failed' ELSE s.outcome END)"
+)
+
 _SUBMISSIONS_SQL = (
-    "SELECT id, created_at, outcome, tag, utm, record_kind, record_id "
-    "FROM crm_form_submissions WHERE form_id = CAST(:id AS uuid) "
+    f"SELECT s.id, s.created_at, {STUCK_FAILED_SQL} AS outcome, s.tag, s.utm, "
+    "s.record_kind, s.record_id, s.page_url, s.answers "
+    "FROM crm_form_submissions s WHERE s.form_id = CAST(:id AS uuid) "
     "AND (CAST(:after_at AS timestamptz) IS NULL "
-    "     OR (created_at, id) < (CAST(:after_at AS timestamptz), CAST(:after_id AS uuid))) "
-    "ORDER BY created_at DESC, id DESC LIMIT :limit"
+    "     OR (s.created_at, s.id) < (CAST(:after_at AS timestamptz), CAST(:after_id AS uuid))) "
+    "ORDER BY s.created_at DESC, s.id DESC LIMIT :limit"
+)
+
+
+#: The count of the stored submissions of one form for each source tag. The
+#: Results tab reads it with ``?detail=1`` (CRM-M10-UX-2).
+_SUBMISSION_COUNTS_SQL = (
+    "SELECT s.tag, count(*) AS n FROM crm_form_submissions s "
+    "WHERE s.form_id = CAST(:id AS uuid) GROUP BY s.tag"
 )
 
 
@@ -830,6 +875,65 @@ async def _load(db: Any, form_id: str, *, lock: bool = False) -> Any:
     if row is None:
         raise _not_found()
     return row
+
+
+#: The notices of the forms of one org (UX-1c, task 5558): each live or old
+#: form with a ``failed`` submission of the last :data:`FAILED_NOTICE_DAYS`
+#: days (a stuck ``retrying`` row counts as ``failed``, UX-1b), and each live form whose stored posts of this UTC day reached its
+#: daily cap. A form past ``closes_at`` takes no post, so it is never full.
+#: The day is the day of the cap count of ``public_form``. One row
+#: for each form. It reads no answer and no visitor value. The join and the
+#: filter name the organization, and ``crm_form_submissions_form_idx`` serves
+#: the range of each form.
+_NOTICES_SQL = (
+    "SELECT f.id, f.name, "
+    "(date_trunc('day', now() AT TIME ZONE 'UTC'))::date AS day, "
+    f"count(*) FILTER (WHERE {STUCK_FAILED_SQL} = 'failed') AS failed, "
+    f"max(s.created_at) FILTER (WHERE {STUCK_FAILED_SQL} = 'failed') AS failed_at, "
+    "(f.status = 'live' AND (f.closes_at IS NULL OR f.closes_at > now()) "
+    "  AND count(*) FILTER (WHERE s.created_at >= "
+    "  (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')) >= f.daily_cap) "
+    "  AS full_today, "
+    "max(s.created_at) AS last_at "
+    "FROM crm_forms f JOIN crm_form_submissions s "
+    "  ON s.organization_id = f.organization_id AND s.form_id = f.id "
+    "  AND s.created_at >= now() - make_interval(days => :days) "
+    "WHERE f.organization_id = CAST(:org AS uuid) AND f.deleted_at IS NULL "
+    "GROUP BY f.id "
+    f"HAVING count(*) FILTER (WHERE {STUCK_FAILED_SQL} = 'failed') > 0 "
+    "  OR (f.status = 'live' AND (f.closes_at IS NULL OR f.closes_at > now()) "
+    "  AND count(*) FILTER (WHERE s.created_at >= "
+    "  (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')) >= f.daily_cap) "
+    "ORDER BY max(s.created_at) DESC, f.id LIMIT :limit"
+)
+#: How long a ``failed`` submission stays in the bell.
+FAILED_NOTICE_DAYS = 7
+
+
+async def my_form_notices(user: UserContext, *, limit: int) -> list[dict[str, Any]]:
+    """The form notices of the caller (UX-1c). The needs source ``crm_forms``
+    calls it, and it is the only reader. Only a CRM admin gets one, because
+    only an admin can change a live form (FX-13). It opens ONE tenant session,
+    and the tenant is the bound one, never a request value. The caller has
+    applied the forms flag and the CRM access rule.
+
+    Each row is ``{form_id, name, day, failed, failed_at, full_today,
+    last_at}``. ``name`` is the text of a member, never of a visitor.
+    ``limit`` bounds the count of forms.
+    """
+    if not user.has_permission(ADMIN_PERMISSION):
+        return []
+    async with _tenant_session() as db:
+        org = current_tenant()
+        if not org:
+            return []
+        rows = (await db.execute(text(_NOTICES_SQL), {
+            "org": str(org), "days": FAILED_NOTICE_DAYS, "limit": max(1, int(limit)),
+        })).fetchall()
+    return [{
+        "form_id": str(r.id), "name": r.name, "day": r.day, "failed": int(r.failed),
+        "failed_at": r.failed_at, "full_today": bool(r.full_today), "last_at": r.last_at,
+    } for r in rows]
 
 
 # ── The cursor ──────────────────────────────────────────────────────────────
@@ -1134,27 +1238,44 @@ async def delete_form(form_id: str, user: UserContext = Depends(get_current_user
 async def list_submissions(
     form_id: str,
     cursor: str | None = Query(default=None, max_length=200),
+    detail: bool = Query(default=False),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """One page of the submissions of one form, newest first. The answers are
-    not in the list."""
+    not in the list, so the chat tool never reads them. The Results tab sends
+    ``detail=1``. Then each item also holds ``page_url`` and ``answers`` (by
+    field key, outside data), and the answer holds ``counts``: the ``total``
+    and one count for each source tag. ``counts`` is the whole form, never the
+    page."""
     fid = _form_id(form_id)
     after_at, after_id = decode_cursor(cursor)
+    counts: list[Any] = []
     async with _tenant_session() as db:
         await _load(db, fid)
         rows = (await db.execute(text(_SUBMISSIONS_SQL), {
             "id": fid, "after_at": after_at, "after_id": after_id, "limit": PAGE_SIZE + 1,
         })).fetchall()
+        if detail:
+            counts = list((await db.execute(text(_SUBMISSION_COUNTS_SQL), {"id": fid})).fetchall())
     page = rows[:PAGE_SIZE]
     items = [{
         "id": str(r.id), "created_at": _iso(r.created_at), "outcome": r.outcome, "tag": r.tag,
         "utm": _json(r.utm),
         "record": ({"kind": r.record_kind, "id": str(r.record_id)}
                    if r.record_id is not None else None),
+        **({"page_url": r.page_url, "answers": _json(r.answers) or {}} if detail else {}),
     } for r in page]
     more = len(rows) > PAGE_SIZE
-    return {"items": items,
-            "next_cursor": encode_cursor(page[-1].created_at, page[-1].id) if more else None}
+    out: dict[str, Any] = {
+        "items": items,
+        "next_cursor": encode_cursor(page[-1].created_at, page[-1].id) if more else None}
+    if detail:
+        out["counts"] = {
+            "total": sum(int(c.n) for c in counts),
+            "by_tag": sorted(({"tag": c.tag, "count": int(c.n)} for c in counts),
+                             key=lambda c: (-c["count"], str(c["tag"] or ""))),
+        }
+    return out
 
 
 @router.get("/forms/{form_id}/preview", dependencies=_GATE)

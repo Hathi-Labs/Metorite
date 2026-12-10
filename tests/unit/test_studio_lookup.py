@@ -268,7 +268,9 @@ def test_each_write_fills_the_lookups_before_the_formulas_and_refuses_a_target_k
     assert src.count("refuse_lookup_keys(") == 2
     create = src.index("checked = await _fill_lookups(db, batch, held, None, checked)")
     assert src.index("_check_write(held, None, checked") < create
-    assert src.index("_refuse_files_on_create(held, checked)") < create
+    # STU-FILE slice 3: the create reads its file ids (and the cap of a `many`
+    # field) here, and claims them after the INSERT.
+    assert src.index("file_moves = _file_moves(held, None, None, checked)") < create
     assert create < src.index("run_formulas(held.plan, held.name, checked)")
     update = src.index("checked = await _fill_lookups(db, batch, held, mark.after, checked)")
     assert src.index("_check_write(held, mark.after, checked)") < update

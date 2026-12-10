@@ -34,12 +34,34 @@ Mutations (R7). ``G`` is ``apps/services/gateway/gateway/routes/projects``.
   (probe V7 of the verifier). ``test_the_mcp_and_the_chat_agree`` (the whole order).
 * O7. ``G/plan_order.py`` ``plan_order`` skips ``plan_order_allowed``.
   ``test_with_the_flag_off_the_route_answers_the_input_order``.
+
+EOS-7 (task 5466). A claim out of plan order warns, and ``skip_reason`` goes to
+the timeline.
+
+* E1. ``G/plan_order.py`` ``skipped_slice`` returns ``None``.
+  ``test_a_claim_of_the_second_ready_slice_warns_and_names_the_first``.
+* E2. ``G/tasks.py`` ``claim_task`` skips the ``plan_order_allowed`` test.
+  ``test_with_plan_order_off_a_claim_changes_nothing``.
+* E3. ``G/plan_order.py`` ``_SKIP_CANDIDATES_SQL`` drops the `{unheld}` arm.
+  ``test_a_slice_with_an_open_run_is_not_skipped``.
+* E4. ``G/tasks.py`` ``claim_task`` writes no ``claim_skip_reason`` row.
+  ``test_a_skip_reason_writes_one_timeline_line``.
+* E5. ``G/plan_order.py`` ``skipped_slice`` raises. ``test_a_failed_plan_read_never_refuses_the_claim``.
+* E6. ``G/tasks.py`` ``claim_task`` warns only when it added the key.
+  ``test_a_claim_of_a_slice_already_assigned_to_me_warns``.
+* E9. ``G/plan_order.py`` ``_Budget`` sets no ``statement_timeout`` and no
+  deadline. ``test_a_slow_plan_read_gives_no_warning``.
+* E8. ``G/tasks.py`` ``claim_task`` records no reason for a claim that changed
+  nothing. ``test_a_second_claim_can_say_why``.
+* E7. ``G/plan_order.py`` ``skipped_slice`` takes the engine's ``ready`` with no
+  ``plan_tasks``. ``test_a_slice_with_a_hidden_blocker_is_not_named``.
 """
 from __future__ import annotations
 
 import json
 from typing import Any
 from urllib.parse import urlencode
+from uuid import uuid4
 
 import pytest
 
@@ -69,11 +91,13 @@ def _flag_on(monkeypatch):
 
 
 def _epic(live, label: str) -> str:
-    """An Epic-typed root task in the team project."""
+    """An Epic-typed root task in the team project. The type name takes a new
+    suffix on each call: CI reruns a failed test once in one database, and the
+    type name is unique in a project."""
     kind = live.seeder.one(
         "INSERT INTO pm_task_types (project_id, name, is_epic, organization_id)"
         " VALUES (CAST(:p AS uuid), :n, true, CAST(:o AS uuid)) RETURNING id",
-        p=live.team, n=f"Epic {label}", o=live.org)
+        p=live.team, n=f"Epic {label} {uuid4().hex[:6]}", o=live.org)
     epic = live.task(live.team, live.s.todo, f"{label} epic")
     live.seeder.one(
         "UPDATE pm_tasks SET type_id = CAST(:k AS uuid) WHERE id = CAST(:t AS uuid)"
@@ -377,15 +401,18 @@ class TestTheOrderOnARealDatabase:
         may sit elsewhere. A blocked slice is never ahead of a ready slice."""
         from sqlalchemy import text
 
-        epic = _epic(live, "sw68a agree")
-        x = _slice(live, epic, "sw68a agree x", 300)
-        pa = _plain(live, "sw68a agree plain a")
-        y = _slice(live, epic, "sw68a agree y", 30)
-        first, second = _epic(live, "sw68a agree first"), _epic(live, "sw68a agree second")
-        _slice(live, first, "sw68a agree p", 60, mine=False)
-        pb = _plain(live, "sw68a agree plain b")
-        z = _slice(live, second, "sw68a agree z", 60)
-        j = _slice(live, epic, "sw68a agree j", 60)
+        # A new label on each try. CI reruns a failed test once in one database,
+        # and the titles of the first try would stay in the chat text.
+        tag = f"sw68a agree {uuid4().hex[:6]}"
+        epic = _epic(live, tag)
+        x = _slice(live, epic, f"{tag} x", 300)
+        pa = _plain(live, f"{tag} plain a")
+        y = _slice(live, epic, f"{tag} y", 30)
+        first, second = _epic(live, f"{tag} first"), _epic(live, f"{tag} second")
+        _slice(live, first, f"{tag} p", 60, mine=False)
+        pb = _plain(live, f"{tag} plain b")
+        z = _slice(live, second, f"{tag} z", 60)
+        j = _slice(live, epic, f"{tag} j", 60)
         _block(live, x, j)
         _block(live, y, j)
         _block(live, first, second)
@@ -406,5 +433,179 @@ class TestTheOrderOnARealDatabase:
         assert chat_order == mcp_order, (chat_order, mcp_order)
         assert mcp_order.index(x) < mcp_order.index(y) and mcp_order[-1] == z
         _top_is_not_blocked(mcp)
-        assert "plan: blocked by #" in text_ and "sw68a agree first epic" in text_
+        assert "plan: blocked by #" in text_ and f"{tag} first epic" in text_
         assert "plan: ready · slack 0 mins" in text_
+
+
+class TestAClaimOutOfPlanOrder:
+    """EOS-7. A warning only. The first slice of a diamond is the critical one."""
+
+    pytestmark = _DB_GATE
+
+    @pytest.fixture(autouse=True)
+    def _no_clock(self, monkeypatch):
+        """A loaded CI runner must not turn a warning off by the time limit of
+        the read. ``test_a_slow_plan_read_gives_no_warning`` proves the limit."""
+        from gateway.routes.projects import plan_order
+
+        monkeypatch.setattr(plan_order, "SKIP_READ_MS", 60_000)
+
+    @staticmethod
+    def _diamond(live, label: str) -> tuple[str, str]:
+        # A new name on each try: CI reruns a failed test once, in one database.
+        label = f"{label} {uuid4().hex[:6]}"
+        epic = _epic(live, label)
+        x = _slice(live, epic, f"{label} x", 300, mine=False)
+        y = _slice(live, epic, f"{label} y", 30, mine=False)
+        j = _slice(live, epic, f"{label} j", 60, mine=False)
+        _block(live, x, j)
+        _block(live, y, j)
+        return x, y
+
+    @staticmethod
+    async def _claim(live, task: str, **extra) -> dict[str, Any]:
+        from tests.unit.test_mcp_edge_claim import _version
+
+        return await t._mcp(live, "write", "claim_task", {
+            "task_id": task, "expected_version": await _version(live, task), **extra})
+
+    async def test_a_claim_of_the_second_ready_slice_warns_and_names_the_first(self, live):
+        x, y = self._diamond(live, "eos7 second")
+        number = live.seeder.one(
+            "SELECT task_number FROM pm_tasks WHERE id = CAST(:t AS uuid)", t=x)
+        result = await self._claim(live, y)
+        assert result["isError"] is False, result
+        body = result["structuredContent"]
+        assert body["warning"].count(f"task {number}") == 1
+        assert "eos7 second" not in body["warning"]  # a title never leaves in the warning
+
+    async def test_a_claim_of_the_top_slice_warns_nothing(self, live):
+        x, _ = self._diamond(live, "eos7 top")
+        result = await self._claim(live, x)
+        assert result["isError"] is False, result
+        assert "warning" not in result["structuredContent"]
+
+    async def test_a_slice_of_another_member_is_not_skipped(self, live):
+        from tests.unit.test_mcp_edge_claim import LEAD
+
+        x, y = self._diamond(live, "eos7 held")
+        # Another member holds x, so a claim of y skips nothing of ours.
+        _assign(live, x, LEAD)
+        result = await self._claim(live, y)
+        assert "warning" not in result["structuredContent"], result
+
+    async def test_a_skip_reason_writes_one_timeline_line(self, live):
+        from tests.unit.test_mcp_edge_claim import _activities
+
+        _, y = self._diamond(live, "eos7 reason")
+        reason = "The first slice waits on a review that is not mine."
+        result = await self._claim(live, y, skip_reason=reason)
+        assert result["isError"] is False, result
+        rows = [r for r in _activities(live, y, "system")
+                if (r.meta or {}).get("kind") == "claim_skip_reason"]
+        assert len(rows) == 1 and reason in rows[0].body
+        again = await self._claim(live, y, skip_reason=reason)
+        assert again["isError"] is False, again
+        rows = [r for r in _activities(live, y, "system")
+                if (r.meta or {}).get("kind") == "claim_skip_reason"]
+        assert len(rows) == 1  # the same reason is written once
+
+    async def test_a_skip_reason_over_300_characters_is_refused(self, live):
+        _, y = self._diamond(live, "eos7 long")
+        result = await self._claim(live, y, skip_reason="a" * 301)
+        assert result["isError"] is True
+
+    async def test_with_plan_order_off_a_claim_changes_nothing(self, live, monkeypatch):
+        from acb_common import get_settings
+
+        from tests.unit.test_mcp_edge_claim import _activities
+
+        monkeypatch.setattr(get_settings(), "my_work_plan_order_orgs", "")
+        _, y = self._diamond(live, "eos7 off")
+        result = await self._claim(live, y, skip_reason="Nobody reads this.")
+        assert result["isError"] is False, result
+        assert "warning" not in result["structuredContent"]
+        assert not [r for r in _activities(live, y, "system")
+                    if (r.meta or {}).get("kind") == "claim_skip_reason"]
+
+    async def test_a_failed_plan_read_never_refuses_the_claim(self, live, monkeypatch):
+        from gateway.routes.projects import plan_order
+
+        async def boom(*_a, **_k):
+            raise RuntimeError("plan read failed")
+
+        monkeypatch.setattr(plan_order, "compute_plan", boom)
+        _, y = self._diamond(live, "eos7 fail")
+        result = await self._claim(live, y)
+        assert result["isError"] is False, result
+        assert "warning" not in result["structuredContent"]
+
+    async def test_a_claim_of_a_slice_already_assigned_to_me_warns(self, live):
+        """The normal flow: ``my_work`` ranks assigned slices, and a release
+        keeps the assignee."""
+        from tests.unit.test_mcp_edge_claim import _activities
+
+        x, y = self._diamond(live, "eos7 mine")
+        _assign(live, x, w.MEMBER)
+        _assign(live, y, w.MEMBER)
+        result = await self._claim(live, y, skip_reason="I have the context of y.")
+        assert "higher ready slice" in result["structuredContent"]["warning"], result
+        rows = [r for r in _activities(live, y, "system")
+                if (r.meta or {}).get("kind") == "claim_skip_reason"]
+        assert len(rows) == 1 and "skipped_task_id" not in rows[0].meta
+        again = await self._claim(live, y)
+        assert "warning" not in again["structuredContent"], again
+
+    async def test_a_slice_with_an_open_run_is_not_skipped(self, live, monkeypatch):
+        from acb_common import get_settings
+
+        monkeypatch.setattr(get_settings(), "agent_runs_enabled", True)
+        x, y = self._diamond(live, "eos7 run")
+        first = await self._claim(live, x)  # opens a run on x
+        assert first["structuredContent"]["agent_run_id"], first
+        result = await self._claim(live, y)
+        assert "warning" not in result["structuredContent"], result
+
+    async def test_a_slice_with_a_hidden_blocker_is_not_named(self, live):
+        """``my_work`` holds ``x`` as blocked, so a claim of ``y`` skips nothing."""
+        seeder = live.seeder
+        x, y = self._diamond(live, "eos7 veiled")
+        project = seeder.project("eos7 veiled project", in_space=True)
+        for node in (project, seeder.root(project)):
+            seeder.one("DELETE FROM pm_project_grants WHERE project_id = CAST(:p AS uuid)"
+                       " AND subject = :s RETURNING project_id", p=node, s=w.MEMBER)
+        status = seeder.status(project, "To do", "todo", 0)
+        blocker = live.task(project, status, "eos7 veiled blocker")
+        _block(live, blocker, x)
+        result = await self._claim(live, y)
+        assert "warning" not in result["structuredContent"], result
+
+    async def test_a_second_claim_can_say_why(self, live):
+        """The warning asks for a second claim with the reason."""
+        from tests.unit.test_mcp_edge_claim import _activities
+
+        _, y = self._diamond(live, "eos7 later")
+        first = await self._claim(live, y)
+        assert "Claim again with skip_reason" in first["structuredContent"]["warning"]
+        second = await self._claim(live, y, skip_reason="x waits on me.")
+        assert second["isError"] is False, second
+        rows = [r for r in _activities(live, y, "system")
+                if (r.meta or {}).get("kind") == "claim_skip_reason"]
+        assert [r.body for r in rows] == ["Claim out of plan order. Reason: x waits on me."]
+
+    async def test_a_slow_plan_read_gives_no_warning(self, live, monkeypatch):
+        from gateway.routes.projects import plan_order
+        from sqlalchemy import text
+
+        real = plan_order.compute_plan
+
+        async def slow(db, *args, **kwargs):
+            await db.execute(text("SELECT pg_sleep(5)"))
+            return await real(db, *args, **kwargs)
+
+        _, y = self._diamond(live, "eos7 slow")
+        monkeypatch.setattr(plan_order, "SKIP_READ_MS", 500)
+        monkeypatch.setattr(plan_order, "compute_plan", slow)
+        result = await self._claim(live, y)
+        assert result["isError"] is False, result
+        assert "warning" not in result["structuredContent"], result

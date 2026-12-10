@@ -520,6 +520,30 @@ RUN_ROW = {"id": RUN_ID, "task_id": UUID, "member_email": "pm@fracktal.in",
            "answer": {"id": ANSWER_ID, "seq": 3, "changeable": True}}
 
 
+#: SW-18c. A task whose agent work waits for review, and the member may decide.
+REVIEWED = "ba8fad5b-d9cb-469f-a165-70867728950e"
+REVIEWED_TASK = {**TASK, "id": REVIEWED, "archived_at": None, "updated_at": "2026-12-09T08:00:00+00:00",
+                 "agent_review": {"waiting_since": "2026-12-09T08:00:00+00:00",
+                                  "reviewer": "pm@fracktal.in", "can_decide": True}}
+
+
+def _sw18c_answers(call: dict) -> Any:
+    """SW-18c: the waiting task, its runs (none) and the review route."""
+    path, method = call["path"], call["method"]
+    if path == f"/projects/tasks/{REVIEWED}" and method == "GET":
+        return REVIEWED_TASK
+    if path == f"/projects/tasks/{REVIEWED}/agent-runs" and method == "GET":
+        return {"rows": []}
+    if path == f"/projects/tasks/{REVIEWED}/agent-review" and method == "POST":
+        if (call["json"] or {}).get("decision") == "request_changes":
+            return {"task_id": REVIEWED, "changes_requested": True, "status_id": S2,
+                    "version": "2026-12-09T08:01:00+00:00", "run_id": None,
+                    "woken": False, "wake_skipped": "no_run"}
+        return {"task_id": REVIEWED, "approved": True, "status_id": S3,
+                "closed_run_id": None, "version": "2026-12-09T08:01:00+00:00"}
+    return None
+
+
 #: WS-55 EA-18d: one run that awaits one question, and the activities route.
 ASK_RUN_ID = "e4f9fad5-d9cb-469f-a165-70867728950e"
 ASK_QUESTION_ID = "e5f9fad5-d9cb-469f-a165-70867728950e"
@@ -533,6 +557,29 @@ def _ea18d_answers(call: dict) -> Any:
             "signal_metadata": {"options": []}, "content_metadata": None}}}
     if path == f"/projects/agent-runs/{ASK_RUN_ID}/activities" and method == "POST":
         return {"created": True, "activity": {"id": OTHER, "in_reply_to": ASK_QUESTION_ID}}
+    return None
+
+
+#: SW-121c. One record of the member: Priya answers for the member.
+STAND_IN_ID = "f6d9fad5-d9cb-469f-a165-70867728950e"
+
+
+def _sw121c_answers(call: dict) -> Any:
+    """SW-121c: the stand-in list, the candidates, the create and the end."""
+    path, method = call["path"], call["method"]
+    if path == "/projects/answer-stand-ins" and method == "GET":
+        return {"mine": [{"id": STAND_IN_ID, "giver": "me@x.io", "stand_in": "priya@x.io",
+                          "display_name": "Priya", "created_at": "2026-12-01T10:00:00+00:00",
+                          "created_via": "settings", "expires_at": None, "revoked_at": None,
+                          "holds_role": True}], "for_others": []}
+    if path == "/projects/answer-stand-ins/candidates":
+        return {"rows": [{"email": "priya@x.io", "display_name": "Priya"},
+                         {"email": "ravi@x.io", "display_name": "Ravi"}]}
+    if path == "/projects/answer-stand-ins" and method == "POST":
+        return {"id": OTHER, "giver": "me@x.io", "stand_in": call["json"]["stand_in"],
+                "created_via": call["json"]["via"], "expires_at": None}
+    if path == f"/projects/answer-stand-ins/{STAND_IN_ID}" and method == "DELETE":
+        return {"id": STAND_IN_ID, "revoked_at": "2026-12-09T10:00:00+00:00"}
     return None
 
 
@@ -755,7 +802,7 @@ def responder(call: dict) -> Any:
     # `_op6c_answers` before `_s2b_answers`: its task answers a `/my/tasks/` read that
     # `_s2b_answers` also claims. WS-66 RM-3: `_reminder_answers` claims only the
     # member's zone and `/projects/my/reminders`, so it may lead.
-    answered = _answered(call, _sf5b_answers, _sf7a_answers, _ea18d_answers, _sw43c_answers, _reminder_answers, _op6d_answers, _op6c_answers, _op6b_answers, _aln4_answers, _lp1a_answers, _sp5a_answers, _sp8a_answers, _aln2a_answers, _refs_answers, _s5_answers, _s3_reads, _s3_writes,
+    answered = _answered(call, _sw18c_answers, _sw121c_answers, _sf5b_answers, _sf7a_answers, _ea18d_answers, _sw43c_answers, _reminder_answers, _op6d_answers, _op6c_answers, _op6b_answers, _aln4_answers, _lp1a_answers, _sp5a_answers, _sp8a_answers, _aln2a_answers, _refs_answers, _s5_answers, _s3_reads, _s3_writes,
                          _s2b_answers, _subtree_answers, _area_answers)
     if answered is not None:
         return answered
@@ -988,11 +1035,19 @@ _WRITES: dict[str, list[dict[str, Any]]] = {
     "answer_decision": [{"decision_id": DECISION_ID, "answer_key": "yes"}],
     # WS-55 EA-18d: the run is the fake's one open run; the card then posts one prompt.
     "answer_agent_question": [{"run_id": ASK_RUN_ID, "answer": "Use the staging box"}],
+    # SW-121c: the member names one admin, and ends one record, one card each.
+    "add_answer_stand_in": [{"stand_in": "Ravi"}],
+    "remove_answer_stand_in": [{"record_id": STAND_IN_ID}],
     # SW-43c: the member's own answer to an agent, taken back or changed
     "change_agent_answer": [
         {"task_id": UUID, "withdraw": True},
         {"task_id": UUID, "option": "Not now"},
         {"task_id": UUID, "answer": "Wait until Friday"},
+    ],
+    # SW-18c: the review of agent work, approved or sent back
+    "approve_agent_work": [
+        {"task_id": REVIEWED, "decision": "approve"},
+        {"task_id": REVIEWED, "decision": "request_changes", "comment": "Add the tests"},
     ],
     # WS-AP AP-10a: one ask per card, and one withdraw per card
     "ask_person": [
@@ -1143,6 +1198,7 @@ _ONE_ID: dict[str, str] = {
     "unpin_authority": "pin_id",
     "answer_decision": "decision_id",
     "change_agent_answer": "task_id",
+    "approve_agent_work": "task_id",
     "delete_project_update": "update_id",
     "start_cycle": "cycle_id",
     "close_cycle": "cycle_id",
@@ -1154,6 +1210,9 @@ _ONE_ID: dict[str, str] = {
     "promote_reminder": "reminder_id",
     "save_as_template": "project_id",
     "create_project_from_template": "template_id",
+    # SW-121c: a stand-in is a grant, so each write is class C (D169).
+    "add_answer_stand_in": "stand_in",
+    "remove_answer_stand_in": "record_id",
 }
 
 
@@ -1332,6 +1391,10 @@ async def test_a_run_with_nobody_to_act_as_makes_no_call(tool: str, monkeypatch)
             "add_report_recipient",
             # WS-55 EA-18d: the card names the agent's question, not a row.
             "answer_agent_question",
+            # SW-121c: the card names the two people of a stand-in record, not a
+            # row. test_answer_stand_in_tools.py pins both names on each card.
+            "add_answer_stand_in",
+            "remove_answer_stand_in",
             "remove_report_recipient",
             "set_report_schedule",
             # WS-66 RM-3: a NEW reminder, as create_personal_task is a new task.
@@ -2726,9 +2789,9 @@ async def test_every_manifest_tool_is_now_built() -> None:
     # WS-MCP SW-23: an outside agent reports a run of a Check over MCP. The
     # chat moves a task through `update_task`.
     sw_23 = {"report_check"}
-    # WS-MCP SW-18a: a person approves agent work. The chat tool comes in the
-    # SW-18 follow-up. The setting is a key of the policy store (SW-94).
-    sw_18a = {"approve_agent_work"}
+    # WS-MCP SW-18c built `approve_agent_work`, the chat tool of SW-18a and
+    # SW-18b, so it is not planned now. The setting is a key of the policy
+    # store (SW-94).
     # WS-MCP SW-32: an outside agent sets the plan of its own run. The chat
     # has no run of its own.
     sw_32 = {"set_run_plan"}
@@ -2752,13 +2815,15 @@ async def test_every_manifest_tool_is_now_built() -> None:
     t_6 = {"list_teams"}
     assert set(m.PLANNED) <= ({"my_areas"} | ea_12e | ea_6b | ea_6g | ea_13e
                               | mcp_g15 | ea_18a | ap_10 | mcp_g19a | mcp_g21 | sp_5
-                              | sw_23 | sw_18a | sw_32 | sw_45 | lbb_2
+                              | sw_23 | sw_32 | sw_45 | lbb_2
                               | t_6), m.PLANNED
     assert not {t for t in m.PLANNED if "reminder" in t}, m.PLANNED
     assert not {"agents_list", "agent_recent_runs"} & set(m.PLANNED), m.PLANNED
     assert "change_agent_answer" in skill_projects.__all__
     assert not {"withdraw_agent_answer", "replace_agent_answer", "change_agent_answer"} & set(
         m.PLANNED)
+    assert "approve_agent_work" in skill_projects.__all__
+    assert "approve_agent_work" not in m.PLANNED
 
 
 @pytest.mark.parametrize(

@@ -29,7 +29,7 @@ const answer = (over: Partial<ConsentAnswer> = {}): ConsentAnswer => ({
     sensitive_fields: [],
     run_as: null,
   },
-  consent_hash: "a".repeat(64), widens: null, ...over,
+  consent_hash: "a".repeat(64), widens: null, files_sha256: null, ...over,
 });
 const view = (over: Partial<InstallView> = {}): InstallView => ({ ...INITIAL_VIEW, phase: "ready", answer: answer(), ...over });
 const draw = (v: InstallView, scope = "org") =>
@@ -126,6 +126,23 @@ describe("InstallConsent", () => {
     const html = draw(view({ answer: answer({ installed_version: 2, widens: [] }) }));
     expect(html).toContain("Version 2 is installed.");
     expect(html).not.toMatch(/Install<|Update<|Approve/);
+  });
+
+  describe("the fold of the rows (task 5862)", () => {
+    const fold = (html: string) => html.slice(html.indexOf("What this app asks") - 400, html.indexOf("What this app asks"));
+    it("starts open before the install and shut after it", () => {
+      expect(fold(draw(view()))).toContain('aria-expanded="true"');
+      expect(fold(draw(view({ answer: answer({ installed_version: 2 }) })))).toContain('aria-expanded="false"');
+    });
+    // Base UI reads `defaultOpen` at the mount and warns when a later render changes it. The install ends
+    // with a new answer ("done"), so the value of that render must not come from the answer. The runner has
+    // no DOM, so this reads the source. The browser check of the flip is in the report of the task.
+    it("never takes defaultOpen of a Collapsible from the answer", () => {
+      const src = readFileSync(new URL("./InstallConsent.tsx", import.meta.url), "utf-8");
+      const given = [...src.matchAll(/defaultOpen=\{([^}]*)\}/g)].map((m) => m[1].trim());
+      expect(given.length).toBeGreaterThan(0);
+      for (const g of given) expect(g).toMatch(/^(true|false|first)$/);
+    });
   });
 
   it("shows the note after a 409, the wait of a 202 and an error line", () => {

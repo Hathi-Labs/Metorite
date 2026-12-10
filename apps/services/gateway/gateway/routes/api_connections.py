@@ -79,8 +79,16 @@ both, with the same grant, the same 404, the same limits and the same
 ``api.call`` line. :func:`chat_connections` lists the connections that a chat
 caller may use, with the same row read, status rule and grant.
 
+**The fetch into a dataset (DATA-2b, §2.15).** :func:`fetch_for` walks a
+list op with the same :func:`_walk`, with its own wire cap a page, its own
+limiter namespace :data:`FETCH_NAMESPACE` and its own share of the daily
+budget. It gives the rows of each page to the dataset side
+(``gateway/datasets/fetch.py``), never to the model. A source of the mail
+class is refused before any request.
+
 Fences: ``tests/unit/test_api_call_egress.py``,
 ``tests/unit/test_api_call_limits.py``,
+``tests/unit/test_data_fetch.py``,
 ``tests/unit/test_api_connections_r8.py`` (R8),
 ``tests/unit/test_api_chat_tools.py`` and
 ``tests/unit/test_api_no_env_credentials.py``.
@@ -88,6 +96,7 @@ Fences: ``tests/unit/test_api_call_egress.py``,
 
 from __future__ import annotations
 
+import inspect
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -112,6 +121,8 @@ from gateway.connections.api.template import (
     Operation,
     Summary,
     Template,
+    mail_host,
+    mail_source,
 )
 from gateway.db import tenant_session
 from gateway.routes.integrations_api_connect import (
@@ -137,8 +148,22 @@ WRITES_OFF = "writes_off"
 #: The one answer of a name that the caller may not see.
 NOT_FOUND = "Not Found"
 
-#: The most ops that one find answers.
-MAX_FIND = 20
+#: SBX-2d (``agent_sandbox.md`` §12.2, decision 4): the refusal of a ``total``
+#: or a ``summary`` walk that a sandbox door call asks for. One door call
+#: could cost many upstream calls and up to ``WALK_SECONDS``.
+SANDBOX_NO_WALK = "sandbox_walk_refused"
+
+#: The most ops that one find answers. A find with no words lists each op, so
+#: the chat can see each op of a template. So this is above the op count of
+#: each T1 template, and above ``template.MAX_ORG_OPS`` (50) of an org
+#: template. The Zoho Books template has 57 ops after the ledger and settings
+#: reads of API-10c-4 (task 5392), so 60 left room for 3. API-10c-4 raised it
+#: to 80. ``template.MAX_ORG_OPS`` stays at most this value. A find with no
+#: words of the 57 ops is near 8.5 KiB, near 2,200 tokens, and the fence
+#: holds it under 16 KiB.
+#: Fence: ``test_api_zoho_books_projection.py``
+#: (``test_a_find_with_no_words_lists_each_op_of_each_template``).
+MAX_FIND = 80
 #: The most argument keys of one call.
 MAX_ARGS = api_egress.MAX_ARGS
 
@@ -419,10 +444,13 @@ _Record = api_egress.Record
 
 
 async def _fetch(ready: api_egress.Ready, args: dict[str, Any], record: _Record, *,
-                 exact: bool = False) -> Any:
-    """Steps 7 to 9 for one request, through ``api_egress.fetch``."""
+                 exact: bool = False, wire_cap: int | None = None) -> Any:
+    """Steps 7 to 9 for one request, through ``api_egress.fetch``. Only the
+    fetch into a dataset passes *wire_cap* (DATA-2b)."""
     try:
-        return await api_egress.fetch(ready, args, record, exact=exact)
+        if wire_cap is None:
+            return await api_egress.fetch(ready, args, record, exact=exact)
+        return await api_egress.fetch(ready, args, record, exact=exact, wire_cap=wire_cap)
     except api_egress.Refused as exc:
         raise _http(exc) from None
 
@@ -435,6 +463,34 @@ BYTE_LIMIT = "byte_limit"
 WALK_BUDGET = "walk_budget"
 #: Zoho answered 429 to a later page of a walk.
 PROVIDER_LIMIT = "provider_rate_limit"
+#: A page held no row, and its ``page_context`` said that more pages come
+#: (API-10c-2). The walk stops, so it never loops on an empty page.
+EMPTY_PAGE = "empty_page"
+
+
+def _has_more(data: Any) -> bool | None:
+    """``page_context.has_more_page`` of a page when it is a bool, else
+    ``None`` (API-10c-2). Zoho names it on each list answer, and a
+    projection keeps ``page_context``."""
+    context = data.get("page_context") if isinstance(data, dict) else None
+    more = context.get("has_more_page") if isinstance(context, dict) else None
+    return more if isinstance(more, bool) else None
+
+
+#: The answer of :func:`_after_page` when the list ends.
+_LIST_ENDS = ""
+
+
+def _after_page(data: Any, count: int, size: int) -> str | None:
+    """What a walk does after a page of *count* rows: ``None`` reads the next
+    page, :data:`_LIST_ENDS` ends the list, and :data:`EMPTY_PAGE` stops the
+    walk (API-10c-2, the rule of :func:`_walk`)."""
+    more = _has_more(data)
+    if more is False or (more is None and count < size):
+        return _LIST_ENDS
+    if more is True and count == 0:
+        return EMPTY_PAGE
+    return None
 
 #: The most seconds of one page of a walk: the deadline of the guard
 #: (``outbound_guard.TOTAL_TIMEOUT_S``). A walk starts no page that could end
@@ -458,15 +514,62 @@ def _monotonic() -> float:
     return time.monotonic()
 
 
+def _next_page_bound(*, rows: int, max_rows: int, size: int, spent: float, seconds: float,
+                     page: int, share: int) -> str | None:
+    """The code of the bound that stops a walk before *page*, or None. *rows*
+    is the row count after a full next page, and *size* the raw bytes after
+    the next page at its cap."""
+    if rows > max_rows:
+        return ROW_LIMIT
+    if size > WALK_MAX_BYTES:
+        return BYTE_LIMIT
+    if spent + PAGE_SECONDS_MOST > seconds:
+        return TIME_LIMIT
+    if page > share:  # page 1 was the first call of the share
+        return WALK_BUDGET
+    return None
+
+
+async def _count_page(on_page: Callable[[Any], int | Awaitable[int]], data: Any) -> int:
+    """The rows of one page, from *on_page*. A sync or an async step."""
+    try:
+        counted = on_page(data)
+        return await counted if inspect.isawaitable(counted) else counted
+    except call.AnswerRefused as exc:
+        raise _refused(422 if exc.code == "not_exact" else 502, exc.code) from None
+
+
+class WalkStop(Exception):
+    """An *on_page* step that stops the walk with its own bound (DATA-2b).
+
+    The fetch raises it when the dataset store cuts a page at a bound of the
+    set, such as ``rows`` or ``bytes``. :func:`_walk` returns its code, so
+    the walk ends ``partial`` with the name of that bound."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
 async def _walk(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
                 record: _Record, *, max_rows: int, seconds: float,
-                on_page: Callable[[Any], int]) -> str | None:
+                on_page: Callable[[Any], int | Awaitable[int]],
+                wire_cap: int | None = None, share: int | None = None,
+                spend_page: Callable[[], Awaitable[None]] | None = None) -> str | None:
     """THE page walk of the gateway total and of the summary (API-10c-P).
 
     It reads the pages of the paged op of *ready* from page 1, each one
     through the one egress seam (``_fetch``). *on_page* takes the page and
-    gives the count of its rows. Returns ``None`` when a short page ends the
-    list. Else it returns the code of the bound that stopped it.
+    gives the count of its rows. Returns ``None`` when the list ends. Else it
+    returns the code of the bound that stopped it.
+
+    **The end of the list (API-10c-2).** A page whose ``page_context`` holds
+    ``has_more_page`` as a bool decides the end. ``False`` ends the list.
+    ``True`` reads page n + 1, also after a short page, because an API may
+    give fewer rows than the asked size. The API pages by page number, so
+    page n + 1 follows the rows of page n at the size of the API. ``True``
+    on a page with no row stops the walk with :data:`EMPTY_PAGE`. A page
+    with no such field ends the list when it holds fewer rows than the size.
 
     **The meter.** The walk is ONE call of the member's limiter: page 1
     spent it, with one call of the daily budget, before the walk. Each later
@@ -485,28 +588,33 @@ async def _walk(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
     **The memory.** The walk holds one raw page at a time. *on_page* keeps
     sums, and the summary keeps at most :data:`FILE_MAX_ROWS` projected rows
     for the file.
+
+    **The fetch into a dataset (DATA-2b).** :func:`fetch_for` walks with the
+    same loop. It passes its own wire cap a page (*wire_cap*), its own share
+    of the daily budget (*share*) and its own spend of each later page
+    (*spend_page*). Its *on_page* writes the rows to the dataset, so it can
+    be async, and it raises :class:`WalkStop` at a bound of the set.
     """
     op = ready.op
     if op.paging is None:
         raise _refused(422, "no_total")
     size = op.paging.size
     started = _monotonic()
-    share = api_egress.walk_budget(found.template)
+    share = api_egress.walk_budget(found.template) if share is None else max(1, int(share))
+    page_cap = api_egress.raw_read_cap(op) if wire_cap is None else wire_cap
     rows = 0
     page = 0
     while True:
         page += 1
         if page > 1:
-            if rows + size > max_rows:
-                return ROW_LIMIT
-            if record.size + api_egress.raw_read_cap(op) > WALK_MAX_BYTES:
-                return BYTE_LIMIT
-            if _monotonic() - started + PAGE_SECONDS_MOST > seconds:
-                return TIME_LIMIT
-            if page > share:  # page 1 was the first call of the share
-                return WALK_BUDGET
+            bound = _next_page_bound(rows=rows + size, max_rows=max_rows,
+                                     size=record.size + page_cap,
+                                     spent=_monotonic() - started, seconds=seconds,
+                                     page=page, share=share)
+            if bound is not None:
+                return bound
             try:
-                await _spend_day(found)
+                await (_spend_day(found) if spend_page is None else spend_page())
             except HTTPException as exc:
                 if exc.status_code != 429:
                     raise
@@ -514,7 +622,7 @@ async def _walk(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
                 return str(detail.get("code") or "daily_budget")
         page_args = {**args, op.paging.page_key: str(page), op.paging.size_key: str(size)}
         try:
-            data = await _fetch(ready, page_args, record, exact=True)
+            data = await _fetch(ready, page_args, record, exact=True, wire_cap=wire_cap)
         except HTTPException as exc:
             detail = exc.detail if isinstance(exc.detail, dict) else {}
             if (page > 1 and detail.get("code") == "upstream_error"
@@ -524,12 +632,13 @@ async def _walk(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
                 raise _refused(422, WALK_TOO_LARGE) from None
             raise
         try:
-            count = on_page(data)
-        except call.AnswerRefused as exc:
-            raise _refused(422 if exc.code == "not_exact" else 502, exc.code) from None
+            count = await _count_page(on_page, data)
+        except WalkStop as stop:
+            return stop.code
         rows += count
-        if count < size:
-            return None
+        after = _after_page(data, count, size)
+        if after is not None:
+            return after or None
 
 
 async def _total(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
@@ -866,6 +975,199 @@ def chat_body(op: object, args: object, total: object,
     return _of
 
 
+# ── The fetch into a dataset (DATA-2b, ``datasets.md`` §4.1, §2.15 here) ────
+
+#: The namespace of the per-minute limiter of a fetch and of the daily share
+#: of the fetches (``datasets.md`` §12). The keys go through
+#: ``acb_common.tenant_redis``. A Redis fault refuses the call (503).
+FETCH_NAMESPACE = "data_fetch"
+#: The refusal of a source of the mail class (``datasets.md`` §4.4 point 2):
+#: an op with the mark ``mail``, or a connection of a mail provider.
+MAIL_SOURCE = "mail_source"
+#: The refusal of an op that cannot fill a dataset: it has no paging or no
+#: projection, so the gateway cannot read its rows page by page.
+NO_FETCH = "no_fetch"
+#: The stop code of the daily share of the fetches of a connection.
+FETCH_BUDGET = "fetch_budget"
+
+
+@dataclass(frozen=True)
+class FetchSource:
+    """The source of a fetch, after the grant and the checks of the op and
+    before any request: the id of the connection row and the op. It holds no
+    credential and no value of the caller."""
+
+    connection_id: str
+    template_id: str
+    op: Operation
+
+
+@dataclass(frozen=True)
+class Fetched:
+    """The end of a fetch walk: the rows that the walk read, and the code of
+    the bound that stopped it, or None when a short page ended the list."""
+
+    connection: str
+    op: str
+    rows: int
+    stopped_by: str | None
+
+
+def fetch_rate(template: Template) -> int:
+    """The calls of one minute of the fetches: the template's own rate."""
+    return max(1, int(template.limits.per_minute))
+
+
+def fetch_budget(template: Template) -> int:
+    """The calls of one day that the fetches of a connection may spend: half
+    of its budget (``datasets.md`` §11.2, ``bounds.FETCH_BUDGET_PART``)."""
+    from gateway.datasets import bounds
+
+    return max(1, call.daily_budget(template) // bounds.FETCH_BUDGET_PART)
+
+
+async def _spend_fetch_limiter(found: _Found) -> None:
+    """One call of the per-minute limiter of the fetches, in its own
+    namespace :data:`FETCH_NAMESPACE`, at the template's own rate."""
+    rate = fetch_rate(found.template)
+    try:
+        await mcp_tools._spend(found.org, found.member, namespace=FETCH_NAMESPACE,
+                               member_cap=rate, org_cap=rate)
+    except mcp_tools.LiveLimited as exc:
+        raise _limited(exc.retry_after, "rate_limit") from None
+    except mcp_tools.ListFailed:
+        raise _refused(503, "limiter_unavailable") from None
+
+
+async def _spend_fetch_page(found: _Found) -> None:
+    """The spend of ONE page of a fetch: the limiter of the fetches, the daily
+    share of the fetches (:func:`fetch_budget`), and then the daily budget of
+    the connection and of the member (:func:`_spend_day`). A refused step of
+    the budget gives the count of the share back."""
+    await _spend_fetch_limiter(found)
+    now = _utcnow()
+    counter = f"day:{found.row.id}"
+    try:
+        await api_egress.spend_day(found.org, _redis, now, namespace=FETCH_NAMESPACE,
+                                   counter=counter, cap=fetch_budget(found.template),
+                                   code=FETCH_BUDGET)
+    except api_egress.Refused as exc:
+        raise _http(exc) from None
+    try:
+        await _spend_day(found)
+    except HTTPException:
+        await api_egress.refund_day(found.org, _redis, now, namespace=FETCH_NAMESPACE,
+                                    counter=counter)
+        raise
+
+
+def _mail_row(found: _Found) -> bool:
+    """True when the plain API host of the row has a mail label (§4.4 point
+    2, task 5517). It reads no secret and sends no request, so it runs
+    before the set and before any spend. A host for each customer
+    (``host_suffix``) puts a label that the customer chose in the host, such
+    as ``inbox.acme.example``. Such a label counts as mail (fail closed).
+    :func:`fetch_for` checks the host of the sealed blob again after
+    :func:`_ready`."""
+    from gateway.crm_sources.zoho.auth import META_API_DOMAIN
+
+    domain = (found.row.provider_meta or {}).get(META_API_DOMAIN)
+    return isinstance(domain, str) and mail_host(domain)
+
+
+async def fetch_for(user: Caller, name: str,
+                    body_of: Callable[[], Awaitable[CallIn]], *,
+                    open_set: Callable[[FetchSource], Awaitable[None]],
+                    on_rows: Callable[[list[dict[str, Any]]], Awaitable[None]],
+                    walk_seconds: float, max_rows: int, wire_cap: int,
+                    max_seconds: float) -> Fetched:
+    """The fetch of a class A list op into a dataset (DATA-2b, §2.15).
+
+    ONE walk: the loop of :func:`_walk`, through the one egress seam. The
+    steps, in order:
+
+    1. :func:`_resolve`: the grant, the row and the one 404. Then the op:
+       class A and visible, with paging and a projection (:data:`NO_FETCH`).
+    2. The mail class (``template.mail_source``): an op with the mark
+       ``mail``, or a connection of a mail provider, is 403
+       :data:`MAIL_SOURCE`, before the set and before any request. So is
+       a row whose plain API host has a mail label (:func:`_mail_row`,
+       task 5517): the check runs before the set and before any spend.
+    3. :func:`_check_args` of page 1.
+    4. *open_set*: the dataset side makes the empty set (the flag, the run
+       that holds mail, the quotas and the grant of the store). A refusal
+       there stops the fetch before any spend.
+    5. :func:`_spend_fetch_page` for page 1, then :func:`_ready`.
+    6. :func:`_walk` with the wire cap *wire_cap*, the share
+       :func:`fetch_budget` and the spend :func:`_spend_fetch_page` of each
+       later page. *on_rows* gets the projected rows of each page, after the
+       clean and the secret fields. It raises :class:`WalkStop` at a bound
+       of the set.
+
+    The time is the smallest of *walk_seconds* (what the tool limit of the
+    chat leaves), *max_seconds* and ``WALK_SECONDS``. ONE ``api.call`` line
+    for the fetch, as the route writes for a walk. No row leaves in an
+    HTTP answer: no route calls this."""
+    started = time.monotonic()
+    record = _Record()
+    found: _Found | None = None
+    op_name = ""
+    try:
+        found = await _resolve(user, name)
+        body = await body_of()
+        op_name = body.op
+        op = _visible_op(found.template, body.op)
+        if op is None:
+            raise _refused(404, "operation_not_found")
+        if body.total or body.summary is not None:
+            raise _refused(422, "bad_body")
+        if op.paging is None or op.projection is None:
+            raise _refused(422, NO_FETCH)
+        if mail_source(found.template, op) or _mail_row(found):
+            raise _refused(403, MAIL_SOURCE)
+        args = {**dict(body.args), op.paging.page_key: "1",
+                op.paging.size_key: str(op.paging.size)}
+        _check_args(found, op, args)
+        try:
+            await open_set(FetchSource(connection_id=str(found.row.id),
+                                       template_id=found.template.id, op=op))
+        except Exception:
+            # A refusal of the store (the flag, mail, a quota, the grant).
+            # The line says 409, and the caller reads the refusal.
+            record.status = 409
+            raise
+        await _spend_fetch_page(found)
+        ready = await _ready(found, op)
+        if mail_host(ready.host):  # the host of the sealed blob: the backstop
+            raise _refused(403, MAIL_SOURCE)
+        items = op.projection.items
+        seconds = max(0.0, min(float(walk_seconds), float(max_seconds), float(WALK_SECONDS)))
+        read = 0
+
+        async def _on_page(data: Any) -> int:
+            nonlocal read
+            rows = [row for row in (data.get(items) if isinstance(data, dict) else None) or []
+                    if isinstance(row, dict)]
+            await on_rows(rows)
+            read += len(rows)
+            return len(rows)
+
+        stopped = await _walk(found, ready, dict(body.args), record, max_rows=max_rows,
+                              seconds=seconds, on_page=_on_page, wire_cap=wire_cap,
+                              share=fetch_budget(found.template),
+                              spend_page=lambda: _spend_fetch_page(found))
+        record.status = 200
+        return Fetched(connection=found.template.id, op=op.name, rows=read, stopped_by=stopped)
+    except HTTPException as exc:
+        record.status = exc.status_code
+        raise
+    except Exception:
+        record.status = record.status or 500
+        raise
+    finally:
+        _log_call(found, _known_op(found, op_name), record, started)
+
+
 @dataclass(frozen=True)
 class ChatConnection:
     """One connection that a chat caller may use (API-4, §2.4).
@@ -951,8 +1253,21 @@ async def read_operation(
     request: Request,
     user: Annotated[UserContext, Depends(get_current_user)],
 ) -> dict[str, Any]:
-    """Run one class A op (§2.3). With ``total``, the gateway total."""
-    return await read_for(user, name, lambda: _body(request))
+    """Run one class A op (§2.3). With ``total``, the gateway total.
+
+    SBX-2d (decision 4): a sandbox door call (``user.sandbox``) gets 403
+    :data:`SANDBOX_NO_WALK` for ``total`` or ``summary``. The check runs
+    after the grant and the row, so a refused name stays the one 404, and
+    before the spend, so a refused walk costs no budget. A door call spends
+    the same member limiter and daily budget as chat (decision 7)."""
+
+    async def body_of() -> CallIn:
+        body = await _body(request)
+        if user.sandbox is not None and (body.total or body.summary is not None):
+            raise _refused(403, SANDBOX_NO_WALK)
+        return body
+
+    return await read_for(user, name, body_of)
 
 
 @router.post("/{name}/write")
@@ -997,9 +1312,13 @@ __all__ = [
     "API_NAMESPACE",
     "BUDGET_NAMESPACE",
     "BYTE_LIMIT",
+    "FETCH_BUDGET",
+    "FETCH_NAMESPACE",
     "FILE_AGE_COLUMNS",
     "FILE_MAX_ROWS",
+    "MAIL_SOURCE",
     "NOT_A_NUMBER",
+    "NO_FETCH",
     "PAGE_SECONDS_MOST",
     "PROVIDER_LIMIT",
     "ROW_LIMIT",
@@ -1009,10 +1328,16 @@ __all__ = [
     "WRITES_OFF",
     "ChatCaller",
     "ChatConnection",
+    "FetchSource",
+    "Fetched",
     "SummaryIn",
+    "WalkStop",
     "chat_body",
     "chat_connections",
     "describe_for",
+    "fetch_budget",
+    "fetch_for",
+    "fetch_rate",
     "find_for",
     "read_for",
     "router",

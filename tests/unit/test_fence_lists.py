@@ -294,6 +294,83 @@ def test_the_visual_review_line_step_behaves(tmp_path, kw, code, says):
 
 
 
+def test_the_ux_review_line_runs_in_the_frontend_job_and_warns_in_build():
+    """Task 5593 (STU-UX-2). The "UX review:" line sits beside "Visual review:".
+    It WARNS in build and BLOCKS with the `harden` label, so it turns no open
+    PR red in build. It reads the body from the event FILE or the API, never
+    from an expression."""
+    step = _step("frontend", "UX review line")
+    run = step["run"]
+    assert step["if"] == "!cancelled()"
+    assert step["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    assert "${{" not in run
+    assert "GITHUB_EVENT_PATH" in run
+    assert "^workbench/control_plane/src/" in run
+    assert "^UX review:" in run
+    assert "grep -qx harden" in run
+    assert "UX_RUBRIC.md" in run
+    names = [s.get("name", "") for s in _jobs()["frontend"]["steps"]]
+    assert names.index(step["name"]) == names.index(_step("frontend", "Visual review line")["name"]) + 1
+    template = (_ROOT / ".github/pull_request_template.md").read_text(encoding="utf-8")
+    assert "\nUX review:" in template and "\nVisual review:" in template
+    assert (_ROOT / "workbench/control_plane/UX_RUBRIC.md").is_file()
+
+
+def _run_ux_review(tmp_path: Path, *, event_body: str, live_body: str | None, live_labels=(),
+                   event_labels=(), touch_frontend: bool = True, event: bool = True):
+    """Run the UX step's script in a tiny repo, with a `gh` shim for the live PR."""
+    repo, base = _make_merge_repo(
+        tmp_path, pr_file="workbench/control_plane/src/x.ts" if touch_frontend else "docs/x.md")
+    ev = tmp_path / "event.json"
+    ev.write_text(json.dumps({"pull_request": {
+        "number": 77, "body": event_body, "base": {"sha": base},
+        "labels": [{"name": n} for n in event_labels]}}), encoding="utf-8")
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    live = json.dumps({"body": live_body, "labels": [{"name": n} for n in live_labels]})
+    gh = shim / "gh"
+    gh.write_text("#!/usr/bin/env bash\n" + (
+        f"printf '%s' {json.dumps(live)}\n" if live_body is not None
+        else "echo '{\"message\":\"Bad credentials\"}'\nexit 1\n"), encoding="utf-8")
+    gh.chmod(0o755)
+    env = {**os.environ, "PATH": f"{shim}:{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t"}
+    env["GITHUB_EVENT_PATH"] = str(ev if event else tmp_path / "missing.json")
+    run = _step("frontend", "UX review line")["run"]
+    return subprocess.run([_BASH or "bash", "-eo", "pipefail", "-c", run], cwd=repo, env=env,
+                          capture_output=True, text=True)
+
+
+_UX = "UX review: P0 0, P1 0, P2 1, P3 0"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None or (os.name == "nt" and not os.environ.get("RUN_BASH_FENCES")),
+                    reason="needs a POSIX bash")
+@pytest.mark.parametrize("kw,code,says", [
+    # the live body names the UX review: pass
+    (dict(event_body="x", live_body=_UX), 0, "names its UX review"),
+    # no line in build: a warning, and the step passes
+    (dict(event_body="x", live_body="Visual review: no UI change"), 0, "::warning::"),
+    # no line with the live harden label: it blocks
+    (dict(event_body="x", live_body="x", live_labels=("harden",)), 1, "::error::"),
+    # the live label wins over the event: the label came after the event
+    (dict(event_body="x", live_body="x", live_labels=("harden",), event_labels=()), 1, "::error::"),
+    # the API fails: the event decides, and its harden label blocks
+    (dict(event_body="x", live_body=None, event_labels=("harden",)), 1, "::error::"),
+    # the API fails: a line in the event body passes
+    (dict(event_body=_UX, live_body=None, event_labels=("harden",)), 0, "names its UX review"),
+    # a placeholder is not a review
+    (dict(event_body="x", live_body="UX review: <the count>", live_labels=("harden",)), 1, "::error::"),
+    # no change under the control plane: no line needed
+    (dict(event_body="x", live_body="x", live_labels=("harden",), touch_frontend=False), 0, "no change under"),
+    # no event file (the local CI): nothing to check
+    (dict(event_body="x", live_body="x", event=False), 0, "no pull request event"),
+])
+def test_the_ux_review_line_step_behaves(tmp_path, kw, code, says):
+    got = _run_ux_review(tmp_path, **kw)
+    assert got.returncode == code, got.stdout + got.stderr
+    assert says in got.stdout + got.stderr, got.stdout + got.stderr
+
+
 @pytest.mark.skipif(_BASH is None or os.name == "nt", reason="needs a POSIX bash")
 @pytest.mark.parametrize("cmd,code,says", [
     ("true", 0, ""),

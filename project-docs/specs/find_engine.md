@@ -188,7 +188,7 @@ Measured on production on 2026-11-14, over the last 3 days (task 3232):
 - No central index and no copy of app data (D105, §20.2).
 - No new fuzzy index and no migration for near names. `pg_trgm` is installed
   (migration 170). The chat search index of HRD-21 belongs to CX-4.
-- No search inside attachments. KG-12 owns it.
+- No search inside attachments. KG-12 registers the source. `mail_intelligence.md` (MIQ-2, MIQ-5) owns the text of mail files and its read.
 - No chat model inside the engine. The embed of the meaning rung stays the one
   model call, behind its owner flags.
 - No change to the command bar. It runs rung 1 only, inside its 1.5 s, and

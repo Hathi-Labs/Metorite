@@ -72,12 +72,13 @@ import functools
 import hashlib
 import hmac
 import json
+import math
 import re
 import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping
 from types import MappingProxyType
-from typing import NamedTuple
+from typing import Any, NamedTuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from acb_common import BOX_TOKEN_RE, app_manifests, get_settings
@@ -413,6 +414,10 @@ RUN_ASK_FOR_MAX = 254
 #: AP-16. The code of the 422 of a ``for`` that the gateway refuses. The edge
 #: maps it to one fixed text, and no text echoes the input.
 RUN_ASK_FOR_REFUSED = "ask_for_refused"
+#: SW-121f (task 5042). The code of the 422 of an ``also_for`` that the gateway
+#: refuses: a second named person who fails a test of ``for``, the run's
+#: member, or the person in ``for``. The edge maps it to one fixed text.
+RUN_ALSO_FOR_REFUSED = "also_for_refused"
 #: WS-MCP SW-108b-1 (``agent_coordination.md`` §3.12.10, "The dispatch
 #: record"). The codes of the two coded refusals of
 #: ``POST /projects/agent-runs/{run_id}/dispatches``. The 403 is a run that
@@ -1215,8 +1220,97 @@ def box_limit_time(value: str) -> _dt.datetime:
 BOX_ACCOUNT_MASKED_PATTERN = (
     r"[A-Za-z0-9._%+-][*]{3}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
 #: Rule 6. A stored limit counts only while ``limits_at`` is at most this
-#: many seconds old (30 minutes).
+#: many seconds old (30 minutes). FLEET-8 reads the account list by the same
+#: bound (``accounts_at``).
 BOX_LIMIT_FRESH_S = 1800
+
+# ── The accounts of a box (FLEET-8, agent_coordination.md §3.14 F2 to F4) ───
+#
+# ``accounts`` of a report: the provider logins on the machine, as the
+# ``hub status --json`` of claude-hub gives them. An account is keyed by the
+# 12-hex hub id, never by an address (owner, answer 79b874eb, 2026-12-06).
+# Each value is untrusted display data of the box. The route (422) and the
+# edge both call :func:`box_accounts_ok`, and the CHECK of the FLEET-8
+# migration holds the shape of the column. No key holds a token or an address.
+
+#: The keys of one account item, in the order of the read. Fence:
+#: ``tests/unit/test_agent_box_health_no_secret.py``.
+BOX_ACCOUNT_KEYS: tuple[str, ...] = (
+    "id", "provider", "plan", "live", "session_pct", "session_resets_at",
+    "weekly_pct", "weekly_resets_at", "usage_error")
+#: The keys that each item must hold. Each other key takes null.
+BOX_ACCOUNT_REQUIRED: tuple[str, ...] = ("id", "provider", "live")
+#: At most this many items, each with a distinct id, and at most one live.
+BOX_ACCOUNTS_MAX = 8
+#: The hub id of an account: exactly 12 lower-case hex characters.
+BOX_ACCOUNT_ID_PATTERN = r"[0-9a-f]{12}"
+#: The closed providers of an account.
+BOX_ACCOUNT_PROVIDERS: tuple[str, ...] = ("claude", "codex", "gemini")
+#: The plan of an account: 1 to 40 of ``A-Z a-z 0-9``, space, ``.``, ``_``
+#: and ``-``. No ``@``, so an address cannot ride in it.
+BOX_ACCOUNT_PLAN_PATTERN = r"[A-Za-z0-9 ._-]{1,40}"
+#: The two use percents (a JSON number from 0 to :data:`BOX_PCT_MAX`) and
+#: the two reset times (:func:`box_limit_time`).
+BOX_ACCOUNT_PCT_KEYS: tuple[str, ...] = ("session_pct", "weekly_pct")
+BOX_ACCOUNT_TIME_KEYS: tuple[str, ...] = ("session_resets_at", "weekly_resets_at")
+#: The closed words of ``usage_error``. The reporter maps each hub text to
+#: one word, so no free text is stored.
+BOX_ACCOUNT_USAGE_ERRORS: tuple[str, ...] = (
+    "signed_out", "token_expired", "renewing", "unreachable", "unavailable")
+_BOX_ACCOUNT_ID = re.compile(BOX_ACCOUNT_ID_PATTERN)
+_BOX_ACCOUNT_PLAN = re.compile(BOX_ACCOUNT_PLAN_PATTERN)
+
+
+def _box_account_ok(item: Any) -> bool:
+    """FLEET-8. True when *item* is one good account item of the wire."""
+    if not isinstance(item, dict) or not set(item) <= set(BOX_ACCOUNT_KEYS):
+        return False
+    if any(key not in item for key in BOX_ACCOUNT_REQUIRED):
+        return False
+    ident, plan, error = item["id"], item.get("plan"), item.get("usage_error")
+    if not isinstance(ident, str) or not _BOX_ACCOUNT_ID.fullmatch(ident):
+        return False
+    if item["provider"] not in BOX_ACCOUNT_PROVIDERS or not isinstance(item["live"], bool):
+        return False
+    if plan is not None and not (isinstance(plan, str) and _BOX_ACCOUNT_PLAN.fullmatch(plan)):
+        return False
+    if error is not None and error not in BOX_ACCOUNT_USAGE_ERRORS:
+        return False
+    for key in BOX_ACCOUNT_PCT_KEYS:
+        pct = item.get(key)
+        if pct is not None and (
+                isinstance(pct, bool) or not isinstance(pct, int | float)
+                or (isinstance(pct, float) and not math.isfinite(pct))
+                or not 0 <= pct <= BOX_PCT_MAX):
+            return False
+    for key in BOX_ACCOUNT_TIME_KEYS:
+        when = item.get(key)
+        if when is None:
+            continue
+        if not isinstance(when, str):
+            return False
+        try:
+            box_limit_time(when)
+        except ValueError:
+            return False
+    return True
+
+
+def box_accounts_ok(accounts: Any) -> bool:
+    """FLEET-8. The ONE rule of ``accounts`` for the route and the edge.
+
+    ``None`` is good: the report says nothing, and the stored list stays. A
+    list is good when it holds at most :data:`BOX_ACCOUNTS_MAX` items, each
+    item is good (the keys of :data:`BOX_ACCOUNT_KEYS` only), each id comes
+    once and at most one item is live. Anything else is bad."""
+    if accounts is None:
+        return True
+    if not isinstance(accounts, list) or len(accounts) > BOX_ACCOUNTS_MAX:
+        return False
+    if not all(_box_account_ok(item) for item in accounts):
+        return False
+    ids = [item["id"] for item in accounts]
+    return len(set(ids)) == len(ids) and sum(item["live"] for item in accounts) <= 1
 
 
 #: SW-27c1. The ``detail`` of the 404 of the mark route while
@@ -1828,6 +1922,9 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("PATCH", "/projects/nodes/{project_id}"),
     ("POST", "/projects/tasks/move/preview"),
     ("POST", "/projects/tasks/move"),
+    # MCP-G28b (task 2541): `update_tasks` sends its whole call here as ONE
+    # signed write. It costs N rows and ceil(N/50) calls (`rows_of_write`).
+    ("POST", "/projects/tasks/batch"),
     ("PATCH", "/projects/tasks/{task_id}"),
     ("PUT", "/projects/tasks/{task_id}/assignees"),
     ("POST", "/projects/tasks/{task_id}/move"),
@@ -2239,6 +2336,10 @@ def write_row_cap() -> int:
 #: body (:func:`rows_of_write`).
 MOVE_TASKS_PAIR = ("POST", "/projects/tasks/move")
 MOVE_PREVIEW_PAIR = ("POST", "/projects/tasks/move/preview")
+#: MCP-G28b (task 2541, owner 2026-12-09). The one batch path of a set of
+#: tasks. Branch 0 always counts its rows from its body, with no flag
+#: (:func:`rows_of_write`).
+BATCH_TASKS_PAIR = ("POST", "/projects/tasks/batch")
 
 
 def move_rows_enabled() -> bool:
@@ -2248,11 +2349,36 @@ def move_rows_enabled() -> bool:
     return bool(get_settings().agent_write_move_rows)
 
 
-def rows_of_write(pair: tuple[str, str | None], body: bytes) -> int:
-    """The rows that one signed write costs on the row counter (MCP-G28e).
+def _distinct_ids(body: bytes, key: str, item_key: str | None = None) -> int:
+    """The count of distinct, non-blank ids of the list *key* of the signed
+    JSON *body*, at least 1. With *item_key* each entry is an object, and its
+    id is that key. A body of another shape is 1."""
+    try:
+        parsed = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return 1
+    entries = parsed.get(key) if isinstance(parsed, dict) else None
+    if not isinstance(entries, list):
+        return 1
+    if item_key is not None:
+        entries = [e.get(item_key) if isinstance(e, dict) else None for e in entries]
+        distinct = {i.strip().lower() for i in entries if isinstance(i, str) and i.strip()}
+    else:
+        distinct = {i.strip() for i in entries if isinstance(i, str) and i.strip()}
+    return max(len(distinct), 1)
 
-    While :func:`move_rows_enabled` is off, every write is 1 row, as before.
-    While it is on:
+
+def rows_of_write(pair: tuple[str, str | None], body: bytes) -> int:
+    """The rows that one signed write costs on the row counter (MCP-G28e,
+    MCP-G28b).
+
+    :data:`BATCH_TASKS_PAIR` is always 1 row for each distinct, non-blank
+    ``task_id`` of its ``items``, in lower case, as the route compares them
+    (MCP-G28b, no flag). So the call costs N rows and ceil(N/50) calls. A
+    body with no such id is 1 row, and the route refuses it later.
+
+    For each other pair, while :func:`move_rows_enabled` is off, every write
+    is 1 row, as before. While it is on:
 
     * :data:`MOVE_TASKS_PAIR` is 1 row for each distinct, non-blank id of
       ``task_ids`` in the body, the same ids that the route's ``dedupe_ids``
@@ -2267,21 +2393,15 @@ def rows_of_write(pair: tuple[str, str | None], body: bytes) -> int:
     The body is the signed body that branch 0 read, so a caller cannot send
     one count and another body.
     """
+    if pair == BATCH_TASKS_PAIR:
+        return _distinct_ids(body, "items", "task_id")
     if not move_rows_enabled():
         return 1
     if pair == MOVE_PREVIEW_PAIR:
         return 0
     if pair != MOVE_TASKS_PAIR:
         return 1
-    try:
-        parsed = json.loads(body)
-    except (ValueError, UnicodeDecodeError):
-        return 1
-    ids = parsed.get("task_ids") if isinstance(parsed, dict) else None
-    if not isinstance(ids, list):
-        return 1
-    distinct = {i.strip() for i in ids if isinstance(i, str) and i.strip()}
-    return max(len(distinct), 1)
+    return _distinct_ids(body, "task_ids")
 
 
 def write_window_s() -> int:

@@ -70,6 +70,8 @@ import pytest
 from email_ingestion.providers.app_credentials import OAuthApp
 from email_ingestion.providers.gmail import GmailDraftNotFound, GmailProvider
 
+from tests.unit._draft_send_lock import draft_lock_answer
+
 pytest.importorskip("sqlalchemy")
 
 from acb_auth.roles import UserContext, UserRole
@@ -748,6 +750,8 @@ class _Rows:
     async def execute(self, stmt: Any, _params: Any = None) -> Any:
         sql = str(stmt)
         self.statements.append(sql)
+        if (lock := draft_lock_answer(stmt)) is not None:
+            return lock
         row: Any = None
         if "FROM email_messages WHERE id" in sql and sql.startswith("SELECT"):
             row = self.draft

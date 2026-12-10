@@ -159,7 +159,8 @@ class FakeDB:
         if sql == store._REVIEW_FILE_PATHS_SQL:
             self.log.append("review_paths")
             return self._paths(p["v"])
-        if sql == store._REVIEW_REQUESTER_SQL:
+        # STU-CF-1a: a reject locks the package row first. Its row is not read.
+        if sql in (store._REVIEW_REQUESTER_SQL, store._REVIEW_APP_LOCK_SQL):
             return _Result([(ANA,)])
         raise AssertionError(f"an unexpected statement: {sql}")
 
@@ -313,7 +314,7 @@ def test_is_tool_version_is_the_one_predicate() -> None:
         assert not store.holds_screen_files(no_screen), no_screen
     # A draft path can never be the marker, so a TS version is never a tool.
     with pytest.raises(store.PackageStoreError):
-        store.check_file_paths({"tool.json": "{}"})
+        store.check_draft_files({"tool.json": "{}"})
 
 
 def test_runnable_tool_files_ignores_a_version_that_is_not_a_tool() -> None:

@@ -280,6 +280,15 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
      Each `generative_ui` event carries `segmentCutoff`, and `genUiFlow`
      draws the text that came after a card below it. The live hook, the
      chat proxy and `chat_fold.py` stamp it the same way.
+   - A step line of a long turn has one rule, `lib/stepNarration.ts`
+     (task 5843, `projects_ai_chat.md` §24.13). Only a turn with the
+     `step_narration` mark has step lines, and only a line that the model
+     marks `[step]` is one. Unmarked text is always the answer. Never guess
+     a step line from the shape of a text. `splitStepLines` takes each
+     marked line out of the body and keeps each segment index, because the
+     cutoffs count the segments. `MessageBubble` draws the lines in the flow while the turn
+     works, and in the trail after it. Fences: `stepNarration.test.ts` and
+     `e2e/chat-step-narration.spec.ts`.
    - `components/RecommendedBadge.tsx` is the one mark of a recommended
      option. Do not draw a star for it. Fences: `genUITemplates.test.ts`
      and `elicitationCard.test.ts`.
@@ -656,6 +665,14 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    The "Visual review line" step of the Frontend job in `pr-check.yml` fails
    a PR body with no such line. `tests/unit/test_fence_lists.py` keeps that
    step in the required job.
+
+   **The UX review** (task 5593). `UX_RUBRIC.md` holds the UX rules U1 to
+   U11 and the judgement lines, each with its rank and fence. The rig runs
+   the UX lint on each capture. A reviewer who did not build the change
+   scores the captures, and a P0 or P1 finding blocks. Write the result on a
+   "UX review:" line of the PR body. The "UX review line" step warns in build
+   and blocks with the `harden` label. Rule fences:
+   `src/lib/theme/uxLint.test.ts`.
 15. **A new UI action needs a chat tool, or a row in the parity table**
    (owner rule, 2026-11-01). The table is
    `packages/acb_skills/acb_skills/chat_parity.py`, and the spec is

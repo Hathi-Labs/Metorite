@@ -21,7 +21,7 @@ describe("DraftCard attach", () => {
   });
 });
 
-import { attKey } from "../components/ConversationView";
+import { attKey } from "./draftAutosave";
 
 describe("attKey", () => {
   it("tells two same-name same-size files apart, and keeps one file's key", () => {

@@ -127,6 +127,8 @@ def feed(*, incremental: bool = True) -> FakeHttp:
             answer(fixture("google_events_full_page2.json")),
             *( [answer(fixture("google_events_incremental.json"))] if incremental else []))
     http.on("GET", "/calendars/primary", answer(fixture("google_calendar_primary.json")))
+    # CE-10e: the sync lists the calendars first. One primary calendar here.
+    http.on("GET", "/users/me/calendarList", answer(fixture("google_calendar_list_primary.json")))
     return http
 
 
@@ -436,7 +438,9 @@ async def test_r8_a_sync_writes_each_instance_once_and_a_second_adds_nothing(wor
     assert rows["evt_holiday"].busy is False and rows["evt_holiday"].start_date == date(2026, 11, 8)
     assert rows["evt_untitled"].status == "tentative"
     meta = _meta(world, cid)
-    assert meta.provider_meta["sync_cursor"] == "SYNC-1" and meta.last_sync_at is not None
+    # CE-10e: one cursor for each calendar, in one JSON map.
+    assert json.loads(meta.provider_meta["sync_cursors"]) == {"ana@example.test": "SYNC-1"}
+    assert meta.last_sync_at is not None
     assert meta.last_error is None
     # The token stays sealed in the one column and appears in no plain one.
     assert "ya29" not in json.dumps(meta.provider_meta)
@@ -472,7 +476,7 @@ async def test_r8_a_410_lists_the_window_again_and_prunes_what_is_gone(world) ->
     out = await _sync(world, cid)
     assert out.status == "ok"
     assert "evt_old" not in _rows(world, ANA) and len(_rows(world, ANA)) == 6
-    assert _meta(world, cid).provider_meta["sync_cursor"] == "SYNC-1"
+    assert json.loads(_meta(world, cid).provider_meta["sync_cursors"]) == {"ana@example.test": "SYNC-1"}
 
 
 @pytest.mark.asyncio
@@ -537,13 +541,13 @@ async def test_r8_a_sync_that_lost_the_race_writes_nothing(world, monkeypatch) -
     cid = await _connect(world, ANA)
     real = world.prov.sync
 
-    async def slow(c: Any, cursor: Any, window: Any) -> Any:
-        result = await real(c, cursor, window)
+    async def slow(c: Any, cursor: Any, window: Any, **kw: Any) -> Any:
+        result = await real(c, cursor, window, **kw)
         # Another worker wrote its cursor while this read was in flight.
         with world.p.admin_engine.begin() as conn:
             conn.execute(text(
                 "UPDATE integration_connections SET provider_meta = provider_meta || "
-                "'{\"sync_cursor\": \"OTHER\"}' WHERE id = CAST(:i AS uuid)"), {"i": cid})
+                "'{\"sync_cursors\": \"OTHER\"}' WHERE id = CAST(:i AS uuid)"), {"i": cid})
         return result
 
     monkeypatch.setattr(world.prov, "sync", slow)
@@ -590,6 +594,7 @@ async def test_r8_a_disconnect_deletes_the_external_rows_and_keeps_the_own_ones(
     meta = _meta(world, cid)
     assert meta.status == "disconnected" and meta.credentials_encrypted is None
     assert "sync_cursor" not in meta.provider_meta
+    assert "sync_cursors" not in meta.provider_meta and "calendars" not in meta.provider_meta
     # A disconnected row is never synced.
     assert (await _sync(world, cid)).status == "skipped"
 

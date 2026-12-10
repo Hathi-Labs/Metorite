@@ -797,7 +797,7 @@ def test_a_parked_run_sends_the_line(flag_on, ask_db, liveness, monkeypatch):
 
     monkeypatch.setattr(pending_ask, "park_after_seconds", lambda: 3600.0)
     tid = "t-park-3130"
-    liveness.store[f"cc:runactor:{tid}"] = _ALICE
+    liveness.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE  # MT-1e slice 2b-2b
 
     async def the_run() -> None:
         executor._stream_relay_thread_id.set(tid)

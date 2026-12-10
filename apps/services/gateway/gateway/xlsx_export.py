@@ -2,7 +2,8 @@
 
 Spec: ``project-docs/specs/chat_parity.md`` §DOC row DOC-6. Used by the chat
 tool ``make_document`` format ``spreadsheet`` (through the two ``export/workbook.xlsx`` routes of
-the CRM and of Projects), and by the Export menus of task 4139. Like
+the CRM and of Projects, and in process for a ``rows``, ``stored`` or ``dataset``
+source), and by the Export menus of task 4139. Like
 ``csv_export.py`` beside it, the cell rule is a **security control**, so a
 second writer would be a second copy that misses the next fix.
 
@@ -25,13 +26,14 @@ sends cells for a record: it sends a query and this shape.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import functools
 import io
 import json
 import re
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
@@ -61,6 +63,32 @@ MAX_STORED_ROWS = 200_000
 #: The most cells (rows x fields of the source) of one file. It keeps a wide
 #: table inside the same 512 MB budget as a long one.
 MAX_EXPORT_CELLS = 2_000_000
+#: The most data rows of one file built from a ``dataset`` source (DATA-2e,
+#: ``datasets.md`` §11.2). A dataset row is a dict decoded from jsonb, so it
+#: costs more than a ``stored`` row, and the stored bounds pass the 512 MB
+#: budget. Measured on 2026-12-07 (peak RSS of one process, ``read_set`` and
+#: ``read_rows`` of a real Postgres, then this build, 12 columns, a sort on
+#: one column): 100,000 rows of 381 bytes = 383 MB, and 100,000 rows of 1,001
+#: bytes (the 100 MB bound of a set) = 441 MB. One shaped file of 200,000 rows
+#: of 381 bytes = 708 MB, so the stored bounds do not hold for a dataset. So
+#: the bound is 100,000 rows AND :data:`MAX_DATASET_CELLS`. A CSV file streams
+#: the set to its own bound (``bounds.MAX_ROWS_PER_SET``): 200,000 rows of 501
+#: bytes = 231 MB. Fence: ``tests/unit/test_make_spreadsheet.py``.
+MAX_DATASET_ROWS = 100_000
+#: The most cells (rows x columns of the dataset) of one file from a
+#: ``dataset`` source (DATA-2e). Above either bound the file is refused whole,
+#: and the refusal offers a CSV file, which streams the set.
+MAX_DATASET_CELLS = 1_200_000
+#: The most bytes (``DataSet.bytes``, the JSON of each row) that one file from
+#: ``dataset`` sources reads, summed over its sheets. Each sheet counts, also
+#: when two sheets name one set (DATA-2e). Peak RSS grows with the bytes, not
+#: only with the rows: 100,000 rows of 381 bytes (38 MB) = 383 MB, and of
+#: 1,001 bytes (100 MB) = 441 MB, so about 0.94 MB of RSS for each MB more.
+#: The bound is the 100 MB of one full set (``bounds.MAX_BYTES_PER_SET``), the
+#: measured worst case, 71 MB inside the 512 MB budget. With no such bound, ten
+#: sheets of one set of 10,000 rows of 10 KB pass the row and cell bounds and
+#: read about 1 GB. Fence: ``tests/unit/test_make_spreadsheet.py``.
+MAX_DATASET_BYTES = 100 * 1000 * 1000
 #: The most large builds that run at once in one process (CAPS-4). A third
 #: one is refused at once and never waits, so the process holds at most two
 #: builds of the memory budget. The gateway runs ONE uvicorn process (no
@@ -152,6 +180,53 @@ class Table:
     #: The noun of one row and of many, for the group and total rows
     #: ("Pune: 2 contacts"). "record" is for a table whose rows mix kinds.
     noun: tuple[str, str] = ("record", "records")
+    #: The type of a field that its source knows (DATA-2e: the column types
+    #: of a dataset). A column ``type`` of the spec wins over it, and a field
+    #: with no type here gets :func:`infer_type`.
+    types: dict[str, str] = field(default_factory=dict)
+    #: One line that the sheet shows after its last row, in bold (DATA-2e: a
+    #: dataset that a fetch bound cut says ``partial`` in the file).
+    note: str = ""
+    #: The key of a row that names its currency, as a three letter code. With
+    #: none, the writer takes the first of :data:`CURRENCY_KEYS` that a row
+    #: holds. A total over rows of more than one currency is no sum.
+    currency_key: str = ""
+
+
+#: The keys that name the currency of a row, in order: ``currency`` (the CRM)
+#: and ``currency_code`` (Zoho Books, ``Total.currency`` of its templates).
+CURRENCY_KEYS = ("currency", "currency_code")
+#: The cell of a total over more than one currency. The API path gives no
+#: one total over more than one currency either (``template.Total``).
+MIXED_CURRENCIES = "mixed currencies"
+
+
+def currency_key(table: Table) -> str:
+    """The key that names the currency of each row of *table*, or ``""``."""
+    if table.currency_key:
+        return table.currency_key
+    return next((k for k in CURRENCY_KEYS
+                 if any(not _blank(r.get(k)) for r in table.rows)), "")
+
+
+def _codes(rows: Sequence[dict[str, Any]], key: str) -> set[str]:
+    """The currency codes that *rows* name under *key*."""
+    if not key:
+        return set()
+    return {str(r.get(key)).strip().upper() for r in rows if not _blank(r.get(key))}
+
+
+def _one_code(rows: Sequence[dict[str, Any]], key: str) -> str:
+    """The one currency code of *rows*, or ``""`` (task 5523).
+
+    It is ``""`` when the rows name more than one code, and also when some
+    rows name a code and others name none. A blank code is unknown, so the
+    file does not call the mix by the code of the other rows.
+    """
+    codes = _codes(rows, key)
+    if len(codes) != 1 or any(_blank(r.get(key)) for r in rows):
+        return ""
+    return next(iter(codes))
 
 
 def counted(n: int, noun: tuple[str, str]) -> str:
@@ -178,15 +253,53 @@ def too_many(rows: int, *, at_least: bool = False, cap: int | None = None) -> Sp
 _BUSY = threading.BoundedSemaphore(MAX_BUSY_EXPORTS)
 
 
+def large_size(rows: int, cells: int) -> bool:
+    """True when *rows* rows or *cells* cells pass :data:`LARGE_EXPORT_ROWS`
+    or :data:`LARGE_EXPORT_CELLS`, so their build takes a slot."""
+    return rows > LARGE_EXPORT_ROWS or cells > LARGE_EXPORT_CELLS
+
+
 def is_large(tables: Sequence[Table]) -> bool:
     """True when a build of *tables* passes :data:`LARGE_EXPORT_ROWS` rows or
     :data:`LARGE_EXPORT_CELLS` cells, so it takes a slot."""
     rows = sum(len(t.rows) for t in tables)
     cells = sum(len(t.rows) * max(1, len(t.fields)) for t in tables)
-    return rows > LARGE_EXPORT_ROWS or cells > LARGE_EXPORT_CELLS
+    return large_size(rows, cells)
 
 
-async def run_in_slot(large: bool, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+@dataclass
+class HeldSlot:
+    """A slot that :func:`held_slot` took before a read (DATA-2e).
+    ``handed`` turns True when :func:`run_in_slot` takes it over."""
+
+    handed: bool = False
+
+
+@contextlib.asynccontextmanager
+async def held_slot(large: bool) -> AsyncIterator[HeldSlot | None]:
+    """Take a slot BEFORE a large read, so the read and the build of one file
+    count as one build of the memory budget (DATA-2e, a dataset source).
+
+    It yields None when *large* is False. The acquire never blocks: with no
+    free slot it raises :class:`SpreadsheetError` with :data:`BUSY_TEXT` at
+    once. Pass the slot to :func:`run_in_slot` as ``held``, and the build
+    THREAD frees it. When no build starts (a refusal, a fault or a cancel of
+    the read), the end of this block frees it. It never frees a slot twice."""
+    if not large:
+        yield None
+        return
+    if not _BUSY.acquire(blocking=False):
+        raise SpreadsheetError(BUSY_TEXT)
+    slot = HeldSlot()
+    try:
+        yield slot
+    finally:
+        if not slot.handed:
+            _BUSY.release()
+
+
+async def run_in_slot(large: bool, fn: Callable[..., Any], /, *args: Any,
+                      held: HeldSlot | None = None, **kwargs: Any) -> Any:
     """``fn(*args, **kwargs)`` in a worker thread. A *large* build holds one of
     the :data:`MAX_BUSY_EXPORTS` slots until the THREAD ends.
 
@@ -195,11 +308,15 @@ async def run_in_slot(large: bool, fn: Callable[..., Any], /, *args: Any, **kwar
     the slot when *fn* ends, and the await is shielded. So a cancel of the
     caller (a turn deadline, a member who stops the turn) leaves the slot held
     while the thread still builds. A failure before the submit frees the slot
-    at once, and the job never runs, so it never frees it twice. This is the
-    one way to take a slot, so no caller can free it early."""
-    if not large:
+    at once, and the job never runs, so it never frees it twice. This and
+    :func:`held_slot` are the only ways to take a slot, so no caller can free
+    it early. *held* is a slot of :func:`held_slot`: this call takes it over,
+    and takes no second slot."""
+    if held is not None:
+        held.handed = True  # from here on, this call frees it, never the block
+    elif not large:
         return await asyncio.to_thread(fn, *args, **kwargs)
-    if not _BUSY.acquire(blocking=False):
+    elif not _BUSY.acquire(blocking=False):
         raise SpreadsheetError(BUSY_TEXT)
     ctx = contextvars.copy_context()
 
@@ -584,13 +701,22 @@ def shape(plan: SheetPlan, table: Table) -> _Shaped:
 
     types: list[str] = []
     currencies: list[str] = []
-    for column, key in picked:
-        kind = column.type or infer_type([r.get(key) for r in rows])
+    money_key = currency_key(table)
+    #: The summed columns whose type the writer guessed (task 5523). A
+    #: ``stored`` or ``rows`` money field such as ``total`` infers as a number,
+    #: so its total gets the same currency check as a ``currency`` column.
+    guessed: set[int] = set()
+    for i, (column, key) in enumerate(picked):
+        kind = column.type or table.types.get(key)
+        if not kind:
+            kind = infer_type([r.get(key) for r in rows])
+            guessed.add(i)
         code = column.currency
-        if kind == "currency" and not code:
-            codes = {str(r.get("currency") or "").upper() for r in rows
-                     if not _blank(r.get("currency"))}
-            code = next(iter(codes)) if len(codes) == 1 else ""
+        if kind == "currency" and money_key and _codes(rows, money_key):
+            # The rows win over a code that the spec names: a sheet of USD
+            # and INR rows never shows as INR (task 5523).
+            found = _one_code(rows, money_key)
+            code = found if not code or code.strip().upper() == found else ""
         types.append(kind)
         currencies.append(code if _CURRENCY.match(code or "") else "")
     headers = [column.header or labels[key] for column, key in picked]
@@ -632,12 +758,14 @@ def shape(plan: SheetPlan, table: Table) -> _Shaped:
         line: list[Any] = [None] * len(picked)
         for i in summed:
             key = picked[i][1]
-            if types[i] == "currency" and not picked[i][0].currency:
-                codes = {str(r.get("currency") or "").upper() for r in part
-                         if not _blank(r.get("currency"))}
-                if len(codes) > 1:
-                    line[i] = "mixed currencies"
-                    continue
+            if (types[i] == "currency" or i in guessed) \
+                    and len(_codes(part, money_key)) > 1:
+                # No one sum over more than one currency, for a currency
+                # column and for a number column of a guessed type (task
+                # 5523). Group by the currency column for one total in each.
+                # A column "type" of the spec keeps a sum of counts.
+                line[i] = MIXED_CURRENCIES
+                continue
             values = [r[key] for r in part
                       if isinstance(r[key], (int, float, Decimal))
                       and not isinstance(r[key], bool)]
@@ -726,7 +854,7 @@ def build(plans: Sequence[SheetPlan], tables: Sequence[Table], *,
     bold = Font(bold=True)
     fill = PatternFill("solid", fgColor="D9E1F2")
     summary: list[dict[str, Any]] = []
-    for plan, part in zip(plans, shaped, strict=True):
+    for plan, part, table in zip(plans, shaped, tables, strict=True):
         sheet = book.create_sheet(plan.name)
         # A write-only sheet takes its widths and its frozen row before any row.
         widths = [len(h) for h in part.headers]
@@ -754,6 +882,12 @@ def build(plans: Sequence[SheetPlan], tables: Sequence[Table], *,
                     cell.font = bold
                 line.append(cell)
             sheet.append(line)
+        if table.note:
+            # DATA-2e: the note is the last line, so the file is never
+            # quietly short. It goes through the same cell guard.
+            cell = _cell(sheet, table.note)
+            cell.font = bold
+            sheet.append([cell])
         summary.append({"sheet": plan.name, "rows": part.count,
                         "columns": part.headers, "groups": part.groups})
     out = io.BytesIO()
@@ -828,26 +962,35 @@ def list_workbook(
 
 __all__ = [
     "BUSY_TEXT",
+    "CURRENCY_KEYS",
     "LARGE_EXPORT_CELLS",
     "LARGE_EXPORT_ROWS",
     "MAX_BUSY_EXPORTS",
+    "MAX_DATASET_BYTES",
+    "MAX_DATASET_CELLS",
+    "MAX_DATASET_ROWS",
     "MAX_EXPORT_CELLS",
     "MAX_EXPORT_ROWS",
     "MAX_SPEC_CHARS",
     "MAX_STORED_ROWS",
     "MEDIA_TYPE",
+    "MIXED_CURRENCIES",
     "Built",
     "Column",
     "Condition",
     "Field",
+    "HeldSlot",
     "SheetPlan",
     "SpreadsheetError",
     "Table",
     "build",
     "cell_value",
     "check_size",
+    "currency_key",
+    "held_slot",
     "infer_type",
     "is_large",
+    "large_size",
     "list_workbook",
     "parse_query_spec",
     "parse_spec",

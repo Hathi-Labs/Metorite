@@ -228,6 +228,8 @@ const ACTION_META: Record<string, { icon: string; label: string }> = {
   answer_decision: { icon: "UserPlus", label: "Decision answered" },
   // SW-43c: the member's own answer to an agent, taken back or changed.
   change_agent_answer: { icon: "PenLine", label: "Answer to the agent changed" },
+  // SW-18c: a person approves agent work, or sends it back.
+  approve_agent_work: { icon: "CheckCircle2", label: "Agent work reviewed" },
   ask_person: { icon: "UserPlus", label: "Person asked" },
   withdraw_ask: { icon: "UserMinus", label: "Ask withdrawn" },
   add_report_recipient: { icon: "UserPlus", label: "Recipient added" },
@@ -369,6 +371,8 @@ export const GUARDED_TOOLS: ReadonlySet<string> = new Set([
   "answer_decision",
   // SW-43c
   "change_agent_answer",
+  // SW-18c
+  "approve_agent_work",
   // WS-AP AP-10a
   "ask_person",
   "withdraw_ask",
@@ -379,6 +383,9 @@ export const GUARDED_TOOLS: ReadonlySet<string> = new Set([
   // WS-39 TPL-1a
   "save_as_template",
   "create_project_from_template",
+  // SW-121c: a stand-in is a grant (D169)
+  "add_answer_stand_in",
+  "remove_answer_stand_in",
 ]);
 
 /**

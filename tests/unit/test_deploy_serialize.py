@@ -1262,6 +1262,8 @@ class TestEveryCaddyHostIsProved:
             "www.metorite.com", "operator.metorite.com",
             # WS-55 EA-10b: the MCP edge (external_agent_access.md §15.3).
             "mcp.metorite.com",
+            # CRM-FORMS S5 B (task 4938): the public forms.
+            "forms.metorite.com",
         }, res.stdout
 
     def test_every_host_answering_passes(self, tmp_path: pathlib.Path) -> None:

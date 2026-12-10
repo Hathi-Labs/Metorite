@@ -22,6 +22,8 @@ import {
   isExpired,
   nameClash,
   replaceWarning,
+  freeName,
+  COMPANIES_NOTE,
   approveBody,
   approveFailure,
   defaultForm,
@@ -32,6 +34,9 @@ import {
   parseLookup,
   successLine,
   suggestName,
+  isBcKind,
+  kindLabel,
+  namePlaceholders,
   type Lookup,
 } from "./connectorPairing";
 
@@ -121,6 +126,37 @@ describe("the name", () => {
     expect(nameProblem(suggestName("OFFICE-PC"))).toBeNull();
     expect(suggestName("OFFICE-PC")).toBe("tally-office-pc");
     expect(nameProblem(suggestName("!!"))).toBeNull();
+  });
+  it("suggests bc-<machine> for the Business Central kind (BC-OP-4a)", () => {
+    expect(suggestName("OFFICE-PC", "business-central")).toBe("bc-office-pc");
+    expect(suggestName("OFFICE-PC", "tally")).toBe("tally-office-pc");
+    expect(suggestName("!!", "business-central")).toBe("bc");
+    expect(nameProblem(suggestName("!!", "business-central"))).toBeNull();
+    expect(defaultForm("a@x.in", "OFFICE-PC", "on", "business-central").name).toBe("bc-office-pc");
+  });
+});
+
+describe("the kind of program (BC-OP-4a)", () => {
+  it("names the Tally kind in words", () => {
+    expect(kindLabel("tally")).toBe("TallyPrime");
+    expect(kindLabel(" TALLY ")).toBe("TallyPrime");
+  });
+  it("names the Business Central kind in words", () => {
+    expect(kindLabel("business-central")).toBe("Business Central (on-premises)");
+    expect(kindLabel(" Business-Central ")).toBe("Business Central (on-premises)");
+  });
+  it("keeps an unknown kind as the server sent it", () => {
+    expect(kindLabel("sap")).toBe("sap");
+    expect(kindLabel(undefined)).toBe("");
+  });
+  it("knows the BC kind only by its exact value, in any case", () => {
+    expect(isBcKind("business-central")).toBe(true);
+    expect(isBcKind("tally")).toBe(false);
+    expect(isBcKind(null)).toBe(false);
+  });
+  it("gives the placeholders of the kind", () => {
+    expect(namePlaceholders("business-central")).toEqual({ name: "bc-office", label: "Office BC" });
+    expect(namePlaceholders("tally")).toEqual({ name: "tally-office", label: "Office Tally" });
   });
 });
 
@@ -268,12 +304,25 @@ describe("a name that exists already", () => {
     expect(nameClash("brave", rows)).toEqual({ kind: "url" });
     expect(nameClash("fresh", rows)).toEqual({ kind: "none" });
   });
-  it("says what a replace does", () => {
-    expect(replaceWarning({ kind: "link", machine: "OFFICE-PC" }, "tally-office")).toBe(
-      "This replaces the connector on OFFICE-PC. The program there stops until you pair it again. " +
+  it("asks to replace the old computer with the new one", () => {
+    expect(replaceWarning({ kind: "link", machine: "OFFICE-PC" }, "tally-office", "NEW-PC")).toBe(
+      "Replace OFFICE-PC with NEW-PC? The program on OFFICE-PC stops until you connect it again. " +
         "This form sets who may use it again.",
     );
-    expect(replaceWarning({ kind: "link", machine: "" }, "tally-office")).toContain("on tally-office");
+    expect(replaceWarning({ kind: "link", machine: "" }, "tally-office", "NEW-PC")).toContain(
+      "Replace tally-office with NEW-PC?",
+    );
+  });
+  it("suggests a free name for another office", () => {
+    expect(freeName("tally-office", rows)).toBe("tally-office-2");
+    expect(freeName("fresh", rows)).toBe("fresh");
+    const more = [...rows, row({ kind: "mcp", id: "mcp:tally-office-2", detail: { name: "tally-office-2", transport: "link" } })];
+    expect(freeName("tally-office", more)).toBe("tally-office-3");
+    expect(freeName("tally-office", null)).toBe("tally-office");
+  });
+  it("says where the companies change", () => {
+    expect(COMPANIES_NOTE).toContain("http://127.0.0.1:8765/setup");
+    expect(COMPANIES_NOTE).toContain("Choose the companies there.");
   });
   const ready = () => ({ ...defaultForm("d@a.in", "PC", "on"), name: "tally-office", accepted: true });
   it("needs a confirm tick to replace a link row", () => {

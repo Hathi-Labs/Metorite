@@ -72,6 +72,8 @@ class Books:
         self.vouchers: dict[str, tuple[date, int, str]] = {}
         self.sent: list = []
         self.held: int | None = None
+        # BOOKSFROM of the company (TLY-4b): the start of the copy window.
+        self.books_from = date(2025, 4, 1)
 
     def put(self, guid: str, on: date, vtype: str, number: str, alter: int, amount="100.00"):
         self.vouchers[guid] = (on, alter, _vch(guid, on, vtype, number, alter, amount))
@@ -86,6 +88,12 @@ class Books:
             raise TallyDown
         name = req.findtext("HEADER/ID")
         assert name != "BridgeLedgersToDate", "R03b hung a real Tally (run 5)"
+        if name == "BridgeCompanies":
+            return parse_answer(
+                f'<ENVELOPE><BODY><DATA><COLLECTION><COMPANY NAME="{CO}"><NAME>{CO}</NAME>'
+                f'<BOOKSFROM TYPE="Date">{to_tally_date(self.books_from)}</BOOKSFROM>'
+                "</COMPANY></COLLECTION></DATA></BODY></ENVELOPE>".encode()
+            )
         if name in ("BridgeLedgerNames", "BridgeOneLedger"):
             return parse_answer((SYNTHETIC / "SYNTHETIC_ledgers.xml").read_bytes())
         assert name == "BridgeVouchersSince", name

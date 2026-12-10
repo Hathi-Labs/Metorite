@@ -165,6 +165,7 @@ class InboundHandler:
                             mime_type=mime,
                             size_bytes=size,
                             provider_attachment_id=str(att_idx),
+                            provider_part_id=str(att_idx),
                         )
                     )
                 elif content_type == "text/plain" and "attachment" not in disposition:

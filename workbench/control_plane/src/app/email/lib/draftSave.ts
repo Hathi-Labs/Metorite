@@ -115,7 +115,7 @@ const HTML_UNAVAILABLE = "html_unavailable";
  * True for the 409 of a send that could not read the HTML of a Gmail draft
  * (D-G3a-f7-11). It reads the status as `statusOf` in `forward.ts` does. The
  * detail of this 409 is an object, so `gatewayFetch` keeps it in `detail`,
- * and the message reads "[object Object]".
+ * and the message holds no word of it.
  */
 export function isHtmlUnavailable(err: unknown): boolean {
   if (typeof err !== "object" || err === null) return false;

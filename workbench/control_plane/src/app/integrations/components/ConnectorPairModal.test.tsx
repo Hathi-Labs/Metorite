@@ -1,11 +1,11 @@
-// LNK-4 (task 3661): the screens of "Pair a local connector", drawn to a string.
+// LNK-4 (task 3661): the screens of "Connect a computer", drawn to a string.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { defaultForm, type Lookup } from "../lib/connectorPairing";
+import { approveFailure, connectTitle, defaultForm, lookupFailure, type Lookup } from "../lib/connectorPairing";
 import { ApproveStep, CodeStep, DoneStep } from "./ConnectorPairModal";
 
 const noop = () => undefined;
@@ -139,10 +139,10 @@ describe("the approval step", () => {
 });
 
 describe("the replace confirm, the countdown and the stale notice", () => {
-  const link = { kind: "link", machine: "OFFICE-PC" } as const;
   it("shows the replace warning and a tick for a link row of the same name", () => {
-    const html = approve({ clash: link });
-    expect(html).toContain("This replaces the connector on OFFICE-PC.");
+    const html = approve({ clash: { kind: "link", machine: "OLD-PC" }, lookup: { ...LOOKUP, machine: "NEW-PC" } });
+    expect(html).toContain("Replace OLD-PC with NEW-PC?");
+    expect(html).toContain("The program on OLD-PC stops until you connect it again.");
     expect(html).toContain("I understand the program there stops");
   });
   it("shows a stop line for a URL row of the same name", () => {
@@ -239,3 +239,86 @@ describe("the done step", () => {
     expect(html).toContain("Waiting for OFFICE-PC. The customer confirms there.");
   });
 });
+
+describe("the approval step of the Business Central kind (BC-OP-4a)", () => {
+  const BC: Lookup = { ...LOOKUP, kind: "business-central", machine: "BC-PC", tally_release: "6.6.3" };
+  const bcForm = { ...defaultForm("dana@acme.in", "BC-PC", "on", "business-central") };
+  it("names the kind in words under a member label, and shows no Tally release", () => {
+    const html = approve({ lookup: BC, form: bcForm });
+    expect(html).toContain("Business Central (on-premises)");
+    expect(html).toContain("Connects to");
+    expect(html).not.toContain(">Kind<");
+    expect(html).not.toContain("Tally release");
+    expect(html).not.toContain("6.6.3");
+  });
+  it("suggests a bc- name and the Business Central placeholders", () => {
+    expect(bcForm.name).toBe("bc-bc-pc");
+    const html = approve({ lookup: BC, form: { ...bcForm, name: "", label: "" } });
+    expect(html).toContain('placeholder="bc-office"');
+    expect(html).toContain('placeholder="Office BC"');
+  });
+  it("keeps the Tally words for the Tally kind", () => {
+    const html = approve({ form: { ...defaultForm("dana@acme.in", "OFFICE-PC", "on"), name: "", label: "" } });
+    expect(html).toContain('placeholder="tally-office"');
+    expect(html).toContain('placeholder="Office Tally"');
+    expect(html).not.toContain("Business Central");
+  });
+});
+
+describe("the stamp of the old pairing (LCJ-1c)", () => {
+  const src = readFileSync(join(__dirname, "ConnectorPairModal.tsx"), "utf-8");
+  it("notes the stamp of the row of the name before the approval, and keeps no client clock", () => {
+    const note = src.indexOf("acceptedStampOf(rows, form.name)");
+    const post = src.indexOf("await approvePairing(");
+    expect(note).toBeGreaterThan(-1);
+    expect(note).toBeLessThan(post);
+    expect(src).not.toMatch(/approvedAtMs/);
+    expect(src).toMatch(/approved\.name === form\.name \? prior : null/);
+  });
+});
+
+// LCJ-2 (task 5679): plain words. No member-visible text of the dialog says one
+// of these words. The Tally step of the guide may say "port" (ConnectGuideModal).
+const BANNED = /local connector|\bpair(?:s|ed|ing)?\b|registry name|\bMCP\b|\bports?\b|\blinks?\b/i;
+const textOf = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/&[a-z]+;/g, "'");
+
+describe("plain words in the dialog (LCJ-2)", () => {
+  it("shows no banned word on the approval step, in any state", () => {
+    const states = [
+      approve(),
+      approve({ lookup: { ...LOOKUP, domain_matches: false } }),
+      approve({ clash: { kind: "link", machine: "OFFICE-PC" } as never, form: { ...defaultForm("d@acme.in", "OFFICE-PC", "on"), name: "tally-x" } }),
+      approve({ clash: { kind: "url" } as never }),
+      approve({ access: "no_manage" as never }),
+    ];
+    for (const html of states) expect(textOf(html)).not.toMatch(BANNED);
+  });
+  it("shows no banned word on the code step or the done step", () => {
+    const code = renderToStaticMarkup(
+      createElement(CodeStep, { code: "", error: null, busy: false, downloadHref: "https://x.test/i", onCode: noop, onLookup: noop, onCancel: noop }),
+    );
+    expect(textOf(code)).not.toMatch(BANNED);
+    expect(textOf(renderToStaticMarkup(createElement(DoneStep, { machine: "OFFICE-PC", onClose: noop })))).not.toMatch(BANNED);
+  });
+  it("names the kind and the computer in the title of the approval step", () => {
+    expect(connectTitle("tally", "OFFICE-PC")).toBe("Connect Tally from OFFICE-PC");
+    expect(connectTitle("business-central", "BC-SRV")).toBe("Connect Business Central from BC-SRV");
+    expect(connectTitle(null, "")).toBe("Connect a computer");
+    expect(connectTitle("", "OFFICE-PC")).toBe("Connect a computer");
+  });
+  it("keeps the banned words out of the default title, the menu entry and the refusals", () => {
+    const src = readFileSync(join(__dirname, "ConnectorPairModal.tsx"), "utf-8");
+    const page = readFileSync(join(__dirname, "../page.tsx"), "utf-8");
+    expect(src).toContain('title = "Connect a computer"');
+    expect(src).toMatch(/connectTitle\(lookup\.kind, lookup\.machine\)/);
+    expect(page).toContain('label: "Connect a computer"');
+    for (const f of [off(), notice()]) expect(f).not.toMatch(BANNED);
+  });
+});
+
+function off() {
+  return lookupFailure(404, null, null).text;
+}
+function notice() {
+  return approveFailure(409, { code: "notice_changed" }, null, "everyone").text;
+}

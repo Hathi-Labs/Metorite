@@ -113,7 +113,7 @@ describe("/studio/screen-preview?pkg= (G16b-2)", () => {
 
   it("a draft with no screens/*.tsx gives one sentence that names the path shape", () => {
     expect(draftPageState(OWNER, files({ "index.tsx": SCREEN, "modules/a/b.ts": "" }))).toEqual({ kind: "no_screens", message: NO_SCREEN_LINE });
-    expect(NO_SCREEN_LINE).toContain("screens/<Name>.tsx");
+    expect(NO_SCREEN_LINE).toContain("screens/<name>/index.tsx");
   });
 
   it("code_paused compiles nothing, and code_off compiles", () => {
@@ -160,5 +160,26 @@ describe("/studio/screen-preview?pkg= (G16c-2)", () => {
     expect(draft).toMatch(/lastRead\.current = read\.data;/);
     // A read with the same hash keeps the held files, so nothing compiles again.
     expect(draft).toMatch(/if \(loaded && \(!held \|\| held\.sha !== loaded\.sha\)\) \{/);
+  });
+
+  it("stores an ok compile with the verdict of its first paint on the code-first fact, and main's body off it (STU-LAND)", () => {
+    // Mutations: store at the compile with no paint verdict on the fact, send `rendered` off it, or drop the
+    // timer of RENDER_WAIT_MS -> red.
+    const draft = between("function DraftPreview(", "function Preview()");
+    expect(draft).toMatch(/const codeFirst = useStudioCodeFirstOn\(\);/);
+    expect(draft).toMatch(/const body = paint \? withRender\(made, paint\.painted, paint\.note\) : compileOnly\(made\);\s*const offer = offerCheck\(sends\.current, body\);/);
+    // Off the fact, each cell is main's: it stores its compile at once, with main's six keys.
+    expect(draft).toMatch(/\{codeFirst \? \(\s*<DraftCell /);
+    expect(draft).toMatch(/onResult=\{\(outcome\) => \{ show\(sha, outcome\); record\(sha, outcome, null\); \}\}/);
+    expect(PAGE).toMatch(/const \{ rendered: _rendered, \.\.\.six \} = body;\s*return six;/);
+    const cell = between("function DraftCell(", "function DraftPreview(");
+    // The compile shows at once. Only a compile error is stored at once.
+    expect(cell).toMatch(/show\(sha, o\);\s*if \(o\.error\) settle\(NO_PAINT\);/);
+    expect(cell).toMatch(/timer\.current = setTimeout\(\(\) => settle\(NO_PAINT\), RENDER_WAIT_MS\);/);
+    expect(cell).toMatch(/onRendered=\{\(painted, note\) => settle\(\{ painted, note \}\)\}/);
+    expect(cell).toMatch(/if \(outcome\.current\) record\(sha, outcome\.current, paint\);/);
+    // On the fact each draft cell is a DraftCell. Off it, the one other cell is main's.
+    expect([...PAGE.matchAll(/<DraftCell\b/g)]).toHaveLength(1);
+    expect(draft.match(/onResult=/g)).toHaveLength(1);
   });
 });

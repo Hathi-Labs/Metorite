@@ -32,6 +32,8 @@ What this proves:
 - D12: ``mcp.remove`` of a ``link`` row deletes its queue, its health and
   its pending markers, and no key of another connection;
 - an org off ``LINK_CONNECTOR_ORGS`` gets no ``link`` row in a run;
+- LNK-4b part a: a program revoke deletes the health key of its connection,
+  so the next run read leaves the row out at once;
 - LNK-4b part b: ``enabled_meta`` drops a stale ``link`` row in full mode,
   keeps it in flag mode, and writes no row.
 
@@ -201,6 +203,49 @@ async def test_the_first_poll_moves_the_row_to_connected_through_the_store(run) 
     assert abs(row["last_sync_at"].timestamp() - time.time()) < 30
 
 
+async def test_the_console_test_of_a_waiting_row_moves_it_to_connected(run) -> None:
+    """Task 5860: the Test of a waiting row applies the row write of the run
+    read to that one row. No run read happens here. A row with no poll says
+    ``link_no_poll`` and stays in ``needs_reconnect``."""
+    from gateway.connections import mcp
+    from gateway.routes import integrations_connections as routes
+
+    name = _name("consoletest")
+    credential, _, _ = await _pair(run, run.org_a, name)
+
+    async def _test() -> Any:
+        [srv] = [s for s in await mcp.list_servers(run.org_a) if s.name == name]
+        return await routes._link_test(run.org_a, srv)
+
+    out = await _test()
+    assert (out.ok, out.error) == (False, "link_no_poll")
+    assert _row(run, run.org_a, name)["status"] == "needs_reconnect"
+    assert (await _poll_once(credential)).status_code == 200
+    out = await _test()
+    assert (out.ok, out.error) == (True, None)
+    row = _row(run, run.org_a, name)
+    assert (row["status"], row["last_error"]) == ("connected", None)
+    assert row["last_sync_at"] is not None
+
+
+async def test_the_console_test_of_a_waiting_row_with_no_live_credential_waits(run) -> None:
+    """Task 5860: a fresh poll with the credential revoked leaves the row in
+    ``needs_reconnect``. The Test answers ``link_no_poll`` and writes nothing."""
+    from gateway.connections import mcp
+    from gateway.routes import integrations_connections as routes
+
+    name = _name("consolenocred")
+    credential, connection_id, _ = await _pair(run, run.org_a, name)
+    assert (await _poll_once(credential)).status_code == 200
+    _end_credential(run, connection_id, "revoke")
+    before = _row(run, run.org_a, name)
+    [srv] = [s for s in await mcp.list_servers(run.org_a) if s.name == name]
+    out = await routes._link_test(run.org_a, srv)
+    assert (out.ok, out.error) == (False, "link_no_poll")
+    assert _row(run, run.org_a, name) == before
+    assert before["status"] == "needs_reconnect"
+
+
 async def test_tally_down_and_no_poll_write_their_codes(run) -> None:
     name = _name("codes")
     credential, connection_id, _ = await _pair(run, run.org_a, name)
@@ -237,6 +282,28 @@ async def test_a_program_revoke_moves_the_row_back_to_needs_reconnect(run) -> No
     assert (await _poll_once(credential)).status_code == 401
     await _age_health(run.org_a, connection_id)
     assert name not in await _names(run.org_a)
+    row = _row(run, run.org_a, name)
+    assert (row["status"], row["last_error"]) == ("needs_reconnect", "link_revoked")
+
+
+async def test_a_program_revoke_leaves_the_row_out_of_the_next_read_at_once(run) -> None:
+    """LNK-4b part a (§3.8.12 row (j)): the door deletes the health key of
+    the revoked connection, so the next run read leaves the row out with no
+    wait of 60 s. Another connection of org A stays in the run, and its key
+    stays."""
+    from acb_auth import connector_link as link
+
+    name, other = _name("revnow"), _name("revkeep")
+    credential, connection_id, _ = await _pair(run, run.org_a, name)
+    other_cred, other_id, _ = await _pair(run, run.org_a, other)
+    await _poll_once(credential)
+    await _poll_once(other_cred)
+    assert {name, other} <= set(await _names(run.org_a))
+    assert (await _revoke(credential)).status_code == 200
+    assert await link.read_health(run.org_a, connection_id) is None
+    assert await link.read_health(run.org_a, other_id) is not None
+    names = await _names(run.org_a)
+    assert name not in names and other in names
     row = _row(run, run.org_a, name)
     assert (row["status"], row["last_error"]) == ("needs_reconnect", "link_revoked")
 

@@ -269,9 +269,12 @@ async def _chat_tools(org: str, member: str, *, thread: str | None = None) -> li
     try:
         with _bound(org, member):
             async with asyncio.timeout(30):  # a hang guard only
+                # LNK-OPEN-k: the attach of a link row marks the chat
+                # session, so the run names the session that it binds later.
                 await ti._inject_mcp_servers(agent, "probe", organization_id=org,
                                              is_authorized=authz, opened=opened,
-                                             member_present=True)
+                                             member_present=True,
+                                             session_ctx={"session_id": thread or "lnk3c-r8-chat"})
         return list(getattr(agent, "mcp_tools", None) or [])
     finally:
         await _maf_mcp.close_mcp_tools(opened)
