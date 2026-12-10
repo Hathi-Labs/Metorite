@@ -466,14 +466,15 @@ async def notes_meeting(meeting_id: str, segments_offset: int = 0,
         return len(json.dumps(answer(), ensure_ascii=False))
 
     # CTX-2 (task 5890): the whole answer, as it is sent, stays under
-    # MAX_RESULT_CHARS. The page gives up its last segments first, and its line
-    # names the offset to go on with. Only then do the long texts come down.
-    while len(segs) > 1 and size() > MAX_RESULT_CHARS:
-        del segs[max(1, len(segs) * 3 // 4):]
+    # MAX_RESULT_CHARS. The long texts come down to 12,000 first, because they
+    # do not page. Then the page gives up its last segments, and its line names
+    # the offset to go on with.
     if size() > MAX_RESULT_CHARS:
         for key in ("summary_md", "scratch_notes", "copilot_brief"):
             if key in body:
                 body[key] = _long(data[key], 12_000)
+    while len(segs) > 1 and size() > MAX_RESULT_CHARS:
+        del segs[max(1, len(segs) * 3 // 4):]
     await _mark_read()
     return answer()
 

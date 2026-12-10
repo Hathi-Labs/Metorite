@@ -301,7 +301,18 @@ MAX_CHAT_MESSAGES = 200
 def _build_messages(body: AiCompleteRequest) -> list[dict[str, Any]]:
     if body.messages:
         msgs: list[dict[str, Any]] = []
-        for m in body.messages[-MAX_CHAT_MESSAGES:]:
+        # Every leading system message stays. Then the newest messages go in,
+        # and the first of them is a USER message (CTX-2, task 5890).
+        rest = list(body.messages)
+        lead = []
+        while rest and str(rest[0].get("role") or "") == "system":
+            lead.append(rest.pop(0))
+        tail = rest[-MAX_CHAT_MESSAGES:] if len(rest) > MAX_CHAT_MESSAGES else rest
+        if len(tail) < len(rest):
+            first_user = next((i for i, m in enumerate(tail)
+                               if str(m.get("role") or "user") == "user"), None)
+            tail = tail[first_user:] if first_user is not None else tail
+        for m in [*lead, *tail]:
             role = str(m.get("role") or "user")
             if role not in ("system", "user", "assistant"):
                 role = "user"

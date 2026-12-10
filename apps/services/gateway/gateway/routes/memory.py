@@ -63,7 +63,7 @@ PREFS_SCOPE_PREFIX = "prefs:"
 
 class SearchRequest(BaseModel):
     query: str
-    limit: int = 20
+    limit: int = 8
 
 
 class AddRequest(BaseModel):

@@ -8,7 +8,7 @@ CAPS-2 (task 5429): an answer above the spill size goes to the one spill
 store under the PARENT's key (org, member, thread), and the parent gets the
 preview and the footer. The parent reads the ref, and another owner gets
 NOT_FOUND. With the spill not ``on``, or a parent that does not hold
-``read_tool_result``, the cut stays at 56,000.
+``read_tool_result``, the cut stays at 60,000.
 """
 from __future__ import annotations
 
@@ -79,7 +79,7 @@ def test_marker_names_the_characters_left_out():
 
 def test_default_holds_a_whole_draft():
     """Mutation: put the default back to 8000. This test then fails."""
-    assert _SUB_AGENT_RESULT_CHARS_DEFAULT == 56_000
+    assert _SUB_AGENT_RESULT_CHARS_DEFAULT == 60_000
     src = inspect.getsource(executor._run_sub_agent_streaming)
     assert "str(_SUB_AGENT_RESULT_CHARS_DEFAULT)" in src
     assert "_sub_agent_answer(\n                raw_result, agent_name, _parent_spill_owner," in src
@@ -141,7 +141,7 @@ def test_a_long_answer_spills_under_the_parent_key(spill_on):
                     assert _read(ref) == trs.NOT_FOUND, "the sub-run's own key holds nothing"
                 finally:
                     release_tenant(sub)
-            assert len(out) < 56_000 and out.startswith("line of the sub-agent answer")
+            assert len(out) < 60_000 and out.startswith("line of the sub-agent answer")
             page = _read(ref)
             assert page != trs.NOT_FOUND and "line of the sub-agent answer" in page
             for org, member, thread in [("org-subcap-b", MEMBER, THREAD),
@@ -157,9 +157,9 @@ def test_a_long_answer_spills_under_the_parent_key(spill_on):
 
 
 @pytest.mark.parametrize("why", ["spill_off", "spill_shadow", "no_parent_key"])
-def test_with_no_spill_the_cut_stays_at_56000(monkeypatch, spill_on, why):
+def test_with_no_spill_the_cut_stays_at_60000(monkeypatch, spill_on, why):
     """The spill ``off`` or ``shadow`` (production today), or a parent with no
-    key: the answer is cut at 56,000 with the head and the tail, so ten joined
+    key: the answer is cut at 60,000 with the head and the tail, so ten joined
     answers stay near 560,000 chars. Only a spilled answer is larger, and it
     lives behind the handle.
 
@@ -172,7 +172,7 @@ def test_with_no_spill_the_cut_stays_at_56000(monkeypatch, spill_on, why):
     long = "Dear Asha,\n" + "x" * 150_000 + "\nRegards, Ravi"
     out = _sub_agent_answer(long, "drafts", parent, _SUB_AGENT_RESULT_CHARS_DEFAULT)
     assert out.startswith("Dear Asha,") and out.endswith("Regards, Ravi")
-    assert "[Sub-agent result cut:" in out and 55_000 < len(out) <= 56_200
+    assert "[Sub-agent result cut:" in out and 59_000 < len(out) <= 60_200
     assert len(trs._STORE) == 0
 
 
@@ -180,7 +180,7 @@ def test_with_the_spill_on_a_long_answer_spills(spill_on):
     """``on`` and a parent that reads handles: the answer goes behind a handle."""
     out = _sub_agent_answer("y" * 150_000, "drafts", (ORG, MEMBER, THREAD),
                             _SUB_AGENT_RESULT_CHARS_DEFAULT)
-    assert "[Stored result tr_" in out and len(out) < 56_000
+    assert "[Stored result tr_" in out and len(out) < 60_000
     assert len(trs._STORE) == 1
 
 
@@ -200,7 +200,7 @@ def test_a_real_sub_run_keeps_its_long_answer_for_the_parent(
     the model wire and the loader are replaced. The worker answers 90,000
     chars. A parent that holds ``read_tool_result`` gets the preview, and
     reads the ref on its own frame. A specialist parent that does not hold it
-    gets the answer cut at 56,000 and no handle, because it cannot read one.
+    gets the answer cut at 60,000 and no handle, because it cannot read one.
 
     Mutation: drop the spill from the executor, or spill for every parent.
     Then one of the two cases fails."""
@@ -267,10 +267,10 @@ def test_a_real_sub_run_keeps_its_long_answer_for_the_parent(
                 "worker", "Read.", "child-run", None, model="tier-fast"))
             if trs.READ_TOOL not in run_tools:
                 assert "[Stored result" not in text, "a handle the parent cannot read"
-                assert "[Sub-agent result cut:" in text and len(text) <= 56_200
+                assert "[Sub-agent result cut:" in text and len(text) <= 60_200
                 assert len(trs._STORE) == 0
                 return
-            assert len(text) < 56_000, "the parent got the whole answer"
+            assert len(text) < 60_000, "the parent got the whole answer"
             ref = _ref_of(text)
             assert "fact of the long answer" in _read(ref)
             other = _bind("org-subcap-b", MEMBER, THREAD)

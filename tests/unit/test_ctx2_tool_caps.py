@@ -104,7 +104,7 @@ def test_the_dataset_answer_numbers() -> None:
 def test_the_sub_agent_cap() -> None:
     from orchestrator import executor
 
-    assert executor._SUB_AGENT_RESULT_CHARS_DEFAULT == WHOLE
+    assert executor._SUB_AGENT_RESULT_CHARS_DEFAULT == 60_000
 
 
 def test_the_retrieval_numbers() -> None:
@@ -129,6 +129,14 @@ def test_the_app_chat_sends_the_newest_200_messages() -> None:
     sent = runtime._build_messages(body)
     assert runtime.MAX_CHAT_MESSAGES == 200 and len(sent) == 200
     assert sent[0]["content"] == "m100" and sent[-1]["content"] == "m299"
+    # A system message stays, and the cut starts on a user message.
+    turns = [{"role": "system", "content": "rules"}]
+    for i in range(301):
+        turns.append({"role": "user" if i % 2 == 0 else "assistant", "content": f"t{i}"})
+    sent = runtime._build_messages(runtime.AiCompleteRequest(messages=turns))
+    assert sent[0] == {"role": "system", "content": "rules"}
+    assert sent[1]["role"] == "user" and sent[-1]["content"] == "t300"
+    assert len(sent) <= 201
     few = runtime._build_messages(runtime.AiCompleteRequest(
         messages=[{"role": "user", "content": "only"}]))
     assert [m["content"] for m in few] == ["only"]
@@ -152,7 +160,7 @@ def test_the_brain_dump_and_memory_limits() -> None:
     ai = (ROOT / "apps/services/gateway/gateway/routes/tasks/ai.py").read_text(encoding="utf-8")
     assert "text_.strip()[:40_000]" in ai
     mem = (ROOT / "packages/acb_memory/acb_memory/mem0_client.py").read_text(encoding="utf-8")
-    assert "query: str, limit: int = 20)" in mem
+    assert "query: str, limit: int = 8)" in mem
 
 
 def test_a_company_answer_is_bounded_by_whole_lines() -> None:
@@ -194,3 +202,59 @@ def test_a_crm_timeline_drops_whole_entries_and_says_where_to_go_on(monkeypatch)
     assert f"({shown} entries" in out.splitlines()[0]
     assert f"offset={shown}" in out.splitlines()[-1]
     assert all(len(line) > 4000 for line in out.splitlines() if line.startswith("• "))
+
+
+def test_a_meeting_with_long_texts_still_returns_segments() -> None:
+    from acb_skills import notes_read_tools as n
+
+    segments = [{"idx": i, "start_s": i, "end_s": i + 1, "speaker_label": "A",
+                 "text": "word " * 20} for i in range(1000)]
+    data = {"id": "m", "summary_md": "s" * 30_000, "scratch_notes": "n" * 30_000,
+            "segments": segments}
+
+    async def fake_read(mid_raw, template, *a, **k):
+        return "00000000-0000-0000-0000-000000000001", type("R", (), {"data": data})()
+
+    async def no_mark() -> None:
+        return None
+
+    real_read, real_mark = n._read_meeting, n._mark_read
+    n._read_meeting, n._mark_read = fake_read, no_mark
+    try:
+        out = asyncio.run(n.notes_meeting("m", 0, 1000))
+    finally:
+        n._read_meeting, n._mark_read = real_read, real_mark
+    assert len(json.dumps(out, ensure_ascii=False)) <= WHOLE
+    assert out["transcript_shown"] >= 100
+
+
+def test_the_join_of_delegated_answers_is_capped() -> None:
+    from acb_skills import agent_tools
+
+    parts = [f"[a{i}]\n" + "x" * 60_000 for i in range(5)]
+    joined = "\n\n".join(agent_tools._cap_join(parts))
+    assert len(joined) <= agent_tools.JOIN_MAX_CHARS + 2_000
+    assert all(f"[a{i}]" in joined for i in range(5))
+    assert agent_tools._cap_join(["short"]) == ["short"]
+
+
+def test_a_company_cut_falls_between_hits_and_keeps_the_not_searched_line() -> None:
+    from acb_skills import company_search_tools as cs
+
+    hits = [{"app": "email", "kind": "email", "id": f"e{i}", "title": f"Mail {i}",
+             "hint": "Email", "snippet": "w" * 2000, "href": "/x"} for i in range(60)]
+    out = cs.format_answer({"hits": hits, "skipped": ["people"]})
+    lines = out.splitlines()
+    assert len(out) <= WHOLE and lines[-1].startswith("Not searched")
+    for i, line in enumerate(lines):
+        if line.startswith("- «"):
+            assert "full_id:" in lines[i + 1]
+
+
+def test_the_cut_task_read_header_counts_the_rows_shown() -> None:
+    from skill_projects import reads
+
+    items = ["head", "Timeline (latest 12 of 12):"] + [f"- row {i} " + "x" * 9_000 for i in range(12)]
+    out = reads._whole(items)
+    shown = sum(1 for line in out.splitlines() if line.startswith("- row"))
+    assert 0 < shown < 12 and f"Timeline (latest {shown} of 12):" in out

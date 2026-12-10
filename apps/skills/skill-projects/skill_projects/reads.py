@@ -782,6 +782,11 @@ def _whole(out: list[str]) -> str:
     kept = list(out)
     while len(kept) > 1 and size > RESULT_MAX - len(mark) - 1:
         size -= len(kept.pop()) + 1
+    # The timeline header counts the rows really shown.
+    at = next((i for i, line in enumerate(kept) if line.startswith("Timeline (latest ")), None)
+    if at is not None:
+        shown = sum(1 for line in kept[at + 1:] if line.startswith("- "))
+        kept[at] = re.sub(r"^Timeline \(latest \d+", f"Timeline (latest {shown}", kept[at], count=1)
     return "\n".join([*kept, mark])
 
 
