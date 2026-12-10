@@ -124,6 +124,7 @@ __all__ = [
     "MARK_NAMESPACE",
     "MARK_SOURCE_EMAIL",
     "MARK_SOURCE_PROGRAM",
+    "MARK_SOURCE_TEAM_CHAT",
     "MARK_TTL_S",
     "MARK_UNKNOWN",
     "MCP_LOADER_KEY",
@@ -144,6 +145,7 @@ __all__ = [
     "call_too_long_text",
     "chat_is_held",
     "chat_marked_now",
+    "chat_read_team_chat",
     "covered_chain",
     "egress_card_detail",
     "egress_held_answer",
@@ -157,6 +159,7 @@ __all__ = [
     "held_param_refusal",
     "held_reads_open",
     "hold_is_for_mail",
+    "in_words_of_mark",
     "is_card_bound_send",
     "is_card_write_tool",
     "is_delegation_tool",
@@ -171,6 +174,7 @@ __all__ = [
     "mark_is_program",
     "mark_run_outside_text",
     "mark_source",
+    "mark_team_chat_read",
     "mark_untrusted_answer",
     "mark_untrusted_session",
     "marked_sessions",
@@ -297,15 +301,27 @@ MARK_CACHE_MAX = 16384
 # as email, so the value ``"1"`` of a mark from before this change keeps
 # the email words. Fence: ``tests/unit/test_connector_link_injection.py``.
 
+# TC-3a (``team_chats.md`` §6.1, task 6044) adds a third source, the messages
+# of a team chat. It wins over the two others, so a chat that read both a team
+# chat and mail names the team chat. It picks words too, and no more: what a
+# chat that read a team chat may NOT do comes from the column
+# ``chat_session.team_chat_read_at`` (``gateway.team_chat_mark``), never from
+# this value. Redis can lose a mark, and one lost word costs nothing.
+
 #: The source of a mark from text that holds email. The default.
 MARK_SOURCE_EMAIL = "email"
 #: The source of a mark from the answer of a connected program (a ``link`` row).
 MARK_SOURCE_PROGRAM = "program"
+#: The source of a mark from the messages of a team chat (TC-3a).
+MARK_SOURCE_TEAM_CHAT = "team_chat"
 
 
 def _merged_source(old: str | None, new: str | None) -> str | None:
-    """The source of a session that holds the marks *old* and *new*. Email
-    wins over a program, and a known source wins over None (not read)."""
+    """The source of a session that holds the marks *old* and *new*. A team
+    chat wins over email, email wins over a program, and a known source wins
+    over None (not read)."""
+    if MARK_SOURCE_TEAM_CHAT in (old, new):
+        return MARK_SOURCE_TEAM_CHAT
     if MARK_SOURCE_EMAIL in (old, new):
         return MARK_SOURCE_EMAIL
     if MARK_SOURCE_PROGRAM in (old, new):
@@ -315,13 +331,15 @@ def _merged_source(old: str | None, new: str | None) -> str | None:
 
 def _source_of_value(value: Any) -> str | None:
     """The source that a Redis value of the mark holds. None for no value.
-    Only the exact program value reads as a program. Each other value,
-    the ``"1"`` of an old mark too, reads as email."""
+    Only the exact value of a program, or of a team chat, reads as that. Each
+    other value, the ``"1"`` of an old mark too, reads as email."""
     if value is None:
         return None
     if isinstance(value, bytes):
         value = value.decode("utf-8", "replace")
-    return MARK_SOURCE_PROGRAM if str(value) == MARK_SOURCE_PROGRAM else MARK_SOURCE_EMAIL
+    found = str(value)
+    return (found if found in (MARK_SOURCE_PROGRAM, MARK_SOURCE_TEAM_CHAT)
+            else MARK_SOURCE_EMAIL)
 
 
 def _program_form(text: str, *swaps: tuple[str, str]) -> str:
@@ -348,6 +366,31 @@ _PROGRAM_PACK_CHAT = (
     "This chat read text from a connected program, and such",
 )
 
+#: The reason phrases of each text of a mark, and their form for a chat that
+#: read a team chat (TC-3a). :func:`in_words_of_mark` changes a text with them.
+#: Only the words of the reason change. The order counts: a longer phrase comes
+#: before a phrase that is a part of it. A phrase holds no product name, because
+#: ``branded`` changes that name. Fence: ``tests/unit/test_team_chats_guards.py``
+#: reads each text of a mark, so a new text with no phrase here is red.
+_TEAM_CHAT_WORDS: tuple[tuple[str, str], ...] = (
+    ("a conversation that read email from outside senders",
+     "a conversation that read the messages of a team chat"),
+    ("This chat read text from outside senders, such as an email or a calendar invite, ",
+     "This chat read the messages of a team chat, "),
+    ("This chat read email from outside senders", "This chat read the messages of a team chat"),
+    ("This chat read an answer from the email assistant, which reads mail from outside. "
+     "A mail could ask for this call.",
+     "This chat read the messages of a team chat. A message could ask for this call."),
+    ("This chat read an answer from the email assistant, ",
+     "This chat read the messages of a team chat, "),
+    ("This chat read an answer of an agent that reads outside email, ",
+     "This chat read the messages of a team chat, "),
+    ("This chat holds text from email, ", "This chat holds messages of a team chat, "),
+    ("keeps no copy of email in ", "keeps no copy of them in "),
+    ("because the email asked for it", "because a message asked for it"),
+    ("because a mail or other outside text asks for it", "because such a message asks for it"),
+)
+
 
 class _PositiveLRU:
     """The sessions this process saw marked: ``(org, session)``. It holds
@@ -366,8 +409,8 @@ class _PositiveLRU:
 
     def add(self, session: tuple[str, str], source: str | None = None) -> None:
         """Hold *session*. *source* is the source of the mark, or None when
-        this process did not read it. A known source stays, and email wins
-        over a program (:func:`_merged_source`)."""
+        this process did not read it. A known source stays, a team chat wins
+        over email, and email wins over a program (:func:`_merged_source`)."""
         self._items[session] = _merged_source(self._items.get(session), source)
         self._items.move_to_end(session)
         while len(self._items) > self._bound:
@@ -477,14 +520,19 @@ async def mark_untrusted_answer(
     *source* is :data:`MARK_SOURCE_EMAIL` (the default) or
     :data:`MARK_SOURCE_PROGRAM` (LNK-OPEN-m). It changes only the words of
     the texts, never an effect. A program mark keeps a mark that the key
-    already holds, so email wins when a chat holds both."""
-    source = MARK_SOURCE_PROGRAM if source == MARK_SOURCE_PROGRAM else MARK_SOURCE_EMAIL
+    already holds, so email wins when a chat holds both. Only
+    :func:`mark_team_chat_read` passes :data:`MARK_SOURCE_TEAM_CHAT` (TC-3a),
+    and an email mark of this process keeps that value."""
+    if source not in (MARK_SOURCE_PROGRAM, MARK_SOURCE_TEAM_CHAT):
+        source = MARK_SOURCE_EMAIL
     session = _session_of(ctx)
     if session is None:
         _log.warning("egress.untrusted_answer_unmarked")
         return False
     with _MARKED_LOCK:
         _MARKED_SESSIONS.add(session, source)
+        if _MARKED_SESSIONS.source(session) == MARK_SOURCE_TEAM_CHAT:
+            source = MARK_SOURCE_TEAM_CHAT
     if _minted_session(ctx if ctx is not None else _bound_context()):
         _log.info("egress.untrusted_answer_marked", store="process", source=source)
         return True
@@ -495,8 +543,8 @@ async def mark_untrusted_answer(
         with organization_scope(org):
             client = get_tenant_redis()
             mark = key(MARK_NAMESPACE, thread)
-            if source == MARK_SOURCE_EMAIL:
-                await client.setex(mark, MARK_TTL_S, MARK_SOURCE_EMAIL)
+            if source != MARK_SOURCE_PROGRAM:
+                await client.setex(mark, MARK_TTL_S, source)
             elif not (await client.set(mark, MARK_SOURCE_PROGRAM, ex=MARK_TTL_S, nx=True)
                       or await client.expire(mark, MARK_TTL_S)):
                 # ``SET NX`` keeps a mark that is there already, and ``EXPIRE``
@@ -534,6 +582,69 @@ async def mark_untrusted_session(
     if _session_of(ctx) is None:
         return False
     return await mark_untrusted_answer(ctx)
+
+
+async def mark_team_chat_read(ctx: Mapping[str, Any] | None = None) -> bool:
+    """THE seam of a tool that reads a team chat (TC-3a, ``team_chats.md`` §6.1).
+
+    Call it BEFORE the tool gives a message, and give none unless it answers
+    True. It records two things, and True means that both hold:
+
+    1. ``chat_session.team_chat_read_at`` (``gateway.team_chat_mark``). It
+       closes the share of the chat, the save to memory on close,
+       ``query_history`` and the Knowledge writes. It holds only for the solo
+       chat of the member of the run. It locks the row of the chat, so a share
+       in another tab comes before it or after it, and never between.
+    2. The mark of :func:`mark_untrusted_answer`, with the source
+       :data:`MARK_SOURCE_TEAM_CHAT`. It holds what each outside text holds.
+
+    It FAILS CLOSED. Each of these gives False: no tenant, no session or no
+    member on the frame, a batch run, a chat with no row, a chat that another
+    person can read, and a fault of the database or of Redis. The order is the
+    database first, so a chat that is not solo takes no mark. A Redis fault
+    after it leaves a chat that cannot be shared, and that read nothing. That
+    is the safe side, and the next call repairs it.
+
+    *ctx* is the bound artifact context. Omit it to read the context of this
+    frame. No part comes from a tool argument or a request field (R5). The
+    tool still asks ``executor.run_is_solo`` first, for a room, a workflow and
+    a headless run. Fences: ``tests/unit/test_team_chats_guards.py`` and
+    ``tests/unit/test_team_chats_guards_r8.py`` (R8)."""
+    session = _session_of(ctx)
+    bound = ctx if ctx is not None else _bound_context()
+    member = str((bound or {}).get("member") or "").strip()
+    if session is None or not member or _minted_session(bound):
+        _log.info("egress.team_chat_unmarked")
+        return False
+    org, thread = session
+    try:
+        from gateway.team_chat_mark import mark_chat
+
+        if not await mark_chat(org, thread, member):
+            return False
+    except Exception as exc:  # the class only: a value never reaches a log
+        _log.warning("egress.team_chat_mark_failed", error=type(exc).__name__)
+        return False
+    return await mark_untrusted_answer(ctx, source=MARK_SOURCE_TEAM_CHAT)
+
+
+async def chat_read_team_chat(ctx: Mapping[str, Any] | None = None) -> bool:
+    """True when the chat of the run on this frame read a team chat (TC-3a).
+
+    It reads the column of :func:`mark_team_chat_read`, and never the mark in
+    Redis, so a chat that read mail is False. A frame with no chat is False. A
+    fault is True, so the caller keeps nothing (fail closed)."""
+    session = _session_of(ctx)
+    if session is None:
+        return False
+    if _minted_session(ctx if ctx is not None else _bound_context()):
+        return False  # the seam above refuses a batch run, so it read none
+    try:
+        from gateway.team_chat_mark import chat_used_team_chat
+
+        return await chat_used_team_chat(*session)
+    except Exception:  # fail closed
+        return True
 
 
 #: The three answers of :func:`session_mark_state`.
@@ -974,20 +1085,23 @@ def mark_source(ctx: Mapping[str, Any] | None = None) -> str:
     """The source of the mark of the run on this frame, for the words of a
     text only (LNK-OPEN-m, task 5802). It never decides an effect.
 
-    :data:`MARK_SOURCE_PROGRAM` only when the process cache holds the mark
-    with the program source and the run's own agent reads no mail. Each other
-    case, a source that this process did not read too, is
-    :data:`MARK_SOURCE_EMAIL`, the text from before LNK-OPEN-m. The cache
-    gets the source from the mark write, or from the read of
+    :data:`MARK_SOURCE_TEAM_CHAT` when the process cache holds the mark with
+    that source (TC-3a), whatever agent runs. :data:`MARK_SOURCE_PROGRAM` only
+    when the cache holds the mark with the program source and the run's own
+    agent reads no mail. Each other case, a source that this process did not
+    read too, is :data:`MARK_SOURCE_EMAIL`, the text from before LNK-OPEN-m.
+    The cache gets the source from the mark write, or from the read of
     :func:`session_mark_state` that comes before each text."""
     bound = ctx if ctx is not None else _bound_context()
+    session = _session_of(ctx)
+    source = None
+    if session is not None:
+        with _MARKED_LOCK:
+            source = _MARKED_SESSIONS.source(session)
+    if source == MARK_SOURCE_TEAM_CHAT:
+        return source
     if str((bound or {}).get("agent_name") or "") in UNTRUSTED_INPUT_AGENTS:
         return MARK_SOURCE_EMAIL
-    session = _session_of(ctx)
-    if session is None:
-        return MARK_SOURCE_EMAIL
-    with _MARKED_LOCK:
-        source = _MARKED_SESSIONS.source(session)
     return MARK_SOURCE_PROGRAM if source == MARK_SOURCE_PROGRAM else MARK_SOURCE_EMAIL
 
 
@@ -999,6 +1113,21 @@ def mark_is_program(ctx: Mapping[str, Any] | None = None) -> bool:
         return mark_source(ctx) == MARK_SOURCE_PROGRAM
     except Exception:
         return False
+
+
+def in_words_of_mark(text: str, ctx: Mapping[str, Any] | None = None) -> str:
+    """*text*, the email form of a text of the mark, in the words of a team
+    chat when the chat of this frame read one (TC-3a, :func:`mark_source`).
+    Else *text*, byte for byte. It changes the words of the reason only
+    (:data:`_TEAM_CHAT_WORDS`). A fault gives *text*."""
+    try:
+        if mark_source(ctx) != MARK_SOURCE_TEAM_CHAT:
+            return text
+    except Exception:
+        return text
+    for old, new in _TEAM_CHAT_WORDS:
+        text = text.replace(old, new)
+    return text
 
 
 #: The detail line of the card of an egress call after an untrusted answer,
@@ -1016,7 +1145,8 @@ EGRESS_CARD_DETAIL_PROGRAM = ("This chat read an answer from a connected program
 def egress_card_detail(ctx: Mapping[str, Any] | None = None) -> str:
     """The detail line of an egress card, in the words of the source of the
     mark (:func:`mark_is_program`)."""
-    return EGRESS_CARD_DETAIL_PROGRAM if mark_is_program(ctx) else EGRESS_CARD_DETAIL
+    return in_words_of_mark(
+        EGRESS_CARD_DETAIL_PROGRAM if mark_is_program(ctx) else EGRESS_CARD_DETAIL, ctx)
 
 
 def held_cut_refusal(body: object, ctx: Mapping[str, Any] | None = None) -> str:
@@ -1025,14 +1155,14 @@ def held_cut_refusal(body: object, ctx: Mapping[str, Any] | None = None) -> str:
     package, so the source goes in as an argument."""
     from acb_common.card_body import cut_refusal
 
-    return cut_refusal(body, program=mark_is_program(ctx))
+    return in_words_of_mark(cut_refusal(body, program=mark_is_program(ctx)), ctx)
 
 
 def store_write_refused_text(tool: str, ctx: Mapping[str, Any] | None = None) -> str:
     """The answer of a :data:`STORE_WRITES` call in a run that holds mail
     (:func:`run_holds_mail`), in the words of the source of the mark."""
     template = (PROGRAM_STORE_WRITE_REFUSED if mark_source(ctx) == MARK_SOURCE_PROGRAM
-                else MAIL_STORE_WRITE_REFUSED)
+                else in_words_of_mark(MAIL_STORE_WRITE_REFUSED, ctx))
     return template.format(tool=tool)
 
 
@@ -1099,7 +1229,8 @@ def call_too_long_text(tool: str, ctx: Mapping[str, Any] | None = None) -> str:
     """:data:`EGRESS_CALL_TOO_LONG_TEXT` for *tool*, in the words of the
     source of the mark (:func:`mark_source`). It holds no argument text."""
     template = (EGRESS_CALL_TOO_LONG_TEXT_PROGRAM
-                if mark_source(ctx) == MARK_SOURCE_PROGRAM else EGRESS_CALL_TOO_LONG_TEXT)
+                if mark_source(ctx) == MARK_SOURCE_PROGRAM
+                else in_words_of_mark(EGRESS_CALL_TOO_LONG_TEXT, ctx))
     return template.format(tool=tool)
 #: The last line of each view. It is not a ``key: value`` line, so the web
 #: card draws the view as one whole text and applies none of its row rules
@@ -1595,9 +1726,10 @@ EGRESS_HOLD_NOTE_PROGRAM_PACK_OTHER = _program_form(
 
 def _by_source(ctx: Mapping[str, Any] | None, mail: str, program: str) -> str:
     """*program* when the mark of the chat came from a connected program only
-    (:func:`mark_source`), else *mail*. It picks words only. A fault gives
-    *mail*, the text from before LNK-OPEN-m."""
-    return program if mark_is_program(ctx) else mail
+    (:func:`mark_source`), else *mail*, in the words of a team chat when the
+    chat read one (:func:`in_words_of_mark`). It picks words only. A fault
+    gives *mail*, the text from before LNK-OPEN-m."""
+    return program if mark_is_program(ctx) else in_words_of_mark(mail, ctx)
 
 
 def hold_is_for_mail(ctx: Mapping[str, Any] | None = None) -> bool:
@@ -1684,12 +1816,14 @@ def egress_held_answer(name: str, ctx: Mapping[str, Any] | None = None) -> str:
                 template = _by_source(ctx, EGRESS_HELD_PACK_ANSWER_NO_WRITES,
                                       EGRESS_HELD_PROGRAM_PACK_ANSWER_NO_WRITES)
             return template.format(name=name)
-        template = EGRESS_HELD_PACK_ANSWER_CARDS if cards else EGRESS_HELD_PACK_ANSWER
+        template = in_words_of_mark(
+            EGRESS_HELD_PACK_ANSWER_CARDS if cards else EGRESS_HELD_PACK_ANSWER, ctx)
     elif mark_source(ctx) == MARK_SOURCE_PROGRAM:
         # LNK-OPEN-m: the same hold, in the words of a connected program.
         template = EGRESS_HELD_PROGRAM_ANSWER_CARDS if cards else EGRESS_HELD_PROGRAM_ANSWER
     else:
-        template = EGRESS_HELD_MAIL_ANSWER_CARDS if cards else EGRESS_HELD_MAIL_ANSWER
+        template = in_words_of_mark(
+            EGRESS_HELD_MAIL_ANSWER_CARDS if cards else EGRESS_HELD_MAIL_ANSWER, ctx)
     return template.format(name=name)
 
 
@@ -1886,7 +2020,7 @@ def _pack_hold_note(ctx: Mapping[str, Any] | None, cards: bool) -> str:
                               EGRESS_HOLD_NOTE_PROGRAM_PACK_NO_WRITES_CONTINUE)
         return _by_source(ctx, EGRESS_HOLD_NOTE_PACK_NO_WRITES,
                           EGRESS_HOLD_NOTE_PROGRAM_PACK_NO_WRITES)
-    return EGRESS_HOLD_NOTE_PACK_CARDS if cards else EGRESS_HOLD_NOTE_PACK
+    return in_words_of_mark(EGRESS_HOLD_NOTE_PACK_CARDS if cards else EGRESS_HOLD_NOTE_PACK, ctx)
 
 
 def _mcp_classes() -> tuple[type, ...]:
@@ -3023,7 +3157,7 @@ def _egress_answer(name: str) -> str:
 
 def _chat_hold_answer(name: str) -> str:
     _log.info("egress.chat_hold_refused", tool=name)
-    return EGRESS_HELD_PACK_ANSWER_OTHER.format(name=name)
+    return in_words_of_mark(EGRESS_HELD_PACK_ANSWER_OTHER).format(name=name)
 
 
 def _held_test(chat_hold: bool, owner: str | None, reads_open: bool) -> Any:

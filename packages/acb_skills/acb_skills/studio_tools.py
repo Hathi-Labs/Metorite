@@ -2682,7 +2682,9 @@ async def _smuggle_refusal(texts: list[tuple[str, Any]]) -> dict[str, Any] | Non
     a chat that read outside mail. ``egress.chat_is_held`` is the reader."""
     fields = _smuggled(texts)
     if fields and await _chat_is_held():
-        return _refusal(_SMUGGLED.format(what=" and ".join(fields)))
+        from acb_skills.egress import in_words_of_mark
+
+        return _refusal(in_words_of_mark(_SMUGGLED).format(what=" and ".join(fields)))
     return None
 
 

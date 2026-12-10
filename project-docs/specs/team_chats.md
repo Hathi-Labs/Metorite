@@ -1,6 +1,6 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is in PR 4306. Nothing else is built.** Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is in PR 4306. TC-3a (task 6044) is built on the branch `team-chats-guards`, with no flag, because no tool reads a team chat yet. Nothing else is built.** Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
 **What it is.** A company keeps the messages of its work groups in Metorite. A named person asks the AI chat about a group, and gets the few things that need a person. WhatsApp groups come first. Slack and Teams use the same store later.
 
@@ -164,11 +164,34 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 
 - **The link.** Each row carries `/team-chats/<channel>?message=<id>`, so the answer shows a source pill.
 - **All text is untrusted.** Each answer sits in an `UntrustedFrame`. An answer holds 56,000 characters at most.
-- **Mark first.** The tool calls `egress.mark_untrusted_answer()` before it returns a row, as `home_tools._mark_read` does. A mark that fails gives no row. The refusals gain a word for a group message, because today they say "email".
+- **Mark first.** The tool calls `egress.mark_team_chat_read()` before it returns a row (§6.1). A False gives no row. The refusals name a team chat, and not an email.
 - **The member's own run only.** The tool needs `executor.run_is_solo()`. A room, a workflow and a headless run get a refusal.
-- **No memory.** The mark holds the run-end extraction and the five `STORE_WRITES` tools. TC-3a closes the save on close (`routes/memory.py`), which checks a forward only today.
+- **No memory.** The mark holds the run-end extraction and the five `STORE_WRITES` tools. TC-3a closes the save on close (`routes/memory.py`), `query_history` and the Knowledge writes.
 - **Not in a channel run.** The three tools never join `CHANNEL_RUN_TOOLS`.
 - **Not for an outside agent.** The MCP door does not give them, and no pair of `MCP_ROUTES` holds `/team-chats`.
+
+### 6.1 The chat that read a team chat (TC-3a)
+
+**The choice.** The column `chat_session.team_chat_read_at` says that a chat read a team chat, and the Redis mark gets the source `team_chat` for its words only. The Redis mark cannot decide a share, because a chat that read mail holds it too, Redis can lose it, and only a row lock puts a share and a read in one order.
+
+**The seam.** `await egress.mark_team_chat_read(ctx=None) -> bool` is the one call of a tool that reads a team chat.
+
+- Call it before the first row, and give no row unless it answers True. An empty result needs no call.
+- It writes the column first, and the Redis mark second. True means that both hold.
+- The column takes the mark only for the solo chat of the member of the run. So a tool still asks `executor.run_is_solo()` first, for a room, a workflow and a headless run.
+- Each fault gives False: no member, no chat row, another org, the database, Redis.
+
+**The race.** `mark_chat` and `refuse_share` each lock the `chat_session` row first (`FOR NO KEY UPDATE`). A share that comes first makes the chat a room, so the mark writes nothing and the tool gives no row. A read that comes first makes the share refuse.
+
+| Door | What it does now |
+|---|---|
+| A person, a group or the org joins (`routes/rooms.py`) | A 409: "This chat used a team chat, so it can't be shared. Start a new chat to share something else." The Share dialog shows the sentence |
+| The visibility leaves `private` (`routes/rooms.py`) | The same 409 |
+| The save on close (`routes/memory.py`) | It saves nothing. A fault of the read saves nothing too |
+| `query_history` | It gives no row of that chat. Else its answers come into a chat that can be shared |
+| Each Knowledge write of the chat | It shows no card and saves nothing. A card alone let a message into a page that others read |
+
+**What stays open.** A member can copy a message by hand. A task, a mail or a file that the member asks for can hold a message, behind its card. Those are acts of the member, and D271 lets the member read the group.
 
 ---
 
@@ -181,7 +204,7 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **TC-1** | 1 | The export parser | STANDARD | none | 6033 |
 | **TC-2a** | 1 | The three tables, the writers, the readers, `ingest_messages`, `readable_channels`, the flag and the purge | HIGH, migration | TC-1 | 6036 |
 | **TC-2b** | 1 | The routes with the import, the search, the change and the remove, and the sweep | HIGH | TC-2a | 6043 |
-| **TC-3a** | 1 | The guards: the save on close, the share refusal (D-TCH-8) and the word of the mark | HIGH | none | 6044 |
+| **TC-3a** | 1 | The guards: the save on close, the share refusal (D-TCH-8) and the word of the mark. **Built, no flag** | HIGH, migration | none | 6044 |
 | **TC-3b** | 1 | The chat pack (§6) | HIGH | TC-2b, TC-3a, PR 4288 | 6037 |
 | **TC-4** | 1 | The page Team chats, and the Add a group dialog | STANDARD, UI | TC-2b | 6038 |
 | **Demo 1** | 1 | Add one real Hathi Labs group. Ask about it, and open the message behind the answer | | TC-1 to TC-4 | 6039 |
@@ -239,9 +262,9 @@ Fence: `tests/unit/test_team_chats_routes_r8.py` (planned), R8.
 
 ### 7.3 TC-3a, done when
 
-Fence: `tests/unit/test_team_chats_guards_r8.py` (planned).
+Fences: `tests/unit/test_team_chats_guards_r8.py` (R8), `tests/unit/test_team_chats_guards.py` and `tests/unit/test_team_chats_share_doors.py`.
 
-1. The save on close (`routes/memory.py`) writes nothing from a chat that the mark holds.
+1. The save on close (`routes/memory.py`) writes nothing from a chat that read a team chat.
 2. A chat that read a group message refuses a share with a 409. That holds at `add_participant` and at the visibility change. The page says why.
 3. The refusal of a held tool names a group message, and not an email, when a group message was read.
 4. A chat that read mail behaves as today.

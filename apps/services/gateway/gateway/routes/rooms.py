@@ -54,6 +54,7 @@ from gateway.room_stream import (
     touch_presence,
 )
 from gateway.rooms import ROOM_ROLES, resolve_room_access
+from gateway.team_chat_mark import refuse_share
 from pydantic import BaseModel
 
 _log = get_logger("gateway.rooms.api")
@@ -340,6 +341,9 @@ def _add_participant(
     from sqlalchemy import text
 
     with tenant_session(organization_id) as s:
+        # TC-3a (D-TCH-8): a chat that read a team chat is never shared. First,
+        # because it takes the lock that puts this share and that mark in order.
+        refuse_share(s, session_id)
         # S14 round 3: the creator owns a room with no participant row only
         # through the fallback in resolve_room_access, and the first row ends
         # that fallback. So the first add writes the creator's owner row
@@ -455,6 +459,9 @@ def _set_visibility(
     from sqlalchemy import text
 
     with tenant_session(organization_id) as s:
+        # TC-3a (D-TCH-8): the same lock and the same refusal as the add.
+        if visibility != "private":
+            refuse_share(s, session_id)
         s.execute(
             text("UPDATE chat_session SET visibility = :v, updated_at = now() WHERE id = :sid"),
             {"sid": session_id, "v": visibility},
@@ -667,6 +674,10 @@ def _update_room(
     # Column names come from the closed vocabularies above, never from input.
     sets = ", ".join(f"{col} = :{col}" for col in updates)
     with tenant_session(organization_id) as s:
+        # TC-3a (D-TCH-8): a change that opens the chat to more people. The
+        # floor, the history and a change back to `private` open nothing.
+        if updates.get("visibility", "private") != "private":
+            refuse_share(s, session_id)
         s.execute(
             text(f"UPDATE chat_session SET {sets}, updated_at = now() WHERE id = :sid"),
             {"sid": session_id, **updates},

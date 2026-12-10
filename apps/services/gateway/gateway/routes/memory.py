@@ -317,6 +317,15 @@ async def add_memories(
     if await forward_blocks_memory(getattr(user, "organization_id", None), req.thread_id):
         _log.info("memory.add_skipped_forwarded_thread")
         return {"status": "skipped", "reason": "forwarded_thread"}
+    # TC-3a (team_chats.md §7.3): no memory keeps a message of a team chat
+    # (D251). A chat that read one saves nothing. The org is the session's, and
+    # a fault of the read skips the save too. A chat that read mail is not held
+    # here (H-336). Fence: ``tests/unit/test_team_chats_guards_r8.py``.
+    from gateway.team_chat_mark import chat_used_team_chat
+
+    if await chat_used_team_chat(getattr(user, "organization_id", None), req.thread_id):
+        _log.info("memory.add_skipped_team_chat")
+        return {"status": "skipped", "reason": "team_chat"}
     client = _get_mem0()
     if client is None:
         return {"status": "mem0_disabled"}

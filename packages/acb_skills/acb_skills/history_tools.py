@@ -76,6 +76,10 @@ _RESULT_MAX = 56_000
 #: statement. It only binds values. The last predicate mirrors the
 #: ``since_join`` waterline of ``resolve_room_access``. A member who joined
 #: such a room late sees no message older than the join.
+#:
+#: TC-3a (``team_chats.md`` §7.3): a chat that read a team chat gives no row.
+#: Without that line, its answers came into another chat of the member, and the
+#: member can share that chat. A chat that read mail is not held.
 _SEARCH_HEAD = """
 SELECT m.role,
        m.content,
@@ -93,6 +97,7 @@ SELECT m.role,
    AND
 """
 _SEARCH_TAIL = """
+   AND s.team_chat_read_at IS NULL
    AND NOT (
        COALESCE(s.history_visibility, 'full') = 'since_join'
        AND EXISTS (
