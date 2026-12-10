@@ -82,11 +82,6 @@ class Rule(BaseModel):
     stage_id: str | None = None
     owner_rule: RuleOwner | None = None
 
-    @field_validator("choice")
-    @classmethod
-    def _trim(cls, value: str) -> str:
-        return value.strip()
-
     @field_validator("pipeline_id", "stage_id")
     @classmethod
     def _uuid(cls, value: str | None) -> str | None:
@@ -274,6 +269,10 @@ def check_question(routing: Routing, fields: Sequence[Mapping[str, Any]]) -> Non
             "Pick another question.", field_key=routing.field_key)
     seen: set[str] = set()
     for rule in routing.rules:
+        # The answer of a visitor is trimmed, so such a choice matches no answer.
+        if rule.choice != rule.choice.strip():
+            raise _refused("routing_choice", f"The choice '{rule.choice}' starts or ends with a "
+                           "space. Remove the space.", choices=[rule.choice])
         if rule.choice not in options:
             raise _refused(
                 "routing_choice",

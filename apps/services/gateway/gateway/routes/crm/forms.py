@@ -238,13 +238,6 @@ class FormFieldIn(BaseModel):
     options: list[str] | None = None
     maps_to: MapsTo | None = None
 
-    @field_validator("options")
-    @classmethod
-    def _trim(cls, value: list[str] | None) -> list[str] | None:
-        """An answer is trimmed, so a choice with a space at its edge would
-        match no answer (WF-2b)."""
-        return None if value is None else [o.strip() for o in value]
-
 
 class OwnerMember(BaseModel):
     model_config = ConfigDict(extra="forbid")

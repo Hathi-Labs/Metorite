@@ -182,9 +182,14 @@ def test_a_save_of_the_same_place_is_no_move() -> None:
                                  "deal_stage_id", "routing")
 
 
-def test_a_choice_keeps_no_space_at_its_edge() -> None:
-    """The answer of a visitor is trimmed, so ``" A"`` would match no rule."""
-    field = forms.FormFieldIn(key="q", label="Q", type="select", options=[" A", "B "])
-    assert field.options == ["A", "B"]
-    rule = form_routing.Rule(choice=" A ", pipeline_id="11111111-1111-1111-1111-111111111111")
-    assert rule.choice == "A"
+def test_a_rule_for_a_choice_with_a_space_at_its_edge_is_refused() -> None:
+    """The answer of a visitor is trimmed, so ``" A"`` would match no rule and
+    each answer would go to "Anything else" in silence."""
+    fields = [{"key": "q", "type": "select", "options": [" A", "B"]}]
+    place = "11111111-1111-1111-1111-111111111111"
+    with pytest.raises(HTTPException) as err:
+        form_routing.check_question(form_routing.Routing(
+            field_key="q", rules=[form_routing.Rule(choice=" A", pipeline_id=place)]), fields)
+    assert err.value.detail["code"] == "routing_choice" and "space" in err.value.detail["message"]
+    form_routing.check_question(form_routing.Routing(
+        field_key="q", rules=[form_routing.Rule(choice="B", pipeline_id=place)]), fields)
