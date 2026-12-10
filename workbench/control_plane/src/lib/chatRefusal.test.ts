@@ -45,6 +45,7 @@ import {
   onSaveRefused,
   queueSave,
   resetSaveLines,
+  saveBlockedBy,
   unblockSave,
   type SaveRefusal,
 } from "@/lib/sessions";
@@ -334,6 +335,17 @@ describe("the 403 save loop (the seven saves in one second)", () => {
     } finally {
       stop();
     }
+  });
+
+  // Review P2 (2026-12-10): a save blocked while the member was on another
+  // chat emits to nobody. Mutation: drop `line.blockedBy`, and the chat that
+  // mounts later has no row to show, so the line stops in silence.
+  it("keeps the refusal that blocked the line, for a chat that mounts later", async () => {
+    stubFetch(403);
+    await queueSave("late-1", "[1]", [0, 0, 0], 0);
+    expect(saveBlockedBy("late-1")).toMatchObject({ sessionId: "late-1", status: 403 });
+    unblockSave("late-1");
+    expect(saveBlockedBy("late-1")).toBeNull();
   });
 
   it("sends again after the member presses Retry", async () => {

@@ -1567,6 +1567,12 @@ export function isSaveBlocked(sessionId: string): boolean {
   return !!_saveLines.get(sessionId)?.blocked;
 }
 
+/** The refusal that blocks this session's saves, or null (task 5635). */
+export function saveBlockedBy(sessionId: string): SaveRefusal | null {
+  const line = _saveLines.get(sessionId);
+  return line?.blocked ? line.blockedBy ?? null : null;
+}
+
 /**
  * The member pressed Retry: the line sends again. It forgets the refused
  * body, so the same body goes once more.
@@ -1575,6 +1581,7 @@ export function unblockSave(sessionId: string): void {
   const line = _saveLines.get(sessionId);
   if (!line) return;
   line.blocked = false;
+  line.blockedBy = undefined;
   line.refused = undefined;
   line.pausedUntil = 0;
 }
@@ -1600,6 +1607,12 @@ interface SaveLine {
    * each one met the same 403: seven in one second in production.
    */
   blocked?: boolean;
+  /**
+   * The refusal that blocked the line. A chat that mounts after the emit
+   * (the member was on another chat) shows its row from this copy, so the
+   * line never stays blocked with no row and no Retry (task 5635 review).
+   */
+  blockedBy?: SaveRefusal;
   /** The chat shows a row for a refused save, so a later save clears it. */
   told?: boolean;
 }
@@ -1675,7 +1688,8 @@ export async function queueSave(
         line.blocked = true;
         line.next = undefined;
         line.told = true;
-        emitSaveRefusal({ sessionId, status, text: answer.text, retryAfter: answer.retryAfter });
+        line.blockedBy = { sessionId, status, text: answer.text, retryAfter: answer.retryAfter };
+        emitSaveRefusal(line.blockedBy);
       } else if (status === null || status >= 500) {
         line.pausedUntil = Date.now() + pauseMs;
         // An app update (502, 504, a bare 503) shows the shell's own notice,
@@ -1695,7 +1709,8 @@ export async function queueSave(
           line.blocked = true;
           line.next = undefined;
           line.told = true;
-          emitSaveRefusal({ sessionId, status, text: answer.text, retryAfter: answer.retryAfter });
+          line.blockedBy = { sessionId, status, text: answer.text, retryAfter: answer.retryAfter };
+          emitSaveRefusal(line.blockedBy);
         }
       }
       current = line.next;

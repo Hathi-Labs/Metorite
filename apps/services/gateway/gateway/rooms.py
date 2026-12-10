@@ -309,7 +309,7 @@ ROOM_CHECK_REFUSAL = "room_check"
 #: How long the room resolve waits for the lock of a new chat id (task 5635).
 #: It is the value of ``routes.chat._NEW_CHAT_LOCK_TIMEOUT``. This module
 #: cannot import that one, because ``routes.chat`` imports this module. A test
-#: in ``test_chat_new_race_r8.py`` keeps the two equal.
+#: in ``test_chat_new_race.py`` keeps the two equal.
 _NEW_CHAT_LOCK_TIMEOUT = "10s"
 
 

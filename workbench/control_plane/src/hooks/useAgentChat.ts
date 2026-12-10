@@ -40,7 +40,7 @@ import {
 import { foldFailedTurns, isFailedTurn } from "@/lib/chatRunFailed";
 import { isLivePhase, isRestingPhase, restConfirmed, serverHoldsRun, type RunStatus } from "@/lib/runStatus";
 import { phaseWordOf, QUIET_STEP_WORDS, stepOfMessage } from "@/lib/runStep";
-import { fetchMessagesFromDb, onSaveRefused, unblockSave } from "@/lib/sessions";
+import { fetchMessagesFromDb, onSaveRefused, saveBlockedBy, unblockSave } from "@/lib/sessions";
 import { planReplay, rejectFor, replayIdOf } from "@/lib/runReplay";
 import { mergePolledRows, placeReplayRows } from "@/lib/chatOrder";
 import { REPLAY_OPEN, RUN_RESUMED_FRAME, attachPickOf, replayEndAfter, type ReplayEnd } from "@/lib/chatResume";
@@ -1127,11 +1127,17 @@ export function useAgentChat({
   // A save or a load of this thread that the server refused shows its row
   // (task 5635). A refused load may go again once, after its Retry-After:
   // the poll below asks at that time. A save that worked clears the row.
-  useEffect(() => onSaveRefused((r) => {
-    if (r.sessionId !== threadId) return;
-    if (r.status < 300) clearSyncRefusal(threadId);
-    else showSyncRefusal(threadId, r, { autoRetry: !!r.load });
-  }), [threadId]);
+  useEffect(() => {
+    // A save that a refusal blocked while this chat was not mounted emitted
+    // to nobody. Show its row now, so the member gets Retry (task 5635).
+    const blocked = saveBlockedBy(threadId);
+    if (blocked) showSyncRefusal(threadId, blocked, { autoRetry: false });
+    return onSaveRefused((r) => {
+      if (r.sessionId !== threadId) return;
+      if (r.status < 300) clearSyncRefusal(threadId);
+      else showSyncRefusal(threadId, r, { autoRetry: !!r.load });
+    });
+  }, [threadId]);
   // The nav's run badge names the app of a run by its agent (WS-51 S1).
   useEffect(() => { setSessionAgent(threadId, agentName); }, [threadId, agentName]);
   const retryHeld = useCallback(() => { void retryHeldNow(threadId); }, [threadId]);
@@ -1905,7 +1911,9 @@ export function useAgentChat({
           return;
         }
         if (!res.ok) { pollAgain(10000); return; }
-        clearSyncRefusal(threadId);
+        // A load that works says nothing about a blocked save line: its row
+        // stays until Retry, so the line never stops in silence (task 5635).
+        if (!saveBlockedBy(threadId)) clearSyncRefusal(threadId);
         // The gateway serves this endpoint in camelCase (chat.py
         // _render_message) and always has. This mapper read snake_case, so
         // every recovery poll rebuilt messages with an empty tool timeline, no
