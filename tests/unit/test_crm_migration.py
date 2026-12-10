@@ -786,6 +786,13 @@ def _altered_not_null_defaults(bare: str, table: str) -> set[str]:
     }
 
 
+def _journey_bare() -> str:
+    """Migration 692 (CRX 4a), found by content, with no comment."""
+    from tests.unit.test_crm_journey_log import migration
+
+    return re.sub(r"--.*$", "", migration().read_text(encoding="utf-8"), flags=re.M)
+
+
 def test_the_defaulted_not_null_map_matches_the_migration(
     bare: str, discipline_bare: str, overlay_bare: str,
 ) -> None:
@@ -798,6 +805,8 @@ def test_the_defaulted_not_null_map_matches_the_migration(
             | _overlay_added(overlay_bare, table, not_null_default=True)
             # Migration 288 (CRM-U6): `probability` on the lead statuses.
             | _overlay_added(_lead_probability_bare(), table, not_null_default=True)
+            # Migration 692 (CRX 4a): `event` on the stage log.
+            | _altered_not_null_defaults(_journey_bare(), table)
         ) - _PLATFORM_STAMPED
         assert declared == set(declared_map), (
             f"{table}: the migration declares NOT NULL DEFAULT on "
