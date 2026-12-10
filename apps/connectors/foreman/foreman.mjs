@@ -7,8 +7,11 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { connectCommand } from './src/connect.mjs';
+import { redact } from './src/connection.mjs';
 import { agentsReport, listJobs, readJob, startJob, stopAll, stopJob, tellJob, waitJobs } from './src/jobs.mjs';
 import { allowFolder, allowedFolders, disallowFolder, settings, setSetting } from './src/store.mjs';
+import { watchCommand } from './src/watch.mjs';
 
 const HELP = `foreman agents                          Show each known coding agent and what it can do.
 foreman allow <folder> | --list         Allow agents to work in a folder, or list the folders.
@@ -20,6 +23,10 @@ foreman wait <id...> [--timeout s]      Wait until each job ends.
 foreman tell <id> <text>                Send a follow-up turn into the same conversation.
 foreman stop <id> | --all               End a job and all its processes.
 foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes.
+foreman connect | disconnect            Sign this machine in to Metorite at a hidden prompt, or sign it out.
+foreman watch [--once] [--agent <id>] [--folder <path>]
+                                        Start an agent here when you press "Ask an agent" in Metorite.
+foreman watch --status | --off | --on   Show the watcher, or stop or allow new agents here.
 Add --json to any command for machine output.`;
 
 /** One plain sentence for any error. A file error names the file. */
@@ -27,7 +34,7 @@ function sentence(e) {
   if (e && typeof e.code === 'string' && /^E[A-Z]+$/.test(e.code)) {
     return e.path ? `Foreman could not use the file "${e.path}". Check that file, or remove it, then run the command again.` : 'Foreman could not use a file. Check the Foreman home folder, then run the command again.';
   }
-  return String(e && e.message ? e.message : e).split('\n')[0];
+  return redact(String(e && e.message ? e.message : e).split('\n')[0]);
 }
 
 /** @param {string[]} argv */
@@ -37,6 +44,7 @@ export async function main(argv) {
     options: {
       json: { type: 'boolean' }, all: { type: 'boolean' }, list: { type: 'boolean' }, agent: { type: 'string' }, folder: { type: 'string' },
       name: { type: 'string' }, model: { type: 'string' }, task: { type: 'string' }, job: { type: 'string' }, tail: { type: 'string' }, timeout: { type: 'string' },
+      once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' },
     },
   });
   const [cmd, ...rest] = positionals;
@@ -97,6 +105,8 @@ export async function main(argv) {
       out(s, Object.entries(s).map(([k, v]) => `${k} ${v}`).join('\n'));
       return 0;
     }
+    case 'connect': case 'disconnect': return connectCommand(cmd, argv, out);
+    case 'watch': return watchCommand(values, rest, out);
     default: throw new Error(`There is no command "${cmd}". Run: foreman help`);
   }
 }

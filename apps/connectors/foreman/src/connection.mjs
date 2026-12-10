@@ -1,0 +1,148 @@
+// @ts-check
+/**
+ * The stored connection of this machine to Metorite: one box token, for this
+ * OS user alone. This file uses no network.
+ *
+ * Linux and macOS: `connection.json` has mode 0600, and a read refuses a link,
+ * a second hard link, another owner or a looser mode.
+ * Windows: the token in `connection.json` is encrypted with the Windows data
+ * protection of this user (DPAPI, CurrentUser), through Windows PowerShell.
+ * A mode has no meaning there, and an access list alone would leave the text
+ * readable in a backup or a copy of the disk.
+ *
+ * The token is never an argument, an environment value or a part of an error.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { homeDir, readJson, testOn, writeJson } from './store.mjs';
+
+const WIN = process.platform === 'win32';
+
+/** The shape of a box token (`TOKEN_RE` of scripts/metorite_box_headers.sh). */
+export const TOKEN_RE = /^mbt_[A-Za-z0-9_-]{43}$/;
+/** The bearer of a refusal. It is never a token. With it, a CLI starts no sign-in of its own. */
+export const REFUSED_BEARER = 'box-token-helper-refused';
+/** Hide each text that begins like a box token. */
+export const redact = (text) => String(text).replace(/mbt_[A-Za-z0-9_-]+/gi, 'mbt_[redacted]');
+
+const METORITE_URL = 'https://mcp.metorite.com/mcp';
+/** The one address of Metorite. Only a test can name another, and only on this computer. */
+export function metoriteUrl() {
+  const other = process.env.FOREMAN_METORITE_URL;
+  if (testOn() && other && /^http:\/\/127\.0\.0\.1:\d{1,5}\/[a-z]*$/.test(other)) return other;
+  return METORITE_URL;
+}
+
+export const NOT_CONNECTED = 'This machine is not connected to Metorite. Run: foreman connect';
+const BAD_STORE = 'The saved sign-in of this machine is not safe to use or does not open. Run: foreman connect';
+
+export const connectionFile = () => path.join(homeDir(), 'connection.json');
+
+// ---- Windows data protection ----
+
+// Both texts are fixed. The secret goes in on stdin and comes out on stdout. The
+// .NET calls (and not ConvertTo-SecureString) keep it out of the PowerShell
+// module log, which can record the parameters of a cmdlet.
+const PS_HEAD = "$ErrorActionPreference='Stop';[void][Reflection.Assembly]::LoadWithPartialName('System.Security');$t=[Console]::In.ReadLine();";
+const PS_PROTECT = `${PS_HEAD}[Console]::Out.Write([Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($t),$null,'CurrentUser')))`;
+const PS_UNPROTECT = `${PS_HEAD}[Console]::Out.Write([Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($t),$null,'CurrentUser')))`;
+
+/** Run one fixed PowerShell text. Returns its stdout, or null. It never passes on an error text. */
+function powershell(script, input) {
+  const root = process.env.SystemRoot || 'C:\\Windows';
+  const exe = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const env = {};
+  for (const k of ['SystemRoot', 'windir', 'SystemDrive', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA']) if (process.env[k]) env[k] = process.env[k];
+  const r = spawnSync(exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
+    input: `${input}\n`, env, encoding: 'utf8', shell: false, windowsHide: true, timeout: 8000, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 1024 * 1024,
+  });
+  return r.status === 0 && !r.error && r.stdout ? r.stdout : null;
+}
+
+// ---- The store ----
+
+/**
+ * Save the connection of this machine. The caller has checked the token.
+ * @param {{token:string,email:string,machine:string}} c
+ */
+export function saveConnection({ token, email, machine }) {
+  if (!TOKEN_RE.test(token)) throw new Error(BAD_STORE);
+  let secret = token;
+  if (WIN) {
+    const sealed = powershell(PS_PROTECT, token);
+    if (!sealed || !/^[A-Za-z0-9+/=]{40,}$/.test(sealed)) throw new Error('Windows could not protect the token, so Foreman did not save it. Run the command again as the same Windows user.');
+    secret = sealed;
+  }
+  writeJson(connectionFile(), { version: 1, email, machine, savedAt: new Date().toISOString(), protection: WIN ? 'windows-user' : 'file-0600', secret });
+}
+
+/** The connection with no secret: who, which machine, and a stamp that changes at each save. Null when there is none. */
+export function connectionInfo() {
+  const file = connectionFile();
+  let stamp;
+  try { const s = fs.lstatSync(file); stamp = `${s.mtimeMs}.${s.size}`; } catch { return null; }
+  const c = readJson(file, null);
+  if (!c || typeof c.email !== 'string' || typeof c.machine !== 'string') return { email: '', machine: '', stamp };
+  return { email: c.email, machine: c.machine, stamp };
+}
+
+/** Read a file that only this user may hold. One open descriptor serves each check and the read. */
+function readPrivate(file) {
+  if (fs.lstatSync(file).isSymbolicLink()) throw new Error(BAD_STORE);
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (WIN ? 0 : fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK));
+  try {
+    const s = fs.fstatSync(fd);
+    const safe = s.isFile() && s.size < 64 * 1024 && (WIN || ((s.mode & 0o777) === 0o600 && s.nlink === 1 && s.uid === process.getuid?.()));
+    if (!safe) throw new Error(BAD_STORE);
+    return fs.readFileSync(fd, 'utf8');
+  } finally { fs.closeSync(fd); }
+}
+
+/**
+ * Read the token. Throws one fixed sentence when there is none, or when the file is not safe.
+ * @param {string} [file]
+ * @returns {string}
+ */
+export function loadToken(file = connectionFile()) {
+  if (!fs.existsSync(file)) throw new Error(NOT_CONNECTED);
+  let token = null;
+  try {
+    const c = JSON.parse(readPrivate(file));
+    const secret = c && typeof c.secret === 'string' ? c.secret : '';
+    if (WIN) token = /^[A-Za-z0-9+/=]{40,}$/.test(secret) ? powershell(PS_UNPROTECT, secret) : null;
+    else token = secret;
+  } catch { token = null; }
+  if (!token || !TOKEN_RE.test(token)) throw new Error(BAD_STORE);
+  return token;
+}
+
+/** Delete the saved connection. Returns true when there was one. */
+export function forgetConnection() {
+  try { fs.unlinkSync(connectionFile()); return true; } catch (e) { if (e.code === 'ENOENT') return false; throw e; }
+}
+
+// ---- The MCP configuration of one job ----
+
+const HEADERS = path.join(path.dirname(fileURLToPath(import.meta.url)), 'headers.mjs');
+
+/** One path as a quoted word that cmd.exe and a POSIX shell read the same way. */
+function quoted(p) {
+  if (/["$`%!\r\n\0]/.test(p) || (!WIN && p.includes('\\')) || !path.isAbsolute(p)) {
+    throw new Error('A folder name on this machine has a character that the sign-in helper cannot use. Move Foreman, or set FOREMAN_HOME to a folder with a plain name.');
+  }
+  return `"${p}"`;
+}
+
+/**
+ * The MCP file of one job. It holds no token. It names a command that prints
+ * the header, and the CLI runs that command when it connects.
+ */
+export function mcpConfig() {
+  return {
+    mcpServers: {
+      metorite: { type: 'http', url: metoriteUrl(), headersHelper: [process.execPath, HEADERS, path.resolve(connectionFile())].map(quoted).join(' ') },
+    },
+  };
+}

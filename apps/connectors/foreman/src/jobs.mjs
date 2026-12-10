@@ -57,6 +57,12 @@ export function runningCount() {
 /** Spawn one supervisor for one turn. Returns at once. */
 function launchTurn(id, job, adapter, launch, vars) {
   const dir = jobDir(id);
+  // A job of `foreman watch` holds an MCP file, with no token. Each turn uses it.
+  const mcp = path.join(dir, 'mcp.json');
+  if (fs.existsSync(mcp)) {
+    if (!adapter.mcp) throw new Error(`The agent "${adapter.id}" cannot sign in to Metorite as this machine yet. Use: claude`);
+    vars = { ...vars, mcp };
+  }
   const program = findProgram(adapter.programs.find((p) => findProgram(p)) || adapter.programs[0]);
   if (!program) throw new Error(`The program for "${adapter.id}" is not installed. Run: foreman agents`);
   const { command, prefix } = launchable(program);
@@ -81,7 +87,7 @@ function checkLimit() {
 
 /**
  * Start a job. Returns the job at once.
- * @param {{agent:string,folder:string,job:string,name?:string,model?:string,task?:string|number}} o
+ * @param {{agent:string,folder:string,job:string,name?:string,model?:string,task?:string|number,mcp?:any}} o
  */
 export function startJob(o) {
   const adapter = getAdapter(o.agent);
@@ -100,6 +106,7 @@ export function startJob(o) {
       id, agent: adapter.id, name: o.name || null, model: o.model || null, task: o.task != null ? String(o.task) : null,
       folder: real, status: 'starting', turn: 1, sessionId: session || null, startedAt: new Date().toISOString(), turnStartedAt: new Date().toISOString(),
     };
+    if (o.mcp) writeJson(path.join(jobDir(id), 'mcp.json'), o.mcp);
     writeJson(path.join(jobDir(id), 'job.json'), job);
     return { id, job };
   });

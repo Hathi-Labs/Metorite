@@ -5,7 +5,7 @@
 The Foreman is a small program for one PC. It lets a coding session start other coding agents.
 The agents can be of any kind. You can then list them, read them, message them, wait for them and stop them.
 
-This slice is FORGE-1 (task 5930, epic 5929). It uses no network and it changes no server. Later slices connect it to Metorite.
+FORGE-1 (task 5930, epic 5929) built the local jobs. FORGE-W2 (task 5945) built `foreman connect` and `foreman watch`, which start a job when you press **Ask an agent** in Metorite.
 
 ## What you need
 
@@ -29,9 +29,57 @@ Each command accepts `--json`.
 | `foreman wait <id...> [--timeout s]` | Waits until each job ends. Exit code 0: all done. 1: one failed. 2: timeout. |
 | `foreman tell <id> <text>` | Sends a follow-up turn into the same conversation. |
 | `foreman stop <id>` or `--all` | Ends the job and all of its processes. |
+| `foreman connect` | Signs this machine in to Metorite. It asks for the token at a hidden prompt. |
+| `foreman disconnect` | Deletes the saved token. |
+| `foreman watch [--once] [--agent <id>] [--folder <path>]` | Starts an agent here when you press **Ask an agent** and pick this machine. |
+| `foreman watch --status`, `--off` or `--on` | Shows the watcher, or stops or allows new agents here. |
 | `foreman config [key value]` | Shows or sets `maxRunning` (4), `maxLogBytes` and `maxLineBytes`. |
 
 `signed in` is `unknown` unless the vendor documents a status command. Foreman reads only the yes or no of that command.
+
+## Ask an agent starts an agent on this machine
+
+### Set it up one time
+
+1. In Metorite, open **Integrations**, then **AI agents**, and select **Connect a box**.
+2. Type a short name for this machine, such as `My PC`. Keep the two choices for tasks on, and make the token.
+3. On this machine, run `foreman connect`. Use PowerShell or Windows Terminal on Windows.
+4. Paste the token at the prompt, and press Enter. Nothing shows while you paste.
+5. Run `foreman allow <folder>` for the folder where the agents may work.
+
+### Use it
+
+1. Run `foreman watch`, and keep that window open.
+2. In Metorite, open a task and press **Ask an agent**. Pick this machine, type what you want, and send it.
+3. An agent starts here in less than a minute. Run `foreman jobs` to see it.
+
+Foreman does not start by itself when you sign in to the computer. That is a later slice.
+
+### What starts a job
+
+The watcher asks Metorite every 20 seconds which runs wait. It starts a job only when all of these are true:
+
+- A person pressed **Ask an agent**, and no agent wrote on the run yet. An answer to a question counts too, after 2 minutes.
+- The run is yours, and you pressed the button.
+- The run names this machine. Metorite gives the name, from the token. A run that names no machine starts nothing.
+- Foreman has room, at least 5000 MB of memory is free (or a quarter of the machine, if that is less), and the folder is allowed.
+
+One press starts one session. One file for each start, in `watch/attempts`, holds that rule over two watchers, a crash and a restart. The watcher only reads Metorite. The agent does the writing.
+
+When Metorite does not answer, the watcher says so one time and tries again more slowly. `watch/watch.log` holds its lines, with no token and no text of a run.
+
+### How the token is kept
+
+- **Windows:** Foreman encrypts it with the data protection of your Windows user (DPAPI). A copy of the file does not open for another user or on another computer.
+- **Linux and macOS:** the file has mode 0600. Foreman refuses a link, another owner or a looser mode.
+- The file is `connection.json` in the Foreman home. Each program that runs as you can still read the token.
+- A job gets an MCP file that names a command, and that command prints the header for Metorite. So the token is in no argument, no environment value, no job file and no log.
+
+### Which agents can do this
+
+Only Claude Code, today. Foreman starts it with `--mcp-config` and `--strict-mcp-config`, so it uses this machine's sign-in and no other. `foreman watch` refuses each other agent with one sentence.
+
+Codex documents a header command (`http_headers_helper`), and nobody tried it here yet. The pages of Gemini CLI, Copilot CLI and OpenCode name only fixed headers or environment values.
 
 ## How a job runs
 
@@ -60,7 +108,7 @@ Only the supervisor of a job writes a final status (`done`, `failed` or `stopped
 3. A job starts only inside an allowed folder. Foreman follows links first, so `..` and a symlink cannot escape.
 4. At most 4 jobs run at once. Change it with `foreman config maxRunning <n>`.
 5. Foreman never opens a login file and never prints an environment value. It removes `CLAUDECODE` and `CLAUDE_CODE_ENTRYPOINT` from the child.
-6. No network import in this program.
+6. Only `src/metorite.mjs` uses the network. It calls one address, follows no redirect and calls three read tools only.
 7. Each error is one sentence that says what to do.
 
 The fences are in `test/`. Run them with `node --test test/*.test.mjs`.
