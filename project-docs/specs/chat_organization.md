@@ -9,6 +9,10 @@ its routes, is BUILT and dark behind `CHAT_TOPICS_ORGS` (task 3501,
 2026-11-16).
 CO-13, the continue mark, is BUILT too (task 3512, 2026-11-16).
 
+CO-19a, the move of a typed message to a new chat, is BUILT and dark behind
+`CHAT_MOVE_ORGS` (task 5889, 2026-12-10, §7.4). CO-19b, the judge and the offer
+line, is not built.
+
 CO-2b is BUILT and dark behind the same flag (task 3588, 2026-11-17). It adds
 the topic of a chat for each member, the move, and the rule that the pass
 never overrides a member. It also adds the topic groups of the list and the
@@ -78,7 +82,10 @@ note (§16), the teaching of many chats (§17) and pin (§18).
 **Not in scope:**
 - The file library. `artifact_management.md` owns it.
 - Moving or splitting turns between chats. No split exists, and this spec adds
-  none. §7.3 undoes a join another way.
+  none. §7.3 undoes a join another way. **Amended by the owner on 2026-12-10
+  07:17 UTC:** "yes, build the new-chat offer as described". The member may now
+  move ONE message, before or after its send, to a new chat (§7.4). Old turns
+  never move.
 - A join in a group chat. Only a solo chat joins.
 - A second index. Search lands in MEM-2 (D132.3).
 - Reading a private chat for a company view. §8.3 reads no chat.
@@ -514,7 +521,9 @@ A chat joins only when all of these hold:
 Any other match carries.
 
 The match runs only on the first message of a new chat. It reads stored data and
-calls no model. A message typed into an open chat never moves.
+calls no model. A message typed into an open chat never moves by itself. The
+owner amended this rule on 2026-12-10 07:17 UTC: "yes, build the new-chat offer
+as described". Now the member can move it to a new chat by hand (§7.4).
 
 ### 7.3 The undo
 
@@ -524,6 +533,72 @@ calls no model. A message typed into an open chat never moves.
   What the first run did stays done, and the notice names any file it made.
 
 The server writes the join notice (D-PM-39).
+
+### 7.4 Move a message to a new chat (CO-19, task 5889)
+
+**The owner's approval:** "yes, build the new-chat offer as described" (2026-12-10
+07:17 UTC). CO-19a builds items 2, 3, 5 and 6 of that design. CO-19b builds the
+judge and the offer line. It is not built.
+
+**What the member does.** The member types a message and presses Ctrl+Shift+Enter
+(Cmd+Shift+Enter on a Mac). A new chat opens at once, with the message and its
+files sent there. The old chat stays as it was. Enter never moves a message.
+
+1. **The move.** The new chat opens and sends the words and the files. The old
+   chat gets no turn. The new chat shows the CO-13 mark, which links back.
+2. **During a running reply.** The move starts the new job beside the old one,
+   and both run at once. Enter still adds to the running reply (owner,
+   2026-10-12).
+3. **The second chance.** The member's newest message has "Move to a new chat"
+   in its menu. The move never repeats a write that the first run did.
+4. **What does not travel.** An open card, and the files of the old chat. The
+   new chat starts clean.
+
+The composer stays one line on a phone (`projects_ai_chat.md` §24.10). CO-19a adds
+no control to the composer, only the key.
+
+**Decisions of the build (orchestrator, task 5889).**
+
+- **A. One route.** The move extends `POST /chat/sessions/{id}/continue`. That
+  route is the one writer of `chat_session.continued_from`, which the CO-13 mark
+  reads. The body `{"mode": "move"}` asks for the move, and `continue_mode` reads
+  only that field. Any other body, and no body, is WT-1 as before. The gate is
+  the new flag `CHAT_MOVE_ORGS`, read by `move_allowed`. The route answers 404
+  while it reads off. The access checks, the minted id and the link are the
+  same as WT-1. The move carries nothing: no typed row (so no 409), no
+  decisions, no item in focus, and `text` is empty. The org and the member come
+  from the session (R5). The log line is `chat.moved`, with short ids and no
+  text.
+- **B. The browser learns the flag** through `GET /auth/me/shell`, as
+  `chat_pin` does. The field is `chat_move`. The dock passes the move to the
+  chat only while it is true.
+- **C. One client.** `requestContinue(id, fetch, { mode: "move" })` in
+  `lib/chatContinue.ts` asks for the move. The dock opens the new chat and
+  sends the words there once, through the `autoSend` path of the chat. The
+  files of the composer go as their local `File` objects, and the new chat
+  uploads them again to its own workspace. Then it sends the words with the
+  note of the files. A chip with no local file (a chip of an edit) stops the
+  move, with a short line. The copy that the first upload put in the old
+  chat's workspace stays there, as a removed chip's file does today.
+- **D. A running reply runs on.** The dock switches the chat and never stops
+  the old run. Its stream writes to `chatStore`, which outlives the mount.
+  Fence: `e2e/chat-move.spec.ts`, "a move during a running reply".
+- **E. The menu entry.** It shows only on the member's newest message, with
+  the flag on, after the reply ended with no write. A tool that
+  is not a known read counts as a write. So do an approval card, a question
+  card, a form card and an artifact. When the rule cannot tell, the entry hides
+  (`moveOffered`, `lib/chatMove.ts`). The act calls the existing undo,
+  `POST /chat/sessions/{id}/supersede`, and then moves the same words. The
+  files of the sent message stay in the old chat.
+- **F. One mark.** The new chat shows "Continued from <title>" through the one
+  `ContinuedMark`. The task asks for "From <old chat>". This build keeps
+  "Continued from", because the mark serves WT-2 too. §19 question 10 holds the
+  choice of words.
+
+**Fences.** `tests/unit/test_continue_move.py` (unit and R8),
+`tests/unit/test_auth_me_shell.py` (`chat_move`), `tests/unit/test_flag_reload.py`,
+`src/lib/chatMove.test.ts`, `src/lib/chatContinue.test.ts` and
+`e2e/chat-move.spec.ts`.
 
 ## 8. For the whole company
 
@@ -682,6 +757,7 @@ transaction of its seam:
 | CO-16 | 3515 | 4 | The condense note: pick, build, preview, edit, versions, Delete (§16.1, §16.2, §16.5) | HIGH: a new table, chat words to a model. AGENT-SAFE, dark | A pasted mail and an assistant reply never reach a note. A room and an `off` chat are never a source. A deleted source leaves no text in any version |
 | CO-17 | 3516 | 4 | The card record (§16.3) | HIGH: a migration. AGENT-SAFE, dark | An approved card writes one row with no model text, a declined card writes none, and a colleague reads none (R8) |
 | CO-18 | 3517 | 4 | The note in a new chat of its topic (§16.4) | AGENT-SAFE, dark | A new chat in the topic answers from the note and cites a source by its link only. A chat in another topic does not load it. No session store holds the note |
+| CO-19 | 5889 | 3 | Move a typed message to a new chat (§7.4). **CO-19a BUILT, dark** (2026-12-10), flag `CHAT_MOVE_ORGS`: Ctrl+Shift+Enter, the move during a running reply, the menu entry and what does not travel. **CO-19b not built**: the judge and the offer line | AGENT-SAFE, dark. STANDARD tier. **OWNER-GATE** for the flip of `CHAT_MOVE_ORGS` | A message with a file moves in one press, and the old chat does not hold it. A move during a running reply leaves that reply running. Enter never moves a message |
 
 **The order of the pass:** CO-10 (an owner flip), then CO-2, then CO-1 (§5.6).
 
@@ -1268,6 +1344,10 @@ owner answers on task 3491 or on the slice.
    function. Today `pin_chat` refuses on WhatsApp (CO-11b). A yes lets
    it pin there, under the writes switch of WhatsApp
    (`assistant_profile.channel_writes()`). No recommendation yet.
+10. **Which words does the mark of a moved chat use?** Task 5889 asks for
+    "From <old chat>". The one `ContinuedMark` says "Continued from <title>" for
+    WT-2 and for the move (§7.4 decision F). Recommend one label for both paths.
+    The owner picks the words.
 
 **Decided since then.** The open choice of the tool count in §18 item 3 has
 an answer. The owner gave `pin_chat` its own flag, `CHAT_PIN_TOOL_ORGS`
