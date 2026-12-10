@@ -6,9 +6,16 @@
  * Interaction: the owner clicks the logo in the bar. A menu opens with Generate
  * logo (Regenerate when the app has one) and Upload image. Generate asks the
  * picture service for one logo, which is charged. Upload opens the file picker.
- * While the write runs the logo dims and the menu is off. Then the new logo
- * shows and the draft is read again, because the logo key moves the hash of the
- * draft. A refusal shows as one line beside the logo.
+ * While the write runs the logo dims, the menu is off, and a spinner with the
+ * verb shows beside the logo (DESIGN_SYSTEM.md §12 beat 2): a picture takes 10
+ * to 60 s. Then the new logo shows and the draft is read again, because the
+ * logo key moves the hash of the draft. A refusal shows as one line beside the
+ * logo.
+ *
+ * **A replace asks first** (§12 beat 4, PR 4187 review P1-2). The store keeps
+ * one logo, and no revision keeps an old one, so Regenerate and an upload over
+ * a logo cannot be undone. Each one opens the one `ConfirmDialog` with the words
+ * of `logoAsk`. A first logo replaces nothing, so it asks nothing.
  *
  * The menu is the shared `ContextMenu`, portalled to `<body>` as `CardMenu`
  * does. The file input is hidden behind a menu item (AGENTS rule 3).
@@ -18,8 +25,9 @@ import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { ContextMenu } from "@/components/ContextMenu";
-import { themedIcon } from "@/components/Icon";
+import Icon, { themedIcon } from "@/components/Icon";
 import { PackageLogo } from "@/components/studio/PackageLogo";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { makeLogo, uploadLogo, type LogoResult } from "@/lib/studio/logoApi";
 
 export interface LogoMenuProps {
@@ -34,14 +42,51 @@ export interface LogoMenuProps {
 /** The names of the menu items. The first changes with the state of the app. */
 export const LOGO_MENU = { make: "Generate logo", again: "Regenerate", upload: "Upload image" } as const;
 
+/** The two acts of the menu. */
+export type LogoAct = "make" | "upload";
+
+/** The words of the spinner while an act runs (§12 beat 2). */
+export const LOGO_BUSY: Record<LogoAct, string> = { make: "Making the logo…", upload: "Uploading the logo…" };
+
+export interface LogoAsk {
+  title: string;
+  body: string;
+  confirmLabel: string;
+  icon: string;
+}
+
+/**
+ * The question before an act, or null when the act replaces no logo. A
+ * Regenerate also names its cost: one picture from the AI credits of the org.
+ */
+export function logoAsk(act: LogoAct, stamp: string | null): LogoAsk | null {
+  if (!stamp) return null;
+  if (act === "make") {
+    return {
+      title: "Make a new logo?",
+      body: "This uses one picture from your organization's AI credits. The new logo replaces the current one. This cannot be undone.",
+      confirmLabel: "Make a new logo",
+      icon: "Sparkles",
+    };
+  }
+  return {
+    title: "Replace the logo?",
+    body: "The image replaces the current logo. This cannot be undone.",
+    confirmLabel: "Replace the logo",
+    icon: "Upload",
+  };
+}
+
 const MENU_WIDTH = 184;
 
 export default function LogoMenu({ pkg, name, stamp, onChanged }: LogoMenuProps) {
   const trigger = useRef<HTMLSpanElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<LogoAct | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  // The act that waits for the answer of the dialog, with the file of an upload.
+  const [asking, setAsking] = useState<{ act: LogoAct; file: Blob | null } | null>(null);
 
   const close = () => {
     setAt(null);
@@ -52,20 +97,30 @@ export default function LogoMenu({ pkg, name, stamp, onChanged }: LogoMenuProps)
     if (busy || at || !rect) { setAt(null); return; }
     setAt({ x: Math.max(4, Math.min(rect.left, window.innerWidth - MENU_WIDTH - 4)), y: rect.bottom + 4 });
   };
-  const run = async (job: () => Promise<LogoResult>) => {
-    setBusy(true);
+  const run = async (act: LogoAct, job: () => Promise<LogoResult>) => {
+    setBusy(act);
     setProblem(null);
     const result = await job();
-    setBusy(false);
+    setBusy(null);
     if (result.ok) onChanged();
     else setProblem(result.message);
   };
+  const go = (act: LogoAct, file: Blob | null) => {
+    if (act === "make") void run("make", () => makeLogo(pkg));
+    else if (file) void run("upload", () => uploadLogo(pkg, file));
+  };
+  // A replace asks first. A first logo runs at once.
+  const start = (act: LogoAct, file: Blob | null) => {
+    if (logoAsk(act, stamp)) setAsking({ act, file });
+    else go(act, file);
+  };
+  const ask = asking ? logoAsk(asking.act, stamp) : null;
 
   return (
     <span ref={trigger} className="mr-2 inline-flex items-center gap-2 align-text-bottom">
       <button
         type="button" data-logo-menu aria-label={`Logo of ${name}`} aria-haspopup="menu" aria-expanded={at !== null}
-        aria-busy={busy} disabled={busy} onClick={toggle}
+        aria-busy={busy !== null} disabled={busy !== null} onClick={toggle}
         className={`inline-flex rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${busy ? "opacity-50" : ""}`}
       >
         <PackageLogo pkg={pkg} stamp={stamp} name={name} size="sm" />
@@ -76,24 +131,44 @@ export default function LogoMenu({ pkg, name, stamp, onChanged }: LogoMenuProps)
         onChange={(e) => {
           const file = e.target.files?.[0];
           e.target.value = "";
-          if (file) void run(() => uploadLogo(pkg, file));
+          if (file) start("upload", file);
         }}
       />
-      {busy ? <span role="status" className="sr-only">Making the app logo</span> : null}
-      {problem ? <span role="alert" title={problem} className="max-w-[28ch] truncate text-[11px] font-normal text-destructive">{problem}</span> : null}
+      {busy ? (
+        <span role="status" data-logo-busy className="inline-flex items-center gap-1 text-[11px] font-normal text-muted-foreground">
+          <Icon name="Loader2" size={12} className="animate-spin" />
+          {LOGO_BUSY[busy]}
+        </span>
+      ) : null}
+      {problem ? <span role="alert" title={problem} className="max-w-[20ch] truncate text-[11px] font-normal text-destructive">{problem}</span> : null}
       {at
         ? createPortal(
           <div onKeyDown={(e) => { if (e.key === "Tab") { e.preventDefault(); close(); } }}>
             <ContextMenu x={at.x} y={at.y} autoFocus onClose={close}
               items={[
                 { kind: "item", label: stamp ? LOGO_MENU.again : LOGO_MENU.make, icon: themedIcon("Sparkles"),
-                  onSelect: () => void run(() => makeLogo(pkg)) },
+                  onSelect: () => start("make", null) },
                 { kind: "item", label: LOGO_MENU.upload, icon: themedIcon("Upload"), onSelect: () => picker.current?.click() },
               ]} />
           </div>,
           document.body,
         )
         : null}
+      {asking && ask ? (
+        <ConfirmDialog
+          open
+          title={ask.title}
+          body={ask.body}
+          confirmLabel={ask.confirmLabel}
+          icon={ask.icon}
+          onConfirm={() => {
+            const { act, file } = asking;
+            setAsking(null);
+            go(act, file);
+          }}
+          onCancel={() => setAsking(null)}
+        />
+      ) : null}
     </span>
   );
 }
