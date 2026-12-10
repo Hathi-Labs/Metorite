@@ -85,6 +85,7 @@ import hmac
 import json
 import math
 import re
+import time
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from contextvars import ContextVar
@@ -95,6 +96,7 @@ from types import MappingProxyType
 from typing import Any
 
 from acb_auth import agent_oauth, agent_signing
+from acb_auth import agent_upload_link as upload_links
 from acb_auth import app_requests as approval_store
 from acb_common import app_manifests, get_logger, get_settings
 
@@ -113,6 +115,7 @@ from acb_common.door_values import (
 )
 from acb_common.door_values import compact_json as _compact
 from acb_common.door_values import is_number as _number
+from acb_common.file_probe import agent_file_ending, agent_file_type
 from acb_common.image_probe import RASTER_MIMES, looks_like_svg, sniff_image_mime
 from acb_common.priority import importance_for
 from acb_common.tool_refusals import ARCHIVED_PROJECT_REFUSAL
@@ -1425,6 +1428,9 @@ class Tool:
     #: CIV-14b fix round 1. True for ``upload_task_image``. It shows only for
     #: an organization of ``agent_oauth.image_upload_allowed`` (:func:`offered`).
     images: bool = False
+    #: FORGE-W6. True for ``attach_task_file``. It shows only for an
+    #: organization of ``agent_oauth.file_upload_allowed`` (:func:`offered`).
+    files: bool = False
     #: SW-27c1. True for ``mark_number``. It shows only for an organization of
     #: ``agent_oauth.sequence_marks_allowed`` (:func:`offered`).
     marks: bool = False
@@ -6311,15 +6317,39 @@ def upload_type(filename: str, data: bytes) -> str:
     return mime
 
 
+@dataclass(frozen=True)
+class _FileTexts:
+    """The texts of the upload route for one tool: an image, or any file."""
+
+    off: str
+    too_large: str
+    name: str
+    budget: str
+    kind: str
+
+
+_IMAGE_FILE_TEXTS = _FileTexts(off=TEXT_IMAGES_OFF, too_large=TEXT_IMAGE_TOO_LARGE,
+                               name=TEXT_IMAGE_NAME, budget=TEXT_IMAGE_BUDGET,
+                               kind=TEXT_IMAGE_TYPE)
+
+
 async def _post_image(ctx: Context, task_id: str, filename: str, data: bytes, mime: str,
                       sent: _Sent) -> dict[str, Any]:
+    """The upload of one image (CIV-14b): :func:`_post_file` with its texts."""
+    return await _post_file(ctx, task_id, filename, data, mime, sent, _IMAGE_FILE_TEXTS)
+
+
+async def _post_file(ctx: Context, task_id: str, filename: str, data: bytes, mime: str,
+                     sent: _Sent, words: _FileTexts,
+                     timeout_s: float | None = None) -> dict[str, Any]:
     """The one multipart POST, and the gateway's row. A hidden task is ``Task
     not found.``, and each refusal of the route has its own fixed text."""
     sent.post = True
     try:
         answer = await gateway_write_file(
             ctx.key, ctx.caller.lookup, path_params={"task_id": task_id},
-            filename=filename, content=data, content_type=mime, session=ctx.session)
+            filename=filename, content=data, content_type=mime, session=ctx.session,
+            timeout_s=timeout_s)
     except GatewayNotSent:
         raise _NotSent(TEXT_BUSY) from None
     except GatewayUnreachable:
@@ -6329,23 +6359,26 @@ async def _post_image(ctx: Context, task_id: str, filename: str, data: bytes, mi
     # Fix round 1: the 413 of the agent cap has its own code and text. Any
     # other 413 of the route is the budget of 10 MB for each task.
     _, row = _written(answer, TEXT_TASK_NOT_FOUND,
-                      details={(404, agent_oauth.IMAGE_UPLOAD_OFF): TEXT_IMAGES_OFF,
-                               (413, agent_oauth.AGENT_IMAGE_TOO_LARGE): TEXT_IMAGE_TOO_LARGE},
-                      texts={400: TEXT_IMAGE_NAME, 409: TEXT_UPLOAD_RACE,
-                             413: TEXT_IMAGE_BUDGET, 415: TEXT_IMAGE_TYPE})
+                      details={(404, agent_oauth.IMAGE_UPLOAD_OFF): words.off,
+                               (413, agent_oauth.AGENT_IMAGE_TOO_LARGE): words.too_large,
+                               (413, agent_oauth.AGENT_FILE_TOO_LARGE): words.too_large},
+                      texts={400: words.name, 409: TEXT_UPLOAD_RACE,
+                             413: words.budget, 415: words.kind})
     if not isinstance(row, dict) or _id(row.get("attachment_id")) is None:
         raise ToolError(TEXT_BUSY)
     return row
 
 
-async def _first_image(ctx: Context, task_id: str, attachment_id: str) -> dict[str, Any]:
+async def _first_image(ctx: Context, task_id: str, attachment_id: str,
+                       gone: str = TEXT_UPLOAD_GONE) -> dict[str, Any]:
     """The answer to a call whose key uploaded an image before: the row of
-    the list of the task, with ``created: false``."""
+    the list of the task, with ``created: false``. FORGE-W6: a file too, and
+    *gone* is the text of a file that is no longer on the task."""
     listed = await _get(ctx, ATTACHMENTS_ROUTE, TEXT_TASK_NOT_FOUND,
                         path_params={"task_id": task_id})
     row = _row_of(listed, attachment_id.lower())
     if row is None:
-        raise ToolError(TEXT_UPLOAD_GONE)
+        raise ToolError(gone)
     return {"attachment": _attachment(row), "created": False}
 
 
@@ -6406,6 +6439,219 @@ UPLOAD_TASK_IMAGE = Tool(
     routes=(ATTACHMENTS_ROUTE,),
     edge_inputs=frozenset({"idempotency_key"}),
     images=True,
+)
+
+
+# ── attach_task_file (FORGE-W6, metorite_forge.md §11.7) ───────────────────
+
+#: The name of the tool, and of its idempotency slots.
+ATTACH_FILE = "attach_task_file"
+#: The path of the upload door, on the host of the edge
+#: (``agent_edge/file_upload.py``). It holds no link and no id.
+FILE_DOOR_PATH = "/files/upload"
+#: The limit of the one write of a file, in seconds. Longer than a plain
+#: write, because the file may be 10 MB, and shorter than a ``pending`` slot.
+FILE_WRITE_TIMEOUT_S = 30.0
+#: The keys of the result, and of its ``upload``.
+ATTACH_KEYS: tuple[str, ...] = ("attachment", "created", "upload")
+UPLOAD_COMMAND_KEYS: tuple[str, ...] = (
+    "url", "expires_at", "expires_in_seconds", "curl", "powershell")
+
+#: The types as a person reads them. ``file_probe.AGENT_FILE_TYPES`` decides.
+UPLOAD_FILE_WORDS = (
+    "pdf, pptx, ppt, docx, doc, xlsx, xls, csv, tsv, md, txt, json, zip, odt, ods,"
+    " odp, png, jpg, gif, webp")
+
+# Each text is one plain sentence, because the shell of an agent prints it.
+TEXT_FILES_OFF = "Files from agents are turned off in this organization."
+TEXT_FILE_TYPE = f"The name must end in {UPLOAD_FILE_WORDS}."
+TEXT_FILE_NAME = "The file name is not allowed, so use letters, digits, spaces, dots and dashes."
+TEXT_FILE_BYTES = "The bytes of the file are not of the type that its name says."
+TEXT_FILE_TOO_LARGE = "The file is larger than 10 MB, so send a smaller file."
+TEXT_FILE_BUDGET = (
+    "A task holds 10 MB of files at most, so remove a file from the task or send a"
+    " smaller one.")
+TEXT_FILE_SHA256 = "The file is not the one that sha256 named, so call attach_task_file again."
+TEXT_FILE_ALREADY = "The file of this idempotency_key is already on the task."
+TEXT_FILE_KEY_REUSED = "This idempotency_key was used for a different file, so send a new key."
+TEXT_FILE_KEY_UNKNOWN = (
+    "An upload with this idempotency_key got no answer, so read the attachments with"
+    " get_task_context before you use a new key.")
+TEXT_FILE_GONE = (
+    "The file of this idempotency_key is no longer on the task, so send a new key to"
+    " attach it again.")
+TEXT_FILE_LINKS = "This connection asked for too many upload links, so wait ten minutes."
+
+_ATTACH_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        **_TASK_ID_INPUT["properties"],
+        "filename": {
+            "type": "string", "pattern": agent_oauth.ATTACHMENT_FILENAME_PATTERN,
+            "description": "The file name that people see, such as report.pdf, with no"
+                           " folder: up to 120 letters, digits, spaces, dots, dashes and"
+                           " underscores."},
+        "size_bytes": {
+            "type": "integer", "minimum": 1, "maximum": agent_oauth.AGENT_FILE_MAX_BYTES,
+            "description": "The exact size of the file in bytes: wc -c < FILE, or"
+                           " (Get-Item FILE).Length in PowerShell. 10 MB at most."},
+        "sha256": {
+            "type": "string", "pattern": "[0-9A-Fa-f]{64}",
+            "description": "Optional. The SHA-256 of the file in hex. Then the link takes"
+                           " that file only."},
+        "idempotency_key": {
+            "type": "string", "pattern": _IDEMPOTENCY_PATTERN,
+            "description": "A new unique key for this file, such as a UUID. The same key"
+                           " after the upload gives back the first attachment."},
+    },
+    "required": ["task_id", "filename", "size_bytes", "idempotency_key"],
+    "additionalProperties": False,
+}
+_ATTACH_OUTPUT: dict[str, Any] = _object({
+    "attachment": {"anyOf": [_ATTACHMENT_SCHEMA, {"type": "null"}]},
+    "created": {"type": "boolean"},
+    "upload": {"anyOf": [_object({
+        "url": {"type": "string"}, "expires_at": {"type": "string"},
+        "expires_in_seconds": {"type": "integer"}, "curl": {"type": "string"},
+        "powershell": {"type": "string"}}), {"type": "null"}]},
+})
+
+
+def _upload_commands(link: str, filename: str) -> dict[str, Any]:
+    """The ``upload`` of the result: the address, the end of the link and the
+    command in two shells.
+
+    The link goes in the ``Authorization`` header and never in the address,
+    because an access log keeps an address and Caddy hides that header. The
+    name passed ``ATTACHMENT_FILENAME_PATTERN``, so a single quote cannot end
+    the quoted word, and ``./`` stops a name that starts with a dash."""
+    url = f"{agent_oauth.issuer()}{FILE_DOOR_PATH}"
+    ends = datetime.fromtimestamp(time.time() + upload_links.LINK_TTL_S, UTC)
+    tail = (f" -H 'Authorization: Bearer {link}'"
+            f" -H 'Content-Type: application/octet-stream' '{url}'")
+    return {
+        "url": url,
+        "expires_at": ends.isoformat(timespec="seconds"),
+        "expires_in_seconds": upload_links.LINK_TTL_S,
+        "curl": f"curl -sS -X POST --data-binary '@./{filename}'" + tail,
+        "powershell": f"curl.exe -sS -X POST --data-binary '@.\\{filename}'" + tail,
+    }
+
+
+async def _attach_task_file(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """``attach_task_file``: one upload link, or the file of an earlier upload
+    with the same key (FORGE-W6).
+
+    No byte of the file passes here. The link carries no right: when the file
+    comes, the door reads the connection again and the gateway runs each check
+    of a write again. The read of the task here only spares an agent an upload
+    to a task that it cannot see. The slot of the key is not claimed here,
+    because a link outlives a ``pending`` slot (:func:`attach_sent_file`
+    claims it). The log line holds ids and counts only (rule 7).
+    """
+    task_id = str(args["task_id"]).lower()
+    filename = str(args["filename"])
+    if agent_file_ending(filename) is None:
+        raise ToolError(TEXT_FILE_TYPE)
+    promised = args.get("sha256")
+    key = str(args["idempotency_key"])
+    ticket = upload_links.Ticket(
+        connection_id=ctx.caller.lookup.connection_id, session=ctx.session,
+        task_id=task_id, filename=filename, size_bytes=int(args["size_bytes"]),
+        sha256=str(promised).lower() if promised is not None else None,
+        key_digest=idempotency.digest_of(key),
+        fingerprint=idempotency.fingerprint({
+            "task_id": task_id, "filename": filename, "size_bytes": args["size_bytes"],
+            "sha256": str(promised).lower() if promised is not None else None}))
+    try:
+        earlier = await idempotency.Slot(ctx.caller.lookup, key, tool=ATTACH_FILE).peek()
+    except idempotency.StoreUnavailable:
+        raise ToolError(TEXT_BUSY) from None
+    if earlier is not None:
+        first = await _first_image(
+            ctx, task_id, _earlier_id(earlier, ticket.fingerprint, _FILE_KEY_TEXTS),
+            TEXT_FILE_GONE)
+        return {**first, "upload": None}
+    await _get(ctx, TASK_ROUTE, TEXT_TASK_NOT_FOUND, path_params={"task_id": task_id})
+    organization_id = ctx.caller.lookup.organization_id
+    link = upload_links.new_link(ctx.key, organization_id)
+    try:
+        kept = await upload_links.keep(organization_id, link, ticket)
+    except upload_links.StoreUnavailable:
+        raise ToolError(TEXT_BUSY) from None
+    if not kept:
+        raise ToolError(TEXT_FILE_LINKS)
+    _log.info("agent_edge.file_link_made", task_id=task_id, bytes=ticket.size_bytes,
+              connection_id=ticket.connection_id)
+    return {"attachment": None, "created": True, "upload": _upload_commands(link, filename)}
+
+
+async def attach_sent_file(ctx: Context, ticket: upload_links.Ticket,
+                           data: bytes) -> dict[str, Any]:
+    """The file of a spent link, onto its task (FORGE-W6).
+
+    The upload door calls it with the record of the link and the bytes that
+    came. Every value but *data* is from that record, so no request can name
+    another task or another file name. The checks run before the claim of the
+    slot, so a refused file never takes a key. Raises :class:`ToolError` with
+    one fixed text, or :class:`GatewayUnauthorized`."""
+    if ticket.sha256 is not None and hashlib.sha256(data).hexdigest() != ticket.sha256:
+        raise ToolError(TEXT_FILE_SHA256)
+    mime = agent_file_type(ticket.filename, data)
+    if mime is None:
+        raise ToolError(TEXT_FILE_BYTES)
+    claim = await _claimed(
+        idempotency.Slot.of_digest(ctx.caller.lookup, ticket.key_digest, tool=ATTACH_FILE),
+        ticket.fingerprint, _FILE_KEY_TEXTS)
+    if claim.earlier is not None:
+        raise ToolError(TEXT_FILE_ALREADY)
+    sent = _Sent()
+    row = await _keyed_write(
+        claim, sent,
+        lambda: _post_file(ctx, ticket.task_id, ticket.filename, data, mime, sent,
+                           _ANY_FILE_TEXTS, FILE_WRITE_TIMEOUT_S),
+        lambda done: str(done["attachment_id"]))
+    _log.info("agent_edge.file_attached", task_id=ticket.task_id,
+              attachment_id=str(row.get("attachment_id")), bytes=len(data),
+              connection_id=ticket.connection_id)
+    return {"attachment_id": str(row.get("attachment_id")), "size": len(data)}
+
+
+_ANY_FILE_TEXTS = _FileTexts(off=TEXT_FILES_OFF, too_large=TEXT_FILE_TOO_LARGE,
+                             name=TEXT_FILE_NAME, budget=TEXT_FILE_BUDGET,
+                             kind=TEXT_FILE_BYTES)
+
+ATTACH_TASK_FILE = Tool(
+    name=ATTACH_FILE,
+    title="Attach a file to a task",
+    description=(
+        branded("Attach a file from your machine to a task that this member can see, so"
+        " that people open it in Metorite." + prompts.FILE_RULE
+        + " This call sends no file. It gives one upload link and the command that"
+        " sends the file, for two shells: run curl in a POSIX shell, or powershell in"
+        " PowerShell. Run it in the folder of the file, or put the path of the file"
+        " after the @. The link works one time, for 10 minutes, for this one file and"
+        " this one task. Do not write the link in a comment, a file or a chat. The"
+        " command prints the attachment_id, or one sentence that says what is wrong."
+        f" The name must end in {UPLOAD_FILE_WORDS}. A file is 10 MB at most, and a task"
+        " holds 10 MB of files at most. When the command failed, call this tool again"
+        " with the same key for a new link. After the upload, the same key gives back"
+        " the attachment with created false. The member can remove the file in the"
+        " Files tab of the task.")
+        + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.PROJECTS_WRITE,
+    input_schema=_ATTACH_INPUT,
+    output_schema=_ATTACH_OUTPUT,
+    route=ATTACHMENTS_ROUTE,
+    params={"task_id": "task_id", "filename": "file"},
+    not_found=TEXT_TASK_NOT_FOUND,
+    run=_attach_task_file,
+    method="POST",
+    annotations=dict(WRITE_ANNOTATIONS),
+    routes=(TASK_ROUTE, ATTACHMENTS_ROUTE),
+    edge_inputs=frozenset({"size_bytes", "sha256", "idempotency_key"}),
+    files=True,
 )
 
 
@@ -8204,6 +8450,8 @@ _COMMENT_KEY_TEXTS = _KeyTexts(reused=TEXT_COMMENT_KEY_REUSED,
 #: CIV-14b. The key texts of ``upload_task_image`` name an image.
 _UPLOAD_KEY_TEXTS = _KeyTexts(reused=TEXT_UPLOAD_KEY_REUSED,
                               unknown=TEXT_UPLOAD_KEY_UNKNOWN)
+#: FORGE-W6. The key texts of ``attach_task_file`` name a file.
+_FILE_KEY_TEXTS = _KeyTexts(reused=TEXT_FILE_KEY_REUSED, unknown=TEXT_FILE_KEY_UNKNOWN)
 
 
 @dataclass(frozen=True)
@@ -8228,13 +8476,25 @@ async def _claim_slot(ctx: Context, tool: str, key: str, args: Mapping[str, Any]
     """
     fingerprint = idempotency.fingerprint(
         {k: v for k, v in args.items() if k != "idempotency_key"})
-    slot = idempotency.Slot(ctx.caller.lookup, key, tool=tool)
+    return await _claimed(idempotency.Slot(ctx.caller.lookup, key, tool=tool),
+                          fingerprint, texts)
+
+
+async def _claimed(slot: idempotency.Slot, fingerprint: str, texts: _KeyTexts) -> _ClaimSlot:
+    """The claim of *slot*, by the rules of :func:`_claim_slot`. FORGE-W6: the
+    upload door holds the digest of a key and never the key."""
     try:
         earlier = await slot.claim(fingerprint)
     except idempotency.StoreUnavailable:
         raise ToolError(TEXT_BUSY) from None
     if earlier is None:
         return _ClaimSlot(slot, fingerprint, None)
+    return _ClaimSlot(slot, fingerprint, _earlier_id(earlier, fingerprint, texts))
+
+
+def _earlier_id(earlier: idempotency.Record, fingerprint: str, texts: _KeyTexts) -> str:
+    """The result id that *earlier* holds for a call with *fingerprint*, or the
+    text of its state. The order is the one of :func:`_claim_slot`."""
     if earlier.state == idempotency.UNKNOWN or (
             earlier.state == idempotency.DONE and _id(earlier.result_id) is None):
         raise ToolError(texts.unknown)
@@ -8242,7 +8502,7 @@ async def _claim_slot(ctx: Context, tool: str, key: str, args: Mapping[str, Any]
         raise ToolError(texts.reused)
     if earlier.state == idempotency.PENDING:
         raise ToolError(TEXT_KEY_RUNNING)
-    return _ClaimSlot(slot, fingerprint, str(earlier.result_id))
+    return str(earlier.result_id)
 
 
 async def _keyed_write[T](claim: _ClaimSlot, sent: _Sent,
@@ -16474,6 +16734,9 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     # CIV-14b: one image onto a task. It shows only for an organization of
     # `mcp_image_upload_orgs`, and the gateway reads the flag too.
     UPLOAD_TASK_IMAGE,
+    # FORGE-W6: the upload link of any file. It shows only for an organization
+    # of `mcp_file_upload_orgs`, and the gateway reads the flag too.
+    ATTACH_TASK_FILE,
     # SW-23: shows only while the Check flag is on.
     REPORT_CHECK,
     LIST_AGENT_RUNS, GET_AGENT_RUN, START_AGENT_RUN, POST_AGENT_ACTIVITY,
@@ -16509,6 +16772,8 @@ def _off_text(tool: Tool, organization_id: object) -> str:
         return TEXT_CONTEXT_OFF
     if tool.images and not agent_oauth.image_upload_allowed(organization_id):
         return TEXT_IMAGES_OFF
+    if tool.files and not agent_oauth.file_upload_allowed(organization_id):
+        return TEXT_FILES_OFF
     if tool.marks and not agent_oauth.sequence_marks_allowed(organization_id):
         return TEXT_MARKS_OFF
     if tool.door and not agent_oauth.door_apps():
@@ -16535,7 +16800,9 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     tool only for an organization that ``playbook_orgs`` names (PB-3a).
     ``upload_task_image`` only for an organization that
     ``mcp_image_upload_orgs`` names (CIV-14b fix round 1). The gateway
-    refuses the upload of any other organization too. ``get_company_context``
+    refuses the upload of any other organization too. ``attach_task_file``
+    only for an organization that ``mcp_file_upload_orgs`` names (FORGE-W6),
+    and the gateway and the upload door read that flag too. ``get_company_context``
     only for an organization that ``agent_resources_orgs`` names (EA-5).
     ``report_box_health`` only for an organization that
     ``agent_box_health_orgs`` names (SW-77a), and ``list_agent_machines``
@@ -16550,6 +16817,8 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     if tool.resources and not agent_oauth.resources_allowed(organization_id):
         return False
     if tool.images and not agent_oauth.image_upload_allowed(organization_id):
+        return False
+    if tool.files and not agent_oauth.file_upload_allowed(organization_id):
         return False
     if tool.marks and not agent_oauth.sequence_marks_allowed(organization_id):
         return False
@@ -16823,6 +17092,9 @@ __all__ = [
     "ATTACHMENT_READS_AT_ONCE",
     "ATTACHMENT_READ_WAIT_S",
     "ATTACHMENT_STAND_IN_NAME",
+    "ATTACH_FILE",
+    "ATTACH_KEYS",
+    "ATTACH_TASK_FILE",
     "AUDIENCES",
     "AUDIENCE_WIDENS_CODE",
     "AUDIENCE_WIDER",
@@ -16921,6 +17193,8 @@ __all__ = [
     "EPIC_MIN_CHECKS",
     "EPIC_RISK_TIERS",
     "FIELD_KEYS",
+    "FILE_DOOR_PATH",
+    "FILE_WRITE_TIMEOUT_S",
     "FIND_SIMILAR_TASKS",
     "FINISH_AGENT_RUN",
     "GET_AGENT_MAP",
@@ -17139,6 +17413,18 @@ __all__ = [
     "TEXT_EPIC_PARENT",
     "TEXT_EPIC_TYPE_HAS_PARENT",
     "TEXT_EXTENSIONS",
+    "TEXT_FILES_OFF",
+    "TEXT_FILE_ALREADY",
+    "TEXT_FILE_BUDGET",
+    "TEXT_FILE_BYTES",
+    "TEXT_FILE_GONE",
+    "TEXT_FILE_KEY_REUSED",
+    "TEXT_FILE_KEY_UNKNOWN",
+    "TEXT_FILE_LINKS",
+    "TEXT_FILE_NAME",
+    "TEXT_FILE_SHA256",
+    "TEXT_FILE_TOO_LARGE",
+    "TEXT_FILE_TYPE",
     "TEXT_FORBIDDEN",
     "TEXT_GUESSED_TYPES",
     "TEXT_IMAGES_OFF",
@@ -17269,6 +17555,8 @@ __all__ = [
     "UPDATE_TASK",
     "UPDATE_TASKS",
     "UPLOAD_BASE64_MAX",
+    "UPLOAD_COMMAND_KEYS",
+    "UPLOAD_FILE_WORDS",
     "UPLOAD_IMAGE_MAX_BYTES",
     "UPLOAD_KEYS",
     "UPLOAD_SVG_SUFFIXES",
@@ -17287,6 +17575,7 @@ __all__ = [
     "ToolError",
     "agent_map",
     "agent_run",
+    "attach_sent_file",
     "call",
     "call_timeout",
     "check_input",

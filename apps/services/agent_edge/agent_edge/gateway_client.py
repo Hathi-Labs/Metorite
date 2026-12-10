@@ -40,14 +40,15 @@ at most ``max_bytes + 1`` bytes. More than ``max_bytes`` means "too long".
 It reads the body of a 2xx answer only.
 
 **The one file write (CIV-14b, ``external_agent_access.md`` §12.9).**
-:func:`write_file` sends one image to the upload route of a task as a
+:func:`write_file` sends one file to the upload route of a task as a
 ``multipart/form-data`` body with one part, ``file``. It is the only write
 that carries no JSON. The signature covers the bytes of the whole form, and
 the gateway keeps a copy of them for branch 0
 (``routes/projects/agent_upload_body.py``). It takes only
-:data:`FILE_WRITE_ROUTE`, a png, jpeg, gif or webp type and a file name in
-the shape of ``agent_oauth.ATTACHMENT_FILENAME_PATTERN``, so no quote and no
-line break reaches a part header.
+:data:`FILE_WRITE_ROUTE`, a type of ``file_probe.AGENT_FILE_MIMES`` and a file
+name in the shape of ``agent_oauth.ATTACHMENT_FILENAME_PATTERN``, so no quote
+and no line break reaches a part header. ``upload_task_image`` sends an image,
+and the upload door of FORGE-W6 sends any file of that list.
 
 This module maps no answer. It returns the status and the parsed body, and
 ``agent_edge.tools`` maps each one to a tool result (§9.6, EA3-16).
@@ -68,7 +69,7 @@ import httpx
 from acb_auth import agent_oauth, agent_signing
 from acb_auth.agent_tokens import TokenLookup
 from acb_common import app_manifests, get_logger, get_settings
-from acb_common.image_probe import RASTER_MIMES
+from acb_common.file_probe import AGENT_FILE_MIMES
 
 _log = get_logger("agent_edge.gateway_client")
 
@@ -324,18 +325,21 @@ async def write_file(
     content: bytes,
     content_type: str,
     session: str | None = None,
+    timeout_s: float | None = None,
 ) -> Answer:
-    """One signed multipart POST of one image (CIV-14b), or raise
+    """One signed multipart POST of one file (CIV-14b, FORGE-W6), or raise
     :class:`GatewayUnreachable` or :class:`RouteRefused`.
 
     The pair is ``POST`` :data:`FILE_WRITE_ROUTE`, which is in
     ``MCP_WRITE_ROUTES``. *content_type* is the type that the tool read from
-    the first bytes, never from the file name. The signature covers the bytes
-    of the whole form and a fresh nonce (EA3-28).
+    the first bytes, never from the file name alone, and it is on the closed
+    list ``file_probe.AGENT_FILE_MIMES``. The signature covers the bytes of
+    the whole form and a fresh nonce (EA3-28). *timeout_s* is the limit of
+    this request, and ``None`` is :data:`REQUEST_TIMEOUT_S`.
     """
     path = _path(FILE_WRITE_ROUTE, path_params, "POST")
-    if content_type not in RASTER_MIMES:
-        raise RouteRefused("the type is not an image type")
+    if content_type not in AGENT_FILE_MIMES:
+        raise RouteRefused("the type is not a type that an agent may attach")
     if not re.fullmatch(agent_oauth.ATTACHMENT_FILENAME_PATTERN, filename):
         raise RouteRefused("the file name has another shape")
     try:
@@ -348,7 +352,7 @@ async def write_file(
         _log.warning("agent_edge.gateway_request_unbuildable", route=FILE_WRITE_ROUTE,
                      error=type(exc).__name__)
         raise GatewayUnreachable(FILE_WRITE_ROUTE) from None
-    return await _send("POST", url, headers, body, FILE_WRITE_ROUTE)
+    return await _send("POST", url, headers, body, FILE_WRITE_ROUTE, timeout_s)
 
 
 async def send_call(

@@ -34,6 +34,14 @@ the MCP tool ``upload_task_image``: a signed agent attaches only a raster
 image of at most 3.75 MB, and only while ``mcp_image_upload_orgs`` names its
 organization. Fences: ``test_mcp_upload_image_types.py`` and
 ``test_mcp_upload_image_tenant_r8.py``.
+
+**A file of an agent (FORGE-W6, ``metorite_forge.md`` §11.7).** The route is
+also the route of the MCP tool ``attach_task_file``. While
+``mcp_file_upload_orgs`` names its organization, a signed agent attaches any
+file of the closed list ``acb_common.file_probe``, of at most 10 MB.
+:func:`_agent_type` decides the type from the name and the first bytes.
+Fences: ``test_mcp_edge_file_upload.py`` and
+``test_mcp_edge_file_upload_r8.py``.
 """
 
 from __future__ import annotations
@@ -43,6 +51,7 @@ from typing import Any
 from uuid import uuid4
 
 from acb_auth import UserContext, agent_oauth, get_current_user
+from acb_common.file_probe import agent_file_type
 from acb_common.image_probe import RASTER_MIMES, looks_like_svg, sniff_image_mime
 from fastapi import Depends, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -157,6 +166,12 @@ NOT_THE_DECLARED_TYPE = (
 )
 #: CIV-14b. The refusal of a signed agent upload that is not a raster image.
 AGENT_IMAGE_ONLY = "An agent can attach only a PNG, JPEG, GIF or WebP image."
+#: FORGE-W6. The refusal of a signed agent upload that is not a file of the
+#: closed list, or whose bytes are not of the type that its name says.
+AGENT_FILE_ONLY = (
+    "An agent can attach only a file of a type on its list, and the content must"
+    " be of that type."
+)
 #: The 413 of a signed agent upload over 3.75 MB carries the code
 #: ``agent_oauth.AGENT_IMAGE_TOO_LARGE``, so the edge tells it apart from the
 #: 413 of the budget of each task (fix round 1).
@@ -188,30 +203,47 @@ def stored_type(name: str, declared: str | None, content: bytes) -> str:
 
 
 def _agent_upload_refusal(user: UserContext) -> None:
-    """For a signed agent: the dark switch of CIV-14b, before any read.
+    """For a signed agent: the dark switches of CIV-14b and FORGE-W6, before
+    any read.
 
-    An organization off ``mcp_image_upload_orgs`` gets 404 with
-    ``agent_oauth.IMAGE_UPLOAD_OFF``, which the edge maps to its own text. A
-    person in the app never meets this.
+    An organization off both ``mcp_image_upload_orgs`` and
+    ``mcp_file_upload_orgs`` gets 404 with ``agent_oauth.IMAGE_UPLOAD_OFF``,
+    which the edge maps to its own text. A person in the app never meets this.
     """
     if getattr(user, "agent", None) is None:
         return
-    if not agent_oauth.image_upload_allowed(getattr(user, "organization_id", None)):
+    org = getattr(user, "organization_id", None)
+    if not (agent_oauth.image_upload_allowed(org) or agent_oauth.file_upload_allowed(org)):
         raise HTTPException(status_code=404, detail=agent_oauth.IMAGE_UPLOAD_OFF)
 
 
-def _agent_image_refusal(user: UserContext, mime: str, size: int) -> None:
-    """For a signed agent: a raster image of at most 3.75 MB only (CIV-14b).
+def _agent_type(user: UserContext, name: str, mime: str, content: bytes) -> str:
+    """The type to store for a signed agent, or the refusal. A person keeps
+    *mime*, the answer of :func:`stored_type`.
 
-    The edge refuses every other file before it sends one byte. This is the
-    gateway half of the same rule, so an edge fault cannot store another file.
+    With ``mcp_image_upload_orgs`` alone: a raster image of at most 3.75 MB
+    (CIV-14b). With ``mcp_file_upload_orgs`` too: any file of the closed list
+    ``file_probe.AGENT_FILE_TYPES`` of at most 10 MB, and the list gives the
+    type, so the label of the caller decides nothing (FORGE-W6). The edge runs
+    the same rule before it sends one byte. This is the gateway half, so an
+    edge fault cannot store another file.
     """
     if getattr(user, "agent", None) is None:
-        return
-    if size > agent_oauth.AGENT_IMAGE_MAX_BYTES:
-        raise HTTPException(status_code=413, detail=agent_oauth.AGENT_IMAGE_TOO_LARGE)
-    if mime not in RASTER_MIMES:
+        return mime
+    org = getattr(user, "organization_id", None)
+    small = len(content) <= agent_oauth.AGENT_IMAGE_MAX_BYTES
+    if agent_oauth.image_upload_allowed(org) and mime in RASTER_MIMES and small:
+        return mime
+    if not agent_oauth.file_upload_allowed(org):
+        if not small:
+            raise HTTPException(status_code=413, detail=agent_oauth.AGENT_IMAGE_TOO_LARGE)
         raise HTTPException(status_code=415, detail=AGENT_IMAGE_ONLY)
+    if len(content) > agent_oauth.AGENT_FILE_MAX_BYTES:
+        raise HTTPException(status_code=413, detail=agent_oauth.AGENT_FILE_TOO_LARGE)
+    kind = agent_file_type(name, content)
+    if kind is None:
+        raise HTTPException(status_code=415, detail=AGENT_FILE_ONLY)
+    return kind
 
 
 
@@ -256,8 +288,10 @@ async def attach_file(
     CIV-14b (spec §12.9). :func:`stored_type` checks the first bytes against
     the declared type and refuses an SVG, for every caller. A signed agent
     also needs its organization on ``mcp_image_upload_orgs``, and it uploads
-    only a raster image of at most 3.75 MB. A deadlock or a lock timeout is a
-    409 "try again" (``core.transient_as_409``), never a 500.
+    only a raster image of at most 3.75 MB. FORGE-W6: with its organization on
+    ``mcp_file_upload_orgs`` it attaches a file of a closed list, of at most 10
+    MB (:func:`_agent_type`). A deadlock or a lock timeout is a 409 "try again"
+    (``core.transient_as_409``), never a 500.
     """
     _agent_upload_refusal(user)
     email = actor(user)
@@ -284,7 +318,7 @@ async def attach_file(
             )
         # CIV-14b: the bytes decide the type of an image, and no SVG lands.
         mime = stored_type(name, file.content_type, content)
-        _agent_image_refusal(user, mime, len(content))
+        mime = _agent_type(user, name, mime, content)
 
         # ⚠️ The budget is PER TASK, not per file (owner directive,
         # 2026-09-19: "limit the max size of the attachments that each task
