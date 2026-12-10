@@ -126,6 +126,18 @@ class FlagRegistry(BaseSettings):
     # is the one reader. 🔴 A change on a box is gate `enforcement-flip`.
     agent_change_access_orgs: str = ""
 
+    # ── Start an agent from the chat (FORGE-W4, metorite_forge.md §11.5) ─────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, the chat tools `agent_places`, `start_agent`,
+    # `agent_sessions` and `stop_agent` work in the member's own chat. Each
+    # start and each stop shows one card first. Off, no chat holds the tools, and
+    # their pack is hidden (`tool_packs.hidden_packs`). The one reader is
+    # `acb_common.agent_chat_start_flag.agent_chat_start_on`. A SIGHUP reload
+    # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_start_agent_tool.py.
+    agent_chat_start_orgs: str = ""
+
     # SW-45 (agent_coordination.md §3.10.1): the scope of an agent claim, for
     # each organization. `org=mode` pairs with a comma between them, for
     # example `<org id>=warn`. `*` names each organization, and an exact id
@@ -1088,6 +1100,20 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_crm_fill_rank_r8.py.
     crm_fill_rank_orgs: str = ""
 
+    # `crm_form_landing_orgs` (CRM-FORMS WF-4 LP-1, task 5900, 2026-12-10)
+    # lists the organization ids whose web forms may be a landing page
+    # (`crm_conversational.md` CRM-M10, "WF-4 build notes"), in the grammar of
+    # `crm_orgs`, or `*`. Default empty means NO organization: each public
+    # page is the plain form, byte for byte, a new landing page is 409
+    # `landing_off`, and `GET /crm/mode` leaves out `form_landing`. It acts only
+    # while `crm_forms_orgs` holds the org too. The one reader is
+    # `gateway.routes.crm.flags.form_landing_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). Each landing page is
+    # public and all organizations share one host, so the flip is the owner's
+    # act, for named organizations only. Fences:
+    # tests/unit/test_crm_form_landing.py, tests/unit/test_flag_reload.py.
+    crm_form_landing_orgs: str = ""
+
     # `crm_forms_mail_orgs` (CRM-FORMS S13, tasks 5348 to 5351, 2026-12-05)
     # lists the organization ids whose web forms may queue and send the
     # thank-you mail (`crm_conversational.md` CRM-M12, "S13 build notes"),
@@ -1180,6 +1206,17 @@ class FlagRegistry(BaseSettings):
     # the budget of the sync run, so a flip on a box is gate
     # `enforcement-flip`. Fence: tests/unit/test_crm_module_reread.py.
     crm_module_reread_orgs: str = ""
+
+    # `crm_modules_orgs` (CRX-1a, task 2734, 2026-12-10) lists the
+    # organization ids that may make CRM modules of their own, each one a
+    # Studio object of the system package `crm` (`crm_conversational.md`
+    # CRM-M10). The grammar is the one of `crm_orgs`. Default empty means NO
+    # organization (fail closed): `POST /crm/modules` and each path of a
+    # module of the org answer 404. The stored modules stay. The one reader
+    # is `gateway.routes.crm.flags.modules_allowed`. A name in the list
+    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_own_modules_r8.py.
+    crm_modules_orgs: str = ""
 
     # `crm_note_search_orgs` (WS-53 CRM-Q27, 2026-10-16) lists the
     # organization ids that get search of CRM note text by meaning
@@ -1683,6 +1720,19 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_maf_mcp_connect_retry.py.
     mcp_connect_retry_orgs: str = ""
 
+    # FORGE-W6 (metorite_forge.md §11.7): the organizations where an outside
+    # agent may attach a file to a task (`attach_task_file`): a PDF, an Office
+    # file, a ZIP, a text file or an image, of at most 10 MB. The same shape as
+    # `agent_access_orgs`: ids with a comma between them, or `*`. Empty, the
+    # default, keeps it dark: the edge hides the tool, its upload door answers
+    # 404, and the upload route takes no such file of a signed agent. The
+    # gateway reads it at each call, so a SIGHUP reload applies a change there.
+    # The edge reads its flags at start, so a flip sets the same value in both
+    # env files and restarts the edge (`docs/flag_reload.md`).
+    # `acb_auth.agent_oauth.file_upload_allowed` is the one reader. 🔴 A change
+    # on a box is gate `enforcement-flip`.
+    mcp_file_upload_orgs: str = ""
+
     # CIV-14b (external_agent_access.md §12.9): the organizations where an
     # outside agent may upload an image to a task (`upload_task_image`) and
     # put up to 4 images on a question or an activity (`attachment_ids`). The
@@ -1867,8 +1917,8 @@ class FlagRegistry(BaseSettings):
     # PERM_READ_GRANT_ORGS: a comma list of organization ids, or `*`. Empty: off,
     # the default. On, in a member's chat, a READ of a granted MCP server or API
     # connection runs with no card, also after the chat read an untrusted
-    # answer. A run that holds the email pack keeps the read tools of each
-    # granted server, and the answer names each call that did not run.
+    # answer. A run that holds the email pack keeps each granted server, and
+    # the answer names each call that did not run.
     # "Always confirm" on a server revokes its grant. Off, each rule stays as
     # it was, byte for byte. The one reader is
     # `acb_skills.permission_policy.read_grant_on`, on the run's org. A SIGHUP
@@ -2832,6 +2882,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     crm_cutover_orgs
     crm_decide_orgs
     crm_digest_orgs
+    crm_form_landing_orgs
     crm_forms_mail_orgs
     crm_forms_orgs
     crm_module_reread_orgs

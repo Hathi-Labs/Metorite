@@ -25,9 +25,11 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   if (me instanceof NextResponse) return me;
   const threadId = req.nextUrl.searchParams.get("threadId") ?? "";
   if (!threadId) return NextResponse.json({ error: "threadId is required" }, { status: 400 });
+  // ASK-1b: the cards that the chat shows. The gateway names the ones that wait no more.
+  const ids = req.nextUrl.searchParams.get("ids") ?? "";
   try {
     const res = await gatewayFetch(
-      `${GATEWAY_URL}/chat/pending-asks?thread_id=${encodeURIComponent(threadId)}`,
+      `${GATEWAY_URL}/chat/pending-asks?thread_id=${encodeURIComponent(threadId)}${ids ? `&ids=${encodeURIComponent(ids)}` : ""}`,
       { headers: await gatewayHeaders(), signal: AbortSignal.timeout(5_000) },
     );
     if (!res.ok) {

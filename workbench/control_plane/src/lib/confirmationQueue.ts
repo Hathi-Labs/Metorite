@@ -665,6 +665,10 @@ export type ConfirmationAction =
       cutoff?: number;
       answeredAt?: number;
     }
+  /** ASK-1b: the server proved that this card waits no more, and no close
+   *  event came. The card leaves. The id is NOT remembered, so a card that
+   *  the server sends again shows again. */
+  | { type: "settled"; requestId: string }
   /** §18.11: a chat message carried this version of the card. */
   | { type: "memberVersion"; key: string; version: SentVersion }
   /** §18.11: the slots that read "The draft did not change." close. */
@@ -798,6 +802,11 @@ function endSlot(c: PendingConfirmation): PendingConfirmation[] {
   return c.newerCard ? [] : [{ ...c, redraft: "unchanged" as const }];
 }
 
+/** The SAME new-mail card, shown again because the revise of a chat message did not run. */
+export function cameBack(card: PendingConfirmation): boolean {
+  return !!card.reply && isNewMail(card.reply) && card.reply.reopened === true;
+}
+
 function withRemoved(set: ReadonlySet<string>, key: string): Set<string> {
   const next = new Set(set);
   next.delete(key);
@@ -923,6 +932,18 @@ export function confirmationReducer(
         ...(action.answer === REVISED_ANSWER && !shown
           ? { reopenable: withAdded(state.reopenable ?? new Set(), key) }
           : {}),
+      };
+    }
+    case "settled": {
+      const shown = state.cards.find((c) => c.key === action.requestId);
+      // A slot of a redraft has its own end. A new-mail card that came BACK
+      // under its own id (§18.11 fix round 5) waits, and its old row still
+      // reads answered, so that row proves nothing about it.
+      if (!shown || shown.redraft || cameBack(shown)) return state;
+      return {
+        ...state,
+        cards: state.cards.filter((c) => c !== shown),
+        errors: withoutError(state.errors, action.requestId),
       };
     }
     case "answering": {

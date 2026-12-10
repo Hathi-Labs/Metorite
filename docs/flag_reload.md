@@ -67,6 +67,15 @@ and the view shows no button. The route also needs `AGENTS_VIEW_ORGS` and
 applies a change. The flip stays OWNER-GATE (`enforcement-flip`), after the
 owner preview.
 
+`AGENT_CHAT_START_ORGS` lets a member start, see and stop a coding agent from
+the chat (`metorite_forge.md` §11.5, FORGE-W4). For each listed org, the chat
+tools `agent_places`, `start_agent`, `agent_sessions` and `stop_agent` work in
+the member's own chat. Each start and each stop shows one card first. `*` lists
+every org, and the default is empty. Empty means that no chat holds the tools,
+and their pack is hidden. Its one reader is
+`acb_common.agent_chat_start_flag.agent_chat_start_on`. Only the gateway reads
+it. A reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_CLAIM_SCOPE_MODES` sets the scope of an agent claim for each org
 (`agent_coordination.md` SW-45). A mode is `off`, `warn` or `refuse`, and the
 default is `off`. Its one reader is `acb_auth.agent_oauth.claim_scope_mode`.
@@ -746,6 +755,20 @@ Its one reader is `gateway.routes.crm.flags.forms_allowed`. Each route asks it o
 each call. A reload applies a change. The flip is the owner's act (CRM-M10
 "Gate").
 
+`CRM_FORM_LANDING_ORGS` lets a web form be a landing page (`crm_conversational.md`
+CRM-M10 "WF-4 build notes", LP-1, task 5900). For each listed org, the public page
+of a form that holds a landing page shows its parts around the form. `*` lists
+every org, and the default is empty. Empty keeps each public page byte for byte.
+A new landing page is then 409 `landing_off`, each form reads as a plain form, and
+`GET /crm/mode` leaves out `form_landing`. It acts only where `CRM_FORMS_ORGS`
+names the org too. ⚠️ A flip back shows the stored page of each live form at once,
+with no new approval.
+
+Its one reader is `gateway.routes.crm.flags.form_landing_allowed`. The page, the
+preview and each save ask it on each call. A reload applies a change. The flip is
+the owner's act, and for named organizations only (`crm_conversational.md` "WF-4
+build notes").
+
 `CRM_HEALTH_ORGS` turns on the hourly health check of the CRM store
 (`email_app_master_plan.md` §24.2a, DIG-6, task 5257). For each listed org,
 the one job of `MAIL_HEALTH_ORGS` also reads the rows of the Zoho CRM sync for
@@ -768,6 +791,16 @@ Its one reader is `gateway.routes.crm.flags.mirror_age_allowed`.
 `GET /crm/sync/mirror-age` asks it, and the tools ask it through
 `crm_tools.mirror_age_on`. A reload applies a change. A name in the list
 spends nothing, so the flip is `enforcement-flip`.
+
+`CRM_MODULES_ORGS` lets a CRM admin make a module of the company
+(`crm_conversational.md` CRM-M10, CRX-1a). For each listed org,
+`POST /crm/modules` makes a module, and each CRM member reads and writes its
+records. `*` lists every org, and the default is empty. Empty answers 404 on
+those paths, and the stored modules stay.
+
+Its one reader is `gateway.routes.crm.flags.modules_allowed`. Each route asks
+it on each call. A reload applies a change. A name in the list spends nothing,
+so the flip is `enforcement-flip`.
 
 `CRM_MODULE_FIND_ORGS` turns on `q` across a module of the CRM
 (`crm_platform.md` §18.17, CRM-Q34-7). For each listed org, `q` works on a
@@ -1114,6 +1147,18 @@ Its one reader is `orchestrator._maf_mcp.connect_retry_org_allowed`, which
 `attach_mcp_tools` asks on each turn, on the run's org. A reload applies a
 change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`MCP_FILE_UPLOAD_ORGS` lets an outside agent attach a file to a task
+(`metorite_forge.md` §11.7, FORGE-W6): a PDF, an Office file, a ZIP, a text
+file or an image. Off, the MCP edge hides `attach_task_file`, the upload door
+`/files/upload` answers 404, and the gateway takes no such file of a signed
+agent. A person's upload in the app does not read it. Its one reader is
+`acb_auth.agent_oauth.file_upload_allowed`, and the gateway and the agent edge
+both ask it. The edge reads its flags at start. So set the same value in the
+env file of both units, reload `acb-gateway`, and restart `acb-agent-edge`.
+`scripts/flag_flip.py` does all of that. Flip it only after the release that
+installs the Caddyfile of this slice, because the old one refuses a file over
+6 MiB. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MCP_IMAGE_UPLOAD_ORGS` lets an outside agent upload an image to a task and
 put images on a question (`external_agent_access.md` §12.9, CIV-14b). Off, the
 upload of a signed agent answers 404 and `attachment_ids` answers 422, and the
@@ -1290,8 +1335,8 @@ changes it.
 `PERM_READ_GRANT_ORGS` turns on one grant at connection (PERM-1, task 5527,
 `agent_architecture.md` §12.2 WS-8c item 34). For each listed org, a READ of a
 granted MCP server or API connection runs with no card in a member's chat, also
-after the chat read mail. A run that holds the email pack keeps the read tools
-of each granted server, and the answer names each call that did not run. "Always
+after the chat read mail. A run that holds the email pack keeps each granted
+server, and the answer names each call that did not run. "Always
 confirm" on a server revokes its grant. `*` lists every org, and the default is
 empty. Empty keeps each rule as it was.
 
@@ -1299,6 +1344,10 @@ PERM-1b (item 35) extends the flag across the app. A platform read runs with no
 card after the chat read outside content. A member's `no_egress` run that such
 content holds keeps its platform reads. A covered run keeps its whole hold, and
 each write and send keeps the card.
+
+Task 6023 (item 36) adds the other direction. The mail pack loads in a chat that
+holds a connected system. A chat that starts with mail keeps its systems whole.
+In both, a proven read shows no card, and each other tool asks the card after mail.
 
 Its one reader is `acb_skills.permission_policy.read_grant_on`. The MCP gate,
 the injection and the answer of a held tool ask it at each call, on the run's
