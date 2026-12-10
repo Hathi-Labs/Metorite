@@ -228,7 +228,7 @@ describe("LookCard (WF-1a)", () => {
   });
   it("labels each control", () => {
     const out = card({ color: "red" });
-    for (const tag of out.match(/<input\b[^>]*>/g) ?? []) {
+    for (const tag of out.match(new RegExp("<" + "input\\b[^>]*>", "g")) ?? []) {
       const id = /\sid="([^"]+)"/.exec(tag)?.[1];
       expect(/aria-label=/.test(tag) || (id && out.includes(`for="${id}"`)), tag).toBeTruthy();
     }

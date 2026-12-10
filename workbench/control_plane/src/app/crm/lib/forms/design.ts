@@ -36,7 +36,7 @@ export const hasCorners = (d: FormDesign | null | undefined): boolean => lookOf(
 /** Quiet is always see-through. Night never is, because its words are light. */
 export const hasBackground = (d: FormDesign | null | undefined): boolean => !["quiet", "night"].includes(lookOf(d));
 
-/** A colour that is not valid, or null. The server refuses it. */
+/** What is wrong with the colour, or null. */
 export function colorIssue(d: FormDesign | null | undefined): string | null {
   const color = d?.color?.trim();
   return color && !COLOR_PATTERN.test(color) ? COLOR_RULE : null;
