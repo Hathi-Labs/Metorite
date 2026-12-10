@@ -3325,3 +3325,15 @@ ALTER TABLE studio_org_account_approvals ALTER COLUMN organization_id SET NOT NU
 ALTER TABLE studio_org_account_approvals ADD CONSTRAINT studio_org_account_approvals_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS studio_org_account_approvals_org_idx ON studio_org_account_approvals (organization_id);
+
+-- studio_package_logos
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM studio_package_logos WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: studio_package_logos still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE studio_package_logos ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE studio_package_logos ADD CONSTRAINT studio_package_logos_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS studio_package_logos_org_idx ON studio_package_logos (organization_id);
