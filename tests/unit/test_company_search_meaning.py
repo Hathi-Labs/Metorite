@@ -188,14 +188,17 @@ class TestASlowEmbed:
         assert {"m-word", "k-word"} <= _ids(answer)
         assert answer["skipped"] == []
 
-    def test_an_index_scan_with_no_row_does_not_say_ran(self, world, monkeypatch):
+    @pytest.mark.parametrize("knowledge", [False, True])
+    def test_an_index_scan_with_no_row_is_named(self, world, monkeypatch, knowledge):
         """Task 6027: the INDEX path of Email raises ``VectorScanShort`` when
-        its scan finds no row of the scope. With Email the one source by
-        meaning, ``meaning`` reads ``failed``, and the word hits stay."""
+        its scan finds no row of the scope. ``meaning_why`` names Email. With
+        Email the one source by meaning, ``meaning`` reads ``failed``. With
+        Knowledge, which answered, it reads ``ran``. The word hits stay."""
         import gateway.routes.email.transport.search as email_search
         from acb_common import get_settings
 
-        monkeypatch.setattr(get_settings(), "knowledge_embed", "", raising=False)
+        if not knowledge:
+            monkeypatch.setattr(get_settings(), "knowledge_embed", "", raising=False)
 
         async def semantic(*, embed: Any, words: str, **_kw: Any) -> list[dict[str, Any]]:
             await embed(words)
@@ -203,9 +206,16 @@ class TestASlowEmbed:
 
         monkeypatch.setattr(email_search, "semantic_messages", semantic)
         answer, _took = _timed()
-        assert answer["meaning"] == "failed"
+        assert answer["meaning"] == ("ran" if knowledge else "failed")
+        assert answer["meaning_why"] == {"email": "failed"}
         assert "m-word" in _ids(answer) and "m-near" not in _ids(answer)
+        assert ("k-near" in _ids(answer)) is knowledge
         assert answer["skipped"] == []
+
+    def test_reads_that_answer_leave_no_meaning_why(self, world):
+        answer, _took = _timed()
+        assert answer["meaning"] == "ran"
+        assert "meaning_why" not in answer
 
     def test_vector_reads_that_are_all_late_do_not_say_ran(self, world, monkeypatch):
         monkeypatch.setattr(company, "TOTAL_BUDGET_S", 1.5)

@@ -74,7 +74,10 @@ when no record holds both words. With the flag on:
   holds no other source. The half ends :data:`MEANING_RESERVE_S` before
   :data:`TOTAL_BUDGET_S`;
 * the answer says in ``meaning`` what became of that half: ``ran``,
-  ``timed_out``, ``failed`` or ``off``. The log line is
+  ``timed_out``, ``failed`` or ``off``. ``meaning_why`` names each source
+  whose read by meaning did not answer, with ``timed_out`` or ``failed``
+  (task 6027). With ``meaning`` ``ran``, another source answered. The key
+  is absent when every read answered. The log line is
   ``search.company.embed`` with ``ms`` (the embed), ``read_ms`` (the slowest
   vector read), ``read_fault`` (the worst end of a vector read),
   ``budget_ms``, ``cached``, ``waited`` (a source asked for the vector) and
@@ -812,7 +815,8 @@ async def _ask_meaning_of(
                    "search.company vectors skipped",
                    extra={"source": key, "why": fault, "error": type(exc).__name__})
     if came is not None or fault is not None:
-        turn_vector.note_read(None if came is None else _ms_since(loop, came), fault)
+        turn_vector.note_read(None if came is None else _ms_since(loop, came), fault,
+                              source=key)
     return hits if came is not None else None
 
 
@@ -861,15 +865,18 @@ async def _pass_one(
     user: UserContext, words: str, order: list[str], per_app: int, *,
     meaning_keys: list[str], hybrid: bool, recency: bool, options: dict[str, Any],
     since: datetime | None, deadline: float, notes: dict[str, dict[str, Any]],
-) -> tuple[dict[str, list[Hit]], list[str], int | None, str]:
+) -> tuple[dict[str, list[Hit]], list[str], int | None, str, dict[str, str]]:
     """Pass 1: the word ask of each source of *order*, and beside them the
     meaning ask of each source of *meaning_keys* (task 6027).
 
     It returns what :func:`_ask_each` does, with the hits by meaning added,
-    and what became of the meaning half. With the flag off there is no
-    meaning ask, and Knowledge answers its own two halves, as in KR-1.
+    what became of the meaning half, and the end of each source whose read by
+    meaning did not answer (:func:`turn_vector.read_faults`). With the flag
+    off there is no meaning ask, and Knowledge answers its own two halves, as
+    in KR-1.
     """
     meaning = turn_vector.MEANING_OFF
+    meaning_why: dict[str, str] = {}
     if meaning_keys:
         # KR-ZERO: the embed runs while the keyword sources run.
         _start_embed(user, words)
@@ -887,6 +894,7 @@ async def _pass_one(
     finally:
         if recency:
             meaning = turn_vector.outcome()
+            meaning_why = turn_vector.read_faults()
             if meaning != turn_vector.MEANING_OFF:
                 _events.info(
                     "search.company.embed", ms=turn_vector.embed_ms(), outcome=meaning,
@@ -898,7 +906,8 @@ async def _pass_one(
     if knowledge_hits is not None:
         # A page found by meaning alone is no gap (KB-9a).
         knowledge_hits = max(knowledge_hits, len(meant.get("knowledge", [])))
-    return _with_meaning(found, meant, per_app, since), skipped, knowledge_hits, meaning
+    return (_with_meaning(found, meant, per_app, since), skipped, knowledge_hits, meaning,
+            meaning_why)
 
 
 def _merge(order: list[str], passes: list[dict[str, list[Hit]]],
@@ -1813,7 +1822,7 @@ async def company_search(
     # KB-9a: `knowledge_hits` is the hits Knowledge answered, before
     # `after` filters them. None when the route did not ask Knowledge,
     # or Knowledge failed.
-    found, skipped, knowledge_hits, meaning = await _pass_one(
+    found, skipped, knowledge_hits, meaning, meaning_why = await _pass_one(
         user, words, order, per_app, meaning_keys=meaning_keys, hybrid=hybrid,
         recency=recency, options=options, since=since, deadline=deadline,
         notes=ladder.notes["exact"],
@@ -1896,6 +1905,10 @@ async def company_search(
         "skipped": skipped,
         "meaning": meaning,
     }
+    if meaning_why:
+        # Task 6027: the source whose read by meaning did not answer, while
+        # `meaning` can read `ran` for another source.
+        answer["meaning_why"] = meaning_why
     if broadened is not None:
         answer["broadened"] = broadened
     limited = since is not None or only_verified

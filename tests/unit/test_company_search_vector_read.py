@@ -16,6 +16,8 @@ depends on:
 * (f) A dated search on a large mailbox counts its full scope, so a narrow
   range takes the EXACT path.
 * (g) An INDEX scan that gives no row raises ``VectorScanShort``.
+* (h) The search tool says which source's read by meaning did not answer
+  (``meaning_why``), from a closed list.
 """
 
 from __future__ import annotations
@@ -179,3 +181,30 @@ async def test_a_scope_with_no_vector_calls_no_embed_and_reads_nothing(monkeypat
     assert await _read(monkeypatch, db, flag="*", after="2026-12-01T00:00:00+00:00") == []
     assert not any("MATERIALIZED" in s for s in db.sql)
     assert db.embeds == 0
+
+
+def test_the_tool_words_copy_the_reasons_of_the_route() -> None:
+    from acb_skills import company_search_tools as cst
+    from gateway.retrieval import turn_vector
+
+    assert set(cst.MEANING_WHY_WORDS) == {turn_vector.MEANING_TIMED_OUT,
+                                          turn_vector.MEANING_FAILED}
+
+
+@pytest.mark.parametrize(("body", "said"), [
+    ({"meaning": "ran", "meaning_why": {"email": "failed"}},
+     "The meaning search of email failed."),
+    ({"meaning": "ran", "meaning_why": {"email": "timed_out"}},
+     "The meaning search of email did not finish in time."),
+    # `failed` says it already, and a value off the list prints nothing.
+    ({"meaning": "failed", "meaning_why": {"email": "failed"}}, ""),
+    ({"meaning": "ran", "meaning_why": {"email": "lost"}}, ""),
+    ({"meaning": "ran", "meaning_why": {"<b>": "failed"}}, ""),
+    ({"meaning": "ran"}, ""),
+])
+def test_the_tool_names_the_source_whose_read_did_not_answer(body, said) -> None:
+    from acb_skills import company_search_tools as cst
+
+    assert cst._meaning_why_sentence(body) == said
+    _tried, meaning, _step = cst._tried_parts({"query": "the bill", **body})
+    assert meaning.endswith(said)
