@@ -14,7 +14,7 @@
 
 > **Task 5536, the card.** `POST /email/markdown/preview` draws the card preview with the send converter. Task 5909 replaced "Edit text" (see the next note). A card form carries `held` for a held run. Drafts keep the Markdown (task 5537). Fences: `tests/unit/test_email_markdown_mail.py`, `test_imap_multipart_body.py`, `test_email_markdown_preview.py`, `src/lib/mailBody.test.ts`.
 
-> **Dated 2026-12-11, the chat email card edits the email in place (task 5909, PR 1 and PR 2).** Built on branch `email-rich-5909`, not merged, with no flag and no migration. The email shows once. A text with no Markdown mark, and each held card, is one text box. A formatted text opens in a rich editor (Tiptap, loaded on demand) only when parse and write give the source back and the converter draws it as the editor does.
+> **Dated 2026-12-11, the chat email card edits the email in place (task 5909, PR 1 and PR 2).** Built on branch `email-rich-5909`, not merged, with no flag and no migration. The email shows once. A text with no Markdown mark, and each held card, is one text box. A formatted text opens in a rich editor (Tiptap, loaded on demand) only when it survives. It survives when parse and write give the source back, and the converter draws it the same.
 
 > Each other text keeps the preview and the text box of PR 1. Examples are `__init__`, `<`, `&`, a star in prose, a table and a heading. An edit writes back only the blocks that changed, so the other blocks keep their bytes. A link click while reading opens the link. The state stays `body_markdown`, and the held card sends plain text. Fences: `src/lib/mailRich.test.ts`, `tests/unit/test_email_rich_parity.py` and `e2e/email-redraft.spec.ts`.
 
