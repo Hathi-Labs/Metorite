@@ -213,6 +213,14 @@ gateway reads them.
   answers as before, with no new query. :func:`form_results_allowed` is the one check, and it needs
   :func:`forms_allowed` too. The flag moves no money and reaches no person.
   Fences: ``tests/unit/test_crm_forms.py``, ``tests/unit/test_crm_forms_r8.py``.
+* ``CRM_FORM_STUDIO_ORGS`` — the organization ids whose Forms tab shows the
+  start box and the four steps (CRM-FORMS WF-3a, task 6089,
+  ``crm_conversational.md`` CRM-M10). The grammar is the one of ``CRM_ORGS``.
+  An empty list allows no organization: the Forms tab draws as before, and
+  ``GET /crm/mode`` leaves out ``form_studio``. The flag changes the screen
+  only. :func:`form_studio_allowed` is the one check, and it needs
+  :func:`forms_allowed` too. 🔴 The flip is the owner's act. Fence:
+  ``tests/unit/test_crm_forms.py``.
 * ``CRM_FORMS_MAIL_ORGS`` — the organization ids whose web forms may queue
   the thank-you mail (CRM-FORMS S13b, task 5349, ``crm_conversational.md``
   CRM-M12 and "S13 build notes" B9). The grammar is the one of ``CRM_ORGS``.
@@ -404,6 +412,25 @@ def form_results_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_form_results_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_form_studio_orgs() -> frozenset[str]:
+    """The organization ids whose Forms tab shows the start box and the four
+    steps (WF-3a). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_form_studio_orgs or ""))
+
+
+def form_studio_allowed(organization_id: str | None) -> bool:
+    """True when the Forms tab of this org shows the start box (task 6089).
+
+    It needs :func:`forms_allowed` AND a place on ``CRM_FORM_STUDIO_ORGS``, or
+    ``*`` there. It reads the settings on each call, so a reload applies a flip.
+    """
+    if not forms_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_form_studio_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 

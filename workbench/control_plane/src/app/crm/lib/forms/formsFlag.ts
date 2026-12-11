@@ -30,6 +30,11 @@ export function landingOn(body: CrmModeBody | null | undefined): boolean {
   return !!body && (body as { form_landing?: unknown }).form_landing === true;
 }
 
+/** True only for an explicit `form_studio: true`: the start box and the four steps show (WF-3a, task 6089). */
+export function studioOn(body: CrmModeBody | null | undefined): boolean {
+  return !!body && (body as { form_studio?: unknown }).form_studio === true;
+}
+
 /** The pure rule: mode and flag to the state of the section. */
 export function formsGate(mode: CrmMode, flagOn: boolean, loading = false): FormsGate {
   if (mode === "mirror") return "mirror";
@@ -43,8 +48,8 @@ export function showFormsRow(mode: CrmMode, flagOn: boolean): boolean {
   return mode === "native" && flagOn;
 }
 
-export function useFormsGate(mode: CrmMode): { gate: FormsGate; flagOn: boolean; landing: boolean } {
+export function useFormsGate(mode: CrmMode): { gate: FormsGate; flagOn: boolean; landing: boolean; studio: boolean } {
   const { body, loading } = useModeRead(mode === "native");
   const flagOn = formsOn(body);
-  return { gate: formsGate(mode, flagOn, loading), flagOn, landing: flagOn && landingOn(body) };
+  return { gate: formsGate(mode, flagOn, loading), flagOn, landing: flagOn && landingOn(body), studio: flagOn && studioOn(body) };
 }
