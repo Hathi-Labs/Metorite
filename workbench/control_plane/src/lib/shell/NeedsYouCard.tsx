@@ -231,9 +231,9 @@ export function NeedsList({
     body = (
       <div className="flex flex-col gap-2">
         {groups.map((group) => (
-          <div key={group.kind} role="group" aria-labelledby={`${uid}-${group.kind}`}>
+          <div key={group.key} role="group" aria-labelledby={`${uid}-${group.key}`}>
             <div
-              id={`${uid}-${group.kind}`}
+              id={`${uid}-${group.key}`}
               className={`px-2 pt-1 pb-0.5 text-[11px] font-medium ${
                 group.kind === "overdue" ? DANGER.text : "text-muted-foreground"
               }`}

@@ -244,6 +244,15 @@ export function usePipelineCreate(enabled: boolean): boolean {
 }
 
 /**
+ * CRM-M3c (task 2042): true when this Native org may edit the stages of each
+ * pipeline (`stage_edit` of `GET /crm/mode`, behind `CRM_STAGE_EDIT_ORGS`).
+ * Each member reads it, because each pipeline then has its own column order.
+ */
+export function useStageEdit(enabled: boolean): boolean {
+  return useModeBody(enabled)?.stage_edit === true;
+}
+
+/**
  * CRX-1b (task 2734): true when this Native CRM may make modules of its own
  * (`modules` of `GET /crm/mode`, behind `CRM_MODULES_ORGS`). It is the same one
  * read as the labels. The route checks the flag again, so a stale true gets a
@@ -251,6 +260,24 @@ export function usePipelineCreate(enabled: boolean): boolean {
  */
 export function useModulesFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.modules === true;
+}
+
+/**
+ * CRX 4c (task 6059): true when this Native CRM gets the funnel of drop-offs
+ * (`funnel` of `GET /crm/mode`, behind `CRM_FUNNEL_ORGS`). The same one read as
+ * the labels. The route checks the flag again, so a stale true gets a 404.
+ */
+export function useFunnelFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.funnel === true;
+}
+
+/**
+ * CRX 5a (task 6105): true when this Native CRM shows the journey strip of a
+ * record (`journey` of `GET /crm/mode`, behind `CRM_JOURNEY_STRIP_ORGS`). The same
+ * one read as the labels. The route checks the flag again.
+ */
+export function useJourneyFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.journey === true;
 }
 
 export type CoreStatesState = {

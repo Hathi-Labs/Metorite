@@ -71,12 +71,19 @@ import KanbanBoard from "./components/KanbanBoard";
 import MoveModal from "./components/MoveModal";
 import ChangeHistoryCard from "./components/ChangeHistory";
 import PipelineSettings from "./components/PipelineSettings";
+import PipelineStages from "./components/PipelineStages";
 import QuickCreateModal from "./components/QuickCreateModal";
 import RecordList from "./components/RecordList";
+import ConversionStrip from "./components/ConversionStrip";
+import { stripDealPipeline } from "./lib/funnelStrip";
+import FunnelScreen from "./components/FunnelScreen";
 import Reports from "./components/Reports";
 import RecordSheet from "./components/RecordSheet";
 import ModuleList from "./components/ModuleList";
 import ModuleRecordSheet from "./components/ModuleRecordSheet";
+import ValueGroupsCard from "./components/ValueGroupsCard";
+import { LEAD_SOURCE, leadSourceFilters, withLeadSource } from "./lib/valueGroups";
+import { useValueGroups } from "./lib/useValueGroups";
 import NewModuleDialog from "./components/NewModuleDialog";
 import NewModuleRecordDialog from "./components/NewModuleRecordDialog";
 import { useCachedResource } from "@/lib/useCachedResource";
@@ -141,6 +148,7 @@ import {
   convertTarget,
   leadPipelineOptions,
   orderedPipelines,
+  ownOrder,
   placesOf,
   readRemembered,
   remember,
@@ -149,6 +157,7 @@ import {
   showPicker,
 } from "./lib/pipelines";
 import { plusLabel } from "./lib/reports";
+import { PIPELINE_GONE_NOTE, reportPipelineId } from "./lib/reportPipeline";
 import { useCompactMoney } from "./lib/useCompactMoney";
 import { sameId, setRefusalSink, useCrmStore } from "./lib/store";
 import { invalidate } from "@/lib/dataCache";
@@ -180,9 +189,12 @@ import {
   useFieldDefs,
   useFieldLayout,
   useModulesFlag,
+  useFunnelFlag,
+  useJourneyFlag,
   useOwners,
   useLeadPipelines,
   usePipelineCreate,
+  useStageEdit,
   usePipelines,
   useSyncStatus,
 } from "./lib/useCrmMode";
@@ -263,9 +275,16 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const { list: suggestionList } = useSuggestions(ctx.isAdmin && ctx.mode === "mirror");
   /** The Refresh button of a module list reads page 1 again. */
   const [moduleReload, setModuleReload] = useState(0);
+  /** The Refresh button of the Reports tab reads the Funnel card again too (task 6059). */
+  const [funnelReload, setFunnelReload] = useState(0);
   // CRX-1b (task 2734): the modules that the company makes. "New module" is for
   // an admin of a Native CRM on `CRM_MODULES_ORGS`.
   const modulesFlag = useModulesFlag(ctx.mode === "native");
+  // CRX 4d (task 6059): the Funnel screen of the Reports tab. Native and `CRM_FUNNEL_ORGS` on.
+  const funnelFlag = useFunnelFlag(ctx.mode === "native");
+  // CRX 5a (task 6105): the journey strip on a lead and a deal. The server says it for a
+  // Native CRM on `CRM_JOURNEY_STRIP_ORGS` only, so `ctx.mode` adds nothing (see `labels`).
+  const journeyFlag = useJourneyFlag(true);
   const canMakeModule = makeModuleOffered({ mode: ctx.mode, flag: modulesFlag, isAdmin: ctx.isAdmin });
   const [makingModule, setMakingModule] = useState(false);
   const [makingRecord, setMakingRecord] = useState(false);
@@ -286,8 +305,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const { pipelines, loading: pipelinesLoading } = usePipelines(true);
   // CRM-M3a: "New pipeline" for an admin of a Native CRM on the flag.
   const pipelineCreate = usePipelineCreate(ctx.isAdmin && ctx.mode === "native");
+  // CRM-M3c: the stage editor, and the own column order of each pipeline.
+  const stageEdit = useStageEdit(ctx.mode === "native");
+  const ownPlaces = ownOrder(stageEdit, pipelines);
   // CRM-FORMS-UI (task 4934): the Forms tab. Native and `CRM_FORMS_ORGS` on.
-  const { gate: formsGate, flagOn: formsFlag, landing: formsLanding } = useFormsGate(ctx.mode);
+  const { gate: formsGate, flagOn: formsFlag, landing: formsLanding, studio: formsStudio, retry: formsRetry, draft: formsDraft, kit: formsKit } = useFormsGate(ctx.mode);
   const formsRow = showFormsRow(ctx.mode, formsFlag);
   const [formsReload, setFormsReload] = useState(0);
   // The rail row that a member clicked while the editor held edits (asks through ConfirmDialog).
@@ -308,10 +330,18 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const listPipelineId = view.tab === "leads" ? leadPipelineId : pipelineId;
   /** The Leads tab waits only when the link names a lead pipeline (CRM-M4b). */
   const leadsWait = view.tab === "leads" && Boolean(view.pipelineId) && leadPipelinesLoading;
+  /** The Reports tab reads one pipeline only when the link names a known one (CRM-M3f). */
+  const reportPipeline = view.tab === "reports" ? reportPipelineId(pipelines, view.pipelineId) : null;
   /** The view the loaders read: the URL's view plus the pipeline in effect. */
   /** The collection whose records the filters narrow: a list or a board. */
   const filterEntity: EntitySlug | null = isEntity(view.tab) ? view.tab : null;
   const { defs: filterDefs, loading: defsLoading } = useFieldDefs(filterEntity);
+  // CRX 2b (task 6056): the groups of the lead sources. Off the flag there is none.
+  const valueGroups = useValueGroups(filterEntity === "leads");
+  const checkDefs = useMemo(
+    () => withLeadSource(filterEntity, filterDefs, valueGroups.on),
+    [filterEntity, filterDefs, valueGroups.on],
+  );
   /** The owner filter's choices: every member and record owner (CRM-X1). */
   // Always read: every surface names an owner by the name of this list.
   const owners = useOwners(true);
@@ -319,8 +349,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // a saved view can name a custom field that is gone, and one 422 would
   // empty the whole list.
   const pruned = useMemo(
-    () => pruneFilters(view, filterDefs, ctx.mode === "mirror"),
-    [view, filterDefs, ctx.mode],
+    () => pruneFilters(view, checkDefs, ctx.mode === "mirror"),
+    [view, checkDefs, ctx.mode],
   );
   // The member, for the choices this browser keeps (`lib/emptyStages.ts`,
   // `lib/nextActivity.ts`). Each is kept per member and organization.
@@ -339,7 +369,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   );
   /** Custom filters wait for the definitions that check them. */
   const hasCustom = Object.keys(view.custom).length > 0;
-  const waitingForDefs = defsLoading && hasCustom;
+  const waitingForDefs =
+    (defsLoading && hasCustom) || (valueGroups.unknown && LEAD_SOURCE in view.custom);
   /** The definitions failed: the custom filters cannot be checked, so nothing is fetched. */
   const unchecked = !defsLoading && pruned.unchecked;
   const boardOn = isBoardView(view);
@@ -405,6 +436,26 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
    *  request before the view changes, and a held request left the rail dead
    *  (`lib/history.ts`). */
   const go = useCallback((next: CrmView) => pushView(viewHref(next)), []);
+  // CRM-M3f: a chosen pipeline that the server answers with a 404 (it was deleted,
+  // say) falls back to all pipelines, with one plain line, so the picker stays and
+  // Retry does not send the same id again. Only a 404 of THIS pipeline counts: a
+  // 502 keeps a valid choice. `replaceView` leaves no bad link for Back to return to.
+  const [reportNotice, setReportNotice] = useState<string | null>(null);
+  /** Set by the picker, read once by the next read of the tab (CRM-M3f). */
+  const reportPick = useRef(false);
+  const reportFailure = store.reportsFailure;
+  useEffect(() => {
+    if (view.tab !== "reports" || !reportPipeline || store.loading) return;
+    if (reportFailure && reportFailure.status === 404 && reportFailure.pipelineId === reportPipeline) {
+      setReportNotice(PIPELINE_GONE_NOTE);
+      replaceView(viewHref(selectPipeline(view, null)));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view.tab, reportPipeline, reportFailure, store.loading]);
+  // The line explains the fall back and no more: it goes when the member leaves the tab.
+  useEffect(() => {
+    if (view.tab !== "reports") setReportNotice(null);
+  }, [view.tab]);
   // A click on the board or the list while a card is open shows that record in
   // the same card. It replaces the URL, so Back closes the card, as a step of
   // `j` or `k` does (ORC-1, D181).
@@ -476,6 +527,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // Deals waits for the pipeline list, so the board loads once and not twice.
     if (view.tab === "deals" && pipelinesLoading) return;
     if (leadsWait) return;
+    // Reports waits too, so a link with `?pipeline=` reads once (CRM-M3f).
+    if (view.tab === "reports" && pipelinesLoading) return;
     if (waitingForDefs || unchecked) return;
     if (boardOn) {
       if (view.tab === "leads") store.loadLeadBoard(loadView);
@@ -485,7 +538,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // `loadList("settings", …)` would request `/crm/settings` and empty the
     // screen with a 404. The vocabulary settings edits is loaded once, above;
     // reports has four reads of its own.
-    else if (view.tab === "reports") store.loadReports(loadView);
+    else if (view.tab === "reports") {
+      const picked = reportPick.current;
+      reportPick.current = false;
+      store.loadReports(loadView, reportPipeline, picked);
+    }
     else if (isEntity(view.tab)) store.loadList(view.tab, loadView);
     // ⚠️ Every field `listQuery` reads has to be in this list, `sort`/`dir`
     // included: a filter the effect does not watch is a control that changes
@@ -495,6 +552,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     view.tab,
     view.layout,
     listPipelineId,
+    reportPipeline,
     pipelinesLoading,
     leadsWait,
     view.q,
@@ -574,7 +632,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // The settings tab's collection IS the vocabulary the whole app renders
     // from, so its re-read is the same call the page makes on mount.
     else if (view.tab === "settings") void store.loadVocabulary();
-    else if (view.tab === "reports") void store.loadReports(loadView);
+    else if (view.tab === "reports") {
+      setReportNotice(null);
+      setFunnelReload((n) => n + 1);
+      void store.loadReports(loadView, reportPipeline);
+    }
     else if (view.tab === "module") setModuleReload((n) => n + 1);
     else if (view.tab === "forms") setFormsReload((n) => n + 1);
     else if (listEntity) void store.loadList(listEntity, loadView);
@@ -633,7 +695,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     me: access.email,
     ctx: {
       mirror: ctx.mode === "mirror",
-      defs: filterDefs,
+      defs: checkDefs,
       defsLoading,
       pipelines,
       pipelinesLoading,
@@ -667,7 +729,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
 
   // The places of the pipeline on screen. The chips, the stage menu and the
   // board all read them (task #838).
-  const places = useMemo(() => placesOf(pipelines, pipelineId), [pipelines, pipelineId]);
+  const places = useMemo(() => placesOf(pipelines, pipelineId, ownPlaces), [pipelines, pipelineId, ownPlaces]);
   // A deal sits in its own pipeline. One with none gets the default one.
   const recordPipeline =
     view.record?.entity === "deals"
@@ -675,8 +737,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       : null;
   const recordPlaces = useMemo(
     // A deal with no pipeline is in the default one, not in the board's (CRM-M3).
-    () => placesOf(pipelines, view.record?.entity === "deals" ? recordPipeline : pipelineId),
-    [pipelines, recordPipeline, pipelineId, view.record?.entity],
+    () => placesOf(pipelines, view.record?.entity === "deals" ? recordPipeline : pipelineId, ownPlaces),
+    [pipelines, recordPipeline, pipelineId, view.record?.entity, ownPlaces],
   );
   const chips = listEntity
     ? chipsFor(listEntity, statusesFor(listEntity), view, ctx.mode, places)
@@ -887,8 +949,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       questions: questions.gate,
       openQuestions: questionsOpen,
       rules: rules.gate,
+      valueGroups: valueGroups.on,
     }),
-    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate],
+    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on],
   );
   const settingsSection = shownSection(view.section, sectionCtx);
   // CRM-U17b-2a and U17b-3: the ONE undo scope of the CRM. It follows the tab
@@ -1266,6 +1329,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                     : null
                 }
                 shape={boardOn ? boardShape : null}
+                strip={boardOn && funnelFlag}
                 cardDefs={filterDefs}
                 onColumns={
                   listEntity && columnChoices > 0 ? () => setChoosingColumns(true) : null
@@ -1296,6 +1360,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 search={!boardOn || view.tab === "deals" || view.tab === "leads"}
                 stages={boardOn ? [] : chips}
                 fieldDefs={barDefs}
+                extra={leadSourceFilters(filterEntity, valueGroups, view, filterDefs)}
                 mirror={ctx.mode === "mirror"}
                 removed={waitingForDefs ? [] : pruned.removed}
                 unchecked={unchecked}
@@ -1359,6 +1424,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               labelOf={(slug) => viewLabel(slug, labels)}
             />
           ) : boardOn ? (
+            <>
+            {funnelFlag && boardShape.shape.conversionStrip && (
+              <ConversionStrip
+                entity={view.tab === "leads" ? "leads" : "deals"}
+                dealPipelineId={stripDealPipeline(pipelineId, pipelines)}
+                owner={view.owner ?? ""}
+              />
+            )}
             <KanbanBoard
               entity={view.tab === "leads" ? "leads" : "deals"}
               lanes={view.tab === "leads" ? leadLanes : dealLanes}
@@ -1394,6 +1467,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               fieldDefs={filterDefs}
               failed={store.error !== null}
             />
+            </>
           ) : view.tab === "module" && view.module ? (
             // A generic Zoho module (CRM-Q6b): the shared list, read only.
             <ModuleList
@@ -1417,12 +1491,30 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               onNew={ownModule && mayCreate ? () => setMakingRecord(true) : undefined}
             />
           ) : view.tab === "reports" ? (
-            <Reports reports={store.reports} loading={store.loading} />
+            <Reports
+              reports={store.reports}
+              loading={store.loading}
+              pipelines={pipelines}
+              pipelineId={reportPipeline}
+              onPipeline={(id) => {
+                setReportNotice(null);
+                reportPick.current = true;
+                go(selectPipeline(view, id));
+              }}
+              notice={reportNotice}
+              funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} /> : null}
+            />
           ) : view.tab === "forms" ? (
             // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.
             <FormsSection
               gate={formsGate}
               landing={formsLanding}
+              studio={formsStudio}
+              banners={formsRetry}
+              drafts={formsDraft}
+              kit={formsKit}
+              admin={ctx.isAdmin}
+              memberEmail={access.email || null}
               canMakeModule={canMakeModule}
               view={view}
               reloadToken={formsReload}
@@ -1432,6 +1524,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             // WS-CRM CRM-M1: an admin section of its own. `shownSection` sends
             // a member to the default, so only an admin reaches this card.
             <ChangeHistoryCard />
+          ) : view.tab === "settings" && settingsSection === "value-groups" ? (
+            // CRX 2b: an admin section of its own, as the Change history is.
+            <ValueGroupsCard />
           ) : view.tab === "settings" ? (
             <PipelineSettings
               section={settingsSection}
@@ -1459,6 +1554,20 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               pipelineId={pipelineId}
               showAdminCards={ctx.isAdmin}
               pipelineCreate={ctx.isAdmin && pipelineCreate}
+              stageEditor={
+                // CRM-M3c: an admin of a Native org on the flag.
+                ctx.isAdmin && stageEdit && pipelines
+                  ? (action) => (
+                      <PipelineStages
+                        pipelines={pipelines}
+                        pipelineId={pipelineId}
+                        statuses={store.dealStatuses}
+                        saving={store.saving}
+                        action={action}
+                      />
+                    )
+                  : undefined
+              }
               dealStatuses={store.dealStatuses}
               leadStatuses={store.leadStatuses}
               lostReasons={store.lostReasons}
@@ -1529,6 +1638,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             record={shownRecord}
             statuses={statusesFor(view.record.entity)}
             places={recordPlaces}
+            journey={journeyFlag}
             timeline={store.timeline}
             dealContacts={store.dealContacts}
             saving={store.saving}

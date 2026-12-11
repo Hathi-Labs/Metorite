@@ -2686,7 +2686,8 @@ def test_the_label_check_compares_members_and_caps(at_park, room, now, same, mon
         seen.append(("room", thread_id, email, org))
         return rooms[room]
 
-    async def _authority(thread_id, actor):
+    async def _authority(thread_id, actor, *, organization_id):
+        assert organization_id == _ORG_A, "the label read gets the org of the session"
         seen.append(("authority", thread_id, actor))
         return now
 

@@ -5,7 +5,9 @@
  * Several writes can run together. This tracker follows all of them:
  * the mark says "Saved" only when none runs and none has failed. A key whose
  * write failed stays marked until a later write of that key succeeds.
- * "Try again" sends the value that the screen shows now, never an old patch.
+ * "Try again" sends the newest value that the member set for each failed key.
+ * It does not read the screen: a later answer of the server can put the old
+ * value back there, and a retry of that value reads as "Saved" (CAL-UX-7).
  *
  * Fence: `settingsSave.test.ts`.
  */
@@ -29,12 +31,15 @@ export function createSettingsSave<T extends object>(
   const failed = new Set<string>();
   /** For each key, the number of the newest write that gave an answer. */
   const answered = new Map<string, number>();
+  /** For each key, the newest value that went to the server. */
+  const wanted: Partial<T> = {};
   const emit = () => onState({ running, failed: new Set(failed), saved });
 
   async function change(patch: Partial<T>): Promise<void> {
     const mine = ++seq;
     const keys = Object.keys(patch);
     running += 1;
+    Object.assign(wanted, patch);
     let ok = true;
     try {
       const sent = send(patch);
@@ -55,10 +60,10 @@ export function createSettingsSave<T extends object>(
     emit();
   }
 
-  /** Send the failed keys again, with the values that `current` holds. */
-  function retry(current: T): Promise<void> {
+  /** Send the failed keys again, each with the newest value that the member set. */
+  function retry(): Promise<void> {
     const patch: Partial<T> = {};
-    for (const k of failed) patch[k as keyof T] = current[k as keyof T];
+    for (const k of failed) patch[k as keyof T] = wanted[k as keyof T];
     return failed.size ? change(patch) : Promise.resolve();
   }
 

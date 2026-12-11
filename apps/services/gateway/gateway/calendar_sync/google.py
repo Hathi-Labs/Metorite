@@ -377,7 +377,9 @@ class GoogleCalendar:
             "response_type": "code",
             "scope": " ".join((*SCOPES, SCOPE_SEND) if send else SCOPES),
             "access_type": "offline",
-            "prompt": "consent",  # a new refresh token on each consent
+            # consent: a new refresh token on each consent. With no hint, the
+            # member chooses the account (CE-10i-3).
+            "prompt": "consent" if login_hint else "consent select_account",
             "include_granted_scopes": "true",
             "state": state,
         }

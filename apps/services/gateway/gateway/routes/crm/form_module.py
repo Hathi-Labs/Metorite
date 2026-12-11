@@ -116,9 +116,9 @@ MODULE = "module."
 #: member. No question of a form gives one, so those types are not here.
 FORM_TYPES: Mapping[str, tuple[str, ...]] = {
     "text": ("text", "select"),
-    "longText": ("textarea", "text", "select"),
-    "number": ("number",),
-    "rating": ("number",),
+    "longText": ("textarea", "text", "select", "multiselect"),
+    "number": ("number", "rating"),
+    "rating": ("number", "rating"),
     "date": ("date",),
     "checkbox": ("checkbox",),
     "email": ("email",),
