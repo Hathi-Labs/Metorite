@@ -73,6 +73,7 @@ import ChangeHistoryCard from "./components/ChangeHistory";
 import PipelineSettings from "./components/PipelineSettings";
 import QuickCreateModal from "./components/QuickCreateModal";
 import RecordList from "./components/RecordList";
+import ConversionStrip from "./components/ConversionStrip";
 import FunnelScreen from "./components/FunnelScreen";
 import Reports from "./components/Reports";
 import RecordSheet from "./components/RecordSheet";
@@ -1270,6 +1271,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                     : null
                 }
                 shape={boardOn ? boardShape : null}
+                strip={boardOn && funnelFlag}
                 cardDefs={filterDefs}
                 onColumns={
                   listEntity && columnChoices > 0 ? () => setChoosingColumns(true) : null
@@ -1363,6 +1365,13 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               labelOf={(slug) => viewLabel(slug, labels)}
             />
           ) : boardOn ? (
+            <>
+            {funnelFlag && boardShape.shape.conversionStrip && (
+              <ConversionStrip
+                entity={view.tab === "leads" ? "leads" : "deals"}
+                dealPipelineId={pipelineId}
+              />
+            )}
             <KanbanBoard
               entity={view.tab === "leads" ? "leads" : "deals"}
               lanes={view.tab === "leads" ? store.leadLanes : dealLanes}
@@ -1398,6 +1407,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               fieldDefs={filterDefs}
               failed={store.error !== null}
             />
+            </>
           ) : view.tab === "module" && view.module ? (
             // A generic Zoho module (CRM-Q6b): the shared list, read only.
             <ModuleList
