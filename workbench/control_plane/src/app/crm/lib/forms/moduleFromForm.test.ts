@@ -76,7 +76,7 @@ describe("what the dialog opens with", () => {
     expect(formModuleIn(body, 4, null)).toEqual({
       version: 4, name: "Guests", stages: [...DEFAULT_STAGES], fields: [{ question: "f2", label: "Mail" }],
     });
-    expect(formModuleIn(body, 4, model({ daily_cap: 7 })).changes).toMatchObject({ name: "Event sign-up", daily_cap: 7 });
+    expect(formModuleIn(body, 4, { daily_cap: 7 }).changes).toEqual({ daily_cap: 7 });
   });
 });
 
@@ -155,6 +155,16 @@ describe("Make module", () => {
     });
     await makeModuleOf(api, ask, { ...body, name: "Guests" }, onSaved);
     expect(writes(stub)).toEqual(["POST /forms", "POST /forms/form-new-1/module", "POST /forms/form-new-1/module"]);
+  });
+  it("keeps the name of a form with no name of its own with the module, also on a second try", async () => {
+    const { stub, api } = setup({ modules: [{ target_id: "m_0000000000aa", label: "Event sign-up", fields: [] }] });
+    let ask = { form: null as Form | null, model: model({ name: "" }), dirty: true };
+    const body = { ...moduleBody(moduleDraftOf(ask.model)), name: "Event sign-up" };
+    const onSaved = (form: Form) => { ask = { form, model: ask.model, dirty: false }; };
+    await expect(makeModuleOf(api, ask, body, onSaved)).rejects.toMatchObject({ code: "module_name_taken" });
+    const made = await makeModuleOf(api, ask, { ...body, name: "Guests" }, onSaved);
+    expect([made.form.name, made.target.label]).toEqual(["Guests", "Guests"]);
+    expect((stub.calls.at(-1)!.body as { changes?: unknown }).changes).toEqual({ name: "Guests" });
   });
   it("refuses an old version with its code", async () => {
     const { api } = setup();

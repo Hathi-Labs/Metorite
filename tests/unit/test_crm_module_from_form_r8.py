@@ -52,6 +52,7 @@ from tests.unit.test_crm_form_module_r8 import (
     _subs,
     mods,  # noqa: F401 — a fixture
 )
+from tests.unit.test_crm_form_routing_r8 import _lead_pipe, _routing, _rule
 from tests.unit.test_crm_forms_r8 import (
     _admin,
     _app_dsn,
@@ -455,6 +456,22 @@ async def test_r8_a_live_form_moves_and_keeps_its_link(mods) -> None:
     assert _rows(mods, a)[2] == 1, "the old lead stays"
     (record,) = _records(mods, a)
     assert record.data["name"] == "Asha Rao"
+
+
+async def test_r8_the_pipelines_and_the_rules_of_the_old_place_go(mods) -> None:
+    """A module has no pipeline. Mutation: keep the rules of the form -> the check of
+    the rules refuses the move -> red."""
+    a = mods.org_a
+    web, fair = _lead_pipe(mods, a, "Web"), _lead_pipe(mods, a, "Fair")
+    form = await _form(mods, a, fields=QUESTIONS, lead_pipeline_id=web,
+                       routing=_routing(_rule("Morning", fair), key="slot"))
+    assert form["routing"] and form["lead_pipeline_id"] == web
+    res = await _make(mods, a, form)
+    assert res.status_code == 201, res.text
+    made = res.json()["form"]
+    assert (made["routing"], made["lead_pipeline_id"]) == (None, None)
+    await _submit(mods, made, ASHA)
+    assert [s.record_kind for s in _subs(mods, form)] == [made["target"]]
 
 
 async def test_r8_a_closed_form_makes_no_module(mods) -> None:

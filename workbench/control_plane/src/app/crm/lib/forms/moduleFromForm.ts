@@ -144,16 +144,16 @@ export type FormModuleIn = {
   stages: string[];
   fields: { question: string; label: string }[];
   /** The edits of the form that are not saved. They go in with the module, or not at all. */
-  changes?: FormIn;
+  changes?: Partial<FormIn>;
 };
 
-export function formModuleIn(body: ReturnType<typeof moduleBody>, version: number, edits: FormModel | null): FormModuleIn {
+export function formModuleIn(body: ReturnType<typeof moduleBody>, version: number, changes: Partial<FormIn> | null): FormModuleIn {
   return {
     version,
     name: body.name,
     stages: body.stages,
     fields: body.fields.flatMap((f) => (f.question ? [{ question: f.question, label: f.label }] : [])),
-    ...(edits ? { changes: toInput(edits) } : {}),
+    ...(changes ? { changes } : {}),
   };
 }
 
@@ -183,7 +183,11 @@ export async function makeModuleOf(
     form = await api.create({ ...input, name: input.name || body.name });
     onSaved(form);
   }
-  return api.makeModule(form.id, formModuleIn(body, form.version, ask.form && ask.dirty ? ask.model : null));
+  let changes: Partial<FormIn> | null = null;
+  if (ask.form && ask.dirty) changes = toInput(ask.model);
+  // A form with no name took the name of the module on the first try. It follows the name of this try.
+  else if (ask.form && !ask.model.name.trim()) changes = { name: body.name };
+  return api.makeModule(form.id, formModuleIn(body, form.version, changes));
 }
 
 /** The lists with the new module in the picker. */
