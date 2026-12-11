@@ -22,13 +22,20 @@
  * The frame is a `div`: the app shell already gives the page its `main`.
  * The frame is light (`useForceLight`), and the member's own mode is kept for
  * every other screen.
+ *
+ * ⚠️ An Aroh build draws `ArohOnboardingFrame` in its place (AROH-10f, task
+ * 6050, `aroh_look.md` §8.3): the photographs, the glass card and the pill
+ * buttons of aroh.si. This file stays the one frame that a page imports.
+ * `scene` picks the photograph there. The layout below does not read it.
  */
 import Image from "next/image";
 import type { ReactNode } from "react";
 
+import Icon from "@/components/Icon";
 import { ProductMark } from "@/components/ProductMark";
+import { ArohOnboardingFrame, type OnboardingScene } from "@/components/onboarding/ArohOnboardingFrame";
 import { useForceLight } from "@/components/onboarding/ForcedLight";
-import { brand, productName } from "@/lib/brand";
+import { arohLook, brand, productName } from "@/lib/brand";
 
 /** The picture of each brand, under `public/onboarding/`. */
 export function onboardingPicture(key: string): string {
@@ -46,19 +53,47 @@ export function homePictures(key: string): { light: string; dark: string } {
   return { light: one, dark: one };
 }
 
+/**
+ * A fact that the person must read before the acts, such as "no company" or
+ * "signup is off". It goes in the card, above the acts. The place of the
+ * heading is for the title of the page, not for a message (owner, 2026-12-11,
+ * task 6050).
+ */
+export function OnboardingNotice({ children }: { children: ReactNode }) {
+  return (
+    <p role="status" data-onboarding-notice="" className="flex items-start gap-2 text-left text-sm font-medium text-foreground">
+      <Icon name="Info" size={16} className="mt-0.5 shrink-0" />
+      <span>{children}</span>
+    </p>
+  );
+}
+
 export function OnboardingFrame({
   heading,
   lead,
   children,
   full = false,
+  scene = "signin",
 }: {
   heading: ReactNode;
   lead?: ReactNode;
   children?: ReactNode;
   /** Fill the viewport. False inside the app shell, which sizes the page. */
   full?: boolean;
+  /** The moment of onboarding. Only the Aroh look reads it, for its photograph. */
+  scene?: OnboardingScene;
 }) {
+  // A no-op in an Aroh build, so the hook order is the same for both brands.
   useForceLight();
+  // The one heading element of onboarding. Each frame gives its own class.
+  const title = (className: string) => <h1 className={className}>{heading}</h1>;
+  if (arohLook()) {
+    return (
+      <ArohOnboardingFrame title={title} lead={lead} full={full} scene={scene}>
+        {children}
+      </ArohOnboardingFrame>
+    );
+  }
   const name = productName();
   const picture = onboardingPicture(brand().key);
   return (
@@ -79,7 +114,7 @@ export function OnboardingFrame({
         </div>
         <div className="flex flex-1 items-center px-6 pb-12 pt-10 sm:px-10">
           <div className="mx-auto w-full max-w-[380px]">
-            <h1 className="rf-display">{heading}</h1>
+            {title("rf-display")}
             {lead && <p className="rf-lead">{lead}</p>}
             {children && <div className="mt-8">{children}</div>}
           </div>
