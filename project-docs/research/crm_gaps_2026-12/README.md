@@ -2,17 +2,17 @@
 
 This file is a research record (see `../README.md`). It owns no work and no status. Metorite holds the state (D118). `specs/crm_complete.md` and `specs/crm_conversational.md` own the scope.
 
-**The answer.** The three plans now hold 127 promises. Of these, 32 are live on main and 38 are on main and dark. 5 are in an open pull request and 4 are in build. 39 are still open and 9 wait for the owner.
+**The answer.** The three plans now hold 127 promises. Of these, 32 are live on main and 40 are on main and dark. 4 are in an open pull request and 3 are in build. 39 are still open and 9 wait for the owner.
 
 The first version counted 123 promises. The split of rungs 5 to 10 into slices added four rows.
 
-The CRM plan has 68 promises (11 live, 25 dark, 4 in an open PR, 4 in build, 19 open, 5 owner). The web forms plan has 47 (21 live, 10 dark, 1 in an open PR, 14 open, 1 owner). The brand plan has 12 (3 dark, 6 open, 3 owner). 
+The CRM plan has 68 promises (11 live, 27 dark, 3 in an open PR, 3 in build, 19 open, 5 owner). The web forms plan has 47 (21 live, 10 dark, 1 in an open PR, 14 open, 1 owner). The brand plan has 12 (3 dark, 6 open, 3 owner). 
 
 The imported org has no true history yet. The funnel and the win rate stay wrong until the owner runs three acts.
 
 Base: `origin/main` at `fa568efab5`.
 
-The first version of this page read `a7d4345dd6` at 07:00 UTC on 2026-12-11. Since then, main took #4386 (batch 4), #4444 (batch 5) and #4451 (batch 6). Three pull requests are open: #4466, #4480 and #4483.
+The first version of this page read `a7d4345dd6` at 07:00 UTC on 2026-12-11. Since then, main took #4386 (batch 4), #4444 (batch 5) and #4451 (batch 6). Two pull requests are open: #4480 and #4488. #4466, #4470 and #4483 merged after the first refresh.
 
 This refresh read the code paths and the log of main. It did not read the board.
 
@@ -71,21 +71,21 @@ Source: `../crm_full_plan_2026-12/index.html`. Rungs 2 to 4 are cut into slices.
 | Saved funnels pinned to the CRM Home | dark | #4444 (slice 5e), `CRM_SAVED_FUNNELS_ORGS`, migration 717 | |
 | The chat's scripts read CRM rows | dark | #4444 (slice 5f), `metorite_door.py` reads | |
 | Import CSV and Excel with a field map and duplicates | dark | #4444 (task 6107), `CRM_IMPORT_ORGS`, migration 716 | |
-| Find duplicates and merge them | open PR | #4480 (slice 6b), migration 729 | |
+| Find duplicates and merge them | open PR | #4480 (slice 6b), migration 731 or 732 | |
 | Bulk edit: owner, stage, tag | dark | #4451 (task 6130), `CRM_BULK_EDIT_ORGS`, migration 726 | The tag part waits for #4480 |
 | A recycle bin | dark | #4451 (task 6114), `CRM_RECYCLE_BIN_ORGS`, migration 727 | |
-| Tags and segments | open PR | #4480 (slice 6e), migration 728 | |
+| Tags and segments | open PR | #4480 (slice 6e), migration 731 or 732 | |
 | Erase a person (DPDP) and delete one submission | open | task 5017. #4259 is not in the log of main | Find why #4259 is not on main |
 | A first-run path for a new org | open | rung 6 | |
-| Funnels and journey over a Zoho or Salesforce copy, with history | open PR | #4483 (slice 7a, task 6145). 7b is open | 7b needs 7a |
+| Funnels and journey over a Zoho or Salesforce copy, with history | dark | #4483 (slice 7a, task 6145), `CRM_MIRROR_JOURNEY_ORGS`, owner-only `CRM_MIRROR_HISTORY_ORGS`, flip task 6182 | 7b is open. It needs 7a |
 | A mirror org gets forms: the lead is written to Zoho or Salesforce | open | slice 7c | Consent and the first real write are owner acts |
 | Reps see the Salesforce copy | owner | slice 7e (MIR-Q6) | The rule is an owner decision |
 | The Salesforce copy on the CRM boards | open | slice 7d (task 4711) | |
 | The Salesforce copy, admin only | dark | `SALESFORCE_MIRROR_ORGS` | |
 | HubSpot and Pipedrive adapters | open | later than rung 7 | |
-| A task names its customer | open PR | #4466 (slice 8a, task 6141), migration 730 | |
+| A task names its customer | dark | #4466 (slice 8a, task 6141), `CRM_TASK_LINKS_ORGS`, migration 730, flip task 6185 | |
 | Follow-ups in Tasks | open | slice 8b (task 663). It waits for 8a | |
-| Meetings from Calendar on the record | in build | slice 8c, branch `crm-meetings` | |
+| Meetings from Calendar on the record | open PR | #4488 (slice 8c), `CRM_MEETINGS_ORGS` | |
 | A workflow step that creates a lead, moves a stage or adds a follow-up | open | slice 8d (CRM-M14) | |
 | Studio charts over CRM data, and a Studio app tab on a deal | open | slice 8e, 8f, 8g | |
 | A workflow step "send to a web address" on a CRM event | open | rung 8 | |
@@ -164,7 +164,7 @@ Source: `../brand_and_proposals_2026-12/index.html`. A plan only. I checked the 
 | Promise (what a person gets) | State | Task or PR | Next slice and question for the owner |
 |---|---|---|---|
 | A deleted chat keeps its files | dark | #4331 (task 6041), `ARTIFACT_REGISTRY_ENABLED`, migration 694 | The handover says this flag stays off for now |
-| The Artifacts list shows documents, with search and filing | dark | #4470 (AM-2a, task 6146), library page. Tasks 206, 5762 stay open | |
+| The Artifacts list shows documents, with search and filing | dark | #4470 (AM-2a, task 6146), library page, merged. Tasks 206, 5762 stay open | |
 | One document editor beside the chat | open | step 2 | |
 | A Brand page, filled in from your website and a few files | open | tasks 3041, 3043, 3044 | |
 | Prices and pictures on products | dark | `CRM_PRODUCTS_ORGS` | |
@@ -213,8 +213,8 @@ Owner acts that are not flags:
 3. The funnel, the drop-off list, the journey strip, the flow chart and the cohorts are on main and dark. Each needs a flag flip and the owner's look at the captures.
 4. A person can import a file, bulk edit and use a recycle bin on main, dark. Merge of duplicates and tags wait in #4480.
 5. Forms: the start box, the draft until "Update" and the history are on main and dark. Click-to-edit, more questions, the file question and "saw and started" are open.
-6. A mirror org gets none of this. #4483 (7a) keeps the moves. Funnel for a mirror (7b), the form lead write (7c) and the Salesforce boards (7d) are open.
-7. A task names its customer in #4466 (8a). Follow-ups (8b) and workflow steps (8d) are open. Meetings (8c) are in build.
+6. A mirror org gets none of this. #4483 (7a) keeps the moves, dark. Funnel for a mirror (7b), the form lead write (7c) and the Salesforce boards (7d) are open.
+7. A task names its customer on main, dark (#4466, 8a). Follow-ups (8b) and workflow steps (8d) are open. Meetings (8c) wait in #4488.
 8. Numbers you shape: Explore, targets and stage rules are in build on the owner's laptop. The CRM Home tile (9b) and the Monday report (9e) are open.
 9. No quote. Products are dark, and no quote table exists.
 10. No campaign, score, assignment rule or stuck-deal nudge, and a workflow cannot write a CRM record.
