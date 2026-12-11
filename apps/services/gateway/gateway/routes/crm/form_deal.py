@@ -124,10 +124,12 @@ _CONTACT_BY_PHONE_SQL = (
 )
 _LEAD_BY_EMAIL_SQL = (
     "SELECT id, lead_name FROM crm_leads WHERE lower(email) = :e "
-    "AND converted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1"
+    "AND converted_at IS NULL AND converted_deal_id IS NULL "
+    "ORDER BY created_at DESC, id DESC LIMIT 1"
 )
 _LEAD_BY_PHONE_SQL = (
-    "SELECT id, lead_name FROM crm_leads WHERE converted_at IS NULL AND ("
+    "SELECT id, lead_name FROM crm_leads WHERE converted_at IS NULL "
+    "AND converted_deal_id IS NULL AND ("
     "right(regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g'), 10) = :k "
     "OR right(regexp_replace(COALESCE(mobile, ''), '[^0-9]', '', 'g'), 10) = :k) "
     "ORDER BY created_at DESC, id DESC LIMIT 1"

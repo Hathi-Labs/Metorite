@@ -21,8 +21,8 @@ backfill for the organization". A run with `--apply` writes a live organization.
 3. Sign in to the box as `acb`. Go to `/opt/acb/app`.
 
 **This command gives no row to a deal from Zoho.** This is normal. The entry of
-such a deal comes from the read of its Zoho history (task 5884), which is a
-command of its own.
+such a deal comes from the read of its Zoho history, which is a command
+of its own (`docs/crm_zoho_history.md`). Run that command first.
 
 ### 1.1 Make a backup
 

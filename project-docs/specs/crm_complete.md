@@ -95,7 +95,7 @@ names its deal. The history still sits in Zoho while the Zoho account lives.
 - **Owner says (on the task):** "Apply the close-date fix for the Fracktal org." The
   builder posts the dry-run counts first. The apply writes a live organization.
 
-### 1b. Read Zoho history without replacing records. Task 5884. HIGH, OWNER-GATE
+### 1b. Read Zoho history without replacing records. Task 5884. HIGH, OWNER-GATE. BUILT 2026-12-11 (branch `crm-zoho-history`, awaiting merge)
 - **Why:** The Funnel has 18 moves for 575 deals. Zoho holds each deal's stage history.
 - **A member can then:** see a funnel that narrows, and open a converted lead's deal.
 - **Today:** the only Zoho button, "Connect Zoho", empties the CRM first (`StartOverDialog.tsx`, `cutover.py`). `crm_sources/base.py:216-300` has no history read. `routes/crm/import_zoho.py:188` reads times only. `ZOHO_READ_SCOPES` holds the deals read scope (`connection.py:146`).
@@ -104,6 +104,15 @@ names its deal. The history still sits in Zoho while the Zoho account lives.
 - **Fence:** `tests/unit/test_crm_zoho_history_r8.py` (new, R8): a re-run adds zero rows. An unknown stage id lands in the report and not in a guess. A Mirror org gets 409. No deal row is deleted.
 - **Done when:** on the Fracktal org the dry run reports counts of deals read, rows to write and links to write. After the apply, the Funnel report shows more than 18 moves, and a converted lead opens its deal.
 - **Owner says:** "Run the Zoho history read for the Fracktal org, after the dry run." It writes to a live org and calls the live Zoho account. The Zoho account must stay open until the run ends. The owner states the end date of that account (Q10 B asks for it).
+- **As built:** `scripts/crm_zoho_history.py`, with the job in `routes/crm/zoho_history.py` and its statements in `pipeline.py`. The owner's steps are in `docs/crm_zoho_history.md`. Nobody ran it on a live org. Build notes:
+  - It is an owner command and not a route, the same shape as 4a-b. A Mirror org is refused, so no 409 exists.
+  - A Native org has no Zoho connection, because the switch revokes it. So `--server-account` uses the Zoho account of the server, the one of the import. The command refuses an account that holds none of the deals.
+  - No live account confirmed the shape of a `Stage_History` row. A deal is skipped when a row has no stage or no zoned time. It is also skipped when the history ends on another stage than Zoho shows.
+  - The import read Leads without `converted=both`, so Zoho hid the converted leads. A converted lead that is not in the CRM gets no link, and the report counts it.
+  - It also writes one `entered` row for each deal it reads: the first stage, the first time, origin `zoho_history`. This departs from 4a-b rule 3, where that job writes the date. So the run needs `CRM_JOURNEY_LOG_ORGS`.
+  - A Zoho move after `crm_settings.cutover_at` is left out and counted. With no switch, the limit is the `created_at` of the deal.
+  - A linked lead leaves the open list. So the form match leaves out a lead with `converted_deal_id` too.
+  - The links have no mark in the database. The apply writes them to a record file, and the undo reads it.
 
 ### 1c. The imported CRM reads clean. LOW, AGENT-SAFE. BUILT 2026-12-11 (task 6054, branch `crm-clean`, awaiting merge)
 - **Why:** The New lead form shows Zoho system fields as inputs. "No next step" is red on nearly every card.

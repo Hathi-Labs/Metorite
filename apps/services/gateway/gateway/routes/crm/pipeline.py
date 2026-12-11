@@ -25,6 +25,7 @@ empties the funnel report the whole model exists to make free.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from acb_auth import UserContext, get_current_user
@@ -331,6 +332,116 @@ async def delete_backfill_entries(db: Any, organization_id: str) -> int:
         "origin": ORIGIN_BACKFILL,
         "actor": BACKFILL_ACTOR,
     })).fetchall())
+
+
+# ── The Zoho stage history (CRX rung 1b, task 5884) ─────────────────────────
+#
+# The job is ``zoho_history.py``, and it holds the rules. These are its
+# statements on the log.
+
+#: One Zoho move: the deal here, the two stage names, when, and the dwell.
+ZohoMove = tuple[str, str, str, datetime, int]
+
+
+async def zoho_moves_state(
+    db: Any, organization_id: str, moves: list[ZohoMove],
+) -> list[str]:
+    """For each of *moves*: ``new``, ``already`` or ``late``.
+
+    ``already``: the log holds it. ``late``: a move in this CRM is as old or
+    older, so from there the log of this CRM is the truth. Two logs of one
+    time would count a stage twice.
+    """
+    if not moves:
+        return []
+    ids, olds, news, ats, _dwells = zip(*moves, strict=True)
+    rows = (await db.execute(text(
+        "SELECT EXISTS (SELECT 1 FROM crm_status_changes c "
+        " WHERE c.organization_id = CAST(:org AS uuid) AND c.entity_type = 'deal' "
+        " AND c.entity_id = m.id AND c.event = 'move' AND c.changed_at = m.at "
+        " AND (c.changed_by = :actor OR (c.from_status = m.old AND c.to_status = m.new))"
+        ") AS already, EXISTS (SELECT 1 FROM crm_status_changes c "
+        " WHERE c.organization_id = CAST(:org AS uuid) AND c.entity_type = 'deal' "
+        " AND c.entity_id = m.id AND c.event = 'move' AND c.changed_at <= m.at "
+        " AND c.changed_by <> :actor) AS late "
+        "FROM unnest(CAST(:ids AS uuid[]), CAST(:olds AS text[]), CAST(:news AS text[]), "
+        "CAST(:ats AS timestamptz[])) WITH ORDINALITY AS m(id, old, new, at, n) ORDER BY m.n"
+    ), {"org": organization_id, "actor": ZOHO_HISTORY_ACTOR, "ids": list(ids),
+        "olds": list(olds), "news": list(news), "ats": list(ats)})).fetchall()
+    return ["already" if r.already else "late" if r.late else "new" for r in rows]
+
+
+async def write_zoho_moves(db: Any, organization_id: str, moves: list[ZohoMove]) -> int:
+    """Write *moves*, each with its origin and its ids. The number of rows.
+
+    A deal that went gets no row. The caller holds the lock of the job, and
+    gives only the moves that :func:`zoho_moves_state` calls ``new``.
+    """
+    if not moves:
+        return 0
+    await assert_writable(db, organization_id, "crm_status_changes")
+    ids, olds, news, ats, dwells = zip(*moves, strict=True)
+    rows = (await db.execute(text(
+        "INSERT INTO crm_status_changes (organization_id, entity_type, entity_id, "
+        "from_status, to_status, changed_by, changed_at, dwell_seconds, event) "
+        "SELECT r.organization_id, 'deal', r.id, m.old, m.new, :actor, m.at, m.dwell, 'move' "
+        "FROM unnest(CAST(:ids AS uuid[]), CAST(:olds AS text[]), CAST(:news AS text[]), "
+        "CAST(:ats AS timestamptz[]), CAST(:dwells AS bigint[])) AS m(id, old, new, at, dwell) "
+        "JOIN crm_deals r ON r.id = m.id AND r.organization_id = CAST(:org AS uuid) "
+        "RETURNING id"
+    ), {"org": organization_id, "actor": ZOHO_HISTORY_ACTOR, "ids": list(ids),
+        "olds": list(olds), "news": list(news), "ats": list(ats),
+        "dwells": list(dwells)})).fetchall()
+    await stamp_zoho_history(db, DEALS, organization_id, [str(r.id) for r in rows])
+    return len(rows)
+
+
+#: The entry of one deal: its id here, its first stage in Zoho, and when.
+ZohoEntry = tuple[str, str, datetime]
+
+
+async def write_zoho_entries(
+    db: Any, organization_id: str, entries: list[ZohoEntry], *, apply: bool,
+) -> int:
+    """Write the ``entered`` row of each deal, in its FIRST stage. Or without
+    *apply* count the rows that it writes. A deal that has an entry keeps it.
+
+    Not :func:`record_entry`: that one writes the stage of now.
+    """
+    if not entries:
+        return 0
+    ids, stages, ats = zip(*entries, strict=True)
+    source = (
+        "FROM unnest(CAST(:ids AS uuid[]), CAST(:stages AS text[]), "
+        "CAST(:ats AS timestamptz[])) AS e(id, stage, at) "
+        "JOIN crm_deals r ON r.id = e.id AND r.organization_id = CAST(:org AS uuid) "
+        "LEFT JOIN crm_deal_statuses s ON s.organization_id = r.organization_id "
+        "AND s.name = e.stage "
+        "WHERE NOT EXISTS (SELECT 1 FROM crm_status_changes c WHERE c.entity_type = 'deal' "
+        "AND c.entity_id = r.id AND c.event = :event)"
+    )
+    bound = {"org": organization_id, "event": EVENT_ENTERED, "ids": list(ids),
+             "stages": list(stages), "ats": list(ats)}
+    if not apply:
+        return int((await db.execute(text(f"SELECT count(*) {source}"), bound)).scalar() or 0)
+    await assert_writable(db, organization_id, "crm_status_changes")
+    return len((await db.execute(text(
+        "INSERT INTO crm_status_changes (organization_id, entity_type, entity_id, "
+        "from_status, to_status, changed_by, changed_at, dwell_seconds, event, "
+        "pipeline_id, from_status_id, to_status_id, to_kind, origin) "
+        "SELECT r.organization_id, 'deal', r.id, NULL, e.stage, :actor, e.at, NULL, :event, "
+        f"r.pipeline_id, NULL, s.id, s.type, :origin {source} "
+        "ON CONFLICT DO NOTHING RETURNING id"
+    ), {**bound, "actor": ZOHO_HISTORY_ACTOR, "origin": ORIGIN_ZOHO})).fetchall())
+
+
+async def delete_zoho_history(db: Any, organization_id: str) -> int:
+    """Delete each move and each entry of the org from the Zoho history."""
+    await assert_writable(db, organization_id, "crm_status_changes")
+    return len((await db.execute(text(
+        "DELETE FROM crm_status_changes WHERE organization_id = CAST(:org AS uuid) "
+        "AND changed_by = :actor RETURNING id"
+    ), {"org": organization_id, "actor": ZOHO_HISTORY_ACTOR})).fetchall())
 
 
 # ── Status transitions ──────────────────────────────────────────────────────
