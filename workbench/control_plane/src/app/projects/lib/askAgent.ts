@@ -52,6 +52,8 @@ export const ASK_COPY = {
   connect: "Connect an agent",
   listFailed: "Could not load your agents. Close this and try again.",
   sentOne: "Request sent.",
+  /** FORGE-9a: the short dialog turned into this one at the press of Start. */
+  maybeWorking: "Nothing is sent yet. An agent may already work on this task. Write what to tell it.",
   done: "Done",
 } as const;
 

@@ -8,11 +8,11 @@
  * (`agentBlock.ts`, FORGE-W5). This file adds none of its own.
  */
 
-import { type BlockPlace, chooseStart, instructionOf, startKey } from "./agentBlock";
-import type { AgentStartBody, AgentStartResult } from "./agentRuns";
+import { type BlockPlace, chooseStart, instructionOf, readLastPlace, startKey, writeLastPlace } from "./agentBlock";
+import type { AgentRun, AgentStartBody, AgentStartResult } from "./agentRuns";
 import { newIdempotencyKey } from "./agentRuns";
 import { ProjectsApiError } from "./api";
-import { MAX_INSTRUCTION, startFailure } from "./askAgent";
+import { MAX_INSTRUCTION, hasOpenRunOf, startFailure } from "./askAgent";
 
 /** The key of the last start that did not finish, for a retry of the same words. */
 export type StartAttempt = ReturnType<typeof startKey>;
@@ -24,6 +24,66 @@ export type StartAttempt = ReturnType<typeof startKey>;
  */
 export function isQuickAsk(quickStart: boolean, taskCount: number): boolean {
   return quickStart && taskCount === 1;
+}
+
+/* ── The open run ────────────────────────────────────────────────────────── */
+
+/** The gateway gives at most this many runs of a task. A full page may hide an older one. */
+export const RUNS_PAGE = 50;
+
+type ListRuns = (taskId: string) => Promise<readonly AgentRun[] | null>;
+
+/**
+ * May a start go with no text? Only when the runs of the task prove that the
+ * member has no open one. The gateway gives an open run the text as a prompt,
+ * and a prompt ANSWERS its open question. So "Work on this task" would say yes
+ * to "Delete the old table?". No proof means no: no answer of the gateway
+ * (`null`), no member, or a full page.
+ */
+export function mayStartWithNoText(runs: readonly AgentRun[] | null, me: string): boolean {
+  if (runs === null || !me.trim() || runs.length >= RUNS_PAGE) return false;
+  return !hasOpenRunOf(runs, me);
+}
+
+async function readMayStart(taskId: string, me: string, list: ListRuns): Promise<boolean> {
+  try {
+    return mayStartWithNoText(await list(taskId), me);
+  } catch {
+    return false;
+  }
+}
+
+/** The shape of a dialog that opens. It reads the runs only when it may be short. */
+export async function opensShort(ask: {
+  quickStart: boolean;
+  taskIds: readonly string[];
+  me: string;
+  list: ListRuns;
+}): Promise<boolean> {
+  if (!isQuickAsk(ask.quickStart, ask.taskIds.length)) return false;
+  return readMayStart(ask.taskIds[0], ask.me, ask.list);
+}
+
+/* ── The shape while the list loads ──────────────────────────────────────── */
+
+let known = false;
+
+/** The last `quick_start` of this page, for the first paint of a dialog only. */
+export const knownQuickStart = (): boolean => known;
+
+export function keepQuickStart(on: boolean): void {
+  known = on;
+}
+
+/* ── The machine ─────────────────────────────────────────────────────────── */
+
+/** The last machine of the member on a project. No project means no memory. */
+export function lastPlaceOf(email: string, projectId: string): string | null {
+  return projectId ? readLastPlace(email, projectId) : null;
+}
+
+export function keepPlaceOf(email: string, projectId: string, placeId: string): void {
+  if (projectId) writeLastPlace(email, projectId, placeId);
 }
 
 /** The machine on the line: the pick, else the last one, else by §11.4. */
@@ -51,10 +111,16 @@ export function canSend(ask: {
 
 export type QuickOutcome =
   | { ok: true; result: AgentStartResult; attempt: null }
-  | { ok: false; error: string; attempt: StartAttempt };
+  /** Nothing was sent: the member may have an open run. The text is needed now. */
+  | { ok: false; needsText: true; attempt: StartAttempt | null }
+  | { ok: false; needsText: false; error: string; attempt: StartAttempt };
 
 /**
- * Start one agent on one task. No text sends "Work on this task". A failure
+ * Start one agent on one task. It reads the runs of the task again first, and
+ * sends nothing when the member may have an open one. (A run that opens between
+ * that read and the request is the gateway's to refuse: §14.2.)
+ *
+ * No text sends "Work on this task". A failure
  * gives back its attempt, so a retry of the same words on the same machine
  * keeps its key, and the server never starts a second session. A success
  * remembers the machine.
@@ -64,10 +130,15 @@ export async function startQuick(ask: {
   placeId: string;
   text: string;
   attempt: StartAttempt | null;
+  me: string;
+  list: ListRuns;
   start: (taskId: string, body: AgentStartBody) => Promise<AgentStartResult>;
   remember: (placeId: string) => void;
   makeKey?: () => string;
 }): Promise<QuickOutcome> {
+  if (!(await readMayStart(ask.taskId, ask.me, ask.list))) {
+    return { ok: false, needsText: true, attempt: ask.attempt };
+  }
   const body = instructionOf(ask.text).slice(0, MAX_INSTRUCTION);
   const attempt = startKey(ask.attempt, ask.placeId, body, ask.makeKey ?? newIdempotencyKey);
   try {
@@ -80,6 +151,11 @@ export async function startQuick(ask: {
     return { ok: true, result, attempt: null };
   } catch (err) {
     const status = err instanceof ProjectsApiError ? err.status : undefined;
-    return { ok: false, error: startFailure(status, err instanceof Error ? err.message : undefined), attempt };
+    return {
+      ok: false,
+      needsText: false,
+      error: startFailure(status, err instanceof Error ? err.message : undefined),
+      attempt,
+    };
   }
 }

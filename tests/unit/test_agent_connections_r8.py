@@ -445,6 +445,9 @@ class TestTheMembersList:
         assert await said(MEMBER) is False
         monkeypatch.setattr(settings, "forge_orgs", live.org_a)
         assert await said(MEMBER) is True
+        # The admin list does not say it, also for a listed org: a start is
+        # the member's own. It pins the default of the field.
+        assert await said(ADMIN, ADMIN_LIST) is False
         assert await said(MEMBER_B) is False
         assert await said(MEMBER_B, f"{MEMBER_LIST}?organization_id={live.org_a}") is False
         monkeypatch.setattr(settings, "forge_orgs", live.org_b)

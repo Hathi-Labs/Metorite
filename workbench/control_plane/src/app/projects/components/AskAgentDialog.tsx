@@ -20,8 +20,9 @@
  *
  * **The short dialog (FORGE-9a, `metorite_forge.md` §11.1).** For ONE task,
  * while the gateway says `quick_start` (`FORGE_ORGS`), the text is optional
- * and the button says Start. `lib/quickAsk.ts` holds those rules. Off, or with
- * two tasks, this dialog does what it did before.
+ * and the button says Start. `lib/quickAsk.ts` holds those rules. Off, with
+ * two tasks, or while the member may have an open run on the task, this dialog
+ * does what it did before: a prompt on an open run answers its question.
  */
 
 import Link from "next/link";
@@ -36,7 +37,7 @@ import SelectButton from "@/components/ui/SelectButton";
 
 import { ProjectsApiError, agentRunsApi } from "../lib/api";
 import type { AgentStartResult } from "../lib/agentRuns";
-import { placesOf, readLastPlace, writeLastPlace } from "../lib/agentBlock";
+import { placesOf } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { placeLine, placeOf } from "../lib/agentPlaces";
 import {
@@ -54,7 +55,18 @@ import {
   startMany,
   startPayload,
 } from "../lib/askAgent";
-import { type StartAttempt, canSend, isQuickAsk, quickPlace, startQuick } from "../lib/quickAsk";
+import {
+  type StartAttempt,
+  canSend,
+  isQuickAsk,
+  keepPlaceOf,
+  keepQuickStart,
+  knownQuickStart,
+  lastPlaceOf,
+  opensShort,
+  quickPlace,
+  startQuick,
+} from "../lib/quickAsk";
 import { QuickAskFields } from "./QuickAskFields";
 
 interface Props {
@@ -84,12 +96,23 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** The gateway's word on the short dialog (FORGE-9a). Off until it answers. */
-  const [quickStart, setQuickStart] = useState(false);
+  /**
+   * May the dialog be the short one (FORGE-9a)? While the reads run, the last
+   * word of the gateway on this page, so a second open does not jump.
+   */
+  const [quickStart, setQuickStart] = useState(knownQuickStart);
+  /** Held from the open, because a refresh of the board can drop the row. */
+  const [projectId] = useState(() => targets[0]?.projectId ?? "");
   /** The machine that the member picked in the short dialog. */
   const [picked, setPicked] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const attempt = useRef<StartAttempt | null>(null);
+
+  const taskIds = targets.map((t) => t.id).join(",");
+  const me = useRef(email);
+  useEffect(() => {
+    me.current = email;
+  }, [email]);
 
   useEffect(() => {
     if (!open) return;
@@ -102,10 +125,18 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
     setError(null);
     setOutcomes(null);
     void listMyAgents()
-      .then((found) => {
+      .then(async (found) => {
+        const on = found?.quickStart === true;
+        keepQuickStart(on);
+        const short = await opensShort({
+          quickStart: on,
+          taskIds: taskIds.split(","),
+          me: me.current,
+          list: agentRunsApi.list,
+        });
         if (!live) return;
         const usable = askableConnections(found?.connections);
-        setQuickStart(found?.quickStart === true);
+        setQuickStart(short);
         setRows(usable);
         setConnectionId((current) =>
           usable.some((row) => row.id === current) ? current : (usable[0]?.id ?? ""),
@@ -114,19 +145,19 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
       .catch(() => {
         if (live) {
           setRows([]);
+          setQuickStart(false);
           setListFailed(true);
         }
       });
     return () => {
       live = false;
     };
-  }, [open]);
+  }, [open, taskIds]);
 
   const payload = startPayload(connectionId, text);
   const quick = isQuickAsk(quickStart, targets.length);
   const places = quick ? placesOf(rows) : [];
-  const projectId = targets[0]?.projectId ?? "";
-  const place = quick ? quickPlace(places, picked, () => readLastPlace(email, projectId)) : null;
+  const place = quick ? quickPlace(places, picked, () => lastPlaceOf(email, projectId)) : null;
   const ready = canSend({ quick, place, payload, overLimit });
 
   async function send() {
@@ -140,11 +171,20 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
         placeId: place.id,
         text,
         attempt: attempt.current,
+        me: email,
+        list: agentRunsApi.list,
         start: agentRunsApi.start,
-        remember: (id) => writeLastPlace(email, projectId, id),
+        remember: (id) => keepPlaceOf(email, projectId, id),
       });
       attempt.current = done.attempt;
       setBusy(false);
+      if (!done.ok && done.needsText) {
+        // The long dialog, with the text and the machine of the member.
+        setQuickStart(false);
+        setConnectionId(place.id);
+        setError(ASK_COPY.maybeWorking);
+        return;
+      }
       if (!done.ok) {
         // The dialog keeps the text and the button, for a retry with the same key.
         setError(done.error);

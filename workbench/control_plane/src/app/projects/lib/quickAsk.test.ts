@@ -7,7 +7,8 @@
  * - "Change" or a list shows for one machine;
  * - a retry of the same words gets a new key, or other words keep the old one;
  * - two tasks with no text start agents;
- * - a missing `quick_start` reads as on.
+ * - a missing `quick_start` reads as on;
+ * - a start with no text answers the open question of an agent.
  *
  * The package has no DOM test tool. So the rules are pure functions, the
  * fields draw through `renderToStaticMarkup`, and the last block pins the
@@ -24,10 +25,23 @@ import { listMyAgents } from "@/app/integrations/lib/agents";
 
 import { QuickAskFields } from "../components/QuickAskFields";
 import type { BlockPlace } from "./agentBlock";
-import type { AgentStartBody, AgentStartResult } from "./agentRuns";
+import { type AgentRun, type AgentStartBody, type AgentStartResult, OPEN_RUN_STATUSES } from "./agentRuns";
 import { ProjectsApiError, agentRunsApi } from "./api";
 import { startMany, startPayload } from "./askAgent";
-import { type StartAttempt, canSend, isQuickAsk, quickPlace, startQuick } from "./quickAsk";
+import {
+  RUNS_PAGE,
+  type StartAttempt,
+  canSend,
+  isQuickAsk,
+  keepPlaceOf,
+  keepQuickStart,
+  knownQuickStart,
+  lastPlaceOf,
+  mayStartWithNoText,
+  opensShort,
+  quickPlace,
+  startQuick,
+} from "./quickAsk";
 
 const place = (over: Partial<BlockPlace> = {}): BlockPlace => ({
   id: "p1",
@@ -38,6 +52,13 @@ const place = (over: Partial<BlockPlace> = {}): BlockPlace => ({
   order: 0,
   ...over,
 });
+
+const ME = "me@x.test";
+/** A task with no open run of the member. */
+const CLEAR = { me: ME, list: async () => [] as AgentRun[] };
+
+const run = (status: string, member = ME): AgentRun =>
+  ({ id: "r9", task_id: "t1", member_email: member, status, state: "working" }) as unknown as AgentRun;
 
 const RESULT = { run: { id: "r1" }, created: true } as unknown as AgentStartResult;
 
@@ -66,7 +87,7 @@ describe("one task, with the flag on (UX-2)", () => {
     expect(canSend({ quick: true, place: place(), payload: null, overLimit: false })).toBe(true);
     const remember = vi.fn();
     const done = await startQuick({
-      taskId: "t1", placeId: "p1", text: "  ", attempt: null, start: agentRunsApi.start, remember,
+      taskId: "t1", placeId: "p1", text: "  ", attempt: null, start: agentRunsApi.start, remember, ...CLEAR,
     });
     expect(done.ok).toBe(true);
     expect(mock).toHaveBeenCalledTimes(1);
@@ -81,7 +102,7 @@ describe("one task, with the flag on (UX-2)", () => {
 
   it("sends the words of the member when there are some", async () => {
     const start = vi.fn(async () => RESULT);
-    await startQuick({ taskId: "t1", placeId: "p1", text: " Fix it ", attempt: null, start, remember: () => undefined });
+    await startQuick({ taskId: "t1", placeId: "p1", text: " Fix it ", attempt: null, start, remember: () => undefined, ...CLEAR });
     expect(start).toHaveBeenCalledWith("t1", expect.objectContaining({ body: "Fix it" }));
   });
 
@@ -140,8 +161,8 @@ describe("the key of a start", () => {
     throw new ProjectsApiError("Gone.", 503);
   };
   const once = async (text: string, placeId: string, attempt: StartAttempt | null) => {
-    const done = await startQuick({ taskId: "t1", placeId, text, attempt, start, remember: () => undefined });
-    if (done.ok) throw new Error("the stub refuses each start");
+    const done = await startQuick({ taskId: "t1", placeId, text, attempt, start, remember: () => undefined, ...CLEAR });
+    if (done.ok || done.needsText) throw new Error("the stub refuses each start");
     return done;
   };
 
@@ -159,10 +180,10 @@ describe("the key of a start", () => {
 
   it("goes after a success, and only a success remembers the machine", async () => {
     const remember = vi.fn();
-    const failed = await startQuick({ taskId: "t1", placeId: "p1", text: "", attempt: null, start, remember });
+    const failed = await startQuick({ taskId: "t1", placeId: "p1", text: "", attempt: null, start, remember, ...CLEAR });
     expect(remember).not.toHaveBeenCalled();
     const done = await startQuick({
-      taskId: "t1", placeId: "p1", text: "", attempt: failed.attempt, start: async () => RESULT, remember,
+      taskId: "t1", placeId: "p1", text: "", attempt: failed.attempt, start: async () => RESULT, remember, ...CLEAR,
     });
     expect(done.attempt).toBeNull();
     expect(remember).toHaveBeenCalledTimes(1);
@@ -170,8 +191,101 @@ describe("the key of a start", () => {
 
   it("shows the server's own text for a 409", async () => {
     const busy = async () => { throw new ProjectsApiError("Another agent works on it.", 409); };
-    const done = await startQuick({ taskId: "t1", placeId: "p1", text: "", attempt: null, start: busy, remember: () => undefined });
+    const done = await startQuick({ taskId: "t1", placeId: "p1", text: "", attempt: null, start: busy, remember: () => undefined, ...CLEAR });
     expect(done).toMatchObject({ ok: false, error: "Another agent works on it." });
+  });
+});
+
+// A prompt on an open run ANSWERS its question, so no text must never reach one.
+describe("an open run of the member", () => {
+  it.each(OPEN_RUN_STATUSES.map((s) => [s]))("a run that is %s needs a text", (status) => {
+    expect(mayStartWithNoText([run(status)], ME)).toBe(false);
+    expect(mayStartWithNoText([run("completed"), run(status, "ME@X.test")], ME)).toBe(false);
+  });
+
+  it("knows the three that the gateway opens a question on or waits in", () => {
+    for (const status of ["created", "in_progress", "awaiting"]) expect(OPEN_RUN_STATUSES).toContain(status);
+  });
+
+  it("an ended run, or a run of another member, does not", () => {
+    expect(mayStartWithNoText([], ME)).toBe(true);
+    for (const status of ["completed", "failed", "stopped"]) expect(mayStartWithNoText([run(status)], ME)).toBe(true);
+    expect(mayStartWithNoText([run("awaiting", "other@x.test")], ME)).toBe(true);
+  });
+
+  it("no proof means a text: no answer, no member, or a full page", () => {
+    expect(mayStartWithNoText(null, ME)).toBe(false);
+    expect(mayStartWithNoText([], " ")).toBe(false);
+    expect(mayStartWithNoText(Array.from({ length: RUNS_PAGE }, () => run("completed")), ME)).toBe(false);
+  });
+
+  const opens = (list: () => Promise<AgentRun[] | null>, over: object = {}) =>
+    opensShort({ quickStart: true, taskIds: ["t1"], me: ME, list, ...over });
+
+  it("the dialog opens short only after a read that shows none", async () => {
+    expect(await opens(async () => [])).toBe(true);
+    expect(await opens(async () => [run("awaiting", "other@x.test")])).toBe(true);
+    expect(await opens(async () => [run("awaiting")])).toBe(false);
+    expect(await opens(async () => null)).toBe(false);
+    expect(await opens(async () => { throw new ProjectsApiError("Down.", 503); })).toBe(false);
+  });
+
+  it("reads nothing more with the flag off, or for two tasks", async () => {
+    const list = vi.fn(async () => [] as AgentRun[]);
+    expect(await opens(list, { quickStart: false })).toBe(false);
+    expect(await opens(list, { taskIds: ["t1", "t2"] })).toBe(false);
+    expect(list).not.toHaveBeenCalled();
+    await opens(list);
+    expect(list.mock.calls).toEqual([["t1"]]);
+  });
+
+  it.each<[string, () => Promise<AgentRun[] | null>]>([
+    ["a question opens between the open and the press", async () => [run("awaiting")]],
+    ["the read at the press fails", async () => { throw new ProjectsApiError("Down.", 503); }],
+    ["the routes went off", async () => null],
+  ])("%s: no POST, and a text is needed", async (_, list) => {
+    const mock = stubStart();
+    const remember = vi.fn();
+    const held = { sig: "s", key: "k" };
+    const done = await startQuick({
+      taskId: "t1", placeId: "p1", text: "", attempt: held, me: ME, list, start: agentRunsApi.start, remember,
+    });
+    expect(done).toEqual({ ok: false, needsText: true, attempt: held });
+    expect(mock).not.toHaveBeenCalled();
+    expect(remember).not.toHaveBeenCalled();
+  });
+
+  it("reads before it posts", async () => {
+    const seen: string[] = [];
+    await startQuick({
+      taskId: "t1", placeId: "p1", text: "", attempt: null, me: ME, remember: () => undefined,
+      list: async (id) => { seen.push(`read ${id}`); return []; },
+      start: async (id) => { seen.push(`post ${id}`); return RESULT; },
+    });
+    expect(seen).toEqual(["read t1", "post t1"]);
+  });
+});
+
+describe("what the page remembers", () => {
+  it("the last word on the short dialog, off at first", () => {
+    expect(knownQuickStart()).toBe(false);
+    keepQuickStart(true);
+    expect(knownQuickStart()).toBe(true);
+    keepQuickStart(false);
+    expect(knownQuickStart()).toBe(false);
+  });
+
+  it("the last machine of a project, and never one with no project", () => {
+    const mem = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) },
+    });
+    keepPlaceOf(ME, "", "p9");
+    expect(mem.size).toBe(0);
+    keepPlaceOf(ME, "proj", "p1");
+    expect(lastPlaceOf(ME, "proj")).toBe("p1");
+    mem.set(`metorite.agent-ask:${ME}:`, "p9");
+    expect(lastPlaceOf(ME, "")).toBeNull();
   });
 });
 
@@ -208,13 +322,41 @@ describe("two tasks, or the flag off", () => {
 describe("the wiring of the dialog", () => {
   const src = readFileSync(join(__dirname, "..", "components", "AskAgentDialog.tsx"), "utf8");
 
-  it("starts in the long shape, and asks the gateway for the short one", () => {
-    expect(src).toContain("const [quickStart, setQuickStart] = useState(false);");
-    expect(src).toContain("setQuickStart(found?.quickStart === true);");
+  const page = readFileSync(join(__dirname, "..", "page.tsx"), "utf8");
+
+  it("starts in the last known shape, and asks the gateway and the runs for the short one", () => {
+    expect(src).toContain("const [quickStart, setQuickStart] = useState(knownQuickStart);");
+    expect(src).toContain("keepQuickStart(on);");
+    expect(src).toMatch(/await opensShort\(\{[\s\S]{0,200}list: agentRunsApi\.list,[\s\S]{0,60}if \(!live\) return;/);
+    expect(src).toContain("setQuickStart(short);");
+    expect(src).toMatch(/setRows\(\[\]\);\s+setQuickStart\(false\);\s+setListFailed\(true\);/);
+    // No list yet means no place, so the button stays disabled.
+    expect(src).toContain("const places = quick ? placesOf(rows) : [];");
     expect(src).toContain("const quick = isQuickAsk(quickStart, targets.length);");
     expect(src).toContain("const ready = canSend({ quick, place, payload, overLimit });");
     expect(src).toContain("disabled={!ready || busy}");
     expect(src).toContain("if (!ready || busy) return;");
+  });
+
+  it("turns into the long shape when the member may have an open run, and keeps the text", () => {
+    const turn = src.match(/if \(!done\.ok && done\.needsText\) \{([\s\S]*?)return;/)?.[1] ?? "";
+    expect(turn).toContain("setQuickStart(false);");
+    expect(turn).toContain("setConnectionId(place.id);");
+    expect(turn).toContain("setError(ASK_COPY.maybeWorking);");
+    expect(turn).not.toContain("setText");
+    expect(src).toMatch(/me: email,\s+list: agentRunsApi\.list,\s+start: agentRunsApi\.start,/);
+  });
+
+  it("holds the project from the open, and uses it for the last machine", () => {
+    expect(page).toContain("return { id, title: row?.title, projectId: row?.project_id };");
+    expect(page).toMatch(/<AskAgentDialog[\s\S]{0,500}email=\{me\}/);
+    expect(src).toContain('const [projectId] = useState(() => targets[0]?.projectId ?? "");');
+    expect(src).toContain("() => lastPlaceOf(email, projectId)");
+    expect(src).toContain("remember: (id) => keepPlaceOf(email, projectId, id),");
+  });
+
+  it("empties the box after a success", () => {
+    expect(src).toMatch(/setError\(done\.error\);\s+return;\s+\}\s+setText\(""\);/);
   });
 
   it("keeps the key of a failure, and drops it after a success", () => {
