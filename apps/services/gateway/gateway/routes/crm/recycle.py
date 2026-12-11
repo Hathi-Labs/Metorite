@@ -54,7 +54,7 @@ from typing import Annotated, Any
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common import get_logger
 from fastapi import Depends, HTTPException, Query, Response
-from gateway.routes.crm import flags
+from gateway.routes.crm import change_log, flags
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
     CONTACTS,
@@ -627,8 +627,8 @@ async def _restore(db: Any, entry_id: str, user: UserContext, merge: bool) -> Re
             entry.deleted_by != who or not user.email):
         raise _refuse(404, "not_in_bin", "This record is not in the Recycle bin now.")
     if entry.merged is not None and not merge:
-        raise _refuse(409, "merged", "This record was merged into another one. Undo the merge "
-                      "in the Change history.")
+        raise _refuse(409, "merged", "This record was merged into another one. Undo that "
+                      "merge in the Recycle bin.")
     entity = ENTITIES[entry.entity]
     await assert_writable(db, _org(), entity, creating=True)
     if await _there(db, entity.slug, entry.record_id):
@@ -653,6 +653,7 @@ async def _restore(db: Any, entry_id: str, user: UserContext, merge: bool) -> Re
 class RecycleRow(BaseModel):
     id: str
     entity: str
+    record_id: str
     title: str
     deleted_by: str
     deleted_at: str
@@ -661,8 +662,9 @@ class RecycleRow(BaseModel):
     timeline_count: int
     left_out: int
     links_left_out: int
-    #: A merge put it here, so the Undo of the merge brings it back.
-    merged: bool
+    #: The change of the Change history that merged it into another record. The Undo of
+    #: that change brings it back.
+    merge_id: str | None = None
 
 
 class RecycleOut(BaseModel):
@@ -694,18 +696,20 @@ async def list_recycle_bin(
         total = (await db.execute(text(
             f"SELECT count(*) FROM crm_deleted_records WHERE {where}"), args)).scalar()
         rows = (await db.execute(text(
-            "SELECT id, entity, title, deleted_by, deleted_at, timeline_count, left_out, "
+            "SELECT id, entity, record_id, title, deleted_by, deleted_at, timeline_count, left_out, "
             f"links_left_out, merged IS NOT NULL AS merged, "
             f"deleted_at + interval '{KEEP_DAYS} days' AS goes_at FROM crm_deleted_records "
             f"WHERE {where} ORDER BY deleted_at DESC NULLS LAST, id "
             f"LIMIT {PAGE_SIZE} OFFSET :skip"),
             {**args, "skip": (page - 1) * PAGE_SIZE})).fetchall()
+        merges = {str(r.id): await change_log.open_change(
+            db, "merge", change_log.CHANGE, str(r.id)) for r in rows if r.merged}
     can_restore = can_restore and flags.recycle_bin_allowed(_org())
     return RecycleOut(total=int(total or 0), can_restore=can_restore, page=page, page_size=PAGE_SIZE, rows=[
-        RecycleRow(id=str(r.id), entity=r.entity, title=r.title, deleted_by=r.deleted_by,
+        RecycleRow(id=str(r.id), entity=r.entity, record_id=str(r.record_id), title=r.title, deleted_by=r.deleted_by,
                    deleted_at=wire(r.deleted_at), goes_at=wire(r.goes_at),
                    timeline_count=r.timeline_count, left_out=r.left_out,
-                   links_left_out=r.links_left_out, merged=r.merged) for r in rows])
+                   links_left_out=r.links_left_out, merge_id=merges.get(str(r.id))) for r in rows])
 
 
 @router.post("/recycle/{entry_id}/restore", response_model=RestoreOut,

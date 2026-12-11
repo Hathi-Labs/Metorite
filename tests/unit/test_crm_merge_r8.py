@@ -382,7 +382,7 @@ async def test_r8_undo_needs_the_kept_record_and_the_bin(ms, app_engine) -> None
     a, b, done = await two()
     entry = str(_scalar(ms, "SELECT id FROM crm_deleted_records WHERE merged IS NOT NULL"))
     row = (await _ok(ms, _admin(o), "GET", "/crm/recycle"))["rows"][0]
-    assert row["merged"] is True
+    assert row["merge_id"] == done["change_id"]
     r = await _call(ms, _admin(o), "POST", f"/crm/recycle/{entry}/restore")
     assert r.status_code == 409 and r.json()["detail"]["code"] == "merged"
     await _ok(ms, _admin(o), "DELETE", f"/crm/recycle/{entry}", 204)

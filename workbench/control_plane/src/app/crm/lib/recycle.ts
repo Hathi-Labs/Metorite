@@ -9,6 +9,7 @@
 import { invalidate } from "@/lib/dataCache";
 
 import { call } from "./api";
+import { undoMerge } from "./merge";
 import { dateTime, shortDate } from "./format";
 import type { EntitySlug } from "./types";
 import { ENTITY_NOUN } from "./views";
@@ -16,6 +17,7 @@ import { ENTITY_NOUN } from "./views";
 export type BinRow = {
   id: string;
   entity: EntitySlug;
+  record_id: string;
   title: string;
   deleted_by: string;
   deleted_at: string;
@@ -24,6 +26,8 @@ export type BinRow = {
   timeline_count: number;
   left_out: number;
   links_left_out: number;
+  /** The change that merged it into another record (6b). Its Undo brings it back. */
+  merge_id?: string | null;
 };
 
 export type BinPage = {
@@ -50,6 +54,12 @@ export function putBack(id: string): Promise<Restored> {
   return call<Restored>(`/recycle/${encodeURIComponent(id)}/restore`, { method: "POST" });
 }
 
+/** The Undo of the merge that took *row* away (6b). */
+export async function unmerge(row: BinRow): Promise<Restored> {
+  const done = await undoMerge(row.merge_id ?? "");
+  return { entity: row.entity, record_id: row.record_id, title: row.title, said: [done] };
+}
+
 export function removeForGood(id: string): Promise<void> {
   return call<void>(`/recycle/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
@@ -71,6 +81,8 @@ export const BIN_EMPTY = "The Recycle bin is empty.";
 /** "Lead · Deleted by asha@x.in on 3 Dec, 2:10 pm · Goes for good on 2 Jan". */
 export function binLine(row: BinRow): string {
   const who = row.deleted_by === "zoho" ? "Zoho" : row.deleted_by;
+  if (row.merge_id)
+    return `${ENTITY_NOUN[row.entity]} · Merged by ${who} on ${dateTime(row.deleted_at)} · Goes for good on ${shortDate(row.goes_at)}`;
   return `${ENTITY_NOUN[row.entity]} · Deleted by ${who} on ${dateTime(row.deleted_at)} · Goes for good on ${shortDate(row.goes_at)}`;
 }
 
