@@ -382,8 +382,27 @@ describe("the frame", () => {
 
   it("the mode switch holds its size before it mounts, so the bell does not move", () => {
     const toggle = code(read("components/ThemeToggle.tsx"));
-    expect(toggle).toMatch(/className=\{className \? `rounded-lg p-1\.5 text-muted-foreground \$\{className\}` : "rounded-lg p-1\.5 text-muted-foreground"\}/);
+    expect(toggle).toMatch(/className=\{className \? `rounded-lg p-1\.5 text-muted-foreground \$\{centre\} \$\{className\}` : "rounded-lg p-1\.5 text-muted-foreground"\}/);
     expect(toggle).toMatch(/<div style=\{\{ width: iconSize, height: iconSize \}\} \/>/);
+  });
+});
+
+describe("the glyph of the mode switch (task 6048, review of 2026-12-11)", () => {
+  const toggle = code(read("components/ThemeToggle.tsx"));
+
+  it("is centred in a shaped control, and only there", () => {
+    // `layout=""` made the button inline-block, so the 20 px glyph sat at the
+    // top left of the 40 px circle of the Aroh header.
+    expect(toggle).toMatch(/const CENTRE = "inline-flex items-center justify-center";/);
+    expect(toggle).toMatch(/const centre = className \? CENTRE : "";/);
+    expect(toggle).toMatch(/<Button variant="ghost" size="icon-sm" layout=\{centre\}/);
+    expect(toggle).not.toMatch(/size="icon-sm" layout=""/);
+  });
+
+  it("keeps the layout of the caller that passes no class (a Metorite build)", () => {
+    // With no `className`, `centre` is "", which is the old `layout=""`.
+    expect(toggle).toMatch(/: "rounded-lg p-1\.5 text-muted-foreground"\}/);
+    for (const src of [SIDEBAR, SWITCHER]) expect(src).toMatch(/<ThemeToggle \/>/);
   });
 });
 
@@ -550,7 +569,7 @@ describe("the accessibility rules of the Aroh shell (§6a, decisions 21 to 23)",
   it("leaves the weight of each icon to the icon seam (decision 17, Fill everywhere)", () => {
     // Every Aroh icon is Fill, so the icon does not mark the open row. The
     // bar, the tint, the active ink and the weight 600 mark it.
-    expect(SIDEBAR).not.toMatch(/\sweight=\{active/);
+    expect(SIDEBAR).not.toMatch(/<Icon\b[^>]*\sweight=/);
     expect(SIDEBAR).not.toMatch(/phosphor/i);
     const open = arohRowTone(true);
     expect(open).toContain("before:w-[3px]");
