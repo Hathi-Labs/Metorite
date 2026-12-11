@@ -32,12 +32,16 @@ not a pass.
 * M5. ``S`` sends the text as it is. ``test_a_start_with_no_text_gets_the_wish``.
 * M6 (FORGE-3b). ``S`` writes the order in a session of its own.
   ``test_a_failed_order_insert_leaves_no_run``.
-* M7 (FORGE-3b). ``S`` :func:`check_start` drops the stale own run.
+* M7 (FORGE-3b). ``S`` :func:`free_stale_own_run` drops the takeover.
   ``test_a_stale_own_run_does_not_block_its_member``.
 * M8 (FORGE-3b). ``S`` :func:`forge_start` drops the flag test.
   ``test_with_the_flag_off_the_member_start_writes_no_order``.
 * M9 (FORGE-3b). ``M`` drops ``NULLIF`` or ``WITH CHECK`` from the policy.
   ``test_the_policy_text_of_the_file_is_the_tenant_form_of_655``.
+* M10 (FORGE-3b fix). ``S`` :func:`skips_prompt` skips each join.
+  ``test_a_follow_up_on_a_live_run_writes_a_prompt_with_the_flag_on``.
+* M11 (FORGE-3b fix). ``R`` calls the takeover before the replay read.
+  ``test_a_replay_with_the_key_of_a_stale_run_takes_nothing_over``.
 """
 
 from __future__ import annotations
@@ -143,15 +147,33 @@ class TestTheShape:
 
         source = inspect.getsource(agent_runs.start_agent_run)
         marks = ("forge.forge_start(", "_tenant_session()", "load_visible_task(",
-                 "forge.check_start(", "_gate_task(", "_INSERT_RUN_SQL",
-                 "forge.write_order(", "forge.with_start(")
+                 "forge.check_start(", "_replay_start(", "forge.free_stale_own_run(",
+                 "_gate_task(", "_INSERT_RUN_SQL", "forge.write_order(",
+                 "forge.with_start(")
         at = [source.index(m) for m in marks]
         assert at == sorted(at), dict(zip(marks, at, strict=True))
         assert source.count("_tenant_session()") == 1
         check = inspect.getsource(starts.check_start)
-        marks = ("assert_task_project_open(", "check_person(", "_take_over(")
+        marks = ("assert_task_project_open(", "check_person(")
         at = [check.index(m) for m in marks]
         assert at == sorted(at), dict(zip(marks, at, strict=True))
+        # The takeover is after the replay read, never inside the checks.
+        assert "_take_over(" not in check
+        assert "_take_over(" in inspect.getsource(starts.free_stale_own_run)
+
+    def test_a_join_skips_the_prompt_only_on_a_created_run_or_a_starts_call(self) -> None:
+        """FORGE-3b review P1. A follow-up to a live run keeps its prompt."""
+        from types import SimpleNamespace
+
+        member = starts.StartIn(connection_id=str(uuid.uuid4()), body="x")
+        door = starts.SeatStartIn(connection_id=str(uuid.uuid4()), body="x")
+        created, live = SimpleNamespace(status="created"), SimpleNamespace(status="in_progress")
+        assert starts.skips_prompt(created, member, on=True)
+        assert starts.skips_prompt(live, door, on=True)
+        for status in ("in_progress", "awaiting", "stopping"):
+            assert not starts.skips_prompt(SimpleNamespace(status=status), member, on=True)
+        assert not starts.skips_prompt(created, member, on=False)
+        assert not starts.skips_prompt(live, door, on=False)
 
     def test_the_policy_text_of_the_file_is_the_tenant_form_of_655(self) -> None:
         """FORGE-3b item 5. The file itself holds ENABLE, FORCE and one policy
@@ -391,6 +413,99 @@ class TestTheStartOrder:
         assert got.status_code == 409, got.text
         assert _count(f.p, "SELECT count(*) FROM pm_agent_runs") == 0
         assert _count(f.p, "SELECT count(*) FROM pm_agent_run_starts") == 0
+
+    async def test_a_follow_up_on_a_live_run_writes_a_prompt_with_the_flag_on(
+            self, f) -> None:
+        """FORGE-3b review P1. With the flag on, a new start (a new key) of the
+        member on their own ``in_progress`` run is a follow-up. It joins the
+        run, writes its prompt as before, and writes no second order."""
+        async with _session(f.p) as call:
+            first = await call(f.a, "POST", _run_route(f.task_a),
+                               {"connection_id": f.seat_a, "body": "Fix it."})
+            assert first.status_code == 201, first.text
+            run = first.json()["run"]["id"]
+            with f.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_agent_runs SET status = 'in_progress',"
+                               " started_at = now() WHERE id = CAST(:r AS uuid)"), {"r": run})
+            more = await call(f.a, "POST", _run_route(f.task_a),
+                              {"connection_id": f.seat_a, "body": "Also the tests.",
+                               "idempotency_key": uuid.uuid4().hex})
+        assert more.status_code == 200, more.text
+        assert more.json()["created"] is False
+        assert more.json()["run"]["id"] == run
+        assert more.json()["start"]["run_id"] == run
+        with f.p.admin_engine.connect() as c:
+            bodies = [r[0] for r in c.execute(text(
+                "SELECT content ->> 'body' FROM pm_agent_run_activities"
+                " WHERE run_id = CAST(:r AS uuid) AND type = 'prompt'"
+                " ORDER BY created_at"), {"r": run})]
+        assert bodies == ["Fix it.", "Also the tests."]
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_run_starts") == 1
+
+    async def test_a_second_start_on_a_created_run_writes_no_prompt_or_order(
+            self, f) -> None:
+        """FORGE-3b review P1. On ``/agent-runs`` with the flag on, a second
+        start on a run that is still ``created`` is the double click that the
+        order covers: 200, no second prompt and no second order."""
+        async with _session(f.p) as call:
+            first = await call(f.a, "POST", _run_route(f.task_a),
+                               {"connection_id": f.seat_a, "body": "Fix it."})
+            again = await call(f.a, "POST", _run_route(f.task_a),
+                               {"connection_id": f.seat_a, "body": "Fix it.",
+                                "idempotency_key": uuid.uuid4().hex})
+        assert first.status_code == 201, first.text
+        assert again.status_code == 200, again.text
+        assert again.json()["run"]["id"] == first.json()["run"]["id"]
+        assert again.json()["start"] == first.json()["start"]
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_run_starts") == 1
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_run_activities"
+                           " WHERE type = 'prompt'") == 1
+
+    async def test_with_the_flag_off_a_follow_up_on_a_live_run_is_unchanged(
+            self, f, monkeypatch) -> None:
+        """Off, a follow-up on an ``in_progress`` run is a prompt, as before,
+        and the answer has no ``start`` key."""
+        monkeypatch.setattr(get_settings(), "forge_orgs", "")
+        async with _session(f.p) as call:
+            first = await call(f.a, "POST", _run_route(f.task_a),
+                               {"connection_id": f.seat_a, "body": "Fix it."})
+            assert first.status_code == 201, first.text
+            run = first.json()["run"]["id"]
+            with f.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_agent_runs SET status = 'in_progress',"
+                               " started_at = now() WHERE id = CAST(:r AS uuid)"), {"r": run})
+            more = await call(f.a, "POST", _run_route(f.task_a),
+                              {"connection_id": f.seat_a, "body": "Also the tests."})
+        assert more.status_code == 200, more.text
+        assert set(more.json()) == {"run", "created"}
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_run_activities"
+                           " WHERE type = 'prompt'") == 2
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_run_starts") == 0
+
+    async def test_a_replay_with_the_key_of_a_stale_run_takes_nothing_over(
+            self, f) -> None:
+        """FORGE-3b review P3. The replay read comes before the takeover. A
+        replay with the key of the stale run answers that run and leaves it
+        open: no ``abandoned`` and no new run."""
+        key = uuid.uuid4().hex
+        async with _session(f.p) as call:
+            first = await call(f.a, "POST", _run_route(f.task_a),
+                               {"connection_id": f.seat_a, "body": "Fix it.",
+                                "idempotency_key": key})
+            assert first.status_code == 201, first.text
+            run = first.json()["run"]["id"]
+            with f.p.admin_engine.begin() as c:
+                c.execute(text(
+                    "UPDATE pm_agent_runs SET last_activity_at = now() - interval '3 hours',"
+                    " last_signal_at = NULL WHERE id = CAST(:r AS uuid)"), {"r": run})
+            replay = await call(f.a, "POST", _run_route(f.task_a),
+                                {"connection_id": f.seat_a, "body": "Fix it.",
+                                 "idempotency_key": key})
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["run"]["id"] == run
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_runs") == 1
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_runs"
+                           " WHERE status = 'abandoned'") == 0
 
     async def test_a_stale_own_run_does_not_block_its_member(self, f) -> None:
         """FORGE-3b item 4. The own run of a person is found with no lease, so

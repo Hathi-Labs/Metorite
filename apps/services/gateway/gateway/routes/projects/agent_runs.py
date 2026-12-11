@@ -4308,6 +4308,8 @@ async def start_agent_run(
         if replay is not None:
             response.status_code = 200
             return replay
+        # FORGE-3b: after the replay read, so a replay commits no takeover.
+        await forge.free_stale_own_run(db, user, task, on=forge_on)
 
         # SW-45 (review P1): an agent's start on a task that does not hold
         # the member holds it as a claim does. So the claim's ONE check runs here, before
@@ -4369,9 +4371,10 @@ async def start_agent_run(
             # The open run is the answer (EA12-6). A member's instruction is
             # not dropped: it is a prompt on that run, and the status machine
             # decides. A refusal is a 409 that names the run's status.
-            # FORGE-3b: a double click joins. No second order, no prompt.
+            # FORGE-3b: a double click joins with no second order. Only a run
+            # still `created`, or a start of `/starts`, takes no prompt.
             order = await forge.order_of_run(db, str(existing.id), on=forge_on)
-            if via is None and not forge_on:
+            if via is None and not forge.skips_prompt(existing, payload, on=forge_on):
                 locked = await _lock_run(db, str(existing.id))
                 written = await _write_activity(
                     db, locked, user, kind="prompt", key=payload.idempotency_key, body=body,

@@ -21,9 +21,10 @@ module. A seat is a connection with a machine record (``forge_checks.is_seat``).
 2. :func:`check_start` runs after the project check. A connection with no
    machine record (an editor sign-in, §11.4 ``when_open``) keeps the path of
    before, and the start writes no order. For a seat: the archived project
-   (409), the person check (403 ``not_your_machine``), and then the stale
-   own run (see below). A CLI key (``agent``) on a start that writes no
-   order is 422.
+   (409) and the person check (403 ``not_your_machine``). A CLI key
+   (``agent``) on a start that writes no order is 422.
+   :func:`free_stale_own_run` takes the stale own run over after the replay
+   read of ``idempotency_key`` (see below).
 3. :func:`write_order` writes the order in the SAME transaction as the run.
    A failed insert rolls back the run too, so no run stays ``created``
    with no order.
@@ -38,11 +39,14 @@ The rules:
 
 * **A double click joins.** A second start of the same member finds the open
   run by the EA12-6 rule. Both doors answer 200 with ``created: false``, the
-  run and its order. The second start writes no order and no prompt.
+  run and its order. The second start writes no order. It writes no prompt
+  when the run is still ``created`` or the start came from ``/starts``
+  (:func:`skips_prompt`). A follow-up to a live run is a prompt, as before.
 * **A stale own run does not block.** The open-run rule of a person takes no
   lease, so a ``created`` run with no Foreman would hold its member for
-  ever. :func:`check_start` moves the member's own open run of the task to
-  ``abandoned`` when it keeps the task no longer (``filters.holder_free``).
+  ever. :func:`free_stale_own_run` moves the member's own open run of the
+  task to ``abandoned`` when it keeps the task no longer
+  (``filters.holder_free``).
   The gate then opens a new run, as it does for the run of another member.
 * **A read derives** ``cancelled`` for an order that has not run
   (``waiting`` or ``taken``) when it is :data:`ORDER_TTL_HOURS` old, or when
@@ -236,10 +240,8 @@ async def check_start(db: Any, user: UserContext, task: Any, payload: StartIn, *
 
     1. The archived project: 409 (``core.assert_task_project_open``).
     2. The person check: 403 ``not_your_machine`` (``forge_checks.check_person``).
-    3. The stale own run: the caller's own open run of the task moves to
-       ``abandoned`` when its lease ended or its connection is gone
-       (``filters.holder_free``). Else the open-run rule of a person would
-       join that run for ever. A live own run stays, so a double click joins.
+
+    The stale own run is :func:`free_stale_own_run`, after the replay read.
     """
     seat = _parse_uuid(str(payload.connection_id), "Connection") if on else None
     if seat is None or not (isinstance(payload, SeatStartIn) or await is_seat(db, seat)):
@@ -247,14 +249,38 @@ async def check_start(db: Any, user: UserContext, task: Any, payload: StartIn, *
             raise HTTPException(status_code=422, detail=CLI_KEY_REFUSED)
         return False
     await assert_task_project_open(db, task)
+    await check_person(db, _member(user), seat)
+    return True
+
+
+async def free_stale_own_run(db: Any, user: UserContext, task: Any, *, on: bool) -> None:
+    """The stale own run, when *on* (:func:`check_start` said the start writes
+    an order). The caller's own open run of the task moves to ``abandoned``
+    when its lease ended or its connection is gone (``filters.holder_free``).
+    Else the open-run rule of a person would join that run for ever. A live
+    own run stays, so a double click joins.
+
+    The start calls it after the replay read of ``idempotency_key``. So a
+    replay with the key of the stale run returns that run and commits no
+    takeover."""
+    if not on:
+        return
     me = _member(user)
-    await check_person(db, me, seat)
     holder = (await db.execute(text(_HOLDER_SQL), {
         "tid": str(task.id), "open": list(AGENT_RUN_OPEN_STATUSES),
     })).fetchone()
     if holder is not None and holder.member_email == me and _free(holder):
         await _take_over(db, holder, me=me, via=None)
-    return True
+
+
+def skips_prompt(run: Any, payload: StartIn, *, on: bool) -> bool:
+    """True when a start that joins the caller's own open *run* writes no
+    prompt: an order start (*on*) on a run that is still ``created``, which
+    is the double click that the order already covers, or any start of
+    ``/starts`` (:class:`SeatStartIn`). Any other join writes the prompt as
+    before, and the status machine decides. A follow-up to a live run is
+    never lost."""
+    return on and (run.status == "created" or isinstance(payload, SeatStartIn))
 
 
 async def write_order(db: Any, *, on: bool, run_id: str, task_id: str, me: str,
