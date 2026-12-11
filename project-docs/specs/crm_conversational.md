@@ -4,6 +4,8 @@
 
 **Task 5900 (CRM-M10 WF-4, slice LP-1, built 2026-12-10, in review, migration 690, dark behind `CRM_FORM_LANDING_ORGS`).** A form can be a landing page, and a person makes one by talking to Mira. The draft saves with no card, and the open editor shows it. **LP-2 is built (2026-12-11, client only, no migration):** the Page card of the editor adds, edits, moves and removes the parts of a page. **LP-3 is built (2026-12-11, migration 702, dark behind the same flag):** a page shows up to three pictures, from the Page card or from a photo in the chat. See "WF-4 build notes".
 
+**Task 6090 (CRM-M10 WF-3b, built 2026-12-11, in review, HIGH, no migration, dark behind `CRM_FORM_STUDIO_ORGS`).** A click on the page of the form editor opens the settings of that part. The frame of the editor gets `allow-same-origin` and no other right. With the flag off, the frame has no right, as before. See "WF-3b build notes" under CRM-M10.
+
 **Task 6089 (CRM-M10 WF-3a, built 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`).** The Forms tab has a start box: one sentence for Mira, six templates and a copy of a form. The editor has four steps, Design, Answers, Publish and Results, and one Publish button. With the flag off, the tab draws as before. **OWNER-GATE:** the owner flips the flag after a preview. See "WF-3, WF-5 and WF-6b: the slices" and "WF-3a build notes" under CRM-M10.
 
 **Task 5905 (CRM-M10 WF-6a, built 2026-12-10, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A person builds a web form by talking to Mira. The `crm-forms` tool pack gives the normal chat the 13 form tools. The chat makes and changes a DRAFT form with no card, except for five things that can steer the public. The publish card shows all that goes live. The open editor follows the chat, and the chat knows which form is open. **OWNER-GATE:** the merge turns the pack on in production. See "WF-6a build notes" under CRM-M10.
@@ -2859,6 +2861,19 @@ Each new flag needs these places: `flag_registry.py`, `flags.py`, `docs/flag_rel
 - **A new form** has no Share and no Results step until the first save.
 - **The fences.** `templates.test.ts`, `startBox.test.tsx`, and the new cases in `forms.test.tsx`, `forms.test.ts`, `editorState.test.ts`, `place.test.tsx` and `routing.test.tsx`. `test_crm_forms.py` holds the mode key. A one-off check showed the editor and the list as the same bytes with the flag off.
 - **Not built here.** The timed walk of under two minutes with a real model needs a yes of the owner.
+
+#### WF-3b build notes (task 6090, 2026-12-11)
+
+**Status: BUILT 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`.** A person clicks a part of the page on Design, and only the settings of that part show. Escape shows the list of the questions again.
+
+- **The right of the frame.** `PageFrame` takes `sandbox=""`, and the editor alone gives it the prop `pick`. Then the value is `allow-same-origin` (`PICK_SANDBOX`). Nobody may add `allow-scripts`: with both, the page could act as the member.
+- **What the app does with it.** It listens on the document of the frame and reads ids and class names. It stops each click, post and drag of the page. It writes nothing there but the scroll place. The outlines are elements of the app over the frame.
+- **The map.** `lib/forms/pagePick.ts` holds it. A question opens its settings. The headline, the line under it and the button open the words. The logo and the ground open the look. The notice and the marketing box open the consent. A part of a landing page opens the Page card.
+- **The press.** A disabled button gives no click, so the rule reads the point of the pointer. A press that moves more than 8 px is no pick.
+- **The list.** With the steps on, Design shows one short row for each question. A click on a row opens that question. The list is the way of the keyboard.
+- **Room.** From 768 px of pane, the Phone page shows at true size beside the settings. With the flag off the rule stays 896 px.
+- **Share** shows the link and Copy first, above "Send a test".
+- **The fences.** `pagePick.test.ts`, `forms.test.tsx`, and in a real browser `e2e/crm-form-pick.spec.ts`. That spec draws a page of hostile markup with no CSP tag, and it proves that nothing runs.
 
 ### CRM-M11. Consent and suppression (#1439) — Wave 5
 

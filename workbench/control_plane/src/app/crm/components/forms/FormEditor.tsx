@@ -1023,8 +1023,8 @@ export default function FormEditor({
       ) : at ? (
         <PartSettings pick={at} title={pickTitle(at, model.fields)} onBack={unpick}>
           {at.kind === "question" ? fieldRow(at.key, "div") : null}
-          {at.kind === "words" ? nameCard : null}
           {at.kind === "words" || at.kind === "look" ? lookCard : null}
+          {at.kind === "words" ? nameCard : null}
           {at.kind === "page" ? landingCard : null}
           {at.kind === "consent" ? consentCard : null}
         </PartSettings>

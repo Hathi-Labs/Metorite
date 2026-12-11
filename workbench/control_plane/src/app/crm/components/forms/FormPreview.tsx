@@ -147,6 +147,8 @@ export function PageFrame({ html, kind, narrow = false, wide = false, pick }: { 
 /** What a click on the page does, and the part that is open now. */
 export type PickOnPage = { picked: PagePick | null; onPick: (pick: PagePick) => void; onEscape: () => void };
 
+/** The room between a part and its outline. */
+const MARK_GAP = 5;
 type Mark = { left: number; top: number; width: number; height: number };
 
 /**
@@ -166,7 +168,7 @@ function PickMarks({ frame, box, room, scale, pick }: { frame: React.RefObject<H
     const base = b.getBoundingClientRect();
     const r = el.getBoundingClientRect();
     const by = outer.width / f.offsetWidth;
-    return { left: outer.left - base.left + r.left * by, top: outer.top - base.top + r.top * by, width: r.width * by, height: r.height * by };
+    return { left: outer.left - base.left + b.scrollLeft + r.left * by - MARK_GAP, top: outer.top - base.top + b.scrollTop + r.top * by - MARK_GAP, width: r.width * by + 2 * MARK_GAP, height: r.height * by + 2 * MARK_GAP };
   };
 
   const onPick = useEffectEvent((p: PagePick) => pick.onPick(p));
@@ -176,6 +178,20 @@ function PickMarks({ frame, box, room, scale, pick }: { frame: React.RefObject<H
     const picked = doc ? partOf(doc, pick.picked) : null;
     const over = hovered.current === picked ? null : hovered.current;
     setMarks({ over: place(over), picked: place(picked) });
+  });
+
+  // A pick from the list brings its part into view in the page. Only the page scrolls. A page that is still
+  // loading, or that a narrow pane hides, shows the part when it can.
+  const wanted = useRef(false);
+  const reveal = useEffectEvent(() => {
+    const doc = frame.current?.contentDocument;
+    const win = frame.current?.contentWindow;
+    const r = doc && frame.current?.offsetWidth ? partOf(doc, pick.picked)?.getBoundingClientRect() : null;
+    if (!wanted.current || !r || !win) return;
+    wanted.current = false;
+    if (r.top < 0 || r.bottom > win.innerHeight) win.scrollTo({ top: win.scrollY + r.top - 80, behavior: "instant" });
+    // The scroll event comes a frame later, and the page may load again before it.
+    scrolled.current = win.scrollY;
   });
 
   // The page of the server loads again after each edit. Each load is a new document.
@@ -208,6 +224,7 @@ function PickMarks({ frame, box, room, scale, pick }: { frame: React.RefObject<H
         quiet();
         doc.removeEventListener("scroll", onScroll);
       };
+      reveal();
       draw();
     };
     f.addEventListener("load", start);
@@ -221,14 +238,13 @@ function PickMarks({ frame, box, room, scale, pick }: { frame: React.RefObject<H
 
   useLayoutEffect(() => draw(), [pick.picked, room, scale]);
 
-  // A pick from the list brings its part into view in the page. Only the page scrolls.
+  useEffect(() => {
+    wanted.current = pick.picked !== null;
+  }, [pick.picked]);
   const seen = room > 0;
   useEffect(() => {
-    const doc = frame.current?.contentDocument;
-    const win = frame.current?.contentWindow;
-    const r = doc && seen ? partOf(doc, pick.picked)?.getBoundingClientRect() : null;
-    if (r && win && (r.top < 0 || r.bottom > win.innerHeight)) win.scrollTo({ top: win.scrollY + r.top - 80, behavior: "instant" });
-  }, [frame, pick.picked, seen]);
+    if (seen) reveal();
+  }, [pick.picked, seen]);
 
   return (
     <>
