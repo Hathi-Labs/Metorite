@@ -54,6 +54,7 @@ import { accountLinks } from "@/lib/shell/shellNav";
 
 import CardTile from "@/components/ui/CardTile";
 
+import { roveKey, roveMoved, roveStep, roveStop } from "./rovingFocus";
 import { settingsAreaLinks } from "./useSettingsArea";
 import SettingsAreaFrame from "./SettingsAreaFrame";
 import SettingsAreaHome from "./SettingsAreaHome";
@@ -442,6 +443,93 @@ describe("the frame of an Aroh build", () => {
     aroh();
     as(member(ALL, true), "/settings", true);
     expect(frame()).not.toContain("data-settings-back");
+  });
+});
+
+describe("one roving-tabindex list (aroh_look.md §6a, decision 23)", () => {
+  const aroh = () => vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
+  /** The label button of each row: its tabindex, and whether it is the open row. */
+  const stops = (html: string) =>
+    html
+      .split("<button")
+      .slice(1)
+      .map((part) => part.slice(0, part.indexOf(">")))
+      .filter((tag) => tag.includes("data-rail-label"))
+      .map((tag) => ({ tab: /tabindex="(-?\d+)"/.exec(tag)?.[1], open: tag.includes('aria-current="page"') }));
+
+  it("the arrows move, Home and End jump, the ends hold, and Tab leaves", () => {
+    expect(roveStep("ArrowDown", 0, 4)).toBe(1);
+    expect(roveStep("ArrowDown", 3, 4)).toBe(3);
+    expect(roveStep("ArrowUp", 2, 4)).toBe(1);
+    expect(roveStep("ArrowUp", 0, 4)).toBe(0);
+    expect(roveStep("Home", 2, 4)).toBe(0);
+    expect(roveStep("End", 1, 4)).toBe(3);
+    for (const key of ["Tab", "Enter", " ", "ArrowLeft", "ArrowRight", "a"]) expect(roveStep(key, 1, 4), key).toBeNull();
+    expect(roveStep("ArrowDown", -1, 4)).toBeNull();
+    expect(roveStep("ArrowDown", 4, 4)).toBeNull();
+    expect(roveStep("Home", 0, 0)).toBeNull();
+  });
+
+  it("the stop is the row with the focus last, then the open row, then the first row", () => {
+    expect(roveStop(4, 2, null)).toBe(2);
+    expect(roveStop(4, 2, 3)).toBe(3);
+    expect(roveStop(4, null, null)).toBe(0);
+    expect(roveStop(4, 9, null)).toBe(0);
+    expect(roveStop(2, 1, 5)).toBe(1);
+    expect(roveStop(0, null, null)).toBe(-1);
+  });
+
+  it("a key with a modifier, and a key from an element that is not a row, do nothing", () => {
+    expect(roveKey({ key: "ArrowDown" }, 0, 4)).toBe(1);
+    for (const mod of ["altKey", "ctrlKey", "metaKey", "shiftKey"] as const) {
+      expect(roveKey({ key: "ArrowDown", [mod]: true }, 0, 4), mod).toBeNull();
+      expect(roveKey({ key: "Home", [mod]: true }, 2, 4), mod).toBeNull();
+    }
+    expect(roveKey({ key: "ArrowDown" }, -1, 4)).toBeNull();
+    expect(roveKey({ key: "End" }, -1, 4)).toBeNull();
+  });
+
+  it("the row with the focus last counts only while the open row is the same", () => {
+    expect(roveMoved(null, 1)).toBeNull();
+    expect(roveMoved({ at: 3, preferred: 1 }, 1)).toBe(3);
+    expect(roveMoved({ at: 3, preferred: 1 }, 2)).toBeNull();
+    expect(roveMoved({ at: 3, preferred: null }, null)).toBe(3);
+    expect(roveMoved({ at: 3, preferred: null }, 0)).toBeNull();
+  });
+
+  it("with two groups the list is still one Tab stop, on the open row of the second group", () => {
+    aroh();
+    as(member(ALL, true), "/settings/agents");
+    view.assistant = true;
+    view.agents = true;
+    const rows = stops(frame());
+    expect(rows.map((r) => r.tab)).toEqual(["-1", "-1", "-1", "-1", "-1", "0"]);
+    expect(rows[5].open).toBe(true);
+  });
+
+  it("the list is one Tab stop, and it is the open row", () => {
+    aroh();
+    as(member(ALL, true), "/settings/roles");
+    const rows = stops(frame());
+    expect(rows).toHaveLength(4);
+    expect(rows.filter((r) => r.tab === "0")).toHaveLength(1);
+    expect(rows.find((r) => r.tab === "0")?.open).toBe(true);
+    expect(rows.filter((r) => r.tab === "-1")).toHaveLength(3);
+  });
+
+  it("with no open row, the one Tab stop is the first row", () => {
+    aroh();
+    as(member(ALL, true), "/settings");
+    expect(stops(frame()).map((r) => r.tab)).toEqual(["0", "-1", "-1", "-1"]);
+  });
+
+  it("the frame uses the one helper, and writes no key rule of its own", () => {
+    const src = code(read("lib/shell/SettingsAreaFrame.tsx"));
+    expect(src).toMatch(/useRovingFocus\(/);
+    expect(src).toMatch(/onKeyDown=\{rove\.onKeyDown\}/);
+    expect(src).toMatch(/onFocus=\{rove\.onFocus\}/);
+    expect(src).not.toMatch(/moveRailFocus|ArrowDown|ArrowUp|event\.key/);
+    expect(code(read("lib/shell/rovingFocus.ts"))).not.toMatch(/lib\/brand["']|arohLook|NEXT_PUBLIC_BRAND|data-brand/);
   });
 });
 
