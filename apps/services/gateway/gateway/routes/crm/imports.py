@@ -26,6 +26,11 @@ transaction, with their outcomes. It locks the run first, so two writers of one
 run take turns. A crash leaves whole batches, and the next one goes on. A second
 import of the same file finds its own records and skips them.
 
+Two imports of one company also take turns (an advisory lock), so they make no
+duplicate of each other. A record that a person or a web form makes in that same
+moment can still be a second one. ``import_job.py`` goes on with a run that lost its
+writer in a restart, and it cleans up each day.
+
 **One Undo (R5).** The end of an import is one row of the Change history, area
 ``import``. Its Undo deletes each record that the import made and puts back each
 value that it changed, in one transaction. It keeps a record that changed since,
@@ -106,9 +111,13 @@ PREVIEW_ROWS = 5
 LISTED = 50
 #: A run whose writer gave no sign of life for this long is paused.
 STALE_SECONDS = 20
-#: A draft that nobody started goes after a week, and the rows of a file after 30 days.
+#: A draft that nobody started goes after a week. So does the wait for a run that
+#: stands still: it ends, with what it made. The rows of a file, which an Undo
+#: needs, go after 30 days.
 DRAFT_DAYS = 7
 ROW_DAYS = 30
+#: A run that stands still for longer is not started again by itself.
+RESUME_HOURS = 24
 
 _ADMIN = [Depends(flags.require_crm_import), require_permission(ADMIN_PERMISSION)]
 _NOUNS = {"leads": ("lead", "leads"), "contacts": ("person", "people"),
@@ -165,6 +174,8 @@ class PlanOut(BaseModel):
     #: The names of the columns of ``preview``.
     shown: list[str]
     preview: list[RowOut]
+    #: The currencies that the numbers of the file name.
+    currencies: list[str] = Field(default_factory=list)
     #: ``new``, ``match``, ``in_file`` (a part of ``match``), ``bad``, ``noted``
     #: and ``companies`` (new companies that the people bring).
     counts: dict[str, int]
@@ -196,6 +207,8 @@ class ImportOut(BaseModel):
     finished_at: str | None = None
     #: The row of the Change history whose Undo takes the import back.
     change_id: str | None = None
+    #: The Undo works now: the import ended, and its rows are still here.
+    can_undo: bool = False
     plan: PlanOut | None = None
 
 
@@ -221,7 +234,8 @@ _RUN_COLUMNS = (
     "id, entity, file_name, file_sha, sheet, sheets, encoding, headers, mapping, "
     "date_order, number_style, on_match, state, total, done, counts, created_by, created_at, "
     "started_at, finished_at, change_id, "
-    f"(state = 'running' AND beat_at < now() - interval '{STALE_SECONDS} seconds') AS paused"
+    f"(state = 'running' AND beat_at < now() - interval '{STALE_SECONDS} seconds') AS paused, "
+    f"(state = 'done' AND finished_at > now() - interval '{ROW_DAYS} days') AS fresh"
 )
 _RUN_SQL = (
     f"SELECT {_RUN_COLUMNS} FROM crm_import_runs "
@@ -278,11 +292,23 @@ _FORGET_SQL = (
 _SWEEP_SQL = (
     f"DELETE FROM crm_import_runs WHERE organization_id = CAST(:org AS uuid) "
     f"AND state = 'draft' AND created_at < now() - interval '{DRAFT_DAYS} days'",
-    "UPDATE crm_import_rows AS t SET cells = NULL FROM crm_import_runs AS r "
+    # The cells, the reasons and the old values all hold personal data.
+    "DELETE FROM crm_import_rows AS t USING crm_import_runs AS r "
     "WHERE t.organization_id = CAST(:org AS uuid) AND r.organization_id = t.organization_id "
-    f"AND r.id = t.run_id AND r.finished_at < now() - interval '{ROW_DAYS} days' "
-    "AND t.cells IS NOT NULL",
+    f"AND r.id = t.run_id AND r.finished_at < now() - interval '{ROW_DAYS} days'",
 )
+_STUCK_SQL = (
+    "SELECT id FROM crm_import_runs WHERE organization_id = CAST(:org AS uuid) "
+    "AND state = 'running' AND COALESCE(beat_at, started_at, created_at) < now() - "
+    f"interval '{DRAFT_DAYS} days'"
+)
+_LOST_SQL = (
+    "SELECT id FROM crm_import_runs WHERE organization_id = CAST(:org AS uuid) "
+    f"AND state = 'running' AND beat_at < now() - interval '{STALE_SECONDS} seconds' "
+    f"AND beat_at > now() - interval '{RESUME_HOURS} hours'"
+)
+#: One import of a company at a time, so each one sees what the other one made.
+_TURN_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
 _BEFORE_SQL = (
     "SELECT max(finished_at) FROM crm_import_runs WHERE organization_id = CAST(:org AS uuid) "
     "AND entity = :entity AND file_sha = :sha AND state = 'done' AND id <> CAST(:id AS uuid)"
@@ -311,7 +337,8 @@ def _out(run: Any, plan: PlanOut | None = None) -> ImportOut:
         counts=from_jsonb(run.counts) or {}, created_by=run.created_by,
         created_at=wire(run.created_at),
         finished_at=wire(run.finished_at) if run.finished_at else None,
-        change_id=str(run.change_id) if run.change_id else None, plan=plan,
+        change_id=str(run.change_id) if run.change_id else None,
+        can_undo=bool(run.fresh and run.change_id), plan=plan,
     )
 
 
@@ -362,14 +389,16 @@ def _folded(column: str) -> str:
 
 _PERSON_NAME = "concat_ws(' ', NULLIF(btrim(c.first_name), ''), NULLIF(btrim(c.last_name), ''))"
 _KNOWN_LEADS_SQL = (
-    "SELECT id, lead_name AS name, email, phone, mobile, organization_name AS company "
-    "FROM crm_leads WHERE converted_at IS NULL AND (lower(email) = ANY(CAST(:emails AS text[])) "
+    "SELECT id, lead_name AS name, email, phone, mobile, organization_name AS company, "
+    "concat_ws(' ', NULLIF(btrim(first_name), ''), NULLIF(btrim(last_name), '')) AS person "
+    "FROM crm_leads WHERE converted_at IS NULL AND converted_deal_id IS NULL AND (lower(email) = ANY(CAST(:emails AS text[])) "
     f"OR {_digits('phone')} = ANY(CAST(:phones AS text[])) "
     f"OR {_digits('mobile')} = ANY(CAST(:phones AS text[])) "
     f"OR {_folded('lead_name')} = ANY(CAST(:names AS text[]))) ORDER BY created_at DESC, id DESC"
 )
 _KNOWN_CONTACTS_SQL = (
-    f"SELECT c.id, {_PERSON_NAME} AS name, c.email, c.phone, c.mobile, o.name AS company "
+    f"SELECT c.id, {_PERSON_NAME} AS name, c.email, c.phone, c.mobile, o.name AS company, "
+    "'' AS person "
     "FROM crm_contacts c LEFT JOIN crm_companies o ON o.id = c.company_id "
     "WHERE lower(c.email) = ANY(CAST(:emails AS text[])) "
     f"OR {_digits('c.phone')} = ANY(CAST(:phones AS text[])) "
@@ -406,7 +435,8 @@ async def _index(db: Any, entity: str, rows: Iterable[ip.Row]) -> ip.Index:
             keys = (ip.phone_key(r.phone), ip.phone_key(r.mobile))
             index.add(ip.Known(
                 kind, str(r.id), r.name or r.email or "", (r.email or "").strip().lower(),
-                tuple(k for k in keys if len(k) >= ip.PHONE_KEY_MIN), ip.fold(r.company)))
+                tuple(k for k in keys if len(k) >= ip.PHONE_KEY_MIN), ip.fold(r.company),
+                person=r.person))
     return index
 
 
@@ -482,6 +512,7 @@ async def _plan(db: Any, run: Any) -> PlanOut:
     read = ip.with_answers(ctx, asked)
     rows = await asyncio.to_thread(lambda: [ip.plan_row(n, c, read) for n, c in cells])
     index = await _index(db, run.entity, rows)
+    marks = await asyncio.to_thread(ip.money_marks, ctx, [c for _, c in cells])
     planned = await asyncio.to_thread(_outcomes, read, rows, index)
     new = [r for r, what, _ in planned.rows if what == "new"]
     known = await _companies(db, (r.company for r in new))
@@ -516,7 +547,7 @@ async def _plan(db: Any, run: Any) -> PlanOut:
         preview=[RowOut(n=r.n, outcome=w, name=ip.display_name(run.entity, r), why=why,
                         cells=[_preview_cell(r, k, read) for k in used])
                  for r, w, why in planned.rows[:PREVIEW_ROWS]],
-        counts=counts, matches=listed("match"), problems=listed("bad"),
+        currencies=marks, counts=counts, matches=listed("match"), problems=listed("bad"),
         before=wire(before) if before else None, blocked=blocked,
     )
 
@@ -592,7 +623,7 @@ def _same(old: Any, new: Any) -> bool:
     return ip.fold(old) == ip.fold(new)
 
 
-async def _change(db: Any, b: _Batch, row: ip.Row, hit: ip.Known, how: str) -> bool:
+async def _change(db: Any, b: _Batch, row: ip.Row, hit: ip.Known) -> bool:
     """Put the values of the row on the record that it repeats. False when the
     record holds them already. An empty cell clears nothing, and no stage moves."""
     record = await load_row(db, b.entity.table, hit.id, lock=True)
@@ -600,9 +631,6 @@ async def _change(db: Any, b: _Batch, row: ip.Row, hit: ip.Known, how: str) -> b
         raise ValueError("the record went")
     old = row_to_dict(record, b.entity.model)
     values = {k: v for k, v in row.values.items() if k not in ("status_id", "lost_reason_id")}
-    if how == "phone" and old.get("email"):
-        # One phone can be the phone of an office. The email says who it is.
-        values.pop("email", None)
     if b.entity is CONTACTS and row.company and not old.get("company_id"):
         values["company_id"] = await _company_id(db, b, row.company, b.run.created_by)
     if b.entity is LEADS:
@@ -617,7 +645,7 @@ async def _change(db: Any, b: _Batch, row: ip.Row, hit: ip.Known, how: str) -> b
         sent["custom"] = CustomMerge(put=custom, drop=())
     new = await update_row(db, b.entity.table, hit.id, sent)
     b.writes.append(_mark(
-        b.entity.slug, new, "changed", before={k: wire(old.get(k)) for k in values},
+        b.entity.slug, new, "changed", was=wire(record.updated_at), before={k: wire(old.get(k)) for k in values},
         after={k: wire(getattr(new, k)) for k in values},
         custom_before={k: kept[k] for k in custom if k in kept}, custom_after=custom))
     return True
@@ -635,7 +663,7 @@ async def _write_row(db: Any, b: _Batch, row: ip.Row) -> tuple[str, str | None]:
         await _make(db, b, row)
         return "made", note
     if b.run.on_match == "update" and hit[0].kind == b.entity.slug:
-        if await _change(db, b, row, *hit):
+        if await _change(db, b, row, hit[0]):
             return "changed", note
         return "skipped", f"{ip.match_words(*hit)}, which holds the same values."
     return "skipped", f"{ip.match_words(*hit)}."
@@ -649,6 +677,7 @@ async def write_batch(org: str, run_id: str) -> bool:
         if run.state != "running" or not flags.import_allowed(org) or (
                 await is_mirror_mode(db, org, lock=True)):
             return False
+        await db.execute(text(_TURN_SQL), {"key": f"crm:import:{org}"})
         args = {"org": org, "id": run_id}
         found = (await db.execute(text(_NEXT_SQL), {**args, "limit": BATCH})).fetchall()
         if not found:
@@ -727,6 +756,29 @@ async def _drive(org: str, run_id: str) -> None:
         release_tenant(token)
 
 
+async def clean_up(org: str) -> None:
+    """End each run that stands still for a week, and delete the rows that are
+    too old. ``import_job.py`` calls it each day for each company, dark ones too,
+    because the rows are personal data."""
+    async with _tenant_session(org) as db:
+        stuck = (await db.execute(text(_STUCK_SQL), {"org": org})).fetchall()
+        for r in stuck:
+            run = await _run(db, str(r.id), lock=True)
+            if run.state == "running":
+                await _finish(db, run)
+        for sql in _SWEEP_SQL:
+            await db.execute(text(sql), {"org": org})
+
+
+async def resume_lost(org: str) -> int:
+    """Go on with each run of *org* whose writer is gone, as after a restart."""
+    async with _tenant_session(org) as db:
+        lost = [str(r.id) for r in (await db.execute(text(_LOST_SQL), {"org": org}))]
+    for run_id in lost:
+        _spawn(org, run_id)
+    return len(lost)
+
+
 def _spawn(org: str, run_id: str) -> None:
     if run_id in _WRITING:
         return
@@ -748,7 +800,9 @@ _HELD_SQL: dict[str, str] = {
         "SELECT id FROM crm_leads WHERE id = ANY(CAST(:ids AS uuid[])) AND (converted_at IS NOT "
         "NULL OR converted_deal_id IS NOT NULL) "
         "UNION SELECT lead_id FROM crm_deals WHERE lead_id = ANY(CAST(:ids AS uuid[])) "
-        "UNION SELECT lead_id FROM crm_activities WHERE lead_id = ANY(CAST(:ids AS uuid[]))"
+        "UNION SELECT lead_id FROM crm_activities WHERE lead_id = ANY(CAST(:ids AS uuid[])) "
+        "UNION SELECT record_id FROM crm_form_submissions WHERE record_kind = 'lead' "
+        "AND record_id = ANY(CAST(:ids AS uuid[]))"
     ),
     "contacts": (
         "SELECT contact_id AS id FROM crm_deal_contacts WHERE contact_id = "
@@ -767,12 +821,47 @@ _HELD_SQL: dict[str, str] = {
 }
 
 
+_POINTING_SQL = (
+    "SELECT run_id, n, writes FROM crm_import_rows WHERE organization_id = CAST(:org AS uuid) "
+    "AND run_id <> CAST(:id AS uuid) AND writes IS NOT NULL AND EXISTS (SELECT 1 FROM "
+    "jsonb_array_elements(writes) AS w WHERE w->>'id' = ANY(CAST(:ids AS text[])))"
+)
+_RESTAMP_SQL = (
+    "UPDATE crm_import_rows AS t SET writes = r->'w' FROM jsonb_array_elements("
+    "CAST(:rows AS jsonb)) AS r WHERE t.organization_id = CAST(:org AS uuid) "
+    "AND t.run_id = (r->>'id')::uuid AND t.n = (r->>'n')::int"
+)
+
+
+async def _restamp(db: Any, run: Any, stamps: Mapping[tuple[str, str], str]) -> None:
+    """Tell the earlier imports that a record looks again as they left it.
+
+    *stamps* is ``(record, its time before this import) -> its time now``. With
+    no line here, the Undo of an earlier import reads the new time as the work of
+    a person, and it keeps a record that nobody touched."""
+    if not stamps:
+        return
+    args = {"org": _org(), "id": str(run.id), "ids": sorted({i for i, _ in stamps})}
+    rows = []
+    for r in (await db.execute(text(_POINTING_SQL), args)):
+        writes = from_jsonb(r.writes)
+        for w in writes:
+            w["at"] = stamps.get((w["id"], w["at"]), w["at"])
+        rows.append({"id": str(r.run_id), "n": r.n, "w": writes})
+    if rows:
+        await db.execute(text(_RESTAMP_SQL), {"org": _org(), "rows": json.dumps(rows)})
+
+
 async def _put_back(db: Any, writes: Sequence[Mapping[str, Any]],
-                    made: Mapping[tuple[str, str], str]) -> tuple[int, int]:
-    """Put the old values back, the newest change first. ``(back, kept)`` counts
-    the records. A value that changed since the import stays."""
+                    made: Mapping[tuple[str, str], str], last: Mapping[tuple[str, str], str],
+                    ) -> tuple[int, int, dict[tuple[str, str], str]]:
+    """Put the old values back, the newest change first. ``(back, kept, stamps)``:
+    two counts of records, and :func:`_restamp` for each one that looks as before.
+    A value that changed since the import stays."""
     back: set[str] = set()
     kept: set[str] = set()
+    touched: set[str] = set()
+    ends: dict[str, tuple[str, str]] = {}
     for w in reversed(writes):
         entity = ENTITIES[w["e"]]
         if w["a"] != "changed" or (w["e"], w["id"]) in made:
@@ -780,6 +869,9 @@ async def _put_back(db: Any, writes: Sequence[Mapping[str, Any]],
         record = await load_row(db, entity.table, w["id"], lock=True)
         if record is None:
             continue
+        if w["id"] not in ends and wire(record.updated_at) != last[(w["e"], w["id"])]:
+            touched.add(w["id"])
+        ends[w["id"]] = (w["was"], wire(record.updated_at))
         values = {k: v for k, v in w["before"].items()
                   if wire(getattr(record, k)) == w["after"][k]}
         stored = from_jsonb(record.custom) or {}
@@ -792,9 +884,11 @@ async def _put_back(db: Any, writes: Sequence[Mapping[str, Any]],
             sent["custom"] = CustomMerge(put={k: old[k] for k in mine if k in old},
                                          drop=tuple(k for k in mine if k not in old))
         if sent:
-            await update_row(db, entity.table, w["id"], sent)
+            new = await update_row(db, entity.table, w["id"], sent)
+            ends[w["id"]] = (w["was"], wire(new.updated_at))
             back.add(w["id"])
-    return len(back), len(kept)
+    stamps = {(i, was): now for i, (was, now) in ends.items() if i not in kept | touched}
+    return len(back), len(kept), stamps
 
 
 async def _take_out(db: Any, made: Mapping[tuple[str, str], str]) -> tuple[int, int]:
@@ -832,6 +926,8 @@ async def _undo_import(db: Any, user: Any, logged: Logged) -> None:
     run = await _run(db, str(logged.entity_id or ""), lock=True)
     if run.state != "done":
         raise change_log.changed_since()
+    if not run.fresh:
+        raise _refuse(409, "too_old", f"An import can be taken back for {ROW_DAYS} days.")
     await refuse_in_mirror_mode(db, "mirror_mode_import", _MIRROR)
     args = {"org": _org(), "id": str(run.id)}
     writes = [w for r in (await db.execute(text(_WRITES_SQL), args))
@@ -839,7 +935,8 @@ async def _undo_import(db: Any, user: Any, logged: Logged) -> None:
     # The last thing that the import did to a record says what it looks like untouched.
     last = {(w["e"], w["id"]): w["at"] for w in writes}
     made = {k: last[k] for w in writes if w["a"] == "made" for k in [(w["e"], w["id"])]}
-    back, kept_values = await _put_back(db, writes, made)
+    back, kept_values, stamps = await _put_back(db, writes, made, last)
+    await _restamp(db, run, stamps)
     out, kept = await _take_out(db, made)
     counts = {**(from_jsonb(run.counts) or {}), "out": out, "back": back,
               "kept": kept + kept_values}
@@ -873,7 +970,9 @@ async def _bytes(request: Request) -> bytes:
     return bytes(out)
 
 
-#: A file takes much memory while it is read, so one process reads two at most.
+#: The time to send a file, so a slow one does not hold a place for ever.
+READ_SECONDS = 90
+#: A file takes much memory, so one process receives and reads two at most.
 _READERS = asyncio.Semaphore(2)
 
 
@@ -890,18 +989,19 @@ async def upload_import(
         raise _refuse(422, "entity", "Pick leads, people or companies.")
     async with _tenant_session() as db:
         await refuse_in_mirror_mode(db, "mirror_mode_import", _MIRROR)
-    raw = await _bytes(request)
-    if not raw:
-        raise _refuse(422, "file", "This file is empty.")
     try:
         async with _READERS:
+            async with asyncio.timeout(READ_SECONDS):
+                raw = await _bytes(request)
+            if not raw:
+                raise _refuse(422, "file", "This file is empty.")
             table = await asyncio.to_thread(table_file.read_table, raw, sheet=sheet)
     except table_file.TableFileError as exc:
         raise _refuse(422, "file", str(exc)) from exc
+    except TimeoutError:
+        raise _refuse(408, "slow", "The file took too long to arrive. Try again.") from None
     org, run_id = _org(), str(uuid.uuid4())
     async with _tenant_session() as db:
-        for sql in _SWEEP_SQL:
-            await db.execute(text(sql), {"org": org})
         fields = await _fields(db, entity)
         first = ip.first_map(entity, fields, table.headers, table.rows)
         await db.execute(text(_INSERT_RUN_SQL), {
@@ -916,7 +1016,8 @@ async def upload_import(
             await db.execute(text(_INSERT_ROWS_SQL), {
                 "org": org, "id": run_id, "rows": json.dumps([
                     {"n": n, "c": cells} for n, cells in
-                    enumerate(table.rows[start:start + 500], start=start + 1)])})
+                    zip(table.numbers[start:start + 500], table.rows[start:start + 500],
+                        strict=True)])})
         run = await _run(db, run_id)
         return _out(run, await _plan(db, run))
 
@@ -1028,14 +1129,18 @@ async def import_report(import_id: str) -> Response:
         cells = {r.n: from_jsonb(r.cells) or [] for r in stored}
         if run.state == "draft":
             ctx = await _context(db, run)
-            ctx = ip.with_answers(ctx, ip.questions(ctx, cells.values()))
-            rows = [ip.plan_row(n, c, ctx) for n, c in cells.items()]
-            found = _outcomes(ctx, rows, await _index(db, run.entity, rows))
+            asked = await asyncio.to_thread(ip.questions, ctx, cells.values())
+            ctx = ip.with_answers(ctx, asked)
+            rows = await asyncio.to_thread(
+                lambda: [ip.plan_row(n, c, ctx) for n, c in cells.items()])
+            index = await _index(db, run.entity, rows)
+            found = await asyncio.to_thread(_outcomes, ctx, rows, index)
             said = [(r.n, what, why or " ".join(r.notes)) for r, what, why in found.rows]
         else:
             said = [(r.n, r.outcome, r.note or "") for r in stored if r.outcome]
     headers = from_jsonb(run.headers)
-    document = csv_document(
+    document = await asyncio.to_thread(
+        csv_document,
         # The headings came from the file, so each one is made safe as a cell is.
         ["Row", "What happened", "Why", *map(csv_cell, headers)],
         ([n, _LEFT_OUT[what], why, *(ip.cell_text(c) for c in cells[n])]

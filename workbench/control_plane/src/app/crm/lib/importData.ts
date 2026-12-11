@@ -40,6 +40,8 @@ export type ImportPlan = {
   questions: ImportQuestion[];
   shown: string[];
   preview: ImportRow[];
+  /** The currencies that the numbers of the file name. */
+  currencies: string[];
   counts: Record<string, number>;
   matches: ImportRow[];
   problems: ImportRow[];
@@ -62,6 +64,10 @@ export type ImportRun = {
   created_by: string;
   created_at: string;
   change_id?: string | null;
+  /** The Undo works now. It ends 30 days after the import. */
+  can_undo?: boolean;
+  /** How the text was read. Excel: none. */
+  encoding?: string | null;
   plan?: ImportPlan | null;
 };
 
@@ -137,7 +143,7 @@ export async function downloadReport(id: string): Promise<void> {
 
 export const IMPORT_TITLE = "Import data";
 export const IMPORT_NOTE =
-  "Add leads, people or companies from a CSV or an Excel file. You see every change before it happens, and one Undo takes it back.";
+  "Add leads, people or companies from a CSV or an Excel file. Check the rows before they come in. One Undo takes the import back, for 30 days.";
 export const FILE_LIMITS = "CSV or XLSX, up to 20 MB, 10,000 rows and 200 columns.";
 export const FILE_TYPES = ".csv,.tsv,.txt,.xlsx";
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -211,6 +217,48 @@ export function resultText(run: ImportRun): string {
   if (c.skipped) parts.push(`${numberText(c.skipped)} duplicates skipped`);
   if (c.bad) parts.push(`${rows(c.bad)} with a problem`);
   return `${parts.join(", ")}.`;
+}
+
+const NAMES: Record<ImportEntity, string> = {
+  leads: "Leads",
+  contacts: "People",
+  organizations: "Companies",
+};
+
+export function entityName(entity: ImportEntity): string {
+  return NAMES[entity];
+}
+
+/** "402 rows · Leads", and how the text was read when that is not the usual way. */
+export function fileText(run: ImportRun): string {
+  const parts = [rows(run.total), entityName(run.entity)];
+  if (run.encoding === "cp1252") parts.push("read as Windows text");
+  else if (run.encoding === "utf-16") parts.push("read as Unicode text (UTF-16)");
+  return parts.join(" · ");
+}
+
+export function currencyText(marks: readonly string[]): string {
+  return `The numbers of this file name ${marks.join(" and ")}. The CRM keeps the number only.`;
+}
+
+/** Which rows the download holds. */
+export function reportLabel(run: ImportRun): string {
+  if (run.state === "draft") return "Download the rows to check";
+  if (run.counts.bad || run.counts.skipped) return "Download the rows left out";
+  return "Download the rows to check";
+}
+
+/** The list that holds what the import made. */
+export function listHref(entity: ImportEntity): string {
+  return `/crm?tab=${entity}`;
+}
+
+/** "Dec 11, 2026, 10:42 · by asha@x.test": what tells two imports of one file apart. */
+export function whenText(run: ImportRun): string {
+  const at = new Date(run.created_at).toLocaleString("en-US", {
+    day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit",
+  });
+  return `${at} · by ${run.created_by}`;
 }
 
 /** Has an import rows to look at? Then the download helps. */

@@ -558,6 +558,11 @@ def crm_import_orgs() -> frozenset[str]:
     return _parse_orgs(str(get_settings().crm_import_orgs or ""))
 
 
+def import_listed() -> bool:
+    """True when the list of the import names an org, so the job has work."""
+    return bool(crm_import_orgs())
+
+
 def import_allowed(organization_id: str | None) -> bool:
     """True when the admins of this org may import a file (CRX 6a, task 2735).
 

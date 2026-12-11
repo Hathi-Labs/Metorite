@@ -18,8 +18,8 @@
 --     RLS on the pattern of 612 and 710. The generated phase 4 carries each.
 --   * A row names its run by `(organization_id, run_id)`. A foreign key check
 --     skips RLS, and this key closes that gap.
---   * The cells are personal data. The code clears them after 30 days, and at
---     the end for each row that came in whole.
+--   * The rows are personal data. The code deletes them after 30 days, and it
+--     clears the cells at the end for each row that came in whole.
 --
 -- ── Expand only (R6) ───────────────────────────────────────────────────────
 --
@@ -120,7 +120,7 @@ CREATE TABLE IF NOT EXISTS crm_import_rows (
                      REFERENCES organization (id) ON DELETE CASCADE
                      DEFAULT current_setting('app.tenant_id', true)::uuid,
     run_id           UUID NOT NULL,
-    -- The place of the row in the file, from 1. The heading row has none.
+    -- The row of the file, as a spreadsheet counts it. The heading is usually 1.
     n                INTEGER NOT NULL,
     -- The cells. Outside data, and personal data.
     cells            JSONB NULL,

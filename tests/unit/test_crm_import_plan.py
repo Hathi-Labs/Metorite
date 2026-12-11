@@ -193,12 +193,40 @@ def test_a_duplicate_is_an_email_then_a_phone_then_a_name() -> None:
     index.add(ip.Known("leads", "1", "Asha Rao", "a@x.test", ("9876543210",)))
     hit = index.find(_lead(1, email="A@X.test"))
     assert hit and hit[1] == "email"
-    hit = index.find(_lead(1, email="new@x.test", phone="+91 98765 43210"))
+    hit = index.find(_lead(1, first_name="asha", last_name="rao", phone="+91 98765 43210"))
     assert hit and hit[1] == "phone"
     # A person with another email is another person, with the same name too.
     assert index.find(_lead(1, first_name="Asha", last_name="Rao", email="b@x.test")) is None
     assert index.find(_lead(1, first_name="asha", last_name="RAO"))
     assert index.find(_lead(1, phone="123")) is None
+
+
+def test_the_phone_of_an_office_makes_two_people_one_never() -> None:
+    index = ip.Index("contacts")
+    for i, (name, mail) in enumerate([("Asha Rao", "a@x.test"), ("Ben Roy", ""),
+                                      ("98765 43210", "")]):
+        index.add(ip.Known("contacts", str(i), name, mail, ("9876543210",)))
+
+    def find(**values):
+        hit = index.find(_lead(9, phone="9876543210", **values))
+        return hit and hit[0].id
+
+    assert find(first_name="Asha", last_name="Rao", email="other@x.test") is None
+    assert find(first_name="Cara", email="c@x.test") is None
+    assert find(first_name="Cara") is None
+    assert find(first_name="asha", last_name="rao") == "0"
+    # Not the first one with the phone, and it is still found.
+    assert find(first_name="Ben", last_name="Roy", email="b@x.test") == "1"
+    lead = ip.Index("leads")
+    lead.add(ip.Known("leads", "1", "Ravi (by Anil)", "", ("9876543210",), person="Ravi Kumar"))
+    assert lead.find(_lead(1, phone="9876543210", first_name="Ravi", last_name="Kumar"))
+
+
+def test_the_currencies_of_a_file_are_said() -> None:
+    ctx = _ctx(headers=["X", "N"], mapping=["custom.x", "first_name"],
+               custom=[_def("x", "currency")])
+    assert ip.money_marks(ctx, [["₹ 5", "$ 1"], ["USD 5"], ["Rs. 7"], [5]]) == ["$", "₹"]
+    assert ip.money_marks(ctx, [["5", "$"]]) == []
 
 
 def test_a_contact_with_the_name_of_a_lead_row_is_no_duplicate() -> None:

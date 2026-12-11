@@ -33,6 +33,7 @@ const plan: ImportPlan = {
     { n: 1, outcome: "new", name: "Asha", cells: ["a@x.test"] },
     { n: 2, outcome: "bad", name: "", cells: ["nope"] },
   ],
+  currencies: [],
   counts: { new: 12, match: 3, bad: 1, noted: 0, companies: 0 },
   matches: [{ n: 5, outcome: "match", name: "Ben", why: "Same email as the lead Ben", cells: [] }],
   problems: [{ n: 2, outcome: "bad", name: "", why: "Email: “nope” is not an email address.", cells: [] }],
@@ -84,7 +85,7 @@ describe("the card", () => {
   it("shows the plan before the write", () => {
     const out = html(draft);
     for (const word of ["E-mail", "Leave out", "Import 12 leads", "Same email as the lead Ben",
-      "is not an email address", "Download the list", im.QUIET_NOTE]) {
+      "is not an email address", "Download the rows to check", "16 rows · Leads", im.QUIET_NOTE]) {
       expect(out).toContain(word);
     }
     expect(out).toContain(">12<");
@@ -112,11 +113,15 @@ describe("the card", () => {
   });
 
   it("offers Undo for an import that made something", () => {
-    const done: ImportRun = { ...draft, state: "done", plan: null, change_id: "c",
+    const done: ImportRun = { ...draft, state: "done", plan: null, change_id: "c", can_undo: true,
       counts: { made: 12, changed: 0, skipped: 3, bad: 1, noted: 0 } };
     expect(html(done)).toMatch(/>Undo</);
     expect(html(done)).toContain("12 leads added, 3 duplicates skipped, 1 row with a problem.");
     expect(html({ ...done, counts: { made: 0, bad: 1 } })).not.toMatch(/>Undo</);
+    // The rows that an Undo needs go after 30 days.
+    expect(html({ ...done, can_undo: false })).not.toMatch(/>Undo</);
+    expect(html(done)).toContain('href="/crm?tab=leads"');
+    expect(html(done)).toContain("Download the rows left out");
     expect(html({ ...done, state: "undone" })).not.toMatch(/>Undo</);
     expect(html(null, { runs: [done] })).toContain("Earlier imports");
   });
@@ -140,6 +145,16 @@ describe("the words", () => {
     expect(im.startLabel(update)).toBe("Import 12 leads, update up to 3");
     expect(im.startLabel({ ...update, plan: { ...plan, counts: { new: 0, match: 1 } } }))
       .toBe("Update up to 1 lead");
+  });
+
+  it("says what it reads and how", () => {
+    expect(im.fileText({ ...draft, encoding: "utf-8" })).toBe("16 rows · Leads");
+    expect(im.fileText({ ...draft, encoding: "cp1252" })).toContain("Windows text");
+    expect(im.currencyText(["$", "₹"])).toContain("$ and ₹");
+    expect(html({ ...draft, plan: { ...plan, currencies: ["$"] } })).toContain("name $.");
+    expect(html(null)).toContain("The file holds:");
+    expect(im.IMPORT_NOTE).not.toMatch(/every change/);
+    expect(im.whenText(draft)).toContain("2026");
   });
 
   it("gives a field to one column", () => {

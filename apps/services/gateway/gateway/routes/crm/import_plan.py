@@ -321,6 +321,23 @@ def _bare(text: str) -> str:
     return _MONEY.sub("", _MONEY.sub("", text))
 
 
+_MARK = re.compile(r"₹|\$|€|£|\b(?:rs|inr|usd|eur|gbp|aed)\b", re.I)
+_ONE_MARK = {"rs": "₹", "inr": "₹", "usd": "$", "eur": "€", "gbp": "£"}
+
+
+def money_marks(ctx: Context, rows: Iterable[Sequence[Cell]]) -> list[str]:
+    """The currencies that the number columns of the file name. A record keeps
+    the number only, so the plan says it."""
+    columns = [i for i, k in enumerate(ctx.mapping)
+               if k is not None and ctx.fields[k].type in _NUMBERS]
+    seen: set[str] = set()
+    for row in rows:
+        for i in columns:
+            if i < len(row) and isinstance(row[i], str):
+                seen |= {_ONE_MARK.get(m.lower(), m.upper()) for m in _MARK.findall(row[i])}
+    return sorted(seen)
+
+
 def number_style_of(text: str) -> str | None:
     """``point`` (1,234.5) or ``comma`` (1.234,5) when the text proves it, ``?``
     when it reads two ways, and None for a plain number or for no number."""
@@ -635,6 +652,8 @@ class Known:
     phones: tuple[str, ...] = ()
     company: str = ""
     site: str = ""
+    #: The first and last name of a lead. Its ``name`` can hold other words.
+    person: str = ""
     #: The row of the file that made it, or None for a record of the CRM.
     row: int | None = None
 
@@ -645,6 +664,8 @@ class Index:
     def __init__(self, entity: str) -> None:
         self.entity = entity
         self._by: dict[tuple[str, str], Known] = {}
+        #: A phone can be the phone of an office, so it keeps each one.
+        self._phones: dict[str, list[Known]] = {}
 
     def _keys(self, k: Known) -> list[tuple[str, str]]:
         keys: list[tuple[str, str]] = []
@@ -655,7 +676,6 @@ class Index:
             return keys
         if k.email:
             keys.append(("email", k.email))
-        keys += [("phone", p) for p in k.phones]
         # A contact of the CRM is no lead with that name: only a lead is.
         if fold(k.name) and not (self.entity == "leads" and k.kind == "contacts"):
             keys.append(("name", f"{fold(k.name)}\n{fold(k.company)}"))
@@ -664,6 +684,8 @@ class Index:
     def add(self, known: Known) -> None:
         for key in self._keys(known):
             self._by.setdefault(key, known)
+        for phone in known.phones if self.entity != "organizations" else ():
+            self._phones.setdefault(phone, []).append(known)
 
     def find(self, row: Row) -> tuple[Known, str] | None:
         """The record that *row* repeats, and the key that says so."""
@@ -675,7 +697,21 @@ class Index:
             hit = self._by.get(key)
             if hit is not None:
                 return hit, key[0]
+        for phone in probe.phones:
+            for hit in self._phones.get(phone, ()):
+                if same_person(probe, hit):
+                    return hit, "phone"
         return None
+
+
+def same_person(a: Known, b: Known) -> bool:
+    """Whether two entries with one phone are one person. Many people share the
+    phone of an office, so the phone alone says nothing. Two emails that differ
+    are two people. With an email on one side only, or on none, the names decide."""
+    if a.email and b.email:
+        return a.email == b.email
+    names = {fold(a.name), fold(a.person)} - {""}
+    return bool(names & {fold(b.name), fold(b.person)})
 
 
 def known_of(entity: str, row: Row, ident: str) -> Known:
@@ -702,6 +738,7 @@ __all__ = [
     "CUSTOM", "DATE_ORDERS", "FULL_NAME", "IMPORTABLE", "NUMBER_STYLES", "CellProblem",
     "Context", "ImportField", "Index", "Known", "Question", "Row", "Stage", "cell_text",
     "clean_map", "coerce", "date_order_of", "display_name", "first_map", "fold",
-    "import_fields", "known_of", "match_words", "number_style_of", "parse_date",
-    "parse_number", "plan_row", "questions", "short", "site", "with_answers",
+    "import_fields", "known_of", "match_words", "money_marks",
+    "number_style_of", "parse_date", "parse_number", "plan_row", "questions", "same_person", "short", "site",
+    "with_answers",
 ]

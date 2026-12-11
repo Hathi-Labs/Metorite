@@ -39,7 +39,13 @@ def _xlsx(*rows: list, sheets: tuple[str, ...] = ("Leads",)) -> bytes:
 def test_the_shapes_of_one_csv_file_read_the_same(raw: bytes) -> None:
     t = tf.read_table(raw)
     assert list(t.headers) == ["Name", "City"]
+    assert len(t.numbers) == len(t.rows)
     assert [list(r) for r in t.rows] == [["Asha", "Pune"]]
+
+
+def test_a_row_keeps_its_number_of_the_spreadsheet() -> None:
+    assert tf.read_table(b"Name\nA\n\n,\nB\n").numbers == (2, 5)
+    assert tf.read_table(_xlsx(["Name"], ["A"], [None], ["B"])).numbers == (2, 4)
 
 
 def test_windows_text_and_quotes() -> None:
@@ -122,14 +128,21 @@ def test_a_file_that_is_no_table_is_refused_in_plain_words(raw: bytes) -> None:
     assert "Traceback" not in str(caught.value) and len(str(caught.value)) > 10
 
 
-def test_a_doctype_is_refused() -> None:
+@pytest.mark.parametrize("bad", [
+    b'<!DOCTYPE x [<!ENTITY a "aaaa">]>',
+    # Far into the part, and over the edge of one read.
+    b"<!--" + b"x" * 5000 + b"-->" + b'<!DOCTYPE x [<!ENTITY a "aaaa">]>',
+    b"<!--" + b"x" * (64 * 1024 - 11) + b"-->" + b'<!DOCTYPE x [<!ENTITY a "aaaa">]>',
+    "<!DOCTYPE x>".encode("utf-16"),
+])
+def test_a_doctype_is_refused(bad: bytes) -> None:
     good = _xlsx(["Name"], ["Asha"])
     out = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(good)) as a, zipfile.ZipFile(out, "w") as b:
         for item in a.namelist():
             body = a.read(item)
             if item.endswith("sheet1.xml"):
-                body = b'<!DOCTYPE x [<!ENTITY a "aaaa">]>' + body
+                body = bad + body
             b.writestr(item, body)
-    with pytest.raises(tf.TableFileError):
+    with pytest.raises(tf.TableFileError, match="damaged"):
         tf.read_table(out.getvalue())

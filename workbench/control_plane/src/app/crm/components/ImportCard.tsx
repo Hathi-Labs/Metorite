@@ -91,7 +91,7 @@ function RowList({ rows, total }: { rows: ImportRow[]; total: number }) {
       ))}
       {total > rows.length && (
         <li className="px-3 py-2 text-xs text-muted-foreground">
-          And {im.numberText(total - rows.length)} more. Download the list to see each one.
+          And {im.numberText(total - rows.length)} more. Download the rows to see each one.
         </li>
       )}
     </ul>
@@ -140,8 +140,8 @@ function Draft({
       <section className={`${PART} flex flex-wrap items-center gap-2 space-y-0`} aria-label="The file">
         <p className="min-w-0 flex-1 basis-40 break-words text-sm text-foreground">
           {run.file_name}
-          <span className="ml-2 whitespace-nowrap text-xs text-muted-foreground">
-            {im.numberText(run.total)} rows
+          <span className="ml-2 text-xs text-muted-foreground">
+            {im.fileText(run)}
           </span>
         </p>
         {run.sheets.length > 1 && (
@@ -263,6 +263,9 @@ function Draft({
             {im.notedText(plan.counts.noted)}
           </p>
         )}
+        {plan.currencies.length > 0 && (
+          <p className="text-xs text-muted-foreground">{im.currencyText(plan.currencies)}</p>
+        )}
         {(plan.counts.match ?? 0) > 0 && (
           <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Duplicates">
             <span className="text-xs text-muted-foreground">For a duplicate:</span>
@@ -299,7 +302,7 @@ function Draft({
         </Button>
         {ready && im.hasReport(run) && (
           <Button variant="ghost" size="sm" icon="Download" onClick={() => handlers.onDownload(run)}>
-            Download the list
+            {im.reportLabel(run)}
           </Button>
         )}
         <p className="basis-full text-xs text-muted-foreground" role="status">
@@ -337,8 +340,8 @@ function Running({ run, busy, handlers }: { run: ImportRun; busy: boolean; handl
 }
 
 function EndedActions({ run, busy, handlers }: { run: ImportRun; busy: boolean; handlers: ImportHandlers }) {
-  const canUndo =
-    run.state === "done" && run.change_id && (run.counts.made || 0) + (run.counts.changed || 0) > 0;
+  const wrote = (run.counts.made || 0) + (run.counts.changed || 0) > 0;
+  const canUndo = run.state === "done" && run.can_undo && wrote;
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-1">
       {canUndo ? (
@@ -346,15 +349,20 @@ function EndedActions({ run, busy, handlers }: { run: ImportRun; busy: boolean; 
           Undo
         </Button>
       ) : null}
-      {im.hasReport(run) && (
+      {run.state === "done" && wrote && (
+        <Button variant="ghost" size="sm" href={im.listHref(run.entity)}>
+          See the {im.entityName(run.entity).toLowerCase()}
+        </Button>
+      )}
+      {run.state === "done" && im.hasReport(run) && (
         <Button
           variant="ghost"
           size="sm"
           icon="Download"
-          aria-label={`Download the list of ${run.file_name}`}
+          aria-label={`${im.reportLabel(run)}: ${run.file_name}`}
           onClick={() => handlers.onDownload(run)}
         >
-          Download the list
+          {im.reportLabel(run)}
         </Button>
       )}
     </div>
@@ -412,6 +420,7 @@ export function ImportView({
                 prefix="The file holds:"
                 value={entity}
                 options={im.ENTITY_CHOICES}
+                widthClass="max-w-[18rem]"
                 disabled={busy}
                 onChange={(value) => handlers.onEntity(value as ImportEntity)}
               />
@@ -442,13 +451,15 @@ export function ImportView({
                   <p className="break-words text-sm text-foreground">
                     {r.file_name}
                     <span className="ml-2 whitespace-nowrap text-xs text-muted-foreground">
-                      {im.stateText(r)}
+                      {im.entityName(r.entity)} · {im.stateText(r)}
                     </span>
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    {new Date(r.created_at).toLocaleDateString()}
-                    {r.state === "done" || r.state === "undone" ? ` · ${im.resultText(r)}` : ""}
+                    {im.whenText(r)}
                   </p>
+                  {(r.state === "done" || r.state === "undone") && (
+                    <p className="text-xs text-foreground">{im.resultText(r)}</p>
+                  )}
                 </div>
                 {r.state === "done" || r.state === "undone" ? (
                   <EndedActions run={r} busy={busy} handlers={handlers} />

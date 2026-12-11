@@ -62,6 +62,9 @@ class Table:
     headers: tuple[str, ...]
     #: A row may hold more cells than :attr:`headers`: an unquoted comma does that.
     rows: tuple[tuple[Cell, ...], ...]
+    #: The row of the file that each of :attr:`rows` is, as a spreadsheet counts
+    #: it: the heading is usually 1, and an empty row counts too.
+    numbers: tuple[int, ...] = ()
     #: How the text was read: ``utf-8``, ``utf-16`` or ``cp1252``. Excel: None.
     encoding: str | None = None
     #: The sheet that was read, and each sheet of the workbook. CSV: None and ().
@@ -150,10 +153,22 @@ def _check_zip(raw: bytes) -> None:
             for part in parts:
                 if part.filename.endswith((".xml", ".rels")):
                     with book.open(part) as f:
-                        if b"<!DOCTYPE" in f.read(4096):
+                        if _has_doctype(f):
                             raise damaged
     except (zipfile.BadZipFile, NotImplementedError, RuntimeError, OSError, EOFError):
         raise damaged from None
+
+
+def _has_doctype(part: Any) -> bool:
+    """Whether an XML part holds a DOCTYPE, at any place, or is not UTF-8. A
+    comment of any length can stand before a DOCTYPE, and UTF-16 hides its letters."""
+    tail = b""
+    while chunk := part.read(64 * 1024):
+        data = tail + chunk
+        if b"<!DOCTYPE" in data or b"\x00" in chunk:
+            return True
+        tail = data[-16:]
+    return False
 
 
 def _read_xlsx(raw: bytes, wanted: str | None) -> Table:
@@ -263,7 +278,8 @@ def _trim(cells: list[Cell]) -> tuple[Cell, ...]:
 def _table(grid: Iterable[Sequence[Any]], **about: Any) -> Table:
     head: tuple[Cell, ...] | None = None
     rows: list[tuple[Cell, ...]] = []
-    for raw in grid:
+    numbers: list[int] = []
+    for number, raw in enumerate(grid, start=1):
         cells = _trim([_cell(v) for v in raw])
         if not cells:
             continue
@@ -274,6 +290,7 @@ def _table(grid: Iterable[Sequence[Any]], **about: Any) -> Table:
                                      "ones that you do not need, and pick it again.")
             continue
         rows.append(cells)
+        numbers.append(number)
         if len(rows) > MAX_ROWS:
             raise TableFileError(f"This file has more than {MAX_ROWS:,} rows. Split it, and "
                                  "import each part.")
@@ -290,7 +307,8 @@ def _table(grid: Iterable[Sequence[Any]], **about: Any) -> Table:
     if width > MAX_COLUMNS:
         raise TableFileError(f"This file has more than {MAX_COLUMNS} columns. Delete the "
                              "ones that you do not need, and pick it again.")
-    return Table(headers=_headers(head, max(width, len(head))), rows=tuple(rows), **about)
+    return Table(headers=_headers(head, max(width, len(head))), rows=tuple(rows),
+                 numbers=tuple(numbers), **about)
 
 
 # ── The match of a heading to a field ───────────────────────────────────────

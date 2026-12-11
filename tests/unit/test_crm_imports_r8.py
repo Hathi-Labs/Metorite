@@ -300,7 +300,7 @@ async def test_r8_the_plan_says_what_the_write_does(ns, app_engine) -> None:
            "Old One,OLD@x.test,,,,,,\n"
            "Asha Again,ASHA@x.test,,,,,,\n"
            "Bad Mail,not-a-mail,,,,,,\n"
-           "Same Phone,new@x.test,+91 98765-43210,,,,,\n"
+           "asha rao,,+91 98765-43210,,,,,\n"
            ",,,,,,,x\n")
     run = await _upload(ns, ns.org_a, raw)
     plan = run["plan"]
@@ -311,9 +311,9 @@ async def test_r8_the_plan_says_what_the_write_does(ns, app_engine) -> None:
     assert {k: plan["counts"][k] for k in ("new", "match", "in_file", "bad")} == {
         "new": 1, "match": 3, "in_file": 2, "bad": 2}
     assert plan["blocked"] is None
-    assert [m["n"] for m in plan["matches"]] == [2, 3, 5]
-    assert plan["matches"][1]["why"] == "Same email as row 1 of this file"
-    assert [p["n"] for p in plan["problems"]] == [4, 6]
+    assert [m["n"] for m in plan["matches"]] == [3, 4, 6]
+    assert plan["matches"][1]["why"] == "Same email as row 2 of this file"
+    assert [p["n"] for p in plan["problems"]] == [5, 7]
     await _ok(ns, ns.org_a, "POST", f"{PATH}/{run['id']}/start")
     await _write(ns, ns.org_a, run["id"])
     done = await _ok(ns, ns.org_a, "GET", f"{PATH}/{run['id']}")
@@ -399,12 +399,43 @@ async def test_r8_skip_leaves_the_record_and_update_writes_the_cells(ns, app_eng
     assert _leads(ns, ns.org_a)[0].organization_name == "Acme"
 
 
-async def test_r8_an_update_by_phone_keeps_the_email(ns, app_engine) -> None:
+OFFICE = ("Name,Email,Phone,Industry\n"
+          "Dev Shah,dev@x.test,9876543210,Steel\n"
+          "Esha Nair,,9876543210,Paper\n"
+          "Asha Rao,,9876543210,Glass\n")
+
+
+@pytest.mark.parametrize("on_match", ["skip", "update"])
+async def test_r8_the_phone_of_an_office_joins_no_two_people(ns, app_engine, on_match) -> None:
+    """Asha is there. Dev has another email, and Esha another name. Each one has
+    the phone of the office, and each one comes in as a person."""
     await _import(ns, ns.org_a, CSV)
-    await _import(ns, ns.org_a, "Email,Phone,Industry\nother@x.test,9876543210,Steel\n",
-                  patch={"on_match": "update"})
-    lead = next(x for x in _leads(ns, ns.org_a) if x.industry == "Steel")
-    assert lead.email == "asha@x.test"
+    done = await _import(ns, ns.org_a, OFFICE, patch={"on_match": on_match})
+    assert done["counts"]["made"] == 2
+    assert done["counts"]["changed" if on_match == "update" else "skipped"] == 1
+    by = {x.lead_name: x for x in _leads(ns, ns.org_a)}
+    assert {"Asha Rao", "Dev Shah", "Esha Nair"} <= by.keys()
+    asha = by["Asha Rao"]
+    assert (asha.email, asha.industry) == (
+        "asha@x.test", "Glass" if on_match == "update" else None)
+
+
+async def test_r8_the_phone_of_an_office_in_one_file(ns, app_engine) -> None:
+    raw = "Name,Email,Phone\nA One,a@x.test,9876543210\nB Two,b@x.test,9876543210\n,,9876543210\n"
+    done = await _import(ns, ns.org_a, raw, entity="contacts")
+    assert done["counts"]["made"] == 3
+    again = await _upload(ns, ns.org_a, raw, entity="contacts")
+    assert again["plan"]["counts"]["new"] == 0, "a second run makes nothing"
+
+
+async def test_r8_a_lead_that_became_a_deal_is_no_duplicate(ns, app_engine) -> None:
+    await _import(ns, ns.org_a, CSV)
+    with ns.admin_engine.begin() as c:
+        c.execute(text("SET LOCAL session_replication_role = replica"))
+        c.execute(text("UPDATE crm_leads SET converted_deal_id = gen_random_uuid() WHERE "
+                       "organization_id = CAST(:o AS uuid)"), {"o": ns.org_a})
+    run = await _upload(ns, ns.org_a, "Email\nben@x.test\n")
+    assert run["plan"]["counts"]["new"] == 1
 
 
 async def test_r8_a_person_of_the_crm_is_no_new_lead(ns, app_engine) -> None:
@@ -512,6 +543,148 @@ async def test_r8_undo_of_an_update_keeps_a_newer_value(ns, app_engine) -> None:
     assert (lead.industry, lead.organization_name) == ("Paper", "Acme")
 
 
+async def test_r8_the_undo_of_the_later_import_leaves_the_earlier_one_its_undo(
+        ns, app_engine) -> None:
+    first = await _import(ns, ns.org_a, CSV)
+    raw = "Email,Industry\nasha@x.test,Steel\nasha@x.test,Paper\n"
+    second = await _import(ns, ns.org_a, raw, patch={"on_match": "update"})
+    third = await _import(ns, ns.org_a, "Email,Industry\nasha@x.test,Glass\n",
+                          patch={"on_match": "update"})
+    for run in (third, second, first):
+        await _undo(ns, ns.org_a, run["change_id"])
+    assert _leads(ns, ns.org_a) == []
+
+
+async def test_r8_the_undo_of_the_later_import_hides_no_work_of_a_person(ns, app_engine) -> None:
+    first = await _import(ns, ns.org_a, CSV)
+    second = await _import(ns, ns.org_a, "Email,Industry\nasha@x.test,Steel\n",
+                           patch={"on_match": "update"})
+    lead = _leads(ns, ns.org_a)[0]
+    await _ok(ns, ns.org_a, "PATCH", f"/crm/leads/{lead.id}", {"website": "https://w.test"})
+    await _undo(ns, ns.org_a, second["change_id"])
+    await _undo(ns, ns.org_a, first["change_id"])
+    assert [x.email for x in _leads(ns, ns.org_a)] == ["asha@x.test"]
+
+
+async def test_r8_a_lead_that_a_form_points_to_stays(ns, app_engine) -> None:
+    done = await _import(ns, ns.org_a, CSV)
+    lead = _leads(ns, ns.org_a)[0]
+    with ns.admin_engine.begin() as c:
+        # No foreign key check: the form itself is no part of this test.
+        c.execute(text("SET LOCAL session_replication_role = replica"))
+        c.execute(text("INSERT INTO crm_form_submissions (organization_id, form_id, outcome, "
+                       "record_kind, record_id) VALUES (CAST(:o AS uuid), gen_random_uuid(), "
+                       "'linked', 'lead', CAST(:l AS uuid))"),
+                  {"o": ns.org_a, "l": str(lead.id)})
+    try:
+        await _undo(ns, ns.org_a, done["change_id"])
+        assert [x.id for x in _leads(ns, ns.org_a)] == [lead.id]
+    finally:
+        with ns.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM crm_form_submissions WHERE record_id = "
+                           "CAST(:l AS uuid)"), {"l": str(lead.id)})
+
+
+async def test_r8_the_undo_ends_after_thirty_days(ns, app_engine) -> None:
+    done = await _import(ns, ns.org_a, CSV)
+    assert done["can_undo"] is True
+    with ns.admin_engine.begin() as c:
+        c.execute(text("UPDATE crm_import_runs SET finished_at = now() - interval '31 days'"))
+    r = await _call(ns, _admin(ns.org_a), "POST",
+                    f"/crm/change-history/{done['change_id']}/undo", {})
+    assert r.status_code == 409 and "30 days" in r.text
+    assert len(_leads(ns, ns.org_a)) == 3
+    assert (await _ok(ns, ns.org_a, "GET", f"{PATH}/{done['id']}"))["can_undo"] is False
+
+
+# ── 7b. The job ─────────────────────────────────────────────────────────────
+
+
+async def _tick(p: Any, monkeypatch: Any, *, clean: bool) -> None:
+    from gateway.routes.crm import import_job
+
+    async def orgs() -> list[str]:
+        return [p.org_a, p.org_b]
+
+    monkeypatch.setattr(import_job, "_orgs", orgs)
+    async with tenant_engine_scope(_app_dsn(p)):
+        await import_job.run_tick(clean=clean)
+
+
+async def test_r8_the_job_cleans_each_org_also_a_dark_one(ns, app_engine, monkeypatch) -> None:
+    old = await _import(ns, ns.org_a, CSV)
+    other = await _import(ns, ns.org_b, CSV)
+    draft = await _upload(ns, ns.org_a, "Email\nz@x.test\n")
+    stuck = await _upload(ns, ns.org_a, "Email\ny@x.test\n")
+    await _ok(ns, ns.org_a, "POST", f"{PATH}/{stuck['id']}/start")
+    with ns.admin_engine.begin() as c:
+        for sql, run in (("finished_at = now() - interval '31 days'", old),
+                         ("created_at = now() - interval '8 days'", draft),
+                         ("beat_at = now() - interval '8 days'", stuck)):
+            c.execute(text(f"UPDATE crm_import_runs SET {sql} WHERE id = CAST(:i AS uuid)"),
+                      {"i": run["id"]})
+    monkeypatch.setattr(get_settings(), "crm_import_orgs", "", raising=False)
+    await _tick(ns, monkeypatch, clean=True)
+    monkeypatch.setattr(get_settings(), "crm_import_orgs", "*", raising=False)
+
+    def left(run: dict) -> int:
+        return _scalar(ns, "SELECT count(*) FROM crm_import_rows WHERE run_id = "
+                           "CAST(:i AS uuid)", i=run["id"])
+
+    assert left(old) == 0 and left(other) == 3 and left(draft) == 0
+    assert (await _ok(ns, ns.org_a, "GET", f"{PATH}/{old['id']}"))["counts"]["made"] == 3
+    assert (await _call(ns, _admin(ns.org_a), "GET", f"{PATH}/{draft['id']}")).status_code == 404
+    assert (await _ok(ns, ns.org_a, "GET", f"{PATH}/{stuck['id']}"))["state"] == "done"
+
+
+async def test_r8_the_job_goes_on_with_a_lost_run(ns, app_engine, monkeypatch) -> None:
+    run = await _upload(ns, ns.org_a, CSV)
+    await _ok(ns, ns.org_a, "POST", f"{PATH}/{run['id']}/start")
+    went: list[tuple[str, str]] = []
+    monkeypatch.setattr(imports, "_spawn", lambda org, run_id: went.append((org, run_id)))
+    await _tick(ns, monkeypatch, clean=False)
+    assert went == [], "a run with a writer is left alone"
+
+    def age(words: str) -> None:
+        with ns.admin_engine.begin() as c:
+            c.execute(text(f"UPDATE crm_import_runs SET beat_at = now() - interval '{words}'"))
+
+    age("5 minutes")
+    monkeypatch.setattr(get_settings(), "crm_import_orgs", ns.org_b, raising=False)
+    await _tick(ns, monkeypatch, clean=False)
+    assert went == [], "a dark org does not go on"
+    monkeypatch.setattr(get_settings(), "crm_import_orgs", "*", raising=False)
+    age("2 days")
+    await _tick(ns, monkeypatch, clean=False)
+    assert went == []
+    age("5 minutes")
+    await _tick(ns, monkeypatch, clean=False)
+    assert went == [(ns.org_a, run["id"])]
+
+
+def test_the_gateway_starts_and_stops_the_job() -> None:
+    main = Path(imports.__file__).resolve().parents[2] / "main.py"
+    source = main.read_text(encoding="utf-8")
+    assert 0 < source.index("await start_import_loop()") < source.index("await stop_import_loop()")
+
+
+async def test_r8_two_imports_at_once_make_no_duplicate(ns, app_engine) -> None:
+    import asyncio
+
+    from acb_common.db import bind_tenant, release_tenant
+
+    runs = [await _upload(ns, ns.org_a, CSV) for _ in range(2)]
+    for run in runs:
+        await _ok(ns, ns.org_a, "POST", f"{PATH}/{run['id']}/start")
+    async with tenant_engine_scope(_app_dsn(ns)):
+        token = bind_tenant(ns.org_a)
+        try:
+            await asyncio.gather(*(imports.write_batch(ns.org_a, r["id"]) for r in runs))
+        finally:
+            release_tenant(token)
+    assert len(_leads(ns, ns.org_a)) == 3
+
+
 async def test_r8_the_undo_leaves_no_row_of_the_journey(ns, app_engine, monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "crm_journey_log_orgs", "*", raising=False)
     done = await _import(ns, ns.org_a, CSV)
@@ -574,7 +747,7 @@ async def test_r8_the_download_is_safe_for_a_spreadsheet(ns, app_engine) -> None
     for _ in range(2):
         body = await _ok(ns, ns.org_a, "GET", f"{PATH}/{run['id']}/report.csv")
         rows = list(csv.reader(io.StringIO(body.lstrip("﻿"))))
-        assert rows[1][0] == "1" and "email" in rows[1][2].lower()
+        assert rows[1][0] == "2" and "email" in rows[1][2].lower()
         for row in rows:
             for cell in row:
                 assert cell[:1] not in ("=", "+", "-", "@"), row
@@ -599,7 +772,7 @@ async def test_r8_the_cells_go_when_the_import_ends(ns, app_engine) -> None:
     await _import(ns, ns.org_a, CSV + "Bad,not-a-mail,,\n")
     left = _rows(ns, ns.org_a, "SELECT n FROM crm_import_rows WHERE organization_id = "
                                "CAST(:o AS uuid) AND cells IS NOT NULL")
-    assert [r.n for r in left] == [4]
+    assert [r.n for r in left] == [5]
 
 
 @pytest.mark.parametrize("patch", [

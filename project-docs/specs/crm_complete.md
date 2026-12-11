@@ -634,7 +634,7 @@ dry run, approve, Undo. There is **one mapping engine** (`building_blocks.md`, "
 mapping"). The file reader and the header match are in `gateway/table_file.py`. The Studio
 import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends them.
 
-### 6a. Import a CSV or Excel file. Task 5d91e762. HIGH, migration. BUILT 2026-12-11 (branch `crm-import`, awaiting merge)
+### 6a. Import a CSV or Excel file. Task 6107. HIGH, migration. BUILT 2026-12-11 (branch `crm-import`, awaiting merge)
 - **Why:** A company starts with a spreadsheet. Today it can type records one at a time, or connect Zoho.
 - **A CRM admin can then:** pick a file, check the columns, see the duplicates, import 5,000 rows, and take the import back.
 - **What existed:** an Excel export (`spreadsheet.py`, `export.py`), never an import. `import_zoho.py` reads the Zoho API, and it takes no file. The AI mapper (`crm_sync/map_pipeline.py`) maps Zoho fields, and it is dark. The Studio has a CSV planner of its own (2 MB, a batch of rows). Projects has a file import of its own source.
@@ -642,9 +642,9 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
 - **Rules.**
   - **R1. The map.** A header matches a field by its name, then by what its values look like (email, web address). No model is called. The admin changes each pick.
   - **R2. Ask, never guess.** A date such as 03/04/2026, or a number such as 1,234, reads two ways. When no value of the file decides it, the import does not start until the admin picks. When one value decides it, the screen says how the file is read.
-  - **R3. Duplicates show first.** A row is a duplicate with the same email or phone, or (for a company) the same web domain or name. A row with no email and no phone matches by name and company. A later row of the same file counts too. The admin picks skip or update. An update never clears a value, and never moves a stage.
-  - **R4. Safe to run twice.** The database holds the file, row by row. Each batch of 200 rows commits with its outcomes. A lost page or a restart loses nothing, and "Continue" goes on.
-  - **R5. One Undo.** The import is one row of the Change history. Its Undo deletes the records that the import made and puts back the values that it changed. It keeps a record that somebody worked on since, and it says how many.
+  - **R3. Duplicates show first.** A row is a duplicate with the same email, or (for a company) the same web domain or name. A phone alone joins nobody, because an office shares one. The same phone and the same name join, when the two emails do not differ. A row with no email and no phone matches by name and company. A later row of the same file counts too. The admin picks skip or update. An update never clears a value, and never moves a stage.
+  - **R4. Safe to run twice.** The database holds the file, row by row. Each batch of 200 rows commits with its outcomes. A lost page or a restart loses nothing, and "Continue" goes on. `import_job.py` also goes on by itself, within a minute, for 24 hours. Two imports of one company write in turns. A record that a person or a web form makes in the same moment can still be a second one, and 6b finds it.
+  - **R5. One Undo.** The import is one row of the Change history. Its Undo deletes the records that the import made and puts back the values that it changed. It keeps a record that somebody worked on since, or that a deal, a note or a form entry names, and it says how many. The Undo works for 30 days. The Undo of a later import leaves the earlier import its own Undo.
   - **R6. Nothing comes from the file but values.** A tenant never does. An owner who is not a member is named in the report, and the record goes to the importer.
   - **R7. Silent.** An import sends no mail and no `crm.lead.created` event. So no automation and no bell hears an imported row. Records carry `source = 'import'`. A lead gets its entry row of today, with `origin = 'live'` (§7 B9).
   - **R8. The bad rows come back.** A download lists each row that was left out, with the reason. `csv_export.py` writes it, so a formula never runs.
@@ -652,7 +652,7 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
 - **Migration:** `714_crm_imports.sql`, two new tables (R6). **Flag:** `CRM_IMPORT_ORGS` (new, default OFF). **Tier:** HIGH (a bulk write, a file from outside).
 - **Fence:** `tests/unit/test_crm_imports_r8.py`, `tests/unit/test_crm_import_plan.py`, `tests/unit/test_table_file.py`, `crmImport.test.ts`.
 - **Done when:** on a seeded org an admin imports 5,000 leads, a second run of the same file makes no record, and Undo gives the old counts.
-- **Not built:** deals (6a-2, the same path, with a pipeline and a stage for each row). The AI mapper for a header that no rule knows. A saved map for the next file. A file keeps its rows for 30 days, then the rows go at the next upload.
+- **Not built:** deals (6a-2, the same path, with a pipeline and a stage for each row). The AI mapper for a header that no rule knows. A saved map for the next file. **Retention:** the rows of a file go after 30 days, and a draft after 7. A daily job deletes them, for each company.
 
 ### 6b. Duplicates and merge, with Undo. HIGH, migration
 - **Why:** An import, a form and a mail can each make the same person.
