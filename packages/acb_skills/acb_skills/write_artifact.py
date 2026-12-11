@@ -837,6 +837,27 @@ def resolve_in_workspace(root: str | Path, rel: str) -> Path | None:
     return target
 
 
+async def _refused_place(
+    root: Path, rel: str, path: str, ctx: Mapping[str, Any],
+) -> str | None:
+    """Why a run may not write *rel* in its own working dir *root*, or ``None``.
+
+    *path* is what the model sent, for the text. The chat's own folder can hold
+    a link, so *rel* resolves again first.
+    """
+    # WS-43d (review P1, fix round 1): never another chat's output folder,
+    # another member's skill folder, or the skill author marker.
+    from acb_skills.agent_paths import refused_write
+
+    real = resolve_in_workspace(root, rel)
+    if real is None:
+        return f"Path '{path}' escapes the workspace and was refused."
+    reason = refused_write(
+        root, rel, member=ctx.get("member"), thread_id=ctx.get("session_id"),
+    ) or await team_chat_write_refusal(real.relative_to(root).as_posix(), ctx)
+    return f"Path '{path}' was refused: {reason}." if reason else None
+
+
 async def write_artifact(
     path: str,
     content: str | bytes,
@@ -916,19 +937,9 @@ async def write_artifact(
             return scoped
         if scoped != clean_path:
             clean_path, target = scoped, root_r / scoped
-    # WS-43d (review P1, fix round 1): never another chat's output folder,
-    # another member's skill folder, or the skill author marker.
-    from acb_skills.agent_paths import refused_write
-
-    # The chat's own folder can hold a link, so the path resolves again.
-    real = resolve_in_workspace(root_r, clean_path)
-    if real is None:
-        return {"error": f"Path '{path}' escapes the workspace and was refused."}
-    reason = refused_write(
-        root_r, clean_path, member=ctx.get("member"), thread_id=session_id,
-    ) or await team_chat_write_refusal(real.relative_to(root_r).as_posix(), ctx)
-    if reason:
-        return {"error": f"Path '{path}' was refused: {reason}."}
+    refused = await _refused_place(root_r, clean_path, path, ctx)
+    if refused:
+        return {"error": refused}
 
     # Ensure parent directory exists
     target.parent.mkdir(parents=True, exist_ok=True)

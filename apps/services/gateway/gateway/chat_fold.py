@@ -857,7 +857,7 @@ async def persist_final_assistant_message(
         # Parent session must exist before the message FK insert. The member
         # can have deleted the chat in the middle of this run, and then this
         # makes the row again. TC-3a: it keeps the mark of a team chat.
-        from gateway.team_chat_mark import recall  # noqa: PLC0415
+        from gateway.team_chat_mark import recall
 
         await recall(organization_id, thread_id)
         await asyncio.to_thread(

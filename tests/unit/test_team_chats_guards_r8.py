@@ -754,8 +754,9 @@ def _no_purge(monkeypatch):
 @pytest.mark.parametrize(("door", "restart"), [
     ("run", False), ("tab", False), ("upsert", False), ("run", True), ("tab", True),
 ])
-async def test_6_a_deleted_chat_comes_back_with_its_mark(  # noqa: F811
-        db, mem0, _no_purge, door, restart) -> None:
+async def test_6_a_deleted_chat_comes_back_with_its_mark(
+    db, mem0, _no_purge, door, restart,  # noqa: F811
+) -> None:
     from gateway.routes import chat
 
     async with tenant_engine_scope(_app_dsn(db)):
@@ -772,8 +773,9 @@ async def test_6_a_deleted_chat_comes_back_with_its_mark(  # noqa: F811
 
 @pytest.mark.parametrize("read", ["mail", "nothing"])
 @pytest.mark.parametrize("door", ["run", "tab", "upsert"])
-async def test_6_another_chat_comes_back_as_before(  # noqa: F811
-        db, _no_purge, door, read) -> None:
+async def test_6_another_chat_comes_back_as_before(
+    db, _no_purge, door, read,  # noqa: F811
+) -> None:
     """Item 4."""
     from gateway.routes import chat
 
