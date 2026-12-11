@@ -437,7 +437,8 @@ test('a second loop on the same machine ends at once, and a stale lock is taken 
   assert.equal(take({ pid: process.pid, start: 'linux:1' }), 'taken', 'a pid that another process has now');
   assert.equal(take({ pid: process.pid, start: null }), 'refused', 'an unknown start time and a fresh lock');
   assert.equal(take({ pid: process.pid, start: null }, 20 * 60 * 1000), 'taken', 'an unknown start time and a lock that nobody touched');
-  assert.equal(take('not json'), 'taken');
+  assert.equal(take('not json'), 'refused', 'a lock that does not read is not known');
+  assert.equal(take('not json', 20 * 60 * 1000), 'taken');
 }));
 
 // ---- The cap of the journal, and the wait after a refusal (review P3) ----
@@ -460,4 +461,90 @@ test('a refused or a dropped order does not shorten the wait', T, () => world(as
   const r = await w.m.cycle(a);
   assert.equal(r.acted, 0);
   assert.equal(r.waitMs, 60000);
+}));
+
+// ---- Round 2 of the review ----
+
+test('two takers of one stale lock: when one takes it in the gap of the other, one Foreman holds it', T, () => world(async (w) => {
+  const lock = path.join(w.f.home, 'forge', 'loop.lock');
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  const gone = Number((await import('node:child_process')).spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
+  fs.writeFileSync(lock, JSON.stringify({ pid: gone, start: 'linux:1', instance: '0'.repeat(16) }));
+  const a = w.make();
+  let aLock = null;
+  // B checks the old holder. Its check runs the whole take of A, and then says "gone".
+  const b = w.make({ sys: { kill: () => { if (!aLock) aLock = w.m.takeLoopLock(a); throw Object.assign(new Error('x'), { code: 'ESRCH' }); } } });
+  assert.throws(() => w.m.takeLoopLock(b), /Another Foreman runs this loop/);
+  assert.ok(aLock, 'A took the stale lock');
+  assert.equal(JSON.parse(fs.readFileSync(lock, 'utf8')).instance, a.instance, 'A holds it, and B did not move it');
+  assert.ok(!fs.existsSync(`${lock}.take`));
+  aLock.release();
+}));
+
+test('an empty or a fresh lock of a live Foreman is never taken', T, () => world(async (w) => {
+  const lock = path.join(w.f.home, 'forge', 'loop.lock');
+  const first = w.m.takeLoopLock(w.make());
+  assert.throws(() => w.m.takeLoopLock(w.make()), /Another Foreman/, 'a fresh lock');
+  first.release();
+  fs.writeFileSync(lock, ''); // as a Foreman between its open and its write
+  assert.throws(() => w.m.takeLoopLock(w.make()), /Another Foreman/, 'an empty lock is not known, and it is fresh');
+  const t = new Date(Date.now() - 20 * 60 * 1000);
+  fs.utimesSync(lock, t, t);
+  w.m.takeLoopLock(w.make()).release();
+}));
+
+test('the wait of the loop touches the lock, so a long wait never makes it stale', T, () => world(async (w) => {
+  const lock = path.join(w.f.home, 'forge', 'loop.lock');
+  const ctl = new AbortController();
+  let mono = 0;
+  let age = null;
+  const old = () => { const t = new Date(Date.now() - 20 * 60 * 1000); fs.utimesSync(lock, t, t); };
+  const f = w.make({
+    syncer: () => ({ sync: async () => { old(); throw new Error('down'); } }),
+    sleep: async (ms, signal, changed) => {
+      await w.m.pause(ms, signal, changed, () => (mono += 3000));
+      age = Date.now() - fs.statSync(lock).mtimeMs;
+      ctl.abort();
+    },
+  });
+  await w.m.runForeman(f, { signal: ctl.signal });
+  assert.ok(age !== null && age < 60000, String(age));
+}));
+
+test('the check for an administrator runs once in a sync, and the log names its cause once', T, () => world(async (w) => {
+  let runs = 0;
+  const said = [];
+  const sys = { platform: 'win32', env: {}, run: () => { runs += 1; return { status: null, stdout: '', error: Object.assign(new Error('x'), { code: 'ETIMEDOUT' }) }; } };
+  const a = w.make({ sys, say: (t) => said.push(t) });
+  const orders = [order(), order(), order()];
+  w.answer({ start: orders });
+  await w.m.cycle(a);
+  for (const o of orders) assert.equal(w.entry(o.start_id).result, 'not_your_machine');
+  assert.equal(runs, 1);
+  assert.equal(said.filter((t) => /did not answer in 15 seconds/.test(t)).length, 1);
+  w.answer({ start: [order()] });
+  await w.m.cycle(a);
+  assert.equal(runs, 2, 'the next sync checks again');
+}));
+
+test('the stub of a stop for an unknown id goes 1 hour after Metorite had it, and a real result stays', T, () => world(async (w) => {
+  const now = Date.now();
+  const put = (e, hoursAgo) => {
+    const full = { v: 1, startId: crypto.randomUUID(), state: 'ended', result: 'stopped', takenAt: new Date(now).toISOString(), endedAt: new Date(now).toISOString(), ...e };
+    const file = w.m.journalFile(full.startId);
+    fs.writeFileSync(file, JSON.stringify(full));
+    const t = new Date(now - hoursAgo * 3600 * 1000);
+    fs.utimesSync(file, t, t);
+    return full.startId;
+  };
+  const sent = new Date(now).toISOString();
+  const goes = put({ stub: true, sentAt: sent }, 2);
+  const stays = [put({ stub: true, sentAt: sent }, 0.5), put({ stub: true, sentAt: null }, 30), put({ jobId: 'abcd1234', sentAt: sent }, 2)];
+  w.m.prune(now);
+  assert.ok(!fs.existsSync(w.m.journalFile(goes)));
+  for (const sid of stays) assert.ok(fs.existsSync(w.m.journalFile(sid)), sid);
+  // A stop for an unknown id makes a stub.
+  const o = order();
+  w.m.handleStop(w.make(), { start_id: o.start_id });
+  assert.equal(w.entry(o.start_id).stub, true);
 }));

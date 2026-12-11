@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CLI_KEY, JOB_REFUSALS, JOB_RESULTS, JOB_STATES, START_KEYS, STOP_KEYS, WIRE } from '../src/forge.mjs';
 import { ROUTES } from '../src/connection.mjs';
-import { compareStart, endAfterExit, endTree, isAdmin, politeEnd, procStart } from '../src/tree.mjs';
+import { adminCheck, compareStart, endAfterExit, endTree, isAdmin, makeStopper, politeEnd, procStart } from '../src/tree.mjs';
 
 const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 const OAUTH = path.join(repo, 'packages', 'acb_auth', 'acb_auth', 'agent_oauth.py');
@@ -168,4 +168,60 @@ test('Linux: the start time is field 22 of /proc/<pid>/stat, also when the name 
   const fields = Array.from({ length: 50 }, (_, i) => String(i + 3));
   const stat = `123 (a (b) c) ${fields.join(' ')}`;
   assert.equal(procStart(123, { platform: 'linux', readFile: () => stat }), 'linux:22');
+});
+
+// ---- The stop of the supervisor, by injection (round 2) ----
+
+test('Windows: the stop of a job asks with taskkill /T, ends the tree with /T /F after the polite time, and kills nothing after the exit', () => {
+  const r = recorder();
+  let now = 1000;
+  const st = makeStopper({ politeMs: 20000, platform: 'win32', run: r.run, env: { SystemRoot: 'C:\\Windows' }, mono: () => now });
+  assert.equal(st.step({ pid: 9, alive: true }), 'polite');
+  now += 19999;
+  assert.equal(st.step({ pid: 9, alive: true }), 'wait');
+  now += 1;
+  assert.equal(st.step({ pid: 9, alive: true }), 'hard');
+  assert.equal(st.step({ pid: 9, alive: true }), 'wait', 'the tree ends once');
+  st.afterExit({ pid: 9 });
+  assert.deepEqual(r.calls.map((c) => c.args), [['/PID', '9', '/T'], ['/PID', '9', '/T', '/F']]);
+  // A child that already exited at the deadline gets no taskkill.
+  const r2 = recorder();
+  let t = 0;
+  const st2 = makeStopper({ politeMs: 10, platform: 'win32', run: r2.run, env: {}, mono: () => t });
+  st2.step({ pid: 5, alive: true });
+  t = 50;
+  assert.equal(st2.step({ pid: 5, alive: false }), 'hard');
+  assert.deepEqual(r2.calls.map((c) => c.args), [['/PID', '5', '/T']]);
+  // A job with no polite time ends at once, as before.
+  assert.equal(makeStopper({ politeMs: null }).step({ pid: 5, alive: true }), 'now');
+});
+
+test('a wall clock that jumps does not move the end of the polite time', async () => {
+  const real = Date.now;
+  const sent = [];
+  const kill = (pid, sig) => { sent.push(sig); return true; };
+  try {
+    const st = makeStopper({ politeMs: 5000, platform: 'linux', kill });
+    st.step({ pid: 7, alive: true });
+    Date.now = () => real() + 10 * 3600 * 1000;
+    assert.equal(st.step({ pid: 7, alive: true }), 'wait', 'a jump forward does not shorten it');
+    const st2 = makeStopper({ politeMs: 150, platform: 'linux', kill });
+    st2.step({ pid: 7, alive: true });
+    Date.now = () => real() - 10 * 3600 * 1000;
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(st2.step({ pid: 7, alive: true }), 'hard', 'a jump back does not lengthen it');
+  } finally { Date.now = real; }
+  assert.deepEqual(sent, ['SIGTERM', 'SIGTERM', 'SIGKILL']);
+});
+
+test('the check for an administrator names why it refused', () => {
+  const err = (code) => ({ status: null, stdout: '', error: Object.assign(new Error('x'), { code }) });
+  const win = (answer) => adminCheck({ platform: 'win32', run: recorder(answer).run, env: {} });
+  assert.deepEqual(win({ status: 0, stdout: 'False' }), { admin: false, cause: null });
+  assert.equal(win({ status: 0, stdout: 'True' }).cause, 'elevated');
+  assert.match(win(err('ETIMEDOUT')).cause, /did not answer in 15 seconds/);
+  assert.match(win(err('ENOENT')).cause, /not on this machine/);
+  assert.match(win({ status: 0, stdout: 'x' }).cause, /constrained language/);
+  assert.match(adminCheck({ platform: 'win32', run: () => { throw new Error('x'); }, env: {} }).cause, /could not start/);
+  assert.deepEqual(adminCheck({ platform: 'linux', uid: 0 }), { admin: true, cause: 'root' });
 });

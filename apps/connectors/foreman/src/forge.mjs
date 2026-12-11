@@ -30,7 +30,7 @@ import { FINAL, agentsReport, loadJob, requestStop, runningCount, startJob } fro
 import { createSyncer, MetoriteError } from './metorite.mjs';
 import { findProgram } from './resolve.mjs';
 import { homeDir, jobDir, jobFolder, politeStopMs, readJson, settings, writeFileAtomic } from './store.mjs';
-import { isAdmin, matchProcess, procStart } from './tree.mjs';
+import { adminCheck, matchProcess, procStart } from './tree.mjs';
 import { floorMb, freeMb, placeFor, promptFor, uuid } from './watch.mjs';
 
 // ---- The wire of FORGE-4a (pull request 4436). Pinned by test/forge-wire.test.mjs. ----
@@ -63,6 +63,12 @@ export const MIN_GAP_MS = 2000;
 export const REVOKED_IN_A_ROW = 2;
 /** A result that Metorite had stays on disk this long, by the time of its file. */
 export const KEEP_MS = 7 * 24 * 3600 * 1000;
+/**
+ * The stub of a stop for an unknown start id stays this long after Metorite
+ * had it, by the time of its file. Its wx file blocks a start with that id.
+ * A start order with that id after this time is a fault of the server.
+ */
+export const STUB_KEEP_MS = 3600 * 1000;
 /** The most files in the journal. Over it, a new order gets no file and starts nothing. */
 export const JOURNAL_MAX = 2000;
 /** A loop lock that nobody touched for this long belongs to a Foreman that hangs or ended. */
@@ -100,7 +106,7 @@ export function log(text) {
 /**
  * @typedef {{v:1,startId:string,state:'checking'|'running'|'ended'|'refused',result?:string|null,
  *   runId?:string,taskId?:string,projectId?:string,agent?:string,folder?:string,kind?:string,
- *   jobId?:string,pid?:number,procStart?:string|null,takenAt:string,endedAt?:string,stopAskedAt?:string,sentAt?:string|null}} Entry
+ *   jobId?:string,pid?:number,procStart?:string|null,takenAt:string,endedAt?:string,stopAskedAt?:string,sentAt?:string|null,stub?:boolean}} Entry
  */
 
 /** Every entry of the journal. A file that does not read is left alone. @returns {Entry[]} */
@@ -146,7 +152,8 @@ export function prune(now) {
       const e = readJson(file, null);
       const old = now - fs.statSync(file).mtimeMs > KEEP_MS;
       const sentResult = e && (e.state === 'ended' || e.state === 'refused') && Boolean(e.sentAt);
-      if (old && (sentResult || !e)) fs.unlinkSync(file);
+      const sentStub = sentResult && e.stub === true && !e.jobId && now - fs.statSync(file).mtimeMs > STUB_KEEP_MS;
+      if ((old && (sentResult || !e)) || sentStub) fs.unlinkSync(file);
     } catch { /* gone */ }
   }
 }
@@ -162,7 +169,7 @@ const journalCount = () => fs.readdirSync(journalDir()).length;
  * @typedef {{instance:string,machine:string,folders:Folder[],agents:AgentRow[],
  *   syncer:(token:string)=>{sync:(body:any)=>Promise<any>},token:()=>string,now:()=>number,random:()=>number,
  *   sleep:(ms:number,signal?:AbortSignal,changed?:()=>boolean)=>Promise<void>,say:(t:string)=>void,sys:any,
- *   fails:number,revoked:number,saidFull?:boolean}} Foreman
+ *   fails:number,revoked:number,saidFull?:boolean,admin?:{admin:boolean,cause:string|null}|null}} Foreman
  */
 
 /** The CLIs of this machine, as the report names them (§7). @returns {AgentRow[]} */
@@ -270,6 +277,19 @@ export function bodyOf(f, entries) {
 const sameKeys = (o, keys) => o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k));
 
 /**
+ * Does this Foreman run as an administrator? The check runs once in a sync,
+ * and a refusal names its cause in the log once. It fails closed.
+ * @param {Foreman} f
+ */
+function adminOf(f) {
+  if (!f.admin) {
+    f.admin = adminCheck(f.sys);
+    if (f.admin.admin) f.say(`No job starts here: Foreman runs as an administrator, or it cannot check that. Cause: ${f.admin.cause}.`);
+  }
+  return f.admin.admin;
+}
+
+/**
  * The own checks of the Foreman before a start (§5). Returns `why`, a word of
  * JOB_REFUSALS, or the folder when the start may go on.
  * @param {Foreman} f @param {any} order @returns {{why:string}|{folder:string,real:string}}
@@ -278,7 +298,7 @@ export function checkStart(f, order) {
   if (!sameKeys(order, START_KEYS)) return { why: 'bad_order' };
   if (!uuid(order.run_id) || !uuid(order.task_id) || !uuid(order.project_id) || !KINDS.has(order.kind)) return { why: 'bad_order' };
   if (typeof order.agent !== 'string' || !CLI_KEY.test(order.agent) || !LABEL_OK(order.folder)) return { why: 'bad_order' };
-  if (isAdmin(f.sys)) return { why: 'not_your_machine' };
+  if (adminOf(f)) return { why: 'not_your_machine' };
   const folder = f.folders.find((x) => x.label === order.folder && uuid(x.projectId) === uuid(order.project_id));
   if (!folder) return { why: 'no_folder' };
   let real;
@@ -353,7 +373,7 @@ export function handleStop(f, order) {
   if (!sid || order.start_id !== sid) { f.say('A stop order that Foreman cannot read stopped nothing.'); return 'dropped'; }
   const at = new Date(f.now()).toISOString();
   if (!fs.existsSync(journalFile(sid)) && full(f)) return 'dropped';
-  if (claimStart({ v: 1, startId: sid, state: 'ended', result: 'stopped', takenAt: at, endedAt: at, sentAt: null })) return 'unknown';
+  if (claimStart({ v: 1, startId: sid, state: 'ended', result: 'stopped', stub: true, takenAt: at, endedAt: at, sentAt: null })) return 'unknown';
   const e = readJson(journalFile(sid), null);
   if (!e || e.startId !== sid) return 'dropped';
   if (e.state === 'running') { askStop(f, e); return 'stopping'; }
@@ -380,6 +400,7 @@ export function backoffMs(f, e) {
  */
 export async function cycle(f) {
   f.saidFull = false;
+  f.admin = null;
   prune(f.now());
   const entries = refresh(f, readJournal()); // the jobs load before the first sync
   const body = bodyOf(f, entries);
@@ -430,33 +451,60 @@ function jobsChanged() {
 const lockFile = () => path.join(forgeDir(), 'loop.lock');
 
 /**
+ * Make `file` with the whole text at once, only if it does not exist. The text
+ * goes to a temp file first, and a hard link puts it in place. So no reader
+ * ever sees an empty lock. Returns false when the file exists.
+ * @param {string} file @param {string} text
+ */
+function makeWhole(file, text) {
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 });
+  try { fs.linkSync(tmp, file); return true; } catch (e) { if (/** @type {any} */ (e).code === 'EEXIST') return false; throw e; } finally { try { fs.unlinkSync(tmp); } catch { /* gone */ } }
+}
+
+/**
  * Take the lock of the loop, or throw one sentence when another Foreman holds
- * it. The lock holds the pid and the start time of its process. A lock is
- * taken over only when its process is gone, when its known start time
- * differs, or when nobody touched it for LOCK_STALE_MS while its start time
- * is not known. Returns the function that gives the lock back.
+ * it. The lock holds the pid and the start time of its process.
+ *
+ * A lock is stale when its process is gone, or when its known start time
+ * differs. A lock with no start time, or one that does not read (also an
+ * empty one), is not known: it is stale only after LOCK_STALE_MS with no touch.
+ *
+ * A takeover first makes `loop.lock.take` with wx, so only one taker at a time
+ * goes on. That taker reads the lock again. It removes the lock only when the
+ * text is still the text that it judged stale, and then it makes its own.
+ * Any other taker refuses. So one Foreman holds the lock at most.
  * @param {Foreman} f @returns {{touch:()=>void,release:()=>void}}
  */
 export function takeLoopLock(f) {
   const mine = JSON.stringify({ pid: process.pid, start: procStart(process.pid, f.sys), instance: f.instance });
-  for (let i = 0; i < 3; i++) {
-    try {
-      fs.writeFileSync(lockFile(), mine, { flag: 'wx', mode: 0o600 });
-      return {
-        touch: () => { try { const t = new Date(); fs.utimesSync(lockFile(), t, t); } catch { /* gone */ } },
-        release: () => { try { if (fs.readFileSync(lockFile(), 'utf8') === mine) fs.unlinkSync(lockFile()); } catch { /* gone */ } },
-      };
-    } catch (e) {
-      if (/** @type {any} */ (e).code !== 'EEXIST') throw e;
+  const take = `${lockFile()}.take`;
+  const held = () => ({
+    touch: () => { try { const t = new Date(); fs.utimesSync(lockFile(), t, t); } catch { /* gone */ } },
+    release: () => { try { if (fs.readFileSync(lockFile(), 'utf8') === mine) fs.unlinkSync(lockFile()); } catch { /* gone */ } },
+  });
+  if (makeWhole(lockFile(), mine)) return held();
+  let text;
+  let age;
+  try { text = fs.readFileSync(lockFile(), 'utf8'); age = Date.now() - fs.statSync(lockFile()).mtimeMs; } catch { text = null; }
+  if (text !== null) {
+    let holder = null;
+    try { holder = JSON.parse(text); } catch { /* not known */ }
+    const match = holder && Number.isInteger(holder.pid) ? matchProcess(holder.pid, holder.start, f.sys) : 'unknown';
+    const stale = match === 'different' || (match === 'unknown' && Math.abs(/** @type {number} */ (age)) >= LOCK_STALE_MS);
+    if (stale && makeWhole(take, mine)) {
+      try {
+        let now = null;
+        try { now = fs.readFileSync(lockFile(), 'utf8'); } catch { /* gone */ }
+        if (now === text) {
+          fs.unlinkSync(lockFile());
+          if (makeWhole(lockFile(), mine)) return held();
+        }
+      } finally { try { fs.unlinkSync(take); } catch { /* gone */ } }
+    } else if (stale) {
+      // A taker that died left its take file. Remove an old one, and refuse this time.
+      try { if (Date.now() - fs.statSync(take).mtimeMs > 60000) fs.unlinkSync(take); } catch { /* gone */ }
     }
-    const held = readJson(lockFile(), null);
-    let age = 0;
-    try { age = Date.now() - fs.statSync(lockFile()).mtimeMs; } catch { continue; }
-    const match = held && Number.isInteger(held.pid) ? matchProcess(held.pid, held.start, f.sys) : 'different';
-    if (match === 'same' || (match === 'unknown' && Math.abs(age) < LOCK_STALE_MS)) break;
-    // Only one taker wins this rename, so two Foremen never both take the lock.
-    const aside = `${lockFile()}.${crypto.randomBytes(4).toString('hex')}`;
-    try { fs.renameSync(lockFile(), aside); fs.unlinkSync(aside); } catch { /* another taker won */ }
   }
   throw new Error('Another Foreman runs this loop on this machine. This one ends.');
 }
@@ -485,6 +533,7 @@ async function loop(f, o, lock) {
       f.say(`Foreman could not use a file of its home folder. ${String(e && /** @type {any} */ (e).code || '')}`);
       waitMs = backoffMs(f, e);
     }
-    await f.sleep(Math.max(MIN_GAP_MS, waitMs), o.signal, jobsChanged);
+    // The wait touches the lock at each step, so a long wait never makes it stale.
+    await f.sleep(Math.max(MIN_GAP_MS, waitMs), o.signal, () => { lock.touch(); return jobsChanged(); });
   }
 }

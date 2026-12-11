@@ -14,7 +14,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { readJson, writeJson, testOn } from './store.mjs';
 import { getAdapter } from './adapters.mjs';
 import { MODE_ERROR, scrubEnv, validSessionId } from './safety.mjs';
-import { endAfterExit, endTree, politeEnd } from './tree.mjs';
+import { endTree, makeStopper } from './tree.mjs';
 
 const dir = process.argv[2];
 const spec = readJson(path.join(dir, 'spec.json'), null);
@@ -142,7 +142,7 @@ function finish(code, spawnError) {
   const stopped = fs.existsSync(stopFile);
   // A polite stop: what is left of the tree of the child ends now (FORGE-7).
   // The child has exited, so Windows ends nothing here (endAfterExit).
-  if (stopSeenAt && child) endAfterExit(child.pid);
+  stopper.afterExit(child || null);
   let status = 'done';
   let error = res.error;
   if (spawnError) { status = 'failed'; error = spawnError; }
@@ -170,22 +170,11 @@ function killChildTree() {
  * child gets a polite end first, and the whole tree ends after that time
  * (metorite_forge.md §4.7). Any other job ends at once, as before.
  */
-let stopSeenAt = 0;
-let hardEnded = false;
+const stopper = makeStopper({ politeMs: spec.politeMs });
 function onStop() {
-  const polite = Number.isInteger(spec.politeMs) && spec.politeMs > 0;
-  if (!polite) { killChildTree(); setTimeout(() => finish(-1), 2000).unref(); return; }
-  // A monotonic clock: a wall clock moved back must not delay the end of the tree.
-  if (!stopSeenAt) {
-    stopSeenAt = performance.now();
-    if (child && child.exitCode === null) politeEnd(child.pid);
-    return;
-  }
-  if (!hardEnded && performance.now() - stopSeenAt >= spec.politeMs) {
-    hardEnded = true;
-    if (child) (child.exitCode === null && child.signalCode === null ? endTree : endAfterExit)(child.pid);
-    setTimeout(() => finish(-1), 2000).unref();
-  }
+  const step = stopper.step(child ? { pid: child.pid, alive: child.exitCode === null && child.signalCode === null } : null);
+  if (step === 'now') { killChildTree(); setTimeout(() => finish(-1), 2000).unref(); }
+  else if (step === 'hard') setTimeout(() => finish(-1), 2000).unref();
 }
 
 // The heartbeat tells `foreman` that this supervisor lives. The stop request is a file.

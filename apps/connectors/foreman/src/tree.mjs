@@ -154,16 +154,64 @@ export function endTree(pid, o = {}) {
  * @param {Sys & {uid?: number}} [o]
  */
 export function isAdmin(o = {}) {
+  return adminCheck(o).admin;
+}
+
+/**
+ * The check of `isAdmin`, with the cause of a refusal in plain words: `root`,
+ * `elevated`, or why the check could not run. `cause` is null for an ordinary user.
+ * @param {Sys & {uid?: number}} [o] @returns {{admin:boolean,cause:string|null}}
+ */
+export function adminCheck(o = {}) {
   const s = sys(o);
   if (s.platform === 'win32') {
     const script = '([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)';
+    let r;
     try {
-      const r = s.run(winExe(s.env, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
+      r = s.run(winExe(s.env, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
         encoding: 'utf8', windowsHide: true, shell: false, timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'],
       });
-      return !(r && !r.error && r.status === 0 && String(r.stdout).trim() === 'False');
-    } catch { return true; }
+    } catch { return { admin: true, cause: 'Windows PowerShell could not start' }; }
+    const out = r && typeof r.stdout === 'string' ? r.stdout.trim() : String(r && r.stdout ? r.stdout : '').trim();
+    if (r && !r.error && r.status === 0 && out === 'False') return { admin: false, cause: null };
+    if (r && !r.error && r.status === 0 && out === 'True') return { admin: true, cause: 'elevated' };
+    const code = r && r.error ? /** @type {any} */ (r.error).code : null;
+    if (code === 'ETIMEDOUT') return { admin: true, cause: 'Windows PowerShell did not answer in 15 seconds' };
+    if (code === 'ENOENT') return { admin: true, cause: 'Windows PowerShell is not on this machine' };
+    return { admin: true, cause: 'Windows PowerShell gave no plain answer, for example in its constrained language mode' };
   }
   const uid = o.uid ?? process.getuid?.();
-  return uid === 0;
+  return uid === 0 ? { admin: true, cause: 'root' } : { admin: false, cause: null };
+}
+
+/**
+ * The stop of one job in its supervisor (metorite_forge.md §4.7). A job of the
+ * sync loop names `politeMs`: the first step asks the tree to end, and a step
+ * after `politeMs` ends the whole tree. Any other job ends at once (`now`).
+ * The clock is monotonic, so a wall clock that jumps does not move the end.
+ * `child` is null before a spawn, else its pid and if it still runs.
+ * @param {Sys & {politeMs?: number|null, mono?: () => number}} [o]
+ */
+export function makeStopper(o = {}) {
+  const mono = o.mono ?? (() => performance.now());
+  const polite = Number.isInteger(o.politeMs) && /** @type {number} */ (o.politeMs) > 0;
+  let seenAt = null;
+  let hardEnded = false;
+  return {
+    /** @param {{pid:number,alive:boolean}|null} child @returns {'now'|'polite'|'hard'|'wait'} */
+    step(child) {
+      if (!polite) return 'now';
+      if (seenAt === null) {
+        seenAt = mono();
+        if (child && child.alive) politeEnd(child.pid, o);
+        return 'polite';
+      }
+      if (hardEnded || mono() - seenAt < /** @type {number} */ (o.politeMs)) return 'wait';
+      hardEnded = true;
+      if (child) (child.alive ? endTree : endAfterExit)(child.pid, o);
+      return 'hard';
+    },
+    /** After the child exited: end what is left of its tree, when a polite stop began. @param {{pid:number}|null} child */
+    afterExit(child) { if (seenAt !== null && child) endAfterExit(child.pid, o); },
+  };
 }
