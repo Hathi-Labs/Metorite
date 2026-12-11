@@ -702,3 +702,12 @@ def test_only_no_proxy_is_not_a_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(urllib.request, "getproxies", lambda: {"no": "localhost"})
     assert diagnostics.proxy_in_use({"PATH": "/bin"}) is False
+
+
+@pytest.mark.parametrize("line", ["password" * 1000, "x_pass" * 1300, "a_password=" * 700])
+def test_a_long_line_does_not_stall_the_redaction(line: str) -> None:
+    """A long run of a secret word took seconds when the prefix of the password
+    pattern was unbounded (quadratic). The bound is generous, for a slow runner."""
+    start = time.perf_counter()
+    diagnostics.redact_line(line)
+    assert time.perf_counter() - start < 1.0

@@ -91,7 +91,9 @@ _PAIR = re.compile(
 #: An Authorization header keeps no part of its value, scheme word included.
 _AUTH_HEADER = re.compile(r"(?i)\bauthorization\s*[=:]\s*[^\n,;]+")
 #: A password may hold spaces, so it takes the rest of the line.
-_PASSWORD = re.compile(r"(?i)([\w.-]*(?:pass(?:word|wd)?|pwd)[\w.-]{0,20}\s*[=:]\s*)[^\n]*")
+_PASSWORD = re.compile(
+    r"(?i)(\b(?:[\w.-]{0,40}[_.-]|(?-i:[a-z]{1,20}(?=P)))?(?:pass(?:word|wd)?|pwd)[\w.-]{0,20}\s*[=:]\s*)[^\n]*"
+)
 #: A secret word and its value with no ``=`` or ``:``, for example "setup key abc123".
 _WORD_VALUE = re.compile(
     r"(?i)\b(setup[\s_-]?key|api[\s_-]?key|token|secret)\b(\s+(?:is\s+)?)(?!\[redacted\])\S*\d\S*"
