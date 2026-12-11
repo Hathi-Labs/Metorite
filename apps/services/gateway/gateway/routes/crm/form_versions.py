@@ -69,6 +69,7 @@ from gateway.routes.crm.forms import (
     _COLUMNS,
     _GATE,
     FORM_KEYS,
+    HISTORY_AREA,
     FormIn,
     _bad_body,
     _form_id,
@@ -76,7 +77,6 @@ from gateway.routes.crm.forms import (
     _iso,
     _json,
     _load,
-    _log_form,
     _member,
     _out,
     _read_json,
@@ -214,8 +214,10 @@ async def _put(db: Any, user: UserContext, via: str, row: Any, old: dict[str, An
     fid = str(row.id)
     saved = (await db.execute(text(_SAVE_PENDING_SQL), {
         "id": fid, "pending": json.dumps(new) if new else None})).first()
-    await _log_form(db, user, via, fid, action=change_log.CHANGE, ladder=change_log.COMPANY,
-                    summary=summary, before={"pending": old}, after={"pending": new or None})
+    before, after = change_log.bounded({"pending": old}, {"pending": new or None})
+    await change_log.log_change(db, user, change_log.Change(
+        area=HISTORY_AREA, action=change_log.CHANGE, summary=summary, ladder=change_log.COMPANY,
+        entity_id=fid, before=before, after=after, reversible=False), via=via)
     return saved
 
 

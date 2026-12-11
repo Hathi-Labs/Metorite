@@ -11406,6 +11406,7 @@ async def crm_restore_form(form: str, version: int = 0) -> str:
                 + (f"version {version!s}. " if version else "old version to go back to. ")
                 + (f"Its versions: {have}." if have else "It keeps one at each publish of changes."))
     number = int(pick.get("number") or 0)
+    slug = str(number)  # digits only, so it is safe in the path
     waiting = _form_waiting(row)
     card: dict[str, Any] = {
         "name": data(title), "field Goes back to": _form_version_words(pick),
@@ -11422,7 +11423,7 @@ async def crm_restore_form(form: str, version: int = 0) -> str:
     if not answer:
         return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
     try:
-        done = await _post(f"/crm/forms/{record}/versions/{number}/restore",
+        done = await _post(f"/crm/forms/{record}/versions/{slug}/restore",
                            {"version": row.get("version")})
     except GatewayRefusal as refused:
         return _form_write_refusal(refused)

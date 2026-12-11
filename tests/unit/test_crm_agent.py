@@ -218,7 +218,8 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     # web forms (CRM-M10 S10b, task 5352), and the test submit of a form
     # (CRM-M10-UX-4, task 5014), and the module from a form (WF-2d, task 5897).
     # 11 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 + 1 = 82.
-    assert len(tools) == len(_M._TOOLS) == 83 + len(_T.CRM_TOOLS)
+    # WF-3c (task 6092) adds the two of the changes of a live form.
+    assert len(tools) == len(_M._TOOLS) == 85 + len(_T.CRM_TOOLS)
 
 
 def test_the_advertised_description_does_not_still_say_read_only() -> None:
@@ -817,7 +818,7 @@ def test_the_question_alphabets_admit_no_path_mark() -> None:
 
 
 def test_each_listed_pair_is_a_row_that_its_tool_pays() -> None:
-    """The seventeen pairs are the seventeen rows of the manifest that the tools
+    """The eighteen pairs are the eighteen rows of the manifest that the tools
     name. Mutation: list a pair with no row -> red."""
     from acb_common.app_manifests.crm import CRM
 
@@ -833,6 +834,7 @@ def test_each_listed_pair_is_a_row_that_its_tool_pays() -> None:
         "crm_set_module_sync",
         "crm_rename_records",
         "crm_delete_form",
+        "crm_update_form",  # WF-3c: the draft of a live form
     ], strict=True))
 
 

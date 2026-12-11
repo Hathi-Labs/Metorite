@@ -1575,7 +1575,7 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
     # STU-LOGO (task 5588): studio-logo, the app logo, sits after studio-look.
     # FORGE-W4: projects-agents, the coding agents, follows projects-waiting.
     # TC-3b (task 6037): team-chats, the group chats of the company, sits after notes.
-    assert list(tp.PACKS)[-37:] == [
+    assert list(tp.PACKS)[-38:] == [
         "crm-records", "crm-forms", "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
         "projects-waiting", "projects-agents", "calendar-day", "mail-tasks", "calendar-day-state",

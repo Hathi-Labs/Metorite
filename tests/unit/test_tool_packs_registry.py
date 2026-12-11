@@ -587,8 +587,10 @@ async def test_the_catalog_route_prices_a_pack_from_its_owner(monkeypatch) -> No
     assert tp.MODULES_PACK not in by_slug, "CRX-1b: hidden while the flag is off"
     assert tp.TEAM_CHATS_PACK not in by_slug, "TC-3b: hidden while the flag is off"
     assert tp.FUNNEL_PACK not in by_slug, "CRX 4f: hidden while the flag is off"
+    assert tp.FORM_DRAFTS_PACK not in by_slug, "WF-3c: hidden while the flag is off"
     for slug in (s for s in sf.pack_slugs()
-                 if s not in (tp.AGENTS_PACK, tp.MODULES_PACK, tp.TEAM_CHATS_PACK, tp.FUNNEL_PACK)):
+                 if s not in (tp.AGENTS_PACK, tp.MODULES_PACK, tp.TEAM_CHATS_PACK, tp.FUNNEL_PACK,
+                              tp.FORM_DRAFTS_PACK)):
         # WS-STU J2d: studio-share holds one tool of about 360 characters, so it
         # has its own floor. The mutation (the rules block alone) prices 0 more.
         # TOF-3a F12c: studio-repair holds two short tools, so it has that floor too.
@@ -653,7 +655,7 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # The owner chooses the pack of a tool, so those are not in crm-records: with
     # the 12 shared reads, 80 tools are not in it (12 + 2 + 5 + 6 + 6 + 3 + 3
     # + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 + 1 + 1 = 84).
-    assert len(scope) == 97, "non-vacuity: the owner declares 97 tools"
+    assert len(scope) == 99, "non-vacuity: the owner declares 99 tools"  # 97, and WF-3c's two
     family = sf.SKILL_FAMILIES["crm-records"]
     assert tuple(family["tools"]) == CRM_TOOLS and family["owner"] == CRM
     assert set(family["tools"]) <= scope
@@ -1092,8 +1094,8 @@ def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     # WS-STU LOOK-4c-1: the dark studio-look sits after studio-code, before the share pack.
     # CRX-1b: the dark crm-modules is last of all, and CRX 4f: the dark crm-funnel follows it.
     # TC-3b (task 6037): the hidden team-chats pack of org-admin sits after notes.
-    assert list(tp.PACKS)[-21:-10] == list(STUDIO_PACKS)
-    assert list(tp.PACKS)[-10:] == ["org-admin", "people", "calendar-connections", "notes",
+    assert list(tp.PACKS)[-22:-11] == list(STUDIO_PACKS)
+    assert list(tp.PACKS)[-11:] == ["org-admin", "people", "calendar-connections", "notes",
                                     "team-chats", "chat-threads", "chat-files", "agent-registry",
                                     "crm-modules", "crm-funnel", "crm-form-drafts"]
     assert "studio-share" not in tp.FOLLOWS
