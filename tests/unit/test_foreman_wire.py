@@ -159,7 +159,7 @@ async def test_the_two_orders_hold_their_keys_and_no_other(monkeypatch) -> None:
     monkeypatch.setattr(starts, "member_sees_project", sees)
     monkeypatch.setattr(get_settings(), "forge_orgs", "acme")
     row = SimpleNamespace(id=uuid.uuid4(), run_id=uuid.uuid4(), task_id=uuid.uuid4(),
-                          agent=None, kind="work")
+                          agent=None, kind="work", busy=False)
     db = _Db({starts._CANDIDATES_SQL: [row], starts._TAKE_SQL: [row],
               starts._STOPS_SQL: [SimpleNamespace(id=uuid.uuid4())]})
     args = {"seat": str(uuid.uuid4()), "me": "a@x.test", "instance": "0" * 16,

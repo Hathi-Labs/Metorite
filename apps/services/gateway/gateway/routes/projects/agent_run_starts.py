@@ -469,13 +469,19 @@ _MINE_SQL = "s.seat_connection_id = CAST(:seat AS uuid) AND s.member_email = :me
 _STOP_STATUSES_SQL = ", ".join(f"'{x}'" for x in STOP_RUN_STATUSES)
 
 #: An older job of the same task may still live at the seat. Its run is over,
-#: so the task was free for a new start. The new one waits for its end.
+#: so the task was free for a new start. The new one waits while this report
+#: names the old job as live (``:live``), or while the old order is under its
+#: lease. The stored ``running`` is no reason, because a job that nobody
+#: reports would hold its task for ever.
 _TASK_BUSY_SQL = (
     "EXISTS (SELECT 1 FROM pm_agent_run_starts o WHERE o.task_id = s.task_id"
     " AND o.seat_connection_id = s.seat_connection_id AND o.id <> s.id"
-    " AND (o.state IN ('running', 'stopping')"
+    " AND (o.id = ANY(CAST(:live AS uuid[]))"
     "      OR (o.state = 'taken' AND o.lease_until > now())))"
 )
+
+#: Why an order waits for the older job of its task (§4.3).
+WAIT_LINE = "line"
 
 #: The order *s* of the run *r* that a sync may take. The derived state must
 #: be ``waiting`` (:data:`_STATE_SQL`), so the run is open and the order is
@@ -488,22 +494,10 @@ _TAKEABLE_SQL = (
     " AND r.task_id IS NOT NULL AND r.status = 'created'"
     " AND r.connection_id = s.seat_connection_id"
     " AND r.session_key IS NULL AND r.last_agent_activity_at IS NULL"
-    f" AND NOT {_TASK_BUSY_SQL}"
-)
-
-#: The first lock of a sync: each order that its later steps may write with no
-#: ``SKIP LOCKED``, in one order of ids. So two syncs of one seat wait for
-#: each other here and never deadlock. A ``waiting`` order that no job names
-#: stays out, because the take skips a locked row.
-_LOCK_SQL = (
-    "SELECT s.id FROM pm_agent_run_starts s"
-    f" WHERE {_MINE_SQL} AND (s.state IN ('taken', 'running', 'stopping')"
-    "   OR CAST(s.id AS text) = ANY(CAST(:jobs AS text[])))"
-    " ORDER BY s.id FOR NO KEY UPDATE"
 )
 
 _CANDIDATES_SQL = (
-    "SELECT s.id, s.task_id, s.agent FROM pm_agent_run_starts s"
+    f"SELECT s.id, s.task_id, s.agent, {_TASK_BUSY_SQL} AS busy FROM pm_agent_run_starts s"
     " JOIN pm_agent_runs r ON r.id = s.run_id"
     f" WHERE {_TAKEABLE_SQL}"
     f" ORDER BY s.made_at, s.id LIMIT {TAKE_READ_MAX}"
@@ -516,6 +510,7 @@ _TAKE_SQL = (
     "WITH pick AS ("
     "SELECT s.id FROM pm_agent_run_starts s JOIN pm_agent_runs r ON r.id = s.run_id"
     f" WHERE s.id = CAST(:sid AS uuid) AND {_TAKEABLE_SQL}"
+    f" AND NOT {_TASK_BUSY_SQL}"
     " FOR NO KEY UPDATE OF s, r SKIP LOCKED)"
     " UPDATE pm_agent_run_starts AS s SET state = 'taken', taken_at = now(),"
     f" lease_until = now() + interval '{TAKE_LEASE_S} seconds',"
@@ -587,11 +582,14 @@ _JOB_REFUSED_SQL = (
 
 #: True when a live job that moved no order must stop. It reads the STORED
 #: state: an order that only reads ``cancelled`` by its age is no reason.
+#: It names the organization and the member and no seat, because a machine
+#: that signs in again gets a new connection, and its jobs live on.
 _JOB_STOP_SQL = (
-    "SELECT s.state = 'cancelled'"
+    "SELECT s.state IN ('stopping', 'cancelled')"
     f" OR r.status IN ({_STOP_STATUSES_SQL}) AS stop"
     " FROM pm_agent_run_starts s JOIN pm_agent_runs r ON r.id = s.run_id"
-    f" WHERE r.task_id IS NOT NULL AND s.id = CAST(:sid AS uuid) AND {_MINE_SQL}"
+    f" WHERE r.task_id IS NOT NULL AND s.id = CAST(:sid AS uuid)"
+    "   AND s.organization_id = CAST(:org AS uuid) AND s.member_email = :me"
 )
 
 #: A running order whose run must stop moves to ``stopping`` (§4.7).
@@ -635,14 +633,14 @@ def pick_agent(wanted: str | None, agents: Sequence[dict[str, Any]]) -> tuple[st
 
 
 async def _apply_job(
-    db: Any, job: dict[str, Any], keys: dict[str, Any], instance: str,
+    db: Any, job: dict[str, Any], keys: dict[str, Any], *, org: str | None, instance: str,
 ) -> bool | None:
     """One job of the report. True when the machine must stop it, and ``None``
     for a live job that fits no order.
 
     A stop needs a positive reason: the run must stop
     (:data:`STOP_RUN_STATUSES`), or the stored order is ``cancelled``. An
-    order that the seat does not have is none. So one bad release, or a
+    order that the member does not have is none. So one bad release, or a
     machine that connects again, never ends every job (§4.10)."""
     sid = {"sid": job["start_id"], **keys}
     facts = {"subagents": job["subagents"], "sha": job["commit_sha"]}
@@ -657,11 +655,13 @@ async def _apply_job(
         **sid, **facts, "to": job["state"]})).fetchone()
     if moved is not None:
         return False
-    return True if (await db.execute(text(_JOB_STOP_SQL), sid)).scalar() else None
+    must = (await db.execute(text(_JOB_STOP_SQL), {
+        "sid": job["start_id"], "me": keys["me"], "org": org})).scalar()
+    return True if must else None
 
 
 async def _take_orders(
-    db: Any, keys: dict[str, Any], *, instance: str, room: int,
+    db: Any, keys: dict[str, Any], *, instance: str, room: int, live: Sequence[str],
     agents: Sequence[dict[str, Any]], folders: Sequence[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Take at most *room* waiting orders of the seat, oldest first (§4.5).
@@ -671,7 +671,8 @@ async def _take_orders(
     :data:`_MINE_SQL`, and :func:`check_person` reads the record once more. An
     order that fails stays ``waiting``, and the next one gets its turn."""
     out: list[dict[str, Any]] = []
-    found = (await db.execute(text(_CANDIDATES_SQL), keys)).fetchall() if room > 0 else []
+    found = (await db.execute(text(_CANDIDATES_SQL), {**keys, "live": list(live)})
+             ).fetchall() if room > 0 else []
     if not found:
         return out
     try:
@@ -688,12 +689,13 @@ async def _take_orders(
             continue
         agent, why = pick_agent(row.agent, agents)
         folder = next((f["label"] for f in folders if f["project_id"] == project), None)
-        if agent is None or folder is None:
+        if row.busy or agent is None or folder is None:
             await db.execute(text(_WAIT_REASON_SQL), {
-                **keys, "sid": str(row.id), "why": why or "no_folder"})
+                **keys, "sid": str(row.id),
+                "why": WAIT_LINE if row.busy else why or "no_folder"})
             continue
         taken = (await db.execute(text(_TAKE_SQL), {
-            **keys, "sid": str(row.id), "instance": instance, "agent": agent,
+            **keys, "sid": str(row.id), "live": list(live), "instance": instance, "agent": agent,
             "folder": folder})).fetchone()
         if taken is not None:
             out.append({
@@ -711,20 +713,20 @@ async def sync_orders(
     """The order half of one call of the Foreman (§4.2, §4.5, §4.7).
 
     *seat* and *me* are the signed connection and its member, never a body
-    value (R5). The steps: the one lock of :data:`_LOCK_SQL`, the jobs of the
-    report in the order of their ids, the stops, and then the leases and the
-    takes. Nothing after the lock waits for an order. While ``FORGE_ORGS`` does not hold
+    value (R5). The steps: the jobs of the report in the order of their
+    ids, the stops, and then the leases and the takes. Only the jobs wait for
+    a locked order, so two syncs wait in one direction and never deadlock.
+    While ``FORGE_ORGS`` does not hold
     *organization_id*, the last step does not run, so the answer carries
     stops only. The stops take at most half of the answer while a start
     waits, so neither one starves the other."""
     keys = {"seat": seat, "me": me}
     cap = agent_oauth.FOREMAN_ORDERS_MAX
     jobs = sorted(jobs, key=lambda job: job["start_id"])
-    await db.execute(text(_LOCK_SQL), {**keys, "jobs": [job["start_id"] for job in jobs]})
     stops: list[str] = []
     strays: list[str] = []
     for job in jobs:
-        must = await _apply_job(db, job, keys, instance)
+        must = await _apply_job(db, job, keys, org=organization_id, instance=instance)
         if must is not False:
             (stops if must else strays).append(job["start_id"])
     if strays:
@@ -732,12 +734,12 @@ async def sync_orders(
     await db.execute(text(_MARK_STOPPING_SQL), keys)
     due = [str(r.id) for r in (await db.execute(text(_STOPS_SQL), keys)).fetchall()]
     # A job that lives now goes first, so an old order never holds its place.
-    alive = {job["start_id"] for job in jobs}
+    alive = {job["start_id"] for job in jobs if job["state"] in ("running", "stopping")}
     stops = list(dict.fromkeys([*stops, *sorted(due, key=lambda sid: sid not in alive)]))
     start: list[dict[str, Any]] = []
     if forge_allowed(organization_id):
         await db.execute(text(_LEASE_END_SQL), keys)
         start = await _take_orders(
             db, keys, instance=instance, room=cap - min(len(stops), cap // 2),
-            agents=agents, folders=folders)
+            live=sorted(alive), agents=agents, folders=folders)
     return {"start": start, "stop": [{"start_id": sid} for sid in stops[:cap - len(start)]]}
