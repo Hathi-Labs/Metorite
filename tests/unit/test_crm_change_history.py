@@ -84,6 +84,11 @@ LOGGED: dict[str, str] = {
     # WS-CRM CRM-M3a: a new pipeline (company). Undo deletes it, and refuses
     # while a deal names it. Each new stage logs its own deal_stage row.
     "POST /crm/pipelines": "a new pipeline (company); Undo deletes it",
+    # CRX 2b (task 6056): the value groups of a field (company). Undo reverses each.
+    "POST /crm/value-groups": "a new value group (company); Undo deletes it",
+    "POST /crm/value-groups/suggest": "the suggested value groups (company), one row for each",
+    "PATCH /crm/value-groups/{group_id}": "a value group edit (company); Undo puts it back",
+    "DELETE /crm/value-groups/{group_id}": "a value group delete (company); Undo brings it back",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
     "PUT /crm/pipelines/{pipeline_id}/stages/order":
         "the stage order of one pipeline (team)",
@@ -122,6 +127,9 @@ LOGGED: dict[str, str] = {
 #: and the R8 part below proves it: a registry hides the call from the scan.
 HISTORY: dict[str, str] = {
     "POST /crm/change-history/{change_id}/undo": "the Undo of one change",
+    # CRX 2b (task 6056): it runs that same Undo for the delete of one group.
+    # `test_crm_value_groups_r8.py` proves the history row.
+    "POST /crm/value-groups/{group_id}/restore": "the Undo of a value group delete (company)",
 }
 
 #: Config writes that CRM-M1 PR 2 logs. Each one is a defect until then.

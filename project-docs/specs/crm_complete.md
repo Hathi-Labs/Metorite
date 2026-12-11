@@ -139,14 +139,17 @@ for the check of the flags and of the forms host. The Caddy line for PR 3739
 - **Done when:** a test form post makes a lead with its touch. The dedupe post moves only `latest_touch`. A convert gives the deal the source.
 - **Not parallel with:** 3e and 4a-H1. All three edit `pipeline.py` `_create_deal`.
 
-### 2b. Value groups. Task 6056. STANDARD
+### 2b. Value groups. HIGH (two tables). BUILT 2026-12-11 (task 6056, branch `crm-value-groups`, awaiting merge)
 - **Why:** "Website", "WebSite Visit" and "Chat" are three values, so the chat cannot count website leads (Q9 A).
 - **A member can then:** filter and group a report by source meaning, and the chat gives the same count each time.
 - **Today:** no grouping. `routes/crm/aggregate.py` groups by raw value (`aggregate.py:293-355`). The semantic model holds the words of the org (`semantic_model.md`, D226). The builder reads it first and reuses its store if it holds value synonyms.
 - **Change:** if the store does not exist, add `crm_value_groups` (organization, entity, field key, label, state `proposed` or `approved`) and `crm_value_group_members` (group, normalized value). Both tables are tenant-scoped (R5). One admin route reads the distinct values of a text field and asks the platform router for groups, through the decide tier (D93). The platform never calls a provider direct. An admin approves, renames or splits a group. A new value gets a suggested group when it arrives. The aggregate route, the filter bar and the chat read the approved groups, and make no AI call at question time. Lead source is the first field.
-- **Migration:** yes, new tables only. **Flag:** `CRM_VALUE_GROUPS_ORGS` (new, default OFF). **Tier:** STANDARD.
+- **Migration:** yes, new tables only. **Flag:** `CRM_VALUE_GROUPS_ORGS` (new, default OFF). **Tier:** HIGH (two tables, a migration).
 - **Fence:** `tests/unit/test_crm_value_groups_r8.py` (new): the same question gives the same count twice, an unapproved group never changes a count, one org never reads another's groups.
 - **Done when:** on a seeded org the chat answers "how many website leads" with the approved group count.
+- **As built:** `710_crm_value_groups.sql`, behind `CRM_VALUE_GROUPS_ORGS`. A model body may hold no value (D226), so the store is new. Lead source is a fixed column of a lead, and no reader read it before. `core.extra_filters` now takes it as `custom.lead_source`, and the total takes `group_field=lead_source`. So the list, the board, the export and the chat use one rule. A filter counts the same rows as the grouping shows. Case and spacing fold with no approval. A short form only picks a row for the word that a person asked, and it moves no value (`crm_platform.md` §18.16.6). It counts in a total only, so a list never widens the word. "Suggest groups" needs the decide feature `crm.value_groups` too, which starts off. It counts its requests on its own day key (15 for each company), and a dismissed suggestion does not come back.
+- **A saved view:** it holds the id of the group (`group:<id>:<name>`) or one value (`value:<value>`), never a name alone. The screen sends these tokens, and a save by the chat is turned into one. So a rename, a delete or a new group never gives a saved view other leads. A group that is gone counts no lead, and its chip says "no longer a group". The Undo of a delete keeps the id (`POST /crm/value-groups/{id}/restore`).
+- **Not built:** a suggestion for a new value when it arrives. An admin presses the button. A deal and a contact have no lead source column yet (2a).
 
 ### 2c. Submissions tab and Connect a website. Tasks 5012, 5015. LOW
 `crm_conversational.md` records both as built on 2026-12-10, in review, no migration. The
@@ -210,6 +213,23 @@ It must write a journey row (4a) when it ships. It does not start before 4a-H1.
 ### 3g. Reports and forecast for each pipeline. Task 2046 (CRM-M3f). STANDARD
 Spec: `crm_conversational.md` CRM-M3. It adds `pipeline_id` to the forecast and the
 Win/loss reads (`reports.py:424,617`). H3 (§7) reuses its pipeline filter. Build 3g first.
+
+**Built (2026-12-11, task 2046, no migration, no flag).** The forecast, the Win/loss
+report and the old funnel take an optional `pipeline_id` (`reports.py`). No value gives
+the old answer. An id that the organization does not hold gives 404. A lead pipeline id
+gives 422. A pipeline reads its own stages in the order that the board shows, with the win chance
+of its membership row.
+
+A pipeline also reads each stage that it does not list but that holds its deals.
+A new read, `GET /crm/reports/lead-pipelines`, gives the leads and the conversions of
+each lead pipeline in one query. The leads with no pipeline are one row, "Default list".
+The Reports tab has one picker, with "All pipelines" first. The picker keeps its choice in
+the link (`?pipeline=`).
+
+The chat tool `crm_report` takes a `pipeline` name, and a new kind `lead-pipelines`.
+The owner list and the weekly digest stay on all pipelines. H3 (§7) can reuse
+`_deal_scope` and `_deal_stages`. Fence: `test_crm_reports_pipeline_r8.py` and
+`reportPipeline.test.ts`.
 
 **Close of rung 3.** The owner makes "Website enquiries" and points the form at it. The
 owner feeds "Machines", edits stages and converts a lead. Then the owner reads the
@@ -363,7 +383,7 @@ in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` fi
 - **Not built:** a filter on pipeline or stage (`RECORD_FILTER_KEYS` refuses other keys). Fences: `test_crm_events.py`, `test_crm_events_r8.py`, `test_workflows_triggers_r8.py`.
 - **Parallel:** yes, it edits `core_events.py` and the workflow catalog, not the CRM routes. It reads the 4a helper, so it starts after 4a merges.
 
-### 4c. H3, funnel route v2. Task 6059. HIGH, R8
+### 4c. H3, funnel route v2. Task 6059. HIGH, R8. BUILT 2026-12-11 (branch `crm-funnel`, awaiting merge)
 - **Why:** The Funnel counts "reached any later stage", has no pipeline or date filter, and mixes Lost into the order.
 - **A member can then:** read each step of one pipeline, or of a lead pipeline chained into a deal pipeline. The read takes a date range, a source group and an owner.
 - **Today:** `reports.py:443` `GET /crm/reports/funnel` returns entered, advanced, percent forward and a median dwell for each stage. It reads names (`reports.py:469`). It has no filter.
@@ -379,7 +399,132 @@ in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` fi
 - **Fence:** `tests/unit/test_crm_funnel_v2_r8.py` (new, real Postgres): the funnel narrows by design. Lost never appears among the steps. A renamed stage keeps its count. A deal with no history is `estimated`. A Mirror org returns 409. The same inputs give the same counts. The old `/reports/funnel` answer does not change. The seeded fixture holds a rename and an orphan name.
 - **Done when:** on a seeded org the route matches a hand count for a 3-stage pipeline. It also matches for a lead-to-deal chain. The `unmatched` tally is 0.
 
-### 4d. H4, the Funnel screen. Task 6059. STANDARD
+**Case for 4c: a deal that moved between pipelines.** The log reads stage NAMES. A deal that
+moved from one pipeline to another carries its old moves for each stage name that both
+pipelines share. The new funnel must read those moves by stage id, so a move is never counted
+in the pipeline that the deal left. Task 2046 (3g) does not fix this for the old funnel.
+
+**As built (4c).** The code is `routes/crm/funnel.py`. Its module docstring owns the rules of
+the numbers, and `test_crm_funnel_v2_r8.py` holds one test for each rule. The same file
+compares the route with a model of the rules over random data. These are the decisions.
+
+- **C1. The order is the order of the board.** Both halves rank by the position of the
+  organization (`crm_deal_statuses` and `crm_lead_statuses`), and never by the membership row.
+  A stage that the pipeline does not list is a step while it holds a record.
+- **C2. A step is a stage of type `open` or `ongoing`.** Lost and on hold are no step. A move
+  into a stage on hold changes no count. The first step is the entry, so the first stage often
+  shows the same count.
+- **C3. A log row counts for the pipeline that it names.** Two pipelines can share one stage, so
+  the stage id alone is not enough. That closes the case above.
+- **C4. An id wins over a name.** The name decides for a row with no id, and for an id that names
+  no stage (B7 of 4a). A name that is no stage of this funnel is `unmatched`.
+- **C5. A chain with no feed goes to the default deal pipeline.** That is the feed rule of CRM-M4.
+  The default lead list goes there too.
+- **C6. A lead whose deal is in another deal pipeline reaches "Deal created" only.**
+  `deals_elsewhere` counts these leads. Until 3e ships, a convert ignores the feed, so this
+  count can be high for a lead pipeline that feeds another one than the default.
+- **C7. A record of the backfill is an estimate.** Its one row holds the stage of that day. It
+  gives a date, and no history.
+- **C8. `GET /crm/mode` says `funnel: true`** for a Native CRM with the flag on. So the screen
+  (4d) knows when to draw it.
+- **C9. A backfill row takes no place in the order of the moves.** It holds the creation date
+  and the stage of the backfill day. So the `from` of the first real move still counts.
+- **C10. A move between pipelines is an estimate until 3f ships.** A PATCH of `pipeline_id` alone
+  writes no row (B6). The next move names a `from` stage of this pipeline, and no row dates it.
+  That stage does not count, and the record is an estimate. 3f owns the row. A record that left
+  and came back, with no move in between, still reads as recorded.
+- **C11. No nested-loop join.** The route sets `enable_nestloop` off for its transaction. With no
+  fresh statistics, a chain over 100,000 log rows took 49 s, and it takes 0.4 s now.
+
+#### The contract of 4c, for the screen (4d) and the chat (4f)
+
+`GET /crm/reports/funnel/v2`, and `GET /crm/reports/funnel/v2/dropped` with the same inputs.
+
+| Input | Value |
+|---|---|
+| `pipeline` | A lead pipeline id, a deal pipeline id, or `leads` (the default lead list). Needed |
+| `chain` | `true`: go on into the deal pipeline that the lead pipeline feeds |
+| `from`, `to` | `YYYY-MM-DD`, both inclusive, on the day that the record entered |
+| `source` | A lead source, in any case and spacing. With the value groups on (2b), also the name or the token of a group: it counts what `custom.lead_source` counts in a total. A deal has the source of its lead |
+| `owner` | An email address, or `me`. In a chain, the owner of the lead |
+| `recorded_only` | `true`: leave the estimates out |
+| `step`, `page` | `/dropped` only: the `key` of a step, and the page from 1. 50 records a page |
+
+| Answer | When |
+|---|---|
+| 404 | The flag is off. Or the organization does not hold the pipeline. Or the funnel has no such step |
+| 409 `mirror_mode_funnel` | A Mirror organization |
+| 422 | A bad date, `chain` on a deal pipeline, or `/dropped` on the last step. `detail` is plain words |
+
+**One worked example.** "Website" (Enquiry, Called) feeds "Machines" (Meet, Quote, Trial). Eight
+leads entered. Two stopped at Enquiry and three at Called. Three became deals: one is still in
+Meet, one was lost after Quote, and one was won. So 8 = 1 won + 2 + 3 + 0 + 1 + 1 + 0.
+
+```json
+{
+  "pipeline": {"id": "…", "name": "Website", "kind": "lead"},
+  "feeds": {"id": "…", "name": "Machines", "kind": "deal"},
+  "date_from": null, "date_to": null, "zone": "UTC", "source_values": null,
+  "recorded_only": false,
+  "entered": 8, "won": 1,
+  "estimated": 0, "estimates_left_out": 0, "undated": 0, "deals_elsewhere": 0,
+  "unmatched": {"records": 0, "stages": []},
+  "idle_after_days": 14,
+  "steps": [
+    {"key": "entry", "kind": "entry", "label": "Entered", "half": "lead", "stage_id": null,
+     "reached": 8, "estimated": 0, "percent_of_previous": null, "percent_of_start": 100.0,
+     "median_days": null, "median_samples": 0,
+     "drop": {"records": 0, "lost": 0, "open": 0, "idle": 0, "estimated": 0, "reasons": []}},
+    {"key": "<stage id>", "kind": "stage", "label": "Enquiry", "half": "lead",
+     "stage_id": "<stage id>",
+     "reached": 8, "estimated": 0, "percent_of_previous": 100.0, "percent_of_start": 100.0,
+     "median_days": 0.0, "median_samples": 8,
+     "drop": {"records": 2, "lost": 1, "open": 1, "idle": 1, "estimated": 0,
+              "reasons": [{"label": "No budget", "records": 1, "attributed": true}]}},
+    {"key": "<stage id>", "kind": "stage", "label": "Called", "half": "lead",
+     "stage_id": "<stage id>",
+     "reached": 6, "estimated": 0, "percent_of_previous": 75.0, "percent_of_start": 75.0,
+     "median_days": 1.0, "median_samples": 5,
+     "drop": {"records": 3, "lost": 1, "open": 2, "idle": 2, "estimated": 0,
+              "reasons": [{"label": "Price", "records": 1, "attributed": true}]}},
+    {"key": "deal_created", "kind": "deal_created", "label": "Deal created", "half": "deal",
+     "stage_id": null,
+     "reached": 3, "estimated": 0, "percent_of_previous": 50.0, "percent_of_start": 37.5,
+     "median_days": null, "median_samples": 2,
+     "drop": {"records": 0, "lost": 0, "open": 0, "idle": 0, "estimated": 0, "reasons": []}},
+    "… Meet 3, Quote 2, Trial 1 …",
+    {"key": "won", "kind": "won", "label": "Won", "half": "deal", "stage_id": null,
+     "reached": 1, "estimated": 0, "percent_of_previous": 100.0, "percent_of_start": 12.5,
+     "median_days": null, "median_samples": 1, "drop": null}
+  ]
+}
+```
+
+`GET /crm/reports/funnel/v2/dropped?pipeline=…&chain=true&step=<the id of Meet>` gives the one
+record of that drop. `total` is always the `drop.records` of the step.
+
+```json
+{"step": "<stage id>", "label": "Meet", "total": 1, "page": 1, "page_size": 50,
+ "rows": [{"id": "<lead id>", "kind": "lead", "name": "L6", "owner_email": "asha@x.test",
+           "stage": "Meet", "state": "open", "lost_reason": null, "idle_days": 2,
+           "idle": false, "estimated": false, "entered_at": "2026-10-01T12:00:00+00:00",
+           "deal_id": "<deal id>", "deal_name": "X6"}]}
+```
+
+**How to draw it.** Bars: `reached`. "Step to step" is `percent_of_previous`, and "From start"
+is `percent_of_start`. The line under a bar is its `drop`, and it is about the records that
+stopped THERE. `idle_days` is null when no date gives it, so show "unknown" and not 0. A null
+`median_days` has too few samples, so show nothing.
+
+**Show the zone (4d).** The screen must show `zone` beside the two dates. A day of the window is
+a day in that zone, and not in the zone of the browser.
+
+**A source that no lead has.** `source_values` holds the stored lead sources that `source`
+counted, for example `["WEBSITE", "Website"]`. It is null with no `source`. It is `[]` when no
+lead of the CRM has that source, and the answer is 200 with zeros. Then the screen (4d) and the
+chat (4f) must say "No lead has this source", and never "Nothing dropped".
+
+### 4d. H4, the Funnel screen. Task 6059. STANDARD. BUILT 2026-12-11 (branch `crm-funnel-screen`, awaiting merge)
 `Reports.tsx:241` draws the old funnel. Behind `CRM_FUNNEL_ORGS`, a new screen replaces it.
 It uses `ReportView` and the `funnel` chart kind (`src/lib/charts/kinds.mjs`).
 The screen has a pipeline picker, a date range, a source picker and a drop-off list.
@@ -389,15 +534,37 @@ A footnote states the estimate and the undated count.
 - **Fence:** `crmFunnel.test.ts` (new).
 - **Done when:** the plan's mockup (`funnel-drop-off.png`) matches the live screen in structure, not in numbers.
 
-### 4e. H5, the conversion strip on the board. Task 6059. STANDARD
+### 4e. H5, the conversion strip on the board. Task 6059. STANDARD. BUILT 2026-12-11 (branch `crm-funnel-screen`, awaiting merge)
 A strip of conversion above the board, turned on in Board options. Same route as 4c.
 `KanbanBoard.tsx` and `CrmViewBar.tsx`. **Fence:** `crmLeadBoard.test.ts` (extend).
 
-### 4f. H6, chat tool `crm_funnel`. Task 6059. STANDARD
+### 4f. H6, chat tool `crm_funnel`. Task 6059. STANDARD. BUILT 2026-12-11 (branch `crm-funnel-screen`, awaiting merge)
 A chat twin on the same route as 4c in `apps/agents/agent-crm/agents.py` with a row in
 `app_manifests/crm.py`. The parity ceiling stays 0 (`chat_parity.py:1823`). It answers
 "where do website leads drop off?" with the numbers of 4c. **Fence:**
 `tests/unit/test_crm_chat_parity.py` and a new `test_crm_funnel_tool.py`.
+
+**As built (4d, 4e, 4f).**
+- **4d.** The screen is `components/FunnelScreen.tsx`, with its words in `lib/funnel.ts`. It draws in
+  the Reports tab, in place of the old funnel, only when `GET /crm/mode` says `funnel: true`. It does
+  not use `ReportView`. That component draws a made report document with a PDF, and the screen is a
+  live read. The bars are the `bg-primary` token. The `funnel` chart kind is an ECharts funnel with no
+  room for a drop line under each bar. "Entered" and the first stage fold into one row when their
+  counts match and no record stopped at "Entered". With the value groups
+  on (2b), the source is a picker from `GET /crm/value-groups`: the groups, then the other sources. With
+  the groups off, or when that read fails, it is a text box, because no other route lists the values.
+  The pipeline at the top of the tab moves the Funnel card to the leads that lead into that pipeline, or
+  to its deals. A pick in the card holds until the next pick at the top. A failed report read leaves the
+  card on screen.
+- **4e.** `components/ConversionStrip.tsx`, with `lib/funnelStrip.ts`. The choice is in the member's
+  board shape (`conversionStrip`, off by default), and Board options shows it only with the flag. The
+  Leads board reads the default list as a chain, and the Deals board reads its pipeline. The window is
+  the last 90 days. The read is cached under `crm:`. With the choice off, nothing draws.
+- **4f.** `crm_funnel` is in the dark pack `crm-funnel`, with the same rules as `crm-modules`
+  (`tool_packs.packs_on`, `hidden_packs`, `FOLLOWS`, `_tool_injection.FUNNEL_READS`). The tool reads the
+  route and nothing else. A stage name and a source name are fenced. The manifest row of
+  `/crm/reports/funnel/v2` is the tool. The row of `/dropped` stays exempt, because the chat says the
+  numbers and the screen opens the records. The parity ceiling stays 0.
 
 **Close of rung 4.** The owner's walk from §3 in the main org. The chat gives the same
 numbers as the screen.
@@ -421,7 +588,7 @@ Flips need a dated line in `.claude/OWNER_GRANTS.md`. `enforcement-flip` runs to
 **Dated flip tasks (D265 C).** Each flag ships OFF. The builder makes one dated flip task
 for each flag, in Backlog under epic 2732:
 - `CRM_TOUCH_ORGS` (2a).
-- `CRM_VALUE_GROUPS_ORGS` (2b).
+- `CRM_VALUE_GROUPS_ORGS` (2b). "Suggest groups" also needs `crm.value_groups=on` in `DECIDE_FEATURE_MODES`, and the org in `CRM_DECIDE_ORGS`.
 - `CRM_JOURNEY_LOG_ORGS` (4a). It flips only after the release serves everywhere.
 - `CRM_FUNNEL_ORGS` (4c to 4f).
 - `CORE_EVENTS_ORGS` and `WORKFLOW_UNATTENDED_ORGS` (4b). Check them first. D266.3 lists 16 ids, and task 5902 changes the `*` rule.

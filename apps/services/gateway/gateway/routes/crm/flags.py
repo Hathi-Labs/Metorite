@@ -62,6 +62,20 @@ gateway reads them.
   it only after the release serves on every box (R6). A name in the list
   spends nothing, so its flip is gate ``enforcement-flip``. Fence:
   ``tests/unit/test_crm_journey_log_r8.py``.
+* ``CRM_FUNNEL_ORGS`` — the organization ids that get the funnel of drop-offs
+  (CRX rung 4c, task 6059, ``crm_complete.md`` §7). The grammar is the one of
+  ``CRM_ORGS``. An empty list allows no organization:
+  ``GET /crm/reports/funnel/v2`` and its ``/dropped`` answer 404, and
+  ``GET /crm/mode`` leaves out ``funnel``. :func:`funnel_allowed` is the one
+  check. A name in the list spends nothing, so its flip is gate
+  ``enforcement-flip``. Fence: ``tests/unit/test_crm_funnel_v2_r8.py``.
+* ``CRM_VALUE_GROUPS_ORGS`` — the organization ids that group the values of a
+  CRM field (CRX rung 2b, task 6056, ``crm_complete.md`` §5). The grammar is
+  the one of ``CRM_ORGS``. An empty list allows no organization: each
+  ``/crm/value-groups`` path answers 404, the stored groups stay, and no list,
+  total or chat reads one. :func:`value_groups_allowed` is the one check. A
+  name in the list spends nothing, so its flip is gate ``enforcement-flip``.
+  Fence: ``tests/unit/test_crm_value_groups_r8.py``.
 * ``CRM_FILL_RANK_ORGS`` — the organization ids that get the fill rank and
   the source labels of the mirror (WS-53 CRM-Q17a-1, ``crm_platform.md``
   §18.9.3). The grammar is the one of ``CRM_ORGS``. An empty list allows no
@@ -201,6 +215,21 @@ gateway reads them.
   ``form_landing``. :func:`form_landing_allowed` is the one check, and it
   needs :func:`forms_allowed` too. 🔴 The flip is the owner's act. Fence:
   ``tests/unit/test_crm_form_landing.py``.
+* ``CRM_FORM_RESULTS_ORGS`` — the organization ids whose Results tab of a web
+  form shows how many answers became deals (CRM-FORMS WF-5a, task 6091,
+  ``crm_conversational.md`` CRM-M10). The grammar is the one of ``CRM_ORGS``.
+  An empty list allows no organization: ``GET /crm/forms/{id}/submissions``
+  answers as before, with no new query. :func:`form_results_allowed` is the one check, and it needs
+  :func:`forms_allowed` too. The flag moves no money and reaches no person.
+  Fences: ``tests/unit/test_crm_forms.py``, ``tests/unit/test_crm_forms_r8.py``.
+* ``CRM_FORM_STUDIO_ORGS`` — the organization ids whose Forms tab shows the
+  start box and the four steps (CRM-FORMS WF-3a, task 6089,
+  ``crm_conversational.md`` CRM-M10). The grammar is the one of ``CRM_ORGS``.
+  An empty list allows no organization: the Forms tab draws as before, and
+  ``GET /crm/mode`` leaves out ``form_studio``. The flag changes the screen
+  only. :func:`form_studio_allowed` is the one check, and it needs
+  :func:`forms_allowed` too. 🔴 The flip is the owner's act. Fence:
+  ``tests/unit/test_crm_forms.py``.
 * ``CRM_FORMS_MAIL_ORGS`` — the organization ids whose web forms may queue
   the thank-you mail (CRM-FORMS S13b, task 5349, ``crm_conversational.md``
   CRM-M12 and "S13 build notes" B9). The grammar is the one of ``CRM_ORGS``.
@@ -397,6 +426,44 @@ def form_landing_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_form_results_orgs() -> frozenset[str]:
+    """The organization ids whose Results tab counts deals (WF-5a). Empty
+    means none."""
+    return _parse_orgs(str(get_settings().crm_form_results_orgs or ""))
+
+
+def form_results_allowed(organization_id: str | None) -> bool:
+    """True when the Results tab of this org counts the deals (task 6091).
+
+    It needs :func:`forms_allowed` AND a place on ``CRM_FORM_RESULTS_ORGS``, or
+    ``*`` there. It reads the settings on each call, so a reload applies a flip.
+    """
+    if not forms_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_form_results_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_form_studio_orgs() -> frozenset[str]:
+    """The organization ids whose Forms tab shows the start box and the four
+    steps (WF-3a). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_form_studio_orgs or ""))
+
+
+def form_studio_allowed(organization_id: str | None) -> bool:
+    """True when the Forms tab of this org shows the start box (task 6089).
+
+    It needs :func:`forms_allowed` AND a place on ``CRM_FORM_STUDIO_ORGS``, or
+    ``*`` there. It reads the settings on each call, so a reload applies a flip.
+    """
+    if not forms_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_form_studio_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_forms_mail_orgs() -> frozenset[str]:
     """The organization ids whose forms may queue the thank-you mail (S13b).
     Empty means none."""
@@ -447,6 +514,25 @@ def journey_log_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_funnel_orgs() -> frozenset[str]:
+    """The organization ids that get the funnel (CRX 4c). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_funnel_orgs or ""))
+
+
+def funnel_allowed(organization_id: str | None) -> bool:
+    """True when this org gets the funnel of drop-offs (CRX 4c, task 6059).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_FUNNEL_ORGS``, or ``*`` there. It reads the settings on
+    each call, so a SIGHUP reload applies a flip (``docs/flag_reload.md``).
+    """
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_funnel_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_products_orgs() -> frozenset[str]:
     """The organization ids that get the catalog product (OPM-1b). Empty means none."""
     return _parse_orgs(str(get_settings().crm_products_orgs or ""))
@@ -482,6 +568,25 @@ def modules_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_modules_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_value_groups_orgs() -> frozenset[str]:
+    """The organization ids that group the values of a field (CRX 2b). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_value_groups_orgs or ""))
+
+
+def value_groups_allowed(organization_id: str | None) -> bool:
+    """True when this org groups the values of a CRM field (CRX 2b, task 6056).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_VALUE_GROUPS_ORGS``, or ``*`` there. It reads the settings
+    and nothing else, and no module reads it at import, so a SIGHUP reload
+    applies a flip (``docs/flag_reload.md``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_value_groups_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -821,6 +926,19 @@ async def require_crm_forms(
         raise HTTPException(status_code=404, detail="Not Found")
 
 
+async def require_crm_funnel(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization gets the funnel (CRX 4c).
+
+    It is a dependency of each route, so it runs before FastAPI checks a
+    query value. A dark org gets 404 for any request, also a bad one. It
+    reads ``user.organization_id`` and nothing else from the request.
+    """
+    if not funnel_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
 async def require_form_landing(
     user: Annotated[UserContext, Depends(get_current_user)],
 ) -> None:
@@ -855,6 +973,20 @@ async def require_crm_modules(
     request.
     """
     if not modules_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_value_groups(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization groups values (CRX 2b).
+
+    It is a dependency of each route, so it runs before the admin check (403)
+    and before the handler reads the body. A dark org gets 404 for any
+    request. It reads ``user.organization_id`` and nothing else from the
+    request.
+    """
+    if not value_groups_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

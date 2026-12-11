@@ -1,3 +1,4 @@
+import type { FormTab } from "../urlState";
 import { cleanDesign, colorIssue } from "./design";
 import { landingProblems } from "./landing";
 import { mailIssues, tidy as tidyMail } from "./mailModel";
@@ -348,8 +349,73 @@ export function isDirty(model: FormModel, baseline: FormModel): boolean {
 
 // ── Validation ─────────────────────────────────────────────────────────────
 
-export type IssueSection = "look" | "landing" | "name" | "target" | "routing" | "fields" | "owner" | "origins" | "thanks" | "consent" | "tags" | "mail";
+export type IssueSection = "look" | "landing" | "name" | "target" | "routing" | "fields" | "owner" | "origins" | "thanks" | "consent" | "tags" | "mail" | "closes";
 export type Issue = { section: IssueSection; message: string; fieldKey?: string };
+
+// ── The four steps (WF-3a, task 6089) ──────────────────────────────────────
+
+/** The step of the editor that holds the part of the form of each section. Design is `edit`, and Publish is `embed`. */
+export const STEP_OF: Record<IssueSection, Exclude<FormTab, "results">> = {
+  look: "edit",
+  landing: "edit",
+  name: "edit",
+  fields: "edit",
+  target: "answers",
+  routing: "answers",
+  owner: "answers",
+  thanks: "answers",
+  mail: "answers",
+  consent: "answers",
+  origins: "embed",
+  tags: "embed",
+  closes: "embed",
+};
+
+/** The step of the privacy contact: its field is under the limits. */
+export const PRIVACY_STEP: FormTab = STEP_OF.consent;
+
+/**
+ * The step to open after a refused save: the one on screen when it holds a problem, else the step of the
+ * first problem. With no problem it is the step on screen.
+ */
+export function stepToShow(issues: readonly Issue[], current: FormTab): FormTab {
+  if (issues.length === 0 || issues.some((i) => STEP_OF[i.section] === current)) return current;
+  return STEP_OF[issues[0].section];
+}
+
+/**
+ * A last day that the member picked and that is already past. The form would go live and shut at once.
+ * Only a day that differs from the saved one counts, so an old closed form still saves.
+ */
+export function pastCloseIssue(m: Pick<FormModel, "closes_at">, baseline: Pick<FormModel, "closes_at">, now: Date = new Date()): Issue | null {
+  const day = closesDay(m.closes_at);
+  if (!day || m.closes_at === baseline.closes_at) return null;
+  return day < now.toISOString().slice(0, 10) ? { section: "closes", message: "This day is past. The form would close at once. Pick a day that has not come." } : null;
+}
+
+/**
+ * Each CRM field of the target that the CRM needs: a form that publishes must have a required question that saves to it.
+ * A publish without it gets 422 `required_unmapped`, so the editor says it first.
+ */
+export function requiredIssues(m: FormModel, lists: Pick<FormsLists, "targets">): Issue[] {
+  const target = targetOf(lists, m.target);
+  if (!target) return [];
+  const out: Issue[] = [];
+  for (const need of target.fields.filter((f) => f.required)) {
+    const has = m.fields.some((f) => f.required && f.maps_to && placesOf(f.maps_to).includes(need.field_key));
+    if (!has) {
+      const crm = `${groupOf(m.target, need.field_key, target.label)} ${need.label.toLowerCase()}`;
+      out.push({ section: "fields", message: `The CRM needs ${crm}. Add a required question that saves to it, then publish.` });
+    }
+  }
+  return out;
+}
+
+/** The date of a `closes_at` for an input of type date. */
+export const closesDay = (closes: string | null): string => (closes && /^\d{4}-\d{2}-\d{2}/.test(closes) ? closes.slice(0, 10) : "");
+
+/** The `closes_at` of a day that the member picked: the end of that day, in UTC. An empty day clears it. */
+export const closesAtOf = (day: string): string | null => (/^\d{4}-\d{2}-\d{2}$/.test(day) ? `${day}T23:59:00Z` : null);
 
 const LEAD_IDENTITY = new Set(["first_name", "last_name", "email", "phone"]);
 const DEAL_IDENTITY = new Set(["contact.first_name", "contact.last_name", "contact.email"]);
@@ -440,6 +506,9 @@ export function validate(m: FormModel, lists: FormsLists): Issue[] {
   for (const o of m.allowed_origins) {
     if (normaliseOrigin(o) !== o) out.push({ section: "origins", message: `"${o}" is not an https website address.` });
   }
+
+  // The day that it stops.
+  if (m.closes_at && !closesDay(m.closes_at)) out.push({ section: "closes", message: "Pick a day for the form to close, or clear it." });
 
   // Source tags.
   for (const t of m.source_tags) {

@@ -159,15 +159,15 @@ export function testWords(result: FormTestResult, form: Pick<Form, "target" | "d
         // The module is gone, or it is there and the CRM has no room for one more record.
         const there = lists.targets?.some((t) => t.target_id === form.target) ?? false;
         lines.push(
-          `${there ? "The CRM has no room for one more record" : "The module that this form sends answers to is gone"}, so it would make no record. The answer would wait in Results, marked "Needs a fix".${result.record_kind === "contact" ? " The person would be a contact." : ""} ${there ? "Delete records that you do not use." : "Pick another place in the Edit tab."}`,
+          `${there ? "The CRM has no room for one more record" : "The module that this form sends answers to is gone"}, so it would make no record. The answer would wait in Results, marked "Needs a fix".${result.record_kind === "contact" ? " The person would be a contact." : ""} ${there ? "Delete records that you do not use." : "Pick another place in the form editor."}`,
         );
         break;
       }
       if (place?.gone) {
-        lines.push(`It would make a ${kind}${where}${forWho}, marked "Needs a fix". The place that the form names for this answer is gone. Pick another one in the Edit tab.`);
+        lines.push(`It would make a ${kind}${where}${forWho}, marked "Needs a fix". The place that the form names for this answer is gone. Pick another one in the form editor.`);
         break;
       }
-      lines.push(`It would make a ${kind}${where}${forWho}, with only part of the answers. A field this form saves to has changed. Fix the mapping in the Edit tab.`);
+      lines.push(`It would make a ${kind}${where}${forWho}, with only part of the answers. A field this form saves to has changed. Fix the mapping in the form editor.`);
       break;
     case "linked":
       lines.push(

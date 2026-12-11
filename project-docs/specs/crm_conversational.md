@@ -4,6 +4,10 @@
 
 **Task 5900 (CRM-M10 WF-4, slice LP-1, built 2026-12-10, in review, migration 690, dark behind `CRM_FORM_LANDING_ORGS`).** A form can be a landing page, and a person makes one by talking to Mira. The draft saves with no card, and the open editor shows it. **LP-2 is built (2026-12-11, client only, no migration):** the Page card of the editor adds, edits, moves and removes the parts of a page. **LP-3 is built (2026-12-11, migration 702, dark behind the same flag):** a page shows up to three pictures, from the Page card or from a photo in the chat. See "WF-4 build notes".
 
+**Task 5906 (CRM-M10 WF-6b, built 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`).** A form that Mira makes shows in the chat as a picture of its page, with Open. The card `formPreview` holds the form id only. It draws the preview page in the `PageFrame` of the editor, with `sandbox=""`. With the flag off, the tool draws no card and answers the same bytes. See "WF-6b build notes" under CRM-M10.
+
+**Task 6089 (CRM-M10 WF-3a, built 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`).** The Forms tab has a start box: one sentence for Mira, six templates and a copy of a form. The editor has four steps, Design, Answers, Publish and Results, and one Publish button. With the flag off, the tab draws as before. **OWNER-GATE:** the owner flips the flag after a preview. See "WF-3, WF-5 and WF-6b: the slices" and "WF-3a build notes" under CRM-M10.
+
 **Task 5905 (CRM-M10 WF-6a, built 2026-12-10, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A person builds a web form by talking to Mira. The `crm-forms` tool pack gives the normal chat the 13 form tools. The chat makes and changes a DRAFT form with no card, except for five things that can steer the public. The publish card shows all that goes live. The open editor follows the chat, and the chat knows which form is open. **OWNER-GATE:** the merge turns the pack on in production. See "WF-6a build notes" under CRM-M10.
 
 **Tasks 5012, 5015 (text half) and 5892 (CRM-M10-UX-2, UX-5 text half, WF-1b) are built (2026-12-10, in review, no migration, dark behind `CRM_FORMS_ORGS`).** The editor has a Results tab, and a Share tab (the old Embed tab). Share gives install steps for eight site builders and a "Send a test" dialog. The editor also has a lead pipeline picker. `GET /crm/forms/{id}/submissions?detail=1` adds the answers, the page and the counts. See "UX-2, UX-5 text half and WF-1b build notes" under CRM-M10.
@@ -2606,6 +2610,8 @@ Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4
 | WF-4 | 5900 | 4 | HIGH | Landing pages, in the slices LP-1 to LP-3 (see "WF-4 build notes"). The page draws the logo of the org and up to three pictures. A readable address needs an owner decision |
 | WF-5 | 5901 | 5 | HIGH | The results of each form |
 
+WF-5a BUILT 2026-12-11
+
 The demo tasks are 5893 (rung 1) and 5898 (rung 2).
 
 **The flags on production (2026-12-10).** `PUBLIC_DOOR_ORGS`, `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS` are `*` (D266). A form can be published, and its public link works, because S5 B is merged. The thank-you mail has no screen until S13d ships.
@@ -2736,6 +2742,163 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/crm
 The gateway half is in `routes/operator.py`: `POST /internal/operator/forms/find`, and the read and the `close` of `/internal/operator/organizations/{slug}/forms/{form_id}`. The one writer of `crm_forms` closes the form and the door (`forms.take_down`). The Console half is `POST /orgs/forms/takedown`. A repeat changes nothing, so a retry is safe. It reads no flag, so it also works on a company that is off `CRM_FORMS_ORGS`. Fences: `test_operator_form_takedown_r8.py` (R8), `test_crm_thank_you_send_r8.py` (R8), `test_operator_door.py`, `test_operator_roles.py`, `test_shell_needs.py`, `forms/close/route.test.ts` and `formClose.test.ts`.
 
 **Not built.** A link "Report this page" for a visitor, and a scan that finds a bad page. A company that does it again needs a suspension, or its name off `CRM_FORMS_ORGS`.
+
+#### WF-3, WF-5 and WF-6b: the slices (cut 2026-12-11)
+
+The slices below finish the screens of the intent page `project-docs/research/web_forms_2026-12/index.html`, "The screens, as a story". Each slice has a task. WF-3a is built (see "WF-3a build notes").
+
+**Built already. Do not plan it again.**
+
+- Five looks, corners, colour, logo and two columns (WF-1a).
+- The server preview of unsaved edits, `POST /crm/forms/preview`.
+- The chat draft, the editor that follows it, and `crm.open_form` (WF-6a).
+- The tabs Edit, Share and Results, the test and "Connected".
+- Landing parts and pictures (WF-4).
+- The history rows in the area `form` (UX-7a).
+- The total and the count for each source tag (UX-2).
+
+**Three facts that bind the cut.**
+
+1. `CRM_FORMS_ORGS` is `*` on production. A slice behind that flag alone is live when it ships. So each screen slice has a new flag, default off.
+2. Publish needs `privacy_contact`, and a new form has none. This breaks the two minutes. WF-3a fills it with the address of the member. The publish confirm already names it.
+3. `FormEditor.tsx` (about 1,000 lines) is the point where slices collide. WF-3a, 3b, 3c, 3d and 3e go one after the other there.
+
+**Short paths.** `G` is `apps/services/gateway/gateway/routes/crm`. `W` is `workbench/control_plane/src/app/crm`. `A` is `apps/agents/agent-crm/agents.py`.
+
+| Order | Slice | Task | Tier | Migration | Flag | Depends on |
+|---|---|---|---|---|---|---|
+| 1 | WF-3a Start box and four steps | 6089 | STANDARD | No | New `CRM_FORM_STUDIO_ORGS` | PR 4365 merged |
+| 2 | WF-3b Click the page | 6090 | HIGH (frame rights) | No | The same | 3a |
+| 3 | WF-5a Answers to deals | 6091 | STANDARD, R8 | No | New `CRM_FORM_RESULTS_ORGS` | None |
+| 4 | WF-3c A live form keeps a draft | 6092 | HIGH | Yes | New `CRM_FORM_DRAFT_ORGS` | 3a |
+| 5 | WF-6b The form in the chat (built, in review) | 5906 | STANDARD | No | `CRM_FORM_STUDIO_ORGS` | None |
+| 6 | WF-3d Choose many, rating, "show only if" | 6093 | HIGH (public page) | No | New `CRM_FORM_KIT_ORGS` | 3b |
+| 7 | WF-3e The sixth look and the layouts | 6094 | HIGH (public page) | No | `CRM_FORM_KIT_ORGS` | 3d |
+| 8 | WF-5b Saw and started | 6095 | HIGH (public door) | Yes | New `CRM_FORM_STATS_ORGS` | 5a. OWNER |
+| 9 | WF-3f The file question | 6095 | HIGH (public upload) | Yes | New `CRM_FORM_FILES_ORGS` | 3d. OWNER |
+
+Each new flag needs these places: `flag_registry.py`, `flags.py`, `docs/flag_reload.md` and `tests/fences.json`. It also needs one key of `GET /crm/mode`, which `W/lib/forms/formsFlag.ts` reads. Take each migration number when you build the slice (R1).
+
+##### WF-3a. Start box and four steps (task 6089)
+
+- **Value.** A person types one sentence, or picks a template, and gets a draft to publish.
+- **Files.** New: `W/lib/forms/templates.ts` and `W/components/forms/StartBox.tsx`. Changed: `FormsSection.tsx`, `FormsList.tsx` (empty state, "New form" and the row action "Duplicate"), `FormEditor.tsx`, `W/lib/urlState.ts`, `lib/forms/listModel.ts` and `lib/forms/editorState.ts`. Server: the flag and its `GET /crm/mode` key only.
+- **The sentence.** It takes the existing chat path, with no new model call: `openAssistant({ text, fresh: true })` of `src/lib/shell/assistant.ts`, as "Build it" of Studio does. The Forms surface `crm-forms` loads the pack. Mira calls `crm_create_form`, and `crm.open_form` opens the draft. The ask is "Make a web form: " and the words. It has no `typed` mark, because the member did not type all of them.
+- **A template or a copy.** No model runs. The code calls `getFormsApi().create()`. A template is pure data on `commonField` and the targets route. The six are contact, quote, event, brochure, service and dealer. A copy takes `toInput(modelOf(form))`, adds "(copy)" and drops `confirmation_mail`. The chat can copy today with `crm_get_form` and `crm_create_form`.
+- **The steps.** The URL keys `edit`, `embed` and `results` stay, and `answers` is new. Answers takes "Where do submissions go", the owner, "After the visitor sends it", the mail and the limits. Publish takes the sites, the tags, Share and a closes-on date (`closes_at`). With the flag off, the three tabs stay.
+- **One Publish button.** It saves, then shows the present confirm. `PRIVACY_CODE` and each `IssueLines` section must open the step that holds the field.
+- **Fences.** New: `templates.test.ts` and `startBox.test.tsx`. Cases in `forms.test.tsx`, `editorState.test.ts`, `place.test.tsx`, `routing.test.tsx` and the `urlState` tests. `test_crm_forms.py` holds the mode key.
+- **Done when.** Each template saves and publishes with two changes. A stub test sees one `openAssistant` call with the sentence. A refused publish lands on the right step. With the flag off, the editor draws as before. Captures: light, compact, 320 px and the docked chat at 400 px. A timed walk takes under two minutes.
+- **Not in parallel with** any change of `FormEditor.tsx` or `FormsSection.tsx`.
+
+##### WF-3b. Click the page (task 6090)
+
+- **Value.** A person clicks a question on the real page, and only its settings show.
+- **Seam.** The frame is `srcDoc` with `sandbox=""`, so no click comes out today. Use `sandbox="allow-same-origin"` with no `allow-scripts`. The page still runs no script, and its CSP tag stays. The editor then listens on `contentDocument`. No server byte changes.
+- **The map.** The page already has `f_<key>`, `e_<key>`, `#form`, `h1`, `.intro` and `.logo`. A click on a landing part opens the Page card. The preview drops unfinished parts, so a part number would be wrong.
+- **Files.** `FormPreview.tsx` (`PageFrame`), new `W/lib/forms/pagePick.ts` and `W/components/forms/PartSettings.tsx`, `FormEditor.tsx`, `FieldRow.tsx`, `LookCard.tsx` and `LandingCard.tsx`.
+- **Watch.** A disabled send button may give no click, so read the point of the pointer. Stop each link. Keep the scroll and the pick when the frame loads again. Keep a list of the questions, because a keyboard user cannot pick in the frame.
+- **Fences.** New `pagePick.test.ts`. `forms.test.tsx:210` asserts `sandbox=""` now. It must assert `allow-same-origin` alone, and fail on `allow-scripts`. The golden `crm_form_plain_pages.json` must not change.
+- **Done when.** A click on each kind of part opens its settings, and Escape shows the list. A hostile label runs nothing in a real browser. Captures as for 3a.
+- **Not in parallel with** 3a or 3d.
+
+##### WF-5a. Answers to deals (task 6091)
+
+- **Value.** Each form and each source shows how many answers became deals.
+- **Files.** `G/forms.py`: the submissions route with `detail=1`, beside `_SUBMISSION_COUNTS_SQL`, adds `deals` and `won` for each tag and a date range. `W/components/forms/ResultsTab.tsx`, `W/lib/forms/resultsModel.ts` and `types.ts`. `A`: `crm_form_submissions` says the counts in one line, and no answer text.
+- **The count.** It counts distinct deals: `record_kind = 'deal'`, or the `converted_deal_id` of the lead. A module record and a linked contact are no deal.
+- **Fences.** `test_crm_forms_r8.py` (two orgs, a converted lead, a deleted deal, two answers with one deal), `test_crm_form_tools.py` and `results.test.tsx`.
+- **Done when.** Sent, deals and won show for each source, and the chat gives the same numbers. No path is new, so the route ledger does not change.
+- **Parallel with** 3a. Not with PR 4259, which deletes a submission. `crm-funnel-screen` also edits `A`.
+
+##### WF-3c. A live form keeps a draft (task 6092)
+
+- **Value.** A person edits a live form in safety, presses Update, and can go back.
+- **Data.** `crm_forms.pending` is JSONB NULL. A new table `crm_form_versions` holds organization, form, number, values, actor and time. It has FORCE RLS and keeps the newest 50 for each form. No backfill: the first Update also stores the version before it.
+- **Routes.** `PUT` and `DELETE /crm/forms/{id}/pending`, `POST .../update`, `GET .../versions` and `POST .../versions/{n}/restore`. Update calls the one write, `forms.save_change`, with the stored keys and the version. So `check_publish` and `_check_move` still run. Restore fills `pending` only, and it never changes the live page.
+- **Safe by shape.** The door reads live columns only. `_FORM_COLUMNS` of `public_form.py` does not change. `PATCH` stays as it is.
+- **Files.** New `G/form_versions.py`. `G/forms.py`, `G/__init__.py`, `change_log.py` and the manifest `acb_common/app_manifests/crm.py`. `FormEditor.tsx`, new `HistoryPanel.tsx`, `formsApi.ts`, `followServer.ts` and `publishWords.ts`. `A`: one tool to update and one to go back, each with its card.
+- **Watch.** `form_new_module.py` also calls `save_change`, so it refuses with 409 while `pending` holds a value. A version holds no token. A restore of a page with a deleted picture says so. A bump of `version` by a pending save must keep the 409 of a second editor. Update the text of FX-13.
+- **Fences.** New `test_crm_form_versions_r8.py`. Also `test_crm_change_history_scan.py`, `test_tenant_coverage.py`, `test_org_purge_tenant.py`, `test_crm_forms_audit_r8.py` and `followServer.test.ts`. A door test: a pending save leaves the public bytes equal.
+- **Done when.** The public page does not move before Update. "Go back" then Update brings the old page back. A second org reads no version.
+- **OWNER (one answer, not a block).** May the chat save to `pending` with no card, as it does for a draft? Default: yes for the free keys. The five asks of WF-6a stay. Update always shows its card.
+
+##### WF-6b. The form in the chat (task 5906)
+
+- **Value.** A form that Mira makes shows in the chat as a picture of itself, with Open.
+- **Files.** A generative UI template `formPreview` whose data is the form id only: `src/components/genUITemplates.tsx` and `GENUI_TEMPLATE_SHAPES` in `acb_skills/write_artifact.py`, with the docstring. `A`: `_show_form_in_page` also emits it after a create, and never fails the write. The template reads `GET /crm/forms/{id}/preview` and draws it with a shared `PageFrame`. The BFF must pass HTML for this GET. Open goes to `?tab=forms&form=<id>`.
+- **Fences.** `test_genui_catalog_lockstep.py`, `test_crm_form_write_tools.py` and `serverParity.test.ts`. The card never holds a token or a visitor answer.
+- **Done when.** One card shows for a new form, with no second one when the Forms tab is open. A deleted form shows "This form is not here.". The frame has no right.
+- **Parallel with** 3a and 5a, after the lead names one owner for `A`.
+
+##### WF-3d. Choose many, rating, "show only if" (task 6093)
+
+- **Value.** A form asks better questions, and hides the ones that do not apply.
+- **Files.** `gateway/form_targets.py` (`FORM_TYPES`), `G/forms.py` (`FormFieldIn`, `check_mappings`, `HISTORY_FIELD_KEYS`), `G/form_page.py` (`_input`, `_field`, `_SCRIPT`), `G/public_form.py` (`check_values`, `summary`, the view config), `G/form_test.py`, and `G/form_new_module.py` with `form_module_plan.py`. `W`: `FieldRow.tsx`, `editorState.ts`, `previewModel.ts` and `ResultsTab.tsx`. `A`: the field schema.
+- **Rules.** `show_if` is `{key, is}` on one earlier dropdown or choose-many question. The server decides. The server drops a hidden answer. It is never required and never stored. The switch question of `routing` may not be hidden. Choose many saves as the text of its choices. A rating saves as a number from 1 to 5.
+- **Watch.** An old gateway refuses a stored new type. So the flag flips only after the release is final, as in WF-2d point 10.
+- **Fences.** `test_crm_public_form.py`, `test_crm_public_form_r8.py`, `test_crm_form_test.py`, `test_crm_form_routing.py`, `test_form_module_plan.py` and `editorState.test.ts`. The golden plain pages stay equal for a form with no new key.
+- **Done when.** A hidden required question does not block a post. A post that forces a hidden key stores nothing for it. Keyboard and 320 px pass. With no script, each question shows.
+- **Not in parallel with** 3e, 5b, or `crm-events`, which edits `public_form.py`.
+
+##### WF-3e. The sixth look and the layouts (task 6094)
+
+- **Value.** A form fits the place where it goes.
+- **Cut.** Two PRs. First: the look `picture`, one line, one question at a time. Then: popup and side tab.
+- **Files.** `G/form_design.py` (`LOOKS`, a new key `layout`) and `G/form_page.py`. Then `public/embed/form.js` and `G/form_embed.py`. `W`: `LookCard.tsx`, `lib/forms/design.ts` and `EmbedTab.tsx`. `A`: the `design` schema.
+- **Watch.** The embed script stays under 3,072 bytes. An old pasted line keeps its result. The picture is a `form_pictures` id, and it goes into the page as `data:`.
+- **Fences.** `test_crm_form_design.py`, `test_crm_form_pictures.py`, `test_crm_form_embed.py`, `embedScript.test.ts` and `design.test.ts`.
+- **Done when.** Each layout passes at 320 px, by keyboard and in an iframe. Focus goes into the popup and back out.
+
+##### WF-5b. Saw and started (task 6095). OWNER first
+
+- **Value.** A person sees where visitors stop.
+- **Data.** `crm_form_daily` holds organization, form, day, tag, event and count. It has FORCE RLS. It holds no address, no page and no visitor.
+- **Saw.** `FormSurface.view` adds one, in its own savepoint, beside `form_seen.record`. A failure never hurts the page.
+- **Started.** Caddy passes three requests only. One way needs no new path: a post to `/f/<token>/submit` with `{"event": "started"}`. But it takes one of the 10 posts a minute of an address, so a stall tablet would lose half. It needs its own limiter action in `gateway/public_door.py`.
+- **Files.** `G/public_form.py`, `G/form_page.py`, `gateway/public_door.py`, new `G/form_stats.py`, `G/forms.py`, `ResultsTab.tsx` and `A`.
+- **Fences.** New `test_crm_form_stats_r8.py`. Also `test_crm_public_form_r8.py`, `test_tenant_coverage.py` and `test_org_purge_tenant.py`. A start makes no submission, event, lead or daily-cap count.
+- **Done when.** Saw, started, sent and deals show for each source. A closed form and a preview add nothing.
+- **OWNER.** (1) `crm_complete.md` says "No visitor tracking before a form". Is a count with no person allowed? (2) May the page send "started"? If not, ship Saw only.
+
+##### WF-3f. The file question (task 6095). OWNER first
+
+- **Value.** A visitor sends a photo or a drawing with the answer.
+- **OWNER.** An open upload for the internet needs answers first. Which types, which size, how long, and who reads it? The door stops at 16 KiB, so it needs a new limit and perhaps a new Caddy path. Reuse the confined child of `form_pictures.py`. Do not build before the answers.
+
+##### Order of work
+
+- **Wave 1, in parallel:** WF-3a and WF-5a. WF-6b joins when the funnel screen frees `A`.
+- **Wave 2:** WF-3b, then WF-3c. **Wave 3:** WF-3d, then WF-3e. The owner's slices go last.
+- **WF-3 is done when** a person types one sentence, changes two things and publishes in under two minutes. No test calls a real model: a stub answers `crm_create_form`. The one real timed run needs a yes of the owner, because it costs money.
+- **OWNER also:** flip each flag after a preview.
+
+#### WF-6b build notes (task 5906, 2026-12-11)
+
+**Status: BUILT 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`.**
+
+- **The card.** `formPreview` is a template of `genUITemplates.tsx`, and its file is `src/components/FormPreviewCard.tsx`. Its data is `{ form_id }`, so it never holds a token or an answer of a visitor. `GENUI_TEMPLATE_SHAPES` and `GENUI_TEMPLATES` in `write_artifact.py` name it, and the docstring lists one more name.
+- **The emit.** `_show_form_card` in `agent-crm/agents.py` runs after `_show_form_in_page` in `crm_create_form`. It reads `form_studio` of `GET /crm/mode`. With the flag off it draws nothing. It never fails the write.
+- **One card.** `FormsSection` tells `setShownForm` (`lib/forms/formCard.ts`) which form it shows. The card of that form draws nothing while the tab shows it.
+- **The frame.** It is `PageFrame`, with `sandbox=""` and no script. A phone frame that is wider than its room takes a left offset. It then centres in a 400 px dock. The picture is `inert`, and the card reads when it comes into view. A failed read keeps Open and offers Try again.
+- **Fences.** `formCard.test.ts`, `crm-form-chat.spec.ts` (browser, with a stub), and the tests at the end of `test_crm_form_write_tools.py`. `test_genui_catalog_lockstep.py` and the golden `specialists_retired_off.json` took the new name.
+
+#### WF-3a build notes (task 6089, 2026-12-11)
+
+**Status: BUILT 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`.** With the flag on, the Forms tab shows a start box and the editor has four steps. With the flag off, the tab draws as before.
+
+- **The flag.** `CRM_FORM_STUDIO_ORGS`, empty, in `OWNER_ONLY_FLAGS`. `GET /crm/mode` gives `form_studio`. It acts only where `CRM_FORMS_ORGS` names the org too. It changes the screen only, so it gives no new route and no new right. OWNER-GATE: the owner flips it after a preview.
+- **The start box.** It sits over the list, or in place of the empty state. The member types one sentence and presses "Make it", or picks a template. "Blank" opens an empty form.
+- **The sentence** goes to the chat with `openAssistant({ text: "Make a web form: …", fresh: true })`. It makes one call and no model call of its own. The `crm-forms` pack and `crm.open_form` do the rest.
+- **A template** saves a draft with `getFormsApi().create()`. The six are Contact us, Request a quote, Event sign-up, Brochure download, Service request and Dealer application. Each one is pure data in `lib/forms/templates.ts`.
+- **A copy** is the row action "Duplicate". It adds "(copy)" and drops the thank-you mail. It saves a draft.
+- **The privacy contact.** A new form, a template and a copy take the address of the member when they have no contact. The Publish button fills it for a draft that has none, and the publish confirm names it.
+- **The steps.** Design (`edit`), Answers (`answers`), Share (`embed`) and Results (`results`). Only the button says Publish. After "Go live" the editor opens Share, with the link and the code first. Design shows the questions before the look. `STEP_OF` in `editorState.ts` says the step of each section. A refused save opens the step of its first problem. A publish that the server refuses for the privacy contact opens Answers.
+- **One Publish button.** It saves what changed and then shows the publish confirm. For a new form, the section shows the confirm, because the first save opens another editor.
+- **A closing day.** Publish has "Close on a day". It writes `closes_at` as the end of that day in UTC.
+- **A new form** has no Share and no Results step until the first save.
+- **The fences.** `templates.test.ts`, `startBox.test.tsx`, and the new cases in `forms.test.tsx`, `forms.test.ts`, `editorState.test.ts`, `place.test.tsx` and `routing.test.tsx`. `test_crm_forms.py` holds the mode key. A one-off check showed the editor and the list as the same bytes with the flag off.
+- **Not built here.** The timed walk of under two minutes with a real model needs a yes of the owner.
 
 ### CRM-M11. Consent and suppression (#1439) — Wave 5
 

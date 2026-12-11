@@ -259,6 +259,10 @@ async def _list(
     async with _tenant_session() as db:
         query = await list_query(db, entity, params, user, near=params.near)
         found = await run_list(db, entity, query)
+        # CRX 2b: the stored values that a filter on a value group counted.
+        from gateway.routes.crm.value_groups import counted_of
+
+        found.matched = counted_of(query.params) or None
         # CRM-C4a: the live name of each lookup value, one query for each
         # target entity.
         await attach_lookup_names(db, entity.slug, found.rows)

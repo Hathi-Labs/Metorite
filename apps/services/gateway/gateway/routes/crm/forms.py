@@ -1093,6 +1093,30 @@ _SUBMISSION_COUNTS_SQL = (
 )
 
 
+#: The distinct deals that the answers of one form made, for each source tag
+#: and in all (WF-5a, task 6091, ``CRM_FORM_RESULTS_ORGS``). An answer reaches a
+#: deal in two ways: its record is a deal, or its record is a lead that became
+#: a deal (``converted_deal_id``). The inner join to ``crm_deals`` drops a deal
+#: that an admin deleted. A record of a module, a contact or an unconverted lead
+#: is no deal. ``count(DISTINCT)`` counts two answers of one deal once. ``won``
+#: counts the deals whose status has the type ``won``. The grand total is the
+#: ``GROUPING`` row, because the sum of the tags would count a deal twice when
+#: its answers carry two tags. The org terms repeat what RLS does.
+_SUBMISSION_DEALS_SQL = (
+    "SELECT k.tag, GROUPING(k.tag) AS whole, count(DISTINCT d.id) AS deals, "
+    "count(DISTINCT d.id) FILTER (WHERE st.type = 'won') AS won "
+    "FROM (SELECT s.organization_id, s.tag, CASE s.record_kind WHEN 'deal' THEN s.record_id "
+    "WHEN 'lead' THEN l.converted_deal_id END AS deal_id "
+    "FROM crm_form_submissions s LEFT JOIN crm_leads l ON s.record_kind = 'lead' "
+    "AND l.id = s.record_id AND l.organization_id = s.organization_id "
+    "WHERE s.form_id = CAST(:id AS uuid)) k "
+    "JOIN crm_deals d ON d.id = k.deal_id AND d.organization_id = k.organization_id "
+    "LEFT JOIN crm_deal_statuses st ON st.id = d.status_id "
+    "AND st.organization_id = d.organization_id "
+    "GROUP BY GROUPING SETS ((k.tag), ())"
+)
+
+
 async def _load(db: Any, form_id: str, *, lock: bool = False) -> Any:
     sql = _LOAD_SQL + (" FOR UPDATE" if lock else "")
     row = (await db.execute(text(sql), {"id": form_id})).first()
@@ -1686,6 +1710,7 @@ async def list_submissions(
     form_id: str,
     cursor: str | None = Query(default=None, max_length=200),
     detail: bool = Query(default=False),
+    counts_only: bool = Query(default=False, alias="counts"),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """One page of the submissions of one form, newest first. The answers are
@@ -1693,17 +1718,26 @@ async def list_submissions(
     ``detail=1``. Then each item also holds ``page_url`` and ``answers`` (by
     field key, outside data), and the answer holds ``counts``: the ``total``
     and one count for each source tag. ``counts`` is the whole form, never the
-    page."""
+    page. While the org is on ``CRM_FORM_RESULTS_ORGS`` (WF-5a), ``counts``
+    also holds ``deals`` and ``won``, in all and for each tag. The chat tool
+    sends ``counts=1`` for the counts with no answer text. While the org is off
+    the flag, ``counts=1`` changes nothing, and the body is as before."""
     fid = _form_id(form_id)
     after_at, after_id = decode_cursor(cursor)
     counts: list[Any] = []
+    deals: list[Any] = []
+    results = flags.form_results_allowed(current_tenant())
+    # A page after the first asks for no counts, because the client keeps the first ones.
+    want = (detail or (counts_only and results)) and not (cursor and not counts_only)
     async with _tenant_session() as db:
         await _load(db, fid)
         rows = (await db.execute(text(_SUBMISSIONS_SQL), {
             "id": fid, "after_at": after_at, "after_id": after_id, "limit": PAGE_SIZE + 1,
         })).fetchall()
-        if detail:
+        if want:
             counts = list((await db.execute(text(_SUBMISSION_COUNTS_SQL), {"id": fid})).fetchall())
+            if results:
+                deals = list((await db.execute(text(_SUBMISSION_DEALS_SQL), {"id": fid})).fetchall())
     page = rows[:PAGE_SIZE]
     items = [{
         "id": str(r.id), "created_at": _iso(r.created_at), "outcome": r.outcome, "tag": r.tag,
@@ -1716,10 +1750,25 @@ async def list_submissions(
     out: dict[str, Any] = {
         "items": items,
         "next_cursor": encode_cursor(page[-1].created_at, page[-1].id) if more else None}
-    if detail:
+    if want:
         out["counts"] = {
             "total": sum(int(c.n) for c in counts),
             "by_tag": sorted(({"tag": c.tag, "count": int(c.n)} for c in counts),
                              key=lambda c: (-c["count"], str(c["tag"] or ""))),
         }
+        if results:
+            _put_deals(out["counts"], deals)
     return out
+
+
+def _put_deals(counts: dict[str, Any], rows: list[Any]) -> None:
+    """Add ``deals`` and ``won`` to the counts of one form (WF-5a). The row
+    with ``whole`` set is the form in all. A tag with no deal reads 0."""
+    by_tag = {r.tag: r for r in rows if not r.whole}
+    whole = next((r for r in rows if r.whole), None)
+    counts["deals"] = int(whole.deals) if whole is not None else 0
+    counts["won"] = int(whole.won) if whole is not None else 0
+    for item in counts["by_tag"]:
+        r = by_tag.get(item["tag"])
+        item["deals"] = int(r.deals) if r is not None else 0
+        item["won"] = int(r.won) if r is not None else 0
