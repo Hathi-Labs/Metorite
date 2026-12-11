@@ -270,11 +270,13 @@ is still the only file that names an icon library.
 ```
 
 - An Aroh build draws the **Fill** weight, on a tile and on the active row
-  too. Pass no `weight` (advisory: no test holds this). An icon does not show the active state, so use a bar,
-  a tint or the text weight.
+  too. Pass no `weight`, except on a toggle: `weight={on ? "fill" : "bold"}`.
+  A navigation icon does not show the active state, so use a bar, a tint or
+  the text weight. Advisory: no test holds this line.
 - A glyph with no body (an arrow, `X`, `Check`, a list) draws **Bold**, and so
-  does a `Circle`, `Square`, `Star` or `Flag` that is off. The set is `LINE_GLYPHS` in
-  `lib/icons.tsx`. Fence: `lib/iconPack.test.ts`.
+  does a `Circle`, `Square`, `Star` or `Flag` that is off. The set is
+  `LINE_GLYPHS` in `lib/icons.tsx`. `lib/iconPack.test.ts` samples it, so a
+  new glyph with no body needs a look.
 - When you use a new icon name, add its row to `PHOSPHOR`. Without the row,
   `lib/iconPack.test.ts` fails and gives the name.
 - A sandboxed frame draws Lucide in each brand (`lib/iconSvg.ts`). It also

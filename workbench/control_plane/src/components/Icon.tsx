@@ -37,8 +37,8 @@ export type IconProps = {
   /**
    * The weight of the glyph in a pack that has weights (`aroh_look.md` §6):
    * `fill` is the default, and `bold` is the default of a glyph with no body
-   * (`LINE_GLYPHS` of `lib/icons.tsx`). Leave it out: a call site that names a
-   * weight breaks the one look. A Metorite build ignores it, and
+   * (`LINE_GLYPHS` of `lib/icons.tsx`). Leave it out, except on a toggle
+   * that shows on and off. A Metorite build ignores it, and
    * so does a sandboxed frame (a Studio custom screen) in each brand.
    */
   weight?: IconWeight;
