@@ -24,6 +24,8 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, quote_plus
 
+from tally_bridge.brand import product_name
+
 NOT_KNOWN = "not known"
 NOT_REACHED = "not reached"
 LOG_LINES = 20
@@ -181,7 +183,7 @@ def build_diagnostics(
         f"Link state: {_field(link_note) if link_note and not mode else _field(mode)}",
         f"Last poll or call: {last_call.isoformat(timespec='seconds') if last_call else NOT_KNOWN}",
         f"Proxy setting on this machine: {proxy}",
-        f"Clock offset against Metorite: {_field(clock_offset)}",
+        f"Clock offset against {product_name()}: {_field(clock_offset)}",
         f"Last {LOG_LINES} log lines:",
         *(lines[-LOG_LINES:] or ["(none)"]),
     ]
