@@ -1368,16 +1368,17 @@ fails when an OCR refusal has no next step. `test_unit_hardening.py` holds the
 - Correction 2026-12-11: the trace box (aroh-dev-1) runs kernel 7.0.0-1018-gcp. The target box runs 6.8.
 - Correction 2026-12-11: while confined, the preload forks `/bin/sh` and tries an IPv6 socket. The kernel refuses both, and OCR still works.
 
-**The words of the model (2026-12-11, task 6040).** "A scan or image needs OCR" reads as "I cannot". So the model made no call, and a flip changed nothing for the member. With `ATTACHMENT_OCR` on, these texts now change. With it off, each one is byte for byte as before.
+**The words of the model (2026-12-11, task 6040).** "A scan or image needs OCR" reads as "I cannot". So the model made no call, and a flip changed nothing for the member. With `ATTACHMENT_OCR` on, these texts now change. With it off, each one keeps its words.
 
 | Text | With the flag on |
 |---|---|
 | The docstring of `read_email_attachment`, and of its `save_file` form | "It reads a scan and a .png, .jpg or .jpeg image by OCR." |
 | `instructions.md` of the email assistant, "Reading an attachment" | The same sentence |
-| The docstring of `read_attachment`, and its two sections of `addendum.py` | It also reads a scan and an image by OCR, which costs no credits |
+| The docstring of `read_attachment` | The same sentence |
+| The two sections of `read_attachment` in `addendum.py` | It also reads a scan and an image by OCR, which costs no credits |
 | `IMAGE_CALL_RULE`, in the docstring of `analyze_image` and in its two sections | `IMAGE_CALL_RULE_OCR`: the TEXT of a scan or an image goes to `read_attachment` first. `analyze_image` stays for what an image shows, and for a text that `read_attachment` did not find |
 
-The list of kinds in the instructions of the Projects assistant is gone, in both forms. It named no image, and the tool names its own kinds.
+Two texts changed in both forms. The instructions of the Projects assistant no longer list the kinds, because the list named no image. The docstring of `read_attachment` no longer says what it returns. That gives back 24 tokens, because the request of a Studio chat with four packs had about 5 tokens left of its margin of 400 on Python 3.12 (`CAP_TURN4_MARGIN`).
 
 The flag is a setting of the process. `flag_reload` never changes it, so a flip needs a restart. So each turn of a chat gets the same tools and the same words, and the prompt cache holds. `attachment_ocr.ocr_form` gives the same function object each time, and the addendum cache has the flag in its key. Fence: `tests/unit/test_attachment_ocr_texts.py`. The eval `evals/image_need` runs with the flag off, and its labels hold only there.
 

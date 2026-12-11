@@ -174,7 +174,8 @@ def test_the_chat_tools_send_a_scan_to_the_free_reader_with_ocr_on(ocr) -> None:
     made = tools.chat_file_tools()
     on = _described(made)
     assert [fn.__name__ for fn in made] == ["read_attachment", "analyze_image"]
-    assert f"It also reads {IT_READS}, which costs no credits." in on["read_attachment"]
+    assert on["read_attachment"].replace(f" It reads {IT_READS}.", "") == off["read_attachment"]
+    assert IT_READS in on["read_attachment"]
     look = on["analyze_image"]
     assert "call read_attachment first, because it costs no credits" in look
     assert "only when read_attachment gives none" in look
