@@ -134,8 +134,8 @@ export default function SearchResults({
       <p role="status" className="px-4 pt-3 text-xs text-muted-foreground">
         {hits.length === 0
           ? "No message has these words."
-          : `${answer.page.more ? "The newest " : ""}${messageCount(hits.length)}`}
-        {back ? ` We read back to ${shortDate(back)}, and not before it.` : ""}
+          : `${answer.page.more ? "The newest " : ""}${messageCount(hits.length)}.`}
+        {back ? ` We read back to ${shortDate(back)}. Older messages are not in this search.` : ""}
       </p>
       <ul className="divide-y divide-border">
         {hits.map((m) => (
@@ -175,15 +175,15 @@ function Hit({ message, words, onPick }: { message: ChatMessage; words: string; 
       className="w-full px-4 py-2.5 text-left transition-colors hover:bg-secondary/50"
     >
       <span className="flex items-baseline justify-between gap-3 text-xs">
-        <span className="min-w-0 truncate font-medium text-foreground">{message.sender ?? NO_NAME}</span>
+        <span className="min-w-0 truncate font-medium text-muted-foreground">{message.sender ?? NO_NAME}</span>
         <span className="shrink-0 text-[11px] text-muted-foreground">
           {shortDate(message.sent_at)}, {timeOf(message.sent_at)}
         </span>
       </span>
-      <span className="mt-0.5 block text-xs text-muted-foreground [overflow-wrap:anywhere]">
+      <span className="mt-0.5 block text-sm text-foreground [overflow-wrap:anywhere]">
         {highlight(text, words).map((part, i) =>
           part.match ? (
-            <mark key={i} className="kb-search-mark text-foreground">
+            <mark key={i} className="kb-search-mark">
               {part.text}
             </mark>
           ) : (

@@ -150,7 +150,7 @@ export default function GroupPane({
             <MessageThread chat={chat} target={target} onNewest={() => go(null)} onGone={onGone} />
           </div>
           {showResults ? (
-            <div className="absolute inset-0 overflow-y-auto bg-background">
+            <div className="absolute inset-0 overflow-y-auto">
               <div className="mx-auto max-w-3xl">
                 <SearchResults
                   chatId={chat.id}

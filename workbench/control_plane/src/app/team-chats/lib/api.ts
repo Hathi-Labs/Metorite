@@ -182,10 +182,8 @@ export async function searchMessages(
   const ask = {
     q: words,
     chat: chatId,
-    // The server refuses a time with no zone, so each time goes as UTC.
-    ...(olderThan
-      ? { before: new Date(olderThan.sent_at).toISOString(), before_id: olderThan.id }
-      : {}),
+    // The time of the server, as it came: it names its zone, and a time with none is refused.
+    ...(olderThan ? { before: olderThan.sent_at, before_id: olderThan.id } : {}),
   };
   const body = (await send(() =>
     fetch("/api/team-chats/search", {

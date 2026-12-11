@@ -20,6 +20,12 @@ import ShowMore from "@/components/ui/ShowMore";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useFlash } from "@/components/useFlash";
 import { categoricalAccent } from "@/lib/categorical";
+import {
+  attachStickToBottom,
+  distanceFromBottom,
+  isNearBottom,
+  nearAfterScroll,
+} from "@/lib/stickToBottom";
 
 import { asTeamChatError, closesGroup, isAbort, readMessages, type ChatMessage, type TeamChat } from "../lib/api";
 import {
@@ -79,6 +85,9 @@ export default function MessageThread({
   const set = useRef(0);
   const edge = useRef<Record<Way, Edge>>({ older: "idle", newer: "idle" });
   const gone = useRef(onGone);
+  /** The person reads the newest message, so it stays in view (`lib/stickToBottom.ts`). */
+  const atEnd = useRef(true);
+  const lastTop = useRef(0);
   const { flash, attach } = useFlash();
   const late = useLate(thread === null && failure === null);
 
@@ -180,8 +189,32 @@ export default function MessageThread({
     if (!el || !now) return;
     if (now.hasOlder && edge.current.older === "idle" && nearTop(el)) void readMore("older");
     if (now.hasNewer && edge.current.newer === "idle" && nearEnd(el)) void readMore("newer");
-    setFarUp(el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight);
+    setFarUp(distanceFromBottom(el) > el.clientHeight);
   }, [readMore]);
+
+  const onScroll = () => {
+    const el = box.current;
+    if (el) {
+      atEnd.current = nearAfterScroll(atEnd.current, lastTop.current, el);
+      lastTop.current = el.scrollTop;
+    }
+    checkEdges();
+  };
+
+  // The shell adds room for its Ask bar after the page opens, and a window
+  // changes its size. The newest message stays in view then.
+  const open = thread !== null;
+  useEffect(() => {
+    const el = box.current;
+    if (!open || !el?.firstElementChild) return;
+    return attachStickToBottom(el, el.firstElementChild, {
+      getNearBottom: () => atEnd.current && shown.current?.hasNewer === false,
+      setNearBottom: (near) => {
+        atEnd.current = near;
+      },
+      lastManualToggleAt: () => -Infinity,
+    });
+  }, [open]);
 
   useLayoutEffect(() => {
     shown.current = thread;
@@ -197,6 +230,8 @@ export default function MessageThread({
         el.scrollHeight,
       );
     }
+    atEnd.current = isNearBottom(el);
+    lastTop.current = el.scrollTop;
     checkEdges();
   }, [thread, showMessage, checkEdges]);
 
@@ -243,7 +278,7 @@ export default function MessageThread({
       ) : null}
       <div
         ref={box}
-        onScroll={checkEdges}
+        onScroll={onScroll}
         tabIndex={0}
         role="region"
         aria-label={`Messages of ${chat.title}`}
@@ -281,23 +316,24 @@ export default function MessageThread({
           })}
           {thread.hasNewer ? <EdgeRow state={edges.newer} onRetry={() => void readMore("newer")} /> : null}
         </div>
+        {thread.hasNewer || farUp ? (
+          // In the box, so it stands above the room that the box leaves for the Ask bar.
+          <div className="pointer-events-none sticky bottom-3 flex h-0 items-end justify-center">
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="ArrowDown"
+              className="pointer-events-auto shadow-md"
+              onClick={() => {
+                if (thread.hasNewer) onNewest();
+                else if (box.current) box.current.scrollTop = box.current.scrollHeight;
+              }}
+            >
+              Newest messages
+            </Button>
+          </div>
+        ) : null}
       </div>
-      {thread.hasNewer || farUp ? (
-        <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
-          <Button
-            variant="secondary"
-            size="sm"
-            icon="ArrowDown"
-            className="pointer-events-auto bg-card shadow-md"
-            onClick={() => {
-              if (thread.hasNewer) onNewest();
-              else if (box.current) box.current.scrollTop = box.current.scrollHeight;
-            }}
-          >
-            Newest messages
-          </Button>
-        </div>
-      ) : null}
     </div>
   );
 }

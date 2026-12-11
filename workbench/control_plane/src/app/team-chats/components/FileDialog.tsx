@@ -16,8 +16,9 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import Icon from "@/components/Icon";
 import Tabs from "@/components/Tabs";
 import Button from "@/components/ui/Button";
-import { Input, Select } from "@/components/ui/Input";
+import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
+import SelectButton from "@/components/ui/SelectButton";
 
 import { addGroup, asTeamChatError, bringInFile, type DateOrder, type TeamChat } from "../lib/api";
 import { dialogStep, mayClose, missing, startDialog, stepNumber } from "../lib/dialog";
@@ -26,6 +27,7 @@ import {
   KEEP_CHOICES,
   cameInLine,
   groupNotice,
+  keepOf,
   leftOutLine,
   nameOf,
   type Keep,
@@ -107,6 +109,19 @@ export default function FileDialog({
     }
   }
 
+  // Each step puts the focus on its first thing, and an error on its field.
+  // On a phone that is never a text field, so the keyboard stays down.
+  const steps = useRef<HTMLDivElement>(null);
+  const lastStep = useRef<string | null>(null);
+  const firstThing = () => steps.current?.querySelector<HTMLElement>("[data-step-focus]") ?? null;
+  useEffect(() => {
+    const moved = lastStep.current !== state.step;
+    lastStep.current = state.step;
+    if (!moved && state.error === null) return;
+    const wrong = steps.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
+    (wrong ?? firstThing())?.focus({ preventScroll: true });
+  }, [state.step, state.error]);
+
   const closes = mayClose(state);
   const error = (place: string) => (state.error?.place === place ? state.error.words : null);
   const result = state.result;
@@ -122,153 +137,162 @@ export default function FileDialog({
       description={adding ? `Step ${stepNumber(state.step)} of 3` : undefined}
       size="md"
       className="max-h-[calc(100dvh-2rem)]"
+      initialFocus={() => firstThing() ?? true}
     >
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-        {state.step === "file" ? <FileStep error={error("file")} onPick={pick} /> : null}
+      <div ref={steps} className="flex min-h-0 flex-1 flex-col">
+        {/* One least height, so the dialog does not jump between its steps (M1). */}
+        <div className="min-h-56 flex-1 overflow-y-auto px-4 py-4">
+          {state.step === "file" ? <FileStep error={error("file")} onPick={pick} /> : null}
 
-        {state.step === "details" ? (
-          <form
-            id="team-chat-details"
-            className="flex flex-col gap-4"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void send();
-            }}
-          >
-            <p className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs text-foreground">
-              <Icon name="FileText" size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-              <span className="min-w-0 flex-1 truncate">{state.fileName}</span>
-            </p>
-            {adding ? (
-              <>
-                <div className="flex flex-col gap-1.5">
-                  <label htmlFor="team-chat-name" className="text-xs font-medium text-foreground">
-                    Name
-                  </label>
-                  <Input
-                    id="team-chat-name"
-                    inputSize="md"
-                    autoComplete="off"
-                    maxLength={MAX_NAME}
-                    placeholder="Dispatch"
-                    value={state.title}
-                    aria-invalid={error("title") ? true : undefined}
-                    aria-describedby={error("title") ? "team-chat-name-error" : undefined}
-                    data-refused={error("title") ? "true" : undefined}
-                    onChange={(e) => dispatch({ type: "title", value: e.target.value })}
-                  />
-                  {error("title") ? (
-                    <p id="team-chat-name-error" role="alert" className="text-xs text-destructive">
-                      {error("title")}
-                    </p>
-                  ) : null}
-                </div>
-                <PeoplePicker
-                  people={state.people}
-                  me={me.email}
-                  error={error("people")}
-                  onChange={(value) => dispatch({ type: "people", value })}
-                />
-                <div className="flex flex-col gap-1.5">
-                  <label htmlFor="team-chat-keep" className="text-xs font-medium text-foreground">
-                    Keep messages for
-                  </label>
-                  <KeepSelect
-                    id="team-chat-keep"
-                    value={state.keep}
-                    onChange={(value) => dispatch({ type: "keep", value })}
-                  />
-                </div>
-              </>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                The group keeps the messages that it has. Only the new ones come in.
-              </p>
-            )}
-            {error("form") ? (
-              <p role="alert" className="text-xs text-destructive">
-                {error("form")}
-              </p>
-            ) : null}
-          </form>
-        ) : null}
-
-        {state.step === "sending" ? <Sending /> : null}
-
-        {state.step === "date" ? (
-          <div className="flex flex-col gap-4 py-2">
-            <div className="flex flex-col gap-1">
-              <p className="text-sm text-foreground">Is 4/5 the 4th of May or the 5th of April?</p>
-              <p className="text-xs text-muted-foreground">
-                Phones write a date in two ways, and this file does not show which one.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" onClick={() => void send("dmy")}>
-                The 4th of May
-              </Button>
-              <Button variant="secondary" onClick={() => void send("mdy")}>
-                The 5th of April
-              </Button>
-            </div>
-          </div>
-        ) : null}
-
-        {state.step === "done" && result ? (
-          <div className="flex flex-col gap-4">
-            <div className="flex items-start gap-2.5">
-              <Icon name="CheckCircle" size={18} className="mt-px shrink-0 text-success" aria-hidden />
-              <div className="flex flex-col gap-1" role="status">
-                <p className="text-sm text-foreground">{cameInLine(result.counts, adding)}</p>
-                {leftOutLine(result.counts) ? (
-                  <p className="text-xs text-muted-foreground">{leftOutLine(result.counts)}</p>
-                ) : null}
-              </div>
-            </div>
-            {adding ? <Notice text={groupNotice(result.readers, me)} /> : null}
-          </div>
-        ) : null}
-      </div>
-
-      {state.step !== "sending" ? (
-        <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border px-4 py-3">
-          {state.step === "file" || state.step === "date" ? (
-            <Button variant="secondary" size="sm" onClick={onClose}>
-              Cancel
-            </Button>
-          ) : null}
           {state.step === "details" ? (
-            <>
-              <Button variant="ghost" size="sm" onClick={onClose}>
-                {state.mayFinish ? "Close" : "Cancel"}
-              </Button>
-              {state.mayFinish ? null : (
-                <>
-                  <Button variant="secondary" size="sm" onClick={() => dispatch({ type: "back" })}>
-                    Back
-                  </Button>
-                  <Button type="submit" form="team-chat-details" size="sm">
-                    {adding ? "Add group" : "Bring in"}
-                  </Button>
-                </>
-              )}
-            </>
-          ) : null}
-          {state.step === "done" ? (
-            <Button
-              size="sm"
-              onClick={() => {
-                onClose();
-                if (result?.chatId && result.readers.some((r) => r.email === me.email)) {
-                  onOpen(result.chatId);
-                }
+            <form
+              id="team-chat-details"
+              className="flex flex-col gap-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void send();
               }}
             >
-              Done
-            </Button>
+              <p
+                data-step-focus=""
+                tabIndex={-1}
+                className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs text-foreground"
+              >
+                <Icon name="FileText" size={14} className="shrink-0 text-muted-foreground" aria-hidden />
+                <span className="min-w-0 flex-1 truncate">{state.fileName}</span>
+              </p>
+              {adding ? (
+                <>
+                  <div className="flex flex-col gap-1.5">
+                    <label htmlFor="team-chat-name" className="text-xs font-medium text-foreground">
+                      Name
+                    </label>
+                    <Input
+                      id="team-chat-name"
+                      inputSize="md"
+                      autoComplete="off"
+                      maxLength={MAX_NAME}
+                      placeholder="Dispatch"
+                      value={state.title}
+                      aria-invalid={error("title") ? true : undefined}
+                      aria-describedby={error("title") ? "team-chat-name-error" : undefined}
+                      data-refused={error("title") ? "true" : undefined}
+                      onChange={(e) => dispatch({ type: "title", value: e.target.value })}
+                    />
+                    {error("title") ? (
+                      <p id="team-chat-name-error" role="alert" className="text-xs text-destructive">
+                        {error("title")}
+                      </p>
+                    ) : null}
+                  </div>
+                  <PeoplePicker
+                    people={state.people}
+                    me={me.email}
+                    error={error("people")}
+                    onChange={(value) => dispatch({ type: "people", value })}
+                  />
+                  <div className="flex flex-col gap-1.5">
+                    <label htmlFor="team-chat-keep" className="text-xs font-medium text-foreground">
+                      Keep messages for
+                    </label>
+                    <KeepSelect
+                      id="team-chat-keep"
+                      value={state.keep}
+                      onChange={(value) => dispatch({ type: "keep", value })}
+                    />
+                  </div>
+                </>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  The group keeps the messages that it has. Only the new ones come in.
+                </p>
+              )}
+              {error("form") ? (
+                <p role="alert" className="text-xs text-destructive">
+                  {error("form")}
+                </p>
+              ) : null}
+            </form>
           ) : null}
-        </footer>
-      ) : null}
+
+          {state.step === "sending" ? <Sending /> : null}
+
+          {state.step === "date" ? (
+            <div className="flex flex-col gap-4 py-2">
+              <div className="flex flex-col gap-1">
+                <p className="text-sm text-foreground">Is 4/5 the 4th of May or the 5th of April?</p>
+                <p className="text-xs text-muted-foreground">
+                  Phones write a date in two ways, and this file does not show which one.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" data-step-focus="" onClick={() => void send("dmy")}>
+                  The 4th of May
+                </Button>
+                <Button variant="secondary" onClick={() => void send("mdy")}>
+                  The 5th of April
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {state.step === "done" && result ? (
+            <div className="flex flex-col gap-4">
+              <div className="flex items-start gap-2.5">
+                <Icon name="CheckCircle" size={18} className="mt-px shrink-0 text-success" aria-hidden />
+                <div className="flex flex-col gap-1" role="status">
+                  <p className="text-sm text-foreground">{cameInLine(result.counts, adding)}</p>
+                  {leftOutLine(result.counts) ? (
+                    <p className="text-xs text-muted-foreground">{leftOutLine(result.counts)}</p>
+                  ) : null}
+                </div>
+              </div>
+              {adding ? <Notice text={groupNotice(result.readers, me)} /> : null}
+            </div>
+          ) : null}
+        </div>
+
+        {state.step !== "sending" ? (
+          <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border px-4 py-3">
+            {state.step === "file" || state.step === "date" ? (
+              <Button variant="secondary" size="sm" onClick={onClose}>
+                Cancel
+              </Button>
+            ) : null}
+            {state.step === "details" ? (
+              <>
+                <Button variant="ghost" size="sm" onClick={onClose}>
+                  {state.mayFinish ? "Close" : "Cancel"}
+                </Button>
+                {state.mayFinish ? null : (
+                  <>
+                    <Button variant="secondary" size="sm" onClick={() => dispatch({ type: "back" })}>
+                      Back
+                    </Button>
+                    <Button type="submit" form="team-chat-details" size="sm">
+                      {adding ? "Add group" : "Bring in"}
+                    </Button>
+                  </>
+                )}
+              </>
+            ) : null}
+            {state.step === "done" ? (
+              <Button
+                size="sm"
+                data-step-focus=""
+                onClick={() => {
+                  onClose();
+                  if (result?.chatId && result.readers.some((r) => r.email === me.email)) {
+                    onOpen(result.chatId);
+                  }
+                }}
+              >
+                Done
+              </Button>
+            ) : null}
+          </footer>
+        ) : null}
+      </div>
     </Modal>
   );
 }
@@ -307,7 +331,7 @@ function FileStep({ error, onPick }: { error: string | null; onPick: (file: File
           tabs={PHONE_TABS}
           activeTab={phone}
           onTabChange={(id) => setPhone(id as Phone)}
-          placement="inline"
+          chrome="inline"
         />
       </div>
       <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-sm text-foreground marker:text-muted-foreground">
@@ -340,7 +364,7 @@ function FileStep({ error, onPick }: { error: string | null; onPick: (file: File
             e.target.value = "";
           }}
         />
-        <Button icon="Upload" onClick={() => input.current?.click()}>
+        <Button icon="Upload" data-step-focus="" onClick={() => input.current?.click()}>
           Choose the file
         </Button>
         <p className="text-xs text-muted-foreground">
@@ -369,7 +393,12 @@ function Sending() {
     return () => clearTimeout(timer);
   }, []);
   return (
-    <div role="status" className="flex flex-col items-center gap-3 px-6 py-16 text-center">
+    <div
+      role="status"
+      data-step-focus=""
+      tabIndex={-1}
+      className="flex flex-col items-center gap-3 px-6 py-16 text-center"
+    >
       <Icon name="Loader2" size={20} className="animate-spin text-muted-foreground" aria-hidden />
       <p className="text-sm text-foreground">Bringing in the messages…</p>
       <p className="text-xs text-muted-foreground">
@@ -437,17 +466,14 @@ export function KeepSelect({
   disabled?: boolean;
 }) {
   return (
-    <Select
+    <SelectButton
       id={id}
+      label="Keep messages for"
       value={value}
+      options={KEEP_CHOICES}
       disabled={disabled}
-      onChange={(e) => onChange(e.target.value as Keep)}
-    >
-      {KEEP_CHOICES.map((c) => (
-        <option key={c.value} value={c.value}>
-          {c.label}
-        </option>
-      ))}
-    </Select>
+      widthClass="w-full"
+      onChange={(next) => onChange(keepOf(next === "none" ? null : Number(next)))}
+    />
   );
 }

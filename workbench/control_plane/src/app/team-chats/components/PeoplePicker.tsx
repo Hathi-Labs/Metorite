@@ -26,6 +26,7 @@ export default function PeoplePicker({
   me,
   error,
   disabled,
+  titled = false,
 }: {
   people: readonly Person[];
   onChange: (next: Person[]) => void;
@@ -33,6 +34,8 @@ export default function PeoplePicker({
   me: string;
   error?: string | null;
   disabled?: boolean;
+  /** The title of the dialog asks already, so the label is for a screen reader. */
+  titled?: boolean;
 }) {
   const id = useId();
   const errorId = `${id}-error`;
@@ -50,11 +53,11 @@ export default function PeoplePicker({
 
   return (
     <div className="flex flex-col gap-2">
-      <label htmlFor={id} className="text-xs font-medium text-foreground">
+      <label htmlFor={id} className={titled ? "sr-only" : "text-xs font-medium text-foreground"}>
         Who can read it
       </label>
       {people.length > 0 ? (
-        <ul aria-label="Who can read it" className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
+        <ul aria-label="Who can read it" className="flex max-h-52 flex-wrap gap-1.5 overflow-y-auto">
           {people.map((p) => {
             const name = nameOf(p);
             return (

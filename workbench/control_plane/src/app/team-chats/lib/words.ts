@@ -50,6 +50,7 @@ const ERRORS: Readonly<Record<string, string>> = {
   bad_change: "That did not save. Try again.",
   bad_page: "We could not open that place in the group. Try again.",
   no_words: "Type a word to search for.",
+  bad_search: "That search did not work. Try other words.",
   zip_bad: "This file is damaged. Export the chat again, and choose the new file.",
   zip_encrypted: "This file has a password, so we cannot open it. Export the chat again.",
   zip_no_chat: "There is no chat in this file. Export the group from WhatsApp again.",
@@ -65,7 +66,7 @@ const ERRORS: Readonly<Record<string, string>> = {
   store_failed: "That did not save. Try again in a minute.",
   no_answer: "We got no answer. Try again in a minute.",
   timeout:
-    "This takes longer than usual, and it can still finish. Look at the list again in a minute.",
+    "This takes longer than usual, and it can still finish. Close this, and check the list in a minute.",
 };
 
 /** Every code that has a sentence. The test compares it with the contract. */

@@ -5,7 +5,7 @@
  * long it keeps messages, and its remove. Each one sends ONE change.
  */
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
@@ -72,6 +72,7 @@ function EditDialog({
   onSave: () => void;
   children: ReactNode;
 }) {
+  const fields = useRef<HTMLDivElement>(null);
   return (
     <Modal
       open
@@ -80,6 +81,8 @@ function EditDialog({
       }}
       title={title}
       size="sm"
+      // On the first field, never on the close button: Enter must not close the dialog.
+      initialFocus={() => fields.current?.querySelector<HTMLElement>("input, button") ?? true}
       className="max-h-[calc(100dvh-2rem)]"
     >
       <form
@@ -89,7 +92,9 @@ function EditDialog({
           onSave();
         }}
       >
-        <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-4 py-4">{children}</div>
+        <div ref={fields} className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-4 py-4">
+          {children}
+        </div>
         <footer className="flex shrink-0 justify-end gap-2 border-t border-border px-4 py-3">
           <Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onClose}>
             Cancel
@@ -176,6 +181,7 @@ export function PeopleDialog(props: DialogProps & { me: string }) {
         me={me}
         error={error}
         disabled={busy}
+        titled
         onChange={(next) => {
           setPeople(next);
           setError(null);
