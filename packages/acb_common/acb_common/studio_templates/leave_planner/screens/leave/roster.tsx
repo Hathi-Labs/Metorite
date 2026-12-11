@@ -1,15 +1,19 @@
 import { Badge } from "@cc/ui/blocks";
 
 import type { LeaveRow, PersonRow } from "./data";
-import { KINDS, dayText, isActive, isWorkingDay, kindOf, rangeText, statusOf, type Clash, type LeaveKind } from "./leave";
+import { dayText, isActive, isWorkingDay, kindOf, rangeText, statusOf, type Clash } from "./leave";
 
-/** The fill of each kind of leave, from the categorical ramp of the one look. A request that waits is dashed. */
-export const KIND_FILL: Record<LeaveKind, { solid: string; waiting: string; swatch: string }> = {
-  annual: { solid: "bg-cat-1/70", waiting: "border border-dashed border-cat-1 bg-cat-1/15", swatch: "bg-cat-1/70" },
-  casual: { solid: "bg-cat-3/70", waiting: "border border-dashed border-cat-3 bg-cat-3/15", swatch: "bg-cat-3/70" },
-  sick: { solid: "bg-cat-5/70", waiting: "border border-dashed border-cat-5 bg-cat-5/15", swatch: "bg-cat-5/70" },
-  unpaid: { solid: "bg-cat-7/70", waiting: "border border-dashed border-cat-7 bg-cat-7/15", swatch: "bg-cat-7/70" },
-};
+/**
+ * The fill of a leave by its status, in the hues of the badges: approved is the success hue, and a request that
+ * waits is the warning hue, dashed. The kind is in the words of the bar and the detail. A custom screen has no
+ * category hue (the frame maps each `--cat-*` slot to the muted ink), so a fill by kind would draw one grey.
+ */
+export const FILL = {
+  approved: "bg-success/70",
+  waiting: "border border-dashed border-warning bg-warning/20",
+} as const;
+
+const fillOf = (status: string) => (status === "approved" ? FILL.approved : FILL.waiting);
 
 const WEEKDAY = ["S", "M", "T", "W", "T", "F", "S"];
 const WEEKDAY_NAME = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -24,8 +28,8 @@ interface RosterProps {
 }
 
 /**
- * The month as a roster: one row for each person, one column for each day. A leave is a bar over its days: solid
- * when approved, dashed while it waits. A weekend column is shaded. A day with a clash has a mark in its header, and
+ * The month as a roster: one row for each person, one column for each day. A leave is a bar over its days: green
+ * when approved, amber and dashed while it waits. A weekend column is shaded. A day with a clash has a mark in its header, and
  * the bars of the people who clash on it get a ring.
  */
 export function Roster({ days, people, leaves, clashes, today, onOpen }: RosterProps) {
@@ -67,7 +71,7 @@ export function Roster({ days, people, leaves, clashes, today, onOpen }: RosterP
               if (!leave) return <div key={day} role="gridcell" className={cell} />;
               const first = day === leave.startsOn || day === days[0];
               const last = day === leave.endsOn || day === days[days.length - 1];
-              const fill = leave.status === "approved" ? KIND_FILL[leave.kind].solid : KIND_FILL[leave.kind].waiting;
+              const fill = fillOf(leave.status);
               const ring = clashDays.get(day)?.has(person.id) ? "ring-2 ring-inset ring-destructive" : "";
               const bar = `absolute inset-y-2 ${first ? "left-1 rounded-l-md" : "left-0"} ${last ? "right-1 rounded-r-md" : "right-0"} ${fill} ${ring}`;
               const label = `${person.name}, ${kindOf(leave.kind).label}, ${rangeText(leave.startsOn, leave.endsOn)}, ${statusOf(leave.status).label}`;
@@ -89,23 +93,25 @@ export function Roster({ days, people, leaves, clashes, today, onOpen }: RosterP
   );
 }
 
-/** What each fill means. */
+/** What each fill and mark means. */
 export function Legend() {
   return (
     <ul className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground" aria-label="Key">
-      {KINDS.map((k) => (
-        <li key={k.id} className="flex items-center gap-1.5">
-          <span aria-hidden className={`h-3 w-5 rounded-sm ${KIND_FILL[k.id].swatch}`} />
-          {k.label}
-        </li>
-      ))}
       <li className="flex items-center gap-1.5">
-        <span aria-hidden className="h-3 w-5 rounded-sm border border-dashed border-muted-foreground" />
+        <span aria-hidden className={`h-3 w-5 rounded-sm ${FILL.approved}`} />
+        Approved
+      </li>
+      <li className="flex items-center gap-1.5">
+        <span aria-hidden className={`h-3 w-5 rounded-sm ${FILL.waiting}`} />
         Waiting for a decision
       </li>
       <li className="flex items-center gap-1.5">
-        <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-destructive" />
+        <span aria-hidden className="h-3 w-5 rounded-sm ring-2 ring-inset ring-destructive" />
         Clash in a team
+      </li>
+      <li className="flex items-center gap-1.5">
+        <span aria-hidden className="h-3 w-5 rounded-sm bg-muted" />
+        Weekend
       </li>
     </ul>
   );
@@ -122,7 +128,7 @@ export function Agenda({ people, leaves, clashes, onOpen }: { people: PersonRow[
         <li key={l.id}>
           <button type="button" onClick={() => onOpen(l)}
             className="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-            <span aria-hidden className={`h-8 w-1.5 shrink-0 rounded-full ${l.status === "approved" ? KIND_FILL[l.kind].solid : KIND_FILL[l.kind].waiting}`} />
+            <span aria-hidden className={`h-8 w-1.5 shrink-0 rounded-full ${fillOf(l.status)}`} />
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="truncate text-sm text-foreground">{name(l.person)}</span>
               <span className="truncate text-xs text-muted-foreground">{rangeText(l.startsOn, l.endsOn)} · {kindOf(l.kind).label}</span>

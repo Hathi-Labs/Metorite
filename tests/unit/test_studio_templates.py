@@ -383,3 +383,21 @@ def test_each_reference_app_file_holds_no_look_of_its_own(tid: str) -> None:
         found = _NO_LOOK.findall(text)
         assert not found, f"{tid}/{path}: {found}"
         assert not re.search(r"\b(password|secret|api_?key)\b", text, re.I), path
+        # The frame of a screen maps each `--cat-*` slot to the muted ink (`frameRuntime.ts`), so a fill of the
+        # category ramp draws one grey in a reference app. Fill by a status hue instead.
+        assert not re.search(r"\b(?:bg|text|border|ring|fill|stroke)-cat-\d", text), f"{tid}/{path}: a category hue"
+
+
+def test_a_reference_app_is_served_only_to_a_code_first_org(monkeypatch) -> None:
+    """The list, the install and the publish ask `_template_served`. An org off
+    `STUDIO_CODE_FIRST_ORGS` gets no reference app, and each block template stays served."""
+    pytest.importorskip("sqlalchemy")
+    from acb_common import get_settings
+    from gateway.routes.studio import packages
+
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", "acme")
+    for tid in CODE_IDS:
+        assert packages._template_served(tid, "acme"), tid
+        assert not packages._template_served(tid, "globex"), tid
+        assert not packages._template_served(tid, None), tid
+    assert packages._template_served("field-visits", "globex")

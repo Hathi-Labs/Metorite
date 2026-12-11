@@ -6,7 +6,7 @@
 >
 > **Changed 2026-12-10 (owner, task 6001, STU-RUN):** the app pane of the Studio IDE always runs, and its test data works. A create, an update and a delete change sample rows in memory. A send, a connection, a workflow, AI and a file upload stay refused. §6.3, §6.7 (ONE-2) and §8.1 rule 7 say it. They said before that the pane refuses every write.
 
-> **Product:** Metorite · **Feature:** AI Studio (`/studio`) · **Updated:** 2026-12-10 · **Owner:** vjvarada
+> **Product:** Metorite · **Feature:** AI Studio (`/studio`) · **Updated:** 2026-12-12 · **Owner:** vjvarada
 > **Status:** 🔨 **In build.** §14 holds the state of each slice, and a built row starts with 🔨 **BUILT**. Every built slice is dark behind `STUDIO_ORGS`, which is empty on every box, and no org has the `studio` tool pack. The `/studio` pane (A1, E1) is live in the nav for the beta since 2026-11-05 (D179), and its routes still need `STUDIO_ORGS`. An org that the flag does not list sees a "not open yet" state. §15 holds the stages, and §20 holds the plan for apps that serve people outside the org. A slice never edits this line.
 > **Verified against code on 2026-11-08 at `4439b200f`** (main). A script checked that each of the 114 paths that §16 names exists on that commit.
 > **Board:** WS-STU in `work_plan.md` §2. **Decisions:** D127 (one app, three kinds) and D139 (one coding harness). **D141**: Studio starts now, and a skill creator replaces the agent creator. **D146**: the owner's answers of 2026-10-31, with layered apps, a typed object store and first-party templates. **D193**: the Studio IDE. **D202**: the full web IDE, the UI kit, the sandbox for each org and person, and the new blocks. **D219**: the app frame, with a left sidebar, tabs and record pages (§5.5). **D220**: build on a connection, with a guided connect (§8.1). **D245**: the coding engine, one engine for chat tools and Studio, prebuilt first (§6.6). **D255**: One Studio, with an app as a folder, one IDE with three panes, the server join and the outside push (§6.3, §6.5, §6.7, ONE-0 on 2026-12-05). D124, D130, D131 and D136 bind it too.
@@ -808,7 +808,7 @@ The fence commands of ONE-5:
 - **One compile policy.** `npm run check` runs `tsc -p .`, then `check/screen-compile.mjs`. That file is `outsideKit/screenCheck.ts`, bundled with `compileWithEsbuild` and the compile map of `draftScreens.ts`. Each problem prints as `file:line:column message`.
 - **The server half.** The two check routes of a folder run `gateway/studio/screen_imports.py` over each `screens/` file. It reads the same JSON file, and its text equals the text of `resolveScreenImport`. The gateway has no compiler. A save does not run the check. The check runs only after the join takes the folder, in a thread, and its lexer takes linear time (PR 4172 review P1-1).
 - **The contract of the org (PR 4172 review P1-2).** The curated libraries and the bare-row write are for an org on `STUDIO_CODE_FIRST_ORGS` (`acb_common.studio_flags.code_first_on`, PR 4138). The two check routes pass `code_first_on` of the session org, so an org off the flag gets main's refusal of each library. The kit route stamps `kit.json` with `{"codeFirst": ...}`. `npm run check` reads it, and a missing stamp reads as off. A preview passes it to the mock door, which takes a bare row only when it is on.
-- **Examples.** `examples/` holds two apps, purchase requests and field visits. `split_folder` makes each one from a stored draft under `acb_playbook/studio_examples/`. Task 5554 replaces them with the reference apps of Mira.
+- **Examples.** `examples/` holds the purchase requests and field visits apps, and each reference app of STU-CF-EX (task 5554). `split_folder` makes each one from a stored draft. The first two sit under `acb_playbook/studio_examples/`. A reference app is the template of `acb_common/studio_templates/` itself, so the library holds no second copy of it.
 - **Plug it in.** `AGENTS.md` names `studio_check`, then `studio_push` into a private draft, then the member opens `studio_url` in Studio. The zip upload of STORE-2 is named as coming.
 
 Fences: `tests/unit/test_studio_outside_kit.py`, `tests/unit/test_studio_screen_imports.py`, `tests/unit/test_studio_screen_imports_r8.py` (R8), `src/lib/studio/outsideKit/kitFiles.test.ts` and `screenCheck.test.ts`.
@@ -1822,6 +1822,19 @@ Epic: task 5271. §6.7 holds the slices ONE-0 to ONE-8, Demo A and Demo B, with 
 - **Screens.** The IDE bar logo opens a menu to generate, regenerate or upload. Regenerate, and an upload over a logo, ask first in `ConfirmDialog`, because the old logo cannot come back. Regenerate also names its cost. While a write runs, a spinner and its verb show beside the logo. The package card shows the logo, the name on two lines and the purpose on two lines. `PackageLogo` is the one component that draws a logo.
 - **Fences.** `test_studio_logo.py`, `test_studio_logo_tool.py` and `test_studio_logo_r8.py` (R8).
 - **Open gap.** Production needs the Console binding of `tier-image` and a vendor key. The Console refuses an org with no credits only when `CUSTOMER_CONSOLE_SPEND_GATE` is set. The owner sets it before the flip of `STUDIO_LOGO_ORGS`.
+
+### Group CF-EX — The reference apps (task 5554)
+
+The owner (2026-12-07): the ready apps of the gallery are not good enough. Ten reference apps, built to the bar of an app that a good designer builds with Claude Code, replace the template gallery. They are also the example library of Mira.
+
+**STU-CF-EX slice 1.** 🔨 **BUILT** (2026-12-12, branch `stu-ref-apps-1`), dark behind `STUDIO_CODE_FIRST_ORGS`. Two reference apps: the quote builder and the team leave planner.
+
+- **The seam.** A template stays `<id>.json`, the one manifest shape (D205). `CODE_TEMPLATE_IDS` names a reference app. Its folder `<id with _>/` beside the manifest holds its draft files: `screens/<name>/`, with the tests in `screens/<name>/tests/`. `get_template_files` reads them. The install route saves them with the package in one session, through `store.save_draft_files`, so the code-right gate and the draft checks apply. Then it publishes with their hash. A resumed draft with other files gets 409 `package_exists`. `_template_served` serves a reference app to an org on `STUDIO_CODE_FIRST_ORGS` only. No table and no migration.
+- **The gallery.** The two reference apps come first. The nine block templates stay until a later slice replaces each one.
+- **Mira.** `kit_zip.studio_examples()` reads each reference app from the registry, so the kit and Mira read the files that a member installs.
+- **The limits of the frame that the apps work around.** Each screen write asks for its own approval card, under the frame, and a frame takes at most 5 writes for each page load. A dialog and a toast of the kit draw in a frame as tall as its content, so they can be out of sight. The frame maps each `--cat-*` slot to the muted ink. So each app saves in one write, shows each result and each form in the page, and fills by status hues.
+
+Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates_r8.py` (R8), `tests/unit/test_studio_outside_kit.py`, `tests/unit/test_ops_listings.py` and `src/lib/studio/referenceApps.test.ts`. The last one runs the tests of each app, compiles each screen as Studio does, and checks the types against the kit.
 
 ### Group O — Apps for the outside world, and apps over any system (§20)
 

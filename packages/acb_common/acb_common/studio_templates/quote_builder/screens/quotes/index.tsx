@@ -332,7 +332,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
                   key: "number", header: "Quote", nowrap: true,
                   cell: ({ row }: { row: QuoteRow }) => (
                     <span className="inline-flex items-center gap-2">
-                      <Button variant="text" size="none" onClick={(e) => { e.stopPropagation(); void openQuote(row); }}>{row.number}</Button>
+                      <Button variant="text" size="none" className="font-medium text-foreground hover:underline"
+                        onClick={(e) => { e.stopPropagation(); void openQuote(row); }}>{row.number}</Button>
                       {row.sample ? <Badge variant="outline">Sample</Badge> : null}
                     </span>
                   ),
