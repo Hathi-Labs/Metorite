@@ -23,7 +23,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
-import { questionActivity, questionsPage } from "../lib/agentQuestions";
+import { goneOfRow, questionActivity, questionsPage } from "../lib/agentQuestions";
 import {
   AGENT_IMAGES_MAX,
   type AgentActivity,
@@ -156,6 +156,36 @@ describe("a question that nobody can answer (SW-121e2)", () => {
     );
     expect(panel).toContain("goneAddressee(live.open_elicitation, elicitation, activities)");
     expect(panel).toContain("addresseeGone={");
+  });
+});
+
+describe("the Questions list is the second host of the gone line (SW-121e3)", () => {
+  const source = (name: string) =>
+    readFileSync(fileURLToPath(new URL(name, import.meta.url)), "utf8");
+
+  it("passes the server's key to the card, and draws the gone line with no control", () => {
+    const view = source("./QuestionsView.tsx");
+    expect(view).toContain("addresseeGone={goneOfRow(row)}");
+    expect(view).toContain("whyTag(row.why, row.addressee, row.addressee_gone === true)");
+    const [row] = questionsPage({
+      rows: [{
+        run_id: "r1", activity_id: "a1", task_id: "t1", task_title: "T",
+        question: { body: "Which database?", options: [{ label: "pg" }] },
+        can_answer: true, why: "asked_you", addressee_gone: true,
+        addressee: { name: "Lena Berg", is_you: false },
+      }],
+    }).rows;
+    const html = draw({ canAnswer: row.can_answer, addresseeGone: goneOfRow(row) });
+    expect(html).toContain("data-agent-question-gone");
+    expect(html).toContain("Lena can no longer open this task. The agent must ask again.");
+    expect(html).not.toContain('data-elicitation-card="open"');
+    expect(html).not.toContain("<textarea");
+  });
+
+  it("the run panel passes the key to its pill and its title", () => {
+    const panel = source("./AgentRunPanel.tsx");
+    expect(panel).toContain("gone={live.open_elicitation?.addressee_gone === true}");
+    expect(panel).toContain("BLOCK_COPY.asksAgain(who)");
   });
 });
 

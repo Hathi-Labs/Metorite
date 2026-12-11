@@ -847,6 +847,12 @@ export interface AgentPillFacts {
    * else. Without it, the pill reads as it did before EA-13d.
    */
   viewerEmail?: string | null;
+  /**
+   * SW-121e3. The server says nobody can answer the open question
+   * (`open_elicitation.addressee_gone`). An `awaiting` pill then reads
+   * `ASK_AGAIN_TEXT`, neither "Needs you" nor "Waiting for <name>".
+   */
+  gone?: boolean;
   labels?: ReadonlyMap<string, string>;
   /** Task 1045a. The wait of a `waiting` run: `agent_waiting` of the row. */
   waiting?: Pick<AgentWaiting, "on" | "until"> | null;
@@ -857,6 +863,10 @@ export interface AgentPillFacts {
   /** The clock for the minutes of a wait. Tests pass it. */
   nowMs?: number;
 }
+
+/** SW-121e3. The pill of a question that nobody can answer. The agent must ask again. */
+export const ASK_AGAIN_TEXT = "Ask again";
+export const ASK_AGAIN_TITLE = "Nobody can answer this question. The agent must ask again.";
 
 export interface AgentPillText {
   text: string;
@@ -896,6 +906,7 @@ function pillText(
 ): AgentPillText {
   switch (state) {
     case "awaiting":
+      if (facts.gone === true) return { text: ASK_AGAIN_TEXT, title: ASK_AGAIN_TITLE };
       if (isViewer(facts.memberEmail, facts.viewerEmail)) {
         // EA3-50: the question is the viewer's to answer.
         return {

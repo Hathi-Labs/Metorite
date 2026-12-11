@@ -39,11 +39,13 @@ import {
   ADDRESSEE_GONE_TEXT,
   addresseeGoneLine,
   goneAddressee,
+  goneOfRow,
   runLine,
   tabLabel,
   asksLine,
   whyTag,
 } from "./agentQuestions";
+import { ASK_AGAIN_TEXT, agentPillText } from "./agentRuns";
 
 const NOW = Date.parse("2026-11-11T12:00:00Z");
 
@@ -292,6 +294,48 @@ describe("the gone addressee (SW-121e2)", () => {
     // The highest seq wins, not the last row of the array.
     const shuffled = [taken[1], taken[2], taken[0]];
     expect(goneAddressee(open, { id: "q1", content: {} }, shuffled)).toBe("sam@x.test");
+  });
+});
+
+describe("the gone question of the Questions list (SW-121e3)", () => {
+  const base = {
+    run_id: "r1", activity_id: "a1", task_id: "t1", task_title: "T", question: { body: "Q?" },
+    can_answer: true, why: "asked_you", addressee: { name: "Lena Berg", is_you: false },
+  };
+
+  it("keeps the server's key on the row, and reads no rule", () => {
+    const [gone, kept, older] = questionsPage({
+      rows: [{ ...base, addressee_gone: true }, { ...base, addressee_gone: false }, base],
+    }).rows;
+    expect(goneOfRow(gone)).toBe("Lena");
+    expect(goneOfRow(kept)).toBeNull();
+    // An older gateway, and a flag-off org, send no key: the row is as before.
+    expect(goneOfRow(older)).toBeNull();
+    expect("addressee_gone" in older).toBe(false);
+  });
+
+  it("names nobody when the row names nobody", () => {
+    expect(goneOfRow({ addressee_gone: true, addressee: null })).toBe("");
+    expect(goneOfRow({ addressee_gone: true })).toBe("");
+  });
+
+  it("the tag asks for no answer on a gone question, with the neutral word", () => {
+    expect(ASK_AGAIN_TEXT).toBe("Ask again");
+    for (const why of ["asked_you", "stand_in", "my_agent", null] as const) {
+      expect(whyTag(why, { name: "Lena", is_you: false }, true)).toBe("Ask again");
+    }
+    expect(whyTag("asked_you", null, false)).toBe("The agent asked you");
+    expect(whyTag(null, null, false)).toBeNull();
+  });
+
+  it("the pill reads neither Needs you nor Waiting for", () => {
+    const facts = { memberEmail: "ravi@x.test", viewerEmail: "ravi@x.test" };
+    expect(agentPillText("awaiting", { ...facts, gone: true }).text).toBe("Ask again");
+    expect(agentPillText("awaiting", { ...facts, gone: false }).text).toBe("Needs you");
+    expect(agentPillText("awaiting", { memberEmail: "ravi@x.test", gone: true }).text).toBe("Ask again");
+    expect(agentPillText("awaiting", { memberEmail: "ravi@x.test" }).text).toBe("Waiting for Ravi");
+    // Another state is not touched by the key.
+    expect(agentPillText("working", { gone: true }).text).not.toBe("Ask again");
   });
 });
 

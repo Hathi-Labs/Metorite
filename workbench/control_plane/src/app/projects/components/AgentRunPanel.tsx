@@ -920,7 +920,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           icon={asking ? "CircleHelp" : state === "stopping" ? "CircleStop" : "Bot"}
           iconClass={asking ? "text-warning" : "text-primary"}
           title={
-            asking ? BLOCK_COPY.asks(who) : state === "stopping" ? BLOCK_COPY.stopping : BLOCK_COPY.works(who)
+            asking
+              ? gone === null ? BLOCK_COPY.asks(who) : BLOCK_COPY.asksAgain(who)
+              : state === "stopping" ? BLOCK_COPY.stopping : BLOCK_COPY.works(who)
           }
           time={elapsed}
           end={stopControl}
@@ -933,6 +935,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
                   size="sm"
                   clientVia={live.client_via}
                   memberEmail={live.member_email}
+                  gone={live.open_elicitation?.addressee_gone === true}
                   thought={ephemeral}
                   labels={personLabels}
                 />
