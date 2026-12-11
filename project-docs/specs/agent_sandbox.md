@@ -2988,7 +2988,7 @@ The mail text does reach three model paths. The line numbers are of
 Vijay (`vjvarada@hathilabs.com`) confirmed all three paths on 2026-12-11.
 Answer `11d3f23b-465a-4f86-8c43-5e263df02d11`, on task 6108, chose "Yes: all
 three paths as built". The three paths are the marked run, the framed text and
-no repair of a marked run. This answer closes the open question on the paths.
+no repair of a marked run. This answer covers the `run_tool` result, the SBX-12a repair and the build-session smoke output.
 It does not flip `SANDBOX_DOOR_ORGS`. The flip waits for the owner preview
 and a dated grant (task 6108).
 
