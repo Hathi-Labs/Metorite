@@ -203,8 +203,8 @@ def _keep_sql(entity: Entity) -> str:
         names += [
             f"'stage', (SELECT s.name FROM {entity.status_table} s "
             "WHERE s.id::text = rec.j ->> 'status_id')",
-            "'pipeline', (SELECT p.name FROM crm_pipelines p "
-            "WHERE p.id::text = rec.j ->> 'pipeline_id')",
+            "'pipeline', (SELECT name FROM crm_pipelines "
+            "WHERE id = CAST(rec.j ->> 'pipeline_id' AS uuid))",
             "'reason', (SELECT r.label FROM crm_lost_reasons r "
             "WHERE r.id::text = rec.j ->> 'lost_reason_id')",
         ]
