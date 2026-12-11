@@ -91,6 +91,17 @@ describe("the app kinds", () => {
     expect(s.label.formatter({ dataIndex: 2 })).toBe("Won  x  4");
     expect(s.tooltip.formatter({ dataType: "edge", dataIndex: 0 })).toBe("Web \u2192 Won  x : 3");
   });
+  it("on a phone the count of a long source stays, and a head has two lines", () => {
+    const long = { ...flow, columns: ["Source", "Deal outcome"], nodes: [{ ...flow.nodes[0], label: "Trade show 2026, Mumbai" }, ...flow.nodes.slice(1)],
+      links: flow.links };
+    const at = (width: number) => chartOption(long, { width, scale: 0.5 }).option;
+    expect(at(240).series[0].label.formatter({ dataIndex: 0 })).toMatch(/^Trade .*… 3$/);
+    expect(at(700).series[0].label.formatter({ dataIndex: 0 })).toBe("Trade show 2026, Mumbai 3");
+    const end = { ...long, nodes: [...long.nodes.slice(0, 2), { label: "In another pipeline", value: 4, column: 1 }] };
+    expect(chartOption(end, { width: 240, scale: 0.5 }).option.series[0].label.formatter({ dataIndex: 2 })).toBe("In another\npipeline 4");
+    expect(JSON.stringify(at(240).graphic)).toContain("Deal\\noutcome");
+    expect(JSON.stringify(at(700).graphic)).toContain("Deal outcome");
+  });
   it("refuses a band that goes back, and one of nothing", () => {
     for (const links of [[[2, 0, 1]], [[0, 9, 1]], [[0, 1, 1]], [[0, 2, 0]]]) {
       expect(() => chartOption({ ...flow, links })).toThrow(ChartSpecError);
@@ -100,7 +111,7 @@ describe("the app kinds", () => {
   it("draws an area with the colours of its screen, straight, with no legend of its own", () => {
     const { option } = chartOption({ type: "area", labels: ["a", "b"], slots: [2, 0], series: [{ name: "x", values: [1, 2] }, { name: "y", values: [0, 1] }] });
     expect(option.series.map((s: { itemStyle: { color: string } }) => s.itemStyle.color)).toEqual([theme("dark").series[2], theme("dark").series[0]]);
-    expect([option.series[0].smooth, option.legend]).toEqual([false, undefined]);
+    expect([option.series[0].smooth, option.legend, option.xAxis.axisLabel.showMaxLabel]).toEqual([false, undefined, true]);
     expect(() => chartOption({ type: "area", labels: ["a"], slots: [1], series: [{ name: "x", values: [1] }, { name: "y", values: [1] }] })).toThrow(/one value per series/);
   });
 });

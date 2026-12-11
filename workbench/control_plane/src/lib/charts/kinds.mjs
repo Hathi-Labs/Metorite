@@ -298,7 +298,11 @@ const BUILD = {
       areaStyle: { color: alpha(slots?.[i] ?? tn[i] ?? c.t.series[i], 0.85) },
       itemStyle: { color: slots?.[i] ?? tn[i] ?? c.t.series[i] },
     }));
-    if (slots) o.grid.right = c.u(40);
+    if (slots) {
+      o.grid.right = c.u(40);
+      // The last point always has its label: it is the point of now.
+      Object.assign(o.xAxis.axisLabel, { showMaxLabel: true, alignMaxLabel: "right", alignMinLabel: "left" });
+    }
     else { o.legend = legend(c); o.grid.bottom = c.u(110); }
     return { o, h: c.top + BODY };
   },
@@ -553,15 +557,19 @@ const BUILD = {
     const o = base(spec, opts, c);
     const head = heads.length ? 44 : 0;
     const wide = (c.wu - 112) / Math.max(1, last);
+    // A phone: two lines for a head and for an outcome, and more room between two nodes.
+    const narrow = wide < 400;
+    const gap = narrow ? 64 : 36;
     o.series = [{
       type: "sankey", left: c.u(56), right: c.u(56), top: c.u(c.top + head), bottom: c.u(48),
-      nodeWidth: c.u(28), nodeGap: c.u(36), nodeAlign: "left", draggable: false,
+      nodeWidth: c.u(28), nodeGap: c.u(gap), nodeAlign: "left", draggable: false,
       // The order of the spec is the order on screen: the screen says it in its table too.
       layoutIterations: 0,
       emphasis: { focus: "adjacency" },
       data: nodes.map((n, i) => ({
         name: String(i), depth: n.column, itemStyle: { color: n.color, borderWidth: 0 },
-        label: { position: n.column === last ? "left" : "right" },
+        label: { position: n.column === last ? "left" : "right",
+          ...(narrow && n.column > 0 ? { overflow: "none", lineHeight: c.u(28), align: n.column === last ? "right" : "left" } : {}) },
       })),
       links: links.map((l) => ({ source: String(l.from), target: String(l.to), value: l.value,
         lineStyle: { color: nodes[l.from].color } })),
@@ -569,7 +577,16 @@ const BUILD = {
       label: { show: true, color: c.t.fg, fontFamily: c.t.font, fontSize: c.u(25), width: c.u(wide * 0.86), overflow: "truncate",
         // A label stands on the bands, so it has an edge of the card's colour.
         textBorderColor: c.t.card, textBorderWidth: 3,
-        formatter: ({ dataIndex }) => `${plain(nodes[dataIndex].label)} ${c.label(nodes[dataIndex].value)}` },
+        formatter: ({ dataIndex }) => {
+          const n = nodes[dataIndex], count = c.label(n.value);
+          // A long name is cut, and its count never is.
+          const room = Math.floor((wide * 0.86) / 14.5) - count.length - 1;
+          const cut = n.label.lastIndexOf(" ");
+          if (narrow && n.column > 0 && cut > 0 && n.label.length + count.length >= 11) {
+            return `${plain(n.label.slice(0, cut))}\n${plain(n.label.slice(cut + 1))} ${count}`;
+          }
+          return `${plain(n.label.length > room && n.column === 0 ? `${n.label.slice(0, Math.max(1, room - 1)).trimEnd()}…` : n.label)} ${count}`;
+        } },
       tooltip: { formatter: (p) => {
         if (p.dataType !== "edge") return `${plain(nodes[p.dataIndex].label)}: ${c.label(nodes[p.dataIndex].value)}`;
         const l = links[p.dataIndex];
@@ -577,12 +594,12 @@ const BUILD = {
       } },
     }];
     o.graphic.push(...heads.map((h, i) => ({
-      type: "text", top: c.u(c.top - 12),
+      type: "text", top: c.u(c.top - (narrow ? 24 : 12)),
       ...(i === 0 ? { left: c.u(56) } : i === last ? { right: c.u(56) } : { left: "center" }),
-      style: { text: h, fill: c.t.muted, fontSize: c.u(24), fontFamily: c.t.font },
+      style: { text: narrow ? h.replace(" ", "\n") : h, fill: c.t.muted, fontSize: c.u(24), fontFamily: c.t.font },
     })));
     const most = Math.max(...heads.map((_h, i) => nodes.filter((n) => n.column === i).length), 3);
-    return { o, h: c.top + head + 48 + Math.max(440, most * 88) };
+    return { o, h: c.top + head + 48 + Math.max(440, most * (52 + gap)) };
   },
 
   calendar(spec, opts, c) {

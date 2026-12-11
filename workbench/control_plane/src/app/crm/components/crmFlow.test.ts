@@ -145,7 +145,7 @@ describe("the cumulative flow", () => {
     expect(cumulativeLines({ ...WEEKS, estimated: 2, cut: true })).toEqual([
       "1 record has no entry date, so no week shows it.",
       "2 records are estimates. The log does not hold each move of them, so the past weeks of them can be wrong.",
-      "Now, plus the records with no date are what the board shows.",
+      "Add the No date column to Now, and you get the board.",
       "The chart starts 3 months back.",
       "A Lost stage is in the table, and not in the chart.",
       "A day is a day in Asia/Kolkata.",
@@ -168,6 +168,22 @@ describe("the wiring", () => {
     const source = read("./FlowScreen.tsx");
     expect(source).not.toMatch(/\.reduce\(|text-\[1[01]px\]/);
     expect(source).not.toContain("<button");
+  });
+  // Review of PR 4434, P1: a filter change opened the list again, and it took the focus from the member who typed.
+  it("only a press moves the focus, and a new question closes the list", () => {
+    const source = read("./FlowScreen.tsx");
+    expect(source).toContain("<Fragment key={JSON.stringify(read.query)}>{children(read.report, read.query, read.key)}</Fragment>");
+    expect(source).toMatch(/if \(!takePress\(\)\) return;\s+head\.current\?\.focus/);
+    expect(source.match(/pressed\.current = true/g)).toHaveLength(1);
+    expect(source.match(/\.current\?\.focus\(/g)).toHaveLength(2);
+    // The list reads again with its chart, so a Refresh never leaves it old.
+    expect(source).toContain("key={`${JSON.stringify(picked)} ${readKey}`}");
+  });
+  it("a card reads only when it is on screen", () => {
+    const source = read("./FlowScreen.tsx");
+    expect(source).toContain("if (inView && wanted !== queryKey) setWanted(queryKey);");
+    expect(source).toContain("if (wanted !== queryKey) return;");
+    expect(source).toContain("}, [queryKey, wanted, attempt, load]);");
   });
   it("an error has words", () => {
     expect(flowError(409, "x")).toContain("Native CRM");

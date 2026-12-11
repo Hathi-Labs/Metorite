@@ -256,8 +256,8 @@ export function cumulativeLines(report: CumulativeReport): string[] {
   }
   out.push(...sharedLines(report.estimates_left_out));
   if (now) {
-    const parts = ["Now", ...(report.no_date > 0 ? ["the records with no date"] : []), ...(report.estimates_left_out > 0 ? ["the estimates left out"] : [])];
-    out.push(`${parts.join(", plus ")} ${parts.length > 1 ? "are" : "is"} what the board shows.`);
+    const parts = [...(report.no_date > 0 ? ["the No date column"] : []), ...(report.estimates_left_out > 0 ? ["the estimates left out"] : [])];
+    out.push(parts.length > 0 ? `Add ${parts.join(" and ")} to Now, and you get the board.` : "Now is what the board shows.");
   }
   if (report.cut) out.push(`The chart starts ${report.points.length} months back.`);
   out.push("A Lost stage is in the table, and not in the chart.");

@@ -54,8 +54,8 @@ The cumulative flow
    is in the ``from`` of that move. A row of the backfill is a start, and never a
    move: it dates the entry, and its stage is the one of the day of the backfill.
    So a record with no move is drawn in its stage of now, and ``estimated``
-   counts it. A record whose stage of now is not the last one of the log is
-   counted there too.
+   counts it. A record whose stage of now is not the last one of the log, or
+   whose last row is of another pipeline, is counted there too.
 5. A record that moved here from another pipeline counts from its first row here.
    One that left counts in its pipeline of now only, and a deleted one nowhere.
    A stage that is deleted is "Deleted stages".
@@ -482,7 +482,8 @@ async def _boards(db: Any, funnel: _Funnel, ask: FunnelAsk, user: Any) -> list[_
             # The first and the last row of a record that are not of the backfill.
             f"ends AS (SELECT DISTINCT ON (g.entity_id) g.*, "
             "first_value(g.to_id) OVER (PARTITION BY g.entity_id ORDER BY g.nth DESC) "
-            f"AS last_id FROM {k}_log g WHERE NOT g.filled ORDER BY g.entity_id, g.nth)",
+            "AS last_id, first_value(g.here) OVER (PARTITION BY g.entity_id "
+            f"ORDER BY g.nth DESC) AS last_here FROM {k}_log g WHERE NOT g.filled ORDER BY g.entity_id, g.nth)",
 
             # Each visit to a stage, and the start of a record with no such row.
             f"visits AS (SELECT g.entity_id AS record, g.changed_at AS at, g.nth, "
@@ -502,7 +503,8 @@ async def _boards(db: Any, funnel: _Funnel, ask: FunnelAsk, user: Any) -> list[_
             f"WHERE n.entered_at IS NOT NULL AND {recorded})",
 
             f"board AS (SELECT n.*, {recorded} AS kept, n.estimated OR "
-            "(e.entity_id IS NOT NULL AND e.last_id IS DISTINCT FROM n.status_id) AS guessed "
+            "(e.entity_id IS NOT NULL AND (e.last_id IS DISTINCT FROM n.status_id "
+            "OR NOT e.last_here)) AS guessed "
             f"FROM {k}_now n LEFT JOIN ends e ON e.entity_id = n.id WHERE n.on_board)",
         ]
         bound |= {**half.binds(), "org": current_tenant()}

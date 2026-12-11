@@ -13,7 +13,7 @@
  * same, in the table or in the list beside it, because a chart has no Tab stop.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 
 import LiveChart from "@/components/LiveChart";
 import Button from "@/components/ui/Button";
@@ -58,17 +58,17 @@ export default function FlowScreen({ query, queryKey }: { query: FunnelQuery; qu
         queryKey={queryKey}
         load={getFlow}
       >
-        {(report, asked) => <FlowBody report={report} query={asked} />}
+        {(report, asked, key) => <FlowBody report={report} query={asked} readKey={key} />}
       </Card>
       <Card
-        title="Cumulative flow"
-        blurb="The records in each stage, over time. A band that grows is a queue."
+        title="Records in each stage"
+        blurb="How many records were in each stage, over time. An open stage that grows is a queue."
         method="Each point counts the records that were in a stage at the end of that day. A record that moved to another pipeline counts in its pipeline of now only. A deleted record does not count."
         query={query}
         queryKey={queryKey}
         load={getCumulative}
       >
-        {(report, asked) => <CumulativeBody report={report} query={asked} />}
+        {(report, asked, key) => <CumulativeBody report={report} query={asked} readKey={key} />}
       </Card>
     </div>
   );
@@ -93,11 +93,24 @@ function Card<T extends FlowReport | CumulativeReport>({
   query: FunnelQuery;
   queryKey: string;
   load: (query: FunnelQuery, signal?: AbortSignal) => Promise<T>;
-  children: (report: T, query: FunnelQuery) => React.ReactNode;
+  children: (report: T, query: FunnelQuery, readKey: string) => React.ReactNode;
 }) {
   const [read, setRead] = useState<Read<T> | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // A heavy read, so it waits until the card is on screen for this question.
+  const box = useRef<HTMLElement | null>(null);
+  const [inView, setInView] = useState(false);
+  const [wanted, setWanted] = useState<string | null>(null);
+  if (inView && wanted !== queryKey) setWanted(queryKey);
   useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const io = new IntersectionObserver((entries) => setInView(entries[entries.length - 1].isIntersecting));
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  useEffect(() => {
+    if (wanted !== queryKey) return;
     const ctl = new AbortController();
     load(query, ctl.signal)
       .then((report) => setRead({ report, query, key: queryKey, failed: null }))
@@ -114,10 +127,10 @@ function Card<T extends FlowReport | CumulativeReport>({
     return () => ctl.abort();
     // `queryKey` stands for `query`, and `attempt` is the retry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queryKey, attempt, load]);
+  }, [queryKey, wanted, attempt, load]);
   const busy = read !== null && read.key !== queryKey;
   return (
-    <section className="min-w-0 rounded-xl border border-border bg-card p-4 sm:p-5" aria-label={title}>
+    <section ref={box} className="min-w-0 rounded-xl border border-border bg-card p-4 sm:p-5" aria-label={title}>
       <h2 className="text-sm font-semibold text-foreground">{title}</h2>
       <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
         {blurb}
@@ -141,7 +154,8 @@ function Card<T extends FlowReport | CumulativeReport>({
             {noSourceNotice(read.report as unknown as FunnelReportV2) ? (
               <Empty>{noSourceNotice(read.report as unknown as FunnelReportV2)}</Empty>
             ) : (
-              children(read.report, read.query)
+              // A new question closes the open list, so it never takes the focus of a member who types.
+              <Fragment key={JSON.stringify(read.query)}>{children(read.report, read.query, read.key)}</Fragment>
             )}
           </div>
         ) : !read || busy ? (
@@ -184,11 +198,42 @@ function Count({ n, pick, picked, onPick }: { n: number; pick: FlowPick; picked:
   );
 }
 
+/**
+ * The list that a press opened. Only a press moves the focus to it: a new read
+ * of the same question fills it again and leaves the focus where it is. A new
+ * question mounts the body again (`Card`), so the list closes.
+ */
+function usePick(query: FunnelQuery, readKey: string) {
+  const [picked, setPicked] = useState<FlowPick | null>(null);
+  const pressed = useRef(false);
+  const opener = useRef<HTMLElement | null>(null);
+  const show = (next: FlowPick) => {
+    pressed.current = true;
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setPicked(next);
+  };
+  const pick = (next: FlowPick) => (samePick(picked, next) ? setPicked(null) : show(next));
+  // True once for each press.
+  const takePress = useCallback(() => {
+    const was = pressed.current;
+    pressed.current = false;
+    return was;
+  }, []);
+  // Close gives the focus back to the count that opened the list.
+  const close = () => {
+    setPicked(null);
+    opener.current?.focus();
+  };
+  const records = picked ? (
+    <Records key={`${JSON.stringify(picked)} ${readKey}`} pick={picked} query={query} takePress={takePress} onClose={close} />
+  ) : null;
+  return { picked, pick, show, records };
+}
+
 // ── The flow ───────────────────────────────────────────────────────────────
 
-export function FlowBody({ report, query }: { report: FlowReport; query: FunnelQuery }) {
-  const [picked, setPicked] = useState<FlowPick | null>(null);
-  const pick = (next: FlowPick) => setPicked((p) => (samePick(p, next) ? null : next));
+export function FlowBody({ report, query, readKey = "" }: { report: FlowReport; query: FunnelQuery; readKey?: string }) {
+  const { picked, pick, show, records } = usePick(query, readKey);
   if (report.entered === 0) {
     return (
       <>
@@ -201,13 +246,13 @@ export function FlowBody({ report, query }: { report: FlowReport; query: FunnelQ
   return (
     <>
       <div aria-hidden="true" data-flow-chart="">
-        <LiveChart bare spec={flowSpec(report)} scale={CHART_SCALE} onPick={(i) => rows[i] && setPicked(rows[i].pick)} />
+        <LiveChart bare spec={flowSpec(report)} scale={CHART_SCALE} onPick={(i) => rows[i] && show(rows[i].pick)} />
       </div>
       <p className="text-xs text-muted-foreground">Press a band, or a count in a table, to open its records.</p>
       {flowTables(report).map((t) => (
         <FlowTableView key={t.to} table={t} total={t.from === "Source" ? report.entered : null} picked={picked} onPick={pick} />
       ))}
-      {picked ? <Records key={JSON.stringify([picked, query])} pick={picked} query={query} onClose={() => setPicked(null)} /> : null}
+      {records}
       <Lines lines={flowLines(report)} />
     </>
   );
@@ -267,12 +312,11 @@ function FlowTableView({ table, total, picked, onPick }: { table: FlowTable; tot
 
 // ── The cumulative flow ────────────────────────────────────────────────────
 
-export function CumulativeBody({ report, query }: { report: CumulativeReport; query: FunnelQuery }) {
-  const [picked, setPicked] = useState<FlowPick | null>(null);
+export function CumulativeBody({ report, query, readKey = "" }: { report: CumulativeReport; query: FunnelQuery; readKey?: string }) {
+  const { picked, pick, records } = usePick(query, readKey);
   const [column, setColumn] = useState<number | null>(null);
   const mode = useMode();
   const palette = theme(mode).series;
-  const pick = (next: FlowPick) => setPicked((p) => (samePick(p, next) ? null : next));
   const last = report.points.length - 1;
   const at = column === null ? last : Math.min(column, last);
   const spec = cumulativeSpec(report);
@@ -318,7 +362,7 @@ export function CumulativeBody({ report, query }: { report: CumulativeReport; qu
       ) : (
         <p className="text-xs text-muted-foreground">These dates have one point only, so there is no chart. The table has the numbers.</p>
       )}
-      {picked ? <Records key={JSON.stringify([picked, query])} pick={picked} query={query} onClose={() => setPicked(null)} /> : null}
+      {records}
       <CumulativeTable report={report} picked={picked} onPick={pick} />
       <Lines lines={cumulativeLines(report)} />
     </>
@@ -379,7 +423,7 @@ function CumulativeTable({ report, picked, onPick }: { report: CumulativeReport;
 
 // ── The records behind one count ───────────────────────────────────────────
 
-function Records({ pick, query, onClose }: { pick: FlowPick; query: FunnelQuery; onClose: () => void }) {
+function Records({ pick, query, takePress, onClose }: { pick: FlowPick; query: FunnelQuery; takePress: () => boolean; onClose: () => void }) {
   const [pages, setPages] = useState<FlowRecords[]>([]);
   const [page, setPage] = useState(1);
   const [attempt, setAttempt] = useState(0);
@@ -388,15 +432,11 @@ function Records({ pick, query, onClose }: { pick: FlowPick; query: FunnelQuery;
   const [message, setMessage] = useState("");
   const head = useRef<HTMLHeadingElement | null>(null);
   // A press of the chart opens this below it, so the list comes into view and takes the focus.
-  // Close gives the focus back to the count that opened it.
-  const opener = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    if (!opener.current && document.activeElement instanceof HTMLElement && document.activeElement !== head.current) {
-      opener.current = document.activeElement;
-    }
+    if (!takePress()) return;
     head.current?.focus({ preventScroll: true });
     head.current?.scrollIntoView({ block: "nearest" });
-  }, []);
+  }, [takePress]);
   useEffect(() => {
     const ctl = new AbortController();
     getFlowRecords(query, pick, page, ctl.signal)
@@ -411,7 +451,7 @@ function Records({ pick, query, onClose }: { pick: FlowPick; query: FunnelQuery;
         setState("error");
       });
     return () => ctl.abort();
-    // The key of this component holds `pick` and `query`.
+    // The key of this component, and the one of the body, hold `pick` and `query`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page, attempt]);
   const rows: FlowRecord[] = pages.flatMap((p) => p.rows);
@@ -422,7 +462,7 @@ function Records({ pick, query, onClose }: { pick: FlowPick; query: FunnelQuery;
         <h3 ref={head} tabIndex={-1} className="min-w-0 break-words rounded py-1 text-xs font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
           {pick.label}
         </h3>
-        <Button variant="ghost" size="sm" onClick={() => { onClose(); opener.current?.focus(); }}>
+        <Button variant="ghost" size="sm" onClick={onClose}>
           Close
         </Button>
       </div>

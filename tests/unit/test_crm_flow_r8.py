@@ -349,6 +349,20 @@ async def test_a_record_from_another_pipeline_counts_from_its_first_row_here(f) 
     assert got["Quote"] == [0, 0, 1, 1, 1] and got["Meet"] == [0] * 5
 
 
+async def test_a_deal_that_changed_pipeline_with_no_row_is_an_estimate(f) -> None:
+    """The log does not say when it came, so the jump at Now is not a measure."""
+    sid = f.stage_id("Meet")
+    f.deal("here", "Meet 1", f.machines)
+    away = f.deal("away", "Meet 1", f.machines, log="none")
+    f.row("deal", away, "Meet", 1, event="entered", pipeline=f.sales(), to_id=sid)
+    # It was here, it went away, and no row says that it came back.
+    back = f.deal("back", "Meet 1", f.machines)
+    f.row("deal", back, "Meet", 9, from_="Meet", pipeline=f.sales(), from_id=sid, to_id=sid)
+    body = await weeks_of(f, f.machines, **_OCTOBER)
+    assert bands_of(body)["Meet"] == [2, 1, 1, 1, 3]
+    assert body["estimated"] == 2
+
+
 async def test_a_deleted_stage_is_named_so(f) -> None:
     deal = f.deal("D", "Quote 1", f.machines, log="none")
     f.row("deal", deal, "Old name", 1, event="entered", pipeline=f.machines)
