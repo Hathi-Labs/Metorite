@@ -323,6 +323,12 @@ def _bound_create_task(run: ChannelRun) -> Callable[..., Awaitable[str]]:
         return await create_task_for_asker(db, run=run, title=title,
                                            description=description)
 
+    # The guard reads the name of a tool from ``__name__``
+    # (``acb_skills.tool_guard.tool_name``), so the bound tool carries the
+    # name on ``CHANNEL_WRITE_TOOLS``. The inner ``def`` keeps its own name,
+    # or its body would call itself.
+    create_task_for_asker_bound.__name__ = "create_task_for_asker"
+    create_task_for_asker_bound.__qualname__ = "create_task_for_asker"
     return create_task_for_asker_bound
 
 

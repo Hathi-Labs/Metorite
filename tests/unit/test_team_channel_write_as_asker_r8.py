@@ -42,6 +42,7 @@ Mutation table (R7).
 | W6 | ``acts._READ_SQL`` drops ``organization_id = <bound org>`` | ``test_dw6_the_org_clause_of_read_act_holds_without_rls`` | yes, 2026-12-11 |
 | S1 | ``park_act`` writes with no savepoint (``async with db.begin_nested():`` becomes ``if True:``) | ``test_dw3_a_refusal_inside_the_savepoint_leaves_no_row`` | yes, 2026-12-11 |
 | W7 | ``park_act`` drops the check of ``current_tenant()`` | ``test_dw3_a_context_of_no_org_or_of_org_b_parks_nothing`` | yes, 2026-12-11 |
+| W8 | ``_bound_create_task`` drops the ``__name__`` of the bound tool, so the guard withholds the real tool | ``test_dw2_a_tag_run_with_the_action_gets_the_write_tool`` | yes, 2026-12-11 |
 
 Run (real Postgres)::
 
@@ -68,6 +69,7 @@ pytest.importorskip("gateway.team_channels", reason="gateway not installed")
 
 from acb_skills.team_channel import CHANNEL_REFUSAL
 from acb_skills.tool_annotations import get_annotations
+from acb_skills.tool_guard import tool_name
 from gateway.team_channels import acts, policy
 from gateway.team_channels.run_tools import (
     CHANNEL_RUN_TOOLS,
@@ -193,22 +195,26 @@ async def _assert_guarded(names: list[str], run: Any = None) -> None:
         assert call.result == f"{CHANNEL_REFUSAL} Tool: {name}.", name
 
 
-async def _assert_admitted(name: str, run: Any) -> None:
-    """The guard pair of *run* keeps *name*, and lets a call of it run."""
+async def _assert_admitted(name: str, run: Any, tool: Any = None) -> None:
+    """The guard pair of *run* keeps *tool* (a stand-in named *name* when
+    None), and lets a call of it run. The guard reads the name with
+    ``tool_guard.tool_name``, so a real bound tool must carry *name*."""
+    tool = _tool(name) if tool is None else tool
+    assert tool_name(tool) == name
     withhold, refuse = channel_tool_guard(run)
-    ctx = SimpleNamespace(options={"tools": [_tool(name)]})
+    ctx = SimpleNamespace(options={"tools": [tool]})
 
     async def _next() -> None:
         return None
 
     await withhold.process(ctx, _next)
-    assert [t.name for t in ctx.options["tools"]] == [name]
+    assert ctx.options["tools"] == [tool]
     ran: list[str] = []
 
     async def _run() -> None:
         ran.append(name)
 
-    call = SimpleNamespace(function=_tool(name), result=None)
+    call = SimpleNamespace(function=tool, result=None)
     await refuse.process(call, _run)
     assert ran == [name] and call.result is None
 
@@ -482,7 +488,20 @@ async def test_dw2_a_tag_run_with_the_action_gets_the_write_tool(ns) -> None:
     ana = await _tag(ns, ns.ops, "ana")
     assert ana.scope.actions == frozenset({"create_task"})
     assert set(ana.write_tools) == {WRITE_TOOL}
+    # The REAL bound tool: the guard reads its name, and admits it.
+    for name, tool in ana.write_tools.items():
+        assert tool_name(tool) == name
+        await _assert_admitted(name, ana, tool)
     await _assert_admitted(WRITE_TOOL, ana)
+    # With no run, the guard withholds the real bound tool.
+    withhold, _refuse = channel_tool_guard(None)
+    ctx = SimpleNamespace(options={"tools": list(ana.write_tools.values())})
+
+    async def _next() -> None:
+        return None
+
+    await withhold.process(ctx, _next)
+    assert ctx.options["tools"] == []
     await _assert_guarded(_writes(), ana)
     with ana.pinned() as pin:
         assert not pin.allows(WRITE_TOOL)
