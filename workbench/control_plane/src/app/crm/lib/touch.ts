@@ -20,7 +20,7 @@ export function touchLines(record: Row | null | undefined): TouchLine[] {
   const lines: TouchLine[] = [];
   if (said(came_from)) lines.push({ label: "Came from", text: said(came_from) });
   if (said(latest)) {
-    const day = shortDate(said(latest_at));
+    const day = said(latest_at) ? shortDate(said(latest_at)) : "";
     lines.push({ label: "Latest web form", text: day ? `${said(latest)} (${day})` : said(latest) });
   }
   return lines;

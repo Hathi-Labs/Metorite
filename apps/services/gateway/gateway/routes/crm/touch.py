@@ -81,8 +81,8 @@ _CLEAR_SQL = (
 )
 
 _UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
-_SCHEME = re.compile(r"\b[a-z][a-z0-9+.\-]*:/+|\b(?:javascript|vbscript|data|mailto|tel):", re.I)
-_WWW = re.compile(r"\bwww\.", re.I)
+_SCHEME = re.compile(r"\b[a-z][a-z0-9+.\-]*:/+", re.I)
+_WWW = re.compile(r"www\.", re.I)
 #: The marks of a link, of code and of emphasis in markdown and HTML.
 _MARKS = re.compile(r"[\[\]<>()`*|\\!]")
 
@@ -209,7 +209,8 @@ def _plain(value: Any) -> str:
     before = None
     while clean != before:  # a removed part can make a new one
         before, clean = clean, _WWW.sub("", _SCHEME.sub("", clean))
-    clean = " ".join(clean.replace(",", " ").split())
+    # With no colon, no scheme is left. A comma is the mark between two parts.
+    clean = " ".join(re.sub(r"[:,]", " ", re.sub(r"/{2,}", "/", clean)).split())
     return clean if len(clean) <= PART_MAX else clean[: PART_MAX - 1].rstrip() + "…"
 
 
