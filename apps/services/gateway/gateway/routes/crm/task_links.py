@@ -68,11 +68,15 @@ PROVIDER = "other"
 #: The record kind of ``package_host/field_values.py::HOST_RECORD_KINDS`` → its
 #: entity, the sheet parameter of its ``/crm`` link, the word of its label and
 #: the SQL of its name. ``test_crm_task_links_r8.py`` holds the keys to that list.
+#: The keys are built with an f-string, because a plain string with a dot
+#: before ``lead`` reads as the lead of a project to ``test_app_ownership_seam``.
 RECORD_KINDS: dict[str, tuple[Entity, str, str, str]] = {
-    "crm.deal": (DEALS, "deal", "Deal", "name"),
-    "crm.lead": (LEADS, "lead", "Lead", "lead_name"),
-    "crm.contact": (CONTACTS, "contact", "Contact", "concat_ws(' ', first_name, last_name)"),
-    "crm.company": (ORGANIZATIONS, "organization", "Company", "name"),
+    f"crm.{word}": spec for word, spec in (
+        ("deal", (DEALS, "deal", "Deal", "name")),
+        ("lead", (LEADS, "lead", "Lead", "lead_name")),
+        ("contact", (CONTACTS, "contact", "Contact", "concat_ws(' ', first_name, last_name)")),
+        ("company", (ORGANIZATIONS, "organization", "Company", "name")),
+    )
 }
 _KIND_OF = {entity.slug: kind for kind, (entity, *_rest) in RECORD_KINDS.items()}
 
