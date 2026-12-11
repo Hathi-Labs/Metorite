@@ -1043,10 +1043,10 @@ fences of rules 1 to 3. Until those land, the rules are advisory (R7).
 2. **Each argument works in the shape that the model sends.** The seam of
    HRD-3 gives a JSON string or a list the shape of the schema. Task 6156
    puts the same seam on each floor tool and each MCP tool of a chat, behind
-   the same flag `TOOL_ARG_SHAPES`. A string that does not read as JSON is
-   refused with a text that names the shape, and the tool body or the server
-   never gets the call. The reader parses at most 200,000 characters, and
-   only the top level of the arguments.
+   the same flag `TOOL_ARG_SHAPES`. The seam refuses a string that does not
+   read as JSON, with a text that names the shape. The tool body or the
+   server never gets that call. The reader parses at most 200,000
+   characters, and only the top level of the arguments.
 3. **Each failure is text with a next step.** No raw exception reaches the
    model. A refusal names a tool or a step that works.
 4. **A card names its reach.** A change to something shared says how many
