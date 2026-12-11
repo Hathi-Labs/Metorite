@@ -62,10 +62,25 @@ class ChannelAudience:
     paused: bool
     reason: str | None
     participants_version: int
+    #: Each live participant that maps to a member, as
+    #: ``(address_kind, address, member_email)``. The tag rule reads it
+    #: (FO-43c, ``run_tools.open_tag_run``), so the package keeps ONE map.
+    mapped: tuple[tuple[str, str, str], ...] = ()
 
     @property
     def allowed(self) -> tuple[str, ...]:
         return () if self.paused else self.members
+
+    def member_of(self, address_kind: str, address: str) -> str | None:
+        """The member that the live participant *address* maps to, or None.
+
+        *address* is in its stored form (``store.normalise_address``). An
+        address that is not a live participant of the channel maps to no one.
+        """
+        for kind, stored, member in self.mapped:
+            if kind == address_kind and stored == address:
+                return member
+        return None
 
 
 _AUDIENCE_SQL = f"""
@@ -115,6 +130,7 @@ async def channel_audience(db: Any, channel_id: Any) -> ChannelAudience | None:
         return None
     head = rows[0]._mapping
     members: set[str] = set()
+    mapped: list[tuple[str, str, str]] = []
     outsiders: list[Outsider] = []
     for row in rows:
         m = row._mapping
@@ -122,6 +138,7 @@ async def channel_audience(db: Any, channel_id: Any) -> ChannelAudience | None:
             continue  # the channel has no live participant
         if m["member_email"]:
             members.add(m["member_email"])
+            mapped.append((m["address_kind"], m["address"], m["member_email"]))
         else:
             outsiders.append(Outsider(m["address_kind"], m["address"]))
     if head["state"] != "active":
@@ -140,4 +157,5 @@ async def channel_audience(db: Any, channel_id: Any) -> ChannelAudience | None:
         paused=reason is not None,
         reason=reason,
         participants_version=int(head["participants_version"]),
+        mapped=tuple(mapped),
     )
