@@ -463,12 +463,15 @@ async def test_a_fed_pipeline_starts_at_its_own_first_open_stage(se) -> None:
 
 
 async def test_a_member_a_mirror_and_a_second_org_change_nothing(se) -> None:
+    """Mutation: drop ``ADMIN_ONLY`` of the order route -> red."""
     ids, second = await _second(se)
     old = [s["id"] for s in second["stages"]]
     body = {"ids": list(reversed(old))}
     writes = [("PUT", _path(second["id"], "/order"), body),
               ("POST", _path(second["id"]), {"name": "Visit"}),
               ("DELETE", _path(second["id"], f"/{ids['qualify']}"), None)]
+    # The CRM is open to each member, so only the admin floor answers 403.
+    _settings(se, se.org_a, "native", access="everyone")
     before = len(_rows(se, se.org_a))
     for user, want in ((_member(se.org_a), 403), (_admin(se.org_b, "b@b.test"), 404)):
         for method, path, send in writes:
