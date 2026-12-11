@@ -333,6 +333,33 @@ class TestAnAnswerMakesAnOrder:
                       r=run, q=question)
         assert saved[0].n == 1
 
+    async def test_a_release_after_a_running_order_starts_one_new_run(self, f) -> None:
+        """§14.2 FORGE-4 "A dead Foreman". The ``work`` order is stored
+        ``running``, so the answer is saved and makes no order. The member
+        releases the run and starts again: one NEW run and one new order.
+        The stop rule of a sync (``_JOB_STOP_SQL``) then stops the old
+        order. The test reads that rule as SQL, not through a full sync."""
+        async with _session(f.p) as call:
+            run, order, _ = await _asked(f, call, work="state = 'running'")
+            got = await _answer(call, f.alice, run)
+            assert got.status_code == 201, got.text
+            assert _answer_orders(f, run) == []
+            task = str(_rows(f.p, "SELECT task_id FROM pm_agent_runs"
+                                  " WHERE id = CAST(:r AS uuid)", r=run)[0].task_id)
+            gone = await call(f.alice, "POST", f"/projects/agent-runs/{run}/release", {})
+            assert gone.status_code == 200, gone.text
+            again = await call(f.alice, "POST", f"/projects/tasks/{task}/agent-runs",
+                               {"connection_id": f.seat, "body": "Go on."})
+        assert again.status_code == 201, again.text
+        fresh = again.json()
+        assert fresh["run"]["id"] != run
+        assert fresh["start"]["kind"] == "work" and fresh["start"]["state"] == "waiting"
+        assert fresh["start"]["id"] != order
+        with f.p.admin_engine.connect() as c:
+            stop = c.execute(text(starts._JOB_STOP_SQL),
+                             {"sid": order, "me": ALICE, "org": str(f.org)}).scalar()
+        assert stop is True
+
     async def test_a_stale_waiting_order_does_not_block_the_answer_order(self, f) -> None:
         """K9. The ``work`` order is stored ``waiting`` and is 25 hours old,
         so a read shows ``cancelled``. The answer stores ``cancelled`` on it

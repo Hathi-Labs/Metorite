@@ -496,7 +496,7 @@ _ANSWER_INSERT_SQL = (
 #: (:data:`_STATE_SQL`: too old, or its run is closed) gets the stored
 #: ``cancelled``. The unique index reads the STORED state, so else a stale
 #: order blocks each later answer order. It never touches ``taken``,
-#: ``running`` or ``stopping``: that is FORGE-4c.
+#: ``running`` or ``stopping``, at any age (§4.10).
 _STALE_WAITING_SQL = (
     "UPDATE pm_agent_run_starts AS s SET state = 'cancelled', ended_at = clock_timestamp()"
     " WHERE s.run_id = CAST(:rid AS uuid) AND s.state = 'waiting'"
