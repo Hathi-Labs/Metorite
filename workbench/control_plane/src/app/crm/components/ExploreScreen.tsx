@@ -42,6 +42,7 @@ import {
   exploreCharts,
   exploreError,
   exploreFields,
+  fitBucket,
   exploreKey,
   exploreQuery,
   exploreRows,
@@ -78,12 +79,13 @@ type Read =
 
 export default function ExploreScreen({
   view: shown,
-  choice,
+  choice: asked,
   onChange,
   owners = null,
   mirror = false,
   reloadToken = 0,
   pipelines = null,
+  pipelinesLoading = false,
   statuses,
 }: {
   /** The view of the page. Its filters are the filters of the report. */
@@ -96,15 +98,19 @@ export default function ExploreScreen({
   reloadToken?: number;
   /** The deal pipelines. With two or more, a deal report has a Pipeline picker. */
   pipelines?: DealPipeline[] | null;
+  /** True while the pipelines load: a deal report waits, so its first read has the right pipeline. */
+  pipelinesLoading?: boolean;
   /** The stages of the leads and of the deals, for the Stage control of the filter bar. */
   statuses: { leads: Status[]; deals: Status[] };
 }) {
   // A pipeline that this company does not have, or a lone pipeline, narrows nothing (as on the Reports tab).
   const view: CrmView = { ...shown, pipelineId: reportPipelineId(pipelines, shown.pipelineId) };
-  const { defs } = useFieldDefs(choice.entity);
+  const { defs, loading: defsLoading } = useFieldDefs(asked.entity);
   // The names that the source gives each kind of record: the filter bar says "Filter existing sites".
   const labels = useSourceLabels(true);
   const fields = useMemo(() => exploreFields(defs), [defs]);
+  // A date field needs a bucket and a value field takes none, or the route refuses the request.
+  const choice = fitBucket(asked, defs ? fields : null);
   const problem = unfit(choice, defs ? fields : null);
   const query = useMemo(() => exploreQuery(choice, view), [choice, view]);
   const key = exploreKey(query);
@@ -115,6 +121,8 @@ export default function ExploreScreen({
   useEffect(() => {
     // A choice that cannot be a request reads nothing: the screen says why.
     if (problem) return;
+    // Wait for what the request depends on: the pipelines of a deal report, and the type of a group field.
+    if ((choice.entity === "deals" && pipelinesLoading) || (choice.groupField && defsLoading)) return;
     const ticket = gate.current.next();
     const ctl = new AbortController();
     getAggregate(query, ctl.signal)
@@ -132,7 +140,7 @@ export default function ExploreScreen({
     return () => ctl.abort();
     // `key` stands for `query`, `attempt` is the retry, and `reloadToken` is Refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, attempt, reloadToken, problem]);
+  }, [key, attempt, reloadToken, problem, pipelinesLoading, defsLoading]);
 
   const set = (next: ExploreChoice) => onChange({ ...view, explore: next });
   const body = read.state === "ready" ? read.body : null;

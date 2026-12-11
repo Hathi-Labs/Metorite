@@ -8,6 +8,10 @@ import fixture from "./__fixtures__/explore-params.json";
 import {
   CHART_BARS,
   NO_SCOPE,
+  NO_LINK_NONE,
+  clearRecordFilters,
+  fitBucket,
+  reloadReportsTab,
   backToReports,
   columnWord,
   drillScope,
@@ -45,6 +49,8 @@ import {
 import { EXPLORE_BUCKETS, EXPLORE_GROUPS, EXPLORE_MEASURES, EXPLORE_START, parseExplore } from "../lib/exploreUrl";
 import type { FieldDef } from "../lib/fields";
 import { exportQuery } from "../lib/filters";
+import { resolvePipeline } from "../lib/pipelines";
+import { reportPipelineId } from "../lib/reportPipeline";
 import { pruneFilters } from "../lib/filterBar";
 import { DEFAULT_VIEW, parseView, selectTab, serializeView, viewHref, type CrmView } from "../lib/urlState";
 
@@ -501,8 +507,18 @@ describe("a bar and its list hold the same records", () => {
     // No deal without a pipeline: the default pipeline opens as the bar counts it.
     const clean = drillScope(choice, viewOf(), pipes, body(["p1", "p2"]));
     expect(drill(choice, view, "p1", FIELDS, clean).view?.pipelineId).toBe("p1");
-    // One pipeline: no scope at all.
-    expect(drillScope(choice, viewOf(), [pipes[0]], body(["p1", null]))).toEqual({ many: false, unsetIn: null });
+    // One pipeline and some deals with no pipeline: the list holds every deal, so the bar of p1 opens no list.
+    const one = drillScope(choice, viewOf(), [pipes[0]], body(["p1", null]));
+    expect(one).toEqual({ many: false, unsetIn: "p1" });
+    expect(drill(choice, view, "p1", FIELDS, one).view).toBeNull();
+    // Two pipelines, the default picked: the list of p1 still holds the deals with no pipeline.
+    const picked = drillScope(choice, viewOf({ pipelineId: "p1" }), pipes, body(["p1", null]));
+    expect(picked).toEqual({ many: false, unsetIn: "p1" });
+    expect(drill(choice, viewOf({ pipelineId: "p1" }), "p1", FIELDS, picked).why).toBe(NO_LINK_UNSET);
+    // The "(none)" row says it is the deals with no pipeline, whatever the scope.
+    expect(drill(choice, view, null, FIELDS, withNone).why).toBe(NO_LINK_NONE);
+    // No deal without a pipeline: one pipeline opens as the bar counts it.
+    expect(drillScope(choice, viewOf(), [pipes[0]], body(["p1"]))).toEqual({ many: false, unsetIn: null });
   });
 });
 
@@ -520,18 +536,19 @@ describe("the filters of Explore never reach the Reports tab", () => {
     const back = backToReports(filtered);
     expect(pruneFilters(back, null, false).unchecked).toBe(false);
     const parsed = parseView(serializeView(back));
-    expect(parsed).toMatchObject({ tab: "reports", explore: null, q: "", owner: null, statusId: null, source: null, pipelineId: null });
+    expect(parsed).toMatchObject({ tab: "reports", explore: null, q: "", owner: null, statusId: null, source: null, pipelineId: "p1" });
     expect(parsed.ranges).toEqual({});
     expect(parsed.custom).toEqual({});
     expect(exploreHoldsReports(parsed, true)).toBe(false);
-    expect(serializeView(back)).toBe("tab=reports");
+    // The pipeline that the member picked on Reports stays: the Reports tab reads it.
+    expect(serializeView(back)).toBe("tab=reports&pipeline=p1");
   });
 
   it("opens Explore with no filter of the Reports tab, and gives it the start choice", () => {
     const open = openExplore(viewOf({ pipelineId: "p1", custom: { Region: ["North"] } }), EXPLORE_START);
-    expect(open).toMatchObject({ explore: EXPLORE_START, pipelineId: null });
+    expect(open).toMatchObject({ explore: EXPLORE_START, pipelineId: "p1" });
     expect(open.custom).toEqual({});
-    expect(serializeView(open)).toBe("tab=reports&x=leads&xg=status");
+    expect(serializeView(open)).toBe("tab=reports&x=leads&xg=status&pipeline=p1");
   });
 
   it("clears the filters of the old kind when the kind changes", () => {
@@ -547,10 +564,10 @@ describe("the filters of Explore never reach the Reports tab", () => {
   it("starts again on the same kind with a count by owner, and no filter", () => {
     const again = startAgain(filtered, { ...EXPLORE_START, entity: "deals", measure: "sum", field: "Gone", group: null, groupField: "Region" });
     expect(again.explore).toEqual({ entity: "deals", measure: "count", field: null, group: "owner", groupField: null, bucket: null });
-    expect(again).toMatchObject({ q: "", pipelineId: null });
+    expect(again).toMatchObject({ q: "" });
     expect(again.custom).toEqual({});
     expect(again.ranges).toEqual({});
-    expect(hasFilters(again)).toBe(false);
+    expect(hasFilters(clearRecordFilters({ ...again, pipelineId: null }))).toBe(false);
     // A picked pipeline is a filter: the empty answer offers to clear it.
     expect(hasFilters(viewOf({ pipelineId: "p1" }))).toBe(true);
   });
@@ -590,5 +607,93 @@ describe("an address that the route would refuse", () => {
         }
       }
     }
+  });
+});
+
+// ── The default pipeline, as the list and the route read it ────────────────
+
+type Deal = { pid: string | null };
+const DEALS: Deal[] = [{ pid: "p1" }, { pid: "p1" }, { pid: "p1" }, { pid: "p2" }, { pid: "p2" }, { pid: null }];
+const PIPE = (id: string, def: boolean) => ({ id, name: id, is_default: def, position: def ? 0 : 1, stages: [] });
+
+describe("a pipeline bar and its list hold the same deals", () => {
+  // Models of `core.pipeline_takes_unset` (the default pipeline of two pipelines or more takes deals with no pipeline) and `resolvePipeline`.
+  const rowsIn = (pipes: ReturnType<typeof PIPE>[], wanted: string | null) =>
+    DEALS.filter((d) => d.pid === null || pipes.some((p) => p.id === d.pid)).filter((d) => {
+      if (!wanted) return true;
+      const takesUnset = pipes.length >= 2 && pipes.find((p) => p.is_default)?.id === wanted;
+      return d.pid === wanted || (d.pid === null && takesUnset);
+    });
+  const configs = [[PIPE("p1", true)], [PIPE("p1", true), PIPE("p2", false)]];
+  for (const pipes of configs) {
+    for (const picked of [null, "p1", "p2"]) {
+      it(`${pipes.length} pipeline(s), picked ${picked}`, () => {
+        const choice: ExploreChoice = { ...EXPLORE_START, entity: "deals", group: "pipeline" };
+        // The screen normalizes the pick before it asks and before it drills.
+        const view = viewOf({ explore: choice, pipelineId: reportPipelineId(pipes, picked) });
+        const asked = rowsIn(pipes, view.pipelineId);
+        const keys = [...new Set(asked.map((d) => d.pid))];
+        const body: AggregateBody = {
+          entity: "deals", measure: "count", group_by: "pipeline", total: asked.length,
+          groups: keys.map((k) => ({ key: k, label: String(k), value: asked.filter((d) => d.pid === k).length })),
+        };
+        const scope = drillScope(choice, view, pipes, body);
+        const opened = (key: string | null | undefined) => {
+          const v = drill(choice, view, key, FIELDS, scope).view;
+          // The list: `resolvePipeline` gives the pipeline, and the list route reads it as the aggregate does.
+          return v ? rowsIn(pipes, resolvePipeline(pipes, v.pipelineId, null)) : null;
+        };
+        for (const g of body.groups) {
+          const list = opened(g.key);
+          if (list !== null) expect(list.length, `row ${g.key}`).toBe(g.value);
+        }
+        const all = opened(undefined);
+        if (all !== null) expect(all.length, "all").toBe(asked.length);
+      });
+    }
+  }
+  it("gives a link to a row in some configurations, so the loop above checks something", () => {
+    const pipes = [PIPE("p1", true), PIPE("p2", false)];
+    const choice: ExploreChoice = { ...EXPLORE_START, entity: "deals", group: "pipeline" };
+    const view = viewOf({ explore: choice });
+    const body: AggregateBody = { entity: "deals", measure: "count", total: 5, groups: [{ key: "p1", label: "p1", value: 3 }, { key: "p2", label: "p2", value: 2 }] };
+    expect(drill(choice, view, "p2", FIELDS, drillScope(choice, view, pipes, body)).view?.pipelineId).toBe("p2");
+  });
+});
+
+// ── Refresh while Explore is open ──────────────────────────────────────────
+
+describe("Refresh and the live refresh", () => {
+  const spy = () => {
+    const calls: string[] = [];
+    return { calls, act: { bump: () => calls.push("bump"), clearNotice: () => calls.push("notice"), loadReports: () => calls.push("reports") } };
+  };
+  it("reads Explore again and loads no hidden Reports while Explore is open", () => {
+    const { calls, act } = spy();
+    reloadReportsTab(viewOf({ explore: EXPLORE_START }), true, act);
+    expect(calls).toEqual(["bump"]);
+  });
+  it("loads the Reports as before when Explore is closed or off", () => {
+    const a = spy();
+    reloadReportsTab(viewOf(), true, a.act);
+    expect(a.calls).toEqual(["notice", "bump", "reports"]);
+    const b = spy();
+    reloadReportsTab(viewOf({ explore: EXPLORE_START }), false, b.act);
+    expect(b.calls).toEqual(["notice", "bump", "reports"]);
+  });
+});
+
+// ── A group field and its bucket ───────────────────────────────────────────
+
+describe("the bucket of a group field", () => {
+  const fields = exploreFields(DEFS);
+  const base: ExploreChoice = { ...EXPLORE_START, group: null };
+  it("gives a date field a month, and a value field none, so the route never refuses it", () => {
+    expect(fitBucket({ ...base, groupField: "Signed_On", bucket: null }, fields).bucket).toBe("month");
+    expect(fitBucket({ ...base, groupField: "Signed_On", bucket: "year" }, fields).bucket).toBe("year");
+    expect(fitBucket({ ...base, groupField: "Region", bucket: "month" }, fields).bucket).toBeNull();
+    expect(exploreQuery(fitBucket({ ...base, groupField: "Region", bucket: "month" }, fields), viewOf())).not.toHaveProperty("bucket");
+    // Without definitions nothing is guessed.
+    expect(fitBucket({ ...base, groupField: "Signed_On", bucket: null }, null).bucket).toBeNull();
   });
 });

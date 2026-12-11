@@ -142,7 +142,7 @@ import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
 import { chipsFor, exportQuery, queryString } from "./lib/filters";
 import { EXPLORE_START } from "./lib/exploreUrl";
-import { exploreHoldsReports, openExplore } from "./lib/explore";
+import { exploreHoldsReports, openExplore, reloadReportsTab } from "./lib/explore";
 import { pickable, readColumns } from "./lib/fields";
 import { pruneFilters } from "./lib/filterBar";
 import {
@@ -693,9 +693,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // from, so its re-read is the same call the page makes on mount.
     else if (view.tab === "settings") void store.loadVocabulary();
     else if (view.tab === "reports") {
-      setReportNotice(null);
-      setFunnelReload((n) => n + 1);
-      void store.loadReports(loadView, reportPipeline);
+      reloadReportsTab(view, exploreFlag, {
+        clearNotice: () => setReportNotice(null),
+        bump: () => setFunnelReload((n) => n + 1),
+        loadReports: () => void store.loadReports(loadView, reportPipeline),
+      });
     }
     else if (view.tab === "module") setModuleReload((n) => n + 1);
     else if (view.tab === "forms") setFormsReload((n) => n + 1);
@@ -1570,6 +1572,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               mirror={ctx.mode === "mirror"}
               reloadToken={funnelReload}
               pipelines={pipelines}
+              pipelinesLoading={pipelinesLoading}
               statuses={{ leads: store.leadStatuses, deals: store.dealStatuses }}
             />
           ) : view.tab === "reports" ? (

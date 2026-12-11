@@ -222,7 +222,7 @@ export function startFor(entity: EntitySlug, from: ExploreChoice): ExploreChoice
 }
 
 /**
- * The view with none of the filters that a record list holds, and no pipeline. Explore starts
+ * The view with none of the filters that a record list holds. The pipeline stays: the Reports tab reads it. Explore starts
  * from it, goes back to Reports through it, and "Start again" uses it. A filter of one kind
  * of record means nothing to another kind, and the Reports tab has no field definitions to
  * check a `cf.` filter, so it would wait for them and read nothing.
@@ -242,7 +242,6 @@ export function clearRecordFilters(view: CrmView): CrmView {
     linked: {},
     state: null,
     closed: {},
-    pipelineId: null,
   };
 }
 
@@ -259,6 +258,33 @@ export function openExplore(view: CrmView, start: ExploreChoice): CrmView {
 /** True while the Explore screen holds the Reports tab: the Reports tab reads nothing then. */
 export function exploreHoldsReports(view: Pick<CrmView, "tab" | "explore">, flag: boolean): boolean {
   return view.tab === "reports" && flag && Boolean(view.explore);
+}
+
+/**
+ * What Refresh and the live refresh do on the Reports tab. While Explore is open they bump the token that
+ * Explore reads again by, and they load no hidden Reports (a failed hidden read would put a banner over Explore).
+ */
+export function reloadReportsTab(
+  view: Pick<CrmView, "tab" | "explore">,
+  flag: boolean,
+  act: { bump: () => void; clearNotice: () => void; loadReports: () => void },
+): void {
+  if (exploreHoldsReports(view, flag)) {
+    act.bump();
+    return;
+  }
+  act.clearNotice();
+  act.bump();
+  act.loadReports();
+}
+
+/** The choice with a bucket that the group field takes: a date has one (month at first), and a value field has none. */
+export function fitBucket(choice: ExploreChoice, fields: Fields | null): ExploreChoice {
+  if (!choice.groupField || !fields) return choice;
+  const def = fields.groups.find((d) => d.key === choice.groupField);
+  if (!def) return choice;
+  const bucket = isDate(def) ? (choice.bucket ?? "month") : null;
+  return bucket === choice.bucket ? choice : { ...choice, bucket };
 }
 
 /** The view after a new kind of record: the choice, and no filter that names a field of the old kind. */
@@ -570,7 +596,7 @@ export type DrillScope = {
 export const NO_SCOPE: DrillScope = { many: false, unsetIn: null };
 
 export const NO_LINK_UNSET =
-  "The list of this pipeline also holds the deals that have no pipeline, so it holds more records than this bar. Pick this pipeline above to open them.";
+  "Deals with no pipeline show in this pipeline's list, so this bar cannot open alone.";
 
 /** The scope of a deal report: the pipelines of the company and the answer. */
 export function drillScope(
@@ -580,9 +606,11 @@ export function drillScope(
   body: AggregateBody | null,
 ): DrillScope {
   const many = choice.entity === "deals" && !!pipelines && pipelines.length >= 2 && !view.pipelineId;
-  // The default pipeline takes the deals with no pipeline (`core.pipeline_takes_unset`), and the group by pipeline keeps them apart.
+  // The group by pipeline keeps the deals with no pipeline apart, as a "(none)" bar. The list of the default
+  // pipeline holds them (`core.pipeline_takes_unset`, with two pipelines or more), or the list holds every
+  // deal (one pipeline: `resolvePipeline` gives none). So the bar of the default pipeline opens no list alone.
   const hasNone = body?.groups.some((g) => g.key === null || g.key === "") ?? false;
-  const unsetIn = many && choice.group === "pipeline" && hasNone && pipelines ? (defaultDeal(pipelines)?.id ?? null) : null;
+  const unsetIn = choice.entity === "deals" && choice.group === "pipeline" && hasNone && pipelines ? (defaultDeal(pipelines)?.id ?? null) : null;
   return { many, unsetIn };
 }
 
@@ -619,6 +647,8 @@ export function drill(
 ): { view: CrmView | null; why: string | null } {
   const base = carry(view, choice.entity);
   // The deals list of a company with two pipelines or more shows one pipeline. Only a row that names one pipeline has a list.
+  // No pick opens only the deals with no pipeline, so that row says so and not "pick a pipeline".
+  if (choice.group === "pipeline" && (key === null || key === "")) return { view: null, why: NO_LINK_NONE };
   const namesOne = choice.group === "pipeline" && typeof key === "string" && key !== "";
   if (scope.many && !view.pipelineId && !namesOne) return { view: null, why: NO_LINK_PIPELINES };
   if (key === undefined) return { view: base, why: null };
