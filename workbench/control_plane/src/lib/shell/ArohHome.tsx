@@ -260,7 +260,7 @@ function AppCard({ pane }: { pane: NavPane }) {
   return (
     <Link href={pane.href} className={`ah-app ${LINK_CARD}`} data-app-card={pane.href}>
       <span className="ah-tile aroh-icon-tile" aria-hidden="true">
-        <Icon name={pane.icon} size={24} strokeWidth={STROKE} weight="duotone" />
+        <Icon name={pane.icon} size={24} strokeWidth={STROKE} />
       </span>
       <span className="ah-app-body">
         <span className="ah-app-title">{pane.label}</span>
@@ -279,7 +279,7 @@ function WideCard({ pane }: { pane: NavPane }) {
   return (
     <Link href={pane.href} className={`ah-wide aroh-card-wave ${LINK_CARD}`} data-app-card={pane.href}>
       <span className="ah-tile ah-tile-lg aroh-icon-tile" aria-hidden="true">
-        <Icon name={pane.icon} size={24} strokeWidth={STROKE} weight="duotone" />
+        <Icon name={pane.icon} size={24} strokeWidth={STROKE} />
       </span>
       <span className="ah-app-body">
         <span className="ah-app-title">{pane.label}</span>
