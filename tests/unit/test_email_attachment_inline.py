@@ -186,13 +186,22 @@ def test_the_one_rule_of_an_inline_document(name, mime, want) -> None:
 
 
 def test_gmail_lists_an_inline_pdf_and_no_inline_picture() -> None:
-    payload = {"parts": [
+    payload = {"parts": [{**part, "partId": f"{n}"} for n, part in enumerate([
         _gmail_part("apple.pdf", "att-pdf", disposition="inline", mime="application/pdf"),
         _gmail_part("cid.pdf", "att-cid", content_id="<x>", mime="application/pdf"),
         _gmail_part("logo.png", "att-logo", disposition="inline", content_id="<logo>"),
-    ]}
+    ], start=1)]}
     files = _collect_gmail_attachments(payload, "m1")
     assert [(a.filename, a.inline) for a in files] == [("apple.pdf", True), ("cid.pdf", True)]
+
+
+def test_gmail_gives_the_one_part_of_a_mail_no_inline_mark() -> None:
+    """A scanner sends a mail that IS the file. Gmail gives its one part no id,
+    so only its name and size find its row again (``persist``)."""
+    payload = {**_gmail_part("fax.pdf", "h", disposition="inline", mime="application/pdf"),
+               "partId": ""}
+    [file] = _collect_gmail_attachments(payload, "m1")
+    assert (file.provider_part_id, file.inline) == (None, False)
 
 
 def test_outlook_lists_an_inline_pdf_and_gives_an_attached_mail_its_type() -> None:

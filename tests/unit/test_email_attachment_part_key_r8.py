@@ -394,6 +394,70 @@ class TestUpsert:
         assert rows.pop(old) == ((None, "old-handle") if inline_only else ("2", "new-real"))
         assert list(rows.values()) == [("1", "new-inline")]
 
+    @pytest.mark.parametrize("inline", [False, True])
+    @pytest.mark.parametrize("old", [False, True])
+    def test_a_file_with_no_part_id_never_adds_a_second_row(self, private_db, inline, old):
+        """A Gmail mail that IS the file (a scanner, a fax gateway) has one
+        part with no id, and each fetch gives a new handle. Five fetches once
+        gave five rows, and a forward sent each copy to the outside person.
+        *inline* is the row with no help of the provider."""
+        m = _message(private_db, _tenant(private_db, "gmail"))
+        if old:
+            _legacy_row(private_db, m, "old-handle", "fax.pdf", 3000)
+        for n in range(5):
+            att = _att(f"handle-{n}", None, "fax.pdf", 3000)
+            att.inline = inline
+            (_sync_store if n % 2 else _hydrate_store)(private_db, m, att)
+        [row] = _rows(private_db, m)
+        assert (row.provider_part_id, row.provider_attachment_id) == (None, "handle-4")
+
+    def test_the_gmail_mail_that_is_one_file_has_one_row(self, private_db):
+        """The same through the parse of Gmail."""
+        m = _message(private_db, _tenant(private_db, "gmail"))
+        for n in range(3):
+            for att in _collect_gmail_attachments({
+                "partId": "", "mimeType": "application/pdf", "filename": "fax.pdf",
+                "headers": [{"name": "Content-Disposition", "value": "inline"}],
+                "body": {"size": 3000, "attachmentId": f"h{n}"},
+            }, "m1"):
+                _sync_store(private_db, m, att)
+        assert [r.provider_attachment_id for r in _rows(private_db, m)] == ["h2"]
+
+    @pytest.mark.parametrize("store", ["sync", "hydrate"])
+    def test_every_file_of_the_three_providers_is_stored_once(self, private_db, store):
+        """No file of a provider adds a row on a second fetch, inline or not."""
+        raw = ("From: a@b.test\r\nMessage-ID: <x@y>\r\nSubject: s\r\n"
+               'Content-Type: multipart/mixed; boundary="B"\r\n\r\n'
+               + "".join("--B\r\nContent-Type: application/pdf\r\nContent-Disposition: "
+                         f'{how}; filename="scan.pdf"\r\n\r\n%PDF\r\n'
+                         for how in ("inline", "attachment", "inline")) + "--B--\r\n")
+
+        def _imap(_n: int) -> list[Attachment]:
+            msg = _parse_imap_raw_message(raw, "42", [], "")
+            assert msg is not None
+            return msg.attachments
+
+        def _graph(_n: int) -> list[Attachment]:
+            return _outlook_attachments({"attachments": [
+                {"id": f"A{k}", "name": "scan.pdf", "contentType": "application/pdf",
+                 "size": 5, "isInline": k != 1} for k in range(3)]})
+
+        def _gmail(n: int) -> list[Attachment]:
+            return _collect_gmail_attachments({"partId": "", "mimeType": "multipart/mixed", "parts": [
+                {"partId": f"{k}", "mimeType": "application/pdf", "filename": "scan.pdf",
+                 "headers": [{"name": "Content-Disposition",
+                              "value": "attachment" if k == 1 else "inline"}],
+                 "body": {"size": 5, "attachmentId": f"h{k}-{n}"}} for k in range(3)]}, "m1")
+
+        put = _sync_store if store == "sync" else _hydrate_store
+        for provider, files in (("imap", _imap), ("microsoft", _graph), ("gmail", _gmail)):
+            m = _message(private_db, _tenant(private_db, provider))
+            for n in range(3):
+                for att in files(n):
+                    put(private_db, m, att)
+            rows = _rows(private_db, m)
+            assert len(rows) == 3 and len({r.provider_part_id for r in rows}) == 3, provider
+
     def test_an_inline_file_keeps_the_old_row_of_its_own_handle(self, private_db):
         """Outlook gives one stable id, so the same handle is the same file."""
         m = _message(private_db, _tenant(private_db, "microsoft"))

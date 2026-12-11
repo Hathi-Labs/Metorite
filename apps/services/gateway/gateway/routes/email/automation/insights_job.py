@@ -343,11 +343,18 @@ _OPT_IN_SQL = text(
 _RECENT = f"COALESCE(em.received_at >= now() - interval '{RECENT_HOURS} hours', false)"
 
 #: A file that the job reads: its name has a suffix of :data:`FILE_SUFFIXES`,
-#: and it is no attached mail. A picture is no such file, so a newsletter with
-#: an inline picture still skips the model (task 6040).
+#: and it is no attached mail.
 _READ_FILE = (
     "lower(substring(ea.filename from '\\.[^.]+$')) = ANY(CAST(:suffixes AS text[])) "
     "AND ea.mime_type <> 'message/rfc822'")
+
+#: A file that takes the free skip of a newsletter away: each attachment, as
+#: before. An inline file of an IMAP mail (the part ids ``i<n>``, task 6040)
+#: was no file before, so a picture in a newsletter still costs no call, and
+#: only one that the job reads counts.
+_KEEPS_THE_READ = (
+    "(ea.provider_part_id IS NULL OR ea.provider_part_id !~ '^i[0-9]+$' "
+    f"OR ({_READ_FILE}))")
 
 # The free filters run in SQL, so a skip costs no model call (§13.5 item 3).
 # The order of the CASE gives one reason for each skip. The batch read and the
@@ -364,7 +371,7 @@ _SKIP_CASE = (
     "   WHERE n.account_id = em.account_id "
     "   AND LOWER(n.email) = LOWER(em.from_address->>'email')) THEN 'newsletter' "
     " WHEN em.unsubscribe_link IS NOT NULL AND NOT EXISTS ("
-    f"   SELECT 1 FROM email_attachments ea WHERE ea.message_id = em.id AND {_READ_FILE}) "
+    f"   SELECT 1 FROM email_attachments ea WHERE ea.message_id = em.id AND {_KEEPS_THE_READ}) "
     "   THEN 'unsubscribe' "
     "END")
 
