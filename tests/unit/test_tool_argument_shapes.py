@@ -711,9 +711,11 @@ def test_no_floor_call_that_passes_today_changes(monkeypatch) -> None:
     off = _floor_tools(monkeypatch, on=False)
     on = _floor_tools(monkeypatch, on=True)
     seen = 0
+    swept: set[tuple[str, str]] = set()
     for name, before in off.items():
         after = on[name]
         for param, shape in _shaped(before).items():
+            swept.add((name, param))
             for value in _floor_samples(shape):
                 args = _args_for(before, **{param: value})
                 try:
@@ -722,7 +724,8 @@ def test_no_floor_call_that_passes_today_changes(monkeypatch) -> None:
                     continue  # refused today: the flag may make it pass
                 assert after._prepare_arguments(dict(args)) == want, f"{name}.{param} {value!r}"
                 seen += 1
-    assert seen >= 10, "the sweep found too few floor parameters"
+    assert ("make_document", "spec") in swept, "the sweep missed the production tool"
+    assert seen >= 2 * len(swept), "the sweep found too few calls that pass today"
 
 
 def test_ask_questions_takes_the_object_and_the_string(monkeypatch) -> None:
