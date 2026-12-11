@@ -797,6 +797,8 @@ uv run pytest tests/unit/test_team_channel_read_scope_r8.py tests/unit/test_crm_
 uv run ruff check packages/acb_skills/acb_skills/team_channel.py packages/acb_skills/acb_skills/crm_tools.py apps/skills/skill-projects/skill_projects/reads.py apps/services/gateway/gateway/routes/crm/access.py
 uv run pytest tests/unit/test_team_channel_email_adapter_r8.py tests/unit/test_workflow_channel_post.py tests/unit/test_team_channel_*.py tests/unit/test_workflows_tool_contract.py -q   # CH-TEAM-2, after dev_db.sh
 uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/workflows
+uv run pytest tests/unit/test_team_channel_write_as_asker_r8.py tests/unit/test_team_channel_policy_r8.py tests/unit/test_team_channel_structure.py tests/unit/test_decisions.py tests/unit/test_tenant_coverage.py tests/unit/test_flag_registry.py -q -rs   # FO-43c-2, after dev_db.sh
+uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/projects/decisions.py
 node .claude/hooks/ste-lint.mjs project-docs/specs/whatsapp_assistant_channel.md
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run   # the My Profile section
 ```
@@ -2322,7 +2324,9 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 | **CH-TEAM-2b** | 6008 | The step `channel.post` at Ask each run: the owner park, the post ledger, the cap, the pause, the palette gate and the text rule. | HIGH. | AGENT-SAFE. A migration. | CH-TEAM-2a. | `tests/unit/test_workflow_channel_post.py` (planned). |
 | **CH-TEAM-2c** | 6009 | The climb to Act and report: the stored level and a route to move it (D131.3, D131.6, D131.8). | HIGH. | AGENT-SAFE. A migration. Waits on owner question Q2 of task 2443. | CH-TEAM-2b, Q2. | `tests/unit/test_workflow_channel_post_ladder.py` (planned). |
 | **FO-43c** | 5513 | The run-time guards at the seam: rules 3b and 7 of `front_office_apps.md` §2.7, and the fence of the defaults. | HIGH. | AGENT-SAFE. No live send. | CH-TEAM-1b, FO-43b. | `tests/unit/test_team_channel_private_part_r8.py`, `tests/unit/test_team_channel_outsider_pause_r8.py` and `tests/unit/test_team_channel_write_as_asker_r8.py` (built 2026-12-10, dark). |
-| **FO-43c-2** | 6067 | Rule 3a: a write that a tag asks for runs with the asker's own rights. | HIGH. | Waits on the owner: the park path of the write (FO-43c block). | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py` (the write half, planned). |
+| **FO-43c-2** | 6067 | Rule 3a: a write that a tag asks for runs with the asker's own rights. The owner chose the park (answer 364a50ac, 2026-12-11). The slice splits into FO-43c-2a and FO-43c-2b. | HIGH. | AGENT-SAFE build, dark. HIGH. | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py` (the write half, planned). |
+| **FO-43c-2a** | 6099 | The policy action `create_task`, the gated tool, the park as a My Day decision of the asker, and the act ledger. Done-whens 1, 2, 3, 6 and 7. | HIGH. A migration. | AGENT-SAFE build, dark. HIGH. The flip of `TEAM_CHANNELS_ORGS` and `DECISIONS_ORGS` stays owner-gated. | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py`, `tests/unit/test_team_channel_policy_r8.py`, `tests/unit/test_team_channel_structure.py` and `tests/unit/test_decisions.py` (planned). |
+| **FO-43c-2b** | 6100 | The settle as the asker: the one task, and the refusals. Done-whens 4 and 5. | HIGH. | AGENT-SAFE build, dark. HIGH. The flip stays owner-gated. | FO-43c-2a. | `tests/unit/test_team_channel_write_as_asker_r8.py` (planned). |
 | **FO-43c-3** | 6068 | Rule 4: a restricted field never posts. | HIGH. | AGENT-SAFE. | FO-43c, C9 (FO-8, task 1417). | `tests/unit/test_team_channel_restricted_field.py` (planned). |
 
 #### CH-TEAM-1. The team channel and the audience check (task 2442)
@@ -2586,13 +2590,13 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
 
 #### FO-43c. The run-time guards (task 5513)
 
-**Status: FO-43c BUILT (2026-12-10), dark, at the seam: rules 3b and 7.** FO-43c-2 (task 6067, rule 3a) waits on the owner. FO-43c-3 (task 6068, rule 4) waits on C9.
+**Status: FO-43c BUILT (2026-12-10), dark, at the seam: rules 3b and 7.** FO-43c-2 (task 6067, rule 3a) is SPECIFIED (2026-12-11), and it splits into FO-43c-2a (task 6099) and FO-43c-2b (task 6100). FO-43c-3 (task 6068, rule 4) waits on C9.
 
 **Gate.** AGENT-SAFE. **HIGH tier**: identity and the write path. No live send.
 
 **The audit of 2026-12-10 narrowed the slice.** FO-43c builds rules 3b and 7 at the seam, on the read rule of CH-TEAM-1b and the store of FO-43b. It adds no migration, no route, no UI, no send and no flag. Two rules split out:
 
-- **FO-43c-2 (task 6067). Rule 3a.** A write that a tag asks for runs with the asker's own rights, inside the `actions` of the policy. FO-76 adds the card in the app. The first draft said "it parks for the asker through the Action Broker". No code parks a channel write through the Action Broker. The park path is the owner's open decision on task 5513. The default is Q2.
+- **FO-43c-2 (task 6067). Rule 3a.** A write that a tag asks for runs with the asker's own rights, inside the `actions` of the policy. FO-43c-2 owns the card, as a My Day decision of the asker. FO-76 owns only the push and the group link. The first draft said "it parks for the asker through the Action Broker". No code parks a channel write through the Action Broker. The owner chose the park path on 2026-12-11 (answer 364a50ac on task 5513). The write parks for the asker in My Day, and "make a task" is the only action at first. The asker approves the write in their own decision card. The write runs with the asker's own rights. `create_task` is the only action. The admin broker inbox is not used, so WS-14 C4 stays closed.
 - **FO-43c-3 (task 6068). Rule 4.** A field that C9 marks restricted never posts, whatever the policy says. It comes after C9 (FO-8, task 1417).
 
 **Build (as built).**
@@ -2605,7 +2609,7 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
 **The defaults (the audit of 2026-12-10).** The owner may change any line.
 
 - **Q1.** No action. `policy.ACTIONS` stays empty, so each name in `actions` is a 422.
-- **Q2.** A write from a tag parks as a decision for the asker, not through the Action Broker. FO-43c-2 builds it after the owner answers.
+- **Q2.** DECIDED by the owner (answer 364a50ac, 2026-12-11). A write from a tag parks as a decision for the asker in My Day, not through the Action Broker. `create_task` is the only action. FO-43c-2 builds it.
 - **Q3.** No Studio app joins `policy.APPS` before C9.
 - **Q4.** A guest is an outsider until a guest store exists. So a guest pauses the channel.
 - **Q5.** "Cannot share" goes only into the asker's hand-off, never into the group.
@@ -2625,6 +2629,71 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
 
 **Verification.** §8, with `uv run pytest tests/unit/test_team_channel_*.py -q` and the `ruff` line. Run `bash scripts/dev_db.sh` first, else the R8 tests SKIP.
 
+#### FO-43c-2. A write from a tag runs as the asker (task 6067)
+
+**Status: SPECIFIED 2026-12-11, not built.** The owner answered on 2026-12-11 (answer 364a50ac, task 5513). The write parks for the asker in My Day, and "make a task" is the only action at first. An Opus audit gave NO-GO because this block was missing. Verified against code at branch `fo-43c`, `45e7f9e4fa`.
+
+**Gate.** AGENT-SAFE build, dark. **HIGH tier**: identity, a write path and a migration. R1, R5 and R6 bind. The migration takes the next free number at build time (R1). The flip of `TEAM_CHANNELS_ORGS` and `DECISIONS_ORGS` stays owner-gated.
+
+**Split.** FO-43c-2a (task 6099) builds done-whens 1, 2, 3, 6 and 7. FO-43c-2b (task 6100) builds done-whens 4 and 5.
+
+**Scope.**
+
+- The policy action `create_task`.
+- The gated tool of a tag run.
+- The park as a My Day decision of the asker.
+- The act ledger.
+- The settle as the asker.
+
+**Non-goals.** No send, no push, no group link and no 1:1 confirm. FO-76 owns the push and the group link.
+
+**Not WAC-4.** FO-43c-2 does not reuse the WAC-4 park (`whatsapp_pending_acts`, `acb_skills/whatsapp_acts.py`), because the owner chose the My Day card.
+
+**Why not `park.park_with_decision`.** It binds to a workflow run and a `workflow_run_pauses` row. A tag run has neither. The slice reuses the parts below it:
+
+- `personal.ensure_personal_project`.
+- `personal.create_personal_task(..., announce=False)` for the subject task of the card.
+- `decisions.ask_decision`.
+- A digest re-read on the pattern of `park.approved_write_digest`.
+
+**The decisions of this block.** Each one is a fail-closed default. The owner may change any line.
+
+- **Q-A.** The task goes only into the personal project of the asker, through `create_personal_task`. A project named in the message or in the policy scope comes in a later slice.
+- **Q-B.** The settle runs outside `answer_decision`, on the pattern of `scheduler.scan_decided_pauses`. It has its own loop, gated by `TEAM_CHANNELS_ORGS` AND `DECISIONS_ORGS`, never by `WORKFLOW_UNATTENDED_ORGS`. It reads the decision row only. It writes only on `yes` from the decider, who must be the asker.
+- **Q-C.** A new decision source `channel`. An expand migration widens the CHECK of migration 359 and adds `channel` to `decisions.SOURCES`. Do not reuse `auto`. `asked_by` is a system actor `system:team-channel:<channel_id>`, because `ask_decision` refuses a self decision.
+- **Q-D.** A new tenant table with FORCE RLS, `team_channel_acts`. It holds the org, the channel, the asker, the decision id and the digest. It also holds the state (`parked`, `running`, `done`, `refused`, `expired`), the task made and the times. A compare-and-set `parked` to `running` makes one task for each decision. It is also the audit row of rule 9.
+- **Q-E.** The digest binds the channel, the asker, the project id, the title and the description only. A changed digest voids the act.
+- **Q-F.** `check_actions` accepts `create_task` only. A save refuses it when `scope.apps` does not name `projects`.
+- **Q-G.** The subject task of the card is private, with `announce=False`, in the personal project of the asker. It is the card vehicle, not the act. So it does not count as a write before the confirm.
+- **Q-H.** The tool lives in the gateway package (`team_channels/acts.py`), reached through the pin. `ChannelReadScope` gains `actions`. The guard admits the tool only when `run.asker` is set AND the policy names `create_task`.
+
+**Done when.** All tests live in `tests/unit/test_team_channel_write_as_asker_r8.py`, unless the item names another file.
+
+1. A save with `create_task` and `projects` in `apps` passes. Any other name is a 422. `create_task` without `projects` is a 422. The dw5 tests in `test_team_channel_policy_r8.py` change to match, and so does mutation W1.
+2. A tag run whose policy names `create_task` gets the tool. Without the name, the run withholds the tool and refuses it. A workflow post (no asker) never gets it. An admin reader gets nothing more.
+3. A tool call writes no `pm_tasks` row in the target. It makes one decision (decider is the asker, source `channel`, digest in the payload) and one act in `parked`. With either flag off, it makes nothing.
+4. (2b) A `yes` from the asker makes exactly one task, with `created_by` as the asker, in the personal project. A second settle and a redelivery make none.
+5. (2b) These cases make no task: `no`, expiry, a changed digest and a suspended asker. A lost `feature:projects` (`read_scope._has_permission`) and a moved org make none. The settle must pass with `resolve_session_access` patched to raise.
+6. Another member, an admin with `data:org:read` and a member of org B cannot answer the card (404). An act of org A never settles in org B. `test_decisions.py` stays green.
+7. Structural, in `test_team_channel_structure.py`: the tool module never calls `create_task_in`, `create_personal_task`, `_broker_write`, `routes/actions` or `resolve_session_access`. Only the settle calls the creator. `answer_decision` gains no channel import.
+
+**Anchors** (checked against `fo-43c` on 2026-12-11).
+
+- `team_channels/run_tools.py` (`channel_tool_guard` at `:107`, `ChannelPin` at `:118`, `ChannelRun` at `:164`).
+- `team_channels/policy.py:57` (`ACTIONS`) and `:227` (`check_actions`).
+- `team_channels/read_scope.py:98` (`ChannelReadScope`), `:257` (`_has_permission`) and `:276` (`asker_opens_record`).
+- `routes/workflows/park.py:338` (`park_with_decision`) and `:517` (`approved_write_digest`).
+- `routes/workflows/scheduler.py:841` (`scan_decided_pauses`).
+- `routes/projects/decisions.py:95` (`SOURCES`), `:215` (`ask_decision`) and `:608` (the answer route).
+- `infra/postgres/359_pm_decisions_person_ask.sql:55` (the CHECK of `source`).
+- `routes/projects/tasks.py:1508` (`create_task_in`).
+- `routes/projects/personal.py:512` (`ensure_personal_project`) and `:700` (`create_personal_task`).
+- `failures/sync.py:516` (`_create`, the precedent for a write as a named member, with `UserContext` at `:522`).
+
+**Dependency.** The flip needs `DECISIONS_ORGS` as well, as decision 1 of CH-TEAM-2 says. The answer route and the lists of My Day read `decisions_allowed`. Without it, each parked act expires.
+
+**Verification.** §8, with the FO-43c-2 lines. Run `bash scripts/dev_db.sh` first, else the R8 tests SKIP.
+
 #### CH-TEAM-2. Post to a team channel (task 2443)
 
 **Status: SPEC, three slices.** An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its findings. It splits the work into CH-TEAM-2a (task 6007), CH-TEAM-2b (task 6008) and CH-TEAM-2c (task 6009). Verified against code on 2026-12-10 at branch `ch-team-1b` `db001d8a32`.
@@ -2638,7 +2707,7 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
 **What the code gives today (the audit facts).**
 
 - `_broker_write` (`routes/workflows/tools.py:172-205`) does not pause the run. Its card goes to the admin inbox (`routes/actions.py:50-52`, `ADMIN_PERMISSION`). A change of that inbox is WS-14 C4, an OWNER-DECISION.
-- The owner park path is `service._park_with_decision` (`service.py:1858`) and `park.park_with_decision` (`park.py:338`). Today it opens only for a run with no person present, behind `AUTO_PARK_ORGS` and `DECISIONS_ORGS` (`park.park_allowed`, `park.py:117`).
+- The owner park path is `service._park_with_decision` (`service.py:1858`) and `park.park_with_decision` (`park.py:338`). Today it opens only for a run with no person present, behind `AUTO_PARK_ORGS` and `DECISIONS_ORGS` (`park.park_allowed`, `park.py:117`). This path serves a workflow run only. A tag run has no workflow run and no `workflow_run_pauses` row, so it cannot use it. FO-43c-2 parks a tag write another way.
 - The Studio write node (STU-B2c-2d) already binds a write to a parked decision. The decision payload holds a digest, and `park.approved_write_digest` (`park.py:517`) reads it again before the write. `graph._validate_studio_writes` (`engine/graph.py:452`) and `runtime_gate_of` hold the shape.
 - The check `write_without_approval` (`engine/graph.py:322-333`) reads tool nodes only.
 - A tool handler gets only `(args, actor)` (`tools.py:98`). It gets no run id, no org of the run and no parked decision.
@@ -2840,7 +2909,7 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
 3. A group message with no tag starts no run.
 4. A record that one participant cannot open never reaches the group, and the asker gets it in the 1:1 chat.
 5. A message older than 24 hours is gone from the table.
-6. A request for a task in the group parks for the asker. Nothing writes before the asker confirms.
+6. A request for a task in the group parks as a My Day decision of the asker (FO-43c-2). Nothing writes before the asker confirms.
 7. A structural test fails when a writer of memory, Knowledge or a profile reads the group table.
 8. A structural test fails when a gateway route reads the group table. An R8 test with a second org reads zero rows of it.
 
@@ -2876,7 +2945,7 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
   - The summary stays only in the chat thread of the asker. Memory, Knowledge and a profile still get no group message and no summary.
   - A channel run still reads only its own group (D250).
   - Done-when 7 now reads: a structural test fails when a writer of memory, Knowledge or a profile reads the events or a summary. The summary tool of FO-75 may read the events.
-- **Item 8 (the confirm card, FO-76).** A write that a tag asks for parks as a card in the app. The asker gets a push. The bot answers in the group with one line and a link to the card. Only the asker sees the card and confirms it. On the trial transport the card is the one confirm path, because TR8 allows no button. On a Meta transport the 1:1 chat of §14 and §18 stays as a second path.
+- **Item 8 (the confirm card, FO-43c-2 and FO-76).** A write that a tag asks for parks as a My Day decision of the asker (FO-43c-2). FO-76 adds the push and the group link. The asker gets a push. The bot answers in the group with one line and a link to the card. Only the asker sees the card and confirms it. On the trial transport the card is the one confirm path, because TR8 allows no button. On a Meta transport the 1:1 chat of §14 and §18 stays as a second path for the forward only. A group write never confirms in the 1:1 chat.
 - **The unmatched list (FO-77).** The admin sees, for each bound group, the participants who map to no member. Rule 7 of `front_office_apps.md` §2.7 stays unchanged.
 - **The spike (FO-73).** Before FO-71 and FO-74 promise them, the spike proves what the trial client sees: history, sender identity, tags, replies and the participant list. On the official Groups API, no Meta page that §19.2 cites gives history from before the join.
 
