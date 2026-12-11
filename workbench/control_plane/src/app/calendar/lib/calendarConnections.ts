@@ -233,6 +233,9 @@ export function errorCopy(
   if (c === "forbidden" || c === "unauthorized_client" || c === "invalid_scope") {
     return text(`${who} does not let ${productName()} read this calendar. Ask your administrator to allow ${productName()}. See How to connect.`);
   }
+  if (c === "service_off") {
+    return text(`Calendar sync is not ready at ${productName()} yet. We have been told. Try again in an hour.`);
+  }
   const host = provider === "google" ? "Google" : provider === "outlook" ? "Microsoft" : "Your calendar provider";
   if (c === "transport") return text(`${productName()} could not reach ${host}. It will try again in a minute.`);
   if (c === "guard_refused") return text(`${productName()} could not reach ${host} safely. Try again later. If it stays, tell your administrator.`);
