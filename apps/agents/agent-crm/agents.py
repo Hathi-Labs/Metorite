@@ -996,7 +996,7 @@ def _journey_text(journey: Any) -> str:
     shown = items if hidden <= 0 else [*items[:_JOURNEY_HEAD], None, *items[-_JOURNEY_TAIL:]]
     for item in shown:
         if item is None:
-            steps.append(f"... {hidden} more")
+            steps.append(f"... {hidden} more (the timeline pages hold each move) ...")
             continue
         day = str(item.get("at") or "")[:10]
         if item.get("note"):
