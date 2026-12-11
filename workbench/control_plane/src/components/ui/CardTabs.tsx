@@ -72,7 +72,7 @@ function TabFace({ tab, active, level }: { tab: CardTab; active: boolean; level:
   const slim = level >= 1 && !active;
   return (
     <>
-      <Icon name={tab.icon} size={13} weight={active ? "fill" : undefined} className="shrink-0" />
+      <Icon name={tab.icon} size={13} className="shrink-0" />
       {!slim && <span className="min-w-0 truncate">{tab.label}</span>}
       {tab.unseen && !active && (
         <>

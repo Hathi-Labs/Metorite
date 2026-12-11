@@ -120,6 +120,7 @@ import { BrainIcon } from "@phosphor-icons/react/dist/ssr/Brain";
 import { BriefcaseIcon } from "@phosphor-icons/react/dist/ssr/Briefcase";
 import { BroadcastIcon } from "@phosphor-icons/react/dist/ssr/Broadcast";
 import { BroomIcon } from "@phosphor-icons/react/dist/ssr/Broom";
+import { BrowserIcon } from "@phosphor-icons/react/dist/ssr/Browser";
 import { BugIcon } from "@phosphor-icons/react/dist/ssr/Bug";
 import { BuildingIcon } from "@phosphor-icons/react/dist/ssr/Building";
 import { BuildingsIcon } from "@phosphor-icons/react/dist/ssr/Buildings";
@@ -244,7 +245,7 @@ import { GitForkIcon } from "@phosphor-icons/react/dist/ssr/GitFork";
 import { GitMergeIcon } from "@phosphor-icons/react/dist/ssr/GitMerge";
 import { GitPullRequestIcon } from "@phosphor-icons/react/dist/ssr/GitPullRequest";
 import { GlobeIcon } from "@phosphor-icons/react/dist/ssr/Globe";
-import { GridFourIcon } from "@phosphor-icons/react/dist/ssr/GridFour";
+import { GridNineIcon } from "@phosphor-icons/react/dist/ssr/GridNine";
 import { HammerIcon } from "@phosphor-icons/react/dist/ssr/Hammer";
 import { HandIcon } from "@phosphor-icons/react/dist/ssr/Hand";
 import { HandHeartIcon } from "@phosphor-icons/react/dist/ssr/HandHeart";
@@ -521,9 +522,9 @@ export function isKnownIcon(name: string): boolean {
 // ── The brand pack ──────────────────────────────────────────────────────────
 
 /**
- * The weight of a glyph in a pack that has weights (Phosphor). Bold is the
- * default. Fill marks the active item and a selected state. Duotone is for a
- * glyph on a tile. A Metorite build has no weights, and `Icon` drops the prop.
+ * The weight of a glyph in a pack that has weights (Phosphor). Fill is the
+ * default (Ishaan, 2026-12-11), and Bold is the default of a glyph in
+ * `LINE_GLYPHS`. A Metorite build has no weights, and `Icon` drops the prop.
  */
 export type IconWeight = "bold" | "fill" | "duotone";
 
@@ -545,7 +546,7 @@ export const iconWeights: boolean = process.env.NEXT_PUBLIC_BRAND === "aroh";
 
 /**
  * A row of the table: a glyph, a glyph drawn as its mirror image, or a glyph
- * that draws the Fill weight when the call site names no weight.
+ * of `LINE_GLYPHS` that draws Fill all the same.
  */
 type PackEntry = PhosphorGlyph | { flip: PhosphorGlyph } | { solid: PhosphorGlyph };
 
@@ -627,7 +628,7 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     FolderClosed: FolderSimpleIcon, FolderInput: FolderOpenIcon, FolderKanban: FoldersIcon,
     FolderOpen: FolderOpenIcon, FolderPlus: FolderPlusIcon, FolderTree: TreeStructureIcon,
     FolderUp: UploadSimpleIcon, Folders: FoldersIcon, Footprints: FootprintsIcon,
-    Form: TextboxIcon, Forward: ArrowBendUpRightIcon, Funnel: FunnelIcon, Gauge: GaugeIcon, Grid: GridFourIcon,
+    Form: TextboxIcon, Forward: ArrowBendUpRightIcon, Funnel: FunnelIcon, Gauge: GaugeIcon, Grid: GridNineIcon,
     Gem: SketchLogoIcon, GitBranch: GitBranchIcon, GitCommitHorizontal: GitCommitIcon,
     GitCompareArrows: GitDiffIcon, GitFork: GitForkIcon, GitMerge: GitMergeIcon,
     GitPullRequest: GitPullRequestIcon, GitPullRequestClosed: GitPullRequestIcon,
@@ -642,7 +643,7 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     Italic: TextItalicIcon, Kanban: KanbanIcon, KanbanSquare: KanbanIcon, Key: KeyIcon,
     KeyRound: KeyIcon, Keyboard: KeyboardIcon, Landmark: BankIcon, Languages: TranslateIcon,
     Laptop: LaptopIcon, Layers: StackIcon, Layout: LayoutIcon, LayoutDashboard: SquaresFourIcon,
-    LayoutGrid: GridFourIcon, LayoutList: RowsIcon, LayoutTemplate: LayoutIcon, Leaf: LeafIcon,
+    LayoutGrid: GridNineIcon, LayoutList: RowsIcon, LayoutTemplate: LayoutIcon, Leaf: LeafIcon,
     Library: BooksIcon, LifeBuoy: LifebuoyIcon, Lightbulb: LightbulbIcon, Link: LinkIcon,
     Link2: LinkSimpleIcon, Link2Off: LinkSimpleBreakIcon, List: ListBulletsIcon,
     ListChecks: ListChecksIcon, ListCollapse: ListDashesIcon, ListFilter: FunnelSimpleIcon,
@@ -667,7 +668,7 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     PanelLeft: SidebarSimpleIcon, PanelLeftClose: SidebarIcon,
     PanelLeftOpen: SidebarSimpleIcon, PanelRight: mirrored(SidebarSimpleIcon),
     PanelRightClose: mirrored(SidebarIcon), PanelRightOpen: mirrored(SidebarSimpleIcon),
-    PanelTop: SquareSplitVerticalIcon, PanelsTopLeft: LayoutIcon, Paperclip: PaperclipIcon,
+    PanelTop: BrowserIcon, PanelsTopLeft: LayoutIcon, Paperclip: PaperclipIcon,
     Pause: PauseIcon, PauseCircle: PauseCircleIcon, PenLine: PencilSimpleLineIcon,
     PenSquare: NotePencilIcon, PenTool: PenNibIcon, Pencil: PencilSimpleIcon,
     PencilLine: PencilLineIcon, Percent: PercentIcon, Phone: PhoneIcon, PhoneCall: PhoneCallIcon,
@@ -715,6 +716,57 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
   };
 }
 
+/**
+ * The glyphs that draw Bold, and not Fill, when the call site names no weight.
+ *
+ * Fill paints the body of a glyph. A glyph with no body has nothing to paint:
+ * Phosphor then draws a white mark on a solid square (`X`, `Check`, `List`),
+ * or a thinner line than Bold (each arrow). `Circle`,
+ * `Square`, `Star` and `Flag` are here for another reason. They show "off"
+ * beside a filled "on".
+ */
+let LINE_GLYPHS: ReadonlySet<PhosphorGlyph> | null = null;
+if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
+  // prettier-ignore
+  LINE_GLYPHS = new Set<PhosphorGlyph>([
+    // Arrows and carets.
+    ArrowBendDoubleUpLeftIcon, ArrowBendUpLeftIcon, ArrowBendUpRightIcon,
+    ArrowClockwiseIcon, ArrowCounterClockwiseIcon, ArrowDownIcon, ArrowDownRightIcon,
+    ArrowElbowDownLeftIcon, ArrowElbowDownRightIcon, ArrowLeftIcon, ArrowLineRightIcon,
+    ArrowLineUpIcon, ArrowRightIcon, ArrowSquareInIcon, ArrowSquareOutIcon,
+    ArrowUUpLeftIcon, ArrowUUpRightIcon, ArrowUpIcon, ArrowUpRightIcon, ArrowsClockwiseIcon,
+    ArrowsCounterClockwiseIcon, ArrowsDownUpIcon, ArrowsHorizontalIcon,
+    ArrowsInLineHorizontalIcon, ArrowsInLineVerticalIcon, ArrowsInSimpleIcon,
+    ArrowsLeftRightIcon, ArrowsMergeIcon, ArrowsOutIcon, ArrowsOutCardinalIcon,
+    ArrowsOutLineHorizontalIcon, ArrowsOutSimpleIcon, ArrowsSplitIcon, CaretDoubleLeftIcon,
+    CaretDoubleRightIcon, CaretDownIcon, CaretLeftIcon, CaretRightIcon, CaretUpIcon,
+    CaretUpDownIcon, ClockCounterClockwiseIcon, CornersInIcon, CornersOutIcon,
+    DownloadSimpleIcon, FlowArrowIcon, PathIcon, RepeatIcon, SignInIcon, SignOutIcon,
+    SplitVerticalIcon, SwapIcon, TrendUpIcon, UploadSimpleIcon,
+    // Marks, lists and dots.
+    CheckIcon, ChecksIcon, CircleNotchIcon, DotIcon, DotsSixIcon, DotsSixVerticalIcon,
+    DotsThreeIcon, DotsThreeVerticalIcon, FunnelSimpleIcon, ListIcon, ListBulletsIcon,
+    ListChecksIcon, ListDashesIcon, ListNumbersIcon, ListPlusIcon, MinusIcon, PlusIcon,
+    PlusMinusIcon, SortAscendingIcon, SortDescendingIcon, XIcon,
+    // Text and code.
+    BracketsCurlyIcon, CodeIcon, CodeSimpleIcon, HashIcon, InfinityIcon, PercentIcon,
+    SigmaIcon, TerminalIcon, TextAUnderlineIcon, TextAaIcon, TextAlignCenterIcon,
+    TextAlignJustifyIcon, TextAlignLeftIcon, TextAlignRightIcon, TextBIcon, TextHOneIcon,
+    TextHThreeIcon, TextHTwoIcon, TextItalicIcon, TextStrikethroughIcon, TextSubscriptIcon,
+    TextSuperscriptIcon, TextTIcon, TextTSlashIcon, TextUnderlineIcon, TranslateIcon,
+    // Drawings made of one line.
+    AtIcon, MagnifyingGlassIcon, MagnifyingGlassPlusIcon, WifiHighIcon,
+    BarcodeIcon, BroadcastIcon, CommandIcon, CrosshairIcon, CrosshairSimpleIcon,
+    GitBranchIcon, GitCommitIcon, GitDiffIcon, GitForkIcon, GitMergeIcon,
+    GitPullRequestIcon, LinkIcon, LinkBreakIcon, LinkSimpleIcon, LinkSimpleBreakIcon,
+    PaperclipIcon, PowerIcon, ProhibitIcon, PulseIcon, SignatureIcon, SlidersIcon,
+    SlidersHorizontalIcon, StethoscopeIcon, WaveformIcon, WavesIcon, WebhooksLogoIcon,
+    WindIcon,
+    // An empty shape is a state: Fill would read as ticked, flagged or starred.
+    CircleIcon, CircleDashedIcon, FlagIcon, SquareIcon, StarIcon,
+  ]);
+}
+
 /** True when the props name the glyph for a screen reader, as Lucide tests it. */
 function hasA11yProp(props: Record<string, unknown>): boolean {
   for (const key in props) {
@@ -726,10 +778,11 @@ function hasA11yProp(props: Record<string, unknown>): boolean {
 /**
  * A Phosphor glyph behind the props of a Lucide icon, so no call site changes.
  *
- * - `strokeWidth` has no meaning for a filled outline. The weight is the
- *   thickness, and the pack has one: Bold.
- * - A caller that fills a Lucide glyph (`fill="currentColor"`, or a `fill-*`
- *   class) gets the Fill weight. `fill="none"` must never reach the `<svg>`:
+ * - `strokeWidth` has no meaning for a filled shape, so it is dropped.
+ * - The weight is Fill, and Bold for a glyph of `LINE_GLYPHS`. A caller that
+ *   fills a Lucide glyph (`fill="currentColor"`, or a `fill-*` class) gets
+ *   Fill for each glyph. One that asks for no fill (`fill="none"`, or
+ *   `fill-none`) gets Bold, and that value must never reach the `<svg>`:
  *   Phosphor paints with `fill`, so the glyph would vanish.
  * - Lucide hides a glyph with no accessible name from a screen reader. This
  *   keeps that.
@@ -738,16 +791,19 @@ function phosphorAdapter(name: string, entry: PackEntry): IconGlyph {
   const flip = "flip" in entry;
   const preset = "solid" in entry;
   const Glyph: PhosphorGlyph = "flip" in entry ? entry.flip : "solid" in entry ? entry.solid : entry;
+  const line = LINE_GLYPHS?.has(Glyph) ?? false;
   const Adapter: IconGlyph = forwardRef(function PhosphorAdapter(props, ref) {
     const { size = 24, strokeWidth, absoluteStrokeWidth, fill, color, weight, ...rest } = props;
     void strokeWidth;
     void absoluteStrokeWidth;
     const painted = fill !== undefined && fill !== "none";
-    const filled = painted || /(^|\s)fill-(?!none)/.test(rest.className ?? "");
+    const className = rest.className ?? "";
+    const filled = preset || painted || /(^|\s)fill-(?!none)/.test(className);
+    const outlined = fill === "none" || /(^|\s)fill-none(\s|$)/.test(className) || line;
     return createElement(Glyph, {
       ref,
       size,
-      weight: weight ?? (filled || preset ? "fill" : "bold"),
+      weight: weight ?? (filled || !outlined ? "fill" : "bold"),
       color: color ?? (painted && fill !== "currentColor" ? fill : undefined),
       ...(flip ? { mirrored: true } : null),
       ...(hasA11yProp(rest) ? null : { "aria-hidden": true }),
@@ -764,7 +820,7 @@ const BOLD_STROKE = 2.25;
 /**
  * A Lucide glyph inside the pack build: a name with no row. It drops the
  * weight, so the prop never becomes an attribute, and it draws a heavier
- * stroke, so the glyph sits beside the Bold ones.
+ * stroke, so the glyph sits beside the Phosphor ones.
  */
 function lucideInPack(name: string, Glyph: LucideIcon): IconGlyph {
   const Adapter: IconGlyph = forwardRef(function LucideInPack(props, ref) {
