@@ -95,7 +95,7 @@ The route names no record. A staged row has `record_id` NULL until a create or a
 
 **No proof of a direct call.** An upload changes no record that anyone can see, so it needs no proof and no card. The write that names the file needs the proof or the card, as each write does (Q3). The BFF forwards an upload only from a page of this origin (Q6).
 
-**Orphans.** The sweep (Q9) deletes a staged row that no write claims within 48 hours. A card lives at most 24 hours (`app_requests.REQUEST_TTL`), so no card that can still spend meets a swept row. The same sweep deletes an object that no row names and that is older than one hour. That covers a put whose row never committed.
+**Orphans.** The sweep (Q9) deletes a staged row that no write claims within 48 hours. A card lives at most 24 hours (`app_requests.REQUEST_TTL`). So a card that a member opens after the first 24 hours of the file can outlive its row. Its Approve then gets 422 "Upload it again", and nothing is written. The same sweep deletes an object that no row names and that is older than one hour. That covers a put whose row never committed.
 
 **D24b.** D24b planned `POST .../records/{rid}/files` behind `STUDIO_CAPTURE_ORGS`, which was never built. This row replaces that route and that flag. One route and one flag stay.
 
@@ -349,10 +349,10 @@ The rate does not count live file rows. A loop that claims and replaces a file d
 |---|---|---|
 | A write replaces or clears the file | The release of Q3 sets `released_at`. The sweep deletes the row | The next sweep |
 | A render replaces the file | `drop_replaced` (D13c-3) | A render row holds no object |
-| A record is deleted | The foreign key cascades | The next sweep |
-| A package is deleted | The foreign key cascades | The next sweep |
-| Nobody saves an upload | The sweep deletes the staged row after 48 hours | The next sweep |
-| A row never committed after the put | None | The next sweep, after one hour |
+| A record is deleted | The foreign key cascades | A sweep after 30 days, when the brake is clear |
+| A package is deleted | The foreign key cascades | A sweep after 30 days, when the brake is clear. A bulk delete past the two numbers waits for a person |
+| Nobody saves an upload | The sweep deletes the staged row after 48 hours | A sweep after 30 days more |
+| A row never committed after the put | None | A sweep after 30 days |
 | A member is purged | The rows stay with the records (FO-11) | Stays |
 
 **The sweep** (`gateway/studio/files_sweep.py`), on the model of `package_host/expiry_loop.py`.
@@ -363,6 +363,10 @@ The rate does not count live file rows. A loop that claims and replaces a file d
   2. `files_store.drop_released` deletes released rows, at most 500 in one tick.
   3. The new seam call `object_store.list_keys(UPLOAD_SLUG, organization_id=org)` lists the keys under `<org>/studio-files/`. The prefix comes from the tenant check of the seam, never from text of the caller.
   4. For each key older than one hour, `files_store.held_keys` reads which keys a row holds, 1000 in one statement. `object_store.delete` deletes the other keys.
+- **The wait (reviews of slice 5, 2026-12-10).** Only a released row loses its object at the next tick (owner, Q3). Each other key that no row names waits 30 days, from the tick that saw it first. A stale staged row goes after 48 hours, and its object waits too. So a restore of the database costs no file for that time.
+- **The brake.** More than 20 orphans of an org, when they are more than a tenth of its keys, never go. A person lets the files of a real bulk delete go (`backup_and_restore.md` section 3b).
+- The error line `studio.files_sweep.kept` names the org, the counts and what to do. The brake writes it at each tick. For new orphans, the sweep writes it once when no row of the org is left, or when no audit row of an upload holds the key.
+- **The audit.** `app_audit` rows hold the random part of each key: the keys that go, the keys that wait, and the keys whose marks the sweep cleared because a row names them again. The row of a key that goes commits before the first delete.
 - A failed list writes `studio.files_sweep.list_failed` at the level error, with the org id and the error type. That org then gets no delete of an object in this tick. A failed list never reads as a list with no keys.
 - A failed delete writes an error line too, and the next tick tries again.
 - The org list is the one unbound read. It is a tenant discovery site, registered in `test_db_engine_seam.py`.
@@ -544,12 +548,22 @@ Gate: AGENT-SAFE.
 
 Gate: AGENT-SAFE. The start switch `STUDIO_FILE_SWEEP_ENABLED` ships off. Its flip is `enforcement-flip`. The agent names the box and the first counts of the log in the same message.
 
+🔨 **BUILT, dark (2026-12-10, task 5773).** No migration. The owner chose the next daily sweep for a removed file (Q3, 2026-12-09). Read these notes before you change it:
+
+- **The rows commit first.** Steps 1 and 2 of Q9 run in one session, and it commits before the list runs. A rollback after the delete of an object would leave a row with no bytes.
+- **No session is open during the list or a delete.** Each read of `held_keys` opens its own session of the same org.
+- **The times.** Each cutoff comes from the database clock, and the first tick waits 15 minutes after the start.
+- **A store that refuses deletes.** After 20 failed deletes, the tick leaves that org, so a store that is down does not hold the tick for hours.
+- ⚠️ **Do not switch the sweep on yet.** MT-1g-2 holds a nightly copy of the bucket, and nobody built it. Until it exists, a delete is final.
+- ⚠️ **The database and the bucket of a box must be a pair.** The sweep deletes each object that its own database does not name. So `staging_refresh.sh` and `dev_up.sh` hold `STUDIO_FILE_SWEEP_ENABLED` off.
+- ⚠️ **Switch the sweep off before a restore.** `backup_and_restore.md` section 3b holds the runbook and the blind spot, and `restore_db.sh` prints it.
+
 - **Files.** `acb_common/object_store.py` (`list_keys`, for the s3 and gcs backends), `gateway/studio/files_sweep.py`, `gateway/main.py` (start and stop) and `test_db_engine_seam.py` (the discovery site). The list case of the MT-1g-2 row in `saas_multitenancy.md` is already written, in round 2 of this design.
 - **Done when.**
   - A staged row older than 48 hours goes, and a saved row stays.
-  - A released row goes, and its object goes in the same tick.
+  - A released row goes, and its object goes in the same tick. Every other object waits (amended 2026-12-10).
   - A claim that holds its row lock while a tick runs keeps the row. After the claim commits, no tick deletes the row.
-  - An orphan key older than one hour goes, and a young orphan stays. A held key stays.
+  - An orphan key older than one hour goes after the wait of 30 days, and a young orphan stays. A held key stays. (Amended 2026-12-10: the second review of slice 5.)
   - The list of org A never returns a key of org B. The sweep lists only `studio-files`.
   - A failed list writes `studio.files_sweep.list_failed` and deletes no object of that org.
   - A tick with the store off reads nothing.

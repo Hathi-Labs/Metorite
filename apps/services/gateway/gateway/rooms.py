@@ -189,6 +189,33 @@ def room_is_solo(room: RoomAccess | None) -> bool:
     return bool(me) and [str(m).strip().lower() for m in room.members] == [me]
 
 
+def room_reads_as_shared(room: RoomAccess | None) -> bool:
+    """True when a run in *room* must not read or write one member's own
+    memory. It is the opposite of :func:`room_is_solo`.
+
+    Task 6098. ``is_shared`` counts participants. A room of one with the
+    visibility ``org`` or ``people`` has one participant, and other members
+    can still read it. So the memory scope of the stream route keys on this
+    function and not on ``is_shared``. ``None`` is the member's own
+    ephemeral chat, so it reads False. Fence:
+    ``tests/unit/test_open_room_of_one_memory_r8.py``.
+    """
+    return not room_is_solo(room)
+
+
+def room_is_org_readable(room: RoomAccess | None) -> bool:
+    """True when every member of the organization may read *room*: its
+    visibility is ``org``.
+
+    Task 6098. The knowledge graph of an organization is one group, and each
+    member's run searches it. So a chat feeds the graph only when the whole
+    organization may read the chat anyway. ``None`` (the member's own
+    ephemeral chat) and every other visibility read False. Fence:
+    ``tests/unit/test_chat_episode_audience_r8.py``.
+    """
+    return room is not None and (room.visibility or "private") == "org"
+
+
 #: RESUME-2d (D-RES-10): the margin of the replay rule, in ms. The join time
 #: comes from the gateway clock (``time.time()``), and the run start from the
 #: Redis clock (the stream entry id). The margin takes a small skew.

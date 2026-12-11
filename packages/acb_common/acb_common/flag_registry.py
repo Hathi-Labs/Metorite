@@ -1380,6 +1380,26 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_mirror_age.py, tests/unit/test_crm_mirror_age_note.py.
     crm_mirror_age_orgs: str = ""
 
+    # `crm_mirror_history_orgs` (CRX rung 7a, task 6145, 2026-12-11) lists the
+    # Mirror organizations whose old Zoho stage history the owner lets us read
+    # (`crm_complete.md` §13 7a). Organization ids with a comma between them, and
+    # `*` counts for nothing. Default empty means NO organization (fail closed):
+    # `scripts/crm_zoho_history.py --mirror` refuses. The one reader is
+    # `gateway.routes.crm.flags.mirror_history_allowed`. A run spends the API
+    # credits of the customer, so the flip is owner-only. Fence:
+    # tests/unit/test_crm_mirror_journey_r8.py.
+    crm_mirror_history_orgs: str = ""
+
+    # `crm_mirror_journey_orgs` (CRX rung 7a, task 6145, 2026-12-11) lists the
+    # organization ids whose Zoho mirror keeps the stage moves of its leads and
+    # deals (`crm_complete.md` §13 7a), in the grammar of `crm_orgs`. Default
+    # empty means NO organization (fail closed): the sync writes no move. The
+    # one reader is `gateway.routes.crm.flags.mirror_journey_allowed`. A `*_ORGS`
+    # key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A name in the
+    # list spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_mirror_journey_r8.py.
+    crm_mirror_journey_orgs: str = ""
+
     # `crm_mirror_orgs` (WS-53 CRM-L2, 2026-10-11) lists the organization ids
     # that may use the mirror, in the grammar of `crm_orgs`: ids with a comma
     # between them, or `*`. Default empty means NO organization (fail closed).
@@ -3193,6 +3213,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     crm_form_studio_orgs
     crm_forms_mail_orgs
     crm_forms_orgs
+    crm_mirror_history_orgs
     crm_module_reread_orgs
     crm_note_search_orgs
     decide_feature_modes
