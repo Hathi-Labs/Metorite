@@ -917,7 +917,9 @@ describe("8. the gradients and the motion (aroh_look.md §7)", () => {
     const forced = top.filter((r) => r.head === FORCED);
     expect(forced).toHaveLength(1);
     const rules = topRules(forced[0].body);
-    const all = rules.map((r) => `${r.head}{${r.body}}`).join("\n");
+    // Each body ends with a semicolon here, so the last declaration of a
+    // rule is read too, with or without its own.
+    const all = rules.map((r) => `${r.head}{${r.body.trim().replace(/;?$/, ";")}}`).join("\n");
     // The browser keeps its own text and ground, so no text can become
     // unreadable in a contrast theme. A fill on a container did that.
     expect(all).not.toContain("forced-color-adjust");

@@ -800,13 +800,17 @@ html[data-look="glass"][data-brand="aroh"].light {
   html[data-brand="aroh"] .aroh-card-glow {
     background-image: var(--aroh-card-glow);
   }
-  /* The icon tile: an accent glyph on a neutral tile. */
+  /* The icon tile: an accent glyph on a neutral tile. The tile is close to
+     the card under it (and equal to a raised card in dark mode), so a 1 px
+     inner line of the card colour gives it its edge. The line is inside, so
+     the tile keeps its size. */
   html[data-brand="aroh"] .aroh-icon-tile {
     display: grid;
     place-items: center;
     flex: none;
     border-radius: var(--aroh-radius-control);
     background-color: var(--aroh-tile);
+    box-shadow: inset 0 0 0 1px var(--border);
     color: var(--aroh-tile-ink);
   }
   /* The Home banner: the surface on the left, where the text sits, and the
