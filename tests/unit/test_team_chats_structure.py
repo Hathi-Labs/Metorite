@@ -82,7 +82,9 @@ def test_only_the_chat_tool_looks_in_the_groups() -> None:
     assert len(read) > 10, "non-vacuity"
     for path in read:
         text = path.read_text("utf-8")
-        assert "team_chat_rows" not in text and "team-chats" not in text, path
+        assert "team_chat_rows" not in text, path
+        # The command bar may open the page of the groups, so it may hold the link.
+        assert path.name == "intent.py" or "team-chats" not in text, path
 
 
 #: A status write that can leave a member not active. ``'active'`` is the one
