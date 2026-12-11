@@ -208,7 +208,8 @@ function usePick(query: FunnelQuery, readKey: string) {
   const pressed = useRef(false);
   const opener = useRef<HTMLElement | null>(null);
   const show = (next: FlowPick) => {
-    pressed.current = true;
+    // The same pick again mounts no list, so nothing would take the press.
+    if (!samePick(picked, next)) pressed.current = true;
     opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setPicked(next);
   };

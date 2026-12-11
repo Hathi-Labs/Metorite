@@ -175,6 +175,8 @@ describe("the wiring", () => {
     expect(source).toContain("<Fragment key={JSON.stringify(read.query)}>{children(read.report, read.query, read.key)}</Fragment>");
     expect(source).toMatch(/if \(!takePress\(\)\) return;\s+head\.current\?\.focus/);
     expect(source.match(/pressed\.current = true/g)).toHaveLength(1);
+    // The same band again mounts no list: a press that nothing took would pull the focus at the next Refresh.
+    expect(source).toContain("if (!samePick(picked, next)) pressed.current = true;");
     expect(source.match(/\.current\?\.focus\(/g)).toHaveLength(2);
     // The list reads again with its chart, so a Refresh never leaves it old.
     expect(source).toContain("key={`${JSON.stringify(picked)} ${readKey}`}");

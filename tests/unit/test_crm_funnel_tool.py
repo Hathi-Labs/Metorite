@@ -451,7 +451,7 @@ def test_the_manifest_row_is_the_tool() -> None:
     row = rows[("GET", "/crm/reports/funnel/v2")]
     assert row.tool == "crm_funnel" and row.cls == "A"
     drop = rows[("GET", "/crm/reports/funnel/v2/dropped")]
-    assert drop.tool == "" and drop.cls == "X" and drop.reason
+    assert drop.tool == "crm_funnel" and drop.cls == "A" and drop.sandbox
 
 
 def test_the_cap_of_110_holds_with_both_dark_packs_on(box, monkeypatch) -> None:

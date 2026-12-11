@@ -112,6 +112,12 @@ describe("the app kinds", () => {
     const { option } = chartOption({ type: "area", labels: ["a", "b"], slots: [2, 0], series: [{ name: "x", values: [1, 2] }, { name: "y", values: [0, 1] }] });
     expect(option.series.map((s: { itemStyle: { color: string } }) => s.itemStyle.color)).toEqual([theme("dark").series[2], theme("dark").series[0]]);
     expect([option.series[0].smooth, option.legend, option.xAxis.axisLabel.showMaxLabel]).toEqual([false, undefined, true]);
+    const drawn = (labels: string[]) => {
+      const { formatter } = chartOption({ type: "area", labels, slots: [1], series: [{ name: "x", values: labels.map(() => 1) }] }).option.xAxis.axisLabel;
+      return labels.map((label, at) => formatter(label, at));
+    };
+    expect(drawn(["29 Nov", "6 Dec", "Now"])).toEqual(["29 Nov", "", "Now"]);
+    expect(drawn(["6 Dec", "Now"])).toEqual(["6 Dec", "Now"]);
     expect(() => chartOption({ type: "area", labels: ["a"], slots: [1], series: [{ name: "x", values: [1] }, { name: "y", values: [1] }] })).toThrow(/one value per series/);
   });
 });
