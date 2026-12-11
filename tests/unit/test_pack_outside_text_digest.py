@@ -108,6 +108,11 @@ OWNER_FILES: dict[str, str] = {
 #: Task 5536 (2026-12-07) changed the fixed words of ``_FORMATTED_NOTICE`` and
 #: the card form of ``send_email`` (a ``held`` flag). The answer still holds
 #: no outside text beyond what ``reply_to_email_id`` names, so the entry stays.
+#: Task 6044 (TC-3a, 2026-12-11): in a chat that read a team chat, the fixed
+#: refusals of ``sync_account``, ``update_account`` and
+#: ``update_assistant_settings`` name a team chat in place of mail. The swap is
+#: between fixed phrases, so no outside text reaches the answer, and each stays
+#: as it was classified.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
@@ -137,11 +142,11 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "31cec7b37cf5c1de720e6dbd554e7dbbb434cd0b5f9aeeefe89687c4fa50e0f8",
         (EA, "sync_account"):
-            "81913db52045ada3e9666f30a8042ee7553968b14c4454eb79d900e5feb774da",
+            "864ea0920e3fcf9a78c6ff43db1ba65e42ffafb6ef92f91062e5a0d77ff97f3a",
         (EA, "update_account"):
-            "28374f956958a089adf48f6b9eb038fa4b9e09229fcabde4005974f38ba09255",
+            "419494644b75333a633bc39ca553fc0392e0e84a4ad406308453c87d1dc0ff8b",
         (EA, "update_assistant_settings"):
-            "86bf0ebd63fd6199cec423d0bc162ee3f31ac09d92caac8105fdbb296168b4b1",
+            "8b7ff396c50009dca362735da9c8cf50a5ce4bf5a72d8a0d43e3889c4b643510",
     },
     (3, 13): {
         (EA, "apply_settings_to_mailboxes"):
@@ -171,11 +176,11 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "1072b73904209037d8d93239819bd94bbd1e1f8a128ab9b490f54086be6f8087",
         (EA, "sync_account"):
-            "73f122ae5c7c0e59ce9bffbcd9209dd06d9e6675ff59313993105646d1768cce",
+            "6b310a35e719f8d4a1ff976eb94a71e8390f613af0ff9320a5829f12e96be36b",
         (EA, "update_account"):
-            "f0fa318608fd101372bbf0b6d1b9f8ec74a9b60a55a1c1a9b39f258d6e8e90a1",
+            "268702745e6d8a22292a70c55c851ab2afcafeafb96ab0cc839be106afea2df7",
         (EA, "update_assistant_settings"):
-            "405bd6ab63a496d2c1d0ca912a15a2580f237130df64fe5ba08e011b077d4534",
+            "0061be47eaa9908f9f6b88ba94cc8d413189dc406f1a7002af2dda8a544b7b01",
     },
 }
 

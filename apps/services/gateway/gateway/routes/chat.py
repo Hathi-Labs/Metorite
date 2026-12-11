@@ -55,7 +55,7 @@ from acb_common.chat_continue_flag import continue_allowed
 from acb_common.pg_text import storable
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from gateway import chat_session_member as chat_pins
-from gateway import chat_topic
+from gateway import chat_topic, team_chat_mark
 from gateway.rooms import (
     SESSION_VISIBLE_SQL,
     RoomAccess,
@@ -434,6 +434,8 @@ def _open_new_session_locked(
             return False  # Another door made the row first, so it is no new chat.
         asyncio.run(prepare_new_session(session_id, organization_id, db=s))
         insert(s)
+        # TC-3a: a deleted chat that comes back keeps the mark of a team chat.
+        team_chat_mark.keep_mark(s, organization_id, session_id)
     return True
 
 
@@ -459,6 +461,7 @@ async def open_new_session(
     if not organization_id:
         refuse_run_shaped_id(session_id)
         return False
+    await team_chat_mark.recall(organization_id, session_id)
     try:
         return await asyncio.to_thread(
             _open_new_session_locked, session_id, organization_id, insert,
@@ -501,6 +504,7 @@ def _upsert_session(
 
     with tenant_session(organization_id) as s:
         _upsert_session_rows(s, user_id, req, channel=channel)
+        team_chat_mark.keep_mark(s, organization_id, req.id)
 
 
 def _upsert_session_rows(
@@ -598,6 +602,7 @@ def _ensure_session(
 
     with tenant_session(organization_id) as s:
         _ensure_session_rows(s, session_id, user_id, agent_name)
+        team_chat_mark.keep_mark(s, organization_id, session_id)
 
 
 def _ensure_session_rows(

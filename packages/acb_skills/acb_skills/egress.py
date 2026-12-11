@@ -186,6 +186,7 @@ __all__ = [
     "no_egress_for_this_run",
     "offer_continue",
     "read_untrusted_answer",
+    "redis_names_team_chat",
     "run_clear_call",
     "run_holds_mail",
     "run_read_outside_text",
@@ -684,6 +685,24 @@ async def mark_team_chat_read(ctx: Mapping[str, Any] | None = None) -> TeamChatM
     if found is TeamChatMark.OK:
         _TEAM_CHAT_CLEAR.clear()
     return found
+
+
+async def redis_names_team_chat(organization_id: str, session_id: str) -> bool:
+    """True when the mark that Redis holds names a team chat. It reads one key,
+    it slides no TTL, and a fault or a wait of a second is False. It is for a
+    chat whose row is gone (``gateway.team_chat_mark.recall``), and no hold
+    asks it: each hold reads the column."""
+    import asyncio
+
+    try:
+        from acb_common.tenant_redis import key, organization_scope
+
+        with organization_scope(organization_id):
+            async with asyncio.timeout(1.0):
+                value = await get_tenant_redis().get(key(MARK_NAMESPACE, session_id))
+        return _source_of_value(value) == MARK_SOURCE_TEAM_CHAT
+    except Exception:
+        return False
 
 
 async def team_chat_state(ctx: Mapping[str, Any] | None = None) -> TeamChatState:
