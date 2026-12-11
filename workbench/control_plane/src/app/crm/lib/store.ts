@@ -874,7 +874,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       // key of their record. The card of that record draws them. When the member
       // moved on, the page banner says them, with the name of the record.
       if (isCurrentRecord(entity, id)) {
-        set({ recordRefusal: { key, text }, refusal: refusalOf(err, text) });
+        set({ recordRefusal: { key, text: text ?? "That did not work. Try again." }, refusal: refusalOf(err, text) });
       } else {
         const name = recordName(get(), entity, id);
         set({ error: name ? `${name}: ${text}` : text, refusal: refusalOf(err, text) });
