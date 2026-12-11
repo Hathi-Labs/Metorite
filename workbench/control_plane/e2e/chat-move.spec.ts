@@ -359,7 +359,7 @@ test.describe("CO-19b: the offer line of a new request", () => {
     const box = await offerLine(page).boundingBox();
     expect(box).not.toBeNull();
     expect(box!.width).toBeLessThanOrEqual(390);
-    // One line of 11 px text sits in a 36 px tap row. Two lines would need more.
+    // One line of 12 px text sits in a 36 px tap row. Two lines would need more.
     expect(box!.height).toBeLessThanOrEqual(40);
     const act = offerLine(page).getByText("Start it in a new chat");
     const actBox = await act.boundingBox();

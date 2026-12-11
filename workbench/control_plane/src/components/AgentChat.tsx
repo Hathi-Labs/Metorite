@@ -3876,7 +3876,7 @@ export default function AgentChat({
               data-move-offer=""
               aria-label={`${OFFER_COPY.lead}. ${offerAct(isRunActive)}`}
               onClick={() => { void handleMove("offer"); }}
-              className={`mb-1.5 gap-1.5 rounded-lg px-2 text-[11px] ${phoneChrome ? "min-h-9" : "min-h-7"}`}
+              className={`mb-1.5 gap-1.5 rounded-lg px-2 text-xs ${phoneChrome ? "min-h-9" : "min-h-7"}`}
             >
               <Icon name="MessageSquarePlus" size={12} className="shrink-0" />
               <span className="min-w-0 truncate">{OFFER_COPY.lead}</span>
