@@ -17,7 +17,7 @@ import { useEffect, useRef, useState } from "react";
 import { StatusChip } from "@/components/StatusChip";
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
-import { Textarea } from "@/components/ui/Input";
+import { Input, Textarea } from "@/components/ui/Input";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { getFormsApi } from "../../lib/forms/formsApi";
 import { formsErrorMessage } from "../../lib/forms/formsErrors";
@@ -89,6 +89,28 @@ export function CodeBox({ text, label }: { text: string; label: string }) {
 const fileName = (name: string, tag: string | null) =>
   `${[name.replace(/[^A-Za-z0-9_-]+/g, "-") || "form", tag, "qr"].filter(Boolean).join("-")}.svg`;
 
+/** The plain link of a form: the one with no source tag. */
+export const linkOf = (embed: FormEmbed): string | null => (embed.links.find((l) => !l.tag) ?? embed.links[0])?.url ?? null;
+
+/** The link of the form with its Copy button, at the top of Share. It holds its place while the code loads. */
+function YourLink({ url, waiting }: { url: string | null; waiting: boolean }) {
+  if (!url && !waiting) return null;
+  return (
+    <Card title="Your link" note="Send it to anyone, or put it in an ad or an email.">
+      <div className="space-y-2 p-4" data-forms-your-link="">
+        {url ? (
+          <>
+            <Input readOnly aria-label="The link of the form" value={url} onFocus={(e) => e.currentTarget.select()} className="w-full font-mono text-xs" />
+            <CopyButton text={url} label="the link of the form" caption="Copy link" />
+          </>
+        ) : (
+          <Skeleton className="h-16 w-full" />
+        )}
+      </div>
+    </Card>
+  );
+}
+
 /** The code cards of one embed answer. */
 export function EmbedCodes({ formId, name, embed }: { formId: string; name: string; embed: FormEmbed }) {
   const api = getFormsApi();
@@ -140,7 +162,7 @@ export function EmbedCodes({ formId, name, embed }: { formId: string; name: stri
   );
 }
 
-export default function EmbedTab({ form, dirty, onRotate, lists, onSeen }: { form: Form; dirty: boolean; onRotate: () => Promise<void>; lists?: FormsLists; onSeen?: (seen: SeenOn[]) => void }) {
+export default function EmbedTab({ form, dirty, onRotate, lists, onSeen, linkFirst = false, drafts = false }: { /** The link of the form stands above all else (WF-3b). */ linkFirst?: boolean; /** The test runs the changes that wait (WF-3c). */ drafts?: boolean; form: Form; dirty: boolean; onRotate: () => Promise<void>; lists?: FormsLists; onSeen?: (seen: SeenOn[]) => void }) {
   const hasCode = form.status === "live" || form.status === "paused";
   const [attempt, setAttempt] = useState(0);
   const key = `${form.id}:${form.version}:${form.token ?? ""}:${attempt}`;
@@ -168,6 +190,8 @@ export default function EmbedTab({ form, dirty, onRotate, lists, onSeen }: { for
         <span>{STATUS_LINES[form.status]}</span>
       </p>
       {dirty ? <p className="text-xs font-medium text-warning" role="status">You have changes that are not saved. The code is for the saved form.</p> : null}
+
+      {linkFirst && hasCode ? <YourLink url={current?.embed ? linkOf(current.embed) : null} waiting={!current} /> : null}
 
       {form.status !== "closed" ? (
         <Card title="Send a test" note="See what a real answer would do. Nothing is saved.">
@@ -213,7 +237,7 @@ export default function EmbedTab({ form, dirty, onRotate, lists, onSeen }: { for
         </>
       )}
 
-      {testing ? <TestDialog open onClose={() => setTesting(false)} form={form} lists={lists} /> : null}
+      {testing ? <TestDialog open onClose={() => setTesting(false)} form={form} lists={lists} drafts={drafts} /> : null}
       <ConfirmDialog
         open={asking}
         title="Make new code?"

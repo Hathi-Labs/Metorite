@@ -43,8 +43,10 @@ def test_the_check_constraint_admits_the_module_form() -> None:
         and "DROP CONSTRAINT IF EXISTS crm_views_entity_known"
         in p.read_text(encoding="utf-8")
     ]
-    assert len(found) == 1, [p.name for p in found]
-    sql = found[0].read_text(encoding="utf-8")
-    assert "module:[A-Za-z][A-Za-z0-9_]{0,99}" in sql
-    for core in ("leads", "deals", "contacts", "organizations"):
-        assert f"'{core}'" in sql
+    # CRX 5e widened the check again. No later file may take a scope out.
+    assert found
+    for path in found:
+        sql = path.read_text(encoding="utf-8")
+        assert "module:[A-Za-z][A-Za-z0-9_]{0,99}" in sql, path.name
+        for core in ("leads", "deals", "contacts", "organizations"):
+            assert f"'{core}'" in sql, path.name

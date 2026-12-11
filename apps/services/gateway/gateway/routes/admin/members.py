@@ -1320,13 +1320,16 @@ async def purge_crm_member(db: Any, org_id: str, email: str) -> None:
     """The CRM half of a purge (WS-53 CRM-Q33 fix round 1). The address
     leaves each org rule (``rules.scrub_member``), and the cursor row of the
     questions (``questions.purge_member_state``): the member's proposals go,
-    and the record of who set an answer keeps no address. Then the member's
+    and the record of who set an answer keeps no address. The address leaves
+    each pin of a saved funnel (``saved_funnels.scrub_member``, CRX 5e). Then the member's
     CRM keys leave tenant Redis (``questions.forget_member_keys``), best
     effort. The SQL runs in the caller's transaction."""
     from gateway.routes.crm import questions as crm_questions
     from gateway.routes.crm import rules as crm_rules
+    from gateway.routes.crm import saved_funnels
 
     await crm_rules.scrub_member(db, str(org_id), email)
+    await saved_funnels.scrub_member(db, str(org_id), email)
     await crm_questions.purge_member_state(db, str(org_id), email)
     await crm_questions.forget_member_keys(str(org_id), email)
 

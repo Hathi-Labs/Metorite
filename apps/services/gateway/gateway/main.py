@@ -115,6 +115,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Fence: tests/unit/test_secret_startup_check.py.
     check_startup_secrets("gateway", settings)
 
+    # Task 6072: one read of two tiny files, in a thread. It only logs the error
+    # ``attachment.reader_unavailable`` when no attachment can be read here.
+    try:
+        import threading
+
+        from acb_skills.attachment_child import check as _check_reader
+        threading.Thread(target=_check_reader, name="attachment-check", daemon=True).start()
+    except Exception:  # a missing log line only
+        pass
+
     # A flag flip is a SIGHUP, not a restart (gateway/flag_reload.py). After
     # the logging set-up, so its lines are formatted. `/version` reports it.
     try:
@@ -637,6 +647,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.crm_form_mail_loop_skipped", error=str(exc))
 
+    # Start the job of the CRM imports (routes/crm/import_job.py; spec
+    # crm_complete.md section 12, 6a). It starts with no condition. It deletes the old
+    # rows of each org once a day, and it goes on with a lost import of an org
+    # on CRM_IMPORT_ORGS only. Fence: test_crm_imports_r8.py.
+    try:
+        from gateway.routes.crm.import_job import start_import_loop
+        _log.info("gateway.crm_import_loop", started=await start_import_loop())
+    except Exception as exc:
+        _log.warning("gateway.crm_import_loop_skipped", error=str(exc))
+
     # Start the reminder loop (gateway/reminders/loop.py; spec
     # calendar_events_reminders.md §5.4, WS-66 RM-2). Every 60 s it fires the
     # reminders that are due, checks back, and reschedules. Dark by default:
@@ -1007,6 +1027,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.routes.email.automation.send_later import stop_send_later_loop
         await stop_send_later_loop()
+    except Exception:
+        pass
+
+    # Stop the job of the CRM imports.
+    try:
+        from gateway.routes.crm.import_job import stop_import_loop
+        await stop_import_loop()
     except Exception:
         pass
 

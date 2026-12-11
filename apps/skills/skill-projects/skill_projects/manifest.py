@@ -365,6 +365,8 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "connection_id": "start_agent",
         "body": "start_agent.instruction",
         "idempotency_key": "start_agent",
+        # FORGE-9c: the chat states a new run (§11.5 C7).
+        "new_run": "start_agent",
     },
     # ── Questions for me (WS-55 EA-18d, spec §12.8) ──────────────────────
     ("GET", "/projects/agent-questions"): {
@@ -1231,6 +1233,10 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
             "Why an agent session skips a higher ready slice of the plan. The "
             "chat has no claim tool, and no screen sends it."
         ),
+        "start_order": (  # FORGE-5
+            "The id of the start order that a Foreman worker sends when it takes "
+            "a run. The chat has no claim tool, and no screen sends it."
+        ),
     },
     # SW-7b. `start_agent` sends the other fields, but `external_link` (G23).
     ("POST", "/projects/tasks/{task_id}/agent-runs"): {
@@ -1240,6 +1246,12 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "model": _AGENT_SESSION_REASON,
         "role": _AGENT_SESSION_REASON,  # SW-59a
         "dispatched_by": _DISPATCHED_BY_REASON,
+        # FORGE-3b: the CLI key of a start order. Only the `/starts` route builds it
+        # (`SeatStartIn`). A chat start names a seat with `connection_id` and sends no agent.
+        "agent": (
+            "The CLI key of a Forge start order (FORGE-3b). Only the /starts route "
+            "sets it. The chat start sends a seat and no agent key."
+        ),
     },
     # SW-115: the topology of the team that the run leads. Only a signed agent sends it.
     ("PUT", "/projects/agent-runs/{run_id}/plan"): {

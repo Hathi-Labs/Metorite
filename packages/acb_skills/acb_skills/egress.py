@@ -2754,12 +2754,14 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     # open_world=True as each CRM write does, so a covered run holds it off.
     # CRM-M4a adds `kind` and `feeds`: a lead pipeline, and the deal pipeline
     # that it feeds. The card names both, so the pin takes them.
-    "crm_create_pipeline": _pin("name stages copy_from kind feeds"),
+    "crm_create_pipeline": _pin("name stages copy_from kind feeds change_feed"),
     "crm_update_record": _pin("entity record_id fields"),
     "crm_update_task": _pin("activity_id completed due_at"),
     # CRM-M2e (task 3951): a stage, a lead status or a lost reason. Each card
     # shows the row and each changed field before the write.
-    "crm_edit_status": _pin("kind action name new_name status_type probability hidden"),
+    # CRM-M3c (task 2042): `pipeline` and `warn_days`, one stage of one pipeline.
+    "crm_edit_status": _pin(
+        "kind action name new_name status_type probability hidden pipeline warn_days"),
     "crm_edit_lost_reason": _pin("action label new_label hidden"),
     # CRM-M2f and CRM-M2i (task 3953): the three class B writes of the Field
     # map. Each card shows each rule that changes. The class C approve of a

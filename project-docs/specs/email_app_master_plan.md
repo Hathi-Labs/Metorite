@@ -14,7 +14,11 @@
 
 > **Dated 2026-12-07, the chat mail card shows the formatted mail, and a send carries a text part with no marks (task 5536).** Built on branch `rsa-5536-mail-format`, not merged. No flag. The text part of a body with real structure has no Markdown marks, and a held run sends it. IMAP and SMTP send a mail with HTML as `multipart/alternative`.
 
-> **Task 5536, the card.** `POST /email/markdown/preview` draws the card preview with the send converter. The card opens on the preview, and "Edit text" opens a toolbar and the text box. A card form carries `held` for a held run. Drafts keep the Markdown (task 5537). Fences: `tests/unit/test_email_markdown_mail.py`, `test_imap_multipart_body.py`, `test_email_markdown_preview.py`, `src/lib/mailBody.test.ts`.
+> **Task 5536, the card.** `POST /email/markdown/preview` draws the card preview with the send converter. Task 5909 replaced "Edit text" (see the next note). A card form carries `held` for a held run. Drafts keep the Markdown (task 5537). Fences: `tests/unit/test_email_markdown_mail.py`, `test_imap_multipart_body.py`, `test_email_markdown_preview.py`, `src/lib/mailBody.test.ts`.
+
+> **Dated 2026-12-11, the chat email card edits the email in place (task 5909, PR 1 and PR 2).** Built on branch `email-rich-5909`, not merged, with no flag and no migration. The email shows once. A text with no Markdown mark, and each held card, is one text box. A formatted text opens in a rich editor (Tiptap, loaded on demand) only when it survives. It survives when parse and write give the source back, and the converter draws it the same.
+
+> Each other text keeps the preview and the text box of PR 1. Examples are `__init__`, `<`, `&`, a star in prose, a table and a heading. An edit writes back only the blocks that changed, so the other blocks keep their bytes. A link click while reading opens the link. The state stays `body_markdown`, and the held card sends plain text. Fences: `src/lib/mailRich.test.ts`, `tests/unit/test_email_rich_parity.py` and `e2e/email-redraft.spec.ts`.
 
 > **Dated 2026-12-07, the health check covers the Zoho Books dataset store (DIG-6c, task 5480, §24.2d).** Built on branch `dig6c-books-5480`, not merged. Dark behind `ZOHO_BOOKS_HEALTH_ORGS` (off). The `zoho_books` entry joins `gateway/mail_health.STORES`, and the one DIG-2 job reads it. Its rows are the fetched rows of DATA-2a (task 5408). Books has five classes, each `log`, and no migration. The five reads live in `gateway/datasets/store.py`, the one module that names the dataset tables. Fence: `tests/unit/test_zoho_books_health_r8.py` (R8). `PENDING` of the coverage fence is now empty.
 
@@ -5277,7 +5281,7 @@ onto `origin/main` first, which holds #663 (NS-11) and its 503 for a refused con
    the query takes the canonical id. An id in braces or with `urn:uuid:` answers 404 with no
    session.
 6. **P2. The text route parses a file once.** It caches its answer for the organization under
-   `key("email-att-text", str(row.id))`, for the TTL of the bytes cache. It caches no refusal of
+   `key("email-att-text-v2", str(row.id))`, for the TTL of the bytes cache. It caches no refusal of
    the reader, because a busy pool and a deadline pass with time.
 7. **P2. One read at a time for each member.** A second read of the same member answers
    `unreadable` with a busy reason, with no fetch and no parse. The guard is a set in memory,
@@ -5367,13 +5371,15 @@ summarise a PDF that came in a mail. Each chat must quote the file.
 
 1. **An inline picture.** Gmail and Outlook show it in the body, so it stays out of the list. IMAP shows none. So the IMAP import lists a picture with a name, of 50 KB or more. A smaller one is the logo of a signature.
 2. **The id on IMAP.** An inline file has the id `i` and its place in `walk()`. So no stored ordinal moves, and the change needs no migration. Fences: `test_email_imap_files.py::test_an_inline_file_moves_no_stored_ordinal` and `test_email_attachment_part_key_r8.py` (R8).
-3. **The mail that is stored already.** It keeps its rows. An inline file never takes a row from before migration 660 by its name and size (`persist`), because that row is an attachment. A file with no part id still does, or each fetch adds a row. Only a Gmail mail that IS the file has none. Its inline files come only with a new read of the mail. `scripts/backfill_imap_inline_files.py` does that for one mailbox, with bounds and no model call. It is a dry run unless you pass `--apply`.
+3. **The mail that is stored already.** It keeps its rows. An inline file never takes a row from before migration 660 by its name and size (`persist`), because that row is an attachment. A file with no part id still does, or each fetch adds a row. Only a Gmail mail that IS the file has none. Its inline files come only with a new read of the mail, and point 4 does that.
+4. **The sync adds them by itself (BUILT 2026-12-11, task 6040, branch `mail-files-rest-6040`, no flag, no migration).** `transport/imap_inline_files.py` is a post-sync hook. After a healthy cycle of an IMAP mailbox, it reads at most 60 old mails, for 10 s and 40 MB, newest first. A day reads at most 500 MB of a mailbox. One mailbox runs at a time. It asks for `BODYSTRUCTURE` first. It reads a mail only when a named part is no attachment, or when the structure says too little. It writes a row only for a mail whose Message-ID is the stored one. Its place is in Redis, so a restart goes on, and a mail that fails five times is left out. `email.inline_files_filled` logs counts only. `scripts/backfill_imap_inline_files.py` runs the same scan by hand, and it is a dry run unless you pass `--apply`. Fence: `test_email_imap_inline_backfill.py` (R8).
+5. **One name twice in a Gmail mail.** An inline and an attached file of one name, size and type both show (`core._ATTACHMENT_COPY`). Before this, one of the two showed at random.
 
 **A file that the reader refuses (task 6040, 2026-12-11).** Fence: `tests/unit/test_attachment_refusals.py`.
 
 1. **A PDF with too many fonts.** The guard and its limit of 64 fonts stay, because pypdf builds each font of a page before the first check of the deadline. A page past the guard is now a page that did not parse, pypdf never parses it, and the other pages read. When no page gives text and OCR is on, OCR draws the pages in its confined child. With OCR off, the sentence says what to do.
 2. **The limit.** 256 normal fonts cost 0.36 s, so 64 is low. But a font of 40 bytes costs 0.16 s, and a rule that counts what a font holds was bypassed three times in review. Task 6072 moves each reader into a confined child with a memory limit. The limit can rise after that.
-3. **An older Office name.** The reader looks at the bytes of a `.doc`, `.xls` or `.ppt` file. A web page, rows of text, an RTF file or a new Office file with such a name reads. A real binary file gets the sentence "Open it in Excel, save it as .xlsx, and attach that file". `uv.lock` holds no reader of these kinds, and none is added.
+3. **An older Office name.** The reader looks at the bytes of a `.doc`, `.xls` or `.ppt` file. A web page, rows of text, an RTF file or a new Office file with such a name reads. A real old Office file reads too (`one_assistant_context.md` §4.1.4). A damaged one gets the sentence "Open it in Excel, save it as .xlsx, and attach that file".
 4. **The next step.** Each refusal sentence says what the member can do.
 
 Known limits: a mail with one part, which is the file itself, shows no file on IMAP. A Gmail mail whose attached mail has no `attachmentId` does not list it. A send with a pasted file of an IMAP mailbox holds its database session during the read. Fence: `tests/unit/test_email_imap_files.py` (R8 too).

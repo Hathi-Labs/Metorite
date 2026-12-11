@@ -112,6 +112,8 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
   "crm_create_module", "crm_add_module_record",
   // WF-2d (task 5897): a module from the questions of a form.
   "crm_module_from_form",
+  // WF-3c (task 6092): the changes of a live form.
+  "crm_publish_form_changes", "crm_restore_form",
 ]);
 
 /** Knowledge write tools: a proposal lands in the review queue. */

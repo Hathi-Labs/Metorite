@@ -45,8 +45,9 @@ GUARDED: dict[str, tuple[str, str]] = {
     "POST /projects/tasks/{task_id}/unarchive": ("tasks", "unarchive_task"),
     "PUT /projects/tasks/{task_id}/assignees": ("tasks", "set_assignees"),
     "POST /projects/tasks/{task_id}/claim": ("tasks", "claim_task"),
-    # FORGE-3 (task 5956): a start order of an agent on the task.
-    "POST /projects/tasks/{task_id}/starts": ("agent_run_starts", "post_start_order"),
+    # FORGE-3 (task 5956): a start order of an agent on the task. FORGE-3b
+    # (task 6022): the one start path calls the guard in `check_start`.
+    "POST /projects/tasks/{task_id}/starts": ("agent_run_starts", "check_start"),
     "POST /projects/tasks/{task_id}/links": ("tasks", "create_link"),
     "DELETE /projects/tasks/{task_id}/links/{link_id}": ("tasks", "delete_link"),
     "POST /projects/tasks/bulk": ("bulk", "bulk_edit"),

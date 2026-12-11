@@ -111,13 +111,17 @@ CALL_CONTRACTS: dict[str, dict[str, object]] = {
                                     'updated_from': 'string', 'updated_to': 'string'},
                          'required': ['entity']},
     # projects_ai_chat.md §14.10.9 (B3): make_report makes a kept report by code.
-    'crm_report': {'params': {'kind': 'string', 'make_report': 'boolean', 'page': 'integer'},
+    'crm_report': {'params': {'kind': 'string', 'make_report': 'boolean', 'page': 'integer',
+                              # CRM-M3f, task 2046: a deal pipeline, by name.
+                              'pipeline': 'string'},
                    'required': ['kind']},
     # WS-53 CRM-Q27 (crm_platform.md §18.11.2, done-when 15 and 16): search of
     # note text by meaning. A new tool, so no call breaks.
     'crm_search_notes': {'params': {'limit': 'integer', 'query': 'string'},
                          'required': ['query']},
-    'crm_stage_dwell': {'params': {'days': 'integer', 'page': 'integer'}, 'required': []},
+    # CRX 5b, task 6112: entity and pipeline, both optional, so no call breaks.
+    'crm_stage_dwell': {'params': {'days': 'integer', 'entity': 'string', 'page': 'integer',
+                                   'pipeline': 'string'}, 'required': []},
     # WS-CRM CRM-M1 (crm_conversational.md §8): the read of the Change history
     # of the CRM set-up. A new tool, so no call breaks. No member or org
     # argument: the gateway binds them (R5). It is in the `crm` family, so it
