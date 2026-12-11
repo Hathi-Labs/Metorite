@@ -17,7 +17,9 @@ that gives mail as a reason:
    could check the chat, and it names no team chat.
 4. A hold of a run reads the column when Redis lost the mark, and once for each
    run. With the org out of ``TEAM_CHATS_ORGS`` it reads nothing, so a database
-   fault holds no run of that org, and the seam marks no chat.
+   fault holds no run of that org, and the seam marks no chat. A write of a
+   chat that was marked before reads the mark in Redis, for half a second at
+   most, and a fault of it holds nobody.
 
 Mutations, each red here (R7): the seam gives ``ok`` when ``mark_chat`` gives
 another answer (case 1); ``TeamChatMark`` loses its ``__bool__`` (case 1); the
@@ -26,7 +28,10 @@ email mark writes ``"email"`` over a team chat (case 2); ``in_words_of_mark``
 gives its text back (case 2); the check in ``knowledge_tools._card`` goes, or a
 fault takes the words of a team chat (case 3); ``run_holds_mail`` does not ask
 the column, or asks it at each call (case 4); ``team_chat_state`` or the seam
-does not ask ``TEAM_CHATS_ORGS``, or the read has no limit of time (case 4).
+does not ask ``TEAM_CHATS_ORGS``, or the read has no limit of time (case 4);
+``_marked_before`` says no, or says yes to a mark of mail, or has no limit of
+time (case 4); ``profile_tools._write_gate`` or ``_still_open`` does not ask
+the column (case 4).
 """
 
 from __future__ import annotations
@@ -314,6 +319,91 @@ async def test_a_chat_of_an_org_that_left_keeps_the_mark_of_redis(store, column,
     assert await egress.run_holds_mail("orchestrator") is True
 
 
+async def _tried() -> dict[str, bool]:
+    """Each write that asks what the chat read: a file of ``agent-data/``, the
+    memory of a reply, and a page of Knowledge."""
+    from importlib import import_module
+
+    from acb_skills import knowledge_tools as kt
+
+    wa = import_module("acb_skills.write_artifact")
+    held = False
+    try:
+        await kt._card("Save a page", "", "")
+    except kt._Refused:
+        held = True
+    return {
+        "a file": bool(await wa.team_chat_write_refusal(
+            "agent-data/x.md", {"instance": f"o:{ORG}", "session_id": CHAT})),
+        "a reply": await egress.chat_read_team_chat(),
+        "a page": held,
+    }
+
+
+async def test_a_chat_of_an_org_that_left_still_writes_nothing(
+    store, column, flag, cards) -> None:
+    """The org leaves the flag, or the flag does not read. The chat holds the
+    messages still, so its writes stay closed. Another process holds no cache."""
+    from tests.unit._egress_mark_store import clear_marks
+
+    assert await egress.mark_untrusted_answer(source=egress.MARK_SOURCE_TEAM_CHAT)
+    flag("")
+    for _ in ("this process", "another process"):
+        assert all((await _tried()).values())
+        clear_marks()
+    with _frame(session_id="its-own-run-id", batch_thread=True,
+                deliver_to={"session_id": CHAT}):
+        assert await egress.team_chat_state() == "read", "a run of that chat"
+    assert column.asked == [] and cards == []
+
+
+@pytest.mark.parametrize("source", ["", egress.MARK_SOURCE_EMAIL, egress.MARK_SOURCE_PROGRAM])
+async def test_an_org_with_no_team_chats_writes_as_before(
+    store, column, flag, cards, source) -> None:
+    """No mark, the mark of mail and the mark of a program hold no write here."""
+    from tests.unit._egress_mark_store import clear_marks
+
+    if source:
+        assert await egress.mark_untrusted_answer(source=source)
+    flag("")
+    for _ in ("this process", "another process"):
+        assert not any((await _tried()).values())
+        clear_marks()
+    assert column.asked == [] and len(cards) == 2
+
+
+@pytest.mark.parametrize("down", ["refuses", "hangs"])
+async def test_a_dead_redis_holds_no_write_of_an_org_with_no_team_chats(
+    store, column, flag, cards, monkeypatch, down) -> None:
+    import asyncio
+
+    class _Down:
+        async def get(self, *_a: Any) -> str:
+            if down == "hangs":
+                await asyncio.sleep(60)
+            raise ConnectionError("no Redis")
+
+    monkeypatch.setattr(egress, "get_tenant_redis", _Down)
+    assert egress.TEAM_CHAT_MARK_S == 0.5
+    monkeypatch.setattr(egress, "TEAM_CHAT_MARK_S", 0.05)
+    flag("")
+    async with asyncio.timeout(2):
+        assert not any((await _tried()).values())
+    assert column.asked == [] and cards == ["Save a page"]
+    # A chat that this process marked stays closed, with no Redis.
+    with egress._MARKED_LOCK:
+        egress._MARKED_SESSIONS.add((ORG, CHAT), egress.MARK_SOURCE_TEAM_CHAT)
+    assert all((await _tried()).values())
+
+
+async def test_a_run_of_an_org_with_no_team_chats_reads_redis_once(store, column, flag) -> None:
+    """The hold of a run read the mark already, so it costs nothing more."""
+    flag("")
+    store.calls.clear()
+    assert await egress.run_holds_mail("orchestrator") is False
+    assert [name for name, _key in store.calls] == ["exists"]
+
+
 @pytest.mark.parametrize("down", ["refuses", "hangs"])
 async def test_a_dead_database_holds_no_run_of_an_org_with_no_team_chats(
     store, flag, cards, monkeypatch, down,
@@ -396,6 +486,25 @@ async def test_the_profile_holds_too(column) -> None:
     try:
         with pytest.raises(pt._Refused) as caught:
             await pt._still_open()
+    finally:
+        assistant_profile.release_writes(token)
+    assert str(caught.value) == pt.MARKED
+
+
+async def test_the_profile_holds_before_its_card(column, monkeypatch) -> None:
+    """The first gate, which comes before any call and any card. Redis lost the
+    mark, so only the column says that the chat read a team chat."""
+    from acb_common import assistant_profile
+    from acb_skills import profile_tools as pt
+
+    monkeypatch.setattr(pt, "_current_user_email", lambda: MEMBER)
+    token = assistant_profile.bind_writes(True)
+    try:
+        column[CHAT] = team_chat_mark.CLEAR
+        assert (await pt._write_gate())["X-User-Email"] == MEMBER, "non-vacuity"
+        column[CHAT] = team_chat_mark.USED
+        with pytest.raises(pt._Refused) as caught:
+            await pt._write_gate()
     finally:
         assistant_profile.release_writes(token)
     assert str(caught.value) == pt.MARKED
