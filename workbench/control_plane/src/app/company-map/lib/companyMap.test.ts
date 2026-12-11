@@ -11,6 +11,7 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { pickedIndex } from "@/components/LiveChart";
 import { hashSlot } from "@/lib/categorical";
 import { chartOption } from "@/lib/charts/kinds.mjs";
 import {
@@ -112,6 +113,12 @@ describe("the canvas", () => {
     const stages = mapSpec(copy(), { kind: "stage", key: "quotes" }).stages as { fade?: boolean }[];
     expect(stages.slice(0, 3).map((s) => s.fade)).toEqual([true, false, true]);
   });
+  it("a click on the canvas reaches the pick through the chart's own index", () => {
+    const report = copy();
+    const index = pickedIndex(mapSpec(report, null), { componentType: "series", dataIndex: 6 });
+    expect(index).toBe(6);
+    expect(pickOf(report, index!)).toEqual({ kind: "leak", key: "lost" });
+  });
   it("a click picks a stage or a leak, and a grey stage picks nothing", () => {
     const report = copy();
     expect(pickOf(report, 1)).toEqual({ kind: "stage", key: "quotes" });
@@ -121,10 +128,10 @@ describe("the canvas", () => {
   });
   it("each stage says its money a year, what waits now and its days", () => {
     const report = copy();
-    expect(stageLines(report.stages[0], report)).toEqual([nb("412 enquiries · ₹18.4 Cr a year"), "now 38 waiting · 3 days"]);
-    expect(stageLines(report.stages[1], report)).toEqual([nb("236 quotes · ₹18.4 Cr a year"), nb("now ₹3.1 Cr open · 40 days")]);
-    expect(stageLines(report.stages[2], report)).toEqual([nb("88 orders · ₹7.9 Cr a year")]);
-    expect(stageLines(report.stages[1], report, "international")[0]).toBe("236 quotes · ₹184M a year");
+    expect(stageLines(report.stages[0], report)).toEqual([nb("₹18.4 Cr a year"), "412 enquiries", "now 38 waiting · 3 days"]);
+    expect(stageLines(report.stages[1], report)).toEqual([nb("₹18.4 Cr a year"), "236 quotes", nb("now ₹3.1 Cr open · 40 days")]);
+    expect(stageLines(report.stages[2], report)).toEqual([nb("₹7.9 Cr a year"), "88 orders"]);
+    expect(stageLines(report.stages[1], report, "international")[0]).toBe("₹184M a year");
   });
 });
 

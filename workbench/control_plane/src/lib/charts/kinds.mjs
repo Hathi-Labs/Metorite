@@ -649,10 +649,12 @@ const BUILD = {
     if (labels.length && labels.length !== (bands[0]?.parts.length ?? 0)) fail('"labels" must have one label per part of the first band');
 
     // The frame, in units of the drawing. The heads of a stage stand above it.
-    const W = c.wu, NODE = 16, HEAD = 112, FLOW = 340, GAP = 26;
-    const left = labels.length ? 210 : 40, right = 190;
-    const dx = (W - left - right) / (stages.length - 1);
-    const x = stages.map((_s, i) => left + i * dx);
+    // A gap to a grey stage is narrow, so the stages with figures get the room.
+    const W = c.wu, NODE = 16, HEAD = 138, FLOW = 380;
+    const left = labels.length ? 280 : 40, right = 200;
+    const gaps = stages.slice(1).map((s, i) => (s.grey ? (stages[i].grey ? 0.42 : 0.62) : 1));
+    const step = (W - left - right) / Math.max(1, gaps.reduce((a, g) => a + g, 0));
+    const x = stages.map((_s, i) => left + gaps.slice(0, i).reduce((a, g) => a + g * step, 0));
     const y0 = c.top + HEAD;
     const most = Math.max(0, ...stages.filter((s) => !s.grey).map((s) => s.value));
     const k = most > 0 ? FLOW / most : 0;
@@ -668,8 +670,8 @@ const BUILD = {
       return `M${sx(x1)} ${sx(a1)} C${sx(m)} ${sx(a1)} ${sx(m)} ${sx(a2)} ${sx(x2)} ${sx(a2)} `
         + `L${sx(x2)} ${sx(b2)} C${sx(m)} ${sx(b2)} ${sx(m)} ${sx(b1)} ${sx(x1)} ${sx(b1)} Z`;
     };
-    const words = (xx, yy, rows, colour, align = "left") => rows.map(([t, size, weight, col], j) => ({
-      type: "text", x: sx(xx), y: sx(yy + j * 26), silent: true,
+    const words = (xx, yy, rows, colour, align = "left", lh = 26) => rows.map(([t, size, weight, col], j) => ({
+      type: "text", x: sx(xx), y: sx(yy + j * lh), silent: true,
       style: { text: plain(t), fill: col ?? colour, fontSize: c.u(size), fontWeight: weight, fontFamily: c.t.font, align, verticalAlign: "top" },
     }));
 
@@ -683,7 +685,7 @@ const BUILD = {
       if (s.grey) {
         g.push({ type: "rect", shape: { x: sx(x[i]), y: sx(y0), width: sx(NODE), height: sx(tall[i]), r: sx(3) },
           style: { fill: "none", stroke: faint, lineWidth: c.u(2), lineDash: [c.u(5), c.u(4)] } });
-        g.push(...words(x[i], y0 - HEAD + 10, [[s.label, 25, 600, c.t.muted], ...s.lines.map((l) => [l, 21, 400, c.t.muted])], c.t.muted));
+        g.push(...words(x[i], y0 - HEAD + 6, [[s.label, 26, 600, c.t.muted], ...s.lines.map((l) => [l, 21, 400, c.t.muted])], c.t.muted, "left", 31));
         return;
       }
       const band = bands.find((b) => b.from === i);
@@ -697,43 +699,58 @@ const BUILD = {
       }
       g.push({ type: "rect", shape: { x: sx(x[i]), y: sx(y0), width: sx(NODE), height: sx(tall[i]), r: sx(3) },
         style: { fill: s.fade ? faint : ink } });
-      g.push(...words(x[i], y0 - HEAD + 10, [[s.label, 25, 650], ...s.lines.map((l, j) => [l, 21, 400, j ? c.t.muted : c.t.fg])], s.fade ? c.t.muted : c.t.fg));
+      g.push(...words(x[i], y0 - HEAD + 6, [[s.label, 26, 650], ...s.lines.map((l, j) => [l, 22, j ? 400 : 600, j ? c.t.muted : c.t.fg])], s.fade ? c.t.muted : c.t.fg, "left", 31));
     });
-    // The leaks of each stage drop below the band that goes on, one under the other.
+    // The leaks of each stage drop below the band that goes on, one under the
+    // other. A leak of a count has no band, so it waits on one line under them all.
     const drop = stages.map((_s, i) => y0 + out[i] * k);
     const pool = stages.map((_s, i) => y0 + tall[i] + 30);
+    /** @type {any[][]} */
+    const leakMarks = leaks.map(() => []);
+    const leakTips = leaks.map((l) => [l.label, ...l.lines].join(" · "));
+    const label = (g, l, lx, ly, dim) => g.push(...words(lx + 18, ly,
+      [[`\u25B2 ${l.label}`, 22, 650], ...l.lines.map((t) => [t, 20, 400])], l.tone).map((e) => ({ ...e, style: { ...e.style, opacity: dim } })));
     leaks.forEach((l, n) => {
-      const g = [];
-      const i = l.at, lx = x[i] + NODE + 46;
-      const dim = stages[i].fade ? 0.35 : 1;
       const h = sum(l.parts) * k;
+      if (l.count || h <= 0) return;
+      const g = leakMarks[n];
+      const i = l.at, lx = x[i] + NODE + 60;
+      const dim = stages[i].fade ? 0.35 : 1;
       const ty = pool[i];
-      if (l.count || h <= 0) {
-        // A count: a dashed tick from the bar, and no band (MAP-Q3).
-        g.push({ type: "path", shape: { pathData: `M${sx(x[i] + NODE / 2)} ${sx(y0 + tall[i])} L${sx(x[i] + NODE / 2)} ${sx(ty + 14)} L${sx(lx)} ${sx(ty + 14)}` },
-          style: { fill: "none", stroke: alpha(l.tone, 0.8 * dim), lineWidth: c.u(2), lineDash: [c.u(4), c.u(4)] } });
-        g.push({ type: "circle", shape: { cx: sx(lx), cy: sx(ty + 14), r: sx(5) }, style: { fill: l.tone, opacity: dim } });
-      } else {
-        let a = drop[i], b = ty;
-        for (const p of l.parts) {
-          const hh = p.value * k;
-          if (hh <= 0) continue;
-          g.push({ type: "path", shape: { pathData: ribbon(x[i] + NODE, a, a + hh, lx, b, b + hh) },
-            style: { fill: alpha(p.color, 0.5 * dim), decal: hatch } });
-          a += hh; b += hh;
-        }
-        g.push({ type: "path", shape: { pathData: ribbon(x[i] + NODE, drop[i], drop[i] + h, lx, ty, ty + h) },
-          style: { fill: "none", stroke: alpha(l.tone, 0.7 * dim), lineWidth: c.u(1.5), ...(l.estimate ? { lineDash: [c.u(5), c.u(3)] } : {}) } });
-        g.push({ type: "rect", shape: { x: sx(lx), y: sx(ty), width: sx(6), height: sx(Math.max(h, 3)) }, style: { fill: l.tone, opacity: dim } });
-        drop[i] += h;
+      let a = drop[i], b = ty;
+      for (const p of l.parts) {
+        const hh = p.value * k;
+        if (hh <= 0) continue;
+        g.push({ type: "path", shape: { pathData: ribbon(x[i] + NODE, a, a + hh, lx, b, b + hh) },
+          style: { fill: alpha(p.color, 0.5 * dim), decal: hatch } });
+        a += hh; b += hh;
       }
-      const ly = ty + Math.max(h / 2, 14) - 14;
-      g.push(...words(lx + 18, ly, [[`▲ ${l.label}`, 22, 650], ...l.lines.map((t) => [t, 20, 400])], l.tone));
-      pool[i] = ty + Math.max(h, 0) + 34 + l.lines.length * 26;
-      bottom = Math.max(bottom, pool[i]);
-      marks.push(g);
-      tips.push([l.label, ...l.lines].join(" · "));
+      g.push({ type: "path", shape: { pathData: ribbon(x[i] + NODE, drop[i], drop[i] + h, lx, ty, ty + h) },
+        style: { fill: "none", stroke: alpha(l.tone, 0.7 * dim), lineWidth: c.u(1.5), ...(l.estimate ? { lineDash: [c.u(5), c.u(3)] } : {}) } });
+      g.push({ type: "rect", shape: { x: sx(lx), y: sx(ty), width: sx(6), height: sx(Math.max(h, 3)) }, style: { fill: l.tone, opacity: dim } });
+      label(g, l, lx, ty + Math.max(h / 2, 14) - 14, dim);
+      drop[i] += h;
+      pool[i] = ty + h + 34 + l.lines.length * 26;
     });
+    // The line of the counts: under the lowest stage and the lowest leak with money.
+    const counts0 = Math.max(y0 + FLOW, ...pool) + 10;
+    const row = stages.map(() => counts0);
+    leaks.forEach((l, n) => {
+      if (!(l.count || sum(l.parts) * k <= 0)) return;
+      const g = leakMarks[n];
+      const i = l.at, tx = x[i] + NODE / 2, lx = x[i] + 30;
+      const dim = stages[i].fade ? 0.35 : 1;
+      const ty = row[i];
+      // A count: a dashed tick from the bar, and no band (MAP-Q3).
+      g.push({ type: "path", shape: { pathData: `M${sx(tx)} ${sx(y0 + tall[i])} L${sx(tx)} ${sx(ty + 14)} L${sx(lx)} ${sx(ty + 14)}` },
+        style: { fill: "none", stroke: alpha(l.tone, 0.8 * dim), lineWidth: c.u(2), lineDash: [c.u(4), c.u(4)] } });
+      g.push({ type: "circle", shape: { cx: sx(lx), cy: sx(ty + 14), r: sx(5) }, style: { fill: l.tone, opacity: dim } });
+      label(g, l, lx, ty, dim);
+      row[i] = ty + 34 + l.lines.length * 26;
+    });
+    bottom = Math.max(bottom, ...pool, ...row);
+    marks.push(...leakMarks);
+    tips.push(...leakTips);
     // The names of the parts, beside the first band.
     if (labels.length) {
       let off = 0;

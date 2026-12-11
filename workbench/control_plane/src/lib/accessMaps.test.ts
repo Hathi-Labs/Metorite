@@ -51,8 +51,8 @@ const FROZEN_ALWAYS_ALLOWED = [
 ];
 
 describe("the manifest-fed access maps equal the pre-slice lists", () => {
-  it("there are 24 pairs and 8 always-allowed routes", () => {
-    expect(FROZEN_PAIRS).toHaveLength(24);
+  it("there are 25 pairs and 8 always-allowed routes", () => {
+    expect(FROZEN_PAIRS).toHaveLength(25);
     expect(FROZEN_ALWAYS_ALLOWED).toHaveLength(8);
   });
 

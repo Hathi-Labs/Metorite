@@ -113,20 +113,23 @@ export function slotOf(key: string): number | undefined {
 
 // ── The stages ─────────────────────────────────────────────────────────────
 
-/** The words under the name of a stage: rupees a year, then now and the days. */
+/**
+ * The words under the name of a stage: rupees a year, its records, then what
+ * waits now and the days. Three short lines, so two stages never touch.
+ */
 export function stageLines(stage: MapStage, report: CompanyMapReport, system?: NumberSystem): string[] {
   const cur = report.currency;
   const year = `${money(stage.value, cur, system)} a year`;
   const days = stage.median_days !== null ? `${stage.median_days} days` : null;
   if (stage.key === "enquiries") {
     const now = `now ${stage.now_records.toLocaleString("en-IN")} waiting`;
-    return [`${plural(stage.records, "enquiry", "enquiries")} · ${year}`, [now, days].filter(Boolean).join(" · ")];
+    return [year, plural(stage.records, "enquiry", "enquiries"), [now, days].filter(Boolean).join(" · ")];
   }
   if (stage.key === "quotes") {
     const now = `now ${money(stage.now_value ?? 0, cur, system)} open`;
-    return [`${plural(stage.records, "quote", "quotes")} · ${year}`, [now, days].filter(Boolean).join(" · ")];
+    return [year, plural(stage.records, "quote", "quotes"), [now, days].filter(Boolean).join(" · ")];
   }
-  return [`${plural(stage.records, "order", "orders")} · ${year}`];
+  return [year, plural(stage.records, "order", "orders")];
 }
 
 /** The words of a leak under its name on the canvas. */
@@ -223,7 +226,7 @@ export function panelRows(report: CompanyMapReport, system?: NumberSystem): Pane
       bar: leak.parts.filter((p) => size(p) > 0).map((p) => ({
         key: p.key, label: p.label, share: total > 0 ? size(p) / total : 0, slot: slotOf(p.key),
       })),
-      why: whyLine(leak, report.split),
+      why: whyLine(leak),
       records: leak.records,
     };
   });
@@ -298,7 +301,7 @@ export function phoneStages(report: CompanyMapReport, system?: NumberSystem): Ph
       label: s.label,
       figure: money(s.value, report.currency, system),
       share: most > 0 ? s.value / most : 0,
-      lines: ((all) => [all[0].split(" · ")[0], ...all.slice(1)])(stageLines(s, report, system)),
+      lines: stageLines(s, report, system).slice(1),
       leaks: allLeaks(report).filter((l) => l.at === s.key && l.records > 0)
         .map((l) => `${l.label} ${leakLines(l, report, system)[0]}`),
       grey: false,
@@ -348,7 +351,7 @@ export function askText(report: CompanyMapReport, leakKey: string, system?: Numb
   const leak = allLeaks(report).find((l) => l.key === leakKey);
   if (!leak) return "";
   const figure = leakLines(leak, report, system)[0];
-  const why = whyLine(leak, report.split);
+  const why = whyLine(leak);
   return [
     `On the Company map, "${leak.label}" is ${figure} over the last 12 months (${report.date_from} to ${report.date_to}).`,
     why ?? "",
