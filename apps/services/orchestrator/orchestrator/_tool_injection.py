@@ -1285,9 +1285,17 @@ def _gate_injected_tool(fn: Any) -> Any:
         def _register_platform_wrapper(_original: Any, wrapper: Any) -> Any:
             return wrapper
 
+    # Task 6156: the check of MAF noted an argument that does not read as its
+    # object or list (:func:`_install_floor_shapes`). The answer comes first,
+    # before any card or body, because MAF shows the model no detail.
+    from acb_skills.pack_tool_guard import shape_refusal
+
     if inspect.iscoroutinefunction(fn):
         @functools.wraps(fn)
         async def _agated(*args: Any, **kwargs: Any) -> Any:
+            shape = shape_refusal(tool_name, kwargs)
+            if shape is not None:
+                return shape
             # EM-G11d round 3: an egress call asks Redis whether this chat
             # session read an untrusted agent's answer, on any turn. A call
             # that reaches nothing asks nothing. An UNKNOWN state (a Redis
@@ -1334,10 +1342,14 @@ def _gate_injected_tool(fn: Any) -> Any:
             if not is_delegation_tool(fn):
                 _note_approved_act()
             return result
+        _agated.__checks_arg_shapes__ = True  # type: ignore[attr-defined]
         return _register_platform_wrapper(fn, _agated)
 
     @functools.wraps(fn)
     def _sgated(*args: Any, **kwargs: Any) -> Any:
+        shape = shape_refusal(tool_name, kwargs)
+        if shape is not None:
+            return shape
         allowed, reason = _gate(kwargs)
         if not allowed:
             return f"[blocked by permission policy: {reason}]"
@@ -1349,20 +1361,26 @@ def _gate_injected_tool(fn: Any) -> Any:
             if held is not None:
                 return held
         return fn(*args, **kwargs)
+    _sgated.__checks_arg_shapes__ = True  # type: ignore[attr-defined]
     return _register_platform_wrapper(fn, _sgated)
 
 
 def _install_floor_shapes(tools: Iterable[Any]) -> None:
     """Give each platform tool of *tools* the argument shapes of HRD-3 (task 6156).
 
-    *tools* are the new gate wrappers of :func:`_gate_injected_tool`, so the
-    change stays on objects of this injection. Each object or list parameter
-    reads a JSON string (``pack_tool_guard.install_annotations``). A string
-    that does not read fails the check of MAF with a text that names the
-    shape, and the body never runs (``refuse=True``: these tools have no pack
-    guard). The JSON schema that the model reads does not change. A wrapper
-    that a pack guard made already has its shapes, so it does not change.
-    Off with ``TOOL_ARG_SHAPES``. Fence: ``tests/unit/test_tool_argument_shapes.py``."""
+    The caller is :func:`_inject_agent_tools`, in each permission mode but
+    ``approve_all``, so ``audit`` too. *tools* are the new gate wrappers of
+    :func:`_gate_injected_tool`, so the change stays on objects of this
+    injection: the floor tools, the app actions and the workflow tools. Each
+    object or list parameter reads a JSON string
+    (``pack_tool_guard.install_annotations``). A string that the check of the
+    tool refuses is noted, and an empty value takes its place
+    (``any_string=True``). The gate wrapper then answers with the text of the
+    shape before any card or body (``pack_tool_guard.shape_refusal``). Only a
+    wrapper that makes that check (``__checks_arg_shapes__``) changes, so an
+    empty value never reaches a body. A wrapper that a pack guard made already
+    has its shapes. The JSON schema that the model reads does not change. Off
+    with ``TOOL_ARG_SHAPES``. Fence: ``tests/unit/test_tool_argument_shapes.py``."""
     import inspect
 
     from acb_skills import pack_tool_guard
@@ -1370,8 +1388,9 @@ def _install_floor_shapes(tools: Iterable[Any]) -> None:
     if not pack_tool_guard.arg_shapes_enabled():
         return
     for fn in tools:
-        if inspect.isfunction(fn) and not getattr(fn, pack_tool_guard.GUARDED_ATTR, False):
-            pack_tool_guard.install_annotations(fn, _tool_name(fn), refuse=True)
+        if (inspect.isfunction(fn) and getattr(fn, "__checks_arg_shapes__", False)
+                and not getattr(fn, pack_tool_guard.GUARDED_ATTR, False)):
+            pack_tool_guard.install_annotations(fn, _tool_name(fn), any_string=True)
 
 
 #: The answers of :func:`_whatsapp_untrusted_answer` (``whatsapp_acts``).
@@ -3644,8 +3663,9 @@ def _inject_agent_tools(
     ):
         _extra_tools = [_gate_injected_tool(fn) for fn in _extra_tools]
         # Task 6156: each object or list parameter reads a JSON string, and the
-        # body never runs on a string that does not read. Only the new gate
-        # wrappers change, never the shared functions of ``approve_all``.
+        # gate answers a string that does not read before any card or body.
+        # Only the new gate wrappers change, never the shared functions of
+        # ``approve_all``.
         _install_floor_shapes(_extra_tools)
     # The run's tools after every narrowing above. ``functools.wraps`` keeps
     # each name through the gate.

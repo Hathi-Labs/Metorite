@@ -1224,12 +1224,16 @@ def install_arg_shapes(tool: Any) -> int:
     on, each function reads such a string before MAF checks it
     (``pack_tool_guard.install_tool_shapes``, ``refuse=True``). MAF prepares
     the arguments before its middleware runs, so :class:`McpPermissionGate`,
-    its card and the call of the server all read the one parsed value. A
-    string that does not read is refused with a text that names the shape,
-    and the server never gets the call. A function that has its shapes does
-    not change again. Returns the number of functions it changed. Never raises:
-    a fault leaves the function as MAF made it. Fence:
-    ``tests/unit/test_tool_argument_shapes.py``."""
+    its card and the call of the server all read the one parsed value.
+
+    A string that does not read keeps MAF's own argument error, and the check
+    notes the parameter. :class:`McpPermissionGate` reads the note before its
+    card and answers with a text that names the shape and the next step, so
+    the model reads more than MAF's "Argument parsing failed.". The card never
+    shows, and the server never gets the call. A run with no gate gets MAF's
+    own refusal. A function that has its shapes does not change again. Returns
+    the number of functions it changed. Never raises: a fault leaves the
+    function as MAF made it. Fence: ``tests/unit/test_tool_argument_shapes.py``."""
     from acb_skills import pack_tool_guard
 
     if not pack_tool_guard.arg_shapes_enabled():
@@ -3881,6 +3885,20 @@ def _make_gate_class() -> type:
                 rec["outcome"] = "refused"
                 context.result = skips.answer(
                     f"[blocked by permission policy: {reason}]", SKIP_REFUSED)
+                return
+            # Task 6156: the check of MAF noted an object or list argument that
+            # does not read (``pack_tool_guard.install_tool_shapes``). The
+            # call gets the text of the shape here, BEFORE the card, so the
+            # member never approves a call that cannot run. MAF itself would
+            # show the model no detail. A refusal of the model's argument is
+            # no failure of a server, so it writes no failure row.
+            from acb_skills.pack_tool_guard import bad_shape_text, take_bad
+
+            unread = take_bad(name)
+            if unread:
+                _log.info("mcp.confirm", server=server, tool=name, outcome="bad_arguments")
+                rec.update(outcome="refused", failure="bad_arguments")
+                context.result = bad_shape_text(*unread[0])
                 return
             # Task 1444: each path that runs the remote tool frames its answer.
             # The server writes most of the local name too. Only its character
