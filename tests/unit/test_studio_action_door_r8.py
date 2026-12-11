@@ -242,6 +242,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.test_studio_draft_live_r8 import go_live
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -369,6 +370,7 @@ def _run(world: Any, fn: Callable[[], Awaitable[Any]]) -> Any:
 async def _package(org: str, member: str, manifest: dict[str, Any]) -> str:
     async with tenant_session(org) as db:
         made = await packages_store.create_package(db, member, manifest, author=packages_store.NO_HISTORY)
+        await go_live(db, member, made.id)
     return made.id
 
 
@@ -907,8 +909,8 @@ def test_r8_the_switch_off_reads_no_byte(world, monkeypatch) -> None:
 
 
 async def _set_action(world: Any, action: str, uses: str | None) -> None:
-    """Replace or remove *action* in the draft manifest, through the store, in
-    a session of its own."""
+    """Replace or remove *action* in the manifest, through the store, and put it
+    live, in a session of its own."""
     async with tenant_session(world.a) as db:
         package = await packages_store.get_package(db, ANA, world.pkg)
         assert package is not None
@@ -916,6 +918,7 @@ async def _set_action(world: Any, action: str, uses: str | None) -> None:
         kept = [a for a in manifest["actions"] if a["id"] != action]
         manifest["actions"] = kept + ([{"id": action, "uses": uses}] if uses else [])
         assert await packages_store.update_manifest(db, ANA, world.pkg, manifest, author=packages_store.NO_HISTORY) is not None
+        await go_live(db, ANA, world.pkg)
 
 
 async def _change(world: Any, change: str, action: str) -> None:
@@ -2822,11 +2825,12 @@ TALLY = f"mcp:tally-{TAG}"
 
 
 def _needs_tally(world: Any, pid: str) -> None:
-    """Add ``connections`` to the draft of *pid*, as the superuser."""
+    """Add ``connections`` to the published version of *pid*, as the superuser.
+    The door runs that version for the owner (STU-RUN-2)."""
     with world.p.admin_engine.begin() as c:
         c.execute(text(
-            "UPDATE apps SET manifest = manifest || CAST(:m AS jsonb) "
-            "WHERE id = CAST(:p AS uuid)"), {"m": json.dumps({"connections": [{"name": TALLY, "as": "member"}]}), "p": pid})
+            "UPDATE app_versions SET manifest = manifest || CAST(:m AS jsonb) "
+            "WHERE app_id = CAST(:p AS uuid)"), {"m": json.dumps({"connections": [{"name": TALLY, "as": "member"}]}), "p": pid})
 
 
 def _connect(world: Any, org: str, *, member: str | None = None,
@@ -3084,6 +3088,7 @@ async def _rel_world(world: Any, reads_team: bool) -> SimpleNamespace:
         manifest["actions"] = [a for a in manifest["actions"]
                                if a["id"] not in ("peek", "find")] + reads
         assert await packages_store.update_manifest(db, ANA, world.pkg, manifest, author=packages_store.NO_HISTORY) is not None
+        await go_live(db, ANA, world.pkg)
     return SimpleNamespace(t1=t1.id, r1=r1.id, core=core, gone=gone)
 
 
@@ -3161,12 +3166,12 @@ def _preview_request(pid: str, action: str, payload: Any) -> _Request:
 
 
 async def _add_stored_action(w: Any, entry: dict[str, Any]) -> None:
-    """Add *entry* to the stored draft of ``w.pkg`` as the superuser. The
+    """Add *entry* to the published version of ``w.pkg`` as the superuser. The
     validator never sees it, as for a package that an older validator passed."""
     with w.p.admin_engine.begin() as c:
         c.execute(text(
-            "UPDATE apps SET manifest = jsonb_set(manifest, '{actions}', "
-            "(manifest->'actions') || CAST(:a AS jsonb)) WHERE id = CAST(:p AS uuid)"),
+            "UPDATE app_versions SET manifest = jsonb_set(manifest, '{actions}', "
+            "(manifest->'actions') || CAST(:a AS jsonb)) WHERE app_id = CAST(:p AS uuid)"),
             {"a": json.dumps([entry]), "p": w.pkg})
 
 

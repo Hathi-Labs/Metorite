@@ -8,7 +8,13 @@
  * (`PreviewTab`). Both read SAMPLE rows from the test door (`makeTestDoor`, task 6001): a create, an update and a
  * delete change the rows in memory, and the lists show it at once. A send, a connection, a workflow, AI and a file
  * upload stay refused, and the member reads "Not sent. This is the test view." One line over the app says so, with
- * a Reset that puts the sample rows back. With nothing built, the
+ * a Reset that puts the sample rows back.
+ *
+ * STU-RUN-2 (task 6019). The bar over the app holds the Draft / Live switch (`AppViewBar`). Live draws the
+ * PUBLISHED app on its real data (`LiveApp`), in a frame of the warning colour. The test door lives here, above
+ * both views, so a change of the switch keeps its rows. A screen of the draft stays mounted and hidden, so the
+ * text typed in it stays too. The app frame of the draft leaves, because both frames read one page state from the
+ * URL. With nothing built, the
  * middle says that the app appears as Mira builds it. With Select on, a click on a part of the app
  * puts the name of that part in Mira's composer.
  *
@@ -22,14 +28,17 @@ import { EmptyState } from "@/components/EmptyState";
 import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScreen";
 import { ScreenFactContext, type ScreenFact } from "@/components/studio/screenFact";
 import { runTestAsk } from "@/components/studio/screenAskModel";
-import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { APP_PAGE, FILES_FAILED, WAITING_LINE, partOf, type IdeScreen } from "@/lib/studio/ideShell";
-import { TEST_LINE, type TestDoor } from "@/lib/studio/sampleRows";
+import { previewHref } from "@/lib/studio/packagePreview";
+import type { TestDoor } from "@/lib/studio/sampleRows";
+import { shownView, type AppView } from "@/lib/studio/draftLive";
 import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import { useTestDoor } from "@/lib/studio/useTestDoor";
 import type { ScreenAskHandler } from "@/app/build/apps/lib/ccBridge";
 
+import AppViewBar from "./AppViewBar";
+import LiveApp, { type LiveRead } from "./LiveApp";
 import PreviewTab from "./PreviewTab";
 
 export type StageDevice = "desktop" | "phone";
@@ -66,6 +75,17 @@ export interface StageProps {
   onConsole: (e: CcConsoleEvent) => void;
   /** Task 6001. The frame on the stage says that it loaded, painted or died. The bar reads it for its state. */
   onFact?: (fact: ScreenFact) => void;
+  /** STU-RUN-2. The pick of the Draft / Live switch. Live shows only while a version is published. */
+  view: AppView;
+  onView: (view: AppView) => void;
+  liveVersion: number | null;
+  /** True when the draft differs from the live version, and null while that is not known. */
+  differs: boolean | null;
+  publishBlock: string | null;
+  onPublish: () => void;
+  /** STU-RUN-2. The state of the read of the published app, and the facts of its screens. The bar reads them. */
+  onLiveRead?: (read: LiveRead) => void;
+  onLiveFact?: (fact: ScreenFact) => void;
 }
 
 interface Box {
@@ -147,24 +167,31 @@ export default function Stage(p: StageProps) {
     return { key: boxKey, label: part.label, left: r.left - o.left, top: r.top - o.top, width: r.width, height: r.height };
   };
 
-  const shownLine = p.status === null && p.page !== null;
+  const draftRuns = p.status === null && p.page !== null;
+  const live = shownView(p.view, p.liveVersion) === "live";
   return (
     <ScreenFactContext.Provider value={p.onFact ?? null}>
     <div ref={wrap} className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-background" data-stage={p.page ?? "waiting"}>
-      {shownLine ? (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-1" data-test-line>
-          <p role="status" className="text-xs text-muted-foreground">{TEST_LINE}</p>
-          <Button variant="ghost" size="sm" icon="RotateCcw" title="Put the sample rows back" onClick={test.reset}>Reset</Button>
-        </div>
+      {draftRuns || p.liveVersion !== null ? (
+        <AppViewBar view={p.view} onView={p.onView} liveVersion={p.liveVersion} draftRuns={draftRuns} onReset={test.reset}
+          differs={p.differs} publishBlock={p.publishBlock} onPublish={p.onPublish} liveHref={previewHref(p.pkg)} />
       ) : null}
-      <div ref={content} className="min-h-0 flex-1 overflow-auto" onScroll={() => setBox(null)}>
+      {live ? (
+        // The facts of a live screen are not those of the draft, so each view has its own.
+        <ScreenFactContext.Provider value={p.onLiveFact ?? null}>
+          <div data-live-pane className="flex min-h-0 flex-1 flex-col overflow-auto border-2 border-warning/60">
+            <LiveApp key={p.runKey} pkg={p.pkg} version={p.liveVersion as number} device={p.device} onRead={p.onLiveRead} />
+          </div>
+        </ScreenFactContext.Provider>
+      ) : null}
+      <div ref={content} className={live ? "hidden" : "min-h-0 flex-1 overflow-auto"} onScroll={() => setBox(null)}>
         {p.status === "loading" ? <Waiting line={APP_LOADING} /> : null}
         {p.status === "failed" ? (
           <EmptyState icon="TriangleAlert" message={FILES_FAILED} hint="Check the connection, then try again."
             action={{ label: "Retry", icon: "RefreshCw", onClick: p.onRetry }} />
         ) : null}
         {p.status === null && p.page === null ? <Waiting line={WAITING_LINE} /> : null}
-        {p.page === APP_PAGE ? (
+        {p.page === APP_PAGE && !live ? (
           <PreviewTab key={`${p.runKey}:${test.resetKey}`} testDoor={test.door} manifest={p.manifest} hash={p.hash} filesKey={p.filesKey} pkg={p.pkg} object={p.object} onObject={p.onObject}
             live={p.live} device={p.device} />
         ) : null}
@@ -173,7 +200,7 @@ export default function Stage(p: StageProps) {
             screensOn={p.screensOn} onConsole={p.onConsole} />
         ) : null}
       </div>
-      {p.selecting && p.page !== null ? (
+      {p.selecting && !live && p.page !== null ? (
         <div data-select-layer className="absolute inset-0 z-10 cursor-crosshair"
           onPointerMove={(e) => setBox(partAt(e.clientX, e.clientY))}
           onClick={(e) => {
@@ -183,7 +210,7 @@ export default function Stage(p: StageProps) {
             p.onSelected(picked.label);
           }} />
       ) : null}
-      {shown ? (
+      {shown && !live ? (
         <div data-selected-part className="pointer-events-none absolute z-20 rounded-md border-2 border-primary"
           style={{ left: shown.left, top: shown.top, width: shown.width, height: shown.height }}>
           <span className="absolute -top-0.5 left-1 -translate-y-full truncate rounded-t-md bg-primary px-1.5 text-[10px] font-medium text-primary-foreground">

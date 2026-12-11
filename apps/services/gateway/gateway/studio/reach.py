@@ -18,6 +18,16 @@ refuses a paused package with 423. A caller that runs like the door acts on
 A paused INSTALL is not in the answer at all: ``installed_app`` returns None
 for it, as for a draft, an archived and an expired install.
 
+**What runs (STU-RUN-2, task 6019, owner decision of 2026-12-10).** The row of
+the owner holds the DRAFT manifest, and a draft never runs on real records.
+:func:`live_package` gives the same package with the manifest of its
+PUBLISHED version. Each real door of the owner calls it: the action door
+(``routes/studio/invoke.py``), the files of a record (``routes/studio/files.py``)
+and the CSV import (``routes/studio/csv_import.py``). Company search reads
+``packages_store.list_live_packages`` for the same rule. The version number
+comes from ``apps.live_version``, never from request input. Fence:
+``test_studio_draft_live_r8.py``.
+
 The org and the member come from the session of the caller, never from
 request input. The module runs one read for the owner, and one more for a
 viewer. It opens no session.
@@ -25,14 +35,15 @@ viewer. It opens no session.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from gateway.package_host import resolve as _resolve
 from gateway.package_host import viewer as _viewer
 from gateway.package_host.flags import package_host_allowed
 from gateway.studio import packages_store
 
-__all__ = ["Reach", "reach_package"]
+__all__ = ["Reach", "live_package", "reach_package"]
 
 
 @dataclass(frozen=True)
@@ -72,3 +83,21 @@ async def reach_package(db: Any, member: str, org: str | None, pid: str) -> Reac
         if app is not None:
             return Reach(app=app)
     return None
+
+
+async def live_package(db: Any, owned: packages_store.Package) -> packages_store.Package | None:
+    """*owned* as its owner RUNS it: the manifest of the published version, or
+    None when nothing is published (STU-RUN-2, task 6019).
+
+    *owned* is the answer of ``packages_store.get_package``, so the caller
+    checked the owner, and its ``manifest`` is the draft. The answer is still a
+    ``Package``, so the owner keeps the writes of an owner. Only the manifest
+    moves: its actions, its ``connections`` and its screens are those that
+    somebody published. ``resolve.live_version`` reads the number from the
+    ``apps`` row of the bound org. A stored manifest that is not a JSON object
+    gives None (fail closed)."""
+    live = await _resolve.live_version(db, app_id=owned.id)
+    app = None if live is None else _viewer.version_app(owned.id, live.version, live.manifest)
+    if app is None:
+        return None
+    return replace(owned, manifest=app.manifest, live_version=app.version)

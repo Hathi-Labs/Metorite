@@ -166,7 +166,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         assert app_id == PID
         return w.live
 
+    async def _runs(db: Any, owned: Any) -> Any:
+        # STU-RUN-2: the published version of this package equals its draft.
+        return owned
+
     monkeypatch.setattr(files, "_tenant_session", _session)
+    monkeypatch.setattr(files, "live_package", _runs)
     monkeypatch.setattr(files, "reach_package", _reach)
     monkeypatch.setattr(files.objects_store, "get_object_by_name", _get_object)
     monkeypatch.setattr(files.objects_store, "get_record", _get_record)
@@ -867,6 +872,10 @@ def test_the_stale_sql_holds_its_predicate_outside_the_subselect(name) -> None:
     assert outer.startswith("DELETE FROM studio_record_files ")
     assert pred in outer and bound in outer
     assert pred in inner and bound in inner
+    if name == "_DROP_RELEASED_SQL":
+        # Slice 5: the delete answers the keys, so the sweep can audit them.
+        assert inner.endswith(")) RETURNING object_key")
+        inner = inner.removesuffix(" RETURNING object_key")
     assert inner.rstrip(")").endswith("LIMIT :n FOR UPDATE SKIP LOCKED")
 
 

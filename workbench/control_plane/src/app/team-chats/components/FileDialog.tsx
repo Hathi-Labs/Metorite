@@ -27,6 +27,7 @@ import {
   KEEP_CHOICES,
   cameInLine,
   groupNotice,
+  CREDITS_LINE,
   keepOf,
   leftOutLine,
   nameOf,
@@ -214,6 +215,7 @@ export default function FileDialog({
                   The group keeps the messages that it has. Only the new ones come in.
                 </p>
               )}
+              <p className="text-xs text-muted-foreground">{CREDITS_LINE}</p>
               {error("form") ? (
                 <p role="alert" className="text-xs text-destructive">
                   {error("form")}
