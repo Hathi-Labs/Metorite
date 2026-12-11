@@ -13,7 +13,7 @@
  * renderer wraps it. Do not add a second card tile.
  *
  * `shape="row"` (AROH-10g, `aroh_look.md` §8.4) draws the same tile as one
- * row: the glyph on a tinted tile, the name over the line, and a chevron at
+ * row: the glyph on the neutral icon tile, the name over the line, and a chevron at
  * the end. The Settings area of an Aroh build uses it. The default shape is
  * as before, so a caller that passes no `shape` gets the same markup.
  *
