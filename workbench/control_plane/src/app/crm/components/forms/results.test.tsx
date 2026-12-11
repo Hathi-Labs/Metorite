@@ -80,6 +80,27 @@ describe("ResultsView", () => {
     expect(out).toContain("No tag: ");
     expect(view([item()])).not.toContain("answers</span>");
   });
+  it("shows deals and won for the form and for each source when the route sends them (WF-5a)", () => {
+    const counts = {
+      total: 128,
+      deals: 12,
+      won: 1,
+      by_tag: [
+        { tag: "poster", count: 90, deals: 9, won: 1 },
+        { tag: null, count: 38, deals: 1, won: 0 },
+      ],
+    };
+    const out = view([item()], { counts });
+    expect(out).toContain("12 deals, 1 won");
+    expect(out).toContain("<span>, 9 deals, 1 won</span>");
+    expect(out).toContain("<span>, 1 deal, 0 won</span>");
+    expect(out).toContain("Answers and deals for each source tag");
+  });
+  it("draws no deal text when the route sends no deal counts", () => {
+    const out = view([item()], { counts: { total: 3, by_tag: [{ tag: "poster", count: 3 }] } });
+    expect(out).not.toContain("deal");
+    expect(out).not.toContain("won");
+  });
   it("opens a row to every answer with its question", () => {
     const out = html(createElement(ResultRow, { item: item(), fields: form.fields, defaultOpen: true }));
     for (const w of ["Your name", "Rohan Das", "Work email", "rohan@example.com", "Removed", "old answer", "No answer"]) expect(out).toContain(w);

@@ -215,7 +215,13 @@ export type Submission = {
 };
 
 /** The count of the whole form, never of one page. */
-export type SubmissionCounts = { total: number; by_tag: { tag: string | null; count: number }[] };
+export type SubmissionCounts = {
+  total: number;
+  /** WF-5a: the distinct deals that the answers made, and how many are won. Only while the org is on `CRM_FORM_RESULTS_ORGS`. */
+  deals?: number;
+  won?: number;
+  by_tag: { tag: string | null; count: number; deals?: number; won?: number }[];
+};
 
 export type SubmissionPage = { items: Submission[]; next_cursor: string | null; counts?: SubmissionCounts };
 

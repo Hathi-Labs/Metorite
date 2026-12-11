@@ -2580,6 +2580,8 @@ Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4
 | WF-4 | 5900 | 4 | HIGH | Landing pages, in the slices LP-1 to LP-3 (see "WF-4 build notes"). The page draws the logo of the org and up to three pictures. A readable address needs an owner decision |
 | WF-5 | 5901 | 5 | HIGH | The results of each form |
 
+WF-5a BUILT 2026-12-11
+
 The demo tasks are 5893 (rung 1) and 5898 (rung 2).
 
 **The flags on production (2026-12-10).** `PUBLIC_DOOR_ORGS`, `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS` are `*` (D266). A form can be published, and its public link works, because S5 B is merged. The thank-you mail has no screen until S13d ships.

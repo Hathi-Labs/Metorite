@@ -9620,6 +9620,25 @@ def _submission_line(item: dict[str, Any]) -> str:
     return ", ".join(bits)
 
 
+def _deals_line(counts: Any) -> str:
+    """One line of numbers: the answers of the whole form, and how many became
+    deals and won deals, in all and for each source tag. It holds no answer
+    text. A tag comes from a visitor, so it is fenced. "" when the gateway sent
+    no deal count, which is the case while the org is off the flag."""
+    if not isinstance(counts, dict) or "deals" not in counts:
+        return ""
+    line = (f"In all: {_int(counts.get('total'))} answers, {_int(counts.get('deals'))} deals, "
+            f"{_int(counts.get('won'))} won.")
+    tags = [f"{data(c.get('tag') or 'no tag')}: {_int(c.get('count'))} answers, "
+            f"{_int(c.get('deals'))} deals, {_int(c.get('won'))} won"
+            for c in _rows_of(counts.get("by_tag"))]
+    return line + (" By source tag, " + "; ".join(tags) + "." if tags else "")
+
+
+def _int(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
 async def crm_form_submissions(form: str, since: str = "", cursor: str = "") -> str:
     """Read the submissions of one web form, newest first: the time, the
@@ -9642,12 +9661,19 @@ async def crm_form_submissions(form: str, since: str = "", cursor: str = "") -> 
     items: list[dict[str, Any]] = []
     nxt = str(cursor or "")
     stopped = False
-    for _ in range(_SUBMISSION_PAGES if floor else 1):
-        got, refusal = await _forms_get(f"/crm/forms/{record}/submissions",
-                                        {"cursor": nxt} if nxt else None)
+    deals_line = ""
+    for turn in range(_SUBMISSION_PAGES if floor else 1):
+        # The first read also asks for the counts (WF-5a). The gateway ignores it while the
+        # org is off CRM_FORM_RESULTS_ORGS, so the read is as before.
+        params = {"cursor": nxt} if nxt else {}
+        if turn == 0:
+            params["counts"] = 1
+        got, refusal = await _forms_get(f"/crm/forms/{record}/submissions", params or None)
         if refusal:
             return refusal
         got = got if isinstance(got, dict) else {}
+        if turn == 0:
+            deals_line = _deals_line(got.get("counts"))
         for item in _rows_of(got.get("items")):
             when = _instant(item.get("created_at"))
             if floor is not None and when is not None and when < floor:
@@ -9659,6 +9685,8 @@ async def crm_form_submissions(form: str, since: str = "", cursor: str = "") -> 
             break
     span = f" since {floor.isoformat()}" if floor else ""
     out = [f"{len(items)} submissions{span} (form id={record}). {_FORMS_DATA_NOTE}"]
+    if deals_line:
+        out.append(deals_line)
     out += [_submission_line(i) for i in items]
     if floor is not None and stopped:
         out.append(f"The read stopped at the first submission before {floor.isoformat()}.")
