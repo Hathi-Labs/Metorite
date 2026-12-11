@@ -188,6 +188,25 @@ class TestASlowEmbed:
         assert {"m-word", "k-word"} <= _ids(answer)
         assert answer["skipped"] == []
 
+    def test_an_index_scan_with_no_row_does_not_say_ran(self, world, monkeypatch):
+        """Task 6027: the INDEX path of Email raises ``VectorScanShort`` when
+        its scan finds no row of the scope. With Email the one source by
+        meaning, ``meaning`` reads ``failed``, and the word hits stay."""
+        import gateway.routes.email.transport.search as email_search
+        from acb_common import get_settings
+
+        monkeypatch.setattr(get_settings(), "knowledge_embed", "", raising=False)
+
+        async def semantic(*, embed: Any, words: str, **_kw: Any) -> list[dict[str, Any]]:
+            await embed(words)
+            raise email_search.VectorScanShort("the vector index gave no row of the scope")
+
+        monkeypatch.setattr(email_search, "semantic_messages", semantic)
+        answer, _took = _timed()
+        assert answer["meaning"] == "failed"
+        assert "m-word" in _ids(answer) and "m-near" not in _ids(answer)
+        assert answer["skipped"] == []
+
     def test_vector_reads_that_are_all_late_do_not_say_ran(self, world, monkeypatch):
         monkeypatch.setattr(company, "TOTAL_BUDGET_S", 1.5)
         world.read_delay = world.page_delay = 10.0
