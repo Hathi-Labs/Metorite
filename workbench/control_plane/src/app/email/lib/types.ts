@@ -36,6 +36,8 @@ export interface Email {
   /** Why this mail has no body, in words of the gateway (task 6066). The pane
    *  shows it in place of the body. It is never mail text, so no reply quotes it. */
   bodyNotice?: string;
+  /** With `bodyNotice`: a later try can read the text, so the button stays. */
+  bodyRetry?: boolean;
   snippet: string;
   hasAttachments: boolean;
   attachments?: Attachment[];

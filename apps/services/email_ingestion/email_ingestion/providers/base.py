@@ -1534,9 +1534,13 @@ STORED_MESSAGE_ID_EXPR = (
     " CASE WHEN LOWER(COALESCE(folder, '')) NOT IN ('drafts', 'draft', 'sent')"
     " THEN thread_id END)")
 
-#: The columns that :meth:`StoredMail.of` reads.
+#: The columns that :meth:`StoredMail.of` reads. A Sent row with the id
+#: ``<mailbox>:<uid>`` names a mail of that mailbox (``_rekey_legacy_imap_rows``),
+#: so its ``thread_id`` counts too. A read of it needs the arrival date as well.
 STORED_MAIL_COLUMNS = (
-    f"internet_message_id AS own_id, {STORED_MESSAGE_ID_EXPR} AS message_id, received_at")
+    f"internet_message_id AS own_id, COALESCE({STORED_MESSAGE_ID_EXPR},"
+    " CASE WHEN LOWER(folder) = 'sent' AND provider_message_id ~ ':[0-9]+$'"
+    " THEN thread_id END) AS message_id, received_at")
 
 
 @dataclass(frozen=True)

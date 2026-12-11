@@ -204,6 +204,7 @@ export function mapEmail(raw: Record<string, unknown>): Email {
     htmlRemote: raw.html_remote === true,
     bodyTruncated: Boolean(raw.body_truncated ?? raw.bodyTruncated ?? false),
     bodyNotice: raw.body_notice ? String(raw.body_notice) : undefined,
+    bodyRetry: raw.body_retry === true,
     snippet: String(raw.snippet ?? ""),
     hasAttachments: Boolean(raw.has_attachments ?? raw.hasAttachments ?? false),
     attachments: ((raw.attachments as Array<Record<string, unknown>>) ?? []).map(

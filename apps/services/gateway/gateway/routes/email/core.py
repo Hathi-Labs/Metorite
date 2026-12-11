@@ -24,7 +24,7 @@ from acb_common import get_logger
 from acb_common.db import current_tenant
 from email_ingestion import html_tier
 from email_ingestion import storage as ingest_storage
-from email_ingestion.body_backfill import _html_to_text
+from email_ingestion.body_backfill import _html_to_text, still_the_mail
 from email_ingestion.persist import strip_nul
 from email_ingestion.providers.base import (
     STORED_MAIL_COLUMNS,
@@ -140,6 +140,8 @@ class EmailMessageModel(BaseModel):
     # holds at the stored id (task 6066). A sentence for the member, shown in
     # place of the body. It is never the body, so no reply quotes it.
     body_notice: str | None = None
+    # True when a later try can read the text, so the pane keeps its button.
+    body_retry: bool = False
     # True when ``GET /email/messages/{id}?trim=true`` cut the quoted thread,
     # the signature or a legal footer from ``body_text`` (WS-17, 2026-10-09,
     # ``quoting.strip_for_reading``). Without ``trim`` it is always false.
@@ -580,9 +582,11 @@ def _hydrated_columns(full: Any, received_at: Any) -> tuple[str, str | None]:
 
 async def _store_hydrated_body(
     db: Any, message_id: str, body_text: str, body_html: str | None,
-    *, stored_bytes: Any,
+    *, stored_bytes: Any, stored: StoredMail | None = None,
 ) -> None:
     """Write a fetched body. At the storage limit, write none (EM-T6c G2)."""
+    if not await still_the_mail(db, message_id, stored):
+        return
     if ingest_storage.at_limit(stored_bytes):
         _log.info("hydrate_message_body.not_stored_at_limit",
                   message_id=message_id)
@@ -698,7 +702,8 @@ class BodyFetch:
                 async with _savepoint(db):
                     await _store_hydrated_body(
                         db, self.message_id, self.body_text, self.body_html,
-                        stored_bytes=getattr(self.row, "stored_bytes", None))
+                        stored_bytes=getattr(self.row, "stored_bytes", None),
+                        stored=self.stored)
             except Exception as exc:  # a cache write
                 _log.warning("hydrate_message_body.store_failed",
                              message_id=self.message_id, error=str(exc)[:200])
@@ -776,7 +781,7 @@ async def hydrate_message_body(db: Any, message_id: str, user_email: str) -> str
                 full, getattr(row, "received_at", None))
             await _store_hydrated_body(
                 db, message_id, body_text, body_html,
-                stored_bytes=getattr(row, "stored_bytes", None))
+                stored_bytes=getattr(row, "stored_bytes", None), stored=stored)
         # No commit here: the CALLER owns the transaction boundary. Converted
         # request handlers pass a `_tenant_session` session, and a mid-block
         # commit would end that transaction and silently drop the tenant GUC

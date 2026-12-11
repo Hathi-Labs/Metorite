@@ -45,8 +45,10 @@ from sqlalchemy import text
 from email_ingestion import html_tier
 from email_ingestion.providers.base import (
     STORED_MAIL_COLUMNS,
+    ProviderFileRefused,
     StoredMail,
     read_stored_mail,
+    reads_check_stored_mail,
 )
 
 logger = logging.getLogger(__name__)
@@ -158,6 +160,29 @@ class FetchedBody:
     has_attachments: bool | None
     #: Each file of a mail that holds an inline file (task 6040), else empty.
     files: tuple[Any, ...] = ()
+    #: The proof that an IMAP read used (:func:`still_the_mail`), else None.
+    stored: StoredMail | None = None
+
+
+#: The messages that nothing proved (task 6066), by mailbox. This process asks
+#: for them no more, so they hold no place in the batch of the other messages.
+_REFUSED: dict[str, set[str]] = {}
+
+_STILL_THE_MAIL_SQL = (
+    "SELECT internet_message_id AS own_id FROM email_messages"
+    " WHERE id = CAST(:id AS uuid) FOR UPDATE")
+
+
+async def still_the_mail(db: Any, message_id: str, stored: StoredMail | None) -> bool:
+    """True when the row still holds the mail that was read (task 6066).
+
+    The sync can give the row another mail while a read of the old one runs. So
+    each write of a fetched body asks first, in its own transaction, and the
+    lock keeps the sync out. ``stored`` None is a provider with stable ids."""
+    if stored is None:
+        return True
+    row = (await db.execute(text(_STILL_THE_MAIL_SQL), {"id": message_id})).fetchone()
+    return row is not None and (row.own_id or None) == (stored.own_id or None)
 
 
 async def select_missing_bodies(
@@ -173,9 +198,11 @@ async def select_missing_bodies(
             WHERE account_id = :aid
               AND (body_text IS NULL OR body_text = '')
               AND LOWER(COALESCE(folder, '')) NOT IN ('drafts', 'draft')
+              AND NOT (id = ANY(CAST(:refused AS uuid[])))
             ORDER BY received_at DESC NULLS LAST
             LIMIT :lim"""),
-        {"aid": account_id, "lim": batch},
+        {"aid": account_id, "lim": batch,
+         "refused": sorted(_REFUSED.get(account_id, ()))},
     )).fetchall()
     return [BodyCandidate(id=str(r.id), provider_message_id=r.provider_message_id,
                           stored=StoredMail.of(r))
@@ -198,6 +225,11 @@ async def fetch_bodies(
             # each candidate, and the sync waits for this batch.
             full = await read_stored_mail(
                 provider, r.provider_message_id, r.stored, search=False)
+        except ProviderFileRefused as exc:
+            _REFUSED.setdefault(account_id, set()).add(r.id)
+            logger.warning("body_backfill.refused account=%s msg=%s reason=%s",
+                           account_id, r.id, exc.code)
+            continue
         except Exception as exc:
             logger.debug("body_backfill.fetch_failed account=%s msg=%s err=%s",
                          account_id, r.provider_message_id, str(exc)[:120])
@@ -231,7 +263,8 @@ async def fetch_bodies(
             files = ()
         fetched.append(FetchedBody(
             id=r.id, body_text=body_text, body_html=body_html, snippet=snippet,
-            has_attachments=getattr(full, "has_attachments", None), files=files))
+            has_attachments=getattr(full, "has_attachments", None), files=files,
+            stored=r.stored if reads_check_stored_mail(provider) else None))
     return fetched
 
 
@@ -258,6 +291,8 @@ async def write_bodies(
 
     cold_before = html_tier.cold_before()
     for b in fetched:
+        if not await still_the_mail(db, b.id, b.stored):
+            continue
         await db.execute(text(
             f"""UPDATE email_messages
                   SET body_text = :bt, {html_tier.COLD_SAFE_HTML_SET},

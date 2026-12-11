@@ -16,7 +16,7 @@ from acb_common.tenant_redis import get_tenant_redis, key, organization_scope
 from acb_common.tool_refusals import strip_id_label
 from email_ingestion import html_tier
 from email_ingestion import storage as ingest_storage
-from email_ingestion.body_backfill import _html_to_text
+from email_ingestion.body_backfill import _html_to_text, still_the_mail
 from email_ingestion.persist import (
     ATTACHMENT_UPSERT_BY_ID,
     attachment_params,
@@ -998,7 +998,8 @@ async def _hydrate_attachments(
             return [], False
         full = await read_stored_mail(provider, provider_msg_id, stored)
         async with _tenant_session() as db:
-            await _insert_attachments(db, message_id, full.attachments)
+            if await still_the_mail(db, message_id, stored):
+                await _insert_attachments(db, message_id, full.attachments)
             await _persist_rotated_creds(db, store, account_id, provider)
             return await _fetch_attachments(db, message_id), True
     except Exception as exc:  # noqa: BLE001
@@ -1124,7 +1125,7 @@ async def _hydrate_opened_body(
         raise
     except ProviderFileRefused as exc:
         _log.warning("get_message.hydrate_refused", message_id=message_id, reason=exc.code)
-        msg.body_notice = exc.reason
+        msg.body_notice, msg.body_retry = exc.reason, exc.status == 503
         return
     except Exception as exc:  # noqa: BLE001
         _log.warning("get_message.hydrate_failed", message_id=message_id, error=str(exc)[:200])
@@ -1147,7 +1148,8 @@ async def _hydrate_opened_body(
             _html_to_text(full.body_html), MAX_BODY_TEXT_BYTES)
     try:
         async with _tenant_session() as db:
-            if store_body:
+            same = await still_the_mail(db, message_id, stored)
+            if store_body and same:
                 await db.execute(
                     text(
                         f"""UPDATE email_messages
@@ -1163,13 +1165,14 @@ async def _hydrate_opened_body(
                         "ha": full.has_attachments,
                     },
                 )
-            else:
+            elif same:
                 _log.info("get_message.body_not_stored_at_limit",
                           message_id=message_id)
             # Persist attachment metadata fetched with the full message.
-            await _insert_attachments(db, message_id, full.attachments)
+            if same:
+                await _insert_attachments(db, message_id, full.attachments)
             await _persist_rotated_creds(db, store, account_id, provider)
-        if cold:
+        if cold and same:
             await _remember_html(org_id, row.id, body_html)
     except Exception as exc:  # noqa: BLE001
         _log.warning("get_message.hydrate_failed", message_id=message_id, error=str(exc)[:200])

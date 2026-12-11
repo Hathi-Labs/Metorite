@@ -1157,7 +1157,8 @@ class IMAPProvider(BaseEmailProvider):
             message = await self._in_imap(_read_message, mailbox, uid, stored, search)
         except ProviderFileRefused as exc:
             # A new one: the traceback of `exc` keeps the whole mail.
-            reason = {404: _TEXT_MOVED, 413: _TEXT_TOO_LARGE}.get(exc.status, exc.reason)
+            reason = {404: product_name() + _TEXT_UNPROVED, 413: _TEXT_TOO_LARGE}.get(
+                exc.status, exc.reason)
             raise ProviderFileRefused(exc.code, reason, exc.status) from None
         message.provider_message_id = provider_message_id
         return message
@@ -1667,10 +1668,10 @@ _MAIL_MOVED = (
     "This mail moved or was deleted in the mailbox, so its file cannot be "
     "read here. Open it in the mail app."
 )
-_TEXT_MOVED = (
-    "This mail moved or was deleted in the mailbox, so its text cannot be "
-    "read here. Sync the mailbox and look for it again, or open it in the "
-    "mail app."
+#: After the product name. It says what is known: there is no proof.
+_TEXT_UNPROVED = (
+    " could not confirm that the mail on the mail server is still this one, "
+    "so it does not show a text. Open the mail in your mail program."
 )
 _SEARCH_FAILED = "The search took too long. Try again in a few minutes."
 _FILE_TOO_DEEP = (
@@ -1913,21 +1914,35 @@ def _header_ids(parsed: Any, name: str) -> set[str]:
     return {k for k in map(_message_id_key, values) if k}
 
 
+def _import_id(parsed: Any) -> str:
+    """The id of a mail as the import stores it, with each cut of Python. The
+    In-Reply-To stands in for a Message-ID that is not there."""
+    return (str(parsed.get("Message-ID", "")).strip()
+            or str(parsed.get("In-Reply-To", "")).strip())
+
+
 def _is_the_stored(imap: Any, uid: str, parsed: Any, stored: StoredMail) -> bool:
     """True when the mail ``uid`` of the selected folder is the stored one, so
     a member may read its text (task 6066).
 
-    The Message-ID of the row proves it. A row with none, or an old row whose
-    ``message_id`` can be the one of its PARENT, needs the arrival date too, to
-    the second. That costs one more command. Such a row never takes a mail that
-    has a Message-ID the row does not know."""
+    The Message-ID of the row proves it. Each other row needs the arrival date
+    too, to the second, which costs one more command:
+
+    * a row with no id, or an old row whose ``message_id`` can be the one of its
+      PARENT.
+    * a row with an id that Python cut, such as ``<a`` of ``<a:b@x>``. It is
+      compared with the same cut of the mail, as the import stores it.
+
+    Such a row never takes a mail whose id the row does not know."""
     own = _message_id_key(stored.own_id)
-    ids = _header_ids(parsed, "Message-ID")
     if own:
-        return own in ids
-    wanted = _message_id_key(stored.message_id)
-    if stored.received_at is None or not (
-            _is_the_mail(parsed, wanted) if wanted else not ids):
+        return own in _header_ids(parsed, "Message-ID")
+    wanted = stored.own_id or stored.message_id or ""
+    if _message_id_key(wanted):
+        known = _is_the_mail(parsed, _message_id_key(wanted))
+    else:
+        known = wanted.strip() == _import_id(parsed)
+    if stored.received_at is None or not known:
         return False
     date = _uid_dates(imap, [int(uid)]).get(int(uid))
     return date is not None and _aware(date) == _aware(
@@ -2266,7 +2281,6 @@ def _parse_imap_raw_message(
     cc_addrs = parse_address_list(first_raw_header(parsed, "Cc"))
     bcc_addrs = parse_address_list(first_raw_header(parsed, "Bcc"))
     thread_id_raw = str(parsed.get("Message-ID", "")).strip()
-    in_reply_to = str(parsed.get("In-Reply-To", "")).strip()
 
     # Body
     attachments: list[Attachment] = []
@@ -2304,7 +2318,7 @@ def _parse_imap_raw_message(
     snippet = body_text[:200] if body_text else (body_html[:200] if body_html else "")
 
     # Use thread_id from In-Reply-To if Message-ID not present
-    thread_id = thread_id_raw if thread_id_raw else (in_reply_to if in_reply_to else None)
+    thread_id = _import_id(parsed) or None
 
     unsubscribe_link = _parse_list_unsubscribe(
         str(parsed.get("List-Unsubscribe", ""))

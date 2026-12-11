@@ -165,8 +165,8 @@ async def rebuilt(monkeypatch) -> _World:
 async def test_an_open_shows_the_notice_and_stores_nothing(rebuilt) -> None:
     got = await messages.get_message(MID, _user(OWNER), mark_read=False, trim=False)
     assert (got.body_text, got.body_html, got.attachments) == ("", None, [])
-    assert "moved or was deleted" in (got.body_notice or "")
-    assert "Sync the mailbox" in (got.body_notice or "")
+    assert "could not confirm" in (got.body_notice or "")
+    assert "your mail program" in (got.body_notice or "") and got.body_retry is False
     assert SECRET not in got.model_dump_json() and "salaries" not in got.model_dump_json()
     assert rebuilt.writes == []
     # One read of the mail, and no second search for its files.
@@ -184,7 +184,7 @@ async def test_the_file_list_of_a_stored_body_stores_no_file_of_another_mail(reb
 async def test_load_full_message_is_refused_with_words(rebuilt) -> None:
     with pytest.raises(HTTPException) as err:
         await messages.get_full_body(MID, _user(OWNER))
-    assert (err.value.status_code, "moved or was deleted" in err.value.detail) == (404, True)
+    assert (err.value.status_code, "could not confirm" in err.value.detail) == (404, True)
 
 
 async def test_the_html_is_refused_and_never_cached(rebuilt) -> None:
@@ -197,7 +197,7 @@ async def test_the_html_is_refused_and_never_cached(rebuilt) -> None:
 async def test_a_draft_gets_no_text_and_the_member_reads_why(rebuilt) -> None:
     with pytest.raises(HTTPException) as err:
         await core.hydrate_message_body(rebuilt.db, MID, OWNER)
-    assert (err.value.status_code, "moved or was deleted" in err.value.detail) == (404, True)
+    assert (err.value.status_code, "could not confirm" in err.value.detail) == (404, True)
     assert rebuilt.writes == []
 
 
@@ -223,16 +223,18 @@ async def test_draft_with_ai_stops_a_new_reply_only(monkeypatch, rebuilt, body, 
     if raises:
         with pytest.raises(HTTPException) as err:
             await drafting._compose_assist_run(req, _user(OWNER))
-        assert "moved or was deleted" in err.value.detail
+        assert "could not confirm" in err.value.detail
         assert composed.await_count == 0
     else:
         assert await drafting._compose_assist_run(req, _user(OWNER)) == {"draft": "x"}
 
 
-async def test_the_backfill_stores_no_body_of_another_mail(rebuilt) -> None:
+async def test_the_backfill_stores_no_body_of_another_mail(monkeypatch, rebuilt) -> None:
     rebuilt.server.boxes["Archive"][7] = (rebuilt.raw, set())
     cand = body_backfill.BodyCandidate(MID, "1", rebuilt.stored)
+    monkeypatch.setattr(body_backfill, "_REFUSED", {})
     assert await body_backfill.fetch_bodies(rebuilt.provider(), "acct", [cand]) == []
+    assert body_backfill._REFUSED == {"acct": {MID}}
     # It looks nowhere else, because the sync waits for it.
     assert not any("SEARCH" in x for x in rebuilt.server.log)
 
@@ -321,7 +323,82 @@ async def test_a_reply_with_no_message_id_is_not_its_parent(monkeypatch) -> None
         await world.read()
 
 
-async def test_a_search_that_fails_and_a_large_mail_have_their_own_words(monkeypatch) -> None:
+#: The ids that Python cuts before the ``@``, and some that it does not.
+ODD_IDS = [
+    "<a:b@c.test>", "<2024 1234@c.test>", "<a,b@c.test>", "<a(1)@c.test>",
+    "<a;b@c.test>", "<a\tb@c.test>", "<a\\b@c.test>", "<a\r\n b@c.test>",
+    "<\r\n a@c.test>", "<a@b@c.test>", "<@c.test>", "<>", "a@c.test", "<cut",
+    "<a@[1.2.3.4]>", "<a..b@c.test>", "=?utf-8?q?=3Ca=40x=3E?=",
+]
+
+
+@pytest.mark.parametrize("old", [False, True], ids=["new-row", "old-row"])
+@pytest.mark.parametrize("odd", ODD_IDS)
+async def test_a_mail_with_an_odd_id_that_never_moved_reads(monkeypatch, odd, old) -> None:
+    raw = _mail().as_bytes().replace(b"<A@test>", odd.encode(), 1)
+    world = _World(monkeypatch, _mail())
+    world.server.boxes["INBOX"] = {1: (raw, set())}
+    await world.imported(old=old)
+    words = "The body of the mail."
+    got = await messages.get_message(MID, _user(OWNER), mark_read=False, trim=False)
+    assert got.body_text.strip() == words, (odd, world.stored)
+    assert (await messages.get_full_body(MID, _user(OWNER)))["body_text"].strip() == words
+    await messages.get_message_html(MID, prefetch=False, user=_user(OWNER))
+    assert (await core.hydrate_message_body(world.db, MID, OWNER)).strip() == words
+    cand = body_backfill.BodyCandidate(MID, "1", world.stored)
+    assert await body_backfill.fetch_bodies(world.provider(), "acct", [cand])
+
+
+async def test_a_cut_id_still_needs_the_date(monkeypatch) -> None:
+    """``<a:b@x>`` and ``<a:z@x>`` are both stored as ``<a``."""
+    world = _World(monkeypatch, _mail())
+    for n, tag in enumerate((b"<a:b@x>", b"<a:z@x>"), 1):
+        raw = _mail().as_bytes().replace(b"<A@test>", tag, 1) + b"x" * n
+        world.server.boxes["INBOX"] = {1: (raw, set())}
+        if n == 1:
+            stored = await world.imported()
+            assert stored.own_id == "<a"
+            await world.read()
+    with pytest.raises(ProviderFileRefused):
+        await world.read()
+
+
+async def test_a_row_that_took_another_mail_during_the_read_is_not_written(monkeypatch) -> None:
+    """The sync gave the row to mail B after the read of mail A began."""
+    world = _World(monkeypatch, _mail())
+    await world.imported()
+
+    def _sync() -> None:
+        world.stored = StoredMail("<B@test>", "<B@test>", None)
+
+    world.server.on_fetch = _sync
+    await messages.get_message(MID, _user(OWNER), mark_read=False, trim=False)
+    await world.imported()
+    await core.hydrate_message_body(world.db, MID, OWNER)
+    await world.imported()
+    fetch = await core.BodyFetch.load(world.db, MID, OWNER)
+    assert fetch is not None
+    await fetch.fetch(bound_s=20)
+    assert fetch.body_text
+    await fetch.store(world.db)
+    stored = await world.imported()
+    [one] = await body_backfill.fetch_bodies(
+        world.provider(), "acct", [body_backfill.BodyCandidate(MID, "1", stored)])
+    await body_backfill.write_bodies(world.db, "acct", [one])
+    assert world.writes == []
+
+
+async def test_a_search_that_did_not_finish_keeps_the_button(monkeypatch, rebuilt) -> None:
+    def _slow(*_a: Any) -> Any:
+        raise OSError("slow")
+
+    monkeypatch.setattr(imap_mod, "_searched_folders", _slow)
+    got = await messages.get_message(MID, _user(OWNER), mark_read=False, trim=False)
+    assert got.body_retry is True and "Try again" in (got.body_notice or "")
+    assert rebuilt.writes == []
+
+
+async def test_a_large_mail_has_its_own_words(monkeypatch) -> None:
     world = _World(monkeypatch, _mail())
     await world.imported()
     monkeypatch.setattr(imap_mod, "FILE_MAIL_MAX_BYTES", 10)
@@ -393,6 +470,11 @@ class TestOnARealDatabase:
                         [cand] = await body_backfill.select_missing_bodies(db, acc)
                         assert cand.stored == StoredMail(
                             "<A@test>", "<A@test>", stored.received_at)
+                        monkeypatch.setattr(body_backfill, "_REFUSED", {acc: {cand.id}})
+                        assert await body_backfill.select_missing_bodies(db, acc) == []
+                        assert await body_backfill.still_the_mail(db, mid, cand.stored)
+                        assert not await body_backfill.still_the_mail(
+                            db, mid, StoredMail("<B@test>"))
                     fetched = await body_backfill.fetch_bodies(
                         world.provider(), acc, [cand])
                     assert len(fetched) == int(same)
@@ -421,5 +503,48 @@ class TestOnARealDatabase:
                 assert _row() == before
                 assert SECRET not in json.dumps(_row(), default=str)
             assert stored.received_at - before["received_at"] < timedelta(seconds=1)
+        finally:
+            _purge(promoted.admin_engine, [acc])
+
+    @pytest.mark.parametrize(("folder", "pid", "known"), [
+        ("sent", "Sent:1", True), ("sent", "1", False), ("drafts", "Drafts:1", False),
+        ("inbox", "1", True)])
+    async def test_an_old_sent_row_reads_by_its_thread_id_and_its_date(
+        self, monkeypatch, promoted, app_engine, folder, pid, known,  # noqa: F811
+    ) -> None:
+        """A row from before task 4100 has its id in ``thread_id``. The prefix
+        of a re-keyed Sent row proves the mailbox of its UID."""
+        _assert_non_priv(app_engine)
+        world = _World(monkeypatch, _mail())
+        monkeypatch.undo()
+        stored = await world.imported(old=True)
+        world.server.boxes["Sent"] = dict(world.server.boxes["INBOX"])
+        org = promoted.org_a
+        with promoted.admin_engine.begin() as c:
+            acc = str(c.execute(text(
+                "INSERT INTO email_accounts (user_id, provider, email_address, "
+                "credentials_encrypted, organization_id) VALUES (:u, 'imap', :u, 'x', "
+                "CAST(:o AS uuid)) RETURNING id"),
+                {"u": f"old-{uuid.uuid4().hex[:8]}@em-t11.test", "o": org}).scalar_one())
+            mid = str(c.execute(text(
+                "INSERT INTO email_messages (account_id, provider_message_id, thread_id, "
+                "folder, from_address, to_addresses, subject, body_text, received_at, "
+                "organization_id) VALUES (CAST(:a AS uuid), :p, '<A@test>', :f, "
+                "'{}'::jsonb, '[]'::jsonb, 's', '', :r, CAST(:o AS uuid)) RETURNING id"),
+                {"a": acc, "p": pid, "f": folder, "o": org,
+                 "r": stored.received_at}).scalar_one())
+        dsn = promoted.app_url.render_as_string(hide_password=False)
+        try:
+            async with tenant_engine_scope(dsn):
+                with _bound(org):
+                    async with core._tenant_session() as db:
+                        got = await core._stored_mail(db, "imap", mid)
+            assert got == StoredMail(None, "<A@test>" if known else None, stored.received_at)
+            if known:
+                mail = await read_stored_mail(world.provider(), pid, got)
+                assert mail.body_text.strip() == "The body of the mail."
+            else:
+                with pytest.raises(ProviderFileRefused):
+                    await read_stored_mail(world.provider(), pid, got)
         finally:
             _purge(promoted.admin_engine, [acc])
