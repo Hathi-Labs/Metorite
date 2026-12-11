@@ -4241,6 +4241,14 @@ as the app role under FORCE RLS.
 4. `POST /agent/respond-input` checks `resolve_room_access(...).can_send`
    in the caller's tenant before it resolves or relays an answer. Fix round
    1 made the thread required, and the thread must own the request.
+5. Task 6063, built 2026-12-11, no flag. `query_history` answers from a
+   member's chats only in that member's own chat. The run boundary says which
+   run that is (`executor.run_is_solo`), and no input of the model does.
+   - A delegated run has the answer of its parent.
+   - The web chat and WhatsApp name the member's own chat as before.
+   - Each other run gets one sentence, `NOT_OWN_CHAT`, and reads nothing. That
+     is a room, a workflow, a project task run, a background run, a headless
+     turn and `POST /agent/run`.
 
 **Two faults that R8 found in `query_history`.** The join named a
 `thread_id` column that neither chat table has. Also, psycopg 3 sends a NULL
@@ -4276,6 +4284,7 @@ shows the following:
 | `query_history` back to `get_session()` | 2 |
 | `_member_graph_session` back to `get_session()` | 4 |
 | the room check removed from `respond-input` | 1 |
+| the own-chat check of `query_history` removed (task 6063) | 3 |
 
 **Fix round 1.** The review found that the bind made three dormant holes
 live. Each one blocked the merge.

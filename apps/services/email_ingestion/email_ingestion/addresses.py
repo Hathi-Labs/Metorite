@@ -48,6 +48,20 @@ SENDER_MAX_VALUES = 8
 #: An address list header longer than this gives no address. The list parse
 #: runs in linear time, and this cap holds some thousands of recipients.
 LIST_MAX_CHARS = 200_000
+#: A display name longer than this is never decoded. The standard library looks
+#: for the end of an encoded word from each ``=?`` to the end of the name, so a
+#: name of 200,000 characters took it minutes (task 6069). It is the limit of
+#: a sender, so the name of a sender decodes as before.
+NAME_MAX_CHARS = SENDER_MAX_CHARS
+#: A ``Reply-To`` longer than this gives no address.
+REPLY_MAX_CHARS = 50_000
+#: The marks (:data:`_MARKS`) of a list that can hold a group, as in ``Team:
+#: a@x.test, b@x.test;``. The standard library copies the whole group for each
+#: entry of it, so 50,000 characters took 3 s (task 6069). An address takes
+#: some 4 marks, so this holds the 2,000 recipients of the largest real mail.
+GROUP_MAX_MARKS = 10_000
+#: The marks that can end an entry of a list. No entry ends with no mark.
+_MARKS = "@<>,:;()[]"
 
 #: One address that a recipient list or a sender may hold. The local part is
 #: an atom text or a quoted string. The domain is a name (IDN too) or a
@@ -123,12 +137,13 @@ def _clean(text: str) -> str:
 def decode_display_name(name: str) -> str:
     """Decode the RFC 2047 encoded words of one display name.
 
-    A name that does not decode stays as it came. The answer holds no NUL.
+    A name that does not decode stays as it came, and so does a name longer
+    than :data:`NAME_MAX_CHARS`. The answer holds no NUL.
     This function never raises. A charset name that is not ASCII, as in
     ``=?\u00e9?q?x?=``, raises ``CharsetError`` in the standard library.
     """
     name = _clean(name).strip()
-    if "=?" not in name:
+    if "=?" not in name or len(name) > NAME_MAX_CHARS:
         return name
     try:
         return _clean(str(make_header(decode_header(name)))).strip()
@@ -167,6 +182,18 @@ def _refused(what: str, exc: Exception) -> None:
                    "gives no address", what, type(exc).__name__)
 
 
+def _too_many_marks(text: str) -> bool:
+    """True when *text* takes the parse too long. See :data:`GROUP_MAX_MARKS`.
+
+    It counts the marks in quotes and comments too. To know which ones those
+    are takes the parse itself. A colon in one name of a list is enough, so
+    the limit holds more than a real mail has. With no colon there is no
+    group, and half the characters of a real list are no marks.
+    """
+    limit = GROUP_MAX_MARKS if ":" in text else LIST_MAX_CHARS // 2
+    return sum(map(text.count, _MARKS)) > limit
+
+
 def parse_address_list(raw: Any) -> list[EmailAddress]:
     """Each address of one RAW address header (``To``, ``Cc``, ``Bcc``).
 
@@ -180,6 +207,10 @@ def parse_address_list(raw: Any) -> list[EmailAddress]:
         text = header_text(raw)
         if not text.strip() or len(text) > LIST_MAX_CHARS:
             return []
+        if _too_many_marks(text):
+            logger.warning("email_ingestion: an address list has too many "
+                           "entries, so it gives no address")
+            return []
         out: list[EmailAddress] = []
         for name, addr in _pairs(text) or []:
             addr = addr.strip()
@@ -189,6 +220,20 @@ def parse_address_list(raw: Any) -> list[EmailAddress]:
         return out
     except Exception as exc:  # one bad header never stops the sync
         _refused("address list", exc)
+        return []
+
+
+def reply_addresses(raw: Any) -> list[str]:
+    """The addresses of a ``Reply-To`` header. One longer than
+    :data:`REPLY_MAX_CHARS` gives none, and the reply then goes to the
+    sender. A cut could change the last address. A very long group gives none
+    too, and so does a deep nest of comments."""
+    text = str(raw or "")
+    if len(text) > REPLY_MAX_CHARS or _too_many_marks(text):
+        return []
+    try:
+        return [a for _n, a in getaddresses([text]) if "@" in a]
+    except RecursionError:
         return []
 
 

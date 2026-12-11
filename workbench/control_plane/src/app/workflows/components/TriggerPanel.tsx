@@ -15,8 +15,11 @@ import { useMemo, useState } from "react";
 import { useModeRead } from "@/app/crm/lib/useCrmMode";
 import { formsOn } from "@/app/crm/lib/forms/formsFlag";
 import {
-  CRM_EVENT_TYPES,
   CRM_FORM_SUBMITTED,
+  CRM_LEAD_CREATED,
+  crmEventHelp,
+  crmEventOptions,
+  crmRecordEventsOffered,
   STUDIO_EVENT_TYPES,
   STUDIO_OPS,
   addEvent,
@@ -63,6 +66,7 @@ export default function TriggerPanel({
   phone = false,
   crmForms,
   whatsappEvents = false,
+  crmEvents = false,
 }: {
   triggers: TriggerSpec[];
   /** Absolute gateway URL from the server; "" when the origin is unset. */
@@ -90,6 +94,12 @@ export default function TriggerPanel({
    * `WHATSAPP_CHANNEL_EVENTS_ORGS` gets. Left out, the source is not offered.
    */
   whatsappEvents?: boolean;
+  /**
+   * CRX 4b: true when the catalog serves the five CRM record events, which
+   * only an org on `CORE_EVENTS_ORGS` gets. A Mirror org never gets them, so
+   * the panel also reads the mode. A stored row always shows.
+   */
+  crmEvents?: boolean;
 }) {
   const webhook = useMemo(
     () => triggers.find((t) => t.kind === "webhook"),
@@ -102,6 +112,11 @@ export default function TriggerPanel({
   const eventRows = useMemo(() => eventIndexes(triggers), [triggers]);
   const modeRead = useModeRead(crmForms === undefined);
   const formsOnNow = crmForms ?? formsOn(modeRead.body);
+  // CRX 4b: the five record events show only when the catalog has them and
+  // the org is not a Mirror org. A failed read, as the 404 of an org with no
+  // CRM, hides the source unless the forms flag shows it.
+  const recordEvents = crmRecordEventsOffered(crmEvents, modeRead.body?.mode);
+  const crmOffered = formsOnNow || recordEvents;
   const [copied, setCopied] = useState(false);
 
   // The gateway names its own public URL (PUBLIC_API_BASE_URL). We do NOT
@@ -343,8 +358,12 @@ export default function TriggerPanel({
                   label="Event source"
                   value={source}
                   defaultValue="zoho"
-                  options={eventSourceOptions(source, formsOnNow, whatsappEvents)}
-                  onChange={(v) => onChange(setSource(triggers, index, v))}
+                  options={eventSourceOptions(source, crmOffered, whatsappEvents)}
+                  onChange={(v) =>
+                    onChange(
+                      setSource(triggers, index, v, formsOnNow || !recordEvents ? CRM_FORM_SUBMITTED : CRM_LEAD_CREATED),
+                    )
+                  }
                 />
                 {whatsapp ? (
                   <p className="text-[10px] text-muted-foreground">
@@ -353,23 +372,32 @@ export default function TriggerPanel({
                     The message arrives as <code>{"{{trigger.*}}"}</code>.
                   </p>
                 ) : crm ? (
-                  <>
-                    <SelectButton
-                      label="CRM event"
-                      widthClass="w-[11rem]"
-                      value={String(row.config.event_type || CRM_FORM_SUBMITTED)}
-                      defaultValue={CRM_FORM_SUBMITTED}
-                      options={CRM_EVENT_TYPES}
-                      onChange={(v) => onChange(setEventType(triggers, index, v))}
-                    />
-                    <p className="text-[10px] text-muted-foreground">
-                      Starts the workflow when a visitor sends a CRM web form
-                      that makes or links a record. The form, the record and
-                      the tag arrive as <code>{"{{trigger.form_id}}"}</code>,{" "}
-                      <code>{"{{trigger.record_id}}"}</code> and{" "}
-                      <code>{"{{trigger.tag}}"}</code>.
-                    </p>
-                  </>
+                  (() => {
+                    const type = String(row.config.event_type || CRM_FORM_SUBMITTED);
+                    const help = crmEventHelp(type);
+                    return (
+                      <>
+                        <SelectButton
+                          label="CRM event"
+                          widthClass="w-[11rem]"
+                          value={type}
+                          defaultValue={CRM_FORM_SUBMITTED}
+                          options={crmEventOptions(formsOnNow, type, recordEvents)}
+                          onChange={(v) => onChange(setEventType(triggers, index, v))}
+                        />
+                        <p className="text-[10px] text-muted-foreground">
+                          {help.text} It passes{" "}
+                          {help.vars.map((v, i) => (
+                            <span key={v}>
+                              {i > 0 ? (i === help.vars.length - 1 ? " and " : ", ") : ""}
+                              <code>{`{{trigger.${v}}}`}</code>
+                            </span>
+                          ))}
+                          . A rush of events can skip runs, and the run list says so.
+                        </p>
+                      </>
+                    );
+                  })()
                 ) : studio ? (
                   <>
                     <SelectButton
