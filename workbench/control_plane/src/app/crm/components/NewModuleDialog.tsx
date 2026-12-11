@@ -265,12 +265,15 @@ export function NewModuleForm({
       )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border px-4 py-3">
         <p className="min-w-0 flex-1 basis-48 text-xs text-muted-foreground">{fromForm?.stays ?? NO_TAKING_AWAY}</p>
-        <Button type="button" variant="secondary" size="sm" disabled={saving} onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button type="submit" size="sm" loading={saving}>
-          {fromForm ? (saving ? "Making…" : "Make module") : saving ? "Creating…" : "Create module"}
-        </Button>
+        {/* One group, so the two buttons stay together on a phone. */}
+        <div className="ml-auto flex gap-2">
+          <Button type="button" variant="secondary" size="sm" disabled={saving} onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button type="submit" size="sm" loading={saving}>
+            {fromForm ? (saving ? "Making…" : "Make module") : saving ? "Creating…" : "Create module"}
+          </Button>
+        </div>
       </div>
     </form>
   );

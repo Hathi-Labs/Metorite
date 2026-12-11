@@ -69,7 +69,7 @@ export default function PlacePicker({
           <label htmlFor={id} className="block text-xs font-medium text-foreground">
             {PLACE_LABEL}
           </label>
-          <SelectButton id={id} label={PLACE_LABEL} value={target} options={placeOptions(targets, target, !!onNew)} onChange={pick} disabled={locked} widthClass="w-full @md:w-72" />
+          <SelectButton id={id} label={PLACE_LABEL} value={target} options={placeOptions(targets, target, !!onNew)} onChange={pick} disabled={locked} containFocus={!!onNew} widthClass="w-full @md:w-72" />
         </div>
       ) : (
         <Tabs
