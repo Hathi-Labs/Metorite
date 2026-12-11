@@ -52,6 +52,7 @@ describe("/api/team-chats", () => {
     ["GET", [], "", "/team-chats"],
     ["GET", [ID, "messages"], "?limit=5", `/team-chats/${ID}/messages?limit=5`],
     ["GET", ["my-day"], "", "/team-chats/my-day"],
+    ["GET", [ID, "insights"], "", `/team-chats/${ID}/insights`],
     ["PATCH", [ID], "", `/team-chats/${ID}`],
     ["DELETE", [ID], "", `/team-chats/${ID}`],
     ["POST", [], "", "/team-chats"],
