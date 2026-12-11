@@ -363,9 +363,9 @@ One expand-only migration (R6) adds nullable columns to `agent_box_health`. The 
 
 | Where | Today | After |
 |---|---|---|
-| `_MACHINES_SQL`, `box_health.py:856` | One row for each connection | One row for each machine, with a list of its seats. A row with no `machine_key` stays as it is. The numbers come from the freshest seat |
+| `_MACHINES_SQL`, `box_health.py:921` | One row for each connection | One row for each machine, with a list of its seats. A row with no `machine_key` stays as it is. The numbers come from the freshest seat |
 | Who reads a row | A member reads the rows of the own connections. A holder of `data:org:read` reads each row | A person with a seat on a company machine also sees its other people and their counts (§6.4). An admin's read of a personal machine gets smaller (§5.2) |
-| `BOX_MACHINES_MAX`, `agent_oauth.py:1189` | The read stops at 500 rows | Pages. The target of §8 is 900 machines. The page rules follow this table |
+| `BOX_MACHINES_MAX`, `agent_oauth.py:1204` | The read stops at 500 rows | Pages. The target of §8 is 900 machines. The page rules follow this table |
 | `room_for` (MCAP-4) | Computed for each row, so two seats count the memory two times | Computed once for each machine |
 | `_MACHINE_SCHEMA` in `agent_edge/tools.py` | Pins the keys | Adds `machine_id`, `seats`, `private_jobs` |
 | `groupMachines` and `BY_HOST_NAME`, `agentMap.ts:1308` and `:1325` | The key is the host name in lower case | A new rule: the machine id when the run has one, else the host name |
@@ -1106,4 +1106,4 @@ Run these for each slice, with the files that §14 names.
 - 2026-12-10. FORGE-W4 (task 5993) is built and dark: §11.5 holds what was built.
 - 2026-12-11. FORGE-4a (task 5957): the gateway half of the call of the Foreman (§14.2 FORGE-4).
 - 2026-12-11. FORGE-3b (task 6022): one start door, `/agent-runs`. The order commits with the run. A double click joins, and a stale own run does not block (§4.5, §11.3, §14.2 FORGE-3).
-- 2026-12-11. FORGE-17 (task 5971), the docs half: §5.2 holds the answer of Q2 and the allowlist of an admin's read. §6.2 defines `copied_at`, the pause of a copied seat and the place of the switch. §6.3 defines the jobs of a seat, the page and the anchor `agent_oauth.py:1189`. Q-A, Q-B and Q-C wait for the owner.
+- 2026-12-11. FORGE-17 (task 5971), the docs half: §5.2 holds the answer of Q2 and the allowlist of an admin's read. §6.2 defines `copied_at`, the pause of a copied seat and the place of the switch. §6.3 defines the jobs of a seat, the page and the anchor `agent_oauth.py:1204`. Q-A, Q-B and Q-C wait for the owner.
