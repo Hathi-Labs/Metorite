@@ -54,8 +54,8 @@ from acb_common.chat_continue_flag import continue_allowed
 from acb_common.linear_text import unescape
 from acb_common.pg_text import storable
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from gateway import chat_deleted, chat_topic
 from gateway import chat_session_member as chat_pins
-from gateway import chat_topic
 from gateway.rooms import (
     SESSION_VISIBLE_SQL,
     RoomAccess,
@@ -486,9 +486,13 @@ def _session_is_new(session_id: str, *, organization_id: str | None) -> bool:
 
 def _upsert_session(
     user_id: str, req: SessionUpsertRequest, *, organization_id: str | None,
-    channel: str | None = None,
+    channel: str | None = None, make: bool = True,
 ) -> None:
     """Create or update one session row, in the caller's tenant.
+
+    ``make=False`` is for a chat that the caller knows has a row. It updates
+    only, and raises ``chat_deleted.ChatDeleted`` when a delete took the row
+    (task 6075).
 
     ``channel`` is for a SERVER caller only (WS-47 WAC-3 writes
     ``whatsapp``). It is a keyword and never a field of
@@ -500,6 +504,8 @@ def _upsert_session(
     from acb_graph import tenant_session  # noqa: PLC0415
 
     with tenant_session(organization_id) as s:
+        if not make:
+            chat_deleted.hold_row(s, req.id)
         _upsert_session_rows(s, user_id, req, channel=channel)
 
 
@@ -573,6 +579,7 @@ def _ensure_session(
     agent_name: str = "orchestrator",
     *,
     organization_id: str | None,
+    make: bool = True,
 ) -> None:
     """Insert a minimal chat_session row IF one doesn't already exist.
 
@@ -593,10 +600,16 @@ def _ensure_session(
     primary.
     A browser-created session (``_upsert_session``) still gets both on its
     first run, because that writer makes neither.
+
+    ⚠️ **It never brings a deleted chat back** (task 6075). A run whose chat
+    had a row at its start passes ``make=False``. With no row it then raises
+    ``chat_deleted.ChatDeleted`` and writes nothing.
     """
     from acb_graph import tenant_session  # noqa: PLC0415
 
     with tenant_session(organization_id) as s:
+        if not make:
+            chat_deleted.hold_row(s, session_id)
         _ensure_session_rows(s, session_id, user_id, agent_name)
 
 
@@ -1638,9 +1651,8 @@ def _upsert_messages(
     """
     messages = [_without_setup_values(m) for m in messages]
     from acb_graph import tenant_session  # noqa: PLC0415
-    from sqlalchemy import text  # noqa: PLC0415
-
     from gateway.chat_recovery import gate_card_answer_events  # noqa: PLC0415
+    from sqlalchemy import text  # noqa: PLC0415
 
     if not messages:
         return []
@@ -1787,14 +1799,20 @@ async def upsert_session(
         # the check, the purge and the new row are one locked step, so a run
         # door that made the row in between keeps its files.
         if await asyncio.to_thread(_session_is_new, req.id, organization_id=org):
+            # Task 6075: another tab still shows a chat that the member
+            # deleted. Its save must not make the chat again.
+            if await chat_deleted.marked(req.id, org):
+                chat_deleted.refuse(req.id)
             made = await open_new_session(
                 req.id, org, insert=lambda s: _upsert_session_rows(s, uid, req),
             )
             if made:
                 return {"ok": True, "id": req.id}
         await asyncio.to_thread(
-            _upsert_session, uid, req, organization_id=org,
+            _upsert_session, uid, req, organization_id=org, make=False,
         )
+    except chat_deleted.ChatDeleted:
+        chat_deleted.refuse(req.id)
     except SessionOfAnotherTenant:
         # The same answer as a session that does not exist for this caller.
         raise HTTPException(status_code=404, detail="Session not found") from None
@@ -1938,6 +1956,9 @@ async def delete_session(
         _may_delete_session, session_id, email, organization_id=org,
     ):
         raise HTTPException(status_code=404, detail="Session not found")
+    # Task 6075: the mark goes BEFORE the row, so a door that finds no row
+    # always finds the mark (`gateway/chat_deleted.py`).
+    await chat_deleted.mark(session_id, org)
     # WS-60 AM-10 (D162.8): with the registry on, the chat goes and its files
     # STAY, in the library of the member who deletes. With it off no row could
     # find a moved file, so the files are purged, as below.
@@ -1957,6 +1978,7 @@ async def delete_session(
             ) from None
         if not kept:
             raise HTTPException(status_code=404, detail="Session not found")
+        await chat_deleted.stop_run(session_id, org)
         await _bump_my_day_after_delete(org)
         return
     # H-227 (PR #616 review): a client chooses a session id, so a member who
@@ -1975,6 +1997,7 @@ async def delete_session(
     found = await asyncio.to_thread(_delete_session, session_id, email, organization_id=org)
     if not found:
         raise HTTPException(status_code=404, detail="Session not found")
+    await chat_deleted.stop_run(session_id, org)
     await _bump_my_day_after_delete(org)
     await purge_thread_files(session_id, org, best_effort=True)
 
@@ -2028,6 +2051,7 @@ async def get_messages(
         # that: a session the browser knows locally but the server has never
         # seen must render empty, not error.
         return []
+    await chat_deleted.refuse_if_deleted(room, session_id, user.organization_id)
 
     held = await _held_permissions(user, room)
     return await asyncio.to_thread(
@@ -2156,6 +2180,8 @@ async def save_messages(
             status_code=room.refusal_status, detail=room.denied("save messages"),
             headers=room.refusal_headers,
         )
+    # Task 6075: a tab that still shows a deleted chat.
+    await chat_deleted.refuse_if_deleted(room, session_id, user.organization_id)
 
     # Task 4146: no client stamp is after the server's clock. The browser's
     # save of a reply with an empty stored row sets its stamp (the upsert's
