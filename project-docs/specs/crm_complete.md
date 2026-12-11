@@ -302,6 +302,7 @@ entry-row path. H1b covers the imported records.
   `reports.py` and `aggregate.py` read `event = 'move'` only too, so the flag changes no
   number of the old reports.
   `_dwell_since` keeps the newest row, so a lead's first dwell counts from its entry date.
+  It skips the entry row of H1b, so the backfill changes no dwell.
   The flag flips only after the release serves on every box. So no old reader sees an
   `entered` row. This is the R6 two-step.
 - **Change.** One helper `pipeline.record_entry(db, entity, row, *, actor, at=None, origin)`
@@ -361,7 +362,7 @@ in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` fi
   So 1b and 4a-b write through that module. `record_entry` writes nothing while the flag is
   off for the org.
 
-### 4a-b. H1b, entry rows for the records that exist. HIGH, OWNER-GATE for a live org
+### 4a-b. H1b, entry rows for the records that exist. HIGH, OWNER-GATE for a live org. BUILT 2026-12-11 (task 6058, branch `crm-journey-backfill`, awaiting merge)
 - **Why:** Without an entry row, a record that never moved is invisible to a cohort.
 - **Rule (exact).** For each lead or deal with no `entered` row, insert one row.
   `from_status` is NULL. `to_status` is the current stage name. The ids and the kind come
@@ -369,7 +370,7 @@ in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` fi
   **`changed_at` is the creation date in the source system:**
   1. A native record (no `ext_source`, no `zoho_id`) takes `created_at`.
   2. An imported lead takes Zoho `Created_Time`, kept in `custom`. Verify the key for each org with a read-only SELECT first.
-  3. An imported deal takes the first `Stage_History` time of task 5884. Zoho returned no `Created_Time` for Deals on 2026-08-06 (`sync_zoho.py:415`).
+  3. An imported deal takes the first `Stage_History` time of task 5884. 1b writes that entry row itself, in the first stage, so this job gives the deal no row (see "As built"). Zoho returned no `Created_Time` for Deals on 2026-08-06 (`sync_zoho.py:415`).
   4. Otherwise the record gets **no row**. It counts as "undated" in the funnel footnote.
   **The import day is never a date.** If it were, every cohort would land on 11 October.
 - **Zoho history rows** of 1b get `origin = 'zoho_history'` (matched by `changed_by = 'zoho-history'`) and their ids matched by stage name.
@@ -377,6 +378,13 @@ in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` fi
 - **Run order.** 1b first. Then H1b. The job is idempotent (the partial unique index). It runs per org, in batches, and it reports counts.
 - **Migration:** no. **Flag:** `CRM_JOURNEY_LOG_ORGS`. **Tier:** HIGH. **Fence:** the R8 test above plus `test_crm_journey_backfill_r8.py` (new): a record with `ext_source` never gets the import day, a second run adds zero.
 - **Owner says:** "Run the journey backfill for the Fracktal org." It writes a live org. Dry run counts first.
+- **As built:** `scripts/crm_journey_backfill.py`, with the job in `routes/crm/journey_backfill.py` and its statements in `pipeline.py`. The owner's steps are in `docs/crm_journey_backfill.md`. Nobody ran it on a live org. Build notes:
+  - A record with `source = 'import'` and no id of its source gets no row. Rule 1 would give it the day of the import.
+  - A `Created_Time` with no time zone, before 1990 or after today counts as undated.
+  - This departs from rule 3. The job gives no row to an imported deal. Its first `zoho-history` move is the day that the deal left its first stage, and a deal in one stage has no move.
+  - So 1b writes the entry of the deal: the first stage, the first time, origin `zoho_history`. The deal is undated until 1b ran.
+  - The row of the backfill is no sign of life and no start of a dwell. A record with `source = 'import'` counts as imported in the funnel, and its live entry row (B9) still dates it.
+  - The undo is `--undo`. It removes the rows of `system:backfill` only.
 
 ### 4b. H2, CRM events. Task 6060. STANDARD. BUILT 2026-12-11 (branch `crm-events`, awaiting merge)
 - **Why:** Workflows hear one CRM event today, `crm.form.submitted`.

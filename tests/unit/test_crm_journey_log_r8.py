@@ -696,9 +696,11 @@ class TestTheReaders:
                 str(r.id) for r in _q(p, "SELECT id FROM crm_status_changes WHERE "
                                          "entity_id = CAST(:r AS uuid)", r=record_id))
 
-    async def test_the_first_dwell_of_a_lead_counts_from_its_entry_date(self, jl) -> None:
-        """H1b gives an imported lead the date of its source. The first move
-        after it counts from that date, and not from the import."""
+    @pytest.mark.parametrize(("origin", "days"), [("live", 90), ("backfill_current", 0)])
+    async def test_the_first_dwell_of_a_lead_counts_from_its_live_entry(self, jl, origin, days) -> None:
+        """The live entry row of a lead starts its first dwell. The row of H1b
+        does not: it holds a date of another system. So the dwell of a lead
+        with that row is the dwell of before."""
         from gateway.routes.crm import pipeline
         from gateway.routes.crm.core import LEADS
 
@@ -711,14 +713,14 @@ class TestTheReaders:
         try:
             async with tenant_engine_scope(_app_dsn(p)), tenant_session(a) as db:
                 assert await pipeline.record_entry(
-                    db, LEADS, record, actor="system:backfill", origin="backfill_current",
+                    db, LEADS, record, actor="system:backfill", origin=origin,
                     at=record.created_at - timedelta(days=90))
         finally:
             release_tenant(token)
         await _ok(p, _rep(a), "PATCH", f"/leads/{lead}",
                   {"status_id": _lead_stage(p, a, "Working")})
         (move,) = _moves(p, lead)
-        assert move.dwell_seconds // 86400 == 90
+        assert move.dwell_seconds // 86400 == days
 
 
 # ── 10. The migration ───────────────────────────────────────────────────────
