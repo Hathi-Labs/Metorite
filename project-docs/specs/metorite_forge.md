@@ -1,6 +1,8 @@
 # Metorite Forge: one session runs many coding agents, on one PC or on every machine of a company
 
-**Status: ACTIVE (D268, 2026-12-10). Verified against the code on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. **FORGE-W3 (task 5992) is built on branch `forgew3-mt-590c596c` (draft pull request, 2026-12-10): `agent_places.py`, `place` on the connections list, the dialog, the session name on the read and the two watcher prompts. Not merged.** FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
+**Status: ACTIVE (D268, 2026-12-10). Verified against the code on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
+
+**Pull request 4287 merged FORGE-W3 (task 5992).** It holds `agent_places.py`, `place` on the connections list, the dialog, the session name on the read and the two watcher prompts.
 
 **The owner approved the shape on 2026-12-10.** The source is the product page `docs/forge/index.html` in claude-hub pull request 14. The words are the owner's, so they sit in a block that the linter does not read.
 
@@ -106,7 +108,7 @@ Each line was read at `3ebf0e8883`. Re-verify each anchor at dispatch.
 **Does not exist.**
 
 - The runner (SW-78, task 1924) and the recover step (SW-79, task 1925).
-- A start order, or any route that a Foreman could ask for work.
+- The door of the edge that a Foreman calls, and the 401 code `revoked` (FORGE-4b). The start order (migration 705) and the gateway half of the call (FORGE-4a, migration 718) are on `main`.
 - An identity of a machine. The map compares names only (`hostNameKey` in `agentMap.ts:1284`).
 - A machine setting on a project, and a start of a fix from a bug.
 - A test of the load of many machines.
@@ -837,7 +839,7 @@ The instructions for an agent say: attach each file that you made for a person, 
 | FORGE-5 (5958) | The claim with a start order, and one starter for each run | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-6 (5959) | An answer makes a new start order | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-5 | The watcher of task 1731, on a machine with a Foreman |
 | FORGE-7 (5960) | The Foreman talks to Metorite: the loop, the journal, the stop, its own checks | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-1, FORGE-4, FORGE-5 | **Task 1924 (SW-78)** |
-| FORGE-8 (5961) | Connect a machine: the dialog, the two tokens, the start at sign-in | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | none |
+| FORGE-8 (5961) | Connect a machine: the dialog, the two tokens, the start at sign-in | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7, FORGE-4 (task 5957): the door `POST /foreman/sync` and the 401 code `revoked` | none |
 | FORGE-9 (5962) | "Ask an agent" starts the agent, and the one line on the task, on a desk and on a phone | 2 | STANDARD | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-10 (5963) | Recover the jobs of a machine after a restart | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | **Task 1925 (SW-79)** |
 | FORGE-9c (6109) | A start with `new_run` never answers a question: `new_run` on `/agent-runs`, and the chat sends it (§4.5, §11.5 C7) | 2 | HIGH | AGENT-SAFE | none | FORGE-3 | none |
@@ -915,7 +917,7 @@ The instructions for an agent say: attach each file that you made for a person, 
 - **Done when.** R8: a sync takes a waiting order one time, and two syncs at once give it to one of them. A sync of another seat gets nothing. A lease that ends puts the order back for the same seat. An unknown key in the body gets 422. The report updates one machine row. A token without `box:runner` gets 403.
 - **Verify.** `uv run pytest tests/unit/test_foreman_sync_r8.py tests/unit/test_foreman_wire.py tests/unit/test_agent_box_health_r8.py tests/unit/test_agent_box_health_no_secret.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_mcp_edge_readonly.py -q`
 - **Fence.** `test_foreman_wire.py` and `test_foreman_sync_r8.py` (new), and the one-channel test of SW-77a.
-- **Status (2026-12-11).** FORGE-4 has two halves. **FORGE-4a (task 5957) is built on branch `t5957-forge4a`, dark, not merged.** It holds the gateway half: `routes/foreman_sync.py`, the one write `box_health.store_report`, and `agent_run_starts.sync_orders`. Migration 718 adds `foreman_version`, `agents`, `folders` and `foreman_seen_at`. FORGE-4b is the door of the edge and the code `revoked`.
+- **Status (2026-12-11).** FORGE-4 has two halves. **Pull request 4436 merged FORGE-4a (task 5957) as `c5723f3e15`. It ships dark.** It holds the gateway half: `routes/foreman_sync.py`, the one write `box_health.store_report`, and `agent_run_starts.sync_orders`. Migration 718 adds `foreman_version`, `agents`, `folders` and `foreman_seen_at`. FORGE-4b is the door of the edge and the code `revoked`.
 - **FORGE-4a, the wire.** The answer holds the lists `start` and `stop`, and `wait_s`. The route checks `machine` and does not store it, because its column is of FORGE-17. A sync keeps each health field that it omits, so a kept field can be old when the health runner stops (FORGE-7 must decide). A health report still replaces each one.
 - **FORGE-4a, a seat.** A seat is a machine that reported a Foreman, at any time (`foreman_seen_at`). A machine that only reports its health keeps the queue of today. `POST /starts` there answers 409 `no_foreman`.
 - **FORGE-4a, the take.** A sync takes an order only while its run is `created` on the seat, with no session and no act of an agent. FORGE-6 must widen this rule for an order of kind `answer`.
