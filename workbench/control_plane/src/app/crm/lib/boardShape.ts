@@ -80,7 +80,7 @@ export function readBoardShape(
   try {
     const raw = store.getItem(key);
     if (!raw) return DEFAULT_SHAPE;
-    const saved = JSON.parse(raw) as Partial<Record<keyof BoardShape, unknown>> | null;
+    const saved = JSON.parse(raw) as (Partial<Record<keyof BoardShape, unknown>> & { mergeClosed?: unknown }) | null;
     if (!saved || typeof saved !== "object") return DEFAULT_SHAPE;
     return {
       cardFields: Array.isArray(saved.cardFields) ? ids(saved.cardFields) : null,
