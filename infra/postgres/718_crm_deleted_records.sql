@@ -69,7 +69,7 @@ CREATE TABLE IF NOT EXISTS crm_deleted_records (
 );
 
 CREATE INDEX IF NOT EXISTS crm_deleted_records_newest
-    ON crm_deleted_records (organization_id, deleted_at DESC);
+    ON crm_deleted_records (organization_id, deleted_at DESC NULLS LAST);
 CREATE INDEX IF NOT EXISTS crm_deleted_records_record
     ON crm_deleted_records (organization_id, record_id);
 

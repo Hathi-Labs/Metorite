@@ -590,7 +590,8 @@ async def list_recycle_bin(
         rows = (await db.execute(text(
             "SELECT id, entity, title, deleted_by, deleted_at, timeline_count, left_out, "
             f"deleted_at + interval '{KEEP_DAYS} days' AS goes_at FROM crm_deleted_records "
-            f"WHERE {where} ORDER BY deleted_at DESC, id LIMIT {PAGE_SIZE} OFFSET :skip"),
+            f"WHERE {where} ORDER BY deleted_at DESC NULLS LAST, id "
+            f"LIMIT {PAGE_SIZE} OFFSET :skip"),
             {**args, "skip": (page - 1) * PAGE_SIZE})).fetchall()
     return RecycleOut(total=int(total or 0), page=page, page_size=PAGE_SIZE, rows=[
         RecycleRow(id=str(r.id), entity=r.entity, title=r.title, deleted_by=r.deleted_by,
