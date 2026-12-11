@@ -15,6 +15,7 @@ from acb_common import member_actions
 from fastapi import BackgroundTasks, Depends, HTTPException
 from gateway.routes.email import act_features
 from gateway.routes.email.core import (
+    _log,
     _tenant_session,
     provider_session,
     router,
@@ -28,6 +29,13 @@ from sqlalchemy import text
 #: password, so it shows as it is (review of the IMAP connect branch, P3).
 MAIL_SERVER_REFUSED_PREFIX = "The mail server did not send this mail. "
 
+#: The words of a send whose end is not known (task 6029). The mail server can
+#: take a mail and then answer late or drop the connection, so these words
+#: never say that nothing was sent. `lib/forward.ts` reads them.
+SEND_UNCONFIRMED = (
+    "We could not confirm that it was sent. Look in Sent before you send it again."
+)
+
 
 @contextmanager
 def _mail_server_refused(provider: object) -> Iterator[None]:
@@ -35,12 +43,26 @@ def _mail_server_refused(provider: object) -> Iterator[None]:
 
     Before this, a refused address, a bad certificate or the 60 s deadline
     reached the member as a bare 500. Only the IMAP provider is mapped: the
-    Gmail and Microsoft errors keep their own paths."""
+    Gmail and Microsoft errors keep their own paths.
+
+    Task 6029: "did not send" only when the server said no, or when the send
+    never started. After any other fault the mail may have gone, and a member
+    who reads "did not send" sends it twice."""
     try:
         yield
     except (OSError, ssl.SSLError, smtplib.SMTPException) as exc:
         if type(provider).__name__ != "IMAPProvider":
             raise
+        # `SMTPNotSupportedError` comes before the mail leaves this machine. A
+        # code that is no refusal, or text of smtplib itself (a line too long),
+        # can come after the server took the mail.
+        said_no = isinstance(
+            exc, (smtplib.SMTPRecipientsRefused, smtplib.SMTPNotSupportedError),
+        ) or (isinstance(exc, smtplib.SMTPResponseException)
+              and 400 <= exc.smtp_code < 600 and not isinstance(exc.smtp_error, str))
+        if not said_no and getattr(provider, "mail_started", True) is not False:
+            _log.warning("email.send_unconfirmed", error=type(exc).__name__)
+            raise HTTPException(status_code=502, detail=SEND_UNCONFIRMED) from None
         reason = str(exc).strip() or type(exc).__name__
         raise HTTPException(
             status_code=502, detail=MAIL_SERVER_REFUSED_PREFIX + reason[:300]) from None

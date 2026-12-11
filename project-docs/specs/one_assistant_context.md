@@ -1092,9 +1092,10 @@ waited there answered 504 before the gateway asked the provider.
 
 - The seccomp filter is a DENY list. It refuses each call that it names, and
   it passes each call that nobody named. The probes prove the calls in the
-  table, and no more. Condition 3 replaces this with an allow list.
+  table, and no more. Condition 3 replaces this with an allow list. **Closed
+  on 2026-12-11 (§4.1.2).**
 - A confined child can still read the Python and library dirs, which hold no
-  secret.
+  secret. **Closed on 2026-12-11 (§4.1.2).**
 - A Windows dev box runs the child unconfined, because Windows has no
   Landlock and no seccomp.
 
@@ -1113,7 +1114,7 @@ these three, and build none of them:
 3. **An allow list from a trace.** Trace the system calls of a real OCR read
    on the box, for a PDF scan and for an image. Build an allow list from
    that trace. Then review the deny list against it, or replace the deny
-   list with it.
+   list with it. **Built and reviewed on 2026-12-11 (§4.1.2).**
 
 Fence: `tests/unit/test_attachment_ocr.py`. Its Linux class
 `TestTheConfinement` runs on the Linux CI.
@@ -1159,6 +1160,130 @@ organization from a parameter, skip the release on an exception, and set
 `MAX_OCR_CHILDREN` back to 1. A fifth skips the check for no tenant.
 
 **Verify.** `timeout 900 uv run pytest tests/unit/test_attachment_ocr.py -n 2 -q`
+
+#### 4.1.2 · C3 as built: an allow list for the parse
+
+**Status.** Built and dark, 2026-12-11, task 6040. No migration. The flag
+`ATTACHMENT_OCR` is unchanged and stays off. The flip is the owner's gate.
+
+Risk HIGH (the isolation of hostile bytes). Gate AGENT-SAFE, because it is dark.
+
+**The verdict of the review.**
+
+1. The deny list was too wide. It let 18 of the 23 dangerous calls of the probe
+   reach the kernel. Landlock or a limit then stopped some, such as `execve` and
+   `fork`. Nothing stopped others, such as `userfaultfd` and a mapping of new
+   code. A bug in a decoder could use those on the kernel.
+2. The child now parses inside an allow list of twelve calls. It cannot open a
+   file, start a thread or a process, make a socket, or map code.
+3. The trace also found a fault that stops the flip on its own. The telemetry
+   of onnxruntime crashed each read that took longer than about 9 seconds. It
+   is now off.
+
+**Two filters, and the kernel takes the stricter answer.** `confine` installs
+the deny list first, as before. Then the child loads its libraries and its
+models. It has read no byte of the file, so only our own pinned code runs
+there. `allow_only` installs the allow list last. Then the child reads the file.
+
+The load needs 28 calls, and some of them open files and map code. The parse
+needs 11. One list for both steps would keep the 28 while a hostile file runs.
+
+**The trace.** `strace -f` followed the real worker on `aroh-dev-1` (kernel 7.0,
+glibc 2.39, Python 3.12 and 3.13). It read 69 made-up files:
+
+- PNG and JPEG in each mode, with EXIF, ICC, XMP, transparency and a second
+  picture. Also an animated PNG, an interlaced one, and one that claims too
+  many pixels.
+- PDFs of 1, 15, 20 and 400 pages. Pictures in JPEG2000, JBIG2, CCITT,
+  LZW, DCT and Flate.
+- PDFs with 120 fonts, with built-in fonts, with a form, with a huge page, and
+  with RC4 and AES, with and without a password.
+- Cut files, and files with damaged bytes.
+
+Other runs ended by a time kill, a CPU kill and a memory limit at seven sizes.
+Inside the list, the kernel refused only these: the search of PDFium for system
+fonts, the source lines of a Python traceback, and one signal reset at the exit.
+Not one changed an answer. The worker of `main` and the new worker gave the same
+answer for 68 files. The worker of `main` crashed on the other one.
+
+**The twelve calls.**
+
+| Call | What passes | Why the parse needs it | Why that is safe |
+|---|---|---|---|
+| `read` | descriptor 0 | the bytes of the file | It reaches stdin alone. |
+| `write` | descriptors 1 and 2 | the answer | 1 is the pipe to the parent, and 2 is `/dev/null`. |
+| `mmap` | anonymous memory, no `PROT_EXEC` | memory for a page | No file maps, and no new code runs. |
+| `mprotect` | no `PROT_EXEC` | `malloc` under memory pressure (reasoned, not seen) | Data never turns into code. |
+| `munmap`, `brk`, `mremap` | any argument | memory | They act on the child alone, under `RLIMIT_AS`. |
+| `madvise` | `DONTNEED`, `FREE`, `HUGEPAGE` | `malloc` and numpy | Each is a hint. The others are refused. |
+| `futex` | the wait and wake forms | the lock of a C++ static | The requeue and priority forms had privilege bugs, and they are refused. |
+| `clock_gettime` | any argument | the soft deadline, on a box whose clock asks the kernel (reasoned) | It reads a clock. |
+| `exit`, `exit_group` | any argument | the end | They end the child. |
+
+**The dangerous calls, and why each one is out.**
+
+| Call | Who makes it | Verdict |
+|---|---|---|
+| `execve`, `fork`, `pipe2`, `wait4`, `chmod` | The telemetry of onnxruntime, in the load. It ran a shell for `blkid; hostname`. | Out. The telemetry is off. |
+| `clone`, `clone3` | The thread of the telemetry, in the load. | Out. A filter cannot read the flags of `clone3`. No thread starts after the load, so the question does not arise. |
+| `socket` | urllib3 asks for IPv6 when it loads. rapidocr imports it. | Out. The deny list refuses it in the load too. |
+| `openat`, the `stat` family, `readlink`, `getdents64` | Python, in the load. | Out in the parse. `_preload` imports each module that a read can need. |
+| `mmap` and `mprotect` with `PROT_EXEC` | The loader of libraries, in the load. | Out in the parse. |
+| `ioctl`, `fcntl`, `prctl` | Python and the libraries, in the load. | Out in the parse. No argument check is left to get wrong. |
+| `rt_sigaction`, `rt_sigreturn` | Python, when it exits. | Out. The child runs no handler, and an exploit can abuse `rt_sigreturn`. |
+| `ptrace`, `process_vm_readv`, `io_uring_setup`, `bpf`, `userfaultfd`, `keyctl`, `perf_event_open`, `unshare`, `memfd_create` | Nothing. | Out. |
+
+**A refused call answers EPERM. It does not kill the child.** A refused call
+does nothing in both cases. With EPERM, a library that can do without the call
+reads on, as PDFium does with no fonts. A call of another architecture kills
+the child.
+
+**It fails closed.** The child answers "unavailable" when the filter does not
+install, when one thread stays unbound, or on another machine than x86-64. Then
+it reads no byte. The member reads "I cannot read scanned files on this server".
+The parent logs `attachment_ocr.unavailable` as an error.
+
+**The telemetry.** The wheel of onnxruntime 1.30.0 reports to Microsoft by
+default, also on Linux. The confinement refused the shell, the device id and the
+socket. But the thread then crashed the child (SIGSEGV) about 9 seconds after
+the start, in 4 of 4 reads. With `ORT_DISABLE_TELEMETRY=1`, 0 of 2 reads crashed.
+The worker sets that switch before the import. The web reader
+(`web_reader_worker.py`) loads the same wheel and does not set it. That is a
+task of its own.
+
+**What Landlock adds.** It holds from before the load, and it does not depend on
+the list. The child can read the Python and library dirs only, write nowhere,
+and not use TCP. So a mistake in the list alone opens no file of the gateway.
+
+**The risk that is left.**
+
+- A bug of the kernel in one of the twelve calls. Keep the kernel of the box
+  current.
+- A hostile file can make the child write a false text. That text goes to the
+  assistant of the same organization, as each text of a stranger does. The
+  parent checks the shape of each line and stops at 4 MiB.
+- A hostile file can use the CPU and the memory of one child, up to its caps.
+- A new version of a library can need one more call or one more module. Then the
+  read fails and nothing opens. `TestTheReader` fails first, in CI.
+- A rare file can reach a module that no test file reached. The member reads that
+  the file did not read.
+- The load runs inside the deny list alone. A hostile wheel is out of scope here.
+- A Windows dev box has no filter.
+
+**What to check on the box (kernel 6.8).** The trace ran on kernel 7.0. Before
+the flip, run this as the user of the gateway. It reads three made-up pages and
+opens no customer file, no database and no network:
+
+`.venv/bin/python scripts/ocr_confine_probe.py`
+
+The last line must be `PASS`. It proves that the three pages read, that the child
+has one thread and two filters, and that 23 dangerous calls are refused.
+
+**Fence.** `tests/unit/test_attachment_ocr_allow_list.py` (R7). It fails when a
+call joins the list, when `main` reads the file before the list, when a parse
+opens a file, and when the deny list of the other children changes.
+
+**Verify.** `timeout 900 uv run pytest tests/unit/test_attachment_ocr_allow_list.py tests/unit/test_attachment_ocr.py tests/unit/test_web_reader_confine.py -n 2 -q`
 
 ### 4.2 OA-7: the email tool pack, and the pack mechanism
 
