@@ -621,10 +621,10 @@ class TestTheJobs:
         out = await sync(fw, jobs=[{**job, "state": "ended", "result": "stopped"}])
         assert out["stop"] == [] and _ids(out) == [new]
 
-    async def _again(self, ws: Any, made: dict[str, Any]) -> str:
-        """A second start of the task of *made*, at the same seat."""
+    async def _again(self, ws: Any, made: dict[str, Any], seat: str = "seat_a") -> str:
+        """A second start of the task of *made*."""
         r = await person(ws, "POST", f"/projects/tasks/{made['task_id']}/starts",
-                         {"connection_id": ws.c["seat_a"]})
+                         {"connection_id": ws.c[seat]})
         assert r.status_code == 201, r.text
         return r.json()["start"]["id"]
 
@@ -651,6 +651,29 @@ class TestTheJobs:
         _sql(fw, "UPDATE pm_agent_run_starts SET lease_until = now() - interval '1 second'"
                  " WHERE id = CAST(:s AS uuid)", s=made["id"])
         assert _ids(await sync(fw)) == [new]
+
+    async def test_a_live_job_holds_its_task_after_a_reconnect(self, fw) -> None:
+        """The old order is at the old seat, and the new start at the new one."""
+        for seat in ("seat_a_two", "seat_b"):
+            await sync(fw, seat)
+        made = await self._taken(fw)
+        job = {"start_id": made["id"], "state": "running"}
+        await sync(fw, jobs=[job])
+        _sql(fw, "UPDATE pm_agent_runs SET status = 'released'")
+        new = await self._again(fw, made, "seat_a_two")
+        out = await sync(fw, "seat_a_two", jobs=[job])
+        assert _ids(out, "stop") == [made["id"]] and _ids(out) == []
+        assert (_order(fw, new).state, _order(fw, new).reason) == ("waiting", "line")
+        # The order id of another organization, or of another member, holds nothing.
+        task_b = fw.b.task(fw.project_b, fw.lane_b, "B")
+        r = await person(fw, "POST", f"/projects/tasks/{task_b}/starts",
+                         {"connection_id": fw.c["seat_b"]}, email=MEMBER_B)
+        assert r.status_code == 201, r.text
+        _sql(fw, "UPDATE pm_agent_run_starts SET member_email = :m WHERE id = CAST(:s AS uuid)",
+             m=MEMBER_A2, s=made["id"])
+        other = {"start_id": r.json()["start"]["id"], "state": "running"}
+        out = await sync(fw, "seat_a_two", jobs=[job, other])
+        assert _ids(out) == [new] and out["stop"] == []
 
     @pytest.mark.parametrize("state", ["running", "stopping"])
     async def test_a_stop_reaches_the_job_after_a_reconnect(self, fw, state) -> None:

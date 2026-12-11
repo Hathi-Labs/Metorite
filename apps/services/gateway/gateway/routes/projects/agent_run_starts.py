@@ -470,14 +470,15 @@ _STOP_STATUSES_SQL = ", ".join(f"'{x}'" for x in STOP_RUN_STATUSES)
 
 #: An older job of the same task may still live at the seat. Its run is over,
 #: so the task was free for a new start. The new one waits while this report
-#: names the old job as live (``:live``), or while the old order is under its
+#: names the old job as live (``:live``, at any seat of the member, because a
+#: machine that signs in again gets a new one), or while the old order is under its
 #: lease. The stored ``running`` is no reason, because a job that nobody
 #: reports would hold its task for ever.
 _TASK_BUSY_SQL = (
     "EXISTS (SELECT 1 FROM pm_agent_run_starts o WHERE o.task_id = s.task_id"
-    " AND o.seat_connection_id = s.seat_connection_id AND o.id <> s.id"
-    " AND (o.id = ANY(CAST(:live AS uuid[]))"
-    "      OR (o.state = 'taken' AND o.lease_until > now())))"
+    " AND o.organization_id = s.organization_id AND o.member_email = s.member_email"
+    " AND o.id <> s.id AND (o.id = ANY(CAST(:live AS uuid[]))"
+    "      OR (o.seat_connection_id = s.seat_connection_id AND o.state = 'taken' AND o.lease_until > now())))"
 )
 
 #: Why an order waits for the older job of its task (§4.3).
