@@ -243,9 +243,9 @@ class TestEachRefusalSaysWhatToDo:
         """A refusal that a new reader adds must be in the table above, or it
         must hold its next step in the ``raise``."""
         known = {"unsupported_sentence", "too_large_sentence", "_wrong_content",
-                 "_not_readable", "_not_utf8", "_too_complex", "_too_large"}
+                 "_not_readable", "_not_utf8", "_too_complex", "_too_large", "_locked"}
         names = {"_TOO_SLOW", "_NOT_HTML", "_NOT_PDF", "_TOO_MANY_FONTS", "_NOT_WORD",
-                 "_NOT_MAIL", "_TOO_COMPLEX"}
+                 "_NOT_MAIL", "_TOO_COMPLEX", "_NOT_TABLE", "_BINARY_DATA", "_PDF_PASSWORD"}
         bad = []
         for node in ast.walk(ast.parse(inspect.getsource(module))):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)

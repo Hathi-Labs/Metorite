@@ -544,7 +544,7 @@ class TestTheDailyCap:
     async def test_a_refused_start_gives_the_slot_back(self, box) -> None:
         box["raises"] = broker.SandboxBusy("full")
         out = await cr.compute_run("pass", [])
-        assert "Nothing ran" in out
+        assert out == cr.NOT_STARTED
         assert all(v == 0 for v in box["redis"].n.values())
 
 

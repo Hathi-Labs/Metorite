@@ -3,7 +3,12 @@
 D85 took ``code_task`` from every shared agent. On 2026-10-02 and 2026-10-03
 the projects-assistant of a customer org used it on the production host to
 read a member's ``.docx``. This module gives that flow back with no code
-execution at all: it parses bytes in this process and returns text.
+execution at all: it parses bytes and returns text.
+
+**It never runs in the gateway process** (task 6072). Each reader here runs in a
+confined child, through :mod:`acb_skills.attachment_child`. A fence fails when a
+caller of ``apps/`` or ``packages/`` calls a reader of this module directly. A
+:class:`MemoryError` is the memory cap of that child, so no reader hides it.
 
 The rules, each with a test in ``tests/unit/test_read_attachment.py``,
 ``tests/unit/test_attachment_xlsx.py`` or
@@ -84,7 +89,7 @@ The rules, each with a test in ``tests/unit/test_read_attachment.py``,
   and the chat upload route says it at upload.
 
 The module reads no file and no context. ``acb_skills.attachment_tools``
-finds the file, and calls :func:`extract_text` on its bytes.
+finds the file, and gives its bytes to ``acb_skills.attachment_child``.
 
 OCR (WS-67 OA-3) is NOT here, and this module stays free of processes. A
 scanned PDF gives page heads and no words here. :func:`text_state` says so,
@@ -136,6 +141,7 @@ __all__ = [
     "Extracted",
     "FontsRefused",
     "ReaderBusy",
+    "check_legacy_office",
     "extract_slides",
     "extract_table",
     "extract_text",
@@ -361,6 +367,14 @@ class ReaderBusy(str):
     """
 
 
+class ReaderStopped(ReaderBusy):
+    """The refusal of a read whose process ended with no answer (task 6072).
+
+    The file or the server can be the cause. So a background caller tries again,
+    and it bounds how often.
+    """
+
+
 @dataclass(frozen=True)
 class Extracted:
     """The text of one file, and how much of the file it covers.
@@ -570,10 +584,7 @@ def _delimited_table(
             if cells > MAX_XLSX_CELLS:
                 break
     except csv.Error:
-        raise AttachmentRefused(
-            "This file is not a readable table. Open it in a spreadsheet app, save "
-            "it as .xlsx, and attach that file."
-        ) from None
+        raise AttachmentRefused(_NOT_TABLE) from None
     return [grid.table()], stopped
 
 
@@ -641,6 +652,13 @@ def _real_kind(data: bytes, kind: str) -> str:
     return ".tsv" if kind == ".xls" else ".txt"
 
 
+def check_legacy_office(data: bytes, suffix: str) -> None:
+    """Refuse a real binary file with an older Office name, from its first bytes.
+    The chat upload route calls it. Each other file passes."""
+    if suffix.lower() in LEGACY_OFFICE:
+        _real_kind(data, suffix.lower())
+
+
 def _strip_bom(data: bytes) -> bytes:
     """*data* without a leading UTF-8 byte order mark."""
     return data[3:] if data.startswith(_UTF8_BOM) else data
@@ -659,6 +677,25 @@ def _wrong_content(kind: str) -> str:
     )
 
 
+def _locked(kind: str) -> str:
+    fmt = _kind_name(kind)
+    return (
+        f"I could not read this file as {_article(fmt)} {fmt}. It has a "
+        f"password, or it is an older file with a new name. Ask the member "
+        f"to remove the password, or to save it again as {kind}."
+    )
+
+
+_NOT_TABLE = (
+    "This file is not a readable table. Open it in a spreadsheet app, save "
+    "it as .xlsx, and attach that file."
+)
+_BINARY_DATA = (
+    "This file holds binary data, so it is not a text file. Open it in the "
+    "app that made it, save it as PDF or text, and attach that file."
+)
+
+
 def _check_magic(data: bytes, kind: str) -> None:
     """Refuse a file whose first bytes do not match its suffix.
 
@@ -668,12 +705,7 @@ def _check_magic(data: bytes, kind: str) -> None:
     """
     if kind in _ZIP_SUFFIXES:
         if data.startswith(_OLE_MAGIC):
-            fmt = _kind_name(kind)
-            raise AttachmentRefused(
-                f"I could not read this file as {_article(fmt)} {fmt}. It has a "
-                f"password, or it is an older file with a new name. Ask the member "
-                f"to remove the password, or to save it again as {kind}."
-            )
+            raise AttachmentRefused(_locked(kind))
         if not data.startswith(_ZIP_MAGIC):
             raise AttachmentRefused(_wrong_content(kind))
     elif kind == ".pdf":
@@ -696,10 +728,7 @@ def _decode(data: bytes) -> str:
     else:
         text = data.decode("utf-8-sig", errors="replace")
     if "\x00" in text:
-        raise AttachmentRefused(
-            "This file holds binary data, so it is not a text file. Open it in the "
-            "app that made it, save it as PDF or text, and attach that file."
-        )
+        raise AttachmentRefused(_BINARY_DATA)
     return text
 
 
@@ -1003,7 +1032,7 @@ def _html_text(data: bytes, deadline: _Deadline) -> Extracted:
     text = _decode(data)
     try:
         lines, stopped = html_to_lines(text, deadline)
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_NOT_HTML) from None
@@ -1031,6 +1060,7 @@ def html_to_lines(text: str, deadline: _Deadline) -> tuple[list[str], bool]:
 #: first word is the app that saves the file.
 _WORD = "Word document"
 _EXCEL = "Excel workbook"
+_RTF = "Rich Text document"
 
 
 def _article(fmt: str) -> str:
@@ -1421,7 +1451,7 @@ def _docx_text(data: bytes, deadline: _Deadline) -> Extracted:
         _parse_xml(xml, body, deadline)
         if body.clipped:
             body.flush()
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_NOT_WORD) from None
@@ -1902,7 +1932,7 @@ def _open_book(
             if len(zf.infolist()) > MAX_ZIP_ENTRIES:
                 raise AttachmentRefused(_not_readable(_EXCEL))
             return _read_book(zf, deadline, grid_size)
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_not_readable(_EXCEL)) from None
@@ -2191,7 +2221,7 @@ def _open_deck(data: bytes, deadline: _Deadline) -> tuple[_Deck, int]:
                 raise AttachmentRefused(_not_readable(_POWERPOINT))
             total = _read_deck(zf, deadline, deck)
         deck.body.flush()
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_not_readable(_POWERPOINT)) from None
@@ -2300,6 +2330,25 @@ def extract_slides(
     return Slides(slides=slides, total=total, stopped=deck.full())
 
 
+@functools.cache
+def refusal_sentences() -> frozenset[str]:
+    """Each sentence that a reader of this module can refuse a file with.
+
+    ``attachment_child`` takes a refusal of its child only when it is one of
+    these, so a child can give the model no words of its own (task 6072).
+    Fence: ``test_attachment_child.py``, which fails on a sentence off the list.
+    """
+    formats = {*KIND_NAMES.values(), _WORD, _EXCEL, _POWERPOINT, _RTF}
+    kinds = SUPPORTED_SUFFIXES | TABLE_SUFFIXES | frozenset(LEGACY_OFFICE)
+    return frozenset({
+        _TOO_SLOW, _NOT_TABLE, _BINARY_DATA, _NOT_HTML, _NOT_PDF, _PDF_PASSWORD,
+        _TOO_MANY_FONTS, too_large_sentence(),
+        *(say(f) for f in formats
+          for say in (_not_readable, _not_utf8, _too_complex, _too_large)),
+        *(say(k) for k in kinds for say in (unsupported_sentence, _wrong_content, _locked)),
+    })
+
+
 #: The kinds that the viewer reads as plain text, and the older Office kinds
 #: that it refuses with their own sentence (FV-4).
 TEXT_PREVIEW_SUFFIXES = frozenset({".odt"}) | frozenset(LEGACY_OFFICE)
@@ -2337,12 +2386,14 @@ def _open_pdf(data: bytes) -> Any:
         except Exception:  # a cipher that pypdf cannot run is a lock too
             opened = 0
         if not opened:
-            raise AttachmentRefused(
-                "This PDF has a password, so I cannot read it. Ask the member "
-                "to attach a copy without one."
-            )
+            raise AttachmentRefused(_PDF_PASSWORD)
     return reader
 
+
+_PDF_PASSWORD = (
+    "This PDF has a password, so I cannot read it. Ask the member "
+    "to attach a copy without one."
+)
 
 _TOO_MANY_FONTS = (
     "This PDF has too many fonts, or too much font data, so I did not read it. "
@@ -2354,6 +2405,8 @@ def _resolve(obj: Any) -> Any:
     """*obj* with an indirect reference followed, or ``None``."""
     try:
         return obj.get_object() if obj is not None else None
+    except MemoryError:
+        raise
     except Exception:  # a broken reference is no font
         return None
 
@@ -2380,6 +2433,8 @@ def _font_bytes(font: Any, sizes: dict[int, int]) -> int:
     if key not in sizes:
         try:
             sizes[key] = len(target.get_data())
+        except MemoryError:  # the cap of the child (task 6072)
+            raise
         except Exception:  # pypdf fails this font at once, so it costs nothing
             sizes[key] = 0
     return sizes[key]
@@ -2448,7 +2503,7 @@ def _page_text(pages: Any, index: int, deadline: _Deadline) -> tuple[str, int]:
     try:
         _check_fonts(pages[index], deadline)
         text = (pages[index].extract_text(visitor_operand_before=_visit) or "").strip()
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # one bad page is not a bad file
         text = PAGE_UNREADABLE
@@ -2489,7 +2544,7 @@ def _pdf_text(data: bytes, deadline: _Deadline) -> Extracted:
                     break
         if fonts is not None and not words:
             raise fonts
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_NOT_PDF) from None
@@ -2904,7 +2959,7 @@ def _odf_text(data: bytes, kind: str, deadline: _Deadline) -> Extracted:
             _used, cut = _stream_xml(zf, info, counted, deadline, fmt, MAX_DOCX_XML_BYTES)
         if isinstance(handler, _OdfBody):
             handler.flush()
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_not_readable(fmt)) from None
@@ -3015,7 +3070,7 @@ class _Rtf:
         if brace == b"{":
             self.stack.append((self.skipping, self.uc))
             if len(self.stack) > MAX_RTF_DEPTH:
-                raise AttachmentRefused(_too_complex("Rich Text document"))
+                raise AttachmentRefused(_too_complex(_RTF))
         elif self.stack:
             self.skipping, self.uc = self.stack.pop()
         self.fallback = 0

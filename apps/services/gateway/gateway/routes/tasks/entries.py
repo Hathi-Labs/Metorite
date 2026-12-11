@@ -41,6 +41,13 @@ open, ``calendar_sync.meetings.send`` makes ONE provider create, and Google or
 Microsoft sends the invites. With the flag off, a body that names one of the
 three is a 422, and no request goes. ``POST .../{id}/send`` is Try again.
 
+**A change or a cancel of a sent meeting (MEET-3, §8.5 rules 13 to 19).**
+With the flag on, a PATCH saves the change as ``pending``, and a DELETE
+saves ``cancelled`` and ``pending``. After the commit, the send makes ONE
+update or ONE cancel, and only when the route moved the row out of a state
+that was not ``pending``. With the flag off, both answer 409
+(:func:`_refuse_sent_meeting`).
+
 **Time.** A timed entry takes ``starts_at`` and ``ends_at`` WITH a UTC offset.
 A naive time is a 422, because it reads in the zone of the database session.
 An all-day entry takes ``start_date`` and ``end_date`` as dates, with no zone
@@ -67,6 +74,7 @@ from acb_common import get_settings
 from acb_common.invite import address
 from acb_common.pg_text import storable
 from fastapi import Depends, HTTPException, Response
+from fastapi.responses import JSONResponse
 from gateway.calendar_sync import meetings
 from gateway.calendar_sync.flags import invites_allowed, send_invites_allowed
 from gateway.routes.tasks.core import _tenant_session, router
@@ -162,10 +170,14 @@ class EntryIn(BaseModel):
 
 class EntryPatch(BaseModel):
     """A change to one of my events. Only the fields sent change. ``null``
-    clears a nullable field. A time pair sent whole replaces the other pair."""
+    clears a nullable field. A time pair sent whole replaces the other pair.
+
+    MEET-3: ``guests`` is the whole new guest list of a sent meeting. Any
+    other event answers 422 for it."""
 
     model_config = ConfigDict(extra="forbid")
 
+    guests: list[GuestIn] | None = Field(None, max_length=meetings.MAX_GUESTS)
     title: str | None = None
     notes: str | None = Field(None, max_length=NOTES_MAX)
     location: str | None = Field(None, max_length=LOCATION_MAX)
@@ -236,6 +248,13 @@ class EntryModel(BaseModel):
     invite_error: str | None = None
     #: MEET-1. ``meet``, ``teams`` or ``link`` on my own meeting, else NULL.
     call: str | None = None
+    #: MEET-3. On my own meeting only: the guest addresses, and the address of
+    #: the account that sends it. The window of a change shows both.
+    guests: list[str] | None = None
+    send_from: str | None = None
+    #: MEET-3 fix round P3-2. True when the meeting reached the provider once,
+    #: so a cancel tells the guests even after a later send failed.
+    at_provider: bool | None = None
 
 
 def _answer_place(data: dict[str, Any]) -> str | None:
@@ -270,7 +289,8 @@ def _wire(value: Any) -> Any:
     return value
 
 
-_MEETING_FIELDS = ("invite_state", "invite_error", "call")
+_MEETING_FIELDS = ("invite_state", "invite_error", "call", "guests", "send_from",
+                   "at_provider")
 
 
 def _out(row: Any, me: str) -> dict[str, Any]:
@@ -285,6 +305,8 @@ def _out(row: Any, me: str) -> dict[str, Any]:
         data["invite_state"] = getattr(row, "provider_sync_state", None)
         data["invite_error"] = getattr(row, "provider_sync_error", None)
         data["call"] = getattr(row, "call_kind", None)
+        data["guests"] = list(getattr(row, "guest_emails", None) or [])
+        data["at_provider"] = getattr(row, "external_id", None) is not None
     return EntryModel(**data).model_dump()
 
 
@@ -475,7 +497,7 @@ MINE_SQL = "owner_email = :me AND kind = 'event'"
 
 _MINE_FOR_UPDATE_SQL = (
     "SELECT id, starts_at, ends_at, start_date, end_date, push_connection_id, "
-    "status, provider_sync_state, provider_sync_error "
+    "status, provider_sync_state, provider_sync_error, external_id, call_kind "
     "FROM calendar_entries "
     f"WHERE id = CAST(:id AS uuid) AND {MINE_SQL} FOR UPDATE"
 )
@@ -512,11 +534,41 @@ def _visible_ids(conditions: tuple[str, ...]) -> str:
     return " UNION ".join(parts)
 
 
+#: MEET-3. Only on my own meeting: its guests and the account that sends it.
+_MY_MEETING = "e.push_connection_id IS NOT NULL AND e.owner_email = :me"
+_MEETING_FACTS = (
+    f"CASE WHEN {_MY_MEETING} THEN (SELECT array_agg(g.email ORDER BY g.created_at, g.id) "
+    "FROM calendar_entry_attendees g WHERE g.organization_id = e.organization_id "
+    "AND g.entry_id = e.id AND g.role = 'attendee' AND g.member_email IS NULL "
+    "AND g.email IS NOT NULL) END AS guest_emails")
+
+
+async def _fill_send_from(db: Any, me: str, found: list[dict[str, Any]], rows: Any) -> None:
+    """``send_from`` of my own meetings: the address of the account that sends
+    each one. It reads the account through the calendar connections seam, the
+    one reader of the connections table (``test_crm_connection_scan.py``), and
+    only an account of *me*."""
+    from gateway.calendar_sync import connections
+
+    seen: dict[str, str | None] = {}
+    for data, row in zip(found, rows, strict=True):
+        cid = getattr(row, "push_connection_id", None)
+        if not data.get("is_mine") or cid is None:
+            continue
+        key = str(cid)
+        if key not in seen:
+            conn = await connections.get_connection(db, str(row.organization_id), key)
+            mine = conn is not None and (conn.member_email or "").strip().lower() == me
+            meta = (conn.provider_meta or {}) if mine else {}
+            seen[key] = meta.get("account_email") if isinstance(meta, dict) else None
+        data["send_from"] = seen[key]
+
+
 def _select_sql(conditions: tuple[str, ...]) -> str:
     """The entries of :func:`_visible_ids`, each with MY attendee row."""
     return (
         "SELECT e.*, a.role AS my_role, a.rsvp AS my_rsvp, "
-        "a.lead_minutes AS my_lead_minutes "
+        f"a.lead_minutes AS my_lead_minutes, {_MEETING_FACTS} "
         f"FROM ({_visible_ids(conditions)}) v "
         "JOIN calendar_entries e ON e.id = v.id "
         "LEFT JOIN calendar_entry_attendees a "
@@ -780,6 +832,7 @@ async def read_my_entries(
     if invites and mail_rsvp:
         for data, row in zip(found, rows, strict=True):
             _offer_mail_reply(data, row, me)
+    await _fill_send_from(db, me, found, rows)
     return found
 
 
@@ -863,7 +916,9 @@ async def _read_one(db: Any, entry_id: Any, me: str) -> dict[str, Any]:
     )).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Entry not found")
-    return _out(row, me)
+    found = [_out(row, me)]
+    await _fill_send_from(db, me, found, [row])
+    return found[0]
 
 
 async def _load_mine(db: Any, entry_id: UUID, me: str) -> Any:
@@ -881,25 +936,48 @@ async def _load_mine(db: Any, entry_id: UUID, me: str) -> Any:
     return row
 
 
-def _refuse_sent_meeting(stored: Any) -> None:
-    """Until MEET-3, a meeting that Metorite sends (or sent) is not changed or
-    deleted here: the guests would not hear of it, and a delete during the
-    send would leave a live invite that Metorite no longer tracks (audit
-    P1-3). It holds with the send flag off too.
-
-    Two rows are free (review P1 and P2): a meeting cancelled at Google or
-    Outlook (the sync wrote ``cancelled``), and a failed send whose code says
-    that no request went out."""
+def _free_meeting(stored: Any) -> bool:
+    """A meeting row that a route changes as a plain event (review P1 and
+    P2, §8.5 rule 13): a meeting that the provider cancelled (the sync, or an
+    update that found it gone, wrote ``cancelled`` and ``sent``), and a send
+    that failed before any request, with no provider event."""
     if getattr(stored, "push_connection_id", None) is None:
-        return
-    if getattr(stored, "status", None) == "cancelled":
-        return
-    if (getattr(stored, "provider_sync_state", None) == "failed"
-            and getattr(stored, "provider_sync_error", None) in meetings.NOTHING_SENT):
+        return True
+    state = getattr(stored, "provider_sync_state", None)
+    if getattr(stored, "status", None) == "cancelled" and state in ("sent", None):
+        return True
+    if (getattr(stored, "status", None) == "cancelled" and state == "failed"
+            and getattr(stored, "provider_sync_error", None) == meetings.CANCEL_AT_PROVIDER):
+        return True  # Metorite could not find it to cancel it: the member did, in Outlook
+    return (state == "failed" and getattr(stored, "external_id", None) is None
+            and getattr(stored, "provider_sync_error", None) in meetings.NOTHING_SENT)
+
+
+def _refuse_sent_meeting(stored: Any) -> None:
+    """With ``CALENDAR_SEND_INVITES_ORGS`` off, a meeting that Metorite sends
+    (or sent) is not changed or deleted here (§8.5 rules 6 and 13): the
+    guests would not hear of it, and a delete during the send would leave a
+    live invite that Metorite no longer tracks (audit P1-3)."""
+    if _free_meeting(stored):
         return
     raise HTTPException(
         status_code=409,
         detail="Change or cancel a sent meeting in Google or Outlook for now.")
+
+
+def _sends_change(stored: Any, org: str | None, me: str) -> bool:
+    """MEET-3. True when a change of *stored* goes to the provider. With the
+    flag off, a sent meeting answers 409 here and changes nothing."""
+    if stored.push_connection_id is None:
+        return False
+    if not send_invites_allowed(org, me):
+        _refuse_sent_meeting(stored)
+        return False
+    return not _free_meeting(stored)
+
+
+#: Rule 13. A change of a sent meeting cannot name these.
+_NOT_A_MEETING_CHANGE = ("status", "recurrence", "series_id")
 
 
 async def _require_my_series(db: Any, series_id: str, me: str, *, entry_id: str | None) -> None:
@@ -1052,6 +1130,59 @@ async def _check_limit(db: Any, org: str, me: str) -> None:
             detail=f"You can send {meetings.DAILY_LIMIT} meetings in 24 hours. Try again later.")
 
 
+#: MEET-3 rule 18. The cancel of a sent meeting, saved first.
+_CANCEL_PENDING_SQL = (
+    "UPDATE calendar_entries SET status = 'cancelled', provider_sync_state = 'pending', "
+    f"provider_sync_error = NULL, updated_at = now() WHERE id = CAST(:id AS uuid) AND {MINE_SQL}")
+
+
+def _check_meeting_change(
+    user: Any, stored: Any, changes: dict[str, Any], values: dict[str, Any],
+) -> None:
+    """Rule 13 and rule 4, before any write."""
+    _require_person(user)
+    named = [k for k in _NOT_A_MEETING_CHANGE if k in changes]
+    if named:
+        raise HTTPException(
+            status_code=422, detail=f"A sent meeting cannot change {', '.join(named)}.")
+    if stored.status == "cancelled":
+        raise HTTPException(status_code=409, detail="This meeting is being cancelled.")
+    if "conference_url" in values:
+        if stored.call_kind != "link":
+            raise HTTPException(
+                status_code=422, detail="conference_url goes with call link only.")
+        if not values["conference_url"]:
+            raise HTTPException(status_code=422, detail="call link needs conference_url.")
+
+
+async def _meeting_guests(
+    db: Any, org: str, me: str, stored: Any, raw: list[GuestIn] | None,
+) -> list[tuple[str, str | None]]:
+    """Rules 2 and 3 on a new guest list: checked, with no twin, without me
+    and without the account that sends."""
+    from gateway.calendar_sync import connections
+
+    guests = _guests(raw, me)
+    conn = await connections.get_connection(db, org, str(stored.push_connection_id))
+    account = str((conn.provider_meta if conn else {}).get("account_email") or "").strip().lower()
+    return [(e, n) for e, n in guests if e != account]
+
+
+async def _send_after(org: str | None, entry_id: UUID, me: str, stored: Any) -> None:
+    """Rule 14: a route starts a send only when it moved the row out of a
+    state that is not ``pending``. A send in flight finds the change at its
+    write-back (rule 15). A row that failed may have reached the provider,
+    so its send reads the event first."""
+    if stored.provider_sync_state == "pending":
+        return
+    assert org is not None
+    # After ``changed_at_provider`` the row holds the provider's fields and
+    # etag, so the next change goes with If-Match and no read (fix round P1-A).
+    retry = (stored.provider_sync_state == "failed"
+             and stored.provider_sync_error != "changed_at_provider")
+    await meetings.send(org, str(entry_id), me, retry=retry)
+
+
 _INSERT_GUEST_SQL = (
     "INSERT INTO calendar_entry_attendees (entry_id, email, display_name, role, rsvp) "
     "VALUES (CAST(:id AS uuid), :email, :name, 'attendee', 'needs_action')")
@@ -1174,9 +1305,12 @@ async def update_entry(
     half of the stored pair, and the result must still be one complete pair.
     """
     me = _member(user)
+    org = str(user.organization_id or "") or None
     changes = payload.model_dump(exclude_unset=True)
     if not changes:
         raise HTTPException(status_code=422, detail="Nothing to change.")
+    named_guests = "guests" in changes
+    changes.pop("guests", None)
     for field in ("title", "status", "busy"):
         if field in changes and changes[field] is None:
             raise HTTPException(status_code=422, detail=f"{field} cannot be null.")
@@ -1184,7 +1318,11 @@ async def update_entry(
     sent = [k for k in (*_TIMED, *_DAYS) if k in changes]
     async with _tenant_session() as db:
         stored = await _load_mine(db, entry_id, me)
-        _refuse_sent_meeting(stored)
+        meeting = _sends_change(stored, org, me)
+        if named_guests and not meeting:
+            raise HTTPException(status_code=422, detail="guests go with a sent meeting only.")
+        if meeting:
+            _check_meeting_change(user, stored, changes, values)
         if sent:
             merged: dict[str, Any] = {k: getattr(stored, k) for k in (*_TIMED, *_DAYS)}
             new_timed = any(changes.get(k) is not None for k in _TIMED)
@@ -1199,6 +1337,9 @@ async def update_entry(
             await _require_my_series(db, values["series_id"], me, entry_id=str(entry_id))
         columns = [c for c in _WRITE_COLUMNS if c in values]
         assignments = [f"{c} = {_bind(c)}" for c in columns]
+        if meeting:
+            # Rule 14: save first, as pending, then send once.
+            assignments += ["provider_sync_state = 'pending'", "provider_sync_error = NULL"]
         assignments.append("updated_at = now()")
         await db.execute(
             text(
@@ -1207,6 +1348,15 @@ async def update_entry(
             ),
             {**{c: values[c] for c in columns}, "id": str(entry_id), "me": me},
         )
+        if meeting and named_guests:
+            assert org is not None
+            await meetings.replace_guests(db, org, str(entry_id), await _meeting_guests(
+                db, org, me, stored, payload.guests))
+        if not meeting:
+            return await _read_one(db, entry_id, me)
+    # The commit is done, and no session is open (rule 14).
+    await _send_after(org, entry_id, me, stored)
+    async with _tenant_session() as db:
         return await _read_one(db, entry_id, me)
 
 
@@ -1221,10 +1371,26 @@ async def delete_entry(
     column has no foreign key, and CE-8 decides what a series delete does.
     """
     me = _member(user)
+    org = str(user.organization_id or "") or None
     async with _tenant_session() as db:
-        _refuse_sent_meeting(await _load_mine(db, entry_id, me))
-        await db.execute(
-            text(f"DELETE FROM calendar_entries WHERE id = CAST(:id AS uuid) AND {MINE_SQL}"),
-            {"id": str(entry_id), "me": me},
-        )
-    return Response(status_code=204)
+        stored = await _load_mine(db, entry_id, me)
+        if not _sends_change(stored, org, me):
+            await db.execute(
+                text(f"DELETE FROM calendar_entries WHERE id = CAST(:id AS uuid) AND {MINE_SQL}"),
+                {"id": str(entry_id), "me": me},
+            )
+            return Response(status_code=204)
+        # MEET-3 rule 18: the row stays, cancelled and pending, until the
+        # provider took the cancel. A cancel in flight is not started again.
+        _require_person(user)
+        if stored.status != "cancelled" or stored.provider_sync_state != "pending":
+            await db.execute(text(_CANCEL_PENDING_SQL), {"id": str(entry_id), "me": me})
+    if stored.status != "cancelled" or stored.provider_sync_state != "pending":
+        await _send_after(org, entry_id, me, stored)
+    async with _tenant_session() as db:
+        try:
+            entry = await _read_one(db, entry_id, me)
+        except HTTPException:
+            return Response(status_code=204)  # the cancel went, and the row is gone
+    # The cancel failed or waits: the member sees the row and Try again.
+    return JSONResponse(status_code=200, content=entry)
