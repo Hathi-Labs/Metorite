@@ -170,7 +170,7 @@ _MAP_ANONYMOUS = 0x20
 #: The x86-64 calls that the parse of one file makes, each with its number. A
 #: trace of 69 made-up files saw each one but ``clock_gettime``, ``mprotect``
 #: and ``exit`` (spec ``one_assistant_context.md`` §4.1.2 has the reasons).
-#: A call that is not here answers EPERM. Six of them pass with one argument
+#: A call that is not here answers EPERM. Seven of them pass with one argument
 #: only: see :func:`allow_program`.
 SECCOMP_ALLOWED: dict[str, int] = {
     "read": 0,
@@ -194,6 +194,10 @@ MADVISE_ALLOWED: tuple[int, ...] = (4, 8, 14)
 #: FUTEX_WAIT, FUTEX_WAKE, FUTEX_WAIT_BITSET and FUTEX_WAKE_BITSET. The
 #: requeue and the priority-inheritance operations stay refused.
 FUTEX_ALLOWED: tuple[int, ...] = (0, 1, 9, 10)
+#: CLOCK_REALTIME and CLOCK_MONOTONIC: the two that the parse asked for in a
+#: count of every call to the C library. A negative id names the CPU clock of
+#: another process, and it stays refused.
+CLOCKS_ALLOWED: tuple[int, ...] = (0, 1)
 #: FUTEX_PRIVATE_FLAG (128) and FUTEX_CLOCK_REALTIME (256) are flags of any
 #: operation. The filter takes them off before it compares.
 _FUTEX_CMD_MASK = 0xFFFFFFFF & ~(128 | 256)
@@ -268,13 +272,13 @@ def allow_program() -> list[tuple[int, int, int, int]]:
     A call of another architecture kills the child. A call of
     :data:`SECCOMP_ALLOWED` passes, and each other call answers EPERM. So a
     call with the x32 bit answers EPERM too, because no number on the list has
-    that bit. Six calls pass with these arguments only:
+    that bit. Seven calls pass with these arguments only:
 
     * ``read`` from :data:`READ_FDS`, and ``write`` to :data:`WRITE_FDS`.
     * ``mmap`` of anonymous memory that nothing can execute.
     * ``mprotect`` with no ``PROT_EXEC``.
     * ``madvise`` with :data:`MADVISE_ALLOWED`, ``futex`` with
-      :data:`FUTEX_ALLOWED`.
+      :data:`FUTEX_ALLOWED`, ``clock_gettime`` with :data:`CLOCKS_ALLOWED`.
 
     The kernel reads each of these arguments as a 32-bit value, or reads its
     flag from the low word. So the low word decides.
@@ -288,7 +292,7 @@ def allow_program() -> list[tuple[int, int, int, int]]:
     def emit(code: int, k: int, jt: int | str = 0, jf: int | str = 0) -> None:
         program.append([code, jt, jf, k])
 
-    checked = ("read", "write", "mmap", "mprotect", "madvise", "futex")
+    checked = ("read", "write", "mmap", "mprotect", "madvise", "futex", "clock_gettime")
     emit(_BPF_LD_W_ABS, _DATA_ARCH)
     emit(_BPF_JEQ_K, _AUDIT_ARCH_X86_64, jt=1)
     emit(_BPF_RET_K, _SECCOMP_RET_KILL_PROCESS)
@@ -299,6 +303,7 @@ def allow_program() -> list[tuple[int, int, int, int]]:
     for name, offset, mask, values in (
         ("read", _DATA_ARG0_LOW, None, READ_FDS),
         ("write", _DATA_ARG0_LOW, None, WRITE_FDS),
+        ("clock_gettime", _DATA_ARG0_LOW, None, CLOCKS_ALLOWED),
         ("madvise", _DATA_ARG2_LOW, None, MADVISE_ALLOWED),
         ("futex", _DATA_ARG1_LOW, _FUTEX_CMD_MASK, FUTEX_ALLOWED),
     ):
@@ -548,6 +553,25 @@ def allow_only() -> None:
         ctypes.c_ulong(_SECCOMP_FILTER_FLAG_TSYNC), ctypes.byref(prog),
     ) != 0:
         raise Refused("unavailable")
+
+
+def oom_first() -> None:
+    """The kernel picks this process at an out-of-memory kill (task 6040).
+
+    The child runs in the cgroup of the gateway. With no score, the kernel can
+    pick the gateway, which serves every organization. A process may raise its
+    own score with no privilege. It must run before Landlock, which refuses the
+    write. A write that fails changes nothing, and the child goes on. Only the
+    OCR child calls it. The unit needs ``OOMPolicy=continue`` too, because the
+    default of systemd stops a unit when the kernel kills any process of it
+    (``deploy/hostinger/acb-gateway.service.d/60-memory.conf``).
+    """
+    if sys.platform != "linux":
+        return
+    with contextlib.suppress(OSError), open(
+        "/proc/self/oom_score_adj", "w", encoding="ascii",
+    ) as score:
+        score.write("1000")
 
 
 def close_inherited_fds() -> None:
