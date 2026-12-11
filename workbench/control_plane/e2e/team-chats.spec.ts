@@ -163,7 +163,7 @@ test.describe("team chats", () => {
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByText(/^The times in the file are in .+\. Change$/)).toBeVisible();
     await dialog.getByRole("button", { name: "Change the time zone" }).click();
-    await page.getByPlaceholder("Type to filter").fill("Dubai");
+    await page.getByPlaceholder("Type to filter").fill("Gulf time");
     await page.getByRole("option", { name: /Asia\/Dubai/ }).click();
     await expect(dialog.getByText("The times in the file are in Gulf time. Change")).toBeVisible();
     await dialog.getByRole("button", { name: "Add group" }).click();
@@ -227,5 +227,16 @@ test.describe("team chats", () => {
     await choose("Until I remove it");
     await expect.poll(() => world.sent.length).toBe(2);
     expect(JSON.parse(world.sent[1].body)).toEqual({ keep_days: null });
+
+    // No message is that old, so there is nothing to ask.
+    world.list = {
+      status: 200,
+      body: { chats: [{ ...CHAT, first_at: new Date(Date.now() - 86_400_000).toISOString() }], can_manage: true },
+    };
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.waitForTimeout(600);
+    await choose("90 days");
+    await expect.poll(() => world.sent.length).toBe(3);
+    expect(JSON.parse(world.sent[2].body)).toEqual({ keep_days: 90 });
   });
 });

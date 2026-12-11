@@ -85,10 +85,11 @@ describe("a long message keeps its place when a person opens it", () => {
 });
 
 describe("a shorter time to keep", () => {
-  it("asks before it erases", () => {
+  it("asks before it erases, and asks nothing when it erases nothing", () => {
     const dialog = read("GroupDialogs.tsx");
     const keep = dialog.slice(dialog.indexOf("function KeepDialog"), dialog.indexOf("function RemoveDialog"));
-    expect(keep).toMatch(/else if \(isShorter\(keep, now\)\) setAsking\(true\);\s*else void send\(\)/);
-    expect(keep).toMatch(/if \(asking\)[\s\S]*<ConfirmDialog[\s\S]*defaultFocus="cancel"/);
+    expect(keep).toContain("const erases = isShorter(keep, now) ? erasesWords(keep, chat.first_at) : null;");
+    expect(keep).toMatch(/else if \(erases\) setAsking\(true\);\s*else void send\(\)/);
+    expect(keep).toMatch(/if \(asking && erases\)[\s\S]*<ConfirmDialog[\s\S]*defaultFocus="cancel"/);
   });
 });

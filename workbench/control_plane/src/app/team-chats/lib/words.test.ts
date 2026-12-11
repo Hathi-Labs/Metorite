@@ -14,6 +14,7 @@ import {
   cameInLine,
   dateRange,
   dayLine,
+  erasesWords,
   errorWords,
   groupNotice,
   isShorter,
@@ -25,7 +26,6 @@ import {
   messageCount,
   removeWords,
   shortDate,
-  shorterWords,
   whatIsKept,
   whoReads,
   zoneLine,
@@ -199,11 +199,15 @@ describe("the time to keep, and the remove", () => {
   });
 
   it("says what a shorter time erases", () => {
-    expect(shorterWords("30", at(2026, 3, 3), NOW)).toBe(
+    expect(erasesWords("30", at(2026, 3, 3), NOW)).toBe(
       "This erases the messages before 11 Nov. It cannot be undone.",
     );
-    expect(shorterWords("30", at(2026, 12, 1), NOW)).toContain("nothing goes now");
-    expect(shorterWords("90", null, NOW)).toContain("No message is older than 90 days yet");
+  });
+
+  it("says nothing when no message is that old, so the save asks nothing", () => {
+    expect(erasesWords("30", at(2026, 12, 1), NOW)).toBeNull();
+    expect(erasesWords("90", null, NOW)).toBeNull();
+    expect(erasesWords("none", at(2020, 1, 1), NOW)).toBeNull();
   });
 
   it("says what a remove erases", () => {

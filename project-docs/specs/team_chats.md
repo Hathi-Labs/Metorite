@@ -158,7 +158,7 @@ No role, no `data:org:read` and no admin right widens it. The function reads the
 - A message is cut at 131,072 characters before any work on it. One C call on a long text stops the event loop, and any person of the group can write that text.
 - The browser route waits 180 seconds.
 - A second active group with the same title gets a 409. Else a retry after a timeout makes two groups.
-- `tz` is a field of each import. With no field, the zone of the group's last import counts. The phone of a second person may be in another zone. A wrong zone changes each key and doubles the history, so the page asks.
+- `tz` is a field of each import. With no field, the zone of the group's last import counts. The phone of a second person may be in another zone. A wrong zone changes each key and doubles the history. So the page asks for the zone of the first file only. A newer file sends no zone, and it uses the one of the last import.
 - A file with no WhatsApp message gets a 422 with `no_messages`.
 - A file that does not say the date order gets a 409 with `date_order_unknown`. The page then asks "Is 4/5 the 4th of May or the 5th of April?".
 

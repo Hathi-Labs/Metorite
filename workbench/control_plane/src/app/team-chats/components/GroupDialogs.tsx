@@ -22,6 +22,7 @@ import {
 } from "../lib/api";
 import { MAX_NAME } from "../lib/fileName";
 import {
+  erasesWords,
   errorWords,
   isShorter,
   keepDays,
@@ -29,7 +30,6 @@ import {
   keepOf,
   nameOf,
   removeWords,
-  shorterWords,
   type Keep,
   type Person,
 } from "../lib/words";
@@ -214,17 +214,18 @@ export function KeepDialog(props: DialogProps) {
   const { chat, onClose } = props;
   const now = keepOf(chat.keep_days);
   const [keep, setKeep] = useState<Keep>(now);
-  /** A shorter time erases messages, so it asks first (`DESIGN_SYSTEM.md` §12). */
+  /** A shorter time that erases messages asks first (`DESIGN_SYSTEM.md` §12). */
   const [asking, setAsking] = useState(false);
+  const erases = isShorter(keep, now) ? erasesWords(keep, chat.first_at) : null;
   const { busy, error, save } = useSave(props);
   const send = () => save({ keep_days: keepDays(keep) }, () => keepLine(keep));
-  if (asking) {
+  if (asking && erases) {
     return (
       <ConfirmDialog
         open
         title="Erase older messages?"
         subject={chat.title}
-        body={shorterWords(keep, chat.first_at)}
+        body={erases}
         confirmLabel="Erase them"
         defaultFocus="cancel"
         busy={busy}
@@ -244,7 +245,7 @@ export function KeepDialog(props: DialogProps) {
       onClose={onClose}
       onSave={() => {
         if (keep === now) onClose();
-        else if (isShorter(keep, now)) setAsking(true);
+        else if (erases) setAsking(true);
         else void send();
       }}
     >
@@ -253,7 +254,7 @@ export function KeepDialog(props: DialogProps) {
       </label>
       <KeepSelect id="team-chat-keep-edit" value={keep} onChange={setKeep} disabled={busy} />
       <p className="text-xs text-muted-foreground" role="status">
-        {isShorter(keep, now)
+        {erases
           ? "Older messages are erased. You cannot get them back."
           : "Older messages are erased by themselves."}
       </p>

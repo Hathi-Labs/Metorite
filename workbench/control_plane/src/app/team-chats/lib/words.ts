@@ -223,15 +223,15 @@ export function isShorter(next: Keep, now: Keep): boolean {
 }
 
 /**
- * What a shorter time erases: "This erases the messages before 11 Nov. It
- * cannot be undone." The server gives no count of them, so the day says it.
+ * What a new time erases: "This erases the messages before 11 Nov. It cannot
+ * be undone." Null when no message is that old, so there is nothing to ask.
+ * The server gives no count of them, so the day says it.
  */
-export function shorterWords(keep: Keep, firstAt: string | null | undefined, now: Date = new Date()): string {
-  const days = keepDays(keep) ?? 0;
+export function erasesWords(keep: Keep, firstAt: string | null | undefined, now: Date = new Date()): string | null {
+  const days = keepDays(keep);
+  if (days === null || !firstAt) return null;
   const before = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
-  if (!firstAt || new Date(firstAt) >= before) {
-    return `No message is older than ${days} days yet, so nothing goes now. From now on, a message goes when it is ${days} days old.`;
-  }
+  if (new Date(firstAt) >= before) return null;
   return `This erases the messages before ${shortDate(before.toISOString(), now)}. It cannot be undone.`;
 }
 

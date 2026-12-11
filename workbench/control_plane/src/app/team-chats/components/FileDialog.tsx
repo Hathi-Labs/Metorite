@@ -11,7 +11,7 @@
  * sent, a press outside does not close the dialog.
  */
 
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Tabs from "@/components/Tabs";
@@ -19,7 +19,6 @@ import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 import SelectButton from "@/components/ui/SelectButton";
-import { zoneOptions } from "@/app/calendar/lib/zoneChoices";
 
 import { addGroup, asTeamChatError, bringInFile, type DateOrder, type TeamChat } from "../lib/api";
 import { dialogStep, mayClose, missing, startDialog, stepNumber } from "../lib/dialog";
@@ -35,6 +34,7 @@ import {
   type Keep,
   type Person,
 } from "../lib/words";
+import { phoneZones } from "../lib/zones";
 import PeoplePicker from "./PeoplePicker";
 
 const ADDING = dialogStep(true);
@@ -397,12 +397,14 @@ function FileStep({ error, onPick }: { error: string | null; onPick: (file: File
  */
 function ZoneLine({ zone, onChange }: { zone: string; onChange: (zone: string) => void }) {
   const [choosing, setChoosing] = useState<"no" | "yes" | "done">("no");
+  // Four hundred zones, so only a person who asks for them pays for the list.
+  const options = useMemo(() => (choosing === "yes" ? phoneZones(zone) : []), [choosing, zone]);
   if (choosing === "yes") {
     return (
       <SelectButton
         label="Time zone of the phone"
         value={zone}
-        options={zoneOptions(zone)}
+        options={options}
         filterAbove={8}
         autoOpen
         widthClass="w-full"
