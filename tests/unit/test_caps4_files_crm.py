@@ -38,7 +38,7 @@ def test_the_values_and_their_bounds_are_pinned() -> None:
 
     assert (tools.MAX_ROWS, tools.AGGREGATE_BUDGET, tools.READ_BUDGET) == (500, 50, 200)
     assert (tools.ROUTE_PAGE_MAX, tools.GROUP_ROWS, tools.LIST_PAGE) == (100, 50, 50)
-    assert tools.answer_chars() == tool_result_spill_chars() == 24000
+    assert tools.answer_chars() == 56000 and tool_result_spill_chars() == 60000
     assert tools.TOOL_CALL_SECONDS == 260.0
 
 
@@ -84,7 +84,7 @@ def test_a_500_row_answer_stays_bounded_and_says_so(monkeypatch) -> None:
     assert [c["page_size"] for c in reads] == [100] * 5
     assert len(out) <= tools.answer_chars()
     last = out.splitlines()[-1]
-    assert last.startswith("CUT: one answer holds at most 24,000 characters")
+    assert last.startswith("CUT: one answer holds at most 56,000 characters")
     shown = sum(1 for line in out.splitlines() if line.startswith("- "))
     assert 0 < shown < 500
     assert f"first {shown} of the 500 rows of this page" in last

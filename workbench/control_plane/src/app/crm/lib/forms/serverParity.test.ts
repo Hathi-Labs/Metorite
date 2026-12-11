@@ -4,8 +4,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { CONTACT_PATTERN, createFormsStub, seedForms, WORDING } from "./__fixtures__/formsStub";
+import { BUTTON_MAX, cleanDesign, CORNERS, HEADLINE_MAX, INTRO_MAX, LOOKS } from "./design";
 import { COMMON_FIELDS, commonField, SOURCE_TAG_PATTERN } from "./editorState";
 import { FORM_ERROR_WORDS, PRIVACY_CODE } from "./formsErrors";
+import * as landing from "./landing";
 import { BODY_MAX, footerOf, MERGE_FIELDS, SUBJECT_MAX } from "./mailModel";
 
 const gateway = (name: string) =>
@@ -28,6 +30,46 @@ describe("the editor and the S2 server", () => {
   it("takes the same source tags", () => {
     const rule = /^TAG_RE = re\.compile\(r"\\A(.*)\\Z"\)$/m.exec(gateway("forms.py"));
     expect(`^${rule?.[1]}$`).toBe(SOURCE_TAG_PATTERN.source);
+  });
+});
+
+describe("the look and the server (WF-1a)", () => {
+  const source = gateway("form_design.py");
+  it("offers the looks and the corners of the server, and no other", () => {
+    const list = (name: string) => {
+      const body = new RegExp(`^${name}: tuple\\[str, \\.\\.\\.\\] = \\((.*)\\)$`, "m").exec(source)?.[1] ?? "";
+      return [...body.matchAll(/"([a-z]+)"/g)].map((m) => m[1]);
+    };
+    expect(LOOKS.map((l) => l.id)).toEqual(list("LOOKS"));
+    expect(CORNERS.map((c) => c.id)).toEqual(["auto", ...list("CORNERS")]);
+  });
+  it("sends the keys of the server, with its limits", () => {
+    const body = /^class FormDesign[\s\S]*?\n\n {4}@field_validator/m.exec(source)?.[0] ?? "";
+    const keys = [...body.matchAll(/^ {4}([a-z]+): .* = /gm)].map((m) => m[1]);
+    const every = cleanDesign({
+      headline: "a", intro: "a", button: "a", look: "bold", columns: 2, corners: "soft", color: "#", background: "clear", logo: true,
+    });
+    expect(Object.keys(every)).toEqual(keys);
+    const limit = (name: string) => Number(new RegExp(`^${name} = (\\d+)$`, "m").exec(source)?.[1]);
+    expect([HEADLINE_MAX, INTRO_MAX, BUTTON_MAX]).toEqual(["HEADLINE_MAX", "INTRO_MAX", "BUTTON_MAX"].map(limit));
+  });
+});
+
+describe("the landing page and the server (WF-4)", () => {
+  const source = gateway("form_landing.py");
+  const limit = (name: string) => Number(new RegExp(`^${name} = (\\d+)$`, "m").exec(source)?.[1]);
+  it("holds each limit equal to form_landing.py", () => {
+    const pairs: [string, number][] = [
+      ["PARTS_MAX", landing.PARTS_MAX], ["TITLE_MAX", landing.TITLE_MAX], ["POINT_MAX", landing.POINT_MAX],
+      ["POINT_TEXT_MAX", landing.POINT_TEXT_MAX], ["TEXT_MAX", landing.TEXT_MAX], ["QUOTE_MAX", landing.QUOTE_MAX],
+      ["NAME_MAX", landing.NAME_MAX], ["QUESTION_MAX", landing.QUESTION_MAX], ["ANSWER_MAX", landing.ANSWER_MAX],
+      ["POINTS_MIN", landing.POINTS_MIN], ["POINTS_MAX", landing.POINTS_MAX], ["QUESTIONS_MAX", landing.QUESTIONS_MAX], ["LANDING_MAX", landing.LANDING_MAX],
+    ];
+    for (const [name, here] of pairs) expect(here, name).toBe(limit(name));
+  });
+  it("offers the kinds of the server", () => {
+    const body = /^KINDS: tuple\[str, \.\.\.\] = \((.*)\)$/m.exec(source)?.[1] ?? "";
+    expect([...body.matchAll(/"([a-z]+)"/g)].map((m) => m[1])).toEqual([...landing.KINDS]);
   });
 });
 

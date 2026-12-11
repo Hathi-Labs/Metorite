@@ -582,3 +582,296 @@ def test_the_watchdog_warns_when_the_rollback_script_is_missing(box: Box) -> Non
     assert r.returncode == 0, r.stdout + r.stderr
     got = _bh2_lines(lines)
     assert len(got) == 1 and "WARN BH-2 rollback is not valid" in got[0], got
+
+
+# ── Task 5675: memory pressure and the memory alert ──────────────────────
+#
+# acb-customer-console grew to 5.8 GB on a 7.9 GB box, and the watchdog then
+# restarted the gateway. These tests run the whole watchdog with a fake
+# /proc/meminfo, a fake unit list and a fake MemoryCurrent per unit. Every
+# probe answers 200, so only the memory block can restart a unit.
+
+MEM_SYSTEMCTL = r"""#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG.systemctl"
+case "$1" in
+  list-units)
+    cat "$STUB_UNITS" ;;
+  show)
+    if [ "$3" = "-p" ] && [ "$4" = "MemoryCurrent" ]; then
+      grep -m1 "^$2=" "$STUB_MEM" | cut -d= -f2-
+    elif [ "$3" = "-p" ] && [ "$4" = "MemoryMax" ]; then
+      grep -m1 "^$2=" "$STUB_MAX" 2>/dev/null | cut -d= -f2-
+    elif [ "$3" = "-p" ] && [ "$4" = "Result" ]; then
+      grep -m1 "^$2=" "$STUB_RESULT" 2>/dev/null | cut -d= -f2-
+    elif [ "$3" = "ActiveEnterTimestamp" ] && [ "$5" = "${STUB_YOUNG:-}" ]; then
+      date '+%Y-%m-%d %H:%M:%S'
+    fi ;;
+esac
+exit 0
+"""
+
+STUB_LOGGER = r"""#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG.logger"
+"""
+
+#: journalctl -u <unit> --since -<window> --no-pager -o cat. It answers the
+#: lines of the fake journal that start with "<unit>: ".
+STUB_JOURNALCTL = r"""#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG.journalctl"
+[ "$1" = "-u" ] || exit 0
+# exec: a SIGPIPE kills this process as it kills a real journalctl, so the
+# status is 141 and not a masked 0.
+exec grep "^$2: " "$STUB_JOURNAL"
+"""
+
+KB = 1024
+MIB = 1024 * 1024
+#: The production box: 7.9 GB.
+TOTAL_KB = 8_000_000
+RUNNING = ("acb-gateway.service", "acb-customer-console.service", "acb-workbench.service",
+           "acb-health-watchdog.service")
+
+
+def _mem_box(box: Box, *, avail_pct: int, mem: dict[str, int],
+             limits: dict[str, str] | None = None, results: dict[str, str] | None = None,
+             journal: list[str] | None = None) -> dict[str, str]:
+    """A box with this free memory and these MemoryCurrent values, in bytes.
+    `limits` is MemoryMax, `results` is Result, and `journal` holds the lines
+    that `journalctl -u <unit> -o cat` prints, each "<unit>: <text>"."""
+    box.stub("systemctl", MEM_SYSTEMCTL)
+    box.stub("logger", STUB_LOGGER)
+    box.stub("journalctl", STUB_JOURNALCTL)
+    extra = {}
+    for name, data in (("STUB_MAX", limits), ("STUB_RESULT", results)):
+        f = box.tmp / name.lower()
+        f.write_text("".join(f"{u}={v}\n" for u, v in (data or {}).items()),
+                     encoding="utf-8", newline="\n")
+        extra[name] = f.as_posix()
+    jf = box.tmp / "journal"
+    jf.write_text("".join(f"{ln}\n" for ln in journal or []), encoding="utf-8", newline="\n")
+    extra["STUB_JOURNAL"] = jf.as_posix()
+    meminfo = box.tmp / "meminfo"
+    meminfo.write_text(f"MemTotal:       {TOTAL_KB} kB\nMemFree:          1000 kB\n"
+                       f"MemAvailable:   {TOTAL_KB * avail_pct // 100} kB\n",
+                       encoding="utf-8", newline="\n")
+    units = box.tmp / "units"
+    units.write_text("".join(f"{u} loaded active running x\n" for u in RUNNING),
+                     encoding="utf-8", newline="\n")
+    current = box.tmp / "memory"
+    current.write_text("".join(f"{u}={b}\n" for u, b in mem.items()),
+                       encoding="utf-8", newline="\n")
+    return dict(WATCHDOG_MEMINFO=meminfo.as_posix(), STUB_UNITS=units.as_posix(),
+                STUB_MEM=current.as_posix(), **extra)
+
+
+def _pct(p: int) -> int:
+    """p % of the fake RAM, in bytes."""
+    return TOTAL_KB * KB * p // 100
+
+
+def _restarts(box: Box) -> list[str]:
+    return [c for c in box.calls("systemctl") if c.startswith("restart ")]
+
+
+#: The incident: the Console at 5.8 GB, the gateway at 986 MB.
+INCIDENT = {
+    "acb-gateway.service": 986 * MIB,
+    "acb-customer-console.service": 5800 * MIB,
+    "acb-workbench.service": 400 * MIB,
+    "acb-health-watchdog.service": 9 * MIB,
+}
+
+
+@needs_bash
+def test_pressure_restarts_the_largest_unit_and_not_the_gateway(box: Box) -> None:
+    env = _mem_box(box, avail_pct=4, mem=INCIDENT)
+    r, lines = _watchdog(box, **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _restarts(box) == ["restart acb-customer-console.service"], box.calls("systemctl")
+    action = [ln for ln in lines if "ACTION  memory pressure" in ln]
+    assert len(action) == 1, lines
+    assert "acb-customer-console.service" in action[0]
+    assert f"MemoryCurrent={5800 * MIB}" in action[0]
+    # The gateway probe still runs, answers 200, and restarts nothing.
+    assert any("OK      gateway responding (HTTP 200)" in ln for ln in lines), lines
+    assert any("SUMMARY restarts=1 still_failing=0" in ln for ln in lines), lines
+    # The act reaches journald under the fixed tag.
+    tagged = box.calls("logger")
+    assert any(t.startswith("-t acb-mem-alert") and "ACTION  memory pressure" in t
+               for t in tagged), tagged
+
+
+@needs_bash
+def test_a_unit_over_60_percent_raises_the_alert_with_the_fixed_tag(box: Box) -> None:
+    """Acceptance 5. The alert is a log line, never a restart: here the box
+    has free memory, so nothing restarts."""
+    env = _mem_box(box, avail_pct=30, mem={
+        "acb-gateway.service": _pct(10), "acb-customer-console.service": _pct(61)})
+    r, lines = _watchdog(box, **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    alerts = [ln for ln in lines if "MEMALERT" in ln]
+    assert len(alerts) == 1, lines
+    assert "unit=acb-customer-console.service" in alerts[0] and "61% of RAM" in alerts[0]
+    assert any(t.startswith("-t acb-mem-alert") and "MEMALERT" in t
+               for t in box.calls("logger")), box.calls("logger")
+    assert _restarts(box) == []
+
+
+@needs_bash
+def test_a_unit_under_60_percent_raises_no_alert(box: Box) -> None:
+    env = _mem_box(box, avail_pct=30, mem={"acb-customer-console.service": _pct(59)})
+    r, lines = _watchdog(box, **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not [ln for ln in lines if "MEMALERT" in ln], lines
+    assert box.calls("logger") == []
+    assert any("OK      memory available 30%" in ln for ln in lines), lines
+
+
+@needs_bash
+def test_no_pressure_means_no_restart_however_large_a_unit_is(box: Box) -> None:
+    env = _mem_box(box, avail_pct=11, mem=INCIDENT)
+    r, lines = _watchdog(box, **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _restarts(box) == []
+    assert any("SUMMARY restarts=0 still_failing=0" in ln for ln in lines), lines
+
+
+@needs_bash
+def test_pressure_from_outside_the_acb_units_restarts_nothing(box: Box) -> None:
+    """The largest acb-* unit holds under 20 % of RAM, so the memory is
+    elsewhere. A restart would only cut its users."""
+    env = _mem_box(box, avail_pct=3, mem={
+        "acb-gateway.service": _pct(19), "acb-customer-console.service": _pct(5)})
+    r, lines = _watchdog(box, **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _restarts(box) == []
+    assert any("largest acb-* unit acb-gateway.service holds only 19%" in ln
+               for ln in lines), lines
+
+
+@needs_bash
+def test_pressure_leaves_a_unit_in_its_startup_grace(box: Box) -> None:
+    env = _mem_box(box, avail_pct=4, mem=INCIDENT)
+    r, lines = _watchdog(box, STUB_YOUNG="acb-customer-console.service", **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _restarts(box) == []
+    assert any("WAIT    memory pressure" in ln for ln in lines), lines
+
+
+@needs_bash
+def test_a_dry_run_names_the_unit_and_restarts_nothing(box: Box) -> None:
+    env = _mem_box(box, avail_pct=4, mem=INCIDENT)
+    logdir = box.tmp / "wdlog"
+    r = subprocess.run([_bash(), WATCHDOG.as_posix(), "--dry-run"],
+                       env=dict(box.env, WATCHDOG_LOG_DIR=logdir.as_posix(), **env),
+                       capture_output=True, text=True, encoding="utf-8", timeout=120,
+                       stdin=subprocess.DEVNULL)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = (logdir / "health-watchdog.log").read_text(encoding="utf-8").splitlines()
+    assert any("DRYRUN  would restart acb-customer-console.service for memory" in ln
+               for ln in lines), lines
+    assert _restarts(box) == []
+
+
+@needs_bash
+def test_the_watchdog_never_picks_itself_or_a_unit_with_no_number(box: Box) -> None:
+    """The watchdog is the largest here, and the Console reports the max
+    uint64 that means no accounting. Neither is a candidate."""
+    env = _mem_box(box, avail_pct=4, mem={
+        "acb-health-watchdog.service": _pct(70),
+        "acb-customer-console.service": 18446744073709551615,
+        "acb-gateway.service": _pct(30)})
+    r, lines = _watchdog(box, **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _restarts(box) == ["restart acb-gateway.service"], box.calls("systemctl")
+    assert not [ln for ln in lines if "MEMALERT" in ln], lines
+
+
+#: The capped Console: MemoryMax=2G, about 26 % of the fake RAM.
+CONSOLE_MAX = 2 * 1024 ** 3
+
+
+def _alerts(lines: list[str]) -> list[str]:
+    return [ln for ln in lines if "MEMALERT" in ln]
+
+
+@needs_bash
+def test_a_unit_at_80_percent_of_its_own_limit_raises_the_alert(box: Box) -> None:
+    """Review P2 (task 5675). The capped Console never reaches 60 % of RAM, so
+    the alert also reads its own MemoryMax. No pressure, so no restart."""
+    env = _mem_box(box, avail_pct=40, mem={"acb-customer-console.service": CONSOLE_MAX * 81 // 100},
+                   limits={"acb-customer-console.service": str(CONSOLE_MAX),
+                           "acb-gateway.service": "infinity"})
+    r, lines = _watchdog(box, **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    got = _alerts(lines)
+    assert len(got) == 1, lines
+    assert "unit=acb-customer-console.service" in got[0]
+    assert f"of its MemoryMax={CONSOLE_MAX}, limit 80%" in got[0]
+    assert any(t.startswith("-t acb-mem-alert") and "MemoryMax" in t
+               for t in box.calls("logger")), box.calls("logger")
+    assert _restarts(box) == []
+
+
+@needs_bash
+def test_a_unit_under_80_percent_of_its_limit_or_with_no_limit_raises_no_alert(box: Box) -> None:
+    env = _mem_box(box, avail_pct=40, mem={
+        "acb-customer-console.service": CONSOLE_MAX * 79 // 100,
+        "acb-gateway.service": _pct(30)},
+        limits={"acb-customer-console.service": str(CONSOLE_MAX),
+                "acb-gateway.service": "infinity"})
+    r, lines = _watchdog(box, **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _alerts(lines) == [], lines
+
+
+@needs_bash
+@pytest.mark.parametrize("how", ["result", "journal"])
+def test_an_oom_kill_raises_the_alert_and_never_a_restart(box: Box, how: str) -> None:
+    """Review P2 (task 5675). An OOM kill at MemoryMax is the cap working, and
+    Restart=always starts the unit again. The alert says it happened. The
+    journal case is the one that matters: the restart resets Result."""
+    unit = "acb-customer-console.service"
+    env = _mem_box(
+        box, avail_pct=40, mem={unit: 300 * MIB},
+        results={unit: "oom-kill"} if how == "result" else {unit: "success"},
+        journal=[f"{unit}: A process of this unit has been killed by the OOM killer.",
+                 f"{unit}: Failed with result 'oom-kill'."] if how == "journal" else [])
+    r, lines = _watchdog(box, **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    got = _alerts(lines)
+    assert len(got) == 1 and f"unit={unit} was stopped by an OOM kill" in got[0], lines
+    assert any(t.startswith("-t acb-mem-alert") and "OOM kill" in t
+               for t in box.calls("logger")), box.calls("logger")
+    assert _restarts(box) == []
+    if how == "journal":
+        assert any(c.startswith(f"-u {unit} --since -10min") for c in box.calls("journalctl"))
+
+
+@needs_bash
+def test_a_clean_journal_raises_no_oom_alert(box: Box) -> None:
+    unit = "acb-customer-console.service"
+    env = _mem_box(box, avail_pct=40, mem={unit: 300 * MIB}, results={unit: "success"},
+                   journal=[f"{unit}: Started Metorite Customer Console (FastAPI).",
+                            "acb-gateway.service: Failed with result 'exit-code'."])
+    r, lines = _watchdog(box, **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _alerts(lines) == [], lines
+
+
+@needs_bash
+def test_an_oom_kill_in_a_long_journal_is_still_seen(box: Box) -> None:
+    """Round 3 (task 5675). The OOM line comes first, and then far more than a
+    pipe buffer (64 KB) of other lines. `journalctl | grep -q` under pipefail
+    returned 141 here: grep stopped early, and journalctl got SIGPIPE. So the
+    watchdog read a busy unit as "no OOM kill". Three runs, each must see it."""
+    unit = "acb-customer-console.service"
+    noise = [f"{unit}: INFO request {i} served in 12 ms " + "x" * 60 for i in range(4000)]
+    assert sum(len(ln) + 1 for ln in noise) > 300_000
+    env = _mem_box(box, avail_pct=40, mem={unit: 300 * MIB}, results={unit: "success"},
+                   journal=[f"{unit}: Failed with result 'oom-kill'.", *noise])
+    for _ in range(3):
+        r, lines = _watchdog(box, **env)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert any(f"unit={unit} was stopped by an OOM kill" in ln for ln in lines), lines[-5:]
+        (box.tmp / "wdlog" / "health-watchdog.log").unlink()

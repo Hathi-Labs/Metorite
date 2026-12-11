@@ -3,6 +3,8 @@
 Spec: ``project-docs/specs/agent_sandbox.md`` §6.7 and §12.12, done-when 1
 to 4 (with 2b), 5, 6, 7b, 9 to 13, 16, 17, 17b, 17c and 17d. The R8 half
 (done-when 7, 8, 15, 15b and 15c) is ``test_user_tool_repair_r8.py``.
+SBX-12c (task 4889, level (b)) adds D1 and D9 at the end of this file. Its
+R8 half (D2, D3, D5, D6 and D11) is ``test_user_tool_repair_r8.py``.
 Done-when 14 is ``test_studio_packages_store.py::test_only_persist_tool_writes_files``.
 
 The world is ``stored_tool`` of ``test_user_tool_build.py``: ``run_tool``
@@ -1622,3 +1624,241 @@ async def test_a_write_repair_follows_the_setting(
     assert w.claims == [] and w.repairs == [] and w.sessions == []
     assert len(w.cards) == (1 if when == "while_the_card_waits" else 0)
     assert _acquired(w) == 1
+
+
+# ── SBX-12c (task 4889): the repair of a tool of another member ────────────
+#
+# Spec: ``agent_sandbox.md`` §12.12, "SBX-12c", done-when D1 and D9. The owner
+# chose q1a, q2a, q3a, q4a and q5a on 2026-12-10 (answer f65387c5). The member
+# of the run reaches version 1 of a tool of another member by an install
+# (``VIA_INSTALL``) or by their own pin (``VIA_PIN``). The fake store gives
+# that ``via``, and ``persist_member_repair`` is a fake that keeps the checks
+# of its locked reads. The real SQL is in ``test_user_tool_repair_r8.py``.
+
+
+def _fake_member_persist(w: Any) -> Any:
+    """``persist_member_repair`` with the checks of its locked reads on
+    ``w.stored``. A written version becomes the pin of the member."""
+    from gateway.studio import packages_store
+
+    async def persist_member_repair(db: Any, member: str, package_id: str, *, base_version: int,
+                                    base_sha256: str, base_via: str, files: Any, catalog: Any,
+                                    gates: Any, repair_of: str) -> Any:
+        w.member_repairs.append({
+            "org": getattr(db, "org", None), "member": member, "package_id": package_id,
+            "base_version": base_version, "base_sha256": base_sha256, "base_via": base_via,
+            "files": dict(files), "repair_of": repair_of})
+        if w.at_member_persist is not None:
+            w.at_member_persist()
+        cur = w.stored
+        if (cur.paused or cur.version != base_version or cur.files_sha256 != base_sha256
+                or cur.via != base_via or gates() is not True):
+            raise packages_store.ToolPersistRefused("refused")
+        w.stored = dataclasses.replace(
+            cur, version=base_version + 1, files=dict(files), via=packages_store.VIA_PIN,
+            files_sha256=packages_store.check_files(dict(files))[1])
+        return SimpleNamespace(package_id=package_id, version=base_version + 1)
+
+    return persist_member_repair
+
+
+def _member_world(w: Any, monkeypatch: pytest.MonkeyPatch, *, others: bool = True,
+                  via: str = "install") -> Any:
+    """``repair`` for a member who is not the owner: the stored version
+    reaches the member by *via*, ``user_tool_repair_others`` is *others*, and
+    ``persist_member_repair`` is the fake above."""
+    from gateway.studio import packages_store
+
+    monkeypatch.setattr(w.engine.settings, "user_tool_repair_others", others, raising=False)
+    w.stored = dataclasses.replace(w.stored, via=via)
+    w.member_repairs, w.at_member_persist = [], None
+    w.pin_row, w.pin_row_reads = False, []
+
+    async def pin_row_exists(db: Any, member: str, package_id: str) -> bool:
+        w.pin_row_reads.append((member, package_id))
+        return bool(w.pin_row)
+
+    monkeypatch.setattr(packages_store, "member_pin_row_exists", pin_row_exists)
+    monkeypatch.setattr(packages_store, "persist_member_repair", _fake_member_persist(w))
+    return w
+
+
+@pytest.mark.parametrize("value, want", [
+    (True, True), (False, False), (1, False), ("true", False), ("yes", False), (None, False)])
+def test_the_member_repair_setting_reads_as_off_unless_true(
+        engine: Any, monkeypatch: pytest.MonkeyPatch, value: Any, want: bool) -> None:  # noqa: F811
+    """SBX-12c D1 (q3a). ``user_tool_repair_others`` is a platform setting and
+    its default is False. Only the value True reads as on.
+
+    Mutation: read a truthy value as on, or default the field to True -> red."""
+    from acb_common.settings import Settings
+
+    assert Settings.model_fields["user_tool_repair_others"].default is False
+    monkeypatch.setattr(engine.settings, "user_tool_repair_others", value, raising=False)
+    assert engine.ute._repair_others_on() is want
+
+
+@pytest.mark.parametrize("via", ["install", "pin"])
+@pytest.mark.parametrize("others", [False, True])
+async def test_a_member_repair_follows_the_setting(
+        repair: Any, monkeypatch: pytest.MonkeyPatch, via: str, others: bool) -> None:
+    """SBX-12c D1. A member who reaches version 1 by an install or by their
+    own pin gets one repair only while ``user_tool_repair_others`` is on, and
+    it is off by default. With it off, the run fails as before: no card, no
+    claim, no build and no persist. With it on, the card names the way, the
+    persist is ``persist_member_repair`` with the ``via`` of the first read,
+    and the owner path ``persist_repair`` never runs. Version 2 is then the
+    pin of the member, so the member runs it by ``VIA_PIN``.
+
+    Mutation: drop the setting from ``_live_refusal``, call ``persist_repair``
+    for a member, or pass no ``via`` to the store -> red."""
+    w = _member_world(repair, monkeypatch, others=others, via=via)
+    told = await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    if not others:
+        assert told == w.ute.RUN_FAILED_INLINE, told
+        _nothing_started(w)
+        assert w.member_repairs == []
+        return
+    assert told == w.ute.REPAIRED_FOR_MEMBER.format(
+        version=2, package=STORED_PKG, result=w.ute._result_text({"pages": INPUT_MARK})), told
+    (call,) = w.member_repairs
+    assert (call["base_via"], call["base_version"], call["member"]) == (via, 1, ENGINE_MEMBER)
+    assert call["org"] == ENGINE_ORG and call["repair_of"] == _failed_row(w)["id"]
+    assert w.repairs == [], "the owner path never runs for a member"
+    assert w.stored.version == 2 and w.stored.via == "pin"
+    assert w.claims[0]["signal"] == "exit_code"
+
+
+async def test_the_owner_path_keeps_its_answer(repair: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-12c D1, the control. The owner of the tool gets the old repair
+    with the setting on: ``persist_repair``, the card of the owner and the
+    inline answer. ``persist_member_repair`` never runs.
+
+    Mutation: use the member path for each caller -> red."""
+    w = _member_world(repair, monkeypatch, others=True, via="owner")
+    told = await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    assert told == _ran(INPUTS_R["n"]), told
+    assert len(w.repairs) == 1 and w.member_repairs == []
+    assert w.ute.REPAIR_CARD_SANDBOX in w.cards[0]["context"]
+    assert w.ute.REPAIR_CARD_SANDBOX_MEMBER not in w.cards[0]["context"]
+
+
+async def test_the_member_persist_reads_the_setting_again(
+        repair: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-12c D1 (q3a). The setting flips to off after the last gate of the
+    build and before the persist. The ``gates`` callable that the store runs
+    under the row lock reads it again, so the store refuses and no version
+    is stored.
+
+    Mutation: drop ``_repair_others_on()`` from ``member_gates`` -> red."""
+    w = _member_world(repair, monkeypatch, others=True)
+    w.at_member_persist = lambda: monkeypatch.setattr(
+        w.engine.settings, "user_tool_repair_others", False, raising=False)
+    told = await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    assert told == w.ute.RUN_FAILED_INLINE, told
+    assert len(w.member_repairs) == 1 and w.stored.version == 1
+
+
+async def test_a_pin_that_moved_stops_the_member_repair(
+        repair: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-12c D1. The way of the member changes while the card waits (the pin
+    was retired, so the member now runs an install). The gate after the card
+    reads ``via_moved`` and starts no claim.
+
+    Mutation: drop ``expect_via`` from the gate after the card -> red."""
+    from gateway.studio import packages_store
+
+    w = _member_world(repair, monkeypatch, others=True, via="pin")
+    w.on_card = lambda: setattr(
+        w, "stored", dataclasses.replace(w.stored, via=packages_store.VIA_INSTALL))
+    told = await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    assert told == w.ute.RUN_FAILED_INLINE, told
+    assert len(w.cards) == 1 and w.claims == [] and w.member_repairs == []
+
+
+async def test_a_dormant_pin_stops_the_member_repair_before_the_card(
+        repair: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-12c P2-1. A member who runs an install, and who holds a private
+    install row that the read does not list (it is paused, archived or ended),
+    gets ``pin_not_active`` from the gate, BEFORE the card: no card, no claim,
+    no build and no persist. A pin that is active but retired by a newer
+    approved install (``pin_version`` is set) gets the repair. A member with
+    no private row gets it too.
+
+    Mutation: drop the dormant check from ``_repair_gates`` -> red."""
+    w = _member_world(repair, monkeypatch, others=True, via="install")
+    w.pin_row = True
+    told = await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    assert told == w.ute.RUN_FAILED_INLINE, told
+    _nothing_started(w)
+    assert w.member_repairs == [] and w.pin_row_reads, "the gate read the pin row"
+    code, via = await w.ute._repair_gates(ENGINE_ORG, ENGINE_MEMBER, STORED_PKG, 1,
+                                          w.stored.files_sha256)
+    assert (code, via) == ("pin_not_active", "install")
+    w.stored = dataclasses.replace(w.stored, pin_version=2)
+    assert (await w.ute._repair_gates(ENGINE_ORG, ENGINE_MEMBER, STORED_PKG, 1,
+                                      w.stored.files_sha256))[0] is None
+    w.stored, w.pin_row = dataclasses.replace(w.stored, pin_version=None), False
+    assert (await w.ute._repair_gates(ENGINE_ORG, ENGINE_MEMBER, STORED_PKG, 1,
+                                      w.stored.files_sha256))[0] is None
+
+
+@pytest.mark.parametrize("via", ["install", "pin"])
+async def test_no_member_repair_of_a_write_tool(
+        repair: Any, monkeypatch: pytest.MonkeyPatch, via: str) -> None:
+    """SBX-12c D1 (q4a). A version with a write scope gets no member repair,
+    also with ``user_tool_repair_writes`` on and ``user_tool_repair_others``
+    on. The gate refuses with ``not_owner_writes``, before the card. The run
+    fails as before. The control is the owner of the same tool, who gets the
+    repair of SBX-12b1.
+
+    Mutation: drop the write check from ``_live_refusal`` -> red."""
+    w = repair
+    reports = _write_world(w, monkeypatch, _landed_two)
+    _member_world(w, monkeypatch, others=True, via=via)
+    told = await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    assert told == w.ute.RUN_FAILED_INLINE, told
+    assert reports, "the watcher ran, so the report was settled and the gate decided"
+    _nothing_started(w)
+    assert w.member_repairs == []
+    w2 = _member_world(w, monkeypatch, others=True, via="owner")
+    again = await w2.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    assert again.startswith("The tool was repaired."), again
+
+
+async def test_the_member_repair_card_and_answer(
+        repair: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-12c D9 (q2a). The card names the tool, version 1, the error class
+    and the read scopes, fenced. Its text says that the tool belongs to
+    another member, that version 2 runs for this member only, that the other
+    members keep their version, and that the owner of the tool can read the
+    new version. The answer is ``REPAIRED_FOR_MEMBER``: it names version 2 and
+    the package, says that the other members keep their version, and ends
+    with the result as data. Both texts stay out of ``INLINE_TEXTS`` (SBX-F28),
+    which keeps 7 texts.
+
+    Mutation: use the owner card for a member, drop the owner sentence, or add
+    a text to ``INLINE_TEXTS`` -> red."""
+    from acb_common.tool_refusals import data
+
+    w = _member_world(repair, monkeypatch, others=True)
+    ute = w.ute
+    told = await ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    (card,) = w.cards
+    context = card["context"]
+    assert ute.REPAIR_CARD_SANDBOX_MEMBER in context and ute.REPAIR_CARD_SANDBOX not in context
+    assert "The version that failed: 1" in context
+    assert f"The error: {ute.RUN_EXIT_CODE}" in context
+    assert f"- {data('crm:read')}" in context and "Read scopes:" in context
+    for words in ("belongs to another member", "runs for you only",
+                  "other members keep the version", "owner of the tool can read the new version"):
+        assert words in ute.REPAIR_CARD_SANDBOX_MEMBER, words
+    assert card["fenced"] is True and card["responder"] == ENGINE_MEMBER
+    assert data("crm:read") in card["detail"] and "Version 1 failed" in card["detail"]
+    assert told == ute.REPAIRED_FOR_MEMBER.format(
+        version=2, package=STORED_PKG, result=ute._result_text({"pages": INPUT_MARK}))
+    assert "Version 2 of the package" in told and "other members keep the version" in told
+    assert told.endswith(ute._result_text({"pages": INPUT_MARK})), "the result ends the text"
+    assert ute.REPAIRED_FOR_MEMBER not in ute.INLINE_TEXTS and told != ute.RAN_INLINE
+    assert ute.REPAIR_CARD_SANDBOX_MEMBER not in ute.INLINE_TEXTS
+    assert len(ute.INLINE_TEXTS) == 7

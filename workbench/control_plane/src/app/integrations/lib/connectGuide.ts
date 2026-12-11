@@ -173,6 +173,25 @@ export function guideEntries(linkOn: boolean, guideOn: boolean): GuideEntry[] {
   ];
 }
 
+// ── The job of the guide (LCJ-1e) ──────────────────────────────────────────
+
+/**
+ * The `?do=` id that opens the Connect Tally dialog. The guide
+ * `integrations.connect-tally` links to it (`guides/integrations.json`).
+ */
+export const TALLY_JOB = "connect-tally";
+
+/**
+ * Whether the page mounts the job. It is the gate of the "Connect Tally" entry
+ * of the Add menu: `guideEntries` holds it only for a member with
+ * `integrations:manage`, after the connection list is read, and when both
+ * flags hold the org. The address gives no authority. A link that fails this
+ * gate opens nothing.
+ */
+export function tallyJobOn(entries: readonly GuideEntry[]): boolean {
+  return entries.some((e) => e.kind === "tally");
+}
+
 /** `CONNECT_GUIDE_ORGS` holds the org: the boolean of the connections read. */
 export function connectGuideOf(body: unknown): boolean {
   return (body as { connect_guide?: unknown } | null)?.connect_guide === true;

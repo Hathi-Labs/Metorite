@@ -1252,6 +1252,7 @@ name = "customer-console"
 version = "0.0.1"
 source = { editable = "apps/services/customer_console" }
 dependencies = [
+    { name = "acb-common" },
     { name = "acb-schema-budget" },
     { name = "cryptography" },
     { name = "fastapi" },
@@ -1265,6 +1266,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "acb-common", editable = "packages/acb_common" },
     { name = "acb-schema-budget", editable = "packages/acb_schema_budget" },
     { name = "cryptography", specifier = ">=50.0" },
     { name = "fastapi", specifier = ">=0.141" },

@@ -876,12 +876,15 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/reservations/{reservation_id}/mark", "", "X", reason=_MARK),
         # ── agent_runs.py — agent runs on a task (WS-55 EA-12a, EA12-9) ──────
         # The routes serve an OUTSIDE agent over MCP (external_agent_access.md
-        # §12.1). The in-product chat gets them in EA-12e.
+        # §12.1). The in-product chat gets the rest in EA-12e.
         Route("GET", "/projects/tasks/{task_id}/agent-runs", "agent_runs", "A", off_door=TYPED),
         # WS-64 OP-6e (D-OP-13): the chat lists the member's waiting requests.
         Route("GET", "/projects/agent-runs", "waiting_agent_requests", "A", off_door=TYPED),
         Route("GET", "/projects/agent-runs/{run_id}", "agent_runs", "A", off_door=TYPED),
-        Route("POST", "/projects/tasks/{task_id}/agent-runs", "start_agent_run", "B",
+        # FORGE-W4 (metorite_forge.md §11.5): the chat starts an agent of the
+        # member with `start_agent`, after one card. The same route is "Ask an
+        # agent" of the app, and the start of an outside agent over MCP.
+        Route("POST", "/projects/tasks/{task_id}/agent-runs", "start_agent", "B",
               off_door=TYPED),
         Route("POST", "/projects/agent-runs/{run_id}/activities", "post_agent_activity", "B",
               off_door=TYPED),
@@ -990,6 +993,7 @@ PROJECTS_DOOR = App(
         # The agent questions that wait on the reader. A read, so class A. The chat
         # reads it through `agent_questions` (WS-55 EA-18d). The member answers
         # through `answer_agent_question`, a composite of `post_agent_activity`.
+        # FORGE-W4: `stop_agent` is the second one, and it sends a stop only.
         Route("GET", "/projects/agent-questions", "agent_questions", "A", off_door=LATER),
         # ── watchers.py ──────────────────────────────────────────────────────
         Route("PUT", "/projects/tasks/{task_id}/watch", "watch", "B", off_door=LATER),

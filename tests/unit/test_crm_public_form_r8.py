@@ -906,6 +906,46 @@ class TestThePreview:
         assert other.status_code == 404
 
 
+# ── 10. The look of the hosted page (WF-1a, task 5891) ──────────────────────
+
+
+@_DB_GATE
+class TestTheLook:
+
+    async def test_the_page_shows_the_headline_and_the_logo_of_its_org_only(self, ns) -> None:
+        """R5, R8: the door reads the branding row in the session of the org
+        of the token. Company B has no logo, so its page shows none. Each form
+        still takes a post."""
+        import base64
+
+        uri = "data:image/png;base64," + base64.b64encode(
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x40\x00\x00\x00\x20\x08\x06"
+            + b"\x00" * 64).decode()
+        with ns.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO org_settings (organization_id, key, value) VALUES "
+                "(CAST(:o AS uuid), 'branding', CAST(:v AS jsonb)) "
+                "ON CONFLICT (organization_id, key) DO UPDATE SET value = EXCLUDED.value"),
+                {"o": ns.org_a, "v": json.dumps({"logo": {"dataUri": uri}})})
+        try:
+            for org, shows in ((ns.org_a, True), (ns.org_b, False)):
+                form = await _form(ns, org, name="Q4 internal test",
+                                   design={"headline": "Get a quote", "logo": True})
+                page = await _door(ns, "GET", f"/f/{form['token']}")
+                assert page.status_code == 200, page.text
+                assert "Q4 internal test" not in page.text
+                assert "<title>Get a quote</title>" in page.text
+                assert (f'src="{uri}"' in page.text) is shows, org
+                csp = page.headers["content-security-policy"]
+                assert ("img-src data:" in csp) is shows, csp
+                done = await _submit(ns, form, {"first_name": "Asha", "email": "a@s3-r8.test"})
+                assert (done.status_code, done.json()["ok"]) == (200, True), done.text
+        finally:
+            with ns.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM org_settings WHERE organization_id = "
+                               "CAST(:o AS uuid) AND key = 'branding'"), {"o": ns.org_a})
+
+
 # ── 11. S3b: the "form submitted" event ─────────────────────────────────────
 
 

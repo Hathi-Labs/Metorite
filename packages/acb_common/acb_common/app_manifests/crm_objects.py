@@ -15,6 +15,9 @@ manifest of ``kind: system`` with the id ``crm``, and
 reads :data:`MANIFEST`. It keeps one ``apps`` row of the package for each
 org, as the anchor of the objects, and it brings the objects to this list
 through ``objects_store.sync_objects``. No other path writes them.
+An org may add objects of its own beside them (CRX-1a, task 2734,
+``packages_store.add_org_object``). Their names start with ``m_``, so ⚠️ no
+object of this list starts with ``m_`` (``test_crm_own_modules.py``).
 
 **One owner of ``product``.** No other manifest of the repo declares an
 object named ``product``. Fence: ``tests/unit/test_crm_product_owner.py``.

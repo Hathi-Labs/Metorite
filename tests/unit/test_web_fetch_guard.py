@@ -695,7 +695,7 @@ async def test_read_cap_and_timeout(monkeypatch) -> None:
     _Dns({"big.example.com": [PUBLIC_IP]}).install(monkeypatch)
     out = await web_tools.fetch_page("https://big.example.com/")
     assert huge.yielded <= web_tools.MAX_READ_BYTES, "the read went past the cap"
-    assert out.endswith("[... truncated at 8000 chars]")
+    assert out.endswith("[... truncated at 40000 chars]")
 
     monkeypatch.setattr(web_tools, "TOTAL_TIMEOUT_S", 0.3)
     _Net(pages={("slow.example.com", "/"): httpx.Response(200, stream=_StuckStream())},
@@ -803,10 +803,10 @@ async def test_a_huge_max_chars_stops_at_the_ceiling(monkeypatch) -> None:
 
 @pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan"), "lots", None])
 async def test_a_max_chars_that_is_no_number_does_not_raise(value, monkeypatch) -> None:
-    _Net(jina=_page("y" * 20_000, ctype="text/plain")).install(monkeypatch)
+    _Net(jina=_page("y" * 60_000, ctype="text/plain")).install(monkeypatch)
     _Dns({"n.example.com": [PUBLIC_IP]}).install(monkeypatch)
     out = await web_tools.fetch_page("https://n.example.com/", max_chars=value)
-    assert out.endswith("[... truncated at 8000 chars]"), out[-80:]
+    assert out.endswith("[... truncated at 40000 chars]"), out[-80:]
 
 
 @pytest.mark.parametrize(("max_chars", "limit"), [

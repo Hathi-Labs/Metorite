@@ -78,11 +78,14 @@ S6_ROUTES = {("GET", "/crm/forms/{form_id}/embed"), ("GET", "/crm/forms/{form_id
 S13B_ROUTES = {("POST", "/crm/forms/{form_id}/confirmation-mail/approve")}
 #: CRM-M10-UX-4 (task 5014): the test submit, in ``form_test.py``.
 UX4_ROUTES = {("POST", "/crm/forms/{form_id}/test")}
+#: WF-1a (task 5891): the preview of edits that are not saved.
+WF1A_ROUTES = {("POST", "/crm/forms/preview")}
 
 
-def test_the_router_serves_the_routes_of_s2_s3_s6_s13b_and_ux4_and_no_other() -> None:
+def test_the_router_serves_the_routes_of_each_slice_and_no_other() -> None:
     served = {(m, r.path) for r in _form_routes() for m in r.methods if m not in ("HEAD",)}
-    assert served == S2_ROUTES | S3_ROUTES | S6_ROUTES | S13B_ROUTES | UX4_ROUTES
+    assert served == (S2_ROUTES | S3_ROUTES | S6_ROUTES | S13B_ROUTES | UX4_ROUTES
+                      | WF1A_ROUTES)
 
 
 def test_the_targets_route_comes_before_the_form_id_route() -> None:

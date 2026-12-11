@@ -31,6 +31,20 @@ from skill_projects.client import GatewayRefusal, agent_key_of, data, get, uuid_
 from skill_projects.priority import change_view, level_detail, level_fact
 
 try:
+    from acb_skills.team_channel import channel_pin as _channel_pin
+    from acb_skills.team_channel import channel_refusal as _channel_refusal
+except Exception:  # pragma: no cover — platform package absent in isolation
+
+    def _channel_pin():  # type: ignore[misc]
+        # Only the gateway sets a pin, through acb_skills. With no
+        # acb_skills no pin can exist, so there is no channel run.
+        return None
+
+    def _channel_refusal(tool: str = "") -> str:  # type: ignore[misc]
+        return "Refused by the team channel rule."
+
+
+try:
     from acb_skills.tool_annotations import annotate as _annotate
 except Exception:  # pragma: no cover — platform package absent in isolation
 
@@ -78,6 +92,13 @@ MIN_QUERY = 3
 #: 160 (``search.SNIPPET_CHARS``). This is the tool's own guard, so a route
 #: that grew the snippet cannot grow the model's context with it.
 SNIPPET_MAX = 160
+#: CTX-2 (task 5890, owner 2026-12-10): one task read reaches the model whole.
+#: The description keeps 20000 characters and one comment 4000. The whole read
+#: stays under 56000, so it sits below the spill size (60000).
+DESCRIPTION_CHARS = 20_000
+COMMENT_CHARS = 4_000
+RESULT_MAX = 56_000
+
 #: How many timeline rows a detail read carries.
 TIMELINE_ROWS = 12
 #: The most people ``/projects/assignees`` returns for one query
@@ -548,7 +569,7 @@ async def find_similar_tasks(
 
 
 @_annotate(read_only=True, idempotent=True, open_world=False)
-async def list_tasks(
+async def list_tasks(  # noqa: C901 - one branch per filter, and one for a channel run
     project_id: str = "",
     include_subtree: bool = True,
     status_category: str = "",
@@ -602,6 +623,9 @@ async def list_tasks(
             return _short_query(term)
         params["q"] = term
 
+    pin = _channel_pin()
+    if pin is not None:
+        return await _channel_tasks(pin, params)
     payload = await get("/projects/tasks", params)
     rows = (payload or {}).get("rows") or []
     total = int((payload or {}).get("total") or 0)
@@ -618,6 +642,101 @@ async def list_tasks(
     size = params["page_size"]
     if line := page_line(total, (params["page"] - 1) * size, len(rows), page_size=size):
         out.append(line)
+    return "\n".join(out)
+
+
+#: The filters of ``list_tasks`` that match a part of a task that the task
+#: line does not print: ``q`` reads the description, ``watching`` the
+#: watchers and ``tags`` the tags. A channel run refuses each one, or the
+#: rows that match would show the hidden value (CH-TEAM-1b fix round).
+CHANNEL_HIDDEN_TASK_FILTERS: tuple[str, ...] = ("q", "watching", "tags")
+
+#: The most projects that one channel read walks. It is the cap of a list in
+#: a channel policy (``gateway/team_channels/policy.MAX_ITEMS``). This
+#: package cannot import the gateway, so it names the number again.
+CHANNEL_PROJECT_CAP = 200
+
+
+async def _channel_page(
+    pin: Any, base: dict[str, Any], projects: list[str], start: int, size: int,
+) -> list[dict[str, Any]]:
+    """The rows *start* to *start* + *size* of the named projects, one project
+    after the other, through the pin.
+
+    Each project is one read of ``/projects/tasks`` with ``project_id`` and
+    no subtree. The route ``total`` of a project only finds where the page
+    starts, and no answer prints it (D-CHT-4). One call sends at most one GET
+    for each project and one more for each route page of this tool page.
+    """
+    kept: list[dict[str, Any]] = []
+    skip = start
+    for project in projects:
+        query = {**base, "project_id": project, "page_size": MAX_PAGE}
+        first = await get("/projects/tasks", {**query, "page": 1}) or {}
+        total = int(first.get("total") or 0)
+        if skip >= total:
+            skip -= total
+            continue
+        route_page = skip // MAX_PAGE + 1
+        offset = skip - (route_page - 1) * MAX_PAGE
+        skip = 0
+        payload = first if route_page == 1 else (
+            await get("/projects/tasks", {**query, "page": route_page}) or {})
+        while True:
+            for row in (payload.get("rows") or [])[offset:]:
+                cut = pin.task_row(row) if isinstance(row, dict) else None
+                if cut is not None:
+                    kept.append(cut)
+                if len(kept) >= size:
+                    return kept
+            offset = 0
+            if route_page * MAX_PAGE >= total:
+                break
+            route_page += 1
+            payload = await get("/projects/tasks", {**query, "page": route_page}) or {}
+    return kept
+
+
+async def _channel_tasks(pin: Any, params: dict[str, Any]) -> str:
+    """``list_tasks`` in a team channel run (CH-TEAM-1b,
+    ``whatsapp_assistant_channel.md`` §19.3).
+
+    * It reads only the projects of the scope (``pin.task_projects()``),
+      each one alone, so a member who sees many other tasks still gets the
+      tasks of the channel. A ``project_id`` outside the scope gets the
+      channel error.
+    * A filter of :data:`CHANNEL_HIDDEN_TASK_FILTERS` gets the channel error.
+    * The pin cuts each row. The answer prints no total (D-CHT-4). A full
+      page ends with a line that names the next page and no number.
+    """
+    page, size = params["page"], params["page_size"]
+    if any(key in params for key in CHANNEL_HIDDEN_TASK_FILTERS):
+        return _channel_refusal("list_tasks")
+    projects = [str(p) for p in pin.task_projects()]
+    if len(projects) > CHANNEL_PROJECT_CAP:
+        # A policy holds at most this many. More fails closed, and no row
+        # is cut in silence.
+        return _channel_refusal("list_tasks")
+    if "project_id" in params:
+        if str(params["project_id"]) not in projects:
+            return _channel_refusal("list_tasks")
+        projects = [str(params["project_id"])]
+    empty = f"No task that this team channel shares matches those filters on page {page}."
+    if not projects:
+        return empty
+    base = {k: v for k, v in params.items() if k not in ("page", "page_size", "project_id")}
+    base["include_subtree"] = False
+    kept = await _channel_page(pin, base, projects, (page - 1) * size, size)
+    if not kept:
+        return empty
+    names = await _status_names(
+        {str(r.get("root_project_id")) for r in kept if r.get("root_project_id")}
+    )
+    out = [legend(), f"Tasks that this team channel shares, page {page}:"]
+    for row in kept:
+        out.extend(_task_line(row, names.get(str(row.get("status_id")), "")))
+    if len(kept) >= size:
+        out.append(f"More may exist: call again with page={page + 1}.")
     return "\n".join(out)
 
 
@@ -717,7 +836,7 @@ async def _timeline_block(task_id: str) -> list[str]:
             label = "comment id" if ev.get("type") == "comment" else "activity id"
             line += f" ({label} {ev['id']})"
         if body:
-            line += f": {data(str(body)[:300])}"
+            line += f": {data(str(body)[:COMMENT_CHARS])}"
         elif meta.get("field"):
             field, was, now = change_view(meta.get("field"), meta.get("before"), meta.get("after"))
             line += f": {field} {data(was)} → {data(now)}"
@@ -763,6 +882,26 @@ def _epic_contract_block(contract: Any) -> list[str]:
     return out
 
 
+def _whole(out: list[str]) -> str:
+    """The lines of *out* as one text of at most :data:`RESULT_MAX` characters.
+
+    A longer read drops whole items from the end, so the timeline goes first
+    and no frame of ``data()`` is cut open. A last line says so."""
+    mark = f"[cut: the read is longer than {RESULT_MAX} characters. Later lines are not shown.]"
+    size = sum(len(line) + 1 for line in out)
+    if size <= RESULT_MAX:
+        return "\n".join(out)
+    kept = list(out)
+    while len(kept) > 1 and size > RESULT_MAX - len(mark) - 1:
+        size -= len(kept.pop()) + 1
+    # The timeline header counts the rows really shown.
+    at = next((i for i, line in enumerate(kept) if line.startswith("Timeline (latest ")), None)
+    if at is not None:
+        shown = sum(1 for line in kept[at + 1:] if line.startswith("- "))
+        kept[at] = re.sub(r"^Timeline \(latest \d+", f"Timeline (latest {shown}", kept[at], count=1)
+    return "\n".join([*kept, mark])
+
+
 @_annotate(read_only=True, idempotent=True, open_world=False)
 async def task_detail(task_id: str) -> str:
     """Everything about one task: fields, assignees, subtasks, links and
@@ -805,7 +944,7 @@ async def task_detail(task_id: str) -> str:
     if fields:
         out.append("  fields: " + ", ".join(f"{k}={data(v)}" for k, v in fields.items()))
     if task.get("description"):
-        out.append(f"  description: {data(str(task['description'])[:1200])}")
+        out.append(f"  description: {data(str(task['description'])[:DESCRIPTION_CHARS])}")
     # WS-46 P1 (G2): the rule is not on the task row, so it is one more GET.
     # A task that repeats says so here, and the model needs no second read.
     # A failed read says so. It never reads as "does not repeat".
@@ -823,7 +962,7 @@ async def task_detail(task_id: str) -> str:
     out.extend(await _refs_block(tid))
     out.extend(await _attachments_block(tid))
     out.extend(await _timeline_block(tid))
-    return "\n".join(out)
+    return _whole(out)
 
 
 # ── The member's own work ────────────────────────────────────────────────────

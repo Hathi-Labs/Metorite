@@ -22,8 +22,6 @@ import {
   isExpired,
   nameClash,
   replaceWarning,
-  freeName,
-  COMPANIES_NOTE,
   approveBody,
   approveFailure,
   defaultForm,
@@ -40,6 +38,7 @@ import {
   kindLabel,
   namePlaceholders,
   type Lookup,
+  programName,
 } from "./connectorPairing";
 
 const LOOKUP: Lookup = {
@@ -275,7 +274,7 @@ describe("the answers of the approve", () => {
     expect(approveBody("ABCD2345", form).notice_version).toBe(CONNECTOR_NOTICE_VERSION);
   });
   it("names the machine on success", () => {
-    expect(successLine("OFFICE-PC")).toBe("Waiting for OFFICE-PC. The customer confirms there.");
+    expect(successLine("OFFICE-PC")).toBe("Waiting for OFFICE-PC. Confirm the connection on that computer.");
   });
 });
 
@@ -306,25 +305,12 @@ describe("a name that exists already", () => {
     expect(nameClash("brave", rows)).toEqual({ kind: "url" });
     expect(nameClash("fresh", rows)).toEqual({ kind: "none" });
   });
-  it("asks to replace the old computer with the new one", () => {
-    expect(replaceWarning({ kind: "link", machine: "OFFICE-PC" }, "tally-office", "NEW-PC")).toBe(
-      "Replace OFFICE-PC with NEW-PC? The program on OFFICE-PC stops until you connect it again. " +
+  it("says what a replace does", () => {
+    expect(replaceWarning({ kind: "link", machine: "OFFICE-PC" }, "tally-office")).toBe(
+      `This replaces the ${programName()} on OFFICE-PC. It stops until you connect it again. ` +
         "This form sets who may use it again.",
     );
-    expect(replaceWarning({ kind: "link", machine: "" }, "tally-office", "NEW-PC")).toContain(
-      "Replace tally-office with NEW-PC?",
-    );
-  });
-  it("suggests a free name for another office", () => {
-    expect(freeName("tally-office", rows)).toBe("tally-office-2");
-    expect(freeName("fresh", rows)).toBe("fresh");
-    const more = [...rows, row({ kind: "mcp", id: "mcp:tally-office-2", detail: { name: "tally-office-2", transport: "link" } })];
-    expect(freeName("tally-office", more)).toBe("tally-office-3");
-    expect(freeName("tally-office", null)).toBe("tally-office");
-  });
-  it("says where the companies change", () => {
-    expect(COMPANIES_NOTE).toContain("http://127.0.0.1:8765/setup");
-    expect(COMPANIES_NOTE).toContain("Choose the companies there.");
+    expect(replaceWarning({ kind: "link", machine: "" }, "tally-office")).toContain("on tally-office");
   });
   const ready = () => ({ ...defaultForm("d@a.in", "PC", "on"), name: "tally-office", accepted: true });
   it("needs a confirm tick to replace a link row", () => {
