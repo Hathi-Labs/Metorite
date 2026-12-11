@@ -557,6 +557,7 @@ export default function Sidebar() {
           the width moves (`.sidebar-swap`), rather than snapping. */}
       <nav
         data-guide="home.app-list"
+        aria-label={aroh ? AROH_NAV_LABEL : undefined}
         ref={navRef}
         key={collapsed ? "rail" : "full"}
         data-more-below={edges.below ? "" : undefined}
@@ -756,6 +757,9 @@ export const AROH_ICON_STROKE = 1.75;
  * (`arohIconTone`). Every colour is a token, so a member's accent recolours
  * the row. No row has an outline in the accent (§6).
  */
+/** The name of the Aroh sidebar's `<nav>` landmark (§6a). The phone drawer uses it too. */
+export const AROH_NAV_LABEL = "Main";
+
 export function arohRowTone(active: boolean): string {
   return active
     ? "relative bg-gradient-to-r from-primary/25 to-primary/10 text-sidebar-foreground before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-primary before:content-['']"
@@ -768,6 +772,15 @@ export function arohRowTone(active: boolean): string {
  */
 export function arohIconTone(active: boolean): string {
   return active ? "text-primary" : "text-sidebar-foreground/80";
+}
+
+/**
+ * The weight of an Aroh row label: 600 on the open row and 500 elsewhere
+ * (`aroh_look.md` §6a, decision 21). The open row then differs by more than
+ * colour.
+ */
+export function arohLabelWeight(active: boolean): string {
+  return active ? "font-semibold" : "font-medium";
 }
 
 /**
@@ -813,7 +826,7 @@ export function ArohSettingsFoot({
         {collapsed ? (
           <RailPeekLabel>{SETTINGS_AREA_LABEL}</RailPeekLabel>
         ) : (
-          <span className="min-w-0 truncate text-[15px] font-medium">{SETTINGS_AREA_LABEL}</span>
+          <span className={`min-w-0 truncate text-[15px] ${arohLabelWeight(active)}`}>{SETTINGS_AREA_LABEL}</span>
         )}
       </Link>
       {children}
@@ -1456,7 +1469,7 @@ export function NavLink({
           ) : (
             <Icon name={pane.icon} size={16} strokeWidth={active ? 2.5 : 2} className={`shrink-0 ${active ? "glass:text-sidebar-foreground" : "glass:text-muted-foreground"}`} />
           )}
-          <span className={aroh ? "min-w-0 truncate text-[15px] font-medium" : "min-w-0 truncate font-medium text-[13px] glass:text-subhead"}>{pane.label}</span>
+          <span className={aroh ? `min-w-0 truncate text-[15px] ${arohLabelWeight(!!active)}` : "min-w-0 truncate font-medium text-[13px] glass:text-subhead"}>{pane.label}</span>
           {/* With a menu, the badge gives its place to the "···" on hover or
               focus, as a `RailRow` count does (`rail-row-meta`). It is
               hidden from sight only, so it stays in the link's name. The

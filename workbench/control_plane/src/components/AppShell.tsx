@@ -37,7 +37,7 @@ import {
 import { createPortal } from "react-dom";
 import { useSession } from "next-auth/react";
 import { useChatScope, useChatSignOutClear } from "@/hooks/useChatSessions";
-import Sidebar, { ArohSettingsFoot, NavSectionBlock, NeedsCount } from "@/components/Sidebar";
+import Sidebar, { AROH_NAV_LABEL, ArohSettingsFoot, NavSectionBlock, NeedsCount } from "@/components/Sidebar";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { useRunActivity } from "@/hooks/useActiveSessions";
 import NavBadge from "@/components/NavBadge";
@@ -175,6 +175,33 @@ function makePageHost(): HTMLDivElement | null {
 // AppShell
 // ---------------------------------------------------------------------------
 
+/** The id of the page region in an Aroh frame. The skip link points at it. */
+export const MAIN_CONTENT_ID = "main-content";
+
+/**
+ * The first focus stop of an Aroh frame (`aroh_look.md` §6a, decision 23): a
+ * link that jumps over the sidebar and the header. It shows only with the
+ * keyboard focus on it. It moves the focus itself, so the address keeps no
+ * fragment and the app router sees no navigation.
+ */
+export function SkipToContent() {
+  return (
+    <a
+      href={`#${MAIN_CONTENT_ID}`}
+      data-skip-link=""
+      onClick={(e) => {
+        const main = document.getElementById(MAIN_CONTENT_ID);
+        if (!main) return;
+        e.preventDefault();
+        main.focus();
+      }}
+      className="cc-link sr-only rounded-xl border border-border bg-card px-4 py-2 text-sm font-semibold text-foreground shadow-lg focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-[5]"
+    >
+      Skip to content
+    </a>
+  );
+}
+
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const { isMobile, isNarrow, forceDesktop, toggleView } = useViewMode();
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -257,6 +284,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     },
     [pageHost],
   );
+
+  // Aroh (`aroh_look.md` §6a): the page region is the target of the skip link.
+  // `tabIndex` -1 lets the link move the focus there. A Metorite build adds nothing.
+  const mainMark = aroh ? { id: MAIN_CONTENT_ID, tabIndex: -1 } : undefined;
 
   const openDrawer = useCallback((content: ReactNode, kind: DrawerKind = "sheet") => {
     setDrawerContent(content);
@@ -404,6 +435,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     // outside the sidebar.
     return shell(
       <div data-app-shell="" className="relative flex h-dvh overflow-clip glass:bg-grouped">
+        {aroh ? <SkipToContent /> : null}
         {frame === "full" ? (
           <>
             <Sidebar />
@@ -439,13 +471,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         {frame === "column" ? (
           <div className="flex min-w-0 flex-1 flex-col">
             <ShellFrame>
-              <main ref={holdPage} className="min-h-0 min-w-0 flex-1 overflow-auto">
+              <main ref={holdPage} className="min-h-0 min-w-0 flex-1 overflow-auto" {...mainMark}>
                 {inMain}
               </main>
             </ShellFrame>
           </div>
         ) : frame === "classic" ? (
-          <main ref={holdPage} className="flex-1 min-w-0 overflow-auto">
+          <main ref={holdPage} className="flex-1 min-w-0 overflow-auto" {...mainMark}>
             {inMain}
           </main>
         ) : null}
@@ -483,6 +515,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           content out of the notch/status bar. */}
       {/* `relative overflow-clip` for the reason of the desktop root above. */}
       <div data-app-shell="" className="relative flex flex-col overflow-clip bg-background glass:bg-grouped pt-safe" style={{ height: "100dvh" }}>
+        {aroh ? <SkipToContent /> : null}
         {/* Page content — pb-nav reserves the fixed bottom bar's FULL height
             (content + safe-area inset), so nothing hides under it */}
         {shellBarOn() ? (
@@ -492,12 +525,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             bar={false}
             lead={aroh ? <OrgBrandLockup fallbackCaption="Control Plane" height={24} maxWidth={160} compact /> : undefined}
           >
-            <main ref={holdPage} className="flex-1 min-h-0 overflow-y-auto pb-nav">
+            <main ref={holdPage} className="flex-1 min-h-0 overflow-y-auto pb-nav" {...mainMark}>
               {inMain}
             </main>
           </ShellFrame>
         ) : (
-          <main ref={holdPage} className="flex-1 min-h-0 overflow-y-auto pb-nav">
+          <main ref={holdPage} className="flex-1 min-h-0 overflow-y-auto pb-nav" {...mainMark}>
             {inMain}
           </main>
         )}
@@ -701,7 +734,7 @@ function MobileBottomNavInner({
         <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close the menu" title="Close" onClick={close} />
       </div>
       <MemberRow collapsed={false} sections={navSections} />
-      <nav data-guide="home.app-list" className="flex flex-col">
+      <nav data-guide="home.app-list" aria-label={AROH_NAV_LABEL} className="flex flex-col">
         {navWaiting ? (
           <div className="px-2 py-3" aria-hidden data-testid="nav-skeleton">
             {[0, 1, 2, 3, 4, 5].map((row) => (
