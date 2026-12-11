@@ -27,4 +27,11 @@ describe("the card menu", () => {
     expect(read("../../app/studio/build/page.tsx")).toContain('label: "Delete app"');
     expect(read("../../app/studio/workflows/[id]/page.tsx")).toContain('label: "Delete workflow"');
   });
+  it("closes on Escape without letting the Escape reach a dialog behind it, and has a words button", () => {
+    const src = read("./CardMenu.tsx");
+    expect(src).toMatch(/e\.key === "Escape"\) \{ e\.stopPropagation\(\); close\(\)/);
+    const html = renderToStaticMarkup(createElement(CardMenu, { name: "Add a calendar", label: "Add a calendar", items: [] }));
+    expect(html).toContain("Add a calendar");
+    expect(html).toContain('data-variant="secondary"');
+  });
 });

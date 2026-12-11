@@ -2049,6 +2049,8 @@ async def read_email(
     body = _text_window(e.get("body_text") or "", 0, _READ_BODY_CHARS,
                         "Call read_email with full=true for more.")
     framed = _frame_email("\n".join(lines) + "\n---\n" + body)
+    if e.get("body_notice"):  # our words, so outside the frame (task 6066)
+        framed += f"\n{e['body_notice']}"
     if e.get("body_trimmed"):
         framed += _TRIMMED_NOTE
     return framed

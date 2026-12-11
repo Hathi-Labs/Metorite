@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-11, no read shows or stores the text of another IMAP mail (task 6066, Rung 0, §10.4.12).** Built on branch `imap-uid-6066`, not merged. No flag and no migration. Fence: `tests/unit/test_email_imap_checked_read.py`.
+
 > **Dated 2026-12-11, a forward from an IMAP mailbox carries its files, and never another mail (task 6029, Rung 0, §15.1).** Built on branch `imap-forward-2`, not merged. No flag and no migration. Fence: `tests/unit/test_email_forward_imap.py`.
 
 > **Dated 2026-12-10, a file of an IMAP mailbox reads (task 6029, Rung 0, §10.4.12).** Merged, PR #4303, live. No flag and no migration. Fence: `tests/unit/test_email_imap_files.py`.
@@ -5377,6 +5379,8 @@ summarise a PDF that came in a mail. Each chat must quote the file.
 4. **The next step.** Each refusal sentence says what the member can do.
 
 Known limits: a mail with one part, which is the file itself, shows no file on IMAP. A Gmail mail whose attached mail has no `attachmentId` does not list it. A send with a pasted file of an IMAP mailbox holds its database session during the read. Fence: `tests/unit/test_email_imap_files.py` (R8 too).
+
+**The text of an IMAP mail (task 6066, 2026-12-11).** A UID can name another mail after the server built the folder again. So each read of a stored mail goes through `base.read_stored_mail`. The pane, "Load full message", the HTML, the file list, the drafter and the body backfill call it. IMAP proves the mail by the Message-ID of the row, and looks for it in the other folders. A row with no Message-ID of its own, or with one that Python cut, needs the same arrival date too. With no proof, the read stores nothing. The pane shows `body_notice` in place of the body, and a new AI reply stops with the same words. Gmail and Outlook read as before. Fence: `test_email_imap_checked_read.py`.
 
 **A download (task 6029).** It goes out in chunks of 64 KB, because one chunk for each line took 30 s for 26 MB. A file with no bytes, such as a link to a cloud file, answers 422 with words. An attached mail downloads as an `.eml` file. A fault of the mail server answers 502. The route sends an ASCII `filename` and the real name in `filename*`. Before this, a name outside Latin-1 answered 500, for each provider. Fence: `test_email_attachment_text.py::test_a_file_of_any_name_downloads`.
 

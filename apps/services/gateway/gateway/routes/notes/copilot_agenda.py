@@ -229,6 +229,16 @@ async def get_agenda_strict(meeting_id: str, db: Any) -> list[dict]:
     return normalize_agenda(row.agenda) if row is not None else []
 
 
+#: The standing instructions of one member in the bound org (task 3886).
+#: FORCE RLS hides the row of another org. The org predicate is defence in
+#: depth, because each org can now hold its own row for one address.
+_INSTRUCTIONS_SQL = (
+    "SELECT instructions FROM copilot_config WHERE owner_email = :e "
+    "AND organization_id = "
+    "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
+)
+
+
 async def get_instructions(owner_email: str) -> str:
     """The user's standing copilot instructions ('' if none)."""
     if not owner_email:
@@ -236,32 +246,9 @@ async def get_instructions(owner_email: str) -> str:
     try:
         async with _tenant_session() as db:
             row = (
-                await db.execute(
-                    text("SELECT instructions FROM copilot_config WHERE owner_email = :e"),
-                    {"e": owner_email},
-                )
+                await db.execute(text(_INSTRUCTIONS_SQL), {"e": owner_email})
             ).fetchone()
         return (row.instructions or "").strip() if row is not None else ""
-    except Exception:
-        return ""
-
-
-async def instructions_for_meeting(meeting_id: str) -> str:
-    """Standing instructions of whoever owns this meeting."""
-    # Task 4778 slice D: this helper has NO caller today. It reads on the
-    # unbound get_db(), so under FORCE RLS it finds no meeting and returns
-    # "". The live copilot reads the instructions through `_read_start`.
-    # A new caller must first bind the tenant through `live.job_meeting_org`
-    # and change this read to `_tenant_session()`.
-    try:
-        async with await _get_db() as db:
-            row = (
-                await db.execute(
-                    text("SELECT owner_email FROM meeting WHERE id = CAST(:id AS UUID)"),
-                    {"id": meeting_id},
-                )
-            ).fetchone()
-        return await get_instructions(row.owner_email if row else "")
     except Exception:
         return ""
 

@@ -1,0 +1,1 @@
+{"error":{"code":"ErrorIrresolvableConflict","message":"The send or update operation could not be performed because the change key passed in the request does not match the current change key for the item.","innerError":{"date":"2026-12-10T09:30:00","request-id":"0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b","client-request-id":"0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"}}}
