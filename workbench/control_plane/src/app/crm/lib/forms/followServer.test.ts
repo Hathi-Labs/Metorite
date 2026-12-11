@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import { formsAssistantFacts } from "./assistantFacts";
 import { isDirty, modelOf, patchModel, toInput } from "./editorState";
-import { followRead, keepEdits, newerDetail, OPEN_FORM_TOOL, openFormPlan, startSide, takeRead, type Held } from "./followServer";
+import { followRead, keepEdits, landAnswer, newerDetail, OPEN_FORM_TOOL, openFormPlan, startSide, takeRead, type Held } from "./followServer";
 import { previewInput } from "./livePreview";
 import { seedForms } from "./__fixtures__/formsStub";
 import type { Form } from "./types";
@@ -180,5 +180,35 @@ describe("the wiring", () => {
     // No effect follows the prop, so a later render never switches the side under a member who types.
     expect(editor).not.toMatch(/useEffect\([^)]*startOn/);
     expect(editor.match(/startOn/g)).toHaveLength(3);
+  });
+});
+
+describe("a save that answers after the member kept typing", () => {
+  it("keeps the words typed since the save began, and shows them as unsaved", () => {
+    const started = modelOf(FORM);
+    // The member saved a new name. While the save ran they typed a new thank-you message.
+    const sent = patchModel(started, { name: "Saved name" });
+    const now = patchModel(sent, { thank_you: { kind: "message", text: "Typed during the save" } });
+    const answer: Form = { ...FORM, name: "Saved name", version: FORM.version + 1 };
+    const held = landAnswer(sent, now, answer);
+    expect(held.saved?.version).toBe(FORM.version + 1);
+    expect(held.model.name).toBe("Saved name");
+    expect(held.model.thank_you).toEqual({ kind: "message", text: "Typed during the save" });
+    expect(isDirty(held.model, held.baseline)).toBe(true);
+    // The old way showed the answer and lost the typed words.
+    expect(takeRead(answer).model.thank_you).not.toEqual(held.model.thank_you);
+  });
+  it("takes the server's value for a key that nobody touched, and is clean when nothing was typed", () => {
+    const started = modelOf(FORM);
+    const answer: Form = { ...FORM, name: "Server name", version: FORM.version + 1 };
+    const held = landAnswer(started, started, answer);
+    expect(held.model.name).toBe("Server name");
+    expect(isDirty(held.model, held.baseline)).toBe(false);
+  });
+  it("is what save, the status change and the mail approval do", () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const editor = readFileSync(join(here, "../../components/forms/FormEditor.tsx"), "utf-8");
+    expect(editor.match(/land\(started, await /g)?.length).toBe(3);
+    expect(editor).not.toMatch(/replace\(await (onSave|run|onApproveMail)/);
   });
 });

@@ -71,8 +71,8 @@ import {
 import { cardLabel } from "../lib/cardLabel";
 import { isLocked, type CrmMode } from "../lib/connect";
 import { isRetired } from "../lib/emptyStages";
-import type { FieldDef } from "../lib/fields";
-import { money, shortEmail, stageAgeLabel } from "../lib/format";
+import { ownerName, type FieldDef } from "../lib/fields";
+import { money, stageAgeLabel } from "../lib/format";
 import { CLOSED_CHOICE, laneChoices, moveTargets, MOVE_LABEL, shownChoice, showsMoveTo } from "../lib/phoneLane";
 import { plusLabel } from "../lib/reports";
 import { STATUS_TYPE_LABELS } from "../lib/settings";
@@ -657,7 +657,9 @@ function RecordCard({
           {showOwner ? (
             <>
               <Icon name="User" className="w-3 h-3 shrink-0" />
-              <span className="truncate">{shortEmail(card.owner_email)}</span>
+              <span className="truncate" title={card.owner_email ?? undefined}>
+                {ownerName(card as unknown as Record<string, unknown>)}
+              </span>
             </>
           ) : null}
           {warnLost && (

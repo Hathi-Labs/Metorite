@@ -2,7 +2,8 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** ACTIVE, 2026-10-27. SBX-12a is merged dark (task 3427, PR
+- **Status:** ACTIVE, 2026-10-27. Task 6028 (2026-12-10) changed
+  `build_tool`: §12.4 decision 17. SBX-12a is merged dark (task 3427, PR
   4158, `3115e58c83`, 2026-12-09, §12.12). SBX-12b1 is merged dark (task
   4888, docs PR 4209 and code PR 4251, `668e5bc84a`, 2026-12-10). The
   setting `user_tool_repair_writes` keeps it off. SBX-12c (task 4889) is
@@ -3904,6 +3905,62 @@ these on the dev stack. None of them is set on a production box.
   not exist. The card shows the gap need, the read scopes and the PyPI line.
   The owner clicks Approve, and the chat shows the smoke pass, which reads
   two pages through the door.
+
+**17. The fixes of task 6028 (Rung 0, 2026-12-10).** On production,
+`build_tool` made 0 tools in 9 tries. Task 6028 changes the five rules
+below, and the last bullet states the limit of the fence of rule 5.
+
+- **A tool that reads no data sends no read scope.** The code refused an
+  empty `read_scopes`. A QR code maker has no scope to name, so six calls
+  refused. Now `read_scopes` holds 0 to 8 scopes. The model must send it, and
+  `[]` means no read. No value still refuses, and the refusal names `[]`. The
+  description of the tool says so. An empty set is no read. No default scope,
+  no wildcard and no fall back to the grants of the member apply. The package
+  check then refuses each read scope in `tool.json`. Each capability of the
+  build holds `read_scopes = '{}'`, so the door answers 403 `sandbox_scope`
+  to each read. The tenant of the capability is the org of the run binding,
+  as before (R5). The card shows the line "none, the tool reads no data of
+  your organization". Fences: `test_user_tool_build.py::test_t6028_an_empty_read_scopes_mints_no_read`
+  and `test_sandbox_capability.py::TestTask6028NoReadScope` (R8).
+- **A model that ends its turn after a failed round gets another turn.**
+  The session ended when the model answered in text, so two builds ended
+  after round 1. The model already read the tail of the output, scrubbed and
+  cut to 8,000 characters. Now `_build_session` sends a fixed text in the same
+  session and asks for a repair. At most `SESSION_TURNS_MAX` (3) turns run.
+  The cap of decision 8 and the budget of 600 s still bind. A pass, the round
+  cap, a closed build or a fault of the model ends the session. The chat model
+  still gets the plain reason of task 5539, and never the sandbox output.
+  A repair session (`_repair`, which calls `_build_session` with `task=`)
+  also gets up to 3 turns.
+  Fence: `test_user_tool_build.py::test_t6028_the_turns_stop_at_the_round_cap`.
+- **A container that does not settle gets one more probe.** The broker
+  probes the same container again after `SETTLE_RETRY_S` (1 s). After a
+  second failure, it refuses as before and removes the container. A probe
+  that timed out gets no second probe, because it held the start gate of a
+  remote box for its whole timeout. Fence: `test_sandbox_broker_tools.py`,
+  the tests named `t6028`.
+- **A start that fails gives one fixed answer.** A busy box and a container
+  that did not settle answer `NOT_STARTED`, with one more try. A refusal of
+  the broker, a bad value and a refusal before the card (`member_mismatch`,
+  `no_run_bound`) come back each time. They answer `NOT_STARTED_FINAL`: tell
+  the member, and do not call `build_tool` again. The Studio form has the
+  same two answers. An inline build uses the same rule. A busy box and a
+  container that did not settle answer `NOT_STARTED_INLINE`, and each other
+  class answers `REFUSED_INLINE`. No raw error of the broker reaches the model.
+- **Each refusal names the next step.** Each refusal text of `build_tool`
+  tells the model what to send or do next. Fence:
+  `test_user_tool_build.py::test_t6028_each_refusal_of_build_tool_names_a_next_step`.
+  It reads the source of `user_tool_build.py`, and it checks three forms.
+  - It checks each `return` of a literal, an f-string or a text constant.
+    It also reads a `+` join and a `.format` on a literal or a constant.
+    It reads each function that `build_tool` reaches by name.
+  - It checks each text constant that the answer functions of `build_tool` name.
+  - It checks each literal `why` of the three templates that carry one.
+- **The limit of the fence.** It does not read a text that a function puts
+  in a local name and then returns. It also does not read a `%` format, a
+  `.join`, a `str(...)` call or a subscript. No refusal uses these forms
+  today. Some functions on the path return no answer to the model, such as a
+  card. The test lists each of them with its reason.
 
 #### Files (re-verify at dispatch)
 
