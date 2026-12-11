@@ -120,6 +120,7 @@ import { BrainIcon } from "@phosphor-icons/react/dist/ssr/Brain";
 import { BriefcaseIcon } from "@phosphor-icons/react/dist/ssr/Briefcase";
 import { BroadcastIcon } from "@phosphor-icons/react/dist/ssr/Broadcast";
 import { BroomIcon } from "@phosphor-icons/react/dist/ssr/Broom";
+import { BrowserIcon } from "@phosphor-icons/react/dist/ssr/Browser";
 import { BugIcon } from "@phosphor-icons/react/dist/ssr/Bug";
 import { BuildingIcon } from "@phosphor-icons/react/dist/ssr/Building";
 import { BuildingsIcon } from "@phosphor-icons/react/dist/ssr/Buildings";
@@ -244,7 +245,7 @@ import { GitForkIcon } from "@phosphor-icons/react/dist/ssr/GitFork";
 import { GitMergeIcon } from "@phosphor-icons/react/dist/ssr/GitMerge";
 import { GitPullRequestIcon } from "@phosphor-icons/react/dist/ssr/GitPullRequest";
 import { GlobeIcon } from "@phosphor-icons/react/dist/ssr/Globe";
-import { GridFourIcon } from "@phosphor-icons/react/dist/ssr/GridFour";
+import { GridNineIcon } from "@phosphor-icons/react/dist/ssr/GridNine";
 import { HammerIcon } from "@phosphor-icons/react/dist/ssr/Hammer";
 import { HandIcon } from "@phosphor-icons/react/dist/ssr/Hand";
 import { HandHeartIcon } from "@phosphor-icons/react/dist/ssr/HandHeart";
@@ -627,7 +628,7 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     FolderClosed: FolderSimpleIcon, FolderInput: FolderOpenIcon, FolderKanban: FoldersIcon,
     FolderOpen: FolderOpenIcon, FolderPlus: FolderPlusIcon, FolderTree: TreeStructureIcon,
     FolderUp: UploadSimpleIcon, Folders: FoldersIcon, Footprints: FootprintsIcon,
-    Form: TextboxIcon, Forward: ArrowBendUpRightIcon, Funnel: FunnelIcon, Gauge: GaugeIcon, Grid: GridFourIcon,
+    Form: TextboxIcon, Forward: ArrowBendUpRightIcon, Funnel: FunnelIcon, Gauge: GaugeIcon, Grid: GridNineIcon,
     Gem: SketchLogoIcon, GitBranch: GitBranchIcon, GitCommitHorizontal: GitCommitIcon,
     GitCompareArrows: GitDiffIcon, GitFork: GitForkIcon, GitMerge: GitMergeIcon,
     GitPullRequest: GitPullRequestIcon, GitPullRequestClosed: GitPullRequestIcon,
@@ -642,7 +643,7 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     Italic: TextItalicIcon, Kanban: KanbanIcon, KanbanSquare: KanbanIcon, Key: KeyIcon,
     KeyRound: KeyIcon, Keyboard: KeyboardIcon, Landmark: BankIcon, Languages: TranslateIcon,
     Laptop: LaptopIcon, Layers: StackIcon, Layout: LayoutIcon, LayoutDashboard: SquaresFourIcon,
-    LayoutGrid: GridFourIcon, LayoutList: RowsIcon, LayoutTemplate: LayoutIcon, Leaf: LeafIcon,
+    LayoutGrid: GridNineIcon, LayoutList: RowsIcon, LayoutTemplate: LayoutIcon, Leaf: LeafIcon,
     Library: BooksIcon, LifeBuoy: LifebuoyIcon, Lightbulb: LightbulbIcon, Link: LinkIcon,
     Link2: LinkSimpleIcon, Link2Off: LinkSimpleBreakIcon, List: ListBulletsIcon,
     ListChecks: ListChecksIcon, ListCollapse: ListDashesIcon, ListFilter: FunnelSimpleIcon,
@@ -667,7 +668,7 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     PanelLeft: SidebarSimpleIcon, PanelLeftClose: SidebarIcon,
     PanelLeftOpen: SidebarSimpleIcon, PanelRight: mirrored(SidebarSimpleIcon),
     PanelRightClose: mirrored(SidebarIcon), PanelRightOpen: mirrored(SidebarSimpleIcon),
-    PanelTop: SquareSplitVerticalIcon, PanelsTopLeft: LayoutIcon, Paperclip: PaperclipIcon,
+    PanelTop: BrowserIcon, PanelsTopLeft: LayoutIcon, Paperclip: PaperclipIcon,
     Pause: PauseIcon, PauseCircle: PauseCircleIcon, PenLine: PencilSimpleLineIcon,
     PenSquare: NotePencilIcon, PenTool: PenNibIcon, Pencil: PencilSimpleIcon,
     PencilLine: PencilLineIcon, Percent: PercentIcon, Phone: PhoneIcon, PhoneCall: PhoneCallIcon,
@@ -720,8 +721,9 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
  *
  * Fill paints the body of a glyph. A glyph with no body has nothing to paint:
  * Phosphor then draws a white mark on a solid square (`X`, `Check`, `List`),
- * or a thinner line than Bold (each arrow). `Circle`, `Square` and `Star` are
- * here for another reason. They show "off" beside a filled "on".
+ * or a thinner line than Bold (each arrow). `Circle`,
+ * `Square`, `Star` and `Flag` are here for another reason. They show "off"
+ * beside a filled "on".
  */
 let LINE_GLYPHS: ReadonlySet<PhosphorGlyph> | null = null;
 if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
@@ -753,14 +755,15 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     TextHThreeIcon, TextHTwoIcon, TextItalicIcon, TextStrikethroughIcon, TextSubscriptIcon,
     TextSuperscriptIcon, TextTIcon, TextTSlashIcon, TextUnderlineIcon, TranslateIcon,
     // Drawings made of one line.
+    AtIcon, MagnifyingGlassIcon, MagnifyingGlassPlusIcon, WifiHighIcon,
     BarcodeIcon, BroadcastIcon, CommandIcon, CrosshairIcon, CrosshairSimpleIcon,
     GitBranchIcon, GitCommitIcon, GitDiffIcon, GitForkIcon, GitMergeIcon,
     GitPullRequestIcon, LinkIcon, LinkBreakIcon, LinkSimpleIcon, LinkSimpleBreakIcon,
     PaperclipIcon, PowerIcon, ProhibitIcon, PulseIcon, SignatureIcon, SlidersIcon,
     SlidersHorizontalIcon, StethoscopeIcon, WaveformIcon, WavesIcon, WebhooksLogoIcon,
     WindIcon,
-    // An empty shape is a state: Fill would read as ticked or starred.
-    CircleIcon, CircleDashedIcon, SquareIcon, StarIcon,
+    // An empty shape is a state: Fill would read as ticked, flagged or starred.
+    CircleIcon, CircleDashedIcon, FlagIcon, SquareIcon, StarIcon,
   ]);
 }
 
@@ -817,7 +820,7 @@ const BOLD_STROKE = 2.25;
 /**
  * A Lucide glyph inside the pack build: a name with no row. It drops the
  * weight, so the prop never becomes an attribute, and it draws a heavier
- * stroke, so the glyph sits beside the Bold ones.
+ * stroke, so the glyph sits beside the Phosphor ones.
  */
 function lucideInPack(name: string, Glyph: LucideIcon): IconGlyph {
   const Adapter: IconGlyph = forwardRef(function LucideInPack(props, ref) {

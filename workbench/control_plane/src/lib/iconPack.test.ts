@@ -206,7 +206,7 @@ describe("an Aroh build draws Phosphor", SLOW, () => {
 
   it("a glyph with no body draws Bold, because Fill boxes it or thins it", () => {
     const { draw } = aroh;
-    for (const name of ["X", "Check", "Plus", "Menu", "MoreHorizontal", "ChevronDown", "ArrowRight", "RefreshCw", "Download", "Loader2", "Bold"]) {
+    for (const name of ["X", "Check", "Plus", "Menu", "MoreHorizontal", "ChevronDown", "ArrowRight", "RefreshCw", "Download", "Loader2", "Bold", "ChevronLeft", "Link", "Search", "AtSign"]) {
       expect(draw({ name }), name).toBe(draw({ name, weight: "bold" }));
       expect(draw({ name }), name).not.toBe(draw({ name, weight: "fill" }));
     }
@@ -218,7 +218,7 @@ describe("an Aroh build draws Phosphor", SLOW, () => {
       expect(draw({ name: off }), off).toBe(draw({ name: off, weight: "bold" }));
       expect(draw({ name: on }), on).toBe(draw({ name: on, weight: "fill" }));
     }
-    expect(draw({ name: "Star" })).toBe(draw({ name: "Star", weight: "bold" }));
+    for (const name of ["Star", "Flag"]) expect(draw({ name }), name).toBe(draw({ name, weight: "bold" }));
     // The call site that fills the shape still gets the solid one.
     expect(draw({ name: "Square", fill: "currentColor" })).toBe(draw({ name: "Square", weight: "fill" }));
   });

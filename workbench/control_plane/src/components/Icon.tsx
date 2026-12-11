@@ -7,8 +7,8 @@
  *
  * Lucide names are the vocabulary, and since 2026-08-31 they are also the
  * only pack of a Metorite build. An Aroh build draws the Phosphor glyph of the
- * same name (AROH-10h, task 6080): `lib/icons.tsx` holds the table, and
- * draws it filled. The theming engine used to swap the glyph set per theme —
+ * same name (AROH-10h, task 6080): `lib/icons.tsx` holds the table,
+ * and most glyphs draw filled. The theming engine used to swap the glyph set per theme —
  * Fluent's `fluent:add-20-regular`, Material's `material-symbols:add-rounded`
  * — and that machinery is gone with the themes: no Iconify fetch, no
  * per-pack ready state, no async first paint.
@@ -38,7 +38,8 @@ export type IconProps = {
    * The weight of the glyph in a pack that has weights (`aroh_look.md` §6):
    * `fill` is the default, and `bold` is the default of a glyph with no body
    * (`LINE_GLYPHS` of `lib/icons.tsx`). Leave it out: a call site that names a
-   * weight breaks the one look. A Metorite build ignores it, and so does a sandboxed frame (a Studio custom screen) in each brand.
+   * weight breaks the one look. A Metorite build ignores it, and
+   * so does a sandboxed frame (a Studio custom screen) in each brand.
    */
   weight?: IconWeight;
   /** SVG paint attributes some call sites set (e.g. a filled star). */
