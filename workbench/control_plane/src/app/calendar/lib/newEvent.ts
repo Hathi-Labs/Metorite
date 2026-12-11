@@ -19,6 +19,7 @@ import { clockText, wallInputs, zonedToIso } from "@/lib/reminderClock";
 
 import { isPlausibleAddress, type Provider } from "./calendarIds";
 import type { CallChoice, MeetingBody, SendOptions } from "./meetingSend";
+import { productName } from "@/lib/brand";
 
 export const TITLE_MAX = 200;
 export const MAX_GUESTS = 100;
@@ -161,7 +162,7 @@ export function callOptions(provider: Provider | null, options: SendOptions | nu
     const reason = can
       ? undefined
       : provider === "google"
-        ? "Metorite may not send invites from this Google account yet."
+        ? `${productName()} may not send invites from this Google account yet.`
         : options?.noTeams
           ? "Your Outlook calendar does not allow Teams calls."
           : "This account cannot make a Teams call.";

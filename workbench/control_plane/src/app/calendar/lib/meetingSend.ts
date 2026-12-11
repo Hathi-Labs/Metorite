@@ -13,6 +13,7 @@
  */
 import { isConnectionId } from "./calendarIds";
 import type { CallKind, InviteState } from "./externalEntries";
+import { productName } from "@/lib/brand";
 
 export type CallChoice = CallKind | "none";
 
@@ -69,7 +70,7 @@ export const FLAG_OFF_LINE = "Sending invites is not on for your company.";
 
 /** One plain line for each code of `invite_error`. */
 const ERROR_LINES: Record<string, string> = {
-  needs_permission: "Metorite may not send invites from this account yet.",
+  needs_permission: `${productName()} may not send invites from this account yet.`,
   no_teams: "This Outlook account cannot make a Teams call.",
   needs_reconnect: "Connect this account again, then try again.",
   rate_limited: "Your calendar asked us to slow down. Try again in a minute.",
@@ -80,7 +81,7 @@ const ERROR_LINES: Record<string, string> = {
   // MEET-3 (§8.5 rule 16).
   changed_at_provider: "This meeting changed in your calendar. We kept that change.",
   conflict: "This meeting changed in your calendar while we sent. Try again.",
-  cancel_at_provider: "Cancel this meeting in Outlook too. Metorite could not find it there.",
+  cancel_at_provider: `Cancel this meeting in Outlook too. ${productName()} could not find it there.`,
 };
 
 export const CANCELLING_LINE = "Sending the cancel…";
