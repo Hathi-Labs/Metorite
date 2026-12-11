@@ -92,6 +92,8 @@ EMPTIED = (
     "crm_lead_pipeline_stages",
     # CRX 2b: the value groups hold the values of the old account's records.
     "crm_value_group_members", "crm_value_groups",
+    # CRX 6a: an import holds the rows of a file of the old account.
+    "crm_import_rows", "crm_import_runs",
 )
 #: What the start over keeps. The same set as ``core.RESET_KEEPS``.
 KEPT = ("crm_settings", "crm_views", "crm_sync_runs", "crm_auto_lead_cursors",
@@ -319,6 +321,12 @@ def _seed(p: Any, org: str, *, tag: str, deals: int, status: str = "disconnected
             "INSERT INTO crm_value_group_members (organization_id, entity, field_key, "
             "value_norm, group_id, value) SELECT CAST(:o AS uuid), 'leads', "
             "'lead_source', 'webform', id, 'Web form' FROM g"), o)
+        c.execute(text(
+            "WITH r AS (INSERT INTO crm_import_runs (organization_id, entity, file_name, file_sha, "
+            "headers, mapping, total, created_by) VALUES (CAST(:o AS uuid), 'leads', 'a.csv', 'x', "
+            "'[]'::jsonb, '[]'::jsonb, 1, 'a@x.test') RETURNING id) "
+            "INSERT INTO crm_import_rows (organization_id, run_id, n, cells) "
+            "SELECT CAST(:o AS uuid), id, 1, '[]'::jsonb FROM r"), o)
         c.execute(text(
             "INSERT INTO crm_module_records (organization_id, module, ext_source, "
             "ext_id, name, fields) VALUES (CAST(:o AS uuid), 'Products', 'zoho', "

@@ -3930,6 +3930,9 @@ RESET_TABLES: tuple[str, ...] = (
     "crm_digests",
     # CRX 2b (task 6056): the value groups hold the values of the records above.
     "crm_value_group_members", "crm_value_groups",
+    # CRX 6a (task 2735): an import names the records above, and it holds the
+    # rows of a file of the old account.
+    "crm_import_rows", "crm_import_runs",
 )
 
 #: What the start over keeps: the access rule and the mode row, the saved

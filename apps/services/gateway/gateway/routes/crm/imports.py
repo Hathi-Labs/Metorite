@@ -1,0 +1,1048 @@
+"""CRM · the import of a CSV or an Excel file (CRX-2, slice 6a).
+
+Spec: ``project-docs/specs/crm_complete.md`` §12 6a. The plan of a row is the
+pure ``import_plan.py``. The reader of a file is ``gateway.table_file``.
+
+    POST   /crm/imports?entity=&name=&sheet=   the bytes of a file → a draft and its plan
+    GET    /crm/imports                        the newest imports of the company
+    GET    /crm/imports/{id}                   one import. A draft holds its plan
+    PATCH  /crm/imports/{id}                   the columns, the answers, skip or update
+    DELETE /crm/imports/{id}                   remove a draft
+    POST   /crm/imports/{id}/start             start it, or go on after a stop
+    POST   /crm/imports/{id}/stop              end it, and keep what it made
+    GET    /crm/imports/{id}/report.csv        the rows that were left out, with the reason
+
+**The gates.** The CRM router runs the kill switch (404), ``feature:crm`` (403)
+and the access rule (403). Then ``flags.require_crm_import`` gives 404 to an org
+off ``CRM_IMPORT_ORGS``, before the admin check (403) and before a body is read.
+A Mirror CRM gets 409: its records come from Zoho.
+
+**The two tables** (migration 714). ``crm_import_runs`` is one import.
+``crm_import_rows`` is one row of its file: the cells, then the outcome, the
+reason, and each record that the row wrote. So a lost page loses nothing.
+
+**Safe to run twice (R4).** :func:`write_batch` writes :data:`BATCH` rows in one
+transaction, with their outcomes. It locks the run first, so two writers of one
+run take turns. A crash leaves whole batches, and the next one goes on. A second
+import of the same file finds its own records and skips them.
+
+**One Undo (R5).** The end of an import is one row of the Change history, area
+``import``. Its Undo deletes each record that the import made and puts back each
+value that it changed, in one transaction. It keeps a record that changed since,
+or that another record or a note points to, and it counts those.
+
+**Silent (R7).** It calls ``core.insert_row``, and never ``records.create_record``.
+So no CRM event goes out, and no automation and no mail starts. A lead gets its
+entry row of today (``pipeline.record_entry``).
+
+**Tenancy (R5 of work_plan.md).** The org is the bound session. No body key and
+no cell of the file names it. An owner of the file counts only when it is an
+active member.
+
+Fences: ``tests/unit/test_crm_imports_r8.py`` and ``test_crm_import_plan.py``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import uuid
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field
+from types import SimpleNamespace
+from typing import Any, Literal
+
+from acb_auth import UserContext, get_current_user, require_permission
+from acb_common import get_logger
+from acb_common.db import bind_tenant, release_tenant
+from fastapi import Depends, HTTPException, Query, Request, Response
+from gateway import table_file
+from gateway.csv_export import csv_cell, csv_document
+from gateway.routes.crm import change_log, flags
+from gateway.routes.crm import import_plan as ip
+from gateway.routes.crm.access import ADMIN_PERMISSION
+from gateway.routes.crm.change_log import Change, Logged, log_change, quoted
+from gateway.routes.crm.core import (
+    CONTACTS,
+    ENTITIES,
+    LEADS,
+    ORGANIZATIONS,
+    CustomMerge,
+    Entity,
+    _tenant_session,
+    actor,
+    current_tenant,
+    from_jsonb,
+    insert_row,
+    is_mirror_mode,
+    load_default_status,
+    load_row,
+    refuse_in_mirror_mode,
+    router,
+    row_to_dict,
+    savepoint,
+    update_row,
+    wire,
+)
+from gateway.routes.crm.field_sql import crm_zone
+from gateway.routes.crm.fields import read_layout
+from gateway.routes.crm.form_lead import lead_name
+from gateway.routes.crm.form_pictures import clean_name
+from gateway.routes.crm.own_modules import _read_body
+from gateway.routes.crm.pipeline import ENTITY_TYPES, ORIGIN_LIVE, record_entry
+from gateway.routes.crm.records import ACTIVE_MEMBER_RULE, _recompute_lead_name
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import text
+
+_log = get_logger("crm.imports")
+
+#: The area of the Change history.
+AREA = "import"
+#: The rows of one transaction.
+BATCH = 200
+#: The rows that a plan shows, and the problems and the duplicates that it lists.
+PREVIEW_ROWS = 5
+LISTED = 50
+#: A run whose writer gave no sign of life for this long is paused.
+STALE_SECONDS = 20
+#: A draft that nobody started goes after a week, and the rows of a file after 30 days.
+DRAFT_DAYS = 7
+ROW_DAYS = 30
+
+_ADMIN = [Depends(flags.require_crm_import), require_permission(ADMIN_PERMISSION)]
+_NOUNS = {"leads": ("lead", "leads"), "contacts": ("person", "people"),
+          "organizations": ("company", "companies")}
+
+
+def _refuse(status: int, code: str, message: str) -> HTTPException:
+    return HTTPException(status_code=status, detail={"code": code, "message": message})
+
+
+def _org() -> str | None:
+    tenant = current_tenant()
+    return str(tenant) if tenant else None
+
+
+# ── The wire ────────────────────────────────────────────────────────────────
+
+
+class FieldOut(BaseModel):
+    key: str
+    label: str
+
+
+class ColumnOut(BaseModel):
+    #: The heading of the file.
+    heading: str
+    #: The field that it goes to, or None when it is left out.
+    field: str | None
+    #: The first values of the column.
+    samples: list[str]
+
+
+class QuestionOut(BaseModel):
+    kind: Literal["dates", "numbers"]
+    examples: list[str]
+    answer: str | None
+    by: str | None
+
+
+class RowOut(BaseModel):
+    n: int
+    outcome: Literal["new", "match", "bad"]
+    name: str
+    #: Why it is a duplicate, or why it is left out.
+    why: str | None = None
+    #: The values of the row, in the order of ``PlanOut.shown``.
+    cells: list[str] = Field(default_factory=list)
+
+
+class PlanOut(BaseModel):
+    fields: list[FieldOut]
+    columns: list[ColumnOut]
+    questions: list[QuestionOut]
+    #: The names of the columns of ``preview``.
+    shown: list[str]
+    preview: list[RowOut]
+    #: ``new``, ``match``, ``in_file`` (a part of ``match``), ``bad``, ``noted``
+    #: and ``companies`` (new companies that the people bring).
+    counts: dict[str, int]
+    matches: list[RowOut]
+    problems: list[RowOut]
+    #: The file was imported before, at this time.
+    before: str | None = None
+    #: Why the import cannot start, or None.
+    blocked: str | None = None
+
+
+class ImportOut(BaseModel):
+    id: str
+    entity: str
+    file_name: str
+    #: ``draft``, ``running``, ``done`` or ``undone``.
+    state: str
+    #: True while ``running`` and no writer works on it.
+    paused: bool = False
+    sheet: str | None = None
+    sheets: list[str] = Field(default_factory=list)
+    encoding: str | None = None
+    on_match: Literal["skip", "update"]
+    total: int
+    done: int
+    counts: dict[str, int]
+    created_by: str
+    created_at: str
+    finished_at: str | None = None
+    #: The row of the Change history whose Undo takes the import back.
+    change_id: str | None = None
+    plan: PlanOut | None = None
+
+
+class ImportsOut(BaseModel):
+    imports: list[ImportOut]
+
+
+class ImportPatch(BaseModel):
+    """The body of ``PATCH /crm/imports/{id}``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The field of each column, in the order of the file.
+    mapping: list[str | None] | None = Field(default=None, max_length=table_file.MAX_COLUMNS)
+    date_order: Literal["dmy", "mdy"] | None = None
+    number_style: Literal["point", "comma"] | None = None
+    on_match: Literal["skip", "update"] | None = None
+
+
+# ── The store ───────────────────────────────────────────────────────────────
+
+_RUN_COLUMNS = (
+    "id, entity, file_name, file_sha, sheet, sheets, encoding, headers, mapping, "
+    "date_order, number_style, on_match, state, total, done, counts, created_by, created_at, "
+    "started_at, finished_at, change_id, "
+    f"(state = 'running' AND beat_at < now() - interval '{STALE_SECONDS} seconds') AS paused"
+)
+_RUN_SQL = (
+    f"SELECT {_RUN_COLUMNS} FROM crm_import_runs "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid)"
+)
+_LIST_SQL = (
+    f"SELECT {_RUN_COLUMNS} FROM crm_import_runs WHERE organization_id = CAST(:org AS uuid) "
+    "ORDER BY created_at DESC, id LIMIT 20"
+)
+_INSERT_RUN_SQL = (
+    "INSERT INTO crm_import_runs (organization_id, id, entity, file_name, file_sha, sheet, "
+    "sheets, encoding, headers, mapping, total, created_by) VALUES (CAST(:org AS uuid), "
+    "CAST(:id AS uuid), :entity, :file_name, :file_sha, :sheet, CAST(:sheets AS jsonb), "
+    ":encoding, CAST(:headers AS jsonb), CAST(:mapping AS jsonb), :total, :who)"
+)
+_INSERT_ROWS_SQL = (
+    "INSERT INTO crm_import_rows (organization_id, run_id, n, cells) "
+    "SELECT CAST(:org AS uuid), CAST(:id AS uuid), (r->>'n')::int, r->'c' "
+    "FROM jsonb_array_elements(CAST(:rows AS jsonb)) AS r"
+)
+_ROWS_SQL = (
+    "SELECT n, cells, outcome, note FROM crm_import_rows WHERE organization_id = "
+    "CAST(:org AS uuid) AND run_id = CAST(:id AS uuid) ORDER BY n"
+)
+_NEXT_SQL = (
+    "SELECT n, cells FROM crm_import_rows WHERE organization_id = CAST(:org AS uuid) "
+    "AND run_id = CAST(:id AS uuid) AND outcome IS NULL ORDER BY n LIMIT :limit"
+)
+_SAVE_ROWS_SQL = (
+    "UPDATE crm_import_rows AS t SET outcome = r->>'o', note = r->>'t', writes = r->'w' "
+    "FROM jsonb_array_elements(CAST(:rows AS jsonb)) AS r WHERE t.organization_id = "
+    "CAST(:org AS uuid) AND t.run_id = CAST(:id AS uuid) AND t.n = (r->>'n')::int"
+)
+_BEAT_SQL = (
+    "UPDATE crm_import_runs SET done = done + :n, beat_at = now() "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid)"
+)
+_COUNTS_SQL = (
+    "SELECT outcome, count(*) AS n, count(note) FILTER (WHERE outcome IN ('made', 'changed')) "
+    "AS noted FROM crm_import_rows WHERE organization_id = CAST(:org AS uuid) "
+    "AND run_id = CAST(:id AS uuid) AND outcome IS NOT NULL GROUP BY outcome"
+)
+_FINISH_SQL = (
+    "UPDATE crm_import_runs SET state = 'done', finished_at = now(), "
+    "counts = CAST(:counts AS jsonb), change_id = CAST(:change AS uuid) "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid)"
+)
+#: The cells of a row that came in whole go at the end. The other ones stay for
+#: the report.
+_FORGET_SQL = (
+    "UPDATE crm_import_rows SET cells = NULL WHERE organization_id = CAST(:org AS uuid) "
+    "AND run_id = CAST(:id AS uuid) AND outcome IN ('made', 'changed') AND note IS NULL"
+)
+_SWEEP_SQL = (
+    f"DELETE FROM crm_import_runs WHERE organization_id = CAST(:org AS uuid) "
+    f"AND state = 'draft' AND created_at < now() - interval '{DRAFT_DAYS} days'",
+    "UPDATE crm_import_rows AS t SET cells = NULL FROM crm_import_runs AS r "
+    "WHERE t.organization_id = CAST(:org AS uuid) AND r.organization_id = t.organization_id "
+    f"AND r.id = t.run_id AND r.finished_at < now() - interval '{ROW_DAYS} days' "
+    "AND t.cells IS NOT NULL",
+)
+_BEFORE_SQL = (
+    "SELECT max(finished_at) FROM crm_import_runs WHERE organization_id = CAST(:org AS uuid) "
+    "AND entity = :entity AND file_sha = :sha AND state = 'done' AND id <> CAST(:id AS uuid)"
+)
+
+
+async def _run(db: Any, run_id: str, *, lock: bool = False) -> Any:
+    """One import, or 404. ``lock=True`` reads it FOR UPDATE."""
+    try:
+        uuid.UUID(str(run_id))
+    except ValueError:
+        raise _refuse(404, "no_import", "There is no such import.") from None
+    row = (await db.execute(
+        text(_RUN_SQL + (" FOR UPDATE" if lock else "")), {"org": _org(), "id": run_id},
+    )).first()
+    if row is None:
+        raise _refuse(404, "no_import", "There is no such import.")
+    return row
+
+
+def _out(run: Any, plan: PlanOut | None = None) -> ImportOut:
+    return ImportOut(
+        id=str(run.id), entity=run.entity, file_name=run.file_name, state=run.state,
+        paused=bool(run.paused), sheet=run.sheet, sheets=from_jsonb(run.sheets) or [],
+        encoding=run.encoding, on_match=run.on_match, total=run.total, done=run.done,
+        counts=from_jsonb(run.counts) or {}, created_by=run.created_by,
+        created_at=wire(run.created_at),
+        finished_at=wire(run.finished_at) if run.finished_at else None,
+        change_id=str(run.change_id) if run.change_id else None, plan=plan,
+    )
+
+
+# ── What a row is read against ──────────────────────────────────────────────
+
+
+async def _fields(db: Any, entity: str) -> dict[str, ip.ImportField]:
+    return ip.import_fields(entity, (await read_layout(db, entity)).fields)
+
+
+async def _context(db: Any, run: Any) -> ip.Context:
+    """The fields, the members and the statuses of now. A field that is gone
+    since the admin picked it reads as a column that is left out."""
+    fields = await _fields(db, run.entity)
+    people = (await db.execute(text(
+        f"SELECT lower(email) AS email, lower(btrim(display_name)) AS name FROM app_user "
+        f"WHERE {ACTIVE_MEMBER_RULE}"))).fetchall()
+    names: dict[str, str | None] = {}
+    for p in people:
+        if p.name:
+            # Two members with one name: the file does not say which one.
+            names[p.name] = None if p.name in names else p.email
+    stages: dict[str, ip.Stage] = {}
+    reasons: dict[str, str] = {}
+    if run.entity == "leads":
+        for s in (await db.execute(text(
+                "SELECT id, name, type FROM crm_lead_statuses ORDER BY position, name"))):
+            stages.setdefault(s.name.strip().lower(), ip.Stage(str(s.id), s.name, s.type))
+        for r in (await db.execute(text("SELECT id, label FROM crm_lost_reasons"))):
+            reasons.setdefault(r.label.strip().lower(), str(r.id))
+    return ip.Context(
+        entity=run.entity, fields=fields,
+        mapping=[k if k in fields else None for k in from_jsonb(run.mapping)],
+        headers=from_jsonb(run.headers), date_order=run.date_order,
+        number_style=run.number_style, zone=await crm_zone(db, _org()),
+        emails=frozenset(p.email for p in people), names=names, stages=stages,
+        reasons=reasons,
+    )
+
+
+def _digits(column: str) -> str:
+    return f"right(regexp_replace(COALESCE({column}, ''), '[^0-9]', '', 'g'), 10)"
+
+
+def _folded(column: str) -> str:
+    return rf"lower(regexp_replace(btrim(COALESCE({column}, '')), '\s+', ' ', 'g'))"
+
+
+_PERSON_NAME = "concat_ws(' ', NULLIF(btrim(c.first_name), ''), NULLIF(btrim(c.last_name), ''))"
+_KNOWN_LEADS_SQL = (
+    "SELECT id, lead_name AS name, email, phone, mobile, organization_name AS company "
+    "FROM crm_leads WHERE converted_at IS NULL AND (lower(email) = ANY(CAST(:emails AS text[])) "
+    f"OR {_digits('phone')} = ANY(CAST(:phones AS text[])) "
+    f"OR {_digits('mobile')} = ANY(CAST(:phones AS text[])) "
+    f"OR {_folded('lead_name')} = ANY(CAST(:names AS text[]))) ORDER BY created_at DESC, id DESC"
+)
+_KNOWN_CONTACTS_SQL = (
+    f"SELECT c.id, {_PERSON_NAME} AS name, c.email, c.phone, c.mobile, o.name AS company "
+    "FROM crm_contacts c LEFT JOIN crm_companies o ON o.id = c.company_id "
+    "WHERE lower(c.email) = ANY(CAST(:emails AS text[])) "
+    f"OR {_digits('c.phone')} = ANY(CAST(:phones AS text[])) "
+    f"OR {_digits('c.mobile')} = ANY(CAST(:phones AS text[])) "
+    f"OR {_folded(_PERSON_NAME)} = ANY(CAST(:names AS text[])) "
+    "ORDER BY c.created_at DESC, c.id DESC"
+)
+_KNOWN_COMPANIES_SQL = (
+    "SELECT id, name, website FROM crm_companies "
+    f"WHERE {_folded('name')} = ANY(CAST(:names AS text[])) "
+    "OR EXISTS (SELECT 1 FROM unnest(CAST(:sites AS text[])) AS s "
+    "WHERE strpos(lower(COALESCE(website, '')), s) > 0) ORDER BY created_at, id"
+)
+
+
+async def _index(db: Any, entity: str, rows: Iterable[ip.Row]) -> ip.Index:
+    """The records that *rows* can repeat, each one read now."""
+    probes = [ip.known_of(entity, r, "") for r in rows]
+    index = ip.Index(entity)
+    args = {"emails": sorted({p.email for p in probes if p.email}),
+            "phones": sorted({k for p in probes for k in p.phones}),
+            "names": sorted({ip.fold(p.name) for p in probes if p.name})}
+    if entity == "organizations":
+        sites = sorted({p.site for p in probes if p.site})
+        for r in (await db.execute(text(_KNOWN_COMPANIES_SQL),
+                                   {"names": args["names"], "sites": sites})):
+            index.add(ip.Known("organizations", str(r.id), r.name, site=ip.site(r.website)))
+        return index
+    reads = [("contacts", _KNOWN_CONTACTS_SQL)]
+    if entity == "leads":
+        reads.insert(0, ("leads", _KNOWN_LEADS_SQL))
+    for kind, sql in reads:
+        for r in (await db.execute(text(sql), args)):
+            keys = (ip.phone_key(r.phone), ip.phone_key(r.mobile))
+            index.add(ip.Known(
+                kind, str(r.id), r.name or r.email or "", (r.email or "").strip().lower(),
+                tuple(k for k in keys if len(k) >= ip.PHONE_KEY_MIN), ip.fold(r.company)))
+    return index
+
+
+async def _companies(db: Any, names: Iterable[str | None]) -> dict[str, str]:
+    """The id of each company of *names*, by its folded name. The oldest wins."""
+    wanted = sorted({ip.fold(n) for n in names if n})
+    out: dict[str, str] = {}
+    if wanted:
+        for r in (await db.execute(text(_KNOWN_COMPANIES_SQL), {"names": wanted, "sites": []})):
+            out.setdefault(ip.fold(r.name), str(r.id))
+    return out
+
+
+# ── The plan ────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class _Planned:
+    rows: list[tuple[ip.Row, str, str | None]] = field(default_factory=list)
+    in_file: int = 0
+
+
+def _outcomes(ctx: ip.Context, rows: Sequence[ip.Row], index: ip.Index) -> _Planned:
+    """The outcome of each row: ``new``, ``match`` or ``bad``, and why."""
+    out = _Planned()
+    for row in rows:
+        hit = None if row.problems else index.find(row)
+        if row.problems:
+            out.rows.append((row, "bad", " ".join(row.problems)))
+        elif hit is not None:
+            out.in_file += hit[0].row is not None
+            out.rows.append((row, "match", ip.match_words(*hit)))
+        elif row.missing:
+            out.rows.append((row, "bad", " ".join(row.missing)))
+        else:
+            index.add(ip.known_of(ctx.entity, row, ""))
+            out.rows.append((row, "new", None))
+    return out
+
+
+def _shown(value: Any) -> str:
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    if isinstance(value, list):
+        return ", ".join(map(str, value))
+    return str(value)[:120]
+
+
+def _preview_cell(row: ip.Row, key: str, ctx: ip.Context) -> str:
+    if key == ip.FULL_NAME:
+        return ip.display_name(ctx.entity, row)
+    if key == "company_id":
+        return row.company or ""
+    if key.startswith(ip.CUSTOM):
+        value = row.custom.get(key.removeprefix(ip.CUSTOM))
+    else:
+        value = row.values.get(key)
+    if value is None:
+        return ""
+    if key == "status_id":
+        return next((s.name for s in ctx.stages.values() if s.id == value), "")
+    if key == "lost_reason_id":
+        return next((n for n, i in ctx.reasons.items() if i == value), "")
+    return _shown(value)
+
+
+async def _plan(db: Any, run: Any) -> PlanOut:
+    """What the import would do now. It reads, and it writes nothing."""
+    org, ctx = _org(), await _context(db, run)
+    stored = (await db.execute(text(_ROWS_SQL), {"org": org, "id": str(run.id)})).fetchall()
+    cells = [(r.n, from_jsonb(r.cells) or []) for r in stored]
+    asked = await asyncio.to_thread(ip.questions, ctx, [c for _, c in cells])
+    read = ip.with_answers(ctx, asked)
+    rows = await asyncio.to_thread(lambda: [ip.plan_row(n, c, read) for n, c in cells])
+    index = await _index(db, run.entity, rows)
+    planned = await asyncio.to_thread(_outcomes, read, rows, index)
+    new = [r for r, what, _ in planned.rows if what == "new"]
+    known = await _companies(db, (r.company for r in new))
+    counts = {
+        "new": len(new), "match": sum(w == "match" for _, w, _ in planned.rows),
+        "in_file": planned.in_file, "bad": sum(w == "bad" for _, w, _ in planned.rows),
+        "noted": sum(bool(r.notes) for r, w, _ in planned.rows if w == "new"),
+        "companies": len({ip.fold(r.company) for r in new if r.company} - known.keys()),
+    }
+    used = [k for k in ctx.mapping if k is not None]
+
+    def listed(what: str) -> list[RowOut]:
+        return [RowOut(n=r.n, outcome=w, name=ip.display_name(run.entity, r), why=why)
+                for r, w, why in planned.rows if w == what][:LISTED]
+
+    blocked = None
+    if not used:
+        blocked = "Pick a field for one column at least."
+    elif any(q.answer is None for q in asked):
+        blocked = "Answer the question about your file first."
+    elif not counts["new"] and not (run.on_match == "update" and counts["match"]):
+        blocked = "No row of this file would make a new record."
+    before = (await db.execute(text(_BEFORE_SQL), {
+        "org": org, "id": str(run.id), "entity": run.entity, "sha": run.file_sha})).scalar()
+    return PlanOut(
+        fields=[FieldOut(key=f.key, label=f.label) for f in ctx.fields.values()],
+        columns=[ColumnOut(heading=h, field=k, samples=[
+            ip.cell_text(c[i])[:80] for _, c in cells[:50] if i < len(c) and c[i] != ""][:3])
+            for i, (h, k) in enumerate(zip(ctx.headers, ctx.mapping, strict=True))],
+        questions=[QuestionOut(**asdict(q)) for q in asked],
+        shown=[ctx.fields[k].label for k in used],
+        preview=[RowOut(n=r.n, outcome=w, name=ip.display_name(run.entity, r), why=why,
+                        cells=[_preview_cell(r, k, read) for k in used])
+                 for r, w, why in planned.rows[:PREVIEW_ROWS]],
+        counts=counts, matches=listed("match"), problems=listed("bad"),
+        before=wire(before) if before else None, blocked=blocked,
+    )
+
+
+# ── The write ───────────────────────────────────────────────────────────────
+
+
+@dataclass
+class _Batch:
+    """What every row of one batch shares."""
+
+    run: Any
+    ctx: ip.Context
+    entity: Entity
+    index: ip.Index
+    companies: dict[str, str]
+    status_id: str | None
+    #: The id and the ``updated_at`` of each record that one row wrote.
+    writes: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _mark(kind: str, row: Any, act: str, **more: Any) -> dict[str, Any]:
+    return {"e": kind, "id": str(row.id), "a": act, "at": wire(row.updated_at), **more}
+
+
+async def _company_id(db: Any, b: _Batch, name: str, owner: str) -> str:
+    """The company of a person: the one with that name, or a new one."""
+    key = ip.fold(name)
+    if key not in b.companies:
+        made = await insert_row(db, ORGANIZATIONS.table, {
+            "name": name[:200].strip(), "source": "import", "owner_email": owner})
+        b.writes.append(_mark("organizations", made, "made"))
+        b.companies[key] = str(made.id)
+    return b.companies[key]
+
+
+def _defaults(b: _Batch, row: ip.Row) -> dict[str, Any]:
+    out = {f.key.removeprefix(ip.CUSTOM): f.default for f in b.ctx.fields.values()
+           if f.key.startswith(ip.CUSTOM) and f.default is not None}
+    return {**out, **row.custom}
+
+
+async def _make(db: Any, b: _Batch, row: ip.Row) -> None:
+    """One new record. ``insert_row`` checks the mode, and no event goes out."""
+    values = {**row.values, "source": "import"}
+    values.setdefault("owner_email", b.run.created_by)
+    if b.entity is LEADS:
+        values["lead_name"] = lead_name(values)
+        values.setdefault("status_id", b.status_id)
+    elif b.entity is CONTACTS:
+        if not values.get("first_name"):
+            values["first_name"] = (values.pop("last_name", None)
+                                    or ip.display_name("contacts", row))
+        if row.company:
+            values["company_id"] = await _company_id(db, b, row.company, values["owner_email"])
+    custom = _defaults(b, row)
+    if custom:
+        values["custom"] = custom
+    made = await insert_row(db, b.entity.table, values)
+    if b.entity.slug in ENTITY_TYPES:
+        # CRX 4a, note B9: an import is a live entry, of today.
+        await record_entry(db, b.entity, made, actor=b.run.created_by, origin=ORIGIN_LIVE)
+    b.writes.append(_mark(b.entity.slug, made, "made"))
+    b.index.add(ip.Known(
+        b.entity.slug, str(made.id), ip.display_name(b.entity.slug, row), row.email, row.phones,
+        ip.fold(row.company or row.values.get("organization_name")),
+        ip.site(row.values.get("website"))))
+
+
+def _same(old: Any, new: Any) -> bool:
+    if isinstance(old, int | float) and isinstance(new, int | float):
+        return float(old) == float(new)
+    return ip.fold(old) == ip.fold(new)
+
+
+async def _change(db: Any, b: _Batch, row: ip.Row, hit: ip.Known, how: str) -> bool:
+    """Put the values of the row on the record that it repeats. False when the
+    record holds them already. An empty cell clears nothing, and no stage moves."""
+    record = await load_row(db, b.entity.table, hit.id, lock=True)
+    if record is None:
+        raise ValueError("the record went")
+    old = row_to_dict(record, b.entity.model)
+    values = {k: v for k, v in row.values.items() if k not in ("status_id", "lost_reason_id")}
+    if how == "phone" and old.get("email"):
+        # One phone can be the phone of an office. The email says who it is.
+        values.pop("email", None)
+    if b.entity is CONTACTS and row.company and not old.get("company_id"):
+        values["company_id"] = await _company_id(db, b, row.company, b.run.created_by)
+    if b.entity is LEADS:
+        _recompute_lead_name(record, values)
+    values = {k: v for k, v in values.items() if not _same(old.get(k), v)}
+    kept = old.get("custom") or {}
+    custom = {k: v for k, v in row.custom.items() if kept.get(k) != v}
+    if not values and not custom:
+        return False
+    sent: dict[str, Any] = dict(values)
+    if custom:
+        sent["custom"] = CustomMerge(put=custom, drop=())
+    new = await update_row(db, b.entity.table, hit.id, sent)
+    b.writes.append(_mark(
+        b.entity.slug, new, "changed", before={k: wire(old.get(k)) for k in values},
+        after={k: wire(getattr(new, k)) for k in values},
+        custom_before={k: kept[k] for k in custom if k in kept}, custom_after=custom))
+    return True
+
+
+async def _write_row(db: Any, b: _Batch, row: ip.Row) -> tuple[str, str | None]:
+    """``(outcome, note)`` of one row."""
+    note = " ".join(row.notes) or None
+    if row.problems:
+        return "bad", " ".join(row.problems)
+    hit = b.index.find(row)
+    if hit is None:
+        if row.missing:
+            return "bad", " ".join(row.missing)
+        await _make(db, b, row)
+        return "made", note
+    if b.run.on_match == "update" and hit[0].kind == b.entity.slug:
+        if await _change(db, b, row, *hit):
+            return "changed", note
+        return "skipped", f"{ip.match_words(*hit)}, which holds the same values."
+    return "skipped", f"{ip.match_words(*hit)}."
+
+
+async def write_batch(org: str, run_id: str) -> bool:
+    """Write the next :data:`BATCH` rows of an import, in one transaction. True
+    while rows are left. False when the import ended, or stopped."""
+    async with _tenant_session(org) as db:
+        run = await _run(db, run_id, lock=True)
+        if run.state != "running" or not flags.import_allowed(org) or (
+                await is_mirror_mode(db, org, lock=True)):
+            return False
+        args = {"org": org, "id": run_id}
+        found = (await db.execute(text(_NEXT_SQL), {**args, "limit": BATCH})).fetchall()
+        if not found:
+            await _finish(db, run)
+            return False
+        ctx = await _context(db, run)
+        rows = [ip.plan_row(r.n, from_jsonb(r.cells) or [], ctx) for r in found]
+        entity = ENTITIES[run.entity]
+        status = await load_default_status(db, "crm_lead_statuses") if entity is LEADS else None
+        b = _Batch(run=run, ctx=ctx, entity=entity, index=await _index(db, run.entity, rows),
+                   companies=await _companies(db, (r.company for r in rows)),
+                   status_id=str(status.id) if status is not None else None)
+        saved: list[dict[str, Any]] = []
+        for row in rows:
+            b.writes = []
+            known = dict(b.companies)
+            try:
+                async with savepoint(db):
+                    outcome, note = await _write_row(db, b, row)
+            except Exception as exc:  # one row never loses the batch
+                _log.warning("crm.import.row_failed", run_id=run_id, row=row.n,
+                             error_class=type(exc).__name__)
+                # The savepoint rolled back, so a company that the row made is gone.
+                b.companies, b.writes = known, []
+                outcome, note = "bad", "The CRM could not save this row. Check its values."
+            saved.append({"n": row.n, "o": outcome, "t": note, "w": b.writes or None})
+        await db.execute(text(_SAVE_ROWS_SQL), {**args, "rows": json.dumps(saved)})
+        await db.execute(text(_BEAT_SQL), {**args, "n": len(rows)})
+        return True
+
+
+async def _counts(db: Any, run: Any) -> dict[str, int]:
+    out = {"made": 0, "changed": 0, "skipped": 0, "bad": 0, "noted": 0}
+    for r in (await db.execute(text(_COUNTS_SQL), {"org": _org(), "id": str(run.id)})):
+        out[r.outcome] = r.n
+        out["noted"] += r.noted
+    return out
+
+
+def _number(count: int, entity: str) -> str:
+    one, many = _NOUNS[entity]
+    return f"{count:,} {one if count == 1 else many}"
+
+
+async def _finish(db: Any, run: Any) -> None:
+    """The end of an import: its counts, and its row of the Change history."""
+    counts = await _counts(db, run)
+    parts = [f"{_number(counts['made'], run.entity)} added"]
+    if counts["changed"]:
+        parts.append(f"{counts['changed']:,} updated")
+    change = await log_change(
+        # The admin who started it. A batch runs with no request.
+        db, SimpleNamespace(email=run.created_by),
+        Change(AREA, change_log.CREATE, f"Import of {quoted(run.file_name)}: {', '.join(parts)}",
+               change_log.COMPANY, str(run.id), after={"entity": run.entity, **counts},
+               reversible=bool(counts["made"] or counts["changed"])))
+    args = {"org": _org(), "id": str(run.id)}
+    await db.execute(text(_FINISH_SQL), {**args, "counts": json.dumps(counts), "change": change})
+    await db.execute(text(_FORGET_SQL), args)
+
+
+#: The imports that this process writes now.
+_WRITING: dict[str, asyncio.Task[None]] = {}
+
+
+async def _drive(org: str, run_id: str) -> None:
+    """Every batch of one import. A failure leaves it paused, and "Continue"
+    goes on from the next row. ``org`` is the one of the caller that started it."""
+    token = bind_tenant(org)
+    try:
+        while await write_batch(org, run_id):
+            pass
+    except Exception as exc:
+        _log.warning("crm.import.paused", run_id=run_id, error_class=type(exc).__name__)
+    finally:
+        release_tenant(token)
+
+
+def _spawn(org: str, run_id: str) -> None:
+    if run_id in _WRITING:
+        return
+    task = asyncio.get_running_loop().create_task(_drive(org, run_id), name="crm-import")
+    _WRITING[run_id] = task
+    task.add_done_callback(lambda _t: _WRITING.pop(run_id, None))
+
+
+# ── The Undo ────────────────────────────────────────────────────────────────
+
+_WRITES_SQL = (
+    "SELECT writes FROM crm_import_rows WHERE organization_id = CAST(:org AS uuid) "
+    "AND run_id = CAST(:id AS uuid) AND writes IS NOT NULL ORDER BY n"
+)
+#: The records that something else points to, so an Undo keeps them. ``:ids`` are
+#: the records of one type that the import made.
+_HELD_SQL: dict[str, str] = {
+    "leads": (
+        "SELECT id FROM crm_leads WHERE id = ANY(CAST(:ids AS uuid[])) AND (converted_at IS NOT "
+        "NULL OR converted_deal_id IS NOT NULL) "
+        "UNION SELECT lead_id FROM crm_deals WHERE lead_id = ANY(CAST(:ids AS uuid[])) "
+        "UNION SELECT lead_id FROM crm_activities WHERE lead_id = ANY(CAST(:ids AS uuid[]))"
+    ),
+    "contacts": (
+        "SELECT contact_id AS id FROM crm_deal_contacts WHERE contact_id = "
+        "ANY(CAST(:ids AS uuid[])) "
+        "UNION SELECT converted_contact_id FROM crm_leads WHERE converted_contact_id = "
+        "ANY(CAST(:ids AS uuid[])) "
+        "UNION SELECT contact_id FROM crm_activities WHERE contact_id = ANY(CAST(:ids AS uuid[]))"
+    ),
+    "organizations": (
+        "SELECT company_id AS id FROM crm_contacts WHERE company_id = ANY(CAST(:ids AS uuid[])) "
+        "UNION SELECT company_id FROM crm_deals WHERE company_id = ANY(CAST(:ids AS uuid[])) "
+        "UNION SELECT converted_organization_id FROM crm_leads WHERE converted_organization_id = "
+        "ANY(CAST(:ids AS uuid[])) "
+        "UNION SELECT company_id FROM crm_activities WHERE company_id = ANY(CAST(:ids AS uuid[]))"
+    ),
+}
+
+
+async def _put_back(db: Any, writes: Sequence[Mapping[str, Any]],
+                    made: Mapping[tuple[str, str], str]) -> tuple[int, int]:
+    """Put the old values back, the newest change first. ``(back, kept)`` counts
+    the records. A value that changed since the import stays."""
+    back: set[str] = set()
+    kept: set[str] = set()
+    for w in reversed(writes):
+        entity = ENTITIES[w["e"]]
+        if w["a"] != "changed" or (w["e"], w["id"]) in made:
+            continue
+        record = await load_row(db, entity.table, w["id"], lock=True)
+        if record is None:
+            continue
+        values = {k: v for k, v in w["before"].items()
+                  if wire(getattr(record, k)) == w["after"][k]}
+        stored = from_jsonb(record.custom) or {}
+        mine = [k for k, v in w["custom_after"].items() if stored.get(k) == v]
+        old = w["custom_before"]
+        if len(values) < len(w["before"]) or len(mine) < len(w["custom_after"]):
+            kept.add(w["id"])
+        sent: dict[str, Any] = dict(values)
+        if mine:
+            sent["custom"] = CustomMerge(put={k: old[k] for k in mine if k in old},
+                                         drop=tuple(k for k in mine if k not in old))
+        if sent:
+            await update_row(db, entity.table, w["id"], sent)
+            back.add(w["id"])
+    return len(back), len(kept)
+
+
+async def _take_out(db: Any, made: Mapping[tuple[str, str], str]) -> tuple[int, int]:
+    """Delete the records that the import made. ``(out, kept)``: a record that
+    changed since, or that something points to, stays. A company goes after the
+    people of it."""
+    out = kept = 0
+    for slug in ("leads", "contacts", "organizations"):
+        ids = [i for (e, i) in made if e == slug]
+        if not ids:
+            continue
+        table = ENTITIES[slug].table
+        now = {str(r.id): wire(r.updated_at) for r in (await db.execute(text(
+            f"SELECT id, updated_at FROM {table} WHERE id = ANY(CAST(:ids AS uuid[])) "
+            "FOR UPDATE"), {"ids": ids}))}
+        held = {str(r.id) for r in (await db.execute(text(_HELD_SQL[slug]), {"ids": ids}))}
+        going = [i for i in ids if now.get(i) == made[(slug, i)] and i not in held]
+        kept += len(now) - len(going)
+        if not going:
+            continue
+        if slug in ENTITY_TYPES:
+            await db.execute(text(
+                "DELETE FROM crm_status_changes WHERE organization_id = CAST(:org AS uuid) "
+                "AND entity_type = :kind AND entity_id = ANY(CAST(:ids AS uuid[]))"),
+                {"org": _org(), "kind": ENTITY_TYPES[slug], "ids": going})
+        await db.execute(text(f"DELETE FROM {table} WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                         {"ids": going})
+        out += len(going)
+    return out, kept
+
+
+@change_log.undoes(AREA)
+async def _undo_import(db: Any, user: Any, logged: Logged) -> None:
+    """Take an import back. See the module doc."""
+    run = await _run(db, str(logged.entity_id or ""), lock=True)
+    if run.state != "done":
+        raise change_log.changed_since()
+    await refuse_in_mirror_mode(db, "mirror_mode_import", _MIRROR)
+    args = {"org": _org(), "id": str(run.id)}
+    writes = [w for r in (await db.execute(text(_WRITES_SQL), args))
+              for w in from_jsonb(r.writes) or []]
+    # The last thing that the import did to a record says what it looks like untouched.
+    last = {(w["e"], w["id"]): w["at"] for w in writes}
+    made = {k: last[k] for w in writes if w["a"] == "made" for k in [(w["e"], w["id"])]}
+    back, kept_values = await _put_back(db, writes, made)
+    out, kept = await _take_out(db, made)
+    counts = {**(from_jsonb(run.counts) or {}), "out": out, "back": back,
+              "kept": kept + kept_values}
+    said = f"{out:,} taken out" + (f", {back:,} put back" if back else "")
+    if counts["kept"]:
+        said += f", {counts['kept']:,} kept because they changed since"
+    await log_change(db, user, Change(
+        AREA, change_log.DELETE, f"Undo of the import of {quoted(run.file_name)}: {said}",
+        change_log.COMPANY, str(run.id), before={"entity": run.entity, **counts}),
+        undoes=logged.id)
+    await db.execute(text(
+        "UPDATE crm_import_runs SET state = 'undone', counts = CAST(:counts AS jsonb) "
+        "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid)"),
+        {**args, "counts": json.dumps(counts)})
+
+
+# ── The routes ──────────────────────────────────────────────────────────────
+
+_MIRROR = ("Your CRM shows a copy of Zoho, so it takes no import. Import the file in Zoho, or "
+           "move the CRM here first.")
+
+
+async def _bytes(request: Request) -> bytes:
+    """The file, read with a cap. A large one stops here, and not in memory."""
+    out = bytearray()
+    async for chunk in request.stream():
+        out += chunk
+        if len(out) > table_file.MAX_BYTES:
+            raise _refuse(413, "file_too_large",
+                          "This file is larger than 20 MB. Split it, and import each part.")
+    return bytes(out)
+
+
+#: A file takes much memory while it is read, so one process reads two at most.
+_READERS = asyncio.Semaphore(2)
+
+
+@router.post("/imports", status_code=201, response_model=ImportOut, dependencies=_ADMIN)
+async def upload_import(
+    request: Request,
+    entity: str = Query(...),
+    name: str = Query("", max_length=400),
+    sheet: str | None = Query(None, max_length=200),
+    user: UserContext = Depends(get_current_user),
+) -> ImportOut:
+    """Read a file, and keep it as a draft. It makes no record."""
+    if entity not in ip.IMPORTABLE:
+        raise _refuse(422, "entity", "Pick leads, people or companies.")
+    async with _tenant_session() as db:
+        await refuse_in_mirror_mode(db, "mirror_mode_import", _MIRROR)
+    raw = await _bytes(request)
+    if not raw:
+        raise _refuse(422, "file", "This file is empty.")
+    try:
+        async with _READERS:
+            table = await asyncio.to_thread(table_file.read_table, raw, sheet=sheet)
+    except table_file.TableFileError as exc:
+        raise _refuse(422, "file", str(exc)) from exc
+    org, run_id = _org(), str(uuid.uuid4())
+    async with _tenant_session() as db:
+        for sql in _SWEEP_SQL:
+            await db.execute(text(sql), {"org": org})
+        fields = await _fields(db, entity)
+        first = ip.first_map(entity, fields, table.headers, table.rows)
+        await db.execute(text(_INSERT_RUN_SQL), {
+            "org": org, "id": run_id, "entity": entity,
+            "file_name": clean_name(name) or "file", "sheet": table.sheet,
+            "file_sha": hashlib.sha256(raw + (table.sheet or "").encode()).hexdigest(),
+            "sheets": json.dumps(table.sheets), "encoding": table.encoding,
+            "headers": json.dumps(table.headers), "mapping": json.dumps([k for k, _ in first]),
+            "total": len(table.rows), "who": actor(user).lower(),
+        })
+        for start in range(0, len(table.rows), 500):
+            await db.execute(text(_INSERT_ROWS_SQL), {
+                "org": org, "id": run_id, "rows": json.dumps([
+                    {"n": n, "c": cells} for n, cells in
+                    enumerate(table.rows[start:start + 500], start=start + 1)])})
+        run = await _run(db, run_id)
+        return _out(run, await _plan(db, run))
+
+
+@router.get("/imports", response_model=ImportsOut, dependencies=_ADMIN)
+async def list_imports() -> ImportsOut:
+    async with _tenant_session() as db:
+        rows = (await db.execute(text(_LIST_SQL), {"org": _org()})).fetchall()
+    return ImportsOut(imports=[_out(r) for r in rows])
+
+
+@router.get("/imports/{import_id}", response_model=ImportOut, dependencies=_ADMIN)
+async def get_import(import_id: str) -> ImportOut:
+    async with _tenant_session() as db:
+        run = await _run(db, import_id)
+        return _out(run, await _plan(db, run) if run.state == "draft" else None)
+
+
+async def _draft(db: Any, import_id: str) -> Any:
+    run = await _run(db, import_id, lock=True)
+    if run.state != "draft":
+        raise _refuse(409, "started", "This import started already.")
+    return run
+
+
+@router.patch("/imports/{import_id}", response_model=ImportOut, dependencies=_ADMIN)
+async def change_import(import_id: str, request: Request) -> ImportOut:
+    body = await _read_body(request, ImportPatch)
+    async with _tenant_session() as db:
+        run = await _draft(db, import_id)
+        sent = body.model_dump(exclude_unset=True, exclude_none=True, exclude={"mapping"})
+        if body.mapping is not None:
+            try:
+                sent["mapping"] = json.dumps(ip.clean_map(
+                    await _fields(db, run.entity), from_jsonb(run.headers), body.mapping))
+            except ValueError as exc:
+                raise _refuse(422, "mapping", str(exc)) from exc
+        if sent:
+            sets = ", ".join(f"{k} = CAST(:{k} AS jsonb)" if k == "mapping" else f"{k} = :{k}"
+                             for k in sent)
+            await db.execute(text(
+                f"UPDATE crm_import_runs SET {sets} WHERE organization_id = CAST(:org AS uuid) "
+                "AND id = CAST(:id AS uuid)"), {**sent, "org": _org(), "id": import_id})
+        run = await _run(db, import_id)
+        return _out(run, await _plan(db, run))
+
+
+@router.delete("/imports/{import_id}", status_code=204, dependencies=_ADMIN)
+async def remove_import(import_id: str) -> Response:
+    """Remove a draft. An import that started stays in the list."""
+    async with _tenant_session() as db:
+        await _draft(db, import_id)
+        await db.execute(text(
+            "DELETE FROM crm_import_runs WHERE organization_id = CAST(:org AS uuid) "
+            "AND id = CAST(:id AS uuid)"), {"org": _org(), "id": import_id})
+    return Response(status_code=204)
+
+
+@router.post("/imports/{import_id}/start", response_model=ImportOut, dependencies=_ADMIN)
+async def start_import(import_id: str) -> ImportOut:
+    """Start a draft, or go on with one that paused. A second call changes nothing."""
+    async with _tenant_session() as db:
+        await refuse_in_mirror_mode(db, "mirror_mode_import", _MIRROR)
+        run = await _run(db, import_id, lock=True)
+        if run.state == "draft":
+            plan = await _plan(db, run)
+            if plan.blocked:
+                raise _refuse(409, "blocked", plan.blocked)
+            # The answers that the file gave bind the write too.
+            answers = {q.kind: q.answer for q in plan.questions}
+            await db.execute(text(
+                "UPDATE crm_import_runs SET state = 'running', started_at = now(), "
+                "beat_at = now(), date_order = :dates, number_style = :numbers "
+                "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid)"),
+                {"org": _org(), "id": import_id, "dates": answers.get("dates", run.date_order),
+                 "numbers": answers.get("numbers", run.number_style)})
+        elif run.state == "running":
+            await db.execute(text(_BEAT_SQL), {"org": _org(), "id": import_id, "n": 0})
+        else:
+            raise _refuse(409, "ended", "This import ended already.")
+        run = await _run(db, import_id)
+    _spawn(str(_org()), import_id)
+    return _out(run)
+
+
+@router.post("/imports/{import_id}/stop", response_model=ImportOut, dependencies=_ADMIN)
+async def stop_import(import_id: str) -> ImportOut:
+    """End a running import. The records that it made stay, and Undo is offered."""
+    async with _tenant_session() as db:
+        run = await _run(db, import_id, lock=True)
+        if run.state != "running":
+            raise _refuse(409, "ended", "This import does not run now.")
+        await _finish(db, run)
+        return _out(await _run(db, import_id))
+
+
+_LEFT_OUT = {"bad": "Not imported", "skipped": "Duplicate, left as it was",
+             "made": "Imported, check it", "changed": "Updated, check it",
+             "match": "Duplicate", "new": "Imports, check it"}
+
+
+@router.get("/imports/{import_id}/report.csv", dependencies=_ADMIN)
+async def import_report(import_id: str) -> Response:
+    """The rows that were left out, and the ones to check, with the reason and
+    their cells. ``csv_document`` makes each cell safe for a spreadsheet."""
+    async with _tenant_session() as db:
+        run = await _run(db, import_id)
+        stored = (await db.execute(text(_ROWS_SQL), {"org": _org(), "id": import_id})).fetchall()
+        cells = {r.n: from_jsonb(r.cells) or [] for r in stored}
+        if run.state == "draft":
+            ctx = await _context(db, run)
+            ctx = ip.with_answers(ctx, ip.questions(ctx, cells.values()))
+            rows = [ip.plan_row(n, c, ctx) for n, c in cells.items()]
+            found = _outcomes(ctx, rows, await _index(db, run.entity, rows))
+            said = [(r.n, what, why or " ".join(r.notes)) for r, what, why in found.rows]
+        else:
+            said = [(r.n, r.outcome, r.note or "") for r in stored if r.outcome]
+    headers = from_jsonb(run.headers)
+    document = csv_document(
+        # The headings came from the file, so each one is made safe as a cell is.
+        ["Row", "What happened", "Why", *map(csv_cell, headers)],
+        ([n, _LEFT_OUT[what], why, *(ip.cell_text(c) for c in cells[n])]
+         for n, what, why in said if why))
+    return Response(document, media_type="text/csv; charset=utf-8", headers={
+        "Content-Disposition": 'attachment; filename="import-report.csv"',
+        "X-Content-Type-Options": "nosniff"})
+
+
+__all__ = ["AREA", "BATCH", "write_batch"]

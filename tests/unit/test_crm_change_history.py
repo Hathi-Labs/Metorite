@@ -89,6 +89,9 @@ LOGGED: dict[str, str] = {
     "POST /crm/value-groups/suggest": "the suggested value groups (company), one row for each",
     "PATCH /crm/value-groups/{group_id}": "a value group edit (company); Undo puts it back",
     "DELETE /crm/value-groups/{group_id}": "a value group delete (company); Undo brings it back",
+    # CRX 6a (task 2735): one row at the end of an import (company). Undo takes it back.
+    "POST /crm/imports/{import_id}/start": "an import of a file (company); Undo takes it back",
+    "POST /crm/imports/{import_id}/stop": "an import that an admin ended (company)",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
     "DELETE /crm/pipelines/{pipeline_id}/stages/{status_id}":
         "a stage out of a pipeline (team); Undo puts it back",
@@ -168,6 +171,9 @@ PENDING: dict[str, str] = {
 
 #: Write routes that CRM-M1 never logs, each with the reason.
 OUT: dict[str, str] = {
+    "POST /crm/imports": "reads a file into a draft; it makes no record and changes no set-up value",
+    "PATCH /crm/imports/{import_id}": "an edit of that draft",
+    "DELETE /crm/imports/{import_id}": "the delete of that draft",
     "POST /crm/cutover/start": "the switch to Native: one-way, its own audit line",
     "POST /crm/cutover": "the switch to Native: one-way, its own audit line",
     "POST /crm/reset": "the start over: one-way, its own acb_audit line",

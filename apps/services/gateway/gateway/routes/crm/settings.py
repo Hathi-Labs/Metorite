@@ -137,6 +137,7 @@ from gateway.routes.crm.flags import (
     form_studio_allowed,
     forms_allowed,
     funnel_allowed,
+    import_allowed,
     modules_allowed,
     pipelines_allowed,
     value_groups_allowed,
@@ -481,6 +482,12 @@ class CrmModeModel(BaseModel):
     value_groups: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 6a (task 2735): ``true`` when ``CRM_IMPORT_ORGS`` lets the admins of
+    #: this Native CRM import a file. Each other CRM leaves it OUT. Each import
+    #: route checks the flag and the admin again.
+    imports: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRM-FORMS WF-3a (task 6089): ``true`` when ``CRM_FORM_STUDIO_ORGS`` lets
     #: the Forms tab of this Native CRM show the start box and the four steps.
     #: Each other CRM leaves it OUT. It changes the screen only.
@@ -535,6 +542,7 @@ async def get_crm_mode(
         form_landing=True if mode == "native" and form_landing_allowed(org) else None,
         funnel=True if mode == "native" and funnel_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
+        imports=True if mode == "native" and import_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
     )
 

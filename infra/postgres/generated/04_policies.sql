@@ -1149,6 +1149,20 @@ CREATE POLICY crm_value_group_members_tenant_isolation ON crm_value_group_member
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE crm_import_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE crm_import_runs FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS crm_import_runs_tenant_isolation ON crm_import_runs;
+CREATE POLICY crm_import_runs_tenant_isolation ON crm_import_runs
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE crm_import_rows ENABLE ROW LEVEL SECURITY;
+ALTER TABLE crm_import_rows FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS crm_import_rows_tenant_isolation ON crm_import_rows;
+CREATE POLICY crm_import_rows_tenant_isolation ON crm_import_rows
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE summary_run ENABLE ROW LEVEL SECURITY;
 ALTER TABLE summary_run FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS summary_run_tenant_isolation ON summary_run;

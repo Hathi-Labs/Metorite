@@ -830,6 +830,16 @@ Its readers are `gateway.mail_health.crm_health_orgs` and
 `gateway.mail_health.crm_org_enabled`. The seed and each job ask them, so a
 reload applies at the next hour. A flip is `enforcement-flip`.
 
+`CRM_IMPORT_ORGS` turns on the import of a file into the CRM
+(`crm_complete.md` §12, slice 6a). For each listed org, a CRM admin of a Native
+CRM imports a CSV or an Excel file in CRM settings. `*` lists every org, and
+the default is empty. Empty answers 404 on the import paths. An import that
+runs then pauses, and the records that it made stay.
+
+Its one reader is `gateway.routes.crm.flags.import_allowed`. Each route and
+each batch asks it. A reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`.
+
 `CRM_JOURNEY_LOG_ORGS` turns on the journey log of the CRM (`crm_complete.md`
 §7, slice 4a). For each listed org, a new lead or deal writes one `entered` row
 with its first stage. A move of one also writes the pipeline, both stage ids and
