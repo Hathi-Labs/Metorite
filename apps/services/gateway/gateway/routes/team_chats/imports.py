@@ -27,6 +27,9 @@ runs on after it gave up. The parse is in a thread, which nothing can stop. It
 takes some seconds.
 
 No connection is open while the body comes in and while the parse runs.
+
+**After the commit**, an import that added a message puts one job on the
+queue, which finds what happened in the group (``team_chat_insights_job``).
 """
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from acb_common.db import mark_background, release_background
 from fastapi import Depends, Request
+from gateway import team_chat_insights_job
 from gateway.db import tenant_session
 from gateway.routes.admin._common import record_admin_change
 from gateway.routes.team_chats.core import (
@@ -173,6 +177,13 @@ def _counts(counts: IngestCounts, file: _File) -> dict[str, Any]:
     }
 
 
+async def _look(user: UserContext, chat_id: str, counts: IngestCounts) -> None:
+    """Queue the job that finds what happened (§6.2). The import is committed."""
+    if counts.added:
+        await team_chat_insights_job.after_import(
+            str(user.organization_id), str(uuid.UUID(chat_id)))
+
+
 async def _add(request: Request, user: UserContext) -> dict[str, Any]:
     by = user.email or ""
     form = await read_form(request)
@@ -201,6 +212,7 @@ async def _add(request: Request, user: UserContext) -> dict[str, Any]:
         by, "org.team_chat_added", f"team_chat:{made.id}", keep_days=keep_days,
         readers=[r["email"] for r in chat["readers"]], added=counts.added,
         too_old=counts.too_old)
+    await _look(user, made.id, counts)
     return {"chat": chat, "counts": _counts(counts, file)}
 
 
@@ -222,6 +234,7 @@ async def _add_file(chat_id: str, request: Request, user: UserContext) -> dict[s
     record_admin_change(
         by, "org.team_chat_imported", f"team_chat:{uuid.UUID(chat_id)}", added=counts.added,
         skipped=counts.skipped, too_old=counts.too_old)
+    await _look(user, chat_id, counts)
     return {"counts": _counts(counts, file)}
 
 
