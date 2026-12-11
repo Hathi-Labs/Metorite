@@ -6,7 +6,7 @@
 //
 // Spec: project-docs/specs/crm_app.md §5 surface 1.
 
-import { statusAccent, type StatusAccent } from "@/lib/statusAccent";
+import { resolveHue, statusAccent, type StatusAccent } from "@/lib/statusAccent";
 
 import type { CrmMode } from "./connect";
 import { isRetired, visibleLanes } from "./emptyStages";
@@ -41,10 +41,34 @@ export function stageAccent(
   mode: CrmMode,
 ): StatusAccent {
   return statusAccent({
-    color: mode === "mirror" ? (status.ui_color ?? null) : status.color,
+    // Mirror: `ui_color` is only ever an admin's pick (null means "by type").
+    color: mode === "mirror" ? (status.ui_color ?? null) : chosenColor(status.color, status.name),
     stageType: status.type,
     name: status.name,
   });
+}
+
+/**
+ * The stored colour of a stage, when a person chose it (CRM clean-up 3b).
+ *
+ * A Native stage always stores a colour. The column holds `gray` until
+ * somebody picks one, and the switch from Zoho writes the hue that the words
+ * of the name gave. Neither is a choice. So a stored colour that equals the
+ * hue that the words of the name give is automatic, and the KIND of the stage
+ * decides. So does the default `gray`. A stored colour that differs is a
+ * person's choice and wins. No row
+ * is written. Every surface calls `stageAccent`, so each one gives the same
+ * answer: the board, the list, the pill, the reports, the Home bar and the
+ * stage editor.
+ */
+export function chosenColor(stored: string | null | undefined, name: string): string | null {
+  const color = stored?.trim();
+  if (!color) return null;
+  const hue = resolveHue({ color });
+  // `gray` is the column default, so it is never a pick. A Native pick that
+  // equals the hue of the words cannot be told from a seed without a write,
+  // so it reads as automatic (build notes, crm_complete.md 3b).
+  return hue === "gray" || hue === resolveHue({ name }) ? null : color;
 }
 
 /**

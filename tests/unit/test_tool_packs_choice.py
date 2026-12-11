@@ -64,7 +64,9 @@ SESSION = "chat-oa7c-1"
 BOX = "acc-oa7c-1"
 ALL = frozenset({"email", "email-setup"})
 #: What ``packs_on`` gives with the flag at ``*`` (OA-8a added ``crm-records``).
-EVERY = frozenset(sf.pack_slugs())
+#: FORGE-W4: less the hidden pack, for ``AGENT_CHAT_START_ORGS`` is empty here.
+#: TC-3b: less the pack of the team chats, for ``TEAM_CHATS_ORGS`` is empty here.
+EVERY = frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK, tp.TEAM_CHATS_PACK}
 EMAIL_TOOLS = frozenset(sf.SKILL_FAMILIES["email"]["tools"]) - {"narrow_and_read"}
 SETUP_TOOLS = frozenset(sf.SKILL_FAMILIES["email-setup"]["tools"])
 CONFIG = json.loads((REPO / "apps/agents/agent-orchestrator/config.json")
@@ -857,7 +859,7 @@ async def test_only_the_members_own_web_chat_of_the_orchestrator_reads_packs(
     if why == "eligible":
         assert task is not None
         turn, allowed = await task
-        assert turn.stored and turn.turn == 1 and allowed == EVERY
+        assert turn.stored and turn.turn == 1 and allowed == EVERY - {"crm-modules"}
         assert _pack_calls(store), "the eligible run read the state"
     else:
         assert task is None
@@ -1354,7 +1356,7 @@ async def test_the_surface_changes_no_guard_of_the_pack_read(
         if why == "eligible":
             assert task is not None
             turn, allowed = await task
-            assert turn.surface == "email" and allowed == EVERY
+            assert turn.surface == "email" and allowed == EVERY - {"crm-modules"}
         else:
             assert task is None
             assert _pack_calls(store) == []
@@ -1571,15 +1573,17 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
     # WS-STU LOOK-4c-1 (task 5074): studio-look, the look check, sits after studio-code.
     # WF-6a (task 5905): crm-forms, the other pack of the CRM assistant, sits after crm-records.
     # STU-LOGO (task 5588): studio-logo, the app logo, sits after studio-look.
-    assert list(tp.PACKS)[-33:] == [
+    # FORGE-W4: projects-agents, the coding agents, follows projects-waiting.
+    # TC-3b (task 6037): team-chats, the group chats of the company, sits after notes.
+    assert list(tp.PACKS)[-36:] == [
         "crm-records", "crm-forms", "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
-        "projects-waiting", "calendar-day", "mail-tasks", "calendar-day-state", "settings",
-        "studio",
+        "projects-waiting", "projects-agents", "calendar-day", "mail-tasks", "calendar-day-state",
+        "settings", "studio",
         "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
         "studio-views", "studio-code", "studio-look", "studio-logo", "studio-share",
-        "org-admin", "people", "calendar-connections", "notes", "chat-threads",
-        "chat-files", "agent-registry"]
+        "org-admin", "people", "calendar-connections", "notes", "team-chats", "chat-threads",
+        "chat-files", "agent-registry", "crm-modules"]  # CRX-1b: the dark module pack is last
     assert list(tp.PACKS).index("crm-records") > list(tp.PACKS).index("email-setup")
     # Email 31 and CRM 9 beside a base of 75 is over 110: the CRM pack leaves,
     # and the email pack stays.

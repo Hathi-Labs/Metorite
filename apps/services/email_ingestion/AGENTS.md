@@ -27,6 +27,7 @@ providers/
 ├── app_credentials.py — oauth_app, the one reader of the OAuth app credentials
 inbound.py         — aiosmtpd inbound SMTP receiver (persists to email_messages)
 addresses.py       — the one parse of an address header (From, To, Cc, Bcc)
+mail_policy.py     — the parse policy of a stranger's mail, with a limit on each header
 scheduler.py       — Background sync scheduler (per-account asyncio tasks)
 persist.py         — the message upsert
 reconcile.py       — the reconcile of rows that the provider deleted
@@ -134,6 +135,14 @@ All providers implement the `BaseEmailProvider` abstract interface:
    - Fences: `test_email_imap_import.py`, `test_email_imap_import_r8.py` (R8).
 22. **The IMAP reply headers.** `imap._reply_header_id` gives the value of `In-Reply-To` and `References`, for a send and for a draft.
    - A UID is a provider id and never a Message-ID, so it never goes into a header. Fence: `test_email_imap_reply_headers.py`.
+23. **A file of an IMAP mail** (task 6029, `email_app_master_plan.md` §10.4.12). The stored id of the file is its place in `imap._file_parts`, and not a MIME section.
+   - ⚠️ The import and the read of a file share `_file_parts`. A change of its rule gives a stored id to another file, so it needs a migration of the stored ids.
+   - `IMAPProvider.get_checked_mail` reads the body and some files of one mail in one fetch. It uses `BODY.PEEK[]`, after `RFC822.SIZE` passes `FILE_MAIL_MAX_BYTES`. `get_attachment` refuses, because an ordinal alone can name another file.
+   - 🔴 An IMAP UID can name ANOTHER mail after the server builds the folder again. The IMAP parse sets `provider_id_reusable`, and `persist._empty_row_of_another_mail` empties a row with another Message-ID before the upsert. A new column that the upsert keeps, or a new table on the row id, joins it. Fence: `test_email_row_of_another_mail_r8.py` (R8).
+   - The part must have the stored name and size, and the mail must have the stored Message-ID. Else it is a `ProviderFileRefused`, and never another file. A search for a moved mail leaves out Junk, Trash and Drafts. Fence: `test_email_imap_files.py`.
+24. **An inline file and an attached mail** (task 6040, `email_app_master_plan.md` §10.4.12).
+   - `base.inline_document` is the ONE rule for an inline part that is a file. Gmail, Outlook and IMAP use it. An inline picture is not in it.
+   - ⚠️ An IMAP inline file has its own ids (`i` and its place in `walk()`). Never count it with the attachments. Fence: `test_email_imap_files.py`.
 
 ## Inbound SMTP Server
 

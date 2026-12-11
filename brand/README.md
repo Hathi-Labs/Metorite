@@ -73,7 +73,9 @@ things through three slots. Each slot leaves a Metorite build unchanged.
 Rules for the slots:
 
 - A brand changes the accent and nothing else. It adds no surface colour, no
-  gradient and no font.
+  gradient and no font. **Exception (Ishaan, 2026-12-11, AROH-10):** the Aroh
+  brand also sets the surface tokens, gradients, font and first-wave layouts
+  of `project-docs/specs/aroh_look.md`. A Metorite build stays unchanged.
 - A brand colour appears only in the brand blocks.
   `workbench/control_plane/src/lib/brandLayer.test.ts` fails on any other copy.
 - A member's accent still wins over the brand accent.

@@ -26,6 +26,8 @@
 --      deletes every web push subscription (WS-66 RE-9b). It blanks the
 --      plugin auth (in both columns that hold it) and the hashes of the
 --      WhatsApp link and reply codes. It closes each open WhatsApp act (LD-8c).
+--      It deletes the messages, the imports and the readers of each team
+--      chat (TC-2a).
 --   6. Refuses when any credential-shaped column still holds a value. A new
 --      credential column fails the export until it is blanked here.
 --   7. Refuses when any JSON value looks like a live token (a bearer header,
@@ -166,6 +168,11 @@ BEGIN
   -- The summary of a chat is the member's own words, shortened (WS-63 PZ-35,
   -- personalization.md §15.5). No copy of it leaves production.
   UPDATE public.chat_session            SET member_summary = NULL;
+  -- The messages of a company's WhatsApp groups (TC-2a, team_chats.md §3), who
+  -- may read them and who imported them. The copy goes to a developer's PC.
+  DELETE FROM public.team_channel_messages;
+  DELETE FROM public.team_channel_imports;
+  DELETE FROM public.team_channel_readers;
 
   -- 6. Nothing credential-shaped is left. Counters (`*_tokens`, `token_cost`)
   --    are numbers, so the text and binary types alone are checked, by type

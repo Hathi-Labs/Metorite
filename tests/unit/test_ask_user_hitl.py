@@ -53,10 +53,12 @@ async def test_handler_blocks_then_resolves(monkeypatch):
     await answer_task
 
     assert result == {"answer": "Yes", "wasFreeform": False}
-    # The prompt was emitted to the relay exactly once.
-    assert len(captured) == 1
-    assert orgs == [build_org]
+    # The prompt was emitted to the relay exactly once, and ASK-1 (task
+    # 5887) closes the card in each tab after the answer.
+    assert len(captured) == 2
+    assert orgs == [build_org, build_org]
     assert "user_input_requested" in captured[0]
+    assert '"question_resolved"' in captured[1] and '"ANSWERED"' in captured[1]
     # Pending registry is cleaned up after resolution.
     assert executor._pending_user_input == {}
 

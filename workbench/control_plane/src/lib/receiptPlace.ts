@@ -46,6 +46,34 @@ export function textSegments(
   return content.trim() ? [{ text: content }] : [];
 }
 
+/** One record of a turn: an answered question card, or the approval lines of one place. */
+export type TurnRecord<L, C> = { at: number; card: C; lines?: undefined } | { at: number; lines: L[]; card?: undefined };
+
+/**
+ * The answered question cards and the approval lines of a turn (ASK-1b, task
+ * 5887). At one place, the one that the member answered first stands first.
+ * With a time that is not known, the question stands first, because a run
+ * mostly asks before it wants an approval.
+ */
+export function turnRecords<L extends { at?: number }, C extends { answeredAt?: number }>(
+  cards: readonly { at: number; card: C }[],
+  lines: readonly { at: number; line: L }[],
+): TurnRecord<L, C>[] {
+  const sorted = [...cards].sort((a, b) => (a.card.answeredAt ?? 0) - (b.card.answeredAt ?? 0));
+  const out: TurnRecord<L, C>[] = [];
+  for (const at of [...new Set([...sorted, ...lines].map((x) => x.at))]) {
+    let left = lines.filter((l) => l.at === at).map((l) => l.line);
+    for (const { card } of sorted.filter((c) => c.at === at)) {
+      const before = left.filter((l) => l.at !== undefined && card.answeredAt !== undefined && l.at < card.answeredAt);
+      if (before.length) out.push({ at, lines: before });
+      left = left.filter((l) => !before.includes(l));
+      out.push({ at, card });
+    }
+    if (left.length) out.push({ at, lines: left });
+  }
+  return out;
+}
+
 export interface HomeMessage {
   id: string;
   role: string;
