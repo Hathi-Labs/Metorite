@@ -41,10 +41,10 @@ describe("the ticks", () => {
     expect(be.pickScreen(false, many)).toEqual(be.NO_PICK);
   });
   it("sends the filter for 'all', and no filter for ticked rows", () => {
-    expect(be.bulkPath("leads", { all: true, ids: [] }, "?q=steel&custom.x.in=a%2Cb")).toBe(
-      "/bulk?q=steel&custom.x.in=a%2Cb&entity=leads",
+    expect(be.bulkQuery("leads", { all: true, ids: [] }, "?q=steel&custom.x.in=a%2Cb")).toBe(
+      "q=steel&custom.x.in=a%2Cb&entity=leads",
     );
-    expect(be.bulkPath("deals", { all: false, ids: ["a"] }, "?q=steel")).toBe("/bulk?entity=deals");
+    expect(be.bulkQuery("deals", { all: false, ids: ["a"] }, "?q=steel")).toBe("entity=deals");
   });
 });
 

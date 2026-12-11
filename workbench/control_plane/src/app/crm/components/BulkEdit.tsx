@@ -307,7 +307,7 @@ export default function BulkDialog({
           <BulkSteps
             run={run}
             busy={busy}
-            onAct={(act) => void work(() => be.bulkAct(run.id, act))}
+            onAct={(act) => void work(() => be.bulkAct[act](run.id))}
             onBack={() => void work(drop)}
             onClose={close}
           />

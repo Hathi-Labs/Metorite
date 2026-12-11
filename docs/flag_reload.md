@@ -751,6 +751,16 @@ They are `crm.lead.created`, `crm.deal.created`, `crm.deal.stage_changed`,
 `crm.deal.won` and `crm.deal.lost` (`crm_complete.md` §7 4b). The journey-log
 flag does not matter for them.
 
+`CRM_BULK_EDIT_ORGS` turns on the bulk edit of the CRM (`crm_complete.md` §12,
+slice 6c). For each listed org, a CRM admin of a Native CRM ticks rows of a list
+and changes the owner or one field. `*` lists every org, and the default is
+empty. Empty answers 404 on the bulk paths, and no list shows a checkbox. A run
+then pauses, and the records that it changed stay.
+
+Its one reader is `gateway.routes.crm.flags.bulk_edit_allowed`. Each route and
+each batch asks it. A reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`.
+
 `CRM_CORE_FILTER_WORDS_ORGS` turns on the filter words of the core CRM lists
 (`crm_platform.md` §21, CRM-UI-1g, task 4622). For each listed org, the lists
 of leads, deals, contacts and organizations take `custom.<key>.has`,
@@ -879,16 +889,6 @@ canary reads it zero.
 Its readers are `gateway.mail_health.crm_health_orgs` and
 `gateway.mail_health.crm_org_enabled`. The seed and each job ask them, so a
 reload applies at the next hour. A flip is `enforcement-flip`.
-
-`CRM_BULK_EDIT_ORGS` turns on the bulk edit of the CRM (`crm_complete.md` §12,
-slice 6c). For each listed org, a CRM admin of a Native CRM ticks rows of a list
-and changes the owner or one field. `*` lists every org, and the default is
-empty. Empty answers 404 on the bulk paths, and no list shows a checkbox. A run
-then pauses, and the records that it changed stay.
-
-Its one reader is `gateway.routes.crm.flags.bulk_edit_allowed`. Each route and
-each batch asks it. A reload applies a change. A name in the list spends
-nothing, so the flip is `enforcement-flip`.
 
 `CRM_IMPORT_ORGS` turns on the import of a file into the CRM
 (`crm_complete.md` §12, slice 6a). For each listed org, a CRM admin of a Native

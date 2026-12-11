@@ -64,13 +64,13 @@ export async function bulkFields(entity: EntitySlug): Promise<FieldDef[]> {
 }
 
 /**
- * The path of the count. `query` is the query string of the list on screen, so
+ * The query of the count. `query` is the query string of the list on screen, so
  * the server reads the same records as the list. Ticked ids need no query.
  */
-export function bulkPath(entity: EntitySlug, picked: Picked, query: string): string {
+export function bulkQuery(entity: EntitySlug, picked: Picked, query: string): string {
   const params = new URLSearchParams(picked.all ? query : "");
   params.set("entity", entity);
-  return `/bulk?${params}`;
+  return params.toString();
 }
 
 /** Freeze the records and count what would change. It changes nothing. */
@@ -81,7 +81,7 @@ export function makeBulk(
   field: string,
   value: unknown,
 ): Promise<BulkRun> {
-  return call<BulkRun>(bulkPath(entity, picked, query), {
+  return call<BulkRun>(`/bulk?${bulkQuery(entity, picked, query)}`, {
     method: "POST",
     body: JSON.stringify({ field, value, ...(picked.all ? {} : { ids: picked.ids }) }),
   });
@@ -95,9 +95,20 @@ export function removeBulk(id: string): Promise<void> {
   return call<void>(one(id), { method: "DELETE" });
 }
 
-export function bulkAct(id: string, act: "start" | "stop" | "undo"): Promise<BulkRun> {
-  return call<BulkRun>(`${one(id)}/${act}`, { method: "POST" });
+export function startBulk(id: string): Promise<BulkRun> {
+  return call<BulkRun>(`${one(id)}/start`, { method: "POST" });
 }
+
+export function stopBulk(id: string): Promise<BulkRun> {
+  return call<BulkRun>(`${one(id)}/stop`, { method: "POST" });
+}
+
+/** Put the old values back, with the one Undo of the Change history. */
+export function undoBulk(id: string): Promise<BulkRun> {
+  return call<BulkRun>(`${one(id)}/undo`, { method: "POST" });
+}
+
+export const bulkAct = { start: startBulk, stop: stopBulk, undo: undoBulk };
 
 // ── The words ──────────────────────────────────────────────────────────────
 
