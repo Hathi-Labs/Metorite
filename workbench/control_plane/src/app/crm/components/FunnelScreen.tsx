@@ -50,7 +50,7 @@ import {
   type RangeKey,
 } from "../lib/funnel";
 import { ME } from "../lib/filterBar";
-import { useLeadPipelines, useLeadSources, useOwners } from "../lib/useCrmMode";
+import { useLeadPipelines, useOwners } from "../lib/useCrmMode";
 import type { DealPipeline } from "../lib/types";
 
 type Read =
@@ -61,7 +61,6 @@ type Read =
 export default function FunnelScreen({ pipelines }: { pipelines: DealPipeline[] | null }) {
   const { pipelines: leadPipelines, loading: leadsLoading } = useLeadPipelines(true);
   const owners = useOwners(true);
-  const { values: sourceValues } = useLeadSources(true);
   const choices = useMemo(() => funnelChoices(pipelines, leadPipelines), [pipelines, leadPipelines]);
   const [picked, setPicked] = useState<string | null>(null);
   const choice = choices.find((c) => c.value === picked) ?? choices[0] ?? null;
@@ -151,28 +150,14 @@ export default function FunnelScreen({ pipelines }: { pipelines: DealPipeline[] 
       </label>
       <label className="flex items-center gap-2 text-xs text-muted-foreground">
         Source
-        {sourceValues && sourceValues.length > 0 ? (
-          <SelectButton
-            label="Source"
-            value={sourceText}
-            options={[{ value: "", label: "All sources" }, ...sourceValues.map((v) => ({ value: v, label: v }))]}
-            defaultValue=""
-            onChange={(v) => {
-              setSourceText(v);
-              setSource(v);
-            }}
-            widthClass="w-40"
-          />
-        ) : (
-          <Input
-            inputSize="sm"
-            value={sourceText}
-            placeholder="All sources"
-            aria-label="Lead source"
-            onChange={(e) => setSourceText(e.target.value)}
-            className="w-36"
-          />
-        )}
+        <Input
+          inputSize="sm"
+          value={sourceText}
+          placeholder="All sources"
+          aria-label="Lead source"
+          onChange={(e) => setSourceText(e.target.value)}
+          className="w-36"
+        />
       </label>
       <label className="flex items-center gap-2 text-xs text-muted-foreground">
         Owner

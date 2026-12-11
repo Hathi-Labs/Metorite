@@ -253,15 +253,6 @@ export function useModulesFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.modules === true;
 }
 
-/** The stored lead sources of the Funnel's source picker. `null`: no list, so the screen keeps a text box. */
-export function useLeadSources(enabled: boolean): { values: string[] | null; loading: boolean } {
-  const res = useCachedResource<string[] | null>(
-    enabled ? "crm:lead-sources" : null,
-    () => api.listLeadSourceValues().catch(() => null),
-  );
-  return { values: res.data ?? null, loading: enabled && res.loading };
-}
-
 /**
  * CRX 4c (task 6059): true when this Native CRM gets the funnel of drop-offs
  * (`funnel` of `GET /crm/mode`, behind `CRM_FUNNEL_ORGS`). The same one read as

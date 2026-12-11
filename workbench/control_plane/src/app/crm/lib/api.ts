@@ -540,27 +540,6 @@ export function getFunnelReport(pipelineId?: string | null): Promise<FunnelRepor
 // ── The funnel of drop-offs (CRX 4d, task 6059) ───────────────────────────
 // `GET /crm/reports/funnel/v2` and its `/dropped`. Behind `CRM_FUNNEL_ORGS`.
 
-/**
- * The stored lead sources, for the source picker of the Funnel (CRX 4d). They come
- * from `GET /crm/value-groups` (CRX 2b): the values of each group, and the values
- * outside a group. `null` when that route is not there (404, flag off), and the
- * screen then keeps a text box.
- */
-export async function listLeadSourceValues(): Promise<string[] | null> {
-  const body = await orNullOn404(
-    call<{
-      groups?: { values?: { value: string }[] }[];
-      values?: { value: string }[];
-    }>("/value-groups?entity=leads&field=lead_source"),
-  );
-  if (!body) return null;
-  const all = [
-    ...(body.groups ?? []).flatMap((g) => (g.values ?? []).map((v) => v.value)),
-    ...(body.values ?? []).map((v) => v.value),
-  ];
-  return [...new Set(all.filter((v) => typeof v === "string" && v.trim()))].sort((a, b) => a.localeCompare(b));
-}
-
 export function getFunnelV2(query: FunnelQuery, signal?: AbortSignal): Promise<FunnelReportV2> {
   return call<FunnelReportV2>(`/reports/funnel/v2?${funnelParams(query)}`, { signal });
 }
