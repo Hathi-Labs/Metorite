@@ -473,6 +473,30 @@ Approve of a parked plain card approves the same card once in the next run.
 the card gate each ask it. So a reload applies at once, and an org that leaves
 the list uses no grant. A flip stays OWNER-GATE (`enforcement-flip`).
 
+`CHAT_MOVE_OFFER_ORGS` turns on the offer line of a new request
+(`chat_organization.md` §7.4, CO-19b). For each listed org, the chat shows
+"Looks like a new request · Start it in a new chat" above the message box. A
+strict rule in the browser decides each offer, with no model call. A tap on
+the line moves the message, as Ctrl+Shift+Enter does.
+
+`*` lists every org, and the default is empty. The line also needs
+`CHAT_MOVE_ORGS`, because it uses the move. Its one reader is
+`acb_common.chat_continue_flag.move_offer_allowed`, and it fails closed.
+`GET /auth/me/shell` asks it at each call, so a reload applies at once. A flip
+stays OWNER-GATE (`enforcement-flip`).
+
+`CHAT_MOVE_ORGS` turns on the move of a typed message to a new chat
+(`chat_organization.md` §7.4, CO-19a). For each listed org,
+`POST /chat/sessions/{id}/continue` takes the body `{"mode": "move"}`, and the
+chat offers Ctrl+Shift+Enter and "Move to a new chat". The move carries nothing
+from the old chat.
+
+`*` lists every org, and the default is empty. Empty means a move answers 404
+and the chat shows no move. Its one reader is
+`acb_common.chat_continue_flag.move_allowed`, and it fails closed. The route and
+`GET /auth/me/shell` ask it at each call, so a reload applies at once. A flip
+stays OWNER-GATE (`enforcement-flip`).
+
 `CHAT_NO_SHRINK_ORGS` turns on the guard of a chat save
 (`chat_failure_modes.md` §6 row HRD-17e-1). For each listed org, a client
 save that makes an agent row shorter before the fold seals it keeps the stored

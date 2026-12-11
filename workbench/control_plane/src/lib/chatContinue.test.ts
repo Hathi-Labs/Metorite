@@ -90,6 +90,48 @@ describe("the tap", () => {
     expect(await requestContinue("s", bad as unknown as typeof fetch)).toMatchObject({ ok: false, copy: CONTINUE_COPY.retry });
   });
 
+  it("CO-19a: the move sends the mode and nothing else, and takes an empty text", async () => {
+    const f = reply(200, { session_id: "new-2", text: "" });
+    const got = await requestContinue("src", f as unknown as typeof fetch, { mode: "move" });
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/chat/sessions/src/continue");
+    expect(JSON.parse(String(init.body))).toEqual({ mode: "move" });
+    expect(got).toEqual({ ok: true, sessionId: "new-2", text: "" });
+  });
+
+  it("CO-19a: a move never takes words from the server", async () => {
+    const f = reply(200, { session_id: "new-3", text: "words of the old chat" });
+    const got = await requestContinue("src", f as unknown as typeof fetch, { mode: "move" });
+    expect(got).toEqual({ ok: true, sessionId: "new-3", text: "" });
+  });
+
+  it("CO-19a: a move with no id, or a refusal, is not opened", async () => {
+    const bad = reply(200, { session_id: "", text: "" });
+    expect(await requestContinue("s", bad as unknown as typeof fetch, { mode: "move" })).toMatchObject({ ok: false });
+    const off = reply(404);
+    expect(await requestContinue("s", off as unknown as typeof fetch, { mode: "move" })).toMatchObject({ ok: false, status: 404 });
+  });
+
+  it("CO-19b: a move adds the `via` code, and only a code of the list", async () => {
+    for (const via of ["key", "menu", "offer"] as const) {
+      const f = reply(200, { session_id: "new-4", text: "" });
+      await requestContinue("src", f as unknown as typeof fetch, { mode: "move", via });
+      const [, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+      expect(JSON.parse(String(init.body))).toEqual({ mode: "move", via });
+    }
+    const odd = reply(200, { session_id: "new-5", text: "" });
+    await requestContinue("src", odd as unknown as typeof fetch, { mode: "move", via: "typed words" as never });
+    const [, oddInit] = odd.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(oddInit.body))).toEqual({ mode: "move" });
+  });
+
+  it("CO-19b: a `via` with no move sends the WT-2 request, with no body", async () => {
+    const f = reply(200, { session_id: "new-6", text: "typed words" });
+    await requestContinue("src", f as unknown as typeof fetch, { via: "offer" });
+    const [, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(init.body).toBeUndefined();
+  });
+
   it("uses no 'open a new chat' wording", () => {
     for (const line of Object.values(CONTINUE_COPY)) {
       expect(line).not.toMatch(/new chat/i);

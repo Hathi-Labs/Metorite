@@ -95,7 +95,7 @@ describe("one task, with the flag on (UX-2)", () => {
     expect(url).toBe("/api/projects/tasks/t1/agent-runs");
     expect(init.method).toBe("POST");
     expect(JSON.parse(String(init.body))).toEqual({
-      connection_id: "p1", body: "Work on this task", idempotency_key: expect.any(String),
+      connection_id: "p1", body: "Work on this task", idempotency_key: expect.any(String), new_run: true,
     });
     expect(remember.mock.calls).toEqual([["p1"]]);
   });
@@ -163,7 +163,8 @@ describe("the key of a start", () => {
   const once = async (text: string, placeId: string, attempt: StartAttempt | null) => {
     const done = await startQuick({ taskId: "t1", placeId, text, attempt, start, remember: () => undefined, ...CLEAR });
     if (done.ok || done.why !== "failed") throw new Error("the stub refuses each start");
-    return done;
+    if (!done.attempt) throw new Error("a 503 may have arrived, so its key stays");
+    return { ...done, attempt: done.attempt };
   };
 
   it("stays for the same words on the same machine after a failure, and changes with either", async () => {
@@ -193,6 +194,26 @@ describe("the key of a start", () => {
     const busy = async () => { throw new ProjectsApiError("Another agent works on it.", 409); };
     const done = await startQuick({ taskId: "t1", placeId: "p1", text: "", attempt: null, start: busy, remember: () => undefined, ...CLEAR });
     expect(done).toMatchObject({ ok: false, error: "Another agent works on it." });
+  });
+
+  // FORGE-9c: the gateway refuses a start with `new_run` when a run opened after the read.
+  it("holds no attempt after a refusal, so the next press says that nothing was sent", async () => {
+    for (const status of [409, 422]) {
+      const refuse = async () => { throw new ProjectsApiError("No.", status); };
+      const ask = { taskId: "t1", placeId: "p1", text: "", start: refuse, remember: () => undefined, ...CLEAR };
+      const refused = await startQuick({ ...ask, attempt: null });
+      expect(refused).toMatchObject({ ok: false, why: "failed", attempt: null });
+      const next = await startQuick({ ...ask, attempt: refused.attempt, list: async () => [run("awaiting")] });
+      expect(next).toMatchObject({ why: "needsText", maybeArrived: false });
+    }
+    const lost = await startQuick({ taskId: "t1", placeId: "p1", text: "", attempt: null, start, remember: () => undefined, ...CLEAR });
+    expect(lost.attempt).not.toBeNull();
+  });
+
+  it("only the short dialog states a new run: the other starts may prompt the open one", () => {
+    const at = (...path: string[]) => readFileSync(join(__dirname, "..", ...path), "utf8");
+    expect(at("lib", "askAgent.ts")).not.toContain("new_run");
+    expect(at("components", "AskAgentDialog.tsx")).not.toContain("new_run");
   });
 });
 
