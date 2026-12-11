@@ -167,7 +167,7 @@ export function CalendarView() {
   const [externalId, setExternalId] = useState<string | null>(null);
   // The calendars that this device hides (CAL-UX-4). No API: the sync goes on.
   const { hidden: hiddenCalendars, toggle: toggleCalendar } = useHiddenCalendars();
-  const { views: read, note: externalNote, showDeclined, setShowDeclined, refresh: readExternals, served: invitesServed } = useExternalEntries(
+  const { views: read, all: readAll, note: externalNote, showDeclined, setShowDeclined, refresh: readExternals, served: invitesServed } = useExternalEntries(
     mode === "month"
       ? visibleWindow(startOfMonthGrid(anchor), addDays(startOfMonthGrid(anchor), 42))
       : mode === "week"
@@ -1056,7 +1056,8 @@ export function CalendarView() {
         <NewEventModal
           zone={remZone}
           at={newEvent}
-          busy={externals}
+          // A hidden calendar still holds my time, so the clash line reads it.
+          busy={[...externals, ...readAll.filter((a) => !a.declined && !externals.some((x) => x.id === a.id))]}
           onClose={() => setNewEvent(null)}
           onSave={(body) => {
             setNewEvent(null);
