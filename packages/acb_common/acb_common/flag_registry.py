@@ -1250,6 +1250,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_health_r8.py, tests/unit/test_data_health_coverage.py.
     crm_health_orgs: str = ""
 
+    # `crm_import_orgs` (CRX rung 6a, task 2735, 2026-12-11) lists the
+    # organization ids whose CRM admins may import a CSV or an Excel file
+    # (`crm_complete.md` §12 6a), in the grammar of `crm_orgs`. Default empty
+    # means NO organization (fail closed): each `/crm/imports` path answers
+    # 404, and `GET /crm/mode` leaves out `imports`. The one reader is
+    # `gateway.routes.crm.flags.import_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_imports_r8.py.
+    crm_import_orgs: str = ""
+
     # `crm_journey_log_orgs` (CRX rung 4a, task 6058, 2026-12-11) lists the
     # organization ids whose CRM writes the journey log
     # (`crm_complete.md` §7, 4a), in the grammar of `crm_orgs`. Default empty

@@ -272,6 +272,15 @@ export function useFunnelFlag(enabled: boolean): boolean {
 }
 
 /**
+ * CRX 6a (task 2735): true when an admin of this Native CRM may import a file
+ * (`imports` of `GET /crm/mode`, behind `CRM_IMPORT_ORGS`). The same one read as
+ * the labels. Each route checks the flag and the admin again.
+ */
+export function useImportFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.imports === true;
+}
+
+/**
  * CRX 5a (task 6105): true when this Native CRM shows the journey strip of a
  * record (`journey` of `GET /crm/mode`, behind `CRM_JOURNEY_STRIP_ORGS`). The same
  * one read as the labels. The route checks the flag again.

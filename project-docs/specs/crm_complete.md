@@ -68,7 +68,7 @@ is the **intent page** (D265 A). The evidence is in `evidence.md` beside it.
 | 3 | Shape your funnels | The owner makes a "Website enquiries" lead pipeline that feeds "Machines", edits its stages, converts a lead and sees the deal land. |
 | 4 | See where leads drop off | Reports, Funnel, "Website enquiries to Machines", 90 days. Click a drop and see the leads. The chat gives the same numbers. |
 | 5 | See the whole journey | A journey strip on each record, a flow chart, cumulative flow, cohorts, source to revenue, saved funnels on the CRM Home. Adds the flow chart kind. The CRM read operations open on the door for the chat's scripts. |
-| 6 | Bring your data, keep it clean | CSV and Excel import with a field map and dedupe (CRX-2), merge, bulk edit (task 2735), a recycle bin, tags. A first-run path for a new org. |
+| 6 | Bring your data, keep it clean | CSV and Excel import with a field map and dedupe (CRX-2), merge, bulk edit (task 2735), a recycle bin, tags. A first-run path for a new org. Slices: §12. |
 | 7 | Keep your CRM | Mirror mode for any source with history. Salesforce on the CRM boards (MIR-3). Form leads written to Zoho or Salesforce (Q5 A). Reps see the copy (MIR-Q6). |
 | 8 | The CRM inside Metorite | Door write operations, Studio charts over CRM data, tabs on the record card, workflow CRM steps, follow-ups in Tasks, meetings from Calendar, custom objects as Studio objects (task 2734). |
 | 9 | Numbers you shape | An Explore builder over the aggregate route, tiles on the CRM Home, targets (task 2593), forecast categories, stage-exit rules, scheduled reports. |
@@ -748,3 +748,69 @@ feeds lane E for the Fracktal org. Lane E may build and test 4a to 4c with seede
 The CRM keeps the manifest of `crm_platform.md` and `app_manifests/crm.py`. This spec adds
 no palette, bell, assistant rail or command handler. The new screens join the shell through
 the existing CRM manifest (R9, D89).
+
+## 12. Rung 6: bring your data, keep it clean
+
+Epic 2735 (CRX-2). Two rules bind each slice. There is **one import path**: shape, plan,
+dry run, approve, Undo. There is **one mapping engine** (`building_blocks.md`, "Import and
+mapping"). The file reader and the header match are in `gateway/table_file.py`. The Studio
+import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends them.
+
+### 6a. Import a CSV or Excel file. Task 6107. HIGH, migration. BUILT 2026-12-11 (branch `crm-import`, awaiting merge)
+- **Why:** A company starts with a spreadsheet. Today it can type records one at a time, or connect Zoho.
+- **A CRM admin can then:** pick a file, check the columns, see the duplicates, import 5,000 rows, and take the import back.
+- **What existed:** an Excel export (`spreadsheet.py`, `export.py`), never an import. `import_zoho.py` reads the Zoho API, and it takes no file. The AI mapper (`crm_sync/map_pipeline.py`) maps Zoho fields, and it is dark. The Studio has a CSV planner of its own (2 MB, a batch of rows). Projects has a file import of its own source.
+- **Change:** CRM settings, "Import data". The steps are: the file, the columns, the check, the import. The code is `routes/crm/imports.py` (routes and writer), `routes/crm/import_plan.py` (the plan, no database) and `gateway/table_file.py` (the reader).
+- **Rules.**
+  - **R1. The map.** A header matches a field by its name, then by what its values look like (email, web address). No model is called. The admin changes each pick.
+  - **R2. Ask, never guess.** A date such as 03/04/2026, or a number such as 1,234, reads two ways. When no value of the file decides it, the import does not start until the admin picks. When one value decides it, the screen says how the file is read.
+  - **R3. Duplicates show first.** A row is a duplicate with the same email, or (for a company) the same web domain or name. A phone alone joins nobody, because an office shares one. The same phone and the same name join, when the two emails do not differ. A row with no email and no phone matches by name and company. A later row of the same file counts too. The admin picks skip or update. An update never clears a value, and never moves a stage.
+  - **R4. Safe to run twice.** The database holds the file, row by row. Each batch of 200 rows commits with its outcomes. A lost page or a restart loses nothing, and "Continue" goes on. `import_job.py` also goes on by itself, within a minute, for 24 hours. The start asks for an admin, and the resume does not ask again. Two imports of one company write in turns. A record that a person or a web form makes in the same moment can still be a second one, and 6b finds it.
+  - **R5. One Undo.** The import is one row of the Change history. Its Undo deletes the records that the import made and puts back the values that it changed. It keeps a record that somebody worked on since, or that a deal, a note or a form entry names, and it says how many. The Undo works for 30 days. The Undo of a later import leaves the earlier import its own Undo.
+  - **R6. Nothing comes from the file but values.** A tenant never does. An owner who is not a member is named in the report, and the record goes to the importer.
+  - **R7. Silent.** An import sends no mail and no `crm.lead.created` event. So no automation and no bell hears an imported row. Records carry `source = 'import'`. A lead gets its entry row of today, with `origin = 'live'` (§7 B9).
+  - **R8. The bad rows come back.** A download lists each row that was left out, with the reason. `csv_export.py` writes it, so a formula never runs.
+- **Limits:** 20 MB, 10,000 rows, 200 columns. An Excel file that unpacks to more than 60 MB is refused.
+- **Migration:** `716_crm_imports.sql`, two new tables (R6). **Flag:** `CRM_IMPORT_ORGS` (new, default OFF). **Tier:** HIGH (a bulk write, a file from outside).
+- **Fence:** `tests/unit/test_crm_imports_r8.py`, `tests/unit/test_crm_import_plan.py`, `tests/unit/test_table_file.py`, `crmImport.test.ts`.
+- **Done when:** on a seeded org an admin imports 5,000 leads, a second run of the same file makes no record, and Undo gives the old counts.
+- **Not built:** deals (6a-2, the same path, with a pipeline and a stage for each row). The AI mapper for a header that no rule knows. A saved map for the next file. **Retention:** the rows of a file go after 30 days, and a draft after 7. A daily job deletes them, for each company.
+
+### 6b. Duplicates and merge, with Undo. HIGH, migration
+- **Why:** An import, a form and a mail can each make the same person.
+- **A CRM admin can then:** open a list of likely duplicates, pick the value of each field, merge two records, and undo it.
+- **What exists:** a match on arrival only. `form_lead.find_match` and `form_deal.find_contact` (email, then phone), `_resolve_organization` in `pipeline.py` (name), and the matcher of 6a. No route merges two records. `merge_status_from_source` merges stages, not records.
+- **Change:** one `GET /crm/duplicates/{entity}` that uses the matcher of 6a. One `POST /crm/{entity}/{id}/merge` that moves the timeline, the deals, the contacts of deals, the form entries and the journey rows to the kept record. The record that goes is written to the recycle bin (6d), so Undo puts each moved row back.
+- **Acceptance (R8):** no timeline row is lost. The funnel counts the pair once. Undo gives both records back with their own rows. A record of another org gives 404. A Mirror org gives 409.
+- **Flag:** `CRM_MERGE_ORGS`. **Files:** a new `routes/crm/merge.py`, `RecordSheet.tsx`. **After:** 6a and 6d.
+- **Owner question:** who may merge? Safe default: a CRM admin only.
+
+### 6c. Bulk edit and bulk assign. HIGH
+- **Why:** An admin moves 200 leads of a person who left, one at a time.
+- **A member can then:** select rows of a list, change the owner or one field, and undo it.
+- **What exists:** no route changes records in bulk (§6 3a). The list has no checkbox (`RecordList.tsx`). `records.patch_record` is the one write, with its stage rules.
+- **Change:** a checkbox column, and "Select all N of this filter". One `POST /crm/{entity}/bulk` takes ids or the filter, one field and one value. It runs `patch_record` for each record, in batches of 200, with the run table of 6a (`kind = 'bulk'`). A stage change is not in this slice, because it moves the funnel.
+- **Acceptance:** 1,000 records in under a minute. A record that the member may not write is counted, not skipped in silence. One Undo row in the Change history. A record that changed since keeps its new value.
+- **Migration:** expand only (`kind` on `crm_import_runs`). **Flag:** `CRM_BULK_EDIT_ORGS`. **Files:** `imports.py`, `RecordList.tsx`, `page.tsx`.
+- **Owner question:** may each member edit in bulk? Safe default: a CRM admin only, at most 1,000 records.
+
+### 6d. Recycle bin. HIGH, migration
+- **Why:** A delete is final. Its activities and links go with it (`records.delete_record`).
+- **A member can then:** open Recycle bin, and put a record back within 30 days.
+- **What exists:** a hard delete that counts what it took. The Undo of the Change history covers settings, and no record. `crm_zoho_tombstones` is for the sync, and it holds no values.
+- **Change:** `crm_deleted_records` holds the record and its cascaded rows as JSON, with who, when and the batch. `delete_record` writes it in the same transaction. A restore inserts the rows again with their ids. A daily job removes a row after 30 days.
+- **Acceptance (R8):** restore gives the same id, the same timeline and the same links. A link to a record that is gone is dropped and named. A purge of the org takes the bin. The bin of one org never shows in another.
+- **Flag:** `CRM_RECYCLE_BIN_ORGS`. **Files:** `records.py`, a new `routes/crm/recycle.py`, CRM settings.
+- **Owner question:** how long does a deleted record stay, for a request to erase a person? Safe default: 30 days, and an admin can empty one record at once.
+
+### 6e. Tags and saved lists. STANDARD, migration
+- **Why:** A team wants its own short lists, such as "Expo 2026".
+- **A member can then:** tag a record, filter by a tag, and keep a fixed list of records.
+- **What exists:** saved views (`crm_views`) hold a filter, and no chosen records. A form tag is the source of a lead, and no tag of a record. Projects has task tags of its own.
+- **Change:** `crm_tags` and `crm_record_tags` (entity, record, tag). A tag filter in the one list builder (`core.extra_filters`), so the list, the board, the export and the chat agree. A saved list is a saved view with one tag filter. No second list object.
+- **Acceptance:** a list, a board and an export with the tag count the same. The colour comes from `statusAccent.ts`. The import of 6a can put one tag on each record of a file.
+- **Flag:** `CRM_TAGS_ORGS`. **Files:** `core.py`, `views.py`, `FilterBar.tsx`, `RecordSheet.tsx`. **Tier:** STANDARD.
+- **Owner question:** may each member make a tag? Safe default: yes. An admin renames and deletes one.
+
+**Order.** 6a, then 6d, then 6b and 6c, then 6e. 6b needs the bin of 6d for its Undo. **Dated flip tasks:**
+one for each flag above, as §8 says. The first-run path for a new org is the empty state of the Leads list, which offers 6a.

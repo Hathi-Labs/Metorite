@@ -210,6 +210,12 @@ _VALUE_GROUPS = (
     "changes each count of the company, so the chat has no tool for it. The chat counts an "
     "approved group through crm_aggregate, and no door reaches this route."
 )
+#: CRX 6a (task 2735): the import of a file, behind CRM_IMPORT_ORGS. It makes up to
+#: 10,000 records at once, so an admin does it on the screen, where the duplicates show.
+_IMPORTS = (
+    "CRX 6a: a CRM admin imports a CSV or an Excel file in CRM settings. One import makes "
+    "up to 10,000 records, so the chat has no tool for it, and no door reaches this route."
+)
 CRM = App(
     id="crm",
     name="CRM",
@@ -419,6 +425,15 @@ CRM = App(
         Route("PATCH", "/crm/value-groups/{group_id}", "", "X", reason=_VALUE_GROUPS),
         Route("DELETE", "/crm/value-groups/{group_id}", "", "X", reason=_VALUE_GROUPS),
         Route("POST", "/crm/value-groups/{group_id}/restore", "", "X", reason=_VALUE_GROUPS),
+        # ── imports.py (CRX 6a, dark behind CRM_IMPORT_ORGS) ──
+        Route("POST", "/crm/imports", "", "X", reason=_IMPORTS),
+        Route("GET", "/crm/imports", "", "X", reason=_IMPORTS),
+        Route("GET", "/crm/imports/{import_id}", "", "X", reason=_IMPORTS),
+        Route("PATCH", "/crm/imports/{import_id}", "", "X", reason=_IMPORTS),
+        Route("DELETE", "/crm/imports/{import_id}", "", "X", reason=_IMPORTS),
+        Route("POST", "/crm/imports/{import_id}/start", "", "X", reason=_IMPORTS),
+        Route("POST", "/crm/imports/{import_id}/stop", "", "X", reason=_IMPORTS),
+        Route("GET", "/crm/imports/{import_id}/report.csv", "", "X", reason=_IMPORTS),
         # ── own_modules.py (CRX-1a, dark behind CRM_MODULES_ORGS) ──
         # CRX-1b (task 2734): the create and the add have a chat tool, on one card.
         Route("POST", "/crm/modules", "crm_create_module", "B", off_door=_DOOR_WRITE),

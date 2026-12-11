@@ -82,8 +82,10 @@ import Reports from "./components/Reports";
 import RecordSheet from "./components/RecordSheet";
 import ModuleList from "./components/ModuleList";
 import ModuleRecordSheet from "./components/ModuleRecordSheet";
+import ImportCard from "./components/ImportCard";
 import ValueGroupsCard from "./components/ValueGroupsCard";
 import { LEAD_SOURCE, leadSourceFilters, withLeadSource } from "./lib/valueGroups";
+import { isImportEntity, type ImportEntity } from "./lib/importData";
 import { useValueGroups } from "./lib/useValueGroups";
 import NewModuleDialog from "./components/NewModuleDialog";
 import NewModuleRecordDialog from "./components/NewModuleRecordDialog";
@@ -191,6 +193,7 @@ import {
   useFieldLayout,
   useModulesFlag,
   useFunnelFlag,
+  useImportFlag,
   useJourneyFlag,
   useStageTimeFlag,
   useOwners,
@@ -284,6 +287,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const modulesFlag = useModulesFlag(ctx.mode === "native");
   // CRX 4d (task 6059): the Funnel screen of the Reports tab. Native and `CRM_FUNNEL_ORGS` on.
   const funnelFlag = useFunnelFlag(ctx.mode === "native");
+  // CRX 6a (task 2735): the import of a file, for an admin of a Native CRM.
+  const importFlag = useImportFlag(ctx.mode === "native") && ctx.isAdmin;
+  // The list that the Import button was pressed on says what the file holds.
+  const [importEntity, setImportEntity] = useState<ImportEntity>("leads");
   // CRX 5a (task 6105): the journey strip on a lead and a deal. The server says it for a
   // Native CRM on `CRM_JOURNEY_STRIP_ORGS` only, so `ctx.mode` adds nothing (see `labels`).
   const journeyFlag = useJourneyFlag(true);
@@ -954,8 +961,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       openQuestions: questionsOpen,
       rules: rules.gate,
       valueGroups: valueGroups.on,
+      imports: importFlag,
     }),
-    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on],
+    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag],
   );
   const settingsSection = shownSection(view.section, sectionCtx);
   // CRM-U17b-2a and U17b-3: the ONE undo scope of the CRM. It follows the tab
@@ -1354,6 +1362,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                     : null
                 }
                 exporting={exporting}
+                onImport={
+                  importFlag && isImportEntity(filterEntity)
+                    ? () => {
+                        setImportEntity(filterEntity);
+                        go(selectSection(view, "import"));
+                      }
+                    : null
+                }
               />
               <FilterBar
                 entity={filterEntity}
@@ -1533,6 +1549,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           ) : view.tab === "settings" && settingsSection === "value-groups" ? (
             // CRX 2b: an admin section of its own, as the Change history is.
             <ValueGroupsCard />
+          ) : view.tab === "settings" && settingsSection === "import" ? (
+            // CRX 6a: an admin section of its own, as the value groups are.
+            <ImportCard startWith={importEntity} />
           ) : view.tab === "settings" ? (
             <PipelineSettings
               section={settingsSection}

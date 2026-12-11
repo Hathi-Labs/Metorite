@@ -523,6 +523,15 @@ async def check_value(
     return check(field, value, kept)
 
 
+def check_plain(field: CustomField, value: Any) -> Any:
+    """:func:`check_value` for a value that reads no database: any type word but
+    ``lookup``. The import checks each cell with it."""
+    check = _CHECKS.get(field.type)
+    if check is None:
+        raise _bad(field, f"the type '{field.type}' takes no value here.")
+    return check(field, value, None)
+
+
 async def _lookup_value(db: Any, field: CustomField, value: Any) -> dict[str, str]:
     """``{"id", "name"}`` of a record of the target entity, or 422.
 

@@ -176,6 +176,11 @@ groups of the values of a field, and the readers that count them (tables
 ``crm_value_groups`` and ``crm_value_group_members``). An org outside
 ``CRM_VALUE_GROUPS_ORGS`` gets 404.
 
+``imports.py`` is CRX rung 6a (task 2735) — ``/crm/imports``, the import of a CSV
+or an Excel file, with Undo (migration 716, ``crm_import_runs`` and
+``crm_import_rows``). ``import_plan.py`` is its pure half. An org outside
+``CRM_IMPORT_ORGS`` gets 404.
+
 ``form_module.py`` is WF-2c (task 5896): a module of the company as the place
 of a form's answers. It adds no route. It is one ``TargetSource`` of
 ``gateway/form_targets.py``.
@@ -266,6 +271,7 @@ from gateway.routes.crm import forms as _forms  # noqa: F401
 from gateway.routes.crm import funnel as _funnel  # noqa: F401
 from gateway.routes.crm import home as _home  # noqa: F401
 from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401
+from gateway.routes.crm import imports as _imports  # noqa: F401
 from gateway.routes.crm import journey as _journey  # noqa: F401
 from gateway.routes.crm import mapping_plans as _mapping_plans  # noqa: F401
 from gateway.routes.crm import modules as _modules  # noqa: F401
