@@ -295,8 +295,8 @@ gateway reads them.
 * ``CRM_FORM_KIT_ORGS`` — the organization ids whose members may put a
   choose-many question, a rating, a "show only if" rule, the look ``picture``
   or a layout in a web form (CRM-FORMS WF-3d and WF-3e, tasks 6093 and 6094,
-  ``crm_conversational.md`` CRM-M10). The grammar is the one of ``CRM_ORGS``. An empty list allows no organization: a save that
-  adds one is 409 ``kit_off``, and ``GET /crm/mode`` leaves out ``form_kit``. A
+  ``crm_conversational.md`` CRM-M10). The grammar is the one of ``CRM_ORGS``.
+  An empty list allows no organization: a save that adds one is 409 ``kit_off``, and ``GET /crm/mode`` leaves out ``form_kit``. A
   form that holds one already keeps its page. :func:`form_kit_allowed` is the
   one check, and it needs :func:`forms_allowed` too. 🔴 The flip is the owner's
   act, after the release is final, because an older gateway refuses a stored

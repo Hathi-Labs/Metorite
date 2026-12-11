@@ -176,6 +176,10 @@ def test_a_long_question_takes_a_row_of_its_own_in_one_line() -> None:
 def test_a_layout_takes_the_place_of_two_columns(design: dict[str, Any]) -> None:
     both = _page({**design, "columns": 2}, LINE_FIELDS)
     assert "grid-template-columns" not in both
+    fields = [_f(f"k{n}", k) for n, k in enumerate(["text", "select", "textarea", "text"])]
+    assert form_page.form_block(fields, {**design, "columns": 2}, live=True, notice="n", box="b") \
+        == form_page.form_block(fields, design, live=True, notice="n", box="b")
+    assert not form_layout.two_columns({**design, "columns": 2})
     assert _body(both) == _body(_page(design, LINE_FIELDS))
 
 
@@ -276,7 +280,9 @@ async def test_a_landing_page_shows_the_picture_in_a_frame_only(world, monkeypat
     for flag in ("crm_forms_orgs", "crm_form_landing_orgs"):
         monkeypatch.setattr(get_settings(), flag, "*", raising=False)
     token = world.add(_form(design=LOOK, landing={"parts": [{"kind": "form"}]}))
-    assert 'class="shot"' not in world.client.get(f"/f/{token}").text
+    res = world.client.get(f"/f/{token}")
+    assert 'class="shot"' not in res.text
+    assert "img-src" not in res.headers["content-security-policy"]
     assert 'class="shot"' in world.client.get(f"/f/{token}?embed=1").text
 
 
