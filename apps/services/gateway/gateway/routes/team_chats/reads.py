@@ -5,6 +5,7 @@ Spec: ``project-docs/specs/team_chats.md`` §4 and §7.2.
 * ``GET /team-chats``: the groups that the caller sees.
 * ``POST /team-chats/search``: the messages that hold some words.
 * ``GET /team-chats/{id}/messages``: one page of one group.
+* ``GET /team-chats/{id}/insights``: what happened in one group (TC-5a).
 
 The search is a POST, and it changes nothing. A URL stands in the access log
 and in the history of the browser, and the words and the name must not. So it
@@ -31,7 +32,7 @@ from gateway.routes.team_chats.core import (
     router,
 )
 from gateway.routes.team_chats.upload import read_json
-from gateway.team_channels import chat_messages
+from gateway.team_channels import chat_messages, insights
 from gateway.team_channels.chat_messages import ChatMessage
 from gateway.team_channels.chat_read import readable_channels
 from gateway.team_channels.store import clean_text
@@ -142,6 +143,29 @@ async def read_team_chat(
             "chat": {"id": channel.id, "title": channel.title, "kind": channel.kind},
             "messages": [_row(m) for m in page.messages],
             "has_older": page.has_older, "has_newer": page.has_newer,
+        }
+
+    return await answered(work())
+
+
+@router.get("/{chat_id}/insights", summary="What happened in one team chat")
+async def read_team_chat_insights(
+    chat_id: str, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The insights of the last 30 days, newest message first (§6.2)."""
+
+    async def work() -> dict[str, Any]:
+        async with tenant_session() as db:
+            channel = await readable(db, user, chat_id)
+            found = await insights.read(db, channel)
+        return {
+            "chat": {"id": channel.id, "title": channel.title, "kind": channel.kind},
+            "insights": [{
+                "id": i.id, "kind": i.kind, "label": i.label, "due_on": i.due_on,
+                "sure": i.sure, "state": i.state, "message_id": i.message.id,
+                "sent_at": i.message.sent_at, "sender": i.message.sender,
+                "body": i.message.body,
+            } for i in found],
         }
 
     return await answered(work())
