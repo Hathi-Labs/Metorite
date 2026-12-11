@@ -32,7 +32,7 @@ import { NO_RELATED, type RelatedLists } from "../lib/related";
 import { navLabel, navStep, neighbour, RECORD_PAGE_ATTR } from "../lib/recordNav";
 import { nextOpenActivities } from "../lib/timeline";
 import type { FieldLayout } from "../lib/fieldLayout";
-import { useCrmStore, type CrmRefusal } from "../lib/store";
+import { recordKey, useCrmStore, type CrmRefusal } from "../lib/store";
 import { recordTabsFor, shownRecordTab, type CrmView, type RecordTab } from "../lib/urlState";
 import { useCrmModeValue } from "../lib/modeContext";
 import { useFieldDefs, useFieldLayout } from "../lib/useCrmMode";
@@ -137,6 +137,14 @@ export default function RecordSheet({
   // CRM-C4b: the layout draws the Fields tab when it says `studio`.
   const { layout } = useFieldLayout(entity);
   const refusal = useCrmStore((s) => s.refusal);
+  // The words of a refused save of THIS record. Another record's words, and the
+  // page's own errors, never show here.
+  const recordRefusal = useCrmStore((s) => s.recordRefusal);
+  const dismissRefusal = useCrmStore((s) => s.dismissRecordRefusal);
+  const saveError =
+    recordRefusal && recordRefusal.key === recordKey(entity, id) && !(tab === "fields" && refusal)
+      ? recordRefusal.text
+      : null;
   const loadFailed = useCrmStore((s) => s.recordFailed);
   const loadRecord = useCrmStore((s) => s.loadRecord);
   const attachContact = useCrmStore((s) => s.attachContact);
@@ -200,6 +208,18 @@ export default function RecordSheet({
       ) : record === null ? (
         <p className="p-8 text-center text-xs text-muted-foreground">Loading…</p>
       ) : (
+        <>
+        {saveError ? (
+          // The page banner does not say these words, and at a phone width it sits behind the card.
+          <div
+            role="alert"
+            data-record-error=""
+            className="flex shrink-0 items-start gap-2 border-b border-destructive/30 bg-destructive/10 px-4 py-2"
+          >
+            <p className="min-w-0 flex-1 text-xs text-destructive">{saveError}</p>
+            <Button variant="ghost" size="icon-xs" icon="X" aria-label="Dismiss" title="Dismiss" onClick={dismissRefusal} />
+          </div>
+        ) : null}
         <RecordPage
           entity={entity}
           record={record}
@@ -223,6 +243,7 @@ export default function RecordSheet({
           related={related}
           {...actions}
         />
+        </>
       )}
     </RecordCard>
   );

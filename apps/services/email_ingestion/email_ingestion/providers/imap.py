@@ -293,6 +293,15 @@ def _body_part(body_text: str, body_html: str | None) -> Any:
     return alt
 
 
+class CheckedMail(NamedTuple):
+    """A mail that the read proved to be the stored one (task 6029). With no
+    stored Message-ID there is no proof of its body, so its text is None."""
+
+    files: list[bytes | ProviderFileRefused]
+    body_text: str | None
+    body_html: str | None
+
+
 class FileWanted(NamedTuple):
     """The stored row of one file: what a read of its bytes checks (task 6029)."""
 
@@ -673,6 +682,9 @@ class IMAPProvider(BaseEmailProvider):
         thread_id: str | None = None,
     ) -> str:
         self.last_refused = frozenset()
+        #: Task 6029: False until the server gets the mail. A fault before that
+        #: (no connection, no TLS, no sign-in) sent nothing.
+        self.mail_started = False
         smtp_host = self.credentials.get("smtp_host", "")
         smtp_port = int(self.credentials.get("smtp_port", 587))
         smtp_username = self.credentials.get(
@@ -750,9 +762,14 @@ class IMAPProvider(BaseEmailProvider):
                 # ``send_message`` with no ``to_addrs`` reads only To and
                 # Cc from the headers, and a Bcc went nowhere.
                 envelope = [*to, *(cc or []), *(bcc or [])]
+                self.mail_started = True
                 refused = server.send_message(msg, to_addrs=envelope) or {}
                 self.last_refused = frozenset(str(a).lower() for a in refused)
-                server.quit()
+                # The server has the mail now. A fault of the goodbye is no
+                # fault of the send, and an error here made a member send it
+                # twice (task 6029).
+                with contextlib.suppress(Exception):
+                    server.quit()
             finally:
                 deadline.cancel()
             ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
@@ -1092,16 +1109,16 @@ class IMAPProvider(BaseEmailProvider):
         self, provider_message_id: str, provider_attachment_id: str
     ) -> bytes:
         """Refused. An IMAP file id is a count, so it alone can name another
-        file. :meth:`get_files` checks it against its stored row (task 6029)."""
-        raise ValueError("An IMAP file reads through get_files, with its row")
+        file. :meth:`get_checked_mail` checks it against its row (task 6029)."""
+        raise ValueError("An IMAP file reads through get_checked_mail, with its row")
 
-    async def get_files(
+    async def get_checked_mail(
         self, provider_message_id: str, wanted: list[FileWanted], *,
         message_id: str | None, received_at: datetime | None = None,
-    ) -> list[bytes | ProviderFileRefused]:
-        """The decoded bytes of some files of ONE mail, in the order of
-        ``wanted`` (task 6029). A file that does not match its row gives a
-        ``ProviderFileRefused`` in its place.
+    ) -> CheckedMail:
+        """The body of ONE mail and the decoded bytes of some of its files, in
+        the order of ``wanted`` (task 6029). A file that does not match its row
+        gives a ``ProviderFileRefused`` in its place.
 
         The stored id of an IMAP file is its place in the walk of the import
         (``_file_parts``). It is no MIME section, so the read fetches the whole
@@ -1855,8 +1872,8 @@ def _mail_of_files(
 def _read_files(
     imap: Any, mailbox: str, uid: str, wanted_id: str, arrived: datetime | None,
     wanted: list[FileWanted],
-) -> list[bytes | ProviderFileRefused]:
-    """The files of one mail. It runs on one worker thread, so no other
+) -> CheckedMail:
+    """The files and the body of one mail. It runs on one worker thread, so no other
     command can select another folder between the steps. It ends after
     :data:`FILE_READ_S`, because the timer shuts the socket down."""
     deadline = _Deadline(FILE_READ_S)
@@ -1867,7 +1884,10 @@ def _read_files(
         raw, parsed = _mail_of_files(imap, mailbox, uid, wanted_id, arrived)
     finally:
         deadline.cancel()
-    return _files_of_mail(raw, parsed, wanted)
+    # 🔴 With no stored Message-ID, only the UID names this mail, and that can be
+    # another one. A file has its name and size too. A body has no such proof.
+    body: tuple[str | None, str | None] = _bodies(parsed) if wanted_id else (None, None)
+    return CheckedMail(_files_of_mail(raw, parsed, wanted), *body)
 
 
 # -- IMAP message parsing helpers ----------------------------------------------
@@ -1973,43 +1993,11 @@ def _parse_one_imap_message(
         return None
 
 
-def _parse_imap_raw_message(
-    raw: str, uid: str, flags: list[str], internaldate: str
-) -> EmailMessage | None:
-    """Parse raw RFC 2822 message text into our normalized EmailMessage."""
-    try:
-        parsed = email_lib.message_from_string(raw, policy=email_lib.policy.default)
-    except Exception:
-        return None
-
-    # Headers
-    subject = _decode_imap_header(str(parsed.get("Subject", "(no subject)")))
-    # The address headers parse RAW, never the decoded value of the policy
-    # (task 4016). Each ``From`` header counts, so two senders give none.
-    from_addr = parse_sender(raw_header_values(parsed, "From"))
-    to_addrs = parse_address_list(first_raw_header(parsed, "To"))
-    cc_addrs = parse_address_list(first_raw_header(parsed, "Cc"))
-    bcc_addrs = parse_address_list(first_raw_header(parsed, "Bcc"))
-    thread_id_raw = str(parsed.get("Message-ID", "")).strip()
-    in_reply_to = str(parsed.get("In-Reply-To", "")).strip()
-
-    # Body
+def _bodies(parsed: Any) -> tuple[str, str | None]:
+    """The text and the HTML of a parsed mail, for the import and for the read
+    of one mail (task 6029)."""
     body_text = ""
     body_html = None
-    attachments: list[Attachment] = []
-
-    # Task 6029: the id of a file is its place in this walk, and the read of
-    # the file walks the mail again with the same function.
-    for place, found in enumerate(_file_parts(parsed), start=1):
-        attachments.append(Attachment(
-            id=f"{uid}_{place}",
-            filename=found.filename,
-            mime_type=found.part.get_content_type(),
-            size_bytes=found.size,
-            provider_attachment_id=f"{place}",
-            provider_part_id=f"{place}",
-        ))
-
     if parsed.is_multipart():
         for part in parsed.walk():
             content_type = part.get_content_type()
@@ -2035,6 +2023,45 @@ def _parse_imap_raw_message(
                 body_html = _decode_body(payload, charset)
             else:
                 body_text = _decode_body(payload, charset)
+    return body_text, body_html
+
+
+def _parse_imap_raw_message(
+    raw: str, uid: str, flags: list[str], internaldate: str
+) -> EmailMessage | None:
+    """Parse raw RFC 2822 message text into our normalized EmailMessage."""
+    try:
+        parsed = email_lib.message_from_string(raw, policy=email_lib.policy.default)
+    except Exception:
+        return None
+
+    # Headers
+    subject = _decode_imap_header(str(parsed.get("Subject", "(no subject)")))
+    # The address headers parse RAW, never the decoded value of the policy
+    # (task 4016). Each ``From`` header counts, so two senders give none.
+    from_addr = parse_sender(raw_header_values(parsed, "From"))
+    to_addrs = parse_address_list(first_raw_header(parsed, "To"))
+    cc_addrs = parse_address_list(first_raw_header(parsed, "Cc"))
+    bcc_addrs = parse_address_list(first_raw_header(parsed, "Bcc"))
+    thread_id_raw = str(parsed.get("Message-ID", "")).strip()
+    in_reply_to = str(parsed.get("In-Reply-To", "")).strip()
+
+    # Body
+    attachments: list[Attachment] = []
+
+    # Task 6029: the id of a file is its place in this walk, and the read of
+    # the file walks the mail again with the same function.
+    for place, found in enumerate(_file_parts(parsed), start=1):
+        attachments.append(Attachment(
+            id=f"{uid}_{place}",
+            filename=found.filename,
+            mime_type=found.part.get_content_type(),
+            size_bytes=found.size,
+            provider_attachment_id=f"{place}",
+            provider_part_id=f"{place}",
+        ))
+
+    body_text, body_html = _bodies(parsed)
 
     # Flags
     is_seen = "\\Seen" in flags
@@ -2068,6 +2095,7 @@ def _parse_imap_raw_message(
         # hold the In-Reply-To of the parent, so a trash check never reads it
         # for a mail outside INBOX (``gateway.routes.email.core``).
         internet_message_id=thread_id_raw or None,
+        provider_id_reusable=True,
         folder=folder,
         labels=labels,
         from_address=from_addr,

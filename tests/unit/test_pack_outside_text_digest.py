@@ -108,6 +108,11 @@ OWNER_FILES: dict[str, str] = {
 #: Task 5536 (2026-12-07) changed the fixed words of ``_FORMATTED_NOTICE`` and
 #: the card form of ``send_email`` (a ``held`` flag). The answer still holds
 #: no outside text beyond what ``reply_to_email_id`` names, so the entry stays.
+#: Task 6029 (2026-12-11) gave ``send_email`` two new answers. A send with no
+#: clear end answers fixed words (``_SEND_UNCONFIRMED``). A held send names the
+#: people that the mail server refused (``_refused_people_text``). Those are
+#: addresses of the send itself, which the member ticked on the card. Neither
+#: holds a word of a mail, so the entry stays ``("reply_to_email_id",)``.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
@@ -135,7 +140,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "save_knowledge"):
             "be9778e336cecef196d3c4648b09c2f42c0177a9a06bdeb253c5d1821bff1c02",
         (EA, "send_email"):
-            "31cec7b37cf5c1de720e6dbd554e7dbbb434cd0b5f9aeeefe89687c4fa50e0f8",
+            "0be5989899da3e11c4e5a379036f3b72a2ffb2c9c0d28656b02f92fe80dddb11",
         (EA, "sync_account"):
             "81913db52045ada3e9666f30a8042ee7553968b14c4454eb79d900e5feb774da",
         (EA, "update_account"):
@@ -169,7 +174,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "save_knowledge"):
             "ca686a6d9a4f8cd6fc488c21b6280368f0503676b75fc2316eaa82d3ebafb9ec",
         (EA, "send_email"):
-            "1072b73904209037d8d93239819bd94bbd1e1f8a128ab9b490f54086be6f8087",
+            "a9c690db83b77223b78d1de8ccbb2ed96b3865b1bf805ca85d4b8891bb832fb8",
         (EA, "sync_account"):
             "73f122ae5c7c0e59ce9bffbcd9209dd06d9e6675ff59313993105646d1768cce",
         (EA, "update_account"):
