@@ -582,20 +582,16 @@ async def test_with_the_flag_off_an_mcp_tool_refuses_as_before(monkeypatch) -> N
 
 async def test_each_load_of_the_mcp_list_installs_the_shapes_once(monkeypatch) -> None:
     """``RunScopedMCPTool`` runs the install after each load of the list, and
-    a function that it reuses is not changed twice. Mutation: drop
+    a function that it keeps is not changed twice. The holder says that its
+    server lists no tools, so the load of MAF changes nothing, and the
+    function stands for one that an earlier load made. Mutation: drop
     ``_shaping_args`` from the class → no mark → red."""
-    from agent_framework import MCPStreamableHTTPTool
     from orchestrator import _maf_mcp
 
     _flag(monkeypatch, True)
     fn = _mcp_function([])
-
-    async def load(self: Any) -> None:
-        self._functions[:] = [fn]
-
-    monkeypatch.setattr(MCPStreamableHTTPTool, "_load_tools_locked", load)
     scoped = _maf_mcp._run_scoped_tool_class()
-    holder = types.SimpleNamespace(name="books", _functions=[])
+    holder = types.SimpleNamespace(name="books", _functions=[fn], _supports_tools=False)
     await scoped._load_tools_locked(holder)
     assert fn.__dict__.get(ptg.SHAPES_ATTR) == id(fn)
     first = fn._prepare_arguments
