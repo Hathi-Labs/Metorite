@@ -85,7 +85,7 @@ describe("the strip", () => {
     expect(html.match(/aria-current="step"/g)).toHaveLength(1);
     expect(html).toMatch(/<li aria-current="step"[^>]*>[\s\S]*Quote/);
   });
-  it("links the other record from the conversion", () => {
+  it("links the other record", () => {
     const j = journey([item(), item({ kind: "converted", stage: null })]);
     expect(otherRecord(j, "deals")).toEqual({ entity: "leads", id: "l1", label: "Open the lead" });
     expect(otherRecord(j, "leads")).toEqual({ entity: "deals", id: "d1", label: "Open the deal" });
@@ -93,11 +93,11 @@ describe("the strip", () => {
     expect(draw(j)).toContain("Open the lead");
   });
   it("gives a record with no move a useful sentence", () => {
-    expect(emptyLine([item({ now: true })], "deals")).toMatch(/No moves yet.*this deal goes through/);
+    expect(emptyLine([item({ now: true })], "deals")).toMatch(/No moves recorded yet.*this deal goes through/);
     expect(emptyLine([], "leads")).toMatch(/this lead/);
     expect(emptyLine([item(), item()], "deals")).toBeNull();
     expect(emptyLine([item({ outcome: "lost" })], "deals")).toBeNull();
-    expect(draw(journey([item({ now: true })]))).toContain("No moves yet");
+    expect(draw(journey([item({ now: true })]))).toContain("No moves recorded yet");
   });
   it("says a failure with a way out, and draws no list", () => {
     const html = draw(null, { failed: true });

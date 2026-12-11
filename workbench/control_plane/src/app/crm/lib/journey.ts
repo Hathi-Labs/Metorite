@@ -102,11 +102,11 @@ export function journeyNotes(items: JourneyItem[]): string[] {
 /** The sentence of a record that has not moved yet, or null. */
 export function emptyLine(items: JourneyItem[], entity: JourneyEntity): string | null {
   if (items.length > 1 || items.some((i) => i.outcome)) return null;
-  return `No moves yet. Each stage that this ${entity === "deals" ? "deal" : "lead"} goes through shows here, with the time it stays.`;
+  return `No moves recorded yet. Each stage that this ${entity === "deals" ? "deal" : "lead"} goes through shows here, with the time it stays.`;
 }
 
 /**
- * The other record of the journey, for the link of the "Became a deal" cell:
+ * The other record of the journey, for the button of the strip:
  * the lead on a deal, and the deal on a lead.
  */
 export function otherRecord(

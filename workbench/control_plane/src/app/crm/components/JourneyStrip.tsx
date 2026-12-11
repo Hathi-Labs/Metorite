@@ -13,7 +13,7 @@
  * `JourneyStrip` reads. `JourneyView` draws from props, so a test needs no DOM.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { SkeletonRows } from "@/components/ui/Skeleton";
@@ -78,20 +78,38 @@ export function JourneyView({
   all?: boolean;
 }) {
   const [open, setOpen] = useState(all);
+  // The fold button goes away when it is pressed, so the other one takes the focus.
+  const box = useRef<HTMLElement>(null);
+  const pressed = useRef(false);
+  useEffect(() => {
+    if (pressed.current) box.current?.querySelector<HTMLElement>("[data-journey-fold]")?.focus();
+    pressed.current = false;
+  }, [open]);
+  const fold = (next: boolean) => {
+    pressed.current = true;
+    setOpen(next);
+  };
   const items = journey?.items ?? [];
   const { rows, hidden } = journeyShown(items, open);
+  const other = journey ? otherRecord(journey, entity) : null;
   const empty = emptyLine(items, entity);
   return (
     <section
+      ref={box}
       aria-label="Journey"
       data-journey-strip=""
       className="@container border-b border-border px-4 py-3"
     >
       <div className="mb-2 flex min-h-6 items-center justify-between gap-2">
-        <h3 className="text-xs font-medium text-muted-foreground">Journey</h3>
+        <h3 className="min-w-0 flex-1 text-xs font-medium text-muted-foreground">Journey</h3>
         {open && journeyShown(items, false).hidden > 0 && (
-          <Button variant="ghost" size="sm" onClick={() => setOpen(false)}>
+          <Button variant="ghost" size="sm" data-journey-fold="" onClick={() => fold(false)}>
             Show fewer
+          </Button>
+        )}
+        {other && onOpen && (
+          <Button variant="ghost" size="sm" onClick={() => onOpen(other.entity, other.id)}>
+            {other.label}
           </Button>
         )}
       </div>
@@ -107,13 +125,13 @@ export function JourneyView({
         <SkeletonRows count={1} label="Reading the journey" />
       ) : (
         <>
-          <ol className="grid grid-cols-1 gap-x-2 gap-y-1 @sm:grid-cols-2 @lg:grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] @lg:gap-y-2">
+          <ol className="grid grid-cols-1 gap-x-2 gap-y-1.5 @xs:grid-cols-2 @lg:grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))]">
             {rows.map((item, i) =>
               item ? (
-                <Cell key={`${item.kind}-${i}`} item={item} journey={journey} entity={entity} onOpen={onOpen} />
+                <Cell key={`${item.kind}-${i}`} item={item} />
               ) : (
                 <li key="fold" className="flex items-center">
-                  <Button variant="ghost" size="sm" aria-expanded={false} onClick={() => setOpen(true)}>
+                  <Button variant="ghost" size="sm" aria-expanded={false} data-journey-fold="" onClick={() => fold(true)}>
                     {`Show ${hidden} more`}
                   </Button>
                 </li>
@@ -140,18 +158,7 @@ const MARK = {
   destructive: { icon: "XCircle", tint: "text-destructive" },
 } as const;
 
-function Cell({
-  item,
-  journey,
-  entity,
-  onOpen,
-}: {
-  item: JourneyItem;
-  journey: Journey;
-  entity: JourneyEntity;
-  onOpen?: Open;
-}) {
-  const other = item.kind === "converted" ? otherRecord(journey, entity) : null;
+function Cell({ item }: { item: JourneyItem }) {
   const line = cellLine(item);
   return (
     <li
@@ -172,11 +179,6 @@ function Cell({
         </p>
       ))}
       {line && <p className="text-xs text-muted-foreground">{line}</p>}
-      {other && onOpen && (
-        <Button variant="text" size="sm" onClick={() => onOpen(other.entity, other.id)}>
-          {other.label}
-        </Button>
-      )}
     </li>
   );
 }
