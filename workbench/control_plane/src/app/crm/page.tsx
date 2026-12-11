@@ -440,8 +440,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // AH-6: the dashboard reads its own read. The view loads when the member leaves it.
     if (showHome) return;
     // Deals waits for the pipeline list, so the board loads once and not twice.
+    if (view.tab === "deals" && pipelinesLoading) return;
     // Reports waits too, so a link with `?pipeline=` reads once (CRM-M3f).
-    if ((view.tab === "deals" || view.tab === "reports") && pipelinesLoading) return;
+    if (view.tab === "reports" && pipelinesLoading) return;
     if (waitingForDefs || unchecked) return;
     if (boardOn) {
       if (view.tab === "leads") store.loadLeadBoard(loadView);

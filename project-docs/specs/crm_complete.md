@@ -207,6 +207,23 @@ It must write a journey row (4a) when it ships. It does not start before 4a-H1.
 Spec: `crm_conversational.md` CRM-M3. It adds `pipeline_id` to the forecast and the
 Win/loss reads (`reports.py:424,617`). H3 (§7) reuses its pipeline filter. Build 3g first.
 
+**Built (2026-12-11, task 2046, no migration, no flag).** The forecast, the Win/loss
+report and the old funnel take an optional `pipeline_id` (`reports.py`). No value gives
+the old answer. An id that the organization does not hold gives 404. A lead pipeline id
+gives 422. A pipeline reads its own stages in its own order, with the win chance of its
+membership row.
+
+A pipeline also reads each stage that it does not list but that holds its deals.
+A new read, `GET /crm/reports/lead-pipelines`, gives the leads and the conversions of
+each lead pipeline in one query. The leads with no pipeline are one row, "Default list".
+The Reports tab has one picker, with "All pipelines" first. The picker keeps its choice in
+the link (`?pipeline=`).
+
+The chat tool `crm_report` takes a `pipeline` name, and a new kind `lead-pipelines`.
+The owner list and the weekly digest stay on all pipelines. H3 (§7) can reuse
+`_deal_scope` and `_deal_stages`. Fence: `test_crm_reports_pipeline_r8.py` and
+`reportPipeline.test.ts`.
+
 **Close of rung 3.** The owner makes "Website enquiries" and points the form at it. The
 owner feeds "Machines", edits stages and converts a lead. Then the owner reads the
 forecast on the CRM Home.
