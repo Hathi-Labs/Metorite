@@ -100,13 +100,15 @@ function RowList({ rows, total }: { rows: ImportRow[]; total: number }) {
 
 /** A list of rows that opens on a click. A short one starts open. */
 function Rows({ title, rows, total }: { title: string; rows: ImportRow[]; total: number }) {
-  const [open, setOpen] = useState(rows.length <= 5);
+  // Null until a click. The list changes with each answer, so its size decides.
+  const [picked, setPicked] = useState<boolean | null>(null);
+  const open = picked ?? rows.length <= 5;
   if (rows.length === 0) return null;
   return (
     <section className={PART} aria-label={title}>
       <div className="flex items-center justify-between gap-2">
         <h3 className={PART_TITLE}>{title}</h3>
-        <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setPicked(!open)}>
           {open ? "Hide" : "Show"}
         </Button>
       </div>
@@ -126,6 +128,9 @@ function Draft({
 }) {
   const plan = run.plan;
   if (!plan) return null;
+  // With an answer missing, each date or number reads as a problem. So the card
+  // asks first, and it shows what the rows become after the answer.
+  const ready = plan.questions.every((q) => q.answer !== null);
   const fields = [
     { value: "", label: im.LEAVE_OUT },
     ...plan.fields.map((f) => ({ value: f.key, label: f.label })),
@@ -204,7 +209,7 @@ function Draft({
           </div>
         </section>
       ))}
-      {plan.shown.length > 0 && (
+      {ready && plan.shown.length > 0 && (
         <section className={PART} aria-label="First rows">
           <h3 className={PART_TITLE}>The first rows, as they come in</h3>
           <div className="overflow-x-auto rounded-lg border border-border">
@@ -239,7 +244,7 @@ function Draft({
           </div>
         </section>
       )}
-      <section className={PART} aria-label="What the import does">
+      {ready && <section className={PART} aria-label="What the import does">
         <dl className="grid grid-cols-3 gap-2">
           {im.planCounts(plan).map((c) => (
             <div key={c.key} className="rounded-lg border border-border px-3 py-2">
@@ -255,7 +260,7 @@ function Draft({
         )}
         {(plan.counts.noted ?? 0) > 0 && (
           <p className="text-xs text-muted-foreground">
-            {im.numberText(plan.counts.noted)} new rows have a note, such as an owner that is not a member.
+            {im.notedText(plan.counts.noted)}
           </p>
         )}
         {(plan.counts.match ?? 0) > 0 && (
@@ -277,9 +282,9 @@ function Draft({
             ))}
           </div>
         )}
-      </section>
-      <Rows title="Duplicates" rows={plan.matches} total={plan.counts.match ?? 0} />
-      <Rows title="Rows with a problem" rows={plan.problems} total={plan.counts.bad ?? 0} />
+      </section>}
+      {ready && <Rows title="Duplicates" rows={plan.matches} total={plan.counts.match ?? 0} />}
+      {ready && <Rows title="Rows with a problem" rows={plan.problems} total={plan.counts.bad ?? 0} />}
       <footer className={`${PART} flex flex-wrap items-center gap-2 space-y-0`}>
         <Button
           size="sm"
@@ -287,12 +292,12 @@ function Draft({
           loading={busy}
           onClick={() => handlers.onStart(run)}
         >
-          {im.startLabel(run)}
+          {ready ? im.startLabel(run) : "Import"}
         </Button>
         <Button variant="ghost" size="sm" disabled={busy} onClick={() => handlers.onRemove(run)}>
           Cancel
         </Button>
-        {im.hasReport(run) && (
+        {ready && im.hasReport(run) && (
           <Button variant="ghost" size="sm" icon="Download" onClick={() => handlers.onDownload(run)}>
             Download the list
           </Button>

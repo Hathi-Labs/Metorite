@@ -170,6 +170,10 @@ function rows(n: number): string {
   return `${numberText(n)} ${n === 1 ? "row" : "rows"}`;
 }
 
+export function notedText(n: number): string {
+  return `${rows(n)} will come in with a note, such as an owner that is not a member.`;
+}
+
 /** The button that starts it: "Import 12 leads", and the updates when there are some. */
 export function startLabel(run: ImportRun): string {
   const fresh = run.plan?.counts.new ?? 0;

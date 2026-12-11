@@ -95,7 +95,9 @@ describe("the card", () => {
       questions: [{ kind: "dates" as const, examples: ["03/04/2026"], answer: null, by: null }] } };
     const out = html(blocked);
     expect(out).toContain("Day first");
-    expect(out).toMatch(/<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Import 12 leads/);
+    expect(out).toMatch(/<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Import<\/span>|<button[^>]*disabled=""[^>]*>Import</);
+    // The rows are no problem yet: they wait for the answer.
+    expect(out).not.toContain("is not an email address");
   });
 
   it("goes on after a lost page", () => {
