@@ -1969,8 +1969,8 @@ async def read_email(
             html = (e.get("body_html") or "").strip()
             # No `<` after the last `>` is a tag. The pattern would look for its
             # end to the end of the mail, for each one.
-            cut = html.rfind(">") + 1
-            body = re.sub(r"<[^>]+>", " ", html[:cut]) + html[cut:]
+            tagged, end, rest = html.rpartition(">")
+            body = re.sub(r"<[^>]+>", " ", tagged + end) + rest
         if not body:
             return "(The provider returned an empty body for this email.)"
         return _frame_email(
