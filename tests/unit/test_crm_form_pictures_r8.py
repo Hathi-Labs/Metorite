@@ -38,7 +38,12 @@ from acb_common import get_settings
 from sqlalchemy.exc import DBAPIError
 
 from tests.unit import _r8_lists as r8_lists
-from tests.unit.test_crm_form_landing_r8 import _draft, _patch, _stored, lp  # noqa: F401 — a fixture
+from tests.unit.test_crm_form_landing_r8 import (  # noqa: F401 — a fixture
+    _draft,
+    _patch,
+    _stored,
+    lp,
+)
 from tests.unit.test_crm_forms_r8 import _admin, _call, _code, _exec, _q, _rep, _set_mode
 from tests.unit.test_crm_public_form_r8 import _door, _form, ns  # noqa: F401 — a fixture
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401 — fixtures

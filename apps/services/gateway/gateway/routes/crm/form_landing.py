@@ -58,7 +58,8 @@ import json
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from typing import Annotated, Any, Literal, Protocol
 
 from gateway.routes.crm import flags, form_design, form_page
@@ -730,7 +731,7 @@ class Page:
 
     landing: Mapping[str, Any]
     org_name: str
-    pictures: Mapping[str, Drawn] = field(default_factory=dict)
+    pictures: Mapping[str, Drawn] = dataclass_field(default_factory=dict)
 
     def draw(self, name: str, fields: Sequence[Mapping[str, Any]], nonce: str,
              config: Mapping[str, Any] | None, *, notice: str | None, box: str | None,
