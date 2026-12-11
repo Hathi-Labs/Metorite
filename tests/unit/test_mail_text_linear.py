@@ -227,7 +227,9 @@ SPECIAL = (
     ("<a>", "<", "x"),
     ("Team:", "b@c.test,", ";"),
     ("a@b.test ", "(", ""),
-    # ``split_quoted_html`` reads the text before a quote, so each needs one.
+)
+#: ``split_quoted_html`` reads the text before a quote, so each needs one.
+QUOTE_FORMS = (
     ("", "<", "x<blockquote>"),
     ("", "<hr", "x<blockquote>"),
     ("", "<div <hr>", "x<blockquote>"),
@@ -286,7 +288,8 @@ NO_CHARSET = ("unknown-8bit", "x-mac-roman", "a\x00b", "\u00e9", "a" * 100_000, 
 class TestTheTime:
     @pytest.mark.parametrize("name", list(READERS))
     def test_no_hostile_text_takes_more_than_linear_time(self, name: str) -> None:
-        for form in (*FORMS, *(HEADER_FORMS if name in HEADER_READERS else ())):
+        for form in (*FORMS, *(HEADER_FORMS if name in HEADER_READERS else ()),
+                     *(QUOTE_FORMS if name == "split_quoted_html" else ())):
             try:
                 assert_reads_in_time(READERS[name], form)
             except AssertionError as exc:
@@ -321,12 +324,16 @@ class TestTheTime:
         _A_FILE + "Content-Transfer-Encoding: {i}{a}",
         _A_FILE + "Content-Disposition: attachment; x={i}; {a}",
         _A_FILE + "Content-Disposition: attachment; x={i}; {b}",
-    ], ids=["multipart", "type", "encoding", "comments", "parameters"])
+        # Under 500 characters, so no limit of one header stops it.
+        _A_FILE + "Content-Disposition: attachment; x={i}; {c}\r\n"
+        "Content-Transfer-Encoding: {i}{c}\r\nContent-ID: <{i}{c}",
+    ], ids=["multipart", "type", "encoding", "comments", "parameters", "short"])
     def test_no_mail_of_many_parts_takes_long(self, head: str) -> None:
         """One such part took 0.6 s, so a mail of 10 MB took half an hour. The
         mail keeps its text."""
         raw = _with_parts(*(
-            head.format(i=i, a="(a)" * 960, b=";" * 4_800) for i in range(1_500)))
+            head.format(i=i, a="(a)" * 960, b=";" * 4_800, c="(\u00e9" * 235)
+            for i in range(1_500)))
         start = time.process_time()
         mail = imap._parse_one_imap_message(raw, "1", [], "")
         assert time.process_time() - start < 8  # 1 s, and a busy machine gets 8 s
@@ -941,9 +948,10 @@ class TestTheLimits:
 
     @pytest.mark.parametrize("space", ["\u00a0", "\x0b", "\x0c"])
     def test_a_long_empty_subject_keeps_the_mail(self, space: str) -> None:
-        raw = f"Subject: {space * 6_000}\r\n\r\nbody"
-        mail = imap._parse_one_imap_message(raw, "1", [], "")
-        assert mail is not None and mail.body_text.strip() == "body"
+        for end in ("", "x"):
+            raw = f"Subject: {space * 6_000}{end}\r\n\r\nbody"
+            mail = imap._parse_one_imap_message(raw, "1", [], "")
+            assert mail is not None and mail.body_text.strip() == "body"
 
     def test_a_very_long_name_stays_as_it_came(self) -> None:
         name = "=?utf-8?q?Ana?= " * 10

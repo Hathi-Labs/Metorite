@@ -7,7 +7,8 @@ some. :func:`parse_mail` is ``email.message_from_string`` with a limit on each:
   it. A ``Subject`` of 1 MB took 23 s. It reads a ``Content-Type`` some 20
   times, and one of 3,000 characters took 600 ms. So a header stops at
   :data:`HEADER_MAX_CHARS`, the library reads each one once, and a
-  ``Content-Type`` over :data:`SHORT_HEADER_CHARS` reads as plain text.
+  ``Content-Type`` over :data:`SHORT_HEADER_CHARS` reads as plain text. So does each ``Content-``
+  header after the first :data:`CONTENT_MAX_CHARS` of a mail.
 * **A header that raises.** A ``Content-`` header then reads as plain text, and
   each other one as empty. One log line for each mail names the first. A
   header never loses a mail, because the sync does not read a mail again.
@@ -51,6 +52,11 @@ MAX_PARAMS = 200
 #: The long ``Content-Disposition`` headers of one mail that the library reads.
 #: Each later one reads as plain text.
 MAX_LONG_NAMES = 10
+#: The characters of the ``Content-`` headers of one mail that the library
+#: reads. It takes up to 10 ms for a hostile header of 500 characters, and a
+#: mail can hold 3,000 of them. A mail with 100 files holds some 30,000. Each
+#: later header reads as plain text.
+CONTENT_MAX_CHARS = 40_000
 #: The headers of one mail, or of one part.
 MAX_HEADERS = 1_000
 #: The parts of one mail. Python cannot walk parts that are 1,000 deep.
@@ -126,6 +132,10 @@ class _Mail(EmailMessage):
                     for piece, charset in decode_header(name))
         return name
 
+    def is_attachment(self) -> bool:
+        """The library asks a parsed header, and :func:`_as_text` gives a text."""
+        return self.get_content_disposition() == "attachment"
+
     def set_raw(self, name: str, value: Any) -> None:
         if len(self) < MAX_HEADERS:
             super().set_raw(name, value)
@@ -157,6 +167,10 @@ class _MailPolicy(EmailPolicy):
             self._count[key] += 1
             if key in _READ_OFTEN or (key == "content-disposition"
                                       and self._count[key] > MAX_LONG_NAMES):
+                return _as_text(key, value)
+        if key.startswith("content-"):
+            self._count["content"] += len(value)
+            if self._count["content"] > CONTENT_MAX_CHARS:
                 return _as_text(key, value)
         try:
             return super().header_fetch_parse(name, value)
