@@ -104,6 +104,7 @@ describe("the CRM stage types (WS-53 CRM-C2)", () => {
     ["lost", "red"],
     ["on_hold", "amber"],
     ["ongoing", "blue"],
+    ["open", "gray"],
   ])("%s → %s", (stageType, hue) => {
     expect(resolveHue({ stageType })).toBe(hue);
   });
@@ -118,11 +119,16 @@ describe("the CRM stage types (WS-53 CRM-C2)", () => {
     expect(resolveHue({ stageType: "lost", name: "Closed" })).toBe("red");
   });
 
-  it("lets an open stage fall through to its name, then its position", () => {
-    expect(resolveHue({ stageType: "open", name: "Waiting on PO" })).toBe("amber");
-    expect(resolveHue({ stageType: "open", name: "Qualification", index: 1, total: 4 })).toBe(
-      "blue",
-    );
+  it("lets the kind of an open stage decide, not its words (CRM 3b)", () => {
+    // "Discovery Meeting Done" is still open, so it is not green.
+    expect(resolveHue({ stageType: "open", name: "Discovery Meeting Done" })).toBe("gray");
+    expect(resolveHue({ stageType: "open", name: "Waiting on PO" })).toBe("gray");
+    expect(resolveHue({ stageType: "open", name: "Qualification", index: 1, total: 4 })).toBe("gray");
+  });
+
+  it("still reads the name of a stage with no type, as /tasks does", () => {
+    expect(resolveHue({ name: "Done" })).toBe("green");
+    expect(resolveHue({ stageType: null, name: "Waiting on PO" })).toBe("amber");
   });
 
   it("falls through an unknown colour to the type, as the CRM map did", () => {

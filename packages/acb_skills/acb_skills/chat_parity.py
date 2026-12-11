@@ -1354,6 +1354,12 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "chat",
         "Reads the saved turns of a thread to draw it. It is the chat's own record.",
     ),
+    # WS-60 AM-10 (task 6041): the count in the delete dialog of a chat.
+    "GET /api/artifacts": (
+        "chat",
+        "The delete dialog of a chat counts the files that stay (lib/chatDelete.ts). The read has "
+        "no click of its own. The member's act is the delete, and delete_chat sends it.",
+    ),
     # PAR-11 part a (task 4012): three requests that the chat sends by itself.
     "GET /api/chat/pending-asks": (
         "chat",

@@ -16,7 +16,7 @@
 // is edited. `isLocked` in `connect.ts` decides, and an unknown mode stays
 // locked. The gateway is the boundary: it refuses a Mirror write with 409.
 
-import { fieldRows, type FieldDef, type FieldRow, type FieldValue } from "./fields";
+import { fieldRows, ownerNameOf, type FieldDef, type FieldRow, type FieldValue } from "./fields";
 import { humanizeKey } from "./connect";
 import { formValue, isLookupTarget } from "./fieldLayout";
 import { sameValue } from "./recordForm";
@@ -264,7 +264,7 @@ export function moduleFacts(record: ModuleRecord): FieldRow[] {
     {
       key: "owner_email",
       label: "Owner",
-      value: record.owner_email ? { kind: "text", text: record.owner_email } : EMPTY,
+      value: record.owner_email ? { kind: "text", text: ownerNameOf(record.owner_email) } : EMPTY,
     },
     {
       key: "ext_modified_at",

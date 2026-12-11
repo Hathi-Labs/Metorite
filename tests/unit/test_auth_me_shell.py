@@ -1164,7 +1164,8 @@ class TestTheWrite:
                               "agent_lenses": False,
                               "integrations_catalog": False,
                               "app_home": False, "studio_code_first": False,
-                              "studio_logo": False, "studio_file_upload": False}
+                              "studio_logo": False, "studio_file_upload": False,
+                              "chat_files_stay": False}
         [(sql, params)] = _writes(fake)
         assert sql.startswith("UPDATE user_settings SET shell_prefs = NULL")
         assert params == {"uid": "ana@alpha.example"}
@@ -1203,6 +1204,24 @@ class TestTheWrite:
 # ── The read ───────────────────────────────────────────────────────────────
 
 
+class TestTheFilesOfADeletedChat:
+    """WS-60 AM-10. `chat_files_stay` is the artifact registry's own switch, so
+    the delete question of a chat never says a thing that the delete does not
+    do. Mutation: answer a constant -> red."""
+
+    @pytest.mark.parametrize("on", [True, False])
+    def test_the_read_says_what_a_chat_delete_does(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch, on: bool,
+    ) -> None:
+        from acb_common import get_settings
+
+        monkeypatch.setattr(get_settings(), "artifact_registry_enabled", on)
+        assert _client(_user()).get("/auth/me/shell").json()["chat_files_stay"] is on
+        body = {"pins": ["/tasks"], "chat_files_stay": not on}
+        res = _client(_user()).put("/auth/me/shell", json=body)
+        assert res.status_code == 200 and res.json()["chat_files_stay"] is on
+
+
 class TestTheRead:
     def test_no_row_is_never_asked(self, fake: _FakeDB) -> None:
         res = _client(_user()).get("/auth/me/shell")
@@ -1213,7 +1232,8 @@ class TestTheRead:
                               "agent_lenses": False,
                               "integrations_catalog": False,
                               "app_home": False, "studio_code_first": False,
-                              "studio_logo": False, "studio_file_upload": False}
+                              "studio_logo": False, "studio_file_upload": False,
+                              "chat_files_stay": False}
 
     def test_a_failed_read_is_503_never_the_empty_layout(self, fake: _FakeDB) -> None:
         fake.fail = True
@@ -1234,7 +1254,8 @@ class TestTheRead:
                               "agent_lenses": False,
                               "integrations_catalog": False,
                               "app_home": False, "studio_code_first": False,
-                              "studio_logo": False, "studio_file_upload": False}
+                              "studio_logo": False, "studio_file_upload": False,
+                              "chat_files_stay": False}
 
     def test_a_stale_known_entry_is_dropped_not_refused(self, fake: _FakeDB) -> None:
         fake.stored = json.dumps({"answered": "answered", "preset": "engineer",
