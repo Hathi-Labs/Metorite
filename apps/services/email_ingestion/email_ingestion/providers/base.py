@@ -629,7 +629,7 @@ _INLINE_NO_FILE_TYPES = frozenset({
     "application/x-pkcs7-signature", "application/pkcs7-mime",
     "application/x-pkcs7-mime", "text/rfc822-headers", "text/vcard",
     "text/x-vcard", "text/directory", "application/ms-tnef", "application/x-mso",
-    "application/vnd.ms-officetheme",
+    "application/vnd.ms-officetheme", "application/applefile",
 })
 #: The same, by the name: the parts that Word and Outlook put in a mail, and
 #: the card of a signature.

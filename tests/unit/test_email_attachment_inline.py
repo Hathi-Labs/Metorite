@@ -177,6 +177,7 @@ def test_outlook_list_fetch_trusts_graph_flag() -> None:
     ("Asha Rao.vcf", "text/x-vcard", False),
     ("card.vcf", "application/octet-stream", False),
     ("smime.p7m", "application/pkcs7-mime", False),
+    ("report.pdf", "application/applefile", False),
     ("data.xml", "application/xml", True),
     ("part.dat", "application/octet-stream", True),
 ])
