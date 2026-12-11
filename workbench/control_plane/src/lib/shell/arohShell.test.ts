@@ -543,4 +543,19 @@ describe("the accessibility rules of the Aroh shell (§6a, decisions 21 to 23)",
     expect(SIDEBAR).toContain("aria-label={aroh ? AROH_NAV_LABEL : undefined}");
     expect(APP_SHELL).toContain('<nav data-guide="home.app-list" aria-label={AROH_NAV_LABEL}');
   });
+
+  it("makes the sidebar and the drawer one roving-tabindex list, on the one helper", () => {
+    const rove = code(read("lib/shell/rovingFocus.ts"));
+    // The DOM form calls the two pure parts of the helper. It has no key logic of its own.
+    const dom = rove.slice(rove.indexOf("export function useRovingRows"));
+    expect(dom).toContain("roveStep(event.key, rows.indexOf(from), rows.length)");
+    expect(dom).toContain("roveStop(rows.length,");
+    expect(dom).not.toMatch(/Arrow|"Home"|"End"/);
+    expect(rove).not.toMatch(/arohLook|brand/i);
+    // Only an Aroh build turns it on.
+    expect(SIDEBAR).toContain("useRovingRows(AROH_NAV_ROWS, aroh)");
+    expect(SIDEBAR).toContain("ref={holdNav}");
+    expect(APP_SHELL).toContain("useRovingRows(AROH_NAV_ROWS, aroh)");
+    expect(APP_SHELL).toContain("ref={roveDrawer}");
+  });
 });

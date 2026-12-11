@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { useRovingRows } from "@/lib/shell/rovingFocus";
 import { useSession, signOut } from "next-auth/react";
 import { forgetThisDevice } from "@/lib/push";
 import { clearOutbox } from "@/lib/chatOutbox";
@@ -197,6 +198,16 @@ export default function Sidebar() {
   // we have more apps"). The head and the foot stay put, and only the list
   // scrolls.
   const navRef = useRef<HTMLElement>(null);
+  // Aroh (§6a): the rows of the list are one Tab stop, and the arrow keys
+  // move between them. A Metorite build keeps the tab order of the document.
+  const roveNav = useRovingRows(AROH_NAV_ROWS, aroh);
+  const holdNav = useCallback(
+    (nav: HTMLElement | null) => {
+      navRef.current = nav;
+      roveNav(nav);
+    },
+    [roveNav],
+  );
   const edges = useScrollEdges(
     navRef,
     useDocumentLook() === "glass",
@@ -558,7 +569,7 @@ export default function Sidebar() {
       <nav
         data-guide="home.app-list"
         aria-label={aroh ? AROH_NAV_LABEL : undefined}
-        ref={navRef}
+        ref={holdNav}
         key={collapsed ? "rail" : "full"}
         data-more-below={edges.below ? "" : undefined}
         data-more-above={edges.above ? "" : undefined}
@@ -759,6 +770,9 @@ export const AROH_ICON_STROKE = 1.75;
  */
 /** The name of the Aroh sidebar's `<nav>` landmark (§6a). The phone drawer uses it too. */
 export const AROH_NAV_LABEL = "Main";
+
+/** The rows of the Aroh nav that take the focus: each link and each button in it. */
+export const AROH_NAV_ROWS = "a[href], button:not([disabled])";
 
 export function arohRowTone(active: boolean): string {
   return active

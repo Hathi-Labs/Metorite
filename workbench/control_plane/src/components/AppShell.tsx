@@ -37,7 +37,7 @@ import {
 import { createPortal } from "react-dom";
 import { useSession } from "next-auth/react";
 import { useChatScope, useChatSignOutClear } from "@/hooks/useChatSessions";
-import Sidebar, { AROH_NAV_LABEL, ArohSettingsFoot, NavSectionBlock, NeedsCount } from "@/components/Sidebar";
+import Sidebar, { AROH_NAV_LABEL, AROH_NAV_ROWS, ArohSettingsFoot, NavSectionBlock, NeedsCount } from "@/components/Sidebar";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { useRunActivity } from "@/hooks/useActiveSessions";
 import NavBadge from "@/components/NavBadge";
@@ -53,6 +53,7 @@ import { ThemeToggleMenuItem } from "@/components/ThemeToggle";
 import { DrawerAccountFoot, DrawerAccountHeader, MemberRow } from "@/components/AccountSwitcher";
 import { clearSignOutNotice, useAccountTabSync } from "@/lib/accountSwitch";
 import { ShellFrame } from "@/lib/shell/ShellBar";
+import { useRovingRows } from "@/lib/shell/rovingFocus";
 import { OPEN_COMMAND_BAR, shellBarOn } from "@/lib/shell/registry";
 import { ActivityControl, ActivityHost } from "@/lib/shell/ActivityControl";
 import { shellDockOn } from "@/lib/shell/dockFlag";
@@ -720,6 +721,8 @@ function MobileBottomNavInner({
   // The Aroh drawer (AROH-10d, `aroh_look.md` §8.5): the sidebar itself. The
   // lockup, the member row, the groups and Settings above the hill, drawn by
   // the sidebar's own parts. The search and the bell are in the slim header.
+  // The drawer's rows are one roving-tabindex list, as the sidebar's are (§6a).
+  const roveDrawer = useRovingRows(AROH_NAV_ROWS, aroh);
   const arohMenu = (
     <div data-aroh-drawer="" className="flex min-h-full flex-col">
       <div className="flex items-center gap-2 px-4 pb-3 pt-4">
@@ -734,7 +737,7 @@ function MobileBottomNavInner({
         <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close the menu" title="Close" onClick={close} />
       </div>
       <MemberRow collapsed={false} sections={navSections} />
-      <nav data-guide="home.app-list" aria-label={AROH_NAV_LABEL} className="flex flex-col">
+      <nav data-guide="home.app-list" aria-label={AROH_NAV_LABEL} ref={roveDrawer} className="flex flex-col">
         {navWaiting ? (
           <div className="px-2 py-3" aria-hidden data-testid="nav-skeleton">
             {[0, 1, 2, 3, 4, 5].map((row) => (
