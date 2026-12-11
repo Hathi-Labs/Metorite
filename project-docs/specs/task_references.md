@@ -59,7 +59,7 @@ The owner asked for five things on 2026-10-13:
 | `id` | uuid | |
 | `organization_id` | uuid | Tenant scope. Under the generated RLS policy (R5) |
 | `task_id` | uuid | Foreign key to `pm_tasks`, on delete cascade |
-| `kind` | text | `pull_request`, `issue`, `commit`, `branch`, `comment`, `doc`, `url` |
+| `kind` | text | `pull_request`, `issue`, `commit`, `branch`, `comment`, `doc`, `url`, and `crm_record` since migration 724 (§5.1) |
 | `provider` | text | `github`, `gitlab`, `bitbucket`, `google`, `figma`, `notion`, `other` |
 | `ref` | text | `owner/repo#12`, `owner/repo@sha`, `owner/repo:branch`, or the canonical URL |
 | `url` | text | The URL as given, canonicalised |
@@ -71,6 +71,14 @@ The owner asked for five things on 2026-10-13:
 - A unique key on `(organization_id, task_id, kind, provider, ref)` makes an add idempotent.
 - The migration is expand-only (R6). Take the number at build time and check it again at merge (R1). On 2026-10-13 the highest on `main` was 252, and two open branches each claimed 253.
 - **R5.** The migration carries a guarded RLS block, as `251_crm_module_records.sql` does. Then `uv run python scripts/gen_tenant_migration.py` adds the table to `generated/04_policies.sql`. `gen_tenant_migration.EXEMPT` is full at 15, so the table must be scoped.
+
+### 5.1 A CRM record (`crm_record`)
+
+`crm_complete.md` §14 8a owns this kind. It is dark behind `CRM_TASK_LINKS_ORGS`, on branch `crm-task-links`.
+
+- `provider` is `other`, `ref` is `crm.deal:<id>`, and `url` is `/crm?tab=deals&deal=<id>`. `title` stays null, because no row holds the name of a customer.
+- `POST /projects/tasks/{id}/refs` reads such a URL as a record. `GET` gives the name to a member with the CRM, and its answer then says `crm: true`.
+- An outside agent never sees this kind.
 
 ## 6. The slices
 

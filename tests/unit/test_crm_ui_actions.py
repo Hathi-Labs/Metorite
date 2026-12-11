@@ -204,6 +204,10 @@ SHARED_LOGIC: dict[tuple[str, str], tuple[str, str, str]] = {
         "GET", "/crm/deals/{}/timeline", "journey_of"),
     ("GET", "/crm/reports/funnel/v2/dropped"): (
         "GET", "/crm/reports/funnel/v2", "_open"),
+    # CRX 8a (task 6141): the first page of the timeline holds the tasks of the record.
+    **{("GET", f"/crm/{slug}/{{record_id}}/tasks"): (
+        "GET", f"/crm/{slug}/{{}}/timeline", "tasks_of")
+       for slug in ("leads", "deals", "contacts", "organizations")},
 }
 
 
@@ -354,14 +358,22 @@ def test_a_shared_logic_row_runs_one_function() -> None:
     gets its own Zoho logic -> red."""
     pytest.importorskip("gateway.routes.crm", reason="gateway not installed")
     from gateway.routes import integrations_connections as ic
-    from gateway.routes.crm import activities, connection, funnel, journey
+    from gateway.routes.crm import activities, connection, funnel, journey, task_links
 
     assert set(SHARED_LOGIC) == {
         ("POST", "/crm/connection/disconnect"),
         ("GET", "/crm/leads/{record_id}/journey"),
         ("GET", "/crm/deals/{record_id}/journey"),
         ("GET", "/crm/reports/funnel/v2/dropped"),
+        ("GET", "/crm/leads/{record_id}/tasks"),
+        ("GET", "/crm/deals/{record_id}/tasks"),
+        ("GET", "/crm/contacts/{record_id}/tasks"),
+        ("GET", "/crm/organizations/{record_id}/tasks"),
     }
+    assert "tasks_of" in _calls_of(task_links._tasks) & _calls_of(activities._linked_tasks)
+    for handler in (task_links.lead_tasks, task_links.deal_tasks, task_links.contact_tasks,
+                    task_links.organization_tasks):
+        assert "_tasks" in _calls_of(handler)
     assert "journey_of" in _calls_of(journey._read)
     assert "_read" in _calls_of(journey.lead_journey) & _calls_of(journey.deal_journey)
     assert "journey_of" in _calls_of(activities._journey)
