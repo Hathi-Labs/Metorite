@@ -343,7 +343,7 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **TC-4** | 1 | The page Team chats, and the Add a group dialog | STANDARD, UI | TC-2b | 6038 |
 | **Demo 1** | 1 | Add one real Hathi Labs group. Ask about it, and open the message behind the answer | | TC-1 to TC-4 | 6039 |
 | **TC-5a** | 2 | What happened: the two tables of an insight, the job and the read (§6.2). **Built dark** | HIGH, migration | TC-2b | 6077 |
-| **TC-5b** | 2 | The tab "What happened" on the page of a group | STANDARD, UI | TC-4, TC-5a | 6077 |
+| **TC-5b** | 2 | The tab "What happened" on the page of a group. **Built dark** | STANDARD, UI | TC-4, TC-5a | 6077 |
 | **TC-6** | 2 | Three items at most in My Day, with Make a task and Not needed (§6.3). The owner approves the captures before the merge | STANDARD, UI | TC-5a, TC-4 | 6078 |
 | **TC-7** | 2 | Groups in the chat tool `search_company` (§6.4). Not in the graph, and not for an outside agent. **Built dark** | HIGH | TC-3b | 6079 |
 | **Demo 2** | 2 | A promise in the real group reaches My Day, and one tap makes the task | | TC-5, TC-6 | at rung 2 |
@@ -486,6 +486,8 @@ Fence: `tests/unit/test_team_chats_insights_r8.py` (R8), and `tests/unit/test_te
 
 ### 7.7 TC-5b, done when
 
+**Built on 2026-12-11.** "Messages" stays the tab that opens first. The other tab is `?view=happened`, and a link with `?message=` always opens the messages. The newest message comes first, and the kinds make no groups. A closed item shows "Closed", and a closed question has the heading "Asked". A voice note shows the label and no quote.
+
 1. The page of a group has two tabs, "What happened" and "Messages". Each item has its heading, the person, the time, the words and a link that opens at the message.
 2. An item that is not sure shows "Maybe". A group with no item shows one sentence.
 3. A call of the page has its row in `chat_parity.py`. Captures in dark and light, at a phone width. `npx tsc --noEmit` and `npx vitest run` pass.
@@ -520,7 +522,7 @@ Fence: `tests/unit/test_team_chats_search_company_r8.py` (R8).
 
 ## 8. The page and the Shell manifest (R9)
 
-Rung 1 holds the list, the messages and the dialog. "What happened" comes in rung 2 (TC-5b).
+Rung 1 holds the list, the messages and the dialog. Rung 2 adds "What happened" (TC-5b).
 
 | Field | Value |
 |---|---|
