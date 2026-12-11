@@ -336,6 +336,12 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       ...((run && "paused_limit" in run) || "paused_limit" in task
         ? { paused_limit: run?.paused_limit ?? null, paused_resets_at: run?.paused_resets_at ?? null }
         : {}),
+      // SW-121e3: the pill of the task panel reads the server's key of the
+      // open question. A wire and a row with no key (the flag is off) stay
+      // with no key.
+      ...((run?.open_elicitation && "addressee_gone" in run.open_elicitation) || "agent_addressee_gone" in task
+        ? { agent_addressee_gone: run?.open_elicitation?.addressee_gone === true }
+        : {}),
     };
     if (
       (task.agent_state ?? null) === next.agent_state &&
@@ -345,7 +351,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       // The words, not the object: each poll gives a new stamp.
       strandedLine(task.agent_stranded) === strandedLine(next.agent_stranded) &&
       (task.paused_limit ?? null) === (next.paused_limit ?? null) &&
-      (task.paused_resets_at ?? null) === (next.paused_resets_at ?? null)
+      (task.paused_resets_at ?? null) === (next.paused_resets_at ?? null) &&
+      (task.agent_addressee_gone ?? null) === (next.agent_addressee_gone ?? null)
     ) {
       return;
     }
@@ -353,7 +360,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     // Only a change of the run's facts reports. The task object changes on
     // every merge, and listing it would report again for each one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, state, run?.stranded, run?.paused_limit, run?.paused_resets_at, run?.client_via, run?.member_email, run?.agent_label]);
+  }, [enabled, state, run?.stranded, run?.paused_limit, run?.paused_resets_at, run?.open_elicitation?.addressee_gone, run?.client_via, run?.member_email, run?.agent_label]);
 
   // FORGE-W5. The places of the member, and the clock of the 90 seconds. Both
   // are hooks, so they stay above each early return.
@@ -935,7 +942,6 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
                   size="sm"
                   clientVia={live.client_via}
                   memberEmail={live.member_email}
-                  gone={live.open_elicitation?.addressee_gone === true}
                   thought={ephemeral}
                   labels={personLabels}
                 />

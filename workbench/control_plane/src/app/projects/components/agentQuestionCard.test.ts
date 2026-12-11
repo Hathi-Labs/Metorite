@@ -40,6 +40,7 @@ import {
   REMOVED_TEXT,
   REMOVED_TIP,
 } from "./AgentImageStrip";
+import { AgentPill } from "./AgentPill";
 import { AgentQuestionCard, type AgentQuestionCardProps } from "./AgentQuestionCard";
 import { AttachmentViewer, ImageStage, SWIPE_MIN_PX, neighbours } from "./AttachmentViewer";
 
@@ -182,10 +183,46 @@ describe("the Questions list is the second host of the gone line (SW-121e3)", ()
     expect(html).not.toContain("<textarea");
   });
 
-  it("the run panel passes the key to its pill and its title", () => {
-    const panel = source("./AgentRunPanel.tsx");
-    expect(panel).toContain("gone={live.open_elicitation?.addressee_gone === true}");
-    expect(panel).toContain("BLOCK_COPY.asksAgain(who)");
+  it("the pill of the task panel reads the run's key, and the run panel merges it", () => {
+    const pill = (task: Record<string, unknown>) =>
+      renderToStaticMarkup(
+        createElement(AgentPill, {
+          state: task.agent_state as string,
+          size: "sm",
+          memberEmail: task.agent_member_email as string,
+          viewerEmail: "ravi@example.com",
+          gone: task.agent_addressee_gone === true,
+        }),
+      );
+    const row = { agent_state: "awaiting", agent_member_email: "ravi@example.com" };
+    // A gone run: neither "Needs you" nor "Waiting for".
+    for (const viewer of ["ravi@example.com", "other@example.com"]) {
+      const html = renderToStaticMarkup(
+        createElement(AgentPill, {
+          state: "awaiting", memberEmail: "ravi@example.com", viewerEmail: viewer, gone: true,
+        }),
+      );
+      expect(html).toContain("Ask again");
+      expect(html).not.toContain("Needs you");
+      expect(html).not.toContain("Waiting for");
+    }
+    // Flag off, no key: the pill reads as on main.
+    expect(pill(row)).toContain("Needs you");
+    expect(pill({ ...row, agent_addressee_gone: false })).toContain("Needs you");
+    expect(pill({ ...row, agent_member_email: "lena@example.com" })).toContain("Waiting for");
+    // The hosts: the panel passes the task's key, and the run panel merges it.
+    expect(source("./TaskPanel.tsx")).toContain("gone={task.agent_addressee_gone === true}");
+    const run = source("./AgentRunPanel.tsx");
+    expect(run).toContain("agent_addressee_gone: run?.open_elicitation?.addressee_gone === true");
+    expect(run).toContain("BLOCK_COPY.asksAgain(who)");
+    expect(run).not.toContain("gone={live.open_elicitation");
+  });
+
+  it("offers no stand-in button on a gone question", () => {
+    const onStandIn = vi.fn();
+    expect(draw({ onStandIn })).toContain("data-stand-in-card-action");
+    expect(draw({ onStandIn, addresseeGone: "Lena" })).not.toContain("data-stand-in-card-action");
+    expect(draw({ onStandIn, addresseeGone: "" })).not.toContain("data-stand-in-card-action");
   });
 });
 

@@ -245,6 +245,8 @@ export const WHY_TAG: Readonly<Record<QuestionWhy, string>> = {
 /**
  * The tag of a row. SW-121e: a stand-in reads "You answer for <name>", with
  * the name of the addressee. With no name, the tag says "a member".
+ * SW-121e3: a gone row reads "Ask again". The badge is new on that row: a gone
+ * row has `why` null, so it shows on the Everyone tab.
  */
 export function whyTag(
   why: QuestionWhy | null | undefined,

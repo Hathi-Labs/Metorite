@@ -1302,6 +1302,7 @@ async def test_gone_a_poll_read_with_no_new_activity_still_reads_gone(gone) -> N
 #   ``test_gone_list_with_the_flag_off_the_row_is_as_on_main``.
 # * M-e3-c. ``R`` ``gone_run_ids`` reads the flag of the wrong org (``*``).
 #   ``test_gone_list_the_flag_of_another_org_adds_no_key``.
+# * M-e3-e. ``R`` ``gone_run_ids`` reads no org. ``test_gone_list_the_flag_of_this_org_alone_gives_the_key``.
 # * M-e3-d. ``R`` ``gone_run_ids`` drops the stand-in bind.
 #   ``test_gone_list_a_departed_giver_with_a_live_stand_in_is_not_gone``.
 
@@ -1366,6 +1367,23 @@ async def test_gone_list_the_flag_of_another_org_adds_no_key(gone, monkeypatch) 
     assert GONE not in row, row
     assert got.status_code == 200, got.text
     assert [r for r in got.json()["rows"] if r["run_id"] == run] == []
+
+
+@_DB_GATE
+async def test_gone_list_the_flag_of_this_org_alone_gives_the_key(gone, monkeypatch) -> None:
+    """P3-1. The flag holds org A ALONE, not ``*``. Org A's gone row has the key
+    true, and a live row has it false. A reader of org B sees no row of org A.
+    Mutation M-e3-c (a read of the flag for ``*``) turns the other org test
+    red. This one turns red when the flag is read for no org."""
+    w = gone
+    monkeypatch.setattr(get_settings(), "agent_answer_addressee_orgs", w.org)
+    async with _session(w.p) as call:
+        run, _q = await _asked(w, call, LEAD)
+        live = await _everyone_row(w, call, run)
+        with _suspended(w, LEAD):
+            row = await _everyone_row(w, call, run)
+    assert live[GONE] is False
+    assert row[GONE] is True
 
 
 @_DB_GATE
