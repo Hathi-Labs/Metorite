@@ -230,7 +230,7 @@ function LineRow(props: {
         </div>
         <div className="flex flex-col gap-1">
           <Label htmlFor={id("disc")} className={small}>Discount (%)</Label>
-          <Input id={id("disc")} inputMode="decimal" className="text-right tabular-nums" value={line.discount} placeholder="0"
+          <Input id={id("disc")} inputMode="decimal" className="text-right tabular-nums" value={line.discount} placeholder="-"
             aria-label={`Discount of item ${place}, in percent`} onChange={(e) => onChange({ discount: e.target.value })} />
         </div>
         <div className="col-span-2 flex items-center justify-between gap-2 @[44rem]:col-span-1 @[44rem]:block @[44rem]:pt-2 @[44rem]:text-right">

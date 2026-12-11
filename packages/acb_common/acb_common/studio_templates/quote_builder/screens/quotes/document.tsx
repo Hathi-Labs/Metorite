@@ -57,11 +57,11 @@ export function QuoteDocument({ form, preparedBy }: { form: QuoteForm; preparedB
           <TableHeader>
             <TableRow>
               <TableHead className="w-8">#</TableHead>
-              <TableHead>Item</TableHead>
-              <TableHead className="hidden text-right @[36rem]:table-cell">Qty</TableHead>
-              <TableHead className="hidden text-right @[36rem]:table-cell">Unit price</TableHead>
-              <TableHead className="hidden text-right @[36rem]:table-cell">Disc.</TableHead>
-              <TableHead className="text-right">Amount</TableHead>
+              <TableHead className="w-full">Item</TableHead>
+              <TableHead className="hidden w-px whitespace-nowrap text-right @[36rem]:table-cell">Qty</TableHead>
+              <TableHead className="hidden w-px whitespace-nowrap text-right @[36rem]:table-cell">Unit price</TableHead>
+              <TableHead className="hidden w-px whitespace-nowrap text-right @[36rem]:table-cell">Disc.</TableHead>
+              <TableHead className="w-px whitespace-nowrap text-right">Amount</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
