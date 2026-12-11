@@ -10,6 +10,8 @@ Mutations this file catches (R7):
 * bytes that did not go through the confined child -> sections 2 and 3;
 * a body or a picture past its cap -> ``test_a_large_body_stops_early`` and
   ``test_the_answer_of_the_child_is_not_trusted``;
+* a company that waits for the uploads of the next one
+  -> ``test_each_org_has_its_turn``;
 * a session that is open while the child runs
   -> ``test_no_session_is_open_while_the_child_runs``;
 * a picture as an address, or words that reach the page as HTML -> section 4;
@@ -27,7 +29,6 @@ import io
 import json
 import re
 import struct
-import threading
 import uuid
 import zlib
 from contextlib import asynccontextmanager
@@ -101,6 +102,7 @@ def test_the_migration_expands_only_and_holds_the_caps_of_the_code() -> None:
     assert not re.search(r"\b(DROP TABLE|RENAME|DELETE FROM|UPDATE|ALTER COLUMN)\b", code)
     assert f"octet_length(data) BETWEEN 1 AND {form_pictures.PICTURE_MAX}" in code
     assert f"width BETWEEN 1 AND {form_pictures.SIDE_MAX}" in code
+    assert f"char_length(name) BETWEEN 1 AND {form_pictures.NAME_MAX}" in code
     assert (form_pictures.UPLOAD_MAX, form_pictures.SHELF_MAX) == (5 * 1024 * 1024, 100)
 
 
@@ -156,9 +158,9 @@ def desk(monkeypatch, on):  # noqa: F811
         finally:
             state.open -= 1
 
-    async def keep(_db: Any, org: str, made: Any) -> Any:
-        state.kept.append((org, made))
-        return SimpleNamespace(id=uuid.UUID(ID), width=made.width, height=made.height)
+    async def keep(_db: Any, org: str, made: Any, name: Any) -> Any:
+        state.kept.append((org, made, name))
+        return SimpleNamespace(id=uuid.UUID(ID), width=made.width, height=made.height, name=name)
 
     async def run_worker(kind: str, data: bytes, **extra: Any) -> Any:
         state.sent.append((kind, data, extra))
@@ -196,6 +198,7 @@ def desk(monkeypatch, on):  # noqa: F811
             "clear_share": 0, "data": base64.b64encode(JPEG).decode(), "confined": True,
             **over}}).encode()
 
+    state.get = lambda query: client.get(f"/crm/forms/pictures{query}")
     state.post, state.ok, state.answer = post, ok, ok()
     return state
 
@@ -210,14 +213,64 @@ def _code(res: Any) -> tuple[int, str]:
 
 def test_a_picture_is_what_the_child_wrote(desk) -> None:
     """Mutation: keep the bytes that came in -> red."""
-    res = desk.post(_b64(PNG))
+    res = desk.post({**_b64(PNG), "name": "C:\\photos\\printer.png"})
     assert (res.status_code, res.json()) == (201, {"id": ID, "width": 640, "height": 480,
-                                                   "bytes": len(JPEG)})
+                                                   "bytes": len(JPEG), "name": "printer.png"})
     ((kind, sent, extra),) = desk.sent
     assert (kind, sent) == ("capture", PNG)
     assert extra == {"max_bytes": 5 * 1024 * 1024, "capture_side": 1280, "max_output_bytes": 180 * 1024}
-    ((org, made),) = desk.kept
-    assert (org, made) == (ORG, form_pictures.Made(JPEG, 640, 480))
+    ((org, made, name),) = desk.kept
+    assert (org, made, name) == (ORG, form_pictures.Made(JPEG, 640, 480), "printer.png")
+    assert desk.post(_b64(PNG)).json()["name"] is None
+
+
+@pytest.mark.parametrize(("given", "name"), [
+    ("photo.jpg", "photo.jpg"), ("  my   photo.jpg ", "my photo.jpg"), ("../../etc/photo.jpg", "photo.jpg"),
+    ("C:\\a\\b.png", "b.png"), ("a/b\\c.png", "c.png"), ("x\x00\x1b[31m.jpg", "x[31m.jpg"),
+    ("two\nlines\u2028here.jpg", "two lines here.jpg"), ("gpj.\u202eevil.jpg", "gpj.evil.jpg"),
+    ("a\u200bb\ufeff.jpg", "ab.jpg"), ("\ud800.jpg", ".jpg"), ("", None), ("  ", None), ("a/", None),
+    (None, None), (3, None), (["x"], None), ({}, None), ("<b>x</b>.jpg", "b>.jpg"),
+    ("na\u0308me.jpg", "n\u00e4me.jpg"),
+])
+def test_the_name_of_a_file_is_one_short_line(given: Any, name: Any) -> None:
+    """It is outside data: a sender can name a file as they like."""
+    assert form_pictures.clean_name(given) == name
+
+
+def test_a_long_name_keeps_its_ending() -> None:
+    long = form_pictures.clean_name("x" * 5000 + ".jpeg")
+    assert len(form_pictures.clean_name("x" * 500 + ".jpeg")) == form_pictures.NAME_MAX
+    assert form_pictures.clean_name("x" * 500 + ".jpeg").endswith("x\u2026.jpeg")
+    assert len(long) == form_pictures.NAME_MAX, "a very long one is cut first"
+    assert len(form_pictures.clean_name("\U0001f600" * 500)) == form_pictures.NAME_MAX
+
+
+def test_the_names_of_a_page(desk, monkeypatch) -> None:
+    """The org of the session, and only ids. Mutation: a raw id in the query
+    -> a 500 -> red."""
+    seen: list[Any] = []
+
+    class Db:
+        async def execute(self, _sql: Any, params: Any) -> Any:
+            seen.append(params)
+            return SimpleNamespace(fetchall=lambda: [SimpleNamespace(id=uuid.UUID(ID), name="a.jpg")])
+
+    @asynccontextmanager
+    async def session():
+        yield Db()
+
+    monkeypatch.setattr(form_pictures, "_tenant_session", session)
+    res = desk.get(f"?ids={ID.upper()},x,,{ID2},' OR 1=1&organization_id={uuid.uuid4()}")
+    assert (res.status_code, res.json()) == (200, {"items": [{"id": ID, "name": "a.jpg"}]})
+    assert seen == [{"org": ORG, "ids": [ID, ID2]}]
+    for none in ("", "?ids=", "?ids=x,y"):
+        assert desk.get(none).json() == {"items": []}
+    assert len(seen) == 1, "with no id there is no read"
+    many = ",".join(f"{n:08x}{ID[8:]}" for n in range(20))
+    desk.get(f"?ids={many}")
+    assert len(seen[-1]["ids"]) == form_pictures.READ_MAX
+    monkeypatch.setattr(get_settings(), "crm_form_landing_orgs", "", raising=False)
+    assert desk.get(f"?ids={ID}").status_code == 404
 
 
 def test_no_session_is_open_while_the_child_runs(desk) -> None:
@@ -293,30 +346,57 @@ def test_a_slow_child_and_a_busy_one(desk) -> None:
     assert _code(desk.post(_b64(PNG))) == (503, "picture_busy")
 
 
-async def test_one_picture_at_a_time(monkeypatch) -> None:
-    """The shared child has two slots. A picture never takes both, so a
-    signature and a profile picture have one. Mutation: drop the turn -> red."""
-    running, most = 0, 0
+async def test_each_org_has_its_turn(monkeypatch) -> None:
+    """An org draws one picture at a time, so its many uploads never stop the
+    upload of the next company. The process draws two. Mutation: one turn for
+    all -> the second company waits -> red. No limit -> three -> red."""
+    running: list[str] = []
+    most: dict[str, int] = {"all": 0}
+    gate = asyncio.Event()
 
-    async def run_worker(*_a: Any, **_k: Any) -> Any:
-        nonlocal running, most
-        running += 1
-        most = max(most, running)
-        await asyncio.sleep(0)
-        running -= 1
+    async def run_worker(_kind: str, data: bytes, **_k: Any) -> Any:
+        org = data[-1:].decode()
+        running.append(org)
+        most["all"] = max(most["all"], len(running))
+        most[org] = max(most.get(org, 0), running.count(org))
+        await gate.wait()
+        running.remove(org)
         return json.dumps({"ok": {
             "content_type": "image/jpeg", "width": 1, "height": 1, "confined": True,
             "data": base64.b64encode(JPEG).decode()}}).encode(), False
 
     monkeypatch.setattr(signature_image, "run_worker", run_worker)
-    await asyncio.gather(*(form_pictures.make(PNG) for _ in range(4)))
-    assert most == 1
+    jobs = [asyncio.create_task(form_pictures.make(PNG + org.encode(), f"org-{org}"))
+            for org in "aaaabbc"]
+    for _ in range(200):
+        if len(running) == form_pictures.AT_ONCE:
+            break
+        await asyncio.sleep(0.01)
+    assert sorted(running) == ["a", "b"], "two companies, one picture each"
+    gate.set()
+    await asyncio.gather(*jobs)
+    assert most == {"all": form_pictures.AT_ONCE, "a": 1, "b": 1, "c": 1}
+    assert form_pictures._TURNS.orgs == set()
+    # An org that waits too long gets words, and the next company goes on.
     monkeypatch.setattr(form_pictures, "WAIT_S", 0)
-    monkeypatch.setattr(form_pictures, "_TURN", threading.BoundedSemaphore(1))
-    form_pictures._TURN.acquire()
+    assert form_pictures._TURNS.take("org-a")
     with pytest.raises(HTTPException) as exc:
-        await form_pictures.make(PNG)
+        await form_pictures.make(PNG + b"a", "org-a")
     assert (exc.value.status_code, exc.value.detail["code"]) == (503, "picture_busy")
+    await form_pictures.make(PNG + b"b", "org-b")
+    form_pictures._TURNS.give("org-a")
+
+
+@pytest.mark.parametrize("fault", [
+    signature_image.SignatureImageError("x", 503, code="busy"), RuntimeError("x"), asyncio.CancelledError()])
+async def test_a_turn_always_comes_back(monkeypatch, fault: BaseException) -> None:
+    async def run_worker(*_a: Any, **_k: Any) -> Any:
+        raise fault
+
+    monkeypatch.setattr(signature_image, "run_worker", run_worker)
+    with pytest.raises((HTTPException, RuntimeError, asyncio.CancelledError)):
+        await form_pictures.make(PNG, ORG)
+    assert form_pictures._TURNS.orgs == set()
 
 
 def test_a_dark_org_gets_404(desk, monkeypatch) -> None:
@@ -337,12 +417,12 @@ async def test_the_real_child_takes_the_place_and_the_maker_out() -> None:
 
     photo = _jpeg(1600, 1200, orientation=6, gps=True)
     assert b"PhoneMaker" in photo
-    made = await form_pictures.make(photo)
+    made = await form_pictures.make(photo, ORG)
     assert (made.width, made.height) == (960, 1280), "upright, and at most 1280"
     assert b"PhoneMaker" not in made.data and b"Exif" not in made.data
     assert len(Image.open(io.BytesIO(made.data)).getexif()) == 0
     # Bytes after the end of the image, such as a script, do not survive.
-    tail = await form_pictures.make(_png(40, 30) + b"<script>alert(1)</script>")
+    tail = await form_pictures.make(_png(40, 30) + b"<script>alert(1)</script>", ORG)
     assert b"script" not in tail.data
 
 
@@ -356,7 +436,7 @@ async def test_the_real_child_keeps_the_cap() -> None:
         "jpg", jpg_quality=95)
     assert len(noise) > 2 * form_pictures.PICTURE_MAX, "non-vacuity"
     try:
-        made = await form_pictures.make(noise)
+        made = await form_pictures.make(noise, ORG)
     except HTTPException as exc:  # pure noise can be too much at 640 px too
         assert exc.detail["code"] == "picture_invalid"
     else:
@@ -381,7 +461,7 @@ async def test_the_real_child_decodes_no_bomb(width: int, height: int) -> None:
     data = _bomb(width, height)
     assert len(data) < 5000
     with pytest.raises(HTTPException) as exc:
-        await form_pictures.make(data)
+        await form_pictures.make(data, ORG)
     assert (exc.value.status_code, exc.value.detail["code"]) == (422, "picture_invalid")
 
 
@@ -389,7 +469,7 @@ async def test_the_real_child_decodes_no_bomb(width: int, height: int) -> None:
 @pytest.mark.parametrize("cut", [4, 30, 200])
 async def test_the_real_child_refuses_a_damaged_picture(cut: int) -> None:
     with pytest.raises(HTTPException) as exc:
-        await form_pictures.make(_jpeg(300, 200)[:cut])
+        await form_pictures.make(_jpeg(300, 200)[:cut], ORG)
     assert exc.value.detail["code"] == "picture_invalid"
 
 
@@ -505,6 +585,28 @@ def test_the_longest_page_stays_under_its_size() -> None:
     page = _draw(*parts, long, long, FORM, pictures=pictures, logo=logo, fields=many, config={"t": {}})
     assert page.count("<img") < 3 and '<form id="form"' in page
     assert len(page) <= form_landing.PAGE_MAX or page.count("<img") == 0
+
+
+def test_the_last_picture_leaves_first() -> None:
+    """Over the size, the logo leaves, and then the last picture of the page,
+    one at a time. The order is the one of the page, and not of the rows that
+    the read gives. Mutation: drop the first picture -> red. Keep the logo and
+    drop a picture -> red."""
+    pictures = {i: _pic(JPEG + bytes([n]) + b"\0" * (form_pictures.PICTURE_MAX - 64))
+                for n, i in enumerate((ID3, ID, ID2))}
+    parts = [{**PART, "id": i, "alt": f"Picture {n}"} for n, i in enumerate((ID, ID2, ID3), start=1)]
+    logo = form_design.Logo("data:image/png;base64," + "A" * 4000, ORG_NAME)
+    kept = []
+    for letters in (0, 60_000, 150_000, 300_000):  # the rest of the page grows
+        fields = [{"key": "a", "label": "Q", "type": "select", "options": ["x" * letters]}]
+        page = _draw(*parts, FORM, pictures=pictures, logo=logo, fields=fields, config={"t": {}})
+        kept.append((bool(re.search(r'class="logo', page)), re.findall(r'alt="(Picture [0-9])"', page)))
+    assert kept == [
+        (True, ["Picture 1", "Picture 2", "Picture 3"]),
+        (False, ["Picture 1", "Picture 2"]),
+        (False, ["Picture 1"]),
+        (False, []),
+    ]
 
 
 # ── 5. The read of a view ───────────────────────────────────────────────────

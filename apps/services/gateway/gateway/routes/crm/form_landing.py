@@ -57,7 +57,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import Annotated, Any, Literal, Protocol
@@ -289,8 +289,13 @@ def _later(part: Any) -> bool:
 
 def picture_ids(raw: Any) -> list[str]:
     """The id of each picture of a page, once, in the order of the page."""
-    ids = [p.get("id") for p in _read(raw) if isinstance(p, dict) and p.get("kind") == "picture"]
-    good = [i.lower() for i in ids if isinstance(i, str) and _ID_RE.match(i.lower())]
+    return ids_of(p.get("id") for p in _read(raw)
+                  if isinstance(p, dict) and p.get("kind") == "picture")
+
+
+def ids_of(given: Iterable[Any]) -> list[str]:
+    """Each id of a picture in *given*, once and in order. Other values leave."""
+    good = [i.lower() for i in given if isinstance(i, str) and _ID_RE.match(i.lower())]
     return list(dict.fromkeys(good))
 
 

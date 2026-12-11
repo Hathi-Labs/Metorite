@@ -3,26 +3,32 @@
 Spec: ``project-docs/specs/crm_conversational.md`` CRM-M10, "WF-4 build notes".
 Table: ``crm_form_pictures`` (migration 695). Epic 4933.
 
-    POST   /crm/forms/pictures    201 {id, width, height, bytes}
+    POST   /crm/forms/pictures    201 {id, width, height, bytes, name}
+    GET    /crm/forms/pictures    {items: [{id, name}]}, ?ids=<id>,<id>
 
 This module is the one writer and the one reader of the table. A part of a
 landing page (``form_landing``, the kind ``picture``) names a row by its id.
 
 **What is stored is what the confined child wrote, never what came in.** The
-body is ``{"data": "<base64>"}``, of at most :data:`UPLOAD_MAX` bytes. The type
+body is ``{"data": "<base64>", "name": "<file name>"}``, of at most
+:data:`UPLOAD_MAX` bytes. The type
 comes from the bytes, and only a PNG and a JPEG pass. The child of
 ``gateway/signature_image.py`` reads the size of the image from its header and
 refuses more than 40 million pixels, so no bomb is decoded. Then it decodes the
 image, turns it upright, and writes a new one of at most :data:`SIDE_MAX` pixels
 and :data:`PICTURE_MAX` bytes. No EXIF and no GPS block survives. No database
-session is open while it runs. Pictures take one child at a time, so a signature
-and a profile picture always have the other one.
+session is open while it runs. An org draws one picture at a time, and this
+process at most :data:`AT_ONCE` (:class:`_Turns`), so no org stops another one.
+
+**The name** of the file is for a member only: a card of the chat and the editor
+say which picture a page has. It is outside data, so :func:`clean_name` cuts it
+to one short line, and each reader fences or escapes it. No public page has it.
 
 **The shelf.** An org holds at most :data:`SHELF_MAX` pictures, and the same
 bytes once. An upload into a full shelf first removes each picture that no form
-names and that nobody uploaded for a day. An editor holds an id before its first
-save, and an Undo brings a removed part back, so a young row stays. With no row
-to remove, the upload is 409 ``pictures_full``.
+names and that nobody uploaded for :data:`SPARE_HOURS`. An editor holds an id
+before its first save, and an Undo brings a removed part back, so a young row
+stays. With no row to remove, the upload is 409 ``pictures_full``.
 
 **On the page.** A picture has no address. The page holds its bytes as a
 ``data:`` value, as the logo does, because the public host serves three paths
@@ -47,7 +53,9 @@ import base64
 import binascii
 import hashlib
 import json
+import re
 import threading
+import unicodedata
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -55,7 +63,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Query, Request
 from gateway import signature_image
 from gateway.avatar import AvatarError, sniff
 from gateway.routes.crm import flags, form_landing
@@ -75,11 +83,17 @@ SIDE_MAX = 1280
 #: The most pictures of one org.
 SHELF_MAX = 100
 #: A picture that no form names stays this long after its last upload.
-SPARE_HOURS = 24
+SPARE_HOURS = 1
+#: The most letters of the name of a file. The CHECK of migration 695 holds it.
+NAME_MAX = 120
 #: The most bytes of the cache of drawn pictures in this process.
 CACHE_MAX = 24 * 1024 * 1024
-#: How long an upload waits for its turn.
+#: How long an upload waits for its turn, and the most pictures at one time in
+#: this process. An org has one of them at most.
 WAIT_S = 5.0
+AT_ONCE = 2
+#: The most ids of one read of names.
+READ_MAX = 16
 
 _MAGIC = {"image/png": b"\x89PNG\r\n\x1a\n", "image/jpeg": b"\xff\xd8\xff"}
 
@@ -91,8 +105,9 @@ _PIXELS = ("This picture has too many pixels. Make it smaller, then add it again
 _HEAVY = ("This picture has too much detail for a page. Use a simpler one, or save it as a JPEG.",
           422)
 _BUSY = ("Other pictures are being read now. Try again in a moment.", 503)
-_FULL = (f"Your company holds {SHELF_MAX} pictures, and each one is on a page. Take a picture out "
-         "of a page that you no longer use. It leaves a day later, and then there is room.", 409)
+_FULL = (f"Your company holds {SHELF_MAX} pictures, the most that it can. Take a picture out of a "
+         "form that you no longer use, and save that form. A picture that no form uses makes room "
+         "one hour after it was added.", 409)
 _CODES: dict[str, tuple[str, tuple[str, int]]] = {
     "size": ("picture_too_large", _TOO_LARGE),
     "broken": ("picture_invalid", _BROKEN),
@@ -119,19 +134,37 @@ async def _body(request: Request) -> bytes:
     return bytes(out)
 
 
-def _decode(raw: bytes) -> bytes:
-    """The bytes of the picture in a body, or a refusal."""
+def _decode(raw: bytes) -> tuple[bytes, str | None]:
+    """The bytes of the picture in a body and the name of its file, or a
+    refusal."""
     try:
         body = json.loads(raw or b"null")
     except (ValueError, RecursionError):
         body = None
-    data = body.get("data") if isinstance(body, dict) and set(body) == {"data"} else None
+    data = body.get("data") if isinstance(body, dict) and set(body) <= {"data", "name"} else None
     if not isinstance(data, str):
         raise _refuse("picture_invalid", _NOT_ONE)
     try:
-        return base64.b64decode(data, validate=True)
+        return base64.b64decode(data, validate=True), clean_name(body.get("name"))
     except (binascii.Error, ValueError):
         raise _refuse("picture_invalid", _NOT_ONE) from None
+
+
+def clean_name(value: Any) -> str | None:
+    """The name of a file as one short line, or None. It holds no path, no
+    control character and no character that a person cannot see, such as a mark
+    that turns the letters around. A long one keeps its ending."""
+    if not isinstance(value, str):
+        return None
+    last = re.split(r"[\\/]", value[:4096])[-1]
+    seen = "".join(" " if c.isspace() else c for c in unicodedata.normalize("NFC", last)
+                   if c.isspace() or unicodedata.category(c)[0] != "C")
+    name = " ".join(seen.split())
+    if len(name) > NAME_MAX:
+        tail = re.search(r"\.[A-Za-z0-9]{1,5}\Z", name)
+        end = "…" + (tail.group() if tail else "")
+        name = name[: NAME_MAX - len(end)].rstrip() + end
+    return name or None
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,12 +176,32 @@ class Made:
     height: int
 
 
-#: One picture at a time in this process. The shared child has two slots.
-_TURN = threading.BoundedSemaphore(1)
+class _Turns:
+    """The orgs whose picture runs now: each org once, and :data:`AT_ONCE` in
+    this process. So a company that sends many pictures waits for itself, and
+    the next company has a child."""
+
+    def __init__(self) -> None:
+        self.orgs: set[str] = set()
+        self.lock = threading.Lock()
+
+    def take(self, org: str) -> bool:
+        with self.lock:
+            if org in self.orgs or len(self.orgs) >= AT_ONCE:
+                return False
+            self.orgs.add(org)
+            return True
+
+    def give(self, org: str) -> None:
+        with self.lock:
+            self.orgs.discard(org)
 
 
-async def make(data: bytes) -> Made:
-    """*data* as a stored picture. Raises a refusal with its words."""
+_TURNS = _Turns()
+
+
+async def make(data: bytes, org: str) -> Made:
+    """*data* of *org* as a stored picture. Raises a refusal with its words."""
     if len(data) > UPLOAD_MAX:
         raise _refuse("picture_too_large", _TOO_LARGE)
     try:
@@ -157,7 +210,7 @@ async def make(data: bytes) -> Made:
         raise _refuse("picture_invalid", _NOT_ONE) from None
     loop = asyncio.get_running_loop()
     end = loop.time() + WAIT_S
-    while not _TURN.acquire(blocking=False):
+    while not _TURNS.take(org):
         if loop.time() >= end:
             raise _refuse("picture_busy", _BUSY)
         await asyncio.sleep(0.05)
@@ -170,7 +223,7 @@ async def make(data: bytes) -> Made:
         _log.warning("crm.form_pictures.no_child", reason=exc.code or "failed")
         raise _refuse("picture_busy", _BUSY) from None
     finally:
-        _TURN.release()
+        _TURNS.give(org)
     if timed_out:
         raise _refuse("picture_invalid", _PIXELS)
     return _made(*signature_image.read_answer(answer, kind=signature_image.CAPTURE))
@@ -203,10 +256,12 @@ def mime_of(data: bytes) -> str | None:
 
 #: One upload of an org at a time, so two uploads never count the same room.
 _LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended('crm_form_pictures:' || CAST(:org AS text), 0))"
-#: The same bytes again: the row that the org holds, and it is young now.
+#: The same bytes again: the row that the org holds. It is young now, and it has
+#: the name of the newest file.
 _AGAIN_SQL = (
-    "UPDATE crm_form_pictures SET uploaded_at = now() "
-    "WHERE organization_id = CAST(:org AS uuid) AND sha256 = :sha RETURNING id, width, height"
+    "UPDATE crm_form_pictures SET uploaded_at = now(), name = COALESCE(CAST(:name AS text), name) "
+    "WHERE organization_id = CAST(:org AS uuid) AND sha256 = :sha "
+    "RETURNING id, width, height, name"
 )
 _COUNT_SQL = "SELECT count(*) FROM crm_form_pictures WHERE organization_id = CAST(:org AS uuid)"
 #: The sweep. A form that nobody deleted keeps each picture that its page names,
@@ -219,16 +274,17 @@ _SWEEP_SQL = (
     "  AND strpos(f.landing::text, p.id::text) > 0)"
 )
 _KEEP_SQL = (
-    "INSERT INTO crm_form_pictures (sha256, data, width, height) "
-    "VALUES (:sha, :data, :width, :height) RETURNING id, width, height"
+    "INSERT INTO crm_form_pictures (sha256, data, width, height, name) "
+    "VALUES (:sha, :data, :width, :height, :name) RETURNING id, width, height, name"
 )
 
 
-async def keep(db: Any, org: str, made: Made) -> Any:
-    """The row of a picture: the one that the org holds, or a new one."""
+async def keep(db: Any, org: str, made: Made, name: str | None = None) -> Any:
+    """The row of a picture: the one that the org holds, or a new one. *name*
+    is a result of :func:`clean_name`."""
     sha = hashlib.sha256(made.data).hexdigest()
     await db.execute(text(_LOCK_SQL), {"org": org})
-    row = (await db.execute(text(_AGAIN_SQL), {"org": org, "sha": sha})).first()
+    row = (await db.execute(text(_AGAIN_SQL), {"org": org, "sha": sha, "name": name})).first()
     if row is not None:
         return row
     if await _count(db, org) >= SHELF_MAX:
@@ -236,7 +292,8 @@ async def keep(db: Any, org: str, made: Made) -> Any:
         if await _count(db, org) >= SHELF_MAX:
             raise _refuse("pictures_full", _FULL)
     return (await db.execute(text(_KEEP_SQL), {
-        "sha": sha, "data": made.data, "width": made.width, "height": made.height})).first()
+        "sha": sha, "data": made.data, "width": made.width, "height": made.height,
+        "name": name})).first()
 
 
 async def _count(db: Any, org: str) -> int:
@@ -257,19 +314,38 @@ async def add_picture(request: Request,
     async with _tenant_session() as db:
         await _refuse_mirror(db)
     # No session is open while the child runs.
-    made = await make(await asyncio.to_thread(_decode, await _body(request)))
+    org = str(current_tenant())
+    data, name = await asyncio.to_thread(_decode, await _body(request))
+    made = await make(data, org)
     async with _tenant_session() as db:
         await _refuse_mirror(db)
-        row = await keep(db, str(current_tenant()), made)
+        row = await keep(db, org, made, name)
     _log.info("crm.form_pictures.kept", picture_id=str(row.id), bytes=len(made.data))
     return {"id": str(row.id), "width": int(row.width), "height": int(row.height),
-            "bytes": len(made.data)}
+            "bytes": len(made.data), "name": row.name}
+
+
+@router.get("/forms/pictures", dependencies=_GATE)
+async def read_pictures(ids: str = Query("", max_length=1000),
+                        user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
+    """The file name of each picture of *ids* that the org holds. A picture of
+    another org, and one that is gone, are absent alike."""
+    from gateway.routes.crm.forms import _member
+
+    _member(user)
+    wanted = form_landing.ids_of(ids.split(","))[:READ_MAX]
+    if not wanted:
+        return {"items": []}
+    async with _tenant_session() as db:
+        rows = (await db.execute(text(_HELD_SQL),
+                                 {"org": str(current_tenant()), "ids": wanted})).fetchall()
+    return {"items": [{"id": str(r.id), "name": r.name} for r in rows]}
 
 
 # ── The check of a save ─────────────────────────────────────────────────────
 
 _HELD_SQL = (
-    "SELECT id FROM crm_form_pictures WHERE organization_id = CAST(:org AS uuid) "
+    "SELECT id, name FROM crm_form_pictures WHERE organization_id = CAST(:org AS uuid) "
     "AND id = ANY(CAST(:ids AS uuid[]))"
 )
 

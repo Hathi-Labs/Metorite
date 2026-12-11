@@ -5,8 +5,10 @@
 -- What: one new table, `crm_form_pictures`. One row holds one picture as the
 --       gateway wrote it again: a PNG or a JPEG of at most 184,320 bytes and
 --       at most 1,280 pixels on a side. `sha256` is the hash of those bytes,
---       and an org holds each picture once. A part of `crm_forms.landing`
---       names a row by its id, and no foreign key does.
+--       and an org holds each picture once. `name` is the name of the file
+--       that a member uploaded, or NULL. Only a member of the org reads it. A
+--       part of `crm_forms.landing` names a row by its id, and no foreign key
+--       does.
 -- Why:  a landing page shows pictures. The page draws each one as a `data:`
 --       value, so a picture has no address of its own. Spec
 --       project-docs/specs/crm_conversational.md "WF-4 build notes".
@@ -15,8 +17,8 @@
 --
 --   A picture has no foreign key to a form, because a page is JSON and an
 --   editor holds an id before the first save. An upload into a full shelf (100
---   pictures) removes each row that no form names and that is older than a
---   day (`routes/crm/form_pictures.py`). An org purge removes the rest.
+--   pictures) removes each row that no form names and that is older than an
+--   hour (`routes/crm/form_pictures.py`). An org purge removes the rest.
 --
 -- ── Expand only (R6) ───────────────────────────────────────────────────────
 --
@@ -52,12 +54,15 @@ CREATE TABLE IF NOT EXISTS crm_form_pictures (
     data             BYTEA NOT NULL,
     width            INTEGER NOT NULL,
     height           INTEGER NOT NULL,
+    -- The name of the uploaded file, cleaned. Outside data: a label, no path.
+    name             TEXT,
     -- The last upload of these bytes. The sweep spares a young row.
     uploaded_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT crm_form_pictures_sha256 CHECK (sha256 ~ '^[0-9a-f]{64}$'),
     CONSTRAINT crm_form_pictures_size CHECK (octet_length(data) BETWEEN 1 AND 184320),
     CONSTRAINT crm_form_pictures_side CHECK (
-        width BETWEEN 1 AND 1280 AND height BETWEEN 1 AND 1280)
+        width BETWEEN 1 AND 1280 AND height BETWEEN 1 AND 1280),
+    CONSTRAINT crm_form_pictures_name CHECK (char_length(name) BETWEEN 1 AND 120)
 );
 
 -- One row for the same bytes in one org, and the count of an org.

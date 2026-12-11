@@ -75,7 +75,7 @@ def pics(lp, monkeypatch):  # noqa: F811 — a fixture
     back. One test below runs the real child."""
     from gateway.routes.crm import form_pictures
 
-    async def make(data: bytes) -> Any:
+    async def make(data: bytes, _org: str) -> Any:
         return form_pictures.Made(data, 64, 48)
 
     def empty() -> None:
@@ -89,9 +89,9 @@ def pics(lp, monkeypatch):  # noqa: F811 — a fixture
     empty()
 
 
-async def _add(p: Any, org: str, data: bytes = JPEG, user: Any = None) -> Any:
-    return await _call(p, user or _rep(org), "POST", "/forms/pictures",
-                       {"data": base64.b64encode(data).decode()})
+async def _add(p: Any, org: str, data: bytes = JPEG, name: str | None = None) -> Any:
+    return await _call(p, _rep(org), "POST", "/forms/pictures", {
+        "data": base64.b64encode(data).decode(), **({"name": name} if name else {})})
 
 
 async def _added(p: Any, org: str, data: bytes = JPEG) -> str:
@@ -102,7 +102,7 @@ async def _added(p: Any, org: str, data: bytes = JPEG) -> str:
 
 def _rows(p: Any, org: str | None = None) -> list[Any]:
     return _q(p, "SELECT CAST(id AS text) AS id, CAST(organization_id AS text) AS org, sha256, data, "
-                 "width, height, uploaded_at FROM crm_form_pictures "
+                 "width, height, name, uploaded_at FROM crm_form_pictures "
                  "WHERE CAST(:o AS uuid) IS NULL OR organization_id = CAST(:o AS uuid) "
                  "ORDER BY uploaded_at, id", o=org)
 
@@ -147,6 +147,24 @@ class TestTheUpload:
         assert {(r.id, r.org) for r in _rows(pics)} == {(first, str(pics.org_a)),
                                                         (theirs, str(pics.org_b))}
 
+    async def test_the_name_of_the_file_stays_with_the_picture(self, pics) -> None:
+        """A member of the org reads it, and nobody else. The newest name of the
+        same bytes holds, and an upload with no name keeps the one that is there."""
+        res = await _add(pics, pics.org_a, name="../x/\u202ephoto\n1.jpg")
+        assert (res.status_code, res.json()["name"]) == (201, "photo 1.jpg")
+        one = res.json()["id"]
+        assert (await _add(pics, pics.org_a)).json()["name"] == "photo 1.jpg"
+        assert (await _add(pics, pics.org_a, name="new.jpg")).json() == {**res.json(), "name": "new.jpg"}
+        two = await _added(pics, pics.org_a, JPEG + b"2")
+        path = f"/forms/pictures?ids={one},{two},{uuid.uuid4()}"
+        got = (await _call(pics, _rep(pics.org_a), "GET", path)).json()
+        assert sorted(got["items"], key=lambda i: i["id"] == two) == [
+            {"id": one, "name": "new.jpg"}, {"id": two, "name": None}]
+        assert (await _call(pics, _rep(pics.org_b), "GET", path)).json() == {"items": []}
+        form = await _form(pics, pics.org_a, landing=_page(one))
+        page = (await _door(pics, "GET", f"/f/{form['token']}")).text
+        assert _src() in page and "new.jpg" not in page
+
     async def test_the_org_comes_from_the_session(self, pics) -> None:
         body = {"data": base64.b64encode(JPEG).decode()}
         for extra in ({"organization_id": str(pics.org_b)}, {"org": str(pics.org_b)}):
@@ -167,14 +185,14 @@ class TestTheUpload:
         assert (await _add(pics, pics.org_b)).status_code == 201
 
     async def test_the_checks_of_the_table(self, pics) -> None:
-        good = {"o": pics.org_a, "s": "a" * 64, "d": JPEG, "w": 10, "h": 10}
-        sql = ("INSERT INTO crm_form_pictures (organization_id, sha256, data, width, height) "
-               "VALUES (CAST(:o AS uuid), :s, :d, :w, :h)")
+        good = {"o": pics.org_a, "s": "a" * 64, "d": JPEG, "w": 10, "h": 10, "n": None}
+        sql = ("INSERT INTO crm_form_pictures (organization_id, sha256, data, width, height, name) "
+               "VALUES (CAST(:o AS uuid), :s, :d, :w, :h, :n)")
         for bad in ({"s": "A" * 64}, {"s": "a" * 63}, {"d": b""}, {"d": b"x" * (180 * 1024 + 1)},
-                    {"w": 0}, {"h": 1281}):
+                    {"w": 0}, {"h": 1281}, {"n": ""}, {"n": "x" * 121}):
             with pytest.raises(DBAPIError):
                 _exec(pics, sql, **{**good, **bad})
-        _exec(pics, sql, **{**good, "d": b"x" * (180 * 1024), "w": 1280, "h": 1280})
+        _exec(pics, sql, **{**good, "d": b"x" * (180 * 1024), "w": 1280, "h": 1280, "n": "\U0001f600" * 120})
         with pytest.raises(DBAPIError):
             _exec(pics, sql, **good)  # the same hash twice
 
@@ -222,6 +240,39 @@ class TestThePage:
         assert res.status_code == 200 and "<img" not in res.text and '<form id="form"' in res.text
         assert "img-src" not in res.headers["content-security-policy"]
 
+    async def test_the_table_alone_keeps_the_orgs_apart(self, pics) -> None:
+        """Each statement of the module names the org, so a test of a route
+        cannot see the policy. This one reads the table as the app role, with
+        no org in the statement. Mutation: no RLS on the table -> red."""
+        from sqlalchemy import create_engine, text
+
+        mine, theirs = await _added(pics, pics.org_a), await _added(pics, pics.org_b)
+        eng = create_engine(pics.app_url, future=True)
+        rows = "SELECT CAST(id AS text) FROM crm_form_pictures"
+        try:
+            for org, want in ((pics.org_b, [theirs]), (pics.org_a, [mine]), (uuid.uuid4(), [])):
+                with eng.connect() as c, c.begin():
+                    c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": str(org)})
+                    assert list(c.execute(text(rows)).scalars()) == want
+                    gone = c.execute(text("DELETE FROM crm_form_pictures WHERE id = CAST(:i AS uuid)"),
+                                     {"i": mine if want != [mine] else theirs})
+                    changed = c.execute(text("UPDATE crm_form_pictures SET name = 'x' "
+                                             "WHERE id = CAST(:i AS uuid)"),
+                                        {"i": mine if want != [mine] else theirs})
+                    assert (gone.rowcount, changed.rowcount) == (0, 0)
+            with eng.connect() as c, c.begin():
+                assert list(c.execute(text(rows)).scalars()) == [], "no bound company"
+            # A row of org A is refused under org B.
+            with eng.connect() as c, c.begin():
+                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": str(pics.org_b)})
+                with pytest.raises(DBAPIError, match="row-level security"):
+                    c.execute(text("INSERT INTO crm_form_pictures (organization_id, sha256, data, "
+                                   "width, height) VALUES (CAST(:o AS uuid), repeat('b', 64), "
+                                   "decode('ffd8ff', 'hex'), 1, 1)"), {"o": str(pics.org_a)})
+        finally:
+            eng.dispose()
+        assert {r.id for r in _rows(pics)} == {mine, theirs}
+
     async def test_a_picture_that_is_gone_breaks_nothing(self, pics) -> None:
         """The page shows without it, at the next view. A save of another key
         passes, and a save of the page as it is passes too."""
@@ -267,7 +318,7 @@ class TestTheShelf:
         """Mutations: no cap -> 101 rows -> red. A sweep with no look at the
         forms, or with no age -> a row that is in use, or young, is gone -> red."""
         org = pics.org_a
-        old = _fill(pics, org, 98, hours=30)
+        old = _fill(pics, org, 98, hours=2)
         young = _fill(pics, org, 1)
         theirs = _fill(pics, pics.org_b, 3, hours=99)
         draft, live, gone = old[0], old[1], old[2]
@@ -289,9 +340,17 @@ class TestTheShelf:
         assert (res.status_code, _code(res)) == (409, "pictures_full")
         assert "100 pictures" in res.json()["detail"]["message"]
         assert len(_rows(pics, pics.org_a)) == 100
+        # An hour later the uploads of one member that no form uses make room.
+        _exec(pics, "UPDATE crm_form_pictures SET uploaded_at = now() - interval '59 minutes' "
+                    "WHERE id <> CAST(:i AS uuid)", i=first)
+        assert (await _add(pics, pics.org_a, JPEG + b"new")).status_code == 409
         # A picture that the org holds is still there to use, and another org has room.
         assert await _added(pics, pics.org_a) == first
         assert (await _add(pics, pics.org_b)).status_code == 201
+        _exec(pics, "UPDATE crm_form_pictures SET uploaded_at = now() - interval '61 minutes' "
+                    "WHERE id <> CAST(:i AS uuid)", i=first)
+        new = await _added(pics, pics.org_a, JPEG + b"new")
+        assert {r.id for r in _rows(pics, pics.org_a)} == {first, new}
 
 
 LATER = {"kind": "video", "id": "x", "nested": {"a": [1]}}
