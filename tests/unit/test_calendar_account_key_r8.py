@@ -129,8 +129,7 @@ def test_the_store_upserts_name_the_six_part_key() -> None:
 def test_the_migration_keeps_the_old_index() -> None:
     """M3. 681 adds the new index and never drops the old one (R6)."""
     mig = Path(__file__).resolve().parents[2] / "infra" / "postgres"
-    found = [p for p in mig.glob("*.sql") if "integration_connections_account_live_idx"
-             in p.read_text(encoding="utf-8")]
+    found = list(mig.glob("*_calendar_account_key.sql"))
     assert len(found) == 1, found
     body = found[0].read_text(encoding="utf-8")
     sql = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("--"))

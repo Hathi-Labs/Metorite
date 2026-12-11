@@ -40,11 +40,14 @@ A skip is not a pass.
   ``test_r8_task_blocks_go_to_the_first_account_only``.
 * M7. ``shared_token`` drops the check of the row (provider, app, member) ->
   ``test_r8_an_id_alone_opens_no_token``.
+* M8. ``finish_consent`` drops the lock of the member ->
+  ``test_r8_the_consents_of_one_member_run_in_turn``.
 """
 
 # ruff: noqa: F811  (the pytest fixtures are imported, as in the sibling suites)
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -367,6 +370,21 @@ async def test_r8_task_blocks_go_to_the_first_account_only(w) -> None:
     async with _scope(w), tenant_session(w.org) as db:
         sealed = await store.load_credential_locked(db, w.org, rows(w)[B].id)
     assert sealed is not None and "push_tasks" not in sealed.provider_meta
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_the_consents_of_one_member_run_in_turn(w) -> None:
+    """M8. A Google and an Outlook consent at the same time must not both read
+    "no account yet", so each waits for the lock of the member."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                  {"k": f"calendar.connect:{w.org}:{ANA}"})
+        task = asyncio.create_task(consent(w, A, word="outlook"))
+        done, _ = await asyncio.wait({task}, timeout=2)
+        assert not done and rows(w) == {}
+    await asyncio.wait_for(task, timeout=30)
+    assert set(rows(w)) == {A}
 
 
 # ══ R8: the flag off ════════════════════════════════════════════════════════
