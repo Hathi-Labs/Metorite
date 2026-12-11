@@ -53,7 +53,8 @@ The rules:
   The gate then opens a new run, as it does for the run of another member.
 * **A read derives** ``cancelled`` for an order that has not run
   (``waiting`` or ``taken``) when it is :data:`ORDER_TTL_HOURS` old, or when
-  its run is no longer open. No sweeper writes it. The order never keeps the
+  its run is no longer open. No sweeper writes it. An answer (FORGE-6a)
+  stores it on such a ``waiting`` order of its own run. The order never keeps the
   task: only its run does, by the one open run of each task.
 * Each route takes its session from ``_tenant_session()``, so the tenant and
   the member are those of the session, never of the request (R5).
@@ -119,7 +120,9 @@ _log = get_logger("gateway.projects.agent_run_starts")
 DEFAULT_WISH = "Work on this task"
 #: The age of an order that has not run, after which a read says ``cancelled``.
 ORDER_TTL_HOURS = 24
-#: The states of the table (migration 705). No code writes ``cancelled``.
+#: The states of the table (migration 705). Two writes store ``cancelled``,
+#: and both are of FORGE-6a: :data:`_STALE_WAITING_SQL` and
+#: :data:`_CANCEL_ANSWER_SQL`. Each changes only a ``waiting`` order.
 START_STATES: tuple[str, ...] = (
     "waiting", "taken", "running", "stopping", "ended", "refused", "cancelled",
 )

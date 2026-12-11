@@ -58,6 +58,8 @@ not a pass.
   ``test_a_fresh_waiting_order_stays_and_blocks``.
 * K11. ``S`` :func:`after_member_prompt` reads the flag with no org.
   ``test_the_flag_of_another_org_makes_no_order``.
+* K12. ``S`` :data:`_STALE_WAITING_SQL` also cancels an old ``taken``,
+  ``running`` or ``stopping`` order. ``test_an_old_started_order_stays_and_blocks``.
 """
 
 from __future__ import annotations
@@ -372,6 +374,22 @@ class TestAnAnswerMakesAnOrder:
         stored = _rows(f.p, "SELECT state FROM pm_agent_run_starts WHERE id = CAST(:i AS uuid)",
                        i=order)
         assert stored[0].state == "cancelled"
+
+    @pytest.mark.parametrize("state", ["taken", "running", "stopping"])
+    async def test_an_old_started_order_stays_and_blocks(self, f, state) -> None:
+        """K12. An order stored ``taken``, ``running`` or ``stopping`` and 25
+        hours old keeps its state after an answer. A second order beside it
+        could start two agents, so the answer is saved and makes none."""
+        async with _session(f.p) as call:
+            run, order, question = await _asked(
+                f, call, work=f"state = '{state}', made_at = now() - interval '25 hours'")
+            got = await _answer(call, f.alice, run)
+        assert got.status_code == 201, got.text
+        assert got.json()["activity"]["in_reply_to"] == question
+        assert _answer_orders(f, run) == []
+        stored = _rows(f.p, "SELECT state FROM pm_agent_run_starts WHERE id = CAST(:i AS uuid)",
+                       i=order)
+        assert stored[0].state == state
 
     async def test_a_fresh_waiting_order_stays_and_blocks(self, f, monkeypatch) -> None:
         """K10. A ``waiting`` order that a read still shows as ``waiting``
