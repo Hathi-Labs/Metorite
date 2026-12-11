@@ -298,7 +298,10 @@ describe("the seams of the Aroh Home", () => {
     expect(section).toContain("var(--aroh-tile)");
     expect(layer).toMatch(/--aroh-tile:/);
     // A glyph in a tile reads the glyph token of the tile (decision 20).
-    expect(section).toMatch(/background-color: var\(--aroh-tile\);\s*color: var\(--aroh-tile-ink\);/);
+    // The whole tile rule, so a move of the two lines to another rule fails here.
+    expect(section).toMatch(
+      /\.ah-home \[data-activity-row\] > span:first-child,\s*\.ah-home \[data-needs-list\] li a > span\.bg-secondary \{\s*background-color: var\(--aroh-tile\);\s*color: var\(--aroh-tile-ink\);\s*\}/,
+    );
     expect(layer).toMatch(/--aroh-tile-ink:/);
   });
 

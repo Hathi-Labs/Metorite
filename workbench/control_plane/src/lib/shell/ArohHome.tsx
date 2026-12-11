@@ -55,9 +55,6 @@ import { cardsFor, seesApprovals } from "./myDay";
 import { NeedsList, useNeedsYou } from "./NeedsYouCard";
 import { useMinute } from "./useMinute";
 
-/** The one stroke weight of the Aroh icons (`aroh_look.md` §6). */
-const STROKE = 1.75;
-
 /** A card of the look: the surface, the soft glow, and the 2 px lift of a link. */
 const CARD = "aroh-card aroh-card-glow";
 const LINK_CARD = `${CARD} aroh-lift cc-link`;
@@ -240,7 +237,7 @@ function LauncherSection({ section }: { section: NavSection }) {
             onClick={() => setExpanded((open) => !open)}
           >
             {expanded ? "Show less" : `View all ${hidden + items.length}`}
-            <Icon name={expanded ? "ArrowUp" : "ArrowRight"} size={16} strokeWidth={STROKE} />
+            <Icon name={expanded ? "ArrowUp" : "ArrowRight"} size={16} />
           </Button>
         ) : null}
       </div>
@@ -260,7 +257,7 @@ function AppCard({ pane }: { pane: NavPane }) {
   return (
     <Link href={pane.href} className={`ah-app ${LINK_CARD}`} data-app-card={pane.href}>
       <span className="ah-tile aroh-icon-tile" aria-hidden="true">
-        <Icon name={pane.icon} size={24} strokeWidth={STROKE} />
+        <Icon name={pane.icon} size={24} />
       </span>
       <span className="ah-app-body">
         <span className="ah-app-title">{pane.label}</span>
@@ -268,7 +265,7 @@ function AppCard({ pane }: { pane: NavPane }) {
         <span className="ah-app-note">{launcherNote(pane)}</span>
       </span>
       <span className="ah-arrow" aria-hidden="true">
-        <Icon name="ChevronRight" size={16} strokeWidth={STROKE} />
+        <Icon name="ChevronRight" size={16} />
       </span>
     </Link>
   );
@@ -279,7 +276,7 @@ function WideCard({ pane }: { pane: NavPane }) {
   return (
     <Link href={pane.href} className={`ah-wide aroh-card-wave ${LINK_CARD}`} data-app-card={pane.href}>
       <span className="ah-tile ah-tile-lg aroh-icon-tile" aria-hidden="true">
-        <Icon name={pane.icon} size={24} strokeWidth={STROKE} />
+        <Icon name={pane.icon} size={24} />
       </span>
       <span className="ah-app-body">
         <span className="ah-app-title">{pane.label}</span>
@@ -287,7 +284,7 @@ function WideCard({ pane }: { pane: NavPane }) {
         <span className="ah-app-note">{launcherNote(pane)}</span>
       </span>
       <span className="ah-arrow" aria-hidden="true">
-        <Icon name="ChevronRight" size={16} strokeWidth={STROKE} />
+        <Icon name="ChevronRight" size={16} />
       </span>
     </Link>
   );
