@@ -39,7 +39,7 @@ export const looksFor = (d: FormDesign | null | undefined, kit: boolean) => LOOK
 export const LAYOUTS = [
   { id: "one", label: "One column", note: "The questions, one under the other" },
   { id: "two", label: "Two columns", note: "A phone always shows one" },
-  { id: "steps", label: "One question at a time", note: "With Next and Back" },
+  { id: "steps", label: "One at a time", note: "One question at a time, with Next and Back" },
   { id: "line", label: "One line", note: "Best for one or two short questions. A phone shows them one under the other" },
 ] as const;
 export type LayoutId = (typeof LAYOUTS)[number]["id"];

@@ -242,13 +242,13 @@ describe("LookCard (WF-1a)", () => {
     const at = (design: FormDesign, over: object = {}) =>
       html(createElement(LookCard, { design, formName: "Form", onChange: noop, ...over }));
     expect(at({})).not.toContain("<span>Picture</span>");
-    expect(at({})).not.toContain("One question at a time");
+    expect(at({})).not.toContain("One at a time");
     const on = at({}, { kit: true });
-    for (const w of ["<span>Picture</span>", "One column", "Two columns", "One question at a time", "One line"]) expect(on).toContain(w);
+    for (const w of ["<span>Picture</span>", "One column", "Two columns", "One at a time", "One line"]) expect(on).toContain(w);
     expect(on).not.toContain("Choose a picture");
     expect(on.match(/role="radio"/g)).toHaveLength(LOOKS.length + LAYOUTS.length);
     // A form that has them keeps them after a flip back, so a member can take them off.
-    expect(at({ layout: "steps" })).toContain("With Next and Back.");
+    expect(at({ layout: "steps" })).toContain("with Next and Back.");
     const photo = at({ look: "picture" });
     expect(photo).toContain("<span>Picture</span>");
     expect(photo).toContain(PICK_PICTURE);

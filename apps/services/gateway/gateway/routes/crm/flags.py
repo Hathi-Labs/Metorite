@@ -293,9 +293,9 @@ gateway reads them.
   :func:`forms_allowed` too. 🔴 The flip is the owner's act. Fences:
   ``tests/unit/test_crm_forms.py``, ``tests/unit/test_crm_form_versions_r8.py``.
 * ``CRM_FORM_KIT_ORGS`` — the organization ids whose members may put a
-  choose-many question, a rating or a "show only if" rule in a web form
-  (CRM-FORMS WF-3d, task 6093, ``crm_conversational.md`` CRM-M10). The grammar
-  is the one of ``CRM_ORGS``. An empty list allows no organization: a save that
+  choose-many question, a rating, a "show only if" rule, the look ``picture``
+  or a layout in a web form (CRM-FORMS WF-3d and WF-3e, tasks 6093 and 6094,
+  ``crm_conversational.md`` CRM-M10). The grammar is the one of ``CRM_ORGS``. An empty list allows no organization: a save that
   adds one is 409 ``kit_off``, and ``GET /crm/mode`` leaves out ``form_kit``. A
   form that holds one already keeps its page. :func:`form_kit_allowed` is the
   one check, and it needs :func:`forms_allowed` too. 🔴 The flip is the owner's
@@ -581,7 +581,7 @@ def crm_form_kit_orgs() -> frozenset[str]:
 
 def form_kit_allowed(organization_id: str | None) -> bool:
     """True when a member of this org may save a choose-many question, a rating
-    or a "show only if" rule (task 6093).
+    or a "show only if" rule (task 6093), or a layout (task 6094).
 
     It needs :func:`forms_allowed` AND a place on ``CRM_FORM_KIT_ORGS``, or ``*``
     there. It reads the settings on each call, so a reload applies a flip.

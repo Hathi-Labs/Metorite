@@ -812,7 +812,8 @@ preview.
 
 `CRM_FORM_KIT_ORGS` lets a web form ask more kinds of question
 (`crm_conversational.md` CRM-M10 "WF-3d build notes", task 6093). For each listed
-org, a member adds a choose-many question, a rating or a "show only if" rule. `*`
+org, a member adds a choose-many question, a rating or a "show only if" rule. A
+member also picks the look `picture` or a layout (WF-3e, task 6094). `*`
 lists every org, and the default is empty. Empty gives 409 `kit_off` on a save
 that adds one, and the editor draws as before. `GET /crm/mode` leaves out
 `form_kit`. It acts only where `CRM_FORMS_ORGS` names the org too. A flip back
@@ -822,7 +823,8 @@ save and on Update. The way out is Discard, or the flag on again.
 
 Its one reader is `gateway.routes.crm.flags.form_kit_allowed`. Each save asks it.
 A reload applies a change. The flip is the owner's act. Flip it only after the
-release is final, because an older gateway refuses a stored question of the kit.
+release is final, because an older gateway refuses a stored question of the kit
+and drops a stored layout.
 
 `CRM_FORM_LANDING_ORGS` lets a web form be a landing page (`crm_conversational.md`
 CRM-M10 "WF-4 build notes", LP-1, task 5900). For each listed org, the public page

@@ -85,7 +85,7 @@ const SWATCHES: Record<FormLook, { page: string; title: string; field: string; b
     button: "h-2.5 w-6 rounded-[2px] bg-white/90",
   },
   picture: {
-    page: "bg-linear-to-r from-black/60 from-35% to-white to-35% pl-[42%]",
+    page: "bg-white bg-origin-border bg-linear-to-r from-black/60 from-35% to-white to-35% pl-[42%]",
     title: "h-1.5 w-6 rounded-full bg-black/80",
     field: "h-2.5 rounded-[2px] border border-black/40",
     button: "h-2.5 w-5 rounded-[2px] bg-black/85",

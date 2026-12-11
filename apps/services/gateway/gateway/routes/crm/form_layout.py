@@ -72,7 +72,7 @@ def steps_config(fields: Sequence[Mapping[str, Any]], need: str) -> dict[str, An
 
 #: A form with ``hidden`` is sent, so each rule leaves it alone.
 LINE_STYLE = (
-    "main,.h main{max-width:920px}"
+    "main,.h main{max-width:920px}#send{margin:0 0 16px}"
     "@media (min-width:560px){form:not([hidden]){display:flex;flex-wrap:wrap;"
     "align-items:flex-start;column-gap:12px}"
     "form .f{flex:1 1 170px;min-width:0}form .w,form .notice{flex:1 0 100%}"
@@ -107,6 +107,8 @@ PICTURE_STYLE = (
     "@media (min-width:720px){.pic main{grid-template-columns:minmax(0,2fr) minmax(0,3fr)}"
     ".shot{position:relative}.shot img{position:absolute;top:0;left:0;height:100%}"
     ".side{padding:40px 44px}"
+    # The frame of an embed is 16 px higher than its page (``form:resize``).
+    ".pic:not(.h) .shot img{height:calc(100% + 16px)}"
     # The hosted page: the photo is as high as the screen and stays there.
     ".h.pic main{min-height:100vh;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}"
     ".h.pic .shot img{position:sticky;height:100vh}"
