@@ -2421,14 +2421,16 @@ export default function AgentChat({
   // D99: the chat bar's words, sent once each, after the history loads. The
   // ref holds the last seq sent, so a re-render or a remount of the same
   // chat never sends it twice (the store also drops it, `consumeAsk`).
-  const autoSentRef = useRef(0);
+  // It is a set and not the last number: an ask and a moved message (CO-19a)
+  // count from different bases, so a lower seq can come later.
+  const autoSentRef = useRef(new Set<number>());
   // CO-19a: a moved message with files waits here while its files upload in
   // this chat. The effect after this one sends it once, when no chip uploads.
   const movedSendRef = useRef<{ seq: number; text: string; typed: boolean } | null>(null);
   useEffect(() => {
     if (!autoSend || loadingHistory) return;
-    if (autoSend.seq <= autoSentRef.current) return;
-    autoSentRef.current = autoSend.seq;
+    if (autoSentRef.current.has(autoSend.seq)) return;
+    autoSentRef.current.add(autoSend.seq);
     if (autoSend.files && autoSend.files.length > 0) {
       movedSendRef.current = { seq: autoSend.seq, text: autoSend.text, typed: autoSend.typed === true };
       att.add([...autoSend.files]);
@@ -2508,6 +2510,10 @@ export default function AgentChat({
   const movingRef = useRef(false);
   const handleMove = async () => {
     if (!onMoveToNewChat || movingRef.current) return;
+    if (isUploading(att.items)) {
+      setComposerNotice(MOVE_COPY.uploading);
+      return;
+    }
     if (loadingHistory || !canSendMessage(input, att.items)) return;
     const files = att.filesOf(att.items);
     if (!files) {
@@ -3589,7 +3595,7 @@ export default function AgentChat({
                   emailContext={emailContext}
                   onFileOpen={handleFileOpen}
                   onEditLast={msg.id === lastUserId ? handleEditLast : undefined}
-                  onMoveToNewChat={onMoveToNewChat && msg.id === lastUserId && moveWords(msg.content) &&
+                  onMoveToNewChat={onMoveToNewChat && !isRoom && msg.id === lastUserId && moveWords(msg.content) &&
                     moveOffered({ messages, messageId: msg.id, newestId: lastUserId, runActive: isRunActive || loadingHistory })
                     ? handleMoveSent : undefined}
                   viewerEmail={viewerEmail}

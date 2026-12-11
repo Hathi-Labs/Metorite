@@ -36,6 +36,8 @@ export const MOVE_COPY = {
   retry: "The new chat did not open. Try again in a moment.",
   /** A chip with no file in hand (a chip of an edit) cannot travel. */
   files: "Remove the attached files, or send here, to move this message.",
+  /** A file still uploads. */
+  uploading: "A file still uploads. Try again when it is ready.",
   /** The undo of the old turn was refused. The old chat keeps the turn. */
   undo: "This message could not leave this chat. It stays here.",
 } as const;
@@ -91,7 +93,7 @@ interface MoveTurn {
  * only after the reply ended, and only when every turn after it made no
  * write. A tool that is not a known read (`isEvidenceTool`) counts as a
  * write, and so does an approval or a question card. An artifact comes from a
- * write tool, so it counts too. When the rule cannot tell, the entry hides.
+ * write tool, so it counts too. A message with no reply hides it. When the rule cannot tell, the entry hides.
  */
 export function moveOffered(a: {
   messages: ReadonlyArray<MoveTurn>;
@@ -102,7 +104,10 @@ export function moveOffered(a: {
   if (a.runActive || !a.newestId || a.messageId !== a.newestId) return false;
   const at = a.messages.findIndex((m) => m.id === a.messageId);
   if (at < 0 || a.messages[at].role !== "user") return false;
-  for (const m of a.messages.slice(at + 1)) {
+  const after = a.messages.slice(at + 1);
+  // No reply yet: a run that the browser does not see may still write.
+  if (!after.some((m) => m.role === "assistant")) return false;
+  for (const m of after) {
     if (m.streaming) return false;
     if ((m.toolEvents ?? []).some((t) => !isEvidenceTool(t.name))) return false;
     if ((m.customEvents ?? []).some((c) => CARD_EVENTS.has(c.name) || /artifact/i.test(c.name))) {

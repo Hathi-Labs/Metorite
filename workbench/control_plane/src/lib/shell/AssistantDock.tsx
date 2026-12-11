@@ -233,7 +233,8 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
   const [restoredId, setRestoredId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [recoveredInput, setRecoveredInput] = useState<string | undefined>();
-  const [moved, setMoved] = useState<MovedSend | null>(null);
+  // A list: a second move before the first one sent must not drop its words.
+  const [movedList, setMoved] = useState<readonly MovedSend[]>([]);
   const movedSeq = useRef(MOVED_SEQ_BASE);
   const [briefHold, setBriefHold] = useState<string | null>(null);
   // From 0, not from the store: a `/chat?do=new-chat` that asked for a new
@@ -551,7 +552,7 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
     if (st.build) return;
     if (st.reminder || opensReminder(activeIdForBrief)) return;
     // CO-19a: a moved message is the first turn of its new chat, not a brief.
-    if (moved?.sessionId === activeIdForBrief) return;
+    if (movedList.some((m) => m.sessionId === activeIdForBrief)) return;
     // The hello takes the brief's place on its visit (BUD-1).
     if (st.hello || opensHello(activeIdForBrief)) return;
     if (!wantsBrief({
@@ -585,7 +586,7 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
         clearTimeout(timer);
         release();
       });
-  }, [scope, open, st.build, st.reminder, st.hello, activeIdForBrief, activeCount, surface.chatFirst, surface.phone, refresh, moved]);
+  }, [scope, open, st.build, st.reminder, st.hello, activeIdForBrief, activeCount, surface.chatFirst, surface.phone, refresh, movedList]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   // The reminder's context block (RM-4, §5.7 item 4). While its chat is on
@@ -642,7 +643,8 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
       setRestoredId(null);
       setNotice(null);
       movedSeq.current += 1;
-      setMoved({ seq: movedSeq.current, sessionId: opened.sessionId, ...move });
+      const next: MovedSend = { seq: movedSeq.current, sessionId: opened.sessionId, ...move };
+      setMoved((list) => [...list, next]);
       setAssistantSession(opened.sessionId);
       refresh();
       // CO-13: the server's list holds the link, so the mark shows at once.
@@ -683,10 +685,8 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
     briefPending: (s: ChatSession) => holdsForBrief(briefHold, s.id),
     sendable,
     /** CO-19a: the moved message, for its new chat only. */
-    moved: moved && moved.sessionId === activeId
-      ? { seq: moved.seq, text: moved.text, typed: moved.typed, files: moved.files }
-      : null,
-    consumeMoved: (seq: number) => setMoved((m) => (m?.seq === seq ? null : m)),
+    moved: movedList.find((m) => m.sessionId === activeId) ?? null,
+    consumeMoved: (seq: number) => setMoved((list) => list.filter((m) => m.seq !== seq)),
     moveToNewChat,
     refresh,
     onSessionRefused,
@@ -1645,7 +1645,8 @@ function AssistantSurface({ phone }: { phone: boolean }) {
                   if (chat.moved?.seq === seq) chat.consumeMoved(seq);
                   else consumeAsk(seq, outcome);
                 }}
-                onMoveToNewChat={moveOn ? chat.moveToNewChat : undefined}
+                // A Studio build thread stays with its app, so its words do not move.
+                onMoveToNewChat={moveOn && !st.build ? chat.moveToNewChat : undefined}
               />
               </SidePanelFitContext.Provider>
               </PillNavigateContext.Provider>

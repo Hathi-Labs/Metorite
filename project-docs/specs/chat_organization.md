@@ -589,7 +589,9 @@ no control to the composer, only the key.
   card, a form card and an artifact. When the rule cannot tell, the entry hides
   (`moveOffered`, `lib/chatMove.ts`). The act calls the existing undo,
   `POST /chat/sessions/{id}/supersede`, and then moves the same words. A
-  message with files hides the entry, because its files cannot travel.
+  message with files hides the entry, because its files cannot travel. A
+  message with no reply hides it too, because a run may still write. A group chat
+  and a Studio build thread offer no entry.
 - **F. One mark.** The new chat shows "Continued from <title>" through the one
   `ContinuedMark`. The task asks for "From <old chat>". This build keeps
   "Continued from", because the mark serves WT-2 too. §19 question 10 holds the

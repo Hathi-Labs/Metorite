@@ -9,6 +9,7 @@
  * - the undo names an org or a member -> the body case goes red.
  */
 import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { enterSends } from "./chatSteer";
@@ -70,7 +71,6 @@ describe("rule E: the menu entry", () => {
   it("shows on the newest message when the reply made no write", () => {
     expect(moveOffered({ ...base, messages: [me, { id: "a1", role: "assistant" }] })).toBe(true);
     expect(moveOffered({ ...base, messages: [me, read] })).toBe(true);
-    expect(moveOffered({ ...base, messages: [me] })).toBe(true);
   });
 
   it("hides on an older message, on another person's message, and while a reply runs", () => {
@@ -78,6 +78,10 @@ describe("rule E: the menu entry", () => {
     expect(moveOffered({ ...base, newestId: null, messages: [me, read] })).toBe(false);
     expect(moveOffered({ ...base, runActive: true, messages: [me, read] })).toBe(false);
     expect(moveOffered({ ...base, messages: [me, { ...read, streaming: true }] })).toBe(false);
+  });
+
+  it("hides while the message has no reply, because a run may still work", () => {
+    expect(moveOffered({ ...base, messages: [me] })).toBe(false);
   });
 
   it("hides after a write tool, an unknown tool, a card, or an artifact", () => {
@@ -131,5 +135,16 @@ describe("the undo before a move", () => {
     expect(await requestSupersede("s", "m", no as unknown as typeof fetch)).toEqual({ ok: false, status: 409 });
     const down = vi.fn(async () => { throw new Error("offline"); });
     expect(await requestSupersede("s", "m", down as unknown as typeof fetch)).toEqual({ ok: false, status: 503 });
+  });
+});
+
+describe("an ask after a moved message", () => {
+  // A moved message counts from 1e9, and an ask of the store counts from 1. A
+  // "seq <= last" guard dropped each later ask in the new chat with no word
+  // (review of PR 4362). The guard is a set of the seqs that went out.
+  it("is not dropped by its lower seq", () => {
+    const src = readFileSync(path.join(process.cwd(), "src/components/AgentChat.tsx"), "utf-8");
+    expect(src).toContain("if (autoSentRef.current.has(autoSend.seq)) return;");
+    expect(src).not.toMatch(/autoSend\.seq\s*<=/);
   });
 });
