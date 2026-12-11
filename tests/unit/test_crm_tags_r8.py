@@ -74,7 +74,7 @@ def tg(bk, monkeypatch):
 
     def wipe(c: Any) -> None:
         for org in (bk.org_a, bk.org_b):
-            for table in ("crm_tags", "crm_views"):
+            for table in ("crm_tags", "crm_views", "crm_deleted_records"):
                 c.execute(text(f"DELETE FROM {table} WHERE organization_id = "
                                "CAST(:o AS uuid)"), {"o": org})
     with bk.admin_engine.begin() as c:
@@ -525,20 +525,97 @@ async def test_r8_a_full_record_is_named_and_the_rest_go_on(tg, app_engine, monk
 # ── 8. A record that goes ───────────────────────────────────────────────────
 
 
-async def test_r8_a_deleted_record_counts_nowhere_and_comes_back_with_its_tags(
-    tg, app_engine,
-) -> None:
-    ids = _records(tg, tg.org_a, "organizations", 2)
-    for i in ids:
-        await _tag(tg, tg.org_a, "organizations", i, "Expo")
+def _links(p: Any, org: str) -> list[tuple[str, str]]:
+    return [(r.entity, str(r.record_id)) for r in _rows(p, org, (
+        "SELECT entity, record_id FROM crm_record_tags "
+        "WHERE organization_id = CAST(:o AS uuid)"))]
+
+
+async def _binned(p: Any, org: str, entity: str, record: str) -> str:
+    """Tag the record, delete it, and give the id of its row in the bin."""
+    await _tag(p, org, entity, record, "Expo")
+    out = await _ok(p, org, "DELETE", f"/crm/{entity}/{record}")
+    assert out["recycle_id"]
+    return out["recycle_id"]
+
+
+@pytest.mark.parametrize("entity", list(TABLES))
+async def test_r8_a_restore_keeps_the_tags(tg, app_engine, monkeypatch, entity: str) -> None:
+    monkeypatch.setattr(get_settings(), "crm_recycle_bin_orgs", "*", raising=False)
+    ids = _records(tg, tg.org_a, entity, 2)
+    await _tag(tg, tg.org_a, entity, ids[1], "Expo")
+    entry = await _binned(tg, tg.org_a, entity, ids[0])
     tag = await _made(tg, tg.org_a, "Expo")
-    await _ok(tg, tg.org_a, "DELETE", f"/crm/organizations/{ids[0]}")
     assert (await _ok(tg, tg.org_a, "GET", f"{PATH}?counts=true"))["tags"][0]["records"] == 1
-    assert await _total(tg, tg.org_a, "organizations", f"{KEY}.in={tag}") == 1
-    # The same id again, as a restore from a bin does it.
-    _set(tg, "INSERT INTO crm_companies (id, organization_id, name) VALUES (CAST(:i AS uuid), "
-             "CAST(:o AS uuid), 'Back')", i=ids[0], o=tg.org_a)
-    assert await _total(tg, tg.org_a, "organizations", f"{KEY}.in={tag}") == 2
+    assert await _total(tg, tg.org_a, entity, f"{KEY}.in={tag}") == 1
+    await _ok(tg, tg.org_a, "POST", f"/crm/recycle/{entry}/restore")
+    assert await _total(tg, tg.org_a, entity, f"{KEY}.in={tag}") == 2
+
+
+async def test_r8_an_erase_leaves_no_link(tg, app_engine, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "crm_recycle_bin_orgs", "*", raising=False)
+    ids = _records(tg, tg.org_a, "deals", 2)
+    await _tag(tg, tg.org_a, "deals", ids[1], "Expo")
+    entry = await _binned(tg, tg.org_a, "deals", ids[0])
+    # Also after the flags went off: the erase is a request of a person.
+    monkeypatch.setattr(get_settings(), "crm_recycle_bin_orgs", "", raising=False)
+    monkeypatch.setattr(get_settings(), "crm_tags_orgs", "", raising=False)
+    await _ok(tg, tg.org_a, "DELETE", f"/crm/recycle/{entry}", status=204)
+    assert _links(tg, tg.org_a) == [("deals", ids[1])]
+
+
+async def test_r8_the_daily_clean_up_leaves_no_link(tg, app_engine, monkeypatch) -> None:
+    """The job binds each org. A row of 29 days, a record that is back with the same
+    id, and the other org keep their tags."""
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes.crm import recycle
+
+    monkeypatch.setattr(get_settings(), "crm_recycle_bin_orgs", "*", raising=False)
+    ids = _records(tg, tg.org_a, "leads", 4)
+    theirs = _records(tg, tg.org_b, "leads", 1)[0]
+    for i in ids[:3]:
+        await _binned(tg, tg.org_a, "leads", i)
+    await _binned(tg, tg.org_b, "leads", theirs)
+    # The same id for another entity, and it is there.
+    await _tag(tg, tg.org_a, "leads", ids[3], "Expo")
+    _set(tg, "UPDATE crm_deleted_records SET deleted_at = now() - interval '31 days'")
+    _set(tg, "UPDATE crm_deleted_records SET deleted_at = now() - interval '29 days' "
+             "WHERE record_id = CAST(:r AS uuid)", r=ids[1])
+    _set(tg, "INSERT INTO crm_leads (id, organization_id, lead_name, status_id) SELECT "
+             "CAST(:r AS uuid), organization_id, 'Back', status_id FROM crm_leads "
+             "WHERE id = CAST(:other AS uuid)", r=ids[2], other=ids[3])
+    async with tenant_engine_scope(_app_dsn(tg)):
+        token = bind_tenant(tg.org_a)
+        try:
+            await recycle.clean_up(tg.org_a)
+        finally:
+            release_tenant(token)
+    assert sorted(_links(tg, tg.org_a)) == sorted(("leads", i) for i in ids[1:])
+    assert _links(tg, tg.org_b) == [("leads", theirs)]
+
+
+@pytest.mark.parametrize("entity", list(TABLES))
+async def test_r8_a_delete_with_no_bin_leaves_no_link(
+    tg, app_engine, monkeypatch, entity: str,
+) -> None:
+    monkeypatch.setattr(get_settings(), "crm_recycle_bin_orgs", "", raising=False)
+    ids = _records(tg, tg.org_a, entity, 2)
+    for i in ids:
+        await _tag(tg, tg.org_a, entity, i, "Expo")
+    await _ok(tg, tg.org_a, "DELETE", f"/crm/{entity}/{ids[0]}")
+    assert _links(tg, tg.org_a) == [(entity, ids[1])]
+
+
+@pytest.mark.parametrize("bin_orgs", ["", "*"])
+async def test_r8_the_undo_of_an_import_leaves_no_link(
+    tg, app_engine, monkeypatch, bin_orgs: str,
+) -> None:
+    monkeypatch.setattr(get_settings(), "crm_recycle_bin_orgs", bin_orgs, raising=False)
+    tag = await _made(tg, tg.org_a, "Expo")
+    run = await _import(tg, tg.org_a, CSV, patch={"tag_id": tag})
+    assert len(_links(tg, tg.org_a)) == 3
+    await _ok(tg, tg.org_a, "POST", f"/crm/imports/{run['id']}/undo")
+    assert _links(tg, tg.org_a) == []
 
 
 async def test_r8_a_merge_moves_the_tags_and_a_final_delete_forgets_them(tg, app_engine) -> None:

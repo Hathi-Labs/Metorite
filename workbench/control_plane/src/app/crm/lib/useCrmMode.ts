@@ -35,6 +35,7 @@ import type { CrmModule } from "./modules";
 import { coreStatesOf, type CoreStates, type SourceLabels } from "./views";
 import { overlaysBySlug } from "./suggestions";
 import type { CrmModeBody } from "./api";
+import { listBin, type BinPage } from "./recycle";
 
 const KEY_CONNECTION = "crm:connection";
 const KEY_SETTINGS = "crm:settings";
@@ -290,11 +291,46 @@ export function useBulkFlag(enabled: boolean): boolean {
 }
 
 /**
+ * CRX 6d (task 6114): true when a delete of this Native CRM goes to the Recycle bin
+ * (`recycle` of `GET /crm/mode`, behind `CRM_RECYCLE_BIN_ORGS`). Each route checks it.
+ */
+export function useRecycleFlag(): boolean {
+  return useModeBody(true)?.recycle === true;
+}
+
+/**
+ * CRX 6d: true while the bin of this CRM is off and it still holds records. An admin
+ * can then delete one for good. The list says 404 when it holds none.
+ */
+export function useBinLeft(enabled: boolean): boolean {
+  const left = useCachedResource<BinPage>(enabled ? "crm:recycle-left" : null, () => listBin(""));
+  return (left.data?.total ?? 0) > 0;
+}
+
+/**
  * CRX 5c (task 6113): true when this Native CRM gets the flow charts (`flow` of
  * `GET /crm/mode`, behind `CRM_FLOW_ORGS`). Each route checks the flag again.
  */
 export function useFlowFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.flow === true;
+}
+
+/**
+ * CRX 5d (task 6126): true when this Native CRM shows "Leads by month" and "Which
+ * source pays" (`cohorts` of `GET /crm/mode`, behind `CRM_COHORTS_ORGS`). The same
+ * one read as the labels. The routes check the flag again.
+ */
+export function useLeadReportsFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.cohorts === true;
+}
+
+/**
+ * CRX 5e: true when this Native CRM saves a funnel and pins it to the CRM Home
+ * (`saved_funnels` of `GET /crm/mode`, behind `CRM_SAVED_FUNNELS_ORGS`). The same
+ * one read as the labels. Each route checks the flag again.
+ */
+export function useSavedFunnelsFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.saved_funnels === true;
 }
 
 /**

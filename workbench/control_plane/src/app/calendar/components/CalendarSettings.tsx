@@ -40,18 +40,13 @@ export const SETTINGS_TABS: readonly TabDef[] = [
 const PANEL_ID = "cal-settings-panel";
 
 /** The mark of the window, from the tracker of `lib/settingsSave.ts`. */
-function useSettingsSave(
-  onChange: (patch: Partial<TaskSettings>) => Promise<void> | void,
-  settings: TaskSettings,
-) {
+function useSettingsSave(onChange: (patch: Partial<TaskSettings>) => Promise<void> | void) {
   const [state, setState] = useState<SaveState>({ running: 0, failed: new Set(), saved: false });
   const [pending, setPending] = useState(false);
   const [fresh, setFresh] = useState(false);
   const send = useRef(onChange);
-  const shown = useRef(settings);
   useEffect(() => {
     send.current = onChange;
-    shown.current = settings;
   });
   const [tracker] = useState(() => createSettingsSave<TaskSettings>((p) => send.current(p), setState));
   const busy = state.running > 0;
@@ -85,7 +80,7 @@ function useSettingsSave(
       error: failed ? NOT_SAVED_WORDS : null,
       saved: done,
       canUndo: false,
-      retry: () => void tracker.retry(shown.current),
+      retry: () => void tracker.retry(),
     },
   };
 }
@@ -113,7 +108,7 @@ export function CalendarSettings({
   const hideCalendars = conns === null || (conns !== undefined && !isEnabled(conns));
   const tabs = hideCalendars ? SETTINGS_TABS.filter((t) => t.id !== "calendars") : [...SETTINGS_TABS];
   const tab: SettingsTabId = hideCalendars && picked === "calendars" ? "hours" : picked;
-  const save = useSettingsSave(onChange, settings);
+  const save = useSettingsSave(onChange);
   const change = save.change;
 
   return (

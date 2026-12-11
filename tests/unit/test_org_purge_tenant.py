@@ -652,7 +652,9 @@ _GROUP_TABLES = ("crm_value_groups", "crm_value_group_members",
                  # CRX 6a (task 2735): an import and its rows.
                  "crm_import_runs", "crm_import_rows",
                  # CRX 6e (task 6132): a tag and one record with it.
-                 "crm_tags", "crm_record_tags")
+                 "crm_tags", "crm_record_tags",
+                 # CRX 6d (task 6114): the Recycle bin.
+                 "crm_deleted_records")
 
 
 def _seed_value_group(conn, org: str) -> None:
@@ -675,6 +677,10 @@ def _seed_value_group(conn, org: str) -> None:
         "(CAST(:o AS uuid), 'Expo', 'expo', 'a@x.test') RETURNING id) "
         "INSERT INTO crm_record_tags (organization_id, entity, tag_id, record_id) "
         "SELECT CAST(:o AS uuid), 'leads', id, gen_random_uuid() FROM t"), {"o": org})
+    conn.execute(text(
+        "INSERT INTO crm_deleted_records (organization_id, entity, record_id, title, deleted_by, "
+        "record) VALUES (CAST(:o AS uuid), 'leads', gen_random_uuid(), 'A', 'a@x.test', "
+        "'{}'::jsonb)"), {"o": org})
 
 
 class TestTheValueGroupPurge:
@@ -792,6 +798,8 @@ class TestTheExclusionCannotGoStale:
             "crm_form_mails",
             # CRX 6a (task 2735): the imports.
             "crm_import_rows", "crm_import_runs",
+            # CRX 6d (task 6114): the Recycle bin.
+            "crm_deleted_records",
             "crm_lead_pipeline_stages",
             "crm_lead_statuses",
             "crm_leads",

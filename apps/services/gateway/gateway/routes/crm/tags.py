@@ -286,11 +286,14 @@ async def with_other_tag(db: Any, slug: str, record_ids: Sequence[str],
         {"org": _org(), "entity": slug, "ids": list(record_ids), "tag": tag_id}))}
 
 
-async def forget(db: Any, slug: str, record_ids: Iterable[str]) -> None:
-    """Remove the tags of records that go for good."""
+async def forget(
+    db: Any, slug: str, record_ids: Iterable[str], *, org: str | None = None,
+) -> None:
+    """Remove the tags of records that go for good. A job names its *org*. It runs off
+    the flag too, because a company can hold tags from a day when it was on."""
     await db.execute(text(
         f"DELETE FROM crm_record_tags WHERE {_LINK} AND record_id = ANY(CAST(:ids AS uuid[]))"),
-        {"org": _org(), "entity": slug, "ids": [str(i) for i in record_ids]})
+        {"org": org or _org(), "entity": slug, "ids": [str(i) for i in record_ids]})
 
 
 async def move(db: Any, slug: str, from_ids: Iterable[str], to_id: str) -> None:

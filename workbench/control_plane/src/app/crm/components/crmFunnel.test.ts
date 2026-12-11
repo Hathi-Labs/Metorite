@@ -120,7 +120,7 @@ describe("the words", () => {
     expect(medianLine(step({ median_days: 1.5 }))).toBe("median 1.5 d before this step");
   });
   it("says that no lead has the source, and never that nothing dropped", () => {
-    expect(noSourceNotice(report({ source_values: [] }))).toBe("No lead has this source.");
+    expect(noSourceNotice(report({ source_values: [] }))).toBe("No record has this source.");
     expect(noSourceNotice(report({ source_values: ["Web"] }))).toBeNull();
     expect(noSourceNotice(report())).toBeNull();
   });
@@ -257,6 +257,18 @@ describe("the source picker", () => {
     expect(sourceChoices({ ...body, groups: [], values: [] }, "")).toBeNull();
     expect(read("./FunnelScreen.tsx")).toMatch(/\{sources \|\| groups\.loading \? \(\s*<SelectButton[\s\S]*?\) : \(\s*<Input/);
   });
+  it("offers the sources that only deals hold, for a funnel of deals", () => {
+    const withDeals = { ...body, deal_values: [value("Brochure form", 4), value("referral, warm", 2)] };
+    const labels = (deals: boolean) => sourceChoices(withDeals, "", deals)?.map((o) => o.label);
+    expect(labels(false)).toEqual(["All sources", "Online", "Referral, warm", "Expo"]);
+    expect(labels(true)).toEqual(["All sources", "Online", "Referral, warm", "Brochure form", "Expo"]);
+    // With no lead that has a source, the deals still give a list.
+    expect(sourceChoices({ ...withDeals, groups: [], values: [] }, "", true)?.map((o) => o.label)).toEqual(["All sources", "Brochure form", "referral, warm"]);
+    // A value of converted leads only counts 0 leads, and the deals still hold it.
+    expect(sourceChoices({ ...withDeals, groups: [], values: [value("Brochure form", 0)] }, "", true)?.map((o) => o.label)).toContain("Brochure form");
+    expect(sourceChoices({ ...body, groups: [], values: [] }, "", true)).toBeNull();
+    expect(read("./FunnelScreen.tsx")).toContain("choice !== null && choice.deal === choice.pipeline");
+  });
   it("keeps the picked group in the list after it is gone", () => {
     const token = `group:${online.id}:Online`;
     expect(sourceChoices(null, token)?.map((o) => o.value)).toContain(token);
@@ -266,7 +278,7 @@ describe("the source picker", () => {
 
 describe("the wiring", () => {
   it("draws the new screen only with the flag, and the old funnel otherwise", () => {
-    expect(read("../page.tsx")).toContain("funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} flow={flowFlag} /> : null}");
+    expect(read("../page.tsx")).toMatch(/funnelScreen=\{funnelFlag \? <FunnelScreen pipelines=\{pipelines\} pipelineId=\{reportPipeline\} reloadToken=\{funnelReload\} flow=\{flowFlag\} saved=\{savedFunnelsFlag \? [^\n]* : null\} \/> : null\}/);
     const draw = (funnelScreen: ReactNode) =>
       renderToStaticMarkup(createElement(Reports, { reports: REPORTS, loading: false, funnelScreen }));
     const card = createElement("i", { "data-new-funnel": "" });

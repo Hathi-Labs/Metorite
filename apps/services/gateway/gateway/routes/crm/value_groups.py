@@ -134,6 +134,9 @@ class ValueGroupsOut(BaseModel):
     groups: list[ValueGroupOut]
     #: The values outside each group, the most records first.
     values: list[ValueOut]
+    #: The values outside each group that deals hold, for a funnel of deals. A
+    #: deal form writes one that no lead may hold.
+    deal_values: list[ValueOut] = []
     #: The count of values past :data:`VALUES_MAX`.
     more: int = 0
     #: True for a CRM admin, who may change the groups.
@@ -289,6 +292,20 @@ async def read_values(db: Any, field: GroupField) -> list[tuple[str, int]]:
         {"org": _org()},
     )).fetchall()
     return [(str(r.value), int(r.n or 0)) for r in rows]
+
+
+async def _deal_rows(db: Any, stored: list[tuple[str, int]], groups: Iterable[Group]) -> list[Row]:
+    """The values outside each group that the deals hold, with the count of the
+    deals. *stored* gives the spelling of the leads."""
+    held = (await db.execute(
+        text("SELECT lead_source AS value, count(*) AS n FROM crm_deals "
+             "WHERE organization_id = CAST(:org AS uuid) AND lead_source IS NOT NULL "
+             "GROUP BY 1"),
+        {"org": _org()},
+    )).fetchall()
+    rows = vg.rows_of(joined([(v, 0) for v, _n in stored],
+                             [(str(r.value), int(r.n)) for r in held]), groups)
+    return [r for r in rows if r.group is None and r.count]
 
 
 async def read_dismissed(db: Any, field: GroupField) -> list[list[str]]:
@@ -497,10 +514,15 @@ async def _answer(db: Any, field: GroupField, user: UserContext) -> ValueGroupsO
 
     admin = bool(user.has_permission(ADMIN_PERMISSION))
     groups = await read_groups(db, field)
-    rows = vg.rows_of(await read_values(db, field), groups if admin else vg.approved(groups))
+    stored = await read_values(db, field)
+    rows = vg.rows_of(stored, groups if admin else vg.approved(groups))
     # A value that is too long for a group is not on the screen (VALUE_MAX).
-    outside = sorted((r for r in rows if r.group is None and len(r.name) <= vg.VALUE_MAX),
-                     key=lambda r: (-r.count, r.name))
+    def listed(found: Iterable[Row]) -> list[Row]:
+        return sorted((r for r in found if r.group is None and len(r.name) <= vg.VALUE_MAX),
+                      key=lambda r: (-r.count, r.name))
+
+    outside = listed(rows)
+    deals = listed(await _deal_rows(db, stored, vg.approved(groups)))
     return ValueGroupsOut(
         entity=field.entity, field=field.key, label=field.label,
         groups=[ValueGroupOut(id=r.group.id, label=r.group.label, state=r.group.state,
@@ -508,6 +530,8 @@ async def _answer(db: Any, field: GroupField, user: UserContext) -> ValueGroupsO
                 for r in rows if r.group is not None],
         values=[ValueOut(value=vg.shown(r.name), records=r.count)
                 for r in outside[:VALUES_MAX]],
+        deal_values=[ValueOut(value=vg.shown(r.name), records=r.count)
+                     for r in deals[:VALUES_MAX]],
         more=max(0, len(outside) - VALUES_MAX),
         can_edit=admin, can_suggest=admin and df.mode_for(FEATURE) != "off",
     )
@@ -806,6 +830,13 @@ async def pin_filters(db: Any, slug: str, filters: dict[str, Any]) -> dict[str, 
             rows = await _rows(db, vg.FIELDS[(slug, key)])
             out[key] = list(dict.fromkeys(vg.pinned(item, rows) for item in custom[key]))
     return {**filters, "custom": out}
+
+
+async def pin_word(db: Any, slug: str, key: str, word: str) -> str:
+    """One word of a group field as its token (``vg.pinned``), for a saved
+    funnel (CRX 5e). With the flag off, the word stays as it is."""
+    field = field_of(slug, key)
+    return word if field is None or not word else vg.pinned(word, await _rows(db, field))
 
 
 async def counted_values(

@@ -1887,7 +1887,8 @@ async def _seed_aliases(db: Any, module: str, pairs: list[tuple[str, str]],
                         matches: dict[int, list[str]]) -> None:
     """Keep each alias set of two or more values as the org's value-alias
     fact (WS-53 §18.16 part 6), in ``zoho:questions`` under ``aliases``, so
-    ``org_facts`` names it. Only for an org on ``CRM_QUESTIONS_ORGS``. A
+    ``org_facts`` names it. Only for an org on ``CRM_QUESTIONS_ORGS``, and
+    never for a call of the sandbox door, which writes no row (CRX 5f). A
     savepoint holds the write, so a fault never fails the total."""
     from gateway.crm_sync import runs
     from gateway.crm_sync.questions import QUESTIONS_ROW
@@ -1896,7 +1897,7 @@ async def _seed_aliases(db: Any, module: str, pairs: list[tuple[str, str]],
 
     org = str(current_tenant() or "")
     found = {i: v for i, v in matches.items() if len(v) > 1}
-    if not org or not found or not questions_allowed(org):
+    if not org or not found or _AT_THE_DOOR.get() or not questions_allowed(org):
         return
     try:
         async with db.begin_nested():
@@ -2065,6 +2066,10 @@ async def aggregate(
     # SEM-4: the entity key that a refusal line may hold. A core slug once it
     # is checked, and a module once the read resolved its name.
     seen = _SEEN_ENTITY.set("")
+    # CRX 5f: a script reads through the sandbox door. It writes no fact of the
+    # org, and it takes no long read: that slot is for a person who waits.
+    script = getattr(user, "sandbox", None) is not None
+    door = _AT_THE_DOOR.set(script)
     try:
         found, module = _check(entity, measure, group_by, group_field, field, bucket,
                                fields)
@@ -2077,15 +2082,16 @@ async def aggregate(
         return await compute(
             entity, measure=measure, group_by=group_by, field=field,
             group_field=group_field, bucket=bucket, pairs=pairs, params=params, user=user,
-            fields=fields, long_read=long_read, group_field2=group_field2,
-            group_page=group_page, group_page_size=group_page_size, query=query,
-            link=True,
+            fields=fields, long_read=long_read and not script,
+            group_field2=group_field2, group_page=group_page,
+            group_page_size=group_page_size, query=query, link=True,
         )
     except HTTPException as exc:
         await _count_refusal(_SEEN_ENTITY.get(), exc)
         raise
     finally:
         _SEEN_ENTITY.reset(seen)
+        _AT_THE_DOOR.reset(door)
 
 
 async def _count_refusal(entity: str, exc: HTTPException) -> None:
@@ -2155,7 +2161,9 @@ async def compute(
         entity, measure=measure, group_by=group_by, field=field, group_field=group_field,
         bucket=bucket, pairs=pairs, params=params, user=user, fields=fields,
         timeout_ms=None,
-        timed_out={**TIMEOUT_DETAIL, "long_read": True} if allowed else TIMEOUT_DETAIL,
+        # A script takes no long read (CRX 5f), so its answer offers none.
+        timed_out=({**TIMEOUT_DETAIL, "long_read": True}
+                   if allowed and not _AT_THE_DOOR.get() else TIMEOUT_DETAIL),
         group_field2=group_field2, group_page=group_page, group_page_size=group_page_size,
         query=query, link=link,
     )
@@ -2165,6 +2173,11 @@ async def compute(
 #: line: empty until it names a real entity.
 _SEEN_ENTITY: contextvars.ContextVar[str] = contextvars.ContextVar(
     "crm_aggregate_entity", default="")
+
+#: CRX 5f: True in a call of the sandbox door, where :func:`_seed_aliases`
+#: writes no row. Fence: ``tests/unit/test_crm_door_reads_r8.py``.
+_AT_THE_DOOR: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "crm_aggregate_at_the_door", default=False)
 
 
 def _query_nodes(query: str | None, module: str | None) -> tuple[QueryNode, ...] | None:

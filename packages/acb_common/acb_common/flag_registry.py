@@ -1070,6 +1070,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_catalogue.py.
     crm_catalogue_orgs: str = ""
 
+    # `crm_cohorts_orgs` (CRX rung 5d, task 6126, 2026-12-11) lists the
+    # organization ids whose CRM gets "Leads by month" and the report of the
+    # sources (`crm_complete.md` §7a, 5d), in the grammar of `crm_orgs`. An org needs
+    # `crm_funnel_orgs` too. Default empty means NO organization:
+    # `GET /crm/reports/cohorts`, `/sources` and their `/records` answer 404,
+    # and `GET /crm/mode` leaves out `cohorts`. The one reader is
+    # `gateway.routes.crm.flags.cohorts_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). The routes read only, so a
+    # flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_cohorts_r8.py.
+    crm_cohorts_orgs: str = ""
+
     # `crm_core_filter_words_orgs` (WS-53 CRM-UI-1g, task 4622, 2026-11-30)
     # lists the organization ids whose core CRM lists take the filter words
     # `custom.<key>.has`, `.starts`, `.not`, `.empty`, `.from` and `.to`
@@ -1420,6 +1432,28 @@ class FlagRegistry(BaseSettings):
     # flip on a box is gate `enforcement-flip`. Fence:
     # tests/unit/test_crm_questions.py.
     crm_questions_orgs: str = ""
+
+    # `crm_recycle_bin_orgs` (CRX rung 6d, task 6114, 2026-12-11) lists the
+    # organization ids with a Recycle bin of the CRM (`crm_complete.md` §12 6d),
+    # in the grammar of `crm_orgs`. Default empty means NO organization (fail
+    # closed): a delete keeps nothing, each `/crm/recycle` path answers 404, and
+    # `GET /crm/mode` leaves out `recycle`. The one reader is
+    # `gateway.routes.crm.flags.recycle_bin_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_recycle_r8.py.
+    crm_recycle_bin_orgs: str = ""
+
+    # `crm_saved_funnels_orgs` (CRX rung 5e, 2026-12-11) lists the organization
+    # ids whose members save a funnel and pin it to the CRM Home
+    # (`crm_complete.md` §7a, 5e), in the grammar of `crm_orgs`. Default empty
+    # means NO organization: `/crm/views` refuses the entity `funnel`, the pin
+    # routes answer 404, and `GET /crm/mode` leaves out `saved_funnels`. It
+    # needs `crm_funnel_orgs` too. The one reader is
+    # `gateway.routes.crm.flags.saved_funnels_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). A flip on a box is gate
+    # `enforcement-flip`. Fence: tests/unit/test_crm_saved_funnels_r8.py.
+    crm_saved_funnels_orgs: str = ""
 
     # `crm_stage_edit_orgs` (CRM-M3c, task 2042, 2026-12-11) lists the
     # organization ids whose admins edit the stages of each deal pipeline

@@ -32,6 +32,8 @@ _SWITCHES = frozenset({
     "crm_bulk_edit_orgs",
     # CRX rung 6a: the list of the import of a file.
     "crm_import_orgs",
+    # CRX rung 6d: the list of the Recycle bin.
+    "crm_recycle_bin_orgs",
     # CRX-1a: the list of the modules that an org makes.
     "crm_modules_orgs",
     # CRX rung 4a: the list of the journey log.
@@ -42,6 +44,8 @@ _SWITCHES = frozenset({
     "crm_funnel_orgs",
     # CRX rung 5c: the list of the flow charts.
     "crm_flow_orgs",
+    # CRX rung 5d: the list of the leads by month and of the sources.
+    "crm_cohorts_orgs",
     # CRX rung 5a: the list of the journey strip.
     "crm_journey_strip_orgs",
     # CRX rung 5b: the list of the time in a stage.

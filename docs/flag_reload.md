@@ -763,6 +763,16 @@ nothing, so the flip is `enforcement-flip`. Flip it only after the release of
 the bulk edit is final. An older gateway knows no bulk run, so after a roll back
 it goes on with one as if it were the import of a file.
 
+`CRM_COHORTS_ORGS` turns on "Leads by month" and "Which source pays" in the CRM
+(`crm_complete.md` §7a, slice 5d). For each listed org, `GET /crm/reports/cohorts`
+and `/sources` answer, and `GET /crm/mode` says `cohorts`. An org needs
+`CRM_FUNNEL_ORGS` too. `*` lists every org, and the default is empty. Empty
+gives 404 on each of the four routes.
+
+Its one reader is `gateway.routes.crm.flags.cohorts_allowed`. Each request asks
+it, so a reload applies a change. The routes only read, so the flip is
+`enforcement-flip`.
+
 `CRM_CORE_FILTER_WORDS_ORGS` turns on the filter words of the core CRM lists
 (`crm_platform.md` §21, CRM-UI-1g, task 4622). For each listed org, the lists
 of leads, deals, contacts and organizations take `custom.<key>.has`,
@@ -983,6 +993,25 @@ Its one reader is `gateway.routes.crm.flags.products_allowed`. Each route asks
 it on each call. A reload applies a change. A name in the list spends nothing,
 so the flip is `enforcement-flip`.
 
+`CRM_RECYCLE_BIN_ORGS` turns on the Recycle bin of the CRM (`crm_complete.md`
+§12, slice 6d). For each listed org, a deleted record stays for 30 days, and a
+CRM admin puts it back in CRM settings. `*` lists every org, and the default is
+empty. Empty keeps nothing at a delete and answers 404 on the bin paths. The
+records that the bin holds then still go after 30 days.
+
+Its one reader is `gateway.routes.crm.flags.recycle_bin_allowed`. Each delete and
+each route asks it. A reload applies a change. A name in the list spends nothing,
+so the flip is `enforcement-flip`.
+
+`CRM_SAVED_FUNNELS_ORGS` lets a member save a funnel of the CRM and pin it to the
+CRM Home (`crm_complete.md` §7a, slice 5e). For each listed org, `/crm/views` takes
+the entity `funnel`, and `GET /crm/mode` says `saved_funnels`. `*` lists every org,
+and the default is empty. Empty answers as before the slice. It acts only where
+`CRM_FUNNEL_ORGS` names the org too. A flip back deletes nothing.
+
+Its one reader is `gateway.routes.crm.flags.saved_funnels_allowed`. Each request
+asks it, so a reload applies a change. The flip is `enforcement-flip`.
+
 `CRM_STAGE_EDIT_ORGS` lets a CRM admin edit the stages of each deal pipeline
 (`crm_conversational.md` §8, CRM-M3c, task 2042). For each listed org, the board
 of a pipeline shows the order of that pipeline. CRM settings adds, removes and
@@ -1178,6 +1207,10 @@ empty. Empty means both routes answer 404 before any read. Its one reader is
 `gateway.routes.projects.forge_checks.forge_allowed`, and only the gateway
 reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`), and FORGE-11 is the flip task.
+
+`GET /agent-access/connections` asks `forge_allowed` too, and gives the answer
+as `quick_start` (FORGE-9a). With it on, "Ask an agent" on one card needs no
+text.
 
 `FORGE_PLAYBOOK_ORGS` is the second flag of the topic `foreman` and of its text
 in the prompt `set_up_agent_team` (`metorite_forge.md` §14.1, FORGE-2). It needs

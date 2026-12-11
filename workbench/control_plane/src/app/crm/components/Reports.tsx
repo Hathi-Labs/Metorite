@@ -82,6 +82,7 @@ export default function Reports({
   notice = null,
   funnelScreen = null,
   stageTime = null,
+  leadReports = null,
 }: {
   reports: CrmReports | null;
   loading: boolean;
@@ -96,6 +97,8 @@ export default function Reports({
   funnelScreen?: React.ReactNode;
   /** CRX 5b: the time-in-stage card, for an org on `CRM_STAGE_TIME_ORGS`. */
   stageTime?: React.ReactNode;
+  /** CRX 5d: "Leads by month" and "Which source pays", under the new Funnel. */
+  leadReports?: React.ReactNode;
 }) {
   // The picker stays while a read fails or loads, so the member can go back.
   const picker =
@@ -131,6 +134,7 @@ export default function Reports({
         )}
         {funnelScreen}
         {stageTime}
+        {leadReports}
         {reports && (
           <div {...fade}>
             <ReportsTail reports={reports} pipelineChosen={Boolean(pipelineId)} />

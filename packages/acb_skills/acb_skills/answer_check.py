@@ -302,7 +302,7 @@ _FILTER_WORDS: dict[str, str] = {
 }
 #: The head line of `crm_funnel`, before its dates: "Funnel of «Leads» into «Machines»".
 _FUNNEL_HEAD = re.compile(
-    r"^(?P<what>Funnel of .+?) (?:for all dates|(?:from|to) \d{4}-\d{2}-\d{2})")
+    r"^(?P<what>(?:Funnel of|Leads by (?:source|month)).*?) (?:for all dates|(?:from|to) \d{4}-\d{2}-\d{2})")
 _TAG = re.compile(r"<[^>]*>")
 _SCRIPT = re.compile(r"<(script|style)\b.*?</\1\s*>", re.I | re.S)
 #: The shape of code, not a word of prose. "An expected return of ₹5 lakh"
@@ -1142,17 +1142,21 @@ def read_line(text: str, arguments: Any = None, tool: str = "crm_aggregate") -> 
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
     filters = next((line for line in lines if line.startswith("Filters:")), "")
     if not filters:
-        words = _filter_words(arguments, text)
+        words = _filter_words(arguments, text, tool)
         filters = f"Filters: {words}." if words else "No filter."
     return f"{head}. {filters}"
 
 
-def _filter_words(arguments: Any, text: str = "") -> str:
+def _filter_words(arguments: Any, text: str = "", tool: str = "") -> str:
     data = _as_mapping(arguments)
     if not isinstance(data, Mapping):
         return ""
     # An overlaid CRM has no pipelines: the pipeline did not narrow the answer.
     skip = {"pipeline"} if "No pipeline applies" in (text or "") else set()
+    # CRX 5d: the line of `crm_funnel` that says which input did not count.
+    # A line of another read can hold these words as data.
+    if tool == "crm_funnel":
+        skip |= set(re.findall(r"^(source|recorded_only) did not count:", text or "", re.M))
     from acb_skills.crm_tools import _ALL_PIPELINES_WORDS
 
     if str(data.get("pipeline") or "").strip().lower() in _ALL_PIPELINES_WORDS:

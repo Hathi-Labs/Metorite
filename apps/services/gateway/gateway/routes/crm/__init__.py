@@ -93,6 +93,15 @@ holds the rules of the numbers. An org outside ``CRM_FUNNEL_ORGS`` gets 404.
 flow chart and the cumulative flow. Read only. Its module docstring holds the
 rules of the numbers. An org outside ``CRM_FLOW_ORGS`` gets 404.
 
+``cohorts.py`` is CRX rung 5d (task 6126, ``crm_complete.md`` §7a) — ``GET
+/crm/reports/cohorts`` and ``/crm/reports/sources``, each with its ``/records``:
+the leads of each month, and the won money of each source. Read only. It counts
+the records of ``funnel.py``. An org outside ``CRM_COHORTS_ORGS`` gets 404.
+
+``saved_funnels.py`` is CRX rung 5e (``crm_complete.md`` §7a) — the rules of a
+saved view of ``funnel``, for ``views.py``. It has no route. An org outside
+``CRM_SAVED_FUNNELS_ORGS`` has no saved funnel.
+
 ``journey.py`` is CRX rung 5a (task 6105, ``crm_complete.md`` §7a) — ``GET
 /crm/leads/{id}/journey`` and the one of a deal: the stages that one record went
 through, with the time in each. Read only. Its module docstring holds the rules.
@@ -193,6 +202,10 @@ org outside ``CRM_BULK_EDIT_ORGS`` gets 404.
 ``tags.py`` is CRX rung 6e (task 6132) — ``/crm/tags``, the tags of the records
 (migration 721). An org outside ``CRM_TAGS_ORGS`` gets 404.
 
+``recycle.py`` is CRX rung 6d (task 6114) — ``/crm/recycle``, the Recycle bin: each
+deleted record for 30 days (migration 718, ``crm_deleted_records``). An org outside
+``CRM_RECYCLE_BIN_ORGS`` gets 404, and its deletes keep nothing.
+
 ``form_module.py`` is WF-2c (task 5896): a module of the company as the place
 of a form's answers. It adds no route. It is one ``TargetSource`` of
 ``gateway/form_targets.py``.
@@ -264,6 +277,7 @@ from gateway.routes.crm import analysis as _analysis  # noqa: F401
 from gateway.routes.crm import bulk_edit as _bulk_edit  # noqa: F401
 from gateway.routes.crm import catalogue as _catalogue  # noqa: F401
 from gateway.routes.crm import change_log as _change_log  # noqa: F401
+from gateway.routes.crm import cohorts as _cohorts  # noqa: F401
 from gateway.routes.crm import connection as _connection  # noqa: F401
 from gateway.routes.crm import convert_mapping as _convert_mapping  # noqa: F401
 from gateway.routes.crm import cutover as _cutover  # noqa: F401
@@ -298,6 +312,7 @@ from gateway.routes.crm import products as _products  # noqa: F401
 from gateway.routes.crm import public_form as _public_form  # noqa: F401
 from gateway.routes.crm import questions as _questions  # noqa: F401
 from gateway.routes.crm import records as _records  # noqa: F401
+from gateway.routes.crm import recycle as _recycle  # noqa: F401
 from gateway.routes.crm import reports as _reports  # noqa: F401
 from gateway.routes.crm import rules as _rules  # noqa: F401
 from gateway.routes.crm import settings as _settings  # noqa: F401

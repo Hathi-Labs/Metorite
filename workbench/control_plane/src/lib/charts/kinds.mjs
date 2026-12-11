@@ -300,8 +300,13 @@ const BUILD = {
     }));
     if (slots) {
       o.grid.right = c.u(40);
-      // The last point always has its label: it is the point of now.
-      Object.assign(o.xAxis.axisLabel, { showMaxLabel: true, alignMaxLabel: "right", alignMinLabel: "left" });
+      // The last point always has its label: it is the point of now. The one
+      // before it would stand against that label, so it has none.
+      const near = ls.length > 2 ? ls.length - 2 : -1;
+      Object.assign(o.xAxis.axisLabel, {
+        showMaxLabel: true, alignMaxLabel: "right", alignMinLabel: "left",
+        formatter: (label, at) => (at === near ? "" : label),
+      });
     }
     else { o.legend = legend(c); o.grid.bottom = c.u(110); }
     return { o, h: c.top + BODY };

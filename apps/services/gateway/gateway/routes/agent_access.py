@@ -936,6 +936,11 @@ class AgentConnectionsOut(BaseModel):
     #: session (EA-17c-2). The view shows "Change access" only then. The
     #: admin list leaves it False, because Change access is the member's own.
     change_access: bool = False
+    #: FORGE-9a (``metorite_forge.md`` §11.1): True when ``FORGE_ORGS`` holds
+    #: the organization of the session. "Ask an agent" on one card then needs
+    #: no text. The admin list leaves it False, because a start is the
+    #: member's own.
+    quick_start: bool = False
 
 
 def connection_out(
@@ -1066,6 +1071,10 @@ async def list_my_connections(
     user: UserContext = Depends(get_current_user),
 ) -> JSONResponse:
     """The member's own live connections, newest first (rule 12)."""
+    # Here and not at the top, as in :func:`_places_of`: the projects package
+    # is heavy, and this module is imported before it.
+    from gateway.routes.projects import forge_checks
+
     email = _member(user)
     org = str(current_tenant())
     rows = await agent_tokens.list_connections(org, member_email=email)
@@ -1074,6 +1083,7 @@ async def list_my_connections(
     body = AgentConnectionsOut(
         connections=[connection_out(r, places.get(r.id)) for r in rows],
         change_access=agent_oauth.change_access_allowed(current_tenant()),
+        quick_start=forge_checks.forge_allowed(org),
     )
     return JSONResponse(body.model_dump(), headers=_NO_STORE)
 

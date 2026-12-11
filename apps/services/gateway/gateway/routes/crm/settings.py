@@ -133,6 +133,7 @@ from gateway.routes.crm.fill_rank import (
 )
 from gateway.routes.crm.flags import (
     bulk_edit_allowed,
+    cohorts_allowed,
     crm_mirror_allowed,
     flow_allowed,
     form_draft_allowed,
@@ -146,6 +147,8 @@ from gateway.routes.crm.flags import (
     journey_strip_allowed,
     modules_allowed,
     pipelines_allowed,
+    recycle_bin_allowed,
+    saved_funnels_allowed,
     stage_edit_allowed,
     stage_time_allowed,
     tags_allowed,
@@ -500,6 +503,18 @@ class CrmModeModel(BaseModel):
     flow: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 5d (task 6126): ``true`` when ``CRM_COHORTS_ORGS`` gives this Native
+    #: CRM "Leads by month" and "Which source pays". Each other CRM leaves it
+    #: OUT. Each route checks the flag again (404).
+    cohorts: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 5e: ``true`` when ``CRM_SAVED_FUNNELS_ORGS`` lets this Native CRM save
+    #: a funnel and pin it to the CRM Home. It needs the funnel too. Each other
+    #: CRM leaves it OUT. Each route checks the flag again.
+    saved_funnels: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 5a (task 6105): ``true`` when ``CRM_JOURNEY_STRIP_ORGS`` gives this
     #: Native CRM the journey strip of a record. Each other CRM leaves it OUT. Each
     #: journey route checks the flag again (404).
@@ -534,6 +549,11 @@ class CrmModeModel(BaseModel):
     #: Native CRM tag records. Each other CRM leaves it OUT. Each tag route checks
     #: the flag again.
     tags: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 6d (task 6114): ``true`` when ``CRM_RECYCLE_BIN_ORGS`` gives this Native
+    #: CRM a Recycle bin. Each other CRM leaves it OUT. The routes check it again.
+    recycle: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
     #: CRM-FORMS WF-3a (task 6089): ``true`` when ``CRM_FORM_STUDIO_ORGS`` lets
@@ -609,12 +629,15 @@ async def get_crm_mode(
         form_landing=True if mode == "native" and form_landing_allowed(org) else None,
         funnel=True if mode == "native" and funnel_allowed(org) else None,
         flow=True if mode == "native" and flow_allowed(org) else None,
+        cohorts=True if mode == "native" and cohorts_allowed(org) else None,
+        saved_funnels=True if mode == "native" and saved_funnels_allowed(org) else None,
         journey=True if mode == "native" and journey_strip_allowed(org) else None,
         stage_time=True if mode == "native" and stage_time_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
         imports=True if mode == "native" and import_allowed(org) else None,
         bulk=True if mode == "native" and bulk_edit_allowed(org) else None,
         tags=True if mode == "native" and tags_allowed(org) else None,
+        recycle=True if mode == "native" and recycle_bin_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
         form_retry=True if mode == "native" and form_retry_allowed(org) else None,
         form_draft=True if mode == "native" and form_draft_allowed(org) else None,
