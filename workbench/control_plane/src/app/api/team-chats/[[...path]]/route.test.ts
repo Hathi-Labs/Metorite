@@ -51,6 +51,7 @@ describe("/api/team-chats", () => {
   it.each([
     ["GET", [], "", "/team-chats"],
     ["GET", [ID, "messages"], "?limit=5", `/team-chats/${ID}/messages?limit=5`],
+    ["GET", ["my-day"], "", "/team-chats/my-day"],
     ["GET", [ID, "insights"], "", `/team-chats/${ID}/insights`],
     ["PATCH", [ID], "", `/team-chats/${ID}`],
     ["DELETE", [ID], "", `/team-chats/${ID}`],
@@ -62,6 +63,7 @@ describe("/api/team-chats", () => {
     const init = method === "POST" ? upload : method === "PATCH" ? change : {};
     const res = await call(method, [...path], query, init);
     expect([res.status, await res.json()]).toEqual([200, { ok: 1 }]);
+    expect(res.headers.get("cache-control")).toBe("no-store");
     expect(gateway.calls.map((c) => c.url)).toEqual([`http://gw.test${want}`]);
     const sent = gateway.calls[0].init;
     expect(sent.method).toBe(method);
@@ -85,6 +87,16 @@ describe("/api/team-chats", () => {
     const headers = sent.init.headers as Record<string, string>;
     expect(headers["Content-Type"]).toBe("application/json");
     expect(headers["X-User-Email"]).toBe("a@x.test");
+  });
+
+  it("sends the two acts of My Day as JSON, with or without a body, and never twice", async () => {
+    const body = '{"title":"Call the courier"}';
+    expect((await call("POST", ["insights", ID, "task"], "", { body })).status).toBe(200);
+    expect((await call("POST", ["insights", ID, "not-needed"])).status).toBe(200);
+    expect(gateway.calls.map((c) => [c.url, c.init.body, c.opts?.retry ?? false])).toEqual([
+      [`http://gw.test/team-chats/insights/${ID}/task`, body, false],
+      [`http://gw.test/team-chats/insights/${ID}/not-needed`, "", false],
+    ]);
   });
 
   it("treats a search as a read: it waits 30 seconds and tries a refused connection again", async () => {
