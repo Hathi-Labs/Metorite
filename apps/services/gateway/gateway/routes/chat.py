@@ -2352,7 +2352,7 @@ _MAIL_BODIES_SQL = (
 )
 
 _TAG_RE = re.compile(r"<[^>]{0,2000}>")
-_TAG_NAME_RE = re.compile(r"<\s*(/)?\s*([a-zA-Z][a-zA-Z0-9]*)")
+_TAG_NAME_RE = re.compile(r"<\s*+(/)?\s*+([a-zA-Z][a-zA-Z0-9]*)")
 _HIDDEN_RE = re.compile(
     r"display\s*:\s*none|visibility\s*:\s*hidden|\shidden(?=[\s=/>])",
     re.IGNORECASE)

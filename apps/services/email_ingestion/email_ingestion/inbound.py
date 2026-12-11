@@ -25,6 +25,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 from uuid import uuid4
 
+from acb_common.linear_text import decode
 from aiosmtpd.controller import Controller
 from aiosmtpd.smtp import SMTP, Envelope, Session
 
@@ -34,6 +35,7 @@ from .addresses import (
     parse_sender,
     raw_header_values,
 )
+from .mail_policy import MAIL_POLICY
 from .persist import upsert_message
 from .providers.base import Attachment, EmailMessage
 
@@ -56,7 +58,7 @@ def _decode_header_value(value: str) -> str:
         result = ""
         for part, charset in parts:
             if isinstance(part, bytes):
-                result += part.decode(charset or "utf-8", errors="replace")
+                result += decode(part, charset)
             else:
                 result += str(part)
         return result
@@ -113,7 +115,7 @@ class InboundHandler:
 
         try:
             parsed = email_lib.message_from_bytes(
-                raw_content, policy=email_lib.policy.default
+                raw_content, policy=MAIL_POLICY
             )
         except Exception:
             logger.exception("Failed to parse inbound email")
@@ -171,28 +173,16 @@ class InboundHandler:
                 elif content_type == "text/plain" and "attachment" not in disposition:
                     payload = part.get_payload(decode=True)
                     if payload:
-                        charset = part.get_content_charset() or "utf-8"
-                        try:
-                            body_text = payload.decode(charset, errors="replace")
-                        except Exception:
-                            body_text = payload.decode("utf-8", errors="replace")
+                        body_text = decode(payload, part.get_content_charset())
                 elif content_type == "text/html" and "attachment" not in disposition:
                     payload = part.get_payload(decode=True)
                     if payload:
-                        charset = part.get_content_charset() or "utf-8"
-                        try:
-                            body_html = payload.decode(charset, errors="replace")
-                        except Exception:
-                            body_html = payload.decode("utf-8", errors="replace")
+                        body_html = decode(payload, part.get_content_charset())
         else:
             content_type = parsed.get_content_type()
             payload = parsed.get_payload(decode=True)
             if payload:
-                charset = parsed.get_content_charset() or "utf-8"
-                try:
-                    decoded = payload.decode(charset, errors="replace")
-                except Exception:
-                    decoded = payload.decode("utf-8", errors="replace")
+                decoded = decode(payload, parsed.get_content_charset())
                 if content_type == "text/html":
                     body_html = decoded
                 else:

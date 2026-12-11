@@ -54,10 +54,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta, timezone
 from email.header import decode_header
 from email.mime.text import MIMEText
-from email.utils import getaddresses, parsedate_to_datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, NamedTuple
 
 from acb_common.brand import product_name
+from acb_common.linear_text import decode
 from acb_common.public_address import PublicAddressRefused, pinned_public_address
 
 from .. import import_window
@@ -66,7 +67,9 @@ from ..addresses import (
     parse_address_list,
     parse_sender,
     raw_header_values,
+    reply_addresses,
 )
+from ..mail_policy import MAIL_POLICY
 from .base import (
     Attachment,
     BaseEmailProvider,
@@ -637,8 +640,7 @@ class IMAPProvider(BaseEmailProvider):
             if str(headers.get("Message-ID", "") or "").strip() != wanted:
                 _log.warning("imap.reply_to_skipped reason=%s", "another_message")
                 return []
-            header = headers.get("Reply-To", "")
-            return [a for _n, a in getaddresses([str(header or "")]) if "@" in a]
+            return reply_addresses(headers.get("Reply-To", ""))
 
         return await asyncio.to_thread(_get)
 
@@ -1668,7 +1670,7 @@ def _parse_as_import(raw: bytes) -> Any:
     """The mail as the import parses it, from text with each bad byte
     replaced. So a name and a size compare equal with the stored ones."""
     return email_lib.message_from_string(
-        raw.decode("utf-8", errors="replace"), policy=email_lib.policy.default)
+        raw.decode("utf-8", errors="replace"), policy=MAIL_POLICY)
 
 
 def _one_file(
@@ -1705,7 +1707,7 @@ def _files_of_mail(
     exact: list[Any] | None = None
     if not raw.isascii():
         exact = list(email_lib.message_from_bytes(
-            raw, policy=email_lib.policy.default).walk())
+            raw, policy=MAIL_POLICY).walk())
         # The two parses split the mail on the same lines. If not, refuse.
         if len(exact) != sum(1 for _ in parsed.walk()):
             return [ProviderFileRefused("mismatch", _FILE_NOT_FOUND) for _ in wanted]
@@ -1882,7 +1884,7 @@ def _decode_imap_header(value: str) -> str:
         result = ""
         for part, charset in parts:
             if isinstance(part, bytes):
-                result += part.decode(charset or "utf-8", errors="replace")
+                result += decode(part, charset)
             else:
                 result += str(part)
         return result
@@ -1911,6 +1913,9 @@ def _internaldate_text(line: str) -> str:
     return found.group(1) if found else ""
 
 
+_FLAGS = re.compile(r"FLAGS\s+\(([^)]*)\)")
+
+
 def _parse_imap_fetch_full(msg_data: list) -> list[EmailMessage]:
     """Parse IMAP FETCH response with full BODY[].
 
@@ -1932,7 +1937,9 @@ def _parse_imap_fetch_full(msg_data: list) -> list[EmailMessage]:
         uid_match = re.search(r"UID\s+(\d+)", line)
         uid = uid_match.group(1) if uid_match else ""
 
-        flags_match = re.search(r"FLAGS\s+\(([^)]*)\)", line)
+        # The search ends at the last ``)``. Else it looks for one from each
+        # ``FLAGS (`` of a line that a hostile server sends (task 6069).
+        flags_match = _FLAGS.search(line, 0, line.rfind(")") + 1)
         flags = flags_match.group(1).split() if flags_match else []
 
         raw_body = item[1].decode("utf-8", errors="replace") if isinstance(item[1], bytes) else str(item[1])
@@ -1945,14 +1952,11 @@ def _parse_imap_fetch_full(msg_data: list) -> list[EmailMessage]:
 
 
 def _decode_body(payload: bytes, charset: str) -> str:
-    """The text of one body part. A charset that Python does not know, such as
-    ``unknown-8bit`` or ``x-mac-roman``, reads as UTF-8 with each bad byte
+    """The text of one body part. A charset that is no real one, such as
+    ``unknown-8bit`` or ``punycode``, reads as UTF-8 with each bad byte
     replaced, as the inbound receiver does. The mail is stored, never skipped
     (task 4016)."""
-    try:
-        return payload.decode(charset, errors="replace")
-    except (LookupError, TypeError, ValueError):
-        return payload.decode("utf-8", errors="replace")
+    return decode(payload, charset)
 
 
 def _parse_one_imap_message(
@@ -1978,7 +1982,7 @@ def _parse_imap_raw_message(
 ) -> EmailMessage | None:
     """Parse raw RFC 2822 message text into our normalized EmailMessage."""
     try:
-        parsed = email_lib.message_from_string(raw, policy=email_lib.policy.default)
+        parsed = email_lib.message_from_string(raw, policy=MAIL_POLICY)
     except Exception:
         return None
 

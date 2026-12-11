@@ -48,6 +48,15 @@ SENDER_MAX_VALUES = 8
 #: An address list header longer than this gives no address. The list parse
 #: runs in linear time, and this cap holds some thousands of recipients.
 LIST_MAX_CHARS = 200_000
+#: A display name longer than this is never decoded. The standard library looks
+#: for the end of an encoded word from each ``=?`` to the end of the name, so a
+#: name of 200,000 characters took it minutes (task 6069). It is the limit of
+#: a sender, so the name of a sender decodes as before.
+NAME_MAX_CHARS = SENDER_MAX_CHARS
+#: :data:`LIST_MAX_CHARS` for a list that holds a group, as in ``Team:
+#: a@x.test, b@x.test;``. The standard library copies the whole group for each
+#: address of it, so 200,000 characters took 3 s (task 6069).
+GROUP_MAX_CHARS = 50_000
 
 #: One address that a recipient list or a sender may hold. The local part is
 #: an atom text or a quoted string. The domain is a name (IDN too) or a
@@ -123,12 +132,13 @@ def _clean(text: str) -> str:
 def decode_display_name(name: str) -> str:
     """Decode the RFC 2047 encoded words of one display name.
 
-    A name that does not decode stays as it came. The answer holds no NUL.
+    A name that does not decode stays as it came, and so does a name longer
+    than :data:`NAME_MAX_CHARS`. The answer holds no NUL.
     This function never raises. A charset name that is not ASCII, as in
     ``=?\u00e9?q?x?=``, raises ``CharsetError`` in the standard library.
     """
     name = _clean(name).strip()
-    if "=?" not in name:
+    if "=?" not in name or len(name) > NAME_MAX_CHARS:
         return name
     try:
         return _clean(str(make_header(decode_header(name)))).strip()
@@ -180,6 +190,8 @@ def parse_address_list(raw: Any) -> list[EmailAddress]:
         text = header_text(raw)
         if not text.strip() or len(text) > LIST_MAX_CHARS:
             return []
+        if len(text) > GROUP_MAX_CHARS and ":" in (_outside_quotes(text) or ":"):
+            return []
         out: list[EmailAddress] = []
         for name, addr in _pairs(text) or []:
             addr = addr.strip()
@@ -189,6 +201,20 @@ def parse_address_list(raw: Any) -> list[EmailAddress]:
         return out
     except Exception as exc:  # one bad header never stops the sync
         _refused("address list", exc)
+        return []
+
+
+def reply_addresses(raw: Any) -> list[str]:
+    """The addresses of a ``Reply-To`` header. One longer than
+    :data:`GROUP_MAX_CHARS` gives none, and the reply then goes to the
+    sender. A cut could change the last address. A deep nest of comments
+    gives none too."""
+    text = str(raw or "")
+    if len(text) > GROUP_MAX_CHARS:
+        return []
+    try:
+        return [a for _n, a in getaddresses([text]) if "@" in a]
+    except RecursionError:
         return []
 
 

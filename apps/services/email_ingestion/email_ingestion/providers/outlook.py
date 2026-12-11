@@ -25,7 +25,9 @@ from typing import Any
 
 import httpx
 from acb_common.invite import SIZE_MAX as INVITE_SIZE_MAX
+from acb_common.linear_text import decode
 
+from ..mail_policy import MAIL_COMPAT32
 from ..sender_auth import first_header
 from .app_credentials import MICROSOFT_OAUTH_BASE, OAuthApp, token_fields
 from .base import (
@@ -196,7 +198,7 @@ def _calendar_text(raw: bytes) -> str | None:
     belongs to that mail. A stranger writes *raw*, so the count of parts and
     the size of the part are bound."""
     try:
-        todo: deque[Message] = deque([message_from_bytes(raw)])
+        todo: deque[Message] = deque([message_from_bytes(raw, policy=MAIL_COMPAT32)])
         parts: list[Message] = []
         for _ in range(_INVITE_PARTS_MAX):
             if not todo:
@@ -215,11 +217,7 @@ def _calendar_text(raw: bytes) -> str | None:
         data = found.get_payload(decode=True) if found is not None else None
         if not isinstance(data, bytes) or not data or len(data) > INVITE_SIZE_MAX:
             return None
-        charset = found.get_content_charset() or "utf-8"
-        try:
-            return data.decode(charset, "replace")
-        except (LookupError, ValueError):  # a charset that Python does not know
-            return data.decode("utf-8", "replace")
+        return decode(data, found.get_content_charset())
     except (RecursionError, ValueError, TypeError, LookupError):
         return None  # a mail that does not parse holds no invite
 

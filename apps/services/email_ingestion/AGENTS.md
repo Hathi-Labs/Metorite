@@ -27,6 +27,7 @@ providers/
 ├── app_credentials.py — oauth_app, the one reader of the OAuth app credentials
 inbound.py         — aiosmtpd inbound SMTP receiver (persists to email_messages)
 addresses.py       — the one parse of an address header (From, To, Cc, Bcc)
+mail_policy.py     — the parse policy of a stranger's mail, with a limit on each header
 scheduler.py       — Background sync scheduler (per-account asyncio tasks)
 persist.py         — the message upsert
 reconcile.py       — the reconcile of rows that the provider deleted

@@ -1,0 +1,713 @@
+"""No mail of a stranger holds the server (task 6069, R7).
+
+The gateway is one process for every organization. A pattern or a loop that
+takes quadratic time on a mail stops all of them. One mail of 20 KB of blank
+lines stopped the server 5 s, and one of 200 KB stopped it for minutes.
+
+Three fences:
+
+* :class:`TestTheTime` runs each function that reads the text of a mail, a web
+  page or a file against each hostile form of :data:`FORMS`. **A new function
+  that reads such a text gets a row in** :data:`READERS`.
+* :class:`TestTheSameAnswer` holds each function that task 6069 changed to the
+  answer of its old pattern, on thousands of random mails.
+* :class:`TestTheLimits` names each input where the answer changed on purpose.
+"""
+
+from __future__ import annotations
+
+import ast
+import codecs
+import encodings
+import html
+import importlib.util
+import pkgutil
+import random
+import re
+import time
+from collections.abc import Callable
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+import pytest
+from acb_common import invite, linear_text, setup_markers, studio_knowledge_link
+from acb_llm import message_compress
+from acb_memory import artifacts
+from acb_skills import knowledge_tools, untrusted
+from email_ingestion import addresses, body_backfill, sender_auth
+from email_ingestion.mail_policy import HEADER_MAX_CHARS
+from email_ingestion.persist import TRUNCATION_MARKER
+from email_ingestion.providers import gmail, imap, outlook
+from gateway.kb_index import chunk
+from gateway.routes import chat
+from gateway.routes.email import quoting, signature
+from gateway.routes.email.automation import drafting, engine
+from gateway.routes.email.transport import contacts
+from ingestion.sources.gmail import normaliser
+
+from tests.unit._linear_time import assert_linear
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def _load_narrow_source() -> Any:
+    """The module of the email agent, which is in no package."""
+    path = REPO / "apps" / "agents" / "agent-email-assistant" / "narrow_source.py"
+    spec = importlib.util.spec_from_file_location("task6069_narrow_source", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+narrow_source = _load_narrow_source()
+
+
+# ── 1. The time ─────────────────────────────────────────────────────────────
+
+
+def _imap_mail(head: str) -> Callable[[str], object]:
+    """The parse of an IMAP mail whose header is *head*, then the form."""
+    return lambda s: imap._parse_one_imap_message(
+        f"{head}{_one_line(s)}\r\n\r\nx", "1", [], "")
+
+
+def _one_line(s: str) -> str:
+    return " ".join(s.splitlines())
+
+
+def _imap_part(s: str) -> object:
+    return imap._parse_one_imap_message(
+        "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n"
+        f"Content-Disposition: attachment; filename={_one_line(s)}\r\n\r\nx\r\n--b--",
+        "1", [], "")
+
+
+def _outlook_calendar(head: str) -> Callable[[str], object]:
+    """The calendar part of a mail whose header is *head*, then the form."""
+    return lambda s: outlook._calendar_text(
+        f"{head}{_one_line(s)}\r\n\r\nBEGIN:VCALENDAR".encode())
+
+
+def _gmail_part(s: str) -> object:
+    return gmail._decode_gmail_part({"headers": [
+        {"name": "Content-Type", "value": f"text/plain; {_one_line(s)}"}]}, "YQ")
+
+
+#: Each function that reads the text of a stranger, with the text as its only
+#: argument.
+READERS: dict[str, Callable[[str], object]] = {
+    # The body of a mail, as text.
+    "split_quoted_text": quoting.split_quoted_text,
+    "trailing_quote_start": quoting.trailing_quote_start,
+    "trailing_quote_start_from": partial(
+        quoting.trailing_quote_start, from_block_quotes=True),
+    "strip_for_reading": quoting.strip_for_reading,
+    "strip_signature": quoting.strip_signature,
+    "strip_disclaimer": quoting.strip_disclaimer,
+    "signature_block": contacts._signature_block,
+    "contact_parts": lambda s: (
+        contacts._parse_phones(s[:contacts._SIGNATURE_TAIL_CHARS]),
+        contacts._parse_links(s[:contacts._SIGNATURE_TAIL_CHARS]),
+        contacts._parse_title_and_org(s[:contacts._SIGNATURE_TAIL_CHARS], "a b")),
+    "held_signature": lambda s: signature._held_at("a", s),
+    "compress_email_thread": lambda s: message_compress._compress_email_thread(
+        s, 1_000, "…"),
+    "redact_setup_markers": setup_markers.redact,
+    "neutralise": lambda s: untrusted.neutralise(s, "0123456789abcdef"),
+    "mail_match_text": chat._normalize_mail,
+    # The body of a mail, as HTML.
+    "split_quoted_html": quoting.split_quoted_html,
+    "html_to_text": signature.html_to_text,
+    "stored_html_to_text": body_backfill._html_to_text,
+    "looks_html": signature._looks_html,
+    "holds_signature": lambda s: signature._holds_signature("<b>Dana</b>", s),
+    "mail_match_html": chat._normalize_html,
+    "narrow_body": lambda s: narrow_source._body({"body_html": s}),
+    "strip_tags": linear_text.strip_tags,
+    "unescape": linear_text.unescape,
+    # The headers of a mail.
+    "generalize_subject": engine._generalize_subject,
+    "parse_address_list": addresses.parse_address_list,
+    "quoted_name": lambda s: addresses.parse_address_list(
+        '"' + s.replace('"', "") + '" <a@b.test>'),
+    "parse_sender": lambda s: addresses.parse_sender([s]),
+    "decode_display_name": addresses.decode_display_name,
+    "address_in": lambda s: drafting._address_in("a@b.test", [s]),
+    "sender_verdict": lambda s: sender_auth.verdict(s, "a@b.test"),
+    "gmail_addresses": normaliser._split_addresses,
+    "gmail_name": normaliser._split_name_addr,
+    "imap_flags": lambda s: imap._parse_imap_fetch_full(
+        [(f"1 (UID 5 {s}".encode(), b"Subject: x\r\n\r\nx")]),
+    "reply_to": addresses.reply_addresses,
+    "outlook_content_type": _outlook_calendar("Content-Type: text/calendar; "),
+    "outlook_file_name": _outlook_calendar(
+        "Content-Type: application/x; "),
+    "gmail_content_type": _gmail_part,
+    # A calendar invite.
+    "parse_invite": lambda s: invite.parse_invite(
+        "BEGIN:VCALENDAR\nMETHOD:REQUEST\nBEGIN:VEVENT\nUID:x\n"
+        f"DTSTART:20260101\nDESCRIPTION:{_one_line(s)}\nEND:VEVENT"),
+    # A page and a file.
+    "file_title_markdown": lambda s: artifacts.title_of("a.md", s.encode(), "document"),
+    "file_title_html": lambda s: artifacts.title_of("a.html", s.encode(), "html"),
+    "file_text_html": lambda s: artifacts.extract_text("html", s.encode()),
+    "page_chunks": lambda s: chunk.chunk_page("Page", s),
+    "page_section": lambda s: studio_knowledge_link.extract_section(s, "none"),
+    "page_headings": lambda s: knowledge_tools._headings(s.split("\n")),
+}
+
+#: The readers of a header that the standard library parses. A limit bounds the
+#: work (``mail_policy.HEADER_MAX_CHARS``), so a clock bounds it here.
+BOUND_READERS: dict[str, Callable[[str], object]] = {
+    "imap_subject": _imap_mail("Subject: "),
+    "imap_content_type": _imap_mail("Content-Type: text/plain; "),
+    "imap_message_id": _imap_mail("Message-ID: "),
+    "imap_in_reply_to": _imap_mail("In-Reply-To: "),
+    "imap_unsubscribe": _imap_mail("List-Unsubscribe: "),
+    "imap_file_name": _imap_part,
+}
+
+#: The pieces that a hostile form repeats. Each one made an old pattern
+#: quadratic, or it is a close neighbour of one that did.
+HEADER_UNITS = (
+    "=?", "=?a?q?", "=?a?q?b?=", '"', "\\", '"\\', "a@b.test,", "a:b@c.test,", ";",
+    ":", ",", "a=b;", "a*0=b;", "dkim=pass;", "FLAGS (", "=?punycode?q?a?= ",
+    "=?punycode?q?" + "a" * 900 + "?=", "(", "<", "a ", " ",
+)
+UNITS = (
+    # text
+    "\n", " ", "\t", " \n", "\r\n", "\xa0", "a", "a\n", "a ", ">\n", "> \n",
+    "-", "--\n", "-- ", "_", "__\n", "\u2014\n", "On a wrote:\n", "On a wrote:\n>\n",
+    "From: a\n", "From: a\nSent: b\n>\n", "Sent from my ", "regards ", "p ", "1 ",
+    "+1 ", "(", "(a", "()", "[", "*", "#", "# a ", "#\n", "| ", "|---", "tel ",
+    "https://a ", "<<<SETUP:a", "```\n", "Thanks,\nJo\n1 ",
+    # HTML
+    "<", "<a", "<a ", "< ", "</", "<>", ">", "<div", "<div ", "<div>", "</div>",
+    "<hr", "<hr>", "<div <hr>", "<hr><div ", "<br", "<br ", "<blockquote",
+    "class='", "<div class='x' ", "id=", "<div id=appendonsend ", "type=cite ",
+    "<title>", "<h1>", "<body>", "&", "&#", "&#9", "&amp;", *HEADER_UNITS[:-4],
+)
+
+#: The forms that are not one repeated piece: what comes before the run, the
+#: piece of the run, and what comes after it.
+SPECIAL = (
+    ("# a", " ", "x"),
+    ("# a", "#", "x"),
+    ("|a\n", " ", "x"),
+    ("Thanks,\nJo\np", " ", "\n+91 98765 43210"),
+    ("Hi\n--\np", " ", "\n+91 98765 43210"),
+    ("Hi <hr>", "<br>", "x"),
+    ("<a>", "<", "x"),
+    ("Team:", "b@c.test,", ";"),
+    ("a@b.test ", "(", ""),
+)
+HEADER_SPECIAL = (
+    ("charset*=punycode''", "a", ""),
+    ("filename*=punycode''", "a", ""),
+    ("name*=punycode''", "a", ""),
+    ("=?punycode?q?", "a", "?="),
+)
+
+
+def _form(head: str, piece: str, tail: str, size: int) -> str:
+    return head + piece * max(1, (size - len(head) - len(tail)) // len(piece)) + tail
+
+
+FORMS = (*(("", unit, "x") for unit in UNITS), *SPECIAL, *HEADER_SPECIAL)
+HEADER_FORMS = (*(("", unit, "") for unit in HEADER_UNITS), *HEADER_SPECIAL)
+
+#: The characters of one form. A cubic function fails on the first size, so it
+#: never runs on the second one.
+SIZES = (2_000, 16_000)
+#: A call under this CPU time is linear enough: the mildest of the old
+#: patterns took 60 ms at the second size. Only a slower call meets the ratio
+#: of ``assert_linear``, which a busy machine does not move.
+FAST_S = 0.03
+
+
+def assert_reads_in_time(
+    read: Callable[[str], object], form: tuple[str, str, str], *,
+    sizes: tuple[int, ...] = SIZES, tries: int = 6,
+) -> None:
+    for size in sizes:
+        text = _form(*form, size)
+        start = time.process_time()
+        read(text)
+        if time.process_time() - start > FAST_S:
+            assert_linear(lambda k: partial(read, _form(*form, k)), size,
+                          attempts=tries, budget_s=5.0)
+
+
+#: Each codec of Python that the charset of a mail can name.
+CODECS = sorted({m.name for m in pkgutil.iter_modules(encodings.__path__)} - {"aliases"})
+#: A name that is no charset.
+NO_CHARSET = ("unknown-8bit", "x-mac-roman", "a\x00b", "\u00e9", "a" * 100_000, "", None)
+
+
+class TestTheTime:
+    @pytest.mark.parametrize("name", list(READERS))
+    def test_no_hostile_text_takes_more_than_linear_time(self, name: str) -> None:
+        for form in FORMS:
+            try:
+                assert_reads_in_time(READERS[name], form)
+            except AssertionError as exc:
+                pytest.fail(f"{name} on {form!r}: {exc}")
+
+    @pytest.mark.parametrize("name", list(BOUND_READERS))
+    def test_no_hostile_header_takes_long(self, name: str) -> None:
+        """Each takes under 0.3 s. A ``Subject`` of 1 MB took 23 s."""
+        for form in HEADER_FORMS:
+            text = _form(*form, 200_000)
+            start = time.process_time()
+            BOUND_READERS[name](text)
+            assert time.process_time() - start < 2, form
+
+    def test_no_charset_takes_more_than_linear_time(self) -> None:
+        """512 KB of ``charset=punycode`` took 152 s."""
+        for codec in [*CODECS, *NO_CHARSET]:
+            for piece in (b"a", b"a-", b"-", b"\xff", b"\x81", b"+", b"\\", b"~{", b"xn--a."):
+                try:
+                    assert_linear(
+                        lambda k, p=piece, c=codec: partial(linear_text.decode, p * k, c),
+                        80_000, attempts=30, budget_s=2.0)
+                except AssertionError as exc:
+                    pytest.fail(f"{str(codec)[:40]!r} on {piece!r}: {exc}")
+
+    def test_no_mail_decodes_with_the_charset_that_it_names(self) -> None:
+        """Only :func:`acb_common.linear_text.decode` takes the name of a
+        charset from a mail. ``bytes.decode`` takes a constant one."""
+        found = [
+            f"{path.name}:{node.lineno}"
+            for path in (REPO / "apps/services/email_ingestion").rglob("*.py")
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("decode", "get_content")
+            for arg in [*node.args, *(k.value for k in node.keywords)]
+            if not isinstance(arg, ast.Constant)]
+        assert not found
+
+    def test_many_quotes_in_one_body(self) -> None:
+        """The slice of the lines for each "On ... wrote:" shows only on a
+        long body."""
+        assert_linear(lambda k: partial(
+            quoting.trailing_quote_start, "On a wrote:\n>\n" * k + "x"), 32_000)
+
+    def test_the_fence_fails_on_a_quadratic_pattern(self) -> None:
+        """The fence itself. It must see the mildest pattern of the task."""
+        with pytest.raises(AssertionError):
+            assert_reads_in_time(re.compile(r"<[^>]*>").findall, ("", "<", ""), tries=1)
+        with pytest.raises(AssertionError):  # cubic: it stops at the small size
+            assert_reads_in_time(re.compile(r"^# (.+?)\s*#*\s*$").match,
+                                 ("# a", " ", "x"), sizes=(800,), tries=1)
+
+
+# ── 2. The same answer ──────────────────────────────────────────────────────
+
+
+def _random(pieces: list[str], count: int, longest: int, seed: int = 6069) -> Any:
+    rng = random.Random(seed)
+    for _ in range(count):
+        yield "".join(rng.choices(pieces, k=rng.randint(0, longest)))
+
+
+def _old_split_quoted_html(raw: str) -> tuple[str, str]:
+    boundary = (
+        re.compile(r"<div[^>]*\bid=[\"']?appendonsend\b", re.IGNORECASE),
+        re.compile(r"<div[^>]*\bid=[\"']?divRplyFwdMsg\b", re.IGNORECASE),
+        re.compile(r"<div[^>]*\bclass=[\"'][^\"']*gmail_quote", re.IGNORECASE),
+        re.compile(r"<div[^>]*\bclass=[\"'][^\"']*moz-cite-prefix", re.IGNORECASE),
+        re.compile(r"<blockquote[^>]*\btype=[\"']?cite", re.IGNORECASE),
+        re.compile(r"<blockquote\b", re.IGNORECASE),
+    )
+    hr_before = re.compile(
+        r"<hr\b[^>]*>(?:\s|<br\s*/?>|<div[^>]*>|</div>)*$", re.IGNORECASE)
+    if not (raw or "").strip():
+        return raw, ""
+    cut = -1
+    for rx in boundary:
+        m = rx.search(raw)
+        if m:
+            cut = m.start()
+            break
+    if cut <= 0:
+        return raw, ""
+    head = raw[:cut]
+    hr = hr_before.search(head)
+    if hr:
+        cut = hr.start()
+        head = raw[:cut]
+    if not re.sub(r"<[^>]*>", "", head).replace("&nbsp;", " ").strip() \
+            and "<img" not in head.lower():
+        return raw, ""
+    return head, raw[cut:]
+
+
+def _old_split_quoted_text(text: str) -> tuple[str, str]:
+    lines = (text or "").split("\n")
+    idx = -1
+    for i in range(len(lines)):
+        line = lines[i]
+        if not any(rx.match(line) for rx in quoting._TEXT_BOUNDARY):
+            continue
+        if quoting._FROM_LINE.match(line):
+            ahead = "\n" + "\n".join(lines[i:i + 5])
+            if not quoting._HEADER_AHEAD.search(ahead):
+                continue
+        idx = i
+        break
+    if idx < 1:
+        return text, ""
+    main = "\n".join(lines[:idx]).rstrip()
+    if not main.strip():
+        return text, ""
+    quoted = "\n".join(lines[idx:]).strip()
+    return (main, quoted) if quoted else (text, "")
+
+
+def _old_trailing_quote_start(text: str, *, from_block_quotes: bool = False) -> int:
+    lines = text.split("\n")
+    run = quoting._trailing_run(lines)
+    start = run
+    for i in range(run):
+        line = lines[i]
+        if quoting._QUOTED_LINE.match(line):
+            continue
+        if any(rx.match(line) for rx in quoting._TO_THE_END):
+            start = i
+            break
+        if quoting._WROTE_LINE.match(line):
+            ahead = next((x for x in lines[i + 1:] if x.strip()), "")
+            if not quoting._QUOTED_LINE.match(ahead):
+                start = i
+                break
+        if (from_block_quotes or run == len(lines)) and quoting._from_header(lines, i):
+            start = i
+            break
+    if start >= len(lines):
+        return len(text)
+    return sum(len(x) + 1 for x in lines[:start])
+
+
+_OLD_POSTSCRIPT = re.compile(r"^\s*p\.?\s*p?\.?\s*s\b", re.IGNORECASE)
+
+
+def _old_signature_like(tail: list[str]) -> bool:
+    return (bool(tail) and len(tail) <= quoting._SIG_MAX_LINES
+            and all(len(t.strip()) <= quoting._SIG_LINE_MAX_CHARS for t in tail)
+            and not any(quoting._LIST_ITEM.match(t) or _OLD_POSTSCRIPT.match(t)
+                        or t.strip().endswith("?") for t in tail)
+            and any(quoting._CONTACT_LINE.search(t) for t in tail))
+
+
+def _old_strip_signature(text: str) -> str:
+    lines = (text or "").rstrip().split("\n")
+    content = [i for i, line in enumerate(lines) if line.strip()]
+    one_dash_line = sum(1 for line in lines if quoting._SIG_DASHES.match(line)) == 1
+    for i in content[1:]:
+        after = [lines[j] for j in content if j > i]
+        if quoting._MOBILE_FOOTER.match(lines[i]) and len(after) <= 2:
+            return quoting._keep(text, "\n".join(lines[:i]).rstrip())
+        if one_dash_line and quoting._SIG_DASHES.match(lines[i]) and after \
+                and len(after) <= quoting._SIG_MAX_LINES \
+                and all(len(t.strip()) <= quoting._SIG_LINE_MAX_CHARS for t in after) \
+                and not any(quoting._LIST_ITEM.match(t) or _OLD_POSTSCRIPT.match(t)
+                            for t in after):
+            return quoting._keep(text, "\n".join(lines[:i]).rstrip())
+    for i in reversed(content[-quoting._SIG_MAX_LINES - 2:]):
+        if i == content[0] or not quoting._SIGN_OFF.match(lines[i]):
+            continue
+        name = next((j for j in content if j > i), None)
+        if name is None or not quoting._name_like(lines[name]):
+            return text
+        tail = [lines[j] for j in content if j > name]
+        if _old_signature_like(tail):
+            return quoting._keep(text, "\n".join(lines[:name + 1]).rstrip())
+        return text
+    return text
+
+
+def _old_signature_block(body: str) -> str:
+    separator = re.compile(r"^\s*(--\s*|__+|—+|-{2,})\s*$", re.MULTILINE)
+    banner = re.compile(
+        r"^\s*(?:>|On .{0,80}wrote:|-{2,}\s*Original Message|From:\s|Sent from my)",
+        re.IGNORECASE | re.MULTILINE)
+    if not body:
+        return ""
+    quote = banner.search(body)
+    own = (body[: quote.start()] if quote else body).rstrip()
+    if not own:
+        return ""
+    seps = list(separator.finditer(own))
+    if seps:
+        block = own[seps[-1].end():]
+        if block.strip():
+            return block[:contacts._SIGNATURE_TAIL_CHARS]
+    return own[-contacts._SIGNATURE_TAIL_CHARS:]
+
+
+def _old_html_to_text(s: str) -> str:
+    s = re.sub(r"(?i)<\s*br\s*/?>", "\n", s or "")
+    s = re.sub(r"(?i)</\s*(p|div|tr|li|h[1-6]|table)\s*>", "\n", s)
+    s = re.sub(r"<[^>]+>", "", s)
+    s = html.unescape(s)
+    s = re.sub(r"[ \t]+\n", "\n", s)
+    return re.sub(r"\n{3,}", "\n\n", s).strip()
+
+
+def _old_sender_auth_clean(results: str) -> str | None:
+    text = re.sub(r'"(?:[^"\\]|\\.)*"', " q ", results[:sender_auth.HEADER_MAX])
+    if '"' in text:
+        return None
+    text = re.sub(r"\\.", "", text)
+    for _ in range(50):
+        cut = sender_auth._COMMENT.sub(" ", text)
+        if cut == text:
+            break
+        text = cut
+    return None if "(" in text or ")" in text else text
+
+
+def _old_redact(text: str) -> str:
+    def _one(m: re.Match[str]) -> str:
+        return setup_markers.REPLACEMENT.format(
+            service=m.group(1) or "?", key=m.group(2) or "?")
+
+    return setup_markers.OPEN_MARKER_RE.sub(_one, setup_markers.MARKER_RE.sub(_one, text))
+
+
+def _old_generalize_subject(s: str) -> str:
+    s = re.sub(r"\([^)]*\)", "", s)
+    s = re.sub(r"(?:#\d+|\b\d+\b)", "", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _old_title(body: str, kind: str) -> str:
+    """The title of ``a.<kind>``, with the old patterns."""
+    flags = re.IGNORECASE | re.DOTALL
+    if kind == "md":
+        m = re.search(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", body, re.MULTILINE)
+        found = m.group(1) if m else ""
+    else:
+        m = (re.search(r"<title[^>]*>(.*?)</title>", body, flags)
+             or re.search(r"<h1[^>]*>(.*?)</h1>", body, flags))
+        found = re.sub(r"<[^>]+>", "", m.group(1)) if m else ""
+    return re.sub(r"\s+", " ", found).strip() or "a"
+
+
+def _old_angles(value: str) -> str | None:
+    m = re.search(r"<([^>]+)>", value)
+    return m.group(1) if m else None
+
+
+#: The pattern of a page heading whose trailing ``#`` was a part of it.
+_OLD_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
+
+
+def _compress_thread(s: str) -> object:
+    return message_compress._compress_email_thread(s, 60, "…")
+
+
+_OLD_BOUNDARY = re.compile(
+    message_compress._EMAIL_BOUNDARY_RE.pattern.replace(r"[^\S\n]*>", r"\s*>"), re.MULTILINE)
+
+
+def _old_compress_thread(s: str) -> object:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(message_compress, "_EMAIL_BOUNDARY_RE", _OLD_BOUNDARY)
+        return _compress_thread(s)
+
+
+_HTML = ["<div ", "<DIV>", "<div", "<div id=appendonsend>", ' id="divRplyFwdMsg"',
+         "<div class='gmail_quote'>", ' class="a gmail_quote b"', " class='a>b gmail_quote'",
+         " class='moz-cite-prefix'", "<blockquote", "<blockquotes", " type=cite", " type='cite'",
+         "<hr>", "<hr", "<hr ", "<br>", "<br />", "<br", "</div>", ">", "<", "<>", "\n", " ",
+         "\t", "text", "&nbsp;", "&amp;", "&#65;", "&#0065;", "&#1114112;", "<img>", "<p>",
+         "</p>", "</ li >", "'", '"', "id=appendonsend"]
+_TEXT = ["On Mon Ana wrote:\n", " On x wrote:\n", "> q\n", ">", "From: a\n", "Sent: b\n",
+         "-----Original Message-----\n", "---- Forwarded message ----\n", "_____\n", "hello\n",
+         "hello ", "\n", " \n", "\t", "\r\n", "Thanks,\n", "Best regards\n", "Jo Doe\n",
+         "+91 98765 43210\n", "--\n", "-- \n", "--", "---\n", "__\n", "—\n", "-", "\xa0",
+         "Sent from my iPhone\n", "P.S. call me\n", "p  s\n", "p. p. s x\n", "- item\n",
+         "a | b\n", " | \n", "|\n", "| x", "www.x.test\n", "1. x\n", "what?\n", "Desk 4"]
+_HEADER = ['"', "\\", '\\"', "a", " ", "(", ")", "((", ";", "=", "dkim=pass", "header.d=b.test",
+           "<", ">", "<>", "a@b.test", ",", "\n", "#12", "12", "Re: ", "x1", "<a@b.test>"]
+_MARKDOWN = ["#", "##", "# ", "## ", " ", "  ", "\t", "a", "Title", "\n", "a#", "|", "---",
+             ":--", "--:", "| ", "-", "\r\n", "\xa0", "#\n"]
+#: The pieces of one line of a page.
+_LINE = [p for p in _MARKDOWN if "\n" not in p]
+_MARKERS = ["<<<SETUP:", "github", ":", "KEY=v", ">>>", ">", ">>", "\n", " ", "<", "\r\n", "a_1"]
+
+#: ``(the new function, the old one, the pieces, the longest mail in pieces)``.
+PAIRS: dict[str, tuple[Callable[[str], object], Callable[[str], object], list[str], int]] = {
+    "split_quoted_html": (quoting.split_quoted_html, _old_split_quoted_html, _HTML, 10),
+    "split_quoted_text": (quoting.split_quoted_text, _old_split_quoted_text, _TEXT, 10),
+    "trailing_quote_start": (
+        quoting.trailing_quote_start, _old_trailing_quote_start, _TEXT, 10),
+    "trailing_quote_start_from": (
+        partial(quoting.trailing_quote_start, from_block_quotes=True),
+        partial(_old_trailing_quote_start, from_block_quotes=True), _TEXT, 10),
+    "strip_signature": (quoting.strip_signature, _old_strip_signature, _TEXT, 18),
+    "signature_like": (
+        lambda s: quoting._signature_like([x for x in s.split("\n") if x.strip()]),
+        lambda s: _old_signature_like([x for x in s.split("\n") if x.strip()]), _TEXT, 8),
+    "postscript": (
+        lambda s: bool(quoting._POSTSCRIPT.match(s)),
+        lambda s: bool(_OLD_POSTSCRIPT.match(s)), ["p", "P", ".", " ", "s", "\t", "x"], 7),
+    "signature_block": (contacts._signature_block, _old_signature_block, _TEXT, 10),
+    "html_to_text": (signature.html_to_text, _old_html_to_text, _HTML, 12),
+    "looks_html": (
+        signature._looks_html,
+        lambda s: bool(re.search(r"<[a-zA-Z!/][^>]*>", s)), _HTML, 6),
+    "strip_tags": (
+        partial(linear_text.strip_tags, by=" "),
+        lambda s: re.sub(r"<[^>]+>", " ", s), _HTML, 8),
+    "unescape": (linear_text.unescape, html.unescape,
+                 ["&#", "0", "65", "999", "99999999", ";", "x41", "&amp", "&", "a"], 8),
+    "tag_name": (
+        lambda s: (m := chat._TAG_NAME_RE.match(s)) and m.groups(),
+        lambda s: (m := re.match(r"<\s*(/)?\s*([a-zA-Z][a-zA-Z0-9]*)", s)) and m.groups(),
+        ["<", "/", " ", "\n", "a", "p1", "!", ">"], 7),
+    "generalize_subject": (
+        engine._generalize_subject, _old_generalize_subject, _HEADER, 12),
+    "address_in": (
+        lambda s: drafting._address_in("a@b.test", [s]),
+        lambda s: ((m.group(1).strip() if (m := re.search(r"<([^>]*)>", s.strip().lower()))
+                    else s.strip().lower()) == "a@b.test"), _HEADER, 6),
+    "sender_auth": (sender_auth._clean, _old_sender_auth_clean, _HEADER, 12),
+    "gmail_angles": (normaliser._in_angles, _old_angles, _HEADER, 8),
+    "imap_flags": (
+        lambda s: imap._parse_imap_fetch_full(
+            [(b"UID 5 " + s.encode(), b"Subject: x\r\n\r\nx")])[0].labels,
+        lambda s: m.group(1).split() if (
+            m := re.search(r"FLAGS\s+\(([^)]*)\)", "UID 5 " + s)) else [],
+        ["FLAGS (", "FLAGS ", "(", ")", "\\Seen", " ", "BODY[]"], 8),
+    "title_markdown": (
+        # The one difference: TestTheLimits.test_a_heading_of_hash_marks_only.
+        lambda s: artifacts.title_of("a.md", s.encode(), "document").strip("# ") or "a",
+        lambda s: _old_title(s, "md").strip("# ") or "a", _MARKDOWN, 10),
+    "title_html": (
+        lambda s: artifacts.title_of("a.html", s.encode(), "html"),
+        partial(_old_title, kind="html"),
+        [*_HTML, "<title>", "<TITLE", "</title>", "</Title>", "<h1>", "<h1 ", "</h1>"] * 2, 10),
+    "redact": (setup_markers.redact, _old_redact, _MARKERS, 12),
+    "table_rule": (
+        lambda s: bool(chunk._TABLE_SEP.match(s)),
+        lambda s: bool(re.match(
+            r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$", s)),
+        ["|", " ", "---", ":", "-", "\t", "a"], 10),
+    "page_heading": (
+        lambda s: (m := chunk._HEADING.match(s)) and chunk._heading_text(m.group(2)),
+        lambda s: (m := re.match(
+            r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$", s)) and m.group(2).strip(),
+        _LINE, 8),
+    "page_section": (
+        lambda s: studio_knowledge_link.extract_section(s, "a"),
+        lambda s: s if (m := _OLD_HEADING.match(s)) and m.group(2).split() == ["a"] else None,
+        [*_LINE, "# a"], 6),
+    "page_headings": (
+        lambda s: knowledge_tools._headings([s]),
+        lambda s: [(0, len(m.group(1)), [knowledge_tools._line(m.group(2))])] if (
+            m := _OLD_HEADING.match(s)) else [], _LINE, 8),
+    "compress_thread": (_compress_thread, _old_compress_thread, _TEXT, 10),
+}
+
+
+class TestTheSameAnswer:
+    @pytest.mark.parametrize("name", list(PAIRS))
+    def test_on_4000_random_mails(self, name: str) -> None:
+        new, old, pieces, longest = PAIRS[name]
+        answers = set()
+        for text in _random(pieces, 4_000, longest):
+            want = old(text)
+            assert new(text) == want, repr(text)
+            answers.add(repr(want))
+        assert len(answers) > 1, "each mail gave one answer, so the test proves nothing"
+
+    def test_each_real_charset_decodes_as_before(self) -> None:
+        rng = random.Random(6069)
+        for charset in sorted(linear_text.CHARSETS):
+            assert codecs.lookup(charset).name == charset
+            for _ in range(40):
+                data = rng.randbytes(rng.randint(0, 60))
+                assert linear_text.decode(data, charset) == data.decode(charset, "replace")
+        for name in ("US-ASCII", "ISO-8859-1", "latin1", "Windows-1252", "UTF8", "GB2312",
+                     "ks_c_5601-1987", "Shift-JIS", "iso-2022-jp", "koi8-r", "cp65001"):
+            assert codecs.lookup(name).name in linear_text.CHARSETS, name
+
+    def test_the_codecs_that_are_no_charset_of_a_mail(self) -> None:
+        """A new codec of Python fails here. Is it a charset of mail?"""
+        names = set()
+        for codec in CODECS:
+            try:
+                names.add(codecs.lookup(codec).name)
+            except LookupError:  # a codec of Windows only
+                continue
+        assert names - linear_text.CHARSETS - {"mbcs", "oem"} == {
+            "base64", "bz2", "hex", "quopri", "rot-13", "uu", "zlib",  # bytes
+            "idna", "punycode", "raw-unicode-escape", "undefined", "unicode-escape",
+            "charmap", "palmos",
+            "cp037", "cp1006", "cp1026", "cp1140", "cp273", "cp424", "cp500", "cp875",
+        }
+        for codec in (*NO_CHARSET, "idna", "punycode", "undefined", "base64", "rot13"):
+            assert linear_text.decode("Grüße".encode() + b"\xff", codec) == "Grüße\ufffd"
+
+    def test_a_plain_reply(self) -> None:
+        raw = "<p>Yes.</p><hr><div></div><div id=appendonsend></div><div>Old</div>"
+        assert quoting.split_quoted_html(raw) == (
+            "<p>Yes.</p>", "<hr><div></div><div id=appendonsend></div><div>Old</div>")
+        assert contacts._signature_block("Hi\n--\n\n  Dana\n\n> old") == "\n  Dana"
+
+    def test_the_title_of_a_markdown_file(self) -> None:
+        for body, title in {
+            "# Plan": "Plan", "# Plan ##": "Plan", "#  Plan # 2 #  ": "Plan # 2",
+            "text\n## Two\r\n": "Two", "#No\n# Yes": "Yes", "": "a", "# C#": "C",
+        }.items():
+            assert artifacts.title_of("a.md", body.encode(), "document") == title, body
+
+
+# ── 3. The limits ───────────────────────────────────────────────────────────
+
+
+class TestTheLimits:
+    """Each input where the answer changed on purpose."""
+
+    def test_a_number_that_python_cannot_read(self) -> None:
+        """``html.unescape`` raises ``ValueError`` on it."""
+        with pytest.raises(ValueError):
+            html.unescape("&#" + "9" * 5_000 + ";")
+        assert body_backfill.html_text("a &#" + "9" * 5_000 + "; b") == "a \ufffd b"
+        assert linear_text.unescape("&#" + "0" * 5_000 + "65;") == "A"
+        assert linear_text.unescape("&#" + "0" * 5_000 + ";") == "\ufffd"
+
+    def test_a_very_long_subject_shows_that_it_is_cut(self) -> None:
+        mail = imap._parse_one_imap_message(
+            f"Subject: {'a ' * 50_000}\r\n\r\nbody", "1", [], "")
+        assert mail is not None
+        assert mail.subject.endswith(TRUNCATION_MARKER)
+        assert len(mail.subject) <= HEADER_MAX_CHARS + len(TRUNCATION_MARKER)
+        mail = imap._parse_one_imap_message(
+            f"Subject: {'a' * 900}\r\n\r\nbody", "1", [], "")
+        assert mail is not None and mail.subject == "a" * 900
+
+    def test_a_very_long_name_stays_as_it_came(self) -> None:
+        name = "=?utf-8?q?Ana?= " * 10
+        assert addresses.decode_display_name(name) == "Ana" * 10
+        long = "=?utf-8?q?Ana?= " * 200  # over addresses.NAME_MAX_CHARS
+        assert addresses.decode_display_name(long) == long.strip()
+
+    def test_a_group_over_its_limit_gives_no_address(self) -> None:
+        few = "Team:" + "b@c.test," * 100 + ";"
+        many = "Team:" + "b@c.test," * 8_000 + ";"
+        assert len(addresses.parse_address_list(few)) == 100
+        assert len(many) > addresses.GROUP_MAX_CHARS
+        assert addresses.parse_address_list(many) == []
+        # A colon inside quotes is no group, and a long list has no limit of it.
+        named = '"Ana: sales" <a@b.test>,' * 4_000
+        assert len(named) > addresses.GROUP_MAX_CHARS
+        assert len(addresses.parse_address_list(named)) == 4_000
+
+    def test_a_heading_of_hash_marks_only(self) -> None:
+        """The old pattern gave the title ``#``."""
+        assert artifacts.title_of("notes.md", b"# ###\n", "document") == "notes"
