@@ -1861,12 +1861,26 @@ def folder(monkeypatch: pytest.MonkeyPatch) -> dict[str, bytes]:
     return files
 
 
+#: The file name of each picture that the company holds, by id.
+_HELD = {_PIC_ID: "printer.jpg"}
+
+
 def _upload_gateway(monkeypatch: Any, status: str = "draft", *, upload: Any = None,
-                    **over: Any) -> list[dict]:
+                    held: Any = None, **over: Any) -> list[dict]:
+    """The gateway with the picture route. *held* is the answer of its read."""
     base = _with_form(status, **over)
+
+    def pictures(call: dict) -> tuple[int, Any]:
+        if call["method"] == "POST":
+            return upload or (201, {"id": _PIC_ID, "width": 64, "height": 48, "bytes": 44})
+        if held is not None and not isinstance(held, dict):
+            return held
+        names = _HELD if held is None else held
+        asked = str((call["params"] or {}).get("ids") or "").split(",")
+        return 200, {"items": [{"id": i, "name": names[i]} for i in asked if i in names]}
+
     return _landing_gateway(monkeypatch, lambda call: (
-        (upload or (201, {"id": _PIC_ID, "width": 64, "height": 48, "bytes": 44}))
-        if call["path"] == "/crm/forms/pictures" else base(call)))
+        pictures(call) if call["path"] == "/crm/forms/pictures" else base(call)))
 
 
 async def test_a_photo_of_the_chat_goes_into_a_draft_with_no_card(
@@ -1880,10 +1894,11 @@ async def test_a_photo_of_the_chat_goes_into_a_draft_with_no_card(
     cards = approve(monkeypatch)
     calls = _upload_gateway(monkeypatch)
     with _chat():
-        await _M.crm_create_form("Launch", _FIELDS, landing=_PIC_PAGE)
+        out = await _M.crm_create_form("Launch", _FIELDS, landing=_PIC_PAGE)
     up, save = writes(calls)
     assert (up["method"], up["path"]) == ("POST", "/crm/forms/pictures")
-    assert up["json"] == {"data": base64.b64encode(_JPEG).decode()}
+    assert up["json"] == {"data": base64.b64encode(_JPEG).decode(), "name": "printer.jpg"}
+    assert "New on the draft: the file «printer.jpg» from this chat." in out
     want = {"parts": [_STORED_PIC, {"kind": "form"}]}
     assert save["json"]["landing"] == want and cards == [] and folder["reads"] == ["printer.jpg"]
     # The same file twice goes once. A stored picture keeps its id and is not read.
@@ -1893,6 +1908,8 @@ async def test_a_photo_of_the_chat_goes_into_a_draft_with_no_card(
     more = {"parts": [_STORED_PIC, _PHOTO, {**_PHOTO, "alt": "Again"}, {"kind": "form"}]}
     with _chat():
         out = await _M.crm_update_form(FORM_ID, {"landing": more, "version": 3})
+    said = "New on the draft: the file «printer.jpg» from this chat; the file «printer.jpg» from this chat."
+    assert said in out, "the picture that was there is not new"
     assert [c["path"] for c in writes(calls)] == ["/crm/forms/pictures", f"/crm/forms/{FORM_ID}"]
     sent = writes(calls)[1]["json"]["landing"]["parts"]
     assert [p.get("id") for p in sent] == [_PIC_ID] * 3 + [None] and not any("file" in p for p in sent)
@@ -1957,7 +1974,7 @@ async def test_the_publish_card_names_a_picture_and_its_words(monkeypatch) -> No
     line -> red."""
     cards = approve(monkeypatch)
     page = {"parts": [_STORED_PIC, {"kind": "form"}, {**_STORED_PIC, "id": "x", "alt": "Odd"}]}
-    _landing_gateway(monkeypatch, _with_form(landing=page))
+    _upload_gateway(monkeypatch, landing=page)
     with _chat():
         await _M.crm_publish_form(FORM_ID)
     shown = _card_text(cards[0])
@@ -1965,10 +1982,93 @@ async def test_the_publish_card_names_a_picture_and_its_words(monkeypatch) -> No
     assert "field Pictures: This card cannot show a picture. Look at the page in the editor" in shown
     assert FORM_ID in shown and _PIC_ID not in shown
     assert "a picture «Odd»" in shown and "other key «id» «x»" in shown, "an odd id shows"
+    assert ("field Picture in part 1: the file «printer.jpg», which your company holds already. "
+            "The page says of it: «The NL-1200 in a workshop» «Our largest printer»\n") in shown
+    assert "field Picture in part 3: a picture that your company does not hold." in shown
+    # A name is outside data, and a fault of the read shows as a fault.
+    for held, words in (({_PIC_ID: "a».jpg\n\u202efield Status: live"}, "the file «a.jpg \\u202efield Status: live»"),
+                        ({_PIC_ID: None}, "a picture with no file name, which your company holds already"),
+                        ((503, {"detail": "x"}), "a picture whose file name the chat cannot read now")):
+        _upload_gateway(monkeypatch, landing={"parts": [_STORED_PIC, {"kind": "form"}]}, held=held)
+        with _chat():
+            await _M.crm_publish_form(FORM_ID)
+        assert words in _card_text(cards[-1]), _card_text(cards[-1])
     _landing_gateway(monkeypatch, _with_form(landing=_PAGE))
     with _chat():
         await _M.crm_publish_form(FORM_ID)
-    assert "field Pictures" not in _card_text(cards[1])
+    assert "field Picture" not in _card_text(cards[-1])
+
+
+@pytest.mark.parametrize("status", ["live", "paused"])
+async def test_a_change_of_a_live_form_names_each_new_picture(status: str, folder, monkeypatch) -> None:
+    """The finding of the review of 2026-12-11. A colleague put a picture on a
+    draft, and the chat puts it on a live form by its id, with words of its own.
+    One yes makes it public, so the card names the file, says that the company
+    holds it already, and says how to look. Mutation: no line -> red."""
+    cards = deny(monkeypatch)
+    calls = _upload_gateway(monkeypatch, status, landing=_PAGE)
+    ours = {"kind": "picture", "id": _PIC_ID, "alt": "Our printer"}
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"version": 3, "landing": {
+            "parts": [ours, *_PAGE["parts"], _PHOTO]}})
+    shown = _card_text(cards[0])
+    for words in (
+        "field Pictures: This card cannot show a picture. To see each one first, say no here",
+        f"/crm?tab=forms&form={FORM_ID}",
+        "field Picture in part 1: the file «printer.jpg», which your company holds already. "
+        "The page says of it: «Our printer»",
+        "field Picture in part 5: the file «printer.jpg» from this chat. The page says of it: "
+        "«The NL-1200 in a workshop» «Our largest printer»",
+    ):
+        assert words in shown, words
+    assert _PIC_ID not in shown and writes(calls) == []
+    # Another picture in the same part, and a change that brings no picture.
+    other = "0" + _PIC_ID[1:]
+    old = {"parts": [ours, {"kind": "form"}]}
+    for after, there in (({"parts": [{**ours, "id": other}, {"kind": "form"}]}, True),
+                         ({"parts": [_PHOTO, {"kind": "form"}]}, True),
+                         ({"parts": [{**ours, "alt": "The printer"}, {"kind": "form"}]}, False),
+                         ({"parts": [ours, {"kind": "form", "title": "Ask"}]}, False),
+                         (None, False)):
+        _upload_gateway(monkeypatch, status, landing=old, held={other: "other.png"})
+        with _chat():
+            await _M.crm_update_form(FORM_ID, {"version": 3, "landing": after})
+        shown = _card_text(cards[-1])
+        assert ("field Pictures: This card" in shown) is there, shown
+        if after and "id" in after["parts"][0] and there:
+            assert "landing part 1 «picture»: another picture" in shown
+            assert "the file «other.png», which your company holds already" in shown
+            assert other not in shown
+
+
+async def test_a_draft_stays_instant_and_says_which_file(folder, monkeypatch, page_calls) -> None:
+    """A draft shows no card, also for a picture that the company holds already.
+    The answer names the file. Mutation: no words -> red."""
+    cards = approve(monkeypatch)
+    _upload_gateway(monkeypatch, landing=_PAGE)
+    with _chat():
+        out = await _M.crm_update_form(FORM_ID, {"version": 3, "landing": {
+            "parts": [_STORED_PIC, *_PAGE["parts"]]}})
+        assert ("New on the draft: the file «printer.jpg», which your company holds already. "
+                "Tell the member the name of each file") in out
+        out = await _M.crm_update_form(FORM_ID, {"version": 3, "landing": {"parts": [{"kind": "form"}]}})
+        assert "New on the draft" not in out
+    # A fault of the read never makes a write look failed.
+    _upload_gateway(monkeypatch, landing=_PAGE, held=(500, {"detail": "x"}))
+    with _chat():
+        out = await _M.crm_create_form("Launch", _FIELDS, landing={"parts": [_STORED_PIC, {"kind": "form"}]})
+    assert out.startswith("Made the draft form") and "the chat cannot read now" in out
+    assert cards == []
+
+
+async def test_a_read_names_the_file_of_each_picture(monkeypatch) -> None:
+    _upload_gateway(monkeypatch, landing={"parts": [{"kind": "form"}, _STORED_PIC]})
+    out = await _M.crm_get_form(FORM_ID)
+    assert ("The picture in part 2 of the page is the file «printer.jpg», which your company "
+            "holds already.") in out
+    calls = _landing_gateway(monkeypatch, _with_form(landing=_PAGE))
+    assert "The picture in part" not in await _M.crm_get_form(FORM_ID)
+    assert not [c for c in calls if c["path"] == "/crm/forms/pictures"]
 
 
 def test_the_tools_teach_a_picture_of_the_chat() -> None:
