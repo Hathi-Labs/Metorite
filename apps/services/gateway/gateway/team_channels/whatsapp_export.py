@@ -260,6 +260,19 @@ def _is_view_once(low: str) -> bool:
     return low.startswith("<view once ") and low.endswith(" omitted>") and len(low) < 80
 
 
+def _is_deleted_by_admin(body: str) -> bool:
+    """``This message was deleted by admin Dee``: one line, then a short name.
+
+    The name is at most 64 characters and it does not start with a lower case
+    letter. So a sentence such as ``...deleted by admin and I asked why`` is text.
+    """
+    b = body.strip().rstrip(".")
+    if "\n" in b or not b.lower().startswith(_DELETED_BY_ADMIN):
+        return False
+    name = b[len(_DELETED_BY_ADMIN) :].strip()
+    return 0 < len(name) <= 64 and not name[0].islower()
+
+
 def _strip_marks(s: str) -> str:
     return s.translate(_STRIP_MARKS)
 
@@ -515,7 +528,7 @@ def _classify(body: str) -> tuple[str, str | None, str]:
     first = first.strip()
     low = first.lower()
     whole = body.strip().lower().rstrip(".")
-    if whole in _DELETED or whole.startswith(_DELETED_BY_ADMIN):
+    if whole in _DELETED or _is_deleted_by_admin(body):
         return KIND_DELETED, None, ""
     if low in _OMITTED or _is_view_once(low) or body.strip().lower() == "null":
         return KIND_MEDIA, None, _norm_text(caption)

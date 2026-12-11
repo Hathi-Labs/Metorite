@@ -990,3 +990,19 @@ def test_location_and_live_location_are_one_message_each():
     b = _one("Ana: live location shared")
     assert (a.kind, a.body) == ("text", "location: https://maps.google.com/?q=12.9,77.6")
     assert (b.kind, b.sender) == ("text", "Ana")
+
+
+def test_deleted_by_admin_is_only_one_short_line_with_a_name():
+    sentence = "This message was deleted by admin and I asked why"
+    m = _one(f"Carl: {sentence}")
+    assert (m.kind, m.body) == ("text", sentence)
+    # The key is the one that the old parser gave: kind text and the whole text.
+    old = wx._norm_text(sentence)
+    import hashlib
+
+    base = hashlib.sha256(f"wa1|202610251042|text|{old}".encode()).hexdigest()
+    assert m.key == "wa1:" + hashlib.sha256(f"{base}|0".encode()).hexdigest()[:32]
+    multi = _one("Carl: This message was deleted by admin Dee\nand more words")
+    assert (multi.kind, multi.body) == ("text", "This message was deleted by admin Dee\nand more words")
+    assert _one("Carl: This message was deleted by admin Dee").kind == "deleted"
+    assert _one("Carl: This message was deleted by admin " + "D" * 65).kind == "text"
