@@ -273,7 +273,7 @@ describe("a text that only one of the two parsers reads in another way", () => {
     expect(survives(md)).toBe(false);
   });
 
-  it.each(["\u2028", "\u2029", "\r", "\u0085", "\u0000"])("a control character, %j, does not survive", (ch) => {
+  it.each(["\u202e", "\u2066", "\u200f", "\u2028", "\u2029", "\r", "\u0085", "\u0000"])("a control character, %j, does not survive", (ch) => {
     // Mutation: UNSEEN is dropped from `survives` -> red.
     expect(survives(`**a**${ch}b`)).toBe(false);
   });

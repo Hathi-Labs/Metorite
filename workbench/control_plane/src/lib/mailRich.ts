@@ -90,8 +90,9 @@ const LIST_LINE = /^\s*(?:[-+*]|\d+[.)])(?:\s|$)/;
 /** A line with a space, a tab or a no-break space at an end. */
 const PADDED = /^\s|\s$/;
 
-/** A control or a line separator (U+2028): the converter ends a line at some of them. */
-const UNSEEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/;
+/** A control or a line separator (U+2028): the converter ends a line at some
+ *  of them, and it drops each mark of text direction (U+202E). */
+const UNSEEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
 
 const ALNUM = /[\p{L}\p{N}]/u;
 
