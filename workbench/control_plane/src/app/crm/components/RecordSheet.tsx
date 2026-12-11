@@ -33,7 +33,6 @@ import { navLabel, navStep, neighbour, RECORD_PAGE_ATTR } from "../lib/recordNav
 import { nextOpenActivities } from "../lib/timeline";
 import type { FieldLayout } from "../lib/fieldLayout";
 import { recordKey, useCrmStore, type CrmRefusal } from "../lib/store";
-import { touchLines } from "../lib/touch";
 import { recordTabsFor, shownRecordTab, type CrmView, type RecordTab } from "../lib/urlState";
 import { useCrmModeValue } from "../lib/modeContext";
 import { useFieldDefs, useFieldLayout } from "../lib/useCrmMode";
@@ -42,6 +41,7 @@ import { callAskNumber, offerFor, type PendingCall } from "../lib/callOffer";
 import CallOffer, { CallTap } from "./CallOffer";
 import FieldsPanel from "./FieldsPanel";
 import { RecordCard, RecordFacts, RecordLoadFailed, RecordTabBar } from "./RecordShell";
+import RecordTouch from "./RecordTouch";
 import StatusPill from "./StatusPill";
 import Timeline, { TimelineItem } from "./Timeline";
 import type { DealContact, EntitySlug, Status, TimelineEntry } from "../lib/types";
@@ -370,7 +370,6 @@ export function RecordPage({
   const shown = shownRecordTab(entity, tab);
   const status = statuses.find((s) => s.id === record.status_id) ?? null;
   const facts = summaryFacts(entity, record, companyName);
-  const came = touchLines(record);
   const upcoming = shown === "overview" ? nextOpenActivities(timeline, now) : [];
 
   // A tap on a phone number (CRM-X10a). The offer is a button: the member taps
@@ -407,18 +406,7 @@ export function RecordPage({
   return (
     <CallTap.Provider value={(phone) => setPendingCall({ id: String(record.id), phone })}>
     <div className="flex min-h-0 flex-1 flex-col" {...{ [RECORD_PAGE_ATTR]: "" }}>
-      {came.length > 0 && (
-        // Where the record came from (CRX 2a). Outside text: drawn as text, and
-        // never as a link.
-        <div data-record-touch="" className="shrink-0 space-y-0.5 border-b border-border px-4 py-2">
-          {came.map((line) => (
-            <p key={line.label} title={line.text} className="line-clamp-2 break-words text-xs text-foreground">
-              <span className="text-muted-foreground">{line.label}: </span>
-              {line.text}
-            </p>
-          ))}
-        </div>
-      )}
+      <RecordTouch key={String(record.id)} record={record} />
       {/* The summary header (CRM-X4 item 1). It wraps in a narrow card. */}
       <div className="@container flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-4 py-3">
         {statuses.length > 0 && (

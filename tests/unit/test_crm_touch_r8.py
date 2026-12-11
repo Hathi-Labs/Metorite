@@ -378,6 +378,38 @@ class TestTheDeal:
         assert deals[ids["Bo"]].first_touch["tag"] == "stall"
 
 
+    async def test_a_delete_that_zoho_makes_clears_the_copy_too(self, tn) -> None:
+        """Mutation: drop `clear_copies` from `apply_zoho_deletes` -> red."""
+        from gateway.routes.crm import sync_zoho
+
+        p, a = tn, tn.org_a
+        form = await _form(p, a)
+        await _post(p, form, ADA)
+        await _post(p, form, {"first_name": "Bo", "email": "bo@touch.test"})
+        leads = {r.first_name: str(r.id) for r in _rows(p, "crm_leads", a)}
+        ids = {n: (await _ok(p, a, "POST", f"/leads/{i}/convert", {}))["deal"]["id"]
+               for n, i in leads.items()}
+        _exec(p, "UPDATE crm_leads SET zoho_id = 'z-ada' WHERE id = CAST(:l AS uuid)",
+              l=leads["Ada"])
+
+        class Zoho:
+            async def list_deleted(self, module: str, **_: Any) -> list[dict[str, str]]:
+                return [{"id": "z-ada"}] if module == "Leads" else []
+
+        report = sync_zoho.SyncCycleReport(started_at="now")
+        token = bind_tenant(a)
+        try:
+            async with tenant_engine_scope(_app_dsn(p)), tenant_session(a) as db:
+                await sync_zoho.apply_zoho_deletes(db, Zoho(), report, {})
+        finally:
+            release_tenant(token)
+        assert (report.errors, report.zoho_deletes.applied) == ([], {"Leads": 1})
+        assert [r.first_name for r in _rows(p, "crm_leads", a)] == ["Bo"]
+        deals = {str(r.id): r for r in _rows(p, "crm_deals", a)}
+        assert deals[ids["Ada"]].first_touch is None
+        assert deals[ids["Bo"]].first_touch["tag"] == "stall"
+
+
 # ── 5 and 6. The read, and outside text ─────────────────────────────────────
 
 

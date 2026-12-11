@@ -125,15 +125,49 @@ def test_a_touch_holds_the_post_and_nothing_more(on) -> None:
     got = touch.of_post(on, FORM, "stall", _seen(
         utm={"utm_source": "x" * 900, "utm_term": " ‮red\x00 ", "gclid": "no", "utm_medium": 7},
         page_url="https://shop.test/a?utm_source=x&email=ada@x.test#f",
-        referrer="https://r.test/" + "r" * 900), at=at)
+        referrer="https://r.test/" + "r/" * 900), at=at)
     assert got == {
         "form_id": FORM, "tag": "stall", "utm": {"utm_source": "x" * 200, "utm_term": "red"},
-        "page": "https://shop.test/a", "referrer": ("https://r.test/" + "r" * 900)[:500],
+        "page": "https://shop.test/a", "referrer": ("https://r.test/" + "r/" * 900)[:500],
         "at": "2026-12-11T04:30:00+00:00"}
     json.dumps(got)
     assert touch.of_post(on, FORM, None, None, at=at) == {
         "form_id": FORM, "at": "2026-12-11T04:30:00+00:00"}
     assert datetime.fromisoformat(touch.of_post(on, FORM, None, None)["at"]).tzinfo == UTC
+
+
+_JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27uhbUJU1p1r"
+
+
+@pytest.mark.parametrize("segment", [
+    "ada@x.test", "ada%40x.test", "ada%2540x.test", "+91 98000 00000", "919800000000",
+    FORM, f"reset-{FORM.upper()}", "9f86d081884c7d659a2feaa0", _JWT, "aB3xY9kL2mQ",
+    "Zk3J_b-9xQpL7w2TnV", "x" * 40, "INV12345678901",
+])
+def test_a_private_segment_is_masked_in_the_store_and_in_the_words(on, segment) -> None:
+    """Mutation: return False from `_private`, or drop one mask -> red."""
+    url = f"https://ada:pw@shop.test/u/{segment}/pay"
+    got = touch.of_post(on, FORM, None, _seen(page_url=url, referrer=url))
+    assert got["page"] == got["referrer"] == "https://shop.test/u/…/pay"
+    # A touch from before the mask: the read masks it too.
+    assert touch.words({"page": url}, None) == "/u/…/pay"
+    assert touch.words(got, None).endswith("/u/…/pay")
+
+
+def test_the_mask_runs_before_the_cut(on) -> None:
+    got = touch.of_post(on, FORM, None, _seen(
+        page_url="https://s.test/" + "a/" * 237 + "ada.lovelace.long.name@x.test"))
+    assert "ada" not in got["page"] and len(got["page"]) <= 500
+
+
+@pytest.mark.parametrize("path", [
+    "/printers/pro", "/pro-3d-printer-2024-edition", "/blog/2026/12/11/new-printer",
+    "/2026-12-11", "/products/PRO200-X", "/en-IN/contact-us.html", "/p/123456",
+    "/a-very-long-slug-of-many-plain-words-for-a-landing-page", "/WinterSale2026", "/MyBigNewShop", "/iPhone15Pro",
+])
+def test_a_plain_path_stays(on, path) -> None:
+    got = touch.of_post(on, FORM, None, _seen(page_url=f"https://shop.test{path}"))
+    assert got["page"] == f"https://shop.test{path}"
 
 
 def test_the_utm_keys_are_those_of_the_door() -> None:

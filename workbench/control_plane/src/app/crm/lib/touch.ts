@@ -26,6 +26,9 @@ export function touchLines(record: Row | null | undefined): TouchLine[] {
   return lines;
 }
 
+/** A line that may need a third row on a narrow card (about 50 letters a row). */
+export const isLongTouch = ({ label, text }: TouchLine): boolean => label.length + text.length > 84;
+
 /**
  * The answer of a save, with the touch of the record on screen. A save answers
  * with no touch, and no save changes one.

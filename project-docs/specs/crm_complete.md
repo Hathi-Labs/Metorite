@@ -142,7 +142,7 @@ for the check of the flags and of the forms host. The Caddy line for PR 3739
 - **Form to lead:** both touches and `lead_source` from the tag, when it is empty. A minimal lead and a retry keep them too. **Form to a known lead:** `latest_touch` only, and an older touch never replaces a newer one. The same answers again within 10 minutes write nothing, as before.
 - **Form to a known contact:** no touch, because a contact has no column. **Form to deal:** `first_touch` and `lead_source` of the deal. A lead of the same person does not change (S7, B6). **Form to module:** no touch.
 - **Convert:** the deal takes `lead_source` and `first_touch` of the lead.
-- **Erase (DPDP):** a touch can hold personal data. The delete of a lead takes its touches, and it clears the copy on each of its deals. `lead_source` stays, because it is a plain field. UX-7c, the erase of one person, must also clear `crm_deals.first_touch` of a deal that a form made.
+- **Erase (DPDP):** a touch can hold personal data. The delete of a lead takes its touches, and it clears the copy on each of its deals. A delete that the Zoho sync brings does the same. The page and the referrer keep no query, and "…" replaces a path segment that holds an email, a phone number or a long random string. `lead_source` stays, because it is a plain field. UX-7c, the erase of one person, must also clear `crm_deals.first_touch` of a deal that a form made.
 - **Not built:** a report that groups deals by `crm_deals.lead_source`. It goes with 2b.
 
 ### 2b. Value groups. Task 6056. STANDARD

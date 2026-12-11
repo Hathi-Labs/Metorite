@@ -22,7 +22,8 @@ the lead". No route. This module is the ONE builder and the ONE reader of
 
 **Outside text.** A visitor picks the utm keys, the page and the referrer. The
 door already checked each one (``public_form._context``). :func:`of_post` cuts
-each one again, and it keeps no query of the page. :func:`words` makes plain
+each one again, and it keeps no query of the page, and no path segment
+that holds an email, a phone number or a long random string. :func:`words` makes plain
 text: no control or direction character, no scheme and no mark of a link. The
 page draws it as text, and a chat answer puts it in a « » fence.
 
@@ -39,7 +40,7 @@ import unicodedata
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from acb_common import get_logger
 from gateway.routes.crm import flags
@@ -81,6 +82,10 @@ _CLEAR_SQL = (
 )
 
 _UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
+_UUID_IN = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+#: A turn from a letter to a digit, from a digit to a letter, or from a small
+#: letter to a capital. A random string holds many, and a word holds few.
+_TURN = re.compile(r"(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])|(?<=[a-z])(?=[A-Z])")
 _SCHEME = re.compile(r"\b[a-z][a-z0-9+.\-]*:/+", re.I)
 _WWW = re.compile(r"www\.", re.I)
 #: The marks of a link, of code and of emphasis in markdown and HTML.
@@ -100,9 +105,38 @@ def _cut(value: Any, cap: int) -> str | None:
 
 
 def _address(value: Any) -> str | None:
-    """A URL with no query and no fragment, cut to :data:`URL_MAX`."""
+    """A URL with no query, no fragment and no user, and with each private
+    path segment masked, cut to :data:`URL_MAX`. The mask runs before the cut,
+    so a cut never leaves half an email."""
     clean = _cut(value, 10 * URL_MAX)
-    return _cut(re.split(r"[?#]", clean, maxsplit=1)[0], URL_MAX) if clean else None
+    if not clean:
+        return None
+    scheme, mark, rest = re.split(r"[?#]", clean, maxsplit=1)[0].rpartition("://")
+    host, slash, path = rest.partition("/") if mark else ("", "", rest)
+    host = host.rsplit("@", 1)[-1]
+    return _cut(f"{scheme}{mark}{host}{slash}{_masked(path)}", URL_MAX)
+
+
+def _private(segment: str) -> bool:
+    """Whether a path segment can name a person or open a door: an email, a
+    phone number, or a long random string. A slug of words is not private."""
+    said = unquote(unquote(segment))
+    if "@" in said or _UUID_IN.search(said):
+        return True
+    if re.fullmatch(r"[\d\s().+\-]+", said) and sum(c.isdigit() for c in said) >= 9:
+        return True
+    for word in re.split(r"[^A-Za-z0-9]+", said):
+        digits, turns = sum(c.isdigit() for c in word), len(_TURN.findall(word))
+        if len(word) >= 32 or (len(word) >= 12 and digits >= 5) or (
+            len(word) >= 8 and turns >= (3 if digits > 2 else 5)
+        ):
+            return True
+    return False
+
+
+def _masked(path: str) -> str:
+    """*path* with each private segment as "…"."""
+    return "/".join("…" if _private(s) else s for s in path.split("/"))
 
 
 def of_post(org: str | None, form_id: str, tag: str | None, seen: Any,
@@ -218,7 +252,7 @@ def _split(url: Any) -> tuple[str, str]:
     """``(host, path)`` of a stored address."""
     try:
         parts = urlsplit(str(url or ""))
-        return parts.hostname or "", parts.path.rstrip("/")
+        return parts.hostname or "", _masked(parts.path.rstrip("/"))
     except ValueError:
         return "", ""
 

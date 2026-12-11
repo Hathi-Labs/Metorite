@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { keepTouch, touchLines } from "../lib/touch";
 import type { EntitySlug } from "../lib/types";
 import { RecordPage } from "./RecordSheet";
+import RecordTouch from "./RecordTouch";
 
 const noop = () => undefined;
 
@@ -67,6 +68,24 @@ describe("the touch on the card (CRX 2a)", () => {
     const block = html.slice(html.indexOf("data-record-touch"), html.indexOf("</div>"));
     expect(block).not.toContain("<a ");
     expect(block).not.toContain("href=\"");
+  });
+
+  it("a long line opens with a button, and a short one has none", () => {
+    const long = `Contact us form, ${"a-long-tag-".repeat(7)}, campaign spring, /printers/pro`;
+    const draw = (came_from: string, startOpen = false) =>
+      renderToStaticMarkup(createElement(RecordTouch, { record: { touch: { came_from } }, startOpen }));
+    expect(draw(CAME)).not.toContain("<button");
+    expect(draw(CAME)).not.toContain("line-clamp");
+    const shut = draw(long);
+    expect(shut).toMatch(/<button[^>]*aria-expanded="false"/);
+    expect(shut).toContain("Show all");
+    expect(shut).toContain("line-clamp-2");
+    const open = draw(long, true);
+    expect(open).toMatch(/<button[^>]*aria-expanded="true"/);
+    expect(open).not.toContain("line-clamp");
+    expect(open).toContain("campaign spring, /printers/pro");
+    const target = /aria-controls="([^"]+)"/.exec(shut)![1];
+    expect(shut).toContain(`id="${target}"`);
   });
 
   it("stays on the card after a save, for the same record only", () => {

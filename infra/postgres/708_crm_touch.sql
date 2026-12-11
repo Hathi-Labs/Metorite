@@ -1,5 +1,5 @@
 -- ============================================================================
--- 705_crm_touch.sql — where a lead and a deal came from (CRX rung 2a,
+-- 708_crm_touch.sql — where a lead and a deal came from (CRX rung 2a,
 -- task 6055, epic 2732).
 --
 -- What:
