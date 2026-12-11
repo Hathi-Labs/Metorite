@@ -288,7 +288,7 @@ function Draft({
       </section>}
       {ready && <Rows title="Duplicates" rows={plan.matches} total={plan.counts.match ?? 0} />}
       {ready && <Rows title="Rows with a problem" rows={plan.problems} total={plan.counts.bad ?? 0} />}
-      <footer className={`${PART} flex flex-wrap items-center gap-2 space-y-0`}>
+      <footer className="flex flex-wrap items-center gap-2 px-4 py-3">
         <Button
           size="sm"
           disabled={busy || Boolean(plan.blocked)}

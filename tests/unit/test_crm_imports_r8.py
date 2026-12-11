@@ -431,11 +431,22 @@ async def test_r8_the_phone_of_an_office_in_one_file(ns, app_engine) -> None:
 async def test_r8_a_lead_that_became_a_deal_is_no_duplicate(ns, app_engine) -> None:
     await _import(ns, ns.org_a, CSV)
     with ns.admin_engine.begin() as c:
-        c.execute(text("SET LOCAL session_replication_role = replica"))
-        c.execute(text("UPDATE crm_leads SET converted_deal_id = gen_random_uuid() WHERE "
-                       "organization_id = CAST(:o AS uuid)"), {"o": ns.org_a})
-    run = await _upload(ns, ns.org_a, "Email\nben@x.test\n")
-    assert run["plan"]["counts"]["new"] == 1
+        c.execute(text(
+            "WITH s AS (INSERT INTO crm_deal_statuses (organization_id, name, position, type) "
+            "VALUES (CAST(:o AS uuid), 'Open', 0, 'open') RETURNING id), d AS ("
+            "INSERT INTO crm_deals (organization_id, name, status_id) "
+            "SELECT CAST(:o AS uuid), 'Deal', id FROM s RETURNING id) "
+            "UPDATE crm_leads SET converted_deal_id = d.id FROM d "
+            "WHERE organization_id = CAST(:o AS uuid)"), {"o": ns.org_a})
+    try:
+        run = await _upload(ns, ns.org_a, "Email\nben@x.test\n")
+        assert run["plan"]["counts"]["new"] == 1
+    finally:
+        with ns.admin_engine.begin() as c:
+            for sql in ("UPDATE crm_leads SET converted_deal_id = NULL", "DELETE FROM crm_deals",
+                        "DELETE FROM crm_deal_statuses"):
+                c.execute(text(f"{sql} WHERE organization_id = CAST(:o AS uuid)"),
+                          {"o": ns.org_a})
 
 
 async def test_r8_a_person_of_the_crm_is_no_new_lead(ns, app_engine) -> None:
@@ -609,19 +620,21 @@ async def test_r8_a_record_that_a_form_points_to_stays(ns, app_engine, entity, k
            "ORDER BY email NULLS LAST")
     lead = _rows(ns, ns.org_a, sql)[0]
     with ns.admin_engine.begin() as c:
-        # No foreign key check: the form itself is no part of this test.
-        c.execute(text("SET LOCAL session_replication_role = replica"))
-        c.execute(text("INSERT INTO crm_form_submissions (organization_id, form_id, outcome, "
-                       "record_kind, record_id) VALUES (CAST(:o AS uuid), gen_random_uuid(), "
-                       "'linked', :k, CAST(:l AS uuid))"),
+        c.execute(text("WITH f AS (INSERT INTO crm_forms (organization_id, name, owner_rule, "
+                       "thank_you, created_by) VALUES (CAST(:o AS uuid), 'F', "
+                       "'{\"kind\": \"member\"}', '{\"kind\": \"message\"}', 'a@x.test') "
+                       "RETURNING id) INSERT INTO crm_form_submissions (organization_id, "
+                       "form_id, outcome, record_kind, record_id) SELECT CAST(:o AS uuid), id, "
+                       "'linked', :k, CAST(:l AS uuid) FROM f"),
                   {"o": ns.org_a, "l": str(lead.id), "k": kind})
     try:
         await _undo(ns, ns.org_a, done["change_id"])
         assert [x.id for x in _rows(ns, ns.org_a, sql)] == [lead.id]
     finally:
         with ns.admin_engine.begin() as c:
-            c.execute(text("DELETE FROM crm_form_submissions WHERE record_id = "
-                           "CAST(:l AS uuid)"), {"l": str(lead.id)})
+            for table in ("crm_form_submissions", "crm_forms"):
+                c.execute(text(f"DELETE FROM {table} WHERE organization_id = "
+                               "CAST(:o AS uuid)"), {"o": ns.org_a})
 
 
 async def test_r8_the_undo_ends_after_thirty_days(ns, app_engine) -> None:

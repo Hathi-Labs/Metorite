@@ -13,6 +13,7 @@ approved_at
 archived_at
 auto_run_chosen_at
 avatar_updated_at
+beat_at
 built_at
 cancelled_at
 categorized_at
@@ -133,6 +134,7 @@ overridden_at
 parked_at
 parsed_at
 paused_at
+pending_at
 pinned_at
 planned_end
 pr_updated_at
