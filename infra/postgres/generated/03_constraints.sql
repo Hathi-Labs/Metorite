@@ -3302,6 +3302,18 @@ ALTER TABLE pm_agent_run_notices ADD CONSTRAINT pm_agent_run_notices_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS pm_agent_run_notices_org_idx ON pm_agent_run_notices (organization_id);
 
+-- pm_agent_run_starts
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_agent_run_starts WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_agent_run_starts still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_agent_run_starts ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_agent_run_starts ADD CONSTRAINT pm_agent_run_starts_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_agent_run_starts_org_idx ON pm_agent_run_starts (organization_id);
+
 -- studio_draft_revisions
 DO $$
 BEGIN
@@ -3337,3 +3349,27 @@ ALTER TABLE studio_package_logos ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE studio_package_logos ADD CONSTRAINT studio_package_logos_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS studio_package_logos_org_idx ON studio_package_logos (organization_id);
+
+-- crm_form_pictures
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM crm_form_pictures WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: crm_form_pictures still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE crm_form_pictures ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE crm_form_pictures ADD CONSTRAINT crm_form_pictures_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS crm_form_pictures_org_idx ON crm_form_pictures (organization_id);
+
+-- crm_form_versions
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM crm_form_versions WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: crm_form_versions still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE crm_form_versions ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE crm_form_versions ADD CONSTRAINT crm_form_versions_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS crm_form_versions_org_idx ON crm_form_versions (organization_id);

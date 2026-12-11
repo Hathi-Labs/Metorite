@@ -102,6 +102,7 @@ ACTS: tuple[tuple[str, str, str | None], ...] = (
     ("resume", store.RESUME_OP, None),
     ("uninstall", "package.uninstall", None),
     ("member_repair", store.REPAIR_PIN_OP, None),
+    ("pin_remove", store.REPAIR_PIN_REMOVE_OP, None),
 )
 
 MUTATIONS = """
@@ -305,6 +306,10 @@ def test_each_act_on_a_tool_package_writes_exactly_one_audit_row(world) -> None:
         out["uninstall"] = await _route(a, routes.uninstall_package, package_id=pid,
                                         request=_Body({"scope": OPS}), user=_user(a, OWEN))
         mark("uninstall")
+        # SBX-12d: CAT removes the pin that the repair made.
+        async with tenant_session(a) as db:
+            out["pin_remove"] = await store.remove_member_pin(db, CAT, pid)
+        mark("pin_remove")
         async with tenant_session(w.b) as db:
             out["org_b_pause"] = await store.pause_package(db, ZED, pid)
         out["org_b_share"] = await _route(w.b, routes.share_package, package_id=pid,
@@ -322,6 +327,7 @@ def test_each_act_on_a_tool_package_writes_exactly_one_audit_row(world) -> None:
                 "uninstall"):
         assert out[act][0] in (200, 201, 202), (act, out[act])
     assert out["member_repair"].version == 3 and out["member_repair"].published_by == CAT
+    assert out["pin_remove"] == 3
     assert out["pause"] is not None and out["pause"].changed
     assert out["resume"] is not None and out["resume"].changed
 
@@ -345,6 +351,7 @@ def test_each_act_on_a_tool_package_writes_exactly_one_audit_row(world) -> None:
         "resume": (ABE, 2, store.RESUME_OP, None),
         "uninstall": (OWEN, 2, "package.uninstall", None),
         "member_repair": (CAT, 3, store.REPAIR_PIN_OP, None),
+        "pin_remove": (CAT, 3, store.REPAIR_PIN_REMOVE_OP, None),
     }
     for act, (actor, version, op, review) in want.items():
         org, who, got_version, detail = acts[act]

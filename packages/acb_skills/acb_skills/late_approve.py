@@ -238,14 +238,16 @@ def card_text_of(title: str, detail: str, context: str,
 
 
 def late_yes_names() -> frozenset[str]:
-    """The names of the tools whose card may take a late yes: the first-party
-    writes that stay in Metorite (``egress.HELD_CARD_WRITE_TOOLS``), and
-    :data:`BUILD_TOOLS`. A fault gives none."""
+    """The names of the tools whose card may take a late yes, and so the names
+    that an act key may carry: the first-party writes that stay in Metorite
+    (``egress.HELD_CARD_WRITE_TOOLS``), less the ones that each time need a
+    press of their own (``egress.PRESS_ONLY_TOOLS``, FORGE-W4), and
+    :data:`BUILD_TOOLS` (task 6012). A fault gives none."""
     try:
-        from acb_skills.egress import HELD_CARD_WRITE_TOOLS
+        from acb_skills.egress import HELD_CARD_WRITE_TOOLS, PRESS_ONLY_TOOLS
     except Exception:
         return frozenset()
-    return frozenset(HELD_CARD_WRITE_TOOLS) | frozenset(BUILD_TOOLS)
+    return (frozenset(HELD_CARD_WRITE_TOOLS) - PRESS_ONLY_TOOLS) | frozenset(BUILD_TOOLS)
 
 
 def is_build_tool(tool: Any) -> bool:

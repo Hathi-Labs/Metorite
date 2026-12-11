@@ -39,6 +39,9 @@ sessions when the run context names one. The previous tool could read any
 member's conversations — its own docstring example did exactly that — which the
 visibility ladder (``tenancy_and_visibility.md`` §3.3, chat is
 private/people/org) never permitted.
+
+Task 6063: the tool reads only in the member's own chat (:func:`_own_chat`).
+Spec: ``projects_ai_chat.md`` §21.13, rule 5.
 """
 from __future__ import annotations
 
@@ -53,6 +56,9 @@ _MAX_LIMIT = 50
 _CONTENT_CAP = 2000
 #: CTX-2 (task 5890): the whole answer stays under the spill size (60000).
 _RESULT_MAX = 56_000
+#: Task 6063: the answer of a run that is not the member's own chat.
+NOT_OWN_CHAT = ("Past chats are read only in the member's own chat, and this run is not one. "
+                "Nothing was read.")
 
 #: The only two tables this tool returns rows from, ever. Not configurable — a
 #: table name that arrives as data is the hole this module was rewritten to
@@ -82,6 +88,11 @@ _RESULT_MAX = 56_000
 #: WB-45, task 4733: the last column is the mark of a message that the member
 #: forwarded on WhatsApp (``bot_run.FORWARDED_EVENT``). It is never a key of
 #: the answer (:func:`_framed_forward`).
+#:
+#: TC-3a (``team_chats.md`` §7.3): a chat that read a team chat gives its rows
+#: to itself only. Else its answers came into another chat of the member, and
+#: the member can share that chat. ``:here`` is the chat of the run, from the
+#: run binding. A chat that read mail is not held.
 _SEARCH_HEAD = """
 SELECT m.role,
        m.content,
@@ -102,6 +113,7 @@ SELECT m.role,
    AND
 """
 _SEARCH_TAIL = """
+   AND (s.team_chat_read_at IS NULL OR s.id = :here)
    AND NOT (
        COALESCE(s.history_visibility, 'full') = 'since_join'
        AND EXISTS (
@@ -163,6 +175,30 @@ def _framed_forward(entry: dict, frame: UntrustedFrame) -> dict:
             "content": frame.wrap(_FORWARD_LABEL, str(entry.get("content") or ""))}
 
 
+def _this_chat() -> str:
+    """The chat of the run on this frame, as the run boundary bound it, or ``""``.
+    Never a tool argument."""
+    try:
+        from acb_skills.write_artifact import artifact_context
+
+        return str(artifact_context().get("session_id") or "")
+    except Exception:
+        return ""
+
+
+def _own_chat() -> bool:
+    """True when the run is the member's own chat (``home_tools._solo_run``,
+    the one answer of ``executor.run_is_solo``). A run that cannot say reads
+    False. A delegated run reads its parent's answer. Task 6063. Fence:
+    ``tests/unit/test_h201_readers_under_rls.py``."""
+    try:
+        from acb_skills.home_tools import _solo_run
+
+        return _solo_run()
+    except Exception:
+        return False
+
+
 def _fit(output: list[dict], start: int, line: str) -> tuple[str, str]:
     """``(the JSON text, the page line)`` of *output*, in at most
     :data:`_RESULT_MAX` characters. It drops the last rows until the text fits,
@@ -206,7 +242,7 @@ async def query_history(
 
     Notes:
         This tool takes **search criteria, not SQL**. It reads conversation
-        history only — no other data is reachable through it.
+        history only, and only in the member's own chat.
     """
     try:
         lim = max(1, min(int(limit or 10), _MAX_LIMIT))
@@ -232,6 +268,7 @@ async def query_history(
         "since_days": days,
         "limit": lim,
         "offset": start,
+        "here": _this_chat(),
     }
 
     # H-201 (``projects_ai_chat.md`` §21.13). ``chat_message`` and
@@ -243,6 +280,9 @@ async def query_history(
     # D12: with no acting member there is no reader, so nothing is visible.
     if not params["uid"]:
         return "[]"
+    # Task 6063: the answer is for the member, in the member's own chat.
+    if not _own_chat():
+        return NOT_OWN_CHAT
 
     try:
         from gateway.rooms import SESSION_VISIBLE_SQL

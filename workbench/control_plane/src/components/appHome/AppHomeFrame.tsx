@@ -72,7 +72,7 @@ class RegionBoundary extends Component<{ what: string; children: ReactNode }, { 
   }
 }
 
-function RegionError({ message, retry }: { message: string; retry?: () => void }) {
+export function RegionError({ message, retry }: { message: string; retry?: () => void }) {
   return (
     <div data-home-error="" role="status" className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3 text-sm text-muted-foreground">
       <Icon name="AlertCircle" size={16} className="shrink-0 text-destructive" aria-hidden />
@@ -108,7 +108,7 @@ function Region({
   more,
   children,
 }: {
-  id: "places" | "needs" | "recent" | "list";
+  id: "places" | "needs" | "recent" | "list" | "own";
   title: string;
   /** The link to all rows, shown when the region holds more than it draws. */
   more?: { label: string; href: string } | null;
@@ -183,14 +183,25 @@ export function HomeHeader({ app, sentence, loading = false, error = null, job, 
 
 // ── Numbers ─────────────────────────────────────────────────────────────────
 
-export function HomeNumbers({ read, empty }: { read: RegionRead<HomeNumber>; empty: HomeEmpty }) {
+export function HomeNumbers({
+  read,
+  empty,
+  wrap = false,
+}: {
+  read: RegionRead<HomeNumber>;
+  empty: HomeEmpty;
+  /** Two tiles to a row that wraps on a phone, in place of one row that scrolls (CRM 1c). */
+  wrap?: boolean;
+}) {
+  const row = wrap ? NUMBERS_WRAP : NUMBERS_ROW;
+  const cell = wrap ? NUMBER_CELL_WRAP : NUMBER_CELL;
   const view = regionView(read, HOME_LIMITS.numbers);
   let body: ReactNode;
   if (view.kind === "loading") {
     body = (
-      <div role="status" aria-busy="true" aria-label="Loading numbers" className={NUMBERS_ROW}>
+      <div role="status" aria-busy="true" aria-label="Loading numbers" className={row}>
         {Array.from({ length: HOME_LIMITS.numbers }, (_, i) => (
-          <Skeleton key={i} className={`h-20 ${NUMBER_CELL}`} />
+          <Skeleton key={i} className={`h-20 ${cell}`} />
         ))}
       </div>
     );
@@ -200,9 +211,9 @@ export function HomeNumbers({ read, empty }: { read: RegionRead<HomeNumber>; emp
     body = <RegionEmpty empty={empty} />;
   } else {
     body = (
-      <div data-home-numbers="" className={NUMBERS_ROW}>
+      <div data-home-numbers="" className={row}>
         {view.shown.map((n) => (
-          <div key={n.key} className={NUMBER_CELL}>
+          <div key={n.key} className={cell}>
             <StatTile
               href={n.href}
               countUp={false}
@@ -239,6 +250,10 @@ const NUMBERS_ROW = "flex min-w-0 snap-x gap-3 overflow-x-auto pb-1 @2xl:grid @2
 // so the member sees that the row scrolls (§4.6.3 rule 9). A wide row is a
 // grid of four, and the basis then has no effect.
 const NUMBER_CELL = "min-w-0 shrink-0 basis-[40%] snap-start @2xl:basis-auto";
+// The wrapping form (CRM 1c): two columns on a phone, four on a wide page. No
+// tile is cut by the edge, and none hides behind a scroll.
+const NUMBERS_WRAP = "grid min-w-0 grid-cols-2 gap-3 @2xl:grid-cols-4";
+const NUMBER_CELL_WRAP = "min-w-0";
 
 // ── Places ──────────────────────────────────────────────────────────────────
 
@@ -386,6 +401,18 @@ export function HomeRecent({
 }
 
 /**
+ * A region that the app draws itself, such as the pinned funnels of the CRM
+ * (CRX 5e). The frame gives it the title and the place. The app passes it as `own`.
+ */
+export function HomeOwn({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <Region id="own" title={title}>
+      {children}
+    </Region>
+  );
+}
+
+/**
  * The props of the optional list under the places (AH-3). An app may draw one
  * short list there, such as the projects that need attention (§4.6.7). Its
  * title is the anchor of a number tile that opens it: `app-home-list`.
@@ -408,10 +435,12 @@ export function HomeList({ title, read, limit, all, empty, tone }: HomeListProps
 
 export interface AppHomeFrameProps {
   header: HomeHeaderProps;
-  numbers: { read: RegionRead<HomeNumber>; empty: HomeEmpty };
+  numbers: { read: RegionRead<HomeNumber>; empty: HomeEmpty; wrap?: boolean };
   places: { read: RegionRead<HomePlace>; title: string; all: { label: string; href: string }; empty: HomeEmpty };
   /** An optional short list under the places (AH-3), such as "Need attention". */
   list?: HomeListProps;
+  /** An optional region of the app's own under the places (`HomeOwn`). It fails alone, as each region. */
+  own?: { what: string; node: ReactNode } | null;
   needs: { read: RegionRead<HomeRow>; all: string; empty?: HomeEmpty };
   recent: { read: RegionRead<HomeRow>; all: string; empty: HomeEmpty; door?: { label: string; href: string } };
 }
@@ -421,7 +450,7 @@ export interface AppHomeFrameProps {
  * you and Recent side by side, and keeps the order for a screen reader. An
  * app's optional list sits under the places, before Needs me.
  */
-export function AppHomeFrame({ header, numbers, places, list, needs, recent }: AppHomeFrameProps) {
+export function AppHomeFrame({ header, numbers, places, list, own, needs, recent }: AppHomeFrameProps) {
   return (
     <div data-app-home="" className="@container flex min-w-0 flex-col gap-5">
       <RegionBoundary what="the header">
@@ -438,6 +467,7 @@ export function AppHomeFrame({ header, numbers, places, list, needs, recent }: A
           <HomeList {...list} />
         </RegionBoundary>
       ) : null}
+      {own ? <RegionBoundary what={own.what}>{own.node}</RegionBoundary> : null}
       <div className="grid min-w-0 grid-cols-1 gap-5 @4xl:grid-cols-2">
         <RegionBoundary what="what needs you">
           <HomeNeeds {...needs} />

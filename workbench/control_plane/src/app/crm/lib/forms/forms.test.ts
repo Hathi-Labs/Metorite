@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { formsGate, formsOn, showFormsRow } from "./formsFlag";
+import { formsGate, formsOn, showFormsRow, studioOn } from "./formsFlag";
 import { rowActions, rowOpensOnClick, statusAccentOf, STATUS_WORDS, submissionsText, targetText, updatedText } from "./listModel";
 import { mayLeaveForms, setFormsDirty } from "./leaveGuard";
 import { canSave, saveNote } from "./editorState";
@@ -205,5 +205,32 @@ describe("a click on a row (P3d)", () => {
   it("opens the form unless it lands on a link, button or menu", () => {
     expect(rowOpensOnClick(el(false))).toBe(true);
     expect(rowOpensOnClick(el(true))).toBe(false);
+  });
+});
+
+describe("the four steps in the URL, and the studio flag (WF-3a, task 6089)", () => {
+  it("round trips the Answers step, and keeps the three old keys", () => {
+    for (const qs of ["tab=forms&form=f1&ftab=answers", "tab=forms&form=f1&ftab=embed", "tab=forms&form=f1&ftab=results", "tab=forms&form=new&ftab=answers"]) {
+      expect(serializeView(parseView(qs))).toBe(qs);
+    }
+    expect(parseView("tab=forms&form=f1&ftab=answers").formTab).toBe("answers");
+    expect(viewHref(selectFormTab(openForm(DEFAULT_VIEW, "f1"), "answers"))).toBe("/crm?tab=forms&form=f1&ftab=answers");
+  });
+  it("gives a new form only Design and Answers", () => {
+    expect(parseView("tab=forms&form=new&ftab=results").formTab).toBe("edit");
+    expect(serializeView({ ...parseView("tab=forms&form=new"), formTab: "results" })).toBe("tab=forms&form=new");
+  });
+  it("reads form_studio as true only when it is true, and only inside a Native CRM with forms", () => {
+    expect(studioOn({ mode: "native", form_studio: true } as never)).toBe(true);
+    expect(studioOn({ mode: "native", form_studio: "yes" } as never)).toBe(false);
+    expect(studioOn({ mode: "native" })).toBe(false);
+    expect(studioOn(null)).toBe(false);
+    const hook = readFileSync(join(HERE, "formsFlag.ts"), "utf8");
+    expect(hook).toContain("studio: flagOn && studioOn(body)");
+  });
+  it("adds Duplicate to the menu of a row with the flag, and not without it", () => {
+    expect(rowActions("draft").map((a) => a.id)).toEqual(["edit", "publish", "delete"]);
+    expect(rowActions("draft", true).map((a) => a.id)).toEqual(["edit", "duplicate", "publish", "delete"]);
+    expect(rowActions("live", true).map((a) => a.label)).toEqual(["Edit", "Duplicate", "Share", "Pause", "Close"]);
   });
 });

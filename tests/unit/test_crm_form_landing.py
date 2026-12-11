@@ -477,7 +477,7 @@ def test_the_top_of_the_page(on) -> None:
     assert 'class="l-org"' not in with_logo
     # A page that starts with the form shows it beside the headline.
     beside = _draw({"parts": [FORM, TEXT]}, config=live)
-    assert 'class="l-hero l-with"' in beside and 'class="l-form"' not in beside
+    assert 'class="l-hero l-with l-ask"' in beside and 'class="l-form"' not in beside
     assert beside.count('<form id="form"') == 1 and beside.count('href="#form"') == 1
     # A name of nobody leaves no empty line.
     assert 'class="l-org"' not in _draw(org="", config=live)
@@ -560,7 +560,7 @@ def _code(exc: pytest.ExceptionInfo) -> tuple[int, str]:
     return exc.value.status_code, exc.value.detail["code"]
 
 
-def test_the_flag_stops_a_new_page_and_never_loses_a_stored_one(on, monkeypatch) -> None:
+async def test_the_flag_stops_a_new_page_and_never_loses_a_stored_one(on, monkeypatch) -> None:
     """Mutation: store the body of a save with the flag off -> the page that
     the member cannot see is gone -> red."""
     monkeypatch.setattr(forms, "current_tenant", lambda: ORG)
@@ -568,21 +568,22 @@ def test_the_flag_stops_a_new_page_and_never_loses_a_stored_one(on, monkeypatch)
     row = SimpleNamespace(landing=json.dumps(odd))
     other = {"parts": [FORM]}
 
-    def saved(*args: Any, **keys: Any) -> Any:
-        value = forms.landing_value(*args, **keys)
+    async def saved(*args: Any, **keys: Any) -> Any:
+        value = await forms.landing_value(None, *args, **keys)
         return value if value is None else json.loads(value)
 
-    assert saved(_in(landing=PAGE)) == PAGE and saved(_in()) is None
-    assert saved(_in(landing=other), row) == other and saved(_in(), row) is None
+    assert await saved(_in(landing=PAGE)) == PAGE and await saved(_in()) is None
+    assert await saved(_in(landing=other), row) == other and await saved(_in(), row) is None
+    assert await saved(_in(), row, sent=False) == odd, "with the flag on too"
     monkeypatch.setattr(get_settings(), "crm_form_landing_orgs", "", raising=False)
     for args in ((_in(landing=PAGE),), (_in(landing=other), row)):
         with pytest.raises(HTTPException) as exc:
-            forms.landing_value(*args)
+            await forms.landing_value(None, *args)
         assert _code(exc) == (409, "landing_off")
-    assert saved(_in()) is None and saved(_in(), SimpleNamespace(landing=None)) is None
-    assert saved(_in(), row, sent=False) == odd, "a save that names no page keeps it"
-    assert saved(_in(landing=PAGE), row) == odd, "a save of the same page keeps it"
-    assert saved(_in(), row, sent=True) is None, "null removes it"
+    assert await saved(_in()) is None and await saved(_in(), SimpleNamespace(landing=None)) is None
+    assert await saved(_in(), row, sent=False) == odd, "a save that names no page keeps it"
+    assert await saved(_in(landing=PAGE), row) == odd, "a save of the same page keeps it"
+    assert await saved(_in(), row, sent=True) is None, "null removes it"
 
 
 ASKS = ("Password", "Your pass-word", "PASSCODE", "OTP", "Enter the OTPs", "O.T.P.",

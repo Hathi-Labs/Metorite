@@ -72,11 +72,11 @@ describe("the confirm of a publish", () => {
     const list = read("FormsSection.tsx");
     expect(editor).toContain("if (publishAsks(saved, liveAcked())) setAsking({ publish: saved });");
     expect(editor.match(/onStatus\("publish"[^)]*\)/g)).toEqual([
-      'onStatus("publish", saved.version)', 'onStatus("publish", asked.version)',
+      'onStatus("publish", saved.version)', 'onStatus("publish", ready.version)', 'onStatus("publish", asked.version)',
     ]);
-    expect(editor).toContain("body={asked ? publishWords(asked) : \"\"}");
+    expect(editor).toContain("body={asked ? publishWords(asked, landingOn) : \"\"}");
     expect(list).toContain('if (action === "publish") return void askPublish(row);');
-    expect(list).toContain("body={asking?.kind === \"publish\" ? publishWords(asking.form) : \"\"}");
+    expect(list).toContain("body={asking?.kind === \"publish\" ? publishWords(asking.form, landing) : \"\"}");
     expect(list).toContain('ask.kind === "publish" ? ask.form.version : 0');
     expect(list.match(/api\.publish\([^)]*\)/g)).toEqual(["api.publish(id, version)"]);
   });

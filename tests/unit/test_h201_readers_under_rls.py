@@ -45,6 +45,8 @@ Mutations this suite catches (R7):
 * ``query_history`` with no forward mark in its ``SELECT`` (task 4733):
   ``test_query_history_frames_a_forward_as_another_persons_words`` goes red,
   because the forward reads as a ``user`` row.
+* ``_own_chat`` always True in ``history_tools`` (task 6063):
+  ``test_query_history_answers_in_the_members_own_chat`` goes red.
 
 The source fence at the end reads the code, so it runs with no database.
 
@@ -569,10 +571,11 @@ def test_step_two_checks_the_derived_root_on_its_own(graph_as_app, clone_roots, 
 # ── acb_skills/history_tools.py — query_history ─────────────────────────────
 
 def _history(org: str | None, user: str | None = None, *, verified: bool = True,
-             **criteria) -> str:
+             solo: bool | None = True, **criteria) -> str:
     """``query_history`` on a run frame that carries *org* and *user*, the
     way the executor sets them: ``_RUN_ORG`` keyed by the run's thread id,
-    and the run context with the member that the session verified."""
+    and the run context with the member that the session verified. *solo* is
+    the ``solo_room`` of the run boundary, and ``None`` binds nothing."""
     from acb_common import bind_run_context
     from acb_skills.history_tools import query_history
     from orchestrator import executor
@@ -581,6 +584,7 @@ def _history(org: str | None, user: str | None = None, *, verified: bool = True,
 
     async def _go() -> str:
         executor._stream_relay_thread_id.set(tid)
+        executor._bind_solo_room(solo)
         bind_run_context(thread_id=tid, user=user, member_verified=verified)
         if org:
             executor._RUN_ORG[tid] = org
@@ -673,6 +677,70 @@ def test_query_history_reads_only_rooms_the_member_may_read(graph_as_app, monkey
     assert _history(a, _ALICE, verified=False, search=term) == "[]"
     # A thread criterion cannot reach past the rule.
     assert _seen(_ALICE, thread_id=bobs) == set()
+
+
+@_DB_GATE
+def test_query_history_answers_in_the_members_own_chat(graph_as_app, monkeypatch):  # noqa: F811
+    """Task 6063. The tool reads a member's chats in that member's own chat.
+    The room of the server says which run that is (``rooms.room_is_solo``)."""
+    from acb_skills.history_tools import NOT_OWN_CHAT
+    from gateway.rooms import resolve_room_access, room_is_solo
+
+    monkeypatch.setenv("ACB_GRAPH_TENANT_BIND", "true")
+    a = graph_as_app.org_a
+    term = f"t6063-{uuid.uuid4().hex[:8]}"
+    own = _seed_room(graph_as_app, a, _ALICE, [(f"alice {term}", 100)])
+    room = _seed_room(graph_as_app, a, _ALICE, [(f"room {term}", 200)],
+                      participants=((_BOB, "member", None),))
+
+    def _ask(sid: str) -> str:
+        access = resolve_room_access(sid, _ALICE, organization_id=a)
+        return _history(a, _ALICE, search=term, solo=room_is_solo(access))
+
+    assert {r["thread_id"] for r in json.loads(_ask(own))} == {own, room}
+    assert _ask(room) == NOT_OWN_CHAT
+    # A run whose boundary bound nothing cannot say, so it reads nothing.
+    assert _history(a, _ALICE, search=term, solo=None) == NOT_OWN_CHAT
+
+
+@_DB_GATE
+@pytest.mark.parametrize("solo", [True, False])
+def test_a_delegated_run_reads_history_as_its_parent_does(graph_as_app, monkeypatch, solo):  # noqa: F811
+    """Task 6063. A delegated run binds no ``solo_room``, so it keeps its
+    parent's answer. The background run binds False for itself."""
+    from acb_common import bind_run_context
+    from acb_skills.history_tools import NOT_OWN_CHAT, query_history
+    from orchestrator import executor
+
+    monkeypatch.setenv("ACB_GRAPH_TENANT_BIND", "true")
+    a = graph_as_app.org_a
+    term = f"t6063-{uuid.uuid4().hex[:8]}"
+    own = _seed_room(graph_as_app, a, _ALICE, [(f"alice {term}", 100)])
+    tid = f"t6063-run-{uuid.uuid4().hex[:8]}"
+
+    async def _child(*_a, **_kw):
+        return {"result": await query_history(search=term)}
+
+    monkeypatch.setattr(executor, "_run_agent_inner", _child)
+
+    async def _go() -> tuple[str, str]:
+        executor._stream_relay_thread_id.set(tid)
+        executor._bind_solo_room(solo)
+        bind_run_context(thread_id=tid, user=_ALICE, member_verified=True)
+        executor._RUN_ORG[tid] = a
+        try:
+            sub = await executor.run_agent("orchestrator", {"message": "x"})
+            back = await executor.run_agent("orchestrator", {"message": "x"}, solo_room=False)
+        finally:
+            executor._RUN_ORG.pop(tid, None)
+        return sub["result"], back["result"]
+
+    sub, back = asyncio.run(_go())
+    if solo:
+        assert [r["thread_id"] for r in json.loads(sub)] == [own]
+    else:
+        assert sub == NOT_OWN_CHAT
+    assert back == NOT_OWN_CHAT
 
 
 @_DB_GATE

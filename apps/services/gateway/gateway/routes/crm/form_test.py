@@ -46,7 +46,9 @@ lock of the org stay, to the end of the request.
 **The answer.** ``record`` is set for a NEW lead or deal: ``created``,
 ``needs_fix``, and a ``linked`` deal post, which makes a new deal for a known
 contact. It holds the values that the post wrote on that record, and its
-owner. For a ``linked`` lead post and ``duplicate`` it is None, and the answer
+owner. A record of a module of the company (WF-2c) shows the same way, and its
+``place`` names the module and the stage.
+For a ``linked`` lead post and ``duplicate`` it is None, and the answer
 names no id, no owner and no value of the match. ``place`` says where the new
 record lands (WF-2a and WF-2b): ``pipeline`` and ``stage`` are the names on the
 record, ``choice`` is the answer whose rule picked the place, ``other`` is True
@@ -58,6 +60,11 @@ is not active, or None. ``mail`` is the value of ``form_mail.enqueue``, and
 ``mail_on`` says whether the thank-you mail of the form is on. ``door`` says
 what the door does with a real post now (:data:`DOOR_STATES`): only ``open``
 takes one.
+
+**The draft of a live form** (WF-3c). ``draft: true`` tests the changes that wait
+for Update. The savepoint first writes them with ``forms.save_change``, so the
+codes of an Update apply. With no change it is 409 ``nothing_pending``. Off
+``CRM_FORM_DRAFT_ORGS`` the key is 422, as each unknown key is.
 
 **The log.** One line ``crm.forms.tested`` with the form id, the outcome
 and the door state. No answer, no address and no value. With the mail on, the
@@ -74,6 +81,7 @@ Fences: ``tests/unit/test_crm_form_test.py`` and
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -81,7 +89,7 @@ from acb_common import get_logger
 from fastapi import Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from gateway import form_targets, public_door
-from gateway.routes.crm import flags, form_mail, form_routing, public_form
+from gateway.routes.crm import flags, form_mail, form_module, form_routing, public_form
 from gateway.routes.crm.core import _tenant_session, current_tenant, router
 from gateway.routes.crm.form_deal import DEAL_KEYS
 from gateway.routes.crm.form_lead import LEAD_COLUMN_KEYS
@@ -96,7 +104,10 @@ from gateway.routes.crm.forms import (
     _refused,
     _require_admin,
     check_publish,
+    draft_of,
+    save_change,
 )
+from gateway.studio.packages_store import is_org_object
 from sqlalchemy import text
 
 _log = get_logger("gateway.crm.form_test")
@@ -105,6 +116,9 @@ _GATE = [Depends(flags.require_crm_forms)]
 
 #: The keys of the body.
 BODY_KEYS: frozenset[str] = frozenset({"fields", "tag", "marketing"})
+#: One key more while the org is on ``CRM_FORM_DRAFT_ORGS`` (WF-3c): test the changes
+#: of a live form that wait, and not the live form.
+DRAFT_KEY = "draft"
 
 #: The value of ``task_to`` for a task on a person that the post matched.
 MATCH_OWNER = "match_owner"
@@ -237,10 +251,20 @@ def _made_new(made: form_targets.Made) -> bool:
     return bool(new and made.record_kind in _TABLES and made.record_id)
 
 
+def _made_module(made: form_targets.Made) -> bool:
+    """True for a post that made a record of a module of the company (WF-2c)."""
+    return made.outcome in ("created", "linked", "needs_fix") and is_org_object(made.record_kind)
+
+
 async def _place(db: Any, made: form_targets.Made, form: Any, fields: list[dict[str, Any]],
                  answers: dict[str, Any]) -> dict[str, Any] | None:
     """Where the new record of the post landed, by name (WF-2a and WF-2b), or
     None for no new record. It names no id."""
+    if _made_module(made):
+        rec = await form_module.made_record(db, made)
+        return None if rec is None else {
+            "pipeline": rec["module"], "stage": rec["stage"], "choice": None, "other": False,
+            "gone": False}
     if not _made_new(made):
         return None
     row = (await db.execute(text(_PLACE_SQL[str(made.record_kind)]),
@@ -256,6 +280,10 @@ async def _place(db: Any, made: form_targets.Made, form: Any, fields: list[dict[
 async def _record(db: Any, made: form_targets.Made) -> dict[str, Any] | None:
     """The values that the post wrote on its NEW lead or deal, and its owner,
     or None for no new record (:func:`_made_new`)."""
+    if _made_module(made):
+        rec = await form_module.made_record(db, made)
+        return None if rec is None else {
+            "values": rec["values"], "owner_email": rec["owner"]}
     if not _made_new(made):
         return None
     table = _TABLES[str(made.record_kind)]
@@ -278,7 +306,12 @@ async def _task_to(db: Any, fid: str, made: form_targets.Made) -> str | None:
     owner is not active, and then the answer names the owner of the form."""
     if made.outcome not in ("created", "needs_fix", "linked") or not made.record_id:
         return None
-    row = (await db.execute(text(_TASK_SQL), {"f": fid, "r": made.record_id})).first()
+    on = made.record_id
+    if _made_module(made):  # WF-2c: the task is on the contact of the record
+        on = ((await form_module.made_record(db, made)) or {}).get("contact_id")
+        if on is None:
+            return None
+    row = (await db.execute(text(_TASK_SQL), {"f": fid, "r": on})).first()
     if row is None:
         return None
     to = str(row.created_by)
@@ -331,9 +364,10 @@ async def _roll_back(sp: Any, fid: str) -> None:
 
 async def run_form_test(db: Any, org: str, fid: str, fields: list[dict[str, Any]],
                         answers: dict[str, Any], tag_raw: str | None,
-                        marketing: bool) -> dict[str, Any]:
+                        marketing: bool, apply: Any = None) -> dict[str, Any]:
     """The run of one test, in one savepoint that ALWAYS rolls back. Returns
-    the answer. A fault of the write, or of the rollback, is 503
+    the answer. *apply* (WF-3c) writes the waiting changes of a live form first,
+    in the same savepoint. A fault of the write, or of the rollback, is 503
     ``unavailable``."""
     sp = await db.begin_nested()
     try:
@@ -342,6 +376,11 @@ async def run_form_test(db: Any, org: str, fid: str, fields: list[dict[str, Any]
             raise HTTPException(status_code=404, detail="Form not found")
         if _closed(locked):
             raise _form_closed()
+        if apply is not None:
+            await apply()
+            locked = await public_form.lock_form_by_id(db, fid)
+            if _closed(locked):
+                raise _form_closed()
         contact = public_form._contact(locked)
         if contact is None:
             raise _refused("privacy_contact_required",
@@ -349,8 +388,8 @@ async def run_form_test(db: Any, org: str, fid: str, fields: list[dict[str, Any]
         door = await door_state(db, org, locked)
         wording = await public_form._wording(db, org, contact)
         wrote = await public_form.write_post(
-            db, org, locked, locked, form_targets.target_for(str(locked.target)), fields,
-            answers, public_form._tag(tag_raw, locked),
+            db, org, locked, locked, await form_targets.post_target(db, str(locked.target)),
+            fields, answers, public_form._tag(tag_raw, locked),
             consent={"marketing": True} if marketing else None, wording=wording,
             idem=None, utm=None, page_url=None, referrer=None, address_hash=None)
         return await answer_of(db, fid, wrote, door=door, mail_is_on=mail_on(org, locked),
@@ -372,7 +411,13 @@ async def form_test_submit(form_id: str, request: Request,
     _require_admin(user)
     member = _member(user)
     fid = _form_id(form_id)
-    given, tag_raw, marketing = parse_body(await _read_json(request))
+    raw = await _read_json(request)
+    draft = False
+    if isinstance(raw, dict) and DRAFT_KEY in raw and flags.form_draft_allowed(current_tenant()):
+        if not isinstance(raw[DRAFT_KEY], bool):
+            raise _body_error(DRAFT_KEY, "bool_type", "The draft key is true or false.")
+        draft, raw = raw[DRAFT_KEY], {k: v for k, v in raw.items() if k != DRAFT_KEY}
+    given, tag_raw, marketing = parse_body(raw)
     async with _tenant_session() as db:
         await _refuse_mirror(db)
         org = str(current_tenant())
@@ -386,14 +431,27 @@ async def form_test_submit(form_id: str, request: Request,
             await check_publish(db, FormIn.model_validate(_form_in_of(row)), member)
         if public_form._unstorable({"fields": given, "tag": tag_raw}):
             raise _invalid({})
-        fields = list(public_form._json(row.fields) or [])
-        answers, errors = public_form.check_values(fields, given, form_routing.switch_key(row))
+        shown, apply = row, None
+        if draft:
+            # WF-3c: an Update of the waiting changes, with the checks of one. The
+            # savepoint of the test takes all of it back.
+            held = (await draft_of(db, fid)).values
+            if not held:
+                raise _refused("nothing_pending", "This form has no changes to test.", status=409)
+            shown = SimpleNamespace(**{**row._mapping, **held})
+
+            async def apply() -> None:
+                # The history row of it goes with the savepoint, so "ui" reaches nobody.
+                await save_change(db, user, "ui", await _load(db, fid, lock=True), held)
+
+        fields = list(public_form._json(shown.fields) or [])
+        answers, errors = public_form.check_values(fields, given, form_routing.switch_key(shown))
         if errors:
             raise _invalid(errors)
         got = (await db.execute(text(_LOCK_SQL), {"k": lock_key(org)})).first()
         if got is None or not got.got:
             raise _refused("test_busy", BUSY_TEXT, status=429)
-        out = await run_form_test(db, org, fid, fields, answers, tag_raw, marketing)
+        out = await run_form_test(db, org, fid, fields, answers, tag_raw, marketing, apply)
     _log.info("crm.forms.tested", form_id=fid, outcome=out["outcome"], door=out["door"])
     return out
 

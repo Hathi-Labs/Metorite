@@ -10,7 +10,8 @@ DELETE /chat/sessions/{session_id}             Delete session + all its messages
 GET    /chat/sessions/{session_id}/messages    Fetch messages the caller may read
 POST   /chat/sessions/{session_id}/messages    Upsert a batch of messages
 POST   /chat/sessions/{session_id}/supersede   An edit replaces the last message
-POST   /chat/sessions/{session_id}/continue    Continue a held chat in a fresh chat (WT-1)
+POST   /chat/sessions/{session_id}/continue    Continue a held chat in a fresh chat (WT-1),
+                                                or move a typed message to a new chat (CO-19a)
 PUT    /chat/sessions/{session_id}/pin         Pin a chat for the caller (CO-11)
 DELETE /chat/sessions/{session_id}/pin         Unpin a chat for the caller (CO-11)
 PUT    /chat/sessions/{session_id}/topic       Move a chat into a topic, for the caller (CO-2b)
@@ -40,7 +41,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import html
 import json
 import re
 import time
@@ -51,11 +51,12 @@ from typing import Any, Literal, NamedTuple
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
 from acb_common.assistant_profile import PROFILE_USED_EVENT
-from acb_common.chat_continue_flag import continue_allowed
+from acb_common.chat_continue_flag import continue_allowed, move_allowed
+from acb_common.linear_text import unescape
 from acb_common.pg_text import storable
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from gateway import chat_deleted, chat_topic
 from gateway import chat_session_member as chat_pins
-from gateway import chat_topic
 from gateway.rooms import (
     SESSION_VISIBLE_SQL,
     RoomAccess,
@@ -391,6 +392,26 @@ async def prepare_new_session(
 _NEW_CHAT_LOCK_TIMEOUT = "10s"
 
 
+def _lock_chat_id(s: Any, session_id: str) -> None:
+    """Take the lock of one chat id for the life of the transaction of *s*.
+
+    A step that makes a chat with the id (:func:`open_new_session`) and a
+    delete that keeps the files of one (:func:`_delete_and_keep`) both hold
+    it, so the second waits and then reads what the first did. A wait past
+    :data:`_NEW_CHAT_LOCK_TIMEOUT` raises.
+    """
+    from sqlalchemy import text
+
+    s.execute(
+        text("SELECT set_config('lock_timeout', :t, true)"),
+        {"t": _NEW_CHAT_LOCK_TIMEOUT},
+    )
+    s.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended('chat_new:' || :id, 0))"),
+        {"id": session_id},
+    )
+
+
 def _open_new_session_locked(
     session_id: str, organization_id: str, insert: Any,
 ) -> bool:
@@ -407,17 +428,9 @@ def _open_new_session_locked(
     sync pool, and two steps cannot starve each other.
     """
     from acb_graph import tenant_session  # noqa: PLC0415
-    from sqlalchemy import text  # noqa: PLC0415
 
     with tenant_session(organization_id) as s:
-        s.execute(
-            text("SELECT set_config('lock_timeout', :t, true)"),
-            {"t": _NEW_CHAT_LOCK_TIMEOUT},
-        )
-        s.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended('chat_new:' || :id, 0))"),
-            {"id": session_id},
-        )
+        _lock_chat_id(s, session_id)
         if _refuse_if_elsewhere(s, session_id):
             return False  # Another door made the row first, so it is no new chat.
         asyncio.run(prepare_new_session(session_id, organization_id, db=s))
@@ -474,9 +487,13 @@ def _session_is_new(session_id: str, *, organization_id: str | None) -> bool:
 
 def _upsert_session(
     user_id: str, req: SessionUpsertRequest, *, organization_id: str | None,
-    channel: str | None = None,
+    channel: str | None = None, make: bool = True,
 ) -> None:
     """Create or update one session row, in the caller's tenant.
+
+    ``make=False`` is for a chat that the caller knows has a row. It updates
+    only, and raises ``chat_deleted.ChatDeleted`` when a delete took the row
+    (task 6075).
 
     ``channel`` is for a SERVER caller only (WS-47 WAC-3 writes
     ``whatsapp``). It is a keyword and never a field of
@@ -488,6 +505,8 @@ def _upsert_session(
     from acb_graph import tenant_session  # noqa: PLC0415
 
     with tenant_session(organization_id) as s:
+        if not make:
+            chat_deleted.hold_row(s, req.id)
         _upsert_session_rows(s, user_id, req, channel=channel)
 
 
@@ -561,6 +580,7 @@ def _ensure_session(
     agent_name: str = "orchestrator",
     *,
     organization_id: str | None,
+    make: bool = True,
 ) -> None:
     """Insert a minimal chat_session row IF one doesn't already exist.
 
@@ -581,10 +601,16 @@ def _ensure_session(
     primary.
     A browser-created session (``_upsert_session``) still gets both on its
     first run, because that writer makes neither.
+
+    ⚠️ **It never brings a deleted chat back** (task 6075). A run whose chat
+    had a row at its start passes ``make=False``. With no row it then raises
+    ``chat_deleted.ChatDeleted`` and writes nothing.
     """
     from acb_graph import tenant_session  # noqa: PLC0415
 
     with tenant_session(organization_id) as s:
+        if not make:
+            chat_deleted.hold_row(s, session_id)
         _ensure_session_rows(s, session_id, user_id, agent_name)
 
 
@@ -728,23 +754,156 @@ def _delete_session(
     session_id: str, user_id: str, *, organization_id: str | None,
 ) -> bool:
     from acb_graph import tenant_session  # noqa: PLC0415
-    from sqlalchemy import text  # noqa: PLC0415
 
     with tenant_session(organization_id) as s:
-        result = s.execute(
-            text("DELETE FROM chat_session s WHERE " + _MAY_DELETE_SQL),
-            {"id": session_id, "uid": user_id},
-        )
-        deleted = result.rowcount > 0
-        if deleted:
-            # WS-51 S2 (review of #813): a deleted chat asks nothing more. Its
-            # questions close in the SAME transaction, so no "needs you" and
-            # no late answer can bring the chat back.
-            from orchestrator import pending_ask  # noqa: PLC0415
+        return _delete_session_row(s, session_id, user_id)
 
-            if pending_ask.durable_asks_enabled():
-                pending_ask.close_thread_asks(s, session_id)
-        return deleted
+
+def _delete_session_row(s: Any, session_id: str, user_id: str) -> bool:
+    """The body of :func:`_delete_session`, on a bound session *s*."""
+    from sqlalchemy import text
+
+    result = s.execute(
+        text("DELETE FROM chat_session s WHERE " + _MAY_DELETE_SQL),
+        {"id": session_id, "uid": user_id},
+    )
+    deleted = result.rowcount > 0
+    if deleted:
+        # WS-51 S2 (review of #813): a deleted chat asks nothing more. Its
+        # questions close in the SAME transaction, so no "needs you" and
+        # no late answer can bring the chat back.
+        from orchestrator import pending_ask
+
+        if pending_ask.durable_asks_enabled():
+            pending_ask.close_thread_asks(s, session_id)
+    return deleted
+
+
+#: How many times a delete looks for a file that a run wrote meanwhile (AM-10).
+_LATE_KEEPS = 3
+#: How often a delete tries to take the lock of its chat id, and the seconds
+#: between two tries. No connection waits for the lock: the sync pool is three.
+_LOCK_TRIES = 8
+_LOCK_PAUSE_S = 0.25
+
+
+def _in_chat_lock(session_id: str, organization_id: str, work: Any) -> Any:
+    """Call ``work(session)`` in one transaction that holds the lock of a chat id.
+
+    The lock of :func:`_lock_chat_id`, but it never waits on a connection: a
+    failed try gives the connection back, and sleeps. After the last try it
+    raises. It runs in a worker thread.
+    """
+    import time
+
+    from acb_graph import tenant_session
+    from sqlalchemy import text
+
+    for attempt in range(_LOCK_TRIES):
+        if attempt:
+            time.sleep(_LOCK_PAUSE_S)
+        with tenant_session(organization_id) as s:
+            s.execute(
+                text("SELECT set_config('lock_timeout', :t, true)"),
+                {"t": _NEW_CHAT_LOCK_TIMEOUT},
+            )
+            if s.execute(
+                text("SELECT pg_try_advisory_xact_lock("
+                     "hashtextextended('chat_new:' || :id, 0))"),
+                {"id": session_id},
+            ).scalar():
+                return work(s)
+    raise RuntimeError("another step holds this chat")
+
+
+def _delete_and_keep(session_id: str, member: str, *, organization_id: str) -> bool:
+    """Delete the chat and keep its files (WS-60 AM-10). False when it is not
+    *member*'s to delete. One worker thread, so a cancelled request still ends it.
+
+    **First, with no lock held long:** the files on disk are read and hashed,
+    and what the store does not hold yet goes into it (``chat_keep.prepare``).
+
+    **One transaction** then moves the files to the kept folder in the store
+    AND deletes the row, under the lock of the chat id. So a failure changes
+    nothing: the chat and every file stay, and the member can try again. The
+    second of two deletes at once finds the lock taken, or no row.
+
+    **Then the disk**, in :func:`_keep_late`. Only a file whose bytes the
+    commit kept goes, so no order of failures loses one. A failure there does
+    not undo the delete: the files are kept, and the door of a new chat with
+    this id clears what is left (``workspace.purge_thread_files``).
+    """
+    from gateway import chat_keep
+    from sqlalchemy import text
+
+    files = chat_keep.locate(session_id, organization_id, member=member)
+    found = chat_keep.scan(files)
+
+    def _with_the_chat(work: Any) -> Any:
+        """``work(session, title)`` while the chat is the member's to delete, else ``None``."""
+
+        def _step(s: Any) -> Any:
+            row = s.execute(
+                text("SELECT s.title FROM chat_session s WHERE " + _MAY_DELETE_SQL),
+                {"id": session_id, "uid": member},
+            ).first()
+            return None if row is None else work(s, row[0])
+
+        return _in_chat_lock(session_id, organization_id, _step)
+
+    if not chat_keep.prepare(
+        files, found, owner=member, run=lambda step: _with_the_chat(lambda s, _t: step(s)),
+    ):
+        return False
+
+    def _move(s: Any, title: str | None) -> tuple[Any, str | None]:
+        kept = chat_keep.move(s, files, found, owner=member, title=title)
+        if not _delete_session_row(s, session_id, member):
+            raise RuntimeError("the chat changed while its files moved")
+        return kept, title
+
+    done = _with_the_chat(_move)
+    if done is None:
+        return False
+    kept, title = done
+    _log.info("chat.deleted_files_kept", session_id=session_id[:12], moved=kept.moved)
+    try:
+        _keep_late(session_id, member, organization_id, files, kept.safe, title)
+    except Exception as exc:
+        _log.warning(
+            "chat.keep_late_failed", session_id=session_id[:12], error=str(exc)[:200],
+        )
+    return True
+
+
+def _keep_late(
+    session_id: str, member: str, organization_id: str, files: Any,
+    safe: frozenset[tuple[str, str, str]], title: str | None,
+) -> None:
+    """Clear the disk of a deleted chat, and keep a file that a run wrote
+    meanwhile. Each pass reads and hashes the disk first, and then holds the
+    lock of the id. It stops when a new chat has the id: the files there are
+    that chat's own.
+    """
+    from gateway import chat_keep
+    from sqlalchemy import text
+
+    for _ in range(_LATE_KEEPS):
+        found = chat_keep.scan(files)
+
+        def _pass(s: Any, found: list = found, safe: frozenset = safe) -> Any:
+            if s.execute(
+                text("SELECT 1 FROM chat_session WHERE id = :id"), {"id": session_id},
+            ).first():
+                return None
+            gone = chat_keep.clear(files, found, safe)
+            left = [f for f in found if (f.agent, f.rel, f.sha) not in safe]
+            return gone, chat_keep.move(s, files, left, owner=member, title=title)
+
+        done = _in_chat_lock(session_id, organization_id, _pass)
+        if done is None or (done[0] and not done[1].moved):
+            return
+        safe |= done[1].safe
 
 
 def _pin_session(
@@ -1493,9 +1652,8 @@ def _upsert_messages(
     """
     messages = [_without_setup_values(m) for m in messages]
     from acb_graph import tenant_session  # noqa: PLC0415
-    from sqlalchemy import text  # noqa: PLC0415
-
     from gateway.chat_recovery import gate_card_answer_events  # noqa: PLC0415
+    from sqlalchemy import text  # noqa: PLC0415
 
     if not messages:
         return []
@@ -1642,14 +1800,20 @@ async def upsert_session(
         # the check, the purge and the new row are one locked step, so a run
         # door that made the row in between keeps its files.
         if await asyncio.to_thread(_session_is_new, req.id, organization_id=org):
+            # Task 6075: another tab still shows a chat that the member
+            # deleted. Its save must not make the chat again.
+            if await chat_deleted.marked(req.id, org):
+                chat_deleted.refuse(req.id)
             made = await open_new_session(
                 req.id, org, insert=lambda s: _upsert_session_rows(s, uid, req),
             )
             if made:
                 return {"ok": True, "id": req.id}
         await asyncio.to_thread(
-            _upsert_session, uid, req, organization_id=org,
+            _upsert_session, uid, req, organization_id=org, make=False,
         )
+    except chat_deleted.ChatDeleted:
+        chat_deleted.refuse(req.id)
     except SessionOfAnotherTenant:
         # The same answer as a session that does not exist for this caller.
         raise HTTPException(status_code=404, detail="Session not found") from None
@@ -1785,6 +1949,7 @@ async def delete_session(
     session_id: str,
     user: UserContext = Depends(get_current_user),
 ) -> None:
+    from acb_memory import artifacts as registry
     from gateway.routes.workspace import ThreadPurgeFailed, purge_thread_files
 
     email, org = user.email or "default", user.organization_id
@@ -1792,6 +1957,31 @@ async def delete_session(
         _may_delete_session, session_id, email, organization_id=org,
     ):
         raise HTTPException(status_code=404, detail="Session not found")
+    # Task 6075: the mark goes BEFORE the row, so a door that finds no row
+    # always finds the mark (`gateway/chat_deleted.py`).
+    await chat_deleted.mark(session_id, org)
+    # WS-60 AM-10 (D162.8): with the registry on, the chat goes and its files
+    # STAY, in the library of the member who deletes. With it off no row could
+    # find a moved file, so the files are purged, as below.
+    if registry.enabled() and org and "@" in email:
+        try:
+            kept = await asyncio.to_thread(
+                _delete_and_keep, session_id, email, organization_id=org,
+            )
+        except Exception as exc:
+            _log.warning(
+                "chat.delete_keep_failed", session_id=session_id[:12], error=str(exc)[:200],
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="The files of this chat could not be moved to Files, "
+                       "so the chat is kept. Try again.",
+            ) from None
+        if not kept:
+            raise HTTPException(status_code=404, detail="Session not found")
+        await chat_deleted.stop_run(session_id, org)
+        await _bump_my_day_after_delete(org)
+        return
     # H-227 (PR #616 review): a client chooses a session id, so a member who
     # knows this id could make a new session with it. The files of the chat
     # go first, so a failed purge keeps the chat and the member can try
@@ -1808,6 +1998,7 @@ async def delete_session(
     found = await asyncio.to_thread(_delete_session, session_id, email, organization_id=org)
     if not found:
         raise HTTPException(status_code=404, detail="Session not found")
+    await chat_deleted.stop_run(session_id, org)
     await _bump_my_day_after_delete(org)
     await purge_thread_files(session_id, org, best_effort=True)
 
@@ -1861,6 +2052,7 @@ async def get_messages(
         # that: a session the browser knows locally but the server has never
         # seen must render empty, not error.
         return []
+    await chat_deleted.refuse_if_deleted(room, session_id, user.organization_id)
 
     held = await _held_permissions(user, room)
     return await asyncio.to_thread(
@@ -1989,6 +2181,8 @@ async def save_messages(
             status_code=room.refusal_status, detail=room.denied("save messages"),
             headers=room.refusal_headers,
         )
+    # Task 6075: a tab that still shows a deleted chat.
+    await chat_deleted.refuse_if_deleted(room, session_id, user.organization_id)
 
     # Task 4146: no client stamp is after the server's clock. The browser's
     # save of a reply with an empty stored row sets its stamp (the upsert's
@@ -2185,7 +2379,7 @@ _MAIL_BODIES_SQL = (
 )
 
 _TAG_RE = re.compile(r"<[^>]{0,2000}>")
-_TAG_NAME_RE = re.compile(r"<\s*(/)?\s*([a-zA-Z][a-zA-Z0-9]*)")
+_TAG_NAME_RE = re.compile(r"<\s*+(/)?\s*+([a-zA-Z][a-zA-Z0-9]*)")
 _HIDDEN_RE = re.compile(
     r"display\s*:\s*none|visibility\s*:\s*hidden|\shidden(?=[\s=/>])",
     re.IGNORECASE)
@@ -2241,7 +2435,7 @@ def _shown_text(value: str) -> str:
             out.append(" ")
     if hide is None:
         out.append(value[pos:])
-    return html.unescape("".join(out))
+    return unescape("".join(out))
 
 
 def _normalize_mail(value: str) -> str:
@@ -2545,13 +2739,59 @@ def _open_continued_chat(
     return True
 
 
+#: The one value of the body field ``mode`` that asks for the CO-19a move.
+CONTINUE_MODE_MOVE = "move"
+
+
+async def continue_mode(request: Request) -> str:
+    """The mode of a continue request: ``move`` or ``continue`` (CO-19a, §7.4).
+
+    The body is optional. Only a JSON object whose ``mode`` is ``"move"`` asks
+    for the move. Any other body, and no body, is WT-1, as before this field
+    existed, so the default mode keeps its exact behaviour. The route reads no
+    other field: the org, the member and the new id never come from the body
+    (R5).
+    """
+    try:
+        raw = await request.body()
+        body = json.loads(raw) if raw else None
+    except Exception:
+        return "continue"
+    if isinstance(body, dict) and body.get("mode") == CONTINUE_MODE_MOVE:
+        return CONTINUE_MODE_MOVE
+    return "continue"
+
+
+#: CO-19b (§7.4): the codes of how the member asked for a move. ``key`` is
+#: Ctrl+Shift+Enter, ``menu`` is the entry of the newest message, and
+#: ``offer`` is the offer line of a new request. The log takes a code only.
+MOVE_VIA: frozenset[str] = frozenset({"key", "menu", "offer"})
+
+
+async def move_via(request: Request) -> str:
+    """The ``via`` code of a move body, or ``"none"`` (CO-19b, §7.4).
+
+    Only a value in :data:`MOVE_VIA` passes. A missing field, a value off the
+    list and a body that is not a JSON object read as ``"none"``, and the move
+    goes on as before. The value never reaches the log as free text.
+    """
+    try:
+        raw = await request.body()
+        body = json.loads(raw) if raw else None
+    except Exception:
+        return "none"
+    via = body.get("via") if isinstance(body, dict) else None
+    return via if isinstance(via, str) and via in MOVE_VIA else "none"
+
+
 @router.post(
     "/sessions/{session_id}/continue",
     status_code=status.HTTP_200_OK,
-    summary="Continue a held chat in a fresh chat",
+    summary="Continue a held chat in a fresh chat, or move a message to a new chat",
 )
 async def continue_session(
     session_id: str,
+    request: Request,
     user: UserContext = Depends(get_current_user),
 ) -> dict:
     """Open a fresh chat that continues *session_id*. Answers ``{session_id, text}``.
@@ -2564,10 +2804,20 @@ async def continue_session(
     Beside it, HRD-19a copies the member's decisions and item in focus to the new
     chat, key to key. They are in no field of the answer, and the log holds their
     counts. The answer keeps the shape that ``test_continue_carry.py`` pins.
+
+    CO-19a: the body ``{"mode": "move"}`` asks for the MOVE. The gate is
+    ``CHAT_MOVE_ORGS`` (``move_allowed``), and it answers 404 while it reads
+    off. The access checks and the link are the same. The move carries
+    nothing: no typed row (so no 409), no decisions and no item in focus.
+    ``text`` is empty, and the browser sends the member's own words to the
+    new chat. The old chat stays as it was. CO-19b: an optional ``via`` code
+    (``move_via``) goes on the ``chat.moved`` log line, and nothing else.
     """
     org = user.organization_id
     me = (user.email or "").strip()
-    if not continue_allowed(org) or not me:
+    move = await continue_mode(request) == CONTINUE_MODE_MOVE
+    allowed = move_allowed(org) if move else continue_allowed(org)
+    if not allowed or not me:
         raise HTTPException(status_code=404, detail="Not Found")
     room = await asyncio.to_thread(
         resolve_room_access, session_id, me, organization_id=org,
@@ -2581,19 +2831,21 @@ async def continue_session(
     if not room.can_read or room.unknown_session:
         raise HTTPException(status_code=404, detail="Session not found")
 
-    carried = await asyncio.to_thread(
-        _carry_text, session_id, me,
-        since_ms=room.since_message_ts, organization_id=org,
-    )
-    if carried is None:
-        raise HTTPException(
-            status_code=409,
-            detail="This chat holds no message that you typed, so nothing can continue.",
+    carried = ""
+    if not move:
+        found = await asyncio.to_thread(
+            _carry_text, session_id, me,
+            since_ms=room.since_message_ts, organization_id=org,
         )
-    # WT-1b (§9.3 item 9): pasted mail crosses only inside the frame.
-    carried = await asyncio.to_thread(
-        _guard_carry, carried, me, organization_id=org,
-    )
+        if found is None:
+            raise HTTPException(
+                status_code=409,
+                detail="This chat holds no message that you typed, so nothing can continue.",
+            )
+        # WT-1b (§9.3 item 9): pasted mail crosses only inside the frame.
+        carried = await asyncio.to_thread(
+            _guard_carry, found, me, organization_id=org,
+        )
 
     # §9.3 item 7: the server mints the id, and the new chat passes the two
     # doors of every new chat.
@@ -2611,6 +2863,12 @@ async def continue_session(
     if not linked:
         # The source left between the read and the write.
         raise HTTPException(status_code=404, detail="Session not found")
+    if move:
+        # CO-19a: the move carries no record and no text. Short ids only.
+        # CO-19b: `via` is a code of MOVE_VIA, or "none" for an older body.
+        via = await move_via(request)
+        _log.info("chat.moved", source=session_id[:12], session_id=new_id[:12], via=via)
+        return {"session_id": new_id, "text": ""}
     # HRD-19a (chat_failure_modes.md E3): the member's own decisions and the item in
     # focus cross KEY TO KEY, each under the flag of its own store. Nothing is written
     # into `text` or into a `chat_message` row, so a decision never becomes a message that

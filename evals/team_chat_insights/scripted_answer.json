@@ -1,0 +1,13 @@
+{
+  "items": [
+    {"n": 1, "kind": "promise", "label": "Will send the revised quote for Lakshmi Stores", "due": "2026-12-11", "sure": true},
+    {"n": 3, "kind": "problem", "label": "Nilgiri Traders got 12 damaged boxes, for the second time", "due": null, "sure": true},
+    {"n": 8, "kind": "question", "label": "Who took the shade card of Sunrise Clinic?", "due": null, "sure": true},
+    {"n": 11, "kind": "decision", "label": "A new price list for each customer from 1 January", "due": "2027-01-01", "sure": true},
+    {"n": 17, "kind": "problem", "label": "The truck broke down, so Kaveri Foods gets nothing today", "due": null, "sure": true},
+    {"n": 18, "kind": "promise", "label": "Will have the truck repaired by Monday", "due": "2026-12-14", "sure": true},
+    {"n": 40, "kind": "promise", "label": "A number that is not in the batch", "due": null, "sure": true},
+    {"n": 21, "kind": "gossip", "label": "A kind that does not exist", "due": null, "sure": true}
+  ],
+  "closed": [101, 4]
+}

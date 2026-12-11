@@ -28,8 +28,31 @@ _SWITCHES = frozenset({
     "crm_cutover_orgs",
     # WS-OPS OPM-1b: the list of the catalog product.
     "crm_products_orgs",
+    # CRX rung 6a: the list of the import of a file.
+    "crm_import_orgs",
     # CRX-1a: the list of the modules that an org makes.
     "crm_modules_orgs",
+    # CRX rung 4a: the list of the journey log.
+    "crm_journey_log_orgs",
+    # CRM-M3c: the list of the stage editor of each pipeline.
+    "crm_stage_edit_orgs",
+    # CRX rung 4c: the list of the funnel of drop-offs.
+    "crm_funnel_orgs",
+    # CRX rung 5c: the list of the flow charts.
+    "crm_flow_orgs",
+    # CRX rung 5d: the list of the leads by month and of the sources.
+    "crm_cohorts_orgs",
+    # CRX rung 5a: the list of the journey strip.
+    "crm_journey_strip_orgs",
+    # CRX rung 5b: the list of the time in a stage.
+    "crm_stage_time_orgs",
+    # CRX rung 2b: the list of the value groups.
+    "crm_value_groups_orgs",
+    # CRX rung 2a: the list of the touch.
+    "crm_touch_orgs",
+    # CRM-FORMS WF-3c: the list of the draft of a live form.
+    "crm_form_draft_orgs",
+    "crm_form_kit_orgs",
 })
 
 

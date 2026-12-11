@@ -40,11 +40,23 @@ and a failed mark logs ``sandbox.door_answer_mark_failed``.
 when that count is 0, so a tool that got a 404 and then exited 1 gets no
 repair.
 
+**The mail reads (SBX-2b-1, §12.2).** The door also counts each 200 answer
+to a call of the four CRM record timelines (:data:`MAIL_READ_PAIRS`), under
+:data:`MAIL_READS_NAMESPACE`, with the key life of the 5xx count. Each of
+these answers can hold the subject and the snippet of the member's own
+mail. The middleware calls :func:`count_mail_read` before it forwards the
+status, once for each request. A lost count sets the same mark
+``refusal_count_lost``, and a failed mark logs
+``sandbox.door_mail_mark_failed``. :func:`door_mail_reads` reads the count.
+The orchestrator marks the run as one that read outside content when that
+count is above 0 (Q3, D233.6), so ``build_tool`` shows the card.
+
 This module is outside the digest that ``test_sandbox_door_identity.py``
 pins, on purpose: the store of the capability stays as SBX-5b1 left it. It
 logs no token, no hash and no answer text.
-Fences: ``tests/unit/test_user_tool_build.py::test_a_door_5xx_stops_the_persist``
-and ``tests/unit/test_user_tool_repair.py::test_the_door_counts_its_answers``.
+Fences: ``tests/unit/test_user_tool_build.py::test_a_door_5xx_stops_the_persist``,
+``tests/unit/test_user_tool_repair.py::test_the_door_counts_its_answers`` and
+``tests/unit/test_user_tool_repair.py::test_the_door_counts_its_mail_reads``.
 """
 from __future__ import annotations
 
@@ -65,6 +77,17 @@ FAULTS_NAMESPACE = "sandbox_door_5xx"
 ANSWERS_NAMESPACE = "sandbox_door_answers"
 #: The statuses that :func:`count_answer` counts.
 ANSWER_STATUSES: frozenset[int] = frozenset({403, 404, 429})
+#: The Redis namespace of the mail-read count of one token (SBX-2b-1).
+MAIL_READS_NAMESPACE = "sandbox_door_mail_reads"
+#: The door pairs whose 200 answer holds the member's own mail (SBX-2b-1,
+#: §12.2 owner answer 7fce21c2 Q1). Only these four count. The module
+#: timeline holds no mail, and the Email rows stay off the door (Q2).
+MAIL_READ_PAIRS: frozenset[tuple[str, str]] = frozenset({
+    ("GET", "/crm/leads/{record_id}/timeline"),
+    ("GET", "/crm/deals/{record_id}/timeline"),
+    ("GET", "/crm/contacts/{record_id}/timeline"),
+    ("GET", "/crm/organizations/{record_id}/timeline"),
+})
 
 
 def is_fault(status: int) -> bool:
@@ -75,6 +98,11 @@ def is_fault(status: int) -> bool:
 def is_answer(status: int) -> bool:
     """True for a 403, a 404 or a 429 (SBX-12a)."""
     return int(status) in ANSWER_STATUSES
+
+
+def is_mail_read(method: str, template: str, status: int) -> bool:
+    """True for a 200 answer to a pair of :data:`MAIL_READ_PAIRS` (SBX-2b-1)."""
+    return int(status) == 200 and (str(method).upper(), template) in MAIL_READ_PAIRS
 
 
 async def _count(holder: sandbox_capabilities.DoorCall, namespace: str) -> None:
@@ -123,6 +151,23 @@ async def count_answer(holder: sandbox_capabilities.DoorCall) -> None:
         _log.warning("sandbox.door_answer_count_failed", org=holder.token_org or None,
                      error=type(exc).__name__)
         await _mark_lost(holder, type(exc).__name__, "sandbox.door_answer_mark_failed")
+
+
+async def count_mail_read(holder: sandbox_capabilities.DoorCall) -> None:
+    """Add 1 to the mail-read count of the token of *holder* (SBX-2b-1).
+    With no row noted on the record, it does nothing.
+
+    The key is the token hash under :data:`MAIL_READS_NAMESPACE`, in the org
+    of the row. A Redis failure sets the mark of the row and logs the class
+    of the error only. It never raises."""
+    if not holder.token_sha256:
+        return
+    try:
+        await _count(holder, MAIL_READS_NAMESPACE)
+    except Exception as exc:
+        _log.warning("sandbox.door_mail_count_failed", org=holder.token_org or None,
+                     error=type(exc).__name__)
+        await _mark_lost(holder, type(exc).__name__, "sandbox.door_mail_mark_failed")
 
 
 async def _mark_lost_fault(holder: sandbox_capabilities.DoorCall, count_error: str) -> None:
@@ -182,5 +227,15 @@ async def door_answers(org: str, token_sha256: str) -> int:
     return await _read(org, token_sha256, ANSWERS_NAMESPACE)
 
 
-__all__ = ["ANSWERS_NAMESPACE", "ANSWER_STATUSES", "FAULTS_NAMESPACE", "count_answer",
-           "count_fault", "door_answers", "door_faults", "is_answer", "is_fault"]
+async def door_mail_reads(org: str, token_sha256: str) -> int:
+    """The mail-read count of one token (SBX-2b-1): each 200 answer of a
+    pair of :data:`MAIL_READ_PAIRS`. A missing key counts 0. A read error
+    raises. *org* comes from the run binding, never from tool input (R5e).
+    Raises ``ValueError`` for an *org* that is not a UUID and for an empty
+    hash, before any read."""
+    return await _read(org, token_sha256, MAIL_READS_NAMESPACE)
+
+
+__all__ = ["ANSWERS_NAMESPACE", "ANSWER_STATUSES", "FAULTS_NAMESPACE", "MAIL_READS_NAMESPACE",
+           "MAIL_READ_PAIRS", "count_answer", "count_fault", "count_mail_read", "door_answers",
+           "door_faults", "door_mail_reads", "is_answer", "is_fault", "is_mail_read"]

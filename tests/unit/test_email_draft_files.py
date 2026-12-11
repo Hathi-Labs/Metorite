@@ -88,6 +88,20 @@ async def test_an_image_is_not_read_with_the_switch_off(monkeypatch) -> None:
     assert "cell.jpg (an image)" in note and "logo.png" not in note
 
 
+@pytest.mark.parametrize("vision", [False, True])
+async def test_pictures_before_a_pdf_never_hide_it(monkeypatch, vision) -> None:
+    """Task 6040: an IMAP mail lists its pasted pictures. They once used up
+    ``MAX_FILES``, and the PDF after them was "not read"."""
+    pictures = [_row(f"image{n:03}.png", "image/png", aid=f"p{n}")
+                for n in range(df.MAX_FILES + 3)]
+    _files(monkeypatch, [*pictures, _row("quote.pdf", "application/pdf", aid="q")],
+           {"q": SimpleNamespace(text="the price", kind="pdf", truncated=False)})
+    got = await df.load_draft_files(object(), "m1", USER, vision=vision)
+    assert [name for name, _t, _c in got.texts] == ["quote.pdf"]
+    assert len(got.images) == (df.MAX_IMAGES if vision else 0)
+    assert {why for _n, why in got.unread} == {df.UNREAD_IMAGE}
+
+
 async def test_an_image_goes_to_the_model_with_the_switch_on(monkeypatch) -> None:
     _files(monkeypatch, [_row("cell.jpg", "image/jpeg", aid="i1")])
     got = await df.load_draft_files(object(), "m1", USER, vision=True)

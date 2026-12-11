@@ -22,14 +22,19 @@ Run: ``uv run pytest tests/unit/test_email_imap_files.py -q -rs``
 from __future__ import annotations
 
 import asyncio
+import base64
 import email.policy
 import imaplib
+import importlib.util
 import threading
+import time
 import uuid
 import zlib
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from email import message_from_bytes
 from email.message import EmailMessage
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -44,6 +49,7 @@ from gateway.routes.email import core
 from gateway.routes.email.automation import insights_job
 from gateway.routes.email.transport import attachments as m
 from gateway.routes.email.transport import imap_files as f
+from gateway.routes.email.transport import imap_inline_files as inline_files
 from sqlalchemy import text
 
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -134,8 +140,47 @@ def _attached_mail() -> EmailMessage:
     """A forwarded mail with a PDF of its own, and then a PDF. ``walk()``
     enters the attached mail, so its PDF has ordinal 2 and the other has 3."""
     msg = _mail()
-    msg.add_attachment(_add(_mail("inner"), "inner.pdf", PDF_2))
+    msg.add_attachment(_inner())
     return _add(msg, "outer.pdf", PDF)
+
+
+PHOTO = b"\x89PNG photo" + bytes(60_000)
+
+
+def _inline_files(twin: bool = False) -> EmailMessage:
+    """What Apple Mail and a scanner send (task 6040): a PDF with an inline
+    disposition before the attachment, a document with a name and no
+    disposition, a large picture, a logo, a text part and a signed part. With
+    *twin*, an inline file has the name and the size of an attachment."""
+    msg = _mail()
+    msg.add_alternative("<p>The body.</p>", subtype="html")
+    msg.make_mixed()
+
+    def _part(data: bytes, main: str, sub: str, name: str, how: str | None) -> None:
+        part = EmailMessage(policy=email.policy.SMTP)
+        part.set_content(data, maintype=main, subtype=sub, filename=name)
+        del part["Content-Disposition"]
+        if how:
+            part["Content-Disposition"] = f'{how}; filename="{name}"'
+        else:
+            part.set_param("name", name)
+        msg.attach(part)
+
+    _part(PDF_2, "application", "pdf", "inline.pdf", "inline")
+    if twin:
+        _part(PDF[::-1], "application", "pdf", "quote.pdf", "inline")
+    _add(msg, "quote.pdf", PDF)
+    _part(b"PK sheet", "application", "vnd.ms-excel", "scan.xls", None)
+    _part(PHOTO, "image", "png", "photo.png", "inline")
+    _part(b"\x89PNG logo", "image", "png", "logo.png", "inline")
+    _part(b"-----BEGIN", "application", "pgp-signature", "signature.asc", "inline")
+    return _add(msg, "last.pdf", PDF[::-1])
+
+
+def _inner() -> EmailMessage:
+    inner = _add(_mail("inner"), "inner.pdf", PDF_2)
+    inner.set_boundary("INNER")
+    return inner
 
 
 MAILS: dict[str, tuple[Any, list[tuple[str, bytes]]]] = {
@@ -148,7 +193,10 @@ MAILS: dict[str, tuple[Any, list[tuple[str, bytes]]]] = {
     "names": (_names, [("Angebot für Düse.pdf", PDF), ("Preis ₹ 東京.pdf", PDF_2),
                        ("attachment-2", PDF_2)]),
     "attached-mail": (_attached_mail, [
-        ("attachment-0", b""), ("inner.pdf", PDF_2), ("outer.pdf", PDF)]),
+        ("attachment-0", _inner().as_bytes()), ("inner.pdf", PDF_2), ("outer.pdf", PDF)]),
+    "inline-files": (_inline_files, [
+        ("quote.pdf", PDF), ("last.pdf", PDF[::-1]), ("inline.pdf", PDF_2),
+        ("scan.xls", b"PK sheet"), ("photo.png", PHOTO)]),
 }
 
 
@@ -160,6 +208,30 @@ def _arrival(mail: bytes) -> str:
     another mail has another one."""
     at = datetime(2026, 12, 1, tzinfo=UTC) + timedelta(seconds=zlib.crc32(mail) % 900_000)
     return at.strftime("%d-%b-%Y %H:%M:%S +0000")
+
+
+def _structure(mail: bytes) -> str:
+    """The BODYSTRUCTURE of a mail (RFC 3501), as Dovecot writes it."""
+    def _params(part: Any, header: str) -> str:
+        pairs = [f'"{k}" "x"' for k, _v in (part.get_params(header=header) or [])[1:]]
+        return f"({' '.join(pairs)})" if pairs else "NIL"
+
+    def _part(part: Any) -> str:
+        main, sub = part.get_content_maintype(), part.get_content_subtype()
+        how = part.get_content_disposition()
+        dsp = f'("{how}" {_params(part, "Content-Disposition")})' if how else "NIL"
+        if main == "multipart":
+            inner = "".join(_part(p) for p in part.get_payload())
+            return f'({inner} "{sub}" ("boundary" "b") NIL NIL NIL)'
+        head = f'("{main}" "{sub}" {_params(part, "Content-Type")} NIL NIL "7bit" 10'
+        if (main, sub) == ("message", "rfc822"):
+            envelope = '("a date" "say \\"inline\\" (" NIL NIL NIL NIL NIL NIL NIL "<i@t>")'
+            head += f" {envelope} {_part(part.get_payload(0))} 9"
+        elif main == "text":
+            head += " 9"
+        return f"{head} NIL {dsp} NIL NIL)"
+
+    return _part(message_from_bytes(mail))
 
 
 class _Server(FakeImap):
@@ -190,6 +262,9 @@ class _Server(FakeImap):
 
     def _fetch(self, box: dict, cmd: str, uid_set: Any, items: str):
         hits = [u for u in self._uids(uid_set) if u in box]
+        if "BODYSTRUCTURE" in items:
+            return "OK", [f"1 (UID {u} BODYSTRUCTURE {_structure(box[u][0])})".encode()
+                          for u in hits] or [None]
         if "BODY.PEEK[]" in items:
             self.on_fetch()
         if "RFC822.SIZE" in items:
@@ -267,6 +342,7 @@ class _Mailbox:
     def provider(self) -> IMAPProvider:
         p = IMAPProvider({})
         p._get_imap = AsyncMock(return_value=self.server)  # type: ignore[method-assign]
+        p._connect_imap = AsyncMock(return_value=self.server)  # type: ignore[method-assign]
         p.authenticate = AsyncMock(return_value=True)  # type: ignore[method-assign]
         return p
 
@@ -315,10 +391,10 @@ async def test_each_file_comes_back_byte_for_byte(monkeypatch, name, shape) -> N
     assert [r.filename for r in rows] == [file for file, _data in want]
     for row, (file, data) in zip(rows, want, strict=True):
         box.forget()
-        if data:
-            assert await box.download(row) == data, file
-        else:  # an attached mail has no bytes of its own
-            assert (await box.refused(row)).status_code == 422
+        got = await box.download(row)
+        if row.mime_type == "message/rfc822":  # the last line end is the boundary's
+            got, data = got.rstrip(), data.rstrip()
+        assert got == data, file
 
 
 async def test_the_text_route_reads_the_pdf_of_an_imap_mail(monkeypatch) -> None:
@@ -331,7 +407,6 @@ async def test_the_text_route_reads_the_pdf_of_an_imap_mail(monkeypatch) -> None
 
 
 @pytest.mark.parametrize(("filename", "mime", "kind"), [
-    ("Fwd quote.eml", "message/rfc822", "unsupported"),
     ("tool.exe", "application/octet-stream", "unsupported"),
     ("photo.heic", "image/heic", "no_text"),
 ])
@@ -342,6 +417,155 @@ async def test_the_other_rules_still_bind_an_imap_file(
     got = await _text()
     assert (got.kind, got.text) == (kind, "")
     assert h.provider_calls == 0
+
+
+@pytest.mark.parametrize("encoding", ["", "base64"])
+@pytest.mark.parametrize("odd", ["", "Subject: \udcfcber 8 bit\r\n", "X-A: =?x?q?\r\n ?=\r\n"])
+async def test_the_chat_reads_the_text_of_an_attached_mail(
+    monkeypatch, encoding, odd,
+) -> None:
+    """Task 6040: an IMAP file of type message/rfc822 had no bytes at all."""
+    inner = (f"From: ravi@contoso.test\r\n{odd}Subject: Order 4471\r\n\r\nTen nozzles.\r\n"
+             ).encode("utf-8", "surrogateescape")
+    cte = b"Content-Transfer-Encoding: base64\r\n" if encoding else b""
+    raw = (b"From: sender@contoso.test\r\nSubject: Mail A\r\nMessage-ID: <A@test>\r\n"
+           b'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="B"\r\n\r\n'
+           b"--B\r\nContent-Type: text/plain\r\n\r\nSee below.\r\n"
+           b'--B\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; '
+           b'filename="order.eml"\r\n' + cte + b"\r\n"
+           + (base64.encodebytes(inner) if encoding else inner) + b"\r\n--B--\r\n")
+    box = _Mailbox(monkeypatch, SimpleNamespace(as_bytes=lambda: raw))
+    [row] = await box.rows()
+    assert (row.filename, row.mime_type, row.size_bytes) == ("order.eml", "message/rfc822", 0)
+    got = await _text(att=row.id)
+    assert got.kind == "eml", got
+    assert "From: ravi@contoso.test" in got.text and got.text.endswith("Ten nozzles.")
+
+
+def test_an_attached_mail_keeps_each_header_as_it_came() -> None:
+    """A long header with bytes outside ASCII is never parsed and folded again:
+    the fold of the standard library takes minutes for one of megabytes."""
+    inner = (b"From: ravi@contoso.test\r\nX-Long: \xfc" + b"a, <" * 200_000
+             + b"\r\n\tfolded\r\nSubject: s\r\n\r\nFrom the body.\r\n")
+    raw = (b'Content-Type: multipart/mixed; boundary="B"\r\n\r\n--B\r\n'
+           b"Content-Type: message/rfc822\r\nContent-Disposition: attachment\r\n\r\n"
+           + inner + b"\r\n--B--\r\n")
+    want = imap_mod.FileWanted("1", "attachment-0", 0)
+    [got] = imap_mod._files_of_mail(raw, imap_mod._parse_as_import(raw), [want])
+    assert got == inner
+
+
+def _mails_in_mails(levels: int, body: bytes) -> bytes:
+    """Attached mails inside each other, and a file beside them."""
+    head = b"".join(
+        b"Content-Type: message/rfc822\r\nContent-Disposition: attachment;"
+        b' filename="a%d.eml"\r\n\r\n' % n for n in range(levels))
+    return (b"From: a@contoso.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
+            b'Content-Type: multipart/mixed; boundary="B"\r\n\r\n--B\r\n' + head
+            + b"Subject: inner\r\n\r\n" + body + b"\r\n--B\r\n"
+            b'Content-Type: application/pdf\r\nContent-Disposition: attachment; filename="a.pdf"'
+            b"\r\n\r\n%PDF\r\n--B--\r\n")
+
+
+def _wanted(raw: bytes) -> list[Any]:
+    parsed = imap_mod._parse_as_import(raw)
+    return [imap_mod.FileWanted(x.place, x.filename, x.size)
+            for x in imap_mod._file_parts(parsed)]
+
+
+def test_mails_inside_each_other_have_one_budget_of_bytes(monkeypatch) -> None:
+    """The reviewer's mail: 100 mails of 10 MB inside each other gave 1 GB and
+    took 43 s for a read of ANY file. Each level holds almost the whole mail."""
+    monkeypatch.setattr(imap_mod, "FILE_MAIL_MAX_BYTES", 3_000_000)
+    raw = _mails_in_mails(100, b"x" * 76 + b"\r\n" + (b"y" * 76 + b"\r\n") * 13_000)
+    wanted = _wanted(raw)
+    found = imap_mod._files_of_mail(raw, imap_mod._parse_as_import(raw), wanted)
+    assert len(found) == 101 and found[-1].strip() == b"%PDF"
+    mails = [x for x in found[:-1] if isinstance(x, bytes)]
+    assert [len(x) // 1_000_000 for x in mails] == [1, 1, 1]
+    refused = [x for x in found if not isinstance(x, bytes)]
+    assert len(refused) == 97 and {(x.code, x.status) for x in refused} == {("too_deep", 413)}
+
+
+def test_one_mail_with_many_levels_has_a_budget_too(monkeypatch) -> None:
+    """The verifier's mail of 34 MB with 100 levels took 34.6 s for ONE build,
+    because the generator copies the mail once for each level."""
+    monkeypatch.setattr(imap_mod, "FILE_BUILD_WORK", 30_000_000)
+    raw = _mails_in_mails(100, (b"y" * 76 + b"\r\n") * 13_000)
+    found = imap_mod._files_of_mail(raw, imap_mod._parse_as_import(raw), _wanted(raw))
+    built = [n for n, x in enumerate(found) if isinstance(x, bytes)]
+    # The innermost mails have few levels, so one of them reads, and the file.
+    assert built[-1] == 100 and len(built) == 2 and 60 < built[0] < 85
+    assert {x.code for x in found if not isinstance(x, bytes)} == {"too_deep"}
+
+
+def test_a_normal_mail_is_far_under_the_budget() -> None:
+    raw = _mails_in_mails(3, (b"y" * 76 + b"\r\n") * 60_000)
+    parsed = imap_mod._parse_as_import(raw)
+    costs = imap_mod._build_costs(parsed)
+    top = max(costs[id(f.part)] for f in imap_mod._file_parts(parsed))
+    assert 4 * len(raw) < top < 8 * len(raw)
+    assert all(isinstance(x, bytes) for x in imap_mod._files_of_mail(raw, parsed, _wanted(raw)))
+
+
+def test_mails_inside_each_other_have_one_budget_of_time(monkeypatch) -> None:
+    raw = _mails_in_mails(4, b"x")
+    monkeypatch.setattr(imap_mod, "FILE_BUILD_S", -1.0)
+    found = imap_mod._files_of_mail(raw, imap_mod._parse_as_import(raw), _wanted(raw))
+    assert found[-1].strip() == b"%PDF"
+    # 503 is not kept, so the next open tries again.
+    assert {(x.code, x.status) for x in found[:-1]} == {("slow", 503)}
+
+
+def test_a_base64_mail_never_runs_the_charset_of_the_sender() -> None:
+    """Python decodes a body in the charset of its sender, and ``punycode``
+    took 152 s at 512 KB."""
+    raw = (b'Content-Type: multipart/mixed; boundary="B"\r\n\r\n--B\r\n'
+           b"Content-Type: message/rfc822\r\nContent-Disposition: attachment\r\n"
+           b"Content-Transfer-Encoding: base64\r\n\r\n"
+           b"Content-Type: text/plain; charset=punycode\r\n\r\n\xe9 x-" + b"a" * 524_288
+           + b"\r\n--B--\r\n")
+    start = time.monotonic()
+    [got] = imap_mod._files_of_mail(raw, imap_mod._parse_as_import(raw), _wanted(raw))
+    assert got.startswith(b"Content-Type: text/plain; charset=punycode")
+    assert imap_mod._decode_body(b"x-" + b"a" * 524_288, "Punycode").startswith("x-aaa")
+    assert time.monotonic() - start < 30.0
+
+
+@pytest.mark.parametrize("name", list(MAILS))
+def test_an_inline_file_moves_no_stored_ordinal(name) -> None:
+    """The stored id is the dedupe key of migration 660. Mutation caught: an
+    inline file that counts as an attachment gives a stored id to another
+    file, and each synced mail gets a second row."""
+    def _parts(msg: Any) -> Any:
+        yield msg
+        for sub in msg.get_payload() if msg.is_multipart() else []:
+            yield from _parts(sub)
+
+    parsed = imap_mod._parse_as_import(MAILS[name][0]().as_bytes())
+    parts = list(_parts(parsed))
+    before = [i for i, p in enumerate(parts)
+              if "attachment" in str(p.get("Content-Disposition", ""))]
+    assert [(f.place, f.index) for f in imap_mod._file_parts(parsed)] == [
+        (str(n), i) for n, i in enumerate(before, start=1)]
+    inline = imap_mod._inline_files(parsed)
+    assert not {f.index for f in inline} & set(before)
+    assert [f.place for f in inline] == [f"i{f.index}" for f in inline]
+    stored = imap_mod._parse_imap_raw_message(
+        MAILS[name][0]().as_bytes().decode("utf-8", "replace"), "1", [], "")
+    assert stored is not None
+    assert [a.provider_part_id for a in stored.attachments] == [
+        *(str(n) for n in range(1, len(before) + 1)), *(f.place for f in inline)]
+
+
+def test_a_part_with_a_broken_name_is_no_file_and_never_raises(monkeypatch) -> None:
+    """A mail that does not parse is lost, so the inline test never raises."""
+    def _fails(*_a: Any) -> str:
+        raise ValueError("a broken RFC 2231 name")
+
+    monkeypatch.setattr("email.message.Message.get_filename", _fails)
+    part = imap_mod._parse_as_import(b"Content-Type: application/pdf\r\n\r\nx")
+    assert imap_mod._inline_file(part) is None
 
 
 async def test_the_mail_stays_unread_and_no_command_blocks_the_loop(monkeypatch) -> None:
@@ -745,13 +969,13 @@ class TestOnARealDatabase:
         monkeypatch.setattr(core, "_decrypt_credentials", lambda _blob: ({}, None))
         monkeypatch.setattr(core, "_instantiate_provider", lambda *_a: box.provider())
         asked: list[Any] = []
-        real = IMAPProvider.get_files
+        real = IMAPProvider.get_checked_mail
 
         async def _get_files(self: Any, pmid: str, wanted: Any, **kw: Any) -> Any:
             asked.append((pmid, len(wanted), kw["message_id"], kw["received_at"]))
             return await real(self, pmid, wanted, **kw)
 
-        monkeypatch.setattr(IMAPProvider, "get_files", _get_files)
+        monkeypatch.setattr(IMAPProvider, "get_checked_mail", _get_files)
         with promoted.admin_engine.begin() as c:
             acc = str(c.execute(text(
                 "INSERT INTO email_accounts (user_id, provider, email_address, "
@@ -783,5 +1007,143 @@ class TestOnARealDatabase:
             assert rows[0].received_at is not None
             assert asked == [("1", 6, "<A@test>", rows[0].received_at)]
             assert len(redis.store) == 6
+        finally:
+            _purge(promoted.admin_engine, [acc])
+
+
+def _backfill() -> Any:
+    path = Path(__file__).parents[2] / "scripts/backfill_imap_inline_files.py"
+    spec = importlib.util.spec_from_file_location("backfill_imap_inline_files", path)
+    assert spec is not None and spec.loader is not None
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    return script
+
+
+@pytest.mark.parametrize(("stopped", "fault", "code", "said"), [
+    (True, True, 1, "Stopped after 5 faults"), (False, True, 0, "To read the mails"),
+    (False, False, 0, "next: --before 2026-12-01T10:00:00.000001+00:00"),
+])
+def test_the_backfill_exits_1_when_the_faults_stop_it(
+    monkeypatch, capsys, stopped, fault, code, said,
+) -> None:
+    script, at = _backfill(), datetime(2026, 12, 1, 10, tzinfo=UTC)
+
+    async def _run(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {"faults": 5, "next": at + timedelta(microseconds=1), "stopped": stopped,
+                "first_fault": at if fault else None}
+
+    monkeypatch.setattr(script, "run", _run)
+    assert script.main(["--org", "o", "--account", "a"]) == code
+    assert said in capsys.readouterr().out
+
+
+@_DB_GATE
+class TestTheBackfill:
+    @pytest.mark.parametrize(("old", "old_handle"), [
+        (False, ""), (True, ""), (True, "-old")], ids=["part-id", "no-part-id", "another-handle"])
+    async def test_it_adds_each_inline_file_once_and_nothing_else(
+        self, monkeypatch, promoted, app_engine, old, old_handle,  # noqa: F811
+    ) -> None:
+        """``scripts/backfill_imap_inline_files.py``, under the row level
+        security of the organization. The mail was stored before task 6040, and
+        an *old* row has no part id (before migration 660). Then the row of an
+        attachment fits an inline file by its name and size, so the attachment
+        must find it first."""
+        script = _backfill()
+        _assert_non_priv(app_engine)
+        other = _add(_mail("B"), "b.pdf", PDF)
+        other.get_payload()[-1].replace_header(
+            "Content-Disposition", 'inline; filename="b.pdf"')
+        box = _Mailbox(monkeypatch, _inline_files(twin=True), other)
+        monkeypatch.undo()  # the real session, SQL and seam
+        monkeypatch.setattr(inline_files, "STORED_BEFORE", datetime(2100, 1, 1, tzinfo=UTC))
+        rows = await box.rows()
+        received = rows[0].received_at
+        monkeypatch.setattr(core, "_decrypt_credentials", lambda _blob: ({}, None))
+        monkeypatch.setattr(core, "_instantiate_provider", lambda *_a: box.provider())
+        with promoted.admin_engine.begin() as c:
+            acc = str(c.execute(text(
+                "INSERT INTO email_accounts (user_id, provider, email_address, "
+                "credentials_encrypted, organization_id) VALUES (:u, 'imap', :u, 'x', "
+                "CAST(:o AS uuid)) RETURNING id"),
+                {"u": f"bf-{uuid.uuid4().hex[:8]}@em-t11.test", "o": promoted.org_a},
+            ).scalar_one())
+            ids = [str(c.execute(text(
+                "INSERT INTO email_messages (account_id, provider_message_id, thread_id, "
+                "folder, from_address, to_addresses, subject, body_text, received_at, "
+                "organization_id) VALUES (CAST(:a AS uuid), :p, :t, 'inbox', "
+                "'{}'::jsonb, '[]'::jsonb, 's', 'b', :r, CAST(:o AS uuid)) RETURNING id"),
+                {"a": acc, "p": p, "t": t, "r": received, "o": promoted.org_a},
+            ).scalar_one()) for p, t in (("1", "<A@test>"), ("2", "<another@test>"))]
+            for r in rows:
+                if r.provider_attachment_id.isdigit():
+                    c.execute(text(
+                        "INSERT INTO email_attachments (message_id, filename, mime_type, "
+                        "size_bytes, provider_attachment_id, provider_part_id, organization_id) "
+                        "VALUES (CAST(:m AS uuid), :n, :t, :s, :h, :p, CAST(:o AS uuid))"),
+                        {"m": ids[0], "n": r.filename, "t": r.mime_type, "s": r.size_bytes,
+                         "h": f"{r.provider_attachment_id}{old_handle}",
+                         "p": None if old else r.provider_attachment_id,
+                         "o": promoted.org_a})
+
+        def _stored() -> dict[str, tuple[str, str | None]]:
+            with promoted.admin_engine.begin() as c:
+                return {str(r.id): (r.filename, r.provider_part_id) for r in c.execute(text(
+                    "SELECT id, filename, provider_part_id FROM email_attachments "
+                    "WHERE message_id = ANY(CAST(:m AS uuid[]))"), {"m": ids})}
+
+        async def _run(apply: bool, org: str = promoted.org_a) -> dict[str, Any]:
+            return await script.run(
+                org, acc, days=400, mails=10, apply=apply,
+                before=datetime(2030, 1, 1, tzinfo=UTC))
+
+        before = _stored()
+        assert sorted(name for name, _p in before.values()) == ["last.pdf", "quote.pdf"]
+        dsn = promoted.app_url.render_as_string(hide_password=False)
+        try:
+            async with tenant_engine_scope(dsn):
+                assert (await _run(True, promoted.org_b))["read"] == 0
+                dry = await _run(False)
+                assert (dry["read"], dry["files"], dry["other_mail"]) == (2, 4, 1)
+                assert _stored() == before
+                assert (await _run(True))["files"] == 4
+                after = _stored()
+                again = await _run(True)
+            assert {after[k] for k in before} == {("last.pdf", "2"), ("quote.pdf", "1")}
+            new = {k: v for k, v in after.items() if k not in before}
+            assert sorted(name for name, _p in new.values()) == [
+                "inline.pdf", "photo.png", "quote.pdf", "scan.xls"]
+            assert all(str(part).startswith("i") for _n, part in new.values())
+            assert (again["read"], again["files"]) == (1, 0), "a mail is done once"
+            # Mail that moved is no fault of the server, so it never stops a run.
+            with promoted.admin_engine.begin() as c:
+                for n in range(script.MAX_FAULTS + 2):
+                    c.execute(text(
+                        "INSERT INTO email_messages (account_id, provider_message_id, "
+                        "thread_id, folder, from_address, to_addresses, subject, body_text, "
+                        "received_at, organization_id) VALUES (CAST(:a AS uuid), :p, 't', "
+                        "'inbox', '{}'::jsonb, '[]'::jsonb, 's', 'b', :r, CAST(:o AS uuid))"),
+                        {"a": acc, "p": str(900 + n), "r": received, "o": promoted.org_a})
+            async with tenant_engine_scope(dsn):
+                moved = await _run(False)
+            assert (moved["moved"], moved["faults"], moved["read"]) == (
+                script.MAX_FAULTS + 2, 0, script.MAX_FAULTS + 3)
+            # A server that goes down stops the run, and the next run takes
+            # the first mail that had a fault again.
+            def _down(*_a: Any) -> Any:
+                raise OSError("the server is down")
+
+            monkeypatch.setattr(inline_files, "_read_mail", _down)
+            async with tenant_engine_scope(dsn):
+                down = await _run(False)
+            assert down["stopped"] is True and down["faults"] == script.MAX_FAULTS
+            assert down["next"] > received and down["next"] - received < timedelta(seconds=1)
+            assert box.server.boxes["INBOX"][1][1] == set(), "the read set a flag"
+            with promoted.admin_engine.begin() as c:
+                flags = [r.has_attachments for r in c.execute(text(
+                    "SELECT has_attachments FROM email_messages WHERE id = ANY("
+                    "CAST(:m AS uuid[])) ORDER BY provider_message_id"), {"m": ids})]
+            assert flags[0] is True and flags[1] is not True
         finally:
             _purge(promoted.admin_engine, [acc])

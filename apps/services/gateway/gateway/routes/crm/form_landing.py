@@ -10,9 +10,20 @@ so the fields, the consent texts and the script are the ones of the plain page.
 
 **The value.** ``{"parts": [...]}``, or NULL for a plain form. There are 1 to
 :data:`PARTS_MAX` parts in the order of the page, and exactly one has the kind
-``form``. The other kinds are ``points``, ``text``, ``quote`` and ``questions``.
-The top of the page takes the headline, the intro and the button of ``design``.
-A page that starts with ``form`` shows it beside the headline on a wide screen.
+``form``. The other kinds are ``points``, ``text``, ``quote``, ``questions`` and
+``picture`` (LP-3). The top of the page takes the headline, the intro and the
+button of ``design``. A page that starts with ``form`` or with ``picture`` shows
+it beside the headline on a wide screen.
+
+**A picture** is the id of a row of ``form_pictures``, the words for a person who
+cannot see it, and a line under it. The caller reads the rows and gives them to
+:class:`Page`. A picture that is gone draws nothing. A page stays under
+:data:`PAGE_MAX` bytes: the logo leaves first, and then the last picture.
+
+**A part of a later release.** :func:`landing_out` gives a member each stored
+part, also one of a kind that this release does not know. :func:`set_aside` and
+:func:`put_back` let a save carry it. So an old browser, the chat or an old
+server never deletes it.
 
 **The security rules.**
 
@@ -46,9 +57,10 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal
+from dataclasses import field as dataclass_field
+from typing import Annotated, Any, Literal, Protocol
 
 from gateway.routes.crm import flags, form_design, form_page
 from gateway.routes.crm.form_page import esc
@@ -74,6 +86,10 @@ QUOTE_MAX = 300
 NAME_MAX = 80
 QUESTION_MAX = 120
 ANSWER_MAX = 600
+ALT_MAX = 160
+CAPTION_MAX = 160
+#: The most pictures of one page.
+PICTURES_MAX = 3
 #: How many points and how many questions one part holds.
 POINTS_MIN = 2
 POINTS_MAX = 6
@@ -81,6 +97,9 @@ QUESTIONS_MAX = 8
 #: The most letters of the whole value as Postgres writes it. The CHECK of
 #: migration 690 stops at 16384, and this stops first.
 LANDING_MAX = 16000
+
+#: The most bytes of a page with its pictures.
+PAGE_MAX = 750 * 1024
 
 #: The fixed line at the foot of each landing page.
 FOOT_NOTE = "Never type a password or a card number here."
@@ -97,6 +116,13 @@ _EMPTY = "This text is empty."
 
 
 # ── The value ───────────────────────────────────────────────────────────────
+
+
+def seen_text(value: Any) -> str:
+    """*value* with no character that a person cannot see, as a name or a
+    reason of one line must be."""
+    return "".join(" " if c.isspace() else c for c in unicodedata.normalize("NFC", str(value or ""))
+                   if c.isspace() or unicodedata.category(c)[0] != "C")
 
 
 def _line(value: str) -> str:
@@ -144,6 +170,18 @@ _Name = _text(NAME_MAX, _line, needed=True)
 _Role = _text(NAME_MAX, _line, needed=False)
 _Question = _text(QUESTION_MAX, _line, needed=True)
 _Answer = _text(ANSWER_MAX, _lines, needed=True)
+_Alt = _text(ALT_MAX, _line, needed=True)
+_Caption = _text(CAPTION_MAX, _line, needed=False)
+
+_ID_RE = re.compile(r"\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
+
+
+def _id(value: str) -> str:
+    """The id of a picture, in small letters."""
+    value = value.lower()
+    if not _ID_RE.match(value):
+        raise ValueError("This is not the id of a picture.")
+    return value
 
 
 class _Part(BaseModel):
@@ -190,11 +228,20 @@ class QuestionsPart(_Part):
     items: list[Question] = Field(min_length=1, max_length=QUESTIONS_MAX)
 
 
-Part = Annotated[FormPart | PointsPart | TextPart | QuotePart | QuestionsPart,
+class PicturePart(_Part):
+    """A picture. *id* names a row of ``crm_form_pictures``, and never an address."""
+
+    kind: Literal["picture"]
+    id: Annotated[str, Field(max_length=36), AfterValidator(_id)]
+    alt: _Alt
+    caption: _Caption = ""
+
+
+Part = Annotated[FormPart | PointsPart | TextPart | QuotePart | QuestionsPart | PicturePart,
                  Field(discriminator="kind")]
 
-#: The kinds of a part. LP-3 adds ``picture``.
-KINDS: tuple[str, ...] = ("form", "points", "text", "quote", "questions")
+#: The kinds of a part.
+KINDS: tuple[str, ...] = ("form", "points", "text", "quote", "questions", "picture")
 
 _PART: TypeAdapter[Any] = TypeAdapter(Part)
 
@@ -208,6 +255,8 @@ class Landing(_Part):
     def _whole(self) -> Landing:
         if sum(p.kind == "form" for p in self.parts) != 1:
             raise ValueError("A landing page has one part of the kind form.")
+        if sum(p.kind == "picture" for p in self.parts) > PICTURES_MAX:
+            raise ValueError(f"A landing page has {PICTURES_MAX} pictures at most.")
         if _size(stored(self)) > LANDING_MAX:
             raise ValueError("This page is too long. Make its texts shorter.")
         return self
@@ -229,25 +278,82 @@ def stored_json(landing: Landing | None) -> str | None:
     return None if value is None else json.dumps(value)
 
 
-def landing_of(raw: Any) -> dict[str, Any] | None:
-    """The page of a stored value or of a draft, or None for a plain form. A
-    part that is not valid is left out, and so is a second form. A page with
-    no form gets one at its end. It never raises."""
+def _read(raw: Any) -> list[Any]:
+    """The parts of a stored value or of a draft, as they are. It never raises."""
     if isinstance(raw, str | bytes):
         try:
             raw = json.loads(raw)
         except (ValueError, RecursionError):
-            return None
+            return []
     given = raw.get("parts") if isinstance(raw, dict) else None
-    if not isinstance(given, list) or not given:
+    return given[: PARTS_MAX * 2] if isinstance(given, list) else []
+
+
+def _later(part: Any) -> bool:
+    """True for a part of a kind that this release does not know."""
+    return isinstance(part, dict) and isinstance(part.get("kind"), str) and part["kind"] not in KINDS
+
+
+def picture_ids(raw: Any) -> list[str]:
+    """The id of each picture of a page, once, in the order of the page."""
+    return ids_of(p.get("id") for p in _read(raw)
+                  if isinstance(p, dict) and p.get("kind") == "picture")
+
+
+def ids_of(given: Iterable[Any]) -> list[str]:
+    """Each id of a picture in *given*, once and in order. Other values leave."""
+    good = [i.lower() for i in given if isinstance(i, str) and _ID_RE.match(i.lower())]
+    return list(dict.fromkeys(good))
+
+
+def landing_out(raw: Any) -> dict[str, Any] | None:
+    """The page that a member reads: :func:`landing_of`, with each part of a
+    later release in its place."""
+    page = landing_of(raw)
+    if page is None:
         return None
+    later = [(at, part) for at, part in enumerate(_read(raw)) if _later(part)]
+    return put_back(page, later)
+
+
+def set_aside(given: Any, kept: Any) -> tuple[Any, list[tuple[int, dict[str, Any]]]]:
+    """The page *given* of a save with no part of a later release, and each such
+    part with its place. Only a part that the stored page *kept* holds, letter
+    for letter, goes aside. The model refuses any other, so nothing new comes in
+    this way."""
+    held = [p for p in _read(kept) if _later(p)]
+    if not held or not isinstance(given, dict) or not isinstance(given.get("parts"), list):
+        return given, []
+    later = [(at, p) for at, p in enumerate(given["parts"]) if p in held]
+    rest = [p for p in given["parts"] if p not in held]
+    return ({**given, "parts": rest}, later) if later else (given, [])
+
+
+def put_back(page: dict[str, Any], later: Sequence[tuple[int, dict[str, Any]]]) -> dict[str, Any]:
+    """*page* with each part of *later* at its place again."""
+    parts = list(page["parts"])
+    for at, part in later:
+        parts.insert(min(at, len(parts)), part)
+    return {**page, "parts": parts}
+
+
+def landing_of(raw: Any) -> dict[str, Any] | None:
+    """The page that the server draws of a stored value or of a draft, or None
+    for a plain form. A part that is not valid is left out, and so are a second
+    form and a fourth picture. A page with no form gets one at its end. It
+    never raises."""
+    given = _read(raw)
+    if not given:
+        return None
+    most = {"form": 1, "picture": PICTURES_MAX}
     parts: list[dict[str, Any]] = []
-    for item in given[: PARTS_MAX * 2]:
+    for item in given:
         try:
             part = _PART.validate_python(item).model_dump(exclude_defaults=True)
         except ValidationError:
             continue
-        if part["kind"] != "form" or not any(p["kind"] == "form" for p in parts):
+        kind = part["kind"]
+        if sum(p["kind"] == kind for p in parts) < most.get(kind, PARTS_MAX):
             parts.append(part)
     parts = parts[:PARTS_MAX]
     if not any(p["kind"] == "form" for p in parts):
@@ -328,11 +434,17 @@ def page_vars(design: Mapping[str, Any]) -> dict[str, str]:
     the form. ``lh``, ``lhf`` and ``lhm`` are the ground, the text and the small
     text of the top. ``lcb``, ``lcf`` and ``lcl`` are its button. ``lf`` is the
     ground of the form, ``ld`` the ground of a card, ``lac`` the accent, ``lq``
-    the mark of a quote and ``lln`` a thin line. Each ink reaches 4.5:1 on its ground."""
+    the mark of a quote, ``lln`` a thin line, and ``lr``, ``lb`` and ``ls`` the
+    corners, the border and the shadow of a picture. Each ink reaches 4.5:1 on its ground."""
     look = design.get("look") if design.get("look") in form_design.LOOKS else "clean"
     v = form_design.page_vars(design)
     main = v["fg"] if v["mbg"] == "transparent" else v["mbg"]
     hero, ink, small, ground = v["bg"], v["fg"], v["mut"], v["bg"]
+    frame = {"soft": ("28px", "0", "none"),
+             "bold": ("0", "3px solid #111111", "8px 8px 0 #111111"),
+             "quiet": ("0", "0", "none"),
+             "night": ("16px", "1px solid #2b3742", "none")}.get(
+        look, ("16px", "0", "0 24px 48px -24px rgba(16,24,40,.35)"))
     button = (v["mbg"], v["mfg"], v["bb"])
     card, line = v["bg"], "#dfe3e8"
     if look == "clean":
@@ -354,7 +466,8 @@ def page_vars(design: Mapping[str, Any]) -> dict[str, str]:
     # The mark of a quote in the look ``bold``, which has a dark band.
     mark = main if form_design.contrast(main, "#111111") >= 4.5 else "#ffffff"
     return {"lq": mark, "lh": hero, "lhf": ink, "lhm": small, "lcb": button[0], "lcf": button[1],
-            "lcl": button[2], "lf": ground, "ld": card, "lac": accent, "lln": line}
+            "lcl": button[2], "lf": ground, "ld": card, "lac": accent, "lln": line,
+            "lr": frame[0], "lb": frame[1], "ls": frame[2]}
 
 
 # ── The style ───────────────────────────────────────────────────────────────
@@ -421,6 +534,14 @@ _STYLE = (
     ".l-q [open] summary::after{content:\"\\2212\"}"
     ".l-a{padding:0 0 22px;color:var(--mut)}"
     ".l-a p{max-width:44em;margin:0}.l-a p+p{margin-top:.8em}"
+    # A picture. It never grows past its own size, and its line is small text.
+    ".l-pic figure{max-width:100%;margin:0 auto}"
+    ".l img.l-img{display:block;max-width:100%;height:auto;max-height:min(84vh,820px);"
+    "width:auto;margin:0 auto;border-radius:var(--lr);border:var(--lb);box-shadow:var(--ls)}"
+    ".l-pic figcaption,.l-shot figcaption{margin:14px 0 0;font-size:15px;line-height:1.5;"
+    "text-align:center;color:var(--mut)}"
+    ".l-shot{margin:44px 0 0}"
+    ".l-shot figcaption{color:var(--lhm)}"
     # The form.
     ".l-form{padding:clamp(56px,8vw,112px) 0;background:var(--lf)}"
     ".l-form .l-in{padding:0 16px}"
@@ -451,10 +572,12 @@ _STYLE = (
     # The headline stays beside a long form.
     ".l-with .l-lead{position:sticky;top:32px;padding-top:clamp(8px,3vw,48px);text-align:start}"
     ".l-with h1{margin:0;font-size:clamp(40px,4.5vw,60px)}.l-with .intro{margin-inline:0}"
-    ".l-with .l-act{display:none}.l-with .l-card{width:100%;margin-top:0}}"
+    ".l-ask .l-act{display:none}.l-with .l-card{width:100%;margin-top:0}"
+    ".l-show .l-in{align-items:center}.l-show .l-lead{position:static;padding:0}"
+    ".l-show .l-shot{margin:0}}"
     # After a post the form hides. Then the thank-you is the page.
     ".l:has(form[hidden]) .l-p,.l:has(form[hidden]) .l-act,.l:has(form[hidden]) .l-top a,"
-    ".l:has(form[hidden]) .l-card h2{display:none}"
+    ".l:has(form[hidden]) .l-shot,.l:has(form[hidden]) .l-card h2{display:none}"
     ".l:has(form[hidden]) .l-hero{padding:32px 0}"
     ".l:has(form[hidden]) .l-form{padding:32px 0 72px}"
 )
@@ -487,7 +610,8 @@ _LOOK_CSS: dict[str, str] = {
         ".l-quote blockquote::before{color:var(--lq)}.l-quote b,.l-quote figcaption{color:#ffffff}"
         ".l-q details,.l-q details:last-child{border-width:3px 0 0}"
         ".l-q details:last-child{border-bottom-width:3px}"
-        ".l-form,.l-foot{border-top:3px solid #111111}.l-hero+.l-form{border-top:0}"),
+        ".l-form,.l-foot{border-top:3px solid #111111}.l-hero+.l-form{border-top:0}"
+        "@media (min-width:960px){.l-with h1{font-size:clamp(44px,5.2vw,72px);line-height:1}}"),
     "quiet": (
         ".l-in{max-width:960px}"
         ".l-lead{text-align:start}"
@@ -588,23 +712,59 @@ def _meta(look: Mapping[str, Any]) -> str:
     return out
 
 
-#: How each kind draws. The form draws in :meth:`Page.draw`.
+def _figure(part: Mapping[str, Any], pictures: Mapping[str, Drawn], cls: str = "") -> str:
+    """A picture with its line, or nothing when the picture is gone."""
+    picture = pictures.get(part["id"])
+    if picture is None:
+        return ""
+    name = f' class="{cls}"' if cls else ""
+    return (f'<figure{name}><img class="l-img" src="{esc(picture.src)}" alt="{esc(part["alt"])}" '
+            f'width="{int(picture.width)}" height="{int(picture.height)}">'
+            f'{_tag("figcaption", part.get("caption"))}</figure>')
+
+
+#: How each kind draws. The form and a picture draw in :meth:`Page.draw`.
 _DRAW = {"points": _points, "text": _words, "quote": _quote, "questions": _questions}
+
+
+class Drawn(Protocol):
+    """A ``form_pictures.Picture``."""
+
+    src: str
+    width: int
+    height: int
 
 
 @dataclass(frozen=True, slots=True)
 class Page:
     """A landing page that ``form_page.render_form`` draws. *landing* is a
-    value of :func:`landing_of`, and *org_name* the name of the organization."""
+    value of :func:`landing_of`, *org_name* the name of the organization, and
+    *pictures* the pictures that ``form_pictures.read`` found, by id."""
 
     landing: Mapping[str, Any]
     org_name: str
+    pictures: Mapping[str, Drawn] = dataclass_field(default_factory=dict)
 
     def draw(self, name: str, fields: Sequence[Mapping[str, Any]], nonce: str,
              config: Mapping[str, Any] | None, *, notice: str | None, box: str | None,
              design: Mapping[str, Any] | None, logo: form_design.Logo | None) -> bytes:
         """The page, with the arguments of ``form_page.render_form``. With no
-        *config*, it is the preview: no script, no link and the button is off."""
+        *config*, it is the preview: no script, no link and the button is off.
+        A page over :data:`PAGE_MAX` loses its logo, and then its last picture."""
+        pictures = {i: self.pictures[i] for i in picture_ids(self.landing) if i in self.pictures}
+        while True:
+            page = self._html(name, fields, nonce, config, notice, box, design, logo, pictures)
+            if len(page) <= PAGE_MAX or (logo is None and not pictures):
+                return page
+            if logo is not None:
+                logo = None
+            else:
+                pictures.popitem()
+
+    def _html(self, name: str, fields: Sequence[Mapping[str, Any]], nonce: str,
+              config: Mapping[str, Any] | None, notice: str | None, box: str | None,
+              design: Mapping[str, Any] | None, logo: form_design.Logo | None,
+              pictures: Mapping[str, Drawn]) -> bytes:
         # A landing page is never in the page of somebody else, so it has a ground.
         look = {k: v for k, v in (design or {}).items() if k != "background"}
         live = config is not None
@@ -622,9 +782,17 @@ class Page:
                  f'<h1 dir="auto">{esc(title)}</h1>{_tag("p", look.get("intro"), "intro")}'
                  f'<p class="l-act"><a class="l-cta"{href} dir="auto">{esc(go)}</a></p></div>')
         block = form_page.form_block(fields, look, live=live, notice=notice, box=box)
+        # The first part stands beside the headline when it is the form, or a
+        # picture that the page has.
+        shot = (_figure(parts[0], pictures, "l-shot") if parts[0]["kind"] == "picture" else "")
         beside = parts[0]["kind"] == "form"
+        first += shot
         body = ""
         for n, part in enumerate(parts):
+            if part["kind"] == "picture":
+                figure = "" if n == 0 else _figure(part, pictures)
+                body += _section("l-pic", figure) if figure else ""
+                continue
             if part["kind"] != "form":
                 body += _DRAW[part["kind"]](part)
                 continue
@@ -634,10 +802,12 @@ class Page:
             else:
                 body += f'<section class="l-form"><div class="l-in">{card}</div></section>'
         top = "" if beside else f"<a{href}>{esc(go)}</a>"
-        hero = "l-hero l-with" if beside else "l-hero"
+        hero = "l-hero l-with l-ask" if beside else "l-hero l-with l-show" if shot else "l-hero"
         page = (
-            form_page._head(title, nonce, look, preview=not live, image=logo is not None,
-                            css=page_css(look), tags=_meta(look))
+            form_page._head(title, nonce, look, preview=not live,
+                            image=logo is not None or bool(pictures),
+                            css=form_page.kit_css(fields) + page_css(look),
+                            tags=_meta(look))
             + f'<body class="l"><header class="l-top"><div class="l-in">{brand}{top}</div></header>'
             + f'<main><section class="{hero}"><div class="l-in">{first}</div></section>{body}</main>'
             + f'<footer class="l-foot"><div class="l-in">{_tag("p", self.org_name)}'
@@ -656,9 +826,13 @@ __all__ = [
     "Landing",
     "Page",
     "landing_of",
+    "landing_out",
     "page_css",
     "page_vars",
+    "picture_ids",
+    "put_back",
     "secret_label",
+    "set_aside",
     "shown",
     "stored",
     "stored_json",

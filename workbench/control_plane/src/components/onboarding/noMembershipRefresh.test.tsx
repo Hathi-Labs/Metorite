@@ -6,7 +6,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("@/lib/designRefresh", () => ({ DESIGN_REFRESH: true, refreshForcesLight: () => false }));
+vi.mock("@/lib/designRefresh", () => ({ DESIGN_REFRESH: true, onboardingFrameOn: () => true, refreshForcesLight: () => false }));
 
 import { NO_MEMBERSHIP_TITLE, NoMembership } from "./NoMembership";
 

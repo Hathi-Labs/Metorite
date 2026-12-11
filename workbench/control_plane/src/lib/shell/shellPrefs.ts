@@ -95,8 +95,14 @@ onClear(() => {
   setSkillOffer(false);
   // A new member: the chat pin is off until their own read says so (CO-11).
   setChatPin(false);
+  // A new member: the chat move is off until their own read says so (CO-19a).
+  setChatMove(false);
+  // A new member: the offer line is off until their own read says so (CO-19b).
+  setChatMoveOffer(false);
   // A new member: the chat topics are off until their own read says so (CO-2b).
   setChatTopics(false);
+  // A new member: a chat's files go with it until their own read says so (AM-10).
+  chatFilesStayHere = false;
   // A new member: the Agents lenses are off until their own read says so (AMR-1).
   setAgentLenses(false);
   // A new member: the catalog console is off until their own read says so (INT-UX).
@@ -300,6 +306,129 @@ export function useChatPinOn(): boolean {
 /** Tests only: set what the shell read said about the chat pin. */
 export function __setChatPinForTests(on: boolean): void {
   setChatPin(on);
+}
+
+// ── The chat move (WS-CO CO-19a, `chat_organization.md` §7.4) ──────────────
+//
+// `chat_move` is a fact of the server, as `chat_pin` is: `CHAT_MOVE_ORGS` on
+// the gateway holds the member's org. The dock passes the move to the chat
+// (Ctrl+Shift+Enter and "Move to a new chat") only when it is true. The shell
+// read is the one writer. Before the read answers, after a failed read and
+// after a member change, it reads as off.
+
+let chatMoveHere = false;
+const chatMoveListeners = new Set<() => void>();
+
+function setChatMove(on: boolean): void {
+  if (chatMoveHere === on) return;
+  chatMoveHere = on;
+  chatMoveListeners.forEach((l) => l());
+}
+
+/**
+ * The chat move switch in an answer: true only when the gateway says
+ * `chat_move: true`. A missing field, as from an older gateway, is off.
+ */
+export function chatMoveOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { chat_move?: unknown }).chat_move === true;
+}
+
+/** What the last shell read of this page said about the chat move. */
+export function chatMoveAllowed(): boolean {
+  return chatMoveHere;
+}
+
+/** Live: whether the member may move a message to a new chat (CO-19a). */
+export function useChatMoveOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      chatMoveListeners.add(l);
+      return () => {
+        chatMoveListeners.delete(l);
+      };
+    },
+    chatMoveAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the chat move. */
+export function __setChatMoveForTests(on: boolean): void {
+  setChatMove(on);
+}
+
+// ── The offer line of a new request (WS-CO CO-19b, `chat_organization.md` §7.4) ─
+//
+// `chat_move_offer` is a fact of the server: `CHAT_MOVE_OFFER_ORGS` and
+// `CHAT_MOVE_ORGS` both hold the member's org. The chat shows the line
+// "Looks like a new request" only when it is true. The shell read is the one
+// writer. Before the read answers, after a failed read and after a member
+// change, it reads as off.
+
+let chatMoveOfferHere = false;
+const chatMoveOfferListeners = new Set<() => void>();
+
+function setChatMoveOffer(on: boolean): void {
+  if (chatMoveOfferHere === on) return;
+  chatMoveOfferHere = on;
+  chatMoveOfferListeners.forEach((l) => l());
+}
+
+/**
+ * The offer switch in an answer: true only when the gateway says
+ * `chat_move_offer: true`. A missing field, as from an older gateway, is off.
+ */
+export function chatMoveOfferOn(body: unknown): boolean {
+  return !!body && typeof body === "object"
+    && (body as { chat_move_offer?: unknown }).chat_move_offer === true;
+}
+
+/** What the last shell read of this page said about the offer line. */
+export function chatMoveOfferAllowed(): boolean {
+  return chatMoveOfferHere;
+}
+
+/** Live: whether the chat may show the offer line of a new request (CO-19b). */
+export function useChatMoveOfferOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      chatMoveOfferListeners.add(l);
+      return () => {
+        chatMoveOfferListeners.delete(l);
+      };
+    },
+    chatMoveOfferAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the offer line. */
+export function __setChatMoveOfferForTests(on: boolean): void {
+  setChatMoveOffer(on);
+}
+
+// ── The files of a deleted chat (WS-60 AM-10, `artifact_management.md`) ────
+//
+// `chat_files_stay` is a fact of the server: the artifact registry is on, so a
+// chat delete keeps the chat's files. The delete question reads it
+// (`lib/chatDelete.ts`). Before the read answers, after a failed read and
+// after a member change, it reads as off, and the question warns of a loss.
+
+let chatFilesStayHere = false;
+
+/** True only when the gateway says `chat_files_stay: true`. */
+export function chatFilesStayOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { chat_files_stay?: unknown }).chat_files_stay === true;
+}
+
+/** What the last shell read of this page said about the files of a chat. */
+export function chatFilesStay(): boolean {
+  return chatFilesStayHere;
+}
+
+/** Tests only: set what the shell read said about the files of a chat. */
+export function __setChatFilesStayForTests(on: boolean): void {
+  chatFilesStayHere = on;
 }
 
 // ── The chat topics (WS-CO CO-2b, `chat_organization.md` §6) ───────────────
@@ -718,8 +847,13 @@ export async function readShellPrefs(): Promise<StoredShell> {
   setSkillOffer(skillOfferOn(body));
   // And it tells the chat list whether it shows Pin and the Pinned group (CO-11).
   setChatPin(chatPinOn(body));
+  // And it tells the dock whether the chat offers the move to a new chat (CO-19a).
+  setChatMove(chatMoveOn(body));
+  // And it tells the chat whether it shows the offer line of a new request (CO-19b).
+  setChatMoveOffer(chatMoveOfferOn(body));
   // And it tells the chat whether it shows the topic groups and chip (CO-2b).
   setChatTopics(chatTopicsOn(body));
+  chatFilesStayHere = chatFilesStayOn(body);
   // And it tells the Agents view of Projects whether it draws the lenses (AMR-1).
   setAgentLenses(agentLensesOn(body));
   // And it tells Integrations whether it draws the catalog console (INT-UX).

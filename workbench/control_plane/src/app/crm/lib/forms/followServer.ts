@@ -5,6 +5,7 @@
 // are not saved are never lost: the member chooses. The version of the form
 // tells a newer read from an old one, so a read with no news does nothing.
 
+import { shownForm } from "./drafts";
 import { isDirty, modelOf, type FormModel } from "./editorState";
 import type { Form } from "./types";
 
@@ -18,22 +19,37 @@ export type Held = { saved: Form | null; baseline: FormModel; model: FormModel }
  */
 export type Follow = "none" | "take" | "keep" | "ask";
 
-export function followRead(held: Held, read: Form | null): Follow {
+export function followRead(held: Held, read: Form | null, drafts = true): Follow {
   if (!read || !held.saved || read.id !== held.saved.id || read.version <= held.saved.version) return "none";
-  const next = modelOf(read);
+  const next = modelOf(shownForm(read, drafts));
   if (!isDirty(held.model, held.baseline) || !isDirty(held.model, next)) return "take";
   return isDirty(next, held.baseline) ? "ask" : "keep";
 }
 
 /** Show the read. No edit stays. */
-export function takeRead(read: Form): Held {
-  const model = modelOf(read);
+export function takeRead(read: Form, drafts = true): Held {
+  const model = modelOf(shownForm(read, drafts));
   return { saved: read, baseline: model, model };
 }
 
+/**
+ * The answer of a save, a status change or a mail approval that came after the member kept typing.
+ * `started` is the model when the call began, `now` is the model on screen when the answer came.
+ * A key that the member did not touch takes the server's value. A key that they touched keeps theirs,
+ * so it stays unsaved. The saved form and its version are the answer's, so the next save goes through.
+ */
+export function landAnswer(started: FormModel, now: FormModel, answer: Form, drafts = true): Held {
+  const server = modelOf(shownForm(answer, drafts));
+  const model = { ...server } as Record<string, unknown>;
+  for (const key of Object.keys(now) as (keyof FormModel)[]) {
+    if (JSON.stringify(started[key]) !== JSON.stringify(now[key])) model[key] = now[key];
+  }
+  return { saved: answer, baseline: server, model: model as FormModel };
+}
+
 /** Keep the edits over the read. The next save sends the version of the read, so it goes through. */
-export function keepEdits(held: Held, read: Form): Held {
-  return { saved: read, baseline: modelOf(read), model: held.model };
+export function keepEdits(held: Held, read: Form, drafts = true): Held {
+  return { saved: read, baseline: modelOf(shownForm(read, drafts)), model: held.model };
 }
 
 type Detail = { id: string; form: Form | null; error: string | null };

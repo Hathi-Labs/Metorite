@@ -31,10 +31,14 @@ import {
   __newShellPageForTests,
   asLayout,
   bodyFor,
+  chatFilesStay,
+  chatFilesStayOn,
   chatPinAllowed,
   agentLensesAllowed,
   agentLensesOn,
   chatPinOn,
+  chatMoveOn,
+  chatMoveOfferOn,
   chatTopicsAllowed,
   chatTopicsOn,
   guideOn,
@@ -309,6 +313,7 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
       skill_offer?: boolean;
       chat_pin?: boolean;
       chat_topics?: boolean;
+      chat_files_stay?: boolean;
       agent_lenses?: boolean;
       integrations_catalog?: boolean;
       app_home?: boolean;
@@ -424,6 +429,28 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     expect(asLayout({ ...NEVER, module_runs: true })).not.toHaveProperty("module_runs");
   });
 
+  it("chatMoveOn: only `chat_move: true` is on, and a missing field is off (CO-19a)", () => {
+    expect(chatMoveOn({ ...NEVER, chat_move: true })).toBe(true);
+    expect(chatMoveOn({ ...NEVER, chat_move: false })).toBe(false);
+    expect(chatMoveOn({ ...NEVER })).toBe(false);
+    expect(chatMoveOn({ ...NEVER, chat_move: "true" })).toBe(false);
+    expect(chatMoveOn({ ...NEVER, chat_pin: true })).toBe(false);
+    expect(chatMoveOn(null)).toBe(false);
+  });
+
+  it("chatMoveOfferOn: only `chat_move_offer: true` is on, and a missing field is off (CO-19b)", () => {
+    expect(chatMoveOfferOn({ ...NEVER, chat_move_offer: true })).toBe(true);
+    expect(chatMoveOfferOn({ ...NEVER, chat_move_offer: false })).toBe(false);
+    expect(chatMoveOfferOn({ ...NEVER })).toBe(false);
+    expect(chatMoveOfferOn({ ...NEVER, chat_move_offer: "true" })).toBe(false);
+    expect(chatMoveOfferOn({ ...NEVER, chat_move: true })).toBe(false);
+    expect(chatMoveOfferOn(null)).toBe(false);
+  });
+
+  it("the offer switch is never part of the stored layout (CO-19b)", () => {
+    expect(asLayout({ ...NEVER, chat_move_offer: true })).not.toHaveProperty("chat_move_offer");
+  });
+
   it("chatPinOn: only `chat_pin: true` is on, and a missing field is off (CO-11)", () => {
     expect(chatPinOn({ ...NEVER, chat_pin: true })).toBe(true);
     expect(chatPinOn({ ...NEVER, chat_pin: false })).toBe(false);
@@ -469,6 +496,20 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     await readShellPrefs();
     expect(chatTopicsAllowed()).toBe(false);
     expect(asLayout({ ...NEVER, chat_topics: true })).not.toHaveProperty("chat_topics");
+  });
+
+  // Mutation: take a missing field as on, and the question promises a loss away.
+  it("the read says whether a chat's files stay, and a new member resets it (AM-10)", async () => {
+    expect(chatFilesStayOn({ ...NEVER, chat_files_stay: true })).toBe(true);
+    for (const body of [{ ...NEVER }, { ...NEVER, chat_files_stay: "true" }, null]) {
+      expect(chatFilesStayOn(body)).toBe(false);
+    }
+    vi.stubGlobal("fetch", server({ ...NEVER, chat_files_stay: true }));
+    await readShellPrefs();
+    expect(chatFilesStay()).toBe(true);
+    clearAll();
+    expect(chatFilesStay()).toBe(false);
+    expect(asLayout({ ...NEVER, chat_files_stay: true })).not.toHaveProperty("chat_files_stay");
   });
 
   it("the read sets the Agents lenses switch, and a new member resets it (AMR-1)", async () => {

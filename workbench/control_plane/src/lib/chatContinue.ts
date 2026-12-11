@@ -17,6 +17,8 @@
  * Pure apart from the one fetch. Fence (R7): `chatContinue.test.ts`.
  */
 
+import { isMoveVia, type MoveVia } from "@/lib/chatMove";
+
 export const CONTINUE_OFFER_EVENT = "chat_continue_offer";
 
 /** The words on the pill. */
@@ -93,21 +95,43 @@ export function continueCopy(status: number): string {
  * Ask the server to continue *sourceId* in a fresh chat. Never throws.
  * The request names no text, no org and no member: the server reads the
  * member from the session and takes the words from its own rows.
+ *
+ * CO-19a: `opts.mode === "move"` asks for the move (`lib/chatMove.ts`). The
+ * body is `{"mode": "move"}` and nothing else. The server carries nothing, so
+ * `text` is empty, and the caller sends the member's own words to the new
+ * chat. With no `opts`, the request is the WT-2 request, byte for byte.
+ *
+ * CO-19b: `opts.via` adds the code of how the member asked (`MOVE_VIA` in
+ * `lib/chatMove.ts`). It goes only with a move, and only when it is a code
+ * of the list. The server logs the code and nothing else.
  */
 export async function requestContinue(
   sourceId: string,
   fetchImpl: typeof fetch = fetch,
+  opts?: { mode?: "move"; via?: MoveVia },
 ): Promise<ContinueResult> {
+  const move = opts?.mode === "move";
+  const via = move && isMoveVia(opts?.via) ? opts.via : undefined;
   try {
-    const res = await fetchImpl(continuePath(sourceId), { method: "POST", cache: "no-store" });
+    const res = await fetchImpl(
+      continuePath(sourceId),
+      move
+        ? {
+          method: "POST",
+          cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(via ? { mode: "move", via } : { mode: "move" }),
+        }
+        : { method: "POST", cache: "no-store" },
+    );
     if (res.status !== 200) {
       return { ok: false, status: res.status, copy: continueCopy(res.status) };
     }
     const body = (await res.json()) as { session_id?: unknown; text?: unknown } | null;
     const sessionId = typeof body?.session_id === "string" ? body.session_id : "";
     const text = typeof body?.text === "string" ? body.text : "";
-    if (!sessionId || !text) return { ok: false, status: 503, copy: CONTINUE_COPY.retry };
-    return { ok: true, sessionId, text };
+    if (!sessionId || (!text && !move)) return { ok: false, status: 503, copy: CONTINUE_COPY.retry };
+    return { ok: true, sessionId, text: move ? "" : text };
   } catch {
     return { ok: false, status: 503, copy: CONTINUE_COPY.retry };
   }

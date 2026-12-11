@@ -9,8 +9,9 @@
 -- Depends on: 250_crm_views.sql.
 --
 -- Expand only (R6): the new check admits every old value, so old code meets
--- the new schema. Idempotent: DROP CONSTRAINT IF EXISTS, then ADD. A second
--- run changes nothing.
+-- the new schema. Idempotent: a check that admits a module already stays as
+-- it is. So a replay of the ladder (`MIGRATION_REPLAY_ALL=1`) never narrows
+-- the wider check of a later file, which rows can need.
 -- The number is taken at build time (R1). Origin/main held 284 on 2026-10-20
 -- and branches held 285 and 286. Check it again at merge.
 -- Pinned by tests/unit/test_crm_views_entity.py, which finds this file by
@@ -19,10 +20,22 @@
 
 BEGIN;
 
-ALTER TABLE crm_views DROP CONSTRAINT IF EXISTS crm_views_entity_known;
-ALTER TABLE crm_views ADD CONSTRAINT crm_views_entity_known CHECK (
-    entity IN ('leads', 'deals', 'contacts', 'organizations')
-    OR entity ~ '^module:[A-Za-z][A-Za-z0-9_]{0,99}$'
-);
+DO $widen$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conrelid = 'crm_views'::regclass
+           AND conname = 'crm_views_entity_known'
+           AND strpos(pg_get_constraintdef(oid), '^module:') > 0
+    ) THEN
+        RETURN;
+    END IF;
+    ALTER TABLE crm_views DROP CONSTRAINT IF EXISTS crm_views_entity_known;
+    ALTER TABLE crm_views ADD CONSTRAINT crm_views_entity_known CHECK (
+        entity IN ('leads', 'deals', 'contacts', 'organizations')
+        OR entity ~ '^module:[A-Za-z][A-Za-z0-9_]{0,99}$'
+    );
+END
+$widen$;
 
 COMMIT;

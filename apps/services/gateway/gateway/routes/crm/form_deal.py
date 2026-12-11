@@ -70,10 +70,13 @@ from typing import Any
 
 from acb_common import get_logger
 from gateway.form_targets import Made, SubmitContext
+from gateway.routes.crm import touch
 from gateway.routes.crm.core import (
     CLOSING_TYPES,
+    DEALS,
     default_pipeline_id,
     entry_probability,
+    hold_deal_place,
     insert_row,
     link_deal_contact,
     load_pipeline_start_status,
@@ -83,6 +86,7 @@ from gateway.routes.crm.currency import DEFAULT_CURRENCY
 from gateway.routes.crm.field_studio import custom_for_create
 from gateway.routes.crm.form_lead import (
     DESCRIPTION_MAX,
+    FORM_ACTOR,
     add_activity,
     lock_key,
     minimal_twin,
@@ -90,6 +94,8 @@ from gateway.routes.crm.form_lead import (
     task_subject,
     today_utc,
 )
+from gateway.routes.crm.pipeline import ORIGIN_LIVE, record_entry
+from gateway.studio import objects_store
 from sqlalchemy import text
 
 _log = get_logger("gateway.crm.form_deal")
@@ -118,10 +124,12 @@ _CONTACT_BY_PHONE_SQL = (
 )
 _LEAD_BY_EMAIL_SQL = (
     "SELECT id, lead_name FROM crm_leads WHERE lower(email) = :e "
-    "AND converted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1"
+    "AND converted_at IS NULL AND converted_deal_id IS NULL "
+    "ORDER BY created_at DESC, id DESC LIMIT 1"
 )
 _LEAD_BY_PHONE_SQL = (
-    "SELECT id, lead_name FROM crm_leads WHERE converted_at IS NULL AND ("
+    "SELECT id, lead_name FROM crm_leads WHERE converted_at IS NULL "
+    "AND converted_deal_id IS NULL AND ("
     "right(regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g'), 10) = :k "
     "OR right(regexp_replace(COALESCE(mobile, ''), '[^0-9]', '', 'g'), 10) = :k) "
     "ORDER BY created_at DESC, id DESC LIMIT 1"
@@ -258,7 +266,11 @@ async def deal_place(db: Any, pipeline_id: str | None, stage_id: str | None) -> 
     if pipeline_id and (await db.execute(text(_PIPELINE_SQL), {"p": pipeline_id})).first():
         if stage_id:
             stage = (await db.execute(text(_STAGE_SQL), {"p": pipeline_id, "s": stage_id})).first()
-            if stage is not None and stage.type not in CLOSING_TYPES:
+            if (
+                stage is not None and stage.type not in CLOSING_TYPES
+                # CRM-M3c: no removal takes the stage out before the INSERT.
+                and await hold_deal_place(db, pipeline_id, stage_id)
+            ):
                 return Place(pipeline_id, stage)
         start = await load_pipeline_start_status(db, STATUS_TABLE, pipeline_id)
         name = await _stage_name(db, stage_id)
@@ -322,11 +334,16 @@ async def _new_deal(ctx: SubmitContext, place: Place, values: dict[str, Any],
     row["probability"] = await entry_probability(ctx.db, place.status, place.pipeline_id)
     if place.status.type in CLOSING_TYPES:
         row["closed_at"] = now()
+    if ctx.touch is not None:  # CRX 2a: where the deal came from
+        row.update(touch.of_new_deal(ctx.touch))
     if custom is not None:
         checked = await custom_for_create(ctx.db, "deals", custom, system=True)
         if checked:
             row["custom"] = checked
-    return str((await insert_row(ctx.db, "crm_deals", row)).id)
+    made = await insert_row(ctx.db, "crm_deals", row)
+    # CRX 4a: the entry row. A failed one keeps the deal, and a twin makes none.
+    await record_entry(ctx.db, DEALS, made, actor=FORM_ACTOR, origin=ORIGIN_LIVE)
+    return str(made.id)
 
 
 async def _task(ctx: SubmitContext, deal_id: str, owner: str | None, *lines: str | None) -> None:
@@ -389,7 +406,7 @@ async def _full(ctx: SubmitContext) -> Made:
         outcome = "needs_fix"
     else:
         outcome = "linked" if match is not None else "created"
-    return Made(outcome, "deal", deal_id)
+    return Made(outcome, "deal", deal_id, new=True)
 
 
 async def _minimal(ctx: SubmitContext) -> Made:
@@ -414,7 +431,7 @@ async def _minimal(ctx: SubmitContext) -> Made:
     deal_id = await _new_deal(ctx, place, values, None, owner)
     await link_deal_contact(ctx.db, deal_id, contact_id, is_primary=True)
     await _task(ctx, deal_id, owner, ctx.place_note, place.fix)
-    return Made("needs_fix", "deal", deal_id)
+    return Made("needs_fix", "deal", deal_id, new=True)
 
 
 async def create_deal_from_form(ctx: SubmitContext) -> Made:
@@ -423,6 +440,8 @@ async def create_deal_from_form(ctx: SubmitContext) -> Made:
     try:
         async with ctx.db.begin_nested():
             return await _full(ctx)
+    except objects_store.StoreBusy:
+        raise  # a lock that stays busy: the post is ``failed`` and the retry runs it again
     except Exception as exc:  # the minimal deal keeps the answers
         _log.warning("crm.form_deal.full_write_failed", form_id=ctx.form_id,
                      error_class=type(exc).__name__)

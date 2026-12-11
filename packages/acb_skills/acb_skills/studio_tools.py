@@ -1247,7 +1247,8 @@ def plan_card_text(manifest: Any, held: bool = False,
         *([note] if note else []),
         *([_SINCE_LAST_CARD, *changed] if changed else []),
         COST_LINE,
-        PLAN_APPROVE_FIRST if first else PLAN_APPROVE_HELD if held else PLAN_APPROVE_CLEAR,
+        PLAN_APPROVE_FIRST if first else _in_words(PLAN_APPROVE_HELD) if held
+        else PLAN_APPROVE_CLEAR,
     ])
 
 
@@ -2709,13 +2710,21 @@ def _smuggled(texts: list[tuple[str, Any]]) -> list[str]:
                    for ch in str(value or ""))]
 
 
+def _in_words(text: str) -> str:
+    """*text* in the words of a team chat, when the chat of this run read one
+    (TC-3a, ``egress.in_words_of_mark``). It picks words only."""
+    from acb_skills.egress import in_words_of_mark
+
+    return in_words_of_mark(text)
+
+
 async def _smuggle_refusal(texts: list[tuple[str, Any]]) -> dict[str, Any] | None:
     """The refusal of a held chat for a text that can carry a hidden text, or
     None. A count on the card is not consent there, because the text came to
     a chat that read outside mail. ``egress.chat_is_held`` is the reader."""
     fields = _smuggled(texts)
     if fields and await _chat_is_held():
-        return _refusal(_SMUGGLED.format(what=" and ".join(fields)))
+        return _refusal(_in_words(_SMUGGLED).format(what=" and ".join(fields)))
     return None
 
 
@@ -5628,7 +5637,8 @@ async def _publish_card(
     fit = studio_publish_card.fit_card(data, CARD_CLIP, manifest_hash=now.hash,
                                        files_hash=now.files_hash, whole=held)
     if fit is None:
-        return _refusal(_PUBLISH_HELD_WONT_FIT if held else _PUBLISH_WONT_FIT, package_id=pid)
+        return _refusal(_in_words(_PUBLISH_HELD_WONT_FIT) if held else _PUBLISH_WONT_FIT,
+                        package_id=pid)
     shown, context = fit
     title = studio_publish_card.publish_title(now.manifest.get("name"), version, first=not now.live)
     decision = await _decide(title, shown["effect"], context, plan=shown)
@@ -12508,7 +12518,7 @@ async def _file_save_card(
     if await _chat_code(pid):
         return None, {}
     card = [("package", app.line), *((f"file{i}", _change_line(r)) for i, r in enumerate(rows, start=1))]
-    context = await _card(_LIVE_SAVE_NOTE, card, _FILES_WONT_FIT)
+    context = await _card(_in_words(_LIVE_SAVE_NOTE), card, _FILES_WONT_FIT)
     decision = await _decide(f"Change the code of {app.name} in this chat?", _LIVE_SAVE_DETAIL, context)
     if decision != "approved":
         return _files_not_done(decision, context, card), {}

@@ -115,6 +115,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Fence: tests/unit/test_secret_startup_check.py.
     check_startup_secrets("gateway", settings)
 
+    # Task 6072: one read of two tiny files, in a thread. It only logs the error
+    # ``attachment.reader_unavailable`` when no attachment can be read here.
+    try:
+        import threading
+
+        from acb_skills.attachment_child import check as _check_reader
+        threading.Thread(target=_check_reader, name="attachment-check", daemon=True).start()
+    except Exception:  # a missing log line only
+        pass
+
     # A flag flip is a SIGHUP, not a restart (gateway/flag_reload.py). After
     # the logging set-up, so its lines are formatted. `/version` reports it.
     try:
@@ -390,6 +400,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.wa_event_sweep_skipped", error=str(exc))
 
+    # TC-2b (task 6043): the sweep of the team chats. Each hour it deletes the
+    # messages that are older than the period of their group (team_chats.md
+    # §7.2). It reads no flag, so a group keeps its promise when the org
+    # leaves TEAM_CHATS_ORGS.
+    try:
+        from gateway.routes.team_chats.sweep import start_sweep as start_team_chats_sweep
+        await start_team_chats_sweep()
+    except Exception as exc:
+        _log.warning("gateway.team_chats_sweep_skipped", error=str(exc))
+
     # WS-WB WB-5b: the consumer of the WhatsApp hand-over (whatsapp_bots.md
     # §14.3). Every 5 s it binds each org of WHATSAPP_BOTS_ORGS in turn. With
     # the flag empty, a pass reads nothing.
@@ -627,6 +647,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.crm_form_mail_loop_skipped", error=str(exc))
 
+    # Start the job of the CRM imports (routes/crm/import_job.py; spec
+    # crm_complete.md section 12, 6a). It starts with no condition. It deletes the old
+    # rows of each org once a day, and it goes on with a lost import of an org
+    # on CRM_IMPORT_ORGS only. Fence: test_crm_imports_r8.py.
+    try:
+        from gateway.routes.crm.import_job import start_import_loop
+        _log.info("gateway.crm_import_loop", started=await start_import_loop())
+    except Exception as exc:
+        _log.warning("gateway.crm_import_loop_skipped", error=str(exc))
+
     # Start the reminder loop (gateway/reminders/loop.py; spec
     # calendar_events_reminders.md §5.4, WS-66 RM-2). Every 60 s it fires the
     # reminders that are due, checks back, and reschedules. Dark by default:
@@ -657,6 +687,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         from gateway import chat_summary_job  # noqa: F401
     except Exception as exc:
         _log.warning("gateway.chat_summary_jobs_skipped", error=str(exc))
+    try:
+        # What happened in a team chat (TC-5a, gateway/team_chat_insights_job.py):
+        # the kind and its seed hook register at import. Dark: the seed needs
+        # TEAM_CHATS_ORGS and the Router on. Its own try, as above.
+        from gateway import team_chat_insights_job as _team_chat_insights  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.team_chat_insights_jobs_skipped", error=type(exc).__name__)
     try:
         # The retention of the waiting chat cards registers its prune hook at
         # import (task 3435, orchestrator/pending_ask.py). A route imports the
@@ -890,6 +927,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         pass
 
+    try:
+        from gateway.routes.team_chats.sweep import stop_sweep as stop_team_chats_sweep
+        await stop_team_chats_sweep()
+    except Exception:
+        pass
+
     # WS-WB WB-5b: stop the hand-over consumer BEFORE the drain of the org
     # send writes below, so a write of a reply that the stop cancelled is in
     # that drain. Bounded to `CONSUMER_STOP_S` (0.5 s), and the restart gap
@@ -984,6 +1027,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.routes.email.automation.send_later import stop_send_later_loop
         await stop_send_later_loop()
+    except Exception:
+        pass
+
+    # Stop the job of the CRM imports.
+    try:
+        from gateway.routes.crm.import_job import stop_import_loop
+        await stop_import_loop()
     except Exception:
         pass
 
@@ -1914,8 +1964,13 @@ if _HAS_MAF:
             # forwarded WhatsApp turn gets 409 ``forwarded_thread``. The org is
             # the session's (R5). With the flag off, it reads no row. Fence:
             # tests/unit/test_wa_forward_path.py.
+            from gateway import chat_deleted
             from gateway.routes.agent import _refuse_forward_thread
 
+            # Task 6075: no run on a chat that the member deleted.
+            await chat_deleted.refuse_if_deleted(
+                None, input_data.get("thread_id") or input_data.get("threadId"),
+                _organization_id)
             await _refuse_forward_thread(
                 input_data.get("thread_id") or input_data.get("threadId"),
                 _organization_id)
@@ -2737,6 +2792,17 @@ except Exception:  # pragma: no cover
     pass
 
 try:
+    # TC-2b (task 6043): Team chats, the history of a company's groups
+    # (team_chats.md §7.2). Dark behind TEAM_CHATS_ORGS: off gives 404 on each
+    # route. `test_team_chats_routes_r8.py` fails if this mount is lost,
+    # because a failed import here answers 404 too.
+    from gateway.routes.team_chats import router as _team_chats_router
+
+    app.include_router(_team_chats_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
     # Custom Apps / App Workshop (docs/app-workshop/README.md) — app CRUD,
     # workspace files, publish/versions, and the App Runtime API (prefix /apps).
     from gateway.routes.apps import router as _apps_router
@@ -2966,6 +3032,13 @@ app.include_router(_box_health_router)
 # WS-MCP SW-77b: the read `GET /agent-machines` (`list_agent_machines`), in
 # the same module, behind the same flag.
 app.include_router(_box_machines_router)
+
+# FORGE-4a (metorite_forge.md §4.2): the call of the Foreman, for a box token
+# with `box:runner` only. Dark: 404 while `AGENT_BOX_HEALTH_ORGS` does not hold
+# the caller's org, and no start order while `FORGE_ORGS` does not.
+from gateway.routes.foreman_sync import router as _foreman_sync_router  # noqa: E402
+
+app.include_router(_foreman_sync_router)
 
 try:
     # WS-MCP SW-94 — one policy store for agent work (agent_coordination.md

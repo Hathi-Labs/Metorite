@@ -15,7 +15,7 @@
 import type { AgentConnection } from "@/app/integrations/lib/agents";
 import { prChipTone, type PrChipTone } from "@/lib/statusAccent";
 
-import type { AgentResultFile, AgentResultLink, AgentResults, AgentRun } from "./agentRuns";
+import type { AgentResultFile, AgentResultLink, AgentResults, AgentRun, AgentStartBody } from "./agentRuns";
 import { isOpenRun } from "./agentRuns";
 import { offeredPlaces, placeOf } from "./agentPlaces";
 import { askableConnections, cleanInstruction } from "./askAgent";
@@ -122,6 +122,15 @@ export function startKey(
 ): { sig: string; key: string } {
   const sig = `${placeId}\u0000${body}`;
   return prev && prev.sig === sig ? prev : { sig, key: make() };
+}
+
+/**
+ * The body of a start from the Ask line (FORGE-9d). It always asks for a NEW
+ * run. With a run open, the gateway answers 409 and the line shows that text,
+ * so a press never writes the words on a run as the answer to its question.
+ */
+export function askLineBody(placeId: string, body: string, key: string): AgentStartBody {
+  return { connection_id: placeId, body, idempotency_key: key, new_run: true };
 }
 
 /** The start body text: the member's words, or "Work on this task". */

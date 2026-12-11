@@ -342,6 +342,20 @@ _OPT_IN_SQL = text(
 
 _RECENT = f"COALESCE(em.received_at >= now() - interval '{RECENT_HOURS} hours', false)"
 
+#: A file that the job reads: its name has a suffix of :data:`FILE_SUFFIXES`,
+#: and it is no attached mail.
+_READ_FILE = (
+    "lower(substring(ea.filename from '\\.[^.]+$')) = ANY(CAST(:suffixes AS text[])) "
+    "AND ea.mime_type <> 'message/rfc822'")
+
+#: A file that takes the free skip of a newsletter away: each attachment, as
+#: before. An inline file of an IMAP mail (the part ids ``i<n>``, task 6040)
+#: was no file before, so a picture in a newsletter still costs no call, and
+#: only one that the job reads counts.
+_KEEPS_THE_READ = (
+    "(ea.provider_part_id IS NULL OR ea.provider_part_id !~ '^i[0-9]+$' "
+    f"OR ({_READ_FILE}))")
+
 # The free filters run in SQL, so a skip costs no model call (§13.5 item 3).
 # The order of the CASE gives one reason for each skip. The batch read and the
 # estimate of the backfill script use this ONE text.
@@ -357,7 +371,7 @@ _SKIP_CASE = (
     "   WHERE n.account_id = em.account_id "
     "   AND LOWER(n.email) = LOWER(em.from_address->>'email')) THEN 'newsletter' "
     " WHEN em.unsubscribe_link IS NOT NULL AND NOT EXISTS ("
-    "   SELECT 1 FROM email_attachments ea WHERE ea.message_id = em.id) "
+    f"   SELECT 1 FROM email_attachments ea WHERE ea.message_id = em.id AND {_KEEPS_THE_READ}) "
     "   THEN 'unsubscribe' "
     "END")
 
@@ -385,19 +399,17 @@ _BATCH_SQL = text(
     "LIMIT :limit")
 
 # The estimate of the backfill script: counts only, never a value of a row.
-# A file counts when its name has a suffix that the job reads.
 _COUNT_SQL = text(
     f"SELECT {_SKIP_CASE} AS skip, "
     "COALESCE(NULLIF(btrim(em.body_text), ''), NULL) IS NOT NULL AS has_body, "
-    "(SELECT count(*) FROM email_attachments ea WHERE ea.message_id = em.id "
-    " AND lower(substring(ea.filename from '\\.[^.]+$')) = ANY(CAST(:suffixes AS text[]))"
+    f"(SELECT count(*) FROM email_attachments ea WHERE ea.message_id = em.id AND {_READ_FILE}"
     ") AS files "
     f"FROM email_messages em WHERE {_PENDING}")
 
 _FILES_SQL = text(
     "SELECT ea.id, ea.message_id, ea.filename, ea.size_bytes "
     "FROM email_attachments ea "
-    "WHERE ea.message_id = ANY(CAST(:ids AS uuid[])) "
+    f"WHERE ea.message_id = ANY(CAST(:ids AS uuid[])) AND {_READ_FILE} "
     "ORDER BY ea.message_id, ea.created_at, ea.id")
 
 # A mark with no facts: a free filter, a screen with no domain, or the last
@@ -488,8 +500,8 @@ async def _read_file(account_id: str, att: Any) -> tuple[str, str, str, bool] | 
 
     The fetch runs in its own session. The parse runs with no session.
     Raises :class:`_Busy` when the reader is busy."""
-    from acb_skills.attachment_text import ReaderBusy, text_state
-    from acb_skills.attachment_tools import parse_bounded
+    from acb_skills.attachment_text import ReaderBusy, ReaderStopped, text_state
+    from acb_skills.attachment_tools import _BUSY, parse_bounded
     from gateway.routes.email.transport.attachments import (
         MAX_TEXT_INPUT_BYTES,
         fetch_attachment_for_account,
@@ -516,9 +528,10 @@ async def _read_file(account_id: str, att: Any) -> tuple[str, str, str, bool] | 
     if got is None or not got.content:
         return None
     parsed = await parse_bounded(got.content, _suffix(att.filename), ocr=False)
-    if isinstance(parsed, ReaderBusy):
-        # The shared reader of the process is busy: no fault of the mail.
-        raise _Busy(counted=False)
+    if isinstance(parsed, ReaderBusy) or parsed == _BUSY:
+        # The shared reader of the process is busy: no fault of the mail. A
+        # reader that ended on this file can be one, so that wait is counted.
+        raise _Busy(counted=isinstance(parsed, ReaderStopped))
     if isinstance(parsed, str) or text_state(parsed) != "words":
         return None
     return str(att.id), str(att.filename or ""), parsed.text, bool(parsed.stopped)
@@ -687,10 +700,11 @@ async def _plan(
             "aid": account_id, "max_tries": MAX_TRIES,
             "grace": RULES_GRACE_MINUTES, "backlog": backlog,
             "skip_labels": list(SKIP_LABELS), "limit": limit,
-            "skip_ids": sorted(skip_ids),
+            "skip_ids": sorted(skip_ids), "suffixes": sorted(FILE_SUFFIXES),
         })).fetchall()
         ids = [str(r.id) for r in rows if r.skip is None]
-        file_rows = (await db.execute(_FILES_SQL, {"ids": ids})).fetchall() if ids else []
+        file_rows = (await db.execute(_FILES_SQL, {
+            "ids": ids, "suffixes": sorted(FILE_SUFFIXES)})).fetchall() if ids else []
 
     files: dict[str, list[Any]] = {}
     for f in file_rows:

@@ -886,6 +886,35 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # FORGE-W4 (metorite_forge.md §11.5): the coding agents of the member. A pack
+    # of its own, so no line of `projects-waiting` changes for an organization
+    # with the flag off. `tool_packs.AGENTS_PACK` hides it there.
+    "projects-agents": {
+        "label": "Coding agents",
+        "summary": (
+            "Start a coding agent on a machine of the member, see the agents "
+            "that work, and stop one."
+        ),
+        "description": (
+            "A tool pack: the Projects Assistant's own tools to start a coding "
+            "agent on a machine of the member, to list the machines and the "
+            "agent sessions, and to stop a session. Each start and each stop "
+            "asks the member first. The pack is hidden until the organization "
+            "is on AGENT_CHAT_START_ORGS. "
+            "A run loads a pack only where tool packs are on, so until then "
+            "this switch has no effect."
+        ),
+        "tools": (
+            "agent_places",
+            "agent_sessions",
+            "start_agent",
+            "stop_agent",
+        ),
+        "owner": "projects-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # CAL-1a (task 1675): the day planner, for the main chat. The tools are
     # the My Tasks planner and calendar settings tools (skill_my_tasks.core). The Projects assistant
     # builds them in `_agent_tools()` only, so the specialist's own tool list and
@@ -1646,6 +1675,34 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # TC-3b (team_chats.md §6, task 6037): the group chats of the company, such as
+    # a WhatsApp group. Three reads, each through a route that asks the one read
+    # rule (D271). The owner is org-admin, which never runs as an agent. It is
+    # hidden for an org off TEAM_CHATS_ORGS (tool_packs.hidden_packs). Fences:
+    # test_team_chats_pack.py and test_team_chats_pack_r8.py.
+    "team-chats": {
+        "label": "Team chats",
+        "summary": (
+            "Read and search the group chats of the company, such as a WhatsApp group, that "
+            "the member may read."
+        ),
+        "description": (
+            "A tool pack: the group chats of the company, for the main assistant to load "
+            "when a turn asks what people said, promised, asked or decided in a group. "
+            "The three tools only read, and each member reads only the groups that an "
+            "admin named the member for. A run loads a pack only where tool packs are "
+            "on, so until then this switch has no effect."
+        ),
+        "tools": (
+            "list_team_chats",
+            "search_team_chats",
+            "read_team_chat",
+        ),
+        "owner": "org-admin",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # PAR-11 part a (chat_parity.md wave P-7, task 4012): the chat list of the
     # member. List, rename, archive, restore, delete and move a chat, and make a
     # topic. A delete always shows one card. The owner is org-admin, which never
@@ -1765,6 +1822,75 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_registry_dismiss_mutation",
         ),
         "owner": "org-admin",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # CRX-1b (task 2734): the tools of the modules that a company makes. A dark pack:
+    # no surface, not in FOLLOWS. ``tool_packs.packs_on`` adds it only for an org on
+    # CRM_MODULES_ORGS that already has ``crm-records``, so a company off the flag gets
+    # no tool, no pack and no words.
+    "crm-modules": {
+        "label": "CRM modules",
+        "summary": (
+            "The modules that a company makes in the CRM: make a module, also from "
+            "a web form, and add a record to one."
+        ),
+        "description": (
+            "A tool pack: the CRM Assistant's three tools for the modules of the "
+            "company. One makes a module, with its stages and fields. One makes a "
+            "module from the questions of a web form. One adds a record to a module. "
+            "Each one asks the member first. A run loads a pack only where tool packs "
+            "are on, and this one only for a company on the modules switch."
+        ),
+        "tools": (
+            "crm_add_module_record",
+            "crm_create_module",
+            "crm_module_from_form",
+        ),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # CRX 4f (task 6059): the one tool of the funnel of drop-offs. A dark pack, as
+    # ``crm-modules`` is: no surface, and it follows ``crm-records`` (FOLLOWS). ``tool_packs.packs_on`` adds it only for an org
+    # on CRM_FUNNEL_ORGS that already has ``crm-records``.
+    "crm-funnel": {
+        "label": "CRM funnel",
+        "summary": "Where leads and deals drop off in the CRM, step by step.",
+        "description": (
+            "A tool pack: the CRM Assistant's one tool for the funnel. It reads one "
+            "pipeline, or the leads chained into their deals, for a date range, a lead "
+            "source and an owner. It gives each step with its count and its drop. It "
+            "changes nothing. A run loads a pack only where tool packs are on, and this "
+            "one only for a company on the funnel switch."
+        ),
+        "tools": ("crm_funnel",),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # CRM-FORMS WF-3c (task 6092): the two tools of the draft of a live web form. A dark
+    # pack, as ``crm-funnel`` is: no surface, and it follows ``crm-records`` (FOLLOWS).
+    # ``tool_packs.packs_on`` adds it only for an org on CRM_FORM_DRAFT_ORGS and
+    # CRM_FORMS_ORGS that already has ``crm-records``.
+    "crm-form-drafts": {
+        "label": "CRM web form changes",
+        "summary": "Publish the saved changes of a live web form, or go back to an old version.",
+        "description": (
+            "A tool pack: the CRM Assistant's two tools for the changes of a live web "
+            "form. One publishes the changes that wait, and one brings an old version "
+            "back as changes that wait. Each one asks the member first. A run loads a "
+            "pack only where tool packs are on, and this one only for a company on the "
+            "form draft switch."
+        ),
+        "tools": (
+            "crm_publish_form_changes",
+            "crm_restore_form",
+        ),
+        "owner": "crm-assistant",
         "core": False,
         "scope_governed": True,
         "dynamic": False,

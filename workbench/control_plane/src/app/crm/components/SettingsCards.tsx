@@ -35,17 +35,24 @@ export function Card({
   title,
   note,
   action,
+  stack = false,
   children,
 }: {
   title: string;
   note?: React.ReactNode;
+  /** The control goes under the note on a phone, where a long note is else a thin column. */
+  stack?: boolean;
   /** One control at the right end of the header, such as "New pipeline" (CRM-M3a). */
   action?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
     <section className="rounded-xl border border-border bg-card/40" aria-label={title}>
-      <header className="flex items-start gap-3 border-b border-border px-4 py-3">
+      <header
+        className={`flex gap-3 border-b border-border px-4 py-3 ${
+          stack ? "flex-col items-start sm:flex-row" : "items-start"
+        }`}
+      >
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold text-foreground">{title}</h2>
           {note && <p className="mt-0.5 text-xs text-muted-foreground">{note}</p>}
@@ -130,6 +137,7 @@ export function PipelineSections({
   title = "Deal stages",
   action,
   lineOf,
+  controlOf,
   emptyLine = "No stages yet.",
 }: {
   pipelines: DealPipeline[] | null;
@@ -142,6 +150,8 @@ export function PipelineSections({
   action?: React.ReactNode;
   /** One line under the name of a section, or null (CRM-M4a: what a lead pipeline feeds). */
   lineOf?: (pipeline: DealPipeline) => string | null;
+  /** A control under the name of a section, in place of its line (CRM-M4b). */
+  controlOf?: (pipeline: DealPipeline) => React.ReactNode;
   /** The words of a section with no stage yet (CRM-M4a: "Loading statuses…" while they load). */
   emptyLine?: string;
 }) {
@@ -177,9 +187,10 @@ export function PipelineSections({
                     </a>
                   )}
                 </div>
-                {lineOf?.(pipeline) && (
-                  <p className="px-4 pt-0.5 text-[11px] text-muted-foreground">{lineOf(pipeline)}</p>
-                )}
+                {controlOf?.(pipeline) ??
+                  (lineOf?.(pipeline) && (
+                    <p className="px-4 pt-0.5 text-[11px] text-muted-foreground">{lineOf(pipeline)}</p>
+                  ))}
                 <NameList
                   names={stagesOf(pipeline).map((stage) => stage.name)}
                   empty={emptyLine}

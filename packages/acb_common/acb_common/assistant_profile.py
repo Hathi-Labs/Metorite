@@ -1011,14 +1011,19 @@ def bind_writes(open_: bool) -> contextvars.Token[_Writes | None]:
     return WRITES_OPEN.set(_Writes(open_ is True))
 
 
-def close_writes() -> None:
+def close_writes(*, by_read: bool = True) -> None:
     """Close the run's profile writes for the rest of the run. It never
     opens. A tool that hands the model text of another person calls it
     (``search_company``, ``read_page``, ``list_spaces``), and so does the
-    end of a delegated or specialist run (PZ-6a fix round 1, §5.5)."""
+    end of a delegated or specialist run (PZ-6a fix round 1, §5.5).
+
+    Task 6026: only a read sets ``closed_by_read``, because a carded write
+    of the member's typed words may follow a read. A close for another
+    reason (no verified member, ``no_egress``) passes ``by_read=False``, so
+    such a run never gets that card. Fence: ``tests/unit/test_profile_pz32.py``."""
     gate = WRITES_OPEN.get()
     if gate is not None:
-        if gate.open:
+        if gate.open and by_read is not False:
             gate.closed_by_read = True
         gate.open = False
 
