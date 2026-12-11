@@ -259,6 +259,26 @@ def test_github_app_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> Non
     assert not github_app_org_allowed("acme"), "the master off is off for all"
 
 
+def test_crm_flow_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """CRX 5c, crm_complete.md §7a. The reload list holds the key, and the one
+    reader sees a change with no restart. The flow charts need the funnel too,
+    so a place on one list of the two is not enough."""
+    from gateway.routes.crm.flags import flow_allowed
+
+    assert fr.reloadable("CRM_FLOW_ORGS")
+    # `setenv` records each key, so the teardown takes out what the reload writes.
+    monkeypatch.setenv("CRM_FLOW_ORGS", "")
+    monkeypatch.setenv("CRM_FUNNEL_ORGS", "")
+    get_settings.cache_clear()
+    env(**{**_START, "CRM_FLOW_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("CRM_FLOW_ORGS",)
+    assert not flow_allowed("acme"), "the funnel is off"
+    env(**{**_START, "CRM_FLOW_ORGS": "acme", "CRM_FUNNEL_ORGS": "*"})
+    assert fr.reload_flags().applied == ("CRM_FUNNEL_ORGS",)
+    assert flow_allowed("acme")
+    assert not flow_allowed("globex")
+
+
 # CIV-HS slice 3 (task 3284): one line for each flag whose reader is `reader(org) -> bool`.
 # Keep the lines SORTED by flag name. A new flag adds one line here, at its sorted place.
 _READERS = {
@@ -291,13 +311,16 @@ _READERS = {
         "gateway.routes.integrations_connections", "connect_guide_allowed",
     ),
     "CORE_EVENTS_ORGS": ("gateway.core_events", "core_events_allowed"),
+    "CRM_COHORTS_ORGS": ("gateway.routes.crm.flags", "cohorts_allowed"),
     "CRM_CORE_FILTER_WORDS_ORGS": ("gateway.routes.crm.flags", "core_filter_words_allowed"),
     "CRM_FORMS_ORGS": ("gateway.routes.crm.flags", "forms_allowed"),
     "CRM_FUNNEL_ORGS": ("gateway.routes.crm.flags", "funnel_allowed"),
+    "CRM_IMPORT_ORGS": ("gateway.routes.crm.flags", "import_allowed"),
     "CRM_JOURNEY_LOG_ORGS": ("gateway.routes.crm.flags", "journey_log_allowed"),
     "CRM_JOURNEY_STRIP_ORGS": ("gateway.routes.crm.flags", "journey_strip_allowed"),
     "CRM_MODULES_ORGS": ("gateway.routes.crm.flags", "modules_allowed"),
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
+    "CRM_STAGE_TIME_ORGS": ("gateway.routes.crm.flags", "stage_time_allowed"),
     "CRM_TAX_ID_TERM_ORGS": ("gateway.routes.crm.flags", "tax_id_term_allowed"),
     "CRM_TOUCH_ORGS": ("gateway.routes.crm.flags", "touch_allowed"),
     "CRM_VALUE_GROUPS_ORGS": ("gateway.routes.crm.flags", "value_groups_allowed"),
@@ -358,6 +381,10 @@ _READERS = {
 }
 
 
+#: A flag → the flag that its reader needs too.
+_NEEDS = {"CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS"}
+
+
 @pytest.mark.parametrize("flag", sorted(_READERS))
 def test_a_flag_reloads_and_its_reader_follows(env, monkeypatch, flag) -> None:
     """The reload list holds the key, and the one reader of the switch sees a
@@ -369,10 +396,13 @@ def test_a_flag_reloads_and_its_reader_follows(env, monkeypatch, flag) -> None:
     assert fr.reloadable(flag)
     # `setenv` records the key, so the teardown takes out what the reload writes.
     monkeypatch.setenv(flag, "")
+    needs = {_NEEDS[flag]: "acme,globex"} if flag in _NEEDS else {}
+    for key, value in needs.items():
+        monkeypatch.setenv(key, value)
     get_settings.cache_clear()
     assert not reader("acme")
-    env(**{**_START, flag: "acme"})
-    assert fr.reload_flags().applied == (flag,)
+    env(**{**_START, **needs, flag: "acme"})
+    assert fr.reload_flags().applied == tuple(sorted((flag, *needs)))
     assert reader("acme")
     assert not reader("globex")
 
@@ -389,6 +419,24 @@ def test_sandbox_door_api_orgs_second_reader_follows_a_reload(env, monkeypatch) 
     env(**{**_START, "SANDBOX_DOOR_API_ORGS": "acme"})
     assert fr.reload_flags().applied == ("SANDBOX_DOOR_API_ORGS",)
     assert sandbox_door_api_on()
+
+
+def test_crm_saved_funnels_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """CRX 5e. The flag needs CRM_FUNNEL_ORGS too, so it is not in the table above."""
+    from gateway.routes.crm.flags import saved_funnels_allowed
+
+    monkeypatch.setenv("CRM_FUNNEL_ORGS", "acme,initech")
+    monkeypatch.setenv("CRM_SAVED_FUNNELS_ORGS", "")
+    get_settings.cache_clear()
+    assert fr.reloadable("CRM_SAVED_FUNNELS_ORGS")
+    assert not saved_funnels_allowed("acme")
+    env(**{**_START, "CRM_FUNNEL_ORGS": "acme,initech",
+           "CRM_SAVED_FUNNELS_ORGS": "acme,globex"})
+    assert "CRM_SAVED_FUNNELS_ORGS" in fr.reload_flags().applied
+    assert saved_funnels_allowed("acme")
+    # No place on the first list, and no place on the second one.
+    assert not saved_funnels_allowed("globex")
+    assert not saved_funnels_allowed("initech")
 
 
 def test_the_reader_table_is_sorted_by_flag_name() -> None:

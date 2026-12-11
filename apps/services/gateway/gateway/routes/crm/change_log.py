@@ -143,13 +143,16 @@ AREAS: dict[str, str] = {
     # CRX 2b (task 6056): a group of the values of a field. ``entity_id`` is the
     # id of the group. An Undo reverses each write of one.
     "value_group": "Value group",
+    # CRX 6a (task 2735): an import of a file. ``entity_id`` is the id of the
+    # import. Its Undo takes back the records that it made.
+    "import": "Import",
 }
 
 #: The areas whose routes need ``admin:access:manage``. Their Undo needs it too.
 ADMIN_AREAS: frozenset[str] = frozenset({
     "access", "setup", "record_names", "deal_stage", "lead_status",
     "lost_reason", "pipeline", "pipeline_stage", "mapping_suggestion", "analysis",
-    "module", "value_group",
+    "module", "value_group", "import",
 })
 
 #: The longest summary. The CHECK of migration 341 holds the same number.

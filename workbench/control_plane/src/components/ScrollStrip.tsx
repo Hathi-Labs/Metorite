@@ -12,7 +12,7 @@
  *     coarse pointer swipes, and an arrow there only takes width);
  *   • a vertical wheel over the row moves it sideways, until the end;
  *   • the chip named by `revealKey`, or the chip that takes focus, scrolls
- *     clear of the arrows.
+ *     clear of the arrows. It stays clear when the row gets narrower.
  *
  * Children are the chips, one element each. The strip measures them with
  * `offsetLeft`, so the scroller is `relative` and is their offset parent.
@@ -30,6 +30,7 @@ import {
   EDGE_ALLOWANCE,
   edgeMask,
   hiddenEdges,
+  onNarrower,
   pageTarget,
   wheelToRow,
   type Span,
@@ -182,6 +183,17 @@ export default function ScrollStrip({
     const added = now.find((c) => !pressedRef.current.has(c));
     pressedRef.current = new Set(now);
     if (added) reveal(added);
+  }, [revealKey, reveal]);
+
+  // A control that arrives beside the row makes it narrower, and the selected
+  // chip must not go behind it. With two chips on, no one chip is the one.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || revealKey === undefined) return;
+    return onNarrower(el, () => {
+      const on = el.querySelectorAll<HTMLElement>(':scope > [aria-pressed="true"]');
+      if (on.length === 1) reveal(on[0]);
+    });
   }, [revealKey, reveal]);
 
   const mask = edgeMask(edges);
