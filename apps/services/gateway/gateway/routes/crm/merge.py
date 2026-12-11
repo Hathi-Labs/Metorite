@@ -51,7 +51,7 @@ from typing import Any, Literal
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common import get_logger
 from fastapi import Depends, HTTPException, Query
-from gateway.routes.crm import change_log, flags, imports, recycle
+from gateway.routes.crm import change_log, flags, imports, recycle, tags
 from gateway.routes.crm import import_plan as ip
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.change_log import Change, Logged, log_change, quoted
@@ -485,10 +485,11 @@ async def _move(db: Any, entity: Entity, kept: str, other: str) -> list[dict[str
         if ids:
             out.append({"t": table, "c": column, "ids": ids})
 
-    # CRX 6e (tags): COPY the tags here, and never call `tags.move` or `tags.forget`.
-    # The links of *other* stay while it is in the bin. The entry is
-    # {"t": "crm_record_tags", "c": "tag_id", "ids": [each tag that this merge added]},
-    # and `_move_back` takes those tags off *kept*. `merged` holds it with no change.
+    # CRX 6e: the tags are copied, and never moved. The links of *other* stay while it
+    # is in the bin. So `_move_back` takes off *kept* only what this merge added.
+    copied = await tags.copy(db, entity.slug, other, kept)
+    if copied:
+        out.append({"t": "crm_record_tags", "c": "tag_id", "ids": copied})
     for table, column in MOVES[entity.slug]:
         await run(table, column,
                   f"UPDATE {table} SET {column} = CAST(:kept AS uuid){_dirty(table)} "
@@ -643,6 +644,12 @@ async def _move_back(db: Any, entity: Entity, kept: str, other: str,
         if column == "is_primary":
             continue
         args = {"kept": kept, "other": other, "ids": ids}
+        if table == "crm_record_tags":
+            # A tag that a person took off since is off already. The record that comes
+            # back has its own links, so nothing stayed.
+            for tag in ids:
+                back += int(await tags.take_off(db, entity.slug, [kept], tag) or 0)
+            continue
         if table == "crm_deal_contacts":
             sql = ("UPDATE crm_deal_contacts t SET contact_id = CAST(:other AS uuid) WHERE "
                    "contact_id = CAST(:kept AS uuid) AND deal_id = ANY(CAST(:ids AS uuid[])) "

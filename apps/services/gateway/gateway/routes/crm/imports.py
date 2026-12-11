@@ -847,28 +847,36 @@ async def _drive(org: str, run_id: str) -> None:
         release_tenant(token)
 
 
-async def _end_stuck(db: Any, org: str) -> None:
-    """End each run that stands still for too long, with what it made."""
-    for r in (await db.execute(text(_STUCK_SQL), {"org": org})).fetchall():
-        run = await _run(db, str(r.id), lock=True, kind=None)
-        if run.state == "running":
-            await _finish(db, run)
+async def _end_stuck(org: str) -> None:
+    """End each run that stands still for too long, with what it made. Each run has its
+    own transaction, so one that fails stops no other one, and no clean-up."""
+    async with _tenant_session(org) as db:
+        stuck = [str(r.id) for r in await db.execute(text(_STUCK_SQL), {"org": org})]
+    for run_id in stuck:
+        try:
+            async with _tenant_session(org) as db:
+                run = await _run(db, run_id, lock=True, kind=None)
+                if run.state == "running":
+                    await _finish(db, run)
+        except Exception as exc:
+            _log.warning("crm.imports.end_failed", run_id=run_id,
+                         error_class=type(exc).__name__)
 
 
 async def clean_up(org: str) -> None:
     """End each run that stands still for a week, and delete the rows that are
     too old. ``import_job.py`` calls it each day for each company, dark ones too,
     because the rows are personal data."""
+    await _end_stuck(org)
     async with _tenant_session(org) as db:
-        await _end_stuck(db, org)
         for sql in _SWEEP_SQL:
             await db.execute(text(sql), {"org": org})
 
 
 async def resume_lost(org: str) -> int:
     """Go on with each run of *org* whose writer is gone, as after a restart."""
+    await _end_stuck(org)
     async with _tenant_session(org) as db:
-        await _end_stuck(db, org)
         lost = [str(r.id) for r in (await db.execute(text(_LOST_SQL), {"org": org, "kinds": _kinds(org)}))]
     for run_id in lost:
         _spawn(org, run_id)
@@ -1168,7 +1176,9 @@ async def _checked_tag(db: Any, tag_id: str) -> str | None:
     """The id of a tag of this company, None for no tag, or 422."""
     if not tag_id:
         return None
-    tag = await tags.live(db, tag_id) if flags.tags_allowed(_org()) else None
+    if not flags.tags_allowed(_org()):
+        raise _refuse(422, "tag", "Your CRM has no tags now.")
+    tag = await tags.live(db, tag_id)
     if tag is None:
         raise _refuse(422, "tag", "This tag was deleted. Pick another one.")
     return str(tag.id)
@@ -1221,15 +1231,18 @@ async def start_import(import_id: str, _user: UserContext = Depends(get_current_
             plan = await _plan(db, run)
             if plan.blocked:
                 raise _refuse(409, "blocked", plan.blocked)
-            if run.tag_id:
-                await _checked_tag(db, str(run.tag_id))
+            # The tags went off since: it starts with no tag, and the card says so.
+            tag = run.tag_id if flags.tags_allowed(_org()) else None
+            if tag:
+                await _checked_tag(db, str(tag))
             # The answers that the file gave bind the write too.
             answers = {q.kind: q.answer for q in plan.questions}
             await db.execute(text(
                 "UPDATE crm_import_runs SET state = 'running', started_at = now(), "
-                "beat_at = now(), date_order = :dates, number_style = :numbers "
+                "beat_at = now(), date_order = :dates, number_style = :numbers, "
+                "tag_id = CAST(:tag AS uuid) "
                 "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid)"),
-                {"org": _org(), "id": import_id, "dates": answers.get("dates", run.date_order),
+                {"org": _org(), "id": import_id, "tag": str(tag) if tag else None, "dates": answers.get("dates", run.date_order),
                  "numbers": answers.get("numbers", run.number_style)})
         elif run.state == "running":
             await db.execute(text(_BEAT_SQL), {"org": _org(), "id": import_id, "n": 0})

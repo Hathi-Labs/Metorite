@@ -24,7 +24,8 @@ import { Card, STATE_ROW } from "./SettingsCards";
 const COLORS = ACCENT_HUES.map((hue) => ({ value: hue, label: hue[0].toUpperCase() + hue.slice(1), swatch: hue }));
 
 export type TagHandlers = {
-  onRename: (tag: Tag, name: string) => void;
+  /** False: it did not save, so the box stays with the name. */
+  onRename: (tag: Tag, name: string) => Promise<boolean>;
   onColor: (tag: Tag, color: string) => void;
   onDelete: (tag: Tag) => void;
 };
@@ -37,10 +38,10 @@ function TagRow({ tag, busy, handlers }: { tag: Tag; busy: boolean; handlers: Ta
       <li className="px-4 py-3">
         <form
           className="flex flex-wrap items-center gap-2"
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
-            if (name && name !== tag.name) handlers.onRename(tag, name);
-            setDraft(null);
+            if (busy || !name) return;
+            if (name === tag.name || (await handlers.onRename(tag, name))) setDraft(null);
           }}
           onKeyDown={(e) => {
             if (e.key === "Escape") setDraft(null);
@@ -143,13 +144,15 @@ export default function TagsCard() {
   const [error, setError] = useState<string | null>(null);
   const [going, setGoing] = useState<Tag | null>(null);
 
-  const write = async (doing: () => Promise<unknown>) => {
+  const write = async (doing: () => Promise<unknown>): Promise<boolean> => {
     setBusy(true);
     setError(null);
     try {
       await doing();
+      return true;
     } catch (exc) {
       setError(failureWords(exc, TRY_AGAIN));
+      return false;
     } finally {
       setBusy(false);
       tg.tagsChanged();
@@ -165,7 +168,7 @@ export default function TagsCard() {
         error={error ?? read.error}
         onRetry={read.refresh}
         handlers={{
-          onRename: (tag, name) => void write(() => tg.changeTag(tag.id, { name })),
+          onRename: (tag, name) => write(() => tg.changeTag(tag.id, { name })),
           onColor: (tag, color) => void write(() => tg.changeTag(tag.id, { color })),
           // The count on screen can be old, so the question reads it now.
           onDelete: (tag) =>

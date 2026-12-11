@@ -24,6 +24,7 @@ not a pass.
 # ruff: noqa: F811 - the fixtures come in by import and are used as arguments
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import uuid
@@ -618,27 +619,137 @@ async def test_r8_the_undo_of_an_import_leaves_no_link(
     assert _links(tg, tg.org_a) == []
 
 
-async def test_r8_a_merge_moves_the_tags_and_a_final_delete_forgets_them(tg, app_engine) -> None:
-    from acb_common.db import bind_tenant, release_tenant
-    from gateway.routes.crm.core import _tenant_session
+async def _on(p: Any, org: str, record: str, entity: str = "contacts") -> list[str]:
+    got = await _ok(p, org, "GET", f"{PATH}/on/{entity}/{record}")
+    return sorted(t["name"] for t in got["tags"])
 
-    ids = _records(tg, tg.org_a, "contacts", 3)
-    theirs = _records(tg, tg.org_b, "contacts", 1)[0]
-    for i, name in ((0, "A1"), (1, "A1"), (1, "B1")):
-        await _tag(tg, tg.org_a, "contacts", ids[i], name)
-    await _tag(tg, tg.org_b, "contacts", theirs, "A1")
-    async with tenant_engine_scope(_app_dsn(tg)):
-        token = bind_tenant(tg.org_a)
+
+async def _merged(p: Any, org: str, kept: str, gone: str, entity: str = "contacts") -> str:
+    """Merge two records. It gives the id of the change, for the Undo."""
+    seen = (await _ok(p, org, "GET", f"/crm/duplicates/{entity}/compare?keep={kept}"
+                                     f"&other={gone}"))["seen"]
+    return (await _ok(p, org, "POST", f"/crm/{entity}/{kept}/merge",
+                      {"other": gone, "picks": [], "seen": seen}))["change_id"]
+
+
+@pytest.fixture
+def mg(tg, monkeypatch):
+    for flag in ("crm_recycle_bin_orgs", "crm_merge_orgs"):
+        monkeypatch.setattr(get_settings(), flag, "*", raising=False)
+    return tg
+
+
+@pytest.mark.parametrize("entity", ["leads", "contacts", "organizations"])
+async def test_r8_a_merge_copies_the_tags_and_undo_takes_them_off(
+    mg, app_engine, entity: str,
+) -> None:
+    """Mutations: no copy; a copy that names a tag that both had; a tag of a person goes."""
+    kept, gone = _records(mg, mg.org_a, entity, 2)
+    for record, name in ((kept, "Both"), (kept, "Mine"), (gone, "Both"), (gone, "Copied"),
+                         (gone, "Off"), (gone, "Again")):
+        await _tag(mg, mg.org_a, entity, record, name)
+    change = await _merged(mg, mg.org_a, kept, gone, entity)
+    assert await _on(mg, mg.org_a, kept, entity) == ["Again", "Both", "Copied", "Mine", "Off"]
+    tag = await _made(mg, mg.org_a, "Copied")
+    assert await _total(mg, mg.org_a, entity, f"{KEY}.in={tag}") == 1
+    await _tag(mg, mg.org_a, entity, kept, "Later")
+    off = await _made(mg, mg.org_a, "Off")
+    await _ok(mg, mg.org_a, "DELETE", f"{PATH}/on/{entity}/{kept}/{off}")
+    # A tag that an admin deletes since is gone from both.
+    await _ok(mg, mg.org_a, "DELETE", f"{PATH}/{await _made(mg, mg.org_a, 'Again')}", status=204)
+    await _ok(mg, mg.org_a, "POST", f"/crm/merges/{change}/undo")
+    assert await _on(mg, mg.org_a, kept, entity) == ["Both", "Later", "Mine"]
+    assert await _on(mg, mg.org_a, gone, entity) == ["Both", "Copied", "Off"]
+
+
+async def test_r8_a_merge_holds_the_bound_of_a_record(mg, app_engine, monkeypatch) -> None:
+    kept, gone = _records(mg, mg.org_a, "contacts", 2)
+    monkeypatch.setattr(tags, "MAX_ON_RECORD", 3)
+    for record, name in ((kept, "A"), (kept, "B"), (gone, "B"), (gone, "C"), (gone, "D")):
+        await _tag(mg, mg.org_a, "contacts", record, name)
+    change = await _merged(mg, mg.org_a, kept, gone)
+    assert await _on(mg, mg.org_a, kept) == ["A", "B", "C"], "the oldest one comes first"
+    await _ok(mg, mg.org_a, "POST", f"/crm/merges/{change}/undo")
+    assert await _on(mg, mg.org_a, kept) == ["A", "B"]
+    assert await _on(mg, mg.org_a, gone) == ["B", "C", "D"]
+
+
+async def test_r8_a_merge_while_an_admin_deletes_the_tag(mg, app_engine) -> None:
+    """Mutation: a copy with no hold of the tag is a 500."""
+    kept, gone = _records(mg, mg.org_a, "contacts", 2)
+    await _tag(mg, mg.org_a, "contacts", gone, "Going")
+    tag = await _made(mg, mg.org_a, "Going")
+    with mg.admin_engine.connect() as held:
+        held.execute(text("DELETE FROM crm_tags WHERE id = CAST(:t AS uuid)"), {"t": tag})
+        task = asyncio.ensure_future(_merged(mg, mg.org_a, kept, gone))
+        await asyncio.sleep(1.5)
+        assert not task.done()
+        held.commit()
+        await task
+    assert _links(mg, mg.org_a) == []
+
+
+async def test_r8_an_erase_of_the_merged_one_keeps_the_tags_of_the_kept_one(
+    mg, app_engine,
+) -> None:
+    kept, gone = _records(mg, mg.org_a, "contacts", 2)
+    await _tag(mg, mg.org_a, "contacts", gone, "Copied")
+    await _merged(mg, mg.org_a, kept, gone)
+    entry = (await _ok(mg, mg.org_a, "GET", "/crm/recycle"))["rows"][0]["id"]
+    await _ok(mg, mg.org_a, "DELETE", f"/crm/recycle/{entry}", status=204)
+    assert _links(mg, mg.org_a) == [("contacts", kept)]
+
+
+async def _waits_in_order(p: Any, first: dict, last: dict, doing: Any) -> None:
+    """Hold the first link. *doing* waits for it, and it must not hold the last one."""
+    sql = ("SELECT 1 FROM crm_record_tags WHERE tag_id = CAST(:t AS uuid) "
+           "AND record_id = CAST(:r AS uuid) FOR UPDATE")
+    with p.admin_engine.connect() as held, p.admin_engine.connect() as probe:
+        held.execute(text(sql), first)
+        task = asyncio.ensure_future(doing)
         try:
-            async with _tenant_session() as db:
-                await tags.move(db, "contacts", [ids[1], theirs], ids[0])
-                await tags.forget(db, "contacts", [ids[2], theirs])
+            await asyncio.sleep(1.5)
+            assert not task.done(), "it must wait for the first link"
+            assert probe.execute(text(sql + " NOWAIT"), last).fetchall()
         finally:
-            release_tenant(token)
-    on = await _ok(tg, tg.org_a, "GET", f"{PATH}/on/contacts/{ids[0]}")
-    assert [t["name"] for t in on["tags"]] == ["A1", "B1"]
-    assert (await _ok(tg, tg.org_a, "GET", f"{PATH}/on/contacts/{ids[1]}"))["tags"] == []
-    assert len((await _ok(tg, tg.org_b, "GET", f"{PATH}/on/contacts/{theirs}"))["tags"]) == 1
+            probe.rollback()
+            held.rollback()
+            out = await task
+    assert out.status_code in (200, 204), out.text
+
+
+@pytest.mark.parametrize("what", ["tag", "record"])
+async def test_r8_each_delete_takes_the_links_in_one_order(
+    tg, app_engine, monkeypatch, what: str,
+) -> None:
+    """Mutation: a delete with no ORDER BY holds the last link first."""
+    monkeypatch.setattr(get_settings(), "crm_recycle_bin_orgs", "", raising=False)
+    records = sorted(_records(tg, tg.org_a, "leads", 2))
+    ids = sorted([await _made(tg, tg.org_a, n) for n in ("A", "B")])
+    pairs = ([(ids[0], r) for r in records] if what == "tag"
+             else [(t, records[0]) for t in ids])
+    for tag, record in reversed(pairs):  # the last one first, so a scan meets it first
+        await _ok(tg, tg.org_a, "POST", f"{PATH}/on/leads/{record}", {"tag_id": tag})
+    path = f"{PATH}/{ids[0]}" if what == "tag" else f"/crm/leads/{records[0]}"
+    first, last = ({"t": t, "r": r} for t, r in pairs)
+    await _waits_in_order(tg, first, last, _call(tg, _admin(tg.org_a), "DELETE", path))
+    assert _links(tg, tg.org_a) == []
+
+
+async def test_r8_a_draft_with_a_tag_starts_after_the_tags_go_off(
+    tg, app_engine, monkeypatch,
+) -> None:
+    tag = await _made(tg, tg.org_a, "Expo")
+    run = await _upload(tg, tg.org_a, CSV)
+    await _ok(tg, tg.org_a, "PATCH", f"/crm/imports/{run['id']}", {"tag_id": tag})
+    monkeypatch.setattr(get_settings(), "crm_tags_orgs", "", raising=False)
+    r = await _call(tg, _admin(tg.org_a), "PATCH", f"/crm/imports/{run['id']}", {"tag_id": tag})
+    assert r.json()["detail"]["message"] == "Your CRM has no tags now."
+    started = await _ok(tg, tg.org_a, "POST", f"/crm/imports/{run['id']}/start")
+    assert started["tag_id"] is None
+    await _write(tg, tg.org_a, run["id"])
+    assert (await _ok(tg, tg.org_a, "GET", f"/crm/imports/{run['id']}"))["counts"]["made"] == 3
+    assert _links(tg, tg.org_a) == []
 
 
 # ── 9. Quiet ────────────────────────────────────────────────────────────────

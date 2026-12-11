@@ -607,8 +607,6 @@ async def apply_zoho_deletes(
                 if native is None:
                     continue
             kept = await recycle.keep(db, entity, native, who="zoho")
-            if kept is None:
-                await tags.forget(db, entity.slug, [str(native.id)])
             if entity is LEADS:
                 # CRX 2a (DPDP): as in ``records.delete_record``.
                 await touch.clear_copies(db, native)
@@ -616,6 +614,9 @@ async def apply_zoho_deletes(
                 text(f"DELETE FROM {entity.table} WHERE id = CAST(:id AS uuid)"),
                 {"id": str(native.id)},
             )
+            if kept is None:
+                # After the delete, so no new tag comes in between (CRX 6e).
+                await tags.forget(db, entity.slug, [str(native.id)])
             applied += 1
         if applied:
             report.zoho_deletes.applied[module] = applied

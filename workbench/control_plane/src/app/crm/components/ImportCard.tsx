@@ -127,12 +127,15 @@ function Draft({
   run,
   busy,
   tags,
+  tagsOff,
   handlers,
 }: {
   run: ImportRun;
   busy: boolean;
   /** The tags of the company (CRX 6e). Null: no tag can be put on. */
   tags: readonly Tag[] | null;
+  /** The company has no tags now. */
+  tagsOff: boolean;
   handlers: ImportHandlers;
 }) {
   const plan = run.plan;
@@ -297,6 +300,11 @@ function Draft({
       </section>}
       {ready && <Rows title="Duplicates" rows={plan.matches} total={plan.counts.match ?? 0} />}
       {ready && <Rows title="Rows with a problem" rows={plan.problems} total={plan.counts.bad ?? 0} />}
+      {tagsOff && run.tag_id && (
+        <p className={`${PART} text-xs text-warning`} role="note">
+          {im.NO_TAGS}
+        </p>
+      )}
       {tags !== null && (
         <section className={PART} aria-label="Tag">
           <h3 className={PART_TITLE}>Tag these {im.ENTITY_CHOICES.find((c) => c.value === run.entity)?.label.toLowerCase() ?? "records"}</h3>
@@ -405,6 +413,7 @@ export function ImportView({
   error = null,
   busy = false,
   tags = null,
+  tagsOff = false,
   handlers,
 }: {
   /** The imports of the company, the newest first. Null before the first answer. */
@@ -417,6 +426,8 @@ export function ImportView({
   busy?: boolean;
   /** The tags of the company (CRX 6e). Null: no tag can be put on. */
   tags?: readonly Tag[] | null;
+  /** The company has no tags now. A draft can hold one from before. */
+  tagsOff?: boolean;
   handlers: ImportHandlers;
 }) {
   const [all, setAll] = useState(false);
@@ -462,7 +473,7 @@ export function ImportView({
             <p className="text-xs text-muted-foreground">{im.FILE_LIMITS} The first row holds the headings.</p>
           </div>
         ) : run.state === "draft" ? (
-          <Draft run={run} busy={busy} tags={tags} handlers={handlers} />
+          <Draft run={run} busy={busy} tags={tags} tagsOff={tagsOff} handlers={handlers} />
         ) : run.state === "running" ? (
           <Running run={run} busy={busy} handlers={handlers} />
         ) : (
@@ -664,6 +675,7 @@ export default function ImportCard({ startWith = "leads" }: { startWith?: Import
         error={error}
         busy={busy}
         tags={tagList.tags}
+        tagsOff={!tagList.on && !tagList.unknown}
         handlers={handlers}
       />
     </div>

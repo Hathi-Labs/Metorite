@@ -31,6 +31,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common import get_settings
+from acb_common.db import bind_tenant, release_tenant
 from gateway.routes.crm import bulk_edit, imports, records
 from sqlalchemy import text
 
@@ -652,6 +653,40 @@ async def test_r8_a_batch_waits_for_an_admin_who_lost_the_right(bk, app_engine, 
     monkeypatch.setattr(bulk_edit, "is_admin", _yes)
     await _write(bk, bk.org_a, run["id"])
     assert (await _ok(bk, bk.org_a, "GET", path))["counts"]["changed"] == 3
+
+
+async def test_r8_a_run_that_cannot_end_stops_no_other_run(bk, app_engine, monkeypatch) -> None:
+    """Mutations: one transaction for all the runs of the org; no `except`."""
+    _seed(bk, bk.org_a, 3)
+    ids = []
+    for hours in (25, 25, 1):
+        run = await _draft(bk, bk.org_a, "leads", OWNER)
+        await _ok(bk, bk.org_a, "POST", f"{PATH}/{run['id']}/start")
+        with bk.admin_engine.begin() as c:
+            c.execute(text("UPDATE crm_import_runs SET beat_at = now() - make_interval(hours => "
+                           ":h) WHERE id = CAST(:i AS uuid)"), {"h": hours, "i": run["id"]})
+        ids.append(run["id"])
+    real, tried, spawned = imports._finish, [], []
+
+    async def finish(db: Any, run: Any) -> None:
+        tried.append(str(run.id))
+        if len(tried) == 1:
+            await db.execute(text("SELECT 1 / 0"))
+        await real(db, run)
+
+    monkeypatch.setattr(imports, "_finish", finish)
+    monkeypatch.setattr(imports, "_spawn", lambda _org, run_id: spawned.append(run_id))
+    token = bind_tenant(bk.org_a)
+    try:
+        async with tenant_engine_scope(_app_dsn(bk)):
+            await imports.resume_lost(bk.org_a)
+    finally:
+        release_tenant(token)
+    assert sorted(tried) == sorted(ids[:2])
+    # The old one that failed still runs, so the resume of the last hour takes one only.
+    assert spawned == [ids[2]]
+    said = [(await _ok(bk, bk.org_a, "GET", f"{PATH}/{i}"))["state"] for i in (*tried, ids[2])]
+    assert said == ["running", "done", "running"]
 
 
 async def test_r8_a_paused_run_ends_after_a_day_and_can_be_undone(bk, app_engine, monkeypatch) -> None:

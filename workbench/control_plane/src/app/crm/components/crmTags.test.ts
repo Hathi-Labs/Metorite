@@ -95,11 +95,17 @@ describe("what a member sees", () => {
     const html = renderToStaticMarkup(
       createElement(TagsView, {
         tags: [expo, vip], busy: false, error: null, onRetry: none,
-        handlers: { onRename: none, onColor: none, onDelete: none },
+        handlers: { onRename: async () => true, onColor: none, onDelete: none },
       }),
     );
     for (const words of ["3 records", "1 record<", "Rename", "Delete", "Colour of VIP"]) expect(html).toContain(words);
     expect(tg.deleteText(expo)).toContain("It comes off 3 records. No record is deleted.");
+  });
+
+  it("keeps the new name in the box until it is saved", () => {
+    const card = read("TagsCard.tsx");
+    expect(card).toContain("(await handlers.onRename(tag, name))) setDraft(null)");
+    expect(card).toMatch(/await doing\(\);\s+return true;\s+} catch \(exc\) {[^}]+return false;/);
   });
 
   it("shows the settings section and the bulk button with tags only", () => {

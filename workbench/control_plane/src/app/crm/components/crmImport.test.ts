@@ -56,6 +56,17 @@ const html = (run: ImportRun | null, more: Partial<Parameters<typeof ImportView>
   );
 const ids = (ctx: Parameters<typeof visibleSections>[0]) => visibleSections(ctx).map((s) => s.id);
 
+describe("a draft with a tag, after the tags go off", () => {
+  it("says that it adds no tag, and it still starts", () => {
+    const tagged = { ...draft, tag_id: "t1" };
+    const off = html(tagged, { tagsOff: true });
+    expect(off).toContain(im.NO_TAGS);
+    expect(off).not.toContain("deleted");
+    expect(html(tagged)).not.toContain(im.NO_TAGS);
+    expect(html({ ...draft, tag_id: null }, { tagsOff: true })).not.toContain(im.NO_TAGS);
+  });
+});
+
 describe("the section", () => {
   it("shows to an admin of a Native CRM with the flag, and to nobody else", () => {
     const on = { isAdmin: true, mode: "native" as const, imports: true };

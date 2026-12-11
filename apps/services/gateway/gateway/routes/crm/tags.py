@@ -113,10 +113,22 @@ _PUT_SQL = (
     "(CAST(:org AS uuid), :entity, CAST(:tag AS uuid), CAST(:record AS uuid)) "
     "ON CONFLICT DO NOTHING"
 )
-_OFF_SQL = (
-    f"DELETE FROM crm_record_tags WHERE {_LINK} AND tag_id = CAST(:tag AS uuid) "
-    "AND record_id = ANY(CAST(:ids AS uuid[]))"
-)
+
+
+def _links_gone(where: str) -> str:
+    """Delete links. Each delete takes its rows in the one order, so two deletes at
+    once wait for each other and never block each other."""
+    return (
+        "WITH held AS MATERIALIZED (SELECT entity, tag_id, record_id FROM crm_record_tags "
+        f"WHERE {where} ORDER BY entity, tag_id, record_id FOR UPDATE) "
+        "DELETE FROM crm_record_tags t USING held h WHERE t.organization_id = "
+        "CAST(:org AS uuid) AND t.entity = h.entity AND t.tag_id = h.tag_id "
+        "AND t.record_id = h.record_id"
+    )
+
+
+_OFF_SQL = _links_gone(
+    f"{_LINK} AND tag_id = CAST(:tag AS uuid) AND record_id = ANY(CAST(:ids AS uuid[]))")
 _LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
 
 
@@ -292,21 +304,33 @@ async def forget(
     """Remove the tags of records that go for good. A job names its *org*. It runs off
     the flag too, because a company can hold tags from a day when it was on."""
     await db.execute(text(
-        f"DELETE FROM crm_record_tags WHERE {_LINK} AND record_id = ANY(CAST(:ids AS uuid[]))"),
+        _links_gone(f"{_LINK} AND record_id = ANY(CAST(:ids AS uuid[]))")),
         {"org": org or _org(), "entity": slug, "ids": [str(i) for i in record_ids]})
 
 
-async def move(db: Any, slug: str, from_ids: Iterable[str], to_id: str) -> None:
-    """Give the tags of records to another one, for a merge. It keeps each tag, also
-    past the bound of a record, because a merge loses nothing."""
-    gone = [str(i) for i in from_ids if str(i) != str(to_id)]
-    await db.execute(text(
+async def copy(db: Any, slug: str, from_id: str, to_id: str) -> list[str]:
+    """Give the tags of one record to another one too, for a merge (CRX 6b). It gives
+    the ids of the tags that are new there. The caller holds both records. A record has
+    no more than :data:`MAX_ON_RECORD`, so the oldest tags of *from_id* come first."""
+    made = (await db.execute(text(
+        # It holds each tag, so a tag that someone deletes now is no error.
+        "WITH mine AS MATERIALIZED (SELECT id FROM crm_tags "
+        "WHERE organization_id = CAST(:org AS uuid) AND id IN (SELECT tag_id "
+        f"FROM crm_record_tags WHERE {_LINK} AND record_id = CAST(:from AS uuid)) "
+        "ORDER BY id FOR KEY SHARE) "
         "INSERT INTO crm_record_tags (organization_id, entity, tag_id, record_id) "
-        "SELECT DISTINCT organization_id, entity, tag_id, CAST(:to AS uuid) "
-        f"FROM crm_record_tags WHERE {_LINK} AND record_id = ANY(CAST(:ids AS uuid[])) "
-        "ON CONFLICT DO NOTHING"),
-        {"org": _org(), "entity": slug, "ids": gone, "to": str(to_id)})
-    await forget(db, slug, gone)
+        "SELECT organization_id, entity, tag_id, CAST(:to AS uuid) FROM (SELECT * "
+        f"FROM crm_record_tags t WHERE {_LINK} AND record_id = CAST(:from AS uuid) "
+        "AND tag_id IN (SELECT id FROM mine) AND NOT EXISTS (SELECT 1 FROM crm_record_tags x WHERE "
+        "x.organization_id = t.organization_id AND x.entity = t.entity "
+        "AND x.tag_id = t.tag_id AND x.record_id = CAST(:to AS uuid)) "
+        "ORDER BY created_at NULLS LAST, tag_id LIMIT GREATEST(0, CAST(:most AS int) - "
+        f"(SELECT count(*) FROM crm_record_tags WHERE {_LINK} "
+        "AND record_id = CAST(:to AS uuid)))) t "
+        "ON CONFLICT DO NOTHING RETURNING tag_id"),
+        {"org": _org(), "entity": slug, "from": str(from_id), "to": str(to_id),
+         "most": MAX_ON_RECORD})).fetchall()
+    return [str(r.tag_id) for r in made]
 
 
 # ── The filter ──────────────────────────────────────────────────────────────
@@ -465,6 +489,9 @@ async def delete_tag(tag_id: str, user: UserContext = Depends(get_current_user))
         if old is None:
             raise _gone()
         n = {str(r.tag_id): r.n for r in (await db.execute(text(_COUNT_SQL), {"org": _org()}))}
+        # The links first, in the order of each other delete. The foreign key has none.
+        await db.execute(text(_links_gone(f"{_MINE} AND tag_id = CAST(:id AS uuid)")),
+                         {"org": _org(), "id": str(old.id)})
         await db.execute(text(f"DELETE FROM crm_tags WHERE {_MINE} AND id = CAST(:id AS uuid)"),
                          {"org": _org(), "id": str(old.id)})
         await log_change(db, user, Change(
@@ -567,4 +594,4 @@ async def undo_marks(
     return back, kept
 
 
-__all__ = ["KEY", "MAX_ON_RECORD", "chat_field", "forget", "list_filters", "move", "pin"]
+__all__ = ["KEY", "MAX_ON_RECORD", "chat_field", "copy", "forget", "list_filters", "pin"]
