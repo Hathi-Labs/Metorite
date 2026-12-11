@@ -8,7 +8,7 @@
  * access, reads a plain sentence. While the Forms tab shows the same form, the card draws nothing.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { PageFrame } from "@/app/crm/components/forms/FormPreview";
 import {
@@ -28,20 +28,22 @@ import { CARD_BOX, G_FRAME, MUTED, T_INDIGO, TemplateBody, TemplateHead } from "
 /** The most of the page that the card shows, in CSS pixels. The card is a picture, not the form. */
 const PICTURE_HEIGHT = 300;
 
-type Got = { html: string } | { words: string; again: boolean };
+type Got = { html: string; title: string } | { words: string; again: boolean };
 
-/** True once `box` is near the screen. A browser with no observer reads at once. */
-function useSeen(box: React.RefObject<HTMLElement | null>): boolean {
+/**
+ * True once `box` is near the screen. The box is a node in state, so a card that mounts hidden, or that hides
+ * and returns, starts to watch when its node appears. A browser with no observer reads at once.
+ */
+function useSeen(box: HTMLElement | null): boolean {
   const [seen, setSeen] = useState(false);
   useEffect(() => {
-    const el = box.current;
-    if (seen || !el) return;
+    if (seen || !box) return;
     if (typeof IntersectionObserver === "undefined") {
       setSeen(true);
       return;
     }
     const watch = new IntersectionObserver((hits) => hits.some((h) => h.isIntersecting) && setSeen(true), { rootMargin: "200px" });
-    watch.observe(el);
+    watch.observe(box);
     return () => watch.disconnect();
   }, [box, seen]);
   return seen;
@@ -51,7 +53,7 @@ export default function FormPreviewCard({ data }: { data: Record<string, unknown
   const id = formCardId(data);
   const shown = useShownForm();
   const fold = useCardFold();
-  const root = useRef<HTMLDivElement>(null);
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const seen = useSeen(root);
   const [attempt, setAttempt] = useState(0);
   const [read, setRead] = useState<{ id: string; attempt: number; got: Got } | null>(null);
@@ -62,7 +64,10 @@ export default function FormPreviewCard({ data }: { data: Record<string, unknown
     fetch(`/api/crm/forms/${encodeURIComponent(id)}/preview`, { signal: stop.signal })
       .then(async (res): Promise<Got> => {
         const page = res.headers.get("content-type")?.startsWith("text/html") && !res.redirected;
-        if (res.ok && page) return { html: await res.text() };
+        if (res.ok && page) {
+          const html = await res.text();
+          return { html, title: formCardTitle(html) };
+        }
         return { words: formCardWords(res.ok ? 0 : res.status), again: res.ok || formCardRetry(res.status) };
       })
       .catch((): Got | null => (stop.signal.aborted ? null : { words: FORM_CARD_FAILED, again: true }))
@@ -80,8 +85,8 @@ export default function FormPreviewCard({ data }: { data: Record<string, unknown
     </a>
   ) : undefined;
   return (
-    <div ref={root} className={fold ? `${G_FRAME} ${T_INDIGO}` : undefined} style={fold ? CARD_BOX : undefined} data-form-preview-card="">
-      <TemplateHead icon="ClipboardList" title={page ? formCardTitle(page.html) : "Web form"} actions={openLink} />
+    <div ref={setRoot} className={fold ? `${G_FRAME} ${T_INDIGO}` : undefined} style={fold ? CARD_BOX : undefined} data-form-preview-card="">
+      <TemplateHead icon="ClipboardList" title={page ? page.title : "Web form"} actions={openLink} />
       <TemplateBody>
         {page ? (
           // The picture is not a form: no tab stop, no typing and no scroll of its own.

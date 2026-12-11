@@ -2800,7 +2800,7 @@ Each new flag needs these places: `flag_registry.py`, `flags.py`, `docs/flag_rel
 - **Value.** A form that Mira makes shows in the chat as a picture of itself, with Open.
 - **Files.** A generative UI template `formPreview` whose data is the form id only: `src/components/genUITemplates.tsx` and `GENUI_TEMPLATE_SHAPES` in `acb_skills/write_artifact.py`, with the docstring. `A`: `_show_form_in_page` also emits it after a create, and never fails the write. The template reads `GET /crm/forms/{id}/preview` and draws it with a shared `PageFrame`. The BFF must pass HTML for this GET. Open goes to `?tab=forms&form=<id>`.
 - **Fences.** `test_genui_catalog_lockstep.py`, `test_crm_form_write_tools.py` and `serverParity.test.ts`. The card never holds a token or a visitor answer.
-- **Done when.** One card shows for a new form, with no second one when the Forms tab is open. A deleted form shows "This form is gone". The frame has no right.
+- **Done when.** One card shows for a new form, with no second one when the Forms tab is open. A deleted form shows "This form is not here.". The frame has no right.
 - **Parallel with** 3a and 5a, after the lead names one owner for `A`.
 
 ##### WF-3d. Choose many, rating, "show only if" (task 6093)
