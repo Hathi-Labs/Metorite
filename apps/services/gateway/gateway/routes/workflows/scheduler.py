@@ -1024,6 +1024,37 @@ async def scan_done_tasks(org: str) -> int:
     return settled
 
 
+async def scan_channel_acts() -> int:
+    """Settle the parked acts of the team channels (FO-43c-2b, task 6100).
+
+    The settle of a write that a tag asked for runs here, beside
+    :func:`scan_decided_pauses`, and not inside ``answer_decision`` (Q-B of
+    ``whatsapp_assistant_channel.md`` §19.3 FO-43c-2). It loops over the
+    orgs of ``_organization_ids()``, and it skips an org that
+    ``settle.settle_allowed`` does not open (``TEAM_CHANNELS_ORGS`` AND
+    ``DECISIONS_ORGS``) BEFORE it reads an act. ``WORKFLOW_UNATTENDED_ORGS``
+    never decides. ``settle.settle_org`` opens one tenant session of the org.
+    Returns the number of acts that this pass ended.
+    """
+    from gateway.team_channels import settle
+
+    ended = 0
+    for org in await _organization_ids():
+        if not settle.settle_allowed(org):
+            continue
+        try:
+            ended += sum(1 for s in await settle.settle_org(org) if s.state is not None)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # one org must not hide the others
+            _log.warning(
+                "workflows.channel_acts_org_failed",
+                organization_id=org,
+                error=type(exc).__name__,
+            )
+    return ended
+
+
 async def _scheduler_loop() -> None:
     while True:
         try:
@@ -1038,6 +1069,12 @@ async def _scheduler_loop() -> None:
             raise
         except Exception as exc:
             _log.warning("workflows.wait_scan_failed", error=str(exc)[:200])
+        try:
+            await scan_channel_acts()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _log.warning("workflows.channel_acts_scan_failed", error=str(exc)[:200])
         await asyncio.sleep(SCAN_INTERVAL_SECS)
 
 

@@ -659,11 +659,20 @@ def test_f5_the_question_comes_from_two_stored_fields_only() -> None:
 
 def test_f5_the_decided_scan_lives_in_the_one_org_loop() -> None:
     """No second loop over the orgs and no second scheduler. The decided scan
-    runs inside the loop of ``scan_due_waits``, after its list check."""
+    runs inside the loop of ``scan_due_waits``, after its list check.
+
+    FO-43c-2b (task 6100) adds ONE loop: ``scan_channel_acts``. Q-B of the
+    spec says that the settle of a team channel act has its own loop, gated
+    by ``TEAM_CHANNELS_ORGS`` AND ``DECISIONS_ORGS`` and never by
+    ``WORKFLOW_UNATTENDED_ORGS``. So it cannot live in the loop of
+    ``scan_due_waits``, whose first step is the unattended list check."""
     tree = ast.parse(_SCHEDULER.read_text(encoding="utf-8"))
     org_calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
                  and _name(n.func) == "_organization_ids"]
-    assert len(org_calls) == 2, "a third loop over the orgs"
+    assert len(org_calls) == 3, "a fourth loop over the orgs"
+    channel = _function(_SCHEDULER, "scan_channel_acts")
+    assert len([n for n in ast.walk(channel) if isinstance(n, ast.Call)
+                and _name(n.func) == "_organization_ids"]) == 1
     scan = _function(_SCHEDULER, "scan_due_waits")
     loop = next(n for n in ast.walk(scan) if isinstance(n, ast.For))
     assert isinstance(loop.body[0], ast.If)  # the list check comes first

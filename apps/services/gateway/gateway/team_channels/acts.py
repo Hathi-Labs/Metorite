@@ -24,6 +24,12 @@ The settle (FO-43c-2b) reads the decision row, recomputes the digest with
 :func:`act_digest` from the act columns, and makes the task as the asker.
 This module makes no task of the act.
 
+FO-43c-2b (task 6100) adds the moves of the settle here, so this module
+stays the ONE writer of ``team_channel_acts``. :func:`parked_acts` lists the
+parked acts of the bound org. :func:`claim_act` is the compare-and-set
+``parked`` to ``running``. :func:`end_act` and :func:`finish_act` end an act.
+``settle.py`` decides which move runs, and it calls only these.
+
 Rules that must stay true:
 
 * It is the ONE writer of ``team_channel_acts``, and the one caller in the
@@ -116,6 +122,52 @@ id::text AS id, channel_id::text AS channel_id, asker,
 decision_id::text AS decision_id, write_digest, project_id::text AS project_id,
 title, description, state, task_id::text AS task_id, created_at, updated_at,
 settled_at
+"""
+
+#: The columns of a move of the settle: the act columns and the org.
+_SETTLE_COLUMNS = f"organization_id::text AS organization_id, {_ACT_COLUMNS}"
+
+#: The parked acts of the bound org, the oldest first. The org clause holds
+#: on its own where a role skips RLS.
+_PARKED_SQL = f"""
+SELECT {_SETTLE_COLUMNS}
+  FROM team_channel_acts
+ WHERE organization_id = {_BOUND_ORG}
+   AND state = '{PARKED}'
+ ORDER BY created_at, id
+ LIMIT :limit
+"""
+
+#: The compare-and-set of the settle. Only one caller moves an act out of
+#: ``parked``, so one decision makes one task at most.
+_CLAIM_SQL = f"""
+UPDATE team_channel_acts
+   SET state = '{RUNNING}', updated_at = now()
+ WHERE organization_id = {_BOUND_ORG}
+   AND id = CAST(:id AS uuid)
+   AND state = '{PARKED}'
+RETURNING {_SETTLE_COLUMNS}
+"""
+
+#: The end of an act with no task: ``refused`` or ``expired``.
+_END_SQL = f"""
+UPDATE team_channel_acts
+   SET state = :to_state, updated_at = now(), settled_at = now()
+ WHERE organization_id = {_BOUND_ORG}
+   AND id = CAST(:id AS uuid)
+   AND state = :from_state
+RETURNING id::text AS id
+"""
+
+#: The end of an act with its task.
+_FINISH_SQL = f"""
+UPDATE team_channel_acts
+   SET state = '{DONE}', task_id = CAST(:tid AS uuid), updated_at = now(),
+       settled_at = now()
+ WHERE organization_id = {_BOUND_ORG}
+   AND id = CAST(:id AS uuid)
+   AND state = '{RUNNING}'
+RETURNING id::text AS id
 """
 
 _READ_SQL = f"""
@@ -295,3 +347,54 @@ async def read_act(db: Any, act_id: Any) -> dict[str, Any] | None:
         return None
     row = (await db.execute(text(_READ_SQL), {"id": aid})).mappings().first()
     return dict(row) if row is not None else None
+
+
+# ── The moves of the settle (FO-43c-2b) ─────────────────────────────────────
+#
+# ``settle.py`` is the one caller of these four. Each runs in the caller's
+# tenant session, and each names the bound org in its SQL.
+
+#: The most acts that one settle pass of one org reads.
+SETTLE_BATCH = 100
+
+
+async def parked_acts(db: Any, limit: int = SETTLE_BATCH) -> list[dict[str, Any]]:
+    """The parked acts of the bound org, the oldest first."""
+    rows = (await db.execute(text(_PARKED_SQL), {"limit": int(limit)})).mappings().all()
+    return [dict(r) for r in rows]
+
+
+async def claim_act(db: Any, act_id: Any) -> dict[str, Any] | None:
+    """Move one act from ``parked`` to ``running``, or None.
+
+    None means that the act is not parked in the bound org. Another settle
+    moved it first, or it ended. The caller then writes nothing.
+    """
+    aid = _channel_uuid(act_id)
+    if aid is None:
+        return None
+    row = (await db.execute(text(_CLAIM_SQL), {"id": aid})).mappings().first()
+    return dict(row) if row is not None else None
+
+
+async def end_act(db: Any, act_id: Any, *, from_state: str, to_state: str) -> bool:
+    """End one act with no task. True when this call moved it."""
+    if from_state not in (PARKED, RUNNING) or to_state not in (REFUSED, EXPIRED):
+        raise ValueError(f"end_act moves parked or running to refused or expired, "
+                         f"not {from_state} to {to_state}")
+    aid = _channel_uuid(act_id)
+    if aid is None:
+        return False
+    row = (await db.execute(text(_END_SQL), {
+        "id": aid, "from_state": from_state, "to_state": to_state})).first()
+    return row is not None
+
+
+async def finish_act(db: Any, act_id: Any, task_id: Any) -> bool:
+    """Write the task of one running act, and set it ``done``. True when
+    this call moved it."""
+    aid, tid = _channel_uuid(act_id), _channel_uuid(task_id)
+    if aid is None or tid is None:
+        return False
+    row = (await db.execute(text(_FINISH_SQL), {"id": aid, "tid": tid})).first()
+    return row is not None
