@@ -61,6 +61,7 @@ from __future__ import annotations
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import branded
 from fastapi import Depends, HTTPException, Response
 from gateway.routes.projects import agent_runs
 from gateway.routes.projects.agent_runs import (
@@ -114,7 +115,7 @@ STARTS_READ_MAX = 50
 MEMBER_ONLY = "member_only"
 MEMBER_ONLY_TEXT = "Only a person orders a start of an agent here."
 #: The 422 of a CLI key on a start that writes no order.
-CLI_KEY_REFUSED = "Only a start at a seat of Metorite Forge names a CLI."
+CLI_KEY_REFUSED = branded("Only a start at a seat of Metorite Forge names a CLI.")
 
 
 class SeatStartIn(StartIn):
