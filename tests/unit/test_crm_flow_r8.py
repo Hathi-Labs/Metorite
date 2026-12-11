@@ -305,8 +305,22 @@ async def test_a_day_ends_at_midnight_of_the_crm_zone(f) -> None:
     """Sunday 4 October holds a move at 23:59, and not the one at 00:00 on Monday."""
     f.deal("in", "Meet 4.4993", f.machines)
     f.deal("out", "Meet 4.5", f.machines)
+    f.deal("left", "Meet 1 > Quote 4.5", f.machines)
     body = await weeks_of(f, f.machines, **_OCTOBER)
-    assert bands_of(body)["Meet"] == [1, 2, 2, 2, 2]
+    assert bands_of(body)["Meet"] == [2, 2, 2, 2, 2]
+    assert bands_of(body)["Quote"] == [0, 1, 1, 1, 1]
+    for stage, names in (("Meet", ["in", "left"]), ("Quote", [])):
+        page = await ok(f, "/reports/cumulative/records", pipeline=f.machines,
+                        stage=f"deal:{f.stage_id(stage)}", on="2026-10-04", **_OCTOBER)
+        assert [r["name"] for r in page["rows"]] == names
+
+
+async def test_a_record_with_no_date_is_in_no_week_also_with_moves(f) -> None:
+    """The log holds a move of an imported deal. Its entry has no date (rule 1), so
+    no week draws it."""
+    f.deal("D", "Meet 5 > Quote 12", f.machines, log="moves", imported=True)
+    body = await weeks_of(f, f.machines, **_OCTOBER)
+    assert (body["no_date"], {n for s in body["stages"] for n in s["counts"]}) == (1, {0})
 
 
 async def test_the_chain_is_the_two_boards_and_a_lead_that_converted_leaves(f) -> None:
@@ -457,6 +471,8 @@ async def test_another_organization_shows_nothing(f) -> None:
     assert res.status_code == 404
     body = await flow_of(f, "leads")
     assert body["entered"] == 0 and body["bands"] == []
+    # The default list of leads goes on into the default deal pipeline.
+    assert body["feeds"]["id"] == f.sales()
 
 
 async def test_an_empty_pipeline_and_a_bad_day(f) -> None:
