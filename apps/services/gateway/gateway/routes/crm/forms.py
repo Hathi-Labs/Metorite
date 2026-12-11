@@ -1196,10 +1196,17 @@ STUCK_FAILED_SQL = (
     f"interval '{RETRY_STUCK_SECONDS} seconds' THEN 'failed' ELSE s.outcome END)"
 )
 
+#: The range of the Results tab and of the chat (task 6103): the answers from
+#: one instant on. NULL is each answer. The list, the counts and the deals all
+#: take it, so one range has one cohort: a won deal counts when its answer is in
+#: the range, whenever it was won.
+_SINCE_SQL = (
+    "AND (CAST(:since AS timestamptz) IS NULL OR s.created_at >= CAST(:since AS timestamptz))"
+)
 _SUBMISSIONS_SQL = (
     f"SELECT s.id, s.created_at, {STUCK_FAILED_SQL} AS outcome, s.tag, s.utm, "
     "s.record_kind, s.record_id, s.page_url, s.answers "
-    "FROM crm_form_submissions s WHERE s.form_id = CAST(:id AS uuid) "
+    f"FROM crm_form_submissions s WHERE s.form_id = CAST(:id AS uuid) {_SINCE_SQL} "
     "AND (CAST(:after_at AS timestamptz) IS NULL "
     "     OR (s.created_at, s.id) < (CAST(:after_at AS timestamptz), CAST(:after_id AS uuid))) "
     f"AND (NOT CAST(:failed AS boolean) OR {STUCK_FAILED_SQL} = 'failed') "
@@ -1211,7 +1218,7 @@ _SUBMISSIONS_SQL = (
 #: Results tab reads it with ``?detail=1`` (CRM-M10-UX-2).
 _SUBMISSION_COUNTS_SQL = (
     "SELECT s.tag, count(*) AS n FROM crm_form_submissions s "
-    "WHERE s.form_id = CAST(:id AS uuid) GROUP BY s.tag"
+    f"WHERE s.form_id = CAST(:id AS uuid) {_SINCE_SQL} GROUP BY s.tag"
 )
 
 
@@ -1231,7 +1238,7 @@ _SUBMISSION_DEALS_SQL = (
     "WHEN 'lead' THEN l.converted_deal_id END AS deal_id "
     "FROM crm_form_submissions s LEFT JOIN crm_leads l ON s.record_kind = 'lead' "
     "AND l.id = s.record_id AND l.organization_id = s.organization_id "
-    "WHERE s.form_id = CAST(:id AS uuid)) k "
+    f"WHERE s.form_id = CAST(:id AS uuid) {_SINCE_SQL}) k "
     "JOIN crm_deals d ON d.id = k.deal_id AND d.organization_id = k.organization_id "
     "LEFT JOIN crm_deal_statuses st ON st.id = d.status_id "
     "AND st.organization_id = d.organization_id "
@@ -1847,6 +1854,7 @@ async def list_submissions(
     cursor: str | None = Query(default=None, max_length=200),
     detail: bool = Query(default=False),
     counts_only: bool = Query(default=False, alias="counts"),
+    since: str | None = Query(default=None, max_length=40),
     failed: bool = Query(default=False),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -1860,6 +1868,12 @@ async def list_submissions(
     sends ``counts=1`` for the counts with no answer text. While the org is off
     the flag, ``counts=1`` changes nothing, and the body is as before.
 
+    ``since`` (task 6103) is a date or a time with its offset. The items, the
+    counts and the deals are then of the answers from that instant on, and
+    ``counts.since`` names it. A date starts at 00:00 UTC, as each day of a form
+    does (the daily cap, the bell). It needs the same flag: off it, ``since``
+    changes nothing.
+
     While the org is on ``CRM_FORM_RETRY_ORGS``, ``failed=1`` gives the failed
     answers only, as the bell counts them, and ``detail=1`` adds ``can_retry``:
     True for a CRM admin (UX-1b2, ``form_again.py``)."""
@@ -1868,18 +1882,21 @@ async def list_submissions(
     counts: list[Any] = []
     deals: list[Any] = []
     results = flags.form_results_allowed(current_tenant())
+    floor = _since(since) if results else None
     # A page after the first asks for no counts, because the client keeps the first ones.
     want = (detail or (counts_only and results)) and not (cursor and not counts_only)
     async with _tenant_session() as db:
         await _load(db, fid)
         rows = (await db.execute(text(_SUBMISSIONS_SQL), {
             "id": fid, "after_at": after_at, "after_id": after_id, "limit": PAGE_SIZE + 1,
+            "since": floor,
             "failed": failed and flags.form_retry_allowed(current_tenant()),
         })).fetchall()
         if want:
-            counts = list((await db.execute(text(_SUBMISSION_COUNTS_SQL), {"id": fid})).fetchall())
+            binds = {"id": fid, "since": floor}
+            counts = list((await db.execute(text(_SUBMISSION_COUNTS_SQL), binds)).fetchall())
             if results:
-                deals = list((await db.execute(text(_SUBMISSION_DEALS_SQL), {"id": fid})).fetchall())
+                deals = list((await db.execute(text(_SUBMISSION_DEALS_SQL), binds)).fetchall())
     page = rows[:PAGE_SIZE]
     items = [{
         "id": str(r.id), "created_at": _iso(r.created_at), "outcome": r.outcome, "tag": r.tag,
@@ -1900,9 +1917,24 @@ async def list_submissions(
         }
         if results:
             _put_deals(out["counts"], deals)
+        if floor is not None:
+            out["counts"]["since"] = floor.isoformat()
     if detail and flags.form_retry_allowed(current_tenant()):
         out["can_retry"] = user.has_permission(ADMIN_PERMISSION)
     return out
+
+
+def _since(value: str | None) -> datetime | None:
+    """The first instant of a range, in UTC. A date is its start in UTC, and a
+    time with no offset is UTC. Anything else is a 422."""
+    if not (value or "").strip():
+        return None
+    try:
+        when = datetime.fromisoformat(value.strip())
+        return when.replace(tzinfo=UTC) if when.tzinfo is None else when.astimezone(UTC)
+    except (ValueError, OverflowError):
+        raise HTTPException(status_code=422, detail=(
+            "'since' is a date such as 2026-12-05, or a time with its offset.")) from None
 
 
 def _put_deals(counts: dict[str, Any], rows: list[Any]) -> None:

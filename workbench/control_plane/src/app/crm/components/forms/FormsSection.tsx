@@ -43,7 +43,7 @@ import { toInput } from "../../lib/forms/editorState";
 import { type moduleBody } from "../../lib/ownModules";
 import { publishWords } from "../../lib/forms/publishWords";
 import type { Form, FormIn, FormSummary, FormsLists } from "../../lib/forms/types";
-import { closeForm, NEW_FORM, openForm, selectFormTab, type CrmView } from "../../lib/urlState";
+import { closeForm, NEW_FORM, openForm, selectFormRange, selectFormTab, type CrmView } from "../../lib/urlState";
 import { CrmError } from "../../lib/api";
 import type { CreateRefusal } from "../NewModuleDialog";
 import FormEditor, { CLOSE_WORDS, type StatusAction } from "./FormEditor";
@@ -501,6 +501,8 @@ export default function FormsSection({
           lists={lists}
           tab={view.formTab ?? "edit"}
           onTab={(tab) => onNavigate(selectFormTab(view, tab), true)}
+          range={view.formRange ?? "all"}
+          onRange={(range) => onNavigate(selectFormRange(view, range), true)}
           contactRefused={contactFor === view.form}
           startOn={startSide(chatOpened, isNew ? null : view.form)}
           onBack={() => {

@@ -92,8 +92,8 @@ export function createFormsApi(): FormsApi {
     picture: (data, name) => call<PictureMade>("/forms/pictures", { method: "POST", body: JSON.stringify({ data, name }) }),
     pictureNames: (ids) => call(`/forms/pictures?ids=${ids.map(encodeURIComponent).join(",")}`),
     retrySubmission: (id, submissionId) => post<Retried>(`${at(id)}/submissions/${encodeURIComponent(submissionId)}/retry`),
-    submissions: (id, cursor, failed) =>
-      call<SubmissionPage>(`${at(id)}/submissions?detail=1${failed ? "&failed=1" : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
+    submissions: (id, cursor, failed, since) =>
+      call<SubmissionPage>(`${at(id)}/submissions?detail=1${failed ? "&failed=1" : ""}${since ? `&since=${since}` : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
     test: (id, body) => call<FormTestResult>(`${at(id)}/test`, { method: "POST", body: JSON.stringify(body) }),
     // Built here and not read from `svg_url`: the browser reaches the gateway through the BFF only.
     qrUrl: (id, tag) => `/api/crm${at(id)}/qr.svg${tag ? `?tag=${encodeURIComponent(tag)}` : ""}`,

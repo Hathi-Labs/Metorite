@@ -229,13 +229,15 @@ export type Submission = {
   answers?: Record<string, unknown>;
 };
 
-/** The count of the whole form, never of one page. */
+/** The count of the whole form, or of a range of dates, never of one page. */
 export type SubmissionCounts = {
   total: number;
   /** WF-5a: the distinct deals that the answers made, and how many are won. Only while the org is on `CRM_FORM_RESULTS_ORGS`. */
   deals?: number;
   won?: number;
   by_tag: { tag: string | null; count: number; deals?: number; won?: number }[];
+  /** Set when the counts are of a range: its first instant. */
+  since?: string;
 };
 
 /** `can_retry`: the member may run a failed answer again (UX-1b2). Absent while the org is off `CRM_FORM_RETRY_ORGS`. */
@@ -316,7 +318,8 @@ export interface FormsApi {
   /** The file name of each picture that the company holds. One that is gone is absent. */
   pictureNames(ids: string[]): Promise<{ items: { id: string; name: string | null }[] }>;
   /** One page of the answers, newest first, with the counts of the whole form. */
-  submissions(id: string, cursor?: string | null, failed?: boolean): Promise<SubmissionPage>;
+  /** `failed`: the failed answers only. `since`: the first day of a range, `YYYY-MM-DD` in UTC. Empty: each answer. */
+  submissions(id: string, cursor?: string | null, failed?: boolean, since?: string): Promise<SubmissionPage>;
   /** Run one failed answer again. A CRM admin only. */
   retrySubmission(id: string, submissionId: string): Promise<Retried>;
   /** Run the write of a real answer and keep nothing. A CRM admin only. */

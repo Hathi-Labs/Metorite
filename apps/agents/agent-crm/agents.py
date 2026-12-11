@@ -53,7 +53,7 @@ import contextlib
 import json
 import os
 import re
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
@@ -10336,10 +10336,14 @@ async def _form_waiting_lines(form: dict[str, Any], record: str) -> list[str]:
 
 def _since_instant(since: str) -> tuple[datetime | None, str]:
     """The instant of *since*, or the words of a refusal. A date is its start
-    in UTC. A time with no offset is UTC."""
+    in UTC. A time with no offset is UTC. "7 days" is today and the 6 days
+    before it, in UTC, as the Results tab counts them (task 6103)."""
     text_ = str(since or "").strip()
     if not text_:
         return None, ""
+    if days := re.fullmatch(r"([1-9]\d{0,2}) days?", text_.lower()):
+        today = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        return today - timedelta(days=int(days[1]) - 1), ""
     try:
         when = datetime.fromisoformat(text_)
     except ValueError:
@@ -10380,22 +10384,36 @@ def _submission_line(item: dict[str, Any]) -> str:
 
 
 def _deals_line(counts: Any) -> str:
-    """One line of numbers: the answers of the whole form, and how many became
+    """One line of numbers: the answers of the form, or of the range that the
+    gateway counted (``since``, task 6103), and how many became
     deals and won deals, in all and for each source tag. It holds no answer
     text. A tag comes from the form, so it is fenced. "" when the gateway sent
     no deal count, which is the case while the org is off the flag."""
     if not isinstance(counts, dict) or "deals" not in counts:
         return ""
-    line = (f"In all, since the form started: {_int(counts.get('total'))} answers, {_int(counts.get('deals'))} deals, "
+    since = counts.get("since")
+    span = f"Of the answers since {since}" if since else "In all, since the form started"
+    line = (f"{span}: {_int(counts.get('total'))} answers, {_int(counts.get('deals'))} deals, "
             f"{_int(counts.get('won'))} won.")
     tags = [f"{data(c.get('tag') or 'no tag')}: {_int(c.get('count'))} answers, "
             f"{_int(c.get('deals'))} deals, {_int(c.get('won'))} won"
             for c in _rows_of(counts.get("by_tag"))]
-    return line + (" By source tag, " + "; ".join(tags) + "." if tags else "")
+    line += " By source tag, " + "; ".join(tags) + "." if tags else ""
+    return line + (" A deal counts when its answer is in this range, whenever it was won."
+                   if since else "")
 
 
 def _int(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _submission_ask(cursor: str, floor: datetime | None, *, first: bool) -> dict[str, Any]:
+    """The query of one page of the submissions. The first read also asks for
+    the counts (WF-5a), and each page sends the range (task 6103). While the
+    org is off CRM_FORM_RESULTS_ORGS the gateway ignores both."""
+    return {**({"cursor": cursor} if cursor else {}),
+            **({"since": floor.isoformat()} if floor else {}),
+            **({"counts": 1} if first else {})}
 
 
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
@@ -10407,9 +10425,9 @@ async def crm_form_submissions(form: str, since: str = "", cursor: str = "") -> 
     shows them. Open a record with get_record.
 
     ``form`` is the id from crm_list_forms, or the exact name of the form.
-    ``since`` is a date (2026-12-05) or a time with its offset
-    (2026-12-05T00:00:00+05:30). With it, the read pages back and stops at
-    the first submission before that time. For "today's form leads", pass the
+    ``since`` is a date (2026-12-05), a time with its offset
+    (2026-12-05T00:00:00+05:30), or "7 days", "30 days" or "90 days". With it, the
+    read and its counts stop at that time. Days are in UTC. For "today's form leads", pass the
     start of today in the member's time, and call it for each form of
     crm_list_forms with a submission in 7 days. With no ``since``, it reads
     one page of 50. ``cursor`` reads the next page, as the last line says."""
@@ -10424,11 +10442,7 @@ async def crm_form_submissions(form: str, since: str = "", cursor: str = "") -> 
     stopped = False
     deals_line = ""
     for turn in range(_SUBMISSION_PAGES if floor else 1):
-        # The first read also asks for the counts (WF-5a). The gateway ignores it while the
-        # org is off CRM_FORM_RESULTS_ORGS, so the read is as before.
-        params = {"cursor": nxt} if nxt else {}
-        if turn == 0 and not cursor:
-            params["counts"] = 1
+        params = _submission_ask(nxt, floor, first=turn == 0 and not cursor)
         got, refusal = await _forms_get(f"/crm/forms/{record}/submissions", params or None)
         if refusal:
             return refusal
@@ -10455,7 +10469,7 @@ async def crm_form_submissions(form: str, since: str = "", cursor: str = "") -> 
         out.append(f"More submissions{span} exist. Call again with cursor={nxt!r} and "
                    "the same since for the rest.")
     elif floor is not None:
-        out.append("This is each submission of the form.")
+        out.append(f"This is each submission{span}.")
     else:
         line = page_line(None, 0, len(items), cursor=nxt, noun="submissions")
         if line:
