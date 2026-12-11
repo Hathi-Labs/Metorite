@@ -515,6 +515,16 @@ async def test_the_files_over_25_mb_are_refused_before_the_read(monkeypatch) -> 
     assert h.box.server.log == []
 
 
+async def test_a_mail_over_the_cap_of_the_read_says_that_nothing_was_sent(monkeypatch) -> None:
+    """The 413 of the read had no word about the send (task 6040)."""
+    h = _Forward(monkeypatch, _nested())
+    await h.store()
+    monkeypatch.setattr(imap_mod, "FILE_MAIL_MAX_BYTES", 10)
+    err = await h.refused()
+    assert err.status_code == 413
+    assert err.detail.startswith(fwd.FILES_UNREAD) and "nothing was sent" in err.detail
+
+
 NO = send.MAIL_SERVER_REFUSED_PREFIX
 UNSURE = send.SEND_UNCONFIRMED
 

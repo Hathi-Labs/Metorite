@@ -266,7 +266,9 @@ _RETURNING = "\n   RETURNING id"
 #:    legacy row (NULL part id, from before migration 660) with this handle,
 #:    or with this file name and size. ⚠️ An inline file never takes a legacy
 #:    row by its name and size (task 6040): that row is an attachment of the
-#:    same name and size, and a stored id would then serve other bytes.
+#:    same name and size, and a stored id would then serve other bytes. A file
+#:    with no part id at all still does. Else each fetch of it adds a row,
+#:    because Gmail gives a new handle each time.
 #: 2. ``upd`` writes the part id and the newest handle on that row. It skips
 #:    the write when another row of the mail holds the handle, so the 88
 #:    index never refuses the statement.
@@ -280,7 +282,8 @@ hit AS (
      AND (x.provider_part_id = CAST(:provider_part_id AS text)
           OR (x.provider_part_id IS NULL
               AND (x.provider_attachment_id = CAST(:provider_attachment_id AS text)
-                   OR (NOT CAST(:inline AS boolean)
+                   OR ((NOT CAST(:inline AS boolean)
+                        OR CAST(:provider_part_id AS text) IS NULL)
                        AND x.filename = CAST(:filename AS text)
                        AND x.size_bytes IS NOT DISTINCT FROM
                            CAST(:size_bytes AS bigint)))))

@@ -206,7 +206,9 @@ def _collect_gmail_attachments(part: dict, msg_id: str) -> list[Attachment]:
                 provider_attachment_id=att_id,
                 # Task 5779: the partId is stable, the attachmentId is not.
                 provider_part_id=p.get("partId") or None,
-                inline=inline,
+                # The one part of a mail that IS the file has no part id. With
+                # no id, only its name and size find its row again.
+                inline=inline and bool(p.get("partId")),
             ))
     return out
 

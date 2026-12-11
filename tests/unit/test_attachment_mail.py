@@ -143,6 +143,22 @@ class TestItReads:
                          "Files in this mail: a From: b.pdf", "", am._EMPTY_BODY]
 
 
+class TestAMailWithOnePart:
+    @pytest.mark.parametrize("head", [
+        b'Content-Type: text/plain; name="body.txt"',
+        b'Content-Type: text/plain\r\nContent-Disposition: inline; filename="body.txt"',
+        b'Content-Type: text/plain\r\nContent-Disposition: attachment; filename="body.txt"',
+        b'Content-Type: text/html; name="body.html"',
+    ], ids=["a-name", "inline", "attachment", "html"])
+    def test_its_text_is_the_mail_also_with_a_name(self, head: bytes) -> None:
+        got = _read(b"Subject: s\r\n" + head + b"\r\n\r\nThe words.\r\n")
+        assert got.text == "Subject: s\n\nThe words."
+
+    def test_a_mail_that_is_a_pdf_names_it(self) -> None:
+        got = _read(b'Subject: s\r\nContent-Type: application/pdf; name="fax.pdf"\r\n\r\n%PDF-1.4\r\n')
+        assert got.text == f"Subject: s\nFiles in this mail: fax.pdf\n\n{am._EMPTY_BODY}"
+
+
 class TestABodyThatDoesNotRead:
     def test_a_broken_boundary_says_so(self) -> None:
         """The reviewer's mail: the answer held the headers only, and said that

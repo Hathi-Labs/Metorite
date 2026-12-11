@@ -201,10 +201,14 @@ def _inner(part: Message, deadline: _Deadline) -> Message:
     return mail
 
 
-def _is_file(part: Message) -> bool:
+def _is_file(part: Message, mail: Message) -> bool:
+    """True when *part* of *mail* is a file. The text of a mail with one part is
+    the mail itself, also with a name."""
+    if part.get_content_type() not in _TEXT_TYPES:
+        return True
     disposition = str(part.get("Content-Disposition", "")).strip().lower()
-    return (part.get_content_type() not in _TEXT_TYPES
-            or disposition.startswith("attachment") or bool(_file_name(part)))
+    return part is not mail and (
+        disposition.startswith("attachment") or bool(_file_name(part)))
 
 
 def _decoded(part: Message) -> tuple[str, bool]:
@@ -257,7 +261,7 @@ class _Reader:
                 broken = True  # its boundary is wrong, so its parts are lost
             elif _is_mail(part):
                 inner.append((part, _inner(part, self.deadline)))
-            elif _is_file(part):
+            elif _is_file(part, mail):
                 name = _file_name(part)
                 if name:
                     names.append(name)
