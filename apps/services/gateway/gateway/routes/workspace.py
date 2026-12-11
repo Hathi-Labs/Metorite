@@ -2269,6 +2269,7 @@ _ALLOWED_EXTENSIONS = {
     ".json", ".yaml", ".yml", ".xml", ".html", ".htm", ".css", ".js", ".ts",
     ".py", ".sh", ".ps1", ".toml", ".ini", ".cfg",
     ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
+    ".tif", ".tiff", ".bmp", ".msg", ".ics", ".vcf", ".docm", ".xlsm", ".pptm",
     ".mp3", ".wav", ".mp4", ".webm",
     ".zip", ".tar", ".gz", ".bz2", ".7z",
     ".log", ".sql", ".db", ".sqlite",
@@ -2279,7 +2280,8 @@ def _refuse_legacy_office(ext: str, data: bytes) -> None:
     """Refuse an older binary Office file at upload, with the sentence that
     says how to fix it. No reader takes it, so the member hears it at once,
     and not after a chat turn. Many an export only has the name, and it is a
-    web page or rows of text, so the bytes decide (task 6040)."""
+    web page or rows of text, so the bytes decide (task 6040). Since the reader
+    takes a true old Office file, only a file of another binary kind is refused."""
     from acb_skills.attachment_text import AttachmentRefused, check_legacy_office
 
     try:
