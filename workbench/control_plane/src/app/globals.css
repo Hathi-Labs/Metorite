@@ -5005,3 +5005,12 @@ html[data-refresh] [data-design-refresh="people"] [data-rf-row="selected"],
 html[data-refresh] [data-design-refresh="people"] [data-rf-row="selected"]:hover {
   background: color-mix(in srgb, var(--primary) 10%, transparent);
 }
+
+/* ── The rich editor of a chat email card (task 5909) ─────────────────────
+   The converter shows a link as its words and then its address. The editor
+   draws the address after the words, so the member sees what the recipient
+   gets. */
+.mail-rich a::after {
+  content: " (" attr(href) ")";
+  color: var(--muted-foreground);
+}

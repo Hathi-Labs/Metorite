@@ -304,3 +304,8 @@ export function writeBack(base: Base, next: PMNode[]): Written {
   const caret = blocks.length ? head + fresh.join("\n\n").length : 0;
   return { text: textOf(out), base: out, raw, caret };
 }
+
+/** The document of the nodes now in the editor, less the blank ones. */
+export function docOf(nodes: PMNode[]): JSONContent {
+  return { type: "doc", content: nodes.map((n) => withoutBlank(n.toJSON() as JSONContent)) };
+}

@@ -12,32 +12,41 @@
  * - A text with marks shows the formatted mail (`POST /email/markdown/preview`).
  *   A click, a tap or Tab on it opens the text box in its place, with a small
  *   toolbar, and the preview comes back when the focus leaves. It never shows
- *   both. (PR 2 of task 5909 edits the formatted mail itself.)
+ *   both.
+ * - PR 2 of task 5909: a formatted text that SURVIVES (`lib/mailRich.ts`:
+ *   parse and write give the source back, and the converter draws it as the
+ *   editor does) opens in a rich editor. The member types in the formatted
+ *   mail, and a click on a word puts the cursor there. A text that does not
+ *   survive (`__init__`, `<`, `&`, a star in prose) takes the path above. The
+ *   editor is loaded on demand, so the chat bundle has no Tiptap.
  *
  * The body stays Markdown, the format of the card's answer and of the send
  * (`body_markdown`). The toolbar adds marks to the text (`lib/mailBody.ts`),
- * and it never parses and writes the whole body again, so an edit changes
+ * and an edit never parses and writes the whole body again, so it changes
  * only what the member changed.
  */
 
 import DOMPurify from "dompurify";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import MailLinkField from "@/components/email/MailLinkField";
 import Button from "@/components/ui/Button";
-import { Input, Textarea } from "@/components/ui/Input";
+import { Textarea } from "@/components/ui/Input";
 import {
   LINK_SCHEMES,
   PREVIEW_TAGS,
   STYLE_THAT_LOADS,
   hasMailMarks,
   insertLink,
-  linkAddress,
   toggleInline,
   toggleList,
   shownFor,
   type BodyEdit,
   type PreviewOf,
 } from "@/lib/mailBody";
+
+/** The rich editor, loaded on demand (`MailRichEditor.tsx` holds Tiptap). */
+type RichModule = typeof import("./MailRichEditor");
 
 /** The two parts of the mail, as the gateway answers them. */
 export interface MailPreview {
@@ -153,17 +162,30 @@ export default function MailBodyField({
   label: string;
 }) {
   // Task 5909: a text with no mark, a held card and an empty body are the
-  // text box itself. A text with marks shows its preview until it has focus.
-  const plain = held || !hasMailMarks(value);
-  const [focused, setFocused] = useState(false);
+  // text box itself. A text with marks shows its preview until it has focus,
+  // or the rich editor when the text survives (`lib/mailRich.ts`).
+  const marks = hasMailMarks(value);
+  const [focusIn, setFocusIn] = useState<null | "box" | "rich">(null);
+  const [rich, setRich] = useState<RichModule | null>(null);
+  useEffect(() => {
+    if (held || rich || (!marks && focusIn !== "box")) return;
+    let live = true;
+    void import("./MailRichEditor").then((m) => { if (live) setRich(m); });
+    return () => { live = false; };
+  }, [held, rich, marks, focusIn]);
+  const richOK = useMemo(() => !held && rich !== null && rich.survives(value), [held, rich, value]);
+  // The editor takes the text unless the member types in the text box. It also
+  // stays while the member removes the last mark, so the cursor does not move.
+  const useRich = richOK && focusIn !== "box" && (marks || focusIn === "rich");
+  const plain = held || (!marks && !useRich);
   const box = useRef<HTMLTextAreaElement>(null);
   const pending = useRef<BodyEdit | null>(null);
   const focusBox = useRef(false);
-  const { preview, failed } = useMailPreview(value, held, !plain);
+  const { preview, failed } = useMailPreview(value, held, !plain && !useRich);
 
   // The link field keeps the field open while it has focus.
   const [link, setLink] = useState<{ start: number; end: number } | null>(null);
-  const showBox = plain || focused || link !== null || !value.trim();
+  const showBox = !useRich && (plain || focusIn !== null || link !== null || !value.trim());
 
   // The box is as tall as its text, so no line hides under an inner scroll.
   useLayoutEffect(() => {
@@ -199,14 +221,10 @@ export default function MailBodyField({
 
   // The Link button opens a field in the card, never a browser dialog. The
   // selection of the text box is kept for the link.
-  const [address, setAddress] = useState("");
-  const [linkError, setLinkError] = useState("");
   const openLink = () => {
     const el = box.current;
     if (!el || disabled) return;
     setLink({ start: el.selectionStart, end: el.selectionEnd });
-    setAddress("");
-    setLinkError("");
   };
   // Escape, Cancel and Add link give focus back to the text box, with the
   // kept selection, so a keyboard member goes on where they were (review P2-c).
@@ -220,21 +238,24 @@ export default function MailBodyField({
       if (kept) el.setSelectionRange(kept.start, kept.end);
     });
   };
-  const addLink = () => {
-    if (!link) return;
-    const href = linkAddress(address);
-    if (!href) {
-      setLinkError("A link in an email needs an https address, an email address or a tel number.");
-      return;
-    }
+  const addLink = (href: string): string | null => {
+    if (!link) return null;
     const out = insertLink(value, link.start, link.end, href);
-    if (out.text.length > maxLength) {
-      setLinkError("The link does not fit in the text limit of this email.");
-      return;
-    }
+    if (out.text.length > maxLength) return "The link does not fit in the text limit of this email.";
     pending.current = out;
     onChange(out.text);
     setLink(null);
+    return null;
+  };
+
+  // The rich editor wrote an edit. A text that does not survive goes to the
+  // text box at once, with the cursor where the edit ended, so no key is lost.
+  const onRichEdit = (text: string, edit: { caret: number; leave: boolean }) => {
+    if (edit.leave || !rich?.survives(text)) {
+      pending.current = { text, start: edit.caret, end: edit.caret };
+      setFocusIn("box");
+    }
+    onChange(text);
   };
 
   // A click, a tap or Tab on the preview opens the box in its place.
@@ -242,7 +263,7 @@ export default function MailBodyField({
   const openBox = () => {
     if (disabled) return;
     focusBox.current = true;
-    setFocused(true);
+    setFocusIn("box");
   };
 
   const state = shownFor(value, preview, failed);
@@ -273,13 +294,28 @@ export default function MailBodyField({
       // A link of the preview takes the focus on a mouse press. That focus
       // must not open the box, or the preview unmounts before the click
       // reaches the link (verify of #4235).
-      onFocus={(e) => { if (!onLink(e.target)) setFocused(true); }}
+      onFocus={(e) => {
+        const t = e.target as HTMLElement;
+        if (onLink(t)) return;
+        if (t.closest("[data-mail-rich]")) setFocusIn("rich");
+        else if (t.tagName === "TEXTAREA") setFocusIn("box");
+        else setFocusIn((was) => was ?? "box");
+      }}
       onBlur={(e) => {
         // The focus left the whole field: the formatted view comes back.
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false);
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusIn(null);
       }}
     >
-      {showBox ? (
+      {useRich && rich ? (
+        <rich.default
+          value={value}
+          onChange={onRichEdit}
+          disabled={disabled}
+          maxLength={maxLength}
+          label={label}
+          active={focusIn !== null}
+        />
+      ) : showBox ? (
         <Textarea
           ref={box}
           aria-label={label}
@@ -316,7 +352,7 @@ export default function MailBodyField({
           {shown}
         </div>
       )}
-      {showBox && !held && (
+      {!useRich && showBox && !held && (
         // A held card sends plain text, so it has no toolbar. The toolbar
         // never comes and goes with the focus, so the card does not move
         // under the next click.
@@ -333,40 +369,14 @@ export default function MailBodyField({
             onMouseDown={(e) => e.preventDefault()} onClick={openLink} />
         </div>
       )}
-      {link && (
-        <div className="space-y-1" data-mail-link="">
-          <div className="flex items-center gap-1.5">
-            <Input
-              inputSize="sm"
-              aria-label="Link address"
-              placeholder="https://… or name@company.com"
-              value={address}
-              autoFocus
-              onChange={(e) => setAddress(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  addLink();
-                } else if (e.key === "Escape") {
-                  e.preventDefault();
-                  closeLink();
-                }
-              }}
-              className="min-w-0 flex-1"
-            />
-            <Button size="sm" variant="secondary" onClick={addLink}>Add link</Button>
-            <Button size="sm" variant="text" onClick={closeLink}>Cancel</Button>
-          </div>
-          {linkError && <p className="text-[11px] text-destructive" role="alert">{linkError}</p>}
-        </div>
-      )}
+      {link && <MailLinkField onAdd={addLink} onCancel={closeLink} />}
       {held && <p className="text-[10px] text-muted-foreground">The email goes as plain text.</p>}
-      {!showBox && stale && (
+      {!useRich && !showBox && stale && (
         <p className="text-[10px] text-muted-foreground" data-mail-preview-stale="">
           Updating the formatted view…
         </p>
       )}
-      {!showBox && state.kind === "as-written" && (
+      {!useRich && !showBox && state.kind === "as-written" && (
         <p className="text-[10px] text-muted-foreground" data-mail-preview-failed="" role="status">
           The formatted view did not load. The text shows as you wrote it.
         </p>
