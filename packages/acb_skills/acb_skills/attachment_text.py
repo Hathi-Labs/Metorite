@@ -3,7 +3,12 @@
 D85 took ``code_task`` from every shared agent. On 2026-10-02 and 2026-10-03
 the projects-assistant of a customer org used it on the production host to
 read a member's ``.docx``. This module gives that flow back with no code
-execution at all: it parses bytes in this process and returns text.
+execution at all: it parses bytes and returns text.
+
+**It never runs in the gateway process** (task 6072). Each reader here runs in a
+confined child, through :mod:`acb_skills.attachment_child`. A fence fails when a
+caller of ``apps/`` or ``packages/`` calls a reader of this module directly. A
+:class:`MemoryError` is the memory cap of that child, so no reader hides it.
 
 The rules, each with a test in ``tests/unit/test_read_attachment.py``,
 ``tests/unit/test_attachment_xlsx.py`` or
@@ -79,12 +84,13 @@ The rules, each with a test in ``tests/unit/test_read_attachment.py``,
   feed and carriage return, and DEL, is deleted from the text of every kind.
   The chat tool puts its DATA note before the text, so an instruction in a
   file stays data (``attachment_tools._render``).
-* **An older binary Office file is refused** (:data:`LEGACY_OFFICE`). No OLE
-  parser is added. :func:`unsupported_sentence` says how to save it again,
-  and the chat upload route says it at upload.
+* **An old binary Office file** (``.doc``, ``.xls``, ``.ppt``, ``.msg``) goes
+  through :mod:`acb_skills.attachment_old_office` (task 6040). One that does not
+  parse gets :func:`unsupported_sentence`, which says how to save it again.
+* **A zip is never unpacked.** Its text is the names of its files.
 
 The module reads no file and no context. ``acb_skills.attachment_tools``
-finds the file, and calls :func:`extract_text` on its bytes.
+finds the file, and gives its bytes to ``acb_skills.attachment_child``.
 
 OCR (WS-67 OA-3) is NOT here, and this module stays free of processes. A
 scanned PDF gives page heads and no words here. :func:`text_state` says so,
@@ -129,6 +135,7 @@ __all__ = [
     "MAX_XLSX_XML_BYTES",
     "PAGE_UNREADABLE",
     "PDF_STREAM_LIMIT",
+    "READ_SUFFIXES",
     "SUPPORTED_SENTENCE",
     "SUPPORTED_SUFFIXES",
     "TEXT_PREVIEW_SUFFIXES",
@@ -136,6 +143,7 @@ __all__ = [
     "Extracted",
     "FontsRefused",
     "ReaderBusy",
+    "check_legacy_office",
     "extract_slides",
     "extract_table",
     "extract_text",
@@ -227,24 +235,36 @@ MAX_XLSX_XML_BYTES = 60 * 1024 * 1024
 #: ``.xml`` file expands no entity and loads no DTD (attachment formats).
 _TEXT_SUFFIXES = frozenset({
     ".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".yaml", ".yml", ".log",
+    ".ics", ".vcf",
 })
 _HTML_SUFFIXES = frozenset({".html", ".htm"})
 #: An attached mail. ``attachment_mail`` reads it (task 6040).
 _MAIL_SUFFIXES = frozenset({".eml"})
+#: The old binary Office kinds. ``attachment_old_office`` reads them.
+OLD_OFFICE = frozenset({".doc", ".xls", ".ppt", ".msg"})
+#: The new Office kinds. With an old file in it, each reads as the old kind.
+ZIP_OFFICE = frozenset({".docx", ".xlsx", ".pptx"})
 #: The OpenDocument kinds. Each reads ``content.xml`` only.
 _ODF_SUFFIXES = frozenset({".odt", ".ods", ".odp"})
 #: The kinds that are a zip package. Their bytes start with :data:`_ZIP_MAGIC`.
 _ZIP_SUFFIXES = frozenset({".docx", ".xlsx", ".pptx"}) | _ODF_SUFFIXES
 SUPPORTED_SUFFIXES = (
     _ZIP_SUFFIXES | frozenset({".pdf", ".rtf"}) | _HTML_SUFFIXES | _TEXT_SUFFIXES
-    | _MAIL_SUFFIXES
+    | _MAIL_SUFFIXES | OLD_OFFICE
 )
+#: A file with macros has the package of the kind with none. Nothing runs one.
+_SAME_KIND = {".docm": ".docx", ".xlsm": ".xlsx", ".pptm": ".pptx"}
+#: Each suffix that :func:`extract_text` takes. A reader that decides by the
+#: name asks this. The kinds that the sentence below does not name are the files
+#: with macros, and ``.zip``, whose text is only the names of its files.
+READ_SUFFIXES = SUPPORTED_SUFFIXES | frozenset(_SAME_KIND) | frozenset({".zip"})
 #: The ONE sentence that lists the kinds. ``attachment_tools`` and the email
 #: text route of the gateway say it too. A test parses it, and it must name
 #: each suffix of :data:`SUPPORTED_SUFFIXES` and no other.
 SUPPORTED_SENTENCE = (
-    "I read .docx, .xlsx, .pptx, .pdf, .odt, .ods, .odp, .rtf, .html, .htm, "
-    ".txt, .md, .csv, .tsv, .json, .xml, .yaml, .yml, .log and .eml files."
+    "I read .docx, .doc, .xlsx, .xls, .pptx, .ppt, .pdf, .odt, .ods, .odp, .rtf, "
+    ".html, .htm, .txt, .md, .csv, .tsv, .json, .xml, .yaml, .yml, .log, .ics, .vcf, "
+    ".eml and .msg files."
 )
 #: The name of each kind, by ``Extracted.kind``. The chat tool and the email
 #: assistant show it in the head line of the text.
@@ -268,11 +288,17 @@ KIND_NAMES = {
     "yml": "YAML file",
     "log": "log file",
     "eml": "mail",
+    "doc": "Word document",
+    "xls": "Excel workbook",
+    "ppt": "PowerPoint deck",
+    "msg": "Outlook mail",
+    "ics": "calendar file",
+    "vcf": "contact card",
+    "zip": "zip archive",
 }
-#: The older binary Office kinds. No reader takes them: an OLE parser is a
-#: large attack surface, and the app saves each one again in its new kind. A
-#: file of another kind with such a name is read (:func:`_real_kind`).
-#: ``(app, new suffix)``.
+#: The older binary Office kinds, ``(app, new suffix)``. A file of another kind
+#: with such a name is read (:func:`_real_kind`), and the suffix is the way out
+#: for one that does not read.
 LEGACY_OFFICE = {
     ".doc": ("Word", ".docx"),
     ".xls": ("Excel", ".xlsx"),
@@ -283,17 +309,17 @@ LEGACY_OFFICE = {
 def unsupported_sentence(suffix: str) -> str:
     """The one refusal for a kind that this module does not read.
 
-    An older Office kind gets its own sentence, which says how to fix it.
-    The chat upload route says it at upload, and the email text route says it
-    before it fetches a byte.
+    It is also the sentence for an older Office file that does not parse. The
+    chat upload route says it at upload, and the email text route says it before
+    it fetches a byte.
     """
     kind = (suffix or "").lower()
     legacy = LEGACY_OFFICE.get(kind)
     if legacy is not None:
         app, new = legacy
         return (
-            f"This is an older {app} file ({kind}), and I cannot read it. Open it "
-            f"in {app}, save it as {new}, and attach that file."
+            f"I could not read this older {app} file ({kind}). It can be damaged, or "
+            f"too old. Open it in {app}, save it as {new}, and attach that file."
         )
     if kind in _NEXT_STEPS:
         return _NEXT_STEPS[kind]
@@ -307,13 +333,33 @@ def unsupported_sentence(suffix: str) -> str:
 #: The kinds that no "save it as" helps, each with its own next step.
 _NEXT_STEPS = {
     ".msg": (
-        "This is a mail file of Outlook (.msg), and I cannot read it. Open it in "
-        "Outlook, save it as .html, and attach that file."
+        "I could not read this mail file of Outlook (.msg). It can be damaged. Open "
+        "it in Outlook, save it as .html, and attach that file."
     ),
     ".zip": (
-        "This is a .zip file, and I do not open one. Unpack it, and attach the "
-        "files that you want me to read."
+        "I could not read the names of the files in this .zip file. Unpack it, and "
+        "attach the files that you want me to read."
     ),
+    **{kind: (
+        f"This is a {kind} file, and I do not open one. Unpack it, and attach the "
+        "files that you want me to read."
+    ) for kind in (".rar", ".7z", ".gz", ".tar")},
+    **{kind: (
+        f"This file ({kind}) holds the signature or the code of a secure mail, and I "
+        "cannot read it. Open the mail in the mail app, and paste the text here."
+    ) for kind in (".p7s", ".p7m")},
+    ".dat": (
+        "I cannot read a .dat file. Outlook can put the files of a mail into one "
+        "(winmail.dat). Ask the member to get the mail again as HTML or plain text."
+    ),
+    **{kind: (
+        f"I cannot read {'an' if kind == '.xlsb' else 'a'} {kind} file. Open it in {app}, "
+        f"save it as {new}, and attach that file."
+    ) for kind, app, new in (
+        (".xlsb", "Excel", ".xlsx"), (".numbers", "Numbers", ".xlsx"),
+        (".pages", "Pages", ".docx"), (".key", "Keynote", ".pptx"),
+        (".dwg", "the app that made it", ".pdf"), (".heic", "a photo app", ".jpg"),
+    )},
 }
 
 
@@ -358,6 +404,14 @@ class ReaderBusy(str):
     so a reply card does not call the file "a type that cannot be read". No
     caller caches it. A full parse pool keeps its plain sentence, as before
     OA-3.
+    """
+
+
+class ReaderStopped(ReaderBusy):
+    """The refusal of a read whose process ended with no answer (task 6072).
+
+    The file or the server can be the cause. So a background caller tries again,
+    and it bounds how often.
     """
 
 
@@ -432,16 +486,22 @@ def extract_text(data: bytes, suffix: str, *, seconds: float | None = None) -> E
     :class:`AttachmentRefused` for a type it does not read, for a file over a
     cap, for a file that does not parse and for a parse past the deadline.
     """
-    kind = suffix.lower()
-    if kind in LEGACY_OFFICE:
-        kind = _real_kind(data, kind)
-    if kind not in SUPPORTED_SUFFIXES:
+    kind = _SAME_KIND.get(suffix.lower(), suffix.lower())
+    if kind not in READ_SUFFIXES:
         raise AttachmentRefused(unsupported_sentence(kind))
     if len(data) > MAX_FILE_BYTES:
         raise AttachmentRefused(too_large_sentence())
-    _check_magic(data, kind)
+    if kind in LEGACY_OFFICE:
+        kind = _real_kind(data, kind)
     deadline = _Deadline(DEADLINE_SECONDS if seconds is None else seconds)
-    got = _dispatch(data, kind, deadline)
+    if kind in LEGACY_OFFICE or (
+            data.startswith(_OLE_MAGIC) and kind in ZIP_OFFICE | OLD_OFFICE):
+        from acb_skills.attachment_old_office import old_text
+
+        got = old_text(data, kind, deadline)
+    else:
+        _check_magic(data, kind)
+        got = _dispatch(data, kind, deadline)
     # No control character reaches the model. A file can hide text behind
     # one, or end a line where no line ends (attachment formats).
     return replace(got, text=got.text.translate(_CONTROLS))
@@ -453,7 +513,7 @@ TABLE_MAX_COLS = 100
 #: The answer holds at most this many cells in all sheets, and a CSV line is cut here.
 TABLE_MAX_TOTAL_CELLS = 200_000
 _CSV_LINE_CHARS = 200_000
-TABLE_SUFFIXES = frozenset({".xlsx", ".csv", ".tsv", ".ods"})
+TABLE_SUFFIXES = frozenset({".xlsx", ".xls", ".csv", ".tsv", ".ods"})
 
 
 @dataclass(frozen=True)
@@ -476,24 +536,37 @@ def extract_table(
     deadline and parser caps), and the grid comes from the same parse as the
     text of the chat. It raises :class:`AttachmentRefused` as that function does.
     """
-    kind = suffix.lower()
-    if kind == ".xlsm":  # a macro workbook has the package of an .xlsx
-        kind = ".xlsx"
+    kind = _SAME_KIND.get(suffix.lower(), suffix.lower())
     if kind not in TABLE_SUFFIXES:
         raise AttachmentRefused(unsupported_sentence(kind))
     if len(data) > MAX_FILE_BYTES:
         raise AttachmentRefused(too_large_sentence())
-    _check_magic(data, kind)
     deadline = _Deadline(DEADLINE_SECONDS if seconds is None else seconds)
-    if kind == ".xlsx":
+    if kind == ".xls":
+        kind = _real_kind(data, kind)
+        if kind == ".html":  # an export of a bank: a tab ends each cell of a row
+            got = _html_text(data, deadline)
+            data, kind = got.text.encode("utf-8", "replace"), ".tsv"
+        elif kind not in TABLE_SUFFIXES:
+            raise AttachmentRefused(_NOT_TABLE)
+    if kind == ".xls" or (kind == ".xlsx" and data.startswith(_OLE_MAGIC)):
+        from acb_skills.attachment_old_office import xls_book
+
+        book = xls_book(data, kind, deadline, (max_rows, max_cols))
+        sheets = [g.table() for g in book.grids or []]
+        stopped = book.stopped
+    elif kind == ".xlsx":
+        _check_magic(data, kind)
         book = _open_book(data, deadline, (max_rows, max_cols))
         sheets = [g.table() for g in book.grids or []]
         stopped = book.stopped
     elif kind == ".ods":
+        _check_magic(data, kind)
         got = _odf_text(data, kind, deadline)
         sheets = _ods_tables(got.text, max_rows, max_cols)
         stopped = got.stopped
     else:
+        _check_magic(data, kind)
         sheets, stopped = _delimited_table(data, kind, deadline, max_rows, max_cols)
     budget = TABLE_MAX_TOTAL_CELLS
     for sheet in sheets:
@@ -570,10 +643,7 @@ def _delimited_table(
             if cells > MAX_XLSX_CELLS:
                 break
     except csv.Error:
-        raise AttachmentRefused(
-            "This file is not a readable table. Open it in a spreadsheet app, save "
-            "it as .xlsx, and attach that file."
-        ) from None
+        raise AttachmentRefused(_NOT_TABLE) from None
     return [grid.table()], stopped
 
 
@@ -596,6 +666,8 @@ def _dispatch(data: bytes, kind: str, deadline: _Deadline) -> Extracted:
         from acb_skills.attachment_mail import mail_text
 
         return mail_text(data, deadline)
+    if kind == ".zip":
+        return _zip_names(data)
     return _plain_text(data, kind, deadline)
 
 
@@ -607,6 +679,9 @@ _UTF8_BOM = bytes([0xEF, 0xBB, 0xBF])
 _ZIP_MAGIC = b"PK\x03\x04"
 #: An OLE compound file: an older Office file, or a new one with a password.
 _OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+#: An Excel file of version 2 to 5 with no OLE around it.
+_BIFF_MAGIC = tuple(bytes([9, version, size, 0]) for version in (0, 2, 4, 8)
+                    for size in (4, 6, 8, 16))
 #: The starts of binary kinds that a text file never has.
 _BINARY_MAGIC = (_ZIP_MAGIC, _OLE_MAGIC, b"%PDF-", b"\x89PNG", b"\xff\xd8\xff")
 
@@ -616,13 +691,15 @@ _HTML_STARTS = (b"<html", b"<!doctype html", b"<head", b"<meta", b"<table", b"<s
 
 
 def _real_kind(data: bytes, kind: str) -> str:
-    """The kind of a file that has an older Office name.
+    """The kind of a file that has an older Office name. A true one keeps it.
 
     A bank or an ERP system exports a web page, or rows of text, and calls it
     ``.xls``. Word saves an RTF file as ``.doc``. Each of these is a kind that
-    this module reads, so the bytes decide. A real binary file raises
+    this module reads, so the bytes decide. Any other binary file raises
     :class:`AttachmentRefused` with the sentence of :data:`LEGACY_OFFICE`.
     """
+    if data.startswith(_OLE_MAGIC) or (kind == ".xls" and data.startswith(_BIFF_MAGIC)):
+        return kind
     if data.startswith(_ZIP_MAGIC):
         return LEGACY_OFFICE[kind][1]
     head = _strip_bom(data[:4096]).lstrip()
@@ -639,6 +716,13 @@ def _real_kind(data: bytes, kind: str) -> str:
     if not text or not head:
         raise AttachmentRefused(unsupported_sentence(kind))
     return ".tsv" if kind == ".xls" else ".txt"
+
+
+def check_legacy_office(data: bytes, suffix: str) -> None:
+    """Refuse a binary file that is no Office file, and has an older Office name,
+    from its first bytes. The chat upload route calls it. Each other file passes."""
+    if suffix.lower() in LEGACY_OFFICE:
+        _real_kind(data, suffix.lower())
 
 
 def _strip_bom(data: bytes) -> bytes:
@@ -659,6 +743,33 @@ def _wrong_content(kind: str) -> str:
     )
 
 
+def _locked(kind: str) -> str:
+    fmt = _kind_name(kind)
+    return (
+        f"I could not read this file as {_article(fmt)} {fmt}. It has a "
+        f"password, or it is an older file with a new name. Ask the member "
+        f"to remove the password, or to save it again as {kind}."
+    )
+
+
+def _password(kind: str) -> str:
+    fmt = _kind_name(kind)
+    return (
+        f"This {fmt} has a password, so I cannot read it. Open it with the password, "
+        "save it with no password, and attach that file."
+    )
+
+
+_NOT_TABLE = (
+    "This file is not a readable table. Open it in a spreadsheet app, save "
+    "it as .xlsx, and attach that file."
+)
+_BINARY_DATA = (
+    "This file holds binary data, so it is not a text file. Open it in the "
+    "app that made it, save it as PDF or text, and attach that file."
+)
+
+
 def _check_magic(data: bytes, kind: str) -> None:
     """Refuse a file whose first bytes do not match its suffix.
 
@@ -666,15 +777,11 @@ def _check_magic(data: bytes, kind: str) -> None:
     that expects another kind. A text kind refuses only the starts of
     :data:`_BINARY_MAGIC`; a NUL byte refuses it later (:func:`_decode`).
     """
-    if kind in _ZIP_SUFFIXES:
+    if kind in _ZIP_SUFFIXES or kind == ".zip":
         if data.startswith(_OLE_MAGIC):
-            fmt = _kind_name(kind)
-            raise AttachmentRefused(
-                f"I could not read this file as {_article(fmt)} {fmt}. It has a "
-                f"password, or it is an older file with a new name. Ask the member "
-                f"to remove the password, or to save it again as {kind}."
-            )
-        if not data.startswith(_ZIP_MAGIC):
+            raise AttachmentRefused(_locked(kind))
+        empty = kind == ".zip" and data.startswith(b"PK\x05\x06")  # it has no file
+        if not data.startswith(_ZIP_MAGIC) and not empty:
             raise AttachmentRefused(_wrong_content(kind))
     elif kind == ".pdf":
         if b"%PDF-" not in data[:1024]:
@@ -682,8 +789,38 @@ def _check_magic(data: bytes, kind: str) -> None:
     elif kind == ".rtf":
         if not _strip_bom(data[:64]).lstrip().startswith(b"{\\rtf"):
             raise AttachmentRefused(_wrong_content(kind))
-    elif data.startswith(_BINARY_MAGIC):
+    elif data.startswith(_BINARY_MAGIC) or kind in OLD_OFFICE:
         raise AttachmentRefused(_wrong_content(kind))
+
+
+# ── .zip ─────────────────────────────────────────────────────────────────────
+
+#: The file names of an archive that the text shows.
+MAX_ZIP_NAMES = 500
+_ZIP_HEAD = (
+    "I do not open the files of a .zip file. These are their names. Unpack it, and "
+    "attach the files that you want me to read."
+)
+_ZIP_EMPTY = "This .zip file is empty. Ask the member to make it again, and to attach it."
+#: The characters that turn the order of the text, so a name looks like another.
+_TURNS = dict.fromkeys(map(ord, "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e"
+                                "\u2066\u2067\u2068\u2069"))
+
+
+def _zip_names(data: bytes) -> Extracted:
+    """The names of the files of an archive. Nothing is unpacked."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            names = [i.filename for i in zf.infolist() if not i.is_dir()]
+    except MemoryError:
+        raise
+    except Exception:  # every parser failure is one clean refusal
+        raise AttachmentRefused(unsupported_sentence(".zip")) from None
+    shown = [f"- {n.translate(_FLAT).translate(_TURNS)[:200]}" for n in names[:MAX_ZIP_NAMES]]
+    return Extracted(
+        text="\n".join([_ZIP_HEAD, *shown]) if shown else _ZIP_EMPTY, kind="zip", unit="file name", read=len(shown),
+        total=len(names), stopped=len(shown) < len(names),
+    )
 
 
 # ── .txt .md .csv ────────────────────────────────────────────────────────────
@@ -696,10 +833,7 @@ def _decode(data: bytes) -> str:
     else:
         text = data.decode("utf-8-sig", errors="replace")
     if "\x00" in text:
-        raise AttachmentRefused(
-            "This file holds binary data, so it is not a text file. Open it in the "
-            "app that made it, save it as PDF or text, and attach that file."
-        )
+        raise AttachmentRefused(_BINARY_DATA)
     return text
 
 
@@ -1003,7 +1137,7 @@ def _html_text(data: bytes, deadline: _Deadline) -> Extracted:
     text = _decode(data)
     try:
         lines, stopped = html_to_lines(text, deadline)
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_NOT_HTML) from None
@@ -1031,6 +1165,7 @@ def html_to_lines(text: str, deadline: _Deadline) -> tuple[list[str], bool]:
 #: first word is the app that saves the file.
 _WORD = "Word document"
 _EXCEL = "Excel workbook"
+_RTF = "Rich Text document"
 
 
 def _article(fmt: str) -> str:
@@ -1421,7 +1556,7 @@ def _docx_text(data: bytes, deadline: _Deadline) -> Extracted:
         _parse_xml(xml, body, deadline)
         if body.clipped:
             body.flush()
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_NOT_WORD) from None
@@ -1902,7 +2037,7 @@ def _open_book(
             if len(zf.infolist()) > MAX_ZIP_ENTRIES:
                 raise AttachmentRefused(_not_readable(_EXCEL))
             return _read_book(zf, deadline, grid_size)
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_not_readable(_EXCEL)) from None
@@ -2191,7 +2326,7 @@ def _open_deck(data: bytes, deadline: _Deadline) -> tuple[_Deck, int]:
                 raise AttachmentRefused(_not_readable(_POWERPOINT))
             total = _read_deck(zf, deadline, deck)
         deck.body.flush()
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_not_readable(_POWERPOINT)) from None
@@ -2217,6 +2352,7 @@ def _pptx_text(data: bytes, deadline: _Deadline) -> Extracted:
 
 #: The slides that the viewer shows, at most (FV-2).
 SLIDES_MAX_SHOWN = 200
+SLIDE_SUFFIXES = frozenset({".pptx", ".odp", ".ppt"})
 
 
 @dataclass(frozen=True)
@@ -2269,12 +2405,23 @@ def extract_slides(
     :func:`extract_text`.
     """
     kind = suffix.lower()
-    if kind not in (".pptx", ".odp"):
+    if kind not in SLIDE_SUFFIXES:
         raise AttachmentRefused(unsupported_sentence(kind))
     if len(data) > MAX_FILE_BYTES:
         raise AttachmentRefused(too_large_sentence())
-    _check_magic(data, kind)
+    if kind == ".ppt":
+        kind = _real_kind(data, kind)
     deadline = _Deadline(DEADLINE_SECONDS if seconds is None else seconds)
+    if kind == ".ppt" or data.startswith(_OLE_MAGIC):
+        from acb_skills.attachment_old_office import old_text
+
+        got = old_text(data, kind, deadline)
+        if got.kind != "ppt":
+            raise AttachmentRefused(_wrong_content(kind))
+        return _odp_slides(got, max_slides)
+    if kind not in SLIDE_SUFFIXES:
+        raise AttachmentRefused(_wrong_content(".ppt"))
+    _check_magic(data, kind)
     if kind == ".odp":
         got = _odf_text(data, kind, deadline)
         return _odp_slides(got, max_slides)
@@ -2300,9 +2447,27 @@ def extract_slides(
     return Slides(slides=slides, total=total, stopped=deck.full())
 
 
-#: The kinds that the viewer reads as plain text, and the older Office kinds
-#: that it refuses with their own sentence (FV-4).
-TEXT_PREVIEW_SUFFIXES = frozenset({".odt"}) | frozenset(LEGACY_OFFICE)
+@functools.cache
+def refusal_sentences() -> frozenset[str]:
+    """Each sentence that a reader of this module can refuse a file with.
+
+    ``attachment_child`` takes a refusal of its child only when it is one of
+    these, so a child can give the model no words of its own (task 6072).
+    Fence: ``test_attachment_child.py``, which fails on a sentence off the list.
+    """
+    formats = {*KIND_NAMES.values(), _WORD, _EXCEL, _POWERPOINT, _RTF}
+    kinds = READ_SUFFIXES | TABLE_SUFFIXES
+    return frozenset({
+        _TOO_SLOW, _NOT_TABLE, _BINARY_DATA, _NOT_HTML, _NOT_PDF, _PDF_PASSWORD,
+        _TOO_MANY_FONTS, too_large_sentence(),
+        *(say(f) for f in formats
+          for say in (_not_readable, _not_utf8, _too_complex, _too_large)),
+        *(say(k) for k in kinds for say in (unsupported_sentence, _wrong_content, _locked, _password)),
+    })
+
+
+#: The kinds that the viewer shows as plain text (FV-4).
+TEXT_PREVIEW_SUFFIXES = frozenset({".odt"}) | OLD_OFFICE
 
 
 # ── .pdf ────────────────────────────────────────────────────────────────────
@@ -2337,12 +2502,14 @@ def _open_pdf(data: bytes) -> Any:
         except Exception:  # a cipher that pypdf cannot run is a lock too
             opened = 0
         if not opened:
-            raise AttachmentRefused(
-                "This PDF has a password, so I cannot read it. Ask the member "
-                "to attach a copy without one."
-            )
+            raise AttachmentRefused(_PDF_PASSWORD)
     return reader
 
+
+_PDF_PASSWORD = (
+    "This PDF has a password, so I cannot read it. Ask the member "
+    "to attach a copy without one."
+)
 
 _TOO_MANY_FONTS = (
     "This PDF has too many fonts, or too much font data, so I did not read it. "
@@ -2354,6 +2521,8 @@ def _resolve(obj: Any) -> Any:
     """*obj* with an indirect reference followed, or ``None``."""
     try:
         return obj.get_object() if obj is not None else None
+    except MemoryError:
+        raise
     except Exception:  # a broken reference is no font
         return None
 
@@ -2380,6 +2549,8 @@ def _font_bytes(font: Any, sizes: dict[int, int]) -> int:
     if key not in sizes:
         try:
             sizes[key] = len(target.get_data())
+        except MemoryError:  # the cap of the child (task 6072)
+            raise
         except Exception:  # pypdf fails this font at once, so it costs nothing
             sizes[key] = 0
     return sizes[key]
@@ -2448,7 +2619,7 @@ def _page_text(pages: Any, index: int, deadline: _Deadline) -> tuple[str, int]:
     try:
         _check_fonts(pages[index], deadline)
         text = (pages[index].extract_text(visitor_operand_before=_visit) or "").strip()
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # one bad page is not a bad file
         text = PAGE_UNREADABLE
@@ -2489,7 +2660,7 @@ def _pdf_text(data: bytes, deadline: _Deadline) -> Extracted:
                     break
         if fonts is not None and not words:
             raise fonts
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_NOT_PDF) from None
@@ -2904,7 +3075,7 @@ def _odf_text(data: bytes, kind: str, deadline: _Deadline) -> Extracted:
             _used, cut = _stream_xml(zf, info, counted, deadline, fmt, MAX_DOCX_XML_BYTES)
         if isinstance(handler, _OdfBody):
             handler.flush()
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_not_readable(fmt)) from None
@@ -3015,7 +3186,7 @@ class _Rtf:
         if brace == b"{":
             self.stack.append((self.skipping, self.uc))
             if len(self.stack) > MAX_RTF_DEPTH:
-                raise AttachmentRefused(_too_complex("Rich Text document"))
+                raise AttachmentRefused(_too_complex(_RTF))
         elif self.stack:
             self.skipping, self.uc = self.stack.pop()
         self.fallback = 0

@@ -284,6 +284,9 @@ def test_an_unknown_type_is_refused() -> None:
 # ── 3. It runs no process ───────────────────────────────────────────────────
 
 
+_POPEN = subprocess.Popen
+
+
 @pytest.fixture
 def process_trap(monkeypatch) -> list[str]:
     """Every way this process could start another one, recorded and refused."""
@@ -501,9 +504,9 @@ def test_a_malformed_attachment_gives_one_clean_sentence(ws) -> None:
 
 
 def test_an_unsupported_type_is_named_without_a_read(ws) -> None:
-    _attach(ws, SID_A, "deck.key", b"PK")
-    out = _read(ws, SID_A, "deck.key")
-    assert out.startswith("I cannot read deck.key.")
+    _attach(ws, SID_A, "deck.bin", b"PK")
+    out = _read(ws, SID_A, "deck.bin")
+    assert out.startswith("I cannot read deck.bin.")
     assert at.SUPPORTED_SENTENCE in out
 
 
@@ -529,12 +532,26 @@ def test_a_busy_parser_says_so_and_parses_nothing(ws, monkeypatch) -> None:
     assert "hello" in _read(ws, SID_A, "a.txt")
 
 
-def test_the_tool_starts_no_process(ws, process_trap) -> None:
+def test_the_tool_starts_the_confined_reader_and_no_other_process(
+    ws, monkeypatch, process_trap,
+) -> None:
+    """Task 6072 replaced "no process" with ONE confined child for each read."""
+    started: list[list[str]] = []
+    real = _POPEN
+
+    class _Seen(real):  # type: ignore[misc, valid-type]
+        def __init__(self, argv: list[str], *a: Any, **k: Any) -> None:
+            started.append(argv)
+            super().__init__(argv, *a, **k)
+
+    monkeypatch.setattr(subprocess, "Popen", _Seen)
     _attach(ws, SID_A, "brief.docx", _docx(["no process here"]))
     _attach(ws, SID_A, "brief.pdf", _pdf(["nor here"]))
     assert "no process here" in _read(ws, SID_A, "brief.docx")
     assert "nor here" in _read(ws, SID_A, "brief.pdf")
     assert process_trap == []
+    assert [Path(argv[2]).name for argv in started] == ["attachment_text_worker.py"] * 2
+    assert all(argv[1] == "-I" for argv in started)
 
 
 # ── 4b. An older upload in the flat inputs/ ─────────────────────────────────
@@ -1062,6 +1079,9 @@ def test_a_slow_pdf_is_refused_and_frees_its_slot(ws, monkeypatch) -> None:
     # The parse's own deadline answers, at its 100th check (``_TickClock``).
     # The outer wait is held long, so its sentence cannot come first.
     clock = _TickClock(per_read=0.01).install(monkeypatch)
+    # The child has its own clock, so the readers run here for this test
+    # (task 6072). ``test_attachment_child.py`` runs the real child.
+    monkeypatch.setattr(tools, "extract_text", at.extract_text)
     monkeypatch.setattr(tools, "_WAIT_MARGIN", HANG_S)
     assert _free_slots() == tools.MAX_PARSES
     _attach(ws, SID_A, "slow.pdf", _slow_pdf())
@@ -1103,8 +1123,8 @@ def _live_parse_threads() -> int:
 
 def test_a_runaway_parse_keeps_its_slot_and_the_parse_threads_stay_capped(ws, monkeypatch) -> None:
     """PR #609 fix round 2. A parse that ignores its deadline keeps its thread,
-    so it keeps its slot too. Two runaways fill both slots, a third call is
-    refused at once, the default pool is never used, and no more than
+    so it keeps its slot too. Two runaways fill the share of one organization
+    (task 6072), a third call is refused at once, the default pool is never used, and no more than
     MAX_PARSES parse threads ever live."""
     go_on = threading.Event()
     started: list[str] = []
@@ -1133,7 +1153,7 @@ def test_a_runaway_parse_keeps_its_slot_and_the_parse_threads_stay_capped(ws, mo
         # A wait that did not stop would end with the worker, at "late".
         for name in ("a.txt", "b.txt"):
             assert "took too long" in loop.run_until_complete(_call(name))
-        assert _free_slots() == 0
+        assert _free_slots() == tools.MAX_PARSES - tools.MAX_PARSES_PER_ORG
         # A call that queued for a slot would wait for the stuck workers, and
         # then end at "took too long" or "late". The refusal comes at once.
         third = loop.run_until_complete(_call("c.txt"))

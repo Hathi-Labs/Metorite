@@ -1,6 +1,7 @@
 """The confinement of a child process that parses a hostile file (WS-WEB WEB-2b).
 
 ONE module for every such child: the OCR child (``attachment_ocr_worker``), the
+attachment reader (``attachment_text_worker``), the
 web reader (``web_reader_worker``), and each later parser (WEB-3). Do not write
 a second copy of Landlock or of the seccomp filter.
 
@@ -561,8 +562,8 @@ def oom_first() -> None:
     The child runs in the cgroup of the gateway. With no score, the kernel can
     pick the gateway, which serves every organization. A process may raise its
     own score with no privilege. It must run before Landlock, which refuses the
-    write. A write that fails changes nothing, and the child goes on. Only the
-    OCR child calls it. The unit needs ``OOMPolicy=continue`` too, because the
+    write. A write that fails changes nothing, and the child goes on. The
+    OCR child and the attachment reader call it. The unit needs ``OOMPolicy=continue`` too, because the
     default of systemd stops a unit when the kernel kills any process of it
     (``deploy/hostinger/acb-gateway.service.d/60-memory.conf``).
     """
