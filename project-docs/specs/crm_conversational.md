@@ -12,6 +12,8 @@
 
 **Task 6092 (CRM-M10 WF-3c, the server, the chat and the screen built 2026-12-11, in review, migration 713, dark behind `CRM_FORM_DRAFT_ORGS`).** A live form keeps a draft that no visitor sees. Update makes it live, and "Go back" brings an old version back as a draft. **OWNER-GATE:** the merge adds the eighteenth listed write of the CRM agent, and the owner flips the flag. See "WF-3c build notes" under CRM-M10.
 
+**Task 6093 (CRM-M10 WF-3d, built 2026-12-11, in review, HIGH, no migration, dark behind `CRM_FORM_KIT_ORGS`).** A form can ask a choose-many question and a rating, and it can show a question only for one earlier answer. The server decides which question shows. **OWNER-GATE:** the owner flips the flag, after the release is final. See "WF-3d build notes" under CRM-M10.
+
 **Task 6089 (CRM-M10 WF-3a, built 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`).** The Forms tab has a start box: one sentence for Mira, six templates and a copy of a form. The editor has four steps, Design, Answers, Publish and Results, and one Publish button. With the flag off, the tab draws as before. **OWNER-GATE:** the owner flips the flag after a preview. See "WF-3, WF-5 and WF-6b: the slices" and "WF-3a build notes" under CRM-M10.
 
 **Task 5905 (CRM-M10 WF-6a, built 2026-12-10, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A person builds a web form by talking to Mira. The `crm-forms` tool pack gives the normal chat the 13 form tools. The chat makes and changes a DRAFT form with no card, except for five things that can steer the public. The publish card shows all that goes live. The open editor follows the chat, and the chat knows which form is open. **OWNER-GATE:** the merge turns the pack on in production. See "WF-6a build notes" under CRM-M10.
@@ -2790,7 +2792,7 @@ The slices below finish the screens of the intent page `project-docs/research/we
 | 3 | WF-5a Answers to deals | 6091 | STANDARD, R8 | No | New `CRM_FORM_RESULTS_ORGS` | None |
 | 4 | WF-3c A live form keeps a draft. SERVER, CHAT AND SCREEN BUILT 2026-12-11, in review, migration 713 | 6092 | HIGH | Yes | New `CRM_FORM_DRAFT_ORGS` | 3a |
 | 5 | WF-6b The form in the chat (built, in review) | 5906 | STANDARD | No | `CRM_FORM_STUDIO_ORGS` | None |
-| 6 | WF-3d Choose many, rating, "show only if" | 6093 | HIGH (public page) | No | New `CRM_FORM_KIT_ORGS` | 3b |
+| 6 | WF-3d Choose many, rating, "show only if". BUILT 2026-12-11, in review | 6093 | HIGH (public page) | No | New `CRM_FORM_KIT_ORGS` | 3b |
 | 7 | WF-3e The sixth look and the layouts | 6094 | HIGH (public page) | No | `CRM_FORM_KIT_ORGS` | 3d |
 | 8 | WF-5b Saw and started | 6095 | HIGH (public door) | Yes | New `CRM_FORM_STATS_ORGS` | 5a. OWNER |
 | 9 | WF-3f The file question | 6095 | HIGH (public upload) | Yes | New `CRM_FORM_FILES_ORGS` | 3d. OWNER |
@@ -2856,6 +2858,7 @@ Each new flag needs these places: `flag_registry.py`, `flags.py`, `docs/flag_rel
 - **Rules.** `show_if` is `{key, is}` on one earlier dropdown or choose-many question. The server decides. The server drops a hidden answer. It is never required and never stored. The switch question of `routing` may not be hidden. Choose many saves as the text of its choices. A rating saves as a number from 1 to 5.
 - **Watch.** An old gateway refuses a stored new type. So the flag flips only after the release is final, as in WF-2d point 10.
 - **Fences.** `test_crm_public_form.py`, `test_crm_public_form_r8.py`, `test_crm_form_test.py`, `test_crm_form_routing.py`, `test_form_module_plan.py` and `editorState.test.ts`. The golden plain pages stay equal for a form with no new key.
+- **Built 2026-12-11.** See "WF-3d build notes".
 - **Done when.** A hidden required question does not block a post. A post that forces a hidden key stores nothing for it. Keyboard and 320 px pass. With no script, each question shows.
 - **Not in parallel with** 3e, 5b, or `crm-events`, which edits `public_form.py`.
 
@@ -3028,6 +3031,21 @@ Before each send, the queue checks the org switch, the suppression list and a na
 4. No mail goes out while the org's switch is off.
 
 **Fence.** `tests/unit/test_crm_thank_you_queue.py` (S13b, R8). `tests/unit/test_crm_thank_you_send.py` and `tests/unit/test_crm_thank_you_send_r8.py` (S13c, R8).
+
+#### WF-3d build notes (task 6093, 2026-12-11)
+
+1. **The types.** `multiselect` is stored as the Studio type `multiSelect`, and `rating` as `rating`. `G/form_kit.py` holds each rule, with no SQL and no flag.
+2. **The rule.** `show_if` is `{key, is}` on the stored question, and only when there is one. So a form with no rule keeps its stored bytes. A save refuses a rule that cannot work with 422 `show_if_invalid`. A stored rule that cannot work hides nothing.
+3. **The server decides.** `public_form.check_values` drops the answer of a hidden question, and never asks for it. A question whose source is hidden is hidden too. The page reads the same list as `C.rules`. A retry of a failed answer follows the rules too.
+4. **What a publish counts.** A question with a rule can hide. So it fills no required CRM field and it names no person.
+5. **Where an answer goes.** Choose many fits long text only: a description, a custom `textarea` and a module `longText`. A custom `text` holds 255 letters, so it does not fit. A rating fits a custom `number` or `decimal`, and a module `number` or `rating`. The submission keeps the choices as a list, because a choice may hold a comma.
+6. **The flag.** `CRM_FORM_KIT_ORGS` gates a save (409 `kit_off`), the types of `GET /crm/forms/targets` and the editor. A form that holds the kit keeps its page and its saves after a flip back.
+7. **The page.** Only a form of the kit gets the CSS and the script of the kit. `form_page.kit_script` makes that script from the plain one, and an import fails when the plain one moves. Each choice is a native tick box or radio button in a `fieldset`.
+8. **⚠️ No script.** Each question shows with no script. But no visitor can SEND a form with no script, and that was so before this slice. The CSP has `form-action 'none'`, and the door takes JSON only. The script also adds the fill-time token and the consent version. To change that is a change of the public door, so it needs a decision of the owner.
+9. **The chat.** `crm_create_form` and `crm_update_form` take the new keys. Each card and `crm_get_form` say the rule in words.
+10. **Not built.** A CRM field of the type `multiselect` is not a place for an answer yet. An optional rating cannot be cleared after a pick.
+
+Fences: `test_crm_form_kit.py`, `test_crm_form_kit_r8.py` (R8), `kit.test.ts`, `kit.test.tsx` and `e2e/crm-form-kit.spec.ts`. The browser test draws `tests/fixtures/crm_form_kit_page.html`, and `test_crm_form_kit.py` fails when the page differs.
 
 #### S13 build notes (tasks 5348 to 5351, 2026-12-05, after the Opus audit)
 

@@ -121,7 +121,7 @@ TEXTS: dict[str, str] = {
 #: The words of the kit (WF-3d). They are no part of ``C.t``, so a page with no
 #: kit question keeps its bytes.
 RATING_HINT = "From 1 to 5, where 5 is best."
-MANY_HINT = "Choose one or more."
+MANY_HINT = "Choose all that apply."
 
 #: The autofill hint of a mapped lead field.
 _AUTOCOMPLETE: dict[str, str] = {

@@ -101,10 +101,10 @@ test("a question that the server marks shows, and takes the focus", async ({ pag
 test("the words of a hidden question stay for when it shows again", async ({ page }) => {
   await visit(page);
   await page.getByLabel(/What do you need/).selectOption("A demo");
-  await page.getByLabel("Mail").check();
+  await page.getByRole("checkbox", { name: "Mail" }).check();
   await page.getByLabel(/What do you need/).selectOption("Help");
   await page.getByLabel(/What do you need/).selectOption("A demo");
-  await expect(page.getByLabel("Mail")).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: "Mail" })).toBeChecked();
 });
 
 for (const width of [320, 390]) {
@@ -185,6 +185,7 @@ test("a member makes a question of the kit and a rule, and saves both", async ({
   ]);
   // The question that it waits for goes: the editor says so, and holds the save.
   await row(page, many).getByRole("button", { name: /^Remove/ }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(row(page, stars).getByRole("alert")).toContainText("waits for a question that is gone");
 });
 
