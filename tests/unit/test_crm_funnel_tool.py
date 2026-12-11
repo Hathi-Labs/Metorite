@@ -115,6 +115,7 @@ async def test_the_answer_gives_each_number_of_the_route(monkeypatch) -> None:
     [sent] = _funnel_calls(calls)
     assert sent["params"] == {"pipeline": "leads", "chain": "true", "source": "Website"}
     assert "8 records entered, and 1 reached Won." in out
+    assert "- «Entered»: 8 reached" in out and "- «Won»: 1 reached" in out
     assert "100% of the step before" in out and "12.5% of the start" in out
     assert "median 1.5 days from the step before (8 records)" in out
     assert "stopped here 2: 1 lost, 1 still open, 1 of them idle over 14 days" in out

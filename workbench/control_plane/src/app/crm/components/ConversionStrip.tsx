@@ -50,7 +50,8 @@ export default function ConversionStrip({
         res.error ? (
           <p role="alert" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <Icon name="AlertTriangle" className="h-3.5 w-3.5 text-warning" />
-            The conversion did not load. A Leads strip needs a deal pipeline to run into.
+            The conversion did not load.
+            {entity === "leads" && " A Leads strip needs a deal pipeline to run into."}
             <Button variant="secondary" size="sm" onClick={res.refresh}>
               Try again
             </Button>
@@ -60,7 +61,7 @@ export default function ConversionStrip({
         )
       ) : stripEmpty(report) ? (
         <p className="text-xs text-muted-foreground">
-          No record entered in the last {STRIP_DAYS} days, so there is no conversion to show.
+          Nothing entered, so there is no conversion to show. {stripScope(entity, owner, report.zone)}
         </p>
       ) : (
         <>
