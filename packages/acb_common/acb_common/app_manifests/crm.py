@@ -62,6 +62,11 @@ _VIEW = (
     "MCP-P2a decides this row."
 )
 
+_FUNNEL_PIN = (
+    "CRX 5e: a pin puts a saved funnel on the CRM Home of the member who looks at "
+    "it. It is a choice of the screen, and it changes no CRM data."
+)
+
 #: §19.11: the connection to Zoho, the sync, the import, the cutover and the reset.
 _CONNECTION = (
     "§19.11: connect, sync, import, cut over and reset are not for an outside "
@@ -137,6 +142,23 @@ _FORM_DRAFT = (
     "The chat has no unsaved form. Its card shows each value before the write."
 )
 
+#: CRM-M10-UX-1b2 (task 5568): the try of an admin on one failed answer.
+_FORM_AGAIN = (
+    "A CRM admin runs one failed answer again, on that answer in the Results tab. "
+    "The chat reads no answer of a visitor, so it cannot show which one it would run."
+)
+
+#: The discard of the draft of a live form (WF-3c, task 6092).
+_FORM_VERSION = (
+    "The History panel of the editor draws one old version of a form. The chat names "
+    "the versions with crm_get_form, and crm_restore_form puts one in the draft."
+)
+_FORM_DISCARD = (
+    "The editor button that drops the changes of a live form that nobody published. "
+    "It loses work, so the person presses it. The chat changes a value back with "
+    "crm_update_form."
+)
+
 #: The exempt kind ``download`` of the chat parity table.
 _DOWNLOAD = (
     "The ZIP file of every CRM record is a download for the browser. The chat "
@@ -162,6 +184,41 @@ _PRODUCTS = (
     "no UI. No chat tool reaches it yet. The slice that adds the UI adds the "
     "tool, and moves this row."
 )
+
+#: CRX-1a (task 2734): the dark modules that a company makes, behind
+#: CRM_MODULES_ORGS. A row with this reason has no chat tool yet.
+_OWN_MODULES = (
+    "CRX-1a: the dark modules that a company makes (crm_conversational.md "
+    "CRM-M10). The create and the add have chat tools (CRX-1b). The change of the stages and "
+    "the delete of a record have none yet, and the slice that adds one moves the row."
+)
+
+#: CRX 5c (task 6113): the dark flow charts, behind CRM_FLOW_ORGS.
+_FLOW = (
+    "CRX 5c: the dark flow chart and the cumulative flow, for the Reports tab (crm_complete.md "
+    "§7a). The chat says the numbers of the same cohort through crm_funnel."
+)
+#: CRX 5d (task 6126): the records behind one number, behind CRM_COHORTS_ORGS.
+_COHORTS = (
+    "CRX 5d: the dark list of the records behind one number of Leads by month or of Which "
+    "source pays (crm_complete.md §7a). The screen opens it. The chat tool crm_funnel says "
+    "the numbers of the two reports and reads no record of them."
+)
+#: CRX 2b (task 6056): the value groups of a field, behind CRM_VALUE_GROUPS_ORGS.
+#: An approved group changes each count of the company, so an admin sets it up
+#: on the screen. The chat reads the approved groups in ``crm_aggregate``,
+#: ``crm_list_records`` and ``crm_list_fields``.
+_VALUE_GROUPS = (
+    "CRX 2b: a CRM admin makes, approves and deletes the value groups in CRM settings. A group "
+    "changes each count of the company, so the chat has no tool for it. The chat counts an "
+    "approved group through crm_aggregate, and no door reaches this route."
+)
+#: CRX 6a (task 2735): the import of a file, behind CRM_IMPORT_ORGS. It makes up to
+#: 10,000 records at once, so an admin does it on the screen, where the duplicates show.
+_IMPORTS = (
+    "CRX 6a: a CRM admin imports a CSV or an Excel file in CRM settings. One import makes "
+    "up to 10,000 records, so the chat has no tool for it, and no door reaches this route."
+)
 CRM = App(
     id="crm",
     name="CRM",
@@ -175,7 +232,13 @@ CRM = App(
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/leads/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True),
-        Route("GET", "/crm/leads/{record_id}/timeline", "get_timeline", "A", off_door=_DOOR_READ),
+        # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
+        Route("GET", "/crm/leads/{record_id}/timeline", "get_timeline", "A",
+              off_door=_DOOR_READ, sandbox=True),
+        # CRX 5f (task 6105 built the route): the chat reads the same journey
+        # through get_timeline, whose handler runs the one function ``journey_of``.
+        Route("GET", "/crm/leads/{record_id}/journey", "get_timeline", "A",
+              off_door=_DOOR_READ, sandbox=True),
         Route("POST", "/crm/leads/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/leads/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
@@ -190,7 +253,11 @@ CRM = App(
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/deals/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True),
-        Route("GET", "/crm/deals/{record_id}/timeline", "get_timeline", "A", off_door=_DOOR_READ),
+        # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
+        Route("GET", "/crm/deals/{record_id}/timeline", "get_timeline", "A",
+              off_door=_DOOR_READ, sandbox=True),
+        Route("GET", "/crm/deals/{record_id}/journey", "get_timeline", "A",
+              off_door=_DOOR_READ, sandbox=True),
         Route("POST", "/crm/deals/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/deals/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
@@ -206,8 +273,9 @@ CRM = App(
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/contacts/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True),
+        # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/contacts/{record_id}/timeline", "get_timeline", "A",
-              off_door=_DOOR_READ),
+              off_door=_DOOR_READ, sandbox=True),
         Route("POST", "/crm/contacts/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/contacts/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
@@ -223,8 +291,9 @@ CRM = App(
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/organizations/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True),
+        # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/organizations/{record_id}/timeline", "get_timeline", "A",
-              off_door=_DOOR_READ),
+              off_door=_DOOR_READ, sandbox=True),
         Route("POST", "/crm/organizations/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/organizations/{record_id}", "crm_update_record", "B",
@@ -335,6 +404,27 @@ CRM = App(
         Route("GET", "/crm/reports/funnel", "crm_report", "A", off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/reports/win-loss", "crm_report", "A", off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/reports/owners", "crm_report", "A", off_door=_DOOR_READ, sandbox=True),
+        # CRM-M3f (task 2046): the leads and conversions of each lead pipeline.
+        # The chat reads it through the `lead-pipelines` kind of crm_report.
+        Route("GET", "/crm/reports/lead-pipelines", "crm_report", "A",
+              off_door=_DOOR_READ, sandbox=True),
+        # CRX 4c (task 6059), dark behind CRM_FUNNEL_ORGS. 4f gives the first row a tool.
+        # The list of the records of a drop reads the cohort of the first row, so the
+        # chat says its numbers through crm_funnel. A script of 5f reads its names.
+        Route("GET", "/crm/reports/funnel/v2", "crm_funnel", "A", off_door=_DOOR_READ,
+              sandbox=True),
+        Route("GET", "/crm/reports/funnel/v2/dropped", "crm_funnel", "A",
+              off_door=_DOOR_READ, sandbox=True),
+        # CRX 5c (task 6113), dark behind CRM_FLOW_ORGS.
+        Route("GET", "/crm/reports/flow", "", "X", reason=_FLOW),
+        Route("GET", "/crm/reports/flow/records", "", "X", reason=_FLOW),
+        Route("GET", "/crm/reports/cumulative", "", "X", reason=_FLOW),
+        Route("GET", "/crm/reports/cumulative/records", "", "X", reason=_FLOW),
+        # CRX 5d (task 6126), dark behind CRM_COHORTS_ORGS too. The same chat tool.
+        Route("GET", "/crm/reports/cohorts", "crm_funnel", "A", off_door=_DOOR_READ),
+        Route("GET", "/crm/reports/cohorts/records", "", "X", reason=_COHORTS),
+        Route("GET", "/crm/reports/sources", "crm_funnel", "A", off_door=_DOOR_READ),
+        Route("GET", "/crm/reports/sources/records", "", "X", reason=_COHORTS),
         # AH-4 (task 5135, navigation_shell.md §4.6.9a rule 10): the CRM Home
         # read. The chat reads it through the `home` kind of crm_report.
         Route("GET", "/crm/home", "crm_report", "A", off_door=_DOOR_READ),
@@ -349,13 +439,40 @@ CRM = App(
               off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/modules/{module}/records/{record_id}", "crm_get_module_record", "A",
               off_door=_DOOR_READ, sandbox=True),
+        # ── value_groups.py (CRX 2b, dark behind CRM_VALUE_GROUPS_ORGS) ──
+        Route("GET", "/crm/value-groups", "", "X", reason=_VALUE_GROUPS),
+        Route("POST", "/crm/value-groups", "", "X", reason=_VALUE_GROUPS),
+        Route("POST", "/crm/value-groups/suggest", "", "X", reason=_VALUE_GROUPS),
+        Route("PATCH", "/crm/value-groups/{group_id}", "", "X", reason=_VALUE_GROUPS),
+        Route("DELETE", "/crm/value-groups/{group_id}", "", "X", reason=_VALUE_GROUPS),
+        Route("POST", "/crm/value-groups/{group_id}/restore", "", "X", reason=_VALUE_GROUPS),
+        # ── imports.py (CRX 6a, dark behind CRM_IMPORT_ORGS) ──
+        Route("POST", "/crm/imports", "", "X", reason=_IMPORTS),
+        Route("GET", "/crm/imports", "", "X", reason=_IMPORTS),
+        Route("GET", "/crm/imports/{import_id}", "", "X", reason=_IMPORTS),
+        Route("PATCH", "/crm/imports/{import_id}", "", "X", reason=_IMPORTS),
+        Route("DELETE", "/crm/imports/{import_id}", "", "X", reason=_IMPORTS),
+        Route("POST", "/crm/imports/{import_id}/start", "", "X", reason=_IMPORTS),
+        Route("POST", "/crm/imports/{import_id}/stop", "", "X", reason=_IMPORTS),
+        Route("POST", "/crm/imports/{import_id}/undo", "", "X", reason=_IMPORTS),
+        Route("GET", "/crm/imports/{import_id}/report.csv", "", "X", reason=_IMPORTS),
+        # ── own_modules.py (CRX-1a, dark behind CRM_MODULES_ORGS) ──
+        # CRX-1b (task 2734): the create and the add have a chat tool, on one card.
+        Route("POST", "/crm/modules", "crm_create_module", "B", off_door=_DOOR_WRITE),
+        Route("PATCH", "/crm/modules/{module}", "", "X", reason=_OWN_MODULES),
+        Route("POST", "/crm/modules/{module}/records", "crm_add_module_record", "B",
+              off_door=_DOOR_WRITE),
+        Route("DELETE", "/crm/modules/{module}/records/{record_id}", "", "X",
+              reason=_OWN_MODULES),
         # P-3g (task 3957): the timeline read, and the edit on one card.
         Route("GET", "/crm/modules/{module}/records/{record_id}/timeline",
               "crm_module_timeline", "A", off_door=_DOOR_READ, sandbox=True),
         Route("PATCH", "/crm/modules/{module}/records/{record_id}",
               "crm_update_module_record", "B", off_door=_DOOR_WRITE, sandbox_write=True),
         # ── aggregate ──
-        Route("GET", "/crm/aggregate", "crm_aggregate", "A", off_door=_DOOR_READ),
+        # CRX 5f: a door call writes nothing (``aggregate.py``, ``_AT_THE_DOOR``).
+        Route("GET", "/crm/aggregate", "crm_aggregate", "A", off_door=_DOOR_READ,
+              sandbox=True),
         Route("GET", "/crm/aggregate/stage-dwell", "crm_stage_dwell", "A", off_door=_DOOR_READ,
               sandbox=True),
         # ── analysis ──
@@ -416,22 +533,28 @@ CRM = App(
               sandbox=True),
         Route("GET", "/crm/pipelines/preview", "crm_create_pipeline", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/pipelines", "crm_create_pipeline", "B", off_door=_SETUP),
-        Route("PATCH", "/crm/pipelines/{pipeline_id}", "", "B", planned="CRM-M2j", off_door=_SETUP),
-        Route("POST", "/crm/pipelines/{pipeline_id}/stages", "", "B",
-              planned="CRM-M2j", off_door=_SETUP),
-        Route("DELETE", "/crm/pipelines/{pipeline_id}/stages/{status_id}", "", "C",
-              planned="CRM-M2j", off_door=_SETUP),
-        # CRM-M3b: the win chance and the warning days of a stage in one
-        # pipeline. It ships dark with no UI, and CRM-M2j gives the chat its tool.
-        Route("PATCH", "/crm/pipelines/{pipeline_id}/stages/{status_id}", "", "B",
-              planned="CRM-M2j", off_door=_SETUP),
+        # ⚠️ HALF PAID: crm_create_pipeline sets what a lead pipeline feeds
+        # (CRM-M4b). The RENAME has no chat tool yet. A row holds a tool or a
+        # planned slice, never both, so the CRM-M2j row of the spec tracks it.
+        Route("PATCH", "/crm/pipelines/{pipeline_id}", "crm_create_pipeline", "B", off_door=_SETUP),
+        # CRM-M3c (task 2042): the stages of one pipeline. The three stage
+        # tools take a `pipeline`, so the chat gets no new tool.
+        Route("POST", "/crm/pipelines/{pipeline_id}/stages", "crm_edit_status", "B",
+              off_door=_SETUP),
+        Route("PUT", "/crm/pipelines/{pipeline_id}/stages/order", "crm_order_statuses", "B",
+              off_door=_SETUP),
+        Route("DELETE", "/crm/pipelines/{pipeline_id}/stages/{status_id}",
+              "crm_delete_status", "C", off_door=_SETUP),
+        Route("PATCH", "/crm/pipelines/{pipeline_id}/stages/{status_id}", "crm_edit_status", "B",
+              off_door=_SETUP),
         # ── forms ──
         # CRM-FORMS S2 (task 4936, crm_conversational.md CRM-M10): the web forms
         # ship dark behind CRM_FORMS_ORGS. S10 (task 4943) gives each route its
         # chat tool. The S2 build notes record the raise of the ceiling.
         # S10a (task 4943) gives the five reads their tools. No answer shows the
         # token of a form. S10b (task 5352) gives the seven writes their tools,
-        # each on one card.
+        # each on one card. WF-6a (task 5905): a create and a change of a draft
+        # show no card in a clear chat, and they stay class B.
         Route("GET", "/crm/forms", "crm_list_forms", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/forms/targets", "crm_form_targets", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/forms", "crm_create_form", "B", off_door=_DOOR_WRITE),
@@ -455,14 +578,38 @@ CRM = App(
         # CRM-FORMS WF-1a (task 5891): the same page for the edits that the
         # member did not save yet. It reads only, so it is class X too.
         Route("POST", "/crm/forms/preview", "", "X", reason=_FORM_DRAFT),
+        # CRM-FORMS WF-4 LP-3 (task 5900): the picture of a landing page. The
+        # chat sends a file that the member attached, in the write of the form.
+        Route("POST", "/crm/forms/pictures", "crm_update_form", "B", off_door=_DOOR_WRITE),
+        Route("GET", "/crm/forms/pictures", "crm_get_form", "A", off_door=_DOOR_READ),
         # CRM-FORMS S6 (task 4939): the codes, the links and the QR image of a
         # form. S10b (task 5352) makes the QR image class X: crm_form_embed
         # gives its address.
         Route("GET", "/crm/forms/{form_id}/embed", "crm_form_embed", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/forms/{form_id}/qr.svg", "", "X", reason=_FORM_PAGE),
+        # CRM-FORMS WF-2d (task 5897, dark behind CRM_MODULES_ORGS): a module from
+        # the questions of a form, on one card.
+        Route("POST", "/crm/forms/{form_id}/module", "crm_module_from_form", "B",
+              off_door=_DOOR_WRITE),
+        # CRM-FORMS WF-3c (task 6092, dark behind CRM_FORM_DRAFT_ORGS): the draft of a
+        # live form, its Update and its old versions. The PUT is the write of
+        # crm_update_form on a live form, and crm_get_form names the versions.
+        Route("PUT", "/crm/forms/{form_id}/pending", "crm_update_form", "B",
+              off_door=_DOOR_WRITE),
+        Route("DELETE", "/crm/forms/{form_id}/pending", "", "X", reason=_FORM_DISCARD),
+        Route("POST", "/crm/forms/{form_id}/update", "crm_publish_form_changes", "C",
+              off_door=_DOOR_WRITE),
+        Route("GET", "/crm/forms/{form_id}/versions", "crm_get_form", "A",
+              off_door=_DOOR_READ),
+        Route("GET", "/crm/forms/{form_id}/versions/{number}", "", "X", reason=_FORM_VERSION),
+        Route("POST", "/crm/forms/{form_id}/versions/{number}/restore", "crm_restore_form", "B",
+              off_door=_DOOR_WRITE),
         # CRM-M10-UX-4 (task 5014): the test submit of a CRM admin. It writes
         # nothing: the route rolls its savepoint back, so a held chat keeps it.
         Route("POST", "/crm/forms/{form_id}/test", "crm_test_form", "A", off_door=_DOOR_READ),
+        # CRM-M10-UX-1b2 (task 5568, dark behind CRM_FORM_RETRY_ORGS).
+        Route("POST", "/crm/forms/{form_id}/submissions/{submission_id}/retry", "", "X",
+              reason=_FORM_AGAIN),
         # CRM-FORMS S13b (task 5349): the approval of the thank-you mail.
         Route("POST", "/crm/forms/{form_id}/confirmation-mail/approve", "", "X",
               reason=_MAIL_APPROVAL),
@@ -549,6 +696,8 @@ CRM = App(
         Route("POST", "/crm/views", "crm_edit_view", "B", off_door=_VIEW),
         Route("PATCH", "/crm/views/{view_id}", "crm_edit_view", "B", off_door=_VIEW),
         Route("DELETE", "/crm/views/{view_id}", "crm_delete_view", "C", off_door=_VIEW),
+        Route("PUT", "/crm/views/{view_id}/pin", "", "X", reason=_FUNNEL_PIN),
+        Route("DELETE", "/crm/views/{view_id}/pin", "", "X", reason=_FUNNEL_PIN),
     ),
 )
 

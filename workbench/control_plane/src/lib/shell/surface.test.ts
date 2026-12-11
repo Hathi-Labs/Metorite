@@ -14,7 +14,7 @@ import { describe, expect, it } from "vitest";
 
 import { PANES } from "@/lib/nav";
 
-import { SURFACE_MAX, cleanSurface, surfaceField, surfaceOfPane } from "./surface";
+import { SURFACE_MAX, cleanSurface, surfaceField, surfaceOfPane, surfaceOfTurn } from "./surface";
 
 const read = (rel: string): string =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8").replace(/\r\n/g, "\n");
@@ -47,6 +47,19 @@ describe("surfaceOfPane", () => {
     expect(surfaceOfPane(null)).toBeNull();
     expect(surfaceOfPane(undefined)).toBeNull();
     expect(surfaceOfPane({ href: "/" })).toBeNull();
+  });
+});
+
+describe("surfaceOfTurn", () => {
+  it("takes the surface that a part of an app names, and else the pane's", () => {
+    // WF-6a: the Forms tab of the CRM names `crm-forms`. Mutation: read the pane alone -> red.
+    const crm = { href: "/crm" };
+    expect(surfaceOfTurn(crm, { surface: "crm-forms" })).toBe("crm-forms");
+    expect(surfaceOfTurn(crm, {})).toBe("crm");
+    expect(surfaceOfTurn(crm, null)).toBe("crm");
+    expect(surfaceOfTurn(null, null)).toBeNull();
+    // Mutation: send the page's value with no check -> a bad slug reaches the wire -> red.
+    expect(surfaceOfTurn(crm, { surface: "crm/../x" })).toBe("crm");
   });
 });
 
@@ -95,7 +108,7 @@ describe("the request body", () => {
     // Mutation: another app passes `surface=` -> the field is no longer the
     // dock's alone -> red.
     const dock = read("./AssistantDock.tsx");
-    expect(dock).toContain("const surface = surfaceOfPane(here);");
+    expect(dock).toContain("const surface = surfaceOfTurn(here, facts);");
     expect(dock).toContain("surface={surface}");
     const chat = read("../../components/AgentChat.tsx");
     expect(chat).toMatch(/useAgentChat\(\{[\s\S]*?systemContext,\s*surface,/);

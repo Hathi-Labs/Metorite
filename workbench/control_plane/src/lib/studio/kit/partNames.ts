@@ -15,7 +15,7 @@ export const KIT_PART_NAMES: readonly string[] = [
   "Avatar", "AvatarImage", "AvatarFallback",
   "DropdownMenu", "DropdownMenuTrigger", "DropdownMenuContent", "DropdownMenuItem", "DropdownMenuLabel", "DropdownMenuSeparator",
   "Tooltip", "TooltipTrigger", "TooltipContent", "TooltipProvider",
-  "AppShell", "PageHeader", "StatTile", "EmptyState", "FileDrop",
+  "AppShell", "PageHeader", "StatTile", "EmptyState", "FileDrop", "FileField", "FileView",
   "KanbanBoard", "RecordPanel", "ViewSwitcher", "FilterBar", "CalendarMonth",
   "BarChartCard", "LineChartCard", "AreaChartCard", "DonutChartCard", "chartTheme", "Timeline", "Stepper",
 ];

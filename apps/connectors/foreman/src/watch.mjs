@@ -45,7 +45,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const testNumber = (name) => { const v = Number(process.env[name]); return testOn() && process.env[name] && Number.isFinite(v) ? v : null; };
 const tickMs = () => testNumber('FOREMAN_TICK_MS') ?? 20000;
 const lostSeenMs = () => testNumber('FOREMAN_LOST_SEEN_MS') ?? 60000;
-const freeMb = () => testNumber('FOREMAN_TEST_FREE_MB') ?? os.freemem() / 1048576;
+export const freeMb = () => testNumber('FOREMAN_TEST_FREE_MB') ?? os.freemem() / 1048576;
 export const floorMb = (platform = process.platform) => (platform === 'darwin' ? 0 : Math.min(MIN_FREE_MB, os.totalmem() / 1048576 / 4));
 
 // ---- What the watcher starts: pure rules ----
@@ -138,13 +138,18 @@ export const WATCHER_MARKER = 'ANSWER WATCHER HAND-OFF for run';
  *
  * `place` says where the session works: the branch of its own copy, or null in a
  * plain folder, the name of the folder, and if it may run commands.
- * @param {{id:string,taskId:string,kind:string}} w
+ *
+ * `startOrder` is the id of a start order of the sync loop (FORGE-7). The claim
+ * then names it, as metorite_forge.md §4.6 says.
+ * @param {{id:string,taskId:string,kind:string,startOrder?:string}} w
  * @param {{branch:string|null,folderName:string,commands:boolean}} place
  */
 export function promptFor(w, place) {
   const id = uuid(w.id);
   const taskId = uuid(w.taskId);
   if (!id || !taskId) throw new Error('The run id is not valid.');
+  const order = w.startOrder === undefined ? null : uuid(w.startOrder);
+  if (w.startOrder !== undefined && !order) throw new Error('The start order id is not valid.');
   const { branch, commands } = place;
   if (branch !== null && !/^agent\/[0-9a-f]{8}$/.test(branch)) throw new Error('The branch is not valid.');
   const folderName = place.folderName.replace(/[^\p{L}\p{N} ._/\\-]/gu, '_').slice(0, 120);
@@ -153,7 +158,7 @@ export function promptFor(w, place) {
     + 'A person asked an agent to work on the task, or answered the question of an agent. No person is here to answer you. '
     + 'Use the MCP server metorite for each Metorite call. '
     + 'Call get_agent_run on this run, and read EVERY page (pass after set to the cursor of the page before) until a page has no activities, and then pick the newest prompt of a person. '
-    + 'Call claim_task on the task, then get_task_context with comments all. '
+    + (order ? `Call claim_task on the task with start_order ${order}, then get_task_context with comments all. ` : 'Call claim_task on the task, then get_task_context with comments all. ')
     + (w.kind === 'answered' ? `When the claim says that the holder is your own run ${id} from another session: if that session has ended, call release_task with that run id, and claim the task again. When the claim is refused for another reason, stop and change nothing. ` : 'When the claim is refused, stop and change nothing. ')
     + 'Act on the prompt only when it is the newest prompt of a person and no later activity withdrew it. Read its steers. When steers is false, do not act on it. '
     + 'When steers is true, it may steer the run. When steers is null, act on it only when its member is the member of the run. '
@@ -164,7 +169,10 @@ export function promptFor(w, place) {
     + (commands
       ? (branch ? `Commit your work, push the branch ${branch} and no other, and open a pull request, as the rules of the project say. ` : '')
       : `Edit the files, and say on the task that the changes wait in the folder ${folderName}, because commands are off on this machine. `)
-    + 'Post a short thought at least once a minute. End with one of these: the task in review or done, a question with ask_on_task, or release_task with a comment.';
+    + 'Metorite named this session after its task, so send no agent_label. '
+    + 'When a tool named attach_task_file exists, attach each file that you made for a person to the task. Link each pull request with add_task_reference. '
+    + 'Post a short thought at least once a minute. End with one of these: the task in review or done, a question with ask_on_task, or release_task with a comment. '
+    + 'Then call finish_agent_run with a summary in plain words for a person.';
 }
 
 // ---- The files of the watcher ----
@@ -428,8 +436,8 @@ function gaveUp(w, c, last) {
   sayOnce(w, `dead ${c.id}.${c.wake}`, `Run ${c.id} has no try left, after ${MAX_TRIES}. ${reason} To try again, run: foreman watch --on`);
 }
 
-/** Where the job of a task works: its own copy of the project, or the folder itself. @param {Watcher} w @param {Wake} c */
-async function placeFor(w, c) {
+/** Where the job of a task works: its own copy of the project, or the folder itself. @param {{folder:string,say:(t:string)=>void}} w @param {{taskId:string}} c */
+export async function placeFor(w, c) {
   const folder = jobFolder(w.folder); // the list of the person may have changed
   const commands = commandsAllowed(folder);
   ownProject(folder);

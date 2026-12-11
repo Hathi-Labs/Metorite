@@ -38,7 +38,7 @@ _EMAIL_BOUNDARY_RE = re.compile(
     r"|(^-{2,} ?Original Message ?-{2,}$)"
     r"|(^_{5,}$)"
     r"|(^From: .+$)"
-    r"|(^\s*>{1,}.*$)",
+    r"|(^[^\S\n]*>{1,}.*$)",
     re.MULTILINE,
 )
 

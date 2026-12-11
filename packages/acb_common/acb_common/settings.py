@@ -868,21 +868,18 @@ class Settings(FlagRegistry):
 
     # ── OCR of a scanned file (WS-67 OA-3, D116) ────────────────────────────
     #
-    # ON lets the one attachment reader read a PDF with no text layer, and a
-    # .png, .jpg or .jpeg image, by OCR in a child process. The chat tool
+    # ON by default since 2026-12-11, by order of the owner (task 6040). The one
+    # attachment reader reads a PDF with no text layer, and a .png, .jpg or
+    # .jpeg image, by OCR in a confined child process. The chat tool
     # `read_attachment` and the email text route both get it, because both
-    # call `acb_skills.attachment_tools.parse_bounded`. OFF leaves both paths
-    # byte-identical: a scan answers "no text" and an image is refused. The
-    # one reader is `acb_skills.attachment_ocr.ocr_enabled`. The flip is the
-    # agent's under the dev-phase `enforcement-flip` grant. It spends CPU on
-    # the box and no money, and it sends nothing to a third party. ⚠️ Before
-    # the flip, meet the three conditions of `one_assistant_context.md` §4.1:
-    # a share of the one OCR slot for each organization (or the owner accepts
-    # one slot in writing), the three prompt texts that still say "no image",
-    # and a review of the seccomp deny list against an allow list from a
-    # syscall trace of a real OCR read on the box. Fence:
-    # tests/unit/test_attachment_ocr.py.
-    attachment_ocr: bool = False
+    # call `acb_skills.attachment_tools.parse_bounded`.
+    # To turn it off, write ATTACHMENT_OCR=false in the .env and restart the
+    # gateway. A scan then answers "no text", and an image is refused. A box
+    # that cannot confine the child reads no scan, and the member gets a plain
+    # sentence (`one_assistant_context.md` §4.1.2). The one reader is
+    # `acb_skills.attachment_ocr.ocr_enabled`. Fences:
+    # tests/unit/test_attachment_ocr.py, test_attachment_ocr_texts.py.
+    attachment_ocr: bool = True
 
     # ── The member's corrections and limits in a chat (WS-67 OA-4) ──────────
     #
@@ -1335,9 +1332,11 @@ class Settings(FlagRegistry):
     # in `gateway/routes/email/automation/insights_store.py`. It reads the
     # organization from `current_tenant()`, never from request input.
     #
-    # A member also turns Insights on for each mailbox
-    # (`email_assistant_settings.insights_enabled`, D-EM-39). The job sends
-    # mail text to a model only for a mailbox with both (D-EM-44).
+    # Each mailbox is ON by default (D-EM-76, owner 2026-12-08, amends
+    # D-EM-39). Only a member who chose OFF keeps it off
+    # (`email_assistant_settings.insights_chosen_at`, migration 682, read
+    # through `insights_store.opt_in_sql`). The job sends mail text to a
+    # model only with this switch on and the mailbox ON (D-EM-44).
     #
     # 🔴 OWNER ONLY. The §3a window does NOT open it. The job sends unread
     # mail to a model provider and costs money, so CLAUDE.md §3a rule 3
@@ -1597,6 +1596,15 @@ class Settings(FlagRegistry):
     # user_tool_repairs_per_run above 0 too. A fault reads as off. A change
     # needs a restart. Fence: tests/unit/test_user_tool_repair.py.
     user_tool_repair_writes: bool = False
+    # SBX-12c (agent_sandbox.md §12.12, SBX-12c D1; owner answer q3a,
+    # 2026-12-10). A platform setting, default OFF. True lets a member who
+    # runs a tool of another member (by an install or by a pin) get one
+    # repair of it: version N+1 goes in the package of the owner, and a
+    # private pin runs it for that member only. It needs
+    # user_tool_repairs_per_run above 0 too, and it never covers a tool with a
+    # write scope (q4a). A fault reads as off. A change needs a restart.
+    # Fence: tests/unit/test_user_tool_repair.py.
+    user_tool_repair_others: bool = False
     user_tool_max_total: int = 1
     user_tool_step_seconds_build: int = 600
     # SBX-4b2 (agent_sandbox.md §6.9 and §12.4 decision 13). The model of the

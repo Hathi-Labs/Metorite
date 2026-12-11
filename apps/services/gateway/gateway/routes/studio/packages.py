@@ -2081,10 +2081,14 @@ async def get_version(
     package_id: str,
     version: str,
     user: UserContext = Depends(get_current_user),
+    files: str | None = None,
 ) -> dict[str, Any]:
     """One version of a package of the caller, with its manifest and the
     ``manifest_hash`` of that manifest (STU-G5). The Studio IDE reads the live
-    version with it, to show what a publish changes. It writes nothing. A
+    version with it, to show what a publish changes. With ``?files=1`` the
+    answer also holds ``files``, the files of that version (an empty map for
+    none): the publish card of Mira counts the lines that a publish changes
+    (``studio_publish_card``). It writes nothing. A
     package of another member or org, and a version that does not exist, answer
     404. A version that is not a whole number from 1 is 422."""
     if not flags.studio_allowed(user.organization_id):
@@ -2096,10 +2100,15 @@ async def get_version(
         if await store.get_package(db, user.email, pid) is None:
             raise _not_found()
         found = await store.get_version(db, user.email, pid, int(version))
+        held = (await store.version_files(db, user.email, pid, int(version))
+                if files == "1" and found is not None else None)
     if found is None or found.manifest is None:
         raise _not_found()
-    return {"version": {**_version_out(found), "manifest": found.manifest},
-            "manifest_hash": manifest_hash(found.manifest)}
+    out: dict[str, Any] = {"version": {**_version_out(found), "manifest": found.manifest},
+                           "manifest_hash": manifest_hash(found.manifest)}
+    if held is not None:
+        out["files"] = held
+    return out
 
 
 # ── The save history of a draft (G17 routes, task 5293) ────────────────────
@@ -2840,6 +2849,39 @@ async def uninstall_package(
     _log.info("studio.packages.uninstalled", package_id=pid, scope_kind=kind,
               version=gone.version)
     return {"install": _install_out(gone), "removed": True}
+
+
+@router.delete("/packages/{package_id}/pin")
+async def remove_my_pin(
+    package_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Remove the repair pin of the caller on a package (SBX-12d,
+    ``agent_sandbox.md`` §12.12, owner answer q1a and q2b).
+
+    The member comes from the session only (R5). The route reads no body and
+    no query, so a key such as ``organization_id`` or ``email`` changes
+    nothing. It does NOT read ``user_tool_repair_others``: a member must
+    always be able to drop their own pin, so a pin that runs after the
+    setting goes off can still go. 404 for a package that the caller cannot
+    see, or when the caller holds no pin. 409 ``owner_path`` for the owner.
+    200 with the version of the pin that went."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    pid = _package_id(package_id)
+    async with _tenant_session() as db:
+        try:
+            version = await store.remove_member_pin(db, user.email, pid)
+        except store.ToolPersistRefused as exc:
+            if str(exc) == "owner_path":
+                raise HTTPException(status_code=409, detail={
+                    "code": "owner_path",
+                    "message": "The owner of a package has no repair pin to remove."}) from None
+            raise _not_found() from None
+    _log.info("studio.packages.pin_removed", package_id=pid, version=version)
+    return {"package_id": pid, "removed": True, "version": version}
 
 
 # ── The member of a run with no viewer (WS-STU B6a) ─────────────────────────

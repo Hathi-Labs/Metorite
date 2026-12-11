@@ -229,9 +229,13 @@ const COLOR_EXCEPTIONS: Record<string, string> = {
     "brand/metorite-logo.svg and its -dark twin. A brand mark keeps its colours " +
     "under every accent, or it stops being the mark",
   "components/ArohMark.tsx":
-    "the Aroh figure's own fill, Evergreen or white, copied once from " +
-    "brand/aroh-logo.svg and its -dark twin. A brand mark keeps its colours " +
+    "the Aroh mark's own fill, the Forest to Sky gradient or white, copied once " +
+    "from brand/aroh-logo.svg and its -dark twin. A brand mark keeps its colours " +
     "under every accent, or it stops being the mark",
+  "components/ArohLockup.tsx":
+    "the Aroh lockup's own fills, white or the Forest to Sky gradient with the ink " +
+    "word, copied once from brand/aroh-lockup.svg and its -dark twin. A brand mark " +
+    "keeps its colours under every accent, or it stops being the mark",
   "app/manifest.ts":
     "the web manifest's splash and frame colours: the browser reads this JSON " +
     "outside the page, where no CSS token exists, so it can only take a literal",
@@ -310,9 +314,16 @@ describe("icons are a theme choice", () => {
    */
   const ICON_SOURCES = ["lib/icons.tsx"];
 
-  it("nothing imports lucide-react except the icon layer itself", () => {
+  /**
+   * An import of an icon library: `lucide-react`, or the Phosphor pack of an
+   * Aroh build (AROH-10h, task 6080), by any path into the package.
+   * `lib/iconPack.test.ts` holds the rest of the pack rule.
+   */
+  const ICON_LIBRARY = /from ["'](?:lucide-react|@phosphor-icons\/[^"']*)["']/;
+
+  it("nothing imports an icon library except the icon layer itself", () => {
     const offenders = sourceFiles().filter(
-      (f) => !ICON_SOURCES.includes(f) && /from ["']lucide-react["']/.test(read(f)),
+      (f) => !ICON_SOURCES.includes(f) && ICON_LIBRARY.test(read(f)),
     );
     expect(
       offenders,
@@ -745,7 +756,6 @@ describe("checkboxes go through the Checkbox primitive", () => {
     "app/agents/page.tsx": 1,
     "app/build/apps/[slug]/edit/page.tsx": 1,
     "app/build/apps/[slug]/page.tsx": 1,
-    "app/calendar/components/CalendarSettings.tsx": 2,
     "app/email/components/automation/BulkUnsubscribeView.tsx": 3,
     "app/email/components/automation/ai-settings/RulesTab.tsx": 2,
     "app/email/components/automation/ai-settings/SettingsTab.tsx": 1,
@@ -895,7 +905,6 @@ describe("selects and file pickers go through the primitives", () => {
     "app/settings/organization/OrganizationAdmin.tsx": 1,
     "app/tasks/components/EngageView.tsx": 2,
     "app/tasks/components/TaskSettingsModal.tsx": 1,
-    "app/calendar/components/CalendarSettings.tsx": 3,
     "app/calendar/components/PlanDayPanel.tsx": 1,
     "app/whatsapp/calls/page.tsx": 1,
     "app/whatsapp/settings/categories/page.tsx": 1,

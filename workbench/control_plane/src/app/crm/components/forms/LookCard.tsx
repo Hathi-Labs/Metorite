@@ -91,6 +91,7 @@ export default function LookCard({
   formName,
   onChange,
   noLogo = false,
+  only,
   children,
 }: {
   design: FormDesign;
@@ -99,6 +100,8 @@ export default function LookCard({
   onChange: (patch: Partial<FormDesign>) => void;
   /** The company has no logo yet. */
   noLogo?: boolean;
+  /** A part that the member picked on the page: its words, or the rest (WF-3b). Absent: the whole card. */
+  only?: "words" | "look";
   /** The issues of this card. */
   children?: React.ReactNode;
 }) {
@@ -108,12 +111,14 @@ export default function LookCard({
   const color = COLOR_PATTERN.test(typed) ? typed : null;
   const label = "block text-xs font-medium text-foreground";
   return (
-    <Card title="Look" note={LOOK_NOTE}>
+    <Card title={only === "words" ? "Words" : "Look"} note={LOOK_NOTE}>
       <div className="space-y-4 p-4" data-forms-look="">
+        {only === "look" ? null : (<>
         <div className="space-y-1">
           <label htmlFor={`${uid}-headline`} className={label}>Headline</label>
           <Input
             id={`${uid}-headline`}
+            data-pick-focus={only ? "headline" : undefined}
             value={design.headline ?? ""}
             maxLength={HEADLINE_MAX}
             placeholder={formName.trim() || "Get a quote"}
@@ -122,11 +127,12 @@ export default function LookCard({
           />
           <p id={`${uid}-headline-hint`} className="text-xs text-muted-foreground">{NO_HEADLINE}</p>
         </div>
-        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
+        <div className="grid gap-3 @md:grid-cols-[minmax(0,1fr)_10rem]">
           <div className="space-y-1">
             <label htmlFor={`${uid}-intro`} className={label}>Line under it (optional)</label>
             <Input
               id={`${uid}-intro`}
+            data-pick-focus={only ? "intro" : undefined}
               value={design.intro ?? ""}
               maxLength={INTRO_MAX}
               placeholder="We answer in one working day."
@@ -137,6 +143,7 @@ export default function LookCard({
             <label htmlFor={`${uid}-button`} className={label}>Button words</label>
             <Input
               id={`${uid}-button`}
+            data-pick-focus={only ? "button" : undefined}
               value={design.button ?? ""}
               maxLength={BUTTON_MAX}
               placeholder={SUBMIT_WORD}
@@ -144,10 +151,12 @@ export default function LookCard({
             />
           </div>
         </div>
+        </>)}
 
+        {only === "words" ? null : (<>
         <div className="space-y-1.5">
           <span id={`${uid}-look`} className={label}>Pick a look</span>
-          <div role="radiogroup" aria-labelledby={`${uid}-look`} className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <div role="radiogroup" aria-labelledby={`${uid}-look`} className="grid grid-cols-2 gap-2 @lg:grid-cols-5">
             {LOOKS.map((l) => (
               <Button
                 key={l.id}
@@ -252,6 +261,7 @@ export default function LookCard({
             <p className="text-xs text-muted-foreground">Your website shows behind the form. It is for a light website.</p>
           </div>
         ) : null}
+        </>)}
         {children}
       </div>
     </Card>

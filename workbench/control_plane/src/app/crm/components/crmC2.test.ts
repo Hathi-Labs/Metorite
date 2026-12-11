@@ -56,17 +56,17 @@ describe("the CRM mode reaches every stage colour", () => {
     expect(pill("mirror")).not.toContain(accentForHue("gray").dot);
   });
 
-  it("keeps the stored gray in Native mode, on both", () => {
-    const gray = accentForHue("gray");
-    expect(board("native")).toContain(gray.chip);
-    expect(pill("native")).toContain(gray.dot);
+  it("reads the stored gray of a Native won stage as the default, so the kind shows (CRM 3b)", () => {
+    const green = accentForHue("green");
+    expect(board("native")).toContain(green.chip);
+    expect(pill("native")).toContain(green.dot);
   });
 
-  it("reads null outside the provider, which keeps the stored colour", () => {
+  it("reads null outside the provider, which reads like Native", () => {
     const bare = renderToStaticMarkup(
       createElement(StatusPill, { status: WON, statuses: [WON] }),
     );
-    expect(bare).toContain(accentForHue("gray").dot);
+    expect(bare).toContain(accentForHue("green").dot);
   });
 });
 

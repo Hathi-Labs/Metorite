@@ -19,6 +19,11 @@ deal ``create``. ``publish_ready`` says whether a form of the target may go
 live now. Both CRM targets are ready since S7. A later target that is not
 ready gives 422 ``target_not_ready`` on publish.
 
+**The targets of one org** (WF-2c). A module that a company makes is a target
+too, and no import registers it. A :class:`TargetSource` finds it in the bound
+org. :func:`resolve_target` is for a save and :func:`org_targets` for the
+list. :func:`post_target` is for a post.
+
 **The create contract (S3).** The submit pipeline
 (``routes/crm/public_form.py``) calls ``create(ctx)`` with one
 :class:`SubmitContext`, inside a savepoint. ``create`` finds or makes the
@@ -34,8 +39,8 @@ stays, and the visitor still gets the thank-you.
 
 **The field types.** A form field has one of :data:`FORM_TYPES`. Each type
 is a ``studio_fields`` type (``acb_common.studio_fields.FIELD_TYPES``), and
-:data:`STUDIO_TYPE` names the one that differs: ``textarea`` is
-``longText``. A :class:`TargetField` lists the form types that may save into
+:data:`STUDIO_TYPE` names the two that differ: ``textarea`` is
+``longText`` and ``multiselect`` is ``multiSelect`` (WF-3d). A :class:`TargetField` lists the form types that may save into
 it.
 
 This module holds no SQL and no flag. A target's ``fields`` reads in the
@@ -51,13 +56,18 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from acb_common import get_logger
+
+_log = get_logger("gateway.form_targets")
+
 #: The types of a form field (CRM-M10 ``FormIn.fields``).
 FORM_TYPES: tuple[str, ...] = (
     "text", "email", "phone", "textarea", "select", "checkbox", "number", "date",
+    "multiselect", "rating",
 )
 
 #: The ``studio_fields`` type of a form type, where the two names differ.
-STUDIO_TYPE: dict[str, str] = {"textarea": "longText"}
+STUDIO_TYPE: dict[str, str] = {"textarea": "longText", "multiselect": "multiSelect"}
 
 #: The form type of a stored ``studio_fields`` type, where the two differ.
 FORM_TYPE: dict[str, str] = {studio: form for form, studio in STUDIO_TYPE.items()}
@@ -147,6 +157,9 @@ class Made:
     outcome: str
     record_kind: str | None = None
     record_id: str | None = None
+    #: True when the post made a NEW lead or deal (CRX 4b). ``linked`` alone
+    #: does not say so: a deal target links a contact and still makes a deal.
+    new: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,8 +189,8 @@ class SubmitContext:
     #: ``recent(kind, record_id)``: the same answers reached this record
     #: from this form within 10 minutes.
     recent: Callable[[str, str], Awaitable[bool]]
-    #: The deal pipeline and stage of the form (S7, B1). The deal target reads
-    #: them, and the lead target does not.
+    #: The deal pipeline and stage of this post (S7, B1, and WF-2b). The deal
+    #: target reads them, and the lead target does not.
     deal_pipeline_id: str | None = None
     deal_stage_id: str | None = None
     #: The anchor of the duplicate window (UX-1b). None at the door: the
@@ -190,6 +203,12 @@ class SubmitContext:
     #: 5569). It needs no match of the person. The record can be gone now, so
     #: the target checks it. None means no twin check.
     twins: Callable[[], Awaitable[Sequence[tuple[str, str]]]] | None = None
+    #: The line for the first task when the place that the form names for this
+    #: answer is gone (WF-2b). ``broken`` is True then too.
+    place_note: str | None = None
+    #: What the post says of where the person came from (CRX 2a,
+    #: ``routes/crm/touch.py``), or None for an org off ``CRM_TOUCH_ORGS``.
+    touch: Mapping[str, Any] | None = None
 
 
 _TARGETS: dict[str, FormTarget] = {}
@@ -214,6 +233,82 @@ def targets() -> tuple[FormTarget, ...]:
     return tuple(_TARGETS.values())
 
 
+# ── The targets that an org makes (WF-2c) ───────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class TargetSource:
+    """The targets that an org makes for itself. Each call reads in the bound
+    session of its caller, so RLS binds it, and it writes nothing."""
+
+    #: True for a target id of this source, by its shape.
+    owns: Callable[[object], bool]
+    #: The target, or None when the bound org has no such target now.
+    find: Callable[[Any, str], Awaitable[FormTarget | None]]
+    #: Each target of the bound org, in the order of the picker.
+    every: Callable[[Any], Awaitable[Sequence[FormTarget]]]
+    #: The target of a POST whose own target is gone: it keeps the person.
+    lost: Callable[[str], FormTarget]
+
+
+_SOURCES: list[TargetSource] = []
+
+
+def register_source(source: TargetSource) -> None:
+    """Register one source, once."""
+    if source not in _SOURCES:
+        _SOURCES.append(source)
+
+
+async def resolve_target(db: Any, target_id: str) -> FormTarget | None:
+    """The target of *target_id* in the bound org, for a save or a publish, or
+    None. A registered target runs no statement."""
+    found = target_for(target_id)
+    if found is not None:
+        return found
+    for source in _SOURCES:
+        if source.owns(target_id):
+            return await source.find(db, target_id)
+    return None
+
+
+async def org_targets(db: Any) -> list[FormTarget]:
+    """Each registered target, and then each target of the bound org."""
+    out = list(targets())
+    for source in _SOURCES:
+        out += await source.every(db)
+    return out
+
+
+async def _unreadable(*_args: Any) -> Any:
+    raise RuntimeError("the form target did not load")
+
+
+async def post_target(db: Any, target_id: str) -> FormTarget | None:
+    """The target of *target_id* for the write of one POST. It never raises.
+
+    The read of a source runs in its own savepoint, so a failed read never
+    breaks the transaction that stores the answer. A target that is gone gives
+    the ``lost`` one of its source. A read that failed gives a target whose
+    ``create`` raises, so the post is ``failed`` and the retry job tries again.
+    None is an id that no source knows."""
+    found = target_for(target_id)
+    if found is not None:
+        return found
+    for source in _SOURCES:
+        if not source.owns(target_id):
+            continue
+        try:
+            async with db.begin_nested():
+                found = await source.find(db, target_id)
+        except Exception as exc:
+            _log.warning("form_targets.read_failed", error_class=type(exc).__name__)
+            return FormTarget(target_id=target_id, label="", fields=_unreadable,
+                              dedupe_keys=(), create=_unreadable)
+        return found or source.lost(target_id)
+    return None
+
+
 __all__ = [
     "FORM_TYPE",
     "FORM_TYPES",
@@ -224,8 +319,13 @@ __all__ = [
     "Made",
     "SubmitContext",
     "TargetField",
+    "TargetSource",
     "form_type",
+    "org_targets",
+    "post_target",
+    "register_source",
     "register_target",
+    "resolve_target",
     "studio_type",
     "target_for",
     "targets",

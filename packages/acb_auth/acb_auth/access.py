@@ -83,6 +83,33 @@ _role_read_failed: ContextVar[bool] = ContextVar(
 )
 
 
+#: The address whose identity read, in THIS request, worked and named no
+#: organization (task 6025). A sibling of ``_identity_read_failed``. It holds
+#: the address, so a read of another person's identity can never stand for the
+#: caller's. Absent, nothing may say "you are not a member": a route that lost
+#: the tenant of a REAL member on the way looks the same from outside.
+_identity_no_org: ContextVar[str | None] = ContextVar(
+    "acb_auth_identity_no_org", default=None,
+)
+
+
+def note_identity(email: str | None, organization_id: str | None) -> None:
+    """Record what the identity read of the CALLER found.
+
+    Only ``deps._resolve_and_bind`` calls it, right after the read.
+    """
+    known = not organization_id and not _identity_read_failed.get()
+    key = (email or "").strip().lower()
+    _identity_no_org.set(key if known and key else None)
+
+
+def identity_has_no_org(email: str | None) -> bool:
+    """True when this request read the identity of *email*, the read worked,
+    and it named no organization. It is a fact, and never a guess."""
+    key = (email or "").strip().lower()
+    return bool(key) and _identity_no_org.get() == key
+
+
 def role_read_failed() -> bool:
     """True when this task's last :func:`resolve_access` hit a database outage.
 
@@ -1947,16 +1974,20 @@ async def resolve_session_access(
         # read through the ONE GUC seam `tenant_session()` (`SET LOCAL
         # app.tenant_id`, reused not forked — R5), exactly as `resolve_access`'s
         # role leg does. Flag OFF, or ON with nothing bound, stays the raw
-        # unbound session: byte-identical to today. The two BACKGROUND callers —
-        # `executor._integration_authorizer` and `chat_fold._run_authority` —
-        # run with no request context, so `current_tenant()` is None and they
-        # take that same unbound branch: never `TenantUnbound` (the bind branch
-        # is entered only when a tenant is actually bound), fail-closed under
-        # phase-4 RLS (0 rows → the fold degrades to actor-only) until H4 threads
-        # an explicit tenant through those service paths (§H6 pre-flip checklist).
-        if identity_cutover_enabled() and current_tenant() is not None:
+        # unbound session: byte-identical to today.
+        #
+        # Task 6061a: the background callers bind too. `chat_fold._run_authority`
+        # binds the run's own org. The run paths of the executor bind the org
+        # that their caller passes. So flag ON with nothing bound is a defect of
+        # the caller. The read then sees no row and the fold is actor-only,
+        # which OPENS a shared room. A solo run looks the same from here, so
+        # this only warns, and the answer does not change.
+        cutover = identity_cutover_enabled()
+        if cutover and current_tenant() is not None:
             session_cm = tenant_session()
         else:
+            if cutover:
+                _log.warning("session_access_unbound", session=session_id)
             session_cm = _get_session_factory()()
         async with session_cm as session:
             subjects = [

@@ -11,7 +11,8 @@ of it, offline, with no model and no database:
   2. A run of thread A reads the Word file that A attached, as text.
   3. A run of thread B, in the SAME tenant dir, gets "No file named ..." for
      the same name, for a path into A's folder and for a ``..`` climb.
-  4. No step starts a process.
+  4. The read of A starts one confined child, which reads the file (task
+     6072). No other step starts a process.
 
 The unit fence is ``tests/unit/test_read_attachment.py`` (the parsers, the
 caps, the R8 store and the real executor). This file is the CI-blocking
@@ -23,6 +24,7 @@ import asyncio
 import io
 import subprocess
 import zipfile
+from pathlib import Path
 
 import pytest
 from acb_skills.agent_paths import (
@@ -65,8 +67,14 @@ def _run(ws, thread: str, name: str) -> str:
 def test_an_attachment_reads_in_its_own_thread_and_in_no_other(tmp_path, monkeypatch) -> None:
     from acb_common import get_settings
 
-    started: list[str] = []
-    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: started.append("Popen"))
+    started: list[list[str]] = []
+
+    class _Seen(subprocess.Popen):
+        def __init__(self, argv, *a, **k) -> None:
+            started.append(argv)
+            super().__init__(argv, *a, **k)
+
+    monkeypatch.setattr(subprocess, "Popen", _Seen)
     monkeypatch.setattr(get_settings(), "agents_clone_dir", str(tmp_path / "agents"))
     ws = ensure_state_dir(AGENT, KEY)
 
@@ -89,8 +97,9 @@ def test_an_attachment_reads_in_its_own_thread_and_in_no_other(tmp_path, monkeyp
         assert "The pilot ships" not in other, name
         assert other.startswith("No file named brief.docx was attached in this chat"), other
 
-    # 4. No step started a process.
-    assert started == []
+    # 4. One child, the reader of the file of A. The runs of B started none.
+    assert [(argv[1], Path(argv[2]).name) for argv in started] == [
+        ("-I", "attachment_text_worker.py")]
 
 
 @pytest.mark.parametrize("thread", ["", None])

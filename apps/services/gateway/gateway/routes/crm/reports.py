@@ -6,7 +6,12 @@ Spec: ``project-docs/specs/crm_app.md`` §5.1 system 2 · ticket WS-26g.
     GET /crm/reports/funnel      per stage: entered, conversion-forward %,
                                  median dwell days over DEPARTURES
     GET /crm/reports/win-loss    trailing 90d: win rate, cycle, lost reasons
+    GET /crm/reports/lead-pipelines  leads and conversions of each lead pipeline
     GET /crm/reports/owners      per owner: open deals, weighted, won 90d
+
+**One pipeline** (CRM-M3f, task 2046). The forecast, the funnel and win/loss take
+an optional ``pipeline_id`` of a DEAL pipeline. No value reads every pipeline,
+as before. See :func:`_deal_scope` for the 404 and the 422.
 
 **An amount is never added across currencies** (HANDOFF H-333). ``crm_deals``
 carries a ``currency`` per deal and the app holds no exchange rate, so every
@@ -26,12 +31,15 @@ migration: every number is a query over what ``crm_status_changes``,
 Four facts about the DATA decide the shape of every query below, and each was
 established by reading the rows rather than the prose.
 
-1. **``crm_status_changes`` logs TRANSITIONS only.** ``records.create_record``
-   writes no row and ``import_zoho`` writes none either, so all 551 imported
-   deals have zero log rows and a deal's FIRST stage never appears as a
-   ``to_status``. The funnel's "entered" is therefore a VISITED-SET union —
-   every ``from_status``, every ``to_status``, and the deal's CURRENT stage name
-   — not a count of ``to_status`` rows, which would report an empty funnel for
+1. **``crm_status_changes`` logs TRANSITIONS only, for this report.**
+   ``import_zoho`` writes no row, so all 551 imported deals have zero log rows
+   and a deal's FIRST stage never appears as a ``to_status``. A record made
+   since CRX 4a, in an org on ``CRM_JOURNEY_LOG_ORGS``, also has one
+   ``entered`` row. This report never reads that row, so the flag changes no
+   number of it.
+   The funnel's "entered" is therefore a VISITED-SET union — every
+   ``from_status``, every ``to_status``, and the deal's CURRENT stage name —
+   not a count of ``to_status`` rows, which would report an empty funnel for
    the entire live board.
 2. **The log stores status NAMES, not ids**, deliberately (migration 144: "an
    analytics row that stops meaning anything when somebody tidies the pipeline
@@ -78,14 +86,22 @@ from statistics import median
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
-from fastapi import Depends
+from fastapi import Depends, HTTPException
 from gateway.routes.crm.core import (
     CLOSING_TYPES,
+    EFFECTIVE_STATUS_COLUMNS,
+    OPEN_LEAD_SQL,
+    PIPELINE_STAGE_COLUMNS,
     WEIGHTED_SQL,
     WEIGHTED_TYPES,
     StatusModel,
     _tenant_session,
+    checked_uuid,
+    is_mirror_mode,
     now,
+    own_stage_order,
+    pipeline_scope_sql,
+    pipeline_takes_unset,
     read_deal_stages,
     router,
     status_wire,
@@ -280,18 +296,109 @@ class _Totals:
     weighted: float
 
 
-async def _deal_stages(db: Any) -> list[Any]:
-    """The deal lanes in board order — the vocabulary every block joins to."""
-    # CRM-C3: the effective values, so `stage_probability` binds the overlay.
-    # CRM-M3b: the reports cover every pipeline, as the board of all pipelines
-    # does, so each lane binds the win chance of the default deal pipeline.
-    return await read_deal_stages(db)
+@dataclass(frozen=True)
+class _Scope:
+    """One deal pipeline that a report is narrowed to (CRM-M3f, task 2046).
+
+    ``where`` is a literal of this package (:func:`pipeline_scope_sql`) and
+    ``params`` binds the checked id, so a caller value never reaches the SQL.
+    """
+
+    pipeline_id: str
+    where: str
+    params: dict[str, Any]
+    #: The board ranks the stages by the places of this pipeline (CRM-M3c).
+    own_order: bool = False
 
 
-async def _currencies(db: Any) -> list[str]:
+async def _deal_scope(db: Any, pipeline_id: str | None) -> _Scope | None:
+    """The scope of ``?pipeline_id=``, or ``None`` for every pipeline.
+
+    A malformed id is a 422. An id that no pipeline of this organization holds
+    is a 404: row level security hides the pipelines of another organization,
+    so the two cases read the same. A LEAD pipeline is a 422 and not a 404:
+    it exists, but a deal report cannot read it, and the words say where to go.
+    """
+    if not pipeline_id:
+        return None
+    wanted = checked_uuid(pipeline_id, "pipeline_id")
+    row = (await db.execute(
+        text("SELECT id, kind FROM crm_pipelines WHERE id = CAST(:id AS uuid)"),
+        {"id": wanted},
+    )).first()
+    if row is None:
+        raise HTTPException(
+            status_code=404,
+            detail="That pipeline does not exist in your CRM. Pick one from the list.",
+        )
+    if str(getattr(row, "kind", "deal") or "deal") != "deal":
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "That is a lead pipeline, and this report reads deal pipelines. "
+                "Pick a deal pipeline, or read the lead pipelines report."
+            ),
+        )
+    return _Scope(
+        pipeline_id=wanted,
+        where=pipeline_scope_sql(await pipeline_takes_unset(db, wanted)),
+        params={"pipeline_id": wanted},
+        own_order=await own_stage_order(db, wanted),
+    )
+
+
+async def _deal_stages(db: Any, scope: _Scope | None = None) -> list[Any]:
+    """The deal lanes in board order — the vocabulary every block joins to.
+
+    With no scope this is every stage, each with the win chance of the default
+    deal pipeline (CRM-M3b), as the board of all pipelines reads them. With a
+    scope it is the lanes of the board of that pipeline: its own stages in its
+    own saved order with its own win chance, then each stage that it does not
+    list and that still holds one of its deals (as ``pipeline._board_lanes``).
+    """
+    if scope is None:
+        return await read_deal_stages(db)
+    # The lanes of the board of one pipeline, as ``pipeline._board_lanes`` reads
+    # them for the Deals board and the Home tile. This module may import the
+    # leaf only (`test_reports_imports_only_the_leaf`), so the two reads sit
+    # here, and an R8 test holds them equal to the Home tile.
+    listed = (await db.execute(
+        text(
+            f"SELECT {PIPELINE_STAGE_COLUMNS}, ps.position AS pipeline_position "
+            "FROM crm_deal_statuses s "
+            "JOIN crm_pipeline_stages ps ON ps.status_id = s.id "
+            "WHERE ps.pipeline_id = CAST(:pipeline_id AS uuid) "
+            "ORDER BY ps.position, s.name"
+        ),
+        scope.params,
+    )).fetchall()
+    # No deal disappears: a stage that the pipeline does not list is a lane
+    # while it holds a deal of the pipeline.
+    held = (await db.execute(
+        text(
+            f"SELECT {EFFECTIVE_STATUS_COLUMNS['crm_deal_statuses']} "
+            "FROM crm_deal_statuses s "
+            "WHERE NOT EXISTS (SELECT 1 FROM crm_pipeline_stages ps "
+            "WHERE ps.pipeline_id = CAST(:pipeline_id AS uuid) "
+            "AND ps.status_id = s.id) "
+            "AND EXISTS (SELECT 1 FROM crm_deals "
+            f"WHERE status_id = s.id AND {scope.where}) "
+            "ORDER BY s.position, s.name"
+        ),
+        scope.params,
+    )).fetchall()
+    return [*listed, *held]
+
+
+async def _currencies(db: Any, scope: _Scope | None = None) -> list[str]:
     """The currencies the deals carry. Read as rows and tallied here, with no
     ``GROUP BY`` (module docstring). Never empty: no deal reads as the default."""
-    rows = (await db.execute(text("SELECT currency FROM crm_deals"), {})).fetchall()
+    if scope is None:
+        rows = (await db.execute(text("SELECT currency FROM crm_deals"), {})).fetchall()
+    else:
+        rows = (await db.execute(
+            text(f"SELECT currency FROM crm_deals WHERE {scope.where}"), scope.params,
+        )).fetchall()
     return ordered_currencies(getattr(r, "currency", None) for r in rows) or [
         DEFAULT_CURRENCY
     ]
@@ -364,8 +471,12 @@ def _percent(part: int, whole: int) -> float:
 
 # ── 1 · Pipeline by stage ───────────────────────────────────────────────────
 
-async def pipeline_totals(db: Any) -> PipelineReport:
+async def pipeline_totals(db: Any, pipeline_id: str | None = None) -> PipelineReport:
     """The forecast of the bound tenant, in the session *db*.
+
+    With *pipeline_id* it is the forecast of that deal pipeline alone (CRM-M3f):
+    its deals, its stages in its own order, and its own win chances. With none
+    it is every pipeline, as before. The CRM Home passes none.
 
     The one body of ``GET /crm/reports/pipeline``. The CRM Home
     (``routes/crm/home.py``, ``navigation_shell.md`` §4.6.9a rule 1) calls it
@@ -373,13 +484,25 @@ async def pipeline_totals(db: Any) -> PipelineReport:
     construction. Its statements keep the row level security scope of the
     session.
     """
-    lanes = [
-        lane for lane in await _deal_stages(db)
-        if getattr(lane, "type", "open") in WEIGHTED_TYPES
-    ]
-    currencies = await _currencies(db)
+    scope = await _deal_scope(db, pipeline_id)
+    every = await _deal_stages(db, scope)
+    if scope is not None:
+        # One pipeline: the rows follow the board (a new stage can sit anywhere).
+        every = _in_board_order(
+            every, _pipeline_ranks(
+                every, mirror=await is_mirror_mode(db, None), own_order=scope.own_order),
+        )
+    lanes = [lane for lane in every if getattr(lane, "type", "open") in WEIGHTED_TYPES]
+    currencies = await _currencies(db, scope)
     grid = {
-        code: [await _lane_totals(db, lane, currency=code) for lane in lanes]
+        code: [
+            await _lane_totals(
+                db, lane, currency=code,
+                extra_where=(scope.where,) if scope else (),
+                params=scope.params if scope else None,
+            )
+            for lane in lanes
+        ]
         for code in currencies
     }
     # Only a currency with a deal in these lanes is reported, so a CRM whose
@@ -423,6 +546,7 @@ async def pipeline_totals(db: Any) -> PipelineReport:
 
 @router.get("/reports/pipeline", response_model=PipelineReport)
 async def pipeline_report(
+    pipeline_id: str | None = None,
     user: UserContext = Depends(get_current_user),
 ) -> PipelineReport:
     """The forecast, per open/ongoing stage, with grand totals.
@@ -433,15 +557,19 @@ async def pipeline_report(
     reason — a deal nobody is working is not a forecast, and counting it at its
     stage's prior is how a pipeline number stays high while the quarter empties
     (``core.WEIGHTED_TYPES``). The body is :func:`pipeline_totals`.
+
+    **``?pipeline_id=``** (CRM-M3f) reads one deal pipeline: 404 for an id that
+    this organization does not hold, 422 for a lead pipeline.
     """
     async with _tenant_session() as db:
-        return await pipeline_totals(db)
+        return await pipeline_totals(db, pipeline_id)
 
 
 # ── 2 · Funnel ──────────────────────────────────────────────────────────────
 
 @router.get("/reports/funnel", response_model=FunnelReport)
 async def funnel_report(
+    pipeline_id: str | None = None,
     user: UserContext = Depends(get_current_user),
 ) -> FunnelReport:
     """Entered / conversion-forward / median dwell, per stage.
@@ -449,24 +577,44 @@ async def funnel_report(
     Read the module docstring's facts 1-3 before changing anything here: the
     three numbers are each defined against what the log ACTUALLY records, and
     the naive reading of each one is wrong in a way that looks right.
+
+    **``?pipeline_id=``** (CRM-M3f) reads one deal pipeline: its deals, and its
+    lanes in its own order. "Advanced" then means a later lane of that
+    pipeline. The log joins by name, so a stage name of another pipeline is no
+    orphan: ``unmatched`` is read against every stage of the organization.
     """
     async with _tenant_session() as db:
-        lanes = await _deal_stages(db)
+        scope = await _deal_scope(db, pipeline_id)
+        lanes = await _deal_stages(db, scope)
         names = {str(lane.id): lane.name for lane in lanes}
         # `position` per stage NAME — the log's join key. A duplicate name
         # would collapse here, which is also what it does everywhere else in
         # the app: two lanes called "Proposal" are one lane to a reader.
-        positions = {
-            lane.name: int(getattr(lane, "position", 0) or 0) for lane in lanes
-        }
-
-        deals = (await db.execute(
-            text("SELECT id, status_id FROM crm_deals"), {},
-        )).fetchall()
+        if scope is None:
+            positions = {
+                lane.name: int(getattr(lane, "position", 0) or 0) for lane in lanes
+            }
+            known = set(positions)
+            deals = (await db.execute(
+                text("SELECT id, status_id FROM crm_deals"), {},
+            )).fetchall()
+        else:
+            positions = _pipeline_ranks(
+                lanes, mirror=await is_mirror_mode(db, None), own_order=scope.own_order)
+            known = {lane.name for lane in await read_deal_stages(db)}
+            deals = (await db.execute(
+                text(f"SELECT id, status_id FROM crm_deals WHERE {scope.where}"),
+                scope.params,
+            )).fetchall()
         changes = (await db.execute(
             text(
+                # Moves only (CRX 4a): an `entered` row would add the OLD name
+                # of a renamed stage to the visited set, and a new stage may
+                # hold that name now. The current stage, or the first
+                # `from_status`, already names the stage the deal came in at.
                 "SELECT entity_id, from_status, to_status, dwell_seconds "
-                "FROM crm_status_changes WHERE entity_type = :entity_type"
+                "FROM crm_status_changes WHERE entity_type = :entity_type "
+                "AND event = 'move'"
             ),
             {"entity_type": DEAL_ENTITY_TYPE},
         )).fetchall()
@@ -480,14 +628,78 @@ async def funnel_report(
         _union_transitions(owned, visited)
         dwell = _dwell_by_departure(owned)
 
+        if scope is not None:
+            lanes = _in_board_order(lanes, positions)
         return FunnelReport(
             stages=[
-                _funnel_stage(lane, visited, positions, dwell) for lane in lanes
+                _funnel_stage(
+                    lane, visited, positions, dwell,
+                    position=positions.get(lane.name) if scope else None,
+                )
+                for lane in lanes
             ],
             deals=len(visited),
             transitions=len(owned),
-            unmatched=_unmatched(owned, set(positions)),
+            unmatched=_unmatched(owned, known),
         )
+
+
+def _pipeline_ranks(
+    lanes: list[Any], *, mirror: bool = False, own_order: bool = False,
+) -> dict[str, float]:
+    """The place of each lane of one pipeline, for "got past this stage".
+
+    Each lane gets its OWN rank (no two tie), in the order that the Deals
+    board shows (``lib/board.ts`` ``orderLanes``).
+
+    **Native mode:** the order of the organization, ``position``, then the name.
+    Off ``CRM_STAGE_EDIT_ORGS`` the Settings reorder writes
+    ``crm_deal_statuses.position`` only, and a new stage lands after Closed Lost
+    in the pipeline's own list, so the list index is not the board order. With
+    *own_order* (``core.own_stage_order``, CRM-M3c) the places of the pipeline go
+    first, and a stage that it does not list follows those. In each case a won
+    or lost stage follows every open one, so reaching it counts as getting past
+    each open stage.
+
+    **Mirror mode:** a listed stage takes its index in the pipeline's own order.
+    A HELD stage (one that the pipeline does not list and that still holds a
+    deal) sits just after the last listed stage that comes before it in the
+    order of the organization. A held stage placed last would read as later
+    than Closed Won.
+    """
+    def own(lane: Any) -> tuple[int, str]:
+        return int(getattr(lane, "position", 0) or 0), str(lane.name).lower()
+
+    if not mirror:
+        def native_key(lane: Any) -> tuple[Any, ...]:
+            closing = getattr(lane, "type", "open") in CLOSING_TYPES
+            place = getattr(lane, "pipeline_position", None) if own_order else None
+            return (closing, place is None, int(place or 0), *own(lane))
+
+        ordered = sorted(lanes, key=native_key)
+        return {lane.name: float(i) for i, lane in enumerate(ordered)}
+    listed = [
+        (index, lane) for index, lane in enumerate(lanes)
+        if getattr(lane, "pipeline_position", None) is not None
+    ]
+    keyed: list[tuple[float, int, str, Any]] = []
+    for index, lane in enumerate(lanes):
+        if getattr(lane, "pipeline_position", None) is not None:
+            base = float(index)
+        else:
+            mine = own(lane)[0]
+            before = [
+                i for i, other in listed if int(getattr(other, "position", 0) or 0) < mine
+            ]
+            base = (max(before) if before else -1) + 0.5
+        keyed.append((base, *own(lane), lane))
+    keyed.sort(key=lambda k: k[:3])
+    return {k[3].name: float(i) for i, k in enumerate(keyed)}
+
+
+def _in_board_order(lanes: list[Any], ranks: dict[str, float]) -> list[Any]:
+    """The lanes of one pipeline in the order that the board draws them."""
+    return sorted(lanes, key=lambda lane: ranks.get(lane.name, 0.0))
 
 
 def _visited_sets(deals: list[Any], names: dict[str, str]) -> dict[str, set[str]]:
@@ -554,9 +766,11 @@ def _funnel_stage(
     visited: dict[str, set[str]],
     positions: dict[str, int],
     dwell: dict[str, list[float]],
+    position: float | None = None,
 ) -> FunnelStage:
     name = lane.name
-    position = int(getattr(lane, "position", 0) or 0)
+    if position is None:
+        position = int(getattr(lane, "position", 0) or 0)
     entered = [seen for seen in visited.values() if name in seen]
     advanced = [seen for seen in entered if _went_past(seen, position, positions)]
     samples = dwell.get(name, [])
@@ -616,6 +830,7 @@ def _unmatched(changes: list[Any], known: set[str]) -> list[UnmatchedStage]:
 
 @router.get("/reports/win-loss", response_model=WinLossReport)
 async def win_loss_report(
+    pipeline_id: str | None = None,
     user: UserContext = Depends(get_current_user),
 ) -> WinLossReport:
     """Trailing-90d win rate, average cycle and the lost-reason breakdown.
@@ -633,8 +848,13 @@ async def win_loss_report(
     ``average_cycle_days`` by its entire forward span. Both bounds are
     INCLUSIVE: ``closed_at`` is an instant, so the endpoints are a measure-zero
     set, and stating the rule beats leaving it to be inferred from an operator.
+
+    **``?pipeline_id=``** (CRM-M3f) reads the deals of one deal pipeline. The
+    type of a stage (won, lost) is one fact of the stage row, so the type map
+    reads every stage whatever the pipeline.
     """
     async with _tenant_session() as db:
+        scope = await _deal_scope(db, pipeline_id)
         lanes = await _deal_stages(db)
         types = {str(lane.id): getattr(lane, "type", "open") for lane in lanes}
         until = now()
@@ -644,8 +864,9 @@ async def win_loss_report(
                 "SELECT id, status_id, amount, currency, created_at, closed_at, "
                 "lost_reason_id FROM crm_deals "
                 "WHERE closed_at >= :since AND closed_at <= :until"
+                + (f" AND {scope.where}" if scope else "")
             ),
-            {"since": since, "until": until},
+            {"since": since, "until": until, **(scope.params if scope else {})},
         )).fetchall()
 
         won = [d for d in closed if types.get(str(d.status_id)) == "won"]
@@ -676,7 +897,7 @@ async def win_loss_report(
             average_cycle_days=(
                 round(sum(cycles) / len(cycles), 1) if cycles else None
             ),
-            closed_without_date=await _undated_closed(db, lanes),
+            closed_without_date=await _undated_closed(db, lanes, scope),
             lost_reasons=await _lost_breakdown(db, lost, codes),
         )
 
@@ -708,7 +929,9 @@ def _cycle_days(deal: Any) -> float | None:
         return None
 
 
-async def _undated_closed(db: Any, lanes: list[Any]) -> int:
+async def _undated_closed(
+    db: Any, lanes: list[Any], scope: _Scope | None = None,
+) -> int:
     """Deals in a won/lost lane carrying no ``closed_at``.
 
     Counted lane by lane rather than with an ``IN`` over ids, because that is
@@ -723,8 +946,9 @@ async def _undated_closed(db: Any, lanes: list[Any]) -> int:
                 "SELECT count(*) FROM crm_deals "
                 "WHERE status_id = CAST(:status_id AS uuid) "
                 "AND closed_at IS NULL"
+                + (f" AND {scope.where}" if scope else "")
             ),
-            {"status_id": str(lane.id)},
+            {"status_id": str(lane.id), **(scope.params if scope else {})},
         )).scalar()
         total += int(count or 0)
     return total
@@ -777,6 +1001,78 @@ async def _lost_breakdown(
     if unattributed:
         shares.append(share(UNATTRIBUTED_LOST, unattributed, False))
     return shares
+
+
+# ── 3b · Leads and conversions for each lead pipeline ───────────────────────
+
+#: The name of the row that holds the leads with no pipeline (CRM-M4 done-when
+#: 7): they sit on the default lead list, which holds every lead status.
+DEFAULT_LEAD_LIST = "Default list"
+
+
+class LeadPipelineRow(BaseModel):
+    #: ``None`` for the default list (leads with no pipeline).
+    id: str | None
+    name: str
+    leads: int
+    #: Leads that became a deal (``core.OPEN_LEAD_SQL`` says which are open).
+    converted: int
+    #: ``converted / leads`` as a percentage; 0.0 when the pipeline has no lead.
+    percent: float
+
+
+class LeadPipelineReport(BaseModel):
+    pipelines: list[LeadPipelineRow]
+
+
+#: ONE aggregate for every lead pipeline (CRM-M3f). ``g`` counts the leads of
+#: the org once, grouped by pipeline. A lead pipeline with no lead has no row
+#: in ``g`` and reads 0. The ``NULL`` group is the default list. A ``GROUP BY``
+#: is fine here: this read sums no money, so the currency rule of the module
+#: docstring does not bind. R8 holds it (``test_crm_reports_pipeline_r8.py``).
+_LEAD_PIPELINES_SQL = (
+    "WITH g AS ("
+    "SELECT pipeline_id, count(*) AS leads, "
+    f"count(*) FILTER (WHERE NOT ({OPEN_LEAD_SQL})) AS converted "
+    "FROM crm_leads GROUP BY pipeline_id) "
+    "SELECT p.id AS id, p.name AS name, p.position AS position, "
+    "COALESCE(g.leads, 0) AS leads, COALESCE(g.converted, 0) AS converted "
+    "FROM crm_pipelines p LEFT JOIN g ON g.pipeline_id = p.id "
+    "WHERE p.kind = 'lead' "
+    "UNION ALL "
+    "SELECT NULL, NULL, NULL, g.leads, g.converted FROM g WHERE g.pipeline_id IS NULL"
+)
+
+
+@router.get("/reports/lead-pipelines", response_model=LeadPipelineReport)
+async def lead_pipeline_report(
+    user: UserContext = Depends(get_current_user),
+) -> LeadPipelineReport:
+    """The leads and the conversions of each lead pipeline, in one read.
+
+    Each lead pipeline of the org is a row, in its own order, even with no lead.
+    The leads with no pipeline are one more row at the end, "Default list", and
+    only while it holds a lead. An org with no lead pipeline gets that one row,
+    or none. Read-only. Mirror mode reads the same way: a mirrored lead is
+    converted when Zoho says so (``core.OPEN_LEAD_SQL``).
+    """
+    async with _tenant_session() as db:
+        found = (await db.execute(text(_LEAD_PIPELINES_SQL), {})).fetchall()
+    rows = sorted(
+        (r for r in found if getattr(r, "id", None) is not None),
+        key=lambda r: (int(getattr(r, "position", 0) or 0), str(r.name).lower()),
+    )
+    rows += [r for r in found if getattr(r, "id", None) is None]
+    return LeadPipelineReport(pipelines=[
+        LeadPipelineRow(
+            id=str(r.id) if r.id is not None else None,
+            name=r.name if r.id is not None else DEFAULT_LEAD_LIST,
+            leads=int(r.leads or 0),
+            converted=int(r.converted or 0),
+            percent=_percent(int(r.converted or 0), int(r.leads or 0)),
+        )
+        for r in rows
+    ])
 
 
 # ── 4 · Owner leaderboard ───────────────────────────────────────────────────

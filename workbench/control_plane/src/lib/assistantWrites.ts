@@ -29,7 +29,7 @@
 import { APP_REQUESTS_KEY } from "@/app/integrations/lib/appRequests";
 import { placementOf } from "@/lib/chatPlacement";
 import { invalidate } from "@/lib/dataCache";
-import { isLiveDoorKey } from "@/lib/studio/liveKey";
+import { APP_PAGE_KEY_PREFIX, isLiveDoorKey } from "@/lib/studio/liveKey";
 import { bareToolName } from "@/lib/toolSteps";
 
 /** The window event name. */
@@ -69,7 +69,8 @@ const EMAIL_WRITES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * CRM write tools (`agent-crm`). Each asks the member first. A new pipeline
+ * CRM write tools (`agent-crm`). Each asks the member first, but a draft web
+ * form saves at once (CRM-M10 WF-6a). A new pipeline
  * (CRM-M3a) wakes the pipeline read, so an open Deals board shows the switcher.
  * A stage or a lost reason (CRM-M2e) changes the CRM app, so the CRM re-reads.
  * A field rule or a plan version (CRM-M2f, CRM-M2i) changes the Field map, so
@@ -107,6 +108,12 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
   // CRM-M10 S10b (task 5352): the seven writes of a web form.
   "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
   "crm_close_form", "crm_new_form_link", "crm_delete_form",
+  // CRX-1b (task 2734): a module that a company makes, and a record of one.
+  "crm_create_module", "crm_add_module_record",
+  // WF-2d (task 5897): a module from the questions of a form.
+  "crm_module_from_form",
+  // WF-3c (task 6092): the changes of a live form.
+  "crm_publish_form_changes", "crm_restore_form",
 ]);
 
 /** Knowledge write tools: a proposal lands in the review queue. */
@@ -219,6 +226,9 @@ export function announceAssistantWrite(toolName: string): LiveApp[] {
   // STU-I8d: a save changes the connections that the draft names. Drop the reads of the connections of
   // every package, so a Connect card in the chat and the IDE read them again.
   if (CONNECT_WRITES.has(bareToolName(toolName))) invalidate(CONNECTIONS_KEY_PREFIX);
+  // A publish of Mira makes a new version. Drop the package read of each app page, so an open page
+  // reads the live version again and draws its new screen. The tool end names no package, so all go.
+  if (bareToolName(toolName) === "studio_publish") invalidate(APP_PAGE_KEY_PREFIX);
   try {
     window.dispatchEvent(new CustomEvent(ASSISTANT_WROTE_EVENT, { detail: { apps, tool: bareToolName(toolName) } }));
   } catch {

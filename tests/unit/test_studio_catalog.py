@@ -512,7 +512,9 @@ class TestThePackageStatement:
 #: The owners of the packs in scope, and the pack left out (TOF-1a, decision 4).
 #: The test reads the tools from the registry at run time: no count is golden.
 _TOF_OWNERS = {"crm-assistant", "email-assistant", "projects-assistant"}
-_TOF_LEFT_OUT = {"email-setup"}
+#: FORGE-W4: ``projects-agents`` starts a coding agent, and only the member's own
+#: chat may do that.
+_TOF_LEFT_OUT = {"email-setup", "projects-agents", "crm-modules", "crm-funnel", "crm-form-drafts"}  # CRX-1b: dark, off its flag
 _ROW_KEYS = {"id", "title", "source", "class", "input_schema", "output_schema",
              "connection", "app", "tool"}
 
@@ -653,7 +655,8 @@ class TestTheChatToolSource:
         assert names == _in_scope()
         assert len(names) == len(set(names))
         assert {"create_lead", "send_email", "update_task", "my_tasks_plan_day"} <= set(names)
-        assert not set(names) & set(sf.SKILL_FAMILIES["email-setup"]["tools"])
+        for left_out in _TOF_LEFT_OUT:
+            assert not set(names) & set(sf.SKILL_FAMILIES[left_out]["tools"]), left_out
         builder = {n for slug in sf.pack_slugs() if sf.SKILL_FAMILIES[slug]["owner"]
                    == "studio-builder" for n in sf.SKILL_FAMILIES[slug]["tools"]}
         assert builder and not set(names) & builder
