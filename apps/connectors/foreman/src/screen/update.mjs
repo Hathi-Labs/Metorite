@@ -10,16 +10,19 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { findProgram, launchable } from '../resolve.mjs';
 import { homeDir, writeFileAtomic } from '../store.mjs';
-import { screenAnswers } from './server.mjs';
+import { ownScreen } from './server.mjs';
 import { spawnScreen, stopScreen } from './desktop.mjs';
 
 const sourceFile = () => path.join(homeDir(), 'update-source');
 
 /** @param {string[]} args @param {string} cwd */
 function npm(args, cwd) {
-  const prog = process.env.FOREMAN_NPM || findProgram('npm');
-  if (!prog) throw new Error('npm is not on this machine. Install Node 20 or newer with npm, then run the command again.');
-  const { command, prefix } = launchable(prog);
+  // Node ships npm as a script beside itself. Run it with this node: no .cmd shim and no shell (Windows needs this).
+  const bin = path.dirname(process.execPath);
+  const cli = [path.join(bin, 'node_modules', 'npm', 'bin', 'npm-cli.js'), path.join(bin, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')].find((p) => fs.existsSync(p));
+  const prog = process.env.FOREMAN_NPM || (cli ? null : findProgram('npm'));
+  if (!prog && !cli) throw new Error('npm is not on this machine. Install Node 20 or newer with npm, then run the command again.');
+  const { command, prefix } = prog ? launchable(prog) : { command: process.execPath, prefix: [/** @type {string} */ (cli)] };
   const r = spawnSync(command, [...prefix, ...args], { cwd, encoding: 'utf8', timeout: 180000, windowsHide: true, shell: false, env: { ...process.env, npm_config_update_notifier: 'false', npm_config_audit: 'false', npm_config_fund: 'false' } });
   if (r.status !== 0) throw new Error(`npm stopped: ${String(r.stderr || r.error || '').split('\n').find((l) => l.trim()) || 'no reason given'}`.slice(0, 300));
   return r.stdout;
@@ -37,11 +40,12 @@ export async function updateCommand(values, out) {
       const packed = JSON.parse(npm(['pack', '--json', '--pack-destination', tmp], source));
       tgz = path.join(tmp, packed[0].filename);
     }
-    const wasUp = Boolean(await screenAnswers());
+    const wasUp = Boolean(await ownScreen());
     if (wasUp) await stopScreen();
-    npm(['install', '-g', '--no-audit', '--no-fund', tgz], tmp);
-    writeFileAtomic(sourceFile(), source + '\n');
-    if (wasUp) spawnScreen();
+    try {
+      npm(['install', '-g', '--no-audit', '--no-fund', tgz], tmp);
+      writeFileAtomic(sourceFile(), source + '\n');
+    } finally { if (wasUp) spawnScreen(); } // the screen comes back also when the install fails
     out({ updated: true, from: source, screenRestarted: wasUp }, `Foreman is updated from ${source}.${wasUp ? ' The screen starts again.' : ''}`);
     return 0;
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }

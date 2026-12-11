@@ -37,13 +37,17 @@ async function withScreen(body, { addons } = {}) {
   Object.assign(process.env, sb.env);
   forgetAccount();
   const s = await startScreen({ port: 0, addons });
-  const call = (p, { method = 'GET', headers = {}, body: b } = {}) => new Promise((resolve, reject) => {
+  const raw = (p, { method = 'GET', headers = {}, body: b } = {}) => new Promise((resolve, reject) => {
     const r = http.request({ host: '127.0.0.1', port: s.port, path: p, method, headers: { host: `127.0.0.1:${s.port}`, ...headers } }, (res) => {
       let t = ''; res.on('data', (d) => { t += d; }); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: t }));
     });
     r.on('error', reject); if (b) r.write(b); r.end();
   });
-  try { await body({ sb, s, call }); } finally { await s.close(); for (const k of Object.keys(process.env)) if (!(k in keep)) delete process.env[k]; Object.assign(process.env, keep); forgetAccount(); sb.cleanup(); }
+  // The person opens the page with a one-time code, and the cookie of that visit goes with each call.
+  const hello = await raw(`/?c=${s.newCode()}`);
+  const cookie = String(hello.headers['set-cookie'] || '').split(';')[0];
+  const call = (p, o = {}) => raw(p, { ...o, headers: { cookie, ...(o.headers || {}) } });
+  try { await body({ sb, s, call, raw }); } finally { await s.close(); for (const k of Object.keys(process.env)) if (!(k in keep)) delete process.env[k]; Object.assign(process.env, keep); forgetAccount(); sb.cleanup(); }
 }
 
 test('the page and the state: account from the status command, a folder, no token', { timeout: 60000 }, () => withScreen(async ({ sb, call }) => {
@@ -59,6 +63,16 @@ test('the page and the state: account from the status command, a folder, no toke
   assert.deepEqual(st.folders.map((f) => f.folder), [sb.work]);
   assert.equal(st.metorite.connected, false);
   assert.doesNotMatch(JSON.stringify(st), /mbt_/);
+}));
+
+test('another user of the machine has no cookie: no data, and a code works one time', { timeout: 60000 }, () => withScreen(async ({ s, raw }) => {
+  for (const p of ['/', '/api/state', '/screen.js']) assert.equal((await raw(p)).status, 403, p);
+  assert.equal((await raw('/api/state', { headers: { cookie: 'foreman_screen=' + 'a'.repeat(32) } })).status, 403, 'a guessed cookie');
+  assert.equal((await raw('/api/health')).text, '{"foreman":true}', 'the health call holds no pid');
+  const code = s.newCode();
+  assert.equal((await raw(`/?c=${code}`)).status, 302);
+  assert.equal((await raw(`/?c=${code}`)).status, 403, 'a code works one time');
+  assert.equal((await raw('/api/launch', { method: 'POST', headers: { origin: `http://127.0.0.1:${s.port}`, 'content-type': 'application/json', 'x-foreman-secret': 'x'.repeat(32) }, body: '{}' })).status, 403);
 }));
 
 test('a refused call gets 403 and no data', { timeout: 60000 }, () => withScreen(async ({ call }) => {
@@ -163,4 +177,18 @@ test('the package: it holds the screen and no add-on, no login file, no switch',
       assert.doesNotMatch(t, /claude-hub|\.credentials\.json|\.claude\.json|Claude Code-credentials|find-generic-password|account switch|switch the account/i, `${f} must not hold a login file or a switch`);
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('foreman open starts the screen once, and foreman screen --stop ends only that screen', { timeout: 60000 }, () => {
+  const sb = sandbox({ extraEnv: { FOREMAN_NO_BROWSER: '1', FOREMAN_SCREEN_PORT: String(48100 + (process.pid % 500)) } });
+  try {
+    const a = sb.run(['open', '--json']);
+    assert.equal(a.code, 0, a.out + a.err);
+    const pid = JSON.parse(fs.readFileSync(path.join(sb.home, 'screen.json'), 'utf8')).pid;
+    assert.equal(sb.run(['open', '--json']).json.pid, pid, 'the second open uses the same screen');
+    assert.equal(fs.statSync(path.join(sb.home, 'screen.json')).mode & 0o077, 0, 'only this person reads the secret');
+    assert.match(sb.run(['screen', '--stop']).out, /stopped/);
+    assert.throws(() => process.kill(pid, 0));
+    assert.match(sb.run(['screen', '--stop']).out, /No screen runs/);
+  } finally { sb.run(['screen', '--stop']); sb.cleanup(); }
 });

@@ -15,7 +15,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { PORT, url } from './guard.mjs';
-import { screenAnswers, startScreen } from './server.mjs';
+import { launchCode, ownScreen, screenAnswers, startScreen } from './server.mjs';
 
 export const NAME = 'Metorite Foreman';
 
@@ -56,9 +56,9 @@ export function plan(c) {
     const menu = path.join(app, 'Microsoft', 'Windows', 'Start Menu', 'Programs', `${NAME}.lnk`);
     const startup = path.join(app, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', `${NAME}.lnk`);
     const desk = path.join(env.USERPROFILE || home, 'Desktop', `${NAME}.lnk`);
-    const lnk = (file, arg) => c.run('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command',
+    const lnk = (file, arg) => { const r = c.run('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command',
       '$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:FM_LNK);$s.TargetPath="$env:SystemRoot\\System32\\wscript.exe";$s.Arguments=\'"\'+$env:FM_VBS+\'" \'+$env:FM_ARG;$s.WindowStyle=7;$s.Description=$env:FM_NAME;$s.Save()'],
-    { ...env, FM_LNK: file, FM_VBS: vbs, FM_ARG: arg, FM_NAME: NAME });
+    { ...env, FM_LNK: file, FM_VBS: vbs, FM_ARG: arg, FM_NAME: NAME }); if (r && r.status !== 0) throw new Error(`Windows could not make the shortcut "${file}".`); };
     return { files: [{ file: vbs, text }], remove: [menu, startup, desk, vbs], after: () => { for (const [f, a] of [[menu, 'open'], [desk, 'open'], [startup, 'screen']]) { fs.mkdirSync(path.dirname(f), { recursive: true }); lnk(f, a); } } };
   }
   if (p === 'darwin') {
@@ -110,24 +110,24 @@ export function appStatus(o) {
 }
 
 /** The first window program that is on this machine. A page in an app window looks like a program. */
-function browser(c = context()) {
+function browser(c = context(), target = url()) {
   const { platform: p, env } = c;
   /** @type {{cmd:string,args:string[]}|null} */
   let b = null;
   if (p === 'win32') {
     const pf = [env['ProgramFiles(x86)'], env.ProgramFiles, env.LOCALAPPDATA].filter(Boolean);
     const rel = ['Microsoft\\Edge\\Application\\msedge.exe', 'Google\\Chrome\\Application\\chrome.exe', 'Programs\\Microsoft\\Edge\\Application\\msedge.exe'];
-    for (const d of pf) for (const r of rel) { const f = path.join(/** @type {string} */ (d), r); if (fs.existsSync(f)) { b = { cmd: f, args: ['--app=' + url()] }; break; } }
-    if (!b) b = { cmd: 'cmd.exe', args: ['/c', 'start', '', url()] };
+    for (const d of pf) for (const r of rel) { const f = path.join(/** @type {string} */ (d), r); if (fs.existsSync(f)) { b = { cmd: f, args: ['--app=' + target] }; break; } }
+    if (!b) b = { cmd: 'cmd.exe', args: ['/c', 'start', '', target] };
   } else if (p === 'darwin') {
     const chrome = '/Applications/Google Chrome.app';
-    b = fs.existsSync(chrome) ? { cmd: 'open', args: ['-na', 'Google Chrome', '--args', '--app=' + url()] } : { cmd: 'open', args: [url()] };
+    b = fs.existsSync(chrome) ? { cmd: 'open', args: ['-na', 'Google Chrome', '--args', '--app=' + target] } : { cmd: 'open', args: [target] };
   } else {
     for (const n of ['google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge']) {
       const hit = (env.PATH || '').split(path.delimiter).map((d) => path.join(d, n)).find((f) => fs.existsSync(f));
-      if (hit) { b = { cmd: hit, args: ['--app=' + url()] }; break; }
+      if (hit) { b = { cmd: hit, args: ['--app=' + target] }; break; }
     }
-    if (!b) b = { cmd: 'xdg-open', args: [url()] };
+    if (!b) b = { cmd: 'xdg-open', args: [target] };
   }
   return b;
 }
@@ -141,14 +141,17 @@ export function spawnScreen() {
 
 /** `foreman open`: make sure that the server runs, then show the page. */
 export async function openScreen({ show = true } = {}) {
-  let up = await screenAnswers();
+  let up = await ownScreen();
   if (!up) {
+    if (await screenAnswers()) throw new Error('Another program answers on the address of the screen. Set FOREMAN_SCREEN_PORT to another port.');
     spawnScreen();
-    for (let i = 0; i < 30 && !up; i++) { await new Promise((r) => setTimeout(r, 200)); up = await screenAnswers(); }
+    for (let i = 0; i < 40 && !up; i++) { await new Promise((r) => setTimeout(r, 200)); up = await ownScreen(); }
   }
   if (!up) throw new Error(`The screen did not start. Run: foreman screen`);
   if (show && process.env.FOREMAN_NO_BROWSER !== '1') {
-    const b = browser();
+    const code = await launchCode(up);
+    if (!code) throw new Error('The screen did not give a code. Run: foreman screen --stop, then foreman open');
+    const b = browser(context(), `${url()}?c=${code}`);
     if (b) { const ch = spawn(b.cmd, b.args, { detached: true, stdio: 'ignore', windowsHide: true }); ch.on('error', () => {}); ch.unref(); }
   }
   return { url: url(), pid: up.pid };
@@ -163,7 +166,7 @@ export async function runScreen({ log = () => {} } = {}) {
     await s.close();
   } catch (e) {
     if (e && /** @type {any} */ (e).code === 'EADDRINUSE') {
-      if (await screenAnswers()) { log('The Foreman screen already runs.'); return 0; }
+      if (await ownScreen()) { log('The Foreman screen already runs.'); return 0; }
       throw new Error(`Port ${PORT} is in use by another program. Set FOREMAN_SCREEN_PORT to another port.`);
     }
     throw e;
@@ -173,8 +176,9 @@ export async function runScreen({ log = () => {} } = {}) {
 
 /** `foreman screen --stop`. Stops only a process that answered as a Foreman screen. */
 export async function stopScreen() {
-  const up = await screenAnswers();
-  if (!up || !up.pid) return false;
+  // The pid comes from screen.json, which only this person can write, and the port must answer. Never from the port alone.
+  const up = await ownScreen();
+  if (!up) return false;
   try { process.kill(up.pid, 'SIGTERM'); } catch { return false; }
   return true;
 }

@@ -30,7 +30,7 @@ function render(s) {
     a.append(row('Signed in', acc.signedIn === 'yes' ? 'Yes' : acc.signedIn === 'no' ? 'No' : 'Not known', acc.signedIn === 'yes' ? 'ok' : 'warn'));
     if (acc.name) a.append(row('Account', acc.name));
     if (acc.plan) a.append(row('Plan', acc.plan));
-    a.append(row('Limit', acc.limit && acc.limit.reached ? `Reached ${when(acc.limit.since)}` : 'Not reached', acc.limit && acc.limit.reached ? 'bad' : 'ok'));
+    a.append(row('Limit', acc.limit && acc.limit.reached ? `Hit at ${when(acc.limit.since)}` : 'None in 6 hours', acc.limit && acc.limit.reached ? 'bad' : 'ok'));
     if (acc.usage && acc.usage.fiveHour) a.append(...usage('5 hours', acc.usage.fiveHour));
     if (acc.usage && acc.usage.weekly) a.append(...usage('Week', acc.usage.weekly));
     if (!acc.usage) a.append(el('p', 'muted', 'This screen shows the account and the limit. The use in percent needs an add-on.'));

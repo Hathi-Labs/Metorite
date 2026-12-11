@@ -9,7 +9,7 @@
  * `account` may add fields (such as the use in percent) to the account block of the page.
  *
  * The package that customers get holds no add-on. The list is a file of the home folder, and only
- * `foreman addon add <folder>` writes it. Fence: test/screen-package.test.mjs.
+ * `foreman addon add <folder>` writes it. Fence: test/screen.test.mjs.
  */
 import fs from 'node:fs';
 import path from 'node:path';
