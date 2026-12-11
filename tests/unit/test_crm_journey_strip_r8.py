@@ -144,8 +144,8 @@ async def test_an_imported_record_never_counts_from_the_import_day(j) -> None:
 @pytest.mark.parametrize("kind", ["deal", "lead"])
 async def test_a_record_of_a_file_never_counts_from_the_import_day(j, kind: str) -> None:
     """A file import holds no outside id. The funnel reads it as imported, and
-    so does the strip. An entry row still dates it. Mutation: no read of
-    ``source`` -> red."""
+    so does the strip. Its live entry row holds the import day, so it gives no
+    date. Mutation: no read of ``source`` -> red."""
     stages, home = (("Meet", "Quote"), j.machines) if kind == "deal" else (
         ("Enquiry", "Called"), j.website)
 
@@ -162,7 +162,7 @@ async def test_a_record_of_a_file_never_counts_from_the_import_day(j, kind: str)
     assert brief(await read(j, kind, moved)) == [
         (stages[0], None, "unknown", None), (stages[1], 18, "recorded", "now")]
     dated = of_a_file(j.record(kind, "D3", f"{stages[0]} 10", home))
-    assert brief(await read(j, kind, dated)) == [(stages[0], 20, "recorded", "now")]
+    assert brief(await read(j, kind, dated)) == [(stages[0], None, "unknown", "now")]
 
 
 async def test_a_backfilled_record_is_an_estimate(j) -> None:

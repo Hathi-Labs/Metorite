@@ -471,6 +471,21 @@ async def test_an_imported_record_with_no_date_is_out_of_every_window(w) -> None
         ("imported", None), ("imported, then moved", None)]
 
 
+async def test_the_entry_row_of_a_file_import_is_no_date(w) -> None:
+    """A record of a spreadsheet gets a live entry row on the import day. The
+    strip says "unknown" for it, so the funnel leaves it undated. A row of the
+    Zoho history is a true day. Mutation: read ``entered_row`` for each -> red."""
+    for name, origin in (("of a file", "live"), ("of Zoho", "zoho_history")):
+        deal = w.deal(name, "Meet 5", w.machines)
+        w.one("UPDATE crm_deals SET source = 'import' WHERE id = CAST(:d AS uuid)", d=deal)
+        w.one("UPDATE crm_status_changes SET origin = :o WHERE entity_id = CAST(:d AS uuid)",
+              o=origin, d=deal)
+    body = await w.funnel(w.machines, **{"from": "2026-10-01", "to": "2026-10-30"})
+    assert (body["entered"], body["undated"]) == (1, 1)
+    body = await w.funnel(w.machines)
+    assert (body["entered"], body["undated"]) == (2, 1)
+
+
 # ── Rule 2: the steps, and the order of the board ───────────────────────────
 
 

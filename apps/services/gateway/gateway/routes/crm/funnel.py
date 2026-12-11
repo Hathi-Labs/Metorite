@@ -22,7 +22,8 @@ The owner decides from these numbers. Each rule has a test in
    Its entry time is the ``changed_at`` of its ``entered`` row. With no such
    row, a record made in Metorite takes ``created_at``. An imported record
    (``ext_source``, ``zoho_id``, or the source ``import`` of a file) has no
-   date, because the import day is never a date. It is UNDATED: out of every window, and in when no window is given.
+   date, because the import day is never a date. The live ``entered`` row of a file
+   import holds that day, so it gives none. It is UNDATED: out of every window, and in when no window is given.
    ``undated`` counts these records. Both dates of a window are inclusive, and
    a day is a day in the CRM zone (``field_sql.crm_zone``), as on each list.
 2. **The steps.** First the entry. Then each open stage, type ``open`` or
@@ -758,7 +759,8 @@ def _half_ctes(half: _Half, records: str, *, base: int, mine: str, extra: str = 
         f"{k}_rec AS (SELECT r.id, r.status_id, r.{kind.name} AS name, r.owner_email, "
         f"r.lost_reason_id, r.created_at, r.last_activity_at, {mine} AS mine{extra}, "
         "(COALESCE(r.ext_source, '') <> '' OR COALESCE(r.zoho_id, '') <> '' "
-        "OR r.source = 'import') AS imported "
+        "OR r.source = 'import') AS imported, "
+        "(r.source IS NOT DISTINCT FROM 'import') AS of_a_file "
         f"FROM {records})",
 
         # One row for each log row of these records. An id decides its stage,
@@ -793,12 +795,16 @@ def _half_ctes(half: _Half, records: str, *, base: int, mine: str, extra: str = 
         f"{k}_sum AS (SELECT g.entity_id, "
         "max(g.changed_at) FILTER (WHERE NOT g.filled) AS last_row, "
         "min(g.changed_at) FILTER (WHERE g.event = 'entered') AS entered_row, "
+        # The entry row that a file import writes here holds the import day.
+        "min(g.changed_at) FILTER (WHERE g.event = 'entered' "
+        "AND g.origin IS DISTINCT FROM 'live') AS entered_before, "
         "COALESCE(bool_or(g.here AND NOT g.filled) AND NOT bool_or(g.broken), false) "
         "AS known, max(GREATEST(g.to_step, CASE WHEN g.starts THEN g.from_step END)) "
         f"FILTER (WHERE g.here) AS top FROM {k}_log g GROUP BY g.entity_id)",
 
         f"{k}_now AS (SELECT r.*, m.name AS stage, m.type = 'lost' AS lost, "
-        "COALESCE(s.entered_row, CASE WHEN NOT r.imported THEN r.created_at END) "
+        "COALESCE(CASE WHEN r.of_a_file THEN s.entered_before ELSE s.entered_row END, "
+        "CASE WHEN NOT r.imported THEN r.created_at END) "
         "AS entered_at, "
         f"GREATEST({base}, CASE WHEN r.mine THEN GREATEST(m.step, s.top, "
         "CASE WHEN NOT COALESCE(s.known, false) THEN m.guess END) END) AS furthest, "

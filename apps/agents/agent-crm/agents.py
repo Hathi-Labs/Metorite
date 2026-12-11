@@ -998,6 +998,19 @@ def _journey_time(item: dict[str, Any]) -> str:
     return length + (" (estimate)" if item.get("basis") == "estimated" else "")
 
 
+def _journey_usual(item: dict[str, Any]) -> str:
+    """The usual time of the stage of now, and the warning days that the deal passed
+    (CRX 5b, task 6112), or "" for an org off CRM_STAGE_TIME_ORGS."""
+    said = []
+    usual = item.get("usual")
+    if isinstance(usual, dict) and usual.get("median_days") is not None:
+        said.append(f"the median in this stage is {usual['median_days']} days, over "
+                    f"{usual.get('samples')} recorded visits that ended")
+    if item.get("past_limit_days"):
+        said.append(f"past its limit of {item['past_limit_days']} days")
+    return f" ({', '.join(said)})" if said else ""
+
+
 #: The steps that the chat says of a long journey: the first and the last ones.
 _JOURNEY_HEAD, _JOURNEY_TAIL = 2, 10
 
@@ -1037,7 +1050,7 @@ def _journey_text(journey: Any) -> str:
         bits.append(_journey_time(item) if item.get("seconds") is not None
                     else "" if item.get("outcome") else "time not known")
         if item.get("now"):
-            bits.append("so far, NOW")
+            bits.append("so far, NOW" + _journey_usual(item))
         steps.append(" ".join(b for b in bits if b))
     # The route gives the days in the zone of the member, or in UTC.
     utc = any(str(i.get("at") or "").endswith(("+00:00", "Z")) for i in items)

@@ -48,6 +48,7 @@ import { CHANGE_PAGE_SIZE, type ChangeList } from "./changeHistory";
 import type { PipelinePlan } from "./newPipeline";
 import { funnelParams, type FunnelDropped, type FunnelQuery, type FunnelReportV2 } from "./funnel";
 import type { Journey, JourneyEntity } from "./journey";
+import type { StageTimeBody, StageTimeQuery } from "./stageTime";
 import type { RecordCounts, ResetThen } from "./setup";
 import type { ResetResult } from "./startOver";
 import type {
@@ -618,6 +619,13 @@ export function getJourney(entity: JourneyEntity, id: string): Promise<Journey> 
   return call<Journey>(`/${entity}/${encodeURIComponent(id)}/journey`);
 }
 
+/** The time in each stage, from recorded stays (CRX 5b, task 6112). Behind `CRM_STAGE_TIME_ORGS`. */
+export function getStageTime(query: StageTimeQuery): Promise<StageTimeBody> {
+  const params = new URLSearchParams({ entity: query.entity });
+  if (query.pipeline) params.set("pipeline_id", query.pipeline);
+  return call<StageTimeBody>(`/aggregate/stage-dwell?${params.toString()}`);
+}
+
 export function getWinLossReport(pipelineId?: string | null): Promise<WinLossReport> {
   const params = new URLSearchParams();
   if (pipelineId) params.set("pipeline_id", pipelineId);
@@ -834,6 +842,11 @@ export type CrmModeBody = {
    * journey strip of a record. Each other CRM leaves it out.
    */
   journey?: boolean;
+  /**
+   * CRX 5b (task 6112): true when `CRM_STAGE_TIME_ORGS` gives this Native org the
+   * time-in-stage card. Each other CRM leaves it out.
+   */
+  stage_time?: boolean;
 };
 
 /**

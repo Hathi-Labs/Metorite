@@ -280,6 +280,11 @@ export function useJourneyFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.journey === true;
 }
 
+/** CRX 5b (task 6112): true when this Native CRM shows the time-in-stage card. */
+export function useStageTimeFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.stage_time === true;
+}
+
 export type CoreStatesState = {
   /** `null` with no `entities` block: the rail and `/crm` draw as before. */
   states: CoreStates | null;

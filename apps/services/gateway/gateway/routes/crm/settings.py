@@ -144,6 +144,7 @@ from gateway.routes.crm.flags import (
     modules_allowed,
     pipelines_allowed,
     stage_edit_allowed,
+    stage_time_allowed,
     value_groups_allowed,
 )
 from gateway.routes.crm.records import refuse_nul
@@ -493,6 +494,12 @@ class CrmModeModel(BaseModel):
     journey: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 5b (task 6112): ``true`` when ``CRM_STAGE_TIME_ORGS`` gives this Native
+    #: CRM the time-in-stage card. Each other CRM leaves it OUT. The route checks
+    #: the flag again (404).
+    stage_time: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 2b (task 6056): ``true`` when ``CRM_VALUE_GROUPS_ORGS`` holds the org.
     #: The settings of an admin then show "Group values", and the filter bar of
     #: the leads shows the lead source. Each other CRM leaves it OUT.
@@ -572,6 +579,7 @@ async def get_crm_mode(
         form_landing=True if mode == "native" and form_landing_allowed(org) else None,
         funnel=True if mode == "native" and funnel_allowed(org) else None,
         journey=True if mode == "native" and journey_strip_allowed(org) else None,
+        stage_time=True if mode == "native" and stage_time_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
         form_retry=True if mode == "native" and form_retry_allowed(org) else None,

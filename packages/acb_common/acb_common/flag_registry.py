@@ -1401,6 +1401,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_stage_edit.py.
     crm_stage_edit_orgs: str = ""
 
+    # `crm_stage_time_orgs` (CRX rung 5b, task 6112, 2026-12-11) lists the
+    # organization ids that get the time in a stage from recorded stays
+    # (`crm_complete.md` §7a, 5b), in the grammar of `crm_orgs`. Default empty
+    # means NO organization: `GET /crm/aggregate/stage-dwell` with `entity` or
+    # `pipeline_id` answers 404, a journey holds no usual time, and
+    # `GET /crm/mode` leaves out `stage_time`. The one reader is
+    # `gateway.routes.crm.flags.stage_time_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). It reads only, so a flip on a
+    # box is gate `enforcement-flip`. Fence: tests/unit/test_crm_stage_time_r8.py.
+    crm_stage_time_orgs: str = ""
+
     # `crm_tax_id_term_orgs` (WS-SEM SEM-22, task 4247, 2026-11-29) lists the
     # organization ids whose CRM admin may certify one text field of the
     # companies as the identifier term `tax_id` (`semantic_model.md` §10.2).

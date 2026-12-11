@@ -77,6 +77,14 @@ gateway reads them.
   :func:`journey_strip_allowed` is the one check. A name in the list spends
   nothing, so its flip is gate ``enforcement-flip``. Fence:
   ``tests/unit/test_crm_journey_strip_r8.py``.
+* ``CRM_STAGE_TIME_ORGS`` — the organization ids that get the time in a stage
+  from recorded stays (CRX rung 5b, task 6112, ``crm_complete.md`` §7a). The
+  grammar is the one of ``CRM_ORGS``. An empty list allows no organization:
+  ``GET /crm/aggregate/stage-dwell`` with ``entity`` or ``pipeline_id`` answers
+  404, a journey holds no usual time, and ``GET /crm/mode`` leaves out
+  ``stage_time``. :func:`stage_time_allowed` is the one check. A name in the list
+  spends nothing, so its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_stage_time_r8.py``.
 * ``CRM_VALUE_GROUPS_ORGS`` — the organization ids that group the values of a
   CRM field (CRX rung 2b, task 6056, ``crm_complete.md`` §5). The grammar is
   the one of ``CRM_ORGS``. An empty list allows no organization: each
@@ -667,6 +675,25 @@ def journey_strip_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_journey_strip_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_stage_time_orgs() -> frozenset[str]:
+    """The organization ids that get the time in a stage (CRX 5b). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_stage_time_orgs or ""))
+
+
+def stage_time_allowed(organization_id: str | None) -> bool:
+    """True when this org gets the time in a stage from recorded stays (CRX 5b).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_STAGE_TIME_ORGS``, or ``*`` there. It reads the settings on
+    each call, so a SIGHUP reload applies a flip (``docs/flag_reload.md``).
+    """
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_stage_time_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 

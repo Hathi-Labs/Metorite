@@ -81,6 +81,7 @@ export default function Reports({
   onPipeline,
   notice = null,
   funnelScreen = null,
+  stageTime = null,
 }: {
   reports: CrmReports | null;
   loading: boolean;
@@ -93,6 +94,8 @@ export default function Reports({
   notice?: string | null;
   /** CRX 4d: the new Funnel screen, for an org on `CRM_FUNNEL_ORGS`. Null draws the old funnel. */
   funnelScreen?: React.ReactNode;
+  /** CRX 5b: the time-in-stage card, for an org on `CRM_STAGE_TIME_ORGS`. */
+  stageTime?: React.ReactNode;
 }) {
   // The picker stays while a read fails or loads, so the member can go back.
   const picker =
@@ -127,6 +130,7 @@ export default function Reports({
           </p>
         )}
         {funnelScreen}
+        {stageTime}
         {reports && (
           <div {...fade}>
             <ReportsTail reports={reports} pipelineChosen={Boolean(pipelineId)} />
@@ -157,6 +161,7 @@ export default function Reports({
         <DigestCard />
         <Forecast reports={reports} />
         <Funnel reports={reports} />
+        {stageTime}
         <ReportsTail reports={reports} pipelineChosen={Boolean(pipelineId)} />
       </div>
     </div>
@@ -177,7 +182,7 @@ function ReportsTail({ reports, pipelineChosen }: { reports: CrmReports; pipelin
 }
 
 /** One report block: a titled card with a one-line reading instruction. */
-function Block({
+export function Block({
   title,
   blurb,
   method,
