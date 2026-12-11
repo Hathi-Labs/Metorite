@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/crm_conversational.md`` CRM-M10, "WF-4 build notes".
 Code: ``gateway/routes/crm/form_pictures.py``, ``form_landing.py`` and ``forms.py``.
-Migration 695 (found by CONTENT in ``test_crm_form_pictures.py``).
+Migration 702 (found by CONTENT in ``test_crm_form_pictures.py``).
 
 What this proves against a REAL Postgres, as the NON-privileged role of the
 phase-4 rehearsal (no superuser, no BYPASSRLS), through the real ``/crm`` router
