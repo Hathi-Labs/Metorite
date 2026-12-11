@@ -217,8 +217,8 @@ async def test_blank_mail_is_never_pending_and_real_mail_still_embeds(two_orgs, 
     p = two_orgs["p"]
     _seed_blank(p.admin_engine, p.org_a, two_orgs["a"])
     monkeypatch.setattr(get_settings(), "email_semantic_search_enabled", True)
-    from email_ingestion.email_embeddings import count_pending
     from acb_common.db import tenant_session
+    from email_ingestion.email_embeddings import count_pending
     async with tenant_session(p.org_a) as db:
         assert (await count_pending(db, two_orgs["a"]))[0] == 5, "a blank mail is pending"
     # A batch of the blank mails and the real mails: the real ones embed.
