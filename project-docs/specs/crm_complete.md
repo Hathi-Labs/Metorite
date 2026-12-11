@@ -426,6 +426,8 @@ compares the route with a model of the rules over random data. These are the dec
   writes no row (B6). The next move names a `from` stage of this pipeline, and no row dates it.
   That stage does not count, and the record is an estimate. 3f owns the row. A record that left
   and came back, with no move in between, still reads as recorded.
+- **C11. No nested-loop join.** The route sets `enable_nestloop` off for its transaction. With no
+  fresh statistics, a chain over 100,000 log rows took 49 s, and it takes 0.4 s now.
 
 #### The contract of 4c, for the screen (4d) and the chat (4f)
 

@@ -954,6 +954,17 @@ ORDER BY s.nth
 """
 
 
+#: For the statement of this transaction only. Postgres has no statistics for a
+#: CTE. Soon after an import it has none for the tables too. Then it takes each
+#: CTE for one row and it joins two of them row by row. A call over 100,000 rows
+#: of the log then took 49 s, and not 0.4 s. A hash join has no such case.
+#: And no JIT: where only such a join can do, its price is now a fine of 1e10,
+#: and Postgres then compiles the whole statement for a few rows.
+_NO_ROW_BY_ROW = (
+    "SELECT set_config('enable_nestloop', 'off', true), set_config('jit', 'off', true)"
+)
+
+
 def _share(part: int, whole: int) -> float | None:
     """A percent, or None when there is nothing to take a part of."""
     return round(100.0 * part / whole, 1) if whole else None
@@ -1011,7 +1022,9 @@ async def _open(db: Any, ask: FunnelAsk, user: Any) -> tuple[_Funnel, _Cohort, s
     )
     funnel = await _funnel(db, ask)
     zone = await crm_zone(db, current_tenant())
-    return funnel, await _cohort(db, funnel, ask, user, zone), zone
+    cohort = await _cohort(db, funnel, ask, user, zone)
+    await db.execute(text(_NO_ROW_BY_ROW))
+    return funnel, cohort, zone
 
 
 def _idle_before(at: datetime) -> datetime:
