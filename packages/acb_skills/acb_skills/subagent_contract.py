@@ -202,6 +202,11 @@ EXTRA_CALL_TOOLS = frozenset({"decide"})
 #: never holds it, and a job that names it is refused (``parse_jobs``).
 PARENT_ONLY_TOOLS = frozenset({"read_tool_result"})
 
+#: TC-3b (``team_chats.md`` §6). The reads of a team chat. Only the chat that
+#: asked holds the mark of such a read, so no child gets one
+#: (:func:`child_may_hold`). The tools refuse such a call too.
+TEAM_CHAT_READS = frozenset({"list_team_chats", "search_team_chats", "read_team_chat"})
+
 #: The source that a child item gets when its own source is not one that the
 #: parser can check (§6.4). The kind is ``inferred`` too. A page can tell a
 #: child to write any source, such as ``member``, so the check is an allow list.
@@ -414,6 +419,9 @@ def _refusal(
         if name in PARENT_ONLY_TOOLS:
             return (f"a sub-agent cannot read a stored result of this chat, so it "
                     f"cannot hold '{_clip(name)}'. Read it yourself."), None
+        if name in TEAM_CHAT_READS:
+            return (f"a sub-agent cannot read a team chat, so it cannot hold "
+                    f"'{_clip(name)}'. Read it yourself."), None
         if name in EXTRA_CALL_TOOLS:
             return (f"'{_clip(name)}' makes model calls of its own, and a "
                     "sub-agent has a fixed number of model calls. Do that step "
@@ -726,7 +734,7 @@ def child_may_hold(name: str, read_only: Callable[[str], bool] = annotated_read_
     name = str(name or "")
     if not name or name in MEMBER_TOOLS or name in DISPLAY_TOOLS:
         return False
-    if name in MEMBER_CHAT_TOOLS:
+    if name in MEMBER_CHAT_TOOLS or name in TEAM_CHAT_READS:
         return False
     if name in EXTRA_CALL_TOOLS:
         return False

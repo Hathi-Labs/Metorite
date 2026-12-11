@@ -35,6 +35,11 @@ FO-43c-2a (task 6099, migration 707) adds ``acts``, the ONE writer of
 as a My Day decision of the asker. ``run_tools.CHANNEL_WRITE_TOOLS`` is the
 gated list of the write tools. This file imports neither.
 
+TC-5a (task 6077) adds three modules, and this file imports none of them.
+``insights`` is the one writer of ``team_channel_insights`` and the read of a
+member. ``insight_batch`` is the read of the job, and ``insight_prompt`` holds
+the prompt and the checks of the answer.
+
 Fences: ``tests/unit/test_team_channel_audience.py``,
 ``tests/unit/test_team_channel_policy_r8.py`` and
 ``tests/unit/test_team_channel_read_scope_r8.py`` (R8 and hermetic).

@@ -31,11 +31,41 @@ def _sources() -> Iterator[tuple[Path, str]]:
 
 @pytest.mark.parametrize(("table", "writer"), [
     ("team_channels", "store.py"), ("team_channel_readers", "store.py"),
-    ("team_channel_messages", "ingest.py"), ("team_channel_imports", "ingest.py")])
+    ("team_channel_messages", "ingest.py"), ("team_channel_imports", "ingest.py"),
+    ("team_channel_insights", "insights.py")])
 def test_each_table_has_one_writer(table: str, writer: str) -> None:
     """One module adds a row. A second one is a second seam."""
     pattern = re.compile(rf"INSERT\s+INTO\s+{table}\b", re.I)
     assert {p for p, src in _sources() if pattern.search(src)} == {_PACKAGE / writer}
+
+
+def test_the_table_of_the_marks_has_no_writer_yet() -> None:
+    """TC-6 adds the one writer, and it moves the table into the test above."""
+    pattern = re.compile(r"(INSERT\s+INTO|UPDATE)\s+team_channel_insight_marks\b", re.I)
+    assert not {p for p, src in _sources() if pattern.search(src)}
+
+
+def test_only_the_job_imports_the_read_of_the_job() -> None:
+    """TC-5a (§6.2). ``insight_batch`` reads a group with no member, so a route
+    that imports it shows a group to a person whom no admin named. The prompt
+    takes its ``Batch`` type."""
+    users = set()
+    for path, src in _sources():
+        if "insight_batch" not in src or path.name == "insight_batch.py":
+            continue
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, ast.ImportFrom):
+                names = {f"{node.module}.{a.name}" for a in node.names} | {str(node.module)}
+            elif isinstance(node, ast.Import):
+                names = {a.name for a in node.names}
+            else:
+                continue
+            if any(n.endswith("team_channels.insight_batch") for n in names):
+                users.add(path)
+    assert users == {_PACKAGE.parent / "team_chat_insights_job.py", _PACKAGE / "insight_prompt.py"}
+    # The prompt runs nothing of it.
+    prompt = (_PACKAGE / "insight_prompt.py").read_text(encoding="utf-8")
+    assert "from gateway.team_channels.insight_batch import Batch\n" in prompt
 
 
 #: A status write that can leave a member not active. ``'active'`` is the one

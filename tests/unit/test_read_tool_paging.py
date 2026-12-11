@@ -336,6 +336,12 @@ ALLOWED: dict[str, str] = {
     "packages/acb_skills/acb_skills/ask_tools.py::closed_question_text::' '.join(str(result.get('picks') or '').split())[:QUESTION_TEXT_MAX * 4]":
         "One string, not rows: the picks that a member made on a question card before writing, "
         "cut as one line of the tool result. The member's message itself reaches the model whole (ASK-1).",
+    "packages/acb_skills/acb_skills/team_chat_tools.py::_name::line[:NAME_CHARS]":
+        "One string, not rows: the name of a person or a group in a row, cut to 80 characters "
+        "with an ellipsis. No row is behind the cut (TC-3b).",
+    "packages/acb_skills/acb_skills/team_chat_tools.py::_text_lines::body[:most]":
+        "One string, not rows: the text of one message. The next line says how many characters "
+        "are left, and the link of the row shows all of it (TC-3b).",
 }
 
 #: The size of :data:`ALLOWED`. Raising it is a deliberate edit of this file.
@@ -380,8 +386,10 @@ ALLOWED: dict[str, str] = {
 #: with a last line that counts the rest (101).
 #: IN-10b added one: the names on the disconnect card, with 'and K more.' (102).
 #: ASK-1 (task 5887) added one: the picks of a question card that a message
-#: closed, cut as one string (104).
-ALLOWED_CEILING = 104  # PERM-1 (task 5527): the skipped-call line
+#: closed, cut as one string. With the skipped-call line of PERM-1 (task 5527), 104.
+#: TC-3b (task 6037) added two: a name and the text of one message of a team chat,
+#: each cut as one string (106).
+ALLOWED_CEILING = 106
 
 
 def _stringy(node: ast.AST) -> bool:
@@ -1507,6 +1515,7 @@ def history(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             return _HistoryResult(sink["rows"][start:start + limit])
 
     monkeypatch.setattr(ht, "_acting_user", lambda: "alice@example.test")
+    monkeypatch.setattr(ht, "_own_chat", lambda: True)
     monkeypatch.setattr(executor, "_graph_session_opener_current", lambda: _Session)
     return sink
 

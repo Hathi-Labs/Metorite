@@ -28,9 +28,12 @@ while it has one thread. Landlock lets it read only the Python and library
 dirs, write nowhere, and not bind or connect a TCP socket (Landlock ABI
 :data:`MIN_LANDLOCK_ABI`). A seccomp DENY list refuses the calls that reach
 another process or open a socket, as spec §4.1 lists them. It may not fork
-or grow a file. A Linux kernel below that ABI, a second thread, another
-machine than x86-64, or a filter that does not install makes the child answer
-``unavailable``, so it fails closed. The worker's docstring gives the steps.
+or grow a file. When it has loaded everything, and before the first untrusted
+byte, a second filter lets it make the twelve calls of an ALLOW list only
+(task 6040 C3, spec §4.1.2). A Linux kernel below that ABI, a second thread,
+another machine than x86-64, or a filter that does not install makes the child
+answer ``unavailable``, so it fails closed, and the parent logs
+``attachment_ocr.unavailable``. The worker's docstring gives the steps.
 
 **The child dies with its read.** It starts in a new session. The parent
 kills its process group at the timeout, on a cancel, and when its answer
@@ -71,7 +74,8 @@ pages that it read, and the text says how many.
 count of pages read. A refusal, a crash, a timeout and a busy slot each give
 one sentence, never a traceback.
 
-**Dark.** With ``ATTACHMENT_OCR`` off (the default) nothing here runs, and
+**The flag.** ``ATTACHMENT_OCR`` is on by default since 2026-12-11 (task 6040).
+``ATTACHMENT_OCR=false`` and a restart turn it off. Then nothing here runs, and
 both read paths are byte-identical to the paths before OA-3.
 
 Fence: ``tests/unit/test_attachment_ocr.py``.
@@ -80,14 +84,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -96,6 +103,7 @@ from typing import Any
 from acb_common import get_logger
 from acb_common.child_env import child_env
 from acb_common.db import current_tenant
+from acb_common.pg_text import storable
 
 from acb_skills.attachment_text import (
     _CONTROLS,
@@ -119,6 +127,8 @@ __all__ = [
     "no_words_sentence",
     "ocr_bounded",
     "ocr_enabled",
+    "ocr_form",
+    "ocr_words",
     "wants_ocr",
 ]
 
@@ -134,9 +144,17 @@ _IMAGE_MIMES = {"image/png": ".png", "image/jpeg": ".jpg"}
 #: The one sentence that names the image kinds.
 IMAGES_SENTENCE = "I read the text of a .png, .jpg or .jpeg image by OCR."
 #: The sentence for an image of another kind, while the flag is on.
-OTHER_IMAGE_SENTENCE = f"This attachment is an image of a kind that I do not read. {IMAGES_SENTENCE}"
+OTHER_IMAGE_SENTENCE = (
+    f"This attachment is an image of a kind that I do not read. {IMAGES_SENTENCE} "
+    "Save it as one of those kinds, and attach that file."
+)
 #: The sentence for a scan in which OCR found no words.
-NO_WORDS_SENTENCE = "I read this file by OCR, and OCR found no words in it."
+#: "No words" can be a faint scan, so the sentence says what to do next.
+_IF_WORDS = (
+    "Open the file. If it holds words, type the part that matters, or attach a "
+    "sharper copy."
+)
+NO_WORDS_SENTENCE = f"I read this file by OCR, and OCR found no words in it. {_IF_WORDS}"
 
 #: The pages of one file that OCR reads.
 MAX_OCR_PAGES = 15
@@ -207,23 +225,42 @@ _TOO_SLOW = (
     "for a shorter file or a text copy."
 )
 _NO_START = "The OCR reader could not start. Try again in a moment."
-_FAILED = "I could not read the scanned pages of this file."
+#: What works when no scan reads here. A scan has no text to copy, so the
+#: member types it.
+_TYPE_IT = (
+    "Open the file and type the part that matters, or attach a copy with text, "
+    "such as a Word file."
+)
+#: What works for a picture that is too large.
+_SMALLER = "Save it at a smaller size, or attach a picture of the part that matters."
+# Each refusal says what happened and what to do next (task 6040).
+_FAILED = f"I could not read the scanned pages of this file. {_TYPE_IT}"
 _REASONS = {
-    "password": "This PDF has a password, so I cannot read its scanned pages.",
-    "broken": "I could not read this file. It can be damaged.",
+    "password": (
+        "This PDF has a password, so I cannot read its scanned pages. Open it with "
+        "the password, print it to a new PDF, and attach that file."
+    ),
+    "broken": (
+        "I could not read this file. It can be damaged. Open it in the app that made "
+        "it, save it again, and attach that file."
+    ),
     "pixels": (
         f"This image has more than {MAX_IMAGE_PIXELS // 1_000_000} million "
-        "pixels, so I did not read it."
+        f"pixels, so I did not read it. {_SMALLER}"
     ),
-    "size": f"This image is larger than {MAX_IMAGE_BYTES // (1024 * 1024)} MB, so I did not read it.",
+    "size": (
+        f"This image is larger than {MAX_IMAGE_BYTES // (1024 * 1024)} MB, so I did "
+        f"not read it. {_SMALLER}"
+    ),
     "unavailable": (
-        "I cannot read scanned files on this server, because it cannot isolate "
-        "the OCR reader."
+        "I cannot read scanned files on this server now, because the scan reader "
+        f"could not start safely. {_TYPE_IT}"
     ),
 }
 _NOT_AN_IMAGE = (
     "I could not read this file as an image. Its name says image, but its "
-    "content is a different kind of file."
+    "content is a different kind of file. Open it in the app that made it, save "
+    "it again, and attach that file."
 )
 
 
@@ -236,6 +273,50 @@ def ocr_enabled() -> bool:
     except Exception:  # a fault in the settings read is off
         _log.warning("attachment_ocr.flag_read_failed")
         return False
+
+
+# ── The words for the model (task 6040) ──────────────────────────────────────
+#
+# A text that says "a scan needs OCR" reads as "I cannot", so the model made no
+# call and a flip changed nothing for the member. With the flag on, the tool
+# texts say what OCR reads. Each caller holds its two sentences: the words with
+# OCR off, which its docstring holds, and the words with OCR on. The flag is a
+# setting of the process and not of a request, and a restart alone changes it.
+# So each turn of a chat gets the same text, and the prompt cache holds.
+
+
+def ocr_words(text: str, off: str, on: str) -> str:
+    """*text*, with *on* in the place of *off* while ``ATTACHMENT_OCR`` is on.
+
+    A line break in *text* counts as a space, so a sentence of a docstring is
+    found where it wraps. With the flag off the text comes back as it is.
+    """
+    if not ocr_enabled():
+        return text
+    return re.sub(r"\s+".join(re.escape(w) for w in off.split()), lambda _m: on, text)
+
+
+def ocr_form(fn: Any, off: str, on: str) -> Any:
+    """*fn*, or with ``ATTACHMENT_OCR`` on the form of it whose docstring says
+    *on* in the place of *off* (:func:`ocr_words`).
+
+    The model reads the docstring of a tool. The form has the name, the
+    signature and the marks of *fn*, and it runs *fn*. The same *fn* gives the
+    same object each time, so a tool list does not change between two turns.
+    """
+    doc = fn.__doc__ or ""
+    said = ocr_words(doc, off, on)
+    return fn if said == doc else _form(fn, said)
+
+
+@functools.lru_cache(maxsize=32)
+def _form(fn: Callable[..., Any], doc: str) -> Callable[..., Any]:
+    @functools.wraps(fn)
+    async def form(*args: Any, **kwargs: Any) -> Any:
+        return await fn(*args, **kwargs)
+
+    form.__doc__ = doc
+    return form
 
 
 def image_suffix(suffix: str, mime: str = "") -> str | None:
@@ -662,8 +743,10 @@ async def _run_child(
 
 
 def _clean(text: object) -> str:
-    """One page's text with no control character, within the page cap."""
-    return str(text).translate(_CONTROLS)[:MAX_PAGE_CHARS].strip()
+    """One page's text with no control character and no lone surrogate, within
+    the page cap. The child's JSON can spell a surrogate, and no later step can
+    encode one as UTF-8 (the answer of the route, the database)."""
+    return storable(str(text).translate(_CONTROLS), replacement="")[:MAX_PAGE_CHARS].strip()
 
 
 def no_words_sentence(got: Extracted) -> str:
@@ -675,7 +758,7 @@ def no_words_sentence(got: Extracted) -> str:
     if got.total and got.read < got.total:
         return (
             f"I read the first {got.read} of {got.total} pages of this file by OCR, "
-            "and OCR found no words in them."
+            f"and OCR found no words in them. {_IF_WORDS}"
         )
     return NO_WORDS_SENTENCE
 
@@ -739,6 +822,9 @@ def _answer_of(
         _log.warning("attachment_ocr.bad_answer", kind=kind)
         return _FAILED
     if stream.refused is not None:
+        if stream.refused == "unavailable":
+            # The confinement did not apply, so no file reads on this box.
+            _log.error("attachment_ocr.unavailable", kind=kind)
         return _REASONS.get(stream.refused, _FAILED)
     if stream.ended:
         stop = stream.end

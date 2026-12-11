@@ -62,8 +62,10 @@ import {
 import { addSwitchQuestion, asksBeforeMove, followChoices, moveWords, retarget, routingIssues, rulesSentence } from "../../lib/forms/routing";
 import { codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
 import { followRead, keepEdits, landAnswer, takeRead, type Held } from "../../lib/forms/followServer";
+import { LATE_PICTURE, placePicture } from "../../lib/forms/landing";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
+import { FIX_FIRST, moduleIssues, type NewModuleAsk } from "../../lib/forms/moduleFromForm";
 import { publishAsks, publishWords } from "../../lib/forms/publishWords";
 import type { Form, FormIn, FormsLists } from "../../lib/forms/types";
 import type { FormTab } from "../../lib/urlState";
@@ -76,6 +78,7 @@ import PlacePicker from "./PlacePicker";
 import ResultsTab from "./ResultsTab";
 import RoutingRules from "./RoutingRules";
 import FieldRow from "./FieldRow";
+import { MOVE_NOTE } from "./FormModuleDialog";
 import FormPreview from "./FormPreview";
 import LandingCard from "./LandingCard";
 import LookCard from "./LookCard";
@@ -89,7 +92,7 @@ export const PRIVACY_HINT = "Publish needs this address. The privacy notice tell
 export const NAME_HIDDEN = "Your page shows the headline, not this name.";
 export const NAME_SHOWS = "Visitors read this name until you write a headline.";
 export const MOVE_TITLE = "Change where answers go?";
-export const MOVE_NOTE = "The link and the code on your website stay the same.";
+export { MOVE_NOTE };
 export type StatusAction = "publish" | "pause" | "close";
 const LIVE_ACK_KEY = "crm:forms:live-ack";
 
@@ -125,9 +128,12 @@ export default function FormEditor({
   onApproveMail,
   onBack,
   onSeen,
+  onSayGone,
   contactRefused = false,
   landingOn = false,
   startOn = "settings",
+  onNewModule,
+  madeVersion = null,
 }: {
   /** Null makes a new form. A newer version of the open form follows `lib/forms/followServer.ts`. */
   form: Form | null;
@@ -147,12 +153,21 @@ export default function FormEditor({
   onBack: () => void;
   /** The Share tab read which websites loaded the form (UX-5). */
   onSeen?: (id: string, seen: NonNullable<Form["seen_on"]>) => void;
+  /** Words that come after this editor is gone, so it cannot show them itself. */
+  onSayGone?: (words: string) => void;
   /** A publish from the list got 422 `privacy_contact_required`. Open at the field. */
   contactRefused?: boolean;
   /** `form_landing` of `GET /crm/mode`: the Page card shows (WF-4). Off: no card. */
   landingOn?: boolean;
   /** The side of a narrow pane that the editor opens on. It is read once, so it never moves under a member who types. */
   startOn?: "settings" | "preview";
+  /** Open the "New module" dialog for this form (WF-2d). Absent: the member may not make a module. */
+  onNewModule?: (ask: NewModuleAsk) => void;
+  /**
+   * The version that the "New module" dialog saved. The editor shows it, over edits too, because the edits
+   * of this screen are in it.
+   */
+  madeVersion?: number | null;
 }) {
   const uid = useId();
   const branding = useOrgBranding();
@@ -174,6 +189,8 @@ export default function FormEditor({
   const [saved, setSaved] = useState<Form | null>(form);
   // The server answered 409 `mail_off`: the thank-you mail is off for the org (S13d).
   const [mailOff, setMailOff] = useState(false);
+  // "New module" was picked while the form has something to fix (WF-2d).
+  const [fixFirst, setFixFirst] = useState(false);
   // Counts the refusals that name the privacy contact. 0: none. Each new one moves the focus again.
   const [contactAsk, setContactAsk] = useState(contactRefused ? 1 : 0);
 
@@ -214,6 +231,16 @@ export default function FormEditor({
   const latest = useRef(model);
   latest.current = model;
 
+  // The first save of a new form opens another editor, and Back closes this one. A picture can still arrive then.
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
+  const sayLate = (words: string) => (here.current ? setError(words) : onSayGone?.(words));
+
   /** Take the answer of a call that began with `started`. Words typed since then stay, and show as unsaved. */
   function land(started: FormModel, out: Form) {
     const held = landAnswer(started, latest.current, out);
@@ -243,6 +270,7 @@ export default function FormEditor({
   // tab and place. A save or a status change of this editor answers with its own version.
   const follow = saving || changing ? "none" : followRead({ saved, baseline, model }, form);
   if (form && follow === "take") replace(form);
+  else if (form && follow !== "none" && form.version === madeVersion) replace(form);
   else if (form && follow === "keep") hold(keepEdits({ saved, baseline, model }, form));
 
   const set = (patch: Partial<FormModel>) => setModel((m) => patchModel(m, patch));
@@ -270,6 +298,17 @@ export default function FormEditor({
     } finally {
       setSaving(false);
     }
+  }
+
+  /** "New module": the dialog opens when nothing in the form stops the save of it (WF-2d). */
+  function newModule() {
+    if (moduleIssues(model, lists, !saved).length > 0) {
+      setTried(true);
+      setFixFirst(true);
+      return;
+    }
+    setFixFirst(false);
+    onNewModule?.({ form: saved, model, dirty });
   }
 
   function discard() {
@@ -344,7 +383,16 @@ export default function FormEditor({
       </LookCard>
 
       {landingOn ? (
-        <LandingCard landing={model.landing ?? null} onChange={(landing) => setModel((m) => patchModel(m, { landing }))}>
+        <LandingCard
+          landing={model.landing ?? null}
+          onChange={(landing) => setModel((m) => patchModel(m, { landing }))}
+          onLate={(was, id) => {
+            const landing = here.current ? placePicture(latest.current.landing, was, id) : null;
+            if (landing) set({ landing });
+            else sayLate(LATE_PICTURE);
+          }}
+          onSay={sayLate}
+        >
           <IssueLines issues={bySection("landing")} />
         </LandingCard>
       ) : null}
@@ -373,7 +421,11 @@ export default function FormEditor({
             targets={lists.targets}
             locked={placeLocked}
             onPick={(id) => setModel((m) => retarget(setTarget(m, id, lists), lists))}
+            onNew={onNewModule && !placeLocked ? newModule : undefined}
           />
+          {fixFirst && moduleIssues(model, lists, !saved).length > 0 ? (
+            <p className="text-xs text-destructive" role="alert">{FIX_FIRST}</p>
+          ) : null}
           {isModuleTarget(model.target) ? null : (
             <RoutingRules
               key={generation}

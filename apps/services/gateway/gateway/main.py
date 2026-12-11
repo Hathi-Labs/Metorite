@@ -390,6 +390,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.wa_event_sweep_skipped", error=str(exc))
 
+    # TC-2b (task 6043): the sweep of the team chats. Each hour it deletes the
+    # messages that are older than the period of their group (team_chats.md
+    # §7.2). It reads no flag, so a group keeps its promise when the org
+    # leaves TEAM_CHATS_ORGS.
+    try:
+        from gateway.routes.team_chats.sweep import start_sweep as start_team_chats_sweep
+        await start_team_chats_sweep()
+    except Exception as exc:
+        _log.warning("gateway.team_chats_sweep_skipped", error=str(exc))
+
     # WS-WB WB-5b: the consumer of the WhatsApp hand-over (whatsapp_bots.md
     # §14.3). Every 5 s it binds each org of WHATSAPP_BOTS_ORGS in turn. With
     # the flag empty, a pass reads nothing.
@@ -658,6 +668,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.chat_summary_jobs_skipped", error=str(exc))
     try:
+        # What happened in a team chat (TC-5a, gateway/team_chat_insights_job.py):
+        # the kind and its seed hook register at import. Dark: the seed needs
+        # TEAM_CHATS_ORGS and the Router on. Its own try, as above.
+        from gateway import team_chat_insights_job as _team_chat_insights  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.team_chat_insights_jobs_skipped", error=type(exc).__name__)
+    try:
         # The retention of the waiting chat cards registers its prune hook at
         # import (task 3435, orchestrator/pending_ask.py). A route imports the
         # module late, so the import here puts the hook in place before the
@@ -887,6 +904,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             stop_sweep as stop_wa_event_sweep,
         )
         await stop_wa_event_sweep()
+    except Exception:
+        pass
+
+    try:
+        from gateway.routes.team_chats.sweep import stop_sweep as stop_team_chats_sweep
+        await stop_team_chats_sweep()
     except Exception:
         pass
 
@@ -1914,8 +1937,13 @@ if _HAS_MAF:
             # forwarded WhatsApp turn gets 409 ``forwarded_thread``. The org is
             # the session's (R5). With the flag off, it reads no row. Fence:
             # tests/unit/test_wa_forward_path.py.
+            from gateway import chat_deleted
             from gateway.routes.agent import _refuse_forward_thread
 
+            # Task 6075: no run on a chat that the member deleted.
+            await chat_deleted.refuse_if_deleted(
+                None, input_data.get("thread_id") or input_data.get("threadId"),
+                _organization_id)
             await _refuse_forward_thread(
                 input_data.get("thread_id") or input_data.get("threadId"),
                 _organization_id)
@@ -2733,6 +2761,17 @@ try:
     from gateway.routes.whatsapp_channel import router as _whatsapp_channel_router
 
     app.include_router(_whatsapp_channel_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # TC-2b (task 6043): Team chats, the history of a company's groups
+    # (team_chats.md §7.2). Dark behind TEAM_CHATS_ORGS: off gives 404 on each
+    # route. `test_team_chats_routes_r8.py` fails if this mount is lost,
+    # because a failed import here answers 404 too.
+    from gateway.routes.team_chats import router as _team_chats_router
+
+    app.include_router(_team_chats_router)
 except Exception:  # pragma: no cover
     pass
 
