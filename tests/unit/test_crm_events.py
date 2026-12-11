@@ -264,7 +264,7 @@ def test_a_sink_that_raises_never_fails_the_send(monkeypatch, bound):
         staged = Staged()
         run(staged.deal(FakeDB(), _row()))
         run(staged.moves(FakeDB(), REC, [_move("won")]))
-        assert run(staged.send()) in (0, 3)  # the bus keeps the error: no raise
+        assert run(staged.send()) == 3  # the bus swallows the sink error: no raise
     finally:
         event_hooks.clear_event_sinks()
 
@@ -347,5 +347,5 @@ def test_no_tool_of_a_workflow_writes_a_crm_record():
     import gateway.routes.workflows.tools as tools
 
     names = set(tools._TOOL_REGISTRY)
-    assert names == {"notify", "notify.whatsapp", "http.request"}, names
+    assert names == {"notify.activity", "notify.whatsapp", "http.request"}, names
     assert not [n for n in names if "crm" in n or "deal" in n or "lead" in n]
