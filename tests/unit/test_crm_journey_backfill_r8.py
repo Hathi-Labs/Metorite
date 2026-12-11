@@ -541,7 +541,7 @@ class TestTheReport:
             assert await _script().run(old.org_a, apply=True, batch=1, pause_s=0) == 0
         out = capsys.readouterr().out
         # Five leads of the plan and six with no date, in the order of their ids.
-        assert out.count("leads: 10 batches done") == 1 and "deals: 10" not in out
+        assert out.count("leads: 10 batches done") == 1 == out.count("batches done")
 
     async def test_a_day_is_a_day_of_the_funnel(self, old, monkeypatch) -> None:
         async def zone(*_a: Any) -> str:
