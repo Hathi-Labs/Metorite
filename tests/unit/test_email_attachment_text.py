@@ -390,7 +390,7 @@ class TestTheTextRoute:
         """
         body = ("0123456789" * 6_000).encode()
         h = _Harness(monkeypatch, filename="long.txt", payload=body)
-        h.text_redis.store[f"cc:{ORG_A}:email-att-text-ocr:{ATT_ID}"] = json.dumps({
+        h.text_redis.store[f"cc:{ORG_A}:email-att-text-v2-ocr:{ATT_ID}"] = json.dumps({
             "kind": "txt", "text": body.decode()[:48_000], "truncated": True,
             "chars": 60_000, "reason": None,
         })
@@ -401,7 +401,7 @@ class TestTheTextRoute:
         """Task 5890: an entry cut at 200,000 reads again, since the cap is higher."""
         body = ("0123456789" * 40_000).encode()
         h = _Harness(monkeypatch, filename="huge.txt", payload=body)
-        h.text_redis.store[f"cc:{ORG_A}:email-att-text-ocr:{ATT_ID}"] = json.dumps({
+        h.text_redis.store[f"cc:{ORG_A}:email-att-text-v2-ocr:{ATT_ID}"] = json.dumps({
             "kind": "txt", "text": body.decode()[:200_000], "truncated": True,
             "chars": 200_000, "reason": None, "whole": True,
         })
@@ -420,17 +420,18 @@ class TestTheTextRoute:
 
     async def test_a_read_that_the_reader_stopped_is_truncated_too(self, monkeypatch) -> None:
         monkeypatch.setattr(at, "MAX_TEXT_LINES", 2)
+        # The readers run here for this test. The child has its own (task 6072).
+        monkeypatch.setattr(tools, "extract_text", at.extract_text)
         _Harness(monkeypatch, filename="rows.csv", payload=b"a\nb\nc\nd")
         got = await _text()
         assert (got.text, got.truncated) == ("a\nb", True)
 
     @pytest.mark.parametrize(("filename", "mime"), [
-        ("archive.zip", "application/zip"),
-        ("macros.xlsm", "application/vnd.ms-excel.sheet.macroEnabled.12"),
+        ("archive.rar", "application/vnd.rar"),
         ("binary.xlsb", "application/vnd.ms-excel.sheet.binary.macroEnabled.12"),
         ("tool.exe", "text/plain"),
         ("noname", "application/octet-stream"),
-    ], ids=["zip", "xlsm", "xlsb", "exe-claims-text", "no-type"])
+    ], ids=["rar", "xlsb", "exe-claims-text", "no-type"])
     async def test_an_unknown_type_gives_no_text_and_no_fetch(
         self, monkeypatch, filename, mime,
     ) -> None:
@@ -441,7 +442,8 @@ class TestTheTextRoute:
         assert (got.kind, got.text, got.chars) == ("unsupported", "", 0)
         suffix = filename[filename.rfind("."):] if "." in filename else ""
         assert got.reason == at.unsupported_sentence(suffix)
-        assert at.SUPPORTED_SENTENCE in got.reason or "Unpack it" in got.reason
+        assert any(step in got.reason for step in (
+            at.SUPPORTED_SENTENCE, "Unpack it", "Open it in Excel"))
         assert h.provider_calls == 0 and h.redis.calls == []
 
     @pytest.mark.parametrize(("filename", "mime", "app"), [
@@ -450,7 +452,7 @@ class TestTheTextRoute:
         ("old.ppt", "application/vnd.ms-powerpoint", "PowerPoint"),
         ("noname", "application/msword", "Word"),
     ], ids=["xls", "doc", "ppt", "doc-by-type"])
-    async def test_an_older_office_file_says_how_to_save_it(
+    async def test_a_broken_older_office_file_says_how_to_save_it(
         self, monkeypatch, filename, mime, app,
     ) -> None:
         """Attachment formats: the shared sentence of ``LEGACY_OFFICE``."""
@@ -461,12 +463,11 @@ class TestTheTextRoute:
         assert got.reason == at.unsupported_sentence(suffix)
         assert f"older {app} file" in got.reason
         assert h.provider_calls == 1
-        # The refusal is cached, and the drafter (no OCR) never fetches it.
+        # The refusal is cached. The drafter (no OCR) gets the same one.
         h.redis.store.clear()
         assert await _text() == got and h.provider_calls == 1
         h.text_redis.store.clear()
-        quick = await m.attachment_text(ATT_ID, _user(), ocr=False)
-        assert quick == got and h.provider_calls == 1
+        assert await m.attachment_text(ATT_ID, _user(), ocr=False) == got
 
     @pytest.mark.parametrize(("payload", "kind", "want"), [
         (b"<html><table><tr><td>Total</td><td>50</td></tr></table></html>", "html", "Total\t50"),
@@ -587,6 +588,8 @@ class TestTheTextRoute:
             raise ValueError("a page that does not parse")
 
         monkeypatch.setattr(pypdf.PageObject, "extract_text", _fails)
+        # The readers run here for this test. The child has its own (task 6072).
+        monkeypatch.setattr(tools, "extract_text", at.extract_text)
         h = _Harness(monkeypatch, filename="broken.pdf", payload=_pdf(["one", "two"]))
         got = await _text()
         assert (got.kind, got.text, got.chars) == ("unreadable", "", 0), got
@@ -606,6 +609,8 @@ class TestTheTextRoute:
             return real(page, *a, **k)
 
         monkeypatch.setattr(pypdf.PageObject, "extract_text", _first_fails)
+        # The readers run here for this test. The child has its own (task 6072).
+        monkeypatch.setattr(tools, "extract_text", at.extract_text)
         _Harness(monkeypatch, filename="half.pdf", payload=_pdf(["lost", "kept words"]))
         got = await _text()
         assert got.kind == "pdf", got
@@ -642,7 +647,7 @@ class TestTheTextRoute:
         for spelling in spellings:
             got = await _text(att=spelling)
             assert got.text == "cached words"
-        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text-ocr:{ATT_ID}"]
+        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text-v2-ocr:{ATT_ID}"]
         assert {p["aid"] for p in h.params} == {ATT_ID}, "the query took a raw spelling"
 
     async def test_a_second_read_serves_the_cached_text_with_no_parse(
@@ -656,7 +661,7 @@ class TestTheTextRoute:
         assert first == second and first.kind == "pdf"
         assert parses == [".pdf"], "the second read parsed the file again"
         assert h.provider_calls == 1
-        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text-ocr:{ATT_ID}"]
+        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text-v2-ocr:{ATT_ID}"]
 
     async def test_a_cached_read_answers_while_another_read_holds_the_hold(
         self, monkeypatch,
@@ -1692,8 +1697,8 @@ class TestTheOwnerCheckOnARealDatabase:
                 "only the two owner reads may reach the provider"
             )
             assert sorted(fake_provider["redis"].store) == sorted([
-                f"cc:{p.org_b}:email-att:{att_a}", f"cc:{p.org_b}:email-att-text-ocr:{att_a}",
-                f"cc:{p.org_a}:email-att:{att_c}", f"cc:{p.org_a}:email-att-text-ocr:{att_c}",
+                f"cc:{p.org_b}:email-att:{att_a}", f"cc:{p.org_b}:email-att-text-v2-ocr:{att_a}",
+                f"cc:{p.org_a}:email-att:{att_c}", f"cc:{p.org_a}:email-att-text-v2-ocr:{att_c}",
             ]), "one entry for each row, whatever the spelling"
         finally:
             _purge(p.admin_engine, [acc_a, acc_c])

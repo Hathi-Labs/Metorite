@@ -1704,6 +1704,25 @@ def _gone_runs_sql() -> str:
             f" AND r.status IN ({_GONE_STATUSES}) AND {addressee_gone_sql('r')}")
 
 
+async def gone_run_ids(db: Any, run_ids: list[str]) -> set[str] | None:
+    """SW-121e3 (task 6002). The runs of *run_ids* whose open question nobody
+    can answer, by :func:`_gone_runs_sql`, the one text. The list of
+    ``agent_questions.py`` reads it. The org is the bound tenant of the
+    session (:func:`_bound_needs_agent_binds`), never request input (R5).
+    ``None`` when ``AGENT_ANSWER_ADDRESSEE_ORGS`` does not hold the org, so
+    the caller sends no key and a flag-off wire is the wire of ``main``."""
+    binds = _bound_needs_agent_binds()
+    if not binds[ADDR_GONE_BIND]:
+        return None
+    if not run_ids:
+        return set()
+    found = await db.execute(
+        text(_gone_runs_sql()),
+        {"ids": list(run_ids), STAND_INS_BIND: binds[STAND_INS_BIND]},
+    )
+    return {str(row.id) for row in found.fetchall()}
+
+
 async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
     """The wire shape of each run, with its derived ``state``, its open
     elicitation, its newest ephemeral line and its open strand (SW-10a).

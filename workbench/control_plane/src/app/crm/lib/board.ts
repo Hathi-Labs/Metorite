@@ -11,7 +11,16 @@ import { resolveHue, statusAccent, type StatusAccent } from "@/lib/statusAccent"
 import type { CrmMode } from "./connect";
 import { isRetired, visibleLanes } from "./emptyStages";
 import { stageAgeDays } from "./format";
-import type { Deal, Lead, MoneyTotals, Pipeline, PipelineLane, Status, StatusType } from "./types";
+import type {
+  Deal,
+  DealPipeline,
+  Lead,
+  MoneyTotals,
+  Pipeline,
+  PipelineLane,
+  Status,
+  StatusType,
+} from "./types";
 
 /** A lane as the board renders it: the wire lane. Its colour is `stageAccent`. */
 export type BoardLane = PipelineLane;
@@ -253,6 +262,23 @@ export function toLeadLanes(
       };
     });
   return visibleLanes(lanes, true);
+}
+
+/**
+ * The lanes of the Leads board in one lead pipeline (CRM-M4b): its statuses in
+ * its own order, then each other status that still holds a lead of it, so no
+ * lead disappears. No pipeline: every lane, as it was.
+ */
+export function leadLanesOf(
+  lanes: readonly LeadLane[],
+  pipeline: Pick<DealPipeline, "stages"> | null | undefined,
+): LeadLane[] {
+  if (!pipeline) return [...lanes];
+  const place = new Map(pipeline.stages.map((stage) => [stage.id, stage.position]));
+  const at = (lane: LeadLane) => place.get(lane.status.id) ?? Number.MAX_SAFE_INTEGER;
+  return lanes
+    .filter((lane) => place.has(lane.status.id) || lane.count > 0)
+    .sort((a, b) => at(a) - at(b));
 }
 
 /**

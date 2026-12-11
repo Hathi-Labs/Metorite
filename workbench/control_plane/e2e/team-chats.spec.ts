@@ -16,6 +16,8 @@ import { stubApi } from "./visual/harness";
  *   4. A person taken off the list kept the messages on an idle screen.
  *   5. "Show all" on the newest message jumped past it.
  *   6. A shorter time to keep erased messages with no question.
+ *
+ * The tab "What happened" (TC-5b, task 6077, §7.7) has its cases at the end.
  */
 
 const ME = {
@@ -59,6 +61,20 @@ const messages = (last: string) =>
     edited: false,
   }));
 
+const insight = (n: number, over: object) => ({
+  id: `i${n}`,
+  kind: "promise",
+  label: "Will send the revised quote",
+  due_on: null,
+  sure: true,
+  state: "open",
+  message_id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+  sent_at: "2026-12-09T04:03:00Z",
+  sender: "Arun",
+  body: "kal subah bhej dunga",
+  ...over,
+});
+
 interface Sent {
   method: string;
   path: string;
@@ -69,12 +85,18 @@ interface World {
   sent: Sent[];
   /** The answer of the list. A test changes it while the page is open. */
   list: { status: number; body: unknown };
+  /** The answer of What happened. */
+  insights: { status: number; body: unknown };
 }
 
 async function openTeamChats(page: Page, newest = "the newest message"): Promise<World> {
   const world: World = {
     sent: [],
     list: { status: 200, body: { chats: [CHAT], can_manage: true } },
+    insights: {
+      status: 200,
+      body: { insights: [insight(3, {}), insight(2, { kind: "problem", label: "A pallet broke", sure: false, sender: "Meena" })] },
+    },
   };
   await stubApi(page, {
     "auth/me": ME,
@@ -94,6 +116,9 @@ async function openTeamChats(page: Page, newest = "the newest message"): Promise
   });
   await page.route("**/api/team-chats/*/messages**", (route) =>
     route.fulfill({ json: { chat: {}, messages: messages(newest), has_older: false, has_newer: false } }),
+  );
+  await page.route("**/api/team-chats/*/insights", (route) =>
+    route.fulfill({ status: world.insights.status, json: world.insights.body as object }),
   );
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/team-chats");
@@ -238,5 +263,54 @@ test.describe("team chats", () => {
     await choose("90 days");
     await expect.poll(() => world.sent.length).toBe(3);
     expect(JSON.parse(world.sent[2].body)).toEqual({ keep_days: 90 });
+  });
+
+  test("an item of What happened opens its message, and Back comes back to the items", async ({ page }) => {
+    await openTeamChats(page);
+    await expect(page.getByRole("tab", { name: "Messages" })).toHaveAttribute("aria-selected", "true");
+    await page.getByRole("tab", { name: "What happened" }).click();
+    await expect(page).toHaveURL(new RegExp(`/team-chats/${ID}\\?view=happened$`));
+    const items = page.getByRole("tabpanel").getByRole("listitem");
+    await expect(items).toHaveCount(2);
+    await expect(items.nth(0)).toContainText("Promised");
+    await expect(items.nth(0)).not.toContainText("Maybe");
+    await expect(items.nth(1)).toContainText("Maybe");
+    await expect(page.getByText("the newest message")).toBeHidden();
+
+    await items.nth(0).getByRole("link").click();
+    await expect(page).toHaveURL(/\?message=00000000-0000-4000-8000-000000000003$/);
+    await expect(page.getByRole("tab", { name: "Messages" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByText("message 3", { exact: true })).toBeInViewport();
+    await page.goBack();
+    await expect(items).toHaveCount(2);
+    await expect(items.nth(0)).toBeVisible();
+
+    // The messages kept their place under the items.
+    await page.getByRole("tab", { name: "Messages" }).click();
+    await expect(page.getByText("message 3", { exact: true })).toBeInViewport();
+  });
+
+  test("a link to a message opens the messages, and a group with no item says one sentence", async ({ page }) => {
+    const world = await openTeamChats(page);
+    world.insights.body = { insights: [] };
+    await page.goto(`/team-chats/${ID}?view=happened&message=00000000-0000-4000-8000-000000000003`);
+    await expect(page.getByText("message 3", { exact: true })).toBeInViewport({ timeout: 30_000 });
+    await page.getByRole("tab", { name: "What happened" }).click();
+    await expect(page.getByText("Nothing to show from the last 30 days.")).toBeVisible();
+  });
+
+  test("a person who may not read the group sees what an unknown group shows", async ({ page }) => {
+    const world = await openTeamChats(page);
+    await page.goto("/team-chats/3f2a9c1e-0000-4000-8000-00000000dead");
+    const main = page.locator("body");
+    await expect(page.getByText("You cannot read this group.")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("tab")).toHaveCount(0);
+    const unknown = await main.innerText();
+
+    world.insights = { status: 404, body: { detail: { code: "no_chat", message: "x" } } };
+    await page.goto(`/team-chats/${ID}?view=happened`);
+    await expect(page.getByText("You cannot read this group.")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("tab")).toHaveCount(0);
+    expect(await main.innerText()).toBe(unknown);
   });
 });

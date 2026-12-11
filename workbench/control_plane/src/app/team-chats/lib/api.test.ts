@@ -14,6 +14,7 @@ import {
   newGroupForm,
   newestFirst,
   peopleChange,
+  readInsights,
   readMessages,
   removeGroup,
   searchMessages,
@@ -57,6 +58,15 @@ describe("the requests", () => {
     await readMessages("c1", { around: "m1" });
     await readMessages("c1", null);
     expect(calls.map((c) => c.url)).toEqual(["/api/team-chats/c1/messages?around=m1", "/api/team-chats/c1/messages?"]);
+  });
+
+  it("what happened is one read that no cache keeps, and its 404 closes the group", async () => {
+    answer = () => json({ insights: [{ id: "i1" }] });
+    expect(await readInsights("c1")).toEqual([{ id: "i1" }]);
+    expect(calls[0]).toMatchObject({ url: "/api/team-chats/c1/insights", init: { cache: "no-store" } });
+    answer = () => json({ detail: { code: "no_chat", message: "x" } }, 404);
+    const err = await readInsights("c1").catch((e: unknown) => e as TeamChatError);
+    expect(closesGroup(err as TeamChatError)).toBe(true);
   });
 
   it("a new group sends one field for each person", () => {

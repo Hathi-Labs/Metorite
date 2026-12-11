@@ -95,7 +95,10 @@ SPEC = REPO_ROOT / "project-docs" / "specs" / "crm_conversational.md"
 #: the targets, one form, the submissions and the codes (27 to 22).
 #: CRM-M10 S10b (task 5352) paid the seven writes of the web forms, and made
 #: the preview page and the QR image class X (22 to 13).
-PLANNED_CEILING = 13
+#: CRM-M4b (task 2045) gave the PATCH of a pipeline a tool, for the feed of a
+#: lead pipeline (13 to 12). The rename of a pipeline still has no chat tool:
+#: the CRM-M2j row of crm_conversational.md tracks it.
+PLANNED_CEILING = 12
 
 #: The directory of the CRM client files, relative to ``src``.
 CLIENT_DIR = "app/crm/lib/"

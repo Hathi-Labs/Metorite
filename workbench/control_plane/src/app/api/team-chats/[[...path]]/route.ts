@@ -1,7 +1,7 @@
 /**
  * /api/team-chats/[[...path]]: Team chats (team_chats.md §7.2, TC-2b).
  *
- * Proxies the seven calls of Team chats to the gateway's /team-chats API, as
+ * Proxies the calls of Team chats to the gateway's /team-chats API, as
  * the signed-in member. An OPTIONAL catch-all, because the list and a new
  * group are the bare path.
  *
@@ -9,6 +9,7 @@
  * - POST   /api/team-chats                 add a group from a file (multipart)
  * - POST   /api/team-chats/search          search the messages (JSON)
  * - GET    /api/team-chats/{id}/messages   one page of a group
+ * - GET    /api/team-chats/{id}/insights   what happened in a group
  * - POST   /api/team-chats/{id}/import     add a later file (multipart)
  * - PATCH  /api/team-chats/{id}            the title, the readers, the period
  * - DELETE /api/team-chats/{id}            remove the group
