@@ -195,7 +195,8 @@ def changed_since(row: Any, held: Draft) -> list[str]:
     live = content_of(row)
     raw = {k: v for k, v in held.base.items() if isinstance(v, dict | list)}
     base = content_of(SimpleNamespace(**{**row._mapping, **raw}))
-    return [k for k in FORM_KEYS if k in held.values
+    # A live value that is the one of the draft already is nothing to take back.
+    return [k for k in FORM_KEYS if k in held.values and held.values[k] != live[k]
             and (base[k] if k in raw else held.base.get(k, _UNKNOWN)) != live[k]]
 
 

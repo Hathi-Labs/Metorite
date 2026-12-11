@@ -575,6 +575,18 @@ async def test_an_update_refuses_a_key_that_changed_live_while_the_flag_was_off(
 
 
 @_DB_GATE
+async def test_a_live_change_to_the_value_of_the_draft_is_no_refusal(on, monkeypatch) -> None:
+    """Both made the same change, so an Update takes nothing back (P3-b)."""
+    form = await _save(on, await _form(on, on.org_a), name="Same", source_tags=["fair"])
+    monkeypatch.setattr(get_settings(), "crm_form_draft_orgs", "", raising=False)
+    res = await _do(on, form, "PATCH", "", {"version": form["version"], "name": "Same"})
+    assert res.status_code == 200, res.text
+    monkeypatch.setattr(get_settings(), "crm_form_draft_orgs", "*", raising=False)
+    form = await _update(on, await _get(on, form))
+    assert (form["name"], form["source_tags"], form["pending"]) == ("Same", ["fair"], None)
+
+
+@_DB_GATE
 async def test_a_restore_takes_the_live_values_of_now_as_its_base(on, monkeypatch) -> None:
     """Going back is a choice over the form of now, so it clears the refusal."""
     form = await _update(on, await _save(on, await _form(on, on.org_a), name="New"))

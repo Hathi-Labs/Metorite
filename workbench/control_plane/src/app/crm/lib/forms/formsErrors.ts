@@ -8,6 +8,10 @@ export const FORM_ERROR_WORDS: Record<string, string> = {
   door_missing: "The public link of this form is gone. Make a new form.",
   version_conflict: "Someone else saved this form after you opened it.",
   form_live: "This form is in use. Close a live form before you delete it. A CRM admin can change where its answers go.",
+  nothing_pending: "This form has no changes to publish.",
+  version_gone: "This version of the form is gone. Pick another one.",
+  draft_pending: "This form has changes that are not published. Publish or discard them first.",
+  live_changed: "Someone changed the live form after you began. Choose what to keep.",
   form_closed: "This form is closed. A closed form cannot open again.",
   form_not_live: "This form is a draft. Publish it first.",
   duplicate_mapping: "Two fields save to the same CRM field. Change one of them.",
@@ -51,6 +55,12 @@ export const PRIVACY_CODE = "privacy_contact_required";
 export const FORM_GONE = "This form does not exist any more.";
 
 export const codeOfError = (e: unknown): string | undefined => (e instanceof CrmError ? e.code : undefined);
+
+/** The keys that a 409 `live_changed` names: the live form changed under the draft (WF-3c). */
+export function clashKeys(e: unknown): string[] {
+  const keys = e instanceof CrmError ? e.detail?.keys : null;
+  return Array.isArray(keys) ? keys.map(String) : [];
+}
 
 /** The `problems` of a 422 `invalid_field_spec`, as lines. */
 function problemsOf(e: CrmError): string[] {

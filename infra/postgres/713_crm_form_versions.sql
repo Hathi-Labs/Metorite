@@ -95,6 +95,9 @@ CREATE TABLE IF NOT EXISTS crm_form_versions (
         jsonb_typeof(content) = 'object' AND octet_length(content::text) <= 262144)
 );
 
+-- A database that ran an earlier build of this file has the table with no `changed`.
+ALTER TABLE crm_form_versions ADD COLUMN IF NOT EXISTS changed TEXT[];
+
 DO $rls$
 BEGIN
     IF NOT EXISTS (

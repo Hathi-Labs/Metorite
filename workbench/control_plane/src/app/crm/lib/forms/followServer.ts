@@ -5,6 +5,7 @@
 // are not saved are never lost: the member chooses. The version of the form
 // tells a newer read from an old one, so a read with no news does nothing.
 
+import { shownForm } from "./drafts";
 import { isDirty, modelOf, type FormModel } from "./editorState";
 import type { Form } from "./types";
 
@@ -20,14 +21,14 @@ export type Follow = "none" | "take" | "keep" | "ask";
 
 export function followRead(held: Held, read: Form | null): Follow {
   if (!read || !held.saved || read.id !== held.saved.id || read.version <= held.saved.version) return "none";
-  const next = modelOf(read);
+  const next = modelOf(shownForm(read));
   if (!isDirty(held.model, held.baseline) || !isDirty(held.model, next)) return "take";
   return isDirty(next, held.baseline) ? "ask" : "keep";
 }
 
 /** Show the read. No edit stays. */
 export function takeRead(read: Form): Held {
-  const model = modelOf(read);
+  const model = modelOf(shownForm(read));
   return { saved: read, baseline: model, model };
 }
 
@@ -38,7 +39,7 @@ export function takeRead(read: Form): Held {
  * so it stays unsaved. The saved form and its version are the answer's, so the next save goes through.
  */
 export function landAnswer(started: FormModel, now: FormModel, answer: Form): Held {
-  const server = modelOf(answer);
+  const server = modelOf(shownForm(answer));
   const model = { ...server } as Record<string, unknown>;
   for (const key of Object.keys(now) as (keyof FormModel)[]) {
     if (JSON.stringify(started[key]) !== JSON.stringify(now[key])) model[key] = now[key];
@@ -48,7 +49,7 @@ export function landAnswer(started: FormModel, now: FormModel, answer: Form): He
 
 /** Keep the edits over the read. The next save sends the version of the read, so it goes through. */
 export function keepEdits(held: Held, read: Form): Held {
-  return { saved: read, baseline: modelOf(read), model: held.model };
+  return { saved: read, baseline: modelOf(shownForm(read)), model: held.model };
 }
 
 type Detail = { id: string; form: Form | null; error: string | null };

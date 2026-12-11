@@ -47,6 +47,13 @@ export function createFormsApi(): FormsApi {
     update: (id, input, version) =>
       call<Form>(at(id), { method: "PATCH", body: JSON.stringify({ ...input, version }) }),
     publish: (id, version) => call<Form>(`${at(id)}/publish`, { method: "POST", body: JSON.stringify({ version }) }),
+    // WF-3c: the draft and the old versions of a live form (`routes/crm/form_versions.py`).
+    savePending: (id, keys, version) => call<Form>(`${at(id)}/pending`, { method: "PUT", body: JSON.stringify({ ...keys, version }) }),
+    dropPending: (id, version) => call<Form>(`${at(id)}/pending?version=${version}`, { method: "DELETE" }),
+    updateLive: (id, version) => call<Form>(`${at(id)}/update`, { method: "POST", body: JSON.stringify({ version }) }),
+    versions: (id) => call(`${at(id)}/versions`),
+    version: (id, number) => call(`${at(id)}/versions/${number}`),
+    restore: (id, number, version) => call(`${at(id)}/versions/${number}/restore`, { method: "POST", body: JSON.stringify({ version }) }),
     pause: (id) => post<Form>(`${at(id)}/pause`),
     close: (id) => post<Form>(`${at(id)}/close`),
     rotateToken: (id) => post<{ token: string }>(`${at(id)}/rotate-token`),

@@ -751,6 +751,8 @@ export type CrmModeBody = {
   form_studio?: boolean;
   /** UX-1b2 (task 5568): true when `CRM_FORM_RETRY_ORGS` holds this org. The form editor shows its banners. */
   form_retry?: boolean;
+  /** WF-3c (task 6092): true when `CRM_FORM_DRAFT_ORGS` holds this org. A live form then keeps its changes until Update. */
+  form_draft?: boolean;
   /**
    * CRX-1b (task 2734): true when `CRM_MODULES_ORGS` lets this Native org make
    * modules of its own. Each other CRM leaves it out.

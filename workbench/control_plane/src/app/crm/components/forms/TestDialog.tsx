@@ -16,6 +16,7 @@ import { Checkbox } from "@/components/ui/Checkbox";
 import { Input, Textarea } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 import SelectButton from "@/components/ui/SelectButton";
+import { shownForm } from "../../lib/forms/drafts";
 import { getFormsApi } from "../../lib/forms/formsApi";
 import { FORM_ERROR_WORDS, formsErrorMessage } from "../../lib/forms/formsErrors";
 import { CrmError } from "../../lib/api";
@@ -23,6 +24,7 @@ import { testWords } from "../../lib/forms/resultsModel";
 import type { Form, FormField, FormTestResult, FormsLists } from "../../lib/forms/types";
 
 export const TEST_NOTE = "The test uses the saved form. It makes no record, no task and no mail. Nothing is kept.";
+export const TEST_DRAFT_NOTE = "The test uses your changes that are not published. It makes no record, no task and no mail. Nothing is kept.";
 export const TEST_BUSY = "A test of a form of your company runs now. Try again in a moment.";
 
 type Values = Record<string, string | boolean>;
@@ -84,8 +86,10 @@ export function bodyOf(fields: readonly FormField[], values: Values, marketing: 
   return { fields: out, ...(marketing ? { marketing: true as const } : {}) };
 }
 
-export default function TestDialog({ open, onClose, form, lists }: { open: boolean; onClose: () => void; form: Form; lists?: FormsLists }) {
+export default function TestDialog({ open, onClose, form: saved, lists }: { open: boolean; onClose: () => void; form: Form; lists?: FormsLists }) {
   const uid = useId();
+  // WF-3c: the test of a live form with changes is the test of those changes.
+  const form = shownForm(saved);
   const [values, setValues] = useState<Values>({});
   const [marketing, setMarketing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -97,7 +101,7 @@ export default function TestDialog({ open, onClose, form, lists }: { open: boole
     setError(null);
     setResult(null);
     try {
-      setResult(await getFormsApi().test(form.id, bodyOf(form.fields, values, marketing)));
+      setResult(await getFormsApi().test(form.id, { ...bodyOf(form.fields, values, marketing), ...(form !== saved ? { draft: true as const } : {}) }));
     } catch (e) {
       setError(testErrorWords(e));
     } finally {
@@ -106,7 +110,7 @@ export default function TestDialog({ open, onClose, form, lists }: { open: boole
   }
 
   return (
-    <Modal open={open} onClose={onClose} title="Send a test" description={TEST_NOTE} icon="FlaskConical" size="lg">
+    <Modal open={open} onClose={onClose} title="Send a test" description={form !== saved ? TEST_DRAFT_NOTE : TEST_NOTE} icon="FlaskConical" size="lg">
       <div className="space-y-4 p-4" data-forms-test="">
         <div className="space-y-3">
           {form.fields.map((f) => (

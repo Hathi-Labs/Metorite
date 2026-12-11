@@ -31,6 +31,7 @@ export const LOCAL_PREVIEW_NOTE =
   "The page did not load, so this is a simple drawing of it. It may look different. Your next change tries again.";
 export const PREVIEW_LOADING = "Loading the preview";
 export const PICK_HINT = "Click a part of the page to change it.";
+export const TAP_HINT = "Tap a part of the page to change it.";
 /** The layer is for a pointer. The list of the questions is the way of the keyboard. */
 export const PICK_LABEL = "Picture of the page. Use the list of questions to change it.";
 /** How often the app looks for a new document in the frame, in ms. The app may not listen in it. */
@@ -204,7 +205,10 @@ function PickMarks({ frame, box, room, scale, pick }: { frame: React.RefObject<H
       const r = el.getBoundingClientRect();
       // The outline of the whole page stands inside its edge, so it shows.
       const gap = el === doc.documentElement ? -2 : MARK_GAP;
-      return { left: left + r.left * by - gap, top: top + r.top * by - gap, width: r.width * by + 2 * gap, height: r.height * by + 2 * gap };
+      // A part as wide as the page has no room for a gap, so its sides stand inside the frame.
+      const x = Math.max(left + 1, left + r.left * by - gap);
+      const end = Math.min(left + outer.width - 1, left + r.right * by + gap);
+      return { left: x, top: top + r.top * by - gap, width: end - x, height: r.height * by + 2 * gap };
     };
     const tall = doc.documentElement.scrollHeight * by;
     setPlace((p) => (p && p.left === left && p.width === outer.width && p.tall === tall ? p : { left, width: outer.width, tall }));
@@ -373,7 +377,7 @@ export default function FormPreview({ form, wording, landing = false, pick }: { 
           </Button>
         </div>
       </header>
-      {pick && !thanks && !page.failed ? <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">{PICK_HINT}</p> : null}
+      {pick && !thanks && !page.failed ? <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground"><span className="pointer-coarse:hidden">{PICK_HINT}</span><span className="hidden pointer-coarse:inline">{TAP_HINT}</span></p> : null}
       {thanks ? (
         <div className="space-y-2 px-4 py-6" role="status" data-forms-thanks="">
           {model.thanks.kind === "message" ? (

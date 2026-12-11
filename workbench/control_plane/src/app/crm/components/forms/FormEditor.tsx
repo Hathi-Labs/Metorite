@@ -71,7 +71,8 @@ import {
 } from "../../lib/forms/editorState";
 import { ownedBy } from "../../lib/forms/templates";
 import { addSwitchQuestion, asksBeforeMove, followChoices, moveWords, retarget, routingIssues, rulesSentence } from "../../lib/forms/routing";
-import { codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
+import { clashKeys, codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
+import { draftBody, draftChanges, keepsDraft, restoredWords, shownForm, updateBody, updateNotes, updateTitle, withoutKeys, type Change } from "../../lib/forms/drafts";
 import { followRead, keepEdits, landAnswer, takeRead, type Held } from "../../lib/forms/followServer";
 import { LATE_PICTURE, placePicture } from "../../lib/forms/landing";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
@@ -97,9 +98,13 @@ import LookCard from "./LookCard";
 import PartSettings, { pickTitle, QuestionList, QUESTIONS_NOTE } from "./PartSettings";
 import { ThankYouMailSection } from "./ThankYouMailCard";
 import NewerVersionNotice from "./NewerVersionNotice";
+import DraftBar, { ChangeList, ClashList, WAITING } from "./DraftBar";
+import HistoryPanel from "./HistoryPanel";
 
 export const CLOSE_WORDS = "Closing is final. The form takes no more answers, and it cannot open again.";
 export const CLOSED_NOTE = "A closed form cannot open again.";
+export const DISCARD_WORDS = "Nobody but your team saw these changes. The form goes back to what visitors see now. You cannot undo this.";
+export const MODULE_WAITS = "This form has changes that are not published. Publish or discard them first. Then make the module.";
 export const SAVE_FIRST = "Save or discard your changes first.";
 export const PRIVACY_HINT = "Publish needs this address. The privacy notice tells visitors to write to it.";
 export const NAME_HIDDEN = "Your page shows the headline, not this name.";
@@ -159,6 +164,11 @@ export default function FormEditor({
   onAllAnswers,
   fixPart = null,
   onFixed,
+  drafts = false,
+  onSaveDraft,
+  onUpdate,
+  onDiscardDraft,
+  onRestore,
 }: {
   /** Null makes a new form. A newer version of the open form follows `lib/forms/followServer.ts`. */
   form: Form | null;
@@ -167,6 +177,13 @@ export default function FormEditor({
   onTab: (tab: FormTab) => void;
   /** `version` is null for a new form. */
   onSave: (input: FormIn, version: number | null) => Promise<Form>;
+  /** `form_draft` of `GET /crm/mode` (WF-3c): a live form keeps its changes until Update. Off: a save is live, as before. */
+  drafts?: boolean;
+  /** Keep `keys`, the whole draft of a live form. */
+  onSaveDraft?: (keys: Partial<FormIn>, version: number) => Promise<Form>;
+  onUpdate?: (version: number) => Promise<Form>;
+  onDiscardDraft?: (version: number) => Promise<Form>;
+  onRestore?: (number: number, version: number) => Promise<Form & { missing_pictures: string[]; left_out: string[] }>;
   /** `version` is the one that the member saw, for a publish. */
   onStatus: (action: StatusAction, version: number) => Promise<Form>;
   /** Read the form again, after a version conflict. */
@@ -210,7 +227,7 @@ export default function FormEditor({
   const uid = useId();
   const branding = useOrgBranding();
   const initial = useMemo(
-    () => (form ? modelOf(form) : studio ? ownedBy(withContact(blankModel(lists), memberEmail), lists, memberEmail) : blankModel(lists)),
+    () => (form ? modelOf(shownForm(form)) : studio ? ownedBy(withContact(blankModel(lists), memberEmail), lists, memberEmail) : blankModel(lists)),
     [form, lists, studio, memberEmail],
   );
   const [baseline, setBaseline] = useState<FormModel>(initial);
@@ -224,8 +241,12 @@ export default function FormEditor({
   const [mobilePreview, setMobilePreview] = useState(startOn === "preview");
   const [leaving, setLeaving] = useState(false);
   // A publish holds the form that its question shows, so a newer save of the chat does not go live unseen (WF-6a).
-  const [asking, setAsking] = useState<"close" | "move" | { publish: Form } | null>(null);
+  const [asking, setAsking] = useState<"close" | "move" | "discard" | { publish: Form } | { update: Form } | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
+  // WF-3c: the keys that an Update refused because the live form changed, what a "Go back" did, and History.
+  const [clash, setClash] = useState<string[]>([]);
+  const [restored, setRestored] = useState<string[]>([]);
+  const [history, setHistory] = useState(false);
   const [changing, setChanging] = useState(false);
   const [saved, setSaved] = useState<Form | null>(form);
   // The server answered 409 `mail_off`: the thank-you mail is off for the org (S13d).
@@ -434,13 +455,20 @@ export default function FormEditor({
       }
       return null;
     }
-    if (!moveAgreed && asksBeforeMove(saved, base, baseline)) {
+    // WF-3c: a change of a live form moves nothing before Update, and Update says where answers go.
+    const draft = keepsDraft(saved, drafts) && onSaveDraft ? saved : null;
+    if (!moveAgreed && !draft && asksBeforeMove(saved, base, baseline)) {
       setAsking("move");
       return null;
     }
     setSaving(true);
     try {
       const started = base;
+      if (draft && onSaveDraft) {
+        const out = await onSaveDraft(draftBody(draft, baseline, base), draft.version);
+        setRestored([]);
+        return land(started, out);
+      }
       return land(started, await onSave(toInput(base), saved?.version ?? null));
     } catch (e) {
       if (codeOfError(e) === "version_conflict") setConflict(true);
@@ -459,6 +487,7 @@ export default function FormEditor({
 
   /** "New module": the dialog opens when nothing in the form stops the save of it (WF-2d). */
   function newModule() {
+    if (keepsDraft(saved, drafts) && (dirty || saved?.pending)) return setStatusError(MODULE_WAITS);
     const stop = moduleIssues(model, lists, !saved);
     if (stop.length > 0) {
       setTried(true);
@@ -515,6 +544,7 @@ export default function FormEditor({
       }
     } catch (e) {
       if (codeOfError(e) === "version_conflict") setConflict(true);
+      else if (codeOfError(e) === "live_changed") setClash(clashKeys(e));
       else setStatusError(formsErrorMessage(e, "The status did not change."));
       pointToContact(e);
     } finally {
@@ -562,7 +592,63 @@ export default function FormEditor({
     else void act(() => onStatus("publish", ready.version), null, true);
   }
 
-  const asked = asking !== null && typeof asking === "object" ? asking.publish : null;
+  /** Make the draft of a live form live (WF-3c): save what changed, check what a publish needs, then ask. */
+  async function updateNow() {
+    setStatusError(null);
+    const need = requiredIssues(model, lists);
+    if (need.length > 0) {
+      setTried(true);
+      setGate(need);
+      setMobilePreview(false);
+      setPick(null);
+      return onTab(stepToShow(need, step));
+    }
+    const ready = dirty ? await save() : saved;
+    // Edits that end where the live form is leave nothing to update.
+    if (ready?.pending) setAsking({ update: ready });
+  }
+
+  /** Take parts out of the draft, or keep them over what is live now, after the live form changed. */
+  async function settle(keys: string[], mine: boolean) {
+    if (!saved || !onSaveDraft) return;
+    const held = saved.pending ?? {};
+    await act(async () => {
+      const out = await onSaveDraft(withoutKeys(held, keys), saved.version);
+      // The server takes the live values of now as the base of a key that comes in again.
+      const done = mine ? await onSaveDraft({ ...withoutKeys(held, keys), ...Object.fromEntries(Object.entries(held).filter(([k]) => keys.includes(k))) }, out.version) : out;
+      setClash((all) => all.filter((k) => !keys.includes(k)));
+      return done;
+    });
+  }
+
+  async function goBack(number: number) {
+    if (!saved || !onRestore) return;
+    // The answer of the call is the form on screen, so the read of the section waits.
+    setChanging(true);
+    try {
+      const { missing_pictures, left_out, ...out } = await onRestore(number, saved.version);
+      replace(out as Form);
+      setClash([]);
+      setPick(null);
+      setRestored(restoredWords(out as Form, missing_pictures, left_out));
+      setHistory(false);
+      onTab("edit");
+      setMobilePreview(true);
+    } catch (e) {
+      if (codeOfError(e) !== "version_conflict") throw e;
+      setHistory(false);
+      setConflict(true);
+    } finally {
+      setChanging(false);
+    }
+  }
+
+  const asked = asking !== null && typeof asking === "object" && "publish" in asking ? asking.publish : null;
+  const updating = asking !== null && typeof asking === "object" && "update" in asking ? asking.update : null;
+  const keeps = keepsDraft(saved, drafts);
+  const waiting = keeps && (dirty || !!saved?.pending);
+  const clashes: Change[] =
+    saved && clash.length > 0 ? draftChanges(saved, lists).filter((c) => c.keys.some((k) => clash.includes(k))) : [];
   const note = saveNote(!!saved, dirty);
   const title = saved?.name || model.name.trim() || "New form";
   const pipelines = [...lists.pipelines].sort((a, b) => a.position - b.position);
@@ -919,7 +1005,8 @@ export default function FormEditor({
       saved={saved}
       fields={model.fields}
       formName={model.name}
-      dirty={dirty}
+      // The approval is of the mail that is live. A mail that waits for Update has none yet (WF-3c).
+      dirty={dirty || (!!saved?.pending && "confirmation_mail" in saved.pending)}
       unavailable={mailOff}
       issues={bySection("mail").map((i) => i.message)}
       onChange={(confirmation_mail) => set({ confirmation_mail })}
@@ -1002,7 +1089,7 @@ export default function FormEditor({
         ) : note === "dirty" ? (
           <UnsavedMark label />
         ) : (
-          <span className="text-muted-foreground">{note === "not_saved" ? "Not saved yet" : "All changes saved."}</span>
+          <span className="text-muted-foreground">{note === "not_saved" ? "Not saved yet" : keeps && saved?.pending ? `Saved. ${WAITING}` : "All changes saved."}</span>
         )}
       </div>
       <Button variant="ghost" size="md" onClick={discard} disabled={!dirty || saving}>
@@ -1104,12 +1191,23 @@ export default function FormEditor({
         {dirty ? <UnsavedMark /> : null}
         <span className="inline-flex flex-wrap items-center gap-2" data-forms-status="">
           <StatusChip accent={statusAccentOf(saved?.status ?? "draft")} label={STATUS_WORDS[saved?.status ?? "draft"]} />
-          {studio && (!saved || saved.status === "draft" || saved.status === "paused") ? (
+          {waiting ? (
+            <Button variant="primary" size="sm" icon="Radio" disabled={changing || saving} onClick={() => void updateNow()}>
+              Update
+            </Button>
+          ) : null}
+          {keeps && saved?.status === "paused" ? (
+            // The draft stays a draft: this makes the form that was live take answers again.
+            <Button variant={waiting ? "secondary" : "primary"} size="sm" icon="Radio" disabled={dirty || changing} onClick={publish}>
+              Resume
+            </Button>
+          ) : null}
+          {studio && !keeps && (!saved || saved.status === "draft" || saved.status === "paused") ? (
             <Button variant="primary" size="sm" icon="Radio" disabled={changing || saving} onClick={() => void publishNow()}>
               {saved?.status === "paused" ? "Resume" : "Publish"}
             </Button>
           ) : null}
-          {!studio && saved && (saved.status === "draft" || saved.status === "paused") ? (
+          {!studio && !keeps && saved && (saved.status === "draft" || saved.status === "paused") ? (
             <Button variant="primary" size="sm" icon="Radio" disabled={dirty || changing} onClick={publish}>
               {saved.status === "paused" ? "Resume" : "Publish"}
             </Button>
@@ -1124,11 +1222,24 @@ export default function FormEditor({
               Close
             </Button>
           ) : null}
+          {drafts && saved && saved.status !== "draft" ? (
+            <Button variant="ghost" size="sm" icon="History" onClick={() => setHistory(true)}>
+              History
+            </Button>
+          ) : null}
         </span>
       </header>
       {!saved && !studio ? <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">Save the form to publish it.</p> : null}
       {saved?.status === "closed" ? <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">{CLOSED_NOTE}</p> : null}
-      {saved && dirty && saved.status !== "closed" && (!studio || saved.status === "live") ? (
+      {waiting && saved ? (
+        <DraftBar form={saved} lists={lists} dirty={dirty} busy={changing || saving} notice={saved.pending ? restored : []} onDiscard={() => setAsking("discard")} />
+      ) : restored.length > 0 ? (
+        <p role="status" className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">{restored.join(" ")}</p>
+      ) : null}
+      {clashes.length > 0 ? (
+        <ClashList changes={clashes} busy={changing || dirty} onKeepLive={(keys) => void settle(keys, false)} onUseMine={(keys) => void settle(keys, true)} />
+      ) : null}
+      {saved && dirty && !keeps && saved.status !== "closed" && (!studio || saved.status === "live") ? (
         <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">
           {SAVE_FIRST} {studio ? "Then you can pause or close the form." : "Then you can change the status."}
         </p>
@@ -1270,6 +1381,59 @@ export default function FormEditor({
         }}
         onCancel={() => setAsking(null)}
       />
+      <ConfirmDialog
+        open={updating !== null}
+        title={updating ? updateTitle(updating) : "Update the live form?"}
+        body={updating ? updateBody(updating) : ""}
+        confirmLabel="Update"
+        confirmVariant="primary"
+        icon="Radio"
+        onConfirm={() => {
+          setAsking(null);
+          if (updating && onUpdate) {
+            void act(async () => {
+              const out = await onUpdate(updating.version);
+              setClash([]);
+              setRestored([]);
+              return out;
+            });
+          }
+        }}
+        onCancel={() => setAsking(null)}
+      >
+        {updating ? (
+          <>
+            <div className="max-h-64 overflow-y-auto">
+              <ChangeList changes={draftChanges(updating, lists)} label="What Update changes" />
+            </div>
+            {updateNotes(updating, lists).map((line) => (
+              <p key={line} className="text-xs text-foreground">{line}</p>
+            ))}
+          </>
+        ) : null}
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={asking === "discard"}
+        title="Discard your changes?"
+        body={DISCARD_WORDS}
+        confirmLabel="Discard changes"
+        cancelLabel="Keep them"
+        icon="Undo2"
+        onConfirm={() => {
+          setAsking(null);
+          if (!saved || !onDiscardDraft) return;
+          void act(async () => {
+            const out = await onDiscardDraft(saved.version);
+            setClash([]);
+            setRestored([]);
+            return out;
+          });
+        }}
+        onCancel={() => setAsking(null)}
+      />
+      {history && saved ? (
+        <HistoryPanel form={saved} lists={lists} unpublished={waiting} canGoBack={keeps} onClose={() => setHistory(false)} onRestore={goBack} />
+      ) : null}
       <ConfirmDialog
         open={asking === "move"}
         title={MOVE_TITLE}

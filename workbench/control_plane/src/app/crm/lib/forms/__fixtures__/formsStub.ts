@@ -19,6 +19,7 @@ import type {
   FormTestResult,
   Submission,
 } from "../types";
+import type { FormVersion } from "../drafts";
 import type { FormModuleIn } from "../moduleFromForm";
 import type { DealPipeline } from "../../types";
 import type { CrmOwner } from "../../filterBar";
@@ -195,6 +196,9 @@ export function seedForms(): Form[] {
   ];
 }
 
+/** `FORM_KEYS` of `routes/crm/forms.py`, as far as the stub keeps them. */
+const FORM_KEYS = ["name", "target", "lead_pipeline_id", "deal_pipeline_id", "deal_stage_id", "fields", "owner_rule", "allowed_origins", "thank_you", "show_marketing_box", "source_tags", "daily_cap", "privacy_contact", "campaign_id", "closes_at", "design", "landing", "routing", "confirmation_mail"];
+
 export type StubReply = { status: number; contentType: string; body: string };
 export type StubOptions = {
   forms?: Form[];
@@ -216,6 +220,8 @@ export type StubOptions = {
   retryFails?: boolean;
   /** False: the org has no lead pipeline. */
   leadPipelines?: boolean;
+  /** True: the org is on `CRM_FORM_DRAFT_ORGS`, so a live form keeps its changes in `pending` (WF-3c). */
+  drafts?: boolean;
   /** The modules that the company made. `POST /forms/{id}/module` adds one (WF-2d). */
   modules?: FormTargetDef[];
 };
@@ -270,9 +276,79 @@ export function createFormsStub(options: StubOptions = {}) {
   const now = () => new Date().toISOString();
   const tokenOf = (id: string) => `demo_form_${id.replace(/-/g, "_")}`;
 
+  // WF-3c: the draft of each live form, with the live value of each key when it went in, and the old versions.
+  type Keys = Record<string, unknown>;
+  const waits = new Map<string, { values: Keys; base: Keys; by: string; at: string }>();
+  const versions = new Map<string, (FormVersion & { content: Keys })[]>();
+  const contentOf = (x: Form): Keys => copy(Object.fromEntries(FORM_KEYS.map((k) => [k, (x as Keys)[k] ?? null])));
+  const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  function hold(x: Form, keys: Keys, fresh = false): void {
+    const live = contentOf(x);
+    const was = fresh ? undefined : waits.get(x.id);
+    const values = Object.fromEntries(Object.entries(keys).filter(([k, v]) => !same(v, live[k])));
+    const base = Object.fromEntries(Object.keys(values).map((k) => [k, was && k in was.values ? was.base[k] : live[k]]));
+    if (Object.keys(values).length) waits.set(x.id, { values: copy(values), base, by: OWNERS[0].email, at: now() });
+    else waits.delete(x.id);
+    Object.assign(x, { version: x.version + 1, updated_at: now() });
+  }
+  function keep(x: Form, by: string | null): void {
+    const all = versions.get(x.id) ?? [];
+    const content = contentOf(x);
+    if (all[0] && same(all[0].content, content)) return;
+    const changed = all[0] ? FORM_KEYS.filter((k) => !same(content[k], all[0].content[k])) : null;
+    versions.set(x.id, [{ number: (all[0]?.number ?? 0) + 1, by, at: now(), live: false, changed, content }, ...all]);
+  }
+  /** The routes of `routes/crm/form_versions.py`, or null for another path. */
+  function draftRoute(method: string, url: URL, p: string, body: unknown): StubReply | null {
+    const hit = /^\/forms\/([^/]+)\/(pending|update|versions)(?:\/(\d+)(\/restore)?)?$/.exec(p);
+    if (!hit || !options.drafts) return null;
+    const x = forms.find((f) => f.id === decodeURIComponent(hit[1]));
+    if (!x) return NOT_FOUND();
+    const all = versions.get(x.id) ?? [];
+    const one = all.find((v) => v.number === Number(hit[3]));
+    const row = (v: FormVersion & { content: Keys }) => ({ number: v.number, by: v.by, at: v.at, changed: v.changed, live: same(v.content, contentOf(x)) });
+    if (method === "GET") {
+      if (!hit[3]) return json(200, { items: all.map(row) });
+      return one ? json(200, { ...row(one), content: one.content, missing_pictures: [] }) : refuse(409, "version_gone");
+    }
+    if (!admin) return refuse(403, "not_crm_admin");
+    const { version, ...keys } = (body ?? { version: Number(url.searchParams.get("version")) }) as Keys;
+    if (version !== x.version) return refuse(409, "version_conflict", { version: x.version });
+    if (method === "DELETE") {
+      hold(x, {});
+      return answer(200, x);
+    }
+    if (x.status !== "live" && x.status !== "paused") return refuse(409, x.status === "closed" ? "form_closed" : "form_not_live");
+    if (hit[2] === "pending") {
+      const bad = check({ ...x, ...(keys as Partial<FormIn>) }, modules);
+      if (bad) return bad;
+      hold(x, keys);
+      return answer(200, x);
+    }
+    if (hit[2] === "versions") {
+      if (!one) return refuse(409, "version_gone");
+      hold(x, one.content, true);
+      return json(200, { ...(JSON.parse(answer(200, x).body) as Form), missing_pictures: [], left_out: [] });
+    }
+    const held = waits.get(x.id);
+    if (!held) return refuse(409, "nothing_pending");
+    const since = Object.keys(held.values).filter((k) => !same(held.base[k], contentOf(x)[k]) && !same(held.values[k], contentOf(x)[k]));
+    if (since.length) return refuse(409, "live_changed", { keys: since });
+    if (!{ ...x, ...(held.values as Partial<FormIn>) }.privacy_contact?.trim()) return refuse(422, "privacy_contact_required");
+    keep(x, null);
+    Object.assign(x, copy(held.values), { version: x.version + 1, updated_at: now() });
+    waits.delete(x.id);
+    keep(x, OWNERS[0].email);
+    return answer(200, x);
+  }
+  const pendingOf = (x: Form) => {
+    const held = waits.get(x.id);
+    return options.drafts ? { pending: held?.values ?? null, pending_by: held?.by ?? null, pending_at: held?.at ?? null } : {};
+  };
+
   /** One `Form` answer: each carries `consent_wording`. */
   const answer = (status: number, x: Form) =>
-    json(status, { ...x, confirmation_mail: x.confirmation_mail ?? null, confirmation_mail_approval: approvalOf(x), consent_wording: wordingOf(x.privacy_contact) });
+    json(status, { ...x, ...pendingOf(x), confirmation_mail: x.confirmation_mail ?? null, confirmation_mail_approval: approvalOf(x), consent_wording: wordingOf(x.privacy_contact) });
 
   // `form_mail.approval_out`: the approval stands only while the text of now is the approved text.
   const approved = new Map<string, { by: string; at: string; mail: string }>();
@@ -293,6 +369,7 @@ export function createFormsStub(options: StubOptions = {}) {
     submissions_7d: Math.min(x.submissions_total, 12),
     submissions_total: x.submissions_total,
     seen_host: x.seen_on?.[0]?.host ?? null,
+    ...(options.drafts ? { has_pending: waits.has(x.id) } : {}),
     updated_at: x.updated_at,
   });
 
@@ -433,6 +510,8 @@ export function createFormsStub(options: StubOptions = {}) {
       if (!options.retryFails) Object.assign(row, { outcome: "created", record: { kind: "lead", id: "11111111-1111-1111-1111-111111111111" } });
       return json(200, { id: row.id, outcome: row.outcome, record: row.record });
     }
+    const drafted = draftRoute(method, url, p, body);
+    if (drafted) return drafted;
     const hit = /^\/forms\/([^/]+)(?:\/(publish|pause|close|rotate-token|embed|qr\.svg|submissions|test|module|confirmation-mail\/approve))?$/.exec(p);
     if (!hit) return NOT_FOUND();
     const form = forms.find((x) => x.id === decodeURIComponent(hit[1]));
@@ -518,6 +597,8 @@ export function createFormsStub(options: StubOptions = {}) {
     if (method === "PATCH") {
       const { version, ...input } = body as FormIn & { version: number };
       if (version !== form.version) return refuse(409, "version_conflict");
+      const clash = Object.keys(waits.get(form.id)?.values ?? {}).filter((k) => k in input && !same((input as unknown as Keys)[k], contentOf(form)[k]));
+      if (clash.length) return refuse(409, "draft_pending", { keys: clash });
       const moved =
         input.target !== form.target ||
         input.deal_pipeline_id !== form.deal_pipeline_id ||

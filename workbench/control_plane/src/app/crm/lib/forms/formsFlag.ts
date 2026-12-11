@@ -40,6 +40,11 @@ export function retryOn(body: CrmModeBody | null | undefined): boolean {
   return !!body && (body as { form_retry?: unknown }).form_retry === true;
 }
 
+/** True only for an explicit `form_draft: true`: a live form keeps its changes in a draft until Update (WF-3c, task 6092). */
+export function draftOn(body: CrmModeBody | null | undefined): boolean {
+  return !!body && (body as { form_draft?: unknown }).form_draft === true;
+}
+
 /** The pure rule: mode and flag to the state of the section. */
 export function formsGate(mode: CrmMode, flagOn: boolean, loading = false): FormsGate {
   if (mode === "mirror") return "mirror";
@@ -53,8 +58,8 @@ export function showFormsRow(mode: CrmMode, flagOn: boolean): boolean {
   return mode === "native" && flagOn;
 }
 
-export function useFormsGate(mode: CrmMode): { gate: FormsGate; flagOn: boolean; landing: boolean; studio: boolean; retry: boolean } {
+export function useFormsGate(mode: CrmMode): { gate: FormsGate; flagOn: boolean; landing: boolean; studio: boolean; retry: boolean; draft: boolean } {
   const { body, loading } = useModeRead(mode === "native");
   const flagOn = formsOn(body);
-  return { gate: formsGate(mode, flagOn, loading), flagOn, landing: flagOn && landingOn(body), studio: flagOn && studioOn(body), retry: flagOn && retryOn(body) };
+  return { gate: formsGate(mode, flagOn, loading), flagOn, landing: flagOn && landingOn(body), studio: flagOn && studioOn(body), retry: flagOn && retryOn(body), draft: flagOn && draftOn(body) };
 }
