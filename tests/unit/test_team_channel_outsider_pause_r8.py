@@ -200,7 +200,9 @@ class _FakeAdapter:
     def __init__(self) -> None:
         self.sent: list[str] = []
 
-    async def deliver_checked(self, channel: Any, message: CheckedMessage) -> None:
+    async def deliver_checked(
+        self, channel: Any, message: CheckedMessage, sender: str, *, db: Any,
+    ) -> None:
         assert isinstance(message, CheckedMessage)
         self.sent.append(message.text)
 
