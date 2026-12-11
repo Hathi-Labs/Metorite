@@ -1059,6 +1059,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_catalogue.py.
     crm_catalogue_orgs: str = ""
 
+    # `crm_cohorts_orgs` (CRX rung 5d, task 6126, 2026-12-11) lists the
+    # organization ids whose CRM gets "Leads by month" and "Which source pays"
+    # (`crm_complete.md` §7a, 5d), in the grammar of `crm_orgs`. An org needs
+    # `crm_funnel_orgs` too. Default empty means NO organization:
+    # `GET /crm/reports/cohorts`, `/sources` and their `/records` answer 404,
+    # and `GET /crm/mode` leaves out `cohorts`. The one reader is
+    # `gateway.routes.crm.flags.cohorts_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). The routes read only, so a
+    # flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_cohorts_r8.py.
+    crm_cohorts_orgs: str = ""
+
     # `crm_core_filter_words_orgs` (WS-53 CRM-UI-1g, task 4622, 2026-11-30)
     # lists the organization ids whose core CRM lists take the filter words
     # `custom.<key>.has`, `.starts`, `.not`, `.empty`, `.from` and `.to`

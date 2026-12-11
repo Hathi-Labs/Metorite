@@ -201,6 +201,12 @@ _FLOW = (
     "CRX 5c: the dark flow chart and the cumulative flow, for the Reports tab (crm_complete.md "
     "§7a). The chat says the numbers of the same cohort through crm_funnel."
 )
+#: CRX 5d (task 6126): the records behind one number, behind CRM_COHORTS_ORGS.
+_COHORTS = (
+    "CRX 5d: the dark list of the records behind one number of Leads by month or of Which "
+    "source pays (crm_complete.md §7a). The screen opens it. The chat tool crm_funnel says "
+    "the numbers of the two reports and reads no record of them."
+)
 #: CRX 5a (task 6105): the dark journey strip, behind CRM_JOURNEY_STRIP_ORGS.
 _JOURNEY = (
     "CRX 5a: the dark journey of one record, for the strip on its page (crm_complete.md "
@@ -414,6 +420,11 @@ CRM = App(
         Route("GET", "/crm/reports/flow/records", "", "X", reason=_FLOW),
         Route("GET", "/crm/reports/cumulative", "", "X", reason=_FLOW),
         Route("GET", "/crm/reports/cumulative/records", "", "X", reason=_FLOW),
+        # CRX 5d (task 6126), dark behind CRM_COHORTS_ORGS too. The same chat tool.
+        Route("GET", "/crm/reports/cohorts", "crm_funnel", "A", off_door=_DOOR_READ),
+        Route("GET", "/crm/reports/cohorts/records", "", "X", reason=_COHORTS),
+        Route("GET", "/crm/reports/sources", "crm_funnel", "A", off_door=_DOOR_READ),
+        Route("GET", "/crm/reports/sources/records", "", "X", reason=_COHORTS),
         # AH-4 (task 5135, navigation_shell.md §4.6.9a rule 10): the CRM Home
         # read. The chat reads it through the `home` kind of crm_report.
         Route("GET", "/crm/home", "crm_report", "A", off_door=_DOOR_READ),

@@ -309,6 +309,7 @@ _READERS = {
         "gateway.routes.integrations_connections", "connect_guide_allowed",
     ),
     "CORE_EVENTS_ORGS": ("gateway.core_events", "core_events_allowed"),
+    "CRM_COHORTS_ORGS": ("gateway.routes.crm.flags", "cohorts_allowed"),
     "CRM_CORE_FILTER_WORDS_ORGS": ("gateway.routes.crm.flags", "core_filter_words_allowed"),
     "CRM_FORMS_ORGS": ("gateway.routes.crm.flags", "forms_allowed"),
     "CRM_FUNNEL_ORGS": ("gateway.routes.crm.flags", "funnel_allowed"),
@@ -378,6 +379,10 @@ _READERS = {
 }
 
 
+#: A flag → the flag that its reader needs too.
+_NEEDS = {"CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS"}
+
+
 @pytest.mark.parametrize("flag", sorted(_READERS))
 def test_a_flag_reloads_and_its_reader_follows(env, monkeypatch, flag) -> None:
     """The reload list holds the key, and the one reader of the switch sees a
@@ -389,10 +394,13 @@ def test_a_flag_reloads_and_its_reader_follows(env, monkeypatch, flag) -> None:
     assert fr.reloadable(flag)
     # `setenv` records the key, so the teardown takes out what the reload writes.
     monkeypatch.setenv(flag, "")
+    needs = {_NEEDS[flag]: "acme,globex"} if flag in _NEEDS else {}
+    for key, value in needs.items():
+        monkeypatch.setenv(key, value)
     get_settings.cache_clear()
     assert not reader("acme")
-    env(**{**_START, flag: "acme"})
-    assert fr.reload_flags().applied == (flag,)
+    env(**{**_START, **needs, flag: "acme"})
+    assert fr.reload_flags().applied == tuple(sorted((flag, *needs)))
     assert reader("acme")
     assert not reader("globex")
 

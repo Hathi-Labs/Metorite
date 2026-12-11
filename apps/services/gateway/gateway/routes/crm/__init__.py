@@ -93,6 +93,11 @@ holds the rules of the numbers. An org outside ``CRM_FUNNEL_ORGS`` gets 404.
 flow chart and the cumulative flow. Read only. Its module docstring holds the
 rules of the numbers. An org outside ``CRM_FLOW_ORGS`` gets 404.
 
+``cohorts.py`` is CRX rung 5d (task 6126, ``crm_complete.md`` §7a) — ``GET
+/crm/reports/cohorts`` and ``/crm/reports/sources``, each with its ``/records``:
+the leads of each month, and the won money of each source. Read only. It counts
+the records of ``funnel.py``. An org outside ``CRM_COHORTS_ORGS`` gets 404.
+
 ``journey.py`` is CRX rung 5a (task 6105, ``crm_complete.md`` §7a) — ``GET
 /crm/leads/{id}/journey`` and the one of a deal: the stages that one record went
 through, with the time in each. Read only. Its module docstring holds the rules.
@@ -256,6 +261,7 @@ from gateway.routes.crm import aggregate as _aggregate  # noqa: F401
 from gateway.routes.crm import analysis as _analysis  # noqa: F401
 from gateway.routes.crm import catalogue as _catalogue  # noqa: F401
 from gateway.routes.crm import change_log as _change_log  # noqa: F401
+from gateway.routes.crm import cohorts as _cohorts  # noqa: F401
 from gateway.routes.crm import connection as _connection  # noqa: F401
 from gateway.routes.crm import convert_mapping as _convert_mapping  # noqa: F401
 from gateway.routes.crm import cutover as _cutover  # noqa: F401

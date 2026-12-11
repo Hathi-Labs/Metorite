@@ -50,6 +50,14 @@ import { funnelParams, type FunnelDropped, type FunnelQuery, type FunnelReportV2
 import type { CumulativeReport, FlowPick, FlowRecords, FlowReport } from "./flow";
 import type { Journey, JourneyEntity } from "./journey";
 import type { StageTimeBody, StageTimeQuery } from "./stageTime";
+import {
+  reportParams,
+  type MonthsReport,
+  type ReportDates,
+  type ReportRecords,
+  type SourcesReport,
+  type Touch,
+} from "./leadReports";
 import type { RecordCounts, ResetThen } from "./setup";
 import type { ResetResult } from "./startOver";
 import type {
@@ -632,6 +640,30 @@ export function getFlowRecords(query: FunnelQuery, pick: FlowPick, page = 1, sig
   return call<FlowRecords>(`/reports/${path}/records?${funnelParams(query, { ...pick.ask, page })}`, { signal });
 }
 
+// ── "Leads by month" and "Which source pays" (CRX 5d, task 6126) ──────────
+// `GET /crm/reports/cohorts` and `/sources`, each with its `/records`. Behind
+// `CRM_COHORTS_ORGS`.
+
+export function getLeadsByMonth(dates: ReportDates): Promise<MonthsReport> {
+  return call<MonthsReport>(`/reports/cohorts${reportParams(dates)}`);
+}
+
+export function getLeadsByMonthRecords(
+  asked: ReportDates & { month: string; what: string; page: number },
+): Promise<ReportRecords> {
+  return call<ReportRecords>(`/reports/cohorts/records${reportParams(asked)}`);
+}
+
+export function getSources(asked: ReportDates & { touch: Touch }): Promise<SourcesReport> {
+  return call<SourcesReport>(`/reports/sources${reportParams(asked)}`);
+}
+
+export function getSourceRecords(
+  asked: ReportDates & { touch: Touch; source: string; what: string; page: number },
+): Promise<ReportRecords> {
+  return call<ReportRecords>(`/reports/sources/records${reportParams(asked)}`);
+}
+
 /** The journey of one lead or deal (CRX 5a, task 6105). Behind `CRM_JOURNEY_STRIP_ORGS`. */
 export function getJourney(entity: JourneyEntity, id: string): Promise<Journey> {
   return call<Journey>(`/${entity}/${encodeURIComponent(id)}/journey`);
@@ -865,6 +897,11 @@ export type CrmModeBody = {
    * charts under the funnel. Each other CRM leaves it out.
    */
   flow?: boolean;
+  /**
+   * CRX 5d (task 6126): true when `CRM_COHORTS_ORGS` gives this Native org "Leads by
+   * month" and "Which source pays". Each other CRM leaves it out.
+   */
+  cohorts?: boolean;
   /**
    * CRX 5a (task 6105): true when `CRM_JOURNEY_STRIP_ORGS` gives this Native org the
    * journey strip of a record. Each other CRM leaves it out.

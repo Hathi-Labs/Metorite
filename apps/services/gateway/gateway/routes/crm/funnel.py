@@ -640,7 +640,11 @@ async def _halves(db: Any, ask: FunnelAsk) -> tuple[_Half, ...]:
 
 
 async def _funnel(db: Any, ask: FunnelAsk) -> _Funnel:
-    halves = await _halves(db, ask)
+    return await _built(db, await _halves(db, ask))
+
+
+async def _built(db: Any, halves: tuple[_Half, ...]) -> _Funnel:
+    """The funnel over *halves*. ``cohorts.py`` builds one over all the leads."""
     first = halves[0].kind.word
     steps = [_Step(ENTRY, ENTRY, "Entered", first)]
     places: list[tuple[_Place, ...]] = []

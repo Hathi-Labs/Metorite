@@ -78,6 +78,7 @@ import ConversionStrip from "./components/ConversionStrip";
 import { stripDealPipeline } from "./lib/funnelStrip";
 import StageTime from "./components/StageTime";
 import FunnelScreen from "./components/FunnelScreen";
+import LeadReports from "./components/LeadReports";
 import Reports from "./components/Reports";
 import RecordSheet from "./components/RecordSheet";
 import ModuleList from "./components/ModuleList";
@@ -195,6 +196,7 @@ import {
   useFlowFlag,
   useFunnelFlag,
   useImportFlag,
+  useLeadReportsFlag,
   useJourneyFlag,
   useStageTimeFlag,
   useOwners,
@@ -299,6 +301,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const journeyFlag = useJourneyFlag(true);
   // CRX 5b (task 6112): the time-in-stage card of the Reports tab.
   const stageTimeFlag = useStageTimeFlag(true);
+  // CRX 5d (task 6126): "Leads by month" and "Which source pays", under the Funnel.
+  const leadReportsFlag = useLeadReportsFlag(ctx.mode === "native");
   const canMakeModule = makeModuleOffered({ mode: ctx.mode, flag: modulesFlag, isAdmin: ctx.isAdmin });
   const [makingModule, setMakingModule] = useState(false);
   const [makingRecord, setMakingRecord] = useState(false);
@@ -1528,6 +1532,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               notice={reportNotice}
               stageTime={stageTimeFlag ? <StageTime pipelineId={reportPipeline} /> : null}
               funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} flow={flowFlag} /> : null}
+              leadReports={leadReportsFlag ? <LeadReports reloadToken={funnelReload} /> : null}
             />
           ) : view.tab === "forms" ? (
             // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.
