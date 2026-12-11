@@ -1045,6 +1045,7 @@ The instructions for an agent say: attach each file that you made for a person, 
 |---|---|---|
 | An order holds ids, numbers and closed words only | `tests/unit/test_foreman_wire.py`, and a test of the Foreman | New, FORGE-4 and FORGE-7 |
 | One start for one order | `tests/unit/test_foreman_sync_r8.py`, and the journal test of the Foreman | New, FORGE-4 and FORGE-7 |
+| Only a revoke by a person stops the jobs of a machine | `tests/unit/test_foreman_door.py` and `tests/unit/test_foreman_door_r8.py` | Binds now (FORGE-4b) |
 | One open run for each task | The index of migration 289, and its tests | Binds now |
 | A job runs only at a seat of its own member | `tests/unit/test_forge_checks_r8.py` | New, FORGE-3 |
 | Nothing that a machine sends widens a right (D140.2) | `tests/unit/test_agent_label_fence.py`, extended | New case, FORGE-4 |
