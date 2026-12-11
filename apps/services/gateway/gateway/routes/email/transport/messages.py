@@ -23,8 +23,11 @@ from email_ingestion.persist import (
     strip_nul,
 )
 from email_ingestion.providers.base import (
+    ProviderFileRefused,
+    StoredMail,
     canonical_folder,
     local_folder_after_move,
+    read_stored_mail,
     trash_checked,
     trash_checks_message_id,
 )
@@ -54,6 +57,7 @@ from gateway.routes.email.core import (
     _provider_for_message,
     _row_to_message,
     _savepoint,
+    _stored_mail,
     _stored_message_id_before_trash,
     _tenant_session,
     _truncate_body,
@@ -989,9 +993,10 @@ async def _hydrate_attachments(
             provider, provider_msg_id, account_id, store = await _provider_for_message(
                 db, message_id, user_email
             )
+            stored = await _stored_mail(db, provider, message_id)
         if not await provider.authenticate():
             return [], False
-        full = await provider.get_message(provider_msg_id)
+        full = await read_stored_mail(provider, provider_msg_id, stored)
         async with _tenant_session() as db:
             await _insert_attachments(db, message_id, full.attachments)
             await _persist_rotated_creds(db, store, account_id, provider)
@@ -1098,6 +1103,7 @@ async def message_summaries(
 async def _hydrate_opened_body(
     msg: EmailMessageModel, row: Any, built: tuple[Any, str, str, Any],
     message_id: str, store_body: bool, org_id: Any,
+    stored: StoredMail | None = None,
 ) -> None:
     """Fetch the body of an opened mail that synced headers only, and store it.
 
@@ -1105,14 +1111,21 @@ async def _hydrate_opened_body(
     opens after the fetch. It writes the body, the attachment rows and a
     token that the provider rotated. A failure is logged, and the open
     answers with what it has.
+
+    🔴 Task 6066: an IMAP UID can name another mail. With no proof the open
+    stores nothing, and ``body_notice`` tells the member what happened.
     """
     provider, provider_msg_id, account_id, store = built
     try:
         if not await provider.authenticate():
             return
-        full = await provider.get_message(provider_msg_id)
+        full = await read_stored_mail(provider, provider_msg_id, stored)
     except HTTPException:
         raise
+    except ProviderFileRefused as exc:
+        _log.warning("get_message.hydrate_refused", message_id=message_id, reason=exc.code)
+        msg.body_notice = exc.reason
+        return
     except Exception as exc:  # noqa: BLE001
         _log.warning("get_message.hydrate_failed", message_id=message_id, error=str(exc)[:200])
         return
@@ -1196,6 +1209,7 @@ async def get_message(
     """
     owner = user.email or "anonymous"
     built: tuple[Any, str, str, Any] | None = None
+    stored: StoredMail | None = None
     # Block A: the owner read and the mark-read. It commits BEFORE any
     # provider call (2026-10-28). Held across a Graph fetch, its row lock
     # made each other write of this mail wait, up to the statement timeout,
@@ -1246,7 +1260,9 @@ async def get_message(
         # instant. The build reads the credentials and makes no network call.
         if not msg.body_text and not msg.body_html:
             try:
-                built = await _provider_for_message(db, message_id, owner)
+                found = await _provider_for_message(db, message_id, owner)
+                stored = await _stored_mail(db, found[0], message_id)
+                built = found
             except HTTPException:
                 raise
             except Exception as exc:  # noqa: BLE001
@@ -1254,14 +1270,17 @@ async def get_message(
 
     if built is not None:
         await _hydrate_opened_body(msg, row, built, message_id, store_body,
-                                   user.organization_id)
+                                   user.organization_id, stored)
 
     if msg.has_attachments:
         async with _tenant_session() as db:
             msg.attachments = await _fetch_attachments(db, message_id)
         # Body came from sync (so the hydration block above didn't run) but
         # the attachments were never stored — fetch + store them now.
-        if not msg.attachments:
+        # A refused mail was searched for already (task 6066).
+        if msg.body_notice and not msg.attachments:
+            msg.attachments_status = "failed"
+        elif not msg.attachments:
             msg.attachments, ok = await _hydrate_attachments(message_id, owner)
             if not ok:
                 msg.attachments_status = "failed"
@@ -1712,6 +1731,7 @@ async def get_full_body(
             ),
             {"mid": mid, "user_id": user.email or "anonymous"},
         )).fetchone()
+        stored = await _stored_mail(db, row.provider, mid) if row else None
     if not row:
         raise HTTPException(status_code=404, detail="Message not found")
 
@@ -1728,7 +1748,7 @@ async def get_full_body(
         # sets this (H-352).
         if hasattr(provider, "read_retry_429"):
             provider.read_retry_429 = True
-        msg = await provider.get_message(row.provider_message_id)
+        msg = await read_stored_mail(provider, row.provider_message_id, stored)
     except HTTPException:
         raise
     except Exception as exc:  # mapped below, after the token write
@@ -1888,6 +1908,8 @@ async def get_message_html(
             ),
             {"mid": mid, "user_id": user.email or "anonymous"},
         )).fetchone()
+        stored = (await _stored_mail(db, row.provider, mid)
+                  if row is not None and not row.body_html else None)
     if row is None:
         raise HTTPException(status_code=404, detail="Message not found")
     row_id = str(row.id)
@@ -1915,7 +1937,8 @@ async def get_message_html(
             raise sign_in_unchecked()
         # The body only. `get_message` of Outlook expands each attachment,
         # and Graph then sends the bytes of each file (EM-S1 fix round 1).
-        full = await provider.get_message_body(row.provider_message_id)
+        full = await read_stored_mail(
+            provider, row.provider_message_id, stored, body_only=True)
         raw_html = getattr(full, "body_html", None) or ""
         html = _truncate_body(raw_html, MAX_BODY_HTML_BYTES) if raw_html.strip() else None
     except HTTPException:

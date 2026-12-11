@@ -1704,6 +1704,8 @@ export function EmailDetail({ email }: EmailDetailProps) {
           <div className="select-text text-sm text-foreground/85 leading-relaxed whitespace-pre-wrap max-w-2xl">
             {fullBodyText}
           </div>
+        ) : !view.bodyHtml && !view.bodyText && view.bodyNotice ? (
+          <p className="text-sm text-muted-foreground py-4">{view.bodyNotice}</p>
         ) : !view.bodyHtml && !view.bodyText ? (
           <div className="text-sm text-muted-foreground italic py-4">
             This message has no preview text.{" "}
@@ -1713,8 +1715,9 @@ export function EmailDetail({ email }: EmailDetailProps) {
                 try {
                   const fb = await fetchFullBody(view.id);
                   setFullBodyText(fb.body_text || "(empty message)");
-                } catch {
-                  setFullBodyText("(failed to load message)");
+                } catch (err) {
+                  // The gateway says why, such as a mail that moved (task 6066).
+                  setFullBodyText((err as Error)?.message || "(failed to load message)");
                 } finally {
                   setLoadingFullBody(false);
                 }

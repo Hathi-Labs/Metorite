@@ -50,7 +50,7 @@ import socket
 import ssl
 import threading
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta, timezone
 from email.header import decode_header
@@ -75,6 +75,7 @@ from .base import (
     EmailMessage,
     EstimateCallback,
     ProviderFileRefused,
+    StoredMail,
     SyncResult,
     canonical_folder,
     find_unsubscribe_link_in_html,
@@ -579,6 +580,8 @@ class IMAPProvider(BaseEmailProvider):
         return f"d:{_aware(when).isoformat()}"
 
     async def get_message(self, provider_message_id: str) -> EmailMessage:
+        """The mail at the UID, whatever mail that is. ⚠️ A read for a stored
+        row goes through ``base.read_stored_mail``, which proves it."""
         imap = await self._get_imap()
         mailbox, uid = split_imap_message_id(provider_message_id)
 
@@ -869,6 +872,9 @@ class IMAPProvider(BaseEmailProvider):
 
         await asyncio.to_thread(_modify)
 
+    #: Task 6066: the read of a stored mail checks it against its row.
+    READS_CHECK_STORED_MAIL = True
+
     #: Task 4095 (§18.13.3): the trash checks the stored Message-ID.
     TRASH_CHECKS_MESSAGE_ID = True
 
@@ -1136,6 +1142,25 @@ class IMAPProvider(BaseEmailProvider):
         return await self._in_imap(
             _read_files, mailbox, uid, _message_id_key(message_id), received_at,
             wanted)
+
+    async def get_checked_message(
+        self, provider_message_id: str, stored: StoredMail, *, search: bool = True,
+    ) -> EmailMessage:
+        """The stored mail, proved by ``stored``, or ``ProviderFileRefused``
+        (task 6066). It leaves the mail unread, as :meth:`get_checked_mail`.
+
+        With ``search`` False it does not look for a mail that moved."""
+        mailbox, uid = split_imap_message_id(provider_message_id)
+        if not re.fullmatch(r"[0-9]+", uid):  # a draft that Metorite saved
+            raise ValueError(f"Message not found: {provider_message_id}")
+        try:
+            message = await self._in_imap(_read_message, mailbox, uid, stored, search)
+        except ProviderFileRefused as exc:
+            # A new one: the traceback of `exc` keeps the whole mail.
+            reason = {404: _TEXT_MOVED, 413: _TEXT_TOO_LARGE}.get(exc.status, exc.reason)
+            raise ProviderFileRefused(exc.code, reason, exc.status) from None
+        message.provider_message_id = provider_message_id
+        return message
 
 
 # -- The search and the read by date (task 5225) --------------------------------
@@ -1642,6 +1667,11 @@ _MAIL_MOVED = (
     "This mail moved or was deleted in the mailbox, so its file cannot be "
     "read here. Open it in the mail app."
 )
+_TEXT_MOVED = (
+    "This mail moved or was deleted in the mailbox, so its text cannot be "
+    "read here. Sync the mailbox and look for it again, or open it in the "
+    "mail app."
+)
 _SEARCH_FAILED = "The search took too long. Try again in a few minutes."
 _FILE_TOO_DEEP = (
     "This mail holds too many mails inside each other, so this one cannot be "
@@ -1656,6 +1686,7 @@ _FILE_MAIL_TOO_LARGE = (
     f"This mail is larger than {FILE_MAIL_MAX_BYTES // (1024 * 1024)} MB, so "
     "its file cannot be read here. Open it in the mail app."
 )
+_TEXT_TOO_LARGE = _FILE_MAIL_TOO_LARGE.replace("file", "text")
 
 
 class _FilePart(NamedTuple):
@@ -1872,11 +1903,35 @@ def _is_the_mail(parsed: Any, wanted: str) -> bool:
     for any shape of the header. The import takes the In-Reply-To of a mail
     with no Message-ID. Python cuts an odd id such as ``<a@b@c>``, so the raw
     text of the header counts too."""
-    def _keys(name: str) -> set[str]:
-        values = [str(parsed.get(name, "")), *raw_header_values(parsed, name)]
-        return {k for k in map(_message_id_key, values) if k}
+    return not wanted or wanted in (
+        _header_ids(parsed, "Message-ID") or _header_ids(parsed, "In-Reply-To"))
 
-    return not wanted or wanted in (_keys("Message-ID") or _keys("In-Reply-To"))
+
+def _header_ids(parsed: Any, name: str) -> set[str]:
+    """The compare keys of the ids in one header of a mail."""
+    values = [str(parsed.get(name, "")), *raw_header_values(parsed, name)]
+    return {k for k in map(_message_id_key, values) if k}
+
+
+def _is_the_stored(imap: Any, uid: str, parsed: Any, stored: StoredMail) -> bool:
+    """True when the mail ``uid`` of the selected folder is the stored one, so
+    a member may read its text (task 6066).
+
+    The Message-ID of the row proves it. A row with none, or an old row whose
+    ``message_id`` can be the one of its PARENT, needs the arrival date too, to
+    the second. That costs one more command. Such a row never takes a mail that
+    has a Message-ID the row does not know."""
+    own = _message_id_key(stored.own_id)
+    ids = _header_ids(parsed, "Message-ID")
+    if own:
+        return own in ids
+    wanted = _message_id_key(stored.message_id)
+    if stored.received_at is None or not (
+            _is_the_mail(parsed, wanted) if wanted else not ids):
+        return False
+    date = _uid_dates(imap, [int(uid)]).get(int(uid))
+    return date is not None and _aware(date) == _aware(
+        stored.received_at).replace(microsecond=0)
 
 
 def _answer_bytes(data: Any) -> bytes:
@@ -1980,6 +2035,7 @@ def _find_moved(
 
 def _mail_of_files(
     imap: Any, mailbox: str, uid: str, wanted: str, arrived: datetime | None,
+    *, proves: Callable[[Any], bool] | None = None, search: bool = True,
 ) -> tuple[bytes, Any]:
     """The mail that holds the files: its raw bytes, and its parse.
 
@@ -1987,21 +2043,36 @@ def _mail_of_files(
     or the server built the folder again. So the mail at the UID must hold the
     stored Message-ID ``wanted``, else the read looks for the mail. With no
     stored Message-ID the UID alone names the mail, and ``_one_file`` still
-    checks the name and the size of each file."""
+    checks the name and the size of each file.
+
+    A read of a text gives ``proves``, a stricter test of the mail at the UID."""
     raw = _mail_at(imap, mailbox, uid) if re.fullmatch(r"[0-9]+", uid) else None
     if raw is not None:
         parsed = _parse_as_import(raw)
-        if _is_the_mail(parsed, wanted):
+        if proves(parsed) if proves is not None else _is_the_mail(parsed, wanted):
             return raw, parsed
     code = "moved_uid_gone" if raw is None else "moved_other_mail"
     del raw
-    found = _find_moved(imap, mailbox, wanted, arrived)
+    found = _find_moved(imap, mailbox, wanted, arrived) if search else None
     raw = _mail_at(imap, *found) if found else None
     if raw is not None:
         parsed = _parse_as_import(raw)
         if _is_the_mail(parsed, wanted):
             return raw, parsed
     raise ProviderFileRefused(code, _MAIL_MOVED)
+
+
+@contextlib.contextmanager
+def _read_deadline(imap: Any) -> Iterator[None]:
+    """End the commands of one read after :data:`FILE_READ_S`."""
+    deadline = _Deadline(FILE_READ_S)
+    sock = getattr(imap, "sock", None)
+    if sock is not None:
+        deadline.arm(sock)
+    try:
+        yield
+    finally:
+        deadline.cancel()
 
 
 def _read_files(
@@ -2011,18 +2082,29 @@ def _read_files(
     """The files and the body of one mail. It runs on one worker thread, so no other
     command can select another folder between the steps. It ends after
     :data:`FILE_READ_S`, because the timer shuts the socket down."""
-    deadline = _Deadline(FILE_READ_S)
-    sock = getattr(imap, "sock", None)
-    if sock is not None:
-        deadline.arm(sock)
-    try:
+    with _read_deadline(imap):
         raw, parsed = _mail_of_files(imap, mailbox, uid, wanted_id, arrived)
-    finally:
-        deadline.cancel()
     # 🔴 With no stored Message-ID, only the UID names this mail, and that can be
     # another one. A file has its name and size too. A body has no such proof.
     body: tuple[str | None, str | None] = _bodies(parsed) if wanted_id else (None, None)
     return CheckedMail(_files_of_mail(raw, parsed, wanted), *body)
+
+
+def _read_message(
+    imap: Any, mailbox: str, uid: str, stored: StoredMail, search: bool,
+) -> EmailMessage:
+    """The stored mail, on one worker thread, as :func:`_read_files`."""
+    with _read_deadline(imap):
+        raw, parsed = _mail_of_files(
+            imap, mailbox, uid,
+            _message_id_key(stored.own_id) or _message_id_key(stored.message_id),
+            stored.received_at, search=search,
+            proves=lambda found: _is_the_stored(imap, uid, found, stored))
+    message = _parse_imap_raw_message(
+        raw.decode("utf-8", errors="replace"), uid, [], "", parsed)
+    if message is None:
+        raise ValueError("The mail did not parse")
+    return message
 
 
 # -- IMAP message parsing helpers ----------------------------------------------
@@ -2165,11 +2247,13 @@ def _bodies(parsed: Any) -> tuple[str, str | None]:
 
 
 def _parse_imap_raw_message(
-    raw: str, uid: str, flags: list[str], internaldate: str
+    raw: str, uid: str, flags: list[str], internaldate: str, parsed: Any = None,
 ) -> EmailMessage | None:
-    """Parse raw RFC 2822 message text into our normalized EmailMessage."""
+    """Parse raw RFC 2822 message text into our normalized EmailMessage.
+    ``parsed`` is the parse of ``raw`` when the caller has it."""
     try:
-        parsed = email_lib.message_from_string(raw, policy=email_lib.policy.default)
+        if parsed is None:
+            parsed = email_lib.message_from_string(raw, policy=email_lib.policy.default)
     except Exception:
         return None
 

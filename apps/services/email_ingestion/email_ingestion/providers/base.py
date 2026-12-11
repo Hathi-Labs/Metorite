@@ -906,6 +906,10 @@ class BaseEmailProvider(ABC):
     #: the trash through :func:`trash_checked`, which reads this flag.
     TRASH_CHECKS_MESSAGE_ID: bool = False
 
+    #: True when a stored id can name another mail, so a read of a stored mail
+    #: needs its proof (task 6066). Only IMAP. Call :func:`read_stored_mail`.
+    READS_CHECK_STORED_MAIL: bool = False
+
     #: The ``max_days`` of the floor of this mailbox (WS-17 HIST-1). The
     #: scheduler sets it from ``window_policy.window_max_days(row)`` before
     #: each sync. A provider that clamps a floor again, such as the IMAP
@@ -1509,6 +1513,75 @@ async def trash_checked(
     if trash_checks_message_id(provider):
         return await provider.trash_message(provider_message_id, message_id=message_id)
     return await provider.trash_message(provider_message_id)
+
+
+#: Task 4095 (``email_app_master_plan.md`` §18.13.3): the stored Message-ID
+#: of a row. An IMAP row from before task 4100 keeps it as the thread id and
+#: leaves ``internet_message_id`` empty, so the read falls back to
+#: ``thread_id``, as ``reply_card._read_reply_to`` does.
+#:
+#: Task 4100: a Drafts or Sent row reads no ``thread_id``. The IMAP parse puts
+#: the In-Reply-To of the parent in ``thread_id`` when a mail has no
+#: Message-ID, and an old Drafts or Sent row holds a bare UID that can name
+#: that parent in INBOX. So such a row gives NULL, and its trash moves nothing.
+#: Since task 4100 the parse stores the mail's own Message-ID in
+#: ``internet_message_id``, which wins for each folder. The gate names the
+#: folders and not ``inbox``, because the delete route and the bulk route
+#: write ``folder = 'trash'`` before this read. Known limit: an old Drafts or
+#: Sent row that those two routes trash has already lost its folder here.
+STORED_MESSAGE_ID_EXPR = (
+    "COALESCE(NULLIF(internet_message_id, ''),"
+    " CASE WHEN LOWER(COALESCE(folder, '')) NOT IN ('drafts', 'draft', 'sent')"
+    " THEN thread_id END)")
+
+#: The columns that :meth:`StoredMail.of` reads.
+STORED_MAIL_COLUMNS = (
+    f"internet_message_id AS own_id, {STORED_MESSAGE_ID_EXPR} AS message_id, received_at")
+
+
+@dataclass(frozen=True)
+class StoredMail:
+    """What a row says about its mail, so that a read can prove that the mail
+    at the stored id is the same one (task 6066)."""
+
+    #: The Message-ID of the mail, or None when the row holds none for sure.
+    own_id: str | None = None
+    #: :data:`STORED_MESSAGE_ID_EXPR`. With no ``own_id`` it can name the parent.
+    message_id: str | None = None
+    #: The INTERNALDATE of the mail, as the import stored it.
+    received_at: datetime | None = None
+
+    @classmethod
+    def of(cls, row: Any) -> StoredMail:
+        return cls(getattr(row, "own_id", None), getattr(row, "message_id", None),
+                   getattr(row, "received_at", None))
+
+
+def reads_check_stored_mail(provider: Any) -> bool:
+    """True when a read of a stored mail of ``provider`` needs its
+    :class:`StoredMail`. It asks for ``True`` itself, because an attribute of a
+    ``MagicMock`` fake is a mock."""
+    return getattr(provider, "READS_CHECK_STORED_MAIL", False) is True
+
+
+async def read_stored_mail(
+    provider: Any, provider_message_id: str, stored: StoredMail | None, *,
+    body_only: bool = False, search: bool = True,
+) -> EmailMessage:
+    """The full mail of one stored row. THE one read of it (task 6066).
+
+    A UID of IMAP can name another mail after the server built the folder
+    again. So IMAP raises :class:`ProviderFileRefused` when nothing proves that
+    the mail is the one of ``stored``, and the caller then shows and stores no
+    text. With ``search`` it looks for a mail that moved. The id of Gmail and of
+    Outlook is stable, so they get the call as before. ``body_only`` is for
+    them."""
+    if reads_check_stored_mail(provider):
+        return await provider.get_checked_message(
+            provider_message_id, stored or StoredMail(), search=search)
+    if body_only:
+        return await provider.get_message_body(provider_message_id)
+    return await provider.get_message(provider_message_id)
 
 
 def local_folder_after_move(provider: Any, name: str) -> str | None:

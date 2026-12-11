@@ -43,6 +43,11 @@ from typing import Any
 from sqlalchemy import text
 
 from email_ingestion import html_tier
+from email_ingestion.providers.base import (
+    STORED_MAIL_COLUMNS,
+    StoredMail,
+    read_stored_mail,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +143,8 @@ class BodyCandidate:
 
     id: str
     provider_message_id: str
+    #: The proof of the mail (task 6066). A provider with stable ids needs none.
+    stored: StoredMail | None = None
 
 
 @dataclass(frozen=True)
@@ -161,7 +168,7 @@ async def select_missing_bodies(
     Takes the caller's session, opens none and never commits. The candidates
     are plain values, so they outlive the block that read them."""
     rows = (await db.execute(text(
-        """SELECT id, provider_message_id
+        f"""SELECT id, provider_message_id, {STORED_MAIL_COLUMNS}
              FROM email_messages
             WHERE account_id = :aid
               AND (body_text IS NULL OR body_text = '')
@@ -170,7 +177,8 @@ async def select_missing_bodies(
             LIMIT :lim"""),
         {"aid": account_id, "lim": batch},
     )).fetchall()
-    return [BodyCandidate(id=str(r.id), provider_message_id=r.provider_message_id)
+    return [BodyCandidate(id=str(r.id), provider_message_id=r.provider_message_id,
+                          stored=StoredMail.of(r))
             for r in rows]
 
 
@@ -186,7 +194,10 @@ async def fetch_bodies(
     fetched: list[FetchedBody] = []
     for r in candidates:
         try:
-            full = await provider.get_message(r.provider_message_id)
+            # Task 6066: no search for a mail that moved. It can take 15 s for
+            # each candidate, and the sync waits for this batch.
+            full = await read_stored_mail(
+                provider, r.provider_message_id, r.stored, search=False)
         except Exception as exc:
             logger.debug("body_backfill.fetch_failed account=%s msg=%s err=%s",
                          account_id, r.provider_message_id, str(exc)[:120])
