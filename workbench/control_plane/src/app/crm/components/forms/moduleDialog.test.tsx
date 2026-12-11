@@ -134,7 +134,7 @@ describe("the wiring", () => {
   });
   it("closes when another form opens, and keeps the draft that its own flow makes", () => {
     const section = src("./FormsSection.tsx");
-    expect(section).toMatch(/setMaking\(\(was\) => \{[^}]*view\.form === \(was\.form \? was\.form\.id : NEW_FORM\) \? was : null/s);
+    expect(section).toMatch(/setMaking\(\(was\) => \{[^}]*view\.form === \(was\.form \? was\.form\.id : NEW_FORM\) \? was : null/);
     expect(section).toContain("}, [view.form]);");
   });
 });
