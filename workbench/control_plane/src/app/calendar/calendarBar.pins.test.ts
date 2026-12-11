@@ -25,6 +25,17 @@ describe("the Calendar bar", () => {
   });
 });
 
+// CAL-UX-5 (task 6083): a phone has no side panel, so its Calendars list opens as a sheet.
+describe("the Calendars list on a phone", () => {
+  it("has a Calendars button in the phone tools that opens a sheet with the shared list", () => {
+    expect(tools).toMatch(/isMobile && \([\s\S]*setCalSheet\(true\)[\s\S]*Calendars/);
+    const sheet = view.slice(view.indexOf("{calSheet && ("), view.indexOf("{externalOpen && ("));
+    expect(sheet).toContain('placement="sheet"');
+    expect(sheet).toContain("<CalendarsTab");
+    expect(sheet).toContain("onToggle={toggleCalendar}");
+  });
+});
+
 describe("the New event window", () => {
   it("warns of a clash with an event of a hidden calendar", () => {
     const window = view.slice(view.indexOf("<NewEventModal"), view.indexOf("{sheet && ("));
