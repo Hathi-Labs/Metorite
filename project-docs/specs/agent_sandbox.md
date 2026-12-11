@@ -2853,13 +2853,15 @@ took the recommended set.
 
 | Q | Answer | What it fixes |
 |---|---|---|
-| Q1 | YES | Sandbox code reads the subject and the snippet of the member's own mail. It reads them only in the four CRM record timelines. Each entry also carries the thread id, the account id, the message id, the folder, the sender name, the sender email, the time received and the thread status (`activities.py:436` to `:461`) |
+| Q1 | YES | Sandbox code reads the subject and the snippet of the member's own mail. It reads them only in the four CRM record timelines. Each entry also carries the thread id, the account id, the message id, the folder, the sender name, the sender email, the time received and the thread status (`activities.py:469` to `:478` on `b89066a361`) |
 | Q2 | The Email rows stay off | `GET /email/messages` and `GET /email/search` get no `sandbox=True`. The door gets no new seam that pins a query. This defers SBX-2b-2 |
 | Q3 | YES | A tool that read mail counts as outside content for the build card of D233.6 |
 | Q4 | Calendar waits for CE-10i-1 to CE-10i-4 | Decision record SBX-2c below |
 | Q5 | No shared mailbox | The scope is the own mailbox (`user_id`) only, as the timeline has it today |
 
-**The anchors, read on this checkout.**
+**The anchors.** The audit read them on `a7d4345dd6`. The build read them
+again on `b89066a361` (task 6104), and each line number below is of that
+commit.
 
 - The four routes are `lead_timeline`, `deal_timeline`, `contact_timeline` and
   `organization_timeline`, at `routes/crm/activities.py:518`, `:528`, `:539`
@@ -2874,23 +2876,23 @@ took the recommended set.
   `email_thread_status`. It writes nothing, and it calls no model. It returns
   the subject, the snippet, the folder and the sender of the newest message
   in each thread.
-- The manifest rows are in `app_manifests/crm.py` at `:186` (leads), `:201`
-  (deals), `:217` (contacts) and `:234` (organizations). Each has class A and
-  `off_door=_DOOR_READ`, with no `sandbox=True`.
-- The fence `tests/unit/test_sandbox_routes_coverage.py` lists the four paths
-  in `KEPT_OFF`. The comment at `:91` reads "CRM: the timelines that hold
-  mail (SBX-2b)". The paths are at `:92` and `:93`.
+- The manifest rows are in `app_manifests/crm.py` at `:187` (leads), `:204`
+  (deals), `:222` (contacts) and `:240` (organizations). Each has class A and
+  `off_door=_DOOR_READ`. Before the build, none had `sandbox=True`.
+- Before the build, the fence `tests/unit/test_sandbox_routes_coverage.py`
+  listed the four paths in `KEPT_OFF`, under the comment "CRM: the
+  timelines that hold mail (SBX-2b)". The build moved them to `CRM_OPEN`,
+  under "Timelines with mail (4, SBX-2b-1)" (`:56`).
 - The module timeline `GET /crm/modules/{module}/records/{record_id}/timeline`
-  (`crm.py:369`, `modules.py:958`) already has `sandbox=True`. It holds no mail.
+  (`crm.py:375`, `modules.py:958`) already has `sandbox=True`. It holds no mail.
 - `SANDBOX_DOOR_ORGS` exists and is empty on main.
-- `run_tool` (`acb_skills/user_tool_build.py:3561`) is on `RUN_CLEAR_TOOLS`
-  (`acb_skills/egress.py:972`), so a call of it does not mark the run today.
+- `run_tool` (`acb_skills/user_tool_build.py:3618`) is on `RUN_CLEAR_TOOLS`
+  (`acb_skills/egress.py:972`), so a call of it does not mark the run.
   `mark_run_outside_text` is at `egress.py:1031`. The run mark is a map of the
   orchestrator process (`egress.py:958`, "No Redis holds it"). `build_tool`
-  reads it at `user_tool_build.py:2817` and `:4078` (`:2874` and `:4135` after
-  the build of task 6104). The door runs in the
-  gateway process, so a call of `mark_run_outside_text()` on the door side
-  marks nothing.
+  reads it at `user_tool_build.py:2874`, and the repair gate reads it at
+  `:4135`. The door runs in the gateway process, so a call of
+  `mark_run_outside_text()` in the process of the door marks nothing.
 - The door already counts per capability token. `gateway/sandbox_door.py`
   (`_count_fault`, `_count_answer`) calls `sandbox_door_faults.count_fault`
   and `count_answer`. The orchestrator reads them with `_read_faults`
@@ -2906,27 +2908,36 @@ took the recommended set.
   request. It counts only a 200 answer of the four timeline templates. The key
   has the life of the 5xx count. A lost count sets the mark
   `refusal_count_lost`, as `_mark_lost` does today.
-- **The mark in the orchestrator.** Two steps of `ToolBuild` read the record
-  after each command: the smoke round (`_smoke`) and the run step
-  (`_run_step`). The helper is `_mark_mail_read` in `user_tool_build.py`.
-  The run step covers the first run of `build_tool`, each `run_tool` (through
-  `stored_run` and `_stored_steps`) and the first run of the SBX-12a repair.
-  The persist (`:2569`) reads the token only after a pass, so it cannot be
-  the only reader. A timeout or a sandbox fault after the mint skips the read
-  in the `try`. Then the `finally` of each step reads the record after the
-  revoke, under `asyncio.shield`. The text of 2026-12-11 named three readers:
-  the smoke round, the persist and the repair. It missed the first run of
-  `build_tool` and of the repair, and the build corrects it. Each read
-  calls `egress.mark_run_outside_text()` in its own process when one of two
-  things holds. The first is a mail count above 0 from
-  `door_mail_reads`. The second is `sandbox_capabilities.refusal_marked(org,
-  run_id)` returning True, or a failed read of either one. The second case
-  closes the lost count. After a failed INCR, `_mark_lost`
-  (`sandbox_door_faults.py:134`) sets `refusal_count_lost` on the row, and
-  `door_mail_reads` then returns 0 and raises nothing.
+- **The mark in the orchestrator: the readers.** Two steps of `ToolBuild`
+  read the record after each command: the smoke round (`_smoke`) and the run
+  step (`_run_step`). The helper is `_mark_mail_read`
+  (`user_tool_build.py:831`). The run step covers the first run of
+  `build_tool`, each `run_tool` (through `stored_run` and `_stored_steps`)
+  and the first run of the SBX-12a repair. The persist gate
+  (`_persist_refusal`, `:2605`, with its mark read at `:2619`) reads the
+  token only after a pass, so it cannot be the only reader.
+
+  **The fault path.** A timeout or a sandbox fault after the mint skips the
+  read in the `try`. Then the `finally` of each step reads the record after
+  the revoke, under `asyncio.shield`. The fences are
+  `test_a_smoke_fault_after_a_mail_read_marks_the_run` and
+  `test_a_run_fault_after_a_mail_read_marks_the_run`.
+
+  **The correction.** The text of 2026-12-11 named three readers: the smoke
+  round, the persist and the repair. It missed the first run of
+  `build_tool` and of the repair, and the build corrects it.
+
+  **The rule of the mark.** Each read calls `egress.mark_run_outside_text()`
+  in its own process when one of two things holds. The first is a mail
+  count above 0 from `door_mail_reads`. The second is
+  `sandbox_capabilities.refusal_marked(org, run_id)` returning True, or a
+  failed read of either one. The second case closes the lost count. After a
+  failed INCR, `_mark_lost` (`sandbox_door_faults.py:179`) sets
+  `refusal_count_lost` on the row. Then `door_mail_reads` returns 0 and
+  raises nothing.
 - **The order in `run_tool`.** The run step marks the run before it
-  returns. This comes before `_failed_answer` and the repair call (`:3658`),
-  because the repair gate reads `run_read_outside_text` (`:4078`).
+  returns. This comes before `_failed_answer` and the repair call (`:3733`),
+  because the repair gate reads `run_read_outside_text` (`:4135`).
   `_failed_answer` always calls `_repair`. The refusal happens inside
   `_repair`: `_repair_gates` gives `marked`, and the log line of the repair
   has the outcome `refused_marked`. So a failed run that read mail gets no
@@ -2955,10 +2966,24 @@ took the recommended set.
 **The rules that bind mail text in the sandbox.** Each one still holds.
 SBX-2b-1 changes none of them. It narrows the one case that §12.2 kept off.
 
-The mail text does reach two model paths. `run_tool` returns the result to
-the chat model (`user_tool_build.py:3650` and `:3652`, read before the build). The repair of SBX-12a
-sends up to 4 KiB of failed output to a model (`REPAIR_OUTPUT_MAX`, `:3760`).
-The Q3 run mark covers both paths.
+The mail text does reach three model paths. The line numbers are of
+`user_tool_build.py` on `b89066a361`.
+
+1. `run_tool` returns the result to the chat model (`:3707` and `:3709`).
+   The Q3 run mark covers this path.
+2. The repair of SBX-12a sends up to 4 KiB of failed output to a model
+   (`REPAIR_OUTPUT_MAX`, `:3817`). The Q3 run mark covers this path too,
+   because the repair gate reads it first.
+3. In a build session, a smoke round can fail after `main.py` prints a
+   timeline subject. Then `_session_smoke` (`:4903`) sends `result.output`
+   to the model of the build session. It sends it through `_session_reply`
+   (`:4918`, defined at `:4980`). The smoke round sets the run mark before
+   that reply. But no reader of the mark gates the build model inside that
+   build. So the run mark does not protect this path. The frame protects
+   it. `_session_reply` scrubs the output (`scrub_for_model`), keeps the
+   tail, and frames it as untrusted text (`untrusted.frame_untrusted`,
+   `:4995`). The owner answer `7fce21c2` covers this path as it stands. The
+   build adds no new reach.
 
 | Rule | Date | What it says | How SBX-2b-1 keeps it |
 |---|---|---|---|
@@ -2998,9 +3023,10 @@ with a `NOBYPASSRLS` role (R8). The file
    `SANDBOX_ROUTES`, so it does not go red on a dropped row. The text of
    2026-12-11 named that test for both mutations. The build corrects it.
 6. The counts move from 68 to 72 rows, and CRM moves from 30 to 34. The
-   build edits `test_sandbox_routes_coverage.py` at `:6`, `:145`,
-   `:150` to `:152` and `:411` to `:413`. The test at `:150` is
-   `test_sandbox_routes_is_exactly_the_68_rows_of_decision_2`. The build adds
+   build edits `test_sandbox_routes_coverage.py` at `:6`, `:146`,
+   `:151` to `:155` and `:470` (line numbers of `b89066a361`). The test at
+   `:151` is `test_sandbox_routes_is_exactly_the_72_rows_of_decision_2`. It
+   was `..._68_rows_...` before the build. The build adds
    the note "68 until SBX-2b-1" to decision 2. The done-when 11 of §12.2
    already has it.
 7. A run whose code read one of the four rows leaves a door count above 0.
@@ -3026,7 +3052,7 @@ with a `NOBYPASSRLS` role (R8). The file
    nothing. A 4xx or a 5xx on a timeline adds nothing. The model is
    `test_user_tool_repair.py::test_the_door_counts_its_answers`. The new test
    goes in `tests/unit/test_user_tool_repair.py`, beside it.
-11. The module timeline of `crm.py:369` and `modules.py:958` keeps its row and
+11. The module timeline of `crm.py:375` and `modules.py:958` keeps its row and
    its tests, with no change.
 
 **Verify.** Run the commands in this order. Each named file exists on this

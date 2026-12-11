@@ -1032,6 +1032,34 @@ async def test_a_smoke_round_that_read_mail_marks_the_run(inline: Any) -> None:
     assert egress.run_read_outside_text() is True
 
 
+async def test_a_smoke_fault_after_a_mail_read_marks_the_run(inline: Any) -> None:
+    """SBX-2b-1: a sandbox fault in a smoke round, after the mint and after a
+    mail read, skips the read in the ``try``. The ``finally`` of the smoke
+    round reads the count, so the run is marked all the same.
+
+    Mutation: drop the read from the ``finally`` of ``ToolBuild._smoke``
+    -> red."""
+    from acb_skills import egress
+    from orchestrator import sandbox_broker as sb
+
+    w = inline
+    real_script = w.script
+
+    def fault(cmd: str, env: Any) -> Any:
+        raise sb.SandboxError("the box went away")
+
+    async def script(build: Any) -> None:
+        _read_mail_on(w, "smoke", also=fault)
+        await real_script(build)
+
+    w.script = script
+    assert egress.run_read_outside_text() is False
+    await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert len(_main_execs(w)) == 1, "only the smoke round ran"
+    assert sum(w.engine.stores.mail.values()) == 1, "the smoke round read mail"
+    assert egress.run_read_outside_text() is True
+
+
 async def test_a_first_run_that_read_mail_marks_the_run(inline: Any) -> None:
     """SBX-2b-1 done-when 7, the first run of ``build_tool``. The smoke
     command reads no timeline, and the first run reads one.
