@@ -32,6 +32,7 @@ not a pass.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from datetime import UTC, datetime, timedelta
@@ -46,12 +47,13 @@ from acb_common.db import tenant_session
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.team_chats", reason="gateway not installed")
 
-from gateway.team_channels import chat_admin, ingest
+from gateway.team_channels import chat_admin, ingest, insight_batch, insights, store
 from gateway.team_channels.chat_read import readable_channels
 from gateway.team_channels.ingest import sender_hashes
 from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -453,3 +455,59 @@ async def test_a_second_remove_of_one_person_makes_a_batch_stale_too(ns) -> None
     async with _as(ns) as db:
         assert await chat_admin.batch_still_good(db, chat, after) is True
     assert _count(ns, _FORGOTTEN) == 1
+
+
+@_DB_GATE
+async def test_a_batch_write_that_waits_for_a_remove_sees_it(ns) -> None:  # noqa: F811
+    """Two real connections. A holds a remove of Arun, not yet committed. B
+    starts the write of a batch that it read before, and waits for the row
+    lock. A commits. B must then see the remove, write no insight, and leave
+    the cursor. One statement for the lock and the check would keep the
+    snapshot from before the wait, and B would write."""
+    chat = await _group(ns, "asha", "admin")
+    at = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=5)
+    await _fill(ns, chat, [_msg("a0", at, "I will call the buyer", sender_label=SECRET_NAME),
+                           _msg("b0", at + timedelta(seconds=1), "I will send the bill",
+                                sender_label=OTHER)])
+    _imported(ns, chat, "admin")
+    (ben,) = _rows(ns.p, ns.a, f"SELECT id::text FROM {_MESSAGES} WHERE source_key = 'b0'")
+    pid: list[int] = []
+    wrote: list[bool] = []
+
+    async with tenant_engine_scope(ns.dsn):
+        async with tenant_session(ns.a) as db:
+            batch = await insight_batch.read_batch(db, chat)
+        assert batch is not None and len(batch.messages) == 2
+
+        async def write() -> None:
+            # The write path of the job's `_store`, in its order.
+            async with tenant_session(ns.a) as db:
+                pid.append((await db.execute(text("SELECT pg_backend_pid()"))).scalar_one())
+                if not await chat_admin.batch_still_good(db, chat, batch.read_at):
+                    wrote.append(False)
+                    return
+                assert await store.move_insight_cursor(db, chat, was=batch.was, to=batch.to)
+                await insights.add(db, chat, [insights.NewInsight(
+                    ben[0], "promise", f"Ben will call {SECRET_NAME}", None, True)])
+                wrote.append(True)
+
+        async with tenant_session(ns.a) as dba:
+            (channel,) = await readable_channels(dba, _email("admin"))
+            assert await chat_admin.forget_sender(dba, channel, SECRET_NAME, None) == 1
+            task = asyncio.create_task(write())
+            waiting = False
+            for _ in range(100):
+                await asyncio.sleep(0.05)
+                if pid and _rows(ns.p, ns.a, "SELECT count(*) FROM pg_locks "
+                                             "WHERE pid = :pid AND NOT granted",
+                                 pid=pid[0])[0][0]:
+                    waiting = True
+                    break
+            assert waiting, "B waits for the row lock that the remove holds"
+            assert not task.done()
+        # A committed when its block ended.
+        await asyncio.wait_for(task, timeout=10)
+    assert wrote == [False]
+    assert _count(ns, _INSIGHTS) == 0
+    assert _rows(ns.p, ns.a, "SELECT insight_seq FROM team_channels "
+                             "WHERE id = CAST(:c AS uuid)", c=chat) == [(None,)]

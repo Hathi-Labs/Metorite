@@ -293,19 +293,27 @@ ON CONFLICT (organization_id, channel_id, sender_hash)
 DO UPDATE SET forgotten_at = EXCLUDED.forgotten_at
 """
 
-#: The check of a batch of the insight job (§6.2). The row lock waits for a
-#: remove that runs. A remove after the read of the batch makes it stale.
+#: The check of a batch of the insight job (§6.2), in two statements. The
+#: first takes the row lock, and so waits for a remove that runs. The second
+#: takes a new snapshot after that wait, so it sees the row of that remove.
+#: One statement would keep the snapshot from before the wait. The remove
+#: makes no new version of the group row, so the recheck of a lock does not
+#: help there.
+_BATCH_LOCK_SQL = f"""
+SELECT 1
+  FROM team_channels
+ WHERE organization_id = {_BOUND_ORG}
+   AND id = CAST(:cid AS uuid)
+   AND state = 'active'
+   FOR NO KEY UPDATE
+"""
+
 _BATCH_GOOD_SQL = f"""
 SELECT NOT EXISTS (
-       SELECT 1 FROM team_channel_forgotten_senders f
-        WHERE f.organization_id = c.organization_id
-          AND f.channel_id = c.id
-          AND f.forgotten_at >= CAST(:read_at AS timestamptz)) AS good
-  FROM team_channels c
- WHERE c.organization_id = {_BOUND_ORG}
-   AND c.id = CAST(:cid AS uuid)
-   AND c.state = 'active'
-   FOR NO KEY UPDATE OF c
+       SELECT 1 FROM team_channel_forgotten_senders
+        WHERE organization_id = {_BOUND_ORG}
+          AND channel_id = CAST(:cid AS uuid)
+          AND forgotten_at >= CAST(:read_at AS timestamptz))
 """
 
 
@@ -346,6 +354,8 @@ async def batch_still_good(db: Any, channel_id: str, read_at: Any) -> bool:
     job. False when the group is gone, or when an admin removed a person
     after *read_at*, the database time of the read of the batch. The job then
     writes nothing, and a later run reads the group again (§5.1)."""
-    row = (await db.execute(text(_BATCH_GOOD_SQL),
-                            {"cid": channel_id, "read_at": read_at})).first()
-    return bool(row is not None and row._mapping["good"])
+    if (await db.execute(text(_BATCH_LOCK_SQL), {"cid": channel_id})).first() is None:
+        return False
+    # A second statement: its snapshot comes after the wait for the lock.
+    return bool((await db.execute(text(_BATCH_GOOD_SQL),
+                                  {"cid": channel_id, "read_at": read_at})).scalar_one())
