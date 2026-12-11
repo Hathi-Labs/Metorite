@@ -1,6 +1,6 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. No chat tool and no page exist yet.**
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4).**
 
 Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
@@ -158,7 +158,7 @@ No role, no `data:org:read` and no admin right widens it. The function reads the
 - A message is cut at 131,072 characters before any work on it. One C call on a long text stops the event loop, and any person of the group can write that text.
 - The gateway stops an import after 170 seconds, with a 503 and `import_timeout`. The browser route waits 180 seconds, so nothing runs on after it gave up.
 - A second active group with the same title gets a 409. Else a retry after a timeout makes two groups.
-- `tz` is a field of each import. With no field, the zone of the group's last import counts. The phone of a second person may be in another zone. A wrong zone changes each key and doubles the history, so the page asks.
+- `tz` is a field of each import. With no field, the zone of the group's last import counts. The phone of a second person may be in another zone. A wrong zone changes each key and doubles the history. So the page asks for the zone of the first file only. A newer file sends no zone, and it uses the one of the last import.
 - A file with no WhatsApp message gets a 422 with `no_messages`.
 - A file that does not say the date order gets a 409 with `date_order_unknown`. The page then asks "Is 4/5 the 4th of May or the 5th of April?".
 
@@ -178,13 +178,74 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 | `search_team_chats` | The messages that hold the words, newest first, 50 at most, with a person, a group and a date filter. It says the date that it read back to |
 | `read_team_chat` | The messages of one group around a date or a message, 100 for each page |
 
-- **The link.** Each row carries `/team-chats/<channel>?message=<id>`, so the answer shows a source pill.
-- **All text is untrusted.** Each answer sits in an `UntrustedFrame`. An answer holds 56,000 characters at most.
-- **Mark first.** The tool calls `egress.mark_untrusted_answer()` before it returns a row, as `home_tools._mark_read` does. A mark that fails gives no row. The refusals gain a word for a group message, because today they say "email".
-- **The member's own run only.** The tool needs `executor.run_is_solo()`. A room, a workflow and a headless run get a refusal.
-- **No memory.** The mark holds the run-end extraction and the five `STORE_WRITES` tools. TC-3a closes the save on close (`routes/memory.py`), which checks a forward only today.
+The code is `acb_skills/team_chat_tools.py`. The owner of the pack is `org-admin`, which never runs as an agent.
+
+- **The link.** Each message carries `/team-chats/<channel>?message=<id>` as a token of its own, on a line with a title in guillemets. The chat draws a source pill from that shape (`linkChips.ts`). A pill also needs the pane of TC-4.
+- **The pill of a long answer.** The browser gets the first 2,000 characters of a tool's answer (`event_translator.RESULT_CAP`). So the first rows draw a pill, and the link of a later row is an ordinary link of the app.
+- **All text is untrusted.** Each answer sits in an `UntrustedFrame`. A line of a message starts with `|`, so it cannot look like the row of another person.
+- **An answer holds 56,000 characters at most.** It says how many messages it left out, and how to read them. One message shows 4,000 characters at most in a page, and 1,500 in a search.
+- **Mark first.** The tool calls `egress.mark_team_chat_read()` before it returns a row (§6.1). Each answer but `ok` gives no row. The refusals name a team chat, and not an email.
+- **The list marks too.** The titles say which groups the member reads, and a shared chat would tell that to another person (D-TCH-3). An answer with no message marks too, because it says which days the history covers. So does a refusal about a group. Only "no group" marks nothing.
+- **Only the groups that the member reads.** `GET /team-chats` gives an admin each group. The tools drop a group with `can_read` false, and they say nothing of it. An unread group and an unknown one get the same words.
+- **The history.** Each answer says what the history covers. It comes from a file, so a question about a later day has no answer in it.
+- **A day is a day of the member,** in the zone of the "Now" line of the chat (`executor.member_zone`).
+- **A refusal has a code.** Its text starts with `Not read (<code>).` The codes are `team_chat_tools.REFUSALS`.
+- **The member's own run only.** The tool needs `executor.run_is_solo()`. A room, a workflow, a headless run, a WhatsApp run and a run of a team channel get `own_chat_only`, with no request.
+- **Not in a delegated run.** The pack stays out of each run that another run starts. Such a batch run binds a session of its own, so nothing would hold the chat that asked. The seam answers `not_a_chat` there. A sub-agent holds no tool of the pack (`subagent_contract.TEAM_CHAT_READS`).
+- **The words.** "WhatsApp group", "team chat", "group chat" and a link of the page load the pack. So does the title of a group that the member reads (`gateway/team_chat_words.py`). The title of any other group is a word with no meaning. A title can be a common word, such as "Sales", so it loads the pack only when no other pack leaves for it.
+- **The flag.** `tool_packs.hidden_packs` hides the pack from an org that `TEAM_CHATS_ORGS` does not hold, also with `TOOL_PACKS=*`.
+- **No memory.** The column of §6.1 holds the run-end extraction, the five `STORE_WRITES` tools, the run trace, the save on close, `query_history`, the Knowledge writes and each shared file.
 - **Not in a channel run.** The three tools never join `CHANNEL_RUN_TOOLS`.
 - **Not for an outside agent.** The MCP door does not give them, and no pair of `MCP_ROUTES` holds `/team-chats`.
+
+### 6.1 The chat that read a team chat (TC-3a)
+
+**The choice.** The column `chat_session.team_chat_read_at` says that a chat read a team chat, and the Redis mark gets the source `team_chat` for its words only. The Redis mark cannot decide a share, because a chat that read mail holds it too, Redis can lose it, and only a row lock puts a share and a read in one order.
+
+**The seam.** `await egress.mark_team_chat_read(ctx=None) -> TeamChatMark` is the one call of a tool that reads a team chat.
+
+| Answer | What it means | What the tool says |
+|---|---|---|
+| `ok` | The column and the Redis mark both hold | It gives the rows |
+| `shared` | Another person can read this chat | Start a chat of your own |
+| `unavailable` | The database or Redis did not answer, and nothing changed | Try again |
+| `not_a_chat` | No member, no chat row, another member's chat, a batch run, a run that another run started, or an org out of the flag | It cannot read a team chat here |
+
+- Call it before the first row, and give no row unless it answers `ok`. Only `ok` is true in an `if`. An answer with no message needs the call too.
+- The Redis mark is set before the commit of the column. A Redis fault rolls the column back, so a chat that read nothing can still be shared.
+- The column takes the mark only for the solo chat of the member of the run. A tool still asks `executor.run_is_solo()` first, for a room, a workflow and a headless run.
+
+**The race.** `mark_chat` and `refuse_share` each lock the `chat_session` row first (`FOR NO KEY UPDATE`). A share that comes first makes the chat a room, so the mark writes nothing and the tool gives no row. A read that comes first makes the share refuse.
+
+| Door | What it does now |
+|---|---|
+| A person, a group or the org joins (`routes/rooms.py`) | A 409: "This chat used a team chat, so it can't be shared. Start a new chat to share something else." The Share dialog shows the sentence |
+| The visibility leaves `private` (`routes/rooms.py`) | The same 409 |
+| The save on close (`routes/memory.py`) | It saves nothing. A fault of the read saves nothing too. So does a chat that is gone, because another tab can have deleted it |
+| The run-end memory, the `STORE_WRITES` tools, the run trace and the data sets | In an org on the flag, `egress.run_holds_mail` asks the column when the Redis mark is clear, once for each run. A chat that lost its Redis mark gets it back |
+| The search of past chats | Its SQL leaves the chat out |
+| `query_history` | It gives the rows of that chat to that chat only. Else its answers come into a chat that can be shared |
+| Each Knowledge write of the chat | It shows no card and saves nothing. A card alone let a message into a page that others read. A fault says "I could not check this chat. Try again." |
+| A file that others read (`write_artifact.team_chat_write_refusal`) | `agent-data/` is refused in each dir, because a later run reads it. In a shared dir, only the chat's own `inputs/` and `outputs/` are free. `write_artifact`, the document tools, a delegated run and the file tools of a sandbox all ask it |
+| "I replied: ..." in the memory of the mailbox | A draft of that chat sends `remember: false`, so the drafter writes none |
+
+**The words.** Each text that gives mail as a reason goes through `egress.in_words_of_mark`. In a chat that read a team chat it says "the messages of a team chat". Two texts of the reply card stay, because their route holds no run.
+
+**What stays open.** A member can copy a message by hand. A task, a mail or a file that the member asks for can hold a message, behind its card. Those are acts of the member, and D271 lets the member read the group.
+
+**The flag.** A run of an org that `TEAM_CHATS_ORGS` does not hold reads no column, so a slow database never holds it. In an org on the flag, the read waits 2 seconds at most, and a fault holds the run.
+
+**An org that leaves the flag.** A chat that was marked before stays closed for a share, for the save on close, for the search and for `query_history`. Each of them reads the column in its own SQL. Its run-end memory, its store writes and its run trace go by the Redis mark, as for mail. A shared file, the memory of a reply and a Knowledge write ask that mark for a team chat. They wait half a second at most, and a fault holds nobody. A fault of the flag read counts as off.
+
+**What stays open, by name.**
+
+- A deleted chat can come back, and then the column is empty. The member deletes it during its own run, or while another tab shows it, and the run or the tab saves into it. The member can then share it, and the save on close takes it. Task 6075 owns the cause.
+- A `code_task` container mounts `agent-data/` read-write, and `run_script` runs in the working dir. In a chat that read a team chat, each one asks the member's card first.
+- A person who leaves the list loses each new read at once. The answers that Mira gave before stay in that person's own chats, as a message that the person copied does. The same holds for a group that an admin removes, and for a message past its period.
+- When Redis loses the mark, the cards of a held chat are off until the next hold reads the column. The end of each run is such a hold. In an org that left the flag, no hold reads the column, so the chat is then open for a shared file, a reply and Knowledge.
+- A reply that the member SENDS teaches the mailbox, as each sent reply does (`_learn_from_sent`).
+- A draft goes to Drafts with no card, so in a shared mailbox a colleague can read it.
+- A code save of a Studio app that is not live shows no card for an org on `STUDIO_CODE_FIRST_ORGS`. The people of that app read its code.
 
 ---
 
@@ -197,8 +258,8 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **TC-1** | 1 | The export parser | STANDARD | none | 6033 |
 | **TC-2a** | 1 | The three tables, the writers, the readers, `ingest_messages`, `readable_channels`, the flag and the purge | HIGH, migration | TC-1 | 6036 |
 | **TC-2b** | 1 | The routes with the import, the search, the change and the remove, and the sweep | HIGH | TC-2a | 6043 |
-| **TC-3a** | 1 | The guards: the save on close, the share refusal (D-TCH-8) and the word of the mark | HIGH | none | 6044 |
-| **TC-3b** | 1 | The chat pack (§6) | HIGH | TC-2b, TC-3a, PR 4288 | 6037 |
+| **TC-3a** | 1 | The guards: the save on close, the share refusal (D-TCH-8) and the word of the mark. **Built, no flag** | HIGH, migration | none | 6044 |
+| **TC-3b** | 1 | The chat pack (§6). **Built dark** | HIGH | TC-2b, TC-3a, PR 4288 | 6037 |
 | **TC-4** | 1 | The page Team chats, and the Add a group dialog | STANDARD, UI | TC-2b | 6038 |
 | **Demo 1** | 1 | Add one real Hathi Labs group. Ask about it, and open the message behind the answer | | TC-1 to TC-4 | 6039 |
 | **TC-5** | 2 | What happened: decisions, promises, unanswered questions and problems, each with its message | HIGH | Demo 1 | at rung 2 |
@@ -286,16 +347,16 @@ Fence: `tests/unit/test_team_chats_routes_r8.py`, R8.
 
 ### 7.3 TC-3a, done when
 
-Fence: `tests/unit/test_team_chats_guards_r8.py` (planned).
+Fences: `tests/unit/test_team_chats_guards_r8.py` (R8), `tests/unit/test_team_chats_guards.py`, `tests/unit/test_team_chats_share_doors.py` and `tests/unit/test_team_chats_words.py`.
 
-1. The save on close (`routes/memory.py`) writes nothing from a chat that the mark holds.
+1. The save on close (`routes/memory.py`) writes nothing from a chat that read a team chat.
 2. A chat that read a group message refuses a share with a 409. That holds at `add_participant` and at the visibility change. The page says why.
 3. The refusal of a held tool names a group message, and not an email, when a group message was read.
 4. A chat that read mail behaves as today.
 
 ### 7.4 TC-3b, done when
 
-Fence: `tests/unit/test_team_chats_pack_r8.py` (planned).
+Fences: `tests/unit/test_team_chats_pack_r8.py` (R8) and `tests/unit/test_team_chats_pack.py`.
 
 1. The words "WhatsApp group", "team chat" and the title of a group load the pack. With `TOOL_PACKS=*`, an org that `TEAM_CHATS_ORGS` does not hold sees no pack.
 2. Each row holds its link. The text sits in a frame, and the chat is marked before the first row.

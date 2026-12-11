@@ -38,6 +38,7 @@ from typing import Any
 # ⚠️ Never take the org from the payload: it is request input (R5, R11). Never
 # loop over each org: an event of org A would then start B's workflow.
 from acb_common.db import current_tenant
+from gateway.core_events import CRM_SOURCE
 from gateway.routes.workflows import unattended
 from gateway.routes.workflows.catalog import CHANNEL_SOURCE
 from gateway.routes.workflows.core import _log, _tenant_session, parse_jsonb
@@ -89,7 +90,7 @@ def event_trigger_matches(
     event_type: str,
     payload: dict[str, Any] | None = None,
 ) -> bool:
-    """Pure matcher: source must equal; empty event_type matches all.
+    """Pure matcher: source must equal; empty event_type matches all (a `crm` source: the form event only).
 
     An optional ``filter`` (STU-E3) narrows a trigger to one package, one
     object or one op. It fails closed: a key that the payload does not hold,
@@ -105,6 +106,10 @@ def event_trigger_matches(
     if str(config.get("source") or "").strip() != source:
         return False
     wanted = str(config.get("event_type") or "").strip()
+    if not wanted and source == CRM_SOURCE:
+        # CRX 4b: a stored `crm` row with no type was the form event before the
+        # five record events came. It stays that, and never hears the five.
+        wanted = "crm.form.submitted"
     if wanted and wanted != event_type:
         return False
     flt = config.get("filter")
@@ -230,6 +235,94 @@ async def _event_paused(org: str, workflow_id: str, facts: Any) -> bool:
     return True
 
 
+#: CRX 4b loop guard (task 6060). The engine had no guard for a run that makes
+#: the event that starts it again. An ``http.request`` step may post to a public
+#: form of the same org, and that makes a lead. So one workflow starts at most
+#: ``CRM_EVENT_RUNS_PER_WINDOW`` runs from the five CRM record events in one
+#: window, and ``CRM_EVENT_RUNS_PER_DAY`` in a day (a slow loop of one run each
+#: few seconds never fills the window). ``crm.form.submitted`` is not capped: its
+#: door has its own limit. The next event is skipped, and ONE ``cancelled`` row
+#: for each window says why (``record_skipped_run``, ``started_by`` is
+#: ``scheduler``, so the row does not count here). The count reads
+#: ``workflow_runs``, so it holds across workers.
+CRM_EVENT_RUNS_PER_WINDOW = 20
+CRM_EVENT_WINDOW_SECONDS = 60
+CRM_EVENT_RUNS_PER_DAY = 500
+CRM_CAPPED_TYPES = (
+    "crm.lead.created", "crm.deal.created", "crm.deal.stage_changed",
+    "crm.deal.won", "crm.deal.lost",
+)
+STORM_WINDOW_REASON = (
+    "Skipped: this workflow started too many runs from CRM events in one minute. "
+    "A step of the workflow may make the event that starts it."
+)
+STORM_DAY_REASON = (
+    "Skipped: this workflow started too many runs from CRM events today. "
+    "A step of the workflow may make the event that starts it."
+)
+RUSH_REASON = "Skipped: a rush of events. A workflow runs at most two runs at once."
+
+_EVENT_STORM_SQL = """SELECT count(*) FILTER (
+                                 WHERE started_at > now() - make_interval(secs => :secs)) AS recent,
+                              count(*) AS daily
+                         FROM workflow_runs
+                        WHERE workflow_id = CAST(:wid AS uuid)
+                          AND trigger_kind = 'event' AND started_by = 'event:crm'
+                          AND trigger_payload->>'event_type' = ANY(:types)
+                          AND started_at > now() - interval '1 day'"""
+
+_SKIP_SEEN_SQL = """SELECT count(*) FROM workflow_runs
+                     WHERE workflow_id = CAST(:wid AS uuid) AND status = 'cancelled'
+                       AND error = :err
+                       AND started_at > now() - make_interval(secs => :secs)"""
+
+
+async def _crm_event_storm(org: str, workflow_id: str, source: str,
+                           event_type: str = "") -> str:
+    """The reason to skip this event, or ``""`` to run it. Only the five CRM
+    record events are capped. A fault in the count skips (fail closed). Never
+    raises."""
+    if source != CRM_SOURCE or event_type not in CRM_CAPPED_TYPES:
+        return ""
+    try:
+        async with _tenant_session(org) as db:
+            row = (await db.execute(text(_EVENT_STORM_SQL), {
+                "wid": workflow_id, "secs": CRM_EVENT_WINDOW_SECONDS,
+                "types": list(CRM_CAPPED_TYPES)})).first()
+        recent, daily = int(row.recent or 0), int(row.daily or 0)
+    except Exception as exc:
+        _log.warning("workflows.crm_event_storm_check_failed", workflow_id=workflow_id,
+                     error=type(exc).__name__)
+        return "Skipped: the event count could not be read."
+    if recent >= CRM_EVENT_RUNS_PER_WINDOW:
+        return STORM_WINDOW_REASON
+    if daily >= CRM_EVENT_RUNS_PER_DAY:
+        return STORM_DAY_REASON
+    return ""
+
+
+async def _record_skip(org: str, row: Any, source: str, event_type: str, reason: str) -> None:
+    """Write ONE ``cancelled`` row for a skipped event in each window, so the
+    run history says why a run is missing. Best effort, never raises."""
+    from gateway.routes.workflows.service import record_skipped_run
+
+    window = 3600 if reason == STORM_DAY_REASON else CRM_EVENT_WINDOW_SECONDS
+    try:
+        async with _tenant_session(org) as db:
+            seen = (await db.execute(text(_SKIP_SEEN_SQL), {
+                "wid": str(row.workflow_id), "err": reason, "secs": window})).scalar() or 0
+        if int(seen):
+            return
+        await record_skipped_run(
+            workflow_id=str(row.workflow_id), workflow_name=row.name,
+            version=int(row.latest_version), trigger_kind="event",
+            trigger_payload={"source": source, "event_type": event_type},
+            reason=reason, organization_id=org)
+    except Exception as exc:
+        _log.warning("workflows.event_skip_record_failed", workflow_id=str(row.workflow_id),
+                     error=type(exc).__name__)
+
+
 _EVENT_WORKFLOWS_SQL = """SELECT t.config, w.id AS workflow_id, w.name,
                                   w.owner_email, w.latest_version, w.variables
                              FROM workflow_triggers t
@@ -343,6 +436,10 @@ async def dispatch_event(
         for row, serialized, facts in matches:
             if await _event_paused(org, str(row.workflow_id), facts):
                 continue
+            reason = await _crm_event_storm(org, str(row.workflow_id), source, event_type)
+            if reason:
+                await _record_skip(org, row, source, event_type, reason)
+                continue
             try:
                 run_id = await start_run(
                     workflow_id=str(row.workflow_id),
@@ -375,6 +472,7 @@ async def dispatch_event(
                     workflow_id=str(row.workflow_id),
                     error=str(exc),
                 )
+                await _record_skip(org, row, source, event_type, RUSH_REASON)
     except Exception as exc:
         _log.warning(
             "workflows.event_dispatch_failed",

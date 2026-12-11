@@ -2312,6 +2312,31 @@ def _sent_acts_block(agent_name: str) -> str:
 _PACK_AGENT = "orchestrator"
 
 
+async def _named_packs(
+    organization_id: str, member: str, words: str, allowed: frozenset[str],
+) -> frozenset[str]:
+    """The packs that *words* name by a name that only this member knows (TC-3b,
+    ``team_chats.md`` §7.4): the pack of the team chats, for the title of a
+    group that the member reads.
+
+    It reads nothing for an org or a member that has no such pack, and for
+    words that load the pack already. The org and the member come from the run
+    boundary (R5). It never raises: a fault names no pack."""
+    from acb_skills import tool_packs
+
+    slug = tool_packs.TEAM_CHATS_PACK
+    if slug not in allowed or not words or tool_packs.matched_layer(slug, words) is not None:
+        return frozenset()
+    try:
+        from gateway.team_chat_words import names_a_group
+
+        return frozenset({slug}) if await names_a_group(
+            organization_id, member, words) else frozenset()
+    except Exception as exc:  # the class only
+        _log.warning("executor.team_chat_titles_unread", error=type(exc).__name__)
+        return frozenset()
+
+
 def _start_pack_turn(
     agent_name: str,
     organization_id: str | None,
@@ -2392,8 +2417,11 @@ def _start_pack_turn(
                 organization_id, thread_id, verified, words, surface,
                 namespace=tool_packs.BATCH_NAMESPACE)
         else:
-            turn = await tool_packs.begin_turn(
-                organization_id, thread_id, verified, words, surface)
+            turn, named = await asyncio.gather(
+                tool_packs.begin_turn(organization_id, thread_id, verified, words, surface),
+                _named_packs(organization_id, verified, words, allowed))
+            if named:
+                turn = dataclasses.replace(turn, named=named)
         if hold:
             turn = tool_packs.with_resume_pack(turn, hold)
         return turn, allowed
@@ -13812,6 +13840,16 @@ def _member_zones() -> tuple[str, str]:
     return (settings_zone, people_zone)
 
 
+def member_zone() -> str:
+    """The zone of the member of this run, for a tool that shows a time
+    (TC-3b, ``acb_skills.team_chat_tools``). It is the zone of the "now" line,
+    so a day in an answer is the day that the member means. From the run
+    boundary (:func:`_member_zones`), never from the payload (R5)."""
+    from acb_common.today import resolve_zone
+
+    return resolve_zone(*_member_zones())
+
+
 def _run_context_text(
     event_payload: dict[str, Any],
     integrations: dict[str, Any],
@@ -14084,9 +14122,9 @@ def _get_stored_session_id(thread_id: str) -> str | None:
 def _store_session_id(thread_id: str, service_session_id: str) -> None:
     """Persist the Copilot service_session_id for future requests."""
     _copilot_session_store[thread_id] = service_session_id
-    # Also persist to Postgres — use UPSERT so the row is created if it
-    # doesn't exist yet (the chat_session may be created by the frontend
-    # AFTER the agent finishes, or never at all for named-agent chats).
+    # Also persist to Postgres. It UPDATES only (task 6075): the gateway makes
+    # the chat row at the run start, so a row that is gone was deleted, and
+    # this must not bring it back.
     try:
         from sqlalchemy import text
 
@@ -14122,21 +14160,17 @@ def _store_session_id(thread_id: str, service_session_id: str) -> None:
             with _open() as s:
                 s.execute(
                     text(
-                        "INSERT INTO chat_session "
-                        "(id, user_id, agent_name, service_session_id) "
-                        "VALUES (:id, :uid, :agent, :sid) "
-                        "ON CONFLICT (id) DO UPDATE SET "
-                        "service_session_id = EXCLUDED.service_session_id, "
+                        "UPDATE chat_session SET "
+                        "service_session_id = :sid, "
                         # Claim system-owned rows for the real user, but never
                         # downgrade a real owner back to 'system'.
-                        "user_id = CASE WHEN chat_session.user_id = 'system' "
-                        "THEN EXCLUDED.user_id ELSE chat_session.user_id END, "
-                        "updated_at = now()"
+                        "user_id = CASE WHEN user_id = 'system' "
+                        "THEN :uid ELSE user_id END, "
+                        "updated_at = now() WHERE id = :id"
                     ),
                     {
                         "id": thread_id,
                         "uid": _uid,
-                        "agent": "unknown",
                         "sid": service_session_id,
                     },
                 )

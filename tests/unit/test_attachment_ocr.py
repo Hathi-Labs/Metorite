@@ -23,7 +23,7 @@ R7 fences, each a test class:
    run two children, and a read that cannot get the slot answers busy.
 6. **The scrubbed env** (:class:`TestTheScrubbedEnv`). No secret of the
    gateway env reaches the child.
-7. **Dark** (:class:`TestTheFlagOff`). With ``ATTACHMENT_OCR`` off, no child
+7. **The flag** (:class:`TestTheFlagOff`). It is on by default (task 6040). Off, no child
    starts and both read paths answer as before, word for word.
 8. **The child file** (:class:`TestTheWorker`). It imports nothing from the
    platform, it names model files that the wheel holds, it never downloads,
@@ -916,6 +916,15 @@ class TestTheFlagOff:
         row = SimpleNamespace(filename="clip.gif", mime_type="image/gif", provider="microsoft")
         assert route._no_fetch(row) == ("no_text", ocr.OTHER_IMAGE_SENTENCE)
 
+    def test_the_flag_is_on_by_default_and_false_turns_it_off(self, monkeypatch) -> None:
+        """Task 6040: every customer gets OCR, and one line in the `.env` stops it."""
+        from acb_common.settings import Settings
+
+        monkeypatch.delenv("ATTACHMENT_OCR", raising=False)
+        assert Settings(_env_file=None).attachment_ocr is True
+        monkeypatch.setenv("ATTACHMENT_OCR", "false")
+        assert Settings(_env_file=None).attachment_ocr is False
+
     def test_the_flag_reader_fails_closed(self, monkeypatch) -> None:
         import acb_common
 
@@ -1751,7 +1760,8 @@ class TestNoFalseNoWords:
         got = ocr._pdf_answer(["", ""], 200, "pages", layer)
         assert isinstance(got, at.Extracted) and got.ocr and (got.read, got.total) == (2, 200)
         assert ocr.no_words_sentence(got) == (
-            "I read the first 2 of 200 pages of this file by OCR, and OCR found no words in them."
+            "I read the first 2 of 200 pages of this file by OCR, and OCR found no words in them. "
+            + ocr._IF_WORDS
         )
         whole = ocr._pdf_answer([""], 1, None, layer)
         assert ocr.no_words_sentence(whole) == ocr.NO_WORDS_SENTENCE
@@ -1763,7 +1773,8 @@ class TestNoFalseNoWords:
         got = await _text()
         assert got.kind == "no_text", got
         assert got.reason == (
-            "I read the first 15 of 200 pages of this file by OCR, and OCR found no words in them."
+            "I read the first 15 of 200 pages of this file by OCR, and OCR found no words in them. "
+            + ocr._IF_WORDS
         )
 
 
@@ -1882,7 +1893,7 @@ class TestFixRoundThree:
         _attach(ws, SID_A, "blank.pdf", _scan([[]]))
         assert _read(ws, SID_A, "blank.pdf") == (
             "I could not read blank.pdf. I read the first 15 of 200 pages of this file by OCR, "
-            "and OCR found no words in them."
+            "and OCR found no words in them. " + ocr._IF_WORDS
         )
 
 

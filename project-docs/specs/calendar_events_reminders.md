@@ -1747,6 +1747,9 @@ gate.
    catch it, because the provider gives each instance its own id.
 6. **Conflicts.** `block_overlap` and MD-11's `meeting_overlap` read the busy
    external entries. The day planner treats them as fixed.
+   BUILT for the planner (CE-20, task 6085): a free, cancelled, declined or
+   all-day entry takes no time. Fence: `tests/unit/test_calendar_plan_meetings_r8.py`.
+   `block_overlap` reads no entry yet (CE-6).
 
 ### 8.1a The build decisions (D215, 2026-11-12)
 

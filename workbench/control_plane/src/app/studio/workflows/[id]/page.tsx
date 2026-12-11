@@ -64,7 +64,7 @@ import NodePalette, { type PaletteDrop } from "@/app/workflows/components/NodePa
 import RunConsole from "@/app/workflows/components/RunConsole";
 import TriggerPanel from "@/app/workflows/components/TriggerPanel";
 import { CANVAS_STYLE } from "@/app/workflows/lib/canvasLook";
-import { catalogOffersWhatsapp, cleanTriggers } from "@/app/workflows/lib/eventTriggers";
+import { catalogOffersCrmEvents, catalogOffersWhatsapp, cleanTriggers } from "@/app/workflows/lib/eventTriggers";
 import WorkflowEdge from "@/app/workflows/components/WorkflowEdge";
 import WorkflowNode, { type CCNodeData } from "@/app/workflows/components/WorkflowNode";
 import {
@@ -1357,6 +1357,7 @@ function EditorInner({ id }: { id: string }) {
           onClose={() => setShowTriggers(false)}
           phone={phone}
           whatsappEvents={catalogOffersWhatsapp(catalog?.event_topics)}
+          crmEvents={catalogOffersCrmEvents(catalog?.event_topics)}
         />
       )}
 
