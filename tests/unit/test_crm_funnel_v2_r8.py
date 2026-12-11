@@ -661,7 +661,8 @@ async def test_a_deal_that_moved_between_pipelines_keeps_no_move_of_the_other_on
           to_id=w.stage_id("Meet"), from_id=w.stage_id("Trial"))
     body = await w.funnel(w.machines)
     assert reached(body) == {"Entered": 1, "Meet": 1, "Quote": 0, "Trial": 0, "Won": 0}
-    assert (body["estimated"], body["unmatched"]["records"]) == (0, 0)
+    # An estimate: a change of the pipeline alone leaves this same log.
+    assert (body["estimated"], body["unmatched"]["records"]) == (1, 0)
     # The entry is the day that the deal came in, in the pipeline it came in at.
     assert (await w.funnel(w.machines, to="2026-10-01"))["entered"] == 1
     assert (await w.funnel(spares))["entered"] == 0
@@ -669,6 +670,30 @@ async def test_a_deal_that_moved_between_pipelines_keeps_no_move_of_the_other_on
     w.one("DELETE FROM crm_status_changes WHERE pipeline_id = CAST(:p AS uuid)", p=w.machines)
     body = await w.funnel(w.machines)
     assert reached(body)["Quote"] == 0 and body["estimated"] == 1
+
+
+async def test_a_change_of_the_pipeline_alone_makes_an_estimate(w) -> None:
+    """That change writes no row, so no row says when the deal came to Trial in
+    Machines. It must not read as a recorded drop at the entry."""
+    spares = w.pipeline("Spares", ["Meet", "Quote", "Trial"])
+    trial, lost = w.stage_id("Trial"), w.stage_id("Lost")
+    for name, home in (("from Spares", spares), ("from the default one", None)):
+        deal = w.deal(name, "Lost 5", w.machines, log="none")
+        w.row("deal", deal, "Trial", 1, event="entered", pipeline=home, to_id=trial)
+        w.row("deal", deal, "Closed Lost", 5, from_="Trial", pipeline=w.machines,
+              to_id=lost, from_id=trial)
+    body = await w.funnel(w.machines)
+    assert dropped(body) == {"Entered": (2, 0, 0)} and body["estimated"] == 2
+    assert (await w.funnel(w.machines, recorded_only=True))["entered"] == 0
+    # From a stage that Machines does not have: the row itself dates the move.
+    w.stage("Fit", 400)
+    w.lists(spares, "Fit", 9)
+    deal = w.deal("from Fit", "Meet 5", w.machines, log="none")
+    w.row("deal", deal, "Fit", 1, event="entered", pipeline=spares, to_id=w.stage_id("Fit"))
+    w.row("deal", deal, "Meet", 5, from_="Fit", pipeline=w.machines,
+          to_id=w.stage_id("Meet"), from_id=w.stage_id("Fit"))
+    body = await w.funnel(w.machines)
+    assert (body["estimated"], body["entered"], body["unmatched"]["records"]) == (2, 3, 0)
 
 
 async def test_a_live_row_with_no_pipeline_is_of_the_default_one(w) -> None:
@@ -763,6 +788,37 @@ async def test_a_move_after_the_backfill_is_a_history(w) -> None:
     assert body["estimated"] == 0 and reached(body)["Trial"] == 1
 
 
+@pytest.mark.parametrize("when", [1, 5, 9])
+async def test_a_backfill_takes_no_from_of_the_first_move(w, when: int) -> None:
+    """One old row, Trial to Lost. H1b adds an entry row at Lost, the stage of
+    now, dated before that move, at it, or after it. The deal was in Trial."""
+    deal = w.deal("D", "Lost 5", w.machines, log="none")
+    w.row("deal", deal, "Closed Lost", 5, from_="Trial", origin=None)
+    old = w.deal("Old", "Lost 5", w.machines, log="none")
+    w.row("deal", old, "Closed Lost", 5, from_="Old name", origin=None)
+    for one in (deal, old):
+        w.row("deal", one, "Closed Lost", when, event="entered", pipeline=w.machines,
+              origin="backfill_current", to_id=w.stage_id("Lost"))
+    body = await w.funnel(w.machines)
+    assert dropped(body) == {"Entered": (1, 0, 0), "Trial": (1, 0, 0)}
+    assert body["estimated"] == 0
+    assert body["unmatched"] == {"records": 1, "stages": [{"name": "Old name", "records": 1}]}
+
+
+async def test_a_backfill_of_another_pipeline_lets_no_from_count(w) -> None:
+    """The deal was in Trial of Spares on the day of the backfill. Then it
+    started again at Meet in Machines, so Machines never saw its Trial."""
+    spares = w.pipeline("Spares", ["Meet", "Quote", "Trial"])
+    deal = w.deal("D", "Meet 9", w.machines, log="none")
+    w.row("deal", deal, "Trial", 1, event="entered", pipeline=spares,
+          origin="backfill_current", to_id=w.stage_id("Trial"))
+    w.row("deal", deal, "Meet", 9, from_="Trial", pipeline=w.machines,
+          to_id=w.stage_id("Meet"), from_id=w.stage_id("Trial"))
+    body = await w.funnel(w.machines)
+    assert reached(body)["Meet"] == 1 and reached(body)["Quote"] == 0
+    assert body["estimated"] == 1
+
+
 async def test_a_chain_record_is_an_estimate_when_either_half_has_no_history(w) -> None:
     for name, lead_log, deal_log in (
         ("both", "full", "full"), ("no lead history", "none", "full"),
@@ -810,7 +866,11 @@ async def test_the_source_filter_ignores_case_and_spacing(w) -> None:
     w.deal("a deal with no lead", "Meet 1", w.machines)
     for asked, count in (("website", 4), (" Web  Site ", 4), ("chat", 1), ("tradeshow", 1),
                          ("trade", 1), ("nothing like it", 0), ("", 8)):
-        assert (await w.funnel(w.website, source=asked))["entered"] == count, asked
+        body = await w.funnel(w.website, source=asked)
+        assert body["entered"] == count, asked
+        # A source that no lead has says so. A zero alone does not.
+        assert (body["source_values"] == []) == (asked == "nothing like it"), asked
+        assert (body["source_values"] is None) == (asked == ""), asked
         # A deal has the source of the lead that it came from.
         deals = (await w.funnel(w.machines, source=asked))["entered"]
         assert deals == (count if asked else 9), asked
@@ -1076,12 +1136,17 @@ class Model:
         furthest, known, strays, times = half.base, False, set(), {}
         if mine:
             furthest = max(furthest, half.steps[rec.stage])
-            for nth, row in enumerate(sorted(rec.rows, key=lambda r: r.at)):
+            log = sorted(rec.rows, key=lambda r: r.at)
+            moves = [r for r in log if r.origin != "backfill_current"]
+            # The stage before the log began, and whether it was this pipeline's.
+            was_away = any(r not in moves and not self.counts(half, r) for r in log)
+            began = moves[0] if moves and not was_away else None
+            for row in log:
                 if not self.counts(half, row):
                     continue
                 if (row.event, row.origin) != ("entered", "backfill_current"):
                     known = True
-                said = [row.to] + ([row.from_] if nth == 0 and row.from_[1] else [])
+                said = [row.to] + ([row.from_] if row is began and row.from_[1] else [])
                 for which in said:
                     to = self.step_of(half, which)
                     if to is None:
@@ -1092,6 +1157,10 @@ class Model:
                 won = self.names.get(row.to[0] or "", row.to[1]) == "Won"
                 if to and row.origin != "backfill_current" and (half.won or not won):
                     times.setdefault(to, row.at)
+            # It came to a step of this half, and no row says when.
+            first = next((r for r in moves if self.counts(half, r)), None)
+            if first and first is not began and self.step_of(half, first.from_):
+                known = False
         entries = [r.at for r in rec.rows if r.event == "entered"]
         entered = min(entries) if entries else (None if rec.imported else rec.made)
         life = [r.at for r in rec.rows]
@@ -1239,7 +1308,8 @@ class Dice:
 
     def log(self, rec: Record, path: list[str], days: list[float]) -> None:
         r, ids = self.r, self.ids[rec.kind]
-        mode = r.choice(("full", "full", "full", "moves", "names", "none", "backfill"))
+        mode = r.choice(("full", "full", "full", "moves", "names", "none", "backfill",
+                         "filled moves", "filled names", "moved"))
         if mode == "none":
             return
         if mode == "backfill":
@@ -1249,10 +1319,25 @@ class Dice:
         if mode == "full":
             rec.rows.append(Row("entered", "live", rec.pipeline, (None, None),
                                 (ids[path[0]], path[0]), days[0]))
-        named = mode == "names"
+        here = rec.pipeline
+        if mode.startswith("filled"):
+            # H1b came by: the stage of NOW, on any day, in any pipeline now
+            # and then.
+            away = rec.kind == "deal" and r.random() < 0.2
+            rec.rows.append(Row("entered", "backfill_current", self.spares if away else here,
+                                (None, None), (ids[path[-1]], path[-1]),
+                                days[0] + r.choice((-1.5, 0.01, 9.5))))
+        away = mode == "moved" and rec.kind == "deal"
+        if away:
+            # It began in Spares, and each of its first moves was there.
+            rec.rows.append(Row("entered", "live", self.spares, (None, None),
+                                (ids[path[0]], path[0]), days[0]))
+        gone = r.randint(1, len(path)) if away else 0
+        named = mode.endswith("names")
         for i in range(1, len(path)):
+            home = self.spares if i < gone else here
             rec.rows.append(Row(
-                "move", None if named else "live", None if named else rec.pipeline,
+                "move", None if named else "live", None if named else home,
                 (None if named else ids[path[i - 1]], path[i - 1]),
                 (None if named else ids[path[i]], path[i]), days[i]))
         for _ in range(r.choice((0, 0, 1))):

@@ -420,6 +420,12 @@ compares the route with a model of the rules over random data. These are the dec
   gives a date, and no history.
 - **C8. `GET /crm/mode` says `funnel: true`** for a Native CRM with the flag on. So the screen
   (4d) knows when to draw it.
+- **C9. A backfill row takes no place in the order of the moves.** It holds the creation date
+  and the stage of the backfill day. So the `from` of the first real move still counts.
+- **C10. A move between pipelines is an estimate until 3f ships.** A PATCH of `pipeline_id` alone
+  writes no row (B6). The next move names a `from` stage of this pipeline, and no row dates it.
+  That stage does not count, and the record is an estimate. 3f owns the row. A record that left
+  and came back, with no move in between, still reads as recorded.
 
 #### The contract of 4c, for the screen (4d) and the chat (4f)
 
@@ -449,7 +455,8 @@ Meet, one was lost after Quote, and one was won. So 8 = 1 won + 2 + 3 + 0 + 1 + 
 {
   "pipeline": {"id": "…", "name": "Website", "kind": "lead"},
   "feeds": {"id": "…", "name": "Machines", "kind": "deal"},
-  "date_from": null, "date_to": null, "zone": "UTC", "recorded_only": false,
+  "date_from": null, "date_to": null, "zone": "UTC", "source_values": null,
+  "recorded_only": false,
   "entered": 8, "won": 1,
   "estimated": 0, "estimates_left_out": 0, "undated": 0, "deals_elsewhere": 0,
   "unmatched": {"records": 0, "stages": []},
@@ -499,6 +506,14 @@ record of that drop. `total` is always the `drop.records` of the step.
 is `percent_of_start`. The line under a bar is its `drop`, and it is about the records that
 stopped THERE. `idle_days` is null when no date gives it, so show "unknown" and not 0. A null
 `median_days` has too few samples, so show nothing.
+
+**Show the zone (4d).** The screen must show `zone` beside the two dates. A day of the window is
+a day in that zone, and not in the zone of the browser.
+
+**A source that no lead has.** `source_values` holds the stored lead sources that `source`
+counted, for example `["WEBSITE", "Website"]`. It is null with no `source`. It is `[]` when no
+lead of the CRM has that source, and the answer is 200 with zeros. Then the screen (4d) and the
+chat (4f) must say "No lead has this source", and never "Nothing dropped".
 
 ### 4d. H4, the Funnel screen. Task 6059. STANDARD
 `Reports.tsx:241` draws the old funnel. Behind `CRM_FUNNEL_ORGS`, a new screen replaces it.

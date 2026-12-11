@@ -52,6 +52,8 @@ The owner decides from these numbers. Each rule has a test in
    no history: it holds the stage of the day of the backfill. A chain record is
    an estimate when its lead, or the deal that counts for it, has no history.
    ``recorded_only`` leaves the estimates out.
+   A record is an estimate too when its log starts in the middle of this
+   pipeline: the last bullet of "Which log rows count".
 6. **Percent and days.** The percent of the step before, the percent from the
    start, and the median days from the step before. A sample of the median is a
    record whose log holds the time of BOTH steps, so a skipped stage gives no
@@ -70,8 +72,19 @@ Which log rows count
   its moves in this one. A live row with no pipeline means the default lead
   list, or the default deal pipeline. A row that was written before 4a names no
   pipeline at all, and it counts by its stage.
-* **``from`` counts for the first row of a record only.** Every later ``from``
-  is the ``to`` of the row before, or a stage of another pipeline.
+* **``from`` counts for the first MOVE of the log only.** Every later ``from`` is
+  the ``to`` of the row before, or a stage of another pipeline. The row of a
+  backfill is not a move, and it has no place in the order: it holds the date of
+  the creation and the stage of the day of the backfill. So it never takes the
+  place of the first move. When it names another pipeline, the record was there
+  at some time, and no ``from`` counts.
+* **A record can come from another pipeline with no row for it.** A change of
+  the pipeline alone writes no row until 3f (task 2043) ships. The next move
+  then holds a ``from`` that is a step of this pipeline, and no row says that
+  the record was at that step here. One change of the pipeline AND the stage
+  writes the same row, so the log cannot tell the two apart. That step does not
+  count, and the record is an estimate (rule 5). ⚠️ The limit: a record that
+  left and came back, with no move in between, reads as recorded.
 * **A name that is no stage of this funnel is ``unmatched``**: a deleted stage,
   or a stage of another pipeline. It is never "later than the end".
 
@@ -256,8 +269,11 @@ class FunnelReportV2(BaseModel):
     date_from: str | None
     #: The last day of the window, ``YYYY-MM-DD``, inclusive. Null is open.
     date_to: str | None
-    #: The zone of a day of the window.
+    #: The zone of a day of the window. Show it beside the dates.
     zone: str
+    #: The stored lead sources that ``source`` counted. Null with no ``source``.
+    #: Empty: no lead of this CRM has that source, so each count is 0.
+    source_values: list[str] | None
     #: True when the estimates are left out.
     recorded_only: bool
     #: The records that entered in the window.
@@ -703,7 +719,15 @@ def _half_ctes(half: _Half, records: str, *, base: int, mine: str, extra: str = 
 
         # One row for each log row of these records. An id decides its stage,
         # and a name decides when the id names no stage.
-        f"{k}_log AS (SELECT c.entity_id, c.event, c.origin, c.changed_at, "
+        # `starts`: its `from` counts. `broken`: the first row here, with a
+        # `from` that is a step here and that does not count (module docstring).
+        f"{k}_log AS (SELECT g.*, g.here AND NOT g.starts AND NOT g.filled "
+        "AND g.from_step > 0 AND row_number() OVER (PARTITION BY g.entity_id, "
+        "g.here, g.filled ORDER BY g.nth) = 1 AS broken FROM ("
+        "SELECT h.*, NOT h.filled AND h.nth = 1 AND NOT bool_or("
+        "h.filled AND NOT h.here) OVER (PARTITION BY h.entity_id) AS starts FROM ("
+        "SELECT c.entity_id, c.event, c.origin, c.changed_at, "
+        "c.origin IS NOT DISTINCT FROM 'backfill_current' AS filled, "
         f"COALESCE(r.mine AND {half.counts()}, false) AS here, "
         f"COALESCE(ti.step, tn.step, {_STRAY}) AS to_step, "
         "COALESCE(ti.exact, tn.exact, false) AS to_exact, "
@@ -711,7 +735,8 @@ def _half_ctes(half: _Half, records: str, *, base: int, mine: str, extra: str = 
         "CASE WHEN c.from_status IS NOT NULL OR c.from_status_id IS NOT NULL "
         f"THEN COALESCE(fi.step, fn.step, {_STRAY}) END AS from_step, "
         "COALESCE(fi.name, fn.name, c.from_status) AS from_name, "
-        "row_number() OVER (PARTITION BY c.entity_id "
+        "row_number() OVER (PARTITION BY c.entity_id, "
+        "(c.origin IS NOT DISTINCT FROM 'backfill_current') "
         "ORDER BY c.changed_at, (c.event <> 'entered'), c.id) AS nth "
         f"FROM crm_status_changes c JOIN {k}_rec r ON r.id = c.entity_id "
         f"LEFT JOIN {k}_map ti ON ti.id = c.to_status_id "
@@ -719,13 +744,12 @@ def _half_ctes(half: _Half, records: str, *, base: int, mine: str, extra: str = 
         f"LEFT JOIN {k}_map fi ON fi.id = c.from_status_id "
         f"LEFT JOIN {k}_map fn ON fi.id IS NULL AND fn.name = c.from_status "
         "WHERE c.organization_id = CAST(:org AS uuid) "
-        f"AND c.entity_type = '{k}')",
+        f"AND c.entity_type = '{k}') h) g)",
 
         f"{k}_sum AS (SELECT g.entity_id, max(g.changed_at) AS last_row, "
         "min(g.changed_at) FILTER (WHERE g.event = 'entered') AS entered_row, "
-        "COALESCE(bool_or(g.here AND NOT (g.event = 'entered' "
-        "AND g.origin IS NOT DISTINCT FROM 'backfill_current')), false) AS known, "
-        "max(GREATEST(g.to_step, CASE WHEN g.nth = 1 THEN g.from_step END)) "
+        "COALESCE(bool_or(g.here AND NOT g.filled) AND NOT bool_or(g.broken), false) "
+        "AS known, max(GREATEST(g.to_step, CASE WHEN g.starts THEN g.from_step END)) "
         f"FILTER (WHERE g.here) AS top FROM {k}_log g GROUP BY g.entity_id)",
 
         f"{k}_now AS (SELECT r.*, m.name AS stage, m.type = 'lost' AS lost, "
@@ -781,6 +805,8 @@ class _Cohort:
     window: str
     #: ``recorded_only``, over ``person p``.
     recorded: str
+    #: The stored sources of the question, or None when it names none.
+    sources: list[str] | None
 
 
 async def _cohort(
@@ -824,7 +850,8 @@ async def _cohort(
             f"{k}_types": [p.type for p in places], f"{k}_steps": [p.step for p in places],
             f"{k}_exact": [p.exact for p in places], f"{k}_guess": [p.guess for p in places],
         }
-    return _Cohort("WITH " + ", ".join(ctes), bound, window, recorded)
+    return _Cohort("WITH " + ", ".join(ctes), bound, window, recorded,
+                   bound.get("sources"))
 
 
 # ── The one read of the answer ──────────────────────────────────────────────
@@ -836,7 +863,7 @@ def _times_sql(funnel: _Funnel) -> str:
     seen = (
         "SELECT {who} AS record, g.to_step AS step, min(g.changed_at) AS at "
         "FROM {log} g{join} WHERE g.here AND g.to_exact "
-        "AND g.origin IS DISTINCT FROM 'backfill_current' GROUP BY 1, 2"
+        "AND NOT g.filled GROUP BY 1, 2"
     )
     first = funnel.halves[0].kind.word
     parts = [
@@ -866,7 +893,7 @@ def _strays_sql(funnel: _Funnel) -> str:
             f"SELECT {who} AS record, g.to_name AS stage FROM {log} "
             f"WHERE g.here AND g.to_step = {_STRAY}",
             f"SELECT {who}, g.from_name FROM {log} "
-            f"WHERE g.here AND g.nth = 1 AND g.from_step = {_STRAY}",
+            f"WHERE g.here AND g.starts AND g.from_step = {_STRAY}",
         ]
     return " UNION ALL ".join(parts)
 
@@ -1026,6 +1053,7 @@ async def funnel_v2(
         date_from=since.isoformat() if since else None,
         date_to=until.isoformat() if until else None,
         zone=zone,
+        source_values=cohort.sources,
         recorded_only=ask.recorded_only,
         entered=steps[0].reached,
         won=steps[-1].reached,

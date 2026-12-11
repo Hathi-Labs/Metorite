@@ -1569,18 +1569,24 @@ def test_mutation_the_heading_rule_removed_lets_the_bare_bullet_pass(
 #: The tokens that turn 4 of ``stu_cap`` keeps under ``FIND_SCHEMA_TOKENS``. On
 #: 2026-12-06 it had 6 tokens of room on 3.12, and one text change on main
 #: (CAPS-4) turned main red. With each injected description cleaned, the room
-#: is about 570 tokens on 3.12 and 720 on 3.13. A change that eats it must raise the budget
-#: (spec §4.2.9) or cut tool text, and say which in its PR.
+#: was about 570 tokens on 3.12 and 720 on 3.13. On 2026-12-11 main had exactly
+#: 400 on 3.12. Task 6040 cut words that the model does not need, so it is 651
+#: there, and 630 with ``ATTACHMENT_OCR`` on. A change that eats it must raise
+#: the budget (spec §4.2.9) or cut tool text, and say which in its PR.
 CAP_TURN4_MARGIN = 400
 
 
+@pytest.mark.parametrize("ocr", [False, True], ids=["ocr-off", "ocr-on"])
 def test_the_cap_turn_4_find_keeps_a_margin_under_the_budget(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, ocr: bool,
 ) -> None:
-    """Task 5510. Turn 4 of ``stu_cap`` still finds ``studio_skill_list`` when the
+    """Task 5510. With ``ATTACHMENT_OCR`` on, two texts are longer (task 6040). Turn 4 of ``stu_cap`` still finds ``studio_skill_list`` when the
     budget is :data:`CAP_TURN4_MARGIN` tokens smaller. CI runs Python 3.12, so
     this is the run that counts. Mutation: ``clean_descriptions`` returns its
     input untouched -> 3.12 needs about 29,710 tokens -> past 29,600 -> red."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "attachment_ocr", ocr, raising=False)
     small = tool_packs.FIND_SCHEMA_TOKENS - CAP_TURN4_MARGIN
     monkeypatch.setattr(tool_packs, "FIND_SCHEMA_TOKENS", small)
     rows, problems = _cap_run((SEARCH,))
