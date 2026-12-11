@@ -3697,3 +3697,61 @@ def test_q32_8_the_server_builds_the_label_of_each_option_as_the_card_cuts_it() 
     long_q = _ask_body(long_label=True)["questions"][0]
     cut = _T.card_option_label(long_q, "IP")
     assert cut is not None and len(cut) <= OPTION_LABEL_MAX and cut.endswith("…")
+
+
+# ── CRM-M3f (task 2046): crm_report for one pipeline ────────────────────────
+
+_WEB_ID = "11111111-1111-4111-8111-111111111111"
+_PIPELINES = [{"id": "22222222-2222-4222-8222-222222222222", "name": "Sales"},
+              {"id": _WEB_ID, "name": "Website enquiries"}]
+
+
+async def test_crm_report_resolves_a_pipeline_name_on_the_server(monkeypatch) -> None:
+    calls = _overlaid(monkeypatch, {
+        "/crm/pipelines": _PIPELINES,
+        "/crm/reports/pipeline": {"stages": [], "count": 0, "amount": 0, "weighted": 0},
+    })
+    out = await _T.crm_report("pipeline", pipeline="website ENQUIRIES")
+    sent = [c for c in calls if c["path"] == "/crm/reports/pipeline"]
+    assert [c["params"] for c in sent] == [{"pipeline_id": _WEB_ID}]
+    assert "Pipeline: Website enquiries." in out and "Total: 0 deals" in out
+    # No overlay read for a pipeline with no deal: an empty answer is an answer.
+    assert not [c for c in calls if c["path"] == "/crm/mode"]
+
+
+async def test_crm_report_with_no_pipeline_sends_none(monkeypatch) -> None:
+    calls = _overlaid(monkeypatch, {
+        "/crm/reports/win-loss": {"won": 0, "lost": 0, "win_rate": 0, "since": "x"},
+        "/crm/mode": {"mode": "native"},
+    })
+    await _T.crm_report("win-loss")
+    sent = [c for c in calls if c["path"] == "/crm/reports/win-loss"]
+    assert [c.get("params") or {} for c in sent] == [{}]
+    assert not [c for c in calls if c["path"] == "/crm/pipelines"]
+
+
+async def test_crm_report_names_the_pipelines_when_none_matches(monkeypatch) -> None:
+    calls = _overlaid(monkeypatch, {"/crm/pipelines": _PIPELINES})
+    out = await _T.crm_report("funnel", pipeline="Machines")
+    assert out.startswith("Refused:")
+    assert "Sales, Website enquiries" in out and "Ask the member" in out
+    assert not [c for c in calls if c["path"].startswith("/crm/reports")]
+
+
+async def test_crm_report_refuses_a_pipeline_on_a_kind_that_reads_all(monkeypatch) -> None:
+    _overlaid(monkeypatch, {"/crm/pipelines": _PIPELINES})
+    out = await _T.crm_report("owners", pipeline="Sales")
+    assert out.startswith("Refused:") and "every pipeline" in out
+
+
+async def test_crm_report_lead_pipelines_lists_each_row(monkeypatch) -> None:
+    _overlaid(monkeypatch, {"/crm/reports/lead-pipelines": {"pipelines": [
+        {"id": "l1", "name": "Web", "leads": 3, "converted": 1, "percent": 33.3},
+        {"id": None, "name": "Default list", "leads": 2, "converted": 0, "percent": 0.0},
+    ]}})
+    out = await _T.crm_report("lead-pipelines")
+    assert out.splitlines() == [
+        "CRM report lead-pipelines:",
+        "- Web: 3 leads · 1 converted (33.3%)",
+        "- Default list: 2 leads · 0 converted (0.0%)",
+    ]
