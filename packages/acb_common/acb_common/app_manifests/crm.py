@@ -260,6 +260,10 @@ CRM = App(
         # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/leads/{record_id}/timeline", "get_timeline", "A",
               off_door=_DOOR_READ, sandbox=True),
+        # CRX 8a (task 6141): the chat reads the same tasks through get_timeline, whose
+        # handler runs the one function ``tasks_of``. A script reads none of them.
+        Route("GET", "/crm/leads/{record_id}/tasks", "get_timeline", "A",
+              off_door=_DOOR_READ),
         # CRX 5f (task 6105 built the route): the chat reads the same journey
         # through get_timeline, whose handler runs the one function ``journey_of``.
         Route("GET", "/crm/leads/{record_id}/journey", "get_timeline", "A",
@@ -281,6 +285,8 @@ CRM = App(
         # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/deals/{record_id}/timeline", "get_timeline", "A",
               off_door=_DOOR_READ, sandbox=True),
+        Route("GET", "/crm/deals/{record_id}/tasks", "get_timeline", "A",
+              off_door=_DOOR_READ),
         Route("GET", "/crm/deals/{record_id}/journey", "get_timeline", "A",
               off_door=_DOOR_READ, sandbox=True),
         Route("POST", "/crm/deals/{record_id}/activities", "log_activity", "B",
@@ -301,6 +307,8 @@ CRM = App(
         # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/contacts/{record_id}/timeline", "get_timeline", "A",
               off_door=_DOOR_READ, sandbox=True),
+        Route("GET", "/crm/contacts/{record_id}/tasks", "get_timeline", "A",
+              off_door=_DOOR_READ),
         Route("POST", "/crm/contacts/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/contacts/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
@@ -319,6 +327,8 @@ CRM = App(
         # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/organizations/{record_id}/timeline", "get_timeline", "A",
               off_door=_DOOR_READ, sandbox=True),
+        Route("GET", "/crm/organizations/{record_id}/tasks", "get_timeline", "A",
+              off_door=_DOOR_READ),
         Route("POST", "/crm/organizations/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/organizations/{record_id}", "crm_update_record", "B",

@@ -44,6 +44,7 @@ import FieldsPanel from "./FieldsPanel";
 import JourneyStrip from "./JourneyStrip";
 import { RecordCard, RecordFacts, RecordLoadFailed, RecordTabBar } from "./RecordShell";
 import OwnRecordMenu from "./OwnRecordMenu";
+import RecordTasks from "./RecordTasks";
 import RecordTouch from "./RecordTouch";
 import StatusPill from "./StatusPill";
 import Timeline, { TimelineItem } from "./Timeline";
@@ -116,6 +117,7 @@ export default function RecordSheet({
   labels = null,
   journey = false,
   tags = null,
+  tasks = false,
   onDelete,
   ...actions
 }: {
@@ -142,6 +144,8 @@ export default function RecordSheet({
   journey?: boolean;
   /** CRX 6e: the tags of the record (`RecordTags`). Null draws none. */
   tags?: ReactNode;
+  /** CRX 8a: show the tasks of the record (`useTaskLinksFlag`). */
+  tasks?: boolean;
   /** CRX 6d: delete this record. Absent while the CRM has no Recycle bin. */
   onDelete?: (title: string) => void;
 } & RecordActions &
@@ -272,6 +276,7 @@ export default function RecordSheet({
               />
             ) : null
           }
+          tasks={tasks ? <RecordTasks key={`${entity}:${id}`} entity={entity} id={id} /> : null}
           {...actions}
         />
         </>
@@ -371,6 +376,7 @@ export function RecordPage({
   callRequest = 0,
   journey = null,
   tags = null,
+  tasks = null,
 }: {
   entity: EntitySlug;
   record: Row;
@@ -397,6 +403,8 @@ export function RecordPage({
   journey?: ReactNode;
   /** The tags (CRX 6e), under the summary header. */
   tags?: ReactNode;
+  /** The tasks that name the record (CRX 8a), at the end of the Overview tab. */
+  tasks?: ReactNode;
   /** Today, for the due dates and the next activities. A test passes a fixed one. */
   now?: Date;
 } & RecordActions) {
@@ -519,6 +527,7 @@ export function RecordPage({
                 </ol>
               )}
             </section>
+            {tasks}
           </>
         )}
       </div>

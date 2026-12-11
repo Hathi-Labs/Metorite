@@ -153,6 +153,7 @@ from gateway.routes.crm.flags import (
     stage_edit_allowed,
     stage_time_allowed,
     tags_allowed,
+    task_links_allowed,
     value_groups_allowed,
 )
 from gateway.routes.crm.records import refuse_nul
@@ -562,6 +563,12 @@ class CrmModeModel(BaseModel):
     merge: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 8a (task 6141): ``true`` when ``CRM_TASK_LINKS_ORGS`` lets a task name a
+    #: record of this CRM, in each mode. Each other CRM leaves it OUT. Each route
+    #: checks the flag again.
+    task_links: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRM-FORMS WF-3a (task 6089): ``true`` when ``CRM_FORM_STUDIO_ORGS`` lets
     #: the Forms tab of this Native CRM show the start box and the four steps.
     #: Each other CRM leaves it OUT. It changes the screen only.
@@ -645,6 +652,7 @@ async def get_crm_mode(
         tags=True if mode == "native" and tags_allowed(org) else None,
         recycle=True if mode == "native" and recycle_bin_allowed(org) else None,
         merge=True if mode == "native" and merge_allowed(org) else None,
+        task_links=True if task_links_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
         form_retry=True if mode == "native" and form_retry_allowed(org) else None,
         form_draft=True if mode == "native" and form_draft_allowed(org) else None,

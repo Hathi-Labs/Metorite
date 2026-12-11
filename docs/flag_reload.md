@@ -1098,6 +1098,16 @@ filter by name. The stored tags stay.
 
 Its one reader is `gateway.routes.crm.flags.tags_allowed`. A reload applies a
 change. A name in the list spends nothing, so the flip is `enforcement-flip`.
+`CRM_TASK_LINKS_ORGS` lets a task name a record of the CRM (`crm_complete.md` §14,
+slice 8a). For each listed org, a member links a task to a lead, a deal, a contact
+or a company, and the record shows its tasks. `*` lists every org, and the default
+is empty. Empty keeps a CRM link on a task the plain URL of before, and answers 404
+on the read of the tasks of a record. A flip back deletes no link, and it hides
+each one.
+
+Its one reader is `gateway.routes.crm.flags.task_links_allowed`. Each route asks it.
+A reload applies a change. A name in the list spends nothing, so the flip is
+`enforcement-flip`.
 
 `CRM_TAX_ID_TERM_ORGS` turns on the tax id term of the CRM (`semantic_model.md`
 §10.2, SEM-22). For each listed org, the open questions ask a CRM admin which

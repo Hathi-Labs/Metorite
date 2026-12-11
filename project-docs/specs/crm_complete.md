@@ -808,7 +808,7 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
   - **R8. The bin follows a merge.** A deal in the bin that names a merged company, lead or person comes back with the one that stayed. The Undo of the merge gives it back.
   - **R9. The Change history holds no name** and no title of a record, because an erase does not reach it.
   - **R10. The mode of the CRM** does not end the Undo. A Mirror CRM refuses it, and a Native CRM takes it again.
-- **Migration:** `729_crm_merges.sql`, one nullable column on `crm_deleted_records`.
+- **Migration:** `732_crm_merges.sql`, one nullable column on `crm_deleted_records`.
 - **Fences:** `tests/unit/test_crm_merge_r8.py`, `crmMerge.test.ts`.
 - **Not built:** a merge of deals. "These are not the same", which hides a pair for good. The chat has no tool (class X).
 - **Acceptance (R8):** no timeline row is lost. The funnel counts the pair once. Undo gives both records back with their own rows. A record of another org gives 404. A Mirror org gives 409.
@@ -862,7 +862,7 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
   - **G4. Quiet.** A tag changes no column of a record. It starts no automation and sends nothing.
   - **G5. Import and bulk edit.** An import tags the records that it adds, and the ones that it updates. A bulk edit adds or removes one tag. Both use the one Undo.
   - **G6. The life of a record.** A link holds the id of its record with no foreign key. So a restore of 6d gets its tags back. A final delete calls `tags.forget`, and a merge of 6b calls `tags.copy`. The Undo of the merge takes off what it copied, but a tag that a later merge into the same record brought too stays.
-- **Migration:** `728_crm_tags.sql`, expand only. **Flag:** `CRM_TAGS_ORGS` (default OFF, 404). A Mirror org reads its tags, each write is 409, and its screen shows none.
+- **Migration:** `731_crm_tags.sql`, expand only. **Flag:** `CRM_TAGS_ORGS` (default OFF, 404). A Mirror org reads its tags, each write is 409, and its screen shows none.
 - **Fence:** `tests/unit/test_crm_tags_r8.py`, `crmTags.test.ts`.
 - **Not built:** tags on a row of a list, and tags that move from a lead to its deal.
 - **Why:** A team wants its own short lists, such as "Expo 2026".
@@ -963,13 +963,21 @@ A workflow can call a web address (`http.request`, `routes/workflows/tools.py:25
 | 8f. Tabs of a Studio app on a deal | HIGH | owned by `package_host.md` | No |
 | 8g. "Send it to a web address", a ready workflow | LOW | `CORE_EVENTS_ORGS` (exists) | A stored key waits on task 4403 |
 
-### 8a. A task names its customer. HIGH, migration, R8
-- **Why:** A task about a deal does not know the deal. CRM-SIG-1 and the customer card wait on this link (`crm_conversational.md` §14.3).
-- **A member can then:** link a task to a deal, and see it on the deal as "Tasks".
-- **What exists:** `pm_task_refs`, whose CHECK allows seven kinds (`infra/postgres/255_pm_task_refs.sql:47`). `task_references.md` owns it. No kind names a CRM record.
-- **Change:** one kind, `crm_record`, with the record kinds of `HOST_RECORD_KINDS` (`package_host/field_values.py:97`). The record reads its tasks through the read rule of Projects.
-- **Acceptance (R8):** a member who cannot see the task sees no row and no count of hidden tasks. A record of another org gives 404. A deleted record leaves the task whole. The chat does both acts.
-- **Files:** `routes/projects/` (the reference route), `routes/crm/activities.py`, `RecordSheet.tsx`. **Fence:** `test_crm_task_links_r8.py` (new).
+### 8a. A task names its customer. Task 6141. HIGH, migration, R8. BUILT 2026-12-11 (branch `crm-task-links`, awaiting merge)
+- **Why:** A task about a deal did not know the deal. CRM-SIG-1 and the customer card wait on this link (`crm_conversational.md` §14.3).
+- **A member can then:** link a task to a lead, a deal, a contact or a company, from the task or from the record. The record shows the task under "Tasks", on its Overview.
+- **What existed:** `pm_task_refs`, whose CHECK allowed seven kinds. `task_references.md` owns it. No kind named a CRM record.
+- **Change:** migration 730 gives the CHECK one more kind, `crm_record`, for the four CRM kinds of `HOST_RECORD_KINDS`. The code is `routes/crm/task_links.py`. `routes/projects/refs.py` stays the one writer.
+- **Rules.**
+  - **R1. No name is stored.** A link holds a kind and an id. The timeline line of the task holds no id of the record. The name is read when a member looks. So an erased person leaves no name on a task or in its timeline.
+  - **R2. The name is for a member with the CRM.** Any other member sees "CRM deal". That member adds no link, and the refusal does not say if the record exists.
+  - **R3. Only a person links.** An outside agent, a dispatched run and a script get the answer of an org off the flag. The chat of a member is that member.
+  - **R4. The tasks are the tasks of Projects.** The list uses the read rule of Projects, and its bound comes after that rule. So no row and no count says that a hidden task exists. A member with no Projects sees no section.
+  - **R4a. The unlink follows the list.** A caller to whom the list hides the link gets 404. A member with no CRM gets 403.
+  - **R5. A deleted record leaves the task whole.** The task says "Deleted CRM deal". A record that comes back from the Recycle bin has its link again. There is no foreign key.
+- **The chat.** `add_task_ref` takes `/crm?deal=<id>`, and `get_timeline` lists the tasks of the record. There is no new tool.
+- **Acceptance (R8):** a member who cannot see the task sees no row and no count of hidden tasks. A record of another org gives 404. A deleted record leaves the task whole. The chat does both acts. Fences: `test_crm_task_links_r8.py`, `test_crm_task_links_tool.py` and `crmTaskLinks.test.ts`.
+- **Flag:** `CRM_TASK_LINKS_ORGS`. Both a Native and a Mirror CRM can have it, because a link writes nothing in the CRM.
 
 ### 8b. A follow-up is a task. Task 663. HIGH, R8. After 8a
 - **Why:** A member has two to-do lists. A CRM follow-up is not in Tasks.

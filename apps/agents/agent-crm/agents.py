@@ -1059,6 +1059,25 @@ def _journey_text(journey: Any) -> str:
     return "\n".join([line, *(f"  {note}" for note in notes)])
 
 
+def _tasks_text(tasks: Any) -> str:
+    """The tasks that name a record (CRX 8a, task 6141), or "" when the route sent
+    none of it. It says how to link one, so the words reach only an org with links."""
+    if not isinstance(tasks, dict):
+        return ""
+    rows = [r for r in tasks.get("rows") or [] if isinstance(r, dict)]
+    how = ("add_task_ref links a task to this record: its url is /crm?lead=<id>, "
+           "/crm?deal=<id>, /crm?contact=<id> or /crm?organization=<id>.")
+    if not rows:
+        return f"Tasks: no task that you can see names this record. {how}"
+    out = [f"Tasks that name this record ({len(rows)}"
+           f"{', and there are more' if tasks.get('has_more') else ''}):"]
+    for row in rows:
+        due = f", due {row['due_at']}" if row.get("due_at") else ""
+        out.append(f"• #{row.get('number')} {data(row.get('title'))} — {data(row.get('status'))}, "
+                   f"{data(row.get('project'))}{due} (task id {row.get('id')})")
+    return "\n".join([*out, how])
+
+
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
 async def get_timeline(entity: str, record_id: str, limit: int = 20,
                        offset: int = 0) -> str:
@@ -1095,7 +1114,9 @@ async def get_timeline(entity: str, record_id: str, limit: int = 20,
                      f"so this page starts at offset={_TIMELINE_OFFSET_MAX}. ")
         line = f"{deep_note}{line}".strip()
     # CRX 5a: the first page holds the journey, for an org on CRM_JOURNEY_STRIP_ORGS.
-    journey = _journey_text((data or {}).get("journey"))
+    # CRX 8a: and the tasks that name it, for an org on CRM_TASK_LINKS_ORGS.
+    journey = "\n".join(filter(None, (
+        _journey_text((data or {}).get("journey")), _tasks_text((data or {}).get("tasks")))))
     if not entries:
         none = line or f"No activity recorded on this {ENTITY_LABELS[slug].lower()} yet."
         return f"{journey}\n{none}" if journey else none
