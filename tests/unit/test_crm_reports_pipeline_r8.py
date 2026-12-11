@@ -447,12 +447,13 @@ async def test_two_held_stages_keep_their_own_places(ns, app_engine) -> None:  #
     with ns.admin_engine.begin() as c:
         _new_stage(c, ns.org_a, "Held A", 22)
         _new_stage(c, ns.org_a, "Held B", 23)
+        _deal(c, ns.org_a, "W-held-a", "Held A", 10, ns.ids["web"])
         _deal(c, ns.org_a, "W-held-b", "Held B", 10, ns.ids["web"])
-        h = _deal(c, ns.org_a, "W-held-a", "Held B", 10, ns.ids["web"])
+        h = _deal(c, ns.org_a, "W-held-h", "Held B", 10, ns.ids["web"])
         _move(c, ns.org_a, h, "Held A", "Held B")
     body = await _get(ns, ns.org_a, f"/crm/reports/funnel?pipeline_id={ns.ids['web']}")
     got = {s["status"]["name"]: (s["entered"], s["advanced"]) for s in body["stages"]}
-    assert got["Held A"] == (1, 1)    # a tie would read 0
+    assert got["Held A"] == (2, 1)    # a tie would read 0
     assert got["Held B"] == (2, 0)
 
 
