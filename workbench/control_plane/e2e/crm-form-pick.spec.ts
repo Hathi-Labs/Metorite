@@ -129,8 +129,11 @@ test("a click on each kind of part opens its settings, and Escape shows the list
     [".notice", "consent", null],
     [".logo", "look", null],
   ] as const) {
-    await click(at);
-    await expect(open_).toHaveAttribute("data-forms-pick", kind);
+    // The page may load again under the first click, so the click tries again.
+    await expect(async () => {
+      await click(at);
+      await expect(open_).toHaveAttribute("data-forms-pick", kind, { timeout: 1500 });
+    }).toPass({ timeout: 15_000 });
     if (focus) await expect(page.locator(`[data-pick-focus="${focus}"]`)).toBeFocused();
     else await expect(page.locator("[data-pick-title]")).toBeFocused();
     await page.keyboard.press("Escape");
