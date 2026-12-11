@@ -2985,6 +2985,13 @@ The mail text does reach three model paths. The line numbers are of
    `:4995`). The owner answer `7fce21c2` covers this path as it stands. The
    build adds no new reach.
 
+Vijay (`vjvarada@hathilabs.com`) confirmed all three paths on 2026-12-11.
+Answer `11d3f23b-465a-4f86-8c43-5e263df02d11`, on task 6108, chose "Yes: all
+three paths as built". The three paths are the marked run, the framed text and
+no repair of a marked run. This answer covers the `run_tool` result, the SBX-12a repair and the build-session smoke output.
+It does not flip `SANDBOX_DOOR_ORGS`. The flip waits for the owner preview
+and a dated grant (task 6108).
+
 | Rule | Date | What it says | How SBX-2b-1 keeps it |
 |---|---|---|---|
 | §12.2 decision 2 | 2026-11-26 | The timelines that hold mail stay off the door until a slice opens them | The owner answer opens the four rows, and no other row |
