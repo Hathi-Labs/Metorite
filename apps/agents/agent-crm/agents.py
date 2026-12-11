@@ -236,7 +236,7 @@ _UUID_SEGMENT = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 #: WHOLE path: a kind of ``deal`` or ``lead``, a canonical UUID, no query, no
 #: dot segment, no encoded slash and no extra segment. A later slice adds its
 #: own entry here, with its line in ``apps/AGENTS.md`` and its tests. Fence:
-#: ``test_crm_agent.py::test_the_listed_writes_are_exactly_the_seventeen_entries``.
+#: ``test_crm_agent.py::test_the_listed_writes_are_exactly_the_nineteen_entries``.
 #:
 #: The third value of an entry is the set of JSON keys that its body may hold.
 #: An empty set means no body at all, so a DELETE sends nothing but its path.
@@ -331,6 +331,15 @@ _LISTED_WRITES: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
     # record types of the org. The path has no segment to fill. The body
     # holds only ``labels``, built from the stored names of a server read.
     ("PUT", re.compile(r"/crm/settings/labels"), frozenset({"labels"})),
+    # Task 2042 (CRM-M3c): crm_delete_status with a pipeline, one stage out of
+    # one deal pipeline. The stage and each deal stay.
+    ("DELETE", re.compile(r"/crm/pipelines/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/stages/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
+     frozenset()),
+    # Task 2042 (CRM-M3c): crm_order_statuses with a pipeline, the order of the
+    # stages of one deal pipeline. OWNER-GATE: the owner approves the merge of
+    # these two entries (apps/AGENTS.md, the listed writes).
+    ("PUT", re.compile(r"/crm/pipelines/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/stages/order"),
+     frozenset({"ids", "seen"})),
     # Task 5352 (CRM-M10 S10b): crm_delete_form, one web form by its id. The
     # route answers 204 with no body. OWNER-GATE: the owner approves the merge
     # of this entry (apps/AGENTS.md, the listed writes).
@@ -2914,11 +2923,16 @@ def _setup_blocked(blocked: _MirrorBlocked) -> str:
 def _status_changes(
     row: dict[str, Any], new_name: str, status_type: str | None,
     probability: int | None, hidden: bool | None,
+    pipelines: list[tuple[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """The PATCH body of a status, and one card line for each changed field.
 
     A field that holds the value already stays out. A new won or lost type
-    with no chance sends the chance that D-CRM-10 pins."""
+    with no chance sends the chance that D-CRM-10 pins.
+
+    *pipelines* is the win chance of the stage in each pipeline that lists it
+    (task 4102). The win chance goes to the stage AND to each pipeline, so it
+    is sent too when a pipeline holds another value than the stage."""
     payload: dict[str, Any] = {}
     lines: dict[str, str] = {}
     old_name = str(row.get("name") or "")
@@ -2935,14 +2949,46 @@ def _status_changes(
         if probability is None and status_type in _PINNED_CHANCE:
             probability = _PINNED_CHANCE[status_type]
     old_chance = row.get("probability")
-    if probability is not None and probability != old_chance:
+    others = [(n, c) for n, c in pipelines or [] if c != probability]
+    if probability is not None and (probability != old_chance or others):
         payload["probability"] = int(probability)
         before = "none" if old_chance is None else f"{old_chance}%"
-        lines["field Win chance"] = f"{before} → {int(probability)}%"
+        line = f"{before} → {int(probability)}%"
+        if others:
+            line += " in every pipeline. Now: " + ", ".join(
+                f"{n} {'none' if c is None else f'{c}%'}" for n, c in others)
+        lines["field Win chance"] = line
     if hidden is not None and bool(hidden) != bool(row.get("hidden")):
         payload["hidden"] = bool(hidden)
         lines["field Hidden"] = f"{_yes_no(row.get('hidden'))} → {_yes_no(hidden)}"
     return payload, lines
+
+
+def _stage_rows(pipeline: dict[str, Any]) -> list[dict[str, Any]]:
+    """The stages of one row of ``GET /crm/pipelines``, in order."""
+    return [s for s in pipeline.get("stages") or [] if isinstance(s, dict)]
+
+
+async def _pipeline_chances(status_id: str) -> list[tuple[str, Any]]:
+    """The win chance of one deal stage in each pipeline that lists it: the
+    name of the pipeline, and the value that it shows (task 4102)."""
+    pipelines = await _get("/crm/pipelines")
+    return [
+        (str(p.get("name") or ""), s.get("probability"))
+        for p in (pipelines if isinstance(pipelines, list) else []) if isinstance(p, dict)
+        for s in _stage_rows(p) if str(s.get("id")) == status_id
+    ]
+
+
+async def _other_chances(
+    rows: Any, wanted: str, typed: str | None, chance: int | None,
+) -> list[tuple[str, Any]]:
+    """:func:`_pipeline_chances` of the stage called *wanted*, when the change
+    sets a win chance. A won or a lost type pins the chance, so it counts too."""
+    found = _matches_by_name(rows, "name", wanted)
+    if len(found) != 1 or (chance is None and typed not in _PINNED_CHANCE):
+        return []
+    return await _pipeline_chances(str(found[0].get("id")))
 
 
 def _chance(probability: Any) -> int | None:
@@ -3027,6 +3073,7 @@ def _changed_words(lines: dict[str, str]) -> str:
 def _status_plan(
     act: str, noun: str, wanted: str, rows: Any, typed: str | None,
     probability: int | None, hidden: bool | None, new_name: str | None,
+    pipelines: list[tuple[str, Any]] | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
     """The card and the body of one act of :func:`crm_edit_status`, or the
     words of a refusal before any card. It reads nothing and writes nothing."""
@@ -3063,7 +3110,7 @@ def _status_plan(
     pinned = _pin_refusal(noun, typed or str(target.get("type") or "open"), probability)
     if pinned:
         return None, pinned
-    payload, lines = _status_changes(target, rename, typed, probability, hidden)
+    payload, lines = _status_changes(target, rename, typed, probability, hidden, pipelines)
     if not payload:
         return None, f"The {noun} {title} has those values already, so nothing was changed."
     return {
@@ -3073,6 +3120,195 @@ def _status_plan(
         "id": str(target.get("id") or ""), "lines": lines, "name": title,
         "unchanged": f"The {noun} {title} did not change.",
     }, ""
+
+
+# ── The stages of ONE deal pipeline (CRM-M3c, task 2042) ────────────────────
+#
+# `crm_edit_status`, `crm_delete_status` and `crm_order_statuses` take a
+# `pipeline`. Each reads the pipeline first, shows the one card of its tool,
+# and then writes through a route of that pipeline. An org off
+# `CRM_STAGE_EDIT_ORGS` gets words and no card.
+
+_STAGE_EDIT_OFF = (
+    "Nothing was changed. The stages of one pipeline are not open to edit for "
+    "this organization yet. Leave out pipeline to change a stage everywhere."
+)
+
+#: The first line of the card of a change to the stages of one pipeline.
+_PIPELINE_STAGE_NOTE = (
+    "This changes one pipeline only. Change history keeps it, with Undo."
+)
+
+_STAGE_SHARED = (
+    "The name, the type and the hidden state of a stage are the same in every "
+    "pipeline. Leave out pipeline to change one of them. Nothing was changed."
+)
+
+
+async def _editable_pipeline(
+    name: str, slug: str,
+) -> tuple[dict[str, Any] | None, str]:
+    """The deal pipeline called *name*, or the words of a refusal before any
+    card: a lead status, a Mirror CRM, an org off the flag, or no such name."""
+    if slug != "deal":
+        return None, (
+            "Only the stages of a deal pipeline change one pipeline at a time. "
+            "Leave out pipeline for a lead status. Nothing was changed."
+        )
+    mode = await _get("/crm/mode")
+    state = mode if isinstance(mode, dict) else {}
+    if state.get("mode") == "mirror":
+        return None, f"Nothing was changed. {_STAGES_IN_ZOHO}"
+    if state.get("stage_edit") is not True:
+        return None, _STAGE_EDIT_OFF
+    row, refusal = await _one_pipeline(name, "deal", "pipeline")
+    return row, str(refusal or "")
+
+
+async def _lanes_board() -> str | None:
+    """The one pipeline whose board the order of ALL deal stages changes, for
+    the card of that order. None when it changes each board: an org off the
+    stage editor, or a CRM with one pipeline."""
+    mode = await _get("/crm/mode")
+    if not isinstance(mode, dict) or mode.get("stage_edit") is not True:
+        return None
+    read = await _get("/crm/pipelines")
+    rows = [r for r in (read if isinstance(read, list) else []) if isinstance(r, dict)]
+    if len(rows) < 2:
+        return None
+    home = next((r for r in rows if r.get("is_default")), rows[0])
+    return str(home.get("name") or "the default pipeline")
+
+
+_STAGES_IN_ZOHO = (
+    "A Mirror CRM takes the stages of each pipeline from Zoho. Change them in Zoho."
+)
+
+
+def _days(value: Any) -> int | None:
+    """Warning days as a whole number from 1 to 32767, or None."""
+    text = str(value).strip()
+    return int(text) if text.isdecimal() and 1 <= int(text) <= 32767 else None
+
+
+def _stage_values(chance: int | None, days: int | None) -> dict[str, Any]:
+    """The stated values of a stage of one pipeline, as its routes take them."""
+    return {k: v for k, v in (("probability", chance), ("max_dwell_days", days))
+            if v is not None}
+
+
+async def _pipeline_stage_plan(
+    act: str, slug: str, name: str, wanted: str, typed: str | None,
+    chance: int | None, warn_days: Any, shared: bool,
+) -> tuple[dict[str, Any] | None, str]:
+    """The card and the body of :func:`crm_edit_status` for one pipeline, or
+    the words of a refusal before any card. It only reads."""
+    if act == "reset_order":
+        return None, (
+            "Use crm_order_statuses to set the order of one pipeline. Nothing was changed."
+        )
+    days = None if warn_days is None else _days(warn_days)
+    if warn_days is not None and days is None:
+        return None, (
+            f"The warning days are a whole number from 1 up, not {warn_days!r}. "
+            "Nothing was changed."
+        )
+    if not wanted:
+        return None, "Which deal stage is meant? Give its name. Nothing was changed."
+    if shared or (act == "change" and typed):
+        return None, _STAGE_SHARED
+    row, refusal = await _editable_pipeline(name, slug)
+    if row is None:
+        return None, refusal
+    title = str(row.get("name") or name)
+    stages = _stage_rows(row)
+    plan: dict[str, Any] = {
+        "note": _PIPELINE_STAGE_NOTE, "pipeline": str(row.get("id") or ""), "in": title,
+    }
+    if act == "add":
+        return await _pipeline_add_plan(plan, stages, wanted, typed, chance, days)
+    target, refusal = _one_name(stages, "name", wanted, "deal stage")
+    if target is None:
+        return None, refusal
+    return _pipeline_values_plan(plan, target, chance, days)
+
+
+async def _pipeline_add_plan(
+    plan: dict[str, Any], stages: list[dict[str, Any]], wanted: str,
+    typed: str | None, chance: int | None, days: int | None,
+) -> tuple[dict[str, Any] | None, str]:
+    """The "add" of :func:`_pipeline_stage_plan`: a known stage, or a new one."""
+    title = plan["in"]
+    if _matches_by_name(stages, "name", wanted):
+        return None, f"{title} has a stage called '{wanted}' already. Nothing was changed."
+    known = _matches_by_name(await _get("/crm/statuses/deal"), "name", wanted)
+    kind = str(known[0].get("type") or "open") if known else (typed or "open")
+    pinned = _pin_refusal("deal stage", kind, chance)
+    if pinned:
+        return None, pinned
+    stage = str(known[0].get("name")) if len(known) == 1 else wanted
+    body: dict[str, Any] = {"name": stage, **_stage_values(chance, days)}
+    if typed:
+        body["type"] = typed
+    card: dict[str, Any] = {
+        "pipeline": title, "stage": stage,
+        "type": _STAGE_TYPE_WORDS.get(kind, kind),
+        "field Stage": "a stage the CRM has" if known else "a new stage",
+    }
+    if chance is not None:
+        card["field Win chance"] = f"{chance}%"
+    if days is not None:
+        card["field Warning"] = f"after {days} days"
+    return {
+        **plan, "title": f"Add the stage {stage} to {title}?",
+        "detail": f"{title} · {stage}", "card": card, "body": body, "id": "",
+        "unchanged": f"{title} did not change.",
+        "done": f"Added the stage {stage} to the pipeline {title}.",
+    }, ""
+
+
+def _pipeline_values_plan(
+    plan: dict[str, Any], target: dict[str, Any], chance: int | None, days: int | None,
+) -> tuple[dict[str, Any] | None, str]:
+    """The "change" of :func:`_pipeline_stage_plan`: the values of one stage."""
+    values = _stage_values(chance, days)
+    title, stage = plan["in"], str(target.get("name") or "")
+    pinned = _pin_refusal("deal stage", str(target.get("type") or "open"), chance)
+    if pinned:
+        return None, pinned
+    if not values:
+        return None, (
+            "Give the win chance (probability), the warning days (warn_days), or "
+            "both. Nothing was changed."
+        )
+    body = {k: v for k, v in values.items() if target.get(k) != v}
+    if not body:
+        return None, f"{stage} in {title} has those values already, so nothing was changed."
+    lines: dict[str, str] = {}
+    if "probability" in body:
+        old = target.get("probability")
+        lines["field Win chance"] = f"{'none' if old is None else f'{old}%'} → {chance}%"
+    if "max_dwell_days" in body:
+        old = target.get("max_dwell_days")
+        lines["field Warning days"] = f"{'never' if old is None else old} → {days}"
+    return {
+        **plan, "title": f"Change the stage {stage} in {title}?",
+        "detail": f"{title} · {stage}", "card": {"pipeline": title, "stage": stage, **lines},
+        "body": body, "id": str(target.get("id") or ""),
+        "unchanged": f"The stage {stage} in {title} did not change.",
+        "done": f"Changed the stage {stage} in the pipeline {title}: {_changed_words(lines)}.",
+    }, ""
+
+
+async def _write_pipeline_stage(plan: dict[str, Any]) -> str:
+    """The write of :func:`_pipeline_stage_plan`, after Apply."""
+    record = _record_uuid(plan["pipeline"])
+    if plan["id"]:
+        stage_record = _record_uuid(plan["id"])
+        await _patch(f"/crm/pipelines/{record}/stages/{stage_record}", plan["body"])
+    else:
+        await _post(f"/crm/pipelines/{record}/stages", plan["body"])
+    return f"{plan['done']} Change history keeps it, with Undo."
 
 
 # `open_world=True`, as `crm_create_pipeline` says: the set-up never queues for
@@ -3087,6 +3323,8 @@ async def crm_edit_status(
     status_type: str | None = None,
     probability: int | None = None,
     hidden: bool | None = None,
+    pipeline: str | None = None,
+    warn_days: int | None = None,
 ) -> str:
     """Add or change a deal stage or a lead status, or reset the stage order
     to the order of Zoho. Only a CRM admin can, and the person you act for
@@ -3104,6 +3342,10 @@ async def crm_edit_status(
     - "reset_order": a CRM that mirrors Zoho goes back to the stage order of
       Zoho. It needs no name.
 
+    With ``pipeline``, the name of one deal pipeline, "add" puts the stage in
+    that pipeline only, and "change" sets its ``probability`` or its
+    ``warn_days`` (the days before the warning) there only.
+
     Give the stage by NAME, as it reads on the board. get_pipeline lists the
     deal stages. To delete a stage, use crm_delete_status. To set the whole
     order, use crm_order_statuses."""
@@ -3114,8 +3356,14 @@ async def crm_edit_status(
     if refusal:
         return refusal
     wanted = " ".join(str(name or "").split())
+    within = " ".join(str(pipeline or "").split())
     rows: Any = []
-    if act == "reset_order":
+    chances: list[tuple[str, Any]] = []
+    if warn_days is not None and not within:
+        return "warn_days needs a pipeline. Ask which pipeline is meant. Nothing was changed."
+    if within:
+        pass  # Its own reads, below.
+    elif act == "reset_order":
         # The route answers 422 outside Mirror mode, so ask the mode first,
         # as the orchestrator does (`GET /crm/mode`).
         mode = await _get("/crm/mode")
@@ -3127,7 +3375,15 @@ async def crm_edit_status(
         # Read first: the card names a real row, and an add never makes a
         # second row that differs only in case.
         rows = await _get(f"/crm/statuses/{slug}")
-    plan, refusal = _status_plan(act, noun, wanted, rows, typed, chance, hidden, new_name)
+        if slug == "deal" and act == "change":
+            chances = await _other_chances(rows, wanted, typed, chance)
+    if within:
+        plan, refusal = await _pipeline_stage_plan(
+            act, slug, within, wanted, typed, chance, warn_days,
+            bool(new_name) or hidden is not None)
+    else:
+        plan, refusal = _status_plan(
+            act, noun, wanted, rows, typed, chance, hidden, new_name, chances)
     if plan is None:
         return refusal
 
@@ -3138,11 +3394,14 @@ async def crm_edit_status(
         close_on_steer=True,
         title=plan["title"],
         detail=plan["detail"],
-        context=await _held_fields_block(plan["card"], note=_STATUS_NOTE),
+        context=await _held_fields_block(
+            plan["card"], note=plan.get("note") or _STATUS_NOTE),
     )
     if not answer:
         return _not_written(answer, unchanged=plan["unchanged"])
     try:
+        if within:
+            return await _write_pipeline_stage(plan)
         if act == "reset_order":
             await _post(f"/crm/statuses/{slug}/order/reset", {})
             return f"The {_plural(noun)} are in the order of Zoho again."
@@ -3316,7 +3575,7 @@ async def _is_mirror() -> bool:
     return isinstance(mode, dict) and mode.get("mode") == "mirror"
 
 
-async def _records_in(slug: str, status_id: str) -> int:
+async def _records_in(slug: str, status_id: str, pipeline_id: str | None = None) -> int:
     """The records that sit in one status, as the list route counts them.
 
     The list of the kind, with ``include_converted`` for a lead, counts each
@@ -3326,6 +3585,8 @@ async def _records_in(slug: str, status_id: str) -> int:
     params: dict[str, Any] = {"status_id": record, "page_size": 1}
     if slug == "lead":
         params["include_converted"] = "true"
+    if pipeline_id:
+        params["pipeline_id"] = _record_uuid(pipeline_id)
     answer = await _get(_RECORDS_OF_KIND[slug], params=params)
     total = answer.get("total") if isinstance(answer, dict) else None
     return int(total) if isinstance(total, int) and not isinstance(total, bool) else 0
@@ -3338,7 +3599,7 @@ def _record_words(slug: str, count: int) -> str:
 
 
 @_annotate_risk(destructive=True, idempotent=False, open_world=True)
-async def crm_delete_status(kind: str, name: str) -> str:
+async def crm_delete_status(kind: str, name: str, pipeline: str | None = None) -> str:
     """Delete a deal stage or a lead status of the CRM. Only a CRM admin can,
     and the person you act for approves it on a card first. A held chat does
     not offer this tool.
@@ -3348,34 +3609,55 @@ async def crm_delete_status(kind: str, name: str) -> str:
     deal or a lead sits in it. Move those records first. The stage leaves
     each pipeline that lists it, but the CRM refuses the delete while an open
     change of a pipeline still needs it. A stage can also be hidden with crm_edit_status
-    (hidden=true), so that no picker offers it. There is no Undo."""
+    (hidden=true), so that no picker offers it. There is no Undo.
+
+    With ``pipeline``, the name of one deal pipeline, the stage leaves that
+    pipeline only and stays in the CRM. That has an Undo."""
     slug = _status_kind(kind)
     noun = "deal stage" if slug == "deal" else "lead status"
     wanted = " ".join(str(name or "").split())
+    within = " ".join(str(pipeline or "").split())
     if not wanted:
         return f"Which {noun} is meant? Give its name. Nothing was changed."
-    if await _is_mirror():
+    row: dict[str, Any] | None = None
+    if within:
+        row, refusal = await _editable_pipeline(within, slug)
+        if row is None:
+            return refusal
+        rows: Any = _stage_rows(row)
+    elif await _is_mirror():
         return _NO_MIRROR_DELETE.format(nouns=_plural(noun), tool="crm_edit_status")
-    rows = await _get(f"/crm/statuses/{slug}")
+    else:
+        rows = await _get(f"/crm/statuses/{slug}")
     target, refusal = _one_name(rows, "name", wanted, noun)
     if target is None:
         return refusal
     title = str(target.get("name") or wanted)
-    held = await _records_in(slug, str(target.get("id") or ""))
+    home = str(row.get("name") or within) if row is not None else ""
+    held = await _records_in(
+        slug, str(target.get("id") or ""), str(row.get("id") or "") if row is not None else None)
     if held:
+        if row is not None:
+            return (
+                f"The stage {title} holds {_record_words(slug, held)} in {home}, so it "
+                "stays. Nothing was changed. Move them to another stage first."
+            )
         return (
             f"The {noun} {title} still holds {_record_words(slug, held)}, so the "
             f"CRM cannot delete it. Nothing was changed. Move them to another "
             f"{noun} first, or hide it with crm_edit_status and hidden=true."
         )
-    from acb_skills.ask_tools import request_confirmation
-    answer = await request_confirmation(
-        # Task 2494: the member's chat message closes the card, nothing is
-        # written, and the model reads the message as a user turn.
-        close_on_steer=True,
-        title=f"Delete the {noun} {title}?",
-        detail=f"{title} · delete",
-        context=await _held_fields_block({
+    if row is not None:
+        heading, detail = f"Take the stage {title} out of {home}?", f"{home} · {title}"
+        card: dict[str, Any] = {
+            "pipeline": home, "stage": title,
+            "field Deals": "no deal of this pipeline sits in it now",
+            "field Stage": "it stays in the CRM and in each other pipeline",
+        }
+        note, unchanged = _PIPELINE_STAGE_NOTE, f"{home} did not change."
+    else:
+        heading, detail = f"Delete the {noun} {title}?", f"{title} · delete"
+        card = {
             "kind": noun, "name": title,
             "field Records": f"no {'deal' if slug == 'deal' else 'lead'} sits in it now",
             "field Pipelines": (
@@ -3383,12 +3665,29 @@ async def crm_delete_status(kind: str, name: str) -> str:
                 "pipeline still needs it, the CRM refuses the delete, and "
                 "nothing changes"
             ),
-        }, note=_DELETE_STATUS_NOTE),
+        }
+        note, unchanged = _DELETE_STATUS_NOTE, f"The {noun} {title} was not deleted."
+    from acb_skills.ask_tools import request_confirmation
+    answer = await request_confirmation(
+        # Task 2494: the member's chat message closes the card, nothing is
+        # written, and the model reads the message as a user turn.
+        close_on_steer=True,
+        title=heading,
+        detail=detail,
+        context=await _held_fields_block(card, note=note),
     )
     if not answer:
-        return _not_written(answer, unchanged=f"The {noun} {title} was not deleted.")
-    record = _record_uuid(str(target.get("id") or ""))
+        return _not_written(answer, unchanged=unchanged)
     try:
+        if row is not None:
+            record = _record_uuid(str(row.get("id") or ""))
+            stage_record = _record_uuid(str(target.get("id") or ""))
+            await _delete(f"/crm/pipelines/{record}/stages/{stage_record}")
+            return (
+                f"Took the stage {title} out of the pipeline {home}. Change history "
+                "keeps it, with Undo."
+            )
+        record = _record_uuid(str(target.get("id") or ""))
         await _delete(f"/crm/statuses/{slug}/{record}")
     except _MirrorBlocked as blocked:
         return _setup_blocked(blocked)
@@ -3490,7 +3789,9 @@ def _order_line(rows: list[dict[str, Any]]) -> str:
 
 
 @_annotate_risk(destructive=True, idempotent=False, open_world=True)
-async def crm_order_statuses(kind: str, names: list[str]) -> str:
+async def crm_order_statuses(
+    kind: str, names: list[str], pipeline: str | None = None,
+) -> str:
     """Set the order of every deal stage or lead status of the CRM. Only a
     CRM admin can, and the person you act for approves it on a card first. A
     held chat does not offer this tool.
@@ -3500,35 +3801,63 @@ async def crm_order_statuses(kind: str, names: list[str]) -> str:
     the name that reads on the board. Hidden stages count too. In a CRM that
     mirrors Zoho, this sets the order of Metorite only, and Zoho keeps its
     own order. To go back to the Zoho order, use crm_edit_status with
-    action="reset_order"."""
+    action="reset_order".
+
+    With ``pipeline``, the name of one deal pipeline, ``names`` is every stage
+    of that pipeline, and only its board changes."""
     slug = _status_kind(kind)
     noun = "deal stage" if slug == "deal" else "lead status"
-    rows = await _get(f"/crm/statuses/{slug}")
+    within = " ".join(str(pipeline or "").split())
+    row: dict[str, Any] | None = None
+    if within:
+        row, refusal = await _editable_pipeline(within, slug)
+        if row is None:
+            return refusal
+        rows: Any = _stage_rows(row)
+    else:
+        rows = await _get(f"/crm/statuses/{slug}")
     ordered, refusal = _order_plan(rows, names, noun)
     if ordered is None:
         return refusal
-    mirror = await _is_mirror()
+    home = str(row.get("name") or within) if row is not None else ""
+    mirror = row is None and await _is_mirror()
     card: dict[str, Any] = {
-        "kind": _plural(noun),
+        **({"pipeline": home} if row is not None else {"kind": _plural(noun)}),
         "field Order now": _order_line(
             [r for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict)]),
         "field New order": _order_line(ordered),
     }
     if mirror:
         card["field Zoho"] = "Zoho keeps its own order"
+    board = await _lanes_board() if row is None and slug == "deal" else None
+    if board:
+        card["field Pipeline"] = f"{board} only. Each other pipeline keeps its own order"
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
         close_on_steer=True,
-        title=f"Set the order of the {_plural(noun)}?",
+        title=(
+            f"Set the order of the stages of {home}?" if row is not None
+            else f"Set the order of the {_plural(noun)}?"
+        ),
         detail=f"{len(ordered)} {_plural(noun)} · new order",
-        context=await _held_fields_block(card, note=_ORDER_NOTE),
+        context=await _held_fields_block(
+            card, note=_PIPELINE_STAGE_NOTE if row is not None else _ORDER_NOTE),
     )
     if not answer:
         return _not_written(
             answer, unchanged=f"The order of the {_plural(noun)} did not change.")
     ids = [_record_uuid(str(r.get("id") or "")) for r in ordered]
     try:
+        if row is not None:
+            record = _record_uuid(str(row.get("id") or ""))
+            # `seen` is the order that the card showed. Another order now is 409.
+            await _put(f"/crm/pipelines/{record}/stages/order", {
+                "ids": ids, "seen": [str(r.get("id") or "") for r in rows]})
+            return (
+                f"The stages of {home} are in the new order: {_order_line(ordered)}. "
+                "Change history keeps it, with Undo."
+            )
         await _put(f"/crm/statuses/{slug}/order", {"ids": ids})
     except _MirrorBlocked as blocked:
         return _setup_blocked(blocked)

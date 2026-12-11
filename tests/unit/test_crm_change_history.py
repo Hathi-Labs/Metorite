@@ -90,6 +90,8 @@ LOGGED: dict[str, str] = {
     "PATCH /crm/value-groups/{group_id}": "a value group edit (company); Undo puts it back",
     "DELETE /crm/value-groups/{group_id}": "a value group delete (company); Undo brings it back",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
+    "PUT /crm/pipelines/{pipeline_id}/stages/order":
+        "the stage order of one pipeline (team)",
     "DELETE /crm/pipelines/{pipeline_id}/stages/{status_id}":
         "a stage out of a pipeline (team); Undo puts it back",
     # WS-CRM CRM-M3b: the win chance or the warning days of a stage in one

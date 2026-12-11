@@ -27,13 +27,14 @@ Three properties carry this slice, and each has failed in this repo before:
    ``{"GET", "POST", "PATCH"}`` — and the check survived the widening, which is
    the part worth testing. Task 3994 (owner answer 47891971, "Allow DELETE and
    PUT on listed paths only") lets a ``DELETE`` or a ``PUT`` through on the
-   seventeen entries of ``_LISTED_WRITES`` only: three of task 3994, four of
+   nineteen entries of ``_LISTED_WRITES`` only: three of task 3994, four of
    the Field studio and the lead conversion map of task 3952, three of P-3e
    (task 3955), the delete of a business rule and of a saved view of P-3f
    (task 3956), the delete of a record and of a deal contact link of P-3g
    (task 3957), the hold of one module of the Zoho sync of P-3h (task
-   3958), the names of the record types of P-3i (task 3959), and the delete
-   of a web form of CRM-M10 S10b (task 5352). Every other ``DELETE`` or ``PUT``
+   3958), the names of the record types of P-3i (task 3959), the delete
+   of a web form of CRM-M10 S10b (task 5352), and the two of the stages of one
+   pipeline of CRM-M3c (task 2042). Every other ``DELETE`` or ``PUT``
    still raises inside the one round-trip helper, before any network call.
    Asserted behaviourally (each mutated path raises), structurally (each write
    helper has a tool that calls it), and by observation (every call that the
@@ -698,6 +699,9 @@ _LISTED_PAIRS = (
     ("PUT", "/crm/settings/labels"),
     # CRM-M10 S10b (task 5352): one web form.
     ("DELETE", "/crm/forms/{form_id}"),
+    # CRM-M3c (task 2042): the stages of one pipeline.
+    ("DELETE", "/crm/pipelines/{pipeline_id}/stages/{status_id}"),
+    ("PUT", "/crm/pipelines/{pipeline_id}/stages/order"),
 )
 
 #: The four record types of the studio routes, as the pattern spells them.
@@ -713,16 +717,16 @@ _PICKED_IDS = ("revenue", "purpose:Invoices", "key:Fee_Receipts:amount",
                "term:Invoices:net-amount")
 
 
-def test_the_listed_writes_are_exactly_the_seventeen_entries() -> None:
-    """(a) The list holds seventeen entries, each anchored, each with its body
-    keys. Mutation: add an eighteenth entry, widen an alphabet, drop the UUID
+def test_the_listed_writes_are_exactly_the_nineteen_entries() -> None:
+    """(a) The list holds nineteen entries, each anchored, each with its body
+    keys. Mutation: add a twentieth entry, widen an alphabet, drop the UUID
     shape from one, or widen a body -> red."""
     listed = _M._LISTED_WRITES
-    assert len(listed) == 17
+    assert len(listed) == 19
     assert [verb for verb, _, _ in listed] == [
         "DELETE", "DELETE", "PUT", "DELETE", "DELETE", "PUT", "PUT",
         "DELETE", "DELETE", "PUT", "DELETE", "DELETE", "DELETE", "DELETE", "PUT", "PUT",
-        "DELETE"]
+        "DELETE", "PUT", "DELETE"]
     uuid = _M._UUID_SEGMENT
     assert [p.pattern for _, p, _ in listed] == [
         rf"/crm/statuses/(?:deal|lead)/{uuid}",
@@ -741,12 +745,22 @@ def test_the_listed_writes_are_exactly_the_seventeen_entries() -> None:
         rf"/crm/deals/{uuid}/contacts/{uuid}",
         rf"/crm/sync/modules/{_M._SYNC_HOLD_KEY}",
         r"/crm/settings/labels",
+        rf"/crm/pipelines/{uuid}/stages/{uuid}",
+        rf"/crm/pipelines/{uuid}/stages/order",
         rf"/crm/forms/{uuid}",
     ]
     assert [sorted(keys) for _, _, keys in listed] == [
         [], [], ["ids"], [], [], ["fields", "sections"], ["rows"], [], [],
         ["amount", "date", "parent", "purpose", "revenue", "status"], [], [], [], [],
-        ["sync"], ["labels"], []]
+        ["sync"], ["labels"], [], ["ids", "seen"], []]
+    # CRM-M3c (task 2042): the stages of one pipeline.
+    stages = f"/crm/pipelines/{_ID}/stages"
+    assert _M._is_listed_write("DELETE", f"{stages}/{_STATUS_ID}", {})
+    assert _M._is_listed_write("PUT", f"{stages}/order", {"json": {"ids": [], "seen": []}})
+    assert not _M._is_listed_write("DELETE", f"{stages}/{_STATUS_ID}", {"json": {}})
+    assert not _M._is_listed_write("PUT", f"{stages}/order", {"json": {"ids": [], "name": "x"}})
+    for bad in (stages, f"{stages}/order", f"{stages}/..", f"/crm/pipelines/{_ID}"):
+        assert not _M._is_listed_write("DELETE", bad, {}), bad
     # CRM-M10 S10b (task 5352): one web form by its id, with no body.
     assert _M._is_listed_write("DELETE", f"/crm/forms/{_ID}", {})
     assert not _M._is_listed_write("DELETE", f"/crm/forms/{_ID}", {"json": {}})
@@ -801,7 +815,7 @@ def test_the_question_alphabets_admit_no_path_mark() -> None:
 
 
 def test_each_listed_pair_is_a_row_that_its_tool_pays() -> None:
-    """The seventeen pairs are the seventeen rows of the manifest that the tools
+    """The nineteen pairs are the nineteen rows of the manifest that the tools
     name. Mutation: list a pair with no row -> red."""
     from acb_common.app_manifests.crm import CRM
 
@@ -817,6 +831,7 @@ def test_each_listed_pair_is_a_row_that_its_tool_pays() -> None:
         "crm_set_module_sync",
         "crm_rename_records",
         "crm_delete_form",
+        "crm_delete_status", "crm_order_statuses",
     ], strict=True))
 
 
@@ -1749,8 +1764,9 @@ def test_unhyphenated_and_uppercase_ids_normalise_too() -> None:
 #: these two IS the claim that a validator produced the value. P-3g (task
 #: 3957): ``contact_record`` is the second id of a deal contact link. Each of
 #: its bindings is a call of ``_record_uuid``, and
-#: ``test_a_contact_record_binds_only_a_validated_id`` holds that.
-_VALIDATED_PATH_NAMES = frozenset({"slug", "record", "contact_record"})
+#: ``test_a_contact_record_binds_only_a_validated_id`` holds that. CRM-M3c (task
+#: 2042): ``stage_record`` is the second id of a stage of a pipeline.
+_VALIDATED_PATH_NAMES = frozenset({"slug", "record", "contact_record", "stage_record"})
 
 
 def _is_crm_literal(node: ast.AST) -> bool:
@@ -1893,22 +1909,23 @@ _VALIDATED_PATHS: dict[str, str] = {
 }
 
 
-def test_a_contact_record_binds_only_a_validated_id() -> None:
-    """P-3g (task 3957): each binding of ``contact_record`` in the agent is a
+@pytest.mark.parametrize("name", ["contact_record", "stage_record"])
+def test_a_contact_record_binds_only_a_validated_id(name: str) -> None:
+    """P-3g (task 3957): each binding of a second id in the agent is a
     call of ``_record_uuid``, so the fence may trust the name. Mutation: bind
     it to a raw argument -> red."""
     tree = ast.parse(agent_source())
     bound = [node for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign))
-             and any(getattr(target, "id", None) == "contact_record"
+             and any(getattr(target, "id", None) == name
                      for target in getattr(node, "targets", [getattr(node, "target", None)]))]
-    assert bound, "non-vacuity: the deal contact tools bind contact_record"
+    assert bound, f"non-vacuity: a tool binds {name}"
     for node in bound:
         value = node.value
         assert (isinstance(value, ast.Call)
                 and getattr(value.func, "id", None) == "_record_uuid"), node.lineno
     args = {a.arg for fn in ast.walk(tree) if isinstance(fn, ast.AsyncFunctionDef)
             for a in fn.args.args}
-    assert "contact_record" not in args, "a tool argument may not carry the name"
+    assert name not in args, "a tool argument may not carry the name"
 
 
 @pytest.mark.parametrize("idiom", sorted(_UNVALIDATED_PATHS))

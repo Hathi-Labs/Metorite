@@ -29,6 +29,15 @@ gateway reads them.
   ``crm_create_pipeline``. :func:`pipelines_allowed` is the one check, and
   :func:`require_crm_pipelines` is the dependency. A name in the list spends
   nothing, so its flip is gate ``enforcement-flip``.
+* ``CRM_STAGE_EDIT_ORGS`` — the organization ids whose admins edit the stages
+  of each deal pipeline (WS-CRM CRM-M3c, task 2042,
+  ``crm_conversational.md`` §8). The grammar is the one of ``CRM_ORGS``. An
+  empty list allows no organization: ``GET /crm/mode`` leaves out
+  ``stage_edit``, the order route answers 404, and the older stage routes
+  answer as before. :func:`stage_edit_allowed` is the one check, and it needs
+  :func:`pipelines_allowed` too. :func:`require_crm_stage_edit` is the
+  dependency. A name in the list spends nothing, so its flip is gate
+  ``enforcement-flip``. Fence: ``tests/unit/test_crm_stage_edit.py``.
 * ``CRM_PRODUCTS_ORGS`` — the organization ids that get the catalog product
   (WS-OPS OPM-1b, task 4609, ``operations_apps.md`` §5.1). The grammar is
   the one of ``CRM_ORGS``. An empty list allows no organization:
@@ -355,6 +364,27 @@ def pipelines_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_pipelines_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_stage_edit_orgs() -> frozenset[str]:
+    """The organization ids that edit the stages of each pipeline (CRM-M3c).
+    Empty means none."""
+    return _parse_orgs(str(get_settings().crm_stage_edit_orgs or ""))
+
+
+def stage_edit_allowed(organization_id: str | None) -> bool:
+    """True when an admin of this org may edit the stages of ONE deal pipeline
+    (CRM-M3c, task 2042).
+
+    It needs :func:`pipelines_allowed` AND a place on ``CRM_STAGE_EDIT_ORGS``,
+    or ``*`` there. It reads the settings on each call, so a reload applies a
+    flip (``docs/flag_reload.md``).
+    """
+    if not pipelines_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_stage_edit_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -870,6 +900,15 @@ async def require_crm_pipelines(
     reads ``user.organization_id`` and nothing else from the request.
     """
     if not pipelines_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_stage_edit(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization edits the stages of one pipeline
+    (CRM-M3c). It runs before the admin floor, so a dark org gets 404."""
+    if not stage_edit_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

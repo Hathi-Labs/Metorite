@@ -98,6 +98,9 @@ order: a new stage goes there after Closed Lost. The Leads board does the same
 with ``crm_lead_statuses.position`` (``orderStageList``). It never reads
 ``crm_lead_pipeline_stages.position``, which only the create of a lead pipeline
 writes. So both halves rank by the position of the ORGANIZATION, then by name.
+One case differs (CRM-M3c): for an org on ``CRM_STAGE_EDIT_ORGS``, each deal
+pipeline that is not the default ranks by its own ``crm_pipeline_stages``
+position, as its board does. A stage that it does not list goes after those.
 Each stage has its own step, so there are no ties.
 
 A stage that the pipeline does not list is a step while it holds a record of the
@@ -143,7 +146,7 @@ from gateway.routes.crm.core import (
     wire,
 )
 from gateway.routes.crm.field_sql import ZONE_PARAM, crm_zone, day_start
-from gateway.routes.crm.flags import require_crm_funnel
+from gateway.routes.crm.flags import require_crm_funnel, stage_edit_allowed
 from gateway.routes.crm.records import refuse_nul
 from gateway.routes.crm.reports import DEFAULT_LEAD_LIST, SECONDS_PER_DAY, UNATTRIBUTED_LOST
 from gateway.routes.crm.value_groups import counted_values, field_of, short_forms
@@ -425,6 +428,9 @@ class _Half:
     #: True for the default lead list, and for the default deal pipeline. A
     #: record with no pipeline belongs there.
     takes_unset: bool
+    #: True when the board ranks the stages by the places of this pipeline
+    #: (module docstring, "The order of the board").
+    own_order: bool = False
 
     def _named(self, alias: str) -> str:
         return f"{alias}.pipeline_id = CAST(:{self.kind.word}_pipeline AS uuid)"
@@ -513,9 +519,15 @@ async def _stage_rows(db: Any, half: _Half) -> list[Any]:
         f"EXISTS (SELECT 1 FROM {kind.members} ps WHERE ps.status_id = s.id "
         f"AND ps.pipeline_id = CAST(:{kind.word}_pipeline AS uuid))"
     )
+    # CRM-M3c: the own order of a deal pipeline that is not the default.
+    place = "NULL" if not half.own_order else (
+        f"(SELECT ps.position FROM {kind.members} ps WHERE ps.status_id = s.id "
+        f"AND ps.pipeline_id = CAST(:{kind.word}_pipeline AS uuid))"
+    )
     return list((await db.execute(
         text(
             f"SELECT {EFFECTIVE_STATUS_COLUMNS[kind.statuses]}, {listed} AS listed, "
+            f"{place} AS place, "
             f"EXISTS (SELECT 1 FROM {kind.records} r WHERE r.status_id = s.id "
             f"AND {half.holds()}) AS held "
             f"FROM {kind.statuses} s WHERE s.organization_id = CAST(:org AS uuid)"
@@ -530,9 +542,12 @@ def _climb(
     """The places and the steps of one half, after step number *base*.
 
     The order is the one of the board (module docstring): the position of the
-    organization, then the name. *ends* is True for the half that Won closes.
+    organization, then the name. The own place of the pipeline goes first, when
+    a row has one. *ends* is True for the half that Won closes.
     """
-    order = sorted(rows, key=lambda r: (int(r.position or 0), str(r.name).lower(), str(r.id)))
+    order = sorted(rows, key=lambda r: (
+        r.place is None, int(r.place or 0), int(r.position or 0), str(r.name).lower(), str(r.id),
+    ))
     found: list[tuple[Any, int | None, bool, int | None]] = []
     steps: list[_Step] = []
     for row in order:
@@ -587,7 +602,11 @@ async def _pipeline(db: Any, pipeline_id: str) -> Any:
 
 async def _deal_half(db: Any, row: Any) -> _Half:
     default = await default_pipeline_id(db)
-    return _Half(_DEAL, str(row.id), str(row.name), takes_unset=str(row.id) == default)
+    unset = str(row.id) == default
+    return _Half(
+        _DEAL, str(row.id), str(row.name), takes_unset=unset,
+        own_order=not unset and stage_edit_allowed(current_tenant()),
+    )
 
 
 async def _halves(db: Any, ask: FunnelAsk) -> tuple[_Half, ...]:

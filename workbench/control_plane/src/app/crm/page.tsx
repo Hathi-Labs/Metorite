@@ -71,6 +71,7 @@ import KanbanBoard from "./components/KanbanBoard";
 import MoveModal from "./components/MoveModal";
 import ChangeHistoryCard from "./components/ChangeHistory";
 import PipelineSettings from "./components/PipelineSettings";
+import PipelineStages from "./components/PipelineStages";
 import QuickCreateModal from "./components/QuickCreateModal";
 import RecordList from "./components/RecordList";
 import ConversionStrip from "./components/ConversionStrip";
@@ -147,6 +148,7 @@ import {
   convertTarget,
   leadPipelineOptions,
   orderedPipelines,
+  ownOrder,
   placesOf,
   readRemembered,
   remember,
@@ -191,6 +193,7 @@ import {
   useOwners,
   useLeadPipelines,
   usePipelineCreate,
+  useStageEdit,
   usePipelines,
   useSyncStatus,
 } from "./lib/useCrmMode";
@@ -296,6 +299,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const { pipelines, loading: pipelinesLoading } = usePipelines(true);
   // CRM-M3a: "New pipeline" for an admin of a Native CRM on the flag.
   const pipelineCreate = usePipelineCreate(ctx.isAdmin && ctx.mode === "native");
+  // CRM-M3c: the stage editor, and the own column order of each pipeline.
+  const stageEdit = useStageEdit(ctx.mode === "native");
+  const ownPlaces = ownOrder(stageEdit, pipelines);
   // CRM-FORMS-UI (task 4934): the Forms tab. Native and `CRM_FORMS_ORGS` on.
   const { gate: formsGate, flagOn: formsFlag, landing: formsLanding, studio: formsStudio } = useFormsGate(ctx.mode);
   const formsRow = showFormsRow(ctx.mode, formsFlag);
@@ -310,8 +316,6 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const [remembered, setRemembered] = useState<string | null>(() => readRemembered());
   /** The pipeline a request filters by, or null for "no filter". */
   const pipelineId = resolvePipeline(pipelines, view.pipelineId, remembered);
-  /** The Reports tab reads one pipeline only when the link names a known one (CRM-M3f). */
-  const reportPipeline = view.tab === "reports" ? reportPipelineId(pipelines, view.pipelineId) : null;
   /** CRM-M4b: the lead pipeline on the Leads tab, `none` for the default list, or null for all. */
   const leadPipelineId =
     view.tab === "leads" ? resolveLeadPipeline(leadPipelines, view.pipelineId) : null;
@@ -320,6 +324,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const listPipelineId = view.tab === "leads" ? leadPipelineId : pipelineId;
   /** The Leads tab waits only when the link names a lead pipeline (CRM-M4b). */
   const leadsWait = view.tab === "leads" && Boolean(view.pipelineId) && leadPipelinesLoading;
+  /** The Reports tab reads one pipeline only when the link names a known one (CRM-M3f). */
+  const reportPipeline = view.tab === "reports" ? reportPipelineId(pipelines, view.pipelineId) : null;
   /** The view the loaders read: the URL's view plus the pipeline in effect. */
   /** The collection whose records the filters narrow: a list or a board. */
   const filterEntity: EntitySlug | null = isEntity(view.tab) ? view.tab : null;
@@ -514,9 +520,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     if (showHome) return;
     // Deals waits for the pipeline list, so the board loads once and not twice.
     if (view.tab === "deals" && pipelinesLoading) return;
+    if (leadsWait) return;
     // Reports waits too, so a link with `?pipeline=` reads once (CRM-M3f).
     if (view.tab === "reports" && pipelinesLoading) return;
-    if (leadsWait) return;
     if (waitingForDefs || unchecked) return;
     if (boardOn) {
       if (view.tab === "leads") store.loadLeadBoard(loadView);
@@ -716,7 +722,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
 
   // The places of the pipeline on screen. The chips, the stage menu and the
   // board all read them (task #838).
-  const places = useMemo(() => placesOf(pipelines, pipelineId), [pipelines, pipelineId]);
+  const places = useMemo(() => placesOf(pipelines, pipelineId, ownPlaces), [pipelines, pipelineId, ownPlaces]);
   // A deal sits in its own pipeline. One with none gets the default one.
   const recordPipeline =
     view.record?.entity === "deals"
@@ -724,8 +730,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       : null;
   const recordPlaces = useMemo(
     // A deal with no pipeline is in the default one, not in the board's (CRM-M3).
-    () => placesOf(pipelines, view.record?.entity === "deals" ? recordPipeline : pipelineId),
-    [pipelines, recordPipeline, pipelineId, view.record?.entity],
+    () => placesOf(pipelines, view.record?.entity === "deals" ? recordPipeline : pipelineId, ownPlaces),
+    [pipelines, recordPipeline, pipelineId, view.record?.entity, ownPlaces],
   );
   const chips = listEntity
     ? chipsFor(listEntity, statusesFor(listEntity), view, ctx.mode, places)
@@ -1537,6 +1543,20 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               pipelineId={pipelineId}
               showAdminCards={ctx.isAdmin}
               pipelineCreate={ctx.isAdmin && pipelineCreate}
+              stageEditor={
+                // CRM-M3c: an admin of a Native org on the flag.
+                ctx.isAdmin && stageEdit && pipelines
+                  ? (action) => (
+                      <PipelineStages
+                        pipelines={pipelines}
+                        pipelineId={pipelineId}
+                        statuses={store.dealStatuses}
+                        saving={store.saving}
+                        action={action}
+                      />
+                    )
+                  : undefined
+              }
               dealStatuses={store.dealStatuses}
               leadStatuses={store.leadStatuses}
               lostReasons={store.lostReasons}

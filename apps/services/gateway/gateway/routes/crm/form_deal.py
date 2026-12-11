@@ -75,6 +75,7 @@ from gateway.routes.crm.core import (
     DEALS,
     default_pipeline_id,
     entry_probability,
+    hold_deal_place,
     insert_row,
     link_deal_contact,
     load_pipeline_start_status,
@@ -262,7 +263,11 @@ async def deal_place(db: Any, pipeline_id: str | None, stage_id: str | None) -> 
     if pipeline_id and (await db.execute(text(_PIPELINE_SQL), {"p": pipeline_id})).first():
         if stage_id:
             stage = (await db.execute(text(_STAGE_SQL), {"p": pipeline_id, "s": stage_id})).first()
-            if stage is not None and stage.type not in CLOSING_TYPES:
+            if (
+                stage is not None and stage.type not in CLOSING_TYPES
+                # CRM-M3c: no removal takes the stage out before the INSERT.
+                and await hold_deal_place(db, pipeline_id, stage_id)
+            ):
                 return Place(pipeline_id, stage)
         start = await load_pipeline_start_status(db, STATUS_TABLE, pipeline_id)
         name = await _stage_name(db, stage_id)

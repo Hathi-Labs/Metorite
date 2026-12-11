@@ -139,6 +139,7 @@ from gateway.routes.crm.flags import (
     funnel_allowed,
     modules_allowed,
     pipelines_allowed,
+    stage_edit_allowed,
     value_groups_allowed,
 )
 from gateway.routes.crm.records import refuse_nul
@@ -451,6 +452,13 @@ class CrmModeModel(BaseModel):
     pipeline_create: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRM-M3c (task 2042): ``true`` when ``CRM_STAGE_EDIT_ORGS`` holds this
+    #: Native CRM. Each deal pipeline then keeps its own column order, for
+    #: each member, and CRM settings edits its stages, for an admin. Each
+    #: other CRM leaves it OUT. Each route checks the flag again.
+    stage_edit: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRM-FORMS S2 (task 4936): ``true`` when ``CRM_FORMS_ORGS`` gives this
     #: Native CRM the web forms of CRM-M10. The rail shows Forms only then.
     #: Each other CRM leaves it OUT. Each form route checks the flag again (404).
@@ -530,6 +538,7 @@ async def get_crm_mode(
         mode=mode, labels=labels, overlays=overlays or None, entities=entities,
         cutover_done=True if switched else None,
         pipeline_create=True if mode == "native" and pipelines_allowed(org) else None,
+        stage_edit=True if mode == "native" and stage_edit_allowed(org) else None,
         forms=True if mode == "native" and forms_allowed(org) else None,
         modules=True if mode == "native" and modules_allowed(org) else None,
         form_landing=True if mode == "native" and form_landing_allowed(org) else None,

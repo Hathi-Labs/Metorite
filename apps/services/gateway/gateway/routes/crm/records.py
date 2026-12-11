@@ -69,6 +69,7 @@ from gateway.routes.crm.core import (
     extra_filters,
     from_jsonb,
     has_column,
+    hold_deal_place,
     insert_row,
     lead_name_is_derived,
     list_contract,
@@ -369,6 +370,10 @@ async def _check_stage_in_pipeline(
     """422 ``stage_not_in_pipeline`` when a pipeline lists stages and the deal's
     stage is not one of them. A pipeline with no listed stage allows any.
     *lead*: the status of a new lead in its lead pipeline (CRM-M4b)."""
+    if not lead:
+        # CRM-M3c: hold the place before the read, so no removal lands between
+        # this check and the write.
+        await hold_deal_place(db, pipeline_id, status_id)
     if not pipeline_id or not status_id:
         return
     row = (await db.execute(
