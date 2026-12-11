@@ -65,7 +65,7 @@ export default function ConversionStrip({
                     {cell.gap.words}
                   </span>
                 )}
-                <span className="min-w-0 rounded-lg border border-border bg-background px-3 py-1.5">
+                <span className="min-w-0 max-w-xs rounded-lg border border-border bg-background px-3 py-1.5">
                   <span className="block break-words text-xs font-medium text-foreground">
                     {cell.label} · <span className="tabular-nums">{cell.reached}</span>
                   </span>

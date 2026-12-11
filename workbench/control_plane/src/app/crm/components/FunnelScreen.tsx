@@ -25,7 +25,6 @@ import { SkeletonRows } from "@/components/ui/Skeleton";
 import { Switch } from "@/components/ui/Switch";
 import { CrmError, getFunnelDropped, getFunnelV2 } from "../lib/api";
 import { pushOnPlainClick } from "../lib/history";
-import { barClass } from "../lib/reports";
 import {
   ANYONE,
   barPercent,
@@ -250,11 +249,10 @@ function FunnelBody({
       ) : (
         <>
           <ul className="space-y-3" data-funnel-steps="">
-            {rows.map((step, index) => (
+            {rows.map((step) => (
               <StepRow
                 key={step.key}
                 step={step}
-                index={index}
                 rows={rows}
                 basis={basis}
                 idleAfterDays={report.idle_after_days}
@@ -285,7 +283,6 @@ function FunnelBody({
 
 function StepRow({
   step,
-  index,
   rows,
   basis,
   idleAfterDays,
@@ -294,7 +291,6 @@ function StepRow({
   query,
 }: {
   step: FunnelStep;
-  index: number;
   rows: readonly FunnelStep[];
   basis: FunnelBasis;
   idleAfterDays: number;
@@ -307,11 +303,11 @@ function StepRow({
   const line = dropLine(step, idleAfterDays);
   return (
     <li data-funnel-step={step.key}>
-      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 sm:grid-cols-[9rem_minmax(0,1fr)_9rem]">
-        <span className="order-1 min-w-0 break-words text-xs font-medium text-foreground">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 sm:grid-cols-[9rem_minmax(0,1fr)_13rem]">
+        <span className="order-1 min-w-0 break-words text-xs font-medium text-foreground sm:pt-0.5">
           {step.label}
         </span>
-        <span className="order-2 text-right text-xs tabular-nums text-foreground sm:order-3 sm:text-left">
+        <span className="order-2 min-w-0 text-right text-xs tabular-nums text-foreground sm:order-3 sm:text-left">
           <span className="text-sm font-semibold">{step.reached}</span>
           {pct && (
             <span className="ml-1 text-muted-foreground">
@@ -319,15 +315,18 @@ function StepRow({
               <span className="hidden sm:inline">{basis === "previous" ? " of the step before" : " of the start"}</span>
             </span>
           )}
+          {median && (
+            <span className="hidden text-[11px] text-muted-foreground sm:block">{median}</span>
+          )}
         </span>
-        <span className="order-3 col-span-2 h-2.5 overflow-hidden rounded-full bg-secondary sm:order-2 sm:col-span-1">
+        <span className="order-3 col-span-2 mt-1 h-2.5 overflow-hidden rounded-full bg-secondary sm:order-2 sm:col-span-1">
           <span
-            className={`block h-full rounded-full ${barClass(index)}`}
+            className="block h-full rounded-full bg-primary"
             style={{ width: `${barPercent(step, rows)}%` }}
           />
         </span>
         {median && (
-          <span className="order-4 col-span-2 text-[11px] text-muted-foreground sm:col-span-1 sm:col-start-3 sm:row-start-2">
+          <span className="order-4 col-span-2 text-[11px] text-muted-foreground sm:hidden">
             {median}
           </span>
         )}
@@ -342,8 +341,10 @@ function StepRow({
             onClick={onToggle}
             className="!h-auto !min-h-0 max-w-full !whitespace-normal !px-0 text-left text-[11px]"
           >
-            <span className="text-primary">{line.split(" · ")[0]}</span>
-            {line.includes(" · ") && <span> · {line.split(" · ").slice(1).join(" · ")}</span>}
+            <span className="text-muted-foreground">
+              <span className="text-primary">{line.split(" · ")[0]}</span>
+              {line.includes(" · ") && ` · ${line.split(" · ").slice(1).join(" · ")}`}
+            </span>
           </Button>
         </div>
       )}
