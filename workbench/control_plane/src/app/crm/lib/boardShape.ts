@@ -4,8 +4,9 @@
 //
 // - the fields of a card,
 // - the lanes that are folded to a narrow strip,
-// - the order of the won and the lost stages (CRM tidy 3a). By default the
-//   board draws them apart, at the end. A member can keep the saved order.
+// - the won and the lost stages at the end (CRM tidy 3a). Off by default,
+//   because D137 holds: the board shows the columns in the order of the
+//   settings list. A member can turn it on.
 //
 // This browser keeps the choices for each member and organization, with the
 // key shape of `emptyStages.ts`, `nextActivity.ts` and `boardRail.ts`. No
@@ -34,12 +35,11 @@ export type BoardShape = {
   /** The ids of the folded lanes. */
   folded: string[];
   /**
-   * Keep the won and the lost stages in the saved order (CRM tidy 3a). Off,
-   * the board draws the open stages in order and then one narrow lane for
-   * the won and the lost stages. Only the board reads it: the lists, the
-   * reports and the settings keep the saved order.
+   * Draw the won and the lost stages apart, at the end, in one narrow lane
+   * (CRM tidy 3a). Off by default (D137). Only the board reads it: the lists,
+   * the reports and the settings keep the saved order.
    */
-  keepOrder: boolean;
+  closedAtEnd: boolean;
   /** The stages of that lane that show their deals. */
   openClosed: string[];
 };
@@ -47,7 +47,7 @@ export type BoardShape = {
 export const DEFAULT_SHAPE: BoardShape = {
   cardFields: null,
   folded: [],
-  keepOrder: false,
+  closedAtEnd: false,
   openClosed: [],
 };
 
@@ -85,8 +85,8 @@ export function readBoardShape(
     return {
       cardFields: Array.isArray(saved.cardFields) ? ids(saved.cardFields) : null,
       folded: ids(saved.folded),
-      // `mergeClosed` of CRM-X8b is retired. The new default is that lane.
-      keepOrder: saved.keepOrder === true,
+      // `mergeClosed` of CRM-X8b is the same choice, so it still counts.
+      closedAtEnd: saved.closedAtEnd === true || saved.mergeClosed === true,
       openClosed: ids(saved.openClosed),
     };
   } catch {
@@ -298,11 +298,11 @@ export function shownLanes<T extends ShapeLane>(
 }
 
 /**
- * Does the board draw the closed stages apart? Yes, unless the member chose to
- * keep the saved order. A board with no shape control keeps the order too.
+ * Does the board draw the closed stages apart? Only when the member asked
+ * (D137: the saved order is the default).
  */
-export function groupsClosed(shape: Pick<BoardShape, "keepOrder"> | null | undefined): boolean {
-  return Boolean(shape) && !shape?.keepOrder;
+export function groupsClosed(shape: Pick<BoardShape, "closedAtEnd"> | null | undefined): boolean {
+  return shape?.closedAtEnd === true;
 }
 
 /**

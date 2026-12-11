@@ -672,8 +672,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const dealLanes = shownLanes(
     orderLanes(store.lanes, ctx.mode, places),
     showEmpty,
-    // Won and lost draw apart at the end. A board where a card moves keeps
-    // each of them, to drop on (CRM tidy 3a).
+    // With "Won and Lost at the end", a board where a card moves keeps each
+    // of them, to drop on (CRM tidy 3a). Off, the saved order rules (D137).
     groupsClosed(boardShape.shape) && ctx.mode !== "mirror",
   );
   // AH-6: the dashboard is no board, so its rail follows `rail`, as on a list.
@@ -1466,6 +1466,18 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               if (!target) return;
               if (view.record!.entity === "deals") {
                 moveDeal(
+                  {
+                    dealId: view.record!.id,
+                    fromStatusId: (store.record?.status_id as string) ?? null,
+                    toStatusId: statusId,
+                  },
+                  target
+                );
+              } else if (view.record!.entity === "leads") {
+                // The same path as the Leads board, so a move into a lost
+                // status asks for the reason first (CRM tidy 3a).
+                void moveCard(
+                  "leads",
                   {
                     dealId: view.record!.id,
                     fromStatusId: (store.record?.status_id as string) ?? null,

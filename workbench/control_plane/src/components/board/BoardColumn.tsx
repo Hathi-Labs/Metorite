@@ -139,11 +139,10 @@ export function BoardColumn({
     "aria-label": strip ? `${header.title}, folded` : header?.title,
     ...frame,
     className: [
-      "tech-transition relative flex shrink-0 flex-col rounded-lg border",
-      quiet && !strip ? "border-dashed border-border bg-transparent" : "border-border bg-muted/30",
-      strip
-        ? "w-12 items-center gap-2 px-1 py-2"
-        : `${fullWidth ? "w-full" : quiet ? "w-56" : "w-72"} p-2`,
+      quiet && !strip
+        ? "tech-transition relative flex shrink-0 flex-col rounded-lg border border-dashed border-border bg-transparent"
+        : "tech-transition relative flex shrink-0 flex-col rounded-lg border border-border bg-muted/30",
+      strip ? "w-12 items-center gap-2 px-1 py-2" : `${fullWidth ? "w-full" : quiet ? "w-56" : "w-72"} p-2`,
       dropTarget ? "ring-2 ring-primary/40" : "",
     ].join(" "),
   };

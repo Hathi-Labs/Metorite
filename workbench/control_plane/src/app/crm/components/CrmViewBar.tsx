@@ -162,12 +162,12 @@ export default function CrmViewBar({
                   size="sm"
                   className="w-full justify-start"
                   icon="Archive"
-                  selected={shape.shape.keepOrder}
-                  aria-pressed={shape.shape.keepOrder}
-                  title="Draw Won and Lost where the settings put them, not apart at the end"
-                  onClick={() => shape.change({ keepOrder: !shape.shape.keepOrder })}
+                  selected={shape.shape.closedAtEnd}
+                  aria-pressed={shape.shape.closedAtEnd}
+                  title="Draw the Won and Lost stages apart, at the end of the board"
+                  onClick={() => shape.change({ closedAtEnd: !shape.shape.closedAtEnd })}
                 >
-                  Keep Won and Lost in the saved order
+                  Won and Lost at the end
                 </Button>
               ) : null}
               {shape ? (

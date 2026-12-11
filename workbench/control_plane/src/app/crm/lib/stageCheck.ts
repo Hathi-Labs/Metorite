@@ -71,6 +71,19 @@ export function saysLost(status: Pick<Status, "name" | "type">): boolean {
   return status.type !== "lost" && status.type !== "won" && LOST_WORDS.test(status.name);
 }
 
+/**
+ * May the check offer "Mark as Lost" for this stage? Its Undo must work.
+ * - A deal stage needs a win chance of 0 already. The route sets a win chance
+ *   for every pipeline, and an Undo cannot put each pipeline's own value back.
+ * - A deal stage needs another visible Lost stage. Without one, the Undo would
+ *   retype the only Lost stage and the route refuses it (422).
+ */
+export function canMarkLost(entity: StatusKind, status: Status, all: readonly Status[]): boolean {
+  if (entity !== "deal") return true;
+  if ((status.probability ?? 0) !== 0) return false;
+  return all.some((s) => s.id !== status.id && s.type === "lost" && !s.hidden);
+}
+
 /** The name with case, spaces, marks and a plural s taken off. */
 export function likeness(name: string): string {
   return name
@@ -94,7 +107,9 @@ export function proposalsFor(
   const ordered = orderStageList(entity === "deal" ? "deals" : "leads", statuses.filter(live), "native");
   const out: Tidy[] = [];
   for (const status of ordered) {
-    if (saysLost(status)) out.push({ id: `lost:${entity}:${status.id}`, kind: "lost", entity, status });
+    if (!saysLost(status) || !canMarkLost(entity, status, ordered)) continue;
+    // The id holds the facts, so "Not now" holds until a fact changes.
+    out.push({ id: `lost:${entity}:${status.id}:${status.name}:${status.type}`, kind: "lost", entity, status });
   }
   const closedFirst = ordered.some((s, i) => isClosed(s.type) && ordered.slice(i + 1).some((n) => !isClosed(n.type)));
   if (closedFirst && !opts.several) {
@@ -106,14 +121,21 @@ export function proposalsFor(
       .map((s, i) => ({ id: s.id, from: s.position, to: (i + 1) * POSITION_STEP }))
       .filter((p) => p.from !== p.to);
     const closed = ordered.filter((s, i) => isClosed(s.type) && ordered.slice(i + 1).some((n) => !isClosed(n.type)));
-    out.push({ id: `order:${entity}:${closed.map((s) => s.id).join(",")}`, kind: "order", entity, patches, closed });
+    const facts = ordered.map((s) => `${s.id}@${s.position}`).join(",");
+    out.push({ id: `order:${entity}:${facts}`, kind: "order", entity, patches, closed });
   }
   const seen = new Map<string, Status>();
   for (const status of ordered) {
     const key = likeness(status.name);
     const first = key ? seen.get(key) : undefined;
     if (first && first.name !== status.name) {
-      out.push({ id: `alike:${entity}:${first.id}:${status.id}`, kind: "alike", entity, status, other: first });
+      out.push({
+        id: `alike:${entity}:${first.id}:${first.name}:${status.id}:${status.name}`,
+        kind: "alike",
+        entity,
+        status,
+        other: first,
+      });
     } else if (key && !first) {
       seen.set(key, status);
     }
@@ -169,12 +191,11 @@ export function wordsOf(t: Tidy, counts: Readonly<Record<string, number | undefi
     const n = counts[t.status.id];
     const holds = n === undefined ? "" : ` holds ${n} ${noun(t.entity, n)} and`;
     const title = `${t.status.name}${holds} is not marked Lost. Mark it as Lost?`;
-    const kept =
-      "Its win chance becomes 0%. The board draws it with Won and Lost at the end.";
+    const kept = "A move into it then asks for a lost reason.";
     const effect =
       t.entity === "deal"
         ? `${n === undefined ? "Its deals" : `Its ${n} ${noun("deal", n)}`} leave the open pipeline and the forecast. ${kept}`
-        : `No lead moves and no count changes. ${kept}`;
+        : `No lead moves and no count changes. Its win chance becomes 0%. ${kept}`;
     return { title, effect, action: "Mark as Lost" };
   }
   if (t.kind === "alike") {
@@ -194,7 +215,7 @@ export function wordsOf(t: Tidy, counts: Readonly<Record<string, number | undefi
   const names = list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}` : list[0];
   return {
     title: `${names} ${t.closed.length === 1 ? "stands" : "stand"} before an open stage in the saved order. Move ${t.closed.length === 1 ? "it" : "them"} to the end?`,
-    effect: "The lists, the reports and the settings then read the same order as the board.",
+    effect: "This writes the saved order. The board, the lists and the reports then show them last.",
     action: "Move to the end",
   };
 }
@@ -206,26 +227,41 @@ export function doneLine(t: Tidy): string {
   return "Won and Lost now stand after the open stages.";
 }
 
-/** The `PATCH` body that marks a stage Lost. Both values go together (D-CRM-10). */
-export function markLostBody(): Record<string, unknown> {
-  return { type: "lost", probability: CLAMPED_PROBABILITY.lost ?? 0 };
+/**
+ * The `PATCH` body that marks a stage Lost. A lead status sends the type and
+ * the win chance together (D-CRM-10). A deal stage sends the type only: its
+ * win chance is 0 already (`canMarkLost`), and a win chance in the body would
+ * be written to every pipeline.
+ */
+export function markLostBody(entity: StatusKind): Record<string, unknown> {
+  return entity === "deal" ? { type: "lost" } : { type: "lost", probability: CLAMPED_PROBABILITY.lost ?? 0 };
 }
 
-/** The body that puts a stage back: its type and its win chance. */
-export function unmarkBody(status: Pick<Status, "type" | "probability">): Record<string, unknown> {
-  return { type: status.type, probability: status.probability ?? 0 };
+/** The body that puts a stage back, with the same keys that the write used. */
+export function unmarkBody(entity: StatusKind, status: Pick<Status, "type" | "probability">): Record<string, unknown> {
+  return entity === "deal" ? { type: status.type } : { type: status.type, probability: status.probability ?? 0 };
+}
+
+/** Has the write of this proposal landed? Read from the stages on screen. */
+export function isDone(t: Tidy, deal: readonly Status[], lead: readonly Status[]): boolean {
+  const list = t.entity === "deal" ? deal : lead;
+  const now = (id: string) => list.find((s) => s.id === id);
+  if (t.kind === "lost") return now(t.status.id)?.type === "lost";
+  if (t.kind === "alike") {
+    const s = now(t.status.id);
+    return !!s && s.name !== t.status.name;
+  }
+  return t.patches.every((p) => now(p.id)?.position === p.to);
 }
 
 // ── "Not now" ──────────────────────────────────────────────────────────────
 //
-// The browser keeps each postponed proposal for one week, for each member and
-// organization, with the key shape of `boardShape.ts`. A blocked store loses
-// the postponement and nothing else.
-
+// The browser keeps each postponed proposal, for each member and organization,
+// with the key shape of `boardShape.ts`. The id of a proposal holds the facts
+// that it reads, so it comes back when a fact changes and not before. A blocked
+// store loses the postponement and nothing else.
 
 export const TIDY_LATER_PREFIX = "metorite:crm:tidy-later:";
-/** A postponed proposal comes back after this long. */
-export const TIDY_LATER_MS = 7 * 24 * 60 * 60 * 1000;
 
 type LaterStore = Pick<Storage, "getItem" | "setItem">;
 
@@ -233,21 +269,13 @@ export function tidyLaterKey(scope: string | null | undefined): string | null {
   return scope && scope.includes("|") ? `${TIDY_LATER_PREFIX}${scope}` : null;
 }
 
-/** The ids that are postponed now. Never throws. */
-export function readLater(
-  scope: string | null | undefined,
-  now: number = Date.now(),
-  store: LaterStore | null = localStore()
-): Set<string> {
+/** The ids that are postponed. Never throws. */
+export function readLater(scope: string | null | undefined, store: LaterStore | null = localStore()): Set<string> {
   const key = tidyLaterKey(scope);
   if (!key || !store) return new Set();
   try {
-    const saved = JSON.parse(store.getItem(key) ?? "{}") as Record<string, unknown>;
-    return new Set(
-      Object.entries(saved)
-        .filter(([, at]) => typeof at === "number" && now - at < TIDY_LATER_MS)
-        .map(([id]) => id)
-    );
+    const saved = JSON.parse(store.getItem(key) ?? "[]") as unknown;
+    return new Set(Array.isArray(saved) ? saved.filter((v): v is string => typeof v === "string") : []);
   } catch {
     return new Set();
   }
@@ -257,15 +285,12 @@ export function readLater(
 export function writeLater(
   scope: string | null | undefined,
   id: string,
-  now: number = Date.now(),
   store: LaterStore | null = localStore()
 ): void {
   const key = tidyLaterKey(scope);
   if (!key || !store) return;
   try {
-    const saved = JSON.parse(store.getItem(key) ?? "{}") as Record<string, number>;
-    const fresh = Object.fromEntries(Object.entries(saved).filter(([, at]) => now - at < TIDY_LATER_MS));
-    store.setItem(key, JSON.stringify({ ...fresh, [id]: now }));
+    store.setItem(key, JSON.stringify([...readLater(scope, store), id]));
   } catch {
     // Blocked site data: the proposal comes back at the next visit.
   }

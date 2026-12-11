@@ -24,6 +24,7 @@ import {
   allProposals,
   doneLine,
   idsToCount,
+  isDone,
   MAX_PROPOSALS,
   readLater,
   shownProposals,
@@ -108,7 +109,9 @@ export default function StageTidyCard({
     >
       <header className="space-y-0.5 border-b border-border px-4 py-3">
         <h2 className="text-sm font-semibold text-foreground">
-          {open.length} {open.length === 1 ? "thing" : "things"} to tidy
+          {open.length === 0
+            ? "Nothing left to tidy"
+            : `${open.length} ${open.length === 1 ? "thing" : "things"} to tidy`}
         </h2>
         <p className="text-xs text-muted-foreground">
           Nothing changes until you press a button. Each change goes to Change history, and you can undo it.
@@ -120,7 +123,10 @@ export default function StageTidyCard({
           <TidyRow
             key={tidy.id}
             tidy={tidy}
-            resolved={!open.some((t) => t.id === tidy.id)}
+            // Done only when the stage on screen shows the write. A postponed
+            // proposal and an undone one are not done.
+            inOpen={open.some((t) => t.id === tidy.id)}
+            done={isDone(tidy, dealStatuses, leadStatuses)}
             counts={counts}
             busy={saving}
             onKeep={() => setApplied((a) => ({ ...a, [tidy.id]: tidy }))}
@@ -140,7 +146,8 @@ export default function StageTidyCard({
 
 function TidyRow({
   tidy,
-  resolved,
+  inOpen,
+  done,
   counts,
   busy,
   onKeep,
@@ -148,8 +155,10 @@ function TidyRow({
   onLater,
 }: {
   tidy: Tidy;
-  /** A click settled it. The row stays for the mark and its Undo. */
-  resolved: boolean;
+  /** The proposal still stands in the list. */
+  inOpen: boolean;
+  /** The stage on screen shows the write, so the row says it is done. */
+  done: boolean;
   counts: Record<string, number | undefined>;
   busy: boolean;
   /**
@@ -164,6 +173,7 @@ function TidyRow({
   const save = useAction();
   const [renaming, setRenaming] = useState(false);
   const words = wordsOf(tidy, counts);
+  const resolved = !inOpen && done;
   const running = busy || save.phase === "running";
   async function apply() {
     if (tidy.kind === "alike") return setRenaming(true);
@@ -171,6 +181,9 @@ function TidyRow({
     const done = await save.run(tidySpec({ tidy, write: settingsWrite }));
     if (done.status === "failed") onDrop();
   }
+  // A row that is no longer a proposal and is not done (postponed, or undone)
+  // draws nothing. It stays mounted while a mark shows, for the error and the Undo.
+  if (!inOpen && !done && save.phase === "idle") return null;
   return (
     <li className="space-y-2 px-4 py-3" data-tidy={tidy.kind} data-resolved={resolved ? "" : undefined}>
       <div className="min-w-0">

@@ -217,10 +217,9 @@ export default function KanbanBoard({
     );
   }
 
-  // The won and the lost deals in one lane (CRM-X8b), on the Deals board only.
   const all = lanes as Array<BoardLane | LeadLane>;
-  // CRM tidy 3a: the open stages in order, then the won and the lost apart. The
-  // member can keep the saved order. This changes the board only.
+  // CRM tidy 3a: with "Won and Lost at the end", the open stages in order, then
+  // the won and the lost apart. Off, the board keeps the saved order (D137).
   const { open, closed } = groupsClosed(shape?.shape) ? splitClosed(all) : { open: all, closed: [] };
 
   /** The three drop handlers of one stage: a lane, folded or not, or a row of the closed lane. */
@@ -370,7 +369,8 @@ export default function KanbanBoard({
       }}
       fullWidth={phone}
       quiet={!phone}
-      {...(DESIGN_REFRESH ? { "data-rf-crm-lane": "" } : {})}
+      // No `data-rf-crm-lane`: the refresh look paints a lane with a fill and no
+      // edge, and this lane keeps its dashed edge (a place to drop).
     >
       {closed.map((lane) => {
         const { status } = lane;
