@@ -386,7 +386,9 @@ import { SquareSplitVerticalIcon } from "@phosphor-icons/react/dist/ssr/SquareSp
 import { SquaresFourIcon } from "@phosphor-icons/react/dist/ssr/SquaresFour";
 import { StackIcon } from "@phosphor-icons/react/dist/ssr/Stack";
 import { StackSimpleIcon } from "@phosphor-icons/react/dist/ssr/StackSimple";
+import { SpinnerIcon } from "@phosphor-icons/react/dist/ssr/Spinner";
 import { StarIcon } from "@phosphor-icons/react/dist/ssr/Star";
+import { StickerIcon } from "@phosphor-icons/react/dist/ssr/Sticker";
 import { StethoscopeIcon } from "@phosphor-icons/react/dist/ssr/Stethoscope";
 import { StopCircleIcon } from "@phosphor-icons/react/dist/ssr/StopCircle";
 import { SunIcon } from "@phosphor-icons/react/dist/ssr/Sun";
@@ -595,7 +597,7 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     Boxes: CubeIcon, Braces: BracketsCurlyIcon, Brain: BrainIcon, Briefcase: BriefcaseIcon,
     Bug: BugIcon, Building: BuildingIcon, Building2: BuildingsIcon, Calculator: CalculatorIcon,
     Calendar: CalendarBlankIcon, CalendarCheck: CalendarCheckIcon, CalendarClock: CalendarDotIcon,
-    CalendarDays: CalendarDotsIcon, CalendarPlus: CalendarPlusIcon, CalendarX: CalendarXIcon,
+    CalendarDays: CalendarDotsIcon, CalendarPlus: CalendarPlusIcon, CalendarX: CalendarXIcon, Calendars: CalendarDotsIcon,
     Camera: CameraIcon, Car: CarIcon, CaseSensitive: TextAaIcon, Cat: CatIcon,
     ChartColumn: ChartBarIcon, Check: CheckIcon, CheckCheck: ChecksIcon,
     CheckCircle: CheckCircleIcon, CheckCircle2: CheckCircleIcon, CheckSquare: CheckSquareIcon,
@@ -649,7 +651,7 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     ListChecks: ListChecksIcon, ListCollapse: ListDashesIcon, ListFilter: FunnelSimpleIcon,
     ListOrdered: ListNumbersIcon, ListPlus: ListPlusIcon, ListTodo: ListChecksIcon,
     ListTree: TreeViewIcon, Loader2: CircleNotchIcon, LoaderCircle: CircleNotchIcon,
-    Lock: LockIcon, LogIn: SignInIcon, LogOut: SignOutIcon, Mail: EnvelopeSimpleIcon,
+    Loader: SpinnerIcon, Lock: LockIcon, LogIn: SignInIcon, LogOut: SignOutIcon, Mail: EnvelopeSimpleIcon,
     MailMinus: BroomIcon, MailOpen: EnvelopeSimpleOpenIcon, MailX: EnvelopeSimpleIcon,
     Mailbox: MailboxIcon, Mails: StackSimpleIcon, Map: MapTrifoldIcon, MapPin: MapPinIcon,
     Maximize: CornersOutIcon, Maximize2: ArrowsOutSimpleIcon, Megaphone: MegaphoneIcon,
@@ -695,7 +697,7 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     Speaker: SpeakerHifiIcon, Square: SquareIcon, SquareArrowOutUpRight: ArrowSquareOutIcon,
     SquareCheck: CheckSquareIcon, SquareCode: CodeBlockIcon, SquareKanban: KanbanIcon,
     SquarePen: NotePencilIcon, SquareTerminal: TerminalWindowIcon, Star: StarIcon,
-    StarOff: solid(StarIcon), Stethoscope: StethoscopeIcon, StickyNote: NoteIcon,
+    StarOff: solid(StarIcon), Stethoscope: StethoscopeIcon, Sticker: StickerIcon, StickyNote: NoteIcon,
     StretchHorizontal: ArrowsOutLineHorizontalIcon, Strikethrough: TextStrikethroughIcon,
     Subscript: TextSubscriptIcon, Sun: SunIcon, SunMoon: CircleHalfIcon, Sunrise: SunHorizonIcon,
     Sunset: MoonStarsIcon, Superscript: TextSuperscriptIcon, Table: TableIcon, Table2: TableIcon,
@@ -747,7 +749,7 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     CheckIcon, ChecksIcon, CircleNotchIcon, DotIcon, DotsSixIcon, DotsSixVerticalIcon,
     DotsThreeIcon, DotsThreeVerticalIcon, FunnelSimpleIcon, ListIcon, ListBulletsIcon,
     ListChecksIcon, ListDashesIcon, ListNumbersIcon, ListPlusIcon, MinusIcon, PlusIcon,
-    PlusMinusIcon, SortAscendingIcon, SortDescendingIcon, XIcon,
+    PlusMinusIcon, SortAscendingIcon, SortDescendingIcon, SpinnerIcon, XIcon,
     // Text and code.
     BracketsCurlyIcon, CodeIcon, CodeSimpleIcon, HashIcon, InfinityIcon, PercentIcon,
     SigmaIcon, TerminalIcon, TextAUnderlineIcon, TextAaIcon, TextAlignCenterIcon,
