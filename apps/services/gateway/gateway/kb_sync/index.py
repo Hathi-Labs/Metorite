@@ -307,6 +307,8 @@ def _gate() -> asyncio.Semaphore:
 def _read_file(data: bytes, suffix: str, name: str) -> tuple[attachment_text.Extracted, DocChunks]:
     """The text and the chunks of one file. A worker thread runs it, because it
     waits for the child that reads the file (task 6072)."""
+    if suffix.lower() == ".zip":  # its file names are no document to search
+        raise attachment_text.AttachmentRefused(attachment_text.unsupported_sentence(".zip"))
     got = attachment_child.extract_text(data, suffix)
     return got, chunk_document(name, got.text, got.kind)
 

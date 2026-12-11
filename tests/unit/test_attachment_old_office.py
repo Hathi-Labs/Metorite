@@ -10,6 +10,7 @@ import re
 import struct
 import time
 import zipfile
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -96,9 +97,20 @@ class TestAWorkbook:
         monkeypatch.setattr(at, "MAX_XLSX_CELLS", 2)
         got = _read(ob.xls(BOOK), ".xls")
         assert got.stopped and "Item" in got.text and "Rent" not in got.text
-        assert tools._GRID_CUT_NOTE in tools._render("a.xls", got, 0)
+        out = tools._render("a.xls", got, 0)
+        assert tools._OLD_GRID_NOTE in out and "compute_run" not in out
+        assert tools._GRID_CUT_NOTE in tools._render("a.xlsx", replace(got, kind="xlsx"), 0)
         monkeypatch.setattr(at, "MAX_XLSX_SHEETS", 0)
         assert _read(ob.xls(BOOK), ".xls").stopped
+
+    def test_a_total_of_hours_is_no_date(self) -> None:
+        hours = [("hours", n) for n in (25.5 / 24, 1.25, 0.5, 100.0, -0.5, 1.0001)]
+        got = _read(ob.xls([("S", [hours])]), ".xls")
+        assert got.text.endswith("A1\t25:30\t30:00\t12:00\t2400:00\t-12:00\t24:00:09")
+
+    def test_a_workbook_that_counts_from_1904(self) -> None:
+        got = _read(ob.xls([("S", [[("date", 45000.0)]])], since_1904=True), ".xls")
+        assert got.text.endswith("A1\t2027-03-16")
 
     @needs_landlock
     async def test_a_note_of_the_library_never_reaches_stdout(self) -> None:
@@ -131,6 +143,35 @@ class TestADocument:
         link = '\x13 HYPERLINK "https://example.test" \x14our page\x15'
         got = _read(ob.doc(f"See \x13 IF {link} \x14{link}\x15 now\r\x13 PAGE \x15x"), ".doc")
         assert got.text == "See our page now\nx"
+
+    @pytest.mark.parametrize("eight_bit", [True, False], ids=["cp1252", "utf-16"])
+    def test_a_tracked_deletion_is_no_text(self, eight_bit) -> None:
+        """A struck price never reads as a price. An inserted one does, and the
+        notes after it stay in their part."""
+        bold = b"\x35\x08\x01"
+        got = _read(ob.doc("Price 100120 rupees\rNext\r", notes="A note\r", eight_bit=eight_bit, chpx={
+            (6, 9): b"\x03\x6a\x01\x02\x03\x04" + bold + b"\x00\x08\x01",
+            (9, 12): b"\x01\x08\x01", (12, 14): bold + b"\x00\x08\x00",
+            (14, 16): b"\x3c\x08\x01",  # hidden text stays, as in a .docx
+            (16, 17): b"\x47\xca\x03\x00\x08\x01"}), ".doc")
+        assert got.text == "Price 120 rupees\nNext\n[Footnotes]\nA note"
+
+    def test_a_deleted_end_of_a_line_joins_two_lines(self) -> None:
+        got = _read(ob.doc("One\rTwo\r", chpx={(3, 4): b"\x00\x08\x01"}), ".doc")
+        assert got.text == "OneTwo"
+
+    def test_a_deletion_on_a_whole_piece(self) -> None:
+        """A fast save puts the mark on the piece, and not on the run."""
+        struck = ob.doc("Old price", prc=b"\x00\x08\x01", prm=1 << 1 | 1)
+        assert _read(struck, ".doc").text == ""
+        assert _read(ob.doc("Price", prc=b"\x35\x08\x01", prm=1 << 1 | 1), ".doc").text == "Price"
+
+    @pytest.mark.parametrize(("where", "new"), [(0xFE, 0), (0xFA, 1 << 30), (0x7FC, 0xFF << 24)])
+    def test_a_document_whose_marks_do_not_read_says_so_first(self, where, new) -> None:
+        raw = bytearray(ob.doc("Hello\r"))
+        at_ = raw.index(b"\xec\xa5\xc1\x00") + where
+        raw[at_:at_ + 4] = struct.pack("<I", new)
+        assert _read(bytes(raw), ".doc").text == f"{ao._MAYBE_DELETED}\nHello"
 
     def test_a_password(self) -> None:
         assert PASSWORD.search(_refused(ob.doc("secret", flags=0x100), ".doc"))
@@ -197,6 +238,14 @@ class TestAMailOfOutlook:
         assert "Привет" in _read(ob.msg("Привет", ansi="cp1251"), ".msg").text
         assert "Pay 50" in _read(ob.msg("", html="<p>Pay 50</p><script>x</script>"), ".msg").text
 
+    def test_html_follows_its_own_code_page(self) -> None:
+        """Outlook of Windows 1252 keeps the HTML of a mail as it came."""
+        page = "<meta charset='{}'><p>Привет</p>"
+        for how, html in (({"html_page": 65001}, page.format("x").encode()),
+                          ({"html_page": 28595}, page.format("utf-8").encode("iso8859-5")),
+                          ({}, page.format("koi8-r").encode("koi8-r"))):
+            assert "Привет" in _read(ob.msg("", html=html, ansi="cp1252", **how), ".msg").text
+
     def test_a_body_that_does_not_read_says_so(self) -> None:
         assert ao._NO_PLAIN in _read(ob.msg("", rtf=True), ".msg").text
         assert "no text that I can read" in _read(ob.msg(""), ".msg").text
@@ -221,6 +270,12 @@ class TestTheOtherKinds:
         assert got.text == f"{at._ZIP_HEAD}\n- a/bill.pdf\n- two lines.txt"
         assert "secret" not in got.text and "attach the files" in got.text
         assert _refused(b"PK\x03\x04 broken", ".zip") == at.unsupported_sentence(".zip")
+
+    def test_a_zip_with_no_file_says_so(self) -> None:
+        assert _read(_zip_of(), ".zip").text == at._ZIP_EMPTY
+
+    def test_a_name_cannot_turn_its_order(self) -> None:
+        assert _read(_zip_of("a\u202egpj.exe"), ".zip").text.endswith("\n- agpj.exe")
 
     def test_a_zip_of_many_files_is_cut(self, monkeypatch) -> None:
         monkeypatch.setattr(at, "MAX_ZIP_NAMES", 1)
@@ -375,7 +430,15 @@ class TestTheDoors:
     @pytest.mark.parametrize("with_ocr", [True, False])
     def test_the_mail_route_fetches_each_kind(self, name, mime, with_ocr) -> None:
         row = SimpleNamespace(filename=name, mime_type=mime)
-        assert route._no_fetch(row, ocr=with_ocr) is None
+        # The reply drafter reads no name list as the text of a file.
+        read = with_ocr or not name.endswith(".zip")
+        assert (route._no_fetch(row, ocr=with_ocr) is None) is read
+
+    def test_the_knowledge_index_takes_no_zip(self) -> None:
+        from gateway.kb_sync import index
+
+        with pytest.raises(at.AttachmentRefused, match=r"\.zip"):
+            index._read_file(_zip_of("a.pdf"), ".zip", "a.zip")
 
     def test_the_upload_route_and_the_index_take_each_kind(self) -> None:
         from gateway.routes import workspace
@@ -422,6 +485,14 @@ class TestTheImages:
         got = await tools.parse_bounded(data, ".tif")
         assert "[Page 1]\nINVOICE 4711\n[Page 2]\nSECOND 99" in got.text
         assert (got.kind, got.read, got.total) == ("image", 2, 2)
+
+    async def test_a_broken_later_page_keeps_the_good_one(self, ocr_on) -> None:  # noqa: F811
+        raw = bytearray(_picture("INVOICE 4711|SECOND 99", "TIFF", compression="tiff_lzw"))
+        first = struct.unpack_from("<I", raw, 4)[0]
+        count = struct.unpack_from("<H", raw, first)[0]
+        struct.pack_into("<I", raw, first + 2 + 12 * count, len(raw) + 10)
+        got = await tools.parse_bounded(bytes(raw), ".tif")
+        assert isinstance(got, at.Extracted) and "INVOICE 4711" in got.text, got
 
     @pytest.mark.parametrize("suffix", [".tif", ".webp", ".gif", ".bmp"])
     async def test_a_broken_image_says_what_to_do(self, ocr_on, suffix) -> None:  # noqa: F811

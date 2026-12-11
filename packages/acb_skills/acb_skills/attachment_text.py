@@ -780,7 +780,8 @@ def _check_magic(data: bytes, kind: str) -> None:
     if kind in _ZIP_SUFFIXES or kind == ".zip":
         if data.startswith(_OLE_MAGIC):
             raise AttachmentRefused(_locked(kind))
-        if not data.startswith(_ZIP_MAGIC):
+        empty = kind == ".zip" and data.startswith(b"PK\x05\x06")  # it has no file
+        if not data.startswith(_ZIP_MAGIC) and not empty:
             raise AttachmentRefused(_wrong_content(kind))
     elif kind == ".pdf":
         if b"%PDF-" not in data[:1024]:
@@ -800,6 +801,10 @@ _ZIP_HEAD = (
     "I do not open the files of a .zip file. These are their names. Unpack it, and "
     "attach the files that you want me to read."
 )
+_ZIP_EMPTY = "This .zip file is empty. Ask the member to make it again, and to attach it."
+#: The characters that turn the order of the text, so a name looks like another.
+_TURNS = dict.fromkeys(map(ord, "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e"
+                                "\u2066\u2067\u2068\u2069"))
 
 
 def _zip_names(data: bytes) -> Extracted:
@@ -811,9 +816,9 @@ def _zip_names(data: bytes) -> Extracted:
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(unsupported_sentence(".zip")) from None
-    shown = [f"- {n.translate(_FLAT)[:200]}" for n in names[:MAX_ZIP_NAMES]]
+    shown = [f"- {n.translate(_FLAT).translate(_TURNS)[:200]}" for n in names[:MAX_ZIP_NAMES]]
     return Extracted(
-        text="\n".join([_ZIP_HEAD, *shown]), kind="zip", unit="file name", read=len(shown),
+        text="\n".join([_ZIP_HEAD, *shown]) if shown else _ZIP_EMPTY, kind="zip", unit="file name", read=len(shown),
         total=len(names), stopped=len(shown) < len(names),
     )
 

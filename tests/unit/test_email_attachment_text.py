@@ -390,7 +390,7 @@ class TestTheTextRoute:
         """
         body = ("0123456789" * 6_000).encode()
         h = _Harness(monkeypatch, filename="long.txt", payload=body)
-        h.text_redis.store[f"cc:{ORG_A}:email-att-text-ocr:{ATT_ID}"] = json.dumps({
+        h.text_redis.store[f"cc:{ORG_A}:email-att-text-v2-ocr:{ATT_ID}"] = json.dumps({
             "kind": "txt", "text": body.decode()[:48_000], "truncated": True,
             "chars": 60_000, "reason": None,
         })
@@ -401,7 +401,7 @@ class TestTheTextRoute:
         """Task 5890: an entry cut at 200,000 reads again, since the cap is higher."""
         body = ("0123456789" * 40_000).encode()
         h = _Harness(monkeypatch, filename="huge.txt", payload=body)
-        h.text_redis.store[f"cc:{ORG_A}:email-att-text-ocr:{ATT_ID}"] = json.dumps({
+        h.text_redis.store[f"cc:{ORG_A}:email-att-text-v2-ocr:{ATT_ID}"] = json.dumps({
             "kind": "txt", "text": body.decode()[:200_000], "truncated": True,
             "chars": 200_000, "reason": None, "whole": True,
         })
@@ -647,7 +647,7 @@ class TestTheTextRoute:
         for spelling in spellings:
             got = await _text(att=spelling)
             assert got.text == "cached words"
-        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text-ocr:{ATT_ID}"]
+        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text-v2-ocr:{ATT_ID}"]
         assert {p["aid"] for p in h.params} == {ATT_ID}, "the query took a raw spelling"
 
     async def test_a_second_read_serves_the_cached_text_with_no_parse(
@@ -661,7 +661,7 @@ class TestTheTextRoute:
         assert first == second and first.kind == "pdf"
         assert parses == [".pdf"], "the second read parsed the file again"
         assert h.provider_calls == 1
-        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text-ocr:{ATT_ID}"]
+        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text-v2-ocr:{ATT_ID}"]
 
     async def test_a_cached_read_answers_while_another_read_holds_the_hold(
         self, monkeypatch,
@@ -1697,8 +1697,8 @@ class TestTheOwnerCheckOnARealDatabase:
                 "only the two owner reads may reach the provider"
             )
             assert sorted(fake_provider["redis"].store) == sorted([
-                f"cc:{p.org_b}:email-att:{att_a}", f"cc:{p.org_b}:email-att-text-ocr:{att_a}",
-                f"cc:{p.org_a}:email-att:{att_c}", f"cc:{p.org_a}:email-att-text-ocr:{att_c}",
+                f"cc:{p.org_b}:email-att:{att_a}", f"cc:{p.org_b}:email-att-text-v2-ocr:{att_a}",
+                f"cc:{p.org_a}:email-att:{att_c}", f"cc:{p.org_a}:email-att-text-v2-ocr:{att_c}",
             ]), "one entry for each row, whatever the spelling"
         finally:
             _purge(p.admin_engine, [acc_a, acc_c])

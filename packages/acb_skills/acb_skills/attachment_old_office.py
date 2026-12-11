@@ -147,6 +147,7 @@ def _read_xls(
         if "encrypted" in str(exc):
             raise AttachmentRefused(_password(".xls")) from None
         raise
+    _mark_hours(source)
     book = at._Book([])
     if grid_size is not None:
         book.grids = []
@@ -189,6 +190,19 @@ def _read_xls(
     return book
 
 
+#: A number format of elapsed time, and the kind of cell that it makes here.
+_ELAPSED = re.compile(r"\[(?:h+|m+|s+)\]", re.IGNORECASE)
+_DURATION = 16
+
+
+def _mark_hours(source: Any) -> None:
+    """Make a total of hours its own kind of cell. ``xlrd`` calls it a date."""
+    for xf in source.xf_list:
+        form = source.format_map.get(xf.format_key)
+        if form is not None and _ELAPSED.search(form.format_str):
+            source._xf_index_to_xl_type_map[xf.xf_index] = _DURATION
+
+
 def _xls_row(sheet: Any, number: int, datemode: int) -> list[str]:
     """The cells of one row as text. A date comes out as a date."""
     import xlrd
@@ -197,6 +211,8 @@ def _xls_row(sheet: Any, number: int, datemode: int) -> list[str]:
     for kind, value in zip(sheet.row_types(number), sheet.row_values(number), strict=True):
         if kind == xlrd.XL_CELL_DATE:
             out.append(_xls_date(value, datemode))
+        elif kind == _DURATION:
+            out.append(_xls_hours(value))
         elif kind == xlrd.XL_CELL_BOOLEAN:
             out.append("TRUE" if value else "FALSE")
         elif kind == xlrd.XL_CELL_ERROR:
@@ -210,6 +226,13 @@ def _xls_row(sheet: Any, number: int, datemode: int) -> list[str]:
 
 def _number(value: float) -> str:
     return str(int(value)) if value == value // 1 and abs(value) < 1e15 else repr(value)
+
+
+def _xls_hours(days: float) -> str:
+    """A duration in days, as ``25:30`` or ``25:30:15``."""
+    seconds = round(abs(days) * 86400)
+    text = f"{'-' if days < 0 else ''}{seconds // 3600}:{seconds // 60 % 60:02}"
+    return f"{text}:{seconds % 60:02}" if seconds % 60 else text
 
 
 def _xls_date(value: float, datemode: int) -> str:
@@ -239,6 +262,18 @@ _ROW_END = 0x1D
 #: ``sprmPFTtp`` with 1: the paragraph is the end of a table row.
 _TTP = b"\x17\x24\x01"
 #: A field: the code goes, the result stays. A pass takes the innermost ones.
+#: ``sprmCFRMarkDel``: the run is a deletion that Word still tracks.
+_MARK_DEL = 0x0800
+#: The size of the value of a property, by the top bits of its number. Type 6
+#: starts with its own size.
+_SPRM_SIZES = (1, 1, 2, 4, 2, 2, 0, 3)
+#: What stands for a deleted byte. Word uses no such character, in one byte or
+#: in two, so the count of a part stays right.
+_DELETED = b"\0"
+_MAYBE_DELETED = (
+    "(This document can hold words that were deleted with Track Changes. I cannot "
+    "tell which ones, so check each important word in Word.)"
+)
 _FIELD = re.compile("\x13[^\x13\x14\x15]*(?:\x14([^\x13\x14\x15]*))?\x15")
 _DOC_CHARS = {0x07: "\t", _ROW_END: "\n", 0x0B: "\n", 0x0C: "\n", 0x0D: "\n",
               0x1E: "-", 0x1F: None, 0xFFFC: None}
@@ -249,16 +284,24 @@ def _doc_text(ole: Any, deadline: at._Deadline) -> Extracted:
     flags = _u16(word, 0x0A)
     if flags & _ENCRYPTED:
         raise AttachmentRefused(_password(".doc"))
-    stopped = False
+    stopped, known = False, False
     if _u16(word, 2) < _WORD_97:
         if flags & _COMPLEX:
             raise AttachmentRefused(_damaged(".doc"))
         parts = [("", word[_u32(word, 0x18):_u32(word, 0x1C)].decode("cp1252", "replace"))]
     else:
-        parts, stopped = _doc_parts(word, ole, flags, deadline)
+        table = _stream(ole, "1Table" if flags & _TABLE_1 else "0Table")
+        try:
+            _drop_deleted(word, table, deadline)
+            known = True
+        except (struct.error, IndexError, ValueError):
+            pass  # the first line of the text says it
+        _mark_rows(word, table, deadline)
+        parts, stopped = _doc_parts(word, table, deadline)
     lines: list[str] = []
     for title, text in parts:
         deadline.check()
+        text = text.replace("\0", "")
         for _ in range(8):
             text, found = _FIELD.subn(lambda m: m.group(1) or "", text)
             if not found:
@@ -270,7 +313,7 @@ def _doc_text(ole: Any, deadline: at._Deadline) -> Extracted:
         if title and kept:
             lines.append(f"[{title}]")
         lines += kept
-    text = "\n".join(lines)
+    text = "\n".join([_MAYBE_DELETED, *lines] if lines and not known else lines)
     return Extracted(
         text=text[:at.MAX_EXTRACT_CHARS], kind="doc", unit="paragraph", read=len(lines),
         total=None if stopped else len(lines),
@@ -279,17 +322,17 @@ def _doc_text(ole: Any, deadline: at._Deadline) -> Extracted:
 
 
 def _doc_parts(
-    word: bytearray, ole: Any, flags: int, deadline: at._Deadline,
+    word: bytearray, table: bytes, deadline: at._Deadline,
 ) -> tuple[list[tuple[str, str]], bool]:
     """The parts of a Word 97 file, through its piece table, and whether a cap
     cut them. Each piece is cp1252 or UTF-16, so all of it becomes UTF-16: then
     the count of a part is a count of two bytes."""
-    table = _stream(ole, "1Table" if flags & _TABLE_1 else "0Table")
-    _mark_rows(word, table, deadline)
     start, size = _u32(word, 0x1A2), _u32(word, 0x1A6)
     clx = table[start:start + size]
     pos = 0
+    props: list[bytes] = []
     while clx[pos] == 1:
+        props.append(clx[pos + 3:pos + 3 + _u16(clx, pos + 1)])
         pos += 3 + _u16(clx, pos + 1)
     if clx[pos] != 2:
         raise AttachmentRefused(_damaged(".doc"))
@@ -311,6 +354,9 @@ def _doc_parts(
             raw = word[where:where + chars].decode("cp1252", "replace").encode("utf-16-le")
         else:
             raw = bytes(word[where:where + 2 * chars])
+        prop = _u16(plc, 4 * (count + 1) + 8 * i + 6)
+        if prop & 1 and prop >> 1 < len(props) and _deleted(props[prop >> 1]):
+            raw = _DELETED * len(raw)  # a fast save puts the mark on the piece
         units += raw
         if len(raw) < 2 * chars or stopped:
             stopped = True
@@ -323,6 +369,41 @@ def _doc_parts(
             parts.append((title, units[at_:end].decode("utf-16-le", "replace")))
         at_ = end
     return parts, stopped
+
+
+def _drop_deleted(word: bytearray, table: bytes, deadline: at._Deadline) -> None:
+    """Put :data:`_DELETED` for each byte of *word* that Word tracks as deleted.
+
+    The pages of the character properties name the runs. They are 512 bytes
+    each. A page that does not read raises. Hidden text stays, as in a ``.docx``."""
+    start, size = _u32(word, 0xFA), _u32(word, 0xFE)
+    plc = table[start:start + size]
+    count = (len(plc) - 4) // 8
+    if count < 1:
+        raise ValueError("no pages")
+    for i in range(count):
+        if i % 256 == 0:
+            deadline.check()
+        base = 512 * (_u32(plc, 4 * (count + 1) + 4 * i) & 0x3FFFFF)
+        page = bytes(word[base:base + 512])
+        runs = page[511]
+        for run in range(runs):
+            prop = 2 * page[4 * (runs + 1) + run]
+            if prop and _deleted(page[prop + 1:prop + 1 + page[prop]]):
+                first = _u32(page, 4 * run)
+                last = min(_u32(page, 4 * run + 4), len(word))
+                word[first:last] = _DELETED * (last - first)
+
+
+def _deleted(props: bytes) -> bool:
+    """Whether a list of properties says that its text is deleted."""
+    found, pos = False, 0
+    while pos + 2 < len(props):
+        sprm = _u16(props, pos)
+        if sprm == _MARK_DEL:
+            found = props[pos + 2] == 1
+        pos += 2 + (_SPRM_SIZES[sprm >> 13] or 1 + props[pos + 2])
+    return found
 
 
 def _mark_rows(word: bytearray, table: bytes, deadline: at._Deadline) -> None:
@@ -504,8 +585,16 @@ def _ppt_notes(deck: _Deck, where: dict[int, int], refs: list[int]) -> dict[int,
 _SUBJECT, _BODY, _HTML, _RTF = "0037", "1000", "1013", "1009"
 _FROM_NAME, _FROM_MAIL, _FROM_SMTP, _TO, _CC = "0C1A", "0C1F", "5D01", "0E04", "0E03"
 _FILE_NAMES = ("3707", "3704", "3001")
-#: The numbers of the code page and the time in the stream of fixed values.
-_CODE_PAGES, _TIMES = (0x3FFD0003, 0x3FDE0003), (0x00390040, 0x0E060040)
+#: The numbers of the code pages and the times in the stream of fixed values.
+#: The first code page is of the text, and the second is of the HTML.
+_TEXT_PAGE, _HTML_PAGE = 0x3FFD0003, 0x3FDE0003
+_TIMES = (0x00390040, 0x0E060040)
+#: The charset that a page of HTML names.
+_CHARSET = re.compile(rb"charset\s*=\s*[\"']?\s*([\w.:-]+)", re.IGNORECASE)
+#: The names of the code pages of Windows that Python calls something else.
+_PAGE_NAMES = {65001: "utf-8", 20127: "ascii", 20866: "koi8-r", 21866: "koi8-u",
+               51932: "euc-jp", 51949: "euc-kr", 54936: "gb18030", 50220: "iso-2022-jp",
+               **{28590 + n: f"iso8859-{n}" for n in range(1, 16)}}
 _NO_PLAIN = (
     "(The text of this mail is in a form that I cannot read. Ask the member to open "
     "it in Outlook, to save it as .html, and to attach that file.)"
@@ -518,13 +607,17 @@ def _msg_fixed(ole: Any) -> dict[int, bytes]:
     return {_u32(raw, i): raw[i + 8:i + 16] for i in range(32, len(raw) - 15, 16)}
 
 
+def _page_codec(page: int) -> str:
+    return attachment_mail._codec(_PAGE_NAMES.get(page, f"cp{page}"))
+
+
 def _msg_text(ole: Any, deadline: at._Deadline) -> Extracted:
     fixed = _msg_fixed(ole)
-    page = next((_u32(fixed[tag], 0) for tag in _CODE_PAGES if tag in fixed), 1252)
-    codec = attachment_mail._codec("utf-8" if page == 65001 else f"cp{page}")
+    pages = {tag: _u32(fixed[tag], 0) for tag in (_TEXT_PAGE, _HTML_PAGE) if tag in fixed}
+    codec = _page_codec(pages.get(_TEXT_PAGE) or pages.get(_HTML_PAGE) or 1252)
 
     def _prop(number: str, folder: str = "") -> str:
-        for form, coding in (("001F", "utf-16-le"), ("001E", codec), ("0102", codec)):
+        for form, coding in (("001F", "utf-16-le"), ("001E", codec)):
             name = f"{folder}__substg1.0_{number}{form}"
             if ole.exists(name):
                 return _stream(ole, name).decode(coding, "replace").rstrip("\x00")
@@ -552,7 +645,7 @@ def _msg_text(ole: Any, deadline: at._Deadline) -> Extracted:
         reader.add("Files in this mail: " + "; ".join(names))
     reader.add("")
     body = "\n".join(ln.rstrip() for ln in _prop(_BODY).splitlines()).strip()
-    if not body and (html := _prop(_HTML)):
+    if not body and (html := _prop(_HTML) or _msg_html(ole, pages.get(_HTML_PAGE), codec)):
         lines, reader.stopped = at.html_to_lines(html[:at.MAX_HTML_CHARS], deadline)
         body = "\n".join(lines)
     if not body:
@@ -561,6 +654,19 @@ def _msg_text(ole: Any, deadline: at._Deadline) -> Extracted:
     reader.add(body)
     return Extracted(text="\n".join(reader.out)[:at.MAX_EXTRACT_CHARS].strip(), kind="msg",
                      unit="mail", read=1, total=1, stopped=reader.stopped)
+
+
+def _msg_html(ole: Any, page: int | None, codec: str) -> str:
+    """The HTML bytes of the mail. They follow the code page of the HTML, then
+    the charset that they name, then the *codec* of the text."""
+    name = f"__substg1.0_{_HTML}0102"
+    raw = _stream(ole, name) if ole.exists(name) else b""
+    named = _CHARSET.search(raw[:4096])
+    if page:
+        codec = _page_codec(page)
+    elif named:
+        codec = attachment_mail._codec(named.group(1).decode("ascii", "replace"))
+    return raw.decode(codec, "replace")
 
 
 def _msg_time(raw: bytes) -> str:

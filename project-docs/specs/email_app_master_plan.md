@@ -5275,7 +5275,7 @@ onto `origin/main` first, which holds #663 (NS-11) and its 503 for a refused con
    the query takes the canonical id. An id in braces or with `urn:uuid:` answers 404 with no
    session.
 6. **P2. The text route parses a file once.** It caches its answer for the organization under
-   `key("email-att-text", str(row.id))`, for the TTL of the bytes cache. It caches no refusal of
+   `key("email-att-text-v2", str(row.id))`, for the TTL of the bytes cache. It caches no refusal of
    the reader, because a busy pool and a deadline pass with time.
 7. **P2. One read at a time for each member.** A second read of the same member answers
    `unreadable` with a busy reason, with no fetch and no parse. The guard is a set in memory,

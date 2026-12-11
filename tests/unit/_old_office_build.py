@@ -4,6 +4,7 @@ that the reader needs, with made-up words. The real ones come from no customer.
 from __future__ import annotations
 
 import struct
+from itertools import pairwise
 
 _END, _FREE, _FAT_SECTOR = 0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFD
 
@@ -75,9 +76,12 @@ def ole(streams: dict[str, bytes]) -> bytes:
 
 
 def doc(text: str, *, eight_bit: bool = False, notes: str = "", flags: int = 0,
-        pieces: int = 2, repeat: int = 1) -> bytes:
+        pieces: int = 2, repeat: int = 1, chpx: dict[tuple[int, int], bytes] | None = None,
+        prc: bytes = b"", prm: int = 0) -> bytes:
     """A Word 97 file of *text*, with the characters of Word in it. The end of a
-    table row is ``0x1D`` here. *repeat* lists each piece that many times."""
+    table row is ``0x1D`` here. *repeat* lists each piece that many times.
+    *chpx* is the character properties of some spans. *prc* is a list of them
+    that a piece can name, and *prm* is the property of each piece."""
     whole = text + notes
     cells = whole.replace("\x1d", "\x07")
     body = cells.encode("cp1252" if eight_bit else "utf-16-le")
@@ -99,18 +103,31 @@ def doc(text: str, *, eight_bit: bool = False, notes: str = "", flags: int = 0,
         total += stop - start
         cps.append(total)
         fc = (at + start) * 2 | 0x40000000 if eight_bit else at + 2 * start
-        where += struct.pack("<HIH", 0, fc, 0)
+        where += struct.pack("<HIH", 0, fc, prm)
     plc = struct.pack(f"<{len(cps)}I", *cps) + where
-    clx = b"\x01\x02\x00ab" + b"\x02" + struct.pack("<I", len(plc)) + plc
+    clx = b"\x01\x02\x00ab" + b"\x01" + struct.pack("<H", len(prc)) + prc + b"\x02" + struct.pack("<I", len(plc)) + plc
     plc_pages = struct.pack("<III", at, at + len(body), 2)
+    chars = bytearray(512)
+    spans_of = {(at + step * a, at + step * b): p for (a, b), p in (chpx or {}).items()}
+    edges = sorted({at, at + len(body), *(e for span in spans_of for e in span)})
+    struct.pack_into(f"<{len(edges)}I", chars, 0, *edges)
+    chars[511] = len(edges) - 1
+    for i, span in enumerate(pairwise(edges)):
+        if grpprl := spans_of.get(span):
+            spot = 480 - 32 * i
+            chars[4 * len(edges) + i] = spot // 2
+            chars[spot:spot + 1 + len(grpprl)] = bytes([len(grpprl)]) + grpprl
+    chpx_pages = struct.pack("<III", at, at + len(body), 3)
     word = bytearray(0x800)
+    struct.pack_into("<II", word, 0xFA, len(plc_pages) + len(clx), len(chpx_pages))
+    word[0x600:0x800] = chars
     struct.pack_into("<HH", word, 0, 0xA5EC, 0xC1)
     struct.pack_into("<H", word, 0x0A, 0x0200 | flags)
     struct.pack_into("<II", word, 0x4C, len(text) * repeat, len(notes))
     struct.pack_into("<II", word, 0x102, 0, len(plc_pages))
     struct.pack_into("<II", word, 0x1A2, len(plc_pages), len(clx))
     word[0x400:0x600] = page
-    return ole({"WordDocument": bytes(word) + body, "1Table": plc_pages + clx})
+    return ole({"WordDocument": bytes(word) + body, "1Table": plc_pages + clx + chpx_pages})
 
 
 # ── .xls ─────────────────────────────────────────────────────────────────────
@@ -121,12 +138,16 @@ def _biff(kind: int, data: bytes = b"") -> bytes:
 
 
 def xls_stream(sheets: list[tuple[str, list[list[object]]]], *, hidden: tuple[str, ...] = (),
-               password: bool = False) -> bytes:
-    """The BIFF8 bytes of a workbook. A ``("date", n)`` cell is a date."""
+               password: bool = False, since_1904: bool = False) -> bytes:
+    """The BIFF8 bytes of a workbook. A ``("date", n)`` cell is a date, and an
+    ``("hours", n)`` cell has the format ``[h]:mm``."""
     def bof(kind: int) -> bytes:
         return _biff(0x809, struct.pack("<HHHHII", 0x600, kind, 0, 1996, 0, 6))
 
-    xf = b"".join(_biff(0xE0, struct.pack("<HHH", 0, fmt, 0) + bytes(14)) for fmt in (0, 14))
+    form = "[h]:mm"
+    xf = _biff(0x41E, struct.pack("<HHB", 164, len(form), 0) + form.encode())
+    xf += b"".join(_biff(0xE0, struct.pack("<HHH", 0, fmt, 0) + bytes(14)) for fmt in (0, 14, 164))
+    xf += _biff(0x22, struct.pack("<H", since_1904))
     bodies = []
     for _name, rows in sheets:
         body = bytearray(bof(0x10))
@@ -138,7 +159,7 @@ def xls_stream(sheets: list[tuple[str, list[list[object]]]], *, hidden: tuple[st
                 elif isinstance(value, bool):
                     body += _biff(0x205, struct.pack("<HHHBB", r, c, 0, value, 0))
                 elif isinstance(value, tuple):
-                    body += _biff(0x203, struct.pack("<HHHd", r, c, 1, value[1]))
+                    body += _biff(0x203, struct.pack("<HHHd", r, c, 1 + (value[0] == "hours"), value[1]))
                 elif value is not None:
                     body += _biff(0x203, struct.pack("<HHHd", r, c, 0, float(value)))  # type: ignore[arg-type]
         bodies.append(bytes(body) + _biff(0x0A))
@@ -217,19 +238,23 @@ def ppt(slides: list[tuple[str, str, str]], *, password: bool = False,
 
 
 def msg(body: str, *, subject: str = "Subject line", files: tuple[str, ...] = (),
-        html: str = "", rtf: bool = False, ansi: str = "") -> bytes:
+        html: str | bytes = "", rtf: bool = False, ansi: str = "",
+        html_page: int = 0) -> bytes:
     """A mail of Outlook. *ansi* is a code page, and then no text is Unicode."""
     when = (133_500_000_000_000_000).to_bytes(8, "little")
     fixed = bytes(32) + struct.pack("<II", 0x00390040, 6) + when
     if ansi:
         fixed += struct.pack("<II", 0x3FFD0003, 6) + struct.pack("<Q", int(ansi.removeprefix("cp")))
+    if html_page:
+        fixed += struct.pack("<IIQ", 0x3FDE0003, 6, html_page)
     form, coding = ("001E", ansi) if ansi else ("001F", "utf-16-le")
     texts = {"0037": subject, "0C1A": "Asha Rao", "5D01": "asha@example.test",
              "0E04": "Ravi Iyer", "1000": body}
     streams = {"__properties_version1.0": fixed}
     streams |= {f"__substg1.0_{n}{form}": t.encode(coding) for n, t in texts.items() if t}
     if html:
-        streams["__substg1.0_10130102"] = html.encode(ansi or "cp1252")
+        streams["__substg1.0_10130102"] = html if isinstance(html, bytes) else html.encode(
+            ansi or "cp1252")
     if rtf:
         streams["__substg1.0_10090102"] = b"compressed"
     for i, name in enumerate(files):

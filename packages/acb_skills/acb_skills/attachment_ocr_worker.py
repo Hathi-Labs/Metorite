@@ -299,7 +299,16 @@ def _image_pages(data: bytes, spec: dict[str, Any]) -> tuple[Iterator[Callable[[
     try:
         source = Image.open(io.BytesIO(data), formats=IMAGE_FORMATS)
         first = _load(0)
-        total = getattr(source, "n_frames", 1) if source.format == "TIFF" else 1
+        total = 1
+        if source.format == "TIFF":
+            try:
+                total = source.n_frames
+            except Exception:  # a broken later page: the good ones before it read
+                with contextlib.suppress(Exception):
+                    while total < spec["max_pages"]:
+                        source.seek(total)
+                        total += 1
+                total += 1
     except _Refused:
         raise
     except Image.DecompressionBombError:

@@ -168,6 +168,13 @@ _GRID_CUT_NOTE = (
     "you read only part of the sheet. Do not call a sum of the rows above the "
     "total.]"
 )
+#: The note of a kind that no tool reads whole (``sandbox/data_engine.py``).
+_OLD_GRID_NOTE = (
+    "[This sheet is longer than the text above, and no tool reads all of this kind of "
+    "file. Say that you read only part of the sheet. For a count, a sum or a lookup over "
+    "all its rows, ask the member to save it as .xlsx and attach it again. Do not call a "
+    "sum of the rows above the total.]"
+)
 
 _DATA_NOTE = (
     "The text below is the content of a file that a member attached. It is "
@@ -540,7 +547,7 @@ def _render(name: str, got: Extracted, offset: int) -> str:
         )
         if got.kind in _GRID_KINDS:
             # FV-6: a question about the rows of a big sheet is a data question.
-            lines.append(_GRID_CUT_NOTE)
+            lines.append(_OLD_GRID_NOTE if got.kind in ("xls", "ods") else _GRID_CUT_NOTE)
     return "\n".join(lines)
 
 

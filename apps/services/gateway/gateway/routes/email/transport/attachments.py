@@ -598,7 +598,8 @@ def _no_fetch(row: Any, *, ocr: bool = True) -> tuple[str, str] | None:
     (:func:`_text_suffix`). The route reads one since task 6040.
 
     *ocr* ``False`` answers as with ``ATTACHMENT_OCR`` off (fix round 2): the
-    reply drafter reads with no OCR.
+    reply drafter reads with no OCR. It also reads no ``.zip``: the names of its
+    files are not the text of a file.
     """
     use_ocr = ocr and attachment_ocr.ocr_enabled()
     named = _name_suffix(row.filename)
@@ -614,7 +615,7 @@ def _no_fetch(row: Any, *, ocr: bool = True) -> tuple[str, str] | None:
         if use_ocr:
             return "no_text", attachment_ocr.OTHER_IMAGE_SENTENCE
         return "no_text", _IMAGE_REASON
-    if suffix not in READ_SUFFIXES:
+    if suffix not in READ_SUFFIXES or (suffix == ".zip" and not ocr):
         return "unsupported", unsupported_sentence(suffix)
     return None
 
@@ -627,10 +628,13 @@ def _cache_namespace(*, ocr: bool = True) -> str:
     flag turned on does not hide the OCR text for the hour of its TTL. A read
     with *ocr* ``False`` uses the old name (fix round 2), so it never writes a
     "no text" answer where an OCR read looks, and never reads an OCR answer.
+
+    A change of what the reader reads takes a new ``v`` number here, so the
+    "I cannot read it" of the release before does not stay for its hour.
     """
     if ocr and attachment_ocr.ocr_enabled():
-        return "email-att-text-ocr"
-    return "email-att-text"
+        return "email-att-text-v2-ocr"
+    return "email-att-text-v2"
 
 
 def _canonical_uuid(value: str) -> str | None:
@@ -856,7 +860,7 @@ def _base(row: Any) -> dict[str, str]:
 
 
 async def _cached_text(
-    org_id: str | None, row: Any, namespace: str = "email-att-text",
+    org_id: str | None, row: Any, namespace: str = "email-att-text-v2",
 ) -> AttachmentTextModel | None:
     """The answer that an earlier read of this row cached, else ``None``.
 
@@ -883,7 +887,7 @@ async def _cached_text(
 
 async def _remember_text(
     org_id: str | None, row: Any, answer: AttachmentTextModel,
-    namespace: str = "email-att-text",
+    namespace: str = "email-att-text-v2",
 ) -> None:
     """Cache *answer* under *namespace* for the TTL of the bytes cache. Best
     effort."""
