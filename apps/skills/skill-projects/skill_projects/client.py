@@ -130,6 +130,7 @@ _READ_TOOL_FOR: tuple[tuple[str, str], ...] = (
     ("grant", "project_access"),
     ("area", "my_areas"),
     ("notification", "notifications"),
+    ("session", "agent_sessions"),
     ("run", "agent_questions"),
     ("answer", "waiting_agent_requests"),
     ("tag", "vocabulary"),

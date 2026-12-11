@@ -78,17 +78,28 @@ S6_ROUTES = {("GET", "/crm/forms/{form_id}/embed"), ("GET", "/crm/forms/{form_id
 S13B_ROUTES = {("POST", "/crm/forms/{form_id}/confirmation-mail/approve")}
 #: CRM-M10-UX-4 (task 5014): the test submit, in ``form_test.py``.
 UX4_ROUTES = {("POST", "/crm/forms/{form_id}/test")}
+#: WF-1a (task 5891): the preview of edits that are not saved.
+WF1A_ROUTES = {("POST", "/crm/forms/preview")}
+#: WF-4 LP-3 (task 5900): the picture of a landing page, in ``form_pictures.py``.
+LP3_ROUTES = {("POST", "/crm/forms/pictures"), ("GET", "/crm/forms/pictures")}
 
 
-def test_the_router_serves_the_routes_of_s2_s3_s6_s13b_and_ux4_and_no_other() -> None:
+#: WF-2d (task 5897): a module from the questions of a form.
+WF2D_ROUTES = {("POST", "/crm/forms/{form_id}/module")}
+
+
+def test_the_router_serves_the_routes_of_each_slice_and_no_other() -> None:
     served = {(m, r.path) for r in _form_routes() for m in r.methods if m not in ("HEAD",)}
-    assert served == S2_ROUTES | S3_ROUTES | S6_ROUTES | S13B_ROUTES | UX4_ROUTES
+    assert served == (S2_ROUTES | S3_ROUTES | S6_ROUTES | S13B_ROUTES | UX4_ROUTES
+                      | WF1A_ROUTES | LP3_ROUTES | WF2D_ROUTES)
 
 
 def test_the_targets_route_comes_before_the_form_id_route() -> None:
     """``/crm/forms/targets`` must not read as a form id."""
     paths = [r.path for r in _form_routes()]
     assert paths.index("/crm/forms/targets") < paths.index("/crm/forms/{form_id}")
+    assert max(n for n, p in enumerate(paths) if p == "/crm/forms/pictures") < paths.index(
+        "/crm/forms/{form_id}")
 
 
 def test_each_route_carries_the_flag_dependency() -> None:
@@ -109,18 +120,22 @@ def test_a_patch_and_a_delete_need_an_admin_when_the_form_is_not_a_draft(name: s
     src = inspect.getsource(getattr(forms, name))
     gate = 'if row.status != "draft":\n            _require_admin(user)'
     assert gate in src, name
-    assert src.index("_load(db") < src.index(gate) < src.index("execute(text(")
+    # WF-2d: the PATCH writes through ``save_change``.
+    write = "save_change(db" if name == "patch_form" else "execute(text("
+    assert src.index("_load(db") < src.index(gate) < src.index(write)
 
 
 def test_a_live_edit_and_a_resume_run_the_checks_of_a_publish() -> None:
-    patch = inspect.getsource(forms.patch_form)
-    assert 'if row.status in ("live", "paused"):\n            values = await check_publish(' in patch
+    # WF-2d: ``save_change`` is the one write of a change of a form.
+    assert "await save_change(" in inspect.getsource(forms.patch_form)
+    change = inspect.getsource(forms.save_change)
+    assert 'if row.status in ("live", "paused"):\n        values = await check_publish(' in change
     publish = inspect.getsource(forms.publish_form)
     assert publish.index("check_publish(") < publish.index('if row.status == "paused"')
 
 
 def test_a_door_that_is_gone_is_409_not_500() -> None:
-    for name in ("patch_form", "rotate_form_token", "delete_form"):
+    for name in ("save_change", "rotate_form_token", "delete_form"):
         src = inspect.getsource(getattr(forms, name))
         assert "except public_door.DoorMissing:" in src, name
     assert forms._door_missing().status_code == 409

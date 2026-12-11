@@ -2010,6 +2010,13 @@ CREATE POLICY pm_agent_run_notices_tenant_isolation ON pm_agent_run_notices
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE pm_agent_run_starts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pm_agent_run_starts FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pm_agent_run_starts_tenant_isolation ON pm_agent_run_starts;
+CREATE POLICY pm_agent_run_starts_tenant_isolation ON pm_agent_run_starts
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE studio_draft_revisions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE studio_draft_revisions FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS studio_draft_revisions_tenant_isolation ON studio_draft_revisions;
@@ -2063,5 +2070,54 @@ ALTER TABLE team_channel_policies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE team_channel_policies FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS team_channel_policies_tenant_isolation ON team_channel_policies;
 CREATE POLICY team_channel_policies_tenant_isolation ON team_channel_policies
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE studio_package_logos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio_package_logos FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS studio_package_logos_tenant_isolation ON studio_package_logos;
+CREATE POLICY studio_package_logos_tenant_isolation ON studio_package_logos
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_channel_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channel_messages FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channel_messages_tenant_isolation ON team_channel_messages;
+CREATE POLICY team_channel_messages_tenant_isolation ON team_channel_messages
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_channel_readers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channel_readers FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channel_readers_tenant_isolation ON team_channel_readers;
+CREATE POLICY team_channel_readers_tenant_isolation ON team_channel_readers
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_channel_imports ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channel_imports FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channel_imports_tenant_isolation ON team_channel_imports;
+CREATE POLICY team_channel_imports_tenant_isolation ON team_channel_imports
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_channel_insights ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channel_insights FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channel_insights_tenant_isolation ON team_channel_insights;
+CREATE POLICY team_channel_insights_tenant_isolation ON team_channel_insights
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_channel_insight_marks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channel_insight_marks FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channel_insight_marks_tenant_isolation ON team_channel_insight_marks;
+CREATE POLICY team_channel_insight_marks_tenant_isolation ON team_channel_insight_marks
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE crm_form_pictures ENABLE ROW LEVEL SECURITY;
+ALTER TABLE crm_form_pictures FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS crm_form_pictures_tenant_isolation ON crm_form_pictures;
+CREATE POLICY crm_form_pictures_tenant_isolation ON crm_form_pictures
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);

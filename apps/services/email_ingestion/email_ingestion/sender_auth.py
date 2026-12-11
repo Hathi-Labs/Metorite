@@ -58,10 +58,17 @@ _GAPPS = re.compile(r"^([a-z0-9-]+)\.\d+\.gappssmtp\.com$")
 def _clean(results: str) -> str | None:
     """The header with no quoted string and no comment, nested or not. None
     when a quote or a comment has no end: the parse then fails closed."""
-    text = _QUOTED.sub(" q ", results[:HEADER_MAX])
-    if '"' in text:
-        return None
-    text = _PAIR.sub("", text)
+    text = results[:HEADER_MAX]
+    parts: list[str] = []
+    pos = 0
+    while (quote := text.find('"', pos)) >= 0:
+        # A quote with no end ends the parse. The pattern looked for the end
+        # again from each quote after it (task 6069).
+        if (found := _QUOTED.match(text, quote)) is None:
+            return None
+        parts.append(text[pos:quote])
+        pos = found.end()
+    text = _PAIR.sub("", " q ".join([*parts, text[pos:]]))
     for _ in range(50):
         cut = _COMMENT.sub(" ", text)
         if cut == text:

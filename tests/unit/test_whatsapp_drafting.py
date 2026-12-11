@@ -211,3 +211,14 @@ def test_draft_routes_registered() -> None:
     from gateway.routes.whatsapp import router
     paths = {r.path for r in router.routes}
     assert "/whatsapp/chats/{chat_id}/draft" in paths
+
+
+def test_the_wa_context_limits_hold_the_task_5890_numbers() -> None:
+    """Task 5890: 60 messages of 2,000 characters in a draft, 200 of 1,000
+    in a group summary, 100 turns of bot memory."""
+    from gateway.routes.whatsapp.automation import drafting, groups
+    from gateway.routes.whatsapp_channel import bot_run
+
+    assert (drafting._THREAD_LIMIT, drafting._THREAD_MSG_MAX) == (60, 2000)
+    assert (groups._MSG_LIMIT, groups._MSG_MAX_CHARS) == (200, 1000)
+    assert bot_run.HISTORY_TURNS == 100

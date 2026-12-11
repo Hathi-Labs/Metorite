@@ -22,7 +22,7 @@ So two workers never take one row.
 N3: the flag is off, the block is off, the hash no longer matches, the org
 is in Mirror mode, or the form has no ``privacy_contact``. An end makes the
 row ``failed`` with an ``error_code``, and it never retries: the form is
-deleted, the address is suppressed, the mailbox is deleted or is not the
+deleted, our own staff took it down (task 5900), the address is suppressed, the mailbox is deleted or is not the
 private mailbox of the approver, or the owner is not active in this org. A
 closed form still sends (B9). This module never reads the consent record (B4).
 
@@ -57,7 +57,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.db import bind_tenant, release_tenant, tenant_session
-from gateway import mail_suppression
+from gateway import mail_suppression, public_door
 from gateway.routes.crm import flags, form_consent, form_mail
 from gateway.routes.crm.core import is_mirror_mode
 
@@ -81,6 +81,7 @@ PAUSE_READ_FAILED = "read_failed"
 
 #: The codes of an end (N2). The row is ``failed``.
 END_FORM_DELETED = "form_deleted"
+END_FORM_TAKEN_DOWN = "form_taken_down"
 END_SUPPRESSED = "suppressed"
 END_BAD_ADDRESS = "bad_address"
 END_MAILBOX_CHANGED = "mailbox_changed"
@@ -181,6 +182,8 @@ async def _checks(db: Any, org: str, row: Any) -> tuple[str, str] | _Ready:
     form = await form_mail.read_form(db, org, str(row.form_id))
     if form is None or form.deleted_at is not None:
         return "failed", END_FORM_DELETED
+    if await _taken_down(db, form):
+        return "failed", END_FORM_TAKEN_DOWN
     block = form_mail.stored_block(form.confirmation_mail)
     if not block or not block.get("enabled"):
         return "queued", PAUSE_BLOCK_OFF
@@ -214,6 +217,14 @@ async def _checks(db: Any, org: str, row: Any) -> tuple[str, str] | _Ready:
     subject, body = form_mail.render_mail(block, org_name, str(form.name or ""), url)
     return _Ready(row_id=row_id, attempts=int(row.attempts), owner=owner, account_id=account,
                   to=to, subject=subject, body=body)
+
+
+async def _taken_down(db: Any, form: Any) -> bool:
+    """True for a form that our own staff took off the public host
+    (``forms.take_down``). A close by the company keeps the door, and its mails
+    still go (B9). Only a takedown closes the form and the door."""
+    return (form.status == "closed" and form.door_id is not None
+            and not await public_door.door_open(db, str(form.door_id)))
 
 
 async def _mint(db: Any, org: str, address: str) -> tuple[str, str]:

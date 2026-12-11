@@ -496,6 +496,32 @@ def _worker_refusal(agent_name: str) -> str | None:
     return worker_refusal(agent_name)
 
 
+#: The most characters of all the delegated answers of one call together
+#: (CTX-2, task 5890). One answer is 60,000 at most, and the delegation tools
+#: never spill, so the join needs its own bound.
+JOIN_MAX_CHARS = 120_000
+
+
+def _cap_join(parts: list[str], total: int = JOIN_MAX_CHARS) -> list[str]:
+    """*parts*, with each part over its share cut so all fit in *total*.
+
+    A cut part keeps its start and its end, and a mark names what is left out."""
+    if sum(len(p) for p in parts) + 2 * len(parts) <= total:
+        return parts
+    share = max(2_000, total // max(1, len(parts)) - 2)
+    out: list[str] = []
+    for part in parts:
+        if len(part) <= share:
+            out.append(part)
+            continue
+        head = (share * 2) // 3
+        tail = share - head
+        out.append(f"{part[:head]}\n\n[Answer cut: {len(part) - share} of {len(part)} characters "
+                   f"left out here, to fit the call. The start and the end are kept.]\n\n"
+                   f"{part[len(part) - tail:]}")
+    return out
+
+
 async def call_agents_parallel(tasks: str) -> str:
     """Run multiple agents concurrently and return all results once every agent finishes.
 
@@ -576,7 +602,7 @@ async def call_agents_parallel(tasks: str) -> str:
             continue
         parts.append(f"[{agent_name}]\n{await _answer_of(agent_name, response)}")
     parts.extend(_not_run())
-    return "\n\n".join(parts)
+    return "\n\n".join(_cap_join(parts))
 
 
 # ── spawn_subagents (WS-67 OA-9b, D117 item 5) ──────────────────────────────
@@ -939,7 +965,7 @@ async def _spawn_run(
     out = [
         frame.note("The blocks below hold what sub-agents read from the web "
                    "and the tools of this chat."),
-        frame.wrap(_ITEMS_LABEL, "\n\n".join(blocks)),
+        frame.wrap(_ITEMS_LABEL, "\n\n".join(_cap_join(blocks))),
     ]
     notes = plan.notes()
     if notes:

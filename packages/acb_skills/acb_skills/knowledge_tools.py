@@ -21,7 +21,7 @@ space name and a purpose are folded to one line, so they cannot forge a line.
 **Search, then read (§20.8).** ``search_company`` returns passages. The model
 opens a page with :func:`read_page` only when a passage is not enough, and it
 can ask for one section by heading path. An answer holds at most
-:data:`MAX_CHARS` characters, about 4,000 tokens.
+:data:`MAX_CHARS` characters, about 12,000 tokens.
 
 **The index block (§6.5).** :func:`index_block` builds the short list of the
 spaces that the executor puts in the orchestrator's per-turn context. It
@@ -96,8 +96,8 @@ INDEX_HEADER = (
     "Ask search_company before you answer from memory)"
 )
 
-#: The most characters one answer of :func:`read_page` holds: 4,000 tokens.
-MAX_CHARS = 16_000
+#: The most characters one answer of :func:`read_page` holds: 12,000 tokens.
+MAX_CHARS = 48_000
 
 #: The most characters the index block holds: 300 tokens.
 INDEX_MAX_CHARS = 1_200
@@ -160,6 +160,16 @@ STALE = (
 #: The first words of the gateway's 409 for a stale ``base_version``.
 _STALE_DETAIL = "The page changed since you read it"
 
+#: TC-3a (``team_chats.md`` §7.3, D251): what the model reads for a write in a
+#: chat that read a team chat. Knowledge keeps no message of a team chat.
+TEAM_CHAT_HELD = (
+    "Nothing was saved. This chat used a team chat, and Knowledge keeps no message "
+    "of a team chat. Tell the member that in one sentence."
+)
+
+#: What the model reads when nobody could say whether the chat read one.
+CHAT_NOT_CHECKED = "Nothing was saved. I could not check this chat. Try again."
+
 #: What the model reads for a ``base_version`` that is not a whole number.
 BAD_VERSION = "Give base_version: the version number that read_page printed."
 
@@ -172,7 +182,7 @@ _SUMMARY_MAX = 1000
 _CARD_EXCERPT = 1200
 
 _SPACE = re.compile(r"\s+")
-_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
+_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*)$")
 _FENCE = re.compile(r"^ {0,3}(```|~~~)")
 
 
@@ -308,9 +318,19 @@ def knowledge_propose_enabled() -> bool:
 
 
 async def _card(title: str, detail: str, context: str) -> bool:
-    """One card. True only on the member's approve. It fails closed."""
-    from acb_skills.ask_tools import request_confirmation
+    """One card. True only on the member's approve. It fails closed.
 
+    Each write of this module passes here, so the hold of TC-3a is here too: a
+    chat that read a team chat writes nothing to Knowledge, and shows no card.
+    Fence: ``tests/unit/test_team_chats_guards.py``."""
+    from acb_skills.ask_tools import request_confirmation
+    from acb_skills.egress import TeamChatState, team_chat_state
+
+    state = await team_chat_state()
+    if state is TeamChatState.READ:
+        raise _Refused(TEAM_CHAT_HELD)
+    if state is not TeamChatState.CLEAR:
+        raise _Refused(CHAT_NOT_CHECKED)
     answer = await request_confirmation(title=title, detail=detail, context=context)
     return answer is True
 
@@ -389,7 +409,9 @@ def _headings(lines: list[str]) -> list[tuple[int, int, list[str]]]:
         if not match:
             continue
         level = len(match.group(1))
-        title = _line(match.group(2))
+        # The ``#`` at the end of a heading are no part of its text. One
+        # pattern for the whole line took cubic time (task 6069).
+        title = _line(match.group(2).rstrip(" \t").rstrip("#"))
         while stack and stack[-1][0] >= level:
             stack.pop()
         stack.append((level, title))
@@ -427,7 +449,7 @@ def section_of(body: str, section: str) -> tuple[str | None, list[str]]:
 def _cap(head: str, body: str) -> str:
     """*head* and *body* in at most :data:`MAX_CHARS`, with a note when cut."""
     note = (
-        "\n[Cut at about 4,000 tokens. Ask for one section by its heading "
+        "\n[Cut at about 12,000 tokens. Ask for one section by its heading "
         "to read the rest.]"
     )
     whole = f"{head}\n{body}"

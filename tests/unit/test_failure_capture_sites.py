@@ -175,8 +175,9 @@ async def test_c1_a_plain_fault_writes_one_exception() -> None:
         "exception", TOOL, "chat_tool", "whatsapp")
     assert rec.exc_type == "builtins.KeyError"
     # A test file is in none of the four trees of §3.2 rule 4, so the deepest
-    # frame of our code is the guard. A real pack tool names its own frame.
-    assert rec.code_site == "acb_skills.pack_tool_guard:guarded"
+    # frame of our code is the guard: its second try of a read (task 6024). A
+    # real pack tool names its own frame.
+    assert rec.code_site == "acb_skills.pack_tool_guard:tried"
     assert (rec.run_id, rec.session_id, rec.member_email) == (
         "run-1", "thread-1", "kiran@acme.test")
     assert "Ravi" not in repr(rec)

@@ -472,15 +472,15 @@ async def test_a_too_long_call_on_whatsapp_asks_the_model_for_a_shorter_call(
 async def test_a_mark_whose_turn_left_the_replay_still_parks_the_call(env: _Env) -> None:
     """Decision of review P1-2: a WhatsApp mark is sticky, as on the web.
     The member pays one tap for each egress call, and the call still works
-    through the Confirm. Here the marking turn is 30 rows behind, far past
+    through the Confirm. Here the marking turn is 150 rows behind, far past
     the replay of :data:`bot_run.HISTORY_TURNS`."""
     env.world.agent = _EgressAgent(None)
     await _post_and_run(_message("Read my mail"))
     (sid,) = env.world.store.threads
-    for i in range(30):
+    for i in range(150):
         env.world.store.threads[sid].append(
             {"id": f"old-{i}", "role": ("user", "assistant")[i % 2], "content": "ok"})
-    assert bot_run.HISTORY_TURNS < 30
+    assert bot_run.HISTORY_TURNS < 150
     env.world.agent.mark = False
     env.world.agent.script.append({"url": URL})
     await _post_and_run(_message(ASK))

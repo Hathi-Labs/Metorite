@@ -1,0 +1,13 @@
+{
+  "studio": 1,
+  "kind": "system",
+  "id": "team-chats",
+  "contributes": {
+    "nav": [
+      {
+        "href": "/team-chats",
+        "feature": "chat"
+      }
+    ]
+  }
+}

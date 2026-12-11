@@ -131,6 +131,12 @@ _FORM_PAGE = (
     "its link."
 )
 
+#: The preview of a form with edits that are not saved (WF-1a, task 5891).
+_FORM_DRAFT = (
+    "A page for the browser: the form as the member types it, before the save. "
+    "The chat has no unsaved form. Its card shows each value before the write."
+)
+
 #: The exempt kind ``download`` of the chat parity table.
 _DOWNLOAD = (
     "The ZIP file of every CRM record is a download for the browser. The chat "
@@ -155,6 +161,14 @@ _PRODUCTS = (
     "WS-OPS OPM-1b: the dark catalog product (operations_apps.md §5.1), with "
     "no UI. No chat tool reaches it yet. The slice that adds the UI adds the "
     "tool, and moves this row."
+)
+
+#: CRX-1a (task 2734): the dark modules that a company makes, behind
+#: CRM_MODULES_ORGS. A row with this reason has no chat tool yet.
+_OWN_MODULES = (
+    "CRX-1a: the dark modules that a company makes (crm_conversational.md "
+    "CRM-M10). The create and the add have chat tools (CRX-1b). The change of the stages and "
+    "the delete of a record have none yet, and the slice that adds one moves the row."
 )
 CRM = App(
     id="crm",
@@ -343,6 +357,14 @@ CRM = App(
               off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/modules/{module}/records/{record_id}", "crm_get_module_record", "A",
               off_door=_DOOR_READ, sandbox=True),
+        # ── own_modules.py (CRX-1a, dark behind CRM_MODULES_ORGS) ──
+        # CRX-1b (task 2734): the create and the add have a chat tool, on one card.
+        Route("POST", "/crm/modules", "crm_create_module", "B", off_door=_DOOR_WRITE),
+        Route("PATCH", "/crm/modules/{module}", "", "X", reason=_OWN_MODULES),
+        Route("POST", "/crm/modules/{module}/records", "crm_add_module_record", "B",
+              off_door=_DOOR_WRITE),
+        Route("DELETE", "/crm/modules/{module}/records/{record_id}", "", "X",
+              reason=_OWN_MODULES),
         # P-3g (task 3957): the timeline read, and the edit on one card.
         Route("GET", "/crm/modules/{module}/records/{record_id}/timeline",
               "crm_module_timeline", "A", off_door=_DOOR_READ, sandbox=True),
@@ -425,7 +447,8 @@ CRM = App(
         # chat tool. The S2 build notes record the raise of the ceiling.
         # S10a (task 4943) gives the five reads their tools. No answer shows the
         # token of a form. S10b (task 5352) gives the seven writes their tools,
-        # each on one card.
+        # each on one card. WF-6a (task 5905): a create and a change of a draft
+        # show no card in a clear chat, and they stay class B.
         Route("GET", "/crm/forms", "crm_list_forms", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/forms/targets", "crm_form_targets", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/forms", "crm_create_form", "B", off_door=_DOOR_WRITE),
@@ -446,11 +469,22 @@ CRM = App(
         # of the hosted page. S10b (task 5352) makes it class X: crm_get_form
         # gives its link.
         Route("GET", "/crm/forms/{form_id}/preview", "", "X", reason=_FORM_PAGE),
+        # CRM-FORMS WF-1a (task 5891): the same page for the edits that the
+        # member did not save yet. It reads only, so it is class X too.
+        Route("POST", "/crm/forms/preview", "", "X", reason=_FORM_DRAFT),
+        # CRM-FORMS WF-4 LP-3 (task 5900): the picture of a landing page. The
+        # chat sends a file that the member attached, in the write of the form.
+        Route("POST", "/crm/forms/pictures", "crm_update_form", "B", off_door=_DOOR_WRITE),
+        Route("GET", "/crm/forms/pictures", "crm_get_form", "A", off_door=_DOOR_READ),
         # CRM-FORMS S6 (task 4939): the codes, the links and the QR image of a
         # form. S10b (task 5352) makes the QR image class X: crm_form_embed
         # gives its address.
         Route("GET", "/crm/forms/{form_id}/embed", "crm_form_embed", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/forms/{form_id}/qr.svg", "", "X", reason=_FORM_PAGE),
+        # CRM-FORMS WF-2d (task 5897, dark behind CRM_MODULES_ORGS): a module from
+        # the questions of a form, on one card.
+        Route("POST", "/crm/forms/{form_id}/module", "crm_module_from_form", "B",
+              off_door=_DOOR_WRITE),
         # CRM-M10-UX-4 (task 5014): the test submit of a CRM admin. It writes
         # nothing: the route rolls its savepoint back, so a held chat keeps it.
         Route("POST", "/crm/forms/{form_id}/test", "crm_test_form", "A", off_door=_DOOR_READ),

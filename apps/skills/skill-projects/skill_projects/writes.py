@@ -272,9 +272,13 @@ async def _check_card(context: str) -> None:
 
 async def _confirm(
     title: str, detail: str, context: str, rows: list[dict[str, Any]] | None = None,
-    edit: dict[str, Any] | None = None,
+    edit: dict[str, Any] | None = None, own: bool = False,
 ) -> Any:
     """One door for every card. Imported inside so a test can stub the gate.
+
+    With ``own`` (FORGE-W4, ``agent_starts.py``), a plain card binds the run's
+    own member (``responder``), so no other person in the chat can press it.
+    A run with no member shows no card.
 
     With ``rows`` (WS-46 P13 one-card), the card draws one checkbox per row,
     and the answer is the ``frozenset`` of the ticked row ids: empty when the
@@ -318,6 +322,17 @@ async def _confirm(
         answer = await request_confirmation(
             title=title, detail=detail, context=context, fenced=True, close_on_steer=True,
             edit=edit, responder=current_user_email() or None,
+        )
+    elif rows is None and own:
+        from skill_projects.client import current_user_email
+
+        member = current_user_email()
+        if not member:
+            _drop_card_facts()
+            raise GatewayRefusal("No member asks for this, so no card can show.", fixable=False)
+        answer = await request_confirmation(
+            title=title, detail=detail, context=context, fenced=True, close_on_steer=True,
+            responder=member,
         )
     elif rows is None:
         answer = await request_confirmation(

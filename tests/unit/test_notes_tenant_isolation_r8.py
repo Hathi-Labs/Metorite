@@ -67,7 +67,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import create_engine, text
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 
 from tests.unit import _r8_lists as r8_lists
@@ -466,24 +466,12 @@ def test_an_unbound_session_sees_zero_rows(app_engine, seeded, name: str) -> Non
 
 
 # ==========================================================================
-# 3. The same natural key in two orgs (a key over all orgs, not per org).
+# 3. The same natural key in two orgs: each org holds its own row.
 # ==========================================================================
-_GLOBAL_KEY = (
-    "the unique key is over all orgs, not per org. A second org cannot hold "
-    "the same {what}, and the unique error tells it that another org holds it"
-)
-
-
-@pytest.mark.parametrize("name", [
-    pytest.param("copilot_config", id="copilot_config", marks=pytest.mark.xfail(
-        strict=True, raises=IntegrityError,
-        reason="copilot_config: PRIMARY KEY (owner_email); "
-        + _GLOBAL_KEY.format(what="owner_email"))),
-    pytest.param("notes_glossary", id="notes_glossary", marks=pytest.mark.xfail(
-        strict=True, raises=IntegrityError,
-        reason="notes_glossary: UNIQUE (user_id, lower(term)); "
-        + _GLOBAL_KEY.format(what="user and term"))),
-])
+#: Task 3886 dropped the two keys over all orgs (``copilot_config_pkey`` and
+#: ``notes_glossary_user_term_idx``). Each org now holds its own row for one
+#: key, so these cases pass with no xfail.
+@pytest.mark.parametrize("name", ["copilot_config", "notes_glossary"])
 def test_the_same_natural_key_in_two_orgs_does_not_clash(
         app_engine, seeded, name: str) -> None:
     """Bound to org B, a row with the natural key of A's row is a new row."""

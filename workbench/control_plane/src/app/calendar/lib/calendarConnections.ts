@@ -46,7 +46,8 @@ export interface CalendarChoice {
 /** The title above the tick list. */
 export const CALENDARS_TITLE = "Calendars to show";
 /** The line under an unticked calendar. */
-export const CALENDAR_OFF_NOTE = "Its events leave your calendar at the next sync.";
+/** The note under the tick list, for the one calendar the member just unticked. */
+export const calendarOffNote = (name: string) => `${name}: its events leave at the next sync.`;
 export const CALENDAR_TICK_FAILED_LINE = "The change did not save. Try again.";
 
 function parseChoices(v: unknown): CalendarChoice[] {
@@ -224,6 +225,22 @@ export function connectedLine(row: CalendarConnection): string {
   return `Connected as ${row.account_email}. ${reading} ${tasks}`;
 }
 
+/** CAL-UX-1: the one status line of an account card, such as "Connected · synced just now · 50 events". */
+export function accountStatusLine(row: CalendarConnection, now: number = Date.now()): string {
+  if (rowState(row) === "needs_reconnect") return reconnectLine(row.provider);
+  if (hasSyncError(row)) return `Sync problem · ${syncFailedLine(row)}`;
+  const synced = row.last_sync_at ? `synced ${relativeTime(row.last_sync_at, now)}` : "not synced yet";
+  return `Connected · ${synced} · ${plural(row.entry_count, "event", "events")}`;
+}
+
+/** CAL-UX-1: the one success line after a connect. Drawn once, in the card of that account. */
+export const CONNECTED_LINE = "Connected. Your events appear in about a minute.";
+
+/** CAL-UX-1: the fold of the tick list, such as "Choose calendars (3 of 5)". */
+export function chooseCalendarsLabel(row: Pick<CalendarConnection, "calendars">): string {
+  return `Choose calendars (${row.calendars.filter((c) => c.on).length} of ${row.calendars.length})`;
+}
+
 /** The row line while the switch is off. */
 export const PUSH_OFF_LINE = "Your tasks do not go to this calendar.";
 /** The note after the member turns the switch off. The server note wins when it sends one. */
@@ -285,6 +302,9 @@ export function errorCopy(
   }
   if (c === "forbidden" || c === "unauthorized_client" || c === "invalid_scope") {
     return text(`${who} does not let ${productName()} read this calendar. Ask your administrator to allow ${productName()}. See How to connect.`);
+  }
+  if (c === "service_off") {
+    return text(`Calendar sync is not ready at ${productName()} yet. We have been told. Try again in an hour.`);
   }
   const host = provider === "google" ? "Google" : provider === "outlook" ? "Microsoft" : "Your calendar provider";
   if (c === "transport") return text(`${productName()} could not reach ${host}. It will try again in a minute.`);

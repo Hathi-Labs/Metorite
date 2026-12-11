@@ -289,3 +289,14 @@ describe("every merge of server rows goes through this seam", () => {
     expect(chat).not.toMatch(/withLive\(/);
   });
 });
+
+// Task 5635 review P2: the history load keeps the refusal row of a blocked
+// save line. Mutation: drop the CHAT_SYNC_REFUSAL_ID test in keepLocal.
+describe("the history load and the refusal row", () => {
+  it("keeps the local refusal row when the server returns more rows", () => {
+    const row = { id: "chat-sync-refusal", role: "assistant", content: "", timestamp: 3 } as ChatMessage;
+    const a = { id: "a", role: "user", content: "hi", timestamp: 1 } as ChatMessage;
+    const b = { id: "b", role: "assistant", content: "yo", timestamp: 2 } as ChatMessage;
+    expect(hydrateRows([a, row], [a, b], null).map((m) => m.id)).toContain("chat-sync-refusal");
+  });
+});

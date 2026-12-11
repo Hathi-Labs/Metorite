@@ -46,6 +46,7 @@ import {
   type MailboxOffer,
 } from "../lib/calendarConnections";
 import { useCalendarConnections, useConnect, useOfferLater } from "../lib/useCalendarConnect";
+import { ProviderMark } from "./ProviderMark";
 
 export interface AlsoSyncViewProps {
   list: ConnectionsList | null | undefined;
@@ -56,6 +57,8 @@ export interface AlsoSyncViewProps {
   error: string | null;
   onSync: (offer: MailboxOffer) => void;
   className?: string;
+  /** CAL-UX-1: one quiet row for each mailbox, its address and "Add". The settings window uses it. */
+  quiet?: boolean;
   /** Calendar settings says first that one Outlook calendar syncs at a time (CE-10h item 6). */
   outlookNote?: boolean;
 }
@@ -71,19 +74,52 @@ export function needsOutlookNote(list: ConnectionsList | null | undefined): bool
 }
 
 /** The pure face. Null when there is nothing to offer. */
-export function AlsoSyncView({ list, activeAddress, busy, error, onSync, className = "", outlookNote = false }: AlsoSyncViewProps) {
+export function AlsoSyncView({ list, activeAddress, busy, error, onSync, className = "", quiet = false, outlookNote = false }: AlsoSyncViewProps) {
   const offers = visibleOffers(list);
   if (offers.length === 0) return null;
+  const note = outlookNote && needsOutlookNote(list) && (
+    <p className="mb-1.5 text-xs text-muted-foreground" data-one-outlook="">{ONE_OUTLOOK_LINE}</p>
+  );
+  if (quiet) {
+    return (
+      <section aria-label="Add the calendars of your mailboxes" className={className}>
+        <p className="mb-1 text-sm font-medium text-foreground">Add the calendars of your mailboxes</p>
+        {note}
+        <ul>
+          {offers.map((o) => (
+            <li key={`${o.provider}:${o.address}`} className="flex items-center gap-2 border-t border-border py-2 text-sm">
+              <ProviderMark provider={o.provider} small />
+              <span className="min-w-0 flex-1 break-words text-foreground">{o.address}</span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                aria-label={offerButtonLabel(o)}
+                loading={busy && activeAddress === o.address}
+                disabled={busy}
+                onClick={() => onSync(o)}
+              >
+                Add
+              </Button>
+            </li>
+          ))}
+        </ul>
+        {error && (
+          <p role="alert" className="mt-1.5 text-xs text-destructive">
+            {error}
+          </p>
+        )}
+      </section>
+    );
+  }
   return (
     <section aria-label="Also sync its calendar" className={className}>
-      {outlookNote && needsOutlookNote(list) && (
-        <p className="mb-1.5 text-[11px] text-muted-foreground" data-one-outlook="">{ONE_OUTLOOK_LINE}</p>
-      )}
+      {note}
       <ul className="space-y-1.5">
         {offers.map((o) => (
           <li
             key={`${o.provider}:${o.address}`}
-            className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background/60 p-2 text-[11px]"
+            className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background/60 p-2 text-xs"
           >
             <span className="min-w-0 flex-1 basis-40 break-words text-muted-foreground">
               <span className="font-medium text-foreground">{PROVIDER_NAME[o.provider]}.</span> {offerLine(o)}
@@ -104,7 +140,7 @@ export function AlsoSyncView({ list, activeAddress, busy, error, onSync, classNa
         ))}
       </ul>
       {error && (
-        <p role="alert" className="mt-1.5 text-[11px] text-destructive">
+        <p role="alert" className="mt-1.5 text-xs text-destructive">
           {error} <span className="text-muted-foreground">{FULL_GUIDE_LINE}</span>
         </p>
       )}
@@ -113,7 +149,7 @@ export function AlsoSyncView({ list, activeAddress, busy, error, onSync, classNa
 }
 
 /** The wired component: the full list, for Calendar settings. It ignores Later. */
-export default function AlsoSyncCalendar({ className = "", outlookNote = false }: { className?: string; outlookNote?: boolean }) {
+export default function AlsoSyncCalendar({ className = "", quiet = false, outlookNote = false }: { className?: string; quiet?: boolean; outlookNote?: boolean }) {
   const res = useCalendarConnections();
   const { connecting, error, connect } = useConnect();
   const [active, setActive] = useState<string | null>(null);
@@ -124,6 +160,7 @@ export default function AlsoSyncCalendar({ className = "", outlookNote = false }
       busy={connecting !== null}
       error={error}
       className={className}
+      quiet={quiet}
       outlookNote={outlookNote}
       onSync={(o) => {
         setActive(o.address);
@@ -149,21 +186,21 @@ export function OfferLineView({ offers, onOpen, onLater, className = "" }: Offer
     <div
       role="group"
       aria-label="Calendar sync"
-      className={`flex min-w-0 items-center gap-1 text-[11px] ${className}`}
+      className={`flex min-w-0 items-center gap-1 text-xs ${className}`}
       data-calendar-offer-line={offers.length}
     >
       {onOpen ? (
-        <Button type="button" variant="text" size="sm" onClick={onOpen} className="min-w-0 justify-start px-1 text-[11px]!">
+        <Button type="button" variant="text" size="sm" onClick={onOpen} className="min-w-0 justify-start px-1! text-xs!">
           <span className="truncate" title={nudgeLine(offers.length)}>{nudgeLine(offers.length)}</span>
         </Button>
       ) : (
-        <Button variant="text" size="sm" href={OFFER_SETTINGS_HREF} className="min-w-0 justify-start px-1 text-[11px]!">
+        <Button variant="text" size="sm" href={OFFER_SETTINGS_HREF} className="min-w-0 justify-start px-1! text-xs!">
           <span className="truncate" title={nudgeLine(offers.length)}>{nudgeLine(offers.length)}</span>
         </Button>
       )}
       <span aria-hidden="true" className="text-muted-foreground">·</span>
       <Button type="button" variant="text" size="sm" onClick={onLater} aria-label={`${LATER_LABEL}: hide the calendar sync line`}
-        className="shrink-0 px-1 text-[11px]! text-muted-foreground">
+        className="shrink-0 px-1! text-xs! text-muted-foreground">
         {LATER_LABEL}
       </Button>
     </div>

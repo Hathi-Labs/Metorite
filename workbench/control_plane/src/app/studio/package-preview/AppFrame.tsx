@@ -94,6 +94,7 @@ import { useRailCounts } from "@/lib/studio/useRailCounts";
 import { READ_ONLY_SENTENCE, type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
 import { type ViewDetail, type ViewMapContext, type ViewLens, mapView, ownListArgs } from "@/lib/studio/viewBlocks";
 import { recordFileUrl } from "@/lib/studio/recordPdfModel";
+import { liveScreenVersion } from "@/lib/studio/screenFiles";
 import {
   closeRecord, openRecord, openedRecord, recordLinkBase, withFullPage, withRecordTab,
 } from "@/lib/studio/recordPageModel";
@@ -103,6 +104,7 @@ import {
   queueListNode, queuePane, queueReadFailed, queueSteps, takeFrameLink,
 } from "@/lib/studio/queueModel";
 import { useCachedResource } from "@/lib/useCachedResource";
+import { pickWordsOf } from "@/lib/studio/filePick";
 import { useNumberSystem } from "@/lib/numberSystem";
 
 export interface AppFrameProps {
@@ -118,6 +120,8 @@ export interface AppFrameProps {
   draft?: boolean;
   /** The `sha` of the draft files (draft only). A `code` view reads its screen again when it changes. */
   filesKey?: string | null;
+  /** Task 6001: the Studio IDE names the app in its own bar, so a one-page frame draws no bar of its own. */
+  untitled?: boolean;
 }
 
 /** ONE-2: a view of the draft that threw while the frame built it. Its cell's boundary draws the error. */
@@ -312,7 +316,7 @@ function HeaderCount({ object, label, door }: { object: string; label: string; d
 export const framedNow = (): boolean => window.top !== window;
 const noSubscribe = () => () => {};
 
-export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDeleted, above: setupCard, draft = false, filesKey = null }: AppFrameProps) {
+export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDeleted, above: setupCard, draft = false, filesKey = null, untitled = false }: AppFrameProps) {
   const params = useSearchParams();
   const pageParam = params.get("page");
   const search = params.toString();
@@ -694,7 +698,8 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
         if (!CODE_SCREENS_ON) return null;
         return (
           <div className={PANEL} data-code-view={view!.id}>
-            <CodeScreenCell pkg={pkg} access={detail.access} screen={model.screen} door={door} version={draft ? filesKey : null} />
+            <CodeScreenCell pkg={pkg} access={detail.access} screen={model.screen} door={door} version={draft ? filesKey : liveScreenVersion(detail.liveVersion)}
+              pickWords={pickWordsOf(detail.name, detail.objects)} />
           </div>
         );
       case "recordPdf":
@@ -803,7 +808,7 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
   return (
     <StudioDataContext.Provider value={door}>
       <StudioAppFrame title={detail.name.trim() || "App"} back={draft ? undefined : { href: "/studio", label: "Back to Studio" }}
-        contained={draft}
+        contained={draft} untitled={untitled}
         actions={isMobile ? undefined : ownerBar}
         floor={parts.floor} subtitle={floorSubtitle(parts, session?.user)}
         rail={railed && parts.rail ? { sections, activePage: built.page.id, onPick: setPage, counts } : undefined}>

@@ -388,7 +388,10 @@ class TestThePublishChecks:
         assert _code(res) == (422, "stage_closed"), "a PATCH of a paused form runs the publish checks"
         res = await _call(p, admin, "PATCH", f"/forms/{form['id']}",
                           {"version": live.version, "deal_stage_id": p.deal[a]["new"]})
-        assert _code(res) == (409, "form_live"), "the form_live rule stays (B5)"
+        assert res.status_code == 200, "WF-2a: a CRM admin moves a form that is in use"
+        assert res.json()["deal_stage_id"] == p.deal[a]["new"]
+        res = await _call(p, admin, "POST", f"/forms/{form['id']}/publish")
+        assert res.status_code == 200 and res.json()["status"] == "live"
 
 
 # ── 4. A stage or a pipeline that is gone at post time ──────────────────────
@@ -408,7 +411,7 @@ class TestTheGoneStage:
         assert deal.probability == 10
         assert _subs(p, form)[0].outcome == "needs_fix"
         body = _task(p, deal.id).body
-        assert "Qualified" in body and "Make a copy of the form" in body
+        assert "Qualified" in body and "Change the form to pick an open stage" in body
 
     async def test_a_stage_that_closed_keeps_the_post(self, deal_ns) -> None:
         p, a = deal_ns, deal_ns.org_a
@@ -599,3 +602,58 @@ class TestTheDealFallbackOwner:
         assert [r.created_by for r in _q(
             deal_ns, "SELECT created_by FROM crm_activities "
                      "WHERE organization_id = CAST(:o AS uuid) AND type = 'task'", o=a)] == [boss]
+
+
+# ── A post waits a short time for a lock (task 6064) ────────────────────────
+
+
+@_DB_GATE
+class TestTheDealLockBound:
+    """The same bound as a lead post. Mutations: let ``form_wait`` return
+    ``nullcontext()`` -> the first test never ends -> red. Drop the bound of
+    ``form_lead.lock_key`` -> the second test never ends -> red."""
+
+    async def test_a_busy_form_row_gives_503_and_no_session_waits(self, deal_ns) -> None:
+        from tests.unit.test_crm_public_form_r8 import _lock_form_row, _waiting
+
+        p, a = deal_ns, deal_ns.org_a
+        form = await _form(p, a)
+        with p.admin_engine.connect() as c, c.begin() as held:
+            _lock_form_row(c, form["id"])
+            res = await asyncio.wait_for(_submit(p, form, dict(ASHA)), 30)
+            assert _waiting(p) == 0, "the post gave its connection back"
+            held.rollback()
+        assert (res.status_code, res.json()) == (503, {"error": "unavailable"})
+        assert _deals(p, a) == [] and not any(_writes(p, a))
+
+    async def test_a_busy_person_keeps_the_answers_and_no_session_waits(self, deal_ns,
+                                                                        monkeypatch) -> None:
+        """A busy lock is waited for ONCE: no second wait for a minimal deal.
+        Mutation: drop the ``StoreBusy`` raise of ``create_deal_from_form`` ->
+        the lock is asked twice -> red."""
+        from gateway.routes.crm import form_deal
+
+        from tests.unit.test_crm_public_form_r8 import _lock_person, _waiting
+
+        asked: list[str] = []
+        real = form_deal.lock_key
+
+        async def counted(db: Any, org: str, kind: str, key: str) -> None:
+            asked.append(kind)
+            await real(db, org, kind, key)
+
+        monkeypatch.setattr(form_deal, "lock_key", counted)
+        p, a = deal_ns, deal_ns.org_a
+        form = await _form(p, a)
+        with p.admin_engine.connect() as c, c.begin() as held:
+            _lock_person(c, a, "asha@shop.test")
+            res = await asyncio.wait_for(_submit(p, form, dict(ASHA)), 30)
+            assert _waiting(p) == 0, "the post gave its connection back"
+            held.rollback()
+        assert res.status_code == 200
+        (sub,) = _q(p, "SELECT outcome, answers FROM crm_form_submissions "
+                       "WHERE form_id = CAST(:f AS uuid)", f=form["id"])
+        assert sub.outcome == "failed" and "Call me" in json.dumps(sub.answers)
+        assert _deals(p, a) == [], "no half deal"
+        assert asked == ["email"], "one wait"
+        # With the queue off the row stays ``failed``. With it on, ``retrying``.

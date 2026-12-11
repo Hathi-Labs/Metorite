@@ -29,10 +29,10 @@ from gateway.routes.notes.templates import (
 from pydantic import BaseModel
 from sqlalchemy import text
 
-# Per-pass DATA budget (chars). ~40k chars ≈ 10k tokens — comfortably inside a
-# tier-powerful window with room for the structured output. Longer transcripts
-# map-reduce over this size.
-_PASS_CHARS = 40_000
+# Per-pass DATA budget (chars). 360k chars is about 90k tokens: inside a 1M
+# window, and under the 100k-token price step (task 5890, 2026-12-10). Longer
+# transcripts map-reduce over this size.
+_PASS_CHARS = 360_000
 _MAX_CHUNKS = 16  # runaway guard; excess is logged, never silently dropped
 
 #: The output cap of each meeting-notes pass: map, reduce and single (task

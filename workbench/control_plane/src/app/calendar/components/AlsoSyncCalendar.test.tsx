@@ -40,6 +40,24 @@ function draw(over: Partial<AlsoSyncViewProps> = {}): string {
   );
 }
 
+describe("AlsoSyncView, quiet (the settings window)", () => {
+  it("names the section for what it does, draws the mark and the address in the text colour, and a real Add button", () => {
+    const html = draw({ quiet: true });
+    expect(html).toContain("Add the calendars of your mailboxes");
+    expect(html).not.toContain("Mailboxes whose calendar is not synced");
+    expect(html).toContain("ada@example.com");
+    expect(html).not.toMatch(/text-muted-foreground">ada@example.com/);
+    expect(html).toMatch(/aria-hidden="true"[^>]*>G<\/span>/);
+    expect(html).toContain('data-variant="secondary"');
+  });
+
+  it("says first that one Outlook calendar syncs at a time (CE-10h)", () => {
+    const two = list([O, { provider: "outlook", address: "cy@contoso.com" }]);
+    expect(draw({ quiet: true, outlookNote: true, list: two })).toContain("One Outlook calendar can sync at a time.");
+    expect(draw({ quiet: true, outlookNote: true })).not.toContain("One Outlook");
+  });
+});
+
 describe("AlsoSyncView", () => {
   it("draws nothing while loading, when not enabled, or with no offer", () => {
     expect(draw({ list: undefined })).toBe("");
@@ -168,7 +186,7 @@ describe("the mailbox menu (CE-10h)", () => {
 describe("the three places", () => {
   const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf-8");
   it("Calendar settings keeps the full list, with the Outlook line, above the plain buttons", () => {
-    expect(read("./CalendarConnections.tsx")).toMatch(/<AlsoSyncCalendar className="mb-2" outlookNote \/>[\s\S]*<ConnectButtons/);
+    expect(read("./CalendarConnections.tsx")).toMatch(/<AlsoSyncCalendar quiet outlookNote className="mb-3" \/>[\s\S]*<AddCalendarMenu/);
   });
   it("the Calendar page prompt draws the one line, not the cards", () => {
     const src = read("./CalendarConnections.tsx");

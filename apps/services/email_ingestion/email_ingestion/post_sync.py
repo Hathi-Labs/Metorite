@@ -50,6 +50,10 @@ class PostSyncHooks:
     # means a quiet mailbox never catches up. It is cheap when there is nothing
     # to do: one indexed query returning no rows.
     classify_threads: PostSyncHook | None = None
+    # WS-17 EM-T14b-2: the Insights job. Every cycle, as classify_threads, so
+    # a quiet mailbox drains its backlog. The hook reads its flag before it
+    # opens a session, so with EMAIL_INSIGHTS off it costs nothing.
+    extract_insights: PostSyncHook | None = None
     send_digest: PostSyncHook | None = None
     send_follow_up_reminders: PostSyncHook | None = None
     # Subscription/watch upkeep:

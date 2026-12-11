@@ -41,10 +41,24 @@ FORM_PATH: tuple[str, ...] = (
     "routes/crm/public_form.py",
     "routes/crm/forms.py",
     "routes/crm/form_page.py",
+    # WF-4 LP-1 (task 5900): the landing page of a form.
+    "routes/crm/form_landing.py",
+    "routes/crm/form_pictures.py",
+    # WF-1a (task 5891): the look of the page, and the previews.
+    "routes/crm/form_design.py",
+    "routes/crm/form_preview.py",
+    # WF-2b (task 5895): the rules that pick the pipeline of an answer.
+    "routes/crm/form_routing.py",
+    # CRM-M10-UX-5 (task 5015): where a form was seen.
+    "routes/crm/form_seen.py",
     "routes/crm/form_embed.py",
     "routes/crm/form_lead.py",
     "routes/crm/form_deal.py",
     "routes/crm/form_targets.py",
+    # WF-2c (task 5896): a module of the company as a place.
+    "routes/crm/form_module.py",
+    # WF-2d (task 5897): a module from the questions of a form.
+    "routes/crm/form_new_module.py",
     "form_targets.py",
     "routes/crm/form_consent.py",
     "routes/crm/form_retry.py",

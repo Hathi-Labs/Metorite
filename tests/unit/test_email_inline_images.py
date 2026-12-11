@@ -918,7 +918,9 @@ class TestOneGateForTheBinaryPool:
         from gateway.routes.email.transport import attachments as att
 
         assert ii._binary_redis_gate is att._binary_redis_gate
-        fetch = inspect.getsource(att._fetch_owned_attachment)
+        # Task 5644: the fetch tail moved to _bytes_of_row, which both the
+        # route and the Insights job call.
+        fetch = inspect.getsource(att._bytes_of_row)
         assert fetch.count("async with _binary_redis_gate():") == 2
         assert fetch.count("binary=True") == 2
 

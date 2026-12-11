@@ -68,6 +68,8 @@ test.describe("the calendar offer line in the mail sidebar (CE-10h)", () => {
     await expect(line(page)).toHaveCount(1, { timeout: 60_000 });
     await expect(line(page)).toHaveAttribute("data-calendar-offer-line", "3");
     await expect(line(page)).toContainText("Sync your calendars");
+    // The sidebar shows all of the words, with no "…".
+    expect(await line(page).locator(".truncate").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     // No card for each mailbox.
     await expect(page.getByText("Also sync its calendar?")).toHaveCount(0);
     await expect(line(page).getByRole("link", { name: "Sync your calendars" })).toHaveAttribute("href", "/calendar?settings=1");
