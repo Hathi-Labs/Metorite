@@ -20,7 +20,7 @@ import { Input, Textarea } from "@/components/ui/Input";
 import { SelectButton } from "@/components/ui/SelectButton";
 import type { FormModel } from "../../lib/forms/editorState";
 import { getFormsApi } from "../../lib/forms/formsApi";
-import { defaultKind, frameScale, frameWidth, NARROW_PANE, PREVIEW_DELAY_MS, previewInput, startPreview, type FrameKind } from "../../lib/forms/livePreview";
+import { defaultKind, frameOffset, frameScale, frameWidth, NARROW_PANE, PREVIEW_DELAY_MS, previewInput, startPreview, type FrameKind } from "../../lib/forms/livePreview";
 import { previewModel, type PreviewField } from "../../lib/forms/previewModel";
 import type { ConsentWording, FormIn, FormPreviewIn } from "../../lib/forms/types";
 
@@ -137,7 +137,7 @@ export function PageFrame({ html, kind, narrow = false, wide = false }: { html: 
                 transform: `scale(${scale})`,
                 transformOrigin: "top left",
                 // A frame wider than its room cannot centre with auto margins, so the offset is written (WF-6b).
-                ...(kind === "phone" ? { marginLeft: Math.max(0, (room - width * scale) / 2) } : {}),
+                ...(kind === "phone" ? { marginLeft: frameOffset(room, kind, scale, wide) } : {}),
               }
             : {}) }}
       />

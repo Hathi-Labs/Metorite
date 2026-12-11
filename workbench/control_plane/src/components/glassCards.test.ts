@@ -93,7 +93,7 @@ const GOLD: Record<string, string> = {
   chartDonut: "f07ad3d4e73aa2ce",
   report: "1a6177e2d25b720c",
   reminderCard: "a825a475c17d90e4",
-  formPreview: "2b8030cdd44f612b",
+  formPreview: "5d97553276077ebf",
 };
 
 describe("GL-10a: classic markup of the AG-UI cards did not change", () => {

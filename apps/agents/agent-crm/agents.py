@@ -10613,7 +10613,8 @@ async def _show_form_card(record: str) -> None:
     ``CRM_FORM_STUDIO_ORGS``, which ``GET /crm/mode`` says as ``form_studio``,
     so with the flag off nothing is drawn. It never fails the write."""
     try:
-        if (await _get("/crm/mode")).get("form_studio") is not True:
+        # A short limit: the write is done, so a slow read must not hold its answer.
+        if (await _request("GET", "/crm/mode", timeout=3.0)).json().get("form_studio") is not True:
             return
         from acb_skills.write_artifact import emit_generative_ui
 

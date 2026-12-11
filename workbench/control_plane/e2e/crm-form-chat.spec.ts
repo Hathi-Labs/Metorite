@@ -16,7 +16,7 @@ const ID = "3f2b8c1e-5d4a-4b7e-9c11-0a1b2c3d4e5f";
 const PAGE_FILE = process.env.FORMCHAT_PAGE;
 const FORM_PAGE = PAGE_FILE
   ? readFileSync(PAGE_FILE, "utf-8")
-  : '<!doctype html><html><body><main><h1>Demo request</h1><label>Work email <input type="email"></label></main></body></html>';
+  : '<!doctype html><html><head><title>Demo request</title></head><body><main><h1>Demo request</h1><label>Full name <input type="text"></label><label>Work email <input type="email"></label></main></body></html>';
 
 const LOOK = {
   theme: process.env.FORMCHAT_THEME ?? "",
@@ -24,11 +24,11 @@ const LOOK = {
   accent: process.env.FORMCHAT_ACCENT ?? "",
 };
 
-type Read = "page" | "gone" | "denied";
+type Read = "page" | "gone" | "denied" | "down" | "slow";
 
-async function install(page: Page, read: Read) {
+async function install(page: Page, read: Read, cards = 1) {
   await page.addInitScript(
-    ({ id, look }) => {
+    ({ id, look, cards }) => {
       window.localStorage.clear();
       if (look.theme) localStorage.setItem("theme", look.theme);
       if (look.density) localStorage.setItem("cc-density", look.density);
@@ -63,10 +63,12 @@ async function install(page: Page, read: Read) {
             start(c) {
               c.enqueue(frame({ type: "message_start", messageId: "m-1" }));
               c.enqueue(frame({ type: "delta", content: "I made the draft form Demo request. It takes no answer until you publish it.", messageId: "m-1" }));
-              c.enqueue(frame({
-                type: "custom", name: "generative_ui",
-                value: { type: "template", props: { name: "formPreview", data: { form_id: id } } },
-              }));
+              for (let n = 0; n < cards; n++) {
+                c.enqueue(frame({
+                  type: "custom", name: "generative_ui",
+                  value: { type: "template", props: { name: "formPreview", data: { form_id: id } } },
+                }));
+              }
               c.enqueue(frame({ type: "done" }));
               c.close();
             },
@@ -76,7 +78,7 @@ async function install(page: Page, read: Read) {
         return orig(input, init);
       };
     },
-    { id: ID, look: LOOK },
+    { id: ID, look: LOOK, cards },
   );
   await page.route("**/api/agent/list", (r) => r.fulfill({ json: [] }));
   await page.route("**/api/models/all", (r) => r.fulfill({ json: { models: [], source: "mock" } }));
@@ -84,13 +86,15 @@ async function install(page: Page, read: Read) {
   await page.route("**/api/memory/**", (r) => r.fulfill({ json: [] }));
   await page.route(`**/api/crm/forms/${ID}/preview`, (r) => {
     if (read === "gone") return r.fulfill({ status: 404, json: { detail: "not found" } });
+    if (read === "down") return r.fulfill({ status: 502, json: { error: "down" } });
+    if (read === "slow") return new Promise(() => {});
     if (read === "denied") return r.fulfill({ status: 403, json: { detail: "no crm" } });
     return r.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: FORM_PAGE });
   });
 }
 
-async function ask(page: Page, read: Read) {
-  await install(page, read);
+async function ask(page: Page, read: Read, cards = 1) {
+  await install(page, read, cards);
   await page.goto("/chat");
   const picker = page.getByText("New session", { exact: true });
   const box = page.getByRole("textbox", { name: /^Message / });
@@ -99,7 +103,7 @@ async function ask(page: Page, read: Read) {
   await expect(box).toBeEnabled({ timeout: 30_000 });
   await box.fill("Make a web form for demo requests");
   await page.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(page.locator("[data-form-preview-card]")).toHaveCount(1, { timeout: 20_000 });
+  await expect(page.locator("[data-form-preview-card]")).toHaveCount(cards, { timeout: 20_000 });
 }
 
 /** The same turn in the assistant dock of another page, 400 px wide (the visual review of the docked chat). */
@@ -130,7 +134,10 @@ test.describe("the form in the chat", () => {
     const card = page.locator("[data-form-preview-card]");
     await expect(card.locator("iframe")).toHaveAttribute("sandbox", "");
     await expect(card.locator("iframe")).toHaveAttribute("srcdoc", /Full name/);
-    await expect(card.locator("[data-template-open]")).toHaveAttribute("href", `/crm?tab=forms&form=${ID}`);
+    await expect(card.locator("[data-form-preview-open]")).toHaveAttribute("href", `/crm?tab=forms&form=${ID}`);
+    await expect(card.locator("[data-form-preview-open]")).toHaveText("Open");
+    await expect(card.locator("[data-form-preview-picture]")).toHaveAttribute("inert", "");
+    await expect(card.getByText(/Demo request|Book a demo/).first()).toBeVisible();
     await page.waitForTimeout(600);
     await shot(page, process.env.FORMCHAT_NAME ?? "card");
   });
@@ -138,17 +145,44 @@ test.describe("the form in the chat", () => {
   test("a form that is gone says so, with no Open", async ({ page }) => {
     await ask(page, "gone");
     const card = page.locator("[data-form-preview-card]");
-    await expect(card.getByText("This form is gone.")).toBeVisible();
-    await expect(card.locator("[data-template-open]")).toHaveCount(0);
+    await expect(card.getByText("This form is not here.")).toBeVisible();
+    await expect(card.locator("[data-form-preview-open]")).toHaveCount(0);
     await expect(card.locator("iframe")).toHaveCount(0);
     await shot(page, `${process.env.FORMCHAT_NAME ?? "card"}-gone`);
+  });
+
+  test("a read that fails keeps Open, and Try again reads once more", async ({ page }) => {
+    await ask(page, "down");
+    const card = page.locator("[data-form-preview-card]");
+    await expect(card.getByText("The form did not load.")).toBeVisible();
+    await expect(card.locator("[data-form-preview-open]")).toHaveAttribute("href", `/crm?tab=forms&form=${ID}`);
+    await shot(page, `${process.env.FORMCHAT_NAME ?? "card"}-failed`);
+    await page.unroute(`**/api/crm/forms/${ID}/preview`);
+    await page.route(`**/api/crm/forms/${ID}/preview`, (r) => r.fulfill({ status: 200, contentType: "text/html", body: FORM_PAGE }));
+    await card.getByRole("button", { name: "Try again" }).click();
+    await expect(card.locator("iframe")).toHaveCount(1);
+  });
+
+  test("while the page loads the card keeps its height with a skeleton", async ({ page }) => {
+    await ask(page, "slow");
+    const card = page.locator("[data-form-preview-card]");
+    await expect(card.locator("[data-form-preview-said]")).toHaveAttribute("aria-label", "Loading the form");
+    expect((await card.boundingBox())!.height).toBeGreaterThan(300);
+    await shot(page, `${process.env.FORMCHAT_NAME ?? "card"}-loading`);
+  });
+
+  test("two cards draw two pages, each with its own Open", async ({ page }) => {
+    await ask(page, "page", 2);
+    await expect(page.locator("[data-form-preview-card] iframe")).toHaveCount(2);
+    await expect(page.locator("[data-form-preview-open]")).toHaveCount(2);
+    await shot(page, `${process.env.FORMCHAT_NAME ?? "card"}-two`);
   });
 
   test("a member with no access reads a plain sentence", async ({ page }) => {
     await ask(page, "denied");
     const card = page.locator("[data-form-preview-card]");
     await expect(card.getByText("You do not have access to this form.")).toBeVisible();
-    await expect(card.locator("[data-template-open]")).toHaveCount(0);
+    await expect(card.locator("[data-form-preview-open]")).toHaveCount(0);
   });
 
   test("the card draws in the docked chat", async ({ page }) => {
