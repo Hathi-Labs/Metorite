@@ -80,7 +80,7 @@ export function taskFinished(task: RecordTask): boolean {
 
 // ── The words ──────────────────────────────────────────────────────────────
 
-export const TASKS_EMPTY = "No tasks yet. Link a task, and the team sees the work for this customer here.";
+export const TASKS_EMPTY = "No tasks yet. Link a task, and the people who can see it find it here.";
 export const TASKS_FAILED = "Could not load the tasks.";
 export const TASKS_MORE = "Only the first tasks show here.";
 export const SEARCH_NOTE = "Type three letters, or the number of the task.";

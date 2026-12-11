@@ -61,7 +61,7 @@ from gateway.routes.projects.core import (
 from pydantic import BaseModel
 from sqlalchemy import text
 
-#: The kind of a link in ``pm_task_refs`` (migration 724).
+#: The kind of a link in ``pm_task_refs`` (migration 730).
 KIND = "crm_record"
 PROVIDER = "other"
 
@@ -196,6 +196,33 @@ async def linkable(db: Any, user: UserContext, link: tuple[str, str]) -> None:
     answer is the same for both, so it does not say which."""
     if not await may_read(db, user) or not await names_of(db, [ref_of(*link)]):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
+
+
+#: The answer to a member who may not read the CRM and takes off a link.
+NO_UNLINK = "Only a member who can open the CRM can take off this link."
+
+
+async def unlinkable(db: Any, user: UserContext, kind: str) -> None:
+    """Raise unless the caller may take off a link of this *kind*.
+
+    A caller to whom the list hides the link gets the 404 of a link that is not
+    there. A member who sees the link with no name gets 403, because the link is
+    a fact of the CRM. Each other kind passes.
+    """
+    if kind != KIND:
+        return
+    if not person_on(user):
+        raise HTTPException(status_code=404, detail="Reference not found")
+    if not await may_read(db, user):
+        raise HTTPException(status_code=403, detail=NO_UNLINK)
+
+
+def activity_meta(kind: str, meta: dict[str, Any]) -> dict[str, Any]:
+    """The meta of a timeline line of a link. A CRM link keeps no ref and no url, so
+    no line of the task names the record."""
+    if kind != KIND:
+        return meta
+    return {k: v for k, v in meta.items() if k not in ("ref", "url")}
 
 
 async def dress(db: Any, user: UserContext, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

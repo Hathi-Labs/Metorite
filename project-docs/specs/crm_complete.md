@@ -935,12 +935,13 @@ A workflow can call a web address (`http.request`, `routes/workflows/tools.py:25
 - **Why:** A task about a deal did not know the deal. CRM-SIG-1 and the customer card wait on this link (`crm_conversational.md` §14.3).
 - **A member can then:** link a task to a lead, a deal, a contact or a company, from the task or from the record. The record shows the task under "Tasks", on its Overview.
 - **What existed:** `pm_task_refs`, whose CHECK allowed seven kinds. `task_references.md` owns it. No kind named a CRM record.
-- **Change:** migration 724 gives the CHECK one more kind, `crm_record`, for the four CRM kinds of `HOST_RECORD_KINDS`. The code is `routes/crm/task_links.py`. `routes/projects/refs.py` stays the one writer.
+- **Change:** migration 730 gives the CHECK one more kind, `crm_record`, for the four CRM kinds of `HOST_RECORD_KINDS`. The code is `routes/crm/task_links.py`. `routes/projects/refs.py` stays the one writer.
 - **Rules.**
-  - **R1. No name is stored.** A link holds a kind and an id. The name is read when a member looks. So an erased person leaves no name on a task or in its timeline.
+  - **R1. No name is stored.** A link holds a kind and an id. The timeline line of the task holds no id of the record. The name is read when a member looks. So an erased person leaves no name on a task or in its timeline.
   - **R2. The name is for a member with the CRM.** Any other member sees "CRM deal". That member adds no link, and the refusal does not say if the record exists.
   - **R3. Only a person links.** An outside agent, a dispatched run and a script get the answer of an org off the flag. The chat of a member is that member.
   - **R4. The tasks are the tasks of Projects.** The list uses the read rule of Projects, and its bound comes after that rule. So no row and no count says that a hidden task exists. A member with no Projects sees no section.
+  - **R4a. The unlink follows the list.** A caller to whom the list hides the link gets 404. A member with no CRM gets 403.
   - **R5. A deleted record leaves the task whole.** The task says "Deleted CRM deal". A record that comes back from the Recycle bin has its link again. There is no foreign key.
 - **The chat.** `add_task_ref` takes `/crm?deal=<id>`, and `get_timeline` lists the tasks of the record. There is no new tool.
 - **Acceptance (R8):** a member who cannot see the task sees no row and no count of hidden tasks. A record of another org gives 404. A deleted record leaves the task whole. The chat does both acts. Fences: `test_crm_task_links_r8.py`, `test_crm_task_links_tool.py` and `crmTaskLinks.test.ts`.

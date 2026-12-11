@@ -263,8 +263,12 @@ async def test_a_member_links_a_task_to_a_record(w, slug) -> None:
     assert (await w.tasks(slug, record))["rows"] == []
     assert (await w.link(w.task_a, slug, record)).status_code == 201
     assert len((await w.tasks(slug, record))["rows"]) == 1
-    # Nothing on the task holds the name, and the task is the task of before.
+    # Nothing on the task holds the name, and the task is the task of before. No
+    # timeline line of the task holds the id of the record.
     assert "Zed" not in _stored(w.p, w.task_a) and "Typed" not in _stored(w.p, w.task_a)
+    lines = _run(w.p, "SELECT meta FROM pm_activities WHERE task_id = CAST(:t AS uuid) "
+                      "AND type = 'link'", t=w.task_a)
+    assert len(lines) == 3 and record not in json.dumps([m for m, in lines])
     assert _task(w.p, w.task_a) == before
 
 
@@ -400,6 +404,30 @@ async def test_a_deleted_record_leaves_the_task_whole(w, slug) -> None:
     assert "Zed" not in _stored(w.p, w.task_a)
 
 
+async def test_a_member_with_no_crm_takes_off_no_crm_link(w) -> None:
+    """P2-1: the unlink follows the list. The link stays, and so do the other links."""
+    deal = w.record(w.a, "deals")
+    ref = (await w.link(w.task_a, "deals", deal)).json()["id"]
+    plain = (await _pm(w.p, w.rep, "POST", f"/projects/tasks/{w.task_a}/refs?refresh=false",
+                       {"url": "https://docs.example.test/a"})).json()["id"]
+    no_feature = _user(w.a, "rep.a@bin.test", "feature:projects")
+    r = await w.unlink(w.task_a, ref, no_feature)
+    assert (r.status_code, r.json()["detail"]) == (403, task_links.NO_UNLINK)
+    assert (await w.unlink(w.task_a, plain, no_feature)).status_code == 200
+    assert [x["id"] for x in (await w.refs(w.task_a))["rows"]] == [ref]
+    assert len((await w.tasks("deals", deal))["rows"]) == 1
+
+
+async def test_off_the_flag_a_crm_link_is_not_there_for_the_unlink(w, monkeypatch) -> None:
+    deal = w.record(w.a, "deals")
+    ref = (await w.link(w.task_a, "deals", deal)).json()["id"]
+    _flag(monkeypatch, w.b)
+    r = await w.unlink(w.task_a, ref)
+    assert (r.status_code, r.json()["detail"]) == (404, "Reference not found")
+    _flag(monkeypatch, "*")
+    assert [x["id"] for x in (await w.refs(w.task_a))["rows"]] == [ref]
+
+
 # ── 8. Who is a person ──────────────────────────────────────────────────────
 
 
@@ -417,6 +445,8 @@ async def test_an_agent_a_run_and_a_script_get_the_answer_of_before(w, field, mo
         monkeypatch.setattr("gateway.routes.projects.core.run_scope", _no_scope)
         assert await w.refs(w.task_a, caller) == {"rows": []}
         assert (await w.link(w.task_a, "deals", deal, caller)).status_code == 422
+        ref = (await w.refs(w.task_a))["rows"][0]["id"]
+        assert (await w.unlink(w.task_a, ref, caller)).status_code == 404
 
 
 async def _no_scope(*_args: Any) -> None:

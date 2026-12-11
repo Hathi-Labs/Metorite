@@ -116,5 +116,10 @@ describe("the link", () => {
     const source = readFileSync(join(__dirname, "../../projects/components/TaskLinks.tsx"), "utf-8");
     expect(source).toContain("setCrm(res.crm === true)");
     expect(source).toContain("{crm ? (");
+    // The Undo of an unlink is its own write with its own error, and a member with
+    // no CRM gets no X on a CRM link (review of 8a, P2-1 and P2-2).
+    expect(source).toContain('onClick: () => void relink(row)');
+    expect(source).toMatch(/async function relink[\s\S]*refsApi\.add\(taskId, row\.url\)[\s\S]*variant: "error"/);
+    expect(source).toContain('row.kind === "crm_record" && !crm ? null');
   });
 });

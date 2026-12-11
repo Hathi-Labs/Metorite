@@ -25,6 +25,7 @@ import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { useToast } from "@/components/ui/Toast";
+import { failureWords } from "@/lib/failureWords";
 
 import { refsApi, type TaskRefRow } from "../lib/api";
 import { pastedLink, refAddedBy, refIcon, refNames, refState } from "../lib/taskLinks";
@@ -100,6 +101,20 @@ export function TaskLinks({
     [taskId, busy],
   );
 
+  /** The Undo of an unlink. It is its own write, so a busy field does not drop it. */
+  async function relink(row: TaskRefRow) {
+    try {
+      const back = await refsApi.add(taskId, row.url);
+      setRows((current) => (current.some((r) => r.id === back.id) ? current : [...current, back]));
+    } catch (err) {
+      toast.show({
+        key: `task-crm-link:${taskId}`,
+        variant: "error",
+        title: failureWords(err, "Could not link the CRM record again. Try again."),
+      });
+    }
+  }
+
   async function remove(row: TaskRefRow) {
     setRows((current) => current.filter((r) => r.id !== row.id));
     try {
@@ -111,7 +126,7 @@ export function TaskLinks({
           variant: "success",
           title: "CRM record unlinked.",
           timeout: 10_000,
-          action: { label: "Undo", onClick: () => void add(row.url) },
+          action: { label: "Undo", onClick: () => void relink(row) },
         });
       }
     } catch (err) {
@@ -162,14 +177,17 @@ export function TaskLinks({
                 {state.label}
               </Badge>
             ) : null}
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              icon="X"
-              aria-label={`Remove the link ${main}`}
-              title="Remove this link"
-              onClick={() => void remove(row)}
-            />
+            {/* CRX 8a: only a member who can open the CRM takes off a CRM link. */}
+            {row.kind === "crm_record" && !crm ? null : (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                icon="X"
+                aria-label={`Remove the link ${main}`}
+                title="Remove this link"
+                onClick={() => void remove(row)}
+              />
+            )}
           </div>
         );
       })}

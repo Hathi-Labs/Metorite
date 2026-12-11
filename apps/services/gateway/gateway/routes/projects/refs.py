@@ -86,7 +86,7 @@ READABLE_KINDS: frozenset[str] = frozenset({"pull_request", "issue"})
 
 GITHUB_API = "https://api.github.com"
 
-#: The kind of a link to a CRM record (CRX 8a, migration 724). The URL decides
+#: The kind of a link to a CRM record (CRX 8a, migration 730). The URL decides
 #: every other kind (``refs_classify.KINDS``). ``crm/task_links.py`` owns this one.
 CRM_RECORD = "crm_record"
 
@@ -692,12 +692,21 @@ async def insert_ref(
     await record_activity(
         db, activity_type="link", created_by=by, task_id=task_id,
         body=f"Added a reference: {found.label}",
-        meta={
+        meta=_link_meta(found.kind, {
             "ref_action": "added", "ref_id": row["id"], "kind": found.kind,
             "provider": found.provider, "ref": found.ref, "url": found.url,
-        },
+        }),
     )
     return row, True
+
+
+def _link_meta(kind: str, meta: dict[str, Any]) -> dict[str, Any]:
+    """The meta of a ``link`` line. A CRM link keeps no ref and no url (CRX 8a)."""
+    if kind != CRM_RECORD:
+        return meta
+    from gateway.routes.crm.task_links import activity_meta
+
+    return activity_meta(kind, meta)
 
 
 async def _insert_landing(
@@ -714,8 +723,9 @@ async def _insert_landing(
         return None, False
     row = _row(got)
     made = bool(got.made)
-    meta = {"kind": found.kind, "provider": found.provider, "ref": found.ref,
-            "url": found.url, "ref_id": row["id"], "landing": landing}
+    meta = _link_meta(found.kind, {"kind": found.kind, "provider": found.provider,
+                                   "ref": found.ref, "url": found.url, "ref_id": row["id"],
+                                   "landing": landing})
     if made:
         await record_activity(
             db, activity_type="link", created_by=by, task_id=task_id,
@@ -800,13 +810,18 @@ async def delete_ref(
         )).fetchone()
         if gone is None:
             raise HTTPException(status_code=404, detail="Reference not found")
+        if gone.kind == CRM_RECORD:
+            # CRX 8a: the raise ends the session with no commit, so the row stays.
+            from gateway.routes.crm import task_links
+
+            await task_links.unlinkable(db, user, gone.kind)
         await record_activity(
             db, activity_type="link", created_by=actor(user), task_id=task_id,
             body=f"Removed a reference: {_label(gone)}",
-            meta={
+            meta=_link_meta(gone.kind, {
                 "ref_action": "removed", "ref_id": rid, "kind": gone.kind,
                 "provider": gone.provider, "ref": gone.ref, "url": gone.url,
-            },
+            }),
         )
     return {"deleted": rid}
 

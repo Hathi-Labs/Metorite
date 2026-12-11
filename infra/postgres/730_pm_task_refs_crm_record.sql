@@ -1,5 +1,5 @@
 -- ============================================================================
--- 724_pm_task_refs_crm_record.sql — a task names its customer (CRX rung 8a,
+-- 730_pm_task_refs_crm_record.sql — a task names its customer (CRX rung 8a,
 -- task 6141, epic 2735).
 --
 -- What: the CHECK of `pm_task_refs.kind` takes one more value, `crm_record`.
@@ -16,8 +16,10 @@
 --     No column, no table and no index changes. `pm_task_refs_provider_ref`
 --     (282) serves the read by `ref`.
 --   * 255 wrote the CHECK inline, so Postgres named it `pm_task_refs_kind_check`.
---     NOT VALID adds it with no scan, and the block below promotes it, as 282
---     does for `via`.
+--     NOT VALID adds it with no scan, inside a short transaction. After that
+--     COMMIT, the block below scans the rows under SHARE UPDATE EXCLUSIVE,
+--     which blocks no read and no write. A failed VALIDATE leaves the CHECK
+--     NOT VALID, and it still refuses each new bad row.
 --
 -- No foreign key to the CRM: a deleted record leaves the task whole, and a
 --   record that comes back from the Recycle bin has the same id.
@@ -38,6 +40,8 @@ ALTER TABLE pm_task_refs ADD CONSTRAINT pm_task_refs_kind_check
     CHECK (kind IN ('pull_request', 'issue', 'commit', 'branch',
                     'comment', 'doc', 'url', 'crm_record')) NOT VALID;
 
+COMMIT;
+
 DO $validate_kind$
 BEGIN
     ALTER TABLE pm_task_refs VALIDATE CONSTRAINT pm_task_refs_kind_check;
@@ -48,5 +52,3 @@ EXCEPTION WHEN check_violation THEN
                  'outside the vocabulary';
 END
 $validate_kind$;
-
-COMMIT;

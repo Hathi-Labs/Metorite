@@ -59,7 +59,7 @@ The owner asked for five things on 2026-10-13:
 | `id` | uuid | |
 | `organization_id` | uuid | Tenant scope. Under the generated RLS policy (R5) |
 | `task_id` | uuid | Foreign key to `pm_tasks`, on delete cascade |
-| `kind` | text | `pull_request`, `issue`, `commit`, `branch`, `comment`, `doc`, `url`, and `crm_record` since migration 724 (§5.1) |
+| `kind` | text | `pull_request`, `issue`, `commit`, `branch`, `comment`, `doc`, `url`, and `crm_record` since migration 730 (§5.1) |
 | `provider` | text | `github`, `gitlab`, `bitbucket`, `google`, `figma`, `notion`, `other` |
 | `ref` | text | `owner/repo#12`, `owner/repo@sha`, `owner/repo:branch`, or the canonical URL |
 | `url` | text | The URL as given, canonicalised |
