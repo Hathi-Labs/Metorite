@@ -219,7 +219,7 @@ async def test_the_list_names_own_modules_as_own(monkeypatch) -> None:
     out = await _T.crm_list_modules()
     assert "- Products (api_name Products): 3 records" in out
     assert f"api_name {_MID}, made by the company): 2 records" in out
-    assert "Zoho modules" not in out.split("made by the company")[0].split("Products")[-1]
+    assert "«Event sign-ups»" in out  # a name that an admin typed is data
     # With the catalogue on, the company's own modules follow it, and the hint names the pack.
     def responder(call: dict) -> Any:
         if call["path"] == "/crm/catalogue":

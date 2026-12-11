@@ -60,7 +60,8 @@ def test_the_flag_turns_it_on_beside_the_crm_records_pack(box, monkeypatch) -> N
 
 
 def test_the_set_of_an_org_off_the_flag_is_the_set_of_before(box) -> None:
-    assert tp.packs_on(ORG) == frozenset(p for p in tp.PACKS if tp.is_pack(p)) - {tp.MODULES_PACK}
+    assert tp.packs_on(ORG) == (
+        frozenset(p for p in tp.PACKS if tp.is_pack(p)) - {tp.MODULES_PACK, tp.AGENTS_PACK})
 
 
 def test_no_golden_row_names_the_pack_or_its_tools() -> None:
