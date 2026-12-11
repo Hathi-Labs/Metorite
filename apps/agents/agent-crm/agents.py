@@ -98,6 +98,7 @@ from acb_skills.crm_tools import (
     CRM_DETAIL_MAX,
     CRM_TOOLS,
     CRM_VOICE,
+    LEAD_SOURCE_KEY,
     RULE_NO_SPACE_SCRIPT,
     RULE_NOT_MEMBER,
     _hidden_text,
@@ -106,6 +107,7 @@ from acb_skills.crm_tools import (
     _rule_tokens,
     member_said,
     rule_script_unchecked,
+    source_words,
 )
 
 # H-236: the four writes carry ``open_world=True``. Per D-CRM-9 an agent write
@@ -7141,8 +7143,12 @@ def _filter_words(filters: Any, names: dict[str, str]) -> str:
         if key == "converted":
             parts.append(f"converted leads too: {_yes_no(value)}")
         elif key == "custom" and isinstance(value, dict):
-            inner = ", ".join(f"{data(k)} is {' or '.join(data(i) for i in v or [])}"
-                              for k, v in value.items())
+            # CRX 2b: a lead source holds the id of its group. A person reads the name.
+            inner = ", ".join(
+                f"{data(k)} is "
+                + " or ".join(data(source_words(i) if k == LEAD_SOURCE_KEY else i)
+                              for i in v or [])
+                for k, v in value.items())
             parts.append(f"custom fields: {inner}")
         elif key == "custom_words" and isinstance(value, dict):
             # CRM-UI-1g: each `<key><word>` and its value, as data.

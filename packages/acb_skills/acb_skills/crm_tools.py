@@ -114,7 +114,7 @@ from uuid import UUID
 
 import httpx
 from acb_common.brand import product_name
-from acb_common.paging import Page, page_line, paged, prefix_page
+from acb_common.paging import Page, first_names, page_line, paged, prefix_page
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
     REFUSED,
@@ -1530,10 +1530,14 @@ async def crm_list_records(
                 return _no_filter(slug, mod)
             return await _overlay_list(slug, mod, q, number, size)
     note = await _short_note(frozenset({slug}))
+    # CRX 2b: the stored values that a filter on a value group counted.
+    counted = filters_line(params, data)
     if not rows:
-        return f"No {slug} match these filters.{note}"
-    head = f"{ENTITY_LABELS[slug]}s: {total} match, page {number}."
-    return "\n".join([head, *(_line(slug, r) for r in rows)]) + _more(
+        said = f"\n{counted}" if counted else ""
+        return f"No {slug} match these filters.{said}{note}"
+    head = [f"{ENTITY_LABELS[slug]}s: {total} match, page {number}."]
+    head.extend([counted] if counted else [])
+    return "\n".join([*head, *(_line(slug, r) for r in rows)]) + _more(
         total, number, size,
     ) + note
 
@@ -1769,8 +1773,11 @@ async def crm_list_fields(entity: str = "", page: int = 1, query: str | None = N
     # never offered as a custom key (crm_platform.md §20.7 item 11). The
     # primary filter is the route's: `GET /crm/fields/{entity}` reads
     # `AND NOT is_system` (`fields._FIELDS_SQL`). This one is a second guard.
+    # CRX 2b (task 6056): the lead source is a fixed column with value groups.
+    # The route lists it only for an org on `CRM_VALUE_GROUPS_ORGS`.
+    asked = {"groups": "1"} if slug == "leads" else None
     defs = [
-        d for d in (await _get(f"/crm/fields/{slug}") or [])
+        d for d in (await _get(f"/crm/fields/{slug}", asked) or [])
         if isinstance(d, dict) and not d.get("is_system")
     ]
     if not defs:
@@ -1786,6 +1793,9 @@ async def crm_list_fields(entity: str = "", page: int = 1, query: str | None = N
             str(o.get("label")) for o in d.get("options") or []
             if isinstance(o, dict) and o.get("label") and not o.get("retired")
         ]
+        if asked and d.get("key") == LEAD_SOURCE_KEY:
+            # A suggestion takes the name of a group from a stranger's words.
+            options = [_fenced(o) for o in options]
         use = _field_use(str(d.get("type")), slug.startswith(MODULE_PREFIX))
         lines.append(
             f"- {d.get('label')} (key {d.get('key')}, {d.get('type')})"
@@ -1799,6 +1809,9 @@ async def crm_list_fields(entity: str = "", page: int = 1, query: str | None = N
         lines.append(shown.line)
     return "\n".join(lines)
 
+
+#: CRX 2b: the field of a lead that takes value groups.
+LEAD_SOURCE_KEY = "lead_source"
 
 #: Task 3864: the hit lines of one page of a field scan.
 SCAN_LINES = 40
@@ -3106,7 +3119,7 @@ async def _aggregate_text(slug: str, params: dict[str, Any], page: int | None,
                                      handled | {question}, box)
             return f"{chosen}\n{asked}" if chosen else asked
         return f"{refusal}\n{chosen}" if chosen else refusal
-    groups = data.get("groups") or []
+    groups = _fenced_groups(data, slug, group_field)
     module = slug.startswith(MODULE_PREFIX)
     # On a module the amount is a field, so only a currency field is rupees.
     money = (measure in _MONEY_MEASURES and not module) or data.get("field_type") == "currency"
@@ -3134,7 +3147,8 @@ async def _aggregate_text(slug: str, params: dict[str, Any], page: int | None,
     note = _served_note(slug, data) + note
     # §18.16 part 7: each filter, and the values that it counted.
     filters = [line for line in (filters_line(params, data), find_line(data),
-                                 no_number_line(params, data)) if line]
+                                 no_number_line(params, data), value_groups_line(data),
+                                 _source_line(data)) if line]
     overlay = data.get("overlay") if isinstance(data.get("overlay"), dict) else None
     mine = [chosen] if chosen else []
     # CRM-Q25e part 4: a finding goes first, and the total gets its display.
@@ -4431,8 +4445,85 @@ def filters_line(params: dict[str, Any], data: dict[str, Any] | None) -> str:
     # rules on the token budget (follow-up row SEM-1b-2b). Until then this
     # read is dead code in the chat. test_crm_agent.py calls it with params.
     extra = _query_words(params.get("query"), matched, plain, ranges, pair_eq)
+    plain.extend(_value_filter_words(params, matched))
     parts = plain + [_range_words(k, ends) for k, ends in ranges.items()] + extra
     return f"Filters: {'; '.join(parts)}." if parts else ""
+
+
+# ── The value groups of a core field (CRX 2b, task 6056) ────────────────────
+
+
+#: The most stored values, and the most groups, that one line names.
+COUNTED_SHOWN = 12
+GROUPS_SHOWN = 10
+#: The start of a token of a saved filter (``crm_sync/value_groups.py``): the
+#: id of a group, or the mark of one value. The name follows it.
+_SOURCE_TOKEN = re.compile(r"(^|,)\s*(?:group:[0-9a-f-]{36}:|value:)")
+
+
+def source_words(value: Any) -> str:
+    """The value of a lead source filter as a person reads it: no id."""
+    return _SOURCE_TOKEN.sub(r"\1", _query_text_value(value))
+
+
+def _counted_names(values: Any) -> str:
+    """Stored values for an answer, :data:`COUNTED_SHOWN` at most. A stranger
+    can type one on a web form, so each sits in the one fence of
+    ``tool_refusals.data``: it is data."""
+    fenced = [_fenced(v) for v in values] if isinstance(values, list) else []
+    names, more = first_names(fenced, COUNTED_SHOWN)
+    return f"{', '.join(names)} and {more} more" if more else _names(names)
+
+
+def _value_filter_words(params: dict[str, Any], matched: dict[str, Any]) -> list[str]:
+    """"lead_source is Online (counted «web form» and «Website»)" for each
+    ``custom.<key>`` filter that the route read as a value group or a value.
+    The route gives ``matched`` for a core entity only then."""
+    out: list[str] = []
+    for name, value in params.items():
+        key = name[len("custom."):] if name.startswith("custom.") else ""
+        word = "is one of" if key.endswith(".in") else "is"
+        key = key.removesuffix(".in")
+        if value is None or key not in matched:
+            continue
+        counted = _counted_names(matched[key])
+        out.append(f"{key} {word} {source_words(value)} "
+                   f"({f'counted {counted}' if counted else 'no stored value matches'})")
+    return out
+
+
+def value_groups_line(data: dict[str, Any] | None) -> str:
+    """The line that names the values of each approved group of a grouped
+    total, :data:`GROUPS_SHOWN` groups at most, or empty."""
+    found = data.get("value_groups") if isinstance(data, dict) else None
+    if not isinstance(found, dict) or not found:
+        return ""
+    groups, more = first_names(list(found.items()), GROUPS_SHOWN)
+    parts = [f"{_fenced(name)} counts {_counted_names(values)}" for name, values in groups]
+    parts.extend([f"and {more} more"] if more else [])
+    return f"Groups that a CRM admin approved: {'; '.join(parts)}."
+
+
+def _source_line(data: dict[str, Any]) -> str:
+    """A group by ``source`` is how each record was made. The line names the
+    field of where the lead came from, when the route serves one."""
+    key = data.get("source_field")
+    return (f"Source here is how each record was made. For where a lead came from, use "
+            f"group_field '{key}', or custom {{'{key}': value}} for one." if key else "")
+
+
+def _fenced_groups(data: dict[str, Any], slug: str = "", group_field: Any = None) -> list[Any]:
+    """The groups of a total. A group of the lead source is text that a
+    stranger can type, so its label sits in the fence. So does the name of a
+    value group, because a suggestion takes it from a value. A total by any
+    other text field keeps its text as before."""
+    groups = data.get("groups") or []
+    if data.get("group_field_type") != "text":
+        return groups
+    if not (data.get("value_groups") or (slug == "leads" and group_field == "lead_source")):
+        return groups
+    return [g if g.get("key") is None else {**g, "label": _fenced(g.get("label"))}
+            for g in groups]
 
 
 #: CRM-Q34-5: each filter word of a module filter (``field_sql.FILTER_WORDS``)
@@ -5674,11 +5765,19 @@ def _change_lines(row: dict[str, Any]) -> list[str]:
     for key in keys:
         if key not in seen:
             seen.append(key)
-    return [
-        f"    {_humanize(key)}: {_change_value(before.get(key))} → "
-        f"{_change_value(after.get(key))}"
-        for key in seen
-    ]
+    # CRX 2b: a value group holds words that a stranger can type on a web form.
+    show = _fenced_value if row.get("area") == VALUE_GROUP_AREA else _change_value
+    return [f"    {_humanize(key)}: {show(before.get(key))} → {show(after.get(key))}"
+            for key in seen]
+
+
+#: The area of the value groups in the Change history (``change_log.AREAS``).
+VALUE_GROUP_AREA = "value_group"
+
+
+def _fenced_value(value: Any) -> str:
+    """:func:`_change_value` inside the fence, so the words are data."""
+    return _fenced(_change_value(", ".join(value) if isinstance(value, list) else value))
 
 
 @_read_tool
@@ -5715,7 +5814,7 @@ async def crm_change_history(
     for r in rows:
         when = str(r.get("at") or "")[:16].replace("T", " ")
         who = r.get("actor_name") or r.get("actor_email") or "a member"
-        marks = []
+        marks, summary = [], r.get("summary")
         if r.get("undone_by"):
             marks.append("undone later")
         if r.get("undoes_id"):
@@ -5724,7 +5823,8 @@ async def crm_change_history(
             marks.append("cannot be undone")
         lines.append(
             f"- {when} UTC · {who} · via {r.get('via')} · {r.get('area_label') or r.get('area')}: "
-            f"{r.get('summary')}" + (f" ({'; '.join(marks)})" if marks else "")
+            f"{_fenced(summary) if r.get('area') == VALUE_GROUP_AREA else summary}"
+            + (f" ({'; '.join(marks)})" if marks else "")
         )
         lines.extend(_change_lines(r))
     lines.append(_more(total, number, LIST_PAGE).strip())

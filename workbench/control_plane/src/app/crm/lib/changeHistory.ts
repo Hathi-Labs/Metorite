@@ -98,6 +98,9 @@ const FIELD_WORDS: Record<string, string> = {
   body: "Rule",
   scope: "For",
   stage: "Stage",
+  // CRX 2b: a group of the values of a field.
+  values: "Values",
+  state: "Use",
 };
 
 /** The fields that a create or a delete shows: the name of the thing. */
@@ -110,6 +113,7 @@ const ACCESS_WORDS: Record<string, string> = {
   groups: "The chosen groups",
 };
 const SCOPE_WORDS: Record<string, string> = { org: "Everyone", me: "Only its author" };
+const GROUP_STATE_WORDS: Record<string, string> = { proposed: "A suggestion", approved: "In use" };
 
 /** The longest value one line shows. */
 const VALUE_MAX = 80;
@@ -128,6 +132,7 @@ export function valueText(key: string, value: unknown): string {
   if (key === "mode" && typeof value === "string") return MODE_WORDS[value] ?? value;
   if (key === "access" && typeof value === "string") return ACCESS_WORDS[value] ?? value;
   if (key === "scope" && typeof value === "string") return SCOPE_WORDS[value] ?? value;
+  if (key === "state" && typeof value === "string") return GROUP_STATE_WORDS[value] ?? value;
   if ((key === "probability" || key === "ui_probability") && typeof value === "number") {
     return `${value}%`;
   }

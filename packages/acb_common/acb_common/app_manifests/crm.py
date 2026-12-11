@@ -179,6 +179,15 @@ _FUNNEL = (
     "The screen opens it. The chat tool crm_funnel says the numbers of the funnel and "
     "reads no record of a drop."
 )
+#: CRX 2b (task 6056): the value groups of a field, behind CRM_VALUE_GROUPS_ORGS.
+#: An approved group changes each count of the company, so an admin sets it up
+#: on the screen. The chat reads the approved groups in ``crm_aggregate``,
+#: ``crm_list_records`` and ``crm_list_fields``.
+_VALUE_GROUPS = (
+    "CRX 2b: a CRM admin makes, approves and deletes the value groups in CRM settings. A group "
+    "changes each count of the company, so the chat has no tool for it. The chat counts an "
+    "approved group through crm_aggregate, and no door reaches this route."
+)
 CRM = App(
     id="crm",
     name="CRM",
@@ -373,6 +382,13 @@ CRM = App(
               off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/modules/{module}/records/{record_id}", "crm_get_module_record", "A",
               off_door=_DOOR_READ, sandbox=True),
+        # ── value_groups.py (CRX 2b, dark behind CRM_VALUE_GROUPS_ORGS) ──
+        Route("GET", "/crm/value-groups", "", "X", reason=_VALUE_GROUPS),
+        Route("POST", "/crm/value-groups", "", "X", reason=_VALUE_GROUPS),
+        Route("POST", "/crm/value-groups/suggest", "", "X", reason=_VALUE_GROUPS),
+        Route("PATCH", "/crm/value-groups/{group_id}", "", "X", reason=_VALUE_GROUPS),
+        Route("DELETE", "/crm/value-groups/{group_id}", "", "X", reason=_VALUE_GROUPS),
+        Route("POST", "/crm/value-groups/{group_id}/restore", "", "X", reason=_VALUE_GROUPS),
         # ── own_modules.py (CRX-1a, dark behind CRM_MODULES_ORGS) ──
         # CRX-1b (task 2734): the create and the add have a chat tool, on one card.
         Route("POST", "/crm/modules", "crm_create_module", "B", off_door=_DOOR_WRITE),

@@ -286,7 +286,10 @@ CORE_SCHEMA_CEILINGS: dict[str, int] = {
     "read_attachment": 300,
     # WS-VOX VOX-3: the "when to call" rule is in the docstring in full,
     # because a native agent reads no addendum. Measured 252.
-    "analyze_image": 280,
+    # 2026-12-11, task 6040: 280 -> 300. ATTACHMENT_OCR is on by default, so the
+    # rule also sends the text of a scan to the free read_attachment. Measured
+    # 292, and 277 with the flag off. The total ceiling did not move.
+    "analyze_image": 300,
     "recall_notes": 215,
     "run_diagnostics": 240,
     "run_script": 270,

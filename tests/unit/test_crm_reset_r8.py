@@ -90,6 +90,8 @@ EMPTIED = (
     "crm_mapping_plans",
     # CRM-M4a: the lead statuses of each lead pipeline.
     "crm_lead_pipeline_stages",
+    # CRX 2b: the value groups hold the values of the old account's records.
+    "crm_value_group_members", "crm_value_groups",
 )
 #: What the start over keeps. The same set as ``core.RESET_KEEPS``.
 KEPT = ("crm_settings", "crm_views", "crm_sync_runs", "crm_auto_lead_cursors",
@@ -310,6 +312,13 @@ def _seed(p: Any, org: str, *, tag: str, deals: int, status: str = "disconnected
             "INSERT INTO crm_digests (organization_id, week_start, numbers, "
             "body, tries, stored_at) VALUES (CAST(:o AS uuid), DATE '2026-10-05', "
             "'{}'::jsonb, 'A digest.', 1, now())"), o)
+        c.execute(text(
+            "WITH g AS (INSERT INTO crm_value_groups (organization_id, entity, field_key, "
+            "label, label_norm, created_by) VALUES (CAST(:o AS uuid), 'leads', "
+            "'lead_source', 'Online', 'online', 'a@x.test') RETURNING id) "
+            "INSERT INTO crm_value_group_members (organization_id, entity, field_key, "
+            "value_norm, group_id, value) SELECT CAST(:o AS uuid), 'leads', "
+            "'lead_source', 'webform', id, 'Web form' FROM g"), o)
         c.execute(text(
             "INSERT INTO crm_module_records (organization_id, module, ext_source, "
             "ext_id, name, fields) VALUES (CAST(:o AS uuid), 'Products', 'zoho', "

@@ -66,7 +66,7 @@ from gateway.db import get_db as _get_db  # noqa: F401
 from gateway.db import tenant_session as _tenant_session  # noqa: F401
 from gateway.routes.crm.access import require_crm_access
 from gateway.routes.crm.flags import require_crm_enabled
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 _log = get_logger("gateway.crm")
@@ -455,6 +455,10 @@ class ListResponse(BaseModel):
 
     rows: list[dict]
     total: int
+    #: CRX 2b (task 6056): the key of a filter on a value group or on one value
+    #: of it → the stored values that it counted. Absent without such a filter.
+    matched: dict[str, list[str]] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
 
 
 # ── Entity registry ─────────────────────────────────────────────────────────
@@ -1757,8 +1761,16 @@ async def _custom_filters(
         r.key: getattr(r, "label", None) or r.key for r in rows
         if r.key in known and getattr(r, "retired_at", None) is not None
     }
-    grouped, worded = _parse_custom(entity, custom, known, retired)
+    # CRX 2b (task 6056): a field with value groups, such as the lead source.
+    # It is a fixed column, so it is no custom key. Off the flag, no pair is
+    # taken and no statement runs.
+    from gateway.routes.crm.value_groups import list_filters
+
+    left, group_clauses, group_bound = await list_filters(db, entity, custom, known)
+    grouped, worded = _parse_custom(entity, tuple(left), known, retired)
     clauses, bound = custom_value_clauses("custom", grouped)
+    clauses.extend(group_clauses)
+    bound.update(group_bound)
     if worded:
         more, more_bound = await _word_clauses(db, entity, worded, zoned=zoned)
         clauses.extend(more)
@@ -3916,6 +3928,8 @@ RESET_TABLES: tuple[str, ...] = (
     "crm_field_fill",
     # CRM-Q28: the weekly digests count the records of the old account.
     "crm_digests",
+    # CRX 2b (task 6056): the value groups hold the values of the records above.
+    "crm_value_group_members", "crm_value_groups",
 )
 
 #: What the start over keeps: the access rule and the mode row, the saved

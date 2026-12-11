@@ -68,6 +68,7 @@ from gateway.routes.crm.field_sql import (
 )
 from gateway.routes.crm.fields import custom_defs
 from gateway.routes.crm.flags import core_filter_words_allowed
+from gateway.routes.crm.value_groups import pin_filters
 from pydantic import BaseModel, field_validator
 from sqlalchemy import text
 
@@ -476,6 +477,14 @@ def _without_retired(view: ViewOut, retired: frozenset[str], *,
     })
 
 
+async def _pinned(db: Any, entity: str, filters: dict[str, Any]) -> dict[str, Any]:
+    """CRX 2b: the filters with each value group by its id, so a rename changes
+    no saved view. An id is longer than a word, so the size is checked again."""
+    out = await pin_filters(db, entity, filters)
+    _check_json("filters", out)
+    return out
+
+
 async def _via(request: Request | None) -> str:
     """``chat`` when the CRM assistant sent this write, else ``ui``
     (``change_log.via_of``, P-3f, task 3956). FastAPI always passes the
@@ -501,6 +510,7 @@ async def create_view(
     via = await _via(request)
     async with _tenant_session() as db:
         await _check_words_now(db, user, payload.entity, payload.filters)
+        filters = await _pinned(db, payload.entity, payload.filters)
         if pipeline:
             # CRM-M4a repair 1: a deals view names a deal pipeline only. The
             # board of a lead pipeline answers 404, so the save refuses it.
@@ -522,7 +532,7 @@ async def create_view(
             {
                 "entity": payload.entity, "name": name, "me": me,
                 "shared": payload.shared, "layout": payload.layout,
-                "filters": json.dumps(payload.filters),
+                "filters": json.dumps(filters),
                 "sort": json.dumps(payload.sort) if payload.sort is not None else None,
                 "columns": (
                     json.dumps(payload.columns) if payload.columns is not None else None
@@ -626,7 +636,9 @@ async def patch_view_in(
             # word that the list cannot apply now.
             await _check_words_now(db, user, row.entity, payload.filters)
         sets.append("filters = CAST(:filters AS jsonb)")
-        bound["filters"] = json.dumps(payload.filters)
+        bound["filters"] = json.dumps(
+            await _pinned(db, row.entity, payload.filters)
+            if undoes is None else payload.filters)
     pipeline = _check_shape(
         row.entity, layout,
         payload.sort if "sort" in given else None,

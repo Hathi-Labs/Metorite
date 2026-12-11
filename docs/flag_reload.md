@@ -885,6 +885,20 @@ read and `routes/crm/questions.certified_tax_id_field` ask it on each call. A
 reload applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`.
 
+`CRM_VALUE_GROUPS_ORGS` turns on the value groups of the CRM
+(`crm_complete.md` §5, slice 2b). For each listed org, a CRM admin puts the
+lead sources that mean the same into a group. The Leads list, the board, the
+totals and the chat then count each approved group as one source. `*` lists
+every org, and the default is empty. Empty answers 404 on the group paths, and
+the stored groups stay. A saved view that filters by a lead source opens with
+no such filter then, and it says so. The view keeps the filter for later.
+
+Its one reader is `gateway.routes.crm.flags.value_groups_allowed`. Each route
+and each read asks it. A reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`. The button "Suggest groups" also
+needs `crm.value_groups` in `DECIDE_FEATURE_MODES`, and the org in the list of
+`CRM_DECIDE_ORGS`.
+
 `EMAIL_DEFAULT_RULES_ORGS` makes the default email rules run by default
 (`email_app_master_plan.md` §12.3.13.7, task 5636, owner 2026-12-08). For
 each listed org, a mailbox gets the preset rules once after its first sync, at
