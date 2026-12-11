@@ -3,8 +3,8 @@
 Spec: ``project-docs/specs/metorite_forge.md`` §5 "The four checks", §5.1
 "No third axis" and §14.2 FORGE-3.
 
-FORGE-3 builds two of the four checks. FORGE-4 adds the account check and the
-room check here, and FORGE-24 adds the machine mode of a project.
+FORGE-3 builds two of the four checks. The account check and the room check
+are advisory on the server, and FORGE-24 adds the machine mode of a project.
 
 * **The project check** (:func:`check_project`). The member must be able to
   open the task. It is the visibility of the task only
@@ -30,7 +30,7 @@ from typing import Any
 
 from acb_common import get_settings
 from fastapi import HTTPException
-from gateway.routes.projects.core import load_visible_task
+from gateway.routes.projects.core import assert_task_project_open, load_visible_task
 
 #: The key of a CLI: ``claude``, ``codex``, ``custom:<name>``. The same shape
 #: as the CHECK of migration 705. ``agent_runs.StartIn.agent`` reads it here,
@@ -62,6 +62,18 @@ async def check_project(db: Any, vis: Any, task_id: str) -> Any:
     return await load_visible_task(db, vis, task_id)
 
 
+async def member_sees_project(db: Any, vis: Any, task_id: str) -> str | None:
+    """FORGE-4a. The project id of the task when the take of an order may
+    start there: :func:`check_project` passes, and the project is not
+    archived. ``None`` otherwise, so one order never stops a sync."""
+    try:
+        task = await check_project(db, vis, task_id)
+        await assert_task_project_open(db, task)
+    except HTTPException:
+        return None
+    return str(task.project_id)
+
+
 async def check_person(db: Any, me: str, seat: str) -> None:
     """The person check: 403 ``not_your_machine`` unless *seat* is a machine
     record of the member *me*. *me* is the lower-case address of the session."""
@@ -77,9 +89,10 @@ async def check_person(db: Any, me: str, seat: str) -> None:
 
 
 async def is_seat(db: Any, seat: str) -> bool:
-    """True when *seat* has a machine record in the org of the session, of
-    any member (FORGE-3b). A connection with none is an editor sign-in, so
-    the member start keeps the path of before for it (§11.4 ``when_open``)."""
+    """True when the machine of *seat* reported a Foreman, in the org of the
+    session, of any member (FORGE-3b, FORGE-4a). Any other connection is an
+    editor sign-in or a machine that only reports its health. The member
+    start keeps the path of before for it (§11.4 ``when_open``)."""
     from gateway.routes.box_health import is_seat as has_record
 
     return await has_record(db, seat)

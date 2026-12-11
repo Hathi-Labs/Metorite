@@ -91,7 +91,8 @@ import {
 } from "@/lib/railSessions";
 import { CHAT_GONE_NOTICE } from "@/lib/runActivity";
 import { IDLE_RUN, runViewText, type RunStatus } from "@/lib/runStatus";
-import type { ContinueOpened } from "@/lib/chatContinue";
+import { requestContinue, type ContinueOpened } from "@/lib/chatContinue";
+import { MOVE_COPY, moveCopy } from "@/lib/chatMove";
 import {
   boundChatScope,
   addBuildThread,
@@ -130,7 +131,7 @@ import {
   requestReminderOpen,
   useKnownReminder,
 } from "./reminderOpen";
-import { markBuddyHello, markChatFirstMessage, setHelloPending, useChatPinOn, useChatTopicsOn } from "./shellPrefs";
+import { markBuddyHello, markChatFirstMessage, setHelloPending, useChatMoveOn, useChatPinOn, useChatTopicsOn } from "./shellPrefs";
 import TopicChip from "./TopicChip";
 import { chipLabel, topicMenuIsOpen, topicMoveFailed } from "./chatTopics";
 import {
@@ -210,6 +211,21 @@ const COMPOSER_FOCUS_TRIES = 40;
  * chat whose ask is out, and the dock mounts that chat only after the
  * answer, so the chat's first load reads the brief row.
  */
+/**
+ * CO-19a: the seq of a moved message counts up from here, so it never meets
+ * the seq of an ask of the store (`AssistantAsk.seq` counts up from 1).
+ */
+const MOVED_SEQ_BASE = 1_000_000_000;
+
+/** CO-19a: a message that moves to a new chat, sent there once through `autoSend`. */
+interface MovedSend {
+  seq: number;
+  sessionId: string;
+  text: string;
+  typed: boolean;
+  files: readonly File[];
+}
+
 function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: boolean }) {
   const st = useAssistant();
   const scope = useChatScope();
@@ -217,6 +233,9 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
   const [restoredId, setRestoredId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [recoveredInput, setRecoveredInput] = useState<string | undefined>();
+  // A list: a second move before the first one sent must not drop its words.
+  const [movedList, setMoved] = useState<readonly MovedSend[]>([]);
+  const movedSeq = useRef(MOVED_SEQ_BASE);
   const [briefHold, setBriefHold] = useState<string | null>(null);
   // From 0, not from the store: a `/chat?do=new-chat` that asked for a new
   // chat before this mounted must still be honoured (review of 2026-10-12).
@@ -532,6 +551,8 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
     if (!scope || !open || !activeIdForBrief || activeCount === undefined) return;
     if (st.build) return;
     if (st.reminder || opensReminder(activeIdForBrief)) return;
+    // CO-19a: a moved message is the first turn of its new chat, not a brief.
+    if (movedList.some((m) => m.sessionId === activeIdForBrief)) return;
     // The hello takes the brief's place on its visit (BUD-1).
     if (st.hello || opensHello(activeIdForBrief)) return;
     if (!wantsBrief({
@@ -565,7 +586,7 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
         clearTimeout(timer);
         release();
       });
-  }, [scope, open, st.build, st.reminder, st.hello, activeIdForBrief, activeCount, surface.chatFirst, surface.phone, refresh]);
+  }, [scope, open, st.build, st.reminder, st.hello, activeIdForBrief, activeCount, surface.chatFirst, surface.phone, refresh, movedList]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   // The reminder's context block (RM-4, §5.7 item 4). While its chat is on
@@ -608,6 +629,36 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
   const sendable =
     st.ask && decided?.seq === st.ask.seq && decided.sessionId === activeId ? st.ask : null;
 
+  // CO-19a (`chat_organization.md` §7.4): move the member's words and files to
+  // a new chat. The ONE continue route makes the chat in move mode and carries
+  // nothing. The dock opens it, as WT-2 does, and the new chat sends the words
+  // once through `autoSend`. The old chat is not touched, so a reply that runs
+  // there runs on: its stream writes to `chatStore`, which outlives the mount.
+  const moveToNewChat = useCallback(
+    async (move: { text: string; files: File[]; typed: boolean }): Promise<string | undefined> => {
+      if (!activeId) return MOVE_COPY.retry;
+      const opened = await requestContinue(activeId, fetch, { mode: "move" });
+      if (!opened.ok) return moveCopy(opened.status);
+      upsertSession({ ...createSession(ASSISTANT_AGENT), id: opened.sessionId });
+      setRestoredId(null);
+      setNotice(null);
+      movedSeq.current += 1;
+      const next: MovedSend = { seq: movedSeq.current, sessionId: opened.sessionId, ...move };
+      setMoved((list) => [...list, next]);
+      setAssistantSession(opened.sessionId);
+      refresh();
+      // CO-13: the server's list holds the link, so the mark shows at once.
+      void fetchAndMergeSessionsFromDb()
+        .then((merged) => {
+          madeHere.current.note(merged);
+          setSessions(merged);
+        })
+        .catch(() => {});
+      return undefined;
+    },
+    [activeId, refresh],
+  );
+
   // STU-CF-R2: the list that the picker shows. A build lists the threads of its app only, and the
   // regular list holds no build thread.
   const shownSessions = useMemo(
@@ -633,6 +684,10 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
      */
     briefPending: (s: ChatSession) => holdsForBrief(briefHold, s.id),
     sendable,
+    /** CO-19a: the moved message, for its new chat only. */
+    moved: movedList.find((m) => m.sessionId === activeId) ?? null,
+    consumeMoved: (seq: number) => setMoved((list) => list.filter((m) => m.seq !== seq)),
+    moveToNewChat,
     refresh,
     onSessionRefused,
     notice: notice ? { text: notice, onDismiss: () => setNotice(null) } : null,
@@ -967,6 +1022,8 @@ function AssistantSurface({ phone }: { phone: boolean }) {
   const [sheetBack] = useState(() => sheetBackOn());
   // CO-11: the shell read says whether the member may pin a chat.
   const pinsOn = useChatPinOn();
+  // CO-19a: the shell read says whether the chat may move a message to a new chat.
+  const moveOn = useChatMoveOn();
   // CO-2b: the shell read says whether the chats sort into topics.
   const topicsOn = useChatTopicsOn();
   // CO-2b: the phone's "…" control opens the topic menu, and the menu hangs
@@ -1582,9 +1639,14 @@ function AssistantSurface({ phone }: { phone: boolean }) {
                   chat.consumeRecoveredInput();
                   consumeDraft();
                 }}
-                autoSend={chat.sendable}
+                autoSend={chat.moved ?? chat.sendable}
                 assistantName={ASSISTANT_NAME}
-                onAutoSendConsumed={consumeAsk}
+                onAutoSendConsumed={(seq, outcome) => {
+                  if (chat.moved?.seq === seq) chat.consumeMoved(seq);
+                  else consumeAsk(seq, outcome);
+                }}
+                // A Studio build thread stays with its app, so its words do not move.
+                onMoveToNewChat={moveOn && !st.build ? chat.moveToNewChat : undefined}
               />
               </SidePanelFitContext.Provider>
               </PillNavigateContext.Provider>
