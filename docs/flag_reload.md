@@ -769,9 +769,9 @@ CRM-M10 "WF-4 build notes", LP-1, task 5900). For each listed org, the public pa
 of a form that holds a landing page shows its parts around the form. `*` lists
 every org, and the default is empty. Empty keeps each public page byte for byte.
 A new landing page is then 409 `landing_off`, each form reads as a plain form, and
-`GET /crm/mode` leaves out `form_landing`. It acts only where `CRM_FORMS_ORGS`
-names the org too. ⚠️ A flip back shows the stored page of each live form at once,
-with no new approval.
+`GET /crm/mode` leaves out `form_landing`. An upload of a picture is 404 (LP-3).
+It acts only where `CRM_FORMS_ORGS` names the org too. ⚠️ A flip back shows the
+stored page of each live form at once, with no new approval.
 
 Its one reader is `gateway.routes.crm.flags.form_landing_allowed`. The page, the
 preview and each save ask it on each call. A reload applies a change. The flip is
@@ -1920,8 +1920,9 @@ and it stays OWNER-GATE (`enforcement-flip`).
 
 `TEAM_CHATS_ORGS` opens Team chats for each listed org (`team_chats.md`,
 D271). On, the org keeps the messages of a work group, and a named person
-reads them. `*` lists every org, and the default is empty. TC-2a builds the
-store only, so the flag opens nothing yet.
+reads them. `*` lists every org, and the default is empty. Off, each route of
+`/team-chats` answers 404 before any other check. The sweep of the old
+messages reads no flag.
 
 Its one reader is `gateway.team_channels.flags.team_chats_allowed`. A reload
 applies a change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6

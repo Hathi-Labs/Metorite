@@ -135,6 +135,7 @@ from gateway.routes.crm.flags import (
     crm_mirror_allowed,
     form_landing_allowed,
     forms_allowed,
+    modules_allowed,
     pipelines_allowed,
     value_groups_allowed,
 )
@@ -454,6 +455,13 @@ class CrmModeModel(BaseModel):
     forms: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX-1b (task 2734): ``true`` when ``CRM_MODULES_ORGS`` lets this Native
+    #: CRM make modules of its own. The rail shows "New module" to an admin
+    #: only then. Each other CRM leaves it OUT. Each module route checks the
+    #: flag again (404).
+    modules: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRM-FORMS WF-4 (task 5900): ``true`` when ``CRM_FORM_LANDING_ORGS`` lets a
     #: form of this Native CRM be a landing page. Each other CRM leaves it OUT.
     form_landing: bool | None = Field(
@@ -509,6 +517,7 @@ async def get_crm_mode(
         cutover_done=True if switched else None,
         pipeline_create=True if mode == "native" and pipelines_allowed(org) else None,
         forms=True if mode == "native" and forms_allowed(org) else None,
+        modules=True if mode == "native" and modules_allowed(org) else None,
         form_landing=True if mode == "native" and form_landing_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
     )

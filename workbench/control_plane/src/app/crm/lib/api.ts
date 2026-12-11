@@ -580,6 +580,40 @@ export function getModuleRecord(module: string, id: string): Promise<ModuleRecor
 }
 
 /**
+ * CRX-1b: make a module of the company (a CRM admin). The answer is the module,
+ * with its stages. A refusal is a `CrmError` whose `field` is `name`, `stages`
+ * or the label of a field. The write wakes the rail.
+ */
+export function createModule(body: {
+  name: string;
+  stages: string[];
+  fields: { label: string; type: string }[];
+}): Promise<CrmModule & { stages: string[]; field_defs: unknown[] }> {
+  return writeAndWake(() =>
+    call<CrmModule & { stages: string[]; field_defs: unknown[] }>("/modules", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  );
+}
+
+/**
+ * CRX-1b: add one record to a module of the company. The body holds `name`,
+ * `owner_email` and `fields` (the stage, the contact and the fields of your own).
+ */
+export function createModuleRecord(
+  module: string,
+  body: Record<string, unknown>,
+): Promise<ModuleRecordPage> {
+  return writeAndWake(() =>
+    call<ModuleRecordPage>(`/modules/${encodeURIComponent(module)}/records`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  );
+}
+
+/**
  * Edit one generic record (CRM-Z10d). Native mode only: Mirror mode answers
  * 409 `mirrored_record`. The body holds `name`, `owner_email` and `fields`,
  * and names only the keys that change. A refusal is a `CrmError` with the
@@ -674,6 +708,11 @@ export type CrmModeBody = {
   form_landing?: boolean;
   /** CRX 2b (task 6056): true when `CRM_VALUE_GROUPS_ORGS` lets this org group its lead sources. */
   value_groups?: boolean;
+  /**
+   * CRX-1b (task 2734): true when `CRM_MODULES_ORGS` lets this Native org make
+   * modules of its own. Each other CRM leaves it out.
+   */
+  modules?: boolean;
 };
 
 /**

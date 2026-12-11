@@ -80,6 +80,11 @@ import ModuleRecordSheet from "./components/ModuleRecordSheet";
 import ValueGroupsCard from "./components/ValueGroupsCard";
 import { LEAD_SOURCE, leadSourceFilters, withLeadSource } from "./lib/valueGroups";
 import { useValueGroups } from "./lib/useValueGroups";
+import NewModuleDialog from "./components/NewModuleDialog";
+import NewModuleRecordDialog from "./components/NewModuleRecordDialog";
+import { useCachedResource } from "@/lib/useCachedResource";
+import type { FieldDef } from "./lib/fields";
+import { isOwn, makeModuleOffered } from "./lib/ownModules";
 import { moduleLabel, type ModuleLink } from "./lib/modules";
 import { openModuleRecord, selectModule } from "./lib/urlState";
 import { useCoreStates, useModules, useOverlays, useSourceLabels } from "./lib/useCrmMode";
@@ -173,6 +178,7 @@ import {
   useCrmMode,
   useFieldDefs,
   useFieldLayout,
+  useModulesFlag,
   useOwners,
   useLeadPipelines,
   usePipelineCreate,
@@ -256,6 +262,23 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const { list: suggestionList } = useSuggestions(ctx.isAdmin && ctx.mode === "mirror");
   /** The Refresh button of a module list reads page 1 again. */
   const [moduleReload, setModuleReload] = useState(0);
+  // CRX-1b (task 2734): the modules that the company makes. "New module" is for
+  // an admin of a Native CRM on `CRM_MODULES_ORGS`.
+  const modulesFlag = useModulesFlag(ctx.mode === "native");
+  const canMakeModule = makeModuleOffered({ mode: ctx.mode, flag: modulesFlag, isAdmin: ctx.isAdmin });
+  const [makingModule, setMakingModule] = useState(false);
+  const [makingRecord, setMakingRecord] = useState(false);
+  const [moduleSaving, setModuleSaving] = useState(false);
+  // The module on screen is one that the company made (it has a board and its own New).
+  const ownModule = view.tab === "module" && isOwn(modules, view.module);
+  // The fields of that module, for the "New" dialog. The list read gives them, and one row is enough.
+  const ownDefs = useCachedResource<FieldDef[] | null>(
+    makingRecord && ownModule && view.module ? `crm:module-defs:${view.module}` : null,
+    () =>
+      api
+        .listModuleRecords(view.module!, { page: 1, page_size: 1 })
+        .then((res) => res.field_defs ?? null),
+  );
   const { isMobile } = useViewMode();
   // The deal pipelines (CRM-Q3). Null until read, and null when the gateway
   // has no pipelines route: then there is one implicit pipeline and no picker.
@@ -621,6 +644,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       go(selectModule(view, module));
       if (isMobile) closeDrawer();
     },
+    make: canMakeModule
+      ? {
+          onNew: () => {
+            setMakingModule(true);
+            if (isMobile) closeDrawer();
+          },
+        }
+      : null,
   };
   function openLink(link: ModuleLink): void {
     if (link.kind === "record") openAlone(openRecord(view, PARAM_FOR[link.entity], link.id));
@@ -1017,7 +1048,20 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // the quick-create entry the old header held, at the bar's size.
   // In Mirror mode a record is made in Zoho. The verb stays, greyed out, and
   // says why (spec §3.3, CRM-U15).
-  const actions =
+  const actions = ownModule && !showHome ? (
+    // CRX-1b: a module that the company made has its own New verb, as a deal list has.
+    <Button
+      variant="secondary"
+      size="sm"
+      icon="Plus"
+      data-guide="crm.new"
+      disabled={!mayCreate}
+      title={mayCreate ? undefined : NEW_DISABLED_REASON}
+      onClick={() => setMakingRecord(true)}
+    >
+      New
+    </Button>
+  ) :
     !showHome &&
     view.tab !== "settings" && view.tab !== "reports" && view.tab !== "module" && view.tab !== "forms" ? (
       <Button
@@ -1348,6 +1392,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               me={access.email}
               onColumnsPicked={onColumnsPicked}
               counts={viewCounts}
+              own={ownModule}
+              onNew={ownModule && mayCreate ? () => setMakingRecord(true) : undefined}
             />
           ) : view.tab === "reports" ? (
             <Reports reports={store.reports} loading={store.loading} />
@@ -1571,6 +1617,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             onClose={() => go(closeRecord(view))}
             onOpenLink={openLink}
             onSaved={() => setModuleReload((n) => n + 1)}
+            own={isOwn(modules, view.moduleRecord.module)}
           />
         )}
         </SidePanelMotion>
@@ -1616,6 +1663,62 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             if (!id) return;
             setCreating(null);
             openAlone(openRecord(view, PARAM_FOR[entity], id));
+          }}
+        />
+      )}
+
+      {/* CRX-1b (task 2734): the modules that the company makes. */}
+      {canMakeModule && (
+        <NewModuleDialog
+          open={makingModule}
+          saving={moduleSaving}
+          onClose={() => setMakingModule(false)}
+          onCreate={async (body) => {
+            setModuleSaving(true);
+            try {
+              const made = await api.createModule(body);
+              setMakingModule(false);
+              go(selectModule(view, made.api_name));
+              return null;
+            } catch (err) {
+              const refusal =
+                err instanceof api.CrmError
+                  ? { message: err.message, field: err.field ?? null }
+                  : { message: api.TRY_AGAIN, field: null };
+              return refusal;
+            } finally {
+              setModuleSaving(false);
+            }
+          }}
+        />
+      )}
+      {ownModule && view.module && (
+        <NewModuleRecordDialog
+          open={makingRecord}
+          noun={moduleLabel(modules, view.module)}
+          defs={ownDefs.data ?? null}
+          loadFailed={ownDefs.error !== null && ownDefs.error !== undefined}
+          onRetry={ownDefs.refresh}
+          owners={owners}
+          me={access.email}
+          saving={moduleSaving}
+          onClose={() => setMakingRecord(false)}
+          onCreate={async (body) => {
+            const target = view.module!;
+            setModuleSaving(true);
+            try {
+              const made = await api.createModuleRecord(target, body);
+              setMakingRecord(false);
+              setModuleReload((n) => n + 1);
+              openAlone(openModuleRecord(view, target, made.record.id));
+              return null;
+            } catch (err) {
+              return err instanceof api.CrmError
+                ? { message: err.message, field: err.field ?? null }
+                : { message: api.TRY_AGAIN, field: null };
+            } finally {
+              setModuleSaving(false);
+            }
           }}
         />
       )}

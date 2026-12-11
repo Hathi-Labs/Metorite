@@ -108,6 +108,8 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
   // CRM-M10 S10b (task 5352): the seven writes of a web form.
   "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
   "crm_close_form", "crm_new_form_link", "crm_delete_form",
+  // CRX-1b (task 2734): a module that a company makes, and a record of one.
+  "crm_create_module", "crm_add_module_record",
 ]);
 
 /** Knowledge write tools: a proposal lands in the review queue. */
