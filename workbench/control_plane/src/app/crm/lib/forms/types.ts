@@ -10,6 +10,7 @@
 
 import type { CrmOwner } from "../filterBar";
 import type { DealPipeline } from "../types";
+import type { FormModuleIn } from "./moduleFromForm";
 
 /** What a visitor types into one input. */
 export type FormFieldType = "text" | "email" | "phone" | "textarea" | "select" | "checkbox" | "number" | "date";
@@ -19,6 +20,8 @@ export type FieldMapping = {
   target_id: string;
   /** A lead column or `custom.<key>`. For a deal: `contact.email`, `deal.custom.<key>`. */
   field_key: string;
+  /** WF-2d: a column of the person that the same answer fills too, such as `contact.email`. Beside a module field only. */
+  also?: string | null;
 };
 
 export type FormField = {
@@ -239,6 +242,9 @@ export type FormTestResult = {
   door: string;
 };
 
+/** The answer of `POST /crm/forms/{id}/module` (WF-2d): the form, and the module that it feeds now. */
+export type FormModuleMade = { form: Form; target: FormTargetDef };
+
 export type FormsLists = {
   pipelines: DealPipeline[];
   /** The lead pipelines of the org. Absent in an older fixture. */
@@ -261,6 +267,8 @@ export interface FormsApi {
   /** The owner of the mailbox approves the saved text of the thank-you mail (S13b). */
   approveMail(id: string, version: number): Promise<Form>;
   remove(id: string): Promise<void>;
+  /** Make a module from the questions, and send the answers there. One transaction. A CRM admin only. */
+  makeModule(id: string, body: FormModuleIn): Promise<FormModuleMade>;
   embed(id: string): Promise<FormEmbed>;
   /** The page of unsaved edits, as HTML. Show it in a sandboxed frame only. */
   preview(input: FormPreviewIn, signal?: AbortSignal): Promise<string>;

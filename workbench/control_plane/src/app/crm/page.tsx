@@ -1375,6 +1375,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             <FormsSection
               gate={formsGate}
               landing={formsLanding}
+              canMakeModule={canMakeModule}
               view={view}
               reloadToken={formsReload}
               onNavigate={(next, replace) => (replace ? replaceView(viewHref(next)) : go(next))}
