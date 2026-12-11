@@ -1,5 +1,5 @@
 -- ============================================================================
--- 722_crm_deleted_records.sql — the Recycle bin of the CRM (CRX rung 6d, task
+-- 727_crm_deleted_records.sql — the Recycle bin of the CRM (CRX rung 6d, task
 -- 6114, epic 2735).
 --
 -- What: `crm_deleted_records`, one row for each CRM record that a member deleted.

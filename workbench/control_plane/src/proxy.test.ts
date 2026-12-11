@@ -126,11 +126,16 @@ describe("proxy — the admin-consent return (EM-T3c)", () => {
       "/favicon-reply.svg",
       "/onboarding/aroh.webp",
       "/onboarding/metorite.webp",
+      // AROH-10f (task 6050): the photographs of the Aroh onboarding frame.
+      "/onboarding/aroh/sky.webp",
+      "/onboarding/aroh/meadow.webp",
+      "/onboarding/aroh/aura.webp",
+      "/onboarding/aroh/night.webp",
     ]) {
       const res = await proxy(request(path));
       expect(passed(res), path).toBe(true);
     }
-    for (const path of ["/icon.svg/x", "/icon-1024.png", "/public/icon-192.png", "/onboarding/", "/onboarding/x.webp"]) {
+    for (const path of ["/icon.svg/x", "/icon-1024.png", "/public/icon-192.png", "/onboarding/", "/onboarding/x.webp", "/onboarding/aroh", "/onboarding/aroh/", "/onboarding/aroh/x.webp", "/onboarding/aroh/sky.webp/x"]) {
       expect(passed(await proxy(request(path))), path).toBe(false);
     }
   });

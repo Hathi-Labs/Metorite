@@ -11,7 +11,7 @@ Spec: ``project-docs/specs/crm_complete.md`` §12 6c.
     POST   /crm/bulk/{id}/undo         put the old values back
 
 **One mechanism with the import (6a).** A bulk edit is a row of
-``crm_import_runs`` with ``kind = 'bulk'`` (migration 719), and each record is a
+``crm_import_runs`` with ``kind = 'bulk'`` (migration 726), and each record is a
 row of ``crm_import_rows``. So the batches of 200, the job that goes on after a
 restart, the turn with an import, the one Change history row and its Undo are the
 ones of ``imports.py``. This module owns the freeze, the count and the write of

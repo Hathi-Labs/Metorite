@@ -2971,7 +2971,23 @@ async def _write_activity(
               if waiting is not None and new_status == "in_progress" else None),
         wait_ref=wait_ref,
     )
+    # FORGE-6a: after the write, never on a replay (returned above).
+    await _after_person_prompt(db, run, user, kind=kind, answered=in_reply_to is not None,
+                               withdraws=withdraws)
     return _Written(made, True, commented, cleared)
+
+
+async def _after_person_prompt(db: Any, run: Any, user: UserContext, *, kind: str,
+                               answered: bool, withdraws: str | None) -> None:
+    """FORGE-6a (``metorite_forge.md`` §4.9). A NEW prompt of a person on the
+    locked run, in the transaction of :func:`_write_activity`. An answer of
+    the run's member makes one start order, and a withdraw cancels one that
+    did not start (``agent_run_starts.after_member_prompt``)."""
+    if kind != "prompt" or _agent_via(user) is not None:
+        return
+    from gateway.routes.projects import agent_run_starts as forge
+
+    await forge.after_member_prompt(db, run, user, answered=answered, withdraws=withdraws)
 
 
 async def _giver_name(db: Any, content: dict[str, Any]) -> str | None:

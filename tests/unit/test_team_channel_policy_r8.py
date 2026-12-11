@@ -40,7 +40,7 @@ The column "Run" says if the build ran the mutation on 2026-12-07.
 | M9 | The gate drops the channel case | ``test_dw12_*``, ``test_dw13_*``, both ``test_dw14_*`` | yes |
 | M10 | ``_READ_SQL`` drops ``organization_id = <bound org>`` (RLS still hides it, so the org predicate is defence in depth) | none: RLS alone keeps it out. Recorded here so no one reads the gap as a test | no |
 | M11 | ``crm_core_fields`` keeps the fields of ``MirrorFields`` | ``test_dw17_a_custom_field_is_refused``, ``test_dw17_a_save_with_a_custom_field_is_refused`` | yes |
-| M12 | ``ACTIONS`` gains a name | ``test_dw5_any_action_is_refused``, ``test_dw5_a_save_with_an_action_is_refused`` | yes |
+| M12 | ``ACTIONS`` gains a second name, or ``check_actions`` drops the app check of ``ACTION_APPS`` (FO-43c-2a: ``create_task`` is the one name, and it needs ``projects``) | ``test_dw5_any_action_is_refused``, ``test_dw5_a_save_with_an_action_is_refused`` | yes, 2026-12-11 |
 | V3 | ``_GROUP_ORG_SQL`` drops ``organization_id = <bound org>`` (``org_group`` has no RLS) | ``test_v3_the_group_read_names_the_bound_org_and_not_a_twin_of_org_b`` | yes |
 | V4 | ``_GROUP_LOCK_SQL`` drops ``organization_id = <bound org>`` (``org_group`` has no RLS) | ``test_v4_the_group_lock_takes_the_row_of_the_bound_org_only`` | yes |
 
@@ -204,12 +204,19 @@ def test_a_good_scope_passes_and_is_stored_clean() -> None:
 
 
 def test_dw5_any_action_is_refused() -> None:
-    """A2: the closed list is empty, so each value is a 422."""
-    assert ACTIONS == ()
+    """A2 and Q-F (FO-43c-2a): the closed list holds ``create_task`` only. Any
+    other value is a 422, and ``create_task`` needs ``projects`` in
+    ``scope.apps``. The name of the test stays from FO-43b."""
+    assert ACTIONS == ("create_task",)
     assert check_actions([]) == []
-    for bad in (["post"], ["create_task"], "post", [1]):
+    for bad in (["post"], ["update_task"], ["create_task", "post"], "post", [1]):
         with pytest.raises(PolicyError):
-            check_actions(bad)
+            check_actions(bad, {"apps": ["projects"]})
+    for scope in (None, {}, {"apps": ["crm"]}, {"apps": "projects"}):
+        with pytest.raises(PolicyError, match="projects"):
+            check_actions(["create_task"], scope)
+    assert check_actions(["create_task", "create_task"], {"apps": ["projects"]}) == [
+        "create_task"]
 
 
 def test_dw17_a_custom_field_is_refused() -> None:
@@ -782,9 +789,19 @@ async def test_dw4_each_scope_case_is_refused_and_the_empty_scope_passes(ns) -> 
 
 @_DB_GATE
 async def test_dw5_a_save_with_an_action_is_refused(ns) -> None:
+    """FO-43c-2a: a save of ``create_task`` with no ``projects`` app is a 422,
+    and so is any other name. With ``projects`` in the apps, it saves."""
     r = await _call(ns, "PUT", ns.ca, _body(actions=["create_task"]))
     assert r.status_code == 422 and "action" in r.text, r.text
+    r = await _call(ns, "PUT", ns.ca, _body({"apps": ["projects"], "projects": [ns.p1]},
+                                             actions=["update_task"]))
+    assert r.status_code == 422 and "action" in r.text, r.text
     assert _rows(ns, ns.a) == []
+    scope = {"apps": ["projects"], "projects": [ns.p1]}
+    r = await _call(ns, "PUT", ns.ca, _body(scope, actions=["create_task"]))
+    assert r.status_code == 200, r.text
+    assert r.json()["policy"]["actions"] == ["create_task"]
+    assert _rows(ns, ns.a) == [(ns.a, ns.ca, f"group:{GROUP}", scope, ["create_task"])]
 
 
 @_DB_GATE

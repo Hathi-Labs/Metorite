@@ -203,7 +203,7 @@ org outside ``CRM_BULK_EDIT_ORGS`` gets 404.
 (migration 721). An org outside ``CRM_TAGS_ORGS`` gets 404.
 
 ``recycle.py`` is CRX rung 6d (task 6114) — ``/crm/recycle``, the Recycle bin: each
-deleted record for 30 days (migration 722, ``crm_deleted_records``). An org outside
+deleted record for 30 days (migration 727, ``crm_deleted_records``). An org outside
 ``CRM_RECYCLE_BIN_ORGS`` gets 404, and its deletes keep nothing.
 
 ``merge.py`` is CRX rung 6b (task 6131) — ``/crm/duplicates/{entity}`` and
