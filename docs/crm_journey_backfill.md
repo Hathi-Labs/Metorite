@@ -20,9 +20,9 @@ backfill for the organization". A run with `--apply` writes a live organization.
    it is one.
 3. Sign in to the box as `acb`. Go to `/opt/acb/app`.
 
-**Today, each deal from Zoho gets no row.** This is normal. The date of such a
-deal comes from its Zoho history, and the read of that history (task 5884) is
-not built. Run this command again after that read exists and ran.
+**This command gives no row to a deal from Zoho.** This is normal. The entry of
+such a deal comes from the read of its Zoho history (task 5884), which is a
+command of its own.
 
 ### 1.1 Make a backup
 
@@ -119,14 +119,14 @@ run. So an old move of a deal that changed its pipeline counts in the new one.
 |---|---|
 | Made in Metorite, by a person or by a form | The day that it was made |
 | A lead from Zoho | `Created_Time` of Zoho |
-| A deal from Zoho | Its first move in the Zoho history |
+| A deal from Zoho | No row here. The read of the Zoho history writes it, in the first stage. |
 | Each other record | No date, so no row |
 
 The day of an import is never a date. These records have no date:
 
 - A lead from Zoho with a `Created_Time` that is not there, has no time zone, or
   is in the future.
-- A deal from Zoho with no Zoho history.
+- A deal from Zoho with no entry from the Zoho history.
 - A record of a file import with no id of its source.
 
 The row holds the stage of the record on the day of the run. The row itself

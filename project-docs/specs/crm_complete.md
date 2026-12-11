@@ -363,7 +363,7 @@ in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` fi
   **`changed_at` is the creation date in the source system:**
   1. A native record (no `ext_source`, no `zoho_id`) takes `created_at`.
   2. An imported lead takes Zoho `Created_Time`, kept in `custom`. Verify the key for each org with a read-only SELECT first.
-  3. An imported deal takes the first `Stage_History` time of task 5884. Zoho returned no `Created_Time` for Deals on 2026-08-06 (`sync_zoho.py:415`).
+  3. An imported deal takes the first `Stage_History` time of task 5884. 1b writes that entry row itself, in the first stage, so this job gives the deal no row (see "As built"). Zoho returned no `Created_Time` for Deals on 2026-08-06 (`sync_zoho.py:415`).
   4. Otherwise the record gets **no row**. It counts as "undated" in the funnel footnote.
   **The import day is never a date.** If it were, every cohort would land on 11 October.
 - **Zoho history rows** of 1b get `origin = 'zoho_history'` (matched by `changed_by = 'zoho-history'`) and their ids matched by stage name.
@@ -374,7 +374,8 @@ in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` fi
 - **As built:** `scripts/crm_journey_backfill.py`, with the job in `routes/crm/journey_backfill.py` and its statements in `pipeline.py`. The owner's steps are in `docs/crm_journey_backfill.md`. Nobody ran it on a live org. Build notes:
   - A record with `source = 'import'` and no id of its source gets no row. Rule 1 would give it the day of the import.
   - A `Created_Time` with no time zone, before 1990 or after today counts as undated.
-  - The date of a deal is the first `zoho-history` move. 1b is not built yet, so an imported deal is undated until it runs. Then this job runs again.
+  - This departs from rule 3. The job gives no row to an imported deal. Its first `zoho-history` move is the day that the deal left its first stage, and a deal in one stage has no move.
+  - So 1b writes the entry of the deal: the first stage, the first time, origin `zoho_history`. The deal is undated until 1b ran.
   - The row of the backfill is no sign of life and no start of a dwell. A record with `source = 'import'` counts as imported in the funnel, and its live entry row (B9) still dates it.
   - The undo is `--undo`. It removes the rows of `system:backfill` only.
 

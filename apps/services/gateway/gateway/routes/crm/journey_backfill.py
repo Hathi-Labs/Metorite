@@ -11,9 +11,10 @@ current stage.
 
 **Where the date comes from** (:func:`birth`). A record that a person or a form
 made here takes its ``created_at``. An imported lead takes the Zoho
-``Created_Time`` of its ``custom``. An imported deal takes its first Zoho
-history move (task 5884). A record with no such date gets no row, and the
-report counts it as undated. ⚠️ **The import day is never a date.**
+``Created_Time`` of its ``custom``. An imported deal gets no row here: the read
+of the Zoho history (task 5884) writes its entry, in the first stage of that
+history. A record with no date gets no row, and the report counts it as
+undated. ⚠️ **The import day is never a date.**
 
 **What it does not do.** It writes ``crm_status_changes`` and nothing else. It
 changes no lead and no deal, and it adds no activity. It sends no CRM event, so
@@ -63,10 +64,10 @@ EARLIEST = datetime(1990, 1, 1, tzinfo=UTC)
 #: Keyset start: no record has this id.
 _START = "00000000-0000-0000-0000-000000000000"
 
-CREATED, ZOHO_CREATED, ZOHO_HISTORY = "created_at", "zoho_created_time", "zoho_history"
+CREATED, ZOHO_CREATED = "created_at", "zoho_created_time"
 NO_LEAD_DATE, NO_DEAL_DATE, NO_SOURCE_ID = (
     "imported lead with no usable Zoho Created_Time",
-    "imported deal with no Zoho stage history",
+    "imported deal with no entry from the Zoho history",
     "imported record with no id of its source",
 )
 
@@ -113,13 +114,14 @@ def birth(entity: Entity, row: Any, now: datetime) -> tuple[datetime | None, str
         if row.source == "import":
             return None, NO_SOURCE_ID
         return row.created_at, CREATED
-    if entity is LEADS:
-        at, told, missing = instant(row.created_time, zoned=True), ZOHO_CREATED, NO_LEAD_DATE
-    else:
-        at, told, missing = row.first_history, ZOHO_HISTORY, NO_DEAL_DATE
+    if entity is DEALS:
+        # Its first Zoho move is the day that it left its first stage, so that
+        # day is no birth. The read of the Zoho history writes the true entry.
+        return None, NO_DEAL_DATE
+    at = instant(row.created_time, zoned=True)
     if at is None or not EARLIEST <= at <= now:
-        return None, missing
-    return at, told
+        return None, NO_LEAD_DATE
+    return at, ZOHO_CREATED
 
 
 @asynccontextmanager
@@ -155,9 +157,6 @@ async def _page(db: Any, entity: Entity, org: str, after: str, size: int) -> lis
         "SELECT r.id, r.created_at, r.source, r.ext_source, r.zoho_id, "
         "r.custom ->> 'Created_Time' AS created_time, r.pipeline_id, r.status_id, "
         "s.name AS stage, "
-        "(SELECT min(h.changed_at) FROM crm_status_changes h "
-        " WHERE h.entity_type = :kind AND h.entity_id = r.id AND h.event = 'move' "
-        " AND h.changed_by = :history) AS first_history, "
         "EXISTS (SELECT 1 FROM crm_status_changes m WHERE m.entity_type = :kind "
         " AND m.entity_id = r.id AND m.event = 'move') AS moved "
         f"FROM {entity.table} r JOIN {entity.status_table} s ON s.id = r.status_id "
@@ -165,7 +164,7 @@ async def _page(db: Any, entity: Entity, org: str, after: str, size: int) -> lis
         "AND NOT EXISTS (SELECT 1 FROM crm_status_changes e WHERE e.entity_type = :kind "
         " AND e.entity_id = r.id AND e.event = :entered) "
         "ORDER BY r.id LIMIT :size"
-    ), {"kind": kind, "history": pipeline.ZOHO_HISTORY_ACTOR, "entered": EVENT_ENTERED,
+    ), {"kind": kind, "entered": EVENT_ENTERED,
         "org": org, "after": after, "size": size})).fetchall())
 
 
