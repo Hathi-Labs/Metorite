@@ -19,6 +19,7 @@ import {
   type ReplaceBody,
   type WithdrawBody,
   agentRunRows,
+  agentRunRowsOrNull,
   normalizeRunDetail,
   stampStrands,
 } from "./agentRuns";
@@ -3566,6 +3567,13 @@ export const agentRunsApi = {
       throw err;
     }
   },
+
+  /**
+   * The runs of a task as PROOF (FORGE-9a): `null` when the answer holds no
+   * list, and an error for each refusal. `list` reads the first as no runs.
+   */
+  listForProof: async (taskId: string): Promise<AgentRun[] | null> =>
+    agentRunRowsOrNull<AgentRun>(await call<unknown>(`tasks/${encodeURIComponent(taskId)}/agent-runs`)),
 
   /** One run, with the activities after the cursor `after` (a `seq`). */
   get: async (runId: string, after?: number, order?: "newest"): Promise<AgentRunDetail> => {

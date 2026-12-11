@@ -27,7 +27,7 @@ import { QuickAskFields } from "../components/QuickAskFields";
 import type { BlockPlace } from "./agentBlock";
 import { type AgentRun, type AgentStartBody, type AgentStartResult, OPEN_RUN_STATUSES } from "./agentRuns";
 import { ProjectsApiError, agentRunsApi } from "./api";
-import { startMany, startPayload } from "./askAgent";
+import { ASK_COPY, startMany, startPayload } from "./askAgent";
 import {
   RUNS_PAGE,
   type StartAttempt,
@@ -55,7 +55,7 @@ const place = (over: Partial<BlockPlace> = {}): BlockPlace => ({
 
 const ME = "me@x.test";
 /** A task with no open run of the member. */
-const CLEAR = { me: ME, list: async () => [] as AgentRun[] };
+const CLEAR = { me: ME, list: async () => [] as AgentRun[], stillOpen: () => true };
 
 const run = (status: string, member = ME): AgentRun =>
   ({ id: "r9", task_id: "t1", member_email: member, status, state: "working" }) as unknown as AgentRun;
@@ -162,7 +162,7 @@ describe("the key of a start", () => {
   };
   const once = async (text: string, placeId: string, attempt: StartAttempt | null) => {
     const done = await startQuick({ taskId: "t1", placeId, text, attempt, start, remember: () => undefined, ...CLEAR });
-    if (done.ok || done.needsText) throw new Error("the stub refuses each start");
+    if (done.ok || done.why !== "failed") throw new Error("the stub refuses each start");
     return done;
   };
 
@@ -244,21 +244,55 @@ describe("an open run of the member", () => {
     ["the read at the press fails", async () => { throw new ProjectsApiError("Down.", 503); }],
     ["the routes went off", async () => null],
   ])("%s: no POST, and a text is needed", async (_, list) => {
+    for (const held of [null, { sig: "s", key: "k" }]) {
+      const mock = stubStart();
+      const remember = vi.fn();
+      const done = await startQuick({
+        taskId: "t1", placeId: "p1", text: "", attempt: held, me: ME, list, stillOpen: () => true,
+        start: agentRunsApi.start, remember,
+      });
+      // A held attempt went out once, so "nothing is sent yet" can be false.
+      expect(done).toEqual({ ok: false, why: "needsText", maybeArrived: held !== null, attempt: held });
+      expect(mock).not.toHaveBeenCalled();
+      expect(remember).not.toHaveBeenCalled();
+    }
+  });
+
+  it("sends nothing when the dialog closes while the read runs", async () => {
     const mock = stubStart();
-    const remember = vi.fn();
-    const held = { sig: "s", key: "k" };
+    let open = true;
     const done = await startQuick({
-      taskId: "t1", placeId: "p1", text: "", attempt: held, me: ME, list, start: agentRunsApi.start, remember,
+      taskId: "t1", placeId: "p1", text: "", attempt: null, me: ME, remember: () => undefined,
+      list: async () => { open = false; return []; },
+      stillOpen: () => open,
+      start: agentRunsApi.start,
     });
-    expect(done).toEqual({ ok: false, needsText: true, attempt: held });
+    expect(done).toEqual({ ok: false, why: "closed", attempt: null });
     expect(mock).not.toHaveBeenCalled();
-    expect(remember).not.toHaveBeenCalled();
+  });
+
+  it("an answer with no list is no proof, and an empty list is", async () => {
+    const read = async (body: unknown) => {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body))));
+      return opens(() => agentRunsApi.listForProof("t1"));
+    };
+    expect(await read({ rows: [] })).toBe(true);
+    for (const body of [{}, null, { rows: null }, { detail: "x" }]) expect(await read(body)).toBe(false);
+  });
+
+  it("a full page is the page of the gateway", () => {
+    const py = readFileSync(
+      join(__dirname, "../../../../../../apps/services/gateway/gateway/routes/projects/agent_runs.py"), "utf8",
+    );
+    const route = py.match(/async def list_task_agent_runs\([\s\S]*?\.fetchall\(\)/)?.[0] ?? "";
+    expect([...route.matchAll(/LIMIT (\d+)/g)].map((m) => Number(m[1]))).toEqual([RUNS_PAGE]);
   });
 
   it("reads before it posts", async () => {
     const seen: string[] = [];
     await startQuick({
       taskId: "t1", placeId: "p1", text: "", attempt: null, me: ME, remember: () => undefined,
+      stillOpen: () => true,
       list: async (id) => { seen.push(`read ${id}`); return []; },
       start: async (id) => { seen.push(`post ${id}`); return RESULT; },
     });
@@ -327,7 +361,7 @@ describe("the wiring of the dialog", () => {
   it("starts in the last known shape, and asks the gateway and the runs for the short one", () => {
     expect(src).toContain("const [quickStart, setQuickStart] = useState(knownQuickStart);");
     expect(src).toContain("keepQuickStart(on);");
-    expect(src).toMatch(/await opensShort\(\{[\s\S]{0,200}list: agentRunsApi\.list,[\s\S]{0,60}if \(!live\) return;/);
+    expect(src).toMatch(/await opensShort\(\{[\s\S]{0,200}list: agentRunsApi\.listForProof,[\s\S]{0,60}if \(!live\) return;/);
     expect(src).toContain("setQuickStart(short);");
     expect(src).toMatch(/setRows\(\[\]\);\s+setQuickStart\(false\);\s+setListFailed\(true\);/);
     // No list yet means no place, so the button stays disabled.
@@ -339,12 +373,20 @@ describe("the wiring of the dialog", () => {
   });
 
   it("turns into the long shape when the member may have an open run, and keeps the text", () => {
-    const turn = src.match(/if \(!done\.ok && done\.needsText\) \{([\s\S]*?)return;/)?.[1] ?? "";
+    const turn = src.match(/done\.why === "needsText"\) \{([\s\S]*?)return;/)?.[1] ?? "";
     expect(turn).toContain("setQuickStart(false);");
     expect(turn).toContain("setConnectionId(place.id);");
-    expect(turn).toContain("setError(ASK_COPY.maybeWorking);");
+    expect(turn).toContain("setNotice(done.maybeArrived ? ASK_COPY.maybeArrived : ASK_COPY.maybeWorking);");
+    expect(turn).toContain("if (done.maybeArrived) onFinished?.([]);");
+    expect(ASK_COPY.maybeWorking).toMatch(/^Nothing is sent yet/);
+    expect(ASK_COPY.maybeArrived).not.toMatch(/nothing is sent/i);
     expect(turn).not.toContain("setText");
-    expect(src).toMatch(/me: email,\s+list: agentRunsApi\.list,\s+start: agentRunsApi\.start,/);
+    expect(src).toMatch(/me: email,\s+list: agentRunsApi\.listForProof,\s+stillOpen: \(\) => shown\.current,\s+start: agentRunsApi\.start,/);
+  });
+
+  it("knows that it closed, also when the page takes it away", () => {
+    expect(src).toMatch(/shown\.current = open;\s+return \(\) => \{\s+shown\.current = false;/);
+    expect(src).toContain('if (!done.ok && done.why === "closed") return;');
   });
 
   it("holds the project from the open, and uses it for the last machine", () => {

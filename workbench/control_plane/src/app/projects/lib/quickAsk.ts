@@ -28,7 +28,7 @@ export function isQuickAsk(quickStart: boolean, taskCount: number): boolean {
 
 /* ── The open run ────────────────────────────────────────────────────────── */
 
-/** The gateway gives at most this many runs of a task. A full page may hide an older one. */
+/** The gateway gives at most this many runs of a task (`quickAsk.test.ts` ties the two). A full page may hide an older one. */
 export const RUNS_PAGE = 50;
 
 type ListRuns = (taskId: string) => Promise<readonly AgentRun[] | null>;
@@ -111,13 +111,18 @@ export function canSend(ask: {
 
 export type QuickOutcome =
   | { ok: true; result: AgentStartResult; attempt: null }
-  /** Nothing was sent: the member may have an open run. The text is needed now. */
-  | { ok: false; needsText: true; attempt: StartAttempt | null }
-  | { ok: false; needsText: false; error: string; attempt: StartAttempt };
+  /** Nothing was sent: the member closed the dialog while the read ran. */
+  | { ok: false; why: "closed"; attempt: StartAttempt | null }
+  /**
+   * Nothing was sent: the member may have an open run. With an attempt held,
+   * that run can be the one of the last press, whose answer got lost.
+   */
+  | { ok: false; why: "needsText"; maybeArrived: boolean; attempt: StartAttempt | null }
+  | { ok: false; why: "failed"; error: string; attempt: StartAttempt };
 
 /**
  * Start one agent on one task. It reads the runs of the task again first, and
- * sends nothing when the member may have an open one. (A run that opens between
+ * sends nothing when the member may have an open one, or closed the dialog. (A run that opens between
  * that read and the request is the gateway's to refuse: §14.2.)
  *
  * No text sends "Work on this task". A failure
@@ -132,12 +137,16 @@ export async function startQuick(ask: {
   attempt: StartAttempt | null;
   me: string;
   list: ListRuns;
+  /** Is the dialog still open? Asked after the read, and before the request. */
+  stillOpen: () => boolean;
   start: (taskId: string, body: AgentStartBody) => Promise<AgentStartResult>;
   remember: (placeId: string) => void;
   makeKey?: () => string;
 }): Promise<QuickOutcome> {
-  if (!(await readMayStart(ask.taskId, ask.me, ask.list))) {
-    return { ok: false, needsText: true, attempt: ask.attempt };
+  const clear = await readMayStart(ask.taskId, ask.me, ask.list);
+  if (!ask.stillOpen()) return { ok: false, why: "closed", attempt: ask.attempt };
+  if (!clear) {
+    return { ok: false, why: "needsText", maybeArrived: ask.attempt !== null, attempt: ask.attempt };
   }
   const body = instructionOf(ask.text).slice(0, MAX_INSTRUCTION);
   const attempt = startKey(ask.attempt, ask.placeId, body, ask.makeKey ?? newIdempotencyKey);
@@ -153,7 +162,7 @@ export async function startQuick(ask: {
     const status = err instanceof ProjectsApiError ? err.status : undefined;
     return {
       ok: false,
-      needsText: false,
+      why: "failed",
       error: startFailure(status, err instanceof Error ? err.message : undefined),
       attempt,
     };

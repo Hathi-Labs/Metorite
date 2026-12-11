@@ -96,6 +96,8 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Something to know, where nothing failed (FORGE-9a). */
+  const [notice, setNotice] = useState<string | null>(null);
   /**
    * May the dialog be the short one (FORGE-9a)? While the reads run, the last
    * word of the gateway on this page, so a second open does not jump.
@@ -110,6 +112,14 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
 
   const taskIds = targets.map((t) => t.id).join(",");
   const me = useRef(email);
+  /** Is the dialog on the screen? A start asks it after its read. */
+  const shown = useRef(false);
+  useEffect(() => {
+    shown.current = open;
+    return () => {
+      shown.current = false;
+    };
+  }, [open]);
   useEffect(() => {
     me.current = email;
   }, [email]);
@@ -123,6 +133,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
     setRows(null);
     setListFailed(false);
     setError(null);
+    setNotice(null);
     setOutcomes(null);
     void listMyAgents()
       .then(async (found) => {
@@ -132,7 +143,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
           quickStart: on,
           taskIds: taskIds.split(","),
           me: me.current,
-          list: agentRunsApi.list,
+          list: agentRunsApi.listForProof,
         });
         if (!live) return;
         const usable = askableConnections(found?.connections);
@@ -164,6 +175,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
     if (!ready || busy) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     if (place) {
       const target = targets[0];
       const done = await startQuick({
@@ -172,17 +184,21 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
         text,
         attempt: attempt.current,
         me: email,
-        list: agentRunsApi.list,
+        list: agentRunsApi.listForProof,
+        stillOpen: () => shown.current,
         start: agentRunsApi.start,
         remember: (id) => keepPlaceOf(email, projectId, id),
       });
       attempt.current = done.attempt;
       setBusy(false);
-      if (!done.ok && done.needsText) {
+      if (!done.ok && done.why === "closed") return;
+      if (!done.ok && done.why === "needsText") {
         // The long dialog, with the text and the machine of the member.
         setQuickStart(false);
         setConnectionId(place.id);
-        setError(ASK_COPY.maybeWorking);
+        setNotice(done.maybeArrived ? ASK_COPY.maybeArrived : ASK_COPY.maybeWorking);
+        // The last press may have made a run: the board reads its tasks again.
+        if (done.maybeArrived) onFinished?.([]);
         return;
       }
       if (!done.ok) {
@@ -301,6 +317,16 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
         {overLimit ? (
           <p role="alert" data-ask-agent-limit="" className="text-destructive">
             {bulkLimitText(targets.length)}
+          </p>
+        ) : null}
+
+        {notice ? (
+          <p
+            role="status"
+            data-ask-agent-notice=""
+            className="rounded-md border border-border bg-muted px-2 py-1.5 text-foreground"
+          >
+            {notice}
           </p>
         ) : null}
 
