@@ -21,11 +21,9 @@ def test_each_caller_of_the_owned_fetch_reads_what_is_due() -> None:
     sources = {p.name: p.read_text(encoding="utf-8") for p in root.rglob("*.py")}
     callers = {name for name, src in sources.items() if re.search(
         r"await (_fetch_owned_attachment|fetch_attachment_for_account)\(", src)}
-    # forward.py refuses the files of an IMAP mailbox before its fetch (422).
     assert callers == {"attachments.py", "draft_files.py", "forward.py",
                        "held_card.py", "insights_job.py"}
-    assert "_IMAP_FILES" in sources["forward.py"]
-    for name in callers - {"forward.py"}:
+    for name in callers:
         assert "read_pending(" in sources[name], name
     # One owned fetch, one read: each call of the routes and of the send.
     assert sources["attachments.py"].count("read_pending(") == 4
