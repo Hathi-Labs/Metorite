@@ -1940,8 +1940,13 @@ if _HAS_MAF:
             # forwarded WhatsApp turn gets 409 ``forwarded_thread``. The org is
             # the session's (R5). With the flag off, it reads no row. Fence:
             # tests/unit/test_wa_forward_path.py.
+            from gateway import chat_deleted
             from gateway.routes.agent import _refuse_forward_thread
 
+            # Task 6075: no run on a chat that the member deleted.
+            await chat_deleted.refuse_if_deleted(
+                None, input_data.get("thread_id") or input_data.get("threadId"),
+                _organization_id)
             await _refuse_forward_thread(
                 input_data.get("thread_id") or input_data.get("threadId"),
                 _organization_id)

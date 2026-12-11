@@ -30,6 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 ROOMS = "apps/services/gateway/gateway/routes/rooms.py"
 CHAT = "apps/services/gateway/gateway/routes/chat.py"
+EXECUTOR = "apps/services/orchestrator/orchestrator/executor.py"
 
 #: Each door. It calls ``refuse_share`` before its first write.
 DOORS = {(ROOMS, "_add_participant"), (ROOMS, "_set_visibility"), (ROOMS, "_update_room")}
@@ -37,6 +38,10 @@ DOORS = {(ROOMS, "_add_participant"), (ROOMS, "_set_visibility"), (ROOMS, "_upda
 NOT_A_DOOR = {
     (CHAT, "_ensure_session_rows"): "the owner row of the member who made the chat",
     (CHAT, "_patch_session"): "the title, the preview, the count and the archive",
+    # The old SQL took the owner in its ON CONFLICT, which the finder missed.
+    # A row of the owner `system` is no member's. It opens to its own runner.
+    (EXECUTOR, "_store_session_id"): "a `system` row goes to the member who runs it",
+    (EXECUTOR, "_write"): "the body of _store_session_id",
 }
 
 _OPENS = re.compile(
