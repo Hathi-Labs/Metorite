@@ -996,8 +996,9 @@ html[data-brand="aroh"] [data-aroh-onboarding] {
   --ao-ink-2: #a3b3aa;
   --ao-ink-3: #a3b3aa;
   --ao-line: #263b30;
-  /* The edge of a field: 3 : 1 or more on the field (WCAG 1.4.11, spec §3.1). */
-  --ao-edge: #647a6f;
+  /* The edge of a field: the control edge of the look (AROH-10b). It is
+     3 : 1 or more on the field (WCAG 1.4.11, spec §3.1). */
+  --ao-edge: var(--aroh-control-edge);
   --ao-field: #1b2a22;
   --ao-pill: #35d68a;
   --ao-pill-ink: #080e0c;
@@ -1035,7 +1036,7 @@ html[data-brand="aroh"].light [data-aroh-onboarding] {
   --ao-ink-2: #263123;
   --ao-ink-3: #47683d;
   --ao-line: #ccc9c0;
-  --ao-edge: #7e8c83;
+  --ao-edge: var(--aroh-control-edge);
   --ao-field: #fcfaf4;
   --ao-pill: #254619;
   --ao-pill-ink: #fff;
@@ -4172,6 +4173,15 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
 .ao-card input.cc-control::placeholder {
   color: var(--ao-ink-3);
 }
+/* A choice tile of the card ("Light or dark?"). It is a control, so its edge
+   is the control edge. The chosen tile also has a 2 px ring: a state never
+   shows by colour alone (`aroh_look.md` §6a). */
+.ao-card .cc-button[role="radio"] {
+  border-color: var(--ao-edge);
+}
+.ao-card .cc-button[role="radio"][aria-checked="true"] {
+  box-shadow: inset 0 0 0 2px var(--ao-ink);
+}
 /* The acts. `OnboardingAct` puts `ao-act` on its button, and that button is
    a pill, 52 px tall or more. The main act (`data-variant="primary"`) is the
    forest pill with the seed. Each other act is the ghost pill. Each other
@@ -4275,8 +4285,17 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
   .ao-card .cc-button.ao-act {
     border: 1px solid ButtonText;
   }
-  .ao-card .cc-button.ao-act:disabled {
+  .ao-card .cc-button.ao-act:disabled,
+  .ao-card .cc-button.ao-act:disabled .ao-seed {
     border-color: GrayText;
+  }
+  /* The chosen tile is the system highlight (the rule of AROH-10b in the
+     layer). Its text follows, and the edge is 3 px, so the state has a shape. */
+  .ao-card .cc-button[role="radio"][aria-checked="true"] {
+    border: 3px solid Highlight;
+  }
+  .ao-card .cc-button[role="radio"][aria-checked="true"] * {
+    color: inherit;
   }
   .ao-seed {
     border: 1px solid ButtonText;

@@ -128,6 +128,7 @@ function Form() {
             required
             autoComplete="email"
             inputSize="lg"
+            aria-label="Work email"
             placeholder="you@company.com"
             value={typed}
             onChange={(e) => setTyped(e.target.value)}
@@ -145,6 +146,7 @@ function Form() {
           maxLength={OTP_CODE_LENGTH}
           inputSize="lg"
           className="text-center tracking-[0.4em]"
+          aria-label="Sign-in code"
           placeholder={"0".repeat(OTP_CODE_LENGTH)}
           value={code}
           onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
