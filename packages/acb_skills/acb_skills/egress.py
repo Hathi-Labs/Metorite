@@ -53,6 +53,7 @@ and the call-time refusal: :class:`EgressGuardProvider` on the MAF path, and
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 import enum
@@ -186,7 +187,6 @@ __all__ = [
     "no_egress_for_this_run",
     "offer_continue",
     "read_untrusted_answer",
-    "redis_names_team_chat",
     "run_clear_call",
     "run_holds_mail",
     "run_read_outside_text",
@@ -621,7 +621,8 @@ class TeamChatMark(enum.StrEnum):
     #: The database or Redis did not answer, and nothing changed. Try again.
     UNAVAILABLE = "unavailable"
     #: No chat of the member: no member, no chat row, another member's chat, a
-    #: batch run, or a run that another run started.
+    #: batch run, or a run that another run started. Also an org that
+    #: ``TEAM_CHATS_ORGS`` does not hold.
     NOT_A_CHAT = "not_a_chat"
 
     def __bool__(self) -> bool:
@@ -634,6 +635,16 @@ class TeamChatState(enum.StrEnum):
     CLEAR = "clear"      # this chat read no team chat, or there is no chat
     READ = "read"        # this chat read a team chat
     UNKNOWN = "unknown"  # the database did not answer
+
+
+def _team_chats_on(organization_id: str) -> bool:
+    """True when ``TEAM_CHATS_ORGS`` opens the org. A process with no gateway
+    has no team chats."""
+    try:
+        from gateway.team_channels.flags import team_chats_allowed
+    except ImportError:
+        return False
+    return team_chats_allowed(organization_id)
 
 
 def _is_sub_run(ctx: Mapping[str, Any]) -> bool:
@@ -662,7 +673,8 @@ async def mark_team_chat_read(ctx: Mapping[str, Any] | None = None) -> TeamChatM
 
     It FAILS CLOSED, and each answer but OK is false. A run that another run
     started is :attr:`TeamChatMark.NOT_A_CHAT`: a delegated batch run binds a
-    session of its own, so nothing would hold the chat that asked.
+    session of its own, so nothing would hold the chat that asked. So is an
+    org that ``TEAM_CHATS_ORGS`` does not hold, because its runs read no column.
 
     *ctx* is the bound artifact context. Omit it to read the context of this
     frame. No part comes from a tool argument or a request field (R5). The
@@ -672,7 +684,8 @@ async def mark_team_chat_read(ctx: Mapping[str, Any] | None = None) -> TeamChatM
     session = _session_of(ctx)
     bound = ctx if ctx is not None else _bound_context()
     member = str((bound or {}).get("member") or "").strip()
-    if session is None or not member or _minted_session(bound) or _is_sub_run(bound):
+    if (session is None or not member or _minted_session(bound) or _is_sub_run(bound)
+            or not _team_chats_on(session[0])):
         _log.info("egress.team_chat_unmarked")
         return TeamChatMark.NOT_A_CHAT
     org, thread = session
@@ -691,26 +704,17 @@ async def mark_team_chat_read(ctx: Mapping[str, Any] | None = None) -> TeamChatM
     return found
 
 
-async def redis_names_team_chat(organization_id: str, session_id: str) -> bool:
-    """True when the mark that Redis holds names a team chat. It reads one key,
-    it slides no TTL, and a fault or a wait of a second is False. It is for a
-    chat whose row is gone (``gateway.team_chat_mark.recall``), and no hold
-    asks it: each hold reads the column."""
-    import asyncio
-
-    try:
-        from acb_common.tenant_redis import key, organization_scope
-
-        with organization_scope(organization_id):
-            async with asyncio.timeout(1.0):
-                value = await get_tenant_redis().get(key(MARK_NAMESPACE, session_id))
-        return _source_of_value(value) == MARK_SOURCE_TEAM_CHAT
-    except Exception:
-        return False
+#: The most seconds that a run waits for the column. A full pool waits longer.
+TEAM_CHAT_READ_S = 2.0
 
 
 async def team_chat_state(ctx: Mapping[str, Any] | None = None) -> TeamChatState:
     """Whether the chat of the run on this frame read a team chat (TC-3a).
+
+    An org that ``TEAM_CHATS_ORGS`` does not hold is CLEAR with NO read, so a
+    slow database holds no run of it. A chat that was marked before the org
+    left the flag stays closed for a share, for the save on close and for the
+    search: each of them reads the column in its own SQL, and asks no flag.
 
     It reads the column of :func:`mark_team_chat_read`, and never the mark in
     Redis, so a chat that read mail is CLEAR. It reads the run's own session,
@@ -720,7 +724,7 @@ async def team_chat_state(ctx: Mapping[str, Any] | None = None) -> TeamChatState
     from acb_skills.write_artifact import DELIVER_TO
 
     session = _session_of(ctx)
-    if session is None:
+    if session is None or not _team_chats_on(session[0]):
         return TeamChatState.CLEAR
     bound = (ctx if ctx is not None else _bound_context()) or {}
     target = bound.get(DELIVER_TO)
@@ -730,7 +734,8 @@ async def team_chat_state(ctx: Mapping[str, Any] | None = None) -> TeamChatState
     try:
         from gateway.team_chat_mark import UNKNOWN, USED, chat_state
 
-        found = {await chat_state(session[0], t) for t in dict.fromkeys(threads)}
+        async with asyncio.timeout(TEAM_CHAT_READ_S):
+            found = {await chat_state(session[0], t) for t in dict.fromkeys(threads)}
     except Exception:
         return TeamChatState.UNKNOWN
     if USED in found:
@@ -1161,9 +1166,9 @@ async def run_holds_mail(
 
     TC-3a (``team_chats.md`` §6.1): it is true for a chat that read a team chat
     too, as the column ``chat_session.team_chat_read_at`` says. Redis can lose
-    the mark, and the column stays. So it reads the column, only when the mark
-    is clear, and once for each run that its context names
-    (:func:`_run_holds_team_chat`). Fence: ``tests/unit/test_team_chats_guards_r8.py``.
+    the mark, and the column stays. So it reads the column, only for an org of
+    ``TEAM_CHATS_ORGS``, when the mark is clear, and once for each run that its
+    context names (:func:`_run_holds_team_chat`). Fence: ``tests/unit/test_team_chats_guards_r8.py``.
     """
     if str(agent_name or "") in UNTRUSTED_INPUT_AGENTS:
         return True

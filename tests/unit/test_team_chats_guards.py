@@ -16,7 +16,8 @@ that gives mail as a reason:
    A chat that read mail shows its card as before. A fault says that nobody
    could check the chat, and it names no team chat.
 4. A hold of a run reads the column when Redis lost the mark, and once for each
-   run.
+   run. With the org out of ``TEAM_CHATS_ORGS`` it reads nothing, so a database
+   fault holds no run of that org, and the seam marks no chat.
 
 Mutations, each red here (R7): the seam gives ``ok`` when ``mark_chat`` gives
 another answer (case 1); ``TeamChatMark`` loses its ``__bool__`` (case 1); the
@@ -24,7 +25,8 @@ another answer (case 1); ``TeamChatMark`` loses its ``__bool__`` (case 1); the
 email mark writes ``"email"`` over a team chat (case 2); ``in_words_of_mark``
 gives its text back (case 2); the check in ``knowledge_tools._card`` goes, or a
 fault takes the words of a team chat (case 3); ``run_holds_mail`` does not ask
-the column, or asks it at each call (case 4).
+the column, or asks it at each call (case 4); ``team_chat_state`` or the seam
+does not ask ``TEAM_CHATS_ORGS``, or the read has no limit of time (case 4).
 """
 
 from __future__ import annotations
@@ -44,6 +46,16 @@ ORG = "6044aaaa-0000-4000-8000-000000000001"
 CHAT = "tc3a-chat"
 MEMBER = "alice@tc3a.test"
 KEY = f"cc:{ORG}:egress-mark:{CHAT}"
+
+
+@pytest.fixture(autouse=True)
+def flag(monkeypatch) -> list[str]:
+    """``TEAM_CHATS_ORGS`` of the test. It holds the org, until a test empties it."""
+    from gateway.team_channels import flags
+
+    orgs = [ORG]
+    monkeypatch.setattr(flags, "team_chats_allowed", lambda org: org in orgs)
+    return orgs
 
 
 @contextlib.contextmanager
@@ -242,18 +254,6 @@ async def test_a_delegated_run_reads_the_chat_that_asked(column) -> None:
         assert await egress.team_chat_state() == "clear"
 
 
-def test_the_run_end_recalls_the_mark_before_it_makes_the_row() -> None:
-    """``chat_fold`` makes the row of a deleted chat again. After a restart only
-    Redis knows the mark (``test_team_chats_guards_r8.py`` case 6)."""
-    import inspect
-
-    from gateway import chat_fold
-
-    source = inspect.getsource(chat_fold.persist_final_assistant_message)
-    recall = source.index("await recall(organization_id, thread_id)")
-    assert recall < source.index("_ensure_session, thread_id, user_id, agent_name,")
-
-
 # ── 4. The hold of a run, when Redis lost the mark ──────────────────────────
 
 
@@ -289,6 +289,51 @@ async def test_a_team_chat_in_the_middle_of_a_run_holds_it(column, marks) -> Non
         assert await egress.mark_team_chat_read()
         assert not egress._TEAM_CHAT_CLEAR
         assert await egress.run_holds_mail("orchestrator") is True
+
+
+async def test_an_org_with_no_team_chats_reads_no_column(store, column, flag, marks) -> None:
+    """A slow or broken database must not hold a run of a customer that has no
+    team chats. So the hold reads nothing, also in a chat that was marked."""
+    flag.clear()
+    column[CHAT] = team_chat_mark.USED
+    with _frame(run_id="run-4"):
+        assert await egress.team_chat_state() == "clear"
+        assert await egress.chat_read_team_chat() is False
+        assert await egress.run_holds_mail("orchestrator") is False
+    assert column.asked == []
+    # Its runs read no column, so no tool may give it a message.
+    assert await egress.mark_team_chat_read() is egress.TeamChatMark.NOT_A_CHAT
+    assert marks.asked == [] and store.values == {}
+
+
+async def test_a_chat_of_an_org_that_left_keeps_the_mark_of_redis(store, column, flag) -> None:
+    """A hold then goes by the mark in Redis, as for a chat that read mail."""
+    assert await egress.mark_untrusted_answer(source=egress.MARK_SOURCE_TEAM_CHAT)
+    flag.clear()
+    assert await egress.run_holds_mail("orchestrator") is True
+
+
+def test_the_flag_is_the_one_of_team_chats(monkeypatch) -> None:
+    """The seam asks ``TEAM_CHATS_ORGS``, with the org of the run."""
+    from gateway.team_channels import flags
+
+    asked: list[str] = []
+    monkeypatch.setattr(flags, "team_chats_allowed", lambda org: not asked.append(org))
+    assert egress._team_chats_on(ORG) is True and asked == [ORG]
+
+
+async def test_a_run_waits_two_seconds_at_most(column, monkeypatch) -> None:
+    """A full pool waits longer. The run is held, and it goes on."""
+    import asyncio
+
+    async def _hangs(_org: Any, _sid: Any) -> str:
+        await asyncio.sleep(60)
+        return team_chat_mark.CLEAR
+
+    assert egress.TEAM_CHAT_READ_S == 2.0
+    monkeypatch.setattr(egress, "TEAM_CHAT_READ_S", 0.1)
+    monkeypatch.setattr(team_chat_mark, "chat_state", _hangs)
+    assert await asyncio.wait_for(egress.team_chat_state(), 10) == "unknown"
 
 
 async def test_a_chat_that_read_mail_reads_no_column(column) -> None:

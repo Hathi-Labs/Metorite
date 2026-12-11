@@ -28,14 +28,6 @@ rolls the column back, so a chat that read nothing can still be shared.
 The lock is ``FOR NO KEY UPDATE``, so it never blocks the insert of a message
 or of a participant row. Two transactions that take it wait for each other.
 
-**A chat that comes back.** A member can delete a chat while a run of it goes
-on, or while another tab still shows it. The run then saves its answer, or the
-tab saves its messages, and a new row of the same id appears with no column
-set. So the mark outlives the row: :func:`mark_chat` remembers the chat in this
-process, and :func:`keep_mark` writes the column back, in the transaction of
-each writer that can make the row. After a restart, :func:`recall` takes it from
-the mark in Redis.
-
 **Who calls it.** ``acb_skills.egress.mark_team_chat_read`` is the one caller
 of :func:`mark_chat`. A tool calls that seam BEFORE it gives a message.
 
@@ -48,13 +40,11 @@ binding or from the session, never from a request field. Fences:
 from __future__ import annotations
 
 import asyncio
-import threading
-from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from acb_common import get_logger
-from acb_skills.egress import TeamChatMark, redis_names_team_chat
+from acb_skills.egress import TeamChatMark
 from fastapi import HTTPException
 from sqlalchemy import text
 
@@ -106,64 +96,6 @@ UNKNOWN = "unknown"  # no org, or a fault of the read
 BEFORE_COMMIT_S = 2.0
 
 
-#: The chats that :func:`keep_mark` knows, ``(org, session)``, the newest
-#: :data:`REMEMBERED_MAX`. True for a mark that landed in this process, and
-#: False for one that :func:`recall` took from Redis. A mark that rolled back
-#: is never True.
-_REMEMBERED: OrderedDict[tuple[str, str], bool] = OrderedDict()
-_REMEMBERED_LOCK = threading.Lock()
-REMEMBERED_MAX = 16384
-
-#: The column of a chat that came back. It changes no chat that holds it. A
-#: mark from Redis counts only for a row that THIS transaction made: its
-#: ``created_at`` is the ``now()`` of the transaction. Redis can hold a mark
-#: whose column rolled back (a slow answer), and that chat read nothing.
-_KEEP_SQL = (
-    "UPDATE chat_session SET team_chat_read_at = now() "
-    "WHERE id = :sid AND team_chat_read_at IS NULL "
-    "AND (CAST(:landed AS boolean) OR created_at = now())"
-)
-
-
-def _key(organization_id: str | None, session_id: str | None) -> tuple[str, str]:
-    return str(organization_id or "").strip().lower(), str(session_id or "").strip()
-
-
-def _remember(organization_id: str | None, session_id: str | None, *, landed: bool) -> None:
-    key = _key(organization_id, session_id)
-    if not all(key):
-        return
-    with _REMEMBERED_LOCK:
-        _REMEMBERED[key] = landed or _REMEMBERED.get(key, False)
-        _REMEMBERED.move_to_end(key)
-        while len(_REMEMBERED) > REMEMBERED_MAX:
-            _REMEMBERED.popitem(last=False)
-
-
-def keep_mark(s: Any, organization_id: str | None, session_id: str) -> None:
-    """Set the column again on a chat that came back after its delete.
-
-    Each writer that can make a ``chat_session`` row calls it, in the same
-    transaction and with the sync ``acb_graph`` session *s*. A chat that this
-    process did not mark costs one lookup in memory.
-    """
-    with _REMEMBERED_LOCK:
-        landed = _REMEMBERED.get(_key(organization_id, session_id))
-    if landed is not None:
-        s.execute(text(_KEEP_SQL), {"sid": session_id, "landed": landed})
-
-
-async def recall(organization_id: str | None, session_id: str) -> None:
-    """After a restart: take the mark of the chat from Redis, for
-    :func:`keep_mark`. Call it before a step that can make the row of a chat.
-    Only the mark of a TEAM CHAT counts, so a chat that read mail is as before.
-    A Redis fault keeps nothing, because a new chat must not depend on Redis.
-    """
-    if all(_key(organization_id, session_id)) and await redis_names_team_chat(
-            str(organization_id), session_id):
-        _remember(organization_id, session_id, landed=False)
-
-
 class _NotMarked(Exception):
     """*before_commit* said no. It rolls the column back."""
 
@@ -178,7 +110,8 @@ async def mark_chat(
     in the org, or is the chat of another member. ``SHARED`` when another
     person can read it. *before_commit* runs after the write and before the
     commit, and a False rolls the write back (``UNAVAILABLE``). So does a wait
-    of more than :data:`BEFORE_COMMIT_S`, and a fault, which raises. ``egress.mark_team_chat_read`` is the one caller.
+    of more than :data:`BEFORE_COMMIT_S`, and a fault, which raises.
+    ``egress.mark_team_chat_read`` is the one caller.
     """
     try:
         async with tenant_session(organization_id) as db:
@@ -197,7 +130,6 @@ async def mark_chat(
                     raise _NotMarked
     except (_NotMarked, TimeoutError):
         return TeamChatMark.UNAVAILABLE
-    _remember(organization_id, session_id, landed=True)
     return TeamChatMark.OK
 
 

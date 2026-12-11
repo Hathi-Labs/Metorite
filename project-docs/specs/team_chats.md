@@ -1,6 +1,6 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-3a (task 6044) is built on the branch `team-chats-guards`, with no flag, because no tool reads a team chat yet. No route, sweep, chat tool or page exists yet.** Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-3a (task 6044) is built on the branch `team-chats-guards`. Its holds of a run follow the flag, and its share and save doors do not (§6.1). No tool reads a team chat yet. No route, sweep, chat tool or page exists yet.** Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
 **What it is.** A company keeps the messages of its work groups in Metorite. A named person asks the AI chat about a group, and gets the few things that need a person. WhatsApp groups come first. Slack and Teams use the same store later.
 
@@ -190,7 +190,7 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 | `ok` | The column and the Redis mark both hold | It gives the rows |
 | `shared` | Another person can read this chat | Start a chat of your own |
 | `unavailable` | The database or Redis did not answer, and nothing changed | Try again |
-| `not_a_chat` | No member, no chat row, another member's chat, a batch run, or a run that another run started | It cannot read a team chat here |
+| `not_a_chat` | No member, no chat row, another member's chat, a batch run, a run that another run started, or an org out of the flag | It cannot read a team chat here |
 
 - Call it before the first row, and give no row unless it answers `ok`. Only `ok` is true in an `if`. An empty result needs no call.
 - The Redis mark is set before the commit of the column. A Redis fault rolls the column back, so a chat that read nothing can still be shared.
@@ -203,7 +203,7 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 | A person, a group or the org joins (`routes/rooms.py`) | A 409: "This chat used a team chat, so it can't be shared. Start a new chat to share something else." The Share dialog shows the sentence |
 | The visibility leaves `private` (`routes/rooms.py`) | The same 409 |
 | The save on close (`routes/memory.py`) | It saves nothing. A fault of the read saves nothing too. So does a chat that is gone, because another tab can have deleted it |
-| The run-end memory, the `STORE_WRITES` tools, the run trace and the data sets | `egress.run_holds_mail` asks the column when the Redis mark is clear, once for each run. A chat that lost its Redis mark gets it back |
+| The run-end memory, the `STORE_WRITES` tools, the run trace and the data sets | In an org on the flag, `egress.run_holds_mail` asks the column when the Redis mark is clear, once for each run. A chat that lost its Redis mark gets it back |
 | The search of past chats | Its SQL leaves the chat out |
 | `query_history` | It gives the rows of that chat to that chat only. Else its answers come into a chat that can be shared |
 | Each Knowledge write of the chat | It shows no card and saves nothing. A card alone let a message into a page that others read. A fault says "I could not check this chat. Try again." |
@@ -214,11 +214,13 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 
 **What stays open.** A member can copy a message by hand. A task, a mail or a file that the member asks for can hold a message, behind its card. Those are acts of the member, and D271 lets the member read the group.
 
-**A chat that comes back.** A member can delete the chat in the middle of a run, or while another tab shows it. The run saves its answer, or the tab saves its messages, and the row comes back. The process that set the mark writes the column back in that same transaction (`team_chat_mark.keep_mark`). After a restart it takes the mark from Redis.
+**The flag.** A run of an org that `TEAM_CHATS_ORGS` does not hold reads no column, so a slow database never holds it. In an org on the flag, the read waits 2 seconds at most, and a fault holds the run.
+
+**An org that leaves the flag.** A chat that was marked before stays closed for a share, for the save on close, for the search and for `query_history`. Each of them reads the column in its own SQL. Its run-end memory, its store writes and its run trace go by the Redis mark, as for mail. Its Knowledge writes show their card again. The rules for a shared file and for the memory of a reply stop.
 
 **What stays open, by name.**
 
-- A deleted chat comes back with no mark when the gateway restarted AND Redis lost the mark.
+- A deleted chat can come back, and then the column is empty. The member deletes it during its own run, or while another tab shows it, and the run or the tab saves into it. The member can then share it, and the save on close takes it. The return of a deleted chat is a defect of its own.
 - When Redis loses the mark, the cards of a held chat are off until the next hold reads the column. The end of each run is such a hold.
 - A reply that the member SENDS teaches the mailbox, as each sent reply does (`_learn_from_sent`).
 - A draft goes to Drafts with no card, so in a shared mailbox a colleague can read it.

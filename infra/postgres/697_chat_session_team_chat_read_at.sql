@@ -16,13 +16,13 @@
 --   share is a Postgres transaction, so only a row lock can put the mark and
 --   the share in one order.
 --
--- Who writes it: only `gateway/team_chat_mark.py`. `mark_chat` writes it, and
---   `acb_skills.egress.mark_team_chat_read` calls that before a tool gives a
---   row. `keep_mark` writes it again on a deleted chat that comes back.
+-- Who writes it: only `gateway/team_chat_mark.py::mark_chat`, which
+--   `acb_skills.egress.mark_team_chat_read` calls before a tool gives a row.
 --   Nothing clears it. A delete of the chat deletes it.
 --
 -- Who reads it: `team_chat_mark.refuse_share` (the share of a chat),
---   `team_chat_mark.chat_state` (each hold, through `egress.team_chat_state`),
+--   `team_chat_mark.chat_state` (the save on close, and each hold of a run in
+--   an org of TEAM_CHATS_ORGS, through `egress.team_chat_state`),
 --   `acb_skills/history_tools.py` and `gateway/chat_search.py`.
 --
 -- Expand only (R6): no default, no backfill, no rename. The old code names

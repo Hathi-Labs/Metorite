@@ -24,8 +24,10 @@ org B (the world of ``test_chat_pin_r8.py``). What it proves:
    so a chat that read nothing is still shared;
 5. ``query_history`` gives no row of a chat that read a team chat to another
    chat, which can be shared. It gives them to that chat itself;
-6. the owner still deletes the chat. A run or a tab that brings it back brings
-   its mark back too, also after a restart.
+6. the owner still deletes the chat;
+7. with the org out of ``TEAM_CHATS_ORGS``, a run reads no column. A chat that
+   was marked before stays closed for a share, for the save on close, for the
+   search and for ``query_history``.
 
 Mutations, each red here (R7): drop ``refuse_share`` from a door (2); drop the
 check from ``routes/memory.py``, or read no row as clear there (1); drop the
@@ -94,12 +96,15 @@ def _no_room_events(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _the_real_column(monkeypatch):
-    """``tests/conftest.py`` gives each test no team chat. Here the read is real."""
+    """``tests/conftest.py`` gives each test no team chat. Here the read is real,
+    and ``TEAM_CHATS_ORGS`` holds each org."""
+    from acb_common import get_settings
     from acb_skills import egress
 
     from tests.unit._egress_mark_store import REAL_TEAM_CHAT_STATE
 
     monkeypatch.setattr(egress, "team_chat_state", REAL_TEAM_CHAT_STATE)
+    monkeypatch.setattr(get_settings(), "team_chats_orgs", "*", raising=False)
     egress._TEAM_CHAT_CLEAR.clear()
 
 
@@ -710,100 +715,7 @@ def test_5_query_history_gives_no_row_of_a_team_chat(db, monkeypatch) -> None:  
         assert _seen(search=term) == {mail}
 
 
-# ── 6. The undo, and a chat that comes back ─────────────────────────────────
-
-
-def _forget() -> None:
-    """A restart of the gateway: the process remembers no mark."""
-    from gateway import team_chat_mark
-
-    from tests.unit._egress_mark_store import clear_marks
-
-    team_chat_mark._REMEMBERED.clear()
-    clear_marks()
-
-
-async def _comes_back(ns, sid: str, door: str) -> None:
-    """The row of a deleted chat again, through each writer that makes one."""
-    from gateway.routes import chat
-
-    req = chat.SessionUpsertRequest(id=sid, agent_name="orchestrator", message_count=1)
-    if door == "run":  # the run in flight saves its answer (``chat_fold``)
-        from gateway.team_chat_mark import recall
-
-        await recall(ns.org_a, sid)
-        await asyncio.to_thread(chat._ensure_session, sid, _ALICE, organization_id=ns.org_a)
-    elif door == "tab":  # another tab saves the chat that it still shows
-        await chat.open_new_session(
-            sid, ns.org_a, insert=lambda s: chat._upsert_session_rows(s, _ALICE, req))
-    else:
-        await asyncio.to_thread(chat._upsert_session, _ALICE, req, organization_id=ns.org_a)
-
-
-@pytest.fixture
-def _no_purge(monkeypatch):
-    """A new chat purges the files of its id. This file tests the row."""
-    from gateway.routes import chat
-
-    async def _nothing(*_a: Any, **_k: Any) -> None:
-        return None
-
-    monkeypatch.setattr(chat, "prepare_new_session", _nothing)
-
-
-@pytest.mark.parametrize(("door", "restart"), [
-    ("run", False), ("tab", False), ("upsert", False), ("run", True), ("tab", True),
-])
-async def test_6_a_deleted_chat_comes_back_with_its_mark(
-    db, mem0, _no_purge, door, restart,  # noqa: F811
-) -> None:
-    from gateway.routes import chat
-
-    async with tenant_engine_scope(_app_dsn(db)):
-        sid = _chat(db, org=db.org_a, owner=_ALICE)
-        assert await _read_team_chat(db, sid) == "ok"
-        assert chat._delete_session(sid, _ALICE, organization_id=db.org_a)
-        if restart:
-            _forget()
-        await _comes_back(db, sid, door)
-        assert _state(db, sid)[0] is True
-        await _refused(_share(db, sid))
-        assert (await _close(db, sid))["reason"] == "team_chat"
-
-
-@pytest.mark.parametrize("read", ["mail", "nothing"])
-@pytest.mark.parametrize("door", ["run", "tab", "upsert"])
-async def test_6_another_chat_comes_back_as_before(
-    db, _no_purge, door, read,  # noqa: F811
-) -> None:
-    """Item 4."""
-    from gateway.routes import chat
-
-    async with tenant_engine_scope(_app_dsn(db)):
-        sid = _chat(db, org=db.org_a, owner=_ALICE)
-        if read == "mail":
-            await _read_mail(db, sid)
-        assert chat._delete_session(sid, _ALICE, organization_id=db.org_a)
-        await _comes_back(db, sid, door)
-        assert _state(db, sid)[0] is False
-        # The browser makes no row of the people. The first share does.
-        assert (await _share(db, sid))["ok"] is True
-
-
-async def test_6_a_mark_that_rolled_back_marks_no_chat(db, _no_purge) -> None:  # noqa: F811
-    """Redis took the mark, and the answer came too late, so the column rolled
-    back and the chat read nothing. No later run marks it."""
-    from acb_skills import egress
-    from gateway.routes import chat
-
-    sid = _chat(db, org=db.org_a, owner=_ALICE)
-    with _run_of(_ALICE, db.org_a, sid):
-        assert await egress.mark_untrusted_answer(source=egress.MARK_SOURCE_TEAM_CHAT)
-    async with tenant_engine_scope(_app_dsn(db)):
-        await _comes_back(db, sid, "run")
-        await asyncio.to_thread(chat._ensure_session, sid, _ALICE, organization_id=db.org_a)
-        assert _state(db, sid)[0] is False
-        assert (await _share(db, sid))["ok"] is True
+# ── 6. The undo ─────────────────────────────────────────────────────────────
 
 
 def test_6_the_owner_deletes_the_chat(db) -> None:  # noqa: F811
@@ -817,3 +729,39 @@ def test_6_the_owner_deletes_the_chat(db) -> None:  # noqa: F811
         for table, key in (("chat_session", "id"), ("chat_message", "session_id")):
             assert c.execute(text(f"SELECT count(*) FROM {table} WHERE {key} = :s"),
                              {"s": sid}).scalar() == 0
+
+
+# ── 7. The org leaves the flag ──────────────────────────────────────────────
+
+
+async def test_7_a_chat_that_was_marked_stays_closed(db, mem0, monkeypatch) -> None:  # noqa: F811
+    from acb_common import get_settings
+    from acb_skills import egress
+    from gateway.chat_search import search_own_chats
+
+    from tests.unit.test_h201_readers_under_rls import _history
+
+    async def _no_marks(_sessions: Any) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(egress, "marked_sessions", _no_marks)
+    monkeypatch.setenv("ACB_GRAPH_TENANT_BIND", "true")
+    async with tenant_engine_scope(_app_dsn(db)):
+        sid = _chat(db, org=db.org_a, owner=_ALICE)
+        _used(db, sid)
+        _say(db, sid, "The group said: later.")
+        word = f"quokka{uuid.uuid4().hex[:6]}"
+        with db.admin_engine.begin() as c:
+            c.execute(text("UPDATE chat_session SET title = :t WHERE id = :s"),
+                      {"t": f"The {word} plan", "s": sid})
+
+        monkeypatch.setattr(get_settings(), "team_chats_orgs", "", raising=False)
+        with _run_of(_ALICE, db.org_a, sid):
+            assert await egress.run_holds_mail("orchestrator") is False
+        assert await _read_team_chat(db, sid) == "not_a_chat"
+
+        await _refused(_share(db, sid))
+        assert (await _close(db, sid))["reason"] == "team_chat"
+        assert await search_own_chats(_user(_ALICE, db.org_a), word, 5, current="") == []
+        assert await asyncio.to_thread(_history, db.org_a, _ALICE, thread_id=sid) == "[]"
+    assert mem0.seen == []
