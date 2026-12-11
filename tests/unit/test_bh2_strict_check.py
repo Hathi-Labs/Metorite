@@ -738,7 +738,7 @@ def test_one_low_reading_alerts_but_does_not_restart(box: Box) -> None:
 def test_two_low_readings_restart_the_largest_unit(box: Box) -> None:
     """Task 6076. Both readings are under the floor, so the restart runs."""
     env = _second_reading(box, _mem_box(box, avail_pct=4, mem=INCIDENT), avail_pct=5)
-    r, lines = _watchdog(box, **env)
+    r, _ = _watchdog(box, **env)
     assert r.returncode == 0, r.stdout + r.stderr
     assert _restarts(box) == ["restart acb-customer-console.service"], box.calls("systemctl")
     assert box.calls("sleep")[0] == "35", box.calls("sleep")
