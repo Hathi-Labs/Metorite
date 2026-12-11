@@ -5,6 +5,9 @@ import { Totals, rupees } from "./editor";
 import { dayText, lineAmounts, statusOf } from "./quote";
 
 /**
+ * Each cell of the kit table has a floor of 7rem, so the six columns of a quote squeeze the item. Each cell here
+ * names its own floor, an arbitrary value that the screen CSS defines after the kit CSS, so it wins.
+ *
  * The quote as the customer reads it: one page with the number, the dates, who it is for, each line, the totals
  * and the terms. It is laid out for print: the `print:` classes drop the frame of the card, so a print path gives
  * a clean page.
@@ -77,18 +80,18 @@ export function QuoteDocument({ form, preparedBy }: { form: QuoteForm; preparedB
                 const disc = input.discountPercent ? `${input.discountPercent}%` : "";
                 return (
                   <TableRow key={line.key}>
-                    <TableCell className="align-top tabular-nums text-muted-foreground">{i + 1}</TableCell>
-                    <TableCell className="align-top">
+                    <TableCell className="min-w-[2rem] align-top tabular-nums text-muted-foreground">{i + 1}</TableCell>
+                    <TableCell className="min-w-[12rem] align-top">
                       <div className="font-medium text-foreground">{line.item}</div>
                       {line.detail ? <div className="text-xs text-muted-foreground">{line.detail}</div> : null}
                       <div className="text-xs text-muted-foreground @[36rem]:hidden">
                         {qty} x {rupees(input.unitPrice ?? 0)}{disc ? `, less ${disc}` : ""}
                       </div>
                     </TableCell>
-                    <TableCell className="hidden whitespace-nowrap text-right align-top tabular-nums @[36rem]:table-cell">{qty}</TableCell>
-                    <TableCell className="hidden whitespace-nowrap text-right align-top tabular-nums @[36rem]:table-cell">{rupees(input.unitPrice ?? 0)}</TableCell>
-                    <TableCell className="hidden whitespace-nowrap text-right align-top tabular-nums text-muted-foreground @[36rem]:table-cell">{disc || "-"}</TableCell>
-                    <TableCell className="whitespace-nowrap text-right align-top font-medium tabular-nums">{rupees(a.net)}</TableCell>
+                    <TableCell className="hidden min-w-[4rem] whitespace-nowrap text-right align-top tabular-nums @[36rem]:table-cell">{qty}</TableCell>
+                    <TableCell className="hidden min-w-[4rem] whitespace-nowrap text-right align-top tabular-nums @[36rem]:table-cell">{rupees(input.unitPrice ?? 0)}</TableCell>
+                    <TableCell className="hidden min-w-[3rem] whitespace-nowrap text-right align-top tabular-nums text-muted-foreground @[36rem]:table-cell">{disc || "-"}</TableCell>
+                    <TableCell className="min-w-[4rem] whitespace-nowrap text-right align-top font-medium tabular-nums">{rupees(a.net)}</TableCell>
                   </TableRow>
                 );
               })
