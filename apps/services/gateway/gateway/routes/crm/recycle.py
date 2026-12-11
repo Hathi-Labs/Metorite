@@ -7,6 +7,7 @@
 **The gates.** The CRM router runs the kill switch (404), ``feature:crm`` (403) and
 the access rule (403). Then ``flags.require_crm_recycle_bin`` gives 404 to an org off
 ``CRM_RECYCLE_BIN_ORGS``. A Mirror CRM gets 409, because its records come from Zoho.
+An admin can list and erase while rows are there, also off the flag or in Mirror mode.
 
 **The write.** :func:`keep` copies a record, its timeline rows and its links into
 ``crm_deleted_records`` (migration 718), in the transaction of its delete. So a delete
@@ -48,7 +49,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from typing import Any
+from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common import get_logger
@@ -115,9 +116,16 @@ _PAIR_COLUMN = {"deals": "deal_id", "contacts": "contact_id"}
 _NOUNS = {"leads": "lead", "deals": "deal", "contacts": "contact", "organizations": "company"}
 _SLUG_OF = {e.table: e.slug for e in (LEADS, DEALS, CONTACTS, ORGANIZATIONS)}
 
-_ADMIN = [Depends(flags.require_crm_recycle_bin), require_permission(ADMIN_PERMISSION)]
 _MIRROR = "Your CRM shows a copy of Zoho, so it has no Recycle bin. Use the one in Zoho."
 _FRESH = f"deleted_at > now() - interval '{KEEP_DAYS} days'"
+#: A deal ``b`` of the bin that can hold a copy of the touch of the lead ``:record``.
+_TOUCHED = (
+    "b.organization_id = CAST(:org AS uuid) AND b.entity = 'deals' "
+    "AND jsonb_typeof(b.record -> 'first_touch') = 'object' "
+    "AND (b.record ->> 'lead_id' = CAST(:record AS text) OR b.links @> jsonb_build_array("
+    "jsonb_build_object('t', 'crm_leads', 'c', 'converted_deal_id', "
+    "'id', CAST(:record AS text))))"
+)
 _MINE = "organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid)"
 
 
@@ -128,6 +136,27 @@ def _refuse(status: int, code: str, message: str) -> HTTPException:
 def _org() -> str | None:
     tenant = current_tenant()
     return str(tenant) if tenant else None
+
+
+async def _holds_rows(db: Any) -> bool:
+    return (await db.execute(text(
+        "SELECT 1 FROM crm_deleted_records WHERE organization_id = CAST(:org AS uuid) "
+        f"AND {_FRESH} LIMIT 1"), {"org": _org()})).first() is not None
+
+
+async def _bin_or_rows(user: Annotated[UserContext, Depends(get_current_user)]) -> None:
+    """404 to an org off the flag, but not to an admin while the bin holds rows: a
+    request to erase a person is possible after the flag goes off, too."""
+    if flags.recycle_bin_allowed(user.organization_id):
+        return
+    if user.email and user.has_permission(ADMIN_PERMISSION):
+        async with _tenant_session() as db:
+            if await _holds_rows(db):
+                return
+    raise HTTPException(status_code=404, detail="Not Found")
+
+
+_ADMIN = [Depends(_bin_or_rows), require_permission(ADMIN_PERMISSION)]
 
 
 # ── The write ───────────────────────────────────────────────────────────────
@@ -158,7 +187,15 @@ def _keep_sql(entity: Entity) -> str:
             "SELECT 'crm_deals', 'first_touch', d.id, d.first_touch FROM crm_deals d, rec "
             "WHERE d.first_touch IS NOT NULL AND (d.lead_id = CAST(:record AS uuid) "
             "OR d.id::text = rec.j ->> 'converted_deal_id')")
+        # The same of a deal that is in the bin. :func:`forget_touches` clears it there.
+        links.append(
+            "SELECT 'crm_deals', 'first_touch', b.record_id, b.record -> 'first_touch' "
+            f"FROM crm_deleted_records b WHERE {_TOUCHED}")
     pair = _PAIR_COLUMN.get(entity.slug)
+    gone = f"GREATEST((SELECT count(*) FROM all_links) - {MAX_LINKS}, 0)"
+    if pair:
+        gone += (f" + GREATEST((SELECT count(*) FROM crm_deal_contacts WHERE {pair} = "
+                 f"CAST(:record AS uuid)) - {MAX_LINKS}, 0)")
     pairs = (f"(SELECT jsonb_agg(to_jsonb(p)) FROM (SELECT * FROM crm_deal_contacts WHERE {pair} "
              f"= CAST(:record AS uuid) LIMIT {MAX_LINKS}) p)") if pair else "NULL"
     names = [f"'owner', {_OWNER_SQL}"]
@@ -180,10 +217,11 @@ def _keep_sql(entity: Entity) -> str:
         "WINDOW w AS (ORDER BY COALESCE(a.occurred_at, a.created_at) DESC, a.id)), "
         f"line AS (SELECT count(*) AS n, jsonb_agg(j) AS j FROM acts WHERE n <= {MAX_ROWS} "
         f"AND size <= {MAX_BYTES}), "
-        f"link AS (SELECT * FROM ({' UNION ALL '.join(links)}) l LIMIT {MAX_LINKS}) "
+        f"all_links AS ({' UNION ALL '.join(links)}), "
+        f"link AS (SELECT * FROM all_links LIMIT {MAX_LINKS}) "
         "INSERT INTO crm_deleted_records (organization_id, entity, record_id, title, deleted_by, "
-        "batch_id, record, timeline, pairs, links, names, timeline_count, left_out) "
-        "SELECT CAST(:org AS uuid), CAST(:entity AS text), CAST(:record AS uuid), "
+        "batch_id, record, timeline, pairs, links, names, timeline_count, left_out, "
+        "links_left_out) SELECT CAST(:org AS uuid), CAST(:entity AS text), CAST(:record AS uuid), "
         "CAST(:title AS text), CAST(:who AS text), "
         "CAST(:batch AS uuid), rec.j, COALESCE(line.j, '[]'::jsonb), "
         f"COALESCE({pairs}, '[]'::jsonb), "
@@ -191,7 +229,8 @@ def _keep_sql(entity: Entity) -> str:
         "'id', id) || CASE WHEN v IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('v', v) END) "
         "FROM link), '[]'::jsonb), "
         f"jsonb_strip_nulls(jsonb_build_object({', '.join(names)})), "
-        "line.n, (SELECT count(*) FROM acts) - line.n FROM rec, line "
+        "line.n, (SELECT count(*) FROM acts) - line.n, "
+        f"{gone} FROM rec, line "
         f"WHERE octet_length(rec.j::text) <= {MAX_RECORD} RETURNING id"
     )
 
@@ -214,6 +253,15 @@ async def keep(
         "batch": batch_id,
     })).scalar()
     return str(made) if made else None
+
+
+async def forget_touches(db: Any, lead_id: str) -> None:
+    """Clear the touch of a lead from its deals in the bin (DPDP). ``touch.clear_copies``
+    calls it at the delete of the lead. So the touch of a deleted lead is in the row of
+    that lead and nowhere else, and it goes when that row goes."""
+    await db.execute(text(
+        "UPDATE crm_deleted_records AS b SET record = b.record || '{\"first_touch\": null}' "
+        f"WHERE {_TOUCHED}"), {"org": _org(), "record": str(lead_id)})
 
 
 async def clean_up(org: str) -> None:
@@ -287,9 +335,14 @@ async def _plan(db: Any, entity: Entity, entry: Any, old: dict[str, Any], who: s
         target = old.get(column)
         if target and not await _there(db, slug, target):
             over[column] = None
+            items = [{"t": entity.table, "c": column, "id": str(entry.record_id)}]
+            if column == "lead_id" and old.get("first_touch"):
+                # DPDP: a deal keeps no copy of the touch of a lead that is gone.
+                over["first_touch"] = None
+                items.append({"t": entity.table, "c": "first_touch",
+                              "id": str(entry.record_id), "v": old["first_touch"]})
             said.append(_gone(_NOUNS[slug], await _hand_over(
-                db, slug, target, "links",
-                [{"t": entity.table, "c": column, "id": str(entry.record_id)}])))
+                db, slug, target, "links", items)))
     await _owner(db, old, names, who, over, said)
     if entity.status_table:
         await _place(db, entity, old, names, over, said)
@@ -462,6 +515,11 @@ async def _put_pairs(db: Any, entity: Entity, entry: Any, said: list[str]) -> No
                     f"{'that link is' if len(missing) == 1 else 'those links are'} not back.")
 
 
+def _too_many(count: int) -> str:
+    return (f"{count:,} {'link' if count == 1 else 'links'} to other records "
+            f"{'was' if count == 1 else 'were'} too many to keep.")
+
+
 async def _put_links(db: Any, entity: Entity, entry: Any, said: list[str]) -> None:
     """The values of other records that named this one. A record that names another
     one now keeps that, and one in the bin gets its value there."""
@@ -481,6 +539,14 @@ async def _put_links(db: Any, entity: Entity, entry: Any, said: list[str]) -> No
                 "FROM jsonb_array_elements(CAST(:items AS jsonb)) AS e "
                 "WHERE t.id = (e->>'id')::uuid AND t.first_touch IS NULL"),
                 {"items": json.dumps(links)})
+            # The same for a deal that is in the bin.
+            await db.execute(text(
+                "UPDATE crm_deleted_records AS b SET record = jsonb_set(b.record, "
+                "'{first_touch}', e->'v') FROM jsonb_array_elements(CAST(:items AS jsonb)) "
+                "AS e WHERE b.organization_id = CAST(:org AS uuid) AND b.entity = 'deals' "
+                "AND b.record_id = (e->>'id')::uuid "
+                "AND jsonb_typeof(b.record -> 'first_touch') IS DISTINCT FROM 'object'"),
+                {"org": _org(), "items": json.dumps(links)})
             continue
         # A record that syncs with Zoho sends the link again.
         dirty = (", zoho_dirty = (zoho_dirty OR zoho_id IS NOT NULL)"
@@ -498,6 +564,8 @@ async def _put_links(db: Any, entity: Entity, entry: Any, said: list[str]) -> No
                 f"AND record ->> '{column}' IS NULL"),
                 {**args, "entity": _SLUG_OF[table]})).rowcount
         lost += max(0, len(set(args["ids"])) - int(back or 0) - int(waits or 0))
+    if entry.links_left_out:
+        said.append(_too_many(entry.links_left_out))
     if lost:
         said.append(f"{lost:,} {'record' if lost == 1 else 'records'} that named it "
                     f"{'is' if lost == 1 else 'are'} gone, or "
@@ -517,7 +585,7 @@ async def _entry(db: Any, entry_id: str) -> Any:
     if await load_row(db, "crm_deleted_records", entry_id) is not None:
         row = (await db.execute(text(
             "SELECT id, entity, record_id, title, deleted_by, record, names, left_out, "
-            f"pairs, links FROM crm_deleted_records WHERE {_MINE} AND {_FRESH} FOR UPDATE"),
+            f"links_left_out, pairs, links FROM crm_deleted_records WHERE {_MINE} AND {_FRESH} FOR UPDATE"),
             {"org": _org(), "id": entry_id})).first()
         if row is not None:
             return row
@@ -563,10 +631,14 @@ class RecycleRow(BaseModel):
     goes_at: str
     timeline_count: int
     left_out: int
+    links_left_out: int
 
 
 class RecycleOut(BaseModel):
     total: int
+    #: False while the flag is off, or the CRM is a copy of Zoho. Then an admin can
+    #: still delete a record for good, and nobody puts one back.
+    can_restore: bool
     page: int
     page_size: int
     rows: list[RecycleRow]
@@ -575,6 +647,7 @@ class RecycleOut(BaseModel):
 @router.get("/recycle", response_model=RecycleOut, dependencies=_ADMIN)
 async def list_recycle_bin(
     q: str = Query("", max_length=200), page: int = Query(1, ge=1, le=10_000),
+    user: UserContext = Depends(get_current_user),
 ) -> RecycleOut:
     """What was deleted in the last 30 days, the newest first."""
     where = f"organization_id = CAST(:org AS uuid) AND {_FRESH}"
@@ -584,19 +657,23 @@ async def list_recycle_bin(
         where += " AND strpos(lower(title), lower(:q)) > 0"
         args["q"] = words
     async with _tenant_session() as db:
-        await refuse_in_mirror_mode(db, "mirror_mode_recycle", _MIRROR)
+        can_restore = not await is_mirror_mode(db, _org())
+        if not can_restore and not await _holds_rows(db):
+            await refuse_in_mirror_mode(db, "mirror_mode_recycle", _MIRROR)
         total = (await db.execute(text(
             f"SELECT count(*) FROM crm_deleted_records WHERE {where}"), args)).scalar()
         rows = (await db.execute(text(
             "SELECT id, entity, title, deleted_by, deleted_at, timeline_count, left_out, "
-            f"deleted_at + interval '{KEEP_DAYS} days' AS goes_at FROM crm_deleted_records "
+            f"links_left_out, deleted_at + interval '{KEEP_DAYS} days' AS goes_at FROM crm_deleted_records "
             f"WHERE {where} ORDER BY deleted_at DESC NULLS LAST, id "
             f"LIMIT {PAGE_SIZE} OFFSET :skip"),
             {**args, "skip": (page - 1) * PAGE_SIZE})).fetchall()
-    return RecycleOut(total=int(total or 0), page=page, page_size=PAGE_SIZE, rows=[
+    can_restore = can_restore and flags.recycle_bin_allowed(_org())
+    return RecycleOut(total=int(total or 0), can_restore=can_restore, page=page, page_size=PAGE_SIZE, rows=[
         RecycleRow(id=str(r.id), entity=r.entity, title=r.title, deleted_by=r.deleted_by,
                    deleted_at=wire(r.deleted_at), goes_at=wire(r.goes_at),
-                   timeline_count=r.timeline_count, left_out=r.left_out) for r in rows])
+                   timeline_count=r.timeline_count, left_out=r.left_out,
+                   links_left_out=r.links_left_out) for r in rows])
 
 
 @router.post("/recycle/{entry_id}/restore", response_model=RestoreOut,
@@ -618,7 +695,9 @@ async def restore_record(
 
 
 @router.delete("/recycle/{entry_id}", status_code=204, dependencies=_ADMIN)
-async def erase_record(entry_id: str) -> Response:
+async def erase_record(
+    entry_id: str, user: UserContext = Depends(get_current_user),
+) -> Response:
     """Remove one record from the bin for good."""
     async with _tenant_session() as db:
         await _entry(db, entry_id)

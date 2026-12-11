@@ -402,6 +402,57 @@ async def test_r8_a_link_of_another_record_is_never_overwritten(ns, app_engine) 
     assert _row(ns, "crm_contacts", contact)["company_id"] == second
 
 
+@pytest.mark.parametrize("by", ["lead_id", "converted_deal_id"])
+@pytest.mark.parametrize("end", ["erased", "back"])
+async def test_r8_the_touch_of_an_erased_lead_is_nowhere(ns, app_engine, by, end) -> None:
+    """DPDP. The deal goes first, then its lead. The copy in the row of the deal goes to
+    the row of the lead. So an erase of the lead leaves no copy, and a restore of both
+    gives it back. Mutations: no `forget_touches`; no read of the deals in the bin."""
+    o, touch = ns.org_a, {"tag": "secret-tag", "at": "2026-10-01T00:00:00+00:00"}
+    lead = _make(ns, o, "crm_leads", first_touch=touch)
+    other = _make(ns, o, "crm_deals", first_touch={"tag": "own", "at": touch["at"]})
+    deal = _make(ns, o, "crm_deals", first_touch=touch,
+                 **({"lead_id": lead} if by == "lead_id" else {}))
+    if by == "converted_deal_id":
+        _run(ns, "UPDATE crm_leads SET converted_deal_id = CAST(:d AS uuid) "
+                 "WHERE id = CAST(:i AS uuid)", d=deal, i=lead)
+    d = await _delete(ns, o, "deals", deal)
+    d2 = await _delete(ns, o, "deals", other)
+    gone = await _delete(ns, o, "leads", lead)
+    held = ("SELECT entity FROM crm_deleted_records WHERE "
+            "strpos(record::text || links::text, 'secret-tag') > 0")
+    assert [r[0] for r in _run(ns, held)] == ["leads"]
+    if end == "erased":
+        await _ok(ns, _admin(o), "DELETE", f"{BIN}/{gone}", 204)
+        await _back(ns, o, d)
+        assert _row(ns, "crm_deals", deal)["first_touch"] is None
+    else:
+        await _back(ns, o, gone)
+        await _back(ns, o, d)
+        assert _row(ns, "crm_deals", deal)["first_touch"] == touch
+    await _back(ns, o, d2)
+    assert _row(ns, "crm_deals", other)["first_touch"]["tag"] == "own"
+
+
+async def test_r8_a_touch_in_an_old_bin_row_does_not_come_back(ns, app_engine) -> None:
+    """The belt of the restore: the lead is gone, and the row of the deal still holds
+    the touch. Mutation: no check of `lead_id` in the plan."""
+    o, touch = ns.org_a, {"tag": "t", "at": "2026-10-01T00:00:00+00:00"}
+    for erased in (True, False):
+        lead = _make(ns, o, "crm_leads")  # with no touch, so nothing clears the copy
+        deal = _make(ns, o, "crm_deals", lead_id=lead, first_touch=touch)
+        d = await _delete(ns, o, "deals", deal)
+        gone = await _delete(ns, o, "leads", lead)
+        if erased:
+            await _ok(ns, _admin(o), "DELETE", f"{BIN}/{gone}", 204)
+        await _back(ns, o, d)
+        assert _row(ns, "crm_deals", deal)["first_touch"] is None
+        if not erased:
+            await _back(ns, o, gone)
+            assert _row(ns, "crm_deals", deal)["first_touch"] == touch
+            assert _row(ns, "crm_deals", deal)["lead_id"] == lead
+
+
 # ── 5. Nothing sees it ──────────────────────────────────────────────────────
 
 
@@ -466,6 +517,33 @@ async def test_r8_another_org_sees_and_changes_nothing(ns, app_engine) -> None:
     assert _bin(ns, ns.org_a) == 1 and _bin(ns, ns.org_b) == 0
     await _back(ns, ns.org_a, entry)
     assert _row(ns, "crm_leads", lead)["organization_id"] == ns.org_a
+
+
+@pytest.mark.parametrize("how", ["off", "mirror"])
+async def test_r8_an_admin_can_erase_while_the_bin_is_closed(
+        ns, app_engine, monkeypatch, how) -> None:
+    """A request to erase a person works after the flag goes off, and after a move to
+    Mirror. Nothing comes back then. A member, and another org, get what they got."""
+    o = ns.org_a
+    entry = await _delete(ns, o, "leads", _make(ns, o, "crm_leads"), _member(o))
+    if how == "off":
+        _flag(monkeypatch, "")
+    else:
+        _run(ns, "UPDATE crm_settings SET mode = 'mirror' WHERE organization_id = "
+                 "CAST(:o AS uuid)", o=o)
+    page = await _ok(ns, _admin(o), "GET", BIN)
+    assert page["can_restore"] is False and [r["id"] for r in page["rows"]] == [entry]
+    closed = 404 if how == "off" else 409
+    for user in (_admin(o), _member(o)):
+        r = await _call(ns, user, "POST", f"{BIN}/{entry}/restore")
+        assert r.status_code == closed
+    for method, path in (("GET", BIN), ("DELETE", f"{BIN}/{entry}")):
+        assert (await _call(ns, _member(o), method, path)).status_code in (403, 404)
+        if how == "off":
+            assert (await _call(ns, _admin(ns.org_b), method, path)).status_code == 404
+    assert _bin(ns, o) == 1
+    await _ok(ns, _admin(o), "DELETE", f"{BIN}/{entry}", 204)
+    assert (await _call(ns, _admin(o), "GET", BIN)).status_code == closed
 
 
 async def test_r8_an_admin_erases_one_record_at_once(ns, app_engine) -> None:
@@ -617,6 +695,18 @@ async def test_r8_one_entry_has_a_bound(ns, app_engine, monkeypatch) -> None:
     await _delete(ns, o, "leads", lead_with(3, "y" * 2_000))
     row = (await _ok(ns, _admin(o), "GET", BIN))["rows"][0]
     assert (row["timeline_count"], row["left_out"]) == (1, 2)
+    # The links of a company, and the contacts of a deal.
+    monkeypatch.setattr(recycle, "MAX_LINKS", 2)
+    company, deal = _make(ns, o, "crm_companies"), _make(ns, o, "crm_deals")
+    for _ in range(3):
+        person = _make(ns, o, "crm_contacts", company_id=company)
+        _make(ns, o, "crm_deal_contacts", deal_id=deal, contact_id=person)
+    for slug, record in (("organizations", company), ("deals", deal)):
+        entry = await _delete(ns, o, slug, record)
+        row = (await _ok(ns, _admin(o), "GET", BIN))["rows"][0]
+        assert row["links_left_out"] == 1
+        assert (await _back(ns, o, entry))["said"] == [
+            "1 link to other records was too many to keep."]
     monkeypatch.setattr(recycle, "MAX_RECORD", 100)
     was = _bin(ns, o)
     lead = _make(ns, o, "crm_leads")
@@ -669,12 +759,12 @@ async def test_r8_a_mirror_crm_has_no_bin(ns, app_engine) -> None:
          o=o)
     done = await _ok(ns, _admin(o), "DELETE", f"/crm/leads/{lead}")
     assert "recycle_id" not in done and _bin(ns, o) == 1
-    for method, path in (("GET", BIN), ("POST", f"{BIN}/{entry}/restore")):
-        r = await _call(ns, _admin(o), method, path)
-        assert r.status_code == 409 and r.json()["detail"]["code"] == "mirror_mode_recycle"
     assert "recycle" not in await _ok(ns, _admin(o), "GET", "/crm/mode")
-    # A request to erase a person works in each mode.
+    r = await _call(ns, _admin(o), "POST", f"{BIN}/{entry}/restore")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "mirror_mode_recycle"
     await _ok(ns, _admin(o), "DELETE", f"{BIN}/{entry}", 204)
+    r = await _call(ns, _admin(o), "GET", BIN)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "mirror_mode_recycle"
 
 
 @pytest.mark.parametrize("pushed", [False, True])

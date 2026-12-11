@@ -62,6 +62,8 @@ CREATE TABLE IF NOT EXISTS crm_deleted_records (
     timeline_count   INTEGER NOT NULL DEFAULT 0,
     -- The oldest timeline rows that were too many to keep.
     left_out         INTEGER NOT NULL DEFAULT 0,
+    -- The links to other records that were too many to keep.
+    links_left_out   INTEGER NOT NULL DEFAULT 0,
     CONSTRAINT crm_deleted_records_entity
         CHECK (entity IN ('leads', 'deals', 'contacts', 'organizations')),
     CONSTRAINT crm_deleted_records_title CHECK (char_length(title) <= 300),

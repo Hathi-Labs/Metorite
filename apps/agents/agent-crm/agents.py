@@ -8125,7 +8125,11 @@ async def _logged_on(slug: str, record: str) -> str:
 
 async def _has_bin() -> bool:
     """True when a deleted record goes to the Recycle bin (``GET /crm/mode``)."""
-    mode = await _get("/crm/mode")
+    try:
+        mode = await _get("/crm/mode")
+    except Exception:
+        # Only the words of the card need it, and the stricter ones are safe.
+        return False
     return isinstance(mode, dict) and mode.get("recycle") is True
 
 

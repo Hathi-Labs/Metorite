@@ -81,7 +81,7 @@ export const SETTINGS_SECTIONS = [
   { id: "import", label: "Import data", icon: "Upload", audience: "admin", modes: ["native"] },
   // CRX 6d (task 6114): the deleted records, while the server says that the bin is on
   // (`SectionContext.recycle`). The page draws its card (`RecycleBinCard.tsx`).
-  { id: "recycle-bin", label: "Recycle bin", icon: "Trash2", audience: "admin", modes: ["native"] },
+  { id: "recycle-bin", label: "Recycle bin", icon: "Trash2", audience: "admin", modes: ["native", "mirror"] },
   // WS-CRM CRM-M1: each change of the CRM set-up, with before and after. The
   // page draws its card (`ChangeHistory.tsx`), not `PipelineSettings`.
   { id: "change-history", label: "Change history", icon: "History", audience: "admin", modes: ["native", "mirror"] },
@@ -112,7 +112,10 @@ export type SectionContext = {
   valueGroups?: boolean;
   /** CRX 6a: `imports` of `GET /crm/mode`. Absent, the section hides. */
   imports?: boolean;
-  /** CRX 6d: `recycle` of `GET /crm/mode`. Absent, the section hides. */
+  /**
+   * CRX 6d: the Recycle bin is on, or it is off and it still holds records. An admin
+   * can then delete one for good. Absent, the section hides.
+   */
   recycle?: boolean;
 };
 

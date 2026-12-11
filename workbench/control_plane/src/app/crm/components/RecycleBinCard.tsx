@@ -16,10 +16,11 @@ import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { failureWords } from "@/lib/failureWords";
 import { useCachedResource } from "@/lib/useCachedResource";
 
-import { TRY_AGAIN } from "../lib/api";
+import { CrmError, TRY_AGAIN } from "../lib/api";
 import {
   BIN_EMPTY,
   BIN_NOTE,
+  BIN_OFF_NOTE,
   BIN_TITLE,
   FOR_GOOD,
   binLine,
@@ -38,11 +39,13 @@ import { Card, STATE_ROW } from "./SettingsCards";
 function BinItem({
   row,
   busy,
+  canRestore,
   onPutBack,
   onRemove,
 }: {
   row: BinRow;
   busy: boolean;
+  canRestore: boolean;
   onPutBack: (row: BinRow) => void;
   onRemove: (row: BinRow) => void;
 }) {
@@ -57,16 +60,18 @@ function BinItem({
         </p>
       </div>
       <div className="flex shrink-0 flex-wrap gap-2">
-        <Button
-          size="sm"
-          variant="secondary"
-          icon="Undo2"
-          disabled={busy}
-          aria-label={`Put back ${row.title}`}
-          onClick={() => onPutBack(row)}
-        >
-          Put back
-        </Button>
+        {canRestore && (
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="Undo2"
+            disabled={busy}
+            aria-label={`Put back ${row.title}`}
+            onClick={() => onPutBack(row)}
+          >
+            Put back
+          </Button>
+        )}
         <Button
           size="sm"
           variant="ghost"
@@ -96,6 +101,7 @@ export function RecycleBinView({
   onMore,
   onPutBack,
   onRemove,
+  onOpen,
 }: {
   data?: BinPage;
   error: string | null;
@@ -110,12 +116,14 @@ export function RecycleBinView({
   onMore: () => void;
   onPutBack: (row: BinRow) => void;
   onRemove: (row: BinRow) => void;
+  /** Open a record that is back. */
+  onOpen?: (record: Restored) => void;
 }) {
   const rows = [...(data?.rows ?? []), ...extra];
   return (
     <Card
       title={BIN_TITLE}
-      note={BIN_NOTE}
+      note={data && !data.can_restore ? BIN_OFF_NOTE : BIN_NOTE}
       stack
       action={
         q || (data && data.total > 0) ? (
@@ -125,7 +133,14 @@ export function RecycleBinView({
     >
       {restored && (
         <div role="status" className="border-b border-border/60 px-4 py-3 text-xs">
-          <p className="font-medium text-success">{restored.title} is back.</p>
+          <p className="flex flex-wrap items-center gap-2 font-medium text-success">
+            {restored.title} is back.
+            {onOpen && (
+              <Button size="sm" variant="ghost" onClick={() => onOpen(restored)}>
+                Open
+              </Button>
+            )}
+          </p>
           {restored.said.map((line) => (
             <p key={line} className="mt-0.5 text-muted-foreground">
               {line}
@@ -155,7 +170,10 @@ export function RecycleBinView({
         <>
           <ul className="divide-y divide-border/60" aria-label="Deleted records, newest first">
             {rows.map((row) => (
-              <BinItem key={row.id} row={row} busy={busy} onPutBack={onPutBack} onRemove={onRemove} />
+              <BinItem key={row.id} row={row}
+                busy={busy}
+                canRestore={data.can_restore}
+                onPutBack={onPutBack} onRemove={onRemove} />
             ))}
           </ul>
           {rows.length < data.total && (
@@ -174,7 +192,7 @@ export function RecycleBinView({
   );
 }
 
-export default function RecycleBinCard() {
+export default function RecycleBinCard({ onOpen }: { onOpen?: (record: Restored) => void }) {
   const [q, setQ] = useState("");
   const res = useCachedResource<BinPage>(`crm:recycle:${q}`, () => listBin(q));
   const [extra, setExtra] = useState<BinRow[]>([]);
@@ -190,6 +208,11 @@ export default function RecycleBinCard() {
       await run();
     } catch (error) {
       setActionError(failureWords(error, TRY_AGAIN));
+      // Another person was first, so the list on the screen is old.
+      if (error instanceof CrmError && (error.status === 404 || error.status === 409)) {
+        setExtra([]);
+        res.refresh();
+      }
     } finally {
       setBusy(false);
     }
@@ -212,6 +235,8 @@ export default function RecycleBinCard() {
         actionError={actionError}
         onSearch={(next) => {
           setExtra([]);
+          setRestored(null);
+          setActionError(null);
           setQ(next.trim());
         }}
         onRetry={res.refresh}
@@ -232,6 +257,7 @@ export default function RecycleBinCard() {
           })
         }
         onRemove={setRemoving}
+        onOpen={onOpen}
       />
       <ConfirmDialog
         open={removing !== null}

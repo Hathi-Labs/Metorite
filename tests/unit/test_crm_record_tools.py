@@ -257,6 +257,23 @@ async def test_the_card_and_the_answer_name_the_recycle_bin(monkeypatch) -> None
         assert ("There is no Undo." in out) is not bool(kept)
 
 
+async def test_a_fault_of_the_mode_read_stops_no_delete(monkeypatch) -> None:
+    """The extra read of CRX 6d is for the words only. Mutation: no `except`."""
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    real = _M._get
+
+    async def down(path: str, *args: Any) -> Any:
+        if path == "/crm/mode":
+            raise RuntimeError("down")
+        return await real(path, *args)
+
+    monkeypatch.setattr(_M, "_get", down)
+    out = await _M.crm_delete_record("deals", fx.DEAL)
+    assert _wire(calls) == [("DELETE", f"/crm/deals/{fx.DEAL}")], out
+    assert "There is no Undo." in cards[0]["context"]
+
+
 async def test_a_record_with_no_zoho_twin_says_nothing_goes_to_zoho(monkeypatch) -> None:
     state = _State()
     state.deal["zoho_id"] = None

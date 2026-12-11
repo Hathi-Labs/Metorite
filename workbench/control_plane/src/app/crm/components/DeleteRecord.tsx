@@ -60,7 +60,12 @@ export default function DeleteRecord({
         description: done.said.join(" ") || undefined,
       });
     } catch (error) {
-      toast.show({ key, variant: "error", title: failureWords(error, TRY_AGAIN) });
+      toast.show({
+        key,
+        variant: "error",
+        title: failureWords(error, TRY_AGAIN),
+        action: { label: "Try again", onClick: () => void undo(entry, key) },
+      });
     }
   };
   const run = async () => {

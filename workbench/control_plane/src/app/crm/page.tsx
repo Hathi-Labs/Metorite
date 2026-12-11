@@ -178,6 +178,8 @@ import {
   isBoardView,
   isEntity,
   openRecord,
+  SHEET_ENTITY,
+  SHEET_PARAMS,
   parseView,
   selectLayout,
   selectPipeline,
@@ -198,6 +200,7 @@ import {
   useFunnelFlag,
   useImportFlag,
   useJourneyFlag,
+  useBinLeft,
   useRecycleFlag,
   useStageTimeFlag,
   useOwners,
@@ -295,6 +298,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const importFlag = useImportFlag(ctx.mode === "native") && ctx.isAdmin;
   // CRX 6d (task 6114): a delete with an Undo, and the Recycle bin of an admin.
   const recycleFlag = useRecycleFlag();
+  // The bin is off and it still holds records: an admin can delete one for good.
+  const binLeft = useBinLeft(ctx.isAdmin && !recycleFlag && view.tab === "settings");
   const [deleting, setDeleting] = useState<DeleteAsk | null>(null);
   // The list that the Import button was pressed on says what the file holds.
   const [importEntity, setImportEntity] = useState<ImportEntity>("leads");
@@ -971,9 +976,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       rules: rules.gate,
       valueGroups: valueGroups.on,
       imports: importFlag,
-      recycle: recycleFlag,
+      recycle: recycleFlag || binLeft,
     }),
-    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, recycleFlag],
+    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, recycleFlag, binLeft],
   );
   const settingsSection = shownSection(view.section, sectionCtx);
   // CRM-U17b-2a and U17b-3: the ONE undo scope of the CRM. It follows the tab
@@ -1564,7 +1569,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             <ImportCard startWith={importEntity} />
           ) : view.tab === "settings" && settingsSection === "recycle-bin" ? (
             // CRX 6d: an admin section of its own, as the import is.
-            <RecycleBinCard />
+            <RecycleBinCard
+              onOpen={(back) => {
+                const param = SHEET_PARAMS.find((p) => SHEET_ENTITY[p] === back.entity);
+                if (param) go(openRecord(view, param, back.record_id));
+              }}
+            />
           ) : view.tab === "settings" ? (
             <PipelineSettings
               section={settingsSection}

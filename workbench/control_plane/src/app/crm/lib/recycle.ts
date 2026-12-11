@@ -23,9 +23,17 @@ export type BinRow = {
   goes_at: string;
   timeline_count: number;
   left_out: number;
+  links_left_out: number;
 };
 
-export type BinPage = { total: number; page: number; page_size: number; rows: BinRow[] };
+export type BinPage = {
+  total: number;
+  /** False while the bin is off: a record can still be deleted for good. */
+  can_restore: boolean;
+  page: number;
+  page_size: number;
+  rows: BinRow[];
+};
 
 /** `said`: what is not as it was, one sentence each. Empty: all of it is back. */
 export type Restored = { entity: EntitySlug; record_id: string; title: string; said: string[] };
@@ -56,6 +64,8 @@ export function wakeCrm(): void {
 export const BIN_TITLE = "Recycle bin";
 export const BIN_NOTE =
   "A deleted record stays here for 30 days, with its timeline. Then it goes for good.";
+export const BIN_OFF_NOTE =
+  "The Recycle bin is off, so nothing can be put back. You can delete each record here for good.";
 export const BIN_EMPTY = "The Recycle bin is empty.";
 
 /** "Lead · Deleted by asha@x.in on 3 Dec, 2:10 pm · Goes for good on 2 Jan". */
@@ -67,9 +77,10 @@ export function binLine(row: BinRow): string {
 /** "3 timeline entries", or null for none. */
 export function binTimeline(row: BinRow): string | null {
   const n = row.timeline_count;
-  if (n === 0) return null;
   const left = row.left_out > 0 ? `, and the ${row.left_out} oldest were not kept` : "";
-  return `${n} timeline ${n === 1 ? "entry" : "entries"}${left}`;
+  const parts = n === 0 ? [] : [`${n} timeline ${n === 1 ? "entry" : "entries"}${left}`];
+  if (row.links_left_out > 0) parts.push(`${row.links_left_out} links were not kept`);
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 /** The question before a delete. `title` goes in its own line of the dialog. */

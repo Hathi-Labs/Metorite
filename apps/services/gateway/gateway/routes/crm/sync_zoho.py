@@ -72,7 +72,7 @@ from functools import partial
 from typing import Any
 
 from acb_common import get_logger, get_settings
-from gateway.routes.crm import recycle, touch
+from gateway.routes.crm import flags, recycle, touch
 from gateway.routes.crm.broker_handlers import broker_gate
 from gateway.routes.crm.core import (
     CONTACTS,
@@ -82,6 +82,7 @@ from gateway.routes.crm.core import (
     Entity,
     _get_db,
     count_where,
+    current_tenant,
     load_by_zoho_id,
     load_row,
     now,
@@ -600,6 +601,11 @@ async def apply_zoho_deletes(
                 db, "crm_activities", entity.activity_column, str(native.id),
             )
             # CRX 6d: an admin can put it back from the Recycle bin.
+            if flags.recycle_bin_allowed(current_tenant()):
+                # The bin copies the row, so no new link comes in before the delete.
+                native = await load_row(db, entity.table, str(native.id), lock=True)
+                if native is None:
+                    continue
             await recycle.keep(db, entity, native, who="zoho")
             if entity is LEADS:
                 # CRX 2a (DPDP): as in ``records.delete_record``.
