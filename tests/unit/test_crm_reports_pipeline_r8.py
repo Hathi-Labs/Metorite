@@ -463,6 +463,46 @@ async def test_a_stage_that_was_not_dragged_still_ranks_before_won_and_lost(ns, 
     assert got["Closed Won"] == (2, 0, 0.0)
 
 
+async def test_the_reports_rank_by_the_own_order_of_the_board(ns, app_engine, monkeypatch) -> None:  # noqa: F811
+    """CRM-M3c: "Website enquiries" lists Proposal before Qualification, and its
+    board draws that order. So does the forecast, and "advanced" counts it.
+    The default pipeline keeps the lanes. Mutations: no own order; an own order
+    for the default; a place before the won and lost rule."""
+    from acb_common import get_settings
+
+    for flag, orgs in (("crm_pipelines_orgs", "*"), ("crm_stage_edit_orgs", ns.org_b)):
+        monkeypatch.setattr(get_settings(), flag, orgs, raising=False)
+    with ns.admin_engine.begin() as c:
+        # W1 went from Qualification to Proposal: forward by the lanes only.
+        _move(c, ns.org_a, ns.deals["w1"], "Qualification", "Proposal")
+        # The default lists Proposal first too, and its places say nothing.
+        c.execute(text("UPDATE crm_pipeline_stages SET position = -9 WHERE pipeline_id = "
+                       "CAST(:p AS uuid) AND status_id = CAST(:s AS uuid)"),
+                  {"p": ns.ids["sales"], "s": _stage(c, ns.org_a, "Proposal")})
+        # An admin dragged Closed Won to the front. It still ends the funnel.
+        c.execute(text("UPDATE crm_pipeline_stages SET position = -9 WHERE pipeline_id = "
+                       "CAST(:p AS uuid) AND status_id = CAST(:s AS uuid)"),
+                  {"p": ns.ids["web"], "s": _stage(c, ns.org_a, "Closed Won")})
+
+    async def both(key: str) -> tuple[list[str], dict[str, int]]:
+        fore = await _get(ns, ns.org_a, f"/crm/reports/pipeline?pipeline_id={ns.ids[key]}")
+        fun = await _get(ns, ns.org_a, f"/crm/reports/funnel?pipeline_id={ns.ids[key]}")
+        assert [s["status"]["name"] for s in fun["stages"]][-2:] == ["Closed Won", "Closed Lost"]
+        return ([s["status"]["name"] for s in fore["stages"]],
+                {s["status"]["name"]: s["advanced"] for s in fun["stages"]})
+
+    sales = await both("sales")
+    lanes, advanced = await both("web")
+    assert lanes == ["Qualification", "Proposal", "Negotiation"]
+    assert advanced["Qualification"] == 1
+    monkeypatch.setattr(get_settings(), "crm_stage_edit_orgs", ns.org_a, raising=False)
+    lanes, advanced = await both("web")
+    # Negotiation is not listed, so it follows the places.
+    assert lanes == ["Proposal", "Qualification", "Negotiation"]
+    assert advanced["Qualification"] == 0 and advanced["Proposal"] == 1
+    assert await both("sales") == sales
+
+
 async def test_two_held_stages_keep_their_own_places(ns, app_engine) -> None:  # noqa: F811
     with ns.admin_engine.begin() as c:
         _new_stage(c, ns.org_a, "Held A", 22)

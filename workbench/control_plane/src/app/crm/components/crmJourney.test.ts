@@ -76,7 +76,7 @@ describe("the fold of a long journey", () => {
     const cells = html.match(/<li [^>]*>/g) ?? [];
     expect(cells).toHaveLength(20);
     expect(cells.map((c) => c.includes("hidden @lg:block"))).toEqual(many.map((_, i) => i < 16));
-    expect(html).toMatch(/<ol[^>]*@lg:flex @lg:overflow-x-auto/);
+    expect(html).toMatch(/<ol[^>]*@lg:flex @lg:snap-x @lg:overflow-x-auto/);
     expect(html).toMatch(/<ol[^>]*tabindex="0"/);
   });
   it("draws a button that opens it", () => {

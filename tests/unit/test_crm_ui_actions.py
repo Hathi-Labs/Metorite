@@ -192,9 +192,18 @@ def unrouted(acts: dict[str, r.Action], rows: tuple[Route, ...]) -> list[str]:
 #: tool disconnect_integration sends the Integrations disconnect, and its
 #: handler calls ``connection.disconnect_zoho`` for the Zoho row, as the CRM
 #: route does. ``test_a_shared_logic_row_runs_one_function`` proves each entry.
+#: CRX 5f: get_timeline sends the timeline, whose first page holds the journey of
+#: the journey route (``journey_of``). crm_funnel sends the funnel, and the list of
+#: the records of a drop reads the one cohort of it (``_open``).
 SHARED_LOGIC: dict[tuple[str, str], tuple[str, str, str]] = {
     ("POST", "/crm/connection/disconnect"): (
         "POST", "/integrations/connections/{}/disconnect", "disconnect_zoho"),
+    ("GET", "/crm/leads/{record_id}/journey"): (
+        "GET", "/crm/leads/{}/timeline", "journey_of"),
+    ("GET", "/crm/deals/{record_id}/journey"): (
+        "GET", "/crm/deals/{}/timeline", "journey_of"),
+    ("GET", "/crm/reports/funnel/v2/dropped"): (
+        "GET", "/crm/reports/funnel/v2", "_open"),
 }
 
 
@@ -345,9 +354,19 @@ def test_a_shared_logic_row_runs_one_function() -> None:
     gets its own Zoho logic -> red."""
     pytest.importorskip("gateway.routes.crm", reason="gateway not installed")
     from gateway.routes import integrations_connections as ic
-    from gateway.routes.crm import connection
+    from gateway.routes.crm import activities, connection, funnel, journey
 
-    assert set(SHARED_LOGIC) == {("POST", "/crm/connection/disconnect")}
+    assert set(SHARED_LOGIC) == {
+        ("POST", "/crm/connection/disconnect"),
+        ("GET", "/crm/leads/{record_id}/journey"),
+        ("GET", "/crm/deals/{record_id}/journey"),
+        ("GET", "/crm/reports/funnel/v2/dropped"),
+    }
+    assert "journey_of" in _calls_of(journey._read)
+    assert "_read" in _calls_of(journey.lead_journey) & _calls_of(journey.deal_journey)
+    assert "journey_of" in _calls_of(activities._journey)
+    assert "_open" in _calls_of(funnel.funnel_v2)
+    assert "_open" in _calls_of(funnel.funnel_v2_dropped)
     assert "disconnect_zoho" in _calls_of(connection.disconnect_crm_connection)
     assert "disconnect_zoho" in _calls_of(ic._disconnect_registry)
     assert "_disconnect_registry" in _calls_of(ic.disconnect_connection)

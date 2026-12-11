@@ -232,6 +232,9 @@ async def _journey(
         for item in found["items"]:
             if item["at"]:
                 item["at"] = datetime.fromisoformat(item["at"]).astimezone(zone).isoformat()
+        # The touch of a web form (CRX 5d) is for the strip. The card of the record
+        # says it to the chat, in a fence.
+        found.pop("first_touch", None)
         return found
     except Exception as exc:
         _log.warning("crm.timeline.journey_failed", entity=entity.slug,

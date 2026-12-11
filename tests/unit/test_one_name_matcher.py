@@ -64,6 +64,10 @@ OTHER_FOLDS: dict[str, str] = {
         "The EXACT fold of the alias and directory tiers: NFKD, no combining "
         "mark, casefold. Its near tier scores with name_match.name_score."
     ),
+    "routes/crm/import_plan.py": (
+        "The EXACT key of a duplicate in an import file. It must equal the SQL "
+        "expression that the index of the company reads, so it is no near test."
+    ),
     "routes/email/automation/insights_extract.py": (
         "White space of a mail fact: no name and no near test."
     ),

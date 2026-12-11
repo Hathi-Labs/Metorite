@@ -92,7 +92,7 @@ def test_a_class_x_pair_is_403_excluded(monkeypatch, armed_tripwire):
 def test_a_class_a_row_off_the_list_is_404_unknown(monkeypatch, armed_tripwire):
     door = kit.make_app(monkeypatch, tripwire=armed_tripwire)
     kit.arm_door(monkeypatch)
-    answer = _send(door, "GET", "/crm/aggregate", kit.headers())
+    answer = _send(door, "GET", "/crm/terms/resolve", kit.headers())
     assert answer.status_code == 404
     assert answer.json() == {"detail": "sandbox_route_unknown"}
     assert door.ran == [] and door.after == [None]
@@ -523,7 +523,7 @@ def _keys(state, namespace: str) -> dict[str, int]:
 _REFUSALS = [
     ("POST", "/crm/leads", None, 403, sandbox_capabilities.READ_ONLY),
     ("GET", "/crm/export/all.zip", None, 403, sandbox_capabilities.ROUTE_EXCLUDED),
-    ("GET", "/crm/aggregate", None, 404, sandbox_capabilities.ROUTE_UNKNOWN),
+    ("GET", "/crm/terms/resolve", None, 404, sandbox_capabilities.ROUTE_UNKNOWN),
     ("GET", "/crm/leads", ("projects:read",), 403, sandbox_capabilities.SCOPE),
 ]
 

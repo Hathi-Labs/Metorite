@@ -968,7 +968,7 @@ class _FakeDB:
         # and the rewrite of `zoho:questions`), so a test can assert that the
         # purge reaches it. What each statement does to real rows is proven
         # on a real Postgres in `test_crm_answer_first_r8.py` (R8).
-        if "crm_business_rules" in s or "crm_sync_cursors" in s:
+        if "crm_business_rules" in s or "crm_sync_cursors" in s or "pinned_by" in s:
             self.crm_purge.append(s)
             return _Rows([], rowcount=0)
 
