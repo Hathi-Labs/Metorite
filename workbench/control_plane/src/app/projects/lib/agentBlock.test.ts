@@ -22,6 +22,7 @@ import { AgentResultTiles } from "../components/AgentResultTiles";
 import { AgentStarting } from "../components/AgentStarting";
 import {
   STARTING_LIMIT_MS,
+  askLineBody,
   type BlockPlace,
   blockRunOf,
   blockState,
@@ -548,7 +549,7 @@ describe("the key of a start (D4)", () => {
   it("the ask line drops its key after a success and keeps it after a failure", () => {
     const src = source("components", "AgentAskLine.tsx");
     expect(src).toMatch(/attempt\.current = startKey\(attempt\.current, place\.id, body, newIdempotencyKey\)/);
-    expect(src).toMatch(/idempotency_key: attempt\.current\.key[\s\S]{0,80}attempt\.current = null;/);
+    expect(src).toMatch(/askLineBody\(place\.id, body, attempt\.current\.key\)[\s\S]{0,80}attempt\.current = null;/);
   });
 });
 
@@ -564,5 +565,42 @@ describe("the open states keep the rare parts", () => {
   // D6: at 390 px only the icon shows, so the label must be on the control.
   it("labels the icon-only Stop for a screen reader", () => {
     expect(source("components", "AgentRunPanel.tsx")).toMatch(/aria-label="Stop agent"\s+title="Stop agent"\s+data-agent-stop/);
+  });
+});
+
+describe("the Ask line starts a NEW run (FORGE-9d, task 6133)", () => {
+  it("sends new_run: true with the connection, the words and the key", () => {
+    expect(askLineBody("conn-1", "Fix the date", "key-1")).toEqual({
+      connection_id: "conn-1",
+      body: "Fix the date",
+      idempotency_key: "key-1",
+      new_run: true,
+    });
+  });
+
+  it("also asks for a new run when no words are written", () => {
+    expect(askLineBody("conn-1", instructionOf(""), "key-2").new_run).toBe(true);
+  });
+
+  it("is the only body the line sends to the start route", () => {
+    const line = source("components/AgentAskLine.tsx");
+    expect(line).toContain("agentRunsApi.start(taskId, askLineBody(place.id, body, attempt.current.key))");
+    expect(line).not.toMatch(/agentRunsApi\.start\(taskId,\s*\{/);
+  });
+
+  it("shows the sentence of the 409 and keeps the question open", () => {
+    const sentence = "You have an open run on this task. Answer its question there.";
+    expect(startFailure(409, sentence)).toBe(sentence);
+    // The failure path sets an error and calls no `onStarted`.
+    const line = source("components/AgentAskLine.tsx");
+    const catchBlock = line.slice(line.indexOf("} catch (err)"), line.indexOf("} finally"));
+    expect(catchBlock).toContain("setError(startFailure(");
+    expect(catchBlock).not.toContain("onStarted");
+  });
+
+  it("is the same line after a run ended, so Ask for a change still starts", () => {
+    const panel = source("components/AgentRunPanel.tsx");
+    expect(panel).toContain("<AgentAskLine");
+    expect(panel).toContain("startOpen");
   });
 });

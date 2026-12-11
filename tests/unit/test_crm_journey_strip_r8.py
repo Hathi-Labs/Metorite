@@ -141,6 +141,30 @@ async def test_an_imported_record_never_counts_from_the_import_day(j) -> None:
         ("Meet", None, "unknown", None), ("Quote", 18, "recorded", "now")]
 
 
+@pytest.mark.parametrize("kind", ["deal", "lead"])
+async def test_a_record_of_a_file_never_counts_from_the_import_day(j, kind: str) -> None:
+    """A file import holds no outside id. The funnel reads it as imported, and
+    so does the strip. Its live entry row holds the import day, so it gives no
+    date. Mutation: no read of ``source`` -> red."""
+    stages, home = (("Meet", "Quote"), j.machines) if kind == "deal" else (
+        ("Enquiry", "Called"), j.website)
+
+    def of_a_file(record: str) -> str:
+        j.one(f"UPDATE crm_{kind}s SET source = 'import' WHERE id = CAST(:r AS uuid)", r=record)
+        return record
+
+    still = of_a_file(j.record(kind, "D", f"{stages[0]} 10", home, log="none"))
+    body = await read(j, kind, still)
+    assert brief(body) == [(stages[0], None, "unknown", "now")]
+    assert "imported" in body["items"][0]["note"]
+    moved = of_a_file(j.record(
+        kind, "D2", f"{stages[0]} 10 > {stages[1]} 12", home, log="moves"))
+    assert brief(await read(j, kind, moved)) == [
+        (stages[0], None, "unknown", None), (stages[1], 18, "recorded", "now")]
+    dated = of_a_file(j.record(kind, "D3", f"{stages[0]} 10", home))
+    assert brief(await read(j, kind, dated)) == [(stages[0], None, "unknown", "now")]
+
+
 async def test_a_backfilled_record_is_an_estimate(j) -> None:
     deal = j.deal("D", "Meet 1 > Quote 5", j.machines, log="backfill", imported=True)
     assert brief(await read(j, "deal", deal)) == [("Quote", 29, "estimated", "now")]

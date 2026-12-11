@@ -132,7 +132,9 @@ from gateway.routes.crm.fill_rank import (
     source_labels,
 )
 from gateway.routes.crm.flags import (
+    cohorts_allowed,
     crm_mirror_allowed,
+    flow_allowed,
     form_draft_allowed,
     form_kit_allowed,
     form_landing_allowed,
@@ -140,10 +142,13 @@ from gateway.routes.crm.flags import (
     form_studio_allowed,
     forms_allowed,
     funnel_allowed,
+    import_allowed,
     journey_strip_allowed,
     modules_allowed,
     pipelines_allowed,
+    saved_funnels_allowed,
     stage_edit_allowed,
+    stage_time_allowed,
     value_groups_allowed,
 )
 from gateway.routes.crm.records import refuse_nul
@@ -487,16 +492,46 @@ class CrmModeModel(BaseModel):
     funnel: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 5c (task 6113): ``true`` when ``CRM_FLOW_ORGS`` gives this Native CRM the
+    #: flow charts. Each other CRM leaves it OUT. Each route checks the flag
+    #: again (404).
+    flow: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 5d (task 6126): ``true`` when ``CRM_COHORTS_ORGS`` gives this Native
+    #: CRM "Leads by month" and "Which source pays". Each other CRM leaves it
+    #: OUT. Each route checks the flag again (404).
+    cohorts: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 5e: ``true`` when ``CRM_SAVED_FUNNELS_ORGS`` lets this Native CRM save
+    #: a funnel and pin it to the CRM Home. It needs the funnel too. Each other
+    #: CRM leaves it OUT. Each route checks the flag again.
+    saved_funnels: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 5a (task 6105): ``true`` when ``CRM_JOURNEY_STRIP_ORGS`` gives this
     #: Native CRM the journey strip of a record. Each other CRM leaves it OUT. Each
     #: journey route checks the flag again (404).
     journey: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 5b (task 6112): ``true`` when ``CRM_STAGE_TIME_ORGS`` gives this Native
+    #: CRM the time-in-stage card. Each other CRM leaves it OUT. The route checks
+    #: the flag again (404).
+    stage_time: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 2b (task 6056): ``true`` when ``CRM_VALUE_GROUPS_ORGS`` holds the org.
     #: The settings of an admin then show "Group values", and the filter bar of
     #: the leads shows the lead source. Each other CRM leaves it OUT.
     value_groups: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 6a (task 2735): ``true`` when ``CRM_IMPORT_ORGS`` lets the admins of
+    #: this Native CRM import a file. Each other CRM leaves it OUT. Each import
+    #: route checks the flag and the admin again.
+    imports: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
     #: CRM-FORMS WF-3a (task 6089): ``true`` when ``CRM_FORM_STUDIO_ORGS`` lets
@@ -571,8 +606,13 @@ async def get_crm_mode(
         modules=True if mode == "native" and modules_allowed(org) else None,
         form_landing=True if mode == "native" and form_landing_allowed(org) else None,
         funnel=True if mode == "native" and funnel_allowed(org) else None,
+        flow=True if mode == "native" and flow_allowed(org) else None,
+        cohorts=True if mode == "native" and cohorts_allowed(org) else None,
+        saved_funnels=True if mode == "native" and saved_funnels_allowed(org) else None,
         journey=True if mode == "native" and journey_strip_allowed(org) else None,
+        stage_time=True if mode == "native" and stage_time_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
+        imports=True if mode == "native" and import_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
         form_retry=True if mode == "native" and form_retry_allowed(org) else None,
         form_draft=True if mode == "native" and form_draft_allowed(org) else None,

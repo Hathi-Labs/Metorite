@@ -982,6 +982,21 @@ def studio_folder_allowed(organization_id: object) -> bool:
 #: The route of ``report_box_health``. A pair of :data:`MCP_WRITE_ROUTES` and
 #: of :data:`BOX_WRITE_ROUTES`.
 BOX_HEALTH_ROUTE = "/agent-box-health"
+#: FORGE-4a (``metorite_forge.md`` §4.2). The route of the call of the
+#: Foreman. A pair of :data:`MCP_WRITE_ROUTES` and of :data:`BOX_WRITE_ROUTES`,
+#: with no MCP tool. The edge door of FORGE-4b sends it.
+FOREMAN_SYNC_ROUTE = "/foreman/sync"
+#: The bounds of the report of a Foreman, one copy for the gateway and the edge.
+FOREMAN_INSTANCE_PATTERN = r"[0-9a-f]{16}"
+FOREMAN_MACHINE_PATTERN = r"[0-9a-f]{32}"
+FOREMAN_VERSION_MAX = 20
+FOREMAN_AGENTS_MAX = 8
+FOREMAN_FOLDERS_MAX = 32
+FOREMAN_FOLDER_LABEL_MAX = 80
+FOREMAN_JOBS_MAX = 64
+#: The most orders of one answer, and the seconds until the next call.
+FOREMAN_ORDERS_MAX = 16
+FOREMAN_WAIT_S = 60
 #: The ``detail`` of the 403 of a box pair from a caller that is not a box
 #: with :data:`BOX_RUNNER`. Never a 401, so a client keeps its token.
 BOX_ONLY_CODE = "box_only"
@@ -2074,6 +2089,9 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # `box:runner` on a box connection, in place of `projects:write`
     # (`BOX_WRITE_ROUTES`).
     ("POST", BOX_HEALTH_ROUTE),
+    # FORGE-4a: the call of the Foreman. It needs `box:runner` on a box
+    # connection too. No MCP tool sends it (`metorite_forge.md` §4.2).
+    ("POST", FOREMAN_SYNC_ROUTE),
     # STU-ONE-5 (ai_studio.md §6.5): `studio_push` and `studio_check`. They
     # need `studio:write` in place of `projects:write` (`STUDIO_ROUTES`). The
     # two check routes write nothing. No route publishes, installs or shares.
@@ -2089,6 +2107,7 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
 #: scope again. Fence: ``tests/unit/test_agent_box_health_r8.py``.
 BOX_WRITE_ROUTES: Mapping[tuple[str, str], str] = MappingProxyType({
     ("POST", BOX_HEALTH_ROUTE): BOX_RUNNER,
+    ("POST", FOREMAN_SYNC_ROUTE): BOX_RUNNER,
 })
 
 #: The ONE allowlist of the MCP edge (EA3-6). Each pair is a method and the
@@ -2778,6 +2797,16 @@ __all__ = [
     "DOOR_READ_WINDOW_S",
     "DOOR_WRITES_OFF_CODE",
     "FIXED_RESOURCE_SCOPES",
+    "FOREMAN_AGENTS_MAX",
+    "FOREMAN_FOLDERS_MAX",
+    "FOREMAN_FOLDER_LABEL_MAX",
+    "FOREMAN_INSTANCE_PATTERN",
+    "FOREMAN_JOBS_MAX",
+    "FOREMAN_MACHINE_PATTERN",
+    "FOREMAN_ORDERS_MAX",
+    "FOREMAN_SYNC_ROUTE",
+    "FOREMAN_VERSION_MAX",
+    "FOREMAN_WAIT_S",
     "IMAGE_ACTIVITY_TYPES",
     "IMAGE_UPLOAD_OFF",
     "MAX_SCOPE_CHARS",

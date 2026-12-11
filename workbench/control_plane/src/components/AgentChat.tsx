@@ -77,6 +77,8 @@ import MailboxMark from "@/components/MailboxMark";
 import PackSwitchMark from "@/components/PackSwitchMark";
 import { packSwitchesOf } from "@/lib/packSwitch";
 import ContinueOffer from "@/components/ContinueOffer";
+import { MOVE_COPY, dropFrom, moveKey, moveOffered, moveWords, requestSupersede, type MoveVia } from "@/lib/chatMove";
+import { OFFER_COPY, chatTextsOf, offerAct, offerShown } from "@/lib/chatMoveOffer";
 import { newestOfferId, type ContinueOpened } from "@/lib/chatContinue";
 import {
   ANSWER_CAPTION, ANSWERED_IN_CHAT, type CardPicks, cardPicksOf, isBareStop, QUESTION_RESOLVED, questionResolvedFold,
@@ -180,7 +182,7 @@ import { ShareSheet } from "@/components/room/ShareSheet";
 import { PresenceRail } from "@/components/room/PresenceRail";
 import { useRoom } from "@/hooks/useRoom";
 import { peopleOf } from "@/lib/rooms";
-import { getMessages, saveMessages, fetchMessagesFromDb, cacheMessages, isSaveBlocked, type PersistedMessage } from "@/lib/sessions";
+import { getMessages, getSessions, saveMessages, fetchMessagesFromDb, cacheMessages, isSaveBlocked, type PersistedMessage } from "@/lib/sessions";
 import { hydrateRows } from "@/lib/chatOrder";
 import { computeContextUsage, activeContextSlice, isCompactionCheckpoint, ringContextWindow } from "@/lib/tokenCount";
 import { serializeReasoning } from "@/lib/chatStream";
@@ -431,7 +433,7 @@ interface AgentChatProps {
    * refused the send and the words wait in the composer. A steer that the
    * server refuses later calls it again with `kept` (STU-B2c-2c).
    */
-  autoSend?: { seq: number; text: string; typed?: boolean } | null;
+  autoSend?: { seq: number; text: string; typed?: boolean; files?: readonly File[] } | null;
   onAutoSendConsumed?: (seq: number, outcome: AskOutcome) => void;
   /**
    * D99: the one assistant's name, "Metorite". The member talks to one
@@ -454,6 +456,23 @@ interface AgentChatProps {
    * chat gets `text` in its composer, and nothing is sent.
    */
   onContinueHeld?: (opened: ContinueOpened) => void;
+  /**
+   * CO-19a (`chat_organization.md` §7.4, `lib/chatMove.ts`): move the member's
+   * words and files to a new chat. Ctrl+Shift+Enter in the message box calls
+   * it, and so does "Move to a new chat" in the menu of the member's newest
+   * message. It resolves with nothing when the new chat opened, or with the words
+   * of the refusal. Pass it only from the shell's dock, and only while
+   * `CHAT_MOVE_ORGS` holds the org. With no prop, nothing changes.
+   */
+  onMoveToNewChat?: (move: { text: string; files: File[]; typed: boolean; via?: MoveVia }) => Promise<string | undefined>;
+  /**
+   * CO-19b (`chat_organization.md` §7.4, `lib/chatMoveOffer.ts`): show the
+   * line "Looks like a new request · Start it in a new chat" above the
+   * message box when the typed words look like a new piece of work. A tap
+   * moves the message through `onMoveToNewChat`. The dock passes it only
+   * while `chat_move_offer` and `chat_move` are on. With no prop, no line.
+   */
+  offerNewRequest?: boolean;
 }
 
 /** The `answer` of a resolved card that closed with no answer. */
@@ -531,6 +550,8 @@ export default function AgentChat({
   assistantName,
   onSessionRefused,
   onContinueHeld,
+  onMoveToNewChat,
+  offerNewRequest = false,
 }: AgentChatProps) {
   // Active agent / model can change mid-chat (VS Code Copilot style).
   const [currentAgentName, setCurrentAgentName] = useState(agentName);
@@ -2410,11 +2431,21 @@ export default function AgentChat({
   // D99: the chat bar's words, sent once each, after the history loads. The
   // ref holds the last seq sent, so a re-render or a remount of the same
   // chat never sends it twice (the store also drops it, `consumeAsk`).
-  const autoSentRef = useRef(0);
+  // It is a set and not the last number: an ask and a moved message (CO-19a)
+  // count from different bases, so a lower seq can come later.
+  const autoSentRef = useRef(new Set<number>());
+  // CO-19a: a moved message with files waits here while its files upload in
+  // this chat. The effect after this one sends it once, when no chip uploads.
+  const movedSendRef = useRef<{ seq: number; text: string; typed: boolean } | null>(null);
   useEffect(() => {
     if (!autoSend || loadingHistory) return;
-    if (autoSend.seq <= autoSentRef.current) return;
-    autoSentRef.current = autoSend.seq;
+    if (autoSentRef.current.has(autoSend.seq)) return;
+    autoSentRef.current.add(autoSend.seq);
+    if (autoSend.files && autoSend.files.length > 0) {
+      movedSendRef.current = { seq: autoSend.seq, text: autoSend.text, typed: autoSend.typed === true };
+      att.add([...autoSend.files]);
+      return;
+    }
     // Refused (a live run that cannot take a steer): the words wait in the
     // composer with the notice, as a refused steer does. The field that sent
     // them has already cleared, so they must not vanish (review, 2026-10-14).
@@ -2433,6 +2464,28 @@ export default function AgentChat({
     onAutoSendConsumed?.(seq, sent ? "sent" : "kept");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoSend?.seq, loadingHistory]);
+  // CO-19a: the moved message goes out once its files are ready, as the
+  // member's own send with files would (`composeMessage`). A failed upload
+  // keeps the words in the box beside the chip, so nothing is lost.
+  useEffect(() => {
+    const moved = movedSendRef.current;
+    if (!moved || att.items.length === 0 || isUploading(att.items)) return;
+    movedSendRef.current = null;
+    const keep = () => {
+      boxMarkRef.current = filled(boxMarkRef.current, moved.typed);
+      setInput((prev) => mergeCappedText(prev, moved.text));
+    };
+    if (hasFailed(att.items)) {
+      keep();
+      onAutoSendConsumed?.(moved.seq, "kept");
+      return;
+    }
+    const sent = submitText(composeMessage(moved.text, att.items), moved.typed ? { typed: true } : undefined);
+    if (sent) att.clear();
+    else keep();
+    onAutoSendConsumed?.(moved.seq, sent ? "sent" : "kept");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [att.items]);
 
   /** Stop: it halts the run. There is no "stop and send". */
   const handleStop = useCallback(() => {
@@ -2461,6 +2514,33 @@ export default function AgentChat({
     }
     // Task 2867: a closed phone keyboard stays closed after Send.
     focusAfterPress();
+  };
+  // CO-19a: Ctrl+Shift+Enter moves the words and the files to a new chat. The
+  // old chat keeps nothing of them, and a running reply there runs on.
+  const movingRef = useRef(false);
+  // CO-19b: the offer line calls it too, with `via` "offer".
+  const handleMove = async (via: MoveVia) => {
+    if (!onMoveToNewChat || movingRef.current) return;
+    if (isUploading(att.items)) {
+      setComposerNotice(MOVE_COPY.uploading);
+      return;
+    }
+    if (loadingHistory || !canSendMessage(input, att.items)) return;
+    const files = att.filesOf(att.items);
+    if (!files) {
+      setComposerNotice(MOVE_COPY.files);
+      return;
+    }
+    movingRef.current = true;
+    const words = input.trim();
+    const refused = await onMoveToNewChat({ text: words, files, typed: composerTyped(boxMarkRef.current), via });
+    movingRef.current = false;
+    if (refused) {
+      setComposerNotice(refused);
+      return;
+    }
+    setInput("");
+    att.clear();
   };
   // VOX-9: the member said "send" at the end. The words are in `input` now,
   // so the form submits them through `handleSubmit`, as the Send button does.
@@ -2513,6 +2593,13 @@ export default function AgentChat({
     if ((voicePhase === "recording" || voicePhase === "asking") && e.key === "Escape") {
       e.preventDefault();
       voiceRef.current?.cancel();
+      return;
+    }
+    // CO-19a: Ctrl+Shift+Enter (Cmd+Shift+Enter on a Mac) moves the message
+    // to a new chat, only while the dock passes the move. Enter never moves.
+    if (onMoveToNewChat && moveKey({ ...e, isComposing: e.nativeEvent.isComposing })) {
+      e.preventDefault();
+      void handleMove("key");
       return;
     }
     // Enter sends and Shift+Enter is a new line (owner, 2026-10-31). On a
@@ -2634,6 +2721,34 @@ export default function AgentChat({
     );
     return out.ok ? null : out.reason;
   }, [loadingHistory, sessionId, stopGeneration, sendMessage]);
+  // CO-19a, the second chance (§7.3): "Move to a new chat" in the menu of the
+  // member's newest message. The existing undo removes the turn first, then
+  // the same words move. The entry shows only when the reply made no write
+  // (`moveOffered`), so the move never repeats a write. A message with files shows none.
+  // A plain function on purpose: only the newest message gets it, so the memo
+  // of the other bubbles holds.
+  const handleMoveSent = async (m: ChatMessage) => {
+    if (!onMoveToNewChat || movingRef.current) return;
+    const words = moveWords(m.content);
+    if (!words) return;
+    movingRef.current = true;
+    const removed = await requestSupersede(sessionId, m.id);
+    if (!removed.ok) {
+      movingRef.current = false;
+      setComposerNotice(MOVE_COPY.undo);
+      return;
+    }
+    const drop = dropFrom(messagesRef.current, m.id);
+    setMessages((prev) => prev.filter((x) => !drop.has(x.id)));
+    const refused = await onMoveToNewChat({ text: words, files: [], typed: m.typed === true, via: "menu" });
+    movingRef.current = false;
+    if (refused) {
+      // The turn already left this chat. The words come back to the box, so
+      // the member can send them here or try the move again.
+      setComposerNotice(refused);
+      setInput((prev) => mergeCappedText(prev, words));
+    }
+  };
   // The ONE retry path (`lib/chatRetry.ts`): an answer's "Retry" and a failed
   // turn's error-card "Retry" both land here.
   const handleRetryMessage = useCallback((m: ChatMessage) => {
@@ -3295,6 +3410,32 @@ export default function AgentChat({
   // Email to Kim", "Changing: 2 emails"). After a Stop, it claims nothing.
   const changing = steerOpen ? changingLine(confirmations.cards) : null;
   const composerRowShown = !phoneChrome || !!runView || ringInComposer || composerOverflow || steerShown || !!changing || !!answering;
+  // CO-19b (`lib/chatMoveOffer.ts`): the offer line of a new request. A strict
+  // rule in the browser, with no model call. It reads only what this page
+  // holds: the title of the chat and its newest messages. It hides while a
+  // card waits, in a group chat, outside the member's own assistant, and
+  // whenever the dock passes no move.
+  // `getSessions` parses the whole chat list, so it runs for a new message and
+  // not for each word of a reply that streams.
+  const messageCount = messages.length;
+  const offerTitle = useMemo(
+    () => (offerNewRequest && messageCount > 0 ? getSessions().find((s) => s.id === sessionId)?.title : undefined),
+    [offerNewRequest, sessionId, messageCount],
+  );
+  const offerChatTexts = useMemo(
+    () => (offerNewRequest ? chatTextsOf(offerTitle, messages) : []),
+    [offerNewRequest, offerTitle, messages],
+  );
+  const moveOfferShown = offerShown({
+    flagOn: offerNewRequest,
+    canMove: !!onMoveToNewChat,
+    ownAssistant: ownAssistantChat,
+    room: isRoom,
+    waiting: !!waiting || !!answering,
+    loading: loadingHistory,
+    text: input,
+    chatTexts: offerChatTexts,
+  });
   // The phone's tap size, on Attach and on Send (CF-8).
   const tap = phoneChrome ? "h-11 w-11" : "h-8 w-8";
   // A new chat in the full view centres its composer, with the greeting
@@ -3491,6 +3632,9 @@ export default function AgentChat({
                   emailContext={emailContext}
                   onFileOpen={handleFileOpen}
                   onEditLast={msg.id === lastUserId ? handleEditLast : undefined}
+                  onMoveToNewChat={onMoveToNewChat && !isRoom && msg.id === lastUserId && moveWords(msg.content) &&
+                    moveOffered({ messages, messageId: msg.id, newestId: lastUserId, runActive: isRunActive || loadingHistory })
+                    ? handleMoveSent : undefined}
                   viewerEmail={viewerEmail}
                   participants={isRoom ? roomPeople : undefined}
                   // Entity pills for the Projects assistant only (S9).
@@ -3719,6 +3863,27 @@ export default function AgentChat({
             visible={visible}
             onClosed={focusQuietly}
           />
+          {/* CO-19b: the offer line of a new request, one line above the box.
+              A tap moves the message, as Ctrl+Shift+Enter does. Enter still
+              sends here. On a phone the lead words cut first, so the act
+              stays whole on one line (projects_ai_chat.md §24.10). */}
+          {moveOfferShown && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="none"
+              layout="flex w-full min-w-0 items-center justify-start"
+              data-move-offer=""
+              aria-label={`${OFFER_COPY.lead}. ${offerAct(isRunActive)}`}
+              onClick={() => { void handleMove("offer"); }}
+              className={`mb-1.5 gap-1.5 rounded-lg px-2 text-xs ${phoneChrome ? "min-h-9" : "min-h-7"}`}
+            >
+              <Icon name="MessageSquarePlus" size={12} className="shrink-0" />
+              <span className="min-w-0 truncate">{OFFER_COPY.lead}</span>
+              <span aria-hidden className="shrink-0">·</span>
+              <span className="shrink-0 whitespace-nowrap font-medium text-primary">{offerAct(isRunActive)}</span>
+            </Button>
+          )}
           {/* The message box (owner, 2026-10-12: "it looks quite untidy").
               The message takes the whole width, with no gutter. One bar inside
               the box holds the quiet tools at the left and ONE round control

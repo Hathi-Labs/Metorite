@@ -114,6 +114,17 @@ describe("the conversion strip", () => {
     expect(stripCacheKey(q).startsWith("crm:")).toBe(true);
   });
 
+  it("reads the lead pipeline on show, and the default list for that choice and for all", () => {
+    expect(stripQuery("leads", "d1", days, "", "p1")).toMatchObject({ pipeline: "p1", chain: true });
+    for (const pick of [null, "none", ""]) {
+      expect(stripQuery("leads", "d1", days, "", pick)).toMatchObject({ pipeline: "leads", chain: true });
+      expect(stripScope("leads", "", "UTC", pick)).toContain("Leads of the default list");
+    }
+    expect(stripScope("leads", "", "UTC", "p1")).toContain("Leads of this pipeline");
+    // The lead pipeline never changes what the Deals strip reads.
+    expect(stripQuery("deals", "d1", days, "", "p1")).toMatchObject({ pipeline: "d1", chain: false });
+  });
+
   it("draws the lead steps, then Converted, with the share that moved on", () => {
     const cells = stripCells(
       rep([
@@ -144,7 +155,9 @@ describe("the conversion strip", () => {
   it("says empty when no record entered, and the page shows it only when on", () => {
     expect(stripEmpty(rep([], 0))).toBe(true);
     const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf-8");
-    expect(page).toContain("funnelFlag && boardShape.shape.conversionStrip && (");
+    expect(page).toContain("funnelFlag && boardShape.shape.conversionStrip && !leadsWait && (");
+    const strip = page.slice(page.indexOf("<ConversionStrip"));
+    expect(strip.slice(0, strip.indexOf("/>"))).toContain("leadPipelineId={leadPipelineId}");
     expect(page).toContain("strip={boardOn && funnelFlag}");
   });
 });

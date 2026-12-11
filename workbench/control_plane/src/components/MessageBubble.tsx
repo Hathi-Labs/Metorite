@@ -174,6 +174,7 @@ function MessageBubble({
   askAnswers,
   onFileOpen,
   onEditLast,
+  onMoveToNewChat,
   onRetryMessage,
   emailContext,
   viewerEmail,
@@ -206,6 +207,10 @@ function MessageBubble({
    *  The edit replaces that message and every reply after it. An earlier
    *  message offers no Edit, because editing it would fork the thread. */
   onEditLast?: (messageId: string, content: string) => Promise<string | null>;
+  /** CO-19a: present on the member's newest message only, while its reply
+   *  made no write (`lib/chatMove.ts`, `moveOffered`). It moves the words to
+   *  a new chat. */
+  onMoveToNewChat?: (m: ChatMessage) => void;
   onRetryMessage?: (m: ChatMessage) => void;
   emailContext?: { accountId?: string | null; emailId?: string | null };
   /** Who is reading. Absent in a solo thread, where every human turn is yours. */
@@ -774,12 +779,13 @@ function MessageBubble({
                   messageId={message.id}
                   role="user"
                   onEdit={startEdit}
+                  onMove={onMoveToNewChat && !cardAnswer ? () => onMoveToNewChat(message) : undefined}
                 />
               )}
               {isEdited(message) && (
                 <span className="text-[10px] text-muted-foreground">Edited</span>
               )}
-              <div className="text-[10px] text-muted-foreground">{timestamp}</div>
+              <div className="whitespace-nowrap text-[10px] text-muted-foreground">{timestamp}</div>
             </div>
           </div>
         )}
@@ -1177,6 +1183,7 @@ export default React.memo(MessageBubble, (a, b) =>
   a.onHitlDecline === b.onHitlDecline &&
   a.askAnswers === b.askAnswers &&
   a.onEditLast === b.onEditLast &&
+  a.onMoveToNewChat === b.onMoveToNewChat &&
   a.onRetryMessage === b.onRetryMessage &&
   a.onFileOpen === b.onFileOpen &&
   a.emailContext?.accountId === b.emailContext?.accountId &&

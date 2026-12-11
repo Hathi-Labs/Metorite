@@ -57,6 +57,11 @@
 > `link_first_poll_at` when the program polled with its source up and no agent run has
 > saved the row yet. The connect guide reads it. `mcp.link_display_state` derives it with
 > `_link_write_wanted` and `_link_target`, and it writes no row (§3.8.6).
+> 🔨 **LCJ-7b is BUILT** (2026-12-10, task 5882), dark behind `LINK_CONNECTOR_ORGS`, with no new flag,
+> no route and no migration. The side panel of a `link` row that is down or must pair again shows
+> "Having trouble?" to an admin. It reads `troubleItems` of the connect guide, so the dialog and the
+> panel share one list. The list now also names the computer that is off, the server setting of
+> TallyPrime, a proxy and the clock. The panel asks the admin to paste the Copy diagnostics text.
 > 🔨 **LCJ-1e is PART BUILT** (2026-12-10, task 5838) and dark behind `CONNECT_GUIDE_ORGS`.
 > The guide `integrations.connect-tally` opens the Connect Tally dialog through the
 > job `?do=connect-tally`. The page mounts the job on the gate of the Add-menu entry.

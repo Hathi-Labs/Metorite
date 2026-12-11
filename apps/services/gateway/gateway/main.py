@@ -647,6 +647,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.crm_form_mail_loop_skipped", error=str(exc))
 
+    # Start the job of the CRM imports (routes/crm/import_job.py; spec
+    # crm_complete.md section 12, 6a). It starts with no condition. It deletes the old
+    # rows of each org once a day, and it goes on with a lost import of an org
+    # on CRM_IMPORT_ORGS only. Fence: test_crm_imports_r8.py.
+    try:
+        from gateway.routes.crm.import_job import start_import_loop
+        _log.info("gateway.crm_import_loop", started=await start_import_loop())
+    except Exception as exc:
+        _log.warning("gateway.crm_import_loop_skipped", error=str(exc))
+
     # Start the reminder loop (gateway/reminders/loop.py; spec
     # calendar_events_reminders.md §5.4, WS-66 RM-2). Every 60 s it fires the
     # reminders that are due, checks back, and reschedules. Dark by default:
@@ -1017,6 +1027,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.routes.email.automation.send_later import stop_send_later_loop
         await stop_send_later_loop()
+    except Exception:
+        pass
+
+    # Stop the job of the CRM imports.
+    try:
+        from gateway.routes.crm.import_job import stop_import_loop
+        await stop_import_loop()
     except Exception:
         pass
 
@@ -3015,6 +3032,13 @@ app.include_router(_box_health_router)
 # WS-MCP SW-77b: the read `GET /agent-machines` (`list_agent_machines`), in
 # the same module, behind the same flag.
 app.include_router(_box_machines_router)
+
+# FORGE-4a (metorite_forge.md §4.2): the call of the Foreman, for a box token
+# with `box:runner` only. Dark: 404 while `AGENT_BOX_HEALTH_ORGS` does not hold
+# the caller's org, and no start order while `FORGE_ORGS` does not.
+from gateway.routes.foreman_sync import router as _foreman_sync_router  # noqa: E402
+
+app.include_router(_foreman_sync_router)
 
 try:
     # WS-MCP SW-94 — one policy store for agent work (agent_coordination.md
