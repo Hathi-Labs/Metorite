@@ -304,6 +304,8 @@ const rulesOf = (layer: string) => layer.slice(layer.indexOf("*/") + 2).replace(
 
 /** The cascade layer that holds the classes of the look, below the Tailwind utilities. */
 const CLASS_LAYER = "@layer components";
+/** The one block of forced colours (§6a). It is not in a layer, and it names states, never a class. */
+const FORCED = "@media (forced-colors: active)";
 
 /** The top rules of a brand layer, with the rules of its `@layer components` block lifted beside them. */
 function flatRules(layer: string): { head: string; body: string }[] {
@@ -427,7 +429,7 @@ describe("2b. every rule of a layer names the brand, so a Metorite page matches 
       // The one face of the console. It matches no element by itself.
       if (rule.head === "@font-face" && layer === OC.layer) continue;
       if (rule.head.startsWith("@")) {
-        expect(rule.head, "the one at-rule with style rules").toBe(MOTION);
+        expect([MOTION, FORCED], "the two at-rules with style rules").toContain(rule.head);
         out.push(...topRules(rule.body));
       } else out.push(rule);
     }
@@ -492,7 +494,8 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
   ];
   const OWN = [
     "--aroh-elevated", "--aroh-fresh", "--aroh-radius-control", "--aroh-radius-card", "--aroh-shadow-card", "--aroh-shadow-raised",
-    "--aroh-border-strong", "--aroh-tile", "--aroh-banner-ground", "--aroh-banner-waves", "--aroh-card-glow", "--aroh-hill",
+    "--aroh-border-strong", "--aroh-control-edge", "--aroh-tile", "--aroh-tile-ink", "--aroh-active-ink", "--aroh-active-weight",
+    "--aroh-banner-ground", "--aroh-banner-waves", "--aroh-card-glow", "--aroh-hill",
     "--aroh-mask-waves", "--aroh-mask-hill", "--aroh-wave-duration", "--aroh-lift", "--aroh-fade-duration",
   ];
 
@@ -514,7 +517,18 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
   });
 
   it("gives each role of §3.1 the value of the AROH_LOOK mirror, in both modes and both apps", () => {
+    // A member's accent wins over the glyph and the active row, so each of
+    // the two reads the member's ink first. The brand value is the fallback.
+    const ink = (t: Record<string, string>, token: string) => {
+      const value = resolve(t, token);
+      const own = /^var\(--primary-text-on-light, (#[0-9a-f]{6})\)$/.exec(value);
+      return own ? own[1] : resolve(t, "--primary");
+    };
     const cp = (t: Record<string, string>) => ({
+      controlEdge: resolve(t, "--input"),
+      tile: resolve(t, "--aroh-tile"),
+      tileInk: ink(t, "--aroh-tile-ink"),
+      activeInk: ink(t, "--aroh-active-ink"),
       background: resolve(t, "--background"),
       sidebar: resolve(t, "--sidebar-background"),
       surface: resolve(t, "--card"),
@@ -539,8 +553,9 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
       onPrimary: resolve(t, "--on-accent"),
       fresh: resolve(t, "--aroh-fresh"),
     });
-    const { elevated: _d, ...ocWantDark } = AROH_LOOK.dark;
-    const { elevated: _l, ...ocWantLight } = AROH_LOOK.light;
+    // The console has no icon tile, no active row and no control edge token.
+    const { elevated: _d, controlEdge: _d1, tile: _d2, tileInk: _d3, activeInk: _d4, ...ocWantDark } = AROH_LOOK.dark;
+    const { elevated: _l, controlEdge: _l1, tile: _l2, tileInk: _l3, activeInk: _l4, ...ocWantLight } = AROH_LOOK.light;
     expect(oc(ocDark)).toEqual(ocWantDark);
     expect(oc(ocLight)).toEqual(ocWantLight);
     // The raised step of the console is the elevated role in dark mode.
@@ -548,9 +563,9 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
   });
 
   it("holds the values of the spec table (§3.1), so a wrong value in both copies still fails", () => {
-    // The digest of the twenty values, in the order of the table. It is not
+    // The digest of the twenty-eight values, in the order of the table. It is not
     // a colour, so this file holds no brand colour beside MARK.hex.
-    const order = ["background", "sidebar", "surface", "elevated", "text", "textSecondary", "border", "primary", "onPrimary", "fresh"] as const;
+    const order = ["background", "sidebar", "surface", "elevated", "text", "textSecondary", "border", "controlEdge", "tile", "tileInk", "activeInk", "primary", "onPrimary", "fresh"] as const;
     const row = (m: "dark" | "light") => order.map((k) => AROH_LOOK[m][k].slice(1)).join("");
     let sum = 0;
     for (const ch of row("dark") + row("light")) sum = (sum * 31 + ch.charCodeAt(0)) % 1_000_000_007;
@@ -665,7 +680,7 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     for (const [t, mode] of [[dark, "dark"], [light, "light"]] as const) {
       const hue = parseColor(AROH_LOOK[mode].textSecondary)!;
       const want = [hue.r, hue.g, hue.b].map((c) => Math.round(c * 255));
-      for (const token of ["--secondary", "--muted", "--input", "--sidebar-accent"]) {
+      for (const token of ["--secondary", "--muted", "--sidebar-accent"]) {
         const rgb = parseColor(t[token])!;
         expect([rgb.r, rgb.g, rgb.b].map((c) => Math.round(c * 255)), `${mode} ${token}`).toEqual(want);
       }
@@ -673,8 +688,8 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
   });
 });
 
-/** The digest of the twenty values of aroh_look.md §3.1 (test 6, "holds the values of the spec table"). */
-const LOOK_DIGEST = 311_877_512;
+/** The digest of the twenty-eight values of aroh_look.md §3.1 (test 6, "holds the values of the spec table"). */
+const LOOK_DIGEST = 580_978_042;
 
 describe("6b. the contrast of aroh_look.md §3.2", () => {
   const D = AROH_LOOK.dark;
@@ -689,9 +704,11 @@ describe("6b. the contrast of aroh_look.md §3.2", () => {
     ["dark accent on a card", D.primary, D.surface, 9.3],
     ["dark ink on the accent", D.onPrimary, D.primary, 10.3],
     ["light text on the page", L.text, L.background, 15.6],
-    ["light second text on a card", L.textSecondary, L.surface, 6.0],
-    ["light second text on the page", L.textSecondary, L.background, 5.7],
-    ["light second text on the sidebar", L.textSecondary, L.sidebar, 5.4],
+    ["light second text on a card", L.textSecondary, L.surface, 7.9],
+    ["light second text on the page", L.textSecondary, L.background, 7.5],
+    ["light second text on the sidebar", L.textSecondary, L.sidebar, 7.2],
+    ["light glyph on the icon tile", L.tileInk, L.tile, 4.8],
+    ["light active row on a card", L.activeInk, L.surface, 8.1],
     ["light accent on a card", L.primary, L.surface, 5.4],
     ["light accent on the page", L.primary, L.background, 5.1],
     ["light ink on the accent", L.onPrimary, L.primary, 5.4],
@@ -701,6 +718,33 @@ describe("6b. the contrast of aroh_look.md §3.2", () => {
     const r = ratio(fg, bg);
     expect(r).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
     expect(Math.abs(r - measured)).toBeLessThan(0.06);
+  });
+
+  it("gives the edge of a control 3 : 1 on its ground (WCAG 1.4.11, §3.1), and reads it from one token", () => {
+    const NON_TEXT = 3;
+    for (const [m, grounds, measured] of [
+      [L, [L.surface], [3.5]],
+      [D, [D.surface, D.elevated], [3.8, 3.3]],
+    ] as const) {
+      grounds.forEach((ground, i) => {
+        const r = ratio(m.controlEdge, ground);
+        expect(r, `${m.controlEdge} on ${ground}`).toBeGreaterThanOrEqual(NON_TEXT);
+        expect(Math.abs(r - measured[i]), `${m.controlEdge} on ${ground}`).toBeLessThan(0.06);
+      });
+    }
+    const dark = block(CP.layer, LOOK.dark);
+    expect(dark["--input"]).toBe("var(--aroh-control-edge)");
+    expect(block(CP.layer, LOOK.light)["--input"]).toBeUndefined();
+  });
+
+  it("keeps the icon tile neutral in light mode, never a tint of the accent (decision 20)", () => {
+    const tile = parseColor(L.tile)!;
+    const channels = [tile.r, tile.g, tile.b].map((c) => Math.round(c * 255));
+    expect(Math.max(...channels) - Math.min(...channels)).toBeLessThan(8);
+    for (const t of [block(CP.layer, LOOK.dark), block(CP.layer, LOOK.light)]) {
+      expect(t["--aroh-tile"]).not.toMatch(/--primary|color-mix/);
+    }
+    expect(block(CP.layer, LOOK.dark)["--aroh-active-weight"]).toBe("600");
   });
 
   it("keeps the accent as text, and the second text, at AA on a tint of the accent and on each neutral fill", () => {
@@ -841,6 +885,12 @@ describe("8. the gradients and the motion (aroh_look.md §7)", () => {
     expect(top.filter((r) => r.head === CLASS_LAYER)).toHaveLength(1);
     for (const r of top) {
       if (r.head === CLASS_LAYER || r.head.startsWith("@keyframes ")) continue;
+      if (r.head === FORCED) {
+        // The forced-colours block must win over a utility, so it has no layer.
+        // It names a state and never a class of the look.
+        expect(r.body).not.toMatch(/\.aroh-/);
+        continue;
+      }
       expect(r.head.startsWith("@"), r.head).toBe(false);
       expect(r.head, r.head).not.toMatch(/\.aroh-/);
     }
@@ -851,6 +901,24 @@ describe("8. the gradients and the motion (aroh_look.md §7)", () => {
       for (const sel of selectors(r.head)) expect(sel, sel).toMatch(/^html\[data-brand="aroh"\] \.aroh-[\w-]+(::(before|after)|:hover)?$/);
     }
     expect(bare(OC.layer)).not.toContain("@layer");
+  });
+
+  it("uses only system colours under forced colours, for focus, the active bar and each selected state (§6a)", () => {
+    const top = topRules(rulesOf(CP.layer));
+    const forced = top.filter((r) => r.head === FORCED);
+    expect(forced).toHaveLength(1);
+    const rules = topRules(forced[0].body);
+    const all = rules.map((r) => `${r.head}{${r.body}}`).join("\n");
+    for (const [, prop, value] of all.matchAll(/([\w-]*(?:color|background|outline))\s*:\s*([^;}]+)/g)) {
+      if (prop === "forced-color-adjust") continue;
+      expect(value.trim(), prop).toMatch(/^(Highlight|HighlightText|inherit|2px solid Highlight)$/);
+    }
+    const heads = rules.map((r) => r.head).join("\n");
+    expect(heads).toContain(":focus-visible");
+    expect(heads).toContain('[aria-current="page"]');
+    expect(heads).toContain('[aria-selected="true"]');
+    expect(heads).toContain("::before");
+    expect(all).not.toMatch(/#[0-9a-f]{3,8}\b|rgb|var\(/i);
   });
 
   it("keeps the text side of a card and of the banner free of the waves (§7.1)", () => {

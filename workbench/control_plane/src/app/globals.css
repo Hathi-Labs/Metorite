@@ -630,7 +630,10 @@ html[data-look="glass"][data-brand="aroh"] {
   --muted: rgb(163 179 170 / 0.2);
   --field: rgb(163 179 170 / 0.12);
   --segment: rgb(163 179 170 / 0.26);
-  --input: rgb(163 179 170 / 0.32);
+  /* The edge of a control (input, select, checkbox, toggle): 3 : 1 or more
+     on its ground (WCAG 1.4.11, §6). A card edge may be lighter. */
+  --aroh-control-edge: #647a6f;
+  --input: var(--aroh-control-edge);
 
   /* The sidebar is the page in dark mode, with a clear divider. */
   --sidebar-background: #080e0c;
@@ -680,8 +683,14 @@ html[data-look="glass"][data-brand="aroh"] {
   --glass-shadow: var(--aroh-shadow-raised);
   --glass-float-shadow: 0 0 0 1px var(--border), var(--aroh-shadow-raised);
 
-  /* ── The icon tile (§3.3): the accent at about 12 % on the surface. */
-  --aroh-tile: color-mix(in srgb, var(--primary) 12%, var(--card));
+  /* ── The icon tile (decision 20): a neutral tile, never a green tint. In
+     dark mode it is the raised surface. The glyph is the accent. */
+  --aroh-tile: var(--aroh-elevated);
+  --aroh-tile-ink: var(--primary-text);
+  /* ── The active row (decision 21): its text and icon, and its weight. A
+     state never shows by colour alone, so the row is also heavier. */
+  --aroh-active-ink: var(--primary-text);
+  --aroh-active-weight: 600;
 
   /* ── Gradients (§7.1). Each one reads `--primary`, so a member's accent
      recolours it. The banner: the ground glows from the right, and the waves
@@ -708,8 +717,9 @@ html[data-look="glass"][data-brand="aroh"].light {
   --card: #ffffff;
   --aroh-elevated: #ffffff;
   --foreground: #17211c;
-  --muted-foreground: #59665f;
-  --border: #dfe7e1;
+  /* Decision 18: the second text and the card line are strong enough to read. */
+  --muted-foreground: #47544d;
+  --border: #c2cec5;
   --tooltip: #17211c;
   --tooltip-foreground: #f7f9f7;
 
@@ -729,15 +739,21 @@ html[data-look="glass"][data-brand="aroh"].light {
   /* The fresh emerald measures 2.6 : 1 on white: a fill, never a text colour. */
   --aroh-fresh: #20b879;
 
-  --secondary: rgb(89 102 95 / 0.1);
-  --muted: rgb(89 102 95 / 0.13);
+  --secondary: rgb(71 84 77 / 0.1);
+  --muted: rgb(71 84 77 / 0.13);
   --field: #ffffff;
   --segment: #ffffff;
-  --input: rgb(89 102 95 / 0.3);
+  /* 3.5 : 1 on white. */
+  --aroh-control-edge: #7e8c83;
+  /* The neutral tile is the sidebar grey. Its glyph is the fill green, at
+     4.8 : 1. The active row is a step darker, at 8.1 : 1 on white. */
+  --aroh-tile: #f0f4f1;
+  --aroh-tile-ink: var(--primary-text-on-light, #087a50);
+  --aroh-active-ink: var(--primary-text-on-light, #065c3c);
 
   /* A slightly tinted sidebar, with a clear divider. */
   --sidebar-background: #f0f4f1;
-  --sidebar-accent: rgb(89 102 95 / 0.1);
+  --sidebar-accent: rgb(71 84 77 / 0.1);
 
   --glass-bg: rgb(247 249 247 / 0.84);
   --glass-edge: rgb(23 33 28 / 0.08);
@@ -784,14 +800,14 @@ html[data-look="glass"][data-brand="aroh"].light {
   html[data-brand="aroh"] .aroh-card-glow {
     background-image: var(--aroh-card-glow);
   }
-  /* The icon tile: an accent glyph on the accent tint. */
+  /* The icon tile: an accent glyph on a neutral tile. */
   html[data-brand="aroh"] .aroh-icon-tile {
     display: grid;
     place-items: center;
     flex: none;
     border-radius: var(--aroh-radius-control);
     background-color: var(--aroh-tile);
-    color: var(--primary-text);
+    color: var(--aroh-tile-ink);
   }
   /* The Home banner: the surface on the left, where the text sits, and the
      waves on the right. The waves are a pseudo-element under the content.
@@ -871,6 +887,29 @@ html[data-look="glass"][data-brand="aroh"].light {
     box-shadow: var(--aroh-shadow-raised);
   }
 }
+/* Forced colours (§6a, decision 21). A forced-colours page drops each
+   background colour and each shadow. So the focus ring, the active bar and
+   each selected state take the system colours `Highlight` and
+   `HighlightText`. These rules are not in a layer: they must win over a
+   utility. They name no class, only a state. */
+@media (forced-colors: active) {
+  html[data-brand="aroh"] :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  html[data-brand="aroh"] :is([aria-current="page"], [aria-current="true"], [aria-selected="true"], [aria-pressed="true"], [aria-checked="true"], input:checked, input:indeterminate) {
+    forced-color-adjust: none;
+    border-color: Highlight;
+    background-color: Highlight;
+    color: HighlightText;
+  }
+  html[data-brand="aroh"] :is([aria-current="page"], [aria-current="true"], [aria-selected="true"], [aria-pressed="true"]) * {
+    color: inherit;
+  }
+  html[data-brand="aroh"] :is([aria-current="page"], [aria-current="true"])::before {
+    background: HighlightText;
+  }
+}
 /* The design refresh frame (AROH-8, task 4947). The frame is always light
    (`components/onboarding/ForcedLight.tsx`). Its paper is the page of the
    look, the warm off-white, and not the white of a card. Every other frame
@@ -896,9 +935,9 @@ html[data-refresh][data-brand="aroh"] {
 html[data-refresh][data-brand="aroh"] [data-mode-preview="light"] {
   --background: #f7f9f7;
   --card: #ffffff;
-  --border: #dfe7e1;
+  --border: #c2cec5;
   --foreground: #17211c;
-  --muted-foreground: #59665f;
+  --muted-foreground: #47544d;
 }
 html[data-refresh][data-brand="aroh"] [data-mode-preview="dark"] {
   --background: #080e0c;
