@@ -2642,6 +2642,13 @@ _CREDENTIAL_READS: dict[str, str] = {
     "agent_runs._BOX_NAME_SQL": (
         "SW-50. The name and the credential of the caller's own connection, in"
         " the select list, for the box name of a run. It chooses no run."),
+    "agent_run_starts._FIX_CONNECTION_SQL": (
+        "FORGE-12, rule B4. The pinned-box rule needs credential = box, so it reads"
+        " the real credential of the caller's own connection row in the select list."
+        " The display proof of a run cannot serve a gate. The read runs in the"
+        " caller's tenant session under FORCE RLS on agent_connection, and the id"
+        " comes from the signed UserContext, never from request input. Its WHERE"
+        " names only the connection id."),
 }
 
 #: SW-50. The one text that is skipped whole. ``_RUN_BOX_SQL`` is the box name

@@ -69,7 +69,8 @@ Fence: ``tests/unit/test_forge_claim_r8.py``.
 claim of a task with an open fix order, unless the connection is a box
 connection that reaches the one project of the task. The code is 403
 ``fix_needs_pinned_connection``. No module of the Forge calls the merge of
-GitHub (rule B8). Fence: ``tests/unit/test_forge_fix_r8.py``.
+GitHub (rule B8). Fences: ``tests/unit/test_forge_fix_r8.py`` (B4) and
+``tests/unit/test_forge_nomerge_fence.py`` (B8).
 
 **The order of an answer (FORGE-6a, task 5959).** ``agent_runs._write_activity``
 calls :func:`after_member_prompt` after a new prompt of a person. An answer

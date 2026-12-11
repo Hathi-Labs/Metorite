@@ -523,7 +523,7 @@ D237 (`software_factory.md`) owns the report, the verdict, the count and the "fi
 | B5 | **The agent gets no secret.** The Foreman starts it in a new worktree, with a short list of environment variables, and with the one MCP connection of B4 only. A CLI that cannot do this cannot run a fix | A test of the Foreman (FORGE-13) | On the machine. Advisory on the server |
 | B6 | **An outside report also needs a sandbox.** If the CLI has no proven sandbox on that machine, the Foreman refuses with `no_sandbox`. A report of the team may run without it | Same | As B5 |
 | B7 | **A second agent verifies.** A verify job runs on a check subtask, so the rule "one run for each task" holds. The run of the fix can never be the run of the check | `test_forge_fix_r8.py` (new) | Yes |
-| B8 | **Nothing merges without a person.** No module of the Forge calls the merge of GitHub | A structural test (new) | Yes |
+| B8 | **Nothing merges without a person.** No module of the Forge calls the merge of GitHub | `tests/unit/test_forge_nomerge_fence.py`, a structural test | Yes |
 | B9 | **Two failures go to a person.** After two fix jobs that failed or that the check refused, the button needs a comment from a person first | `test_forge_fix_r8.py` (new) | Yes |
 
 **The residual risk, stated plainly.** On a personal PC, an agent runs as its person. Without a sandbox, it can read what that person can read. B6 exists for that reason. So the first demo of rung 3 uses a bug that the team reported.
@@ -1019,7 +1019,7 @@ The instructions for an agent say: attach each file that you made for a person, 
 
   The connection must be a box connection with `projects:read` and `projects:write` only. Its one pin must be the project of the task, and it must have no personal tasks. A pin of the parent project is outside the pin.
 
-  A pin also reaches each child project (`core._AGENT_REACH_SQL`). So each child project of the task's project must be in `left_out_projects` of the connection, else the call gets the 403. This choice fails closed, and the owner may relax it. Fence: `test_forge_fix_r8.py`.
+  A pin also reaches each child project (`core._AGENT_REACH_SQL`). So each child project of the task's project must be in `left_out_projects` of the connection, else the call gets the 403. This choice fails closed, and the owner may relax it. The R8 fence of B4 is `test_forge_fix_r8.py`. The hermetic fence of B8 is `test_forge_nomerge_fence.py`.
 
   An order is open by its derived state (`_STATE_SQL`). A `waiting` or `taken` fix order is open only while its run is open. So when a person releases or stops that run, B4 no longer binds the task, and the owner may change this. A `running` or `stopping` fix order stays open after its run ends. If its machine never reports again, the order stays open until FORGE-8 writes its end. This gap is latent, because no code writes the kind `fix` yet.
 
@@ -1088,7 +1088,7 @@ The instructions for an agent say: attach each file that you made for a person, 
 | No token and no login of a provider in the machine record | `tests/unit/test_agent_box_health_no_secret.py` | Binds now |
 | One writer of the machine record | `test_one_channel_writes_the_machine_record` in `test_agent_box_health_r8.py` | Binds now |
 | A person starts a fix, and its agent reaches one project | `tests/unit/test_forge_fix_r8.py` | New, FORGE-12 |
-| No part of the Forge merges | `tests/unit/test_forge_fix_r8.py`, a structural case | New, FORGE-12 |
+| No part of the Forge merges | `tests/unit/test_forge_nomerge_fence.py`, a structural case | New, FORGE-12 |
 | No start from the chat without the press of the member | `tests/unit/test_start_agent_tool.py` | Binds now (FORGE-W4) |
 | No new nav entry | `nav.test.ts` | Binds now |
 | The processes fit the database limit | `TestThePoolCeilingFitsThePoolerInFront` | Binds now |
