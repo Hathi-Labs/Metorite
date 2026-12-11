@@ -23,6 +23,7 @@
 import { clockText, dateText, wallParts } from "@/lib/reminderClock";
 
 import { ANSWERS, type Answer } from "./answerMeeting";
+import { productName } from "@/lib/brand";
 
 /** `email` is a mailed invite (CE-16d). The others are synced events. */
 export type ExternalSource = "google" | "outlook" | "email" | "metorite";
@@ -413,7 +414,7 @@ const PROVIDER: Record<ExternalSource, { name: string; open: string }> = {
   google: { name: "Google Calendar", open: "Open in Google Calendar" },
   outlook: { name: "Outlook", open: "Open in Outlook" },
   email: { name: "a mailed invite", open: "" },
-  metorite: { name: "Metorite", open: "Open in your calendar" },
+  metorite: { name: productName(), open: "Open in your calendar" },
 };
 
 /** The link of the provider, only when it is an https URL. */
@@ -490,7 +491,7 @@ export function sheetFacts(v: ExternalView, zone: string): SheetFacts {
           : v.tentative
             ? "Not confirmed yet."
             : null,
-    source: v.source === "metorite" ? "Made in Metorite."
+    source: v.source === "metorite" ? `Made in ${productName()}.`
       : v.source === "email" ? "From an invite in your mail."
       : v.answer === "here" ? `From ${p.name}.` : `From ${p.name}, read only.`,
     openLabel: v.answer === "provider" ? `Answer in ${p.name}` : p.open,

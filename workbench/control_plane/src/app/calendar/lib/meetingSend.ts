@@ -13,6 +13,7 @@
  */
 import { isConnectionId } from "./calendarIds";
 import type { CallKind, InviteState } from "./externalEntries";
+import { productName } from "@/lib/brand";
 
 export type CallChoice = CallKind | "none";
 
@@ -69,7 +70,7 @@ export const FLAG_OFF_LINE = "Sending invites is not on for your company.";
 
 /** One plain line for each code of `invite_error`. */
 const ERROR_LINES: Record<string, string> = {
-  needs_permission: "Metorite may not send invites from this account yet.",
+  needs_permission: `${productName()} may not send invites from this account yet.`,
   no_teams: "This Outlook account cannot make a Teams call.",
   needs_reconnect: "Connect this account again, then try again.",
   rate_limited: "Your calendar asked us to slow down. Try again in a minute.",

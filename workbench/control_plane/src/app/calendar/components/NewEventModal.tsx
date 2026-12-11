@@ -50,17 +50,18 @@ import {
   type SendAccount,
 } from "../lib/newEvent";
 import type { Provider } from "../lib/calendarIds";
+import { productName } from "@/lib/brand";
 
 /** What the window shows for the guest part. */
 export type MeetingMode = "off" | "loading" | "unknown" | "no_account" | "permission" | "reconnect" | "ready";
 
 export const NO_ACCOUNT_LINE = "Connect Google or Outlook to send invites.";
-export const PERMISSION_BUTTON = "Let Metorite send invites";
+export const PERMISSION_BUTTON = `Let ${productName()} send invites`;
 export const OPTIONS_LOADING_LINE = "Checking what this account can send…";
 export const OPTIONS_FAILED_LINE = "We could not check what this account can send. The event can still be saved with no guest.";
 
 export function permissionLine(provider: Provider): string {
-  return `Metorite may not send invites from this ${PROVIDER_NAME[provider]} account yet.`;
+  return `${productName()} may not send invites from this ${PROVIDER_NAME[provider]} account yet.`;
 }
 
 export function reconnectLine(provider: Provider): string {
