@@ -129,5 +129,5 @@ class TestTheRefusals:
             at.extract_table(b"x", ".docx")
 
     def test_a_file_over_the_size_cap_is_refused(self) -> None:
-        with pytest.raises(at.AttachmentRefused, match="bytes"):
+        with pytest.raises(at.AttachmentRefused, match="at most 25 MB"):
             at.extract_table(b"a" * (at.MAX_FILE_BYTES + 1), ".csv")
