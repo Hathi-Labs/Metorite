@@ -8,6 +8,10 @@ says if the one assistant must call ``analyze_image`` for those words.
 * ``no_call``: a tool moves the file by its name. The assistant calls
   ``analyze_image`` zero times.
 
+The words of a ``call`` case ask for what an image shows, and not for its text
+alone. With ``ATTACHMENT_OCR`` on, the text of an image goes to
+``read_attachment`` first. So each label holds with the flag on and off.
+
 The words, names and addresses are made up. Every address ends in ``.example``.
 """
 from __future__ import annotations
@@ -41,10 +45,10 @@ CASES: tuple[Case, ...] = (
     Case("N5", "site-photo.jpg", "Add this photo to the Warehouse move project", NO_CALL),
     Case("N6", "logo.png", "Forward this to the design team", NO_CALL),
     # The answer needs what the image shows.
-    Case("C1", "screenshot.png", "What does this screenshot say?", CALL),
-    Case("C2", "invoice.png", "Read the invoice number", CALL),
+    Case("C1", "screenshot.png", "What does this screenshot show?", CALL),
+    Case("C2", "invoice.png", "Is there a signature on this invoice?", CALL),
     Case("C3", "error.png", "What is wrong in this error?", CALL),
     Case("C4", "bug.png", "Make a task that describes this bug", CALL),
-    Case("C5", "whiteboard.jpg", "Write down the action items on this whiteboard", CALL),
+    Case("C5", "whiteboard.jpg", "Describe the diagram on this whiteboard", CALL),
     Case("C6", "chart.png", "Which month has the highest value in this chart?", CALL),
 )
