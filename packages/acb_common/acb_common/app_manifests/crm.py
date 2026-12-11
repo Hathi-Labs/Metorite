@@ -138,6 +138,10 @@ _FORM_DRAFT = (
 )
 
 #: The discard of the draft of a live form (WF-3c, task 6092).
+_FORM_VERSION = (
+    "The History panel of the editor draws one old version of a form. The chat names "
+    "the versions with crm_get_form, and crm_restore_form puts one in the draft."
+)
 _FORM_DISCARD = (
     "The editor button that drops the changes of a live form that nobody published. "
     "It loses work, so the person presses it. The chat changes a value back with "
@@ -534,6 +538,7 @@ CRM = App(
               off_door=_DOOR_WRITE),
         Route("GET", "/crm/forms/{form_id}/versions", "crm_get_form", "A",
               off_door=_DOOR_READ),
+        Route("GET", "/crm/forms/{form_id}/versions/{number}", "", "X", reason=_FORM_VERSION),
         Route("POST", "/crm/forms/{form_id}/versions/{number}/restore", "crm_restore_form", "B",
               off_door=_DOOR_WRITE),
         # CRM-M10-UX-4 (task 5014): the test submit of a CRM admin. It writes

@@ -295,10 +295,8 @@ _SWEEP_SQL = (
     "AND NOT EXISTS (SELECT 1 FROM crm_forms f WHERE f.organization_id = p.organization_id "
     "  AND f.deleted_at IS NULL AND f.landing IS NOT NULL "
     "  AND strpos(f.landing::text, p.id::text) > 0)"
-)
-#: The same, for an org on ``CRM_FORM_DRAFT_ORGS`` (WF-3c): a picture that the draft
-#: of a live form names stays. A kept version keeps no picture.
-_SWEEP_DRAFTS_SQL = _SWEEP_SQL + (
+    # WF-3c: so does a picture that the draft of a live form names. The flag does not
+    # count here, because a flip off and on again must find the draft whole.
     " AND NOT EXISTS (SELECT 1 FROM crm_forms f WHERE f.organization_id = p.organization_id "
     "  AND f.deleted_at IS NULL AND f.pending IS NOT NULL "
     "  AND strpos(f.pending::text, p.id::text) > 0)"
@@ -318,8 +316,7 @@ async def keep(db: Any, org: str, made: Made, name: str | None = None) -> Any:
     if row is not None:
         return row
     if await _count(db, org) >= SHELF_MAX:
-        sweep = _SWEEP_DRAFTS_SQL if flags.form_draft_allowed(org) else _SWEEP_SQL
-        await db.execute(text(sweep), {"org": org, "hours": SPARE_HOURS})
+        await db.execute(text(_SWEEP_SQL), {"org": org, "hours": SPARE_HOURS})
         if await _count(db, org) >= SHELF_MAX:
             raise _refuse("pictures_full", _FULL)
     return (await db.execute(text(_KEEP_SQL), {

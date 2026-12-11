@@ -61,6 +61,11 @@ is not active, or None. ``mail`` is the value of ``form_mail.enqueue``, and
 what the door does with a real post now (:data:`DOOR_STATES`): only ``open``
 takes one.
 
+**The draft of a live form** (WF-3c). ``draft: true`` tests the changes that wait
+for Update. The savepoint first writes them with ``forms.save_change``, so the
+codes of an Update apply. With no change it is 409 ``nothing_pending``. Off
+``CRM_FORM_DRAFT_ORGS`` the key is 422, as each unknown key is.
+
 **The log.** One line ``crm.forms.tested`` with the form id, the outcome
 and the door state. No answer, no address and no value. With the mail on, the
 write also logs ``crm.form_mail.enqueued`` with the form id and the result, as
@@ -76,6 +81,7 @@ Fences: ``tests/unit/test_crm_form_test.py`` and
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -98,6 +104,8 @@ from gateway.routes.crm.forms import (
     _refused,
     _require_admin,
     check_publish,
+    draft_of,
+    save_change,
 )
 from gateway.studio.packages_store import is_org_object
 from sqlalchemy import text
@@ -108,6 +116,9 @@ _GATE = [Depends(flags.require_crm_forms)]
 
 #: The keys of the body.
 BODY_KEYS: frozenset[str] = frozenset({"fields", "tag", "marketing"})
+#: One key more while the org is on ``CRM_FORM_DRAFT_ORGS`` (WF-3c): test the changes
+#: of a live form that wait, and not the live form.
+DRAFT_KEY = "draft"
 
 #: The value of ``task_to`` for a task on a person that the post matched.
 MATCH_OWNER = "match_owner"
@@ -353,9 +364,10 @@ async def _roll_back(sp: Any, fid: str) -> None:
 
 async def run_form_test(db: Any, org: str, fid: str, fields: list[dict[str, Any]],
                         answers: dict[str, Any], tag_raw: str | None,
-                        marketing: bool) -> dict[str, Any]:
+                        marketing: bool, apply: Any = None) -> dict[str, Any]:
     """The run of one test, in one savepoint that ALWAYS rolls back. Returns
-    the answer. A fault of the write, or of the rollback, is 503
+    the answer. *apply* (WF-3c) writes the waiting changes of a live form first,
+    in the same savepoint. A fault of the write, or of the rollback, is 503
     ``unavailable``."""
     sp = await db.begin_nested()
     try:
@@ -364,6 +376,11 @@ async def run_form_test(db: Any, org: str, fid: str, fields: list[dict[str, Any]
             raise HTTPException(status_code=404, detail="Form not found")
         if _closed(locked):
             raise _form_closed()
+        if apply is not None:
+            await apply()
+            locked = await public_form.lock_form_by_id(db, fid)
+            if _closed(locked):
+                raise _form_closed()
         contact = public_form._contact(locked)
         if contact is None:
             raise _refused("privacy_contact_required",
@@ -394,7 +411,13 @@ async def form_test_submit(form_id: str, request: Request,
     _require_admin(user)
     member = _member(user)
     fid = _form_id(form_id)
-    given, tag_raw, marketing = parse_body(await _read_json(request))
+    raw = await _read_json(request)
+    draft = False
+    if isinstance(raw, dict) and DRAFT_KEY in raw and flags.form_draft_allowed(current_tenant()):
+        if not isinstance(raw[DRAFT_KEY], bool):
+            raise _body_error(DRAFT_KEY, "bool_type", "The draft key is true or false.")
+        draft, raw = raw[DRAFT_KEY], {k: v for k, v in raw.items() if k != DRAFT_KEY}
+    given, tag_raw, marketing = parse_body(raw)
     async with _tenant_session() as db:
         await _refuse_mirror(db)
         org = str(current_tenant())
@@ -408,14 +431,27 @@ async def form_test_submit(form_id: str, request: Request,
             await check_publish(db, FormIn.model_validate(_form_in_of(row)), member)
         if public_form._unstorable({"fields": given, "tag": tag_raw}):
             raise _invalid({})
-        fields = list(public_form._json(row.fields) or [])
-        answers, errors = public_form.check_values(fields, given, form_routing.switch_key(row))
+        shown, apply = row, None
+        if draft:
+            # WF-3c: an Update of the waiting changes, with the checks of one. The
+            # savepoint of the test takes all of it back.
+            held = (await draft_of(db, fid)).values
+            if not held:
+                raise _refused("nothing_pending", "This form has no changes to test.", status=409)
+            shown = SimpleNamespace(**{**row._mapping, **held})
+
+            async def apply() -> None:
+                # The history row of it goes with the savepoint, so "ui" reaches nobody.
+                await save_change(db, user, "ui", await _load(db, fid, lock=True), held)
+
+        fields = list(public_form._json(shown.fields) or [])
+        answers, errors = public_form.check_values(fields, given, form_routing.switch_key(shown))
         if errors:
             raise _invalid(errors)
         got = (await db.execute(text(_LOCK_SQL), {"k": lock_key(org)})).first()
         if got is None or not got.got:
             raise _refused("test_busy", BUSY_TEXT, status=429)
-        out = await run_form_test(db, org, fid, fields, answers, tag_raw, marketing)
+        out = await run_form_test(db, org, fid, fields, answers, tag_raw, marketing, apply)
     _log.info("crm.forms.tested", form_id=fid, outcome=out["outcome"], door=out["door"])
     return out
 

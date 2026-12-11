@@ -91,6 +91,7 @@ WF2D_ROUTES = {("POST", "/crm/forms/{form_id}/module")}
 #: WF-3c (task 6092): the draft and the old versions of a live form, in ``form_versions.py``.
 WF3C_ROUTES = {("PUT", "/crm/forms/{form_id}/pending"), ("DELETE", "/crm/forms/{form_id}/pending"),
                ("POST", "/crm/forms/{form_id}/update"), ("GET", "/crm/forms/{form_id}/versions"),
+               ("GET", "/crm/forms/{form_id}/versions/{number}"),
                ("POST", "/crm/forms/{form_id}/versions/{number}/restore")}
 
 

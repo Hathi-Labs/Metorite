@@ -131,7 +131,8 @@ async def _public(p: Any, form: dict[str, Any]) -> tuple[int, str]:
 
 def _live(form: dict[str, Any]) -> dict[str, Any]:
     """The answer of a form, with no key that a saved draft moves."""
-    return {k: v for k, v in form.items() if k not in ("pending", "version", "updated_at")}
+    return {k: v for k, v in form.items() if k not in (
+        "pending", "pending_by", "pending_at", "version", "updated_at", "missing_pictures", "left_out")}
 
 
 def _stored(p: Any, form: dict[str, Any]) -> list[Any]:
@@ -147,13 +148,11 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
 
 
 def test_the_public_door_names_no_draft_and_no_version() -> None:
-    from gateway.routes.crm import form_pictures, public_form
+    from gateway.routes.crm import public_form
 
     assert "pending" not in re.split(r"[^a-z_]+", public_form._FORM_COLUMNS)
     door = Path(public_form.__file__).read_text(encoding="utf-8")
     assert "crm_form_versions" not in door and ".pending" not in door
-    assert form_pictures._SWEEP_DRAFTS_SQL != form_pictures._SWEEP_SQL
-    assert "pending" not in form_pictures._SWEEP_SQL
 
 
 def test_the_migration_is_one_file_and_expands_only() -> None:
@@ -324,7 +323,7 @@ async def test_the_states(on) -> None:
 
 
 @_DB_GATE
-async def test_a_patch_stays_as_it_is_and_leaves_the_draft(on) -> None:
+async def test_a_patch_of_another_key_leaves_the_draft(on) -> None:
     form = await _save(on, await _form(on, on.org_a), name="Later", daily_cap=9)
     res = await _do(on, form, "PATCH", "", {"version": form["version"], "source_tags": ["fair"]})
     assert res.status_code == 200, res.text
@@ -435,7 +434,8 @@ async def test_another_org_reads_and_changes_nothing(on, app_engine) -> None:
     other = _admin(on.org_b)
     v = {"version": form["version"]}
     for method, rest, body in (
-            ("GET", "/versions", None), ("PUT", "/pending", {**v, "name": "X"}),
+            ("GET", "/versions", None), ("GET", "/versions/1", None),
+            ("PUT", "/pending", {**v, "name": "X"}),
             ("DELETE", f"/pending?version={form['version']}", None), ("POST", "/update", v),
             ("POST", "/versions/1/restore", v)):
         assert (await _do(on, form, method, rest, body, other)).status_code == 404, rest
@@ -529,6 +529,161 @@ async def test_two_updates_at_one_time_give_one_200(on) -> None:
     assert sorted(r.status_code for r in got) == [200, 409]
 
 
+# ── 4b. A draft never takes a newer live change back ─────────────────────────
+
+
+@_DB_GATE
+async def test_a_patch_of_a_key_that_waits_is_409_and_any_other_is_not(on) -> None:
+    form = await _save(on, await _form(on, on.org_a), name="Later")
+    v = {"version": form["version"]}
+    res = await _do(on, form, "PATCH", "", {**v, "name": "Now", "daily_cap": 7})
+    assert (res.status_code, _code(res)) == (409, "draft_pending"), res.text
+    assert res.json()["detail"]["keys"] == ["name"]
+    assert (await _get(on, form))["daily_cap"] == form["daily_cap"], "nothing of it is saved"
+    # The live value of the key is no change of it.
+    res = await _do(on, form, "PATCH", "", {**v, "name": form["name"], "daily_cap": 7})
+    assert (res.status_code, res.json()["daily_cap"]) == (200, 7), res.text
+    assert res.json()["pending"] == {"name": "Later"}
+
+
+@_DB_GATE
+async def test_an_update_refuses_a_key_that_changed_live_while_the_flag_was_off(
+        on, monkeypatch) -> None:
+    form = await _form(on, on.org_a)
+    fields = _fields({"key": "city", "label": "Which city?", "type": "text"})
+    await _save(on, form, fields=fields, name="Later")
+    monkeypatch.setattr(get_settings(), "crm_form_draft_orgs", "", raising=False)
+    form = await _get(on, form)
+    edited = _fields({"key": "size", "label": "Which size?", "type": "text"})
+    res = await _do(on, form, "PATCH", "", {"version": form["version"], "fields": edited})
+    assert res.status_code == 200, res.text
+    monkeypatch.setattr(get_settings(), "crm_form_draft_orgs", "*", raising=False)
+    form = res.json()
+    before = await _public(on, form)
+    # A save of the same draft does not hide it, and neither does one more edit.
+    for name in ("Later", "Later still"):
+        saved = await _save(on, form, fields=fields, name=name)
+        res = await _do(on, saved, "POST", "/update", {"version": saved["version"]})
+        assert (res.status_code, _code(res)) == (409, "live_changed"), res.text
+        assert res.json()["detail"]["keys"] == ["fields"]
+        form = await _get(on, saved)
+    assert await _public(on, form) == before and "Which size?" in before[1]
+    # The key leaves the draft, and the rest of it goes live.
+    form = await _update(on, await _save(on, form, name="Later"))
+    assert form["name"] == "Later" and await _public(on, form) != before
+    assert [f["key"] for f in form["fields"]][-1] == "size"
+
+
+@_DB_GATE
+@pytest.mark.parametrize("key", ["fields", "thank_you", "source_tags", "closes_at", "design",
+                                 "owner_rule", "allowed_origins"])
+async def test_a_draft_of_each_shape_goes_live_with_no_false_refusal(on, key: str) -> None:
+    """The base and the live value go through one reader, so they are equal."""
+    values = {"fields": _fields({"key": "city", "label": "City", "type": "select",
+                                 "options": ["A", "B"]}),
+              "thank_you": {"kind": "redirect", "url": "https://shop.example/t"},
+              "source_tags": ["fair"], "closes_at": "2031-01-01T00:00:00+05:30",
+              "design": {"look": "bold"}, "allowed_origins": ["https://shop.example"],
+              "owner_rule": {"kind": "member", "email": _admin_email(on.org_a)}}
+    form = await _form(on, on.org_a)
+    form = await _update(on, await _save(on, form, **{key: values[key]}))
+    back = await _do(on, form, "POST", "/versions/1/restore", {"version": form["version"]})
+    assert set(back.json()["pending"]) == {key}
+    done = await _update(on, back.json())
+    assert (await _versions(on, done))[0]["live"] is True
+
+
+@_DB_GATE
+async def test_a_base_of_an_older_release_is_no_change_of_the_live_form(on) -> None:
+    """A later release adds a key to each question. The base lacks it."""
+    form = await _save(on, await _form(on, on.org_a), fields=_fields()[:3])
+    _exec(on, "UPDATE crm_forms SET pending_base = jsonb_set(pending_base, '{fields}', "
+              "(SELECT jsonb_agg(f - 'placeholder' - 'options') FROM "
+              "jsonb_array_elements(pending_base->'fields') f)) WHERE id = CAST(:f AS uuid)",
+          f=form["id"])
+    assert (await _update(on, form))["pending"] is None
+
+
+# ── 4c. What the screen reads ───────────────────────────────────────────────
+
+
+@_DB_GATE
+async def test_the_answers_name_who_saved_and_the_list_names_the_draft(on) -> None:
+    plain = await _form(on, on.org_a)
+    form = await _form(on, on.org_a)
+    assert (form["pending_by"], form["pending_at"]) == (None, None)
+    form = await _save(on, form, name="Later")
+    assert form["pending_by"] == _admin_email(on.org_a) and form["pending_at"]
+    rows = (await _call(on, _rep(on.org_a), "GET", "/forms")).json()["items"]
+    assert {r["id"]: r["has_pending"] for r in rows} == {plain["id"]: False, form["id"]: True}
+    assert (await _call(on, _rep(on.org_b), "GET", "/forms")).json()["items"] == []
+    form = await _update(on, form)
+    assert (form["pending_by"], form["pending_at"]) == (None, None)
+    rows = (await _call(on, _rep(on.org_a), "GET", "/forms")).json()["items"]
+    assert not any(r["has_pending"] for r in rows)
+
+
+@_DB_GATE
+async def test_one_version_gives_its_values(on) -> None:
+    form = await _update(on, await _save(on, await _form(on, on.org_a), name="New"))
+    res = await _do(on, form, "GET", "/versions/1", user=_rep(on.org_a))
+    assert res.status_code == 200, res.text
+    got = res.json()
+    assert (got["content"]["name"], got["live"], got["by"]) == ("Contact us", False, None)
+    assert got["missing_pictures"] == [] and form["token"] not in res.text
+    assert "landing" not in got["content"], "landing pages are off here"
+    res = await _do(on, form, "GET", "/versions/9")
+    assert (res.status_code, _code(res)) == (409, "version_gone")
+    assert (await _do(on, form, "GET", "/versions/0")).status_code == 422
+
+
+@_DB_GATE
+async def test_a_restore_leaves_out_a_closing_time_that_is_past(on) -> None:
+    form = await _form(on, on.org_a)
+    form = await _update(on, await _save(on, form, closes_at="2031-01-01T00:00:00Z", name="New"))
+    for number, when in ((1, "2020-01-01T00:00:00+00:00"), (2, "2032-01-01T00:00:00+00:00")):
+        _exec(on, "UPDATE crm_form_versions SET content = jsonb_set(content, '{closes_at}', "
+                  "to_jsonb(CAST(:w AS text))) WHERE form_id = CAST(:f AS uuid) AND number = :n",
+              w=when, f=form["id"], n=number)
+    res = await _do(on, form, "POST", "/versions/1/restore", {"version": form["version"]})
+    assert (res.json()["left_out"], res.json()["pending"]) == (["closes_at"], {"name": "Contact us"})
+    res = await _do(on, form, "POST", "/versions/2/restore", {"version": res.json()["version"]})
+    assert (res.json()["left_out"], list(res.json()["pending"])) == ([], ["closes_at"])
+
+
+@_DB_GATE
+async def test_a_test_of_the_draft_reads_the_draft_and_keeps_nothing(on, monkeypatch) -> None:
+    form = await _form(on, on.org_a)
+    path = {"fields": {"first_name": "Mia", "email": "mia@t.test", "city": "Pune"}, "draft": True}
+    res = await _do(on, form, "POST", "/test", path)
+    assert (res.status_code, _code(res)) == (409, "nothing_pending"), res.text
+    fields = _fields({"key": "city", "label": "City", "type": "select", "options": ["Goa"]})
+    form = await _save(on, form, fields=fields, owner_rule={"kind": "member",
+                                                            "email": _admin_email(on.org_a)})
+    before = await _public(on, form)
+    logged = _q(on, "SELECT count(*) AS n FROM crm_change_log WHERE entity_id = :f", f=form["id"])
+    res = await _do(on, form, "POST", "/test", path)
+    assert res.status_code == 400 and "city" in res.text, "the draft has no choice Pune"
+    path["fields"]["city"] = "Goa"
+    res = await _do(on, form, "POST", "/test", path)
+    assert res.status_code == 200, res.text
+    assert _admin_email(on.org_a) in res.text, "the owner of the draft"
+    assert await _get(on, form) == form
+    assert await _public(on, form) == before
+    assert _q(on, "SELECT count(*) AS n FROM crm_change_log WHERE entity_id = :f",
+              f=form["id"])[0].n == logged[0].n
+    assert _q(on, "SELECT count(*) AS n FROM crm_leads WHERE organization_id = "
+                  "CAST(:o AS uuid)", o=on.org_a)[0].n == 0
+    # The draft that a publish refuses is refused here too, and off the flag there is no key.
+    form = await _save(on, form, privacy_contact=None)
+    res = await _do(on, form, "POST", "/test", path)
+    assert _code(res) == "privacy_contact_required", res.text
+    assert (await _do(on, form, "POST", "/test", {**path, "draft": "x"})).status_code == 422
+    assert (await _do(on, form, "POST", "/test", {**path, "draft": False})).status_code == 200
+    monkeypatch.setattr(get_settings(), "crm_form_draft_orgs", "", raising=False)
+    assert (await _do(on, form, "POST", "/test", path)).status_code == 422
+
+
 # ── 5. The most versions ────────────────────────────────────────────────────
 
 
@@ -584,13 +739,13 @@ async def test_the_sweep_keeps_a_picture_of_a_draft(pics, monkeypatch, app_engin
     _exec(p, "UPDATE crm_form_pictures SET uploaded_at = now() - interval '30 days'")
     with app_engine.begin() as c:
         c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": p.org_a})
-        c.execute(text(form_pictures._SWEEP_DRAFTS_SQL), {"org": p.org_a, "hours": 1})
+        c.execute(text(form_pictures._SWEEP_SQL), {"org": p.org_a, "hours": 1})
     left = [str(r.id) for r in _q(p, "SELECT id FROM crm_form_pictures")]
     assert left == [kept] and spare not in left
 
 
 @_DB_GATE
-async def test_the_full_shelf_picks_the_sweep_of_the_flag(pics, monkeypatch) -> None:
+async def test_a_full_shelf_keeps_the_picture_of_a_draft_also_off_the_flag(pics, monkeypatch) -> None:
     from gateway.routes.crm import form_pictures
 
     p = pics
@@ -599,6 +754,7 @@ async def test_the_full_shelf_picks_the_sweep_of_the_flag(pics, monkeypatch) -> 
     await _save(p, await _form(p, p.org_a), landing=_page(kept))
     _exec(p, "UPDATE crm_form_pictures SET uploaded_at = now() - interval '30 days'")
     monkeypatch.setattr(form_pictures, "SHELF_MAX", 1)
+    monkeypatch.setattr(get_settings(), "crm_form_draft_orgs", "", raising=False)
     res = await _call(p, _rep(p.org_a), "POST", "/forms/pictures", {"data": _b64(b"m")})
     assert res.status_code in (409, 422), res.text
     assert [str(r.id) for r in _q(p, "SELECT id FROM crm_form_pictures")] == [kept]
@@ -663,6 +819,7 @@ async def test_the_flag_off_is_404_before_each_other_check(ns, monkeypatch, draf
     monkeypatch.setattr(get_settings(), "crm_forms_orgs", forms, raising=False)
     for user in (_admin(ns.org_a), _rep(ns.org_a)):
         for method, rest in (("GET", "/versions"), ("PUT", "/pending"), ("DELETE", "/pending"),
+                             ("GET", "/versions/1"),
                              ("POST", "/update"), ("POST", "/versions/1/restore")):
             res = await _do(ns, form, method, rest, {}, user)
             assert res.status_code == 404, (rest, res.text)
@@ -684,13 +841,16 @@ async def test_the_flag_off_runs_no_new_sql_and_the_answers_are_of_before(ns, mo
         res = await _do(ns, form, "PATCH", "", {"version": form["version"], "name": "Now"})
         assert res.status_code == 200 and "pending" not in res.json() and "pending" not in form
         assert "pending" not in (await _get(ns, form))
+        rows = (await _call(ns, _rep(ns.org_a), "GET", "/forms")).json()["items"]
+        assert rows and all("has_pending" not in r for r in rows)
         mode = (await _call(ns, _rep(ns.org_a), "GET", "/mode")).json()
         assert mode.get("form_draft") is None
         await _public(ns, form)
     finally:
         event.remove(Engine, "before_cursor_execute", note)
     assert any("crm_forms" in s for s in seen), "the listener saw the statements"
-    ours = [s for s in seen if "crm_form_versions" in s or re.search(r"\bpending\b", s)]
+    ours = [s for s in seen if "crm_form_versions" in s or re.search(r"\bpending\b", s)
+            and "strpos" not in s]
     assert ours == []
     mode = (await _call(ns, _rep(ns.org_b), "GET", "/mode")).json()
     assert mode["form_draft"] is True

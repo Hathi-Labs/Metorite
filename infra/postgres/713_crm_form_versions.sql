@@ -5,9 +5,13 @@
 -- What: `crm_forms` gains `pending`, a nullable JSONB object. It holds the
 --       changes of a live form that nobody published yet, by key of a form.
 --       NULL is no change, and it is the value of each row of today.
+--       `pending_base` holds the live value of each of those keys when it went
+--       into the draft, so an Update never takes back a newer live change.
+--       `pending_by` and `pending_at` are the last save of the draft.
 --       One new table, `crm_form_versions`. One row holds each value of a form
 --       at one Update. `number` counts from 1 in one form, and the gateway
---       keeps the newest 50. `actor_email` is the member who pressed Update,
+--       keeps the newest 50. `changed` names the keys that differ from the
+--       version before. `actor_email` is the member who pressed Update,
 --       or NULL for the version that was live before an Update.
 -- Why:  a person edits a live form in safety, presses Update, and can go back.
 --       Spec project-docs/specs/crm_conversational.md "WF-3c build notes".
@@ -20,7 +24,7 @@
 --
 -- ── Expand only (R6) ───────────────────────────────────────────────────────
 --
---   One nullable column with no default, and one new table. No old code reads
+--   Four nullable columns with no default, and one new table. No old code reads
 --   or writes either. No backfill, no rename and no drop.
 --
 -- Tenant-scoped (R5): `organization_id`, ENABLE and FORCE row level security,
@@ -45,7 +49,11 @@ SET lock_timeout = '5s';
 
 BEGIN;
 
-ALTER TABLE crm_forms ADD COLUMN IF NOT EXISTS pending JSONB;
+ALTER TABLE crm_forms
+    ADD COLUMN IF NOT EXISTS pending JSONB,
+    ADD COLUMN IF NOT EXISTS pending_base JSONB,
+    ADD COLUMN IF NOT EXISTS pending_by TEXT,
+    ADD COLUMN IF NOT EXISTS pending_at TIMESTAMPTZ;
 
 DO $check$
 BEGIN
@@ -74,6 +82,8 @@ CREATE TABLE IF NOT EXISTS crm_form_versions (
     number           INTEGER NOT NULL,
     -- The keys of a form (`forms.FormIn`). No token and no visitor value.
     content          JSONB NOT NULL,
+    -- The keys that differ from the version before, or NULL for the first one.
+    changed          TEXT[] NULL,
     actor_email      TEXT NULL,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (organization_id, form_id, number),

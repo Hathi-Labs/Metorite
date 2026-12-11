@@ -145,7 +145,8 @@ list of allowed sites now.
 **The draft of a live form** (WF-3c, task 6092, migration 713). While the org is
 on ``CRM_FORM_DRAFT_ORGS``, each ``Form`` answer carries ``pending``, the changes
 that wait for Update. ``form_versions.py`` holds the routes. A PATCH stays as it
-is: it changes the live form at once, and it leaves ``pending`` alone.
+is: it changes the live form at once. A PATCH of a key that waits in ``pending``
+is 409 ``draft_pending``. A list row carries ``has_pending``.
 
 **Tenancy (R5).** The org is the bound session of the request, and the
 member is ``user.email``. No body key and no query names either. Each
@@ -175,9 +176,9 @@ import binascii
 import json
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NamedTuple
 from urllib.parse import urlsplit
 
 from acb_auth import UserContext, get_current_user
@@ -518,32 +519,62 @@ async def _out(db: Any, row: Any) -> dict[str, Any]:
     """:func:`form_out` with ``consent_wording``, read in the session of the
     request. The org is the bound tenant, never a value of the request. While
     the org is on ``CRM_FORM_DRAFT_ORGS`` (WF-3c), the answer also carries
-    ``pending``, the changes of a live form that wait for Update, or null."""
+    ``pending``, the changes of a live form that wait for Update, or null, with
+    ``pending_by`` and ``pending_at``, the last save of them."""
     org = current_tenant()
     out = form_out(row, await form_consent.org_name(db, org))
     if flags.form_draft_allowed(org):
-        out["pending"] = await pending_of(db, str(row.id))
+        held = await draft_of(db, str(row.id))
+        out["pending"] = held.values or None
+        out["pending_by"] = held.by if held.values else None
+        out["pending_at"] = held.at if held.values else None
     return out
 
 
 #: The changes of a live form that wait for Update (WF-3c, migration 713). A read of
 #: its own, so an org off ``CRM_FORM_DRAFT_ORGS`` gets the statements of before.
-_PENDING_SQL = "SELECT pending FROM crm_forms WHERE id = CAST(:id AS uuid)"
+_PENDING_SQL = ("SELECT pending, pending_base, pending_by, pending_at FROM crm_forms "
+                "WHERE id = CAST(:id AS uuid)")
+#: The forms of one page of the list that hold such changes.
+_HAS_PENDING_SQL = ("SELECT id FROM crm_forms WHERE id = ANY(CAST(:ids AS uuid[])) "
+                    "AND pending IS NOT NULL")
+
+DRAFT_PENDING_TEXT = ("This form has changes that are not published. "
+                      "Publish or discard them first.")
 
 
-async def pending_of(db: Any, form_id: str) -> dict[str, Any] | None:
-    """The changes that wait for Update, by key of a form, or None. The public
-    door never reads them. ``form_versions`` is the one writer."""
-    value = _json((await db.execute(text(_PENDING_SQL), {"id": form_id})).scalar())
-    return value if isinstance(value, dict) and value else None
+class Draft(NamedTuple):
+    """The changes of a live form that wait for Update. *values* is empty with no
+    change. *base* holds the live value of each key when it went into the draft."""
+
+    values: dict[str, Any]
+    base: dict[str, Any]
+    by: str | None
+    at: str | None
 
 
-async def refuse_pending(db: Any, form_id: str) -> None:
+async def draft_of(db: Any, form_id: str) -> Draft:
+    """The changes that wait for Update. The public door never reads them, and
+    ``form_versions`` is the one writer."""
+    row = (await db.execute(text(_PENDING_SQL), {"id": form_id})).first()
+    values, base = (_json(row.pending), _json(row.pending_base)) if row is not None else (None, None)
+    return Draft(values if isinstance(values, dict) else {}, base if isinstance(base, dict) else {},
+                 getattr(row, "pending_by", None), _iso(getattr(row, "pending_at", None)))
+
+
+async def refuse_pending(db: Any, form_id: str, sent: Mapping[str, Any] | None = None,
+                         live: Mapping[str, Any] | None = None) -> None:
     """409 ``draft_pending`` while a live form keeps changes that nobody published
-    (WF-3c). An org off the flag reads nothing."""
-    if flags.form_draft_allowed(current_tenant()) and await pending_of(db, form_id):
-        raise _refused("draft_pending", "This form has changes that are not published. "
-                       "Publish or discard them first.", status=409)
+    (WF-3c). With *sent*, the keys of a PATCH, only for a key that waits and that
+    the PATCH changes: *live* holds the values of now. Else the later Update would
+    take the change of the PATCH back. An org off the flag reads nothing."""
+    if not flags.form_draft_allowed(current_tenant()):
+        return
+    held = (await draft_of(db, form_id)).values
+    if sent is not None:
+        held = {k: v for k, v in held.items() if k in sent and sent[k] != (live or {}).get(k)}
+    if held:
+        raise _refused("draft_pending", DRAFT_PENDING_TEXT, status=409, keys=list(held))
 
 
 #: The keys of a form that a Change history row holds (CRM-M10-UX-7a). Never
@@ -1289,12 +1320,16 @@ async def list_forms(
             "status": status, "after_at": after_at, "after_id": after_id,
             "limit": PAGE_SIZE + 1,
         })).fetchall()
-    page = rows[:PAGE_SIZE]
+        page = rows[:PAGE_SIZE]
+        drafts = flags.form_draft_allowed(current_tenant())
+        waits = {str(r.id) for r in (await db.execute(text(_HAS_PENDING_SQL), {
+            "ids": [str(r.id) for r in page]})).fetchall()} if drafts and page else set()
     items = [{
         "id": str(r.id), "name": r.name, "target": r.target, "status": r.status,
         "submissions_7d": int(r.submissions_7d), "submissions_total": int(r.submissions_total),
         "updated_at": _iso(r.updated_at),
         "seen_host": next((s["host"] for s in form_seen.shown(r.seen_on, r.allowed_origins)), None),
+        **({"has_pending": str(r.id) in waits} if drafts else {}),
     } for r in page]
     more = len(rows) > PAGE_SIZE
     return {"items": items,
@@ -1465,6 +1500,7 @@ async def patch_form(form_id: str, request: Request,
         if row.status != "draft":
             _require_admin(user)
         refuse_stale(row, version)
+        await refuse_pending(db, fid, sent, _form_in_of(row))
         updated = await save_change(db, user, via, row, sent)
         return await _out(db, updated)
 

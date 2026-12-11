@@ -2881,7 +2881,7 @@ Each new flag needs these places: `flag_registry.py`, `flags.py`, `docs/flag_rel
 **Status: the server and the chat are BUILT 2026-12-11, in review, migration 713, dark behind `CRM_FORM_DRAFT_ORGS`. The screen is not built.** WF-3b rewrites `FormEditor.tsx`, so the screen waits for it.
 
 - **The flag.** `CRM_FORM_DRAFT_ORGS`, empty, in `OWNER_ONLY_FLAGS`. It acts only where `CRM_FORMS_ORGS` names the org too. `GET /crm/mode` gives `form_draft`. With the flag off, each new route is 404, no new SQL runs, and the answers are the answers of before.
-- **The data.** Migration 713 adds `crm_forms.pending` and the table `crm_form_versions`. `pending` holds only the keys that differ from the live form.
+- **The data.** Migration 713 adds `crm_forms.pending` and the table `crm_form_versions`. `pending` holds only the keys that differ from the live form. `pending_base` holds the live value of each of those keys, from when it went in. `pending_by` and `pending_at` name the last save of the draft.
 - **The routes** are in `form_versions.py`. Each write needs a CRM admin, names the `version` of the form and bumps it. A stale version is 409 `version_conflict`.
 
 | Route | Body | Answer |
@@ -2890,15 +2890,19 @@ Each new flag needs these places: `flag_registry.py`, `flags.py`, `docs/flag_rel
 | `DELETE /crm/forms/{id}/pending?version=` | None | The form, with `pending` null |
 | `POST /crm/forms/{id}/update` | `version` | The form. 409 `nothing_pending` |
 | `GET /crm/forms/{id}/versions` | None | `items`, each with `number`, `by`, `at`, `live` and `changed` |
-| `POST /crm/forms/{id}/versions/{number}/restore` | `version` | The form and `missing_pictures`. 409 `version_gone` |
+| `GET /crm/forms/{id}/versions/{number}` | None | One of those rows, with `content` and `missing_pictures` |
+| `POST /crm/forms/{id}/versions/{number}/restore` | `version` | The form, `missing_pictures` and `left_out`. 409 `version_gone` |
+| `POST /crm/forms/{id}/test` | `draft: true` beside the keys of today | The test of the draft. It keeps nothing. 409 `nothing_pending` |
+| `GET /crm/forms` | None | Each row gains `has_pending` |
 
 - **The states.** Only a live or a paused form keeps a draft. Else the answer is 409 `form_not_live` or `form_closed`. A discard works in each state.
 - **The checks.** A PUT runs the checks of a save. Update calls `forms.save_change`, so it runs the checks of a publish, the rule of a move and the rule of a mailbox.
 - **The versions.** An Update keeps the version that it made. It also keeps the one that was live before it, when no version holds it. The newest 50 stay. A version holds no token, no approval and no answer of a visitor.
-- **Go back** fills `pending` only, and it replaces the draft of before. A picture that is gone comes back in `missing_pictures`, and the Update is then 422 `unknown_picture`. The sweep of the shelf keeps a picture that a draft names. It does not keep a picture that only an old version names.
-- **PATCH stays as it is.** It changes the live form at once and leaves `pending` alone. The module of WF-2d is 409 `draft_pending` while a draft waits.
+- **Go back** fills `pending` only, and it replaces the draft of before. A picture that is gone comes back in `missing_pictures`, and the Update is then 422 `unknown_picture`. The sweep of the shelf keeps a picture that a draft names. It does not keep a picture that only an old version names. A closing time that is past does not come back, and `left_out` names it.
+- **A draft never takes a newer live change back.** While the flag is on, a PATCH of a key that waits is 409 `draft_pending`. A PATCH of another key changes the live form at once. When a live value changed with the flag off, Update is 409 `live_changed` and names the keys. The person discards the draft or takes the key out of it.
+- **The module.** The module of WF-2d is 409 `draft_pending` while a draft waits.
 - **The privacy notice.** A draft moves no notice. After an Update, a post that holds the old notice gets 422 `reload`, as after a PATCH.
-- **The chat.** `crm_update_form` saves a change of a live form to the draft. A free key needs no card, and the five asks of WF-6a stay. The owner has not answered this point, so the default of the slice stands. `crm_publish_form_changes` always shows its card. `crm_restore_form` shows one too. Both are in the dark pack `crm-form-drafts`.
+- **The chat.** `crm_update_form` saves a change of a live form to the draft. A free key needs no card, and the five asks of WF-6a stay. The owner has not answered this point, so the default of the slice stands. `crm_publish_form_changes` always shows its card. `crm_restore_form` shows one too. Both are in the dark pack `crm-form-drafts`, and the Forms tab loads it. The owner's "no" is one constant, `_FORM_WAITS_ACTS_AT_ONCE`. `crm_get_form` shows the form with its draft on top. `crm_publish_form` refuses a live form with a draft and names the other tool.
 - **The thank-you mail.** The chat does not publish a draft that holds it, because the card has no words for it. The editor does.
 - **What the screen must call.** `form_draft` of the mode turns it on. The editor of a live form saves with PUT, shows `pending` over the live values, and has Update, Discard and History.
 - **The fences.** `test_crm_form_versions_r8.py` (R8) and `test_crm_form_draft_tools.py`.

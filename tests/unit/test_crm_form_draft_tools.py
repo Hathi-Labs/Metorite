@@ -52,7 +52,7 @@ def _internal_token_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _route(pending: Any = None, *, write: Any = None, items: Any = None, gone: Any = (),
-           **over: Any) -> Any:
+           left: Any = (), **over: Any) -> Any:
     """The gateway of an org on the flag. *pending* ``_ABSENT`` is the flag off."""
     held = {} if pending is _ABSENT else {"pending": pending}
 
@@ -74,7 +74,8 @@ def _route(pending: Any = None, *, write: Any = None, items: Any = None, gone: A
         if path.endswith("/pending"):
             return 200, _form(pending=body, version=4)
         if path.endswith("/restore"):
-            return 200, _form(pending={"daily_cap": 9}, version=4, missing_pictures=list(gone))
+            return 200, _form(pending={"daily_cap": 9}, version=4, missing_pictures=list(gone),
+                              left_out=list(left))
         return 200, _form(**{**held, **({} if path.endswith("/update") else body)}, version=4)
 
     return answer
@@ -144,8 +145,9 @@ async def test_with_the_flag_off_or_a_draft_the_write_is_the_patch_of_before(
 async def test_the_read_names_what_waits_and_the_versions(monkeypatch) -> None:
     _gateway(monkeypatch, _route({"name": "Demo today", "confirmation_mail": {"enabled": True}}))
     out = await _M.crm_get_form(FORM_ID)
-    assert "Changes that are not published. Visitors do not see them yet:" in out
-    assert "Name: «Demo today»" in out
+    assert "NOT PUBLISHED YET: name" in out.splitlines()[1]
+    assert out.startswith("Form «Demo today»"), "the form to edit has its changes"
+    assert "  - Name: «Demo request»" in out, "what visitors see now"
     assert "version 2, from 2026-12-03, by «sales@fracktal.in», changed name, live now" in out
     assert "version 1, from 2026-12-02" in out and TOKEN not in out
 
@@ -156,6 +158,53 @@ async def test_the_read_of_a_draft_form_or_of_an_org_off_the_flag_is_of_before(m
         out = await _M.crm_get_form(FORM_ID)
         assert "publish" not in out.lower() and "versions" not in out
         assert [c for c in calls if c["path"].endswith("/versions")] == []
+
+
+async def test_the_read_gives_the_page_and_the_questions_to_edit(monkeypatch) -> None:
+    """The next change replaces the whole page, so the read gives the one that waits."""
+    pic = "0b5a050f-8196-4cb9-944a-2ebe82daa1ee"
+    page = {"parts": [{"kind": "picture", "id": pic, "alt": "New printer"}, {"kind": "form"}]}
+    fields = [{"key": "city", "label": "Which city?", "type": "text", "required": False}]
+    _gateway(monkeypatch, _route({"landing": page, "fields": fields},
+                                 landing={"parts": [{"kind": "text", "text": "Old words"},
+                                                    {"kind": "form"}]}))
+    out = await _M.crm_get_form(FORM_ID)
+    top, _, now = out.partition("What visitors see now")
+    assert f'"id": "{pic}"' in top and "Which city?" in top and "Old words" not in top
+    assert "Old words" in now and "Fields (1):" in top
+
+
+async def test_the_owner_can_turn_the_free_save_off_in_one_line(monkeypatch) -> None:
+    monkeypatch.setattr(_M, "_FORM_WAITS_ACTS_AT_ONCE", False)
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch, _route(None))
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"name": "Demo today"})
+    assert len(cards) == 1 and writes(calls)[0]["path"].endswith("/pending")
+    cards.clear()
+    _gateway(monkeypatch, _route(None, status="draft"))
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"name": "Demo today"})
+    assert cards == [], "a draft form keeps the rule of WF-6a"
+
+
+async def test_a_publish_of_a_live_form_points_to_its_changes(monkeypatch) -> None:
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch, _route({"name": "Demo today"}))
+    out = await _M.crm_publish_form(FORM_ID)
+    assert "crm_publish_form_changes" in out and cards == [] and writes(calls) == []
+    for route in (_route(None), _route(_ABSENT)):
+        calls = _gateway(monkeypatch, route)
+        assert "is live. Its public link takes posts." in await _M.crm_publish_form(FORM_ID)
+        assert len(writes(calls)) == 1
+
+
+async def test_a_resume_names_the_changes_that_stay_unpublished(monkeypatch) -> None:
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch, _route({"name": "Demo today"}, status="paused"))
+    out = await _M.crm_publish_form(FORM_ID)
+    assert "These changes wait" in _card_text(cards[0]) and len(writes(calls)) == 1
+    assert "still not published" in out
 
 
 # ── 3. Publish the changes ──────────────────────────────────────────────────
@@ -213,7 +262,7 @@ async def test_a_no_and_a_run_with_no_person_write_nothing(
 
 @pytest.mark.parametrize("tool", TOOLS)
 @pytest.mark.parametrize(("status", "code"), [
-    (409, "version_conflict"), (409, "nothing_pending"), (409, "version_gone"),
+    (409, "version_conflict"), (409, "nothing_pending"), (409, "version_gone"), (409, "live_changed"),
     (403, "not_crm_admin"), (422, "unknown_picture")])
 async def test_each_refusal_reaches_the_member_in_words(
         tool: str, status: int, code: str, monkeypatch) -> None:
@@ -243,8 +292,9 @@ async def test_going_back_picks_the_newest_old_version_and_shows_a_card(monkeypa
 
 async def test_going_back_says_a_picture_that_is_gone_and_a_version_that_is_not(monkeypatch) -> None:
     approve(monkeypatch)
-    _gateway(monkeypatch, _route(None, gone=["a"]))
-    assert "1 picture of that version is gone." in await _M.crm_restore_form(FORM_ID, 1)
+    _gateway(monkeypatch, _route(None, gone=["a"], left=["closes_at"]))
+    out = await _M.crm_restore_form(FORM_ID, 1)
+    assert "1 picture of that version is gone." in out and "did not come back: closes" in out
     calls = _gateway(monkeypatch, _route(None))
     out = await _M.crm_restore_form(FORM_ID, 7)
     assert "has no version 7." in out and "version 1" in out and writes(calls) == []
@@ -336,6 +386,8 @@ def test_the_pack_holds_the_two_tools_and_no_golden_row_names_them() -> None:
 
     assert SKILL_FAMILIES[tp.FORM_DRAFTS_PACK]["tools"] == TOOLS
     assert tp.PACKS[tp.FORM_DRAFTS_PACK].quiet_on == ("studio",)
+    assert tp.PACKS[tp.FORM_DRAFTS_PACK].surface == "crm-forms"
+    assert tp._FORM_LIVE in tp.PACKS[tp.FORM_DRAFTS_PACK].references
     assert tp.FORM_DRAFTS_PACK in skp.CHAT_TOOL_LEFT_OUT
     assert tp.FOLLOWS[tp.FORM_DRAFTS_PACK] == "crm-records"
     for name in TOOLS:
