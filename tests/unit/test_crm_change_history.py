@@ -85,6 +85,8 @@ LOGGED: dict[str, str] = {
     # while a deal names it. Each new stage logs its own deal_stage row.
     "POST /crm/pipelines": "a new pipeline (company); Undo deletes it",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
+    "PUT /crm/pipelines/{pipeline_id}/stages/order":
+        "the stage order of one pipeline (team)",
     "DELETE /crm/pipelines/{pipeline_id}/stages/{status_id}":
         "a stage out of a pipeline (team); Undo puts it back",
     # WS-CRM CRM-M3b: the win chance or the warning days of a stage in one
