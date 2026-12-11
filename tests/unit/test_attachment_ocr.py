@@ -368,7 +368,7 @@ class TestItReads:
         assert got.kind == "pdf", got
         assert got.text.startswith(ocr.OCR_MARKER) and "4471" in got.text
         # The OCR answer is cached under its own name (see _cache_namespace).
-        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text-ocr:{ATT_ID}"]
+        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text-v2-ocr:{ATT_ID}"]
 
         h = _Harness(monkeypatch, filename="photo", mime="image/jpeg",
                      payload=_image(["Total 1200 INR"], "JPEG"))
@@ -483,7 +483,7 @@ class TestCleanRefusals:
         assert got == ocr._REASONS["pixels"]
 
     async def test_a_file_that_is_not_an_image_starts_no_child(self, ocr_on, spawn_trap) -> None:
-        assert await tools.parse_bounded(b"GIF89a" + b"x" * 64, ".png") == ocr._NOT_AN_IMAGE
+        assert await tools.parse_bounded(b"%PDF-" + b"x" * 64, ".png") == ocr._NOT_AN_IMAGE
         big = b"\x89PNG\r\n\x1a\n" + b"x" * ocr.MAX_IMAGE_BYTES
         assert await tools.parse_bounded(big, ".jpg") == ocr._REASONS["size"]
         assert spawn_trap == []
@@ -895,9 +895,9 @@ class TestTheFlagOff:
     def test_the_chat_tool_names_the_image_kinds_only_with_the_flag_on(
         self, ocr_on, ws, spawn_trap,  # noqa: F811
     ) -> None:
-        _attach(ws, SID_A, "clip.gif", b"GIF89a")
-        assert _read(ws, SID_A, "clip.gif") == (
-            f"I cannot read clip.gif. {at.SUPPORTED_SENTENCE} {ocr.IMAGES_SENTENCE} "
+        _attach(ws, SID_A, "clip.ico", b"icon")
+        assert _read(ws, SID_A, "clip.ico") == (
+            f"I cannot read clip.ico. {at.SUPPORTED_SENTENCE} {ocr.IMAGES_SENTENCE} "
             "Ask the member for one of those."
         )
         assert spawn_trap == []
@@ -911,16 +911,16 @@ class TestTheFlagOff:
         row = SimpleNamespace(filename=filename, mime_type=mime, provider="microsoft")
         monkeypatch.setattr(get_settings(), "attachment_ocr", False, raising=False)
         assert route._no_fetch(row) == ("no_text", route._IMAGE_REASON)
-        assert route._cache_namespace() == "email-att-text"
+        assert route._cache_namespace() == "email-att-text-v2"
         monkeypatch.setattr(get_settings(), "attachment_ocr", True, raising=False)
         assert route._no_fetch(row) is None
-        assert route._cache_namespace() == "email-att-text-ocr"
+        assert route._cache_namespace() == "email-att-text-v2-ocr"
         # A read that asks for no OCR answers as with the flag off (round 2).
         assert route._no_fetch(row, ocr=False) == ("no_text", route._IMAGE_REASON)
-        assert route._cache_namespace(ocr=False) == "email-att-text"
+        assert route._cache_namespace(ocr=False) == "email-att-text-v2"
 
     def test_another_image_kind_is_named_with_the_flag_on(self, ocr_on) -> None:
-        row = SimpleNamespace(filename="clip.gif", mime_type="image/gif", provider="microsoft")
+        row = SimpleNamespace(filename="clip.heic", mime_type="image/heic", provider="microsoft")
         assert route._no_fetch(row) == ("no_text", ocr.OTHER_IMAGE_SENTENCE)
 
     def test_the_flag_is_on_by_default_and_false_turns_it_off(self, monkeypatch) -> None:
@@ -1645,7 +1645,7 @@ class TestTheCallers:
         h = _Harness(monkeypatch, filename="order.pdf", payload=_scan([["PURCHASE ORDER 4471"]]))
         got = await df._read_text(ATT_ID, _user())
         assert (got.kind, got.reason) == ("no_text", route._NO_TEXT_REASON)
-        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text:{ATT_ID}"]
+        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text-v2:{ATT_ID}"]
         h = _Harness(monkeypatch, filename="photo.png", mime="image/png",
                      payload=_image(["x"], "PNG"))
         got = await df._read_text(ATT_ID, _user())
@@ -1665,7 +1665,7 @@ class TestTheCallers:
         got = await _text()
         assert got.kind == "pdf" and "ocr words" in got.text, got
         assert sorted(h.text_redis.store) == [
-            f"cc:{ORG_A}:email-att-text-ocr:{ATT_ID}", f"cc:{ORG_A}:email-att-text:{ATT_ID}",
+            f"cc:{ORG_A}:email-att-text-v2-ocr:{ATT_ID}", f"cc:{ORG_A}:email-att-text-v2:{ATT_ID}",
         ]
 
     async def test_a_busy_ocr_slot_answers_busy_and_is_not_cached(

@@ -32,7 +32,7 @@ from acb_common.tenant_redis import (
 from acb_skills import attachment_ocr
 from acb_skills.attachment_text import (
     LEGACY_OFFICE,
-    SUPPORTED_SUFFIXES,
+    READ_SUFFIXES,
     ReaderBusy,
     text_state,
     unsupported_sentence,
@@ -482,11 +482,15 @@ _SUFFIX_OF_MIME = {
     "text/xml": ".xml",
     "application/yaml": ".yaml",
     "text/yaml": ".yaml",
-    # The older Office kinds map too, so they get the sentence that says how
-    # to save them again (``attachment_text.LEGACY_OFFICE``).
     "application/msword": ".doc",
     "application/vnd.ms-excel": ".xls",
     "application/vnd.ms-powerpoint": ".ppt",
+    "application/vnd.ms-outlook": ".msg",
+    "application/zip": ".zip",
+    "application/x-zip-compressed": ".zip",
+    "text/calendar": ".ics",
+    "text/vcard": ".vcf",
+    "text/x-vcard": ".vcf",
 }
 #: The type of an attached mail. It wins over the suffix of the name.
 _ATTACHED_MAIL = "message/rfc822"
@@ -594,7 +598,8 @@ def _no_fetch(row: Any, *, ocr: bool = True) -> tuple[str, str] | None:
     (:func:`_text_suffix`). The route reads one since task 6040.
 
     *ocr* ``False`` answers as with ``ATTACHMENT_OCR`` off (fix round 2): the
-    reply drafter reads with no OCR.
+    reply drafter reads with no OCR. It also reads no ``.zip``: the names of its
+    files are not the text of a file.
     """
     use_ocr = ocr and attachment_ocr.ocr_enabled()
     named = _name_suffix(row.filename)
@@ -603,17 +608,14 @@ def _no_fetch(row: Any, *, ocr: bool = True) -> tuple[str, str] | None:
     if suffix == ".eml":
         return None
     if suffix in _IMAGE_SUFFIXES or (not named and mime.startswith("image/")):
-        # WS-67 OA-3: with ATTACHMENT_OCR on, a .png, .jpg or .jpeg image
-        # is fetched and read by OCR. Any other image kind says so.
+        # WS-67 OA-3: with ATTACHMENT_OCR on, an image of a kind that OCR reads
+        # is fetched and read. Any other image kind says so.
         if use_ocr and attachment_ocr.image_suffix(named, mime):
             return None
         if use_ocr:
             return "no_text", attachment_ocr.OTHER_IMAGE_SENTENCE
         return "no_text", _IMAGE_REASON
-    # An older Office name can be on a file of another kind, such as a web page
-    # that a bank calls ``.xls``. The reader looks at the bytes (task 6040). The
-    # drafter (*ocr* ``False``) has no time for a fetch that mostly refuses.
-    if suffix not in SUPPORTED_SUFFIXES and not (ocr and suffix in LEGACY_OFFICE):
+    if suffix not in READ_SUFFIXES or (suffix == ".zip" and not ocr):
         return "unsupported", unsupported_sentence(suffix)
     return None
 
@@ -626,10 +628,13 @@ def _cache_namespace(*, ocr: bool = True) -> str:
     flag turned on does not hide the OCR text for the hour of its TTL. A read
     with *ocr* ``False`` uses the old name (fix round 2), so it never writes a
     "no text" answer where an OCR read looks, and never reads an OCR answer.
+
+    A change of what the reader reads takes a new ``v`` number here, so the
+    "I cannot read it" of the release before does not stay for its hour.
     """
     if ocr and attachment_ocr.ocr_enabled():
-        return "email-att-text-ocr"
-    return "email-att-text"
+        return "email-att-text-v2-ocr"
+    return "email-att-text-v2"
 
 
 def _canonical_uuid(value: str) -> str | None:
@@ -855,7 +860,7 @@ def _base(row: Any) -> dict[str, str]:
 
 
 async def _cached_text(
-    org_id: str | None, row: Any, namespace: str = "email-att-text",
+    org_id: str | None, row: Any, namespace: str = "email-att-text-v2",
 ) -> AttachmentTextModel | None:
     """The answer that an earlier read of this row cached, else ``None``.
 
@@ -882,7 +887,7 @@ async def _cached_text(
 
 async def _remember_text(
     org_id: str | None, row: Any, answer: AttachmentTextModel,
-    namespace: str = "email-att-text",
+    namespace: str = "email-att-text-v2",
 ) -> None:
     """Cache *answer* under *namespace* for the TTL of the bytes cache. Best
     effort."""
@@ -1142,7 +1147,7 @@ async def attachment_text(  # noqa: C901 - one branch over the limit: the hold w
             _log.info("attachment_text.refused", aid=aid, kind=suffix, size=len(got.content))
             kind = "busy" if isinstance(parsed, ReaderBusy) else "unreadable"
             if suffix in LEGACY_OFFICE and parsed == unsupported_sentence(suffix):
-                # A real binary file stays one, so this refusal is cached.
+                # A file that does not parse stays one, so this refusal is cached.
                 refused = AttachmentTextModel(**base, kind="unsupported", reason=parsed)
                 await _remember_text(org_id, row, refused, namespace)
                 return refused

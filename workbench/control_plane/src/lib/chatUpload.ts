@@ -7,7 +7,7 @@
  *   (`routes/workspace.py` `_ALLOWED_EXTENSIONS`). The client refuses only
  *   what the gateway refuses. A kind that `read_attachment` cannot read
  *   still uploads, and the tool then says which kinds it reads. The gateway
- *   refuses a real binary `.doc`, `.xls` or `.ppt` by its bytes.
+ *   refuses a `.doc`, `.xls` or `.ppt` that is no Office file by its bytes.
  * - `CHAT_UPLOAD_MAX_BYTES`: the gateway's cap of one file, so a big file is
  *   refused here before it crosses the network.
  * - `uploadErrorMessage`: the sentence a member reads when the gateway
@@ -26,6 +26,7 @@ export const CHAT_UPLOAD_ACCEPT: readonly string[] = [
   ".json", ".yaml", ".yml", ".xml", ".html", ".htm", ".css", ".js", ".ts",
   ".py", ".sh", ".ps1", ".toml", ".ini", ".cfg",
   ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
+  ".tif", ".tiff", ".bmp", ".msg", ".ics", ".vcf", ".docm", ".xlsm", ".pptm",
   ".mp3", ".wav", ".mp4", ".webm",
   ".zip", ".tar", ".gz", ".bz2", ".7z",
   ".log", ".sql", ".db", ".sqlite",
