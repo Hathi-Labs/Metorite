@@ -105,7 +105,7 @@ function MonthsCard({ reloadToken }: { reloadToken: number }) {
       name="months"
       title="Leads by month"
       blurb="The new leads of each month, and what became of them."
-      method="Each number is about the leads that came in during that month. A lead of October that was won in December counts in October."
+      method="Each number is about the leads that came in during that month. A lead of October that was won in December counts in October. The usual time shows when at least five leads have a recorded date."
       controls={<DatesPick value={range} onPick={setRange} />}
       res={res}
     >
@@ -144,7 +144,7 @@ export function MonthsView({ report, dates }: { report: MonthsReport; dates: Rep
                       {monthText(m.month)}
                     </span>
                     {cell("entered", "New leads", m.entered)}
-                    {cell("deals", "Became deals", m.deals)}
+                    {cell("deals", "Deals", m.deals)}
                     {cell("won", "Won", m.won)}
                     <span className="col-span-full min-w-0 text-xs text-muted-foreground sm:col-span-1 sm:text-right">
                       {usualTime(m) ?? <span className="hidden sm:inline">—</span>}

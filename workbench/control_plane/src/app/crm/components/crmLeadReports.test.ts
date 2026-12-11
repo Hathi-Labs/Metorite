@@ -66,7 +66,7 @@ describe("the two cards", () => {
     }));
     expect(html).toContain("Oct 2026");
     expect(html).toContain("New leads, Oct 2026: 9. Open the records");
-    expect(html).toContain("Became deals, Oct 2026: 4. Open the records");
+    expect(html).toContain("Deals, Oct 2026: 4. Open the records");
     expect(html).not.toContain("Won, Oct 2026");
     expect(html).toContain("1 record has no entry date");
   });
