@@ -1507,6 +1507,7 @@ def history(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             return _HistoryResult(sink["rows"][start:start + limit])
 
     monkeypatch.setattr(ht, "_acting_user", lambda: "alice@example.test")
+    monkeypatch.setattr(ht, "_own_chat", lambda: True)
     monkeypatch.setattr(executor, "_graph_session_opener_current", lambda: _Session)
     return sink
 
