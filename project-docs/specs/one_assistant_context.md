@@ -62,6 +62,9 @@ OA-9c is BUILT, dark behind `SPAWN_SUBAGENTS_ORGS` (2026-10-29, "As built, OA-9c
 
 OA-9f is BUILT, dark behind `SPAWN_SUBAGENTS_ORGS` (2026-10-30, "As built, OA-9f" in §4.5). It changes the rule of §6.3 from a count to a kind of job. A child reads long material or runs a chain of steps. The main assistant makes light reads itself, in parallel. The flag flip stays OWNER-GATE.
 
+Task 6072 is BUILT (2026-12-11, §4.1.3). Each text reader of an attachment runs in
+a confined child process, and no reader runs in the gateway. It has no flag.
+
 OA-3 is built, dark behind `ATTACHMENT_OCR`. The three conditions of §4.1 are
 built too (C1, C2 and C3, 2026-12-11). The flip waits for the probe on the box
 (§4.1.2). OA-6 is DECIDED (D117,
@@ -1322,6 +1325,47 @@ fails when an OCR refusal has no next step. `test_unit_hardening.py` holds the
 `OOMPolicy`, and `test_bh2_strict_check.py` holds the alert.
 
 **Verify.** `timeout 900 uv run pytest tests/unit/test_attachment_ocr_allow_list.py tests/unit/test_attachment_ocr.py tests/unit/test_web_reader_confine.py -n 2 -q`
+
+#### 4.1.3 · Task 6072 as built: each text reader runs in a confined child
+
+**Why.** The gateway is one process for all organizations. Until 2026-12-11 it
+parsed each PDF, Office file and attached mail itself, with a time limit and no
+memory limit. A hostile PDF of 25 KB took 695 MB, and one of 1.2 MB took 975 MB.
+
+**What it does.** `attachment_child.extract_text`, `extract_table` and
+`extract_slides` start one child for one file. The child
+(`attachment_text_worker.py`) runs the same readers, so the answers are the
+same. It ends with its file, so it holds nothing of an earlier read. There is no
+warm child, because a start costs 0.08 s, and 0.43 s for a PDF.
+
+**The limits of a child.**
+
+| Limit | Value | What the member reads |
+|---|---|---|
+| Address space | 512 MB | "Reading this file needs too much memory, so I stopped. Attach a shorter file, or a copy of it as plain text." With OCR on, a PDF then goes to OCR. |
+| Deadline | 20 s in the reader, a kill 1.5 s later, and 30 s of CPU time | "Reading this file took too long, so I stopped." |
+| A crash, or a kill by the kernel | The kernel picks the child first (`oom_first`). | "The reader stopped before the end of this file." Then it says to try again, or to attach a copy. |
+| The answer | 16 MB, and each line is checked | "This file is too large to show here." |
+| Children at one time | 3 in the process, and 2 of one organization. The Knowledge index has 1 more. | "Another file is being read now. Try again in a moment." |
+| Confinement | Landlock, the seccomp deny list, no fork and no file growth (`child_confine.py`) | "I cannot read files just now, because the file reader did not start." It is an error in the log. |
+
+**Fail closed.** On Linux with no Landlock the child reads nothing, as the OCR
+child does. On Windows and macOS, a dev box, it runs with no confinement, and
+the log says so. A reader that does not start is a fault of the server. So the
+viewer answers 503, the mail text route answers `busy`, and the Knowledge index
+stores no refusal.
+
+**The memory of the box.** Four text children at their cap take 2 GB, and two
+OCR children at their cap take 3 GB. The box has about 5.7 GB free. The largest
+legitimate file that was measured, a CSV of 25 MB, took 392 MB.
+
+**The seccomp filter is the deny list**, and not the allow list of §4.1.2. pypdf
+loads modules while it parses, and the allow list opens no file.
+
+Fence (R7): `tests/unit/test_attachment_child.py`. It fails when a module of
+`apps/` or `packages/` calls a reader of `attachment_text` or `attachment_mail`,
+or imports `pypdf`. It also breaks the readers of the test process and reads a
+file through each door.
 
 #### 4.1a · The three conditions: slices, done-whens and the trace (2026-12-11, task 6040)
 

@@ -3,7 +3,12 @@
 D85 took ``code_task`` from every shared agent. On 2026-10-02 and 2026-10-03
 the projects-assistant of a customer org used it on the production host to
 read a member's ``.docx``. This module gives that flow back with no code
-execution at all: it parses bytes in this process and returns text.
+execution at all: it parses bytes and returns text.
+
+**It never runs in the gateway process** (task 6072). Each reader here runs in a
+confined child, through :mod:`acb_skills.attachment_child`. A fence fails when a
+caller of ``apps/`` or ``packages/`` calls a reader of this module directly. A
+:class:`MemoryError` is the memory cap of that child, so no reader hides it.
 
 The rules, each with a test in ``tests/unit/test_read_attachment.py``,
 ``tests/unit/test_attachment_xlsx.py`` or
@@ -84,7 +89,7 @@ The rules, each with a test in ``tests/unit/test_read_attachment.py``,
   and the chat upload route says it at upload.
 
 The module reads no file and no context. ``acb_skills.attachment_tools``
-finds the file, and calls :func:`extract_text` on its bytes.
+finds the file, and gives its bytes to ``acb_skills.attachment_child``.
 
 OCR (WS-67 OA-3) is NOT here, and this module stays free of processes. A
 scanned PDF gives page heads and no words here. :func:`text_state` says so,
@@ -1003,7 +1008,7 @@ def _html_text(data: bytes, deadline: _Deadline) -> Extracted:
     text = _decode(data)
     try:
         lines, stopped = html_to_lines(text, deadline)
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_NOT_HTML) from None
@@ -1421,7 +1426,7 @@ def _docx_text(data: bytes, deadline: _Deadline) -> Extracted:
         _parse_xml(xml, body, deadline)
         if body.clipped:
             body.flush()
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_NOT_WORD) from None
@@ -1902,7 +1907,7 @@ def _open_book(
             if len(zf.infolist()) > MAX_ZIP_ENTRIES:
                 raise AttachmentRefused(_not_readable(_EXCEL))
             return _read_book(zf, deadline, grid_size)
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_not_readable(_EXCEL)) from None
@@ -2191,7 +2196,7 @@ def _open_deck(data: bytes, deadline: _Deadline) -> tuple[_Deck, int]:
                 raise AttachmentRefused(_not_readable(_POWERPOINT))
             total = _read_deck(zf, deadline, deck)
         deck.body.flush()
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_not_readable(_POWERPOINT)) from None
@@ -2354,6 +2359,8 @@ def _resolve(obj: Any) -> Any:
     """*obj* with an indirect reference followed, or ``None``."""
     try:
         return obj.get_object() if obj is not None else None
+    except MemoryError:
+        raise
     except Exception:  # a broken reference is no font
         return None
 
@@ -2380,6 +2387,8 @@ def _font_bytes(font: Any, sizes: dict[int, int]) -> int:
     if key not in sizes:
         try:
             sizes[key] = len(target.get_data())
+        except MemoryError:  # the cap of the child (task 6072)
+            raise
         except Exception:  # pypdf fails this font at once, so it costs nothing
             sizes[key] = 0
     return sizes[key]
@@ -2448,7 +2457,7 @@ def _page_text(pages: Any, index: int, deadline: _Deadline) -> tuple[str, int]:
     try:
         _check_fonts(pages[index], deadline)
         text = (pages[index].extract_text(visitor_operand_before=_visit) or "").strip()
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # one bad page is not a bad file
         text = PAGE_UNREADABLE
@@ -2489,7 +2498,7 @@ def _pdf_text(data: bytes, deadline: _Deadline) -> Extracted:
                     break
         if fonts is not None and not words:
             raise fonts
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_NOT_PDF) from None
@@ -2904,7 +2913,7 @@ def _odf_text(data: bytes, kind: str, deadline: _Deadline) -> Extracted:
             _used, cut = _stream_xml(zf, info, counted, deadline, fmt, MAX_DOCX_XML_BYTES)
         if isinstance(handler, _OdfBody):
             handler.flush()
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_not_readable(fmt)) from None

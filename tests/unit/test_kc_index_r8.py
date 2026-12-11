@@ -664,9 +664,11 @@ async def test_a4_a_node_over_25_mb_is_never_fetched_and_a_pdf_keeps_100_pages(
     with the pages read. CAPS-4 (task 5431) raised ``MAX_PDF_PAGES`` from
     100 to 1,000, so this test sets the cap back to 100 to keep the PDF
     small. The index reads through the same reader."""
-    from acb_skills import attachment_text
+    from acb_skills import attachment_child, attachment_text
 
     monkeypatch.setattr(attachment_text, "MAX_PDF_PAGES", 100)
+    # The reader runs here for this test. The child has its own cap (task 6072).
+    monkeypatch.setattr(attachment_child, "extract_text", attachment_text.extract_text)
     pymupdf = pytest.importorskip("pymupdf")
     files = _files("I4", 1)
     files[1]["size"] = str(25 * 1024 * 1024 + 1)

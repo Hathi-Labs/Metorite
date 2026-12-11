@@ -5475,7 +5475,8 @@ it in its `tool_scope`.
 
 ### 22.4 Rules
 
-1. **No code runs.** The tool parses bytes, and it starts no process. The
+1. **No code runs.** The tool parses bytes. Since task 6072 the parse runs in
+   one confined child for each read (`one_assistant_context.md` §4.1.3). The
    one subprocess in `pypdf` runs `jbig2dec` for a JBIG2 stream. Each parse
    sets `jbig2dec_binary=None`, so that path is off.
 2. **The caps.** A file has at most 25 MB, the upload cap. A `.docx` reads
@@ -5495,7 +5496,9 @@ it in its `tool_scope`.
    operator. A Word part checks the deadline between 64 KB chunks and every
    1,024 elements. The proof is a real slow page, the reviewer's one-page PDF
    (`test_a_slow_single_page_pdf_stops_at_the_deadline`).
-3a. **Why not a child process.** A child process with a hard kill was the
+3a. **Why not a child process.** Task 6072 (2026-12-11) reversed this rule: a
+   time limit bounds no memory. `one_assistant_context.md` §4.1.3 is the rule
+   now. The old reason was this. A child process with a hard kill was the
    other choice. The in-thread hook bounds the time, so the parse stays in
    the process, and the "no process" rule and its trap test hold as they are.
 3b. **A Word part is UTF-8, and has no DTD** (fix round 1). A UTF-16 part

@@ -36,7 +36,7 @@ is missing (D8).
       code ``fetch_unavailable`` and writes no row;
     * ``extract_text`` and the chunker run in ONE worker thread under a
       process-wide semaphore of 1 (:func:`_gate`), with the 20 s deadline of
-      ``extract_text``;
+      ``extract_text``, which reads in a confined child (task 6072);
     * ONE short transaction: the guard, a re-read of the node (a moved stamp
       skips the file), the upsert of the document and the replace of its
       chunks by sha, so an unchanged chunk keeps its row and its id.
@@ -101,7 +101,7 @@ from datetime import date, datetime
 from typing import Any
 
 from acb_common import get_logger
-from acb_skills import attachment_text
+from acb_skills import attachment_child, attachment_text
 from sqlalchemy import text
 
 from gateway.db import tenant_session
@@ -293,8 +293,9 @@ def _gate() -> asyncio.Semaphore:
 
 
 def _read_file(data: bytes, suffix: str, name: str) -> tuple[attachment_text.Extracted, DocChunks]:
-    """The text and the chunks of one file. Pure, so it runs in a worker thread."""
-    got = attachment_text.extract_text(data, suffix)
+    """The text and the chunks of one file. A worker thread runs it, because it
+    waits for the child that reads the file (task 6072)."""
+    got = attachment_child.extract_text(data, suffix)
     return got, chunk_document(name, got.text, got.kind)
 
 
@@ -432,6 +433,9 @@ class _IndexRun(engine._SourceRun):
         self.counts["bytes"] = self.bytes
         try:
             got, doc = await _extract(fetched.data, fetched.suffix, row.name)
+        except attachment_child.ReaderUnavailable:
+            # A fault of the server: the file keeps its turn, and the run ends.
+            raise
         except attachment_text.AttachmentRefused:
             await self._refuse(row, "refused")
             return
