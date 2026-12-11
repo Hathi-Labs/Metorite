@@ -210,6 +210,14 @@ async def _history(p: Any, org: str) -> list[dict[str, Any]]:
     return (await _ok(p, _admin(org), "GET", "/crm/change-history?area=target"))["rows"]
 
 
+def _one(rows: list[dict[str, Any]], action: str) -> dict[str, Any]:
+    """The one row of *action* that undoes no row. Two rows can share an instant,
+    so a test never takes a row by its place in the list."""
+    found = [r for r in rows if r["action"] == action and not r.get("undoes_id")]
+    assert len(found) == 1, rows
+    return found[0]
+
+
 async def _undo(p: Any, org: str, change: str, status: int = 200) -> Any:
     return await _ok(p, _admin(org), "POST", f"/crm/change-history/{change}/undo", {}, status)
 
@@ -519,7 +527,7 @@ async def test_r8_organization_a_never_reads_or_writes_b(ns) -> None:
         "organization_id": b}, 422)
     assert got
     # B's change rows stay B's.
-    change = (await _history(ns, b))[0]["id"]
+    change = _one(await _history(ns, b), "create")["id"]
     await _undo(ns, a, change, 404)
     assert (await _read(ns, _admin(b)))["lines"][0]["amount"] == 1000
 
@@ -552,22 +560,24 @@ async def test_r8_each_write_is_a_history_row_and_undo_reverses_it(ns) -> None:
     first = _line(await _read(ns, _admin(org)))
     await _set(ns, org, 1500)
     rows = await _history(ns, org)
-    assert [r["action"] for r in rows] == ["change", "create"]
-    assert rows[0]["before"] == {"amount": "1000.00"} and rows[0]["after"] == {"amount": "1500.00"}
-    assert rows[0]["area_label"] == "Target" and rows[0]["can_undo"] is True
+    assert sorted(r["action"] for r in rows) == ["change", "create"]
+    made, change = _one(rows, "create"), _one(rows, "change")
+    assert {made["entity_id"], change["entity_id"]} == {first["id"]}
+    assert change["before"] == {"amount": "1000.00"} and change["after"] == {"amount": "1500.00"}
+    assert change["area_label"] == "Target" and change["can_undo"] is True
     # The Undo of the create, after a newer change: refused in words.
-    got = await _undo(ns, org, rows[1]["id"], 409)
+    got = await _undo(ns, org, made["id"], 409)
     assert got["detail"] == {"code": "changed_since", "message": (
         "This changed again after this change. Undo the newer change first.")}
     # The Undo of the change puts 1000 back, with a row of its own.
-    await _undo(ns, org, rows[0]["id"])
+    await _undo(ns, org, change["id"])
     assert _line(await _read(ns, _admin(org)))["amount"] == 1000
-    await _undo(ns, org, rows[0]["id"], 409)
+    await _undo(ns, org, change["id"], 409)
     # A clear, and its Undo: the same target comes back with its id.
     await _set(ns, org, None)
     assert (await _read(ns, _admin(org)))["lines"] == []
-    cleared = (await _history(ns, org))[0]
-    assert cleared["action"] == "delete" and cleared["before"]["amount"] == "1000.00"
+    cleared = _one(await _history(ns, org), "delete")
+    assert cleared["entity_id"] == first["id"] and cleared["before"]["amount"] == "1000.00"
     await _undo(ns, org, cleared["id"])
     assert _line(await _read(ns, _admin(org)))["id"] == first["id"]
     # A same amount writes no row.
@@ -581,10 +591,9 @@ async def test_r8_the_undo_of_a_clear_refuses_when_a_newer_target_holds_the_key(
     org = ns.org_a
     await _set(ns, org, 1000, owner=_email(org, "asha"))
     await _set(ns, org, None, owner=_email(org, "asha"))
-    rows = await _history(ns, org)
-    assert [r["action"] for r in rows] == ["delete", "create"], rows
+    cleared = _one(await _history(ns, org), "delete")
     await _set(ns, org, 3000, owner=_email(org, "asha"))
-    got = await _undo(ns, org, rows[0]["id"], 409)
+    got = await _undo(ns, org, cleared["id"], 409)
     assert got["detail"]["code"] == "changed_since", (got, await _history(ns, org))
     assert [ln["amount"] for ln in (await _read(ns, _admin(org)))["lines"]] == [3000]
 
@@ -594,7 +603,7 @@ async def test_r8_a_target_goes_with_its_pipeline(ns) -> None:
     Undo of its create says that it is gone."""
     org = ns.org_a
     await _set(ns, org, 1000, pipeline="Service")
-    made = (await _history(ns, org))[0]["id"]
+    made = _one(await _history(ns, org), "create")["id"]
     service = _id(ns, org, "crm_pipelines", "Service")
 
     async def old(db: Any) -> None:
