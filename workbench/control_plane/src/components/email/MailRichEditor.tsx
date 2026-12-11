@@ -42,7 +42,7 @@ const PASTE_TAGS = ["p", "br", "strong", "b", "em", "i", "ul", "ol", "li", "a", 
 /** The formatted mail, in the app's own type, as the preview of PR 1 draws it. */
 const EDITOR_CLASS =
   "mail-rich min-w-0 break-words rounded-lg border border-transparent px-2.5 py-2 text-xs leading-relaxed " +
-  "text-foreground outline-none cursor-text transition-[border-color] hover:border-border focus:border-primary/50 " +
+  "text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-text transition-[border-color] hover:border-border focus:border-primary/50 " +
   "[&_p]:my-0 [&_p+p]:mt-2 [&_ul]:my-1 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-1 [&_ol]:list-decimal [&_ol]:pl-5 " +
   "[&_li]:my-0.5 [&_a]:text-primary [&_a]:underline [&_a]:cursor-pointer";
 
