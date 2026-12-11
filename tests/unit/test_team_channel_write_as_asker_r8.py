@@ -72,6 +72,7 @@ Mutation table (R7).
 | X14 | ``_make_task`` calls ``resolve_session_access`` | each settle test (the ``no_rsa`` fixture), and ``test_team_channel_structure.py`` | yes, 2026-12-11 |
 | X15 | ``acts._PARKED_SQL`` lists each parked act, ready or not (the readiness filter of the join removed) | ``test_p2_open_cards_never_hold_back_a_newer_yes`` | yes, 2026-12-11 |
 | X16 | ``settle_org`` drops ``_end_failed``, so a failed act stays parked | ``test_p2_a_settle_that_raises_ends_the_act_refused`` | yes, 2026-12-11 |
+| X17 | ``settle_org`` drops the check of ``current_tenant()`` | ``test_r5_a_context_of_no_org_or_of_org_b_settles_nothing`` | yes, 2026-12-11 |
 | OWN_EVENT | ``_make_task`` checks the personal project after ``create_personal_task`` | ``test_dw5_a_project_that_is_not_personal_makes_no_task`` | yes, 2026-12-11 |
 
 Run (real Postgres)::
@@ -828,17 +829,30 @@ def no_rsa(monkeypatch):
             monkeypatch.setattr(module, "resolve_session_access", _boom)
 
 
-async def _settle(w: Any, org: str, *, dsn: str | None = None) -> list[Any]:
-    """One pass of ``settle.settle_org(org)`` as the app role (or as the role
-    of *dsn*). The settle binds its own context tenant."""
-    from acb_common.db import clear_tenant, release_tenant
+async def _pass(org: str, context: Any = _SAME) -> list[Any]:
+    """One pass of ``settle.settle_org`` in its own ``tenant_session(org)``.
+    With no *context*, it is ``team_channel_settle_pass.settle_pass``, the
+    pass that the scheduler runs. *context* binds another context tenant
+    (None leaves it unbound). The caller holds the engine scope."""
+    from acb_common.db import bind_tenant, clear_tenant, release_tenant, tenant_session
+    from gateway.team_channel_settle_pass import settle_pass
 
-    token = clear_tenant()
+    if context is _SAME:
+        return await settle_pass(org)
+    token = bind_tenant(context) if context else clear_tenant()
     try:
-        async with tenant_engine_scope(dsn or w.dsn):
-            return await settle.settle_org(org)
+        async with tenant_session(org) as db:
+            return await settle.settle_org(db, org)
     finally:
         release_tenant(token)
+
+
+async def _settle(w: Any, org: str, *, dsn: str | None = None,
+                  context: Any = _SAME) -> list[Any]:
+    """One pass of ``settle.settle_org`` as the app role (or as the role of
+    *dsn*)."""
+    async with tenant_engine_scope(dsn or w.dsn):
+        return await _pass(org, context)
 
 
 def _mine(results: list[Any], act_id: str) -> Any:
@@ -925,17 +939,12 @@ async def test_dw4_two_passes_at_once_make_one_task(ns, no_rsa) -> None:
     one task. The loser of the compare-and-set writes nothing."""
     import asyncio
 
-    from acb_common.db import clear_tenant, release_tenant
-
     title = _title("Book the crane")
     parked = await _park(ns, "ben", title)
     await _answer(ns, parked, "yes", "ben")
-    token = clear_tenant()
-    try:
-        async with tenant_engine_scope(ns.dsn):
-            one, two = await asyncio.gather(settle.settle_org(ns.a), settle.settle_org(ns.a))
-    finally:
-        release_tenant(token)
+    # Each pass has its own session and its own bound context.
+    async with tenant_engine_scope(ns.dsn):
+        one, two = await asyncio.gather(_pass(ns.a), _pass(ns.a))
     states = sorted(str(r.state) for r in (_mine(one, parked.act_id), _mine(two, parked.act_id))
                     if r is not None)
     assert states.count("done") == 1 and set(states) <= {"done", "None"}
@@ -1208,3 +1217,17 @@ async def test_p2_a_settle_that_raises_ends_the_act_refused(ns, no_rsa, monkeypa
     assert _act_row(ns, parked.act_id)[0] == "refused"
     assert _made(ns, "ana", title) == []
     assert "pm.task.created" not in ns.events
+
+
+@_DB_GATE
+async def test_r5_a_context_of_no_org_or_of_org_b_settles_nothing(ns, no_rsa) -> None:
+    """X17: the session binds org A, and the context tenant is unbound or
+    org B. ``settle_org`` reads and writes nothing, and the yes waits."""
+    title = _title("Wrong context")
+    parked = await _park(ns, "ana", title)
+    await _answer(ns, parked, "yes", "ana")
+    for context in (None, ns.b):
+        assert await _settle(ns, ns.a, context=context) == [], context
+        assert _act_row(ns, parked.act_id)[0] == "parked", context
+    assert _made(ns, "ana", title) == []
+    assert _mine(await _settle(ns, ns.a), parked.act_id).state == "done"

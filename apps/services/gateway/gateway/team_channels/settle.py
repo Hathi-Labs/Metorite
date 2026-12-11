@@ -8,8 +8,9 @@ Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3 FO-43c-2
 asker answers the card through ``decisions.answer_decision``, and that
 route knows nothing of a channel. This module settles the act outside the
 answer, on the pattern of ``scheduler.scan_decided_pauses`` (Q-B).
-``scheduler.scan_channel_acts`` calls :func:`settle_org` on the scheduler
-tick, for each org that :func:`settle_allowed` opens.
+``scheduler.scan_channel_acts`` runs on the scheduler tick. For each org
+that :func:`settle_allowed` opens, ``team_channel_settle_pass.settle_pass``
+opens the session and calls :func:`settle_org`.
 
 ``acts.parked_acts`` lists only the acts whose decision has an answer or
 is past its expiry, so open cards never fill the batch. For each such act,
@@ -20,7 +21,7 @@ in its own savepoint:
    ``park.outcome_of``. The decider must be the asker of the act.
 2. No answer yet: the act waits. Expiry: the act goes ``expired``. Any answer
    that is not ``yes`` from the asker: the act goes ``refused``.
-3. ``yes``: ``acts.claim_act`` moves the act from ``parked`` to ``running``.
+3. ``yes``: ``acts.claim_parked_act`` moves the act from ``parked`` to ``running``.
    It is a compare-and-set, so a second settle or a redelivery makes no task.
 4. The checks, after the claim. The digest from the act columns (Q-E) must
    be the digest of the act and of the payload. The asker must be an active
@@ -35,10 +36,11 @@ in its own savepoint:
 
 Rules that must stay true:
 
-* It runs in ONE ``tenant_session`` of the org for each pass, and it binds
-  the same org as the context tenant. The org comes from the loop of the
-  scheduler, never from a payload, a request or a model (R5). It opens no
-  other connection.
+* It runs in ONE ``tenant_session`` of the org for each pass. The caller
+  opens it and binds the same org as the context tenant, and the package
+  checks both before its first read. The org comes from the loop of the
+  scheduler, never from a payload, a request or a model. The package opens
+  no connection (R5, ``test_team_channel_audience.py``).
 * It writes ``team_channel_acts`` only through the moves of ``acts.py``.
 * It is the one caller in the package of
   ``create_personal_task(announce=True)``. It never calls
@@ -158,37 +160,39 @@ def _payload(decision: Any) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
-async def settle_org(organization_id: str) -> list[Settled]:
-    """Settle the parked acts of ONE org. Returns what each act got.
+async def settle_org(db: Any, organization_id: str) -> list[Settled]:
+    """Settle the parked acts of ONE org in *db*. Returns what each act got.
 
-    It opens one ``tenant_session`` of the org, with the same org bound as
-    the context tenant, and it settles each act in a savepoint. A failed act
-    rolls back its own savepoint, and :func:`_end_failed` then sets it
-    ``refused``. The other acts go on. Nothing runs while
+    The caller (``team_channel_settle_pass.settle_pass``) opens *db* with
+    ``tenant_session(org)`` and binds the same org as the context tenant.
+    This package opens no connection (R5). Before the first read, the
+    function checks that the context tenant and the session org are both
+    *org*. Else it reads and writes nothing.
+
+    It settles each act in a savepoint. A failed act rolls back its own
+    savepoint, and :func:`_end_failed` then sets it ``refused``. The other
+    acts go on. Nothing here commits, and nothing runs while
     :func:`settle_allowed` is False.
     """
-    from acb_common.db import bind_tenant, release_tenant, tenant_session
+    from acb_common.db import current_tenant
 
     org = _norm(organization_id)
     if not settle_allowed(org):
         return []
+    if _norm(current_tenant()) != org:
+        return []
+    bound = (await db.execute(text(f"SELECT {_BOUND_ORG}::text"))).scalar()
+    if _norm(bound) != org:
+        return []
     out: list[Settled] = []
-    token = bind_tenant(org)
-    try:
-        async with tenant_session(org) as db:
-            bound = (await db.execute(text(f"SELECT {_BOUND_ORG}::text"))).scalar()
-            if _norm(bound) != org:
-                return []
-            for act in await acts.parked_acts(db):
-                try:
-                    async with db.begin_nested():
-                        out.append(await settle_act(db, org, act))
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:  # one act must not stall the rest
-                    out.extend(await _end_failed(db, act, exc))
-    finally:
-        release_tenant(token)
+    for act in await acts.parked_acts(db):
+        try:
+            async with db.begin_nested():
+                out.append(await settle_act(db, org, act))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # one act must not stall the rest
+            out.extend(await _end_failed(db, act, exc))
     for s in out:
         if s.state is not None:
             _log.info("team_channels.act_settled", act_id=s.act_id, state=s.state,
@@ -244,7 +248,7 @@ async def settle_act(db: Any, org: str, act: dict[str, Any]) -> Settled:
         return await _end(db, act_id, acts.EXPIRED, EXPIRED)
     if outcome != park.RESUME:
         return await _end(db, act_id, acts.REFUSED, DECLINED)
-    claimed = await acts.claim_act(db, act_id)
+    claimed = await acts.claim_parked_act(db, act_id)
     if claimed is None:
         return Settled(act_id, None, LOST)
     try:

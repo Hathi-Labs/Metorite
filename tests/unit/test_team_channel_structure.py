@@ -205,7 +205,7 @@ def test_fo43c2b_the_settle_makes_no_direct_write() -> None:
         assert word not in used, word
     assert not any(n.startswith("gateway.routes.actions") for n in used)
     assert not [n for n in used if "team_channel_acts" in n]
-    for move in ("claim_act", "end_act", "finish_act", "parked_acts"):
+    for move in ("claim_parked_act", "end_act", "finish_act", "parked_acts"):
         assert move in used, move
 
 

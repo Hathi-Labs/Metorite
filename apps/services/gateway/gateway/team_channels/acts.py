@@ -26,7 +26,7 @@ This module makes no task of the act.
 
 FO-43c-2b (task 6100) adds the moves of the settle here, so this module
 stays the ONE writer of ``team_channel_acts``. :func:`parked_acts` lists the
-parked acts of the bound org. :func:`claim_act` is the compare-and-set
+parked acts of the bound org. :func:`claim_parked_act` is the compare-and-set
 ``parked`` to ``running``. :func:`end_act` and :func:`finish_act` end an act.
 ``settle.py`` decides which move runs, and it calls only these.
 
@@ -377,7 +377,7 @@ async def parked_acts(db: Any, limit: int | None = None) -> list[dict[str, Any]]
     return [dict(r) for r in rows]
 
 
-async def claim_act(db: Any, act_id: Any) -> dict[str, Any] | None:
+async def claim_parked_act(db: Any, act_id: Any) -> dict[str, Any] | None:
     """Move one act from ``parked`` to ``running``, or None.
 
     None means that the act is not parked in the bound org. Another settle

@@ -1033,9 +1033,12 @@ async def scan_channel_acts() -> int:
     orgs of ``_organization_ids()``, and it skips an org that
     ``settle.settle_allowed`` does not open (``TEAM_CHANNELS_ORGS`` AND
     ``DECISIONS_ORGS``) BEFORE it reads an act. ``WORKFLOW_UNATTENDED_ORGS``
-    never decides. ``settle.settle_org`` opens one tenant session of the org.
+    never decides. ``team_channel_settle_pass.settle_pass`` binds the org as
+    the context tenant and opens one tenant session of the org. This module
+    binds no tenant (H-328 (c)), and the package opens no connection (R5).
     Returns the number of acts that this pass ended.
     """
+    from gateway.team_channel_settle_pass import settle_pass
     from gateway.team_channels import settle
 
     ended = 0
@@ -1043,7 +1046,7 @@ async def scan_channel_acts() -> int:
         if not settle.settle_allowed(org):
             continue
         try:
-            ended += sum(1 for s in await settle.settle_org(org) if s.state is not None)
+            ended += sum(1 for s in await settle_pass(org) if s.state is not None)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # one org must not hide the others
