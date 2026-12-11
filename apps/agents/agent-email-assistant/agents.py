@@ -377,9 +377,23 @@ _NARROW_START = "<!-- narrowing:start -->"
 _NARROW_END = "<!-- narrowing:end -->"
 
 
+#: What a tool text says of a scan, with ``ATTACHMENT_OCR`` off and on (task
+#: 6040). "A scan needs OCR" reads as "I cannot", and the model made no call.
+_OCR_OFF = "A scan or image needs OCR."
+_OCR_ON = "It reads a scan and a .png, .jpg or .jpeg image by OCR."
+#: The end of the list of kinds in ``instructions.md``, "Reading an attachment".
+_KINDS_END = "A spreadsheet arrives one sheet at a time, as rows of cells."
+
+
 def _instructions(with_narrowing: bool) -> str:
     """The instructions, with the narrowing block only when the tool is held."""
     text = _INSTRUCTIONS_TEXT
+    try:
+        from acb_skills.attachment_ocr import ocr_words
+    except ImportError:  # an older platform with no OCR seam
+        pass
+    else:
+        text = ocr_words(text, _KINDS_END, f"{_OCR_ON} {_KINDS_END}")
     start = text.find(_NARROW_START)
     end = text.find(_NARROW_END, start + 1) if start != -1 else -1
     if start == -1 or end == -1:
@@ -13330,6 +13344,10 @@ def _flagged(fn: Any) -> Any:
     ``read_email_attachment`` is the one such tool (FILES-1,
     ``EMAIL_SAVE_ATTACHMENT_ORGS``): on, it also takes ``save_file``. The save
     reads the flag again at each call, and it fails closed.
+
+    Task 6040: with ``ATTACHMENT_OCR`` on, its docstring says what OCR reads.
+    That flag is a setting of the process, so the text never changes between
+    two turns. Fence: ``tests/unit/test_attachment_ocr_texts.py``.
     """
     if fn is not read_email_attachment:
         return fn
@@ -13337,7 +13355,13 @@ def _flagged(fn: Any) -> Any:
         from acb_skills.chat_inputs import save_attachment_on
     except ImportError:
         return fn
-    return _read_or_save_email_attachment if save_attachment_on() else fn
+    if save_attachment_on():
+        fn = _read_or_save_email_attachment
+    try:
+        from acb_skills.attachment_ocr import ocr_form
+    except ImportError:
+        return fn
+    return ocr_form(fn, _OCR_OFF, _OCR_ON)
 
 
 # ── MAF agent factory (Dynamic Agent Loader entry point) ─────────────────────
