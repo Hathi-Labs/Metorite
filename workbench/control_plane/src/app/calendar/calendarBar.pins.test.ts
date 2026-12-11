@@ -35,3 +35,10 @@ describe("the Calendars list on a phone", () => {
     expect(sheet).toContain("onToggle={toggleCalendar}");
   });
 });
+
+describe("the New event window", () => {
+  it("warns of a clash with an event of a hidden calendar", () => {
+    const window = view.slice(view.indexOf("<NewEventModal"), view.indexOf("{sheet && ("));
+    expect(window).toMatch(/busy=\{\[\.\.\.externals, \.\.\.readAll\.filter/);
+  });
+});

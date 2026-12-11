@@ -18,7 +18,7 @@ import AnchoredPanel from "@/components/ui/AnchoredPanel";
 import { moreWords, splitNotices, type Notice } from "../lib/notices";
 
 /** The height of the line, in the tokens of the app. Fixed, so the grid stays still. */
-export const NOTICE_LINE_HEIGHT = "h-[4.5rem] md:h-10";
+export const NOTICE_LINE_HEIGHT = "h-[5.25rem] md:h-10";
 
 function Words({ n }: { n: Notice }) {
   return (

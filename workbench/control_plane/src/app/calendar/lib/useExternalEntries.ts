@@ -33,6 +33,8 @@ export function useExternalEntries(
   hidden: ReadonlySet<string> = NO_HIDDEN,
 ): {
   views: ExternalView[];
+  /** Each entry of the read, also one of a hidden calendar. The New event window warns from it. */
+  all: ExternalView[];
   note: string | null;
   declined: { label: string; toggle: () => void } | null;
   /** "Show declined meetings" of the Calendars tab: always there, even when none is declined. */
@@ -63,6 +65,7 @@ export function useExternalEntries(
   const label = declinedWords(all, showDeclined);
   return {
     views,
+    all,
     note: on ? externalReadNote(res.error) : null,
     declined: label ? { label, toggle: () => setShowDeclined((v) => !v) } : null,
     showDeclined,
