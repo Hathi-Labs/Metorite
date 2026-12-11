@@ -516,8 +516,21 @@ ON CONFLICT (organization_id, connection_id) DO UPDATE SET
        os                  = EXCLUDED.os,
        host_label          = EXCLUDED.host_label,
        reporter_version    = EXCLUDED.reporter_version
-RETURNING reported_at
+RETURNING reported_at, host_label
 """
+
+
+def _keep_omitted(payload: BoxHealthIn) -> str:
+    """FORGE-4a. :data:`_UPSERT_SQL` for the call of the Foreman. A health
+    field that the report omits, or sends as null, keeps its stored value:
+    the health runner of the machine may use the same connection. It only
+    takes whole assignments out of the constant, so no value enters the SQL."""
+    sent = {name for name in payload.model_fields_set if getattr(payload, name) is not None}
+    head, rest = _UPSERT_SQL.split("DO UPDATE SET")
+    sets, tail = rest.split("RETURNING")
+    keep = [part for part in sets.split(",")
+            if part.split("=")[0].strip() in {"member_email", "reported_at"} | sent]
+    return f"{head}DO UPDATE SET{','.join(keep)}\nRETURNING{tail}"
 
 
 #: LIMIT-1b. The author of a limit bell. ``notify`` drops only the actor and
@@ -819,7 +832,9 @@ async def store_report(
     :func:`_box_caller`, and the organization is the bound tenant (R5).
 
     FORGE-4a: only the call of the Foreman passes *foreman*. A health report
-    leaves the four Foreman columns as they are."""
+    leaves the four Foreman columns as they are, and it replaces each health
+    value. The call of the Foreman keeps the ones that it omits
+    (:func:`_keep_omitted`)."""
     accounts = _accounts_of(payload)
     idle = {key: payload.idle_counts[key].model_dump()
             for key in agent_oauth.BOX_IDLE_KEYS if key in payload.idle_counts}
@@ -834,7 +849,8 @@ async def store_report(
         await _stored_notified(org, connection_id), limits)
     admins = await _limit_admins(org) if need else []
     async with _tenant_session() as db:
-        row = (await db.execute(text(_UPSERT_SQL), {
+        upsert = _UPSERT_SQL if foreman is None else _keep_omitted(payload)
+        row = (await db.execute(text(upsert), {
             "org": org,
             "connection_id": connection_id,
             "member": member,
@@ -865,7 +881,7 @@ async def store_report(
                 "org": org, "connection_id": connection_id})
         elif limits is not None:
             await _store_limits(db, org=org, connection_id=connection_id, member=member,
-                                host=payload.host_label, limits=limits, admins=admins,
+                                host=row.host_label, limits=limits, admins=admins,
                                 need=need)
         if accounts is not None:
             await db.execute(text(_SET_ACCOUNTS_SQL), {

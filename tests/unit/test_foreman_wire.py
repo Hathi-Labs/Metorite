@@ -185,7 +185,9 @@ def test_the_default_cli_is_the_first_that_is_signed_in() -> None:
     assert starts.pick_agent("gemini", rows) == ("gemini", "")
     assert starts.pick_agent("codex", rows) == (None, "signed_out")
     assert starts.pick_agent("pi", rows) == (None, "agent_missing")
-    assert starts.pick_agent(None, rows[:2]) == (None, "signed_out")
+    # `unknown` may start, after any `yes`. Only `no` refuses.
+    assert starts.pick_agent(None, rows[:2]) == ("gemini", "")
+    assert starts.pick_agent(None, rows[:1]) == (None, "signed_out")
     assert starts.pick_agent(None, []) == (None, "agent_missing")
 
 

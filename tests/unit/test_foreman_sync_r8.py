@@ -28,8 +28,17 @@ a pass.
   ``test_with_the_flag_off_the_answer_carries_stops_only``.
 * M5. ``B`` ``_SEAT_SQL`` drops ``foreman_seen_at``.
   ``test_a_machine_with_no_foreman_is_not_a_seat``.
-* M6. ``S`` ``_JOB_LIVE_SQL`` drops the instance.
-  ``test_a_late_running_counts_only_from_its_instance``.
+* M6. ``S`` ``_JOB_LIVE_SQL`` needs the instance again.
+  ``test_a_restarted_foreman_reports_its_live_job``.
+* M8. ``S`` ``STOP_RUN_STATUSES`` drops ``released``, or ``_TAKEABLE_SQL``
+  drops ``_TASK_BUSY_SQL``.
+  ``test_a_released_run_stops_before_its_task_starts_again``.
+* M9. ``S`` :func:`_apply_job` stops an unknown order.
+  ``test_a_stop_needs_a_positive_reason``.
+* M10. ``S`` drops the sort and ``_LOCK_SQL``.
+  ``test_syncs_with_jobs_in_opposite_order_do_not_deadlock``.
+* M11. ``S`` ``_MINE_SQL`` drops the member.
+  ``test_a_sync_of_another_seat_gets_nothing``.
 * M7. ``S`` ``_TAKEABLE_SQL`` reads the stored state only.
   ``test_an_order_that_is_over_is_skipped``.
 """
@@ -236,6 +245,25 @@ class TestTheReport:
         for column in ("foreman_seen_at", "foreman_version", "agents", "folders"):
             assert getattr(after, column) == getattr(before, column), column
 
+    async def test_a_sync_keeps_each_health_value_that_it_omits(self, fw) -> None:
+        """The health runner may use the same connection. Its own report
+        still replaces each value."""
+        sent = {"mem_free_mb": 99, "sign_in_state": "signed_in", "sessions": 3,
+                "leases": {"port": 1}, "host_label": "vj-pc", "reporter_version": "1.0",
+                "idle_counts": {"S1": {"did": 1, "would": 2}}}
+        health = agent_oauth.BOX_HEALTH_ROUTE
+        assert (await _signed(fw, "seat_a", "POST", health, sent)).status_code == 200
+        await sync(fw)
+        row, = _machine(fw)
+        assert {k: getattr(row, k) for k in sent} == sent
+        await sync(fw, sessions=4, mem_free_mb=None, leases={})
+        row, = _machine(fw)
+        assert (row.sessions, row.mem_free_mb, row.leases) == (4, 99, {})
+        assert (await _signed(fw, "seat_a", "POST", health, {})).status_code == 200
+        row, = _machine(fw)
+        assert (row.mem_free_mb, row.sessions, row.sign_in_state, row.host_label) == (
+            None, None, "unknown", None)
+
     async def test_a_bad_order_cannot_lose_the_report(self, fw, monkeypatch) -> None:
         async def broken(*_: Any, **__: Any) -> None:
             raise RuntimeError("the order half broke")
@@ -327,10 +355,18 @@ class TestTheTake:
                                               "result": "done"}])
             assert out["start"] == [], seat
             assert _order(fw, made["id"]).state == "waiting", seat
-        # An order at the seat of another member than its own: nobody takes it.
+        # An order at the seat of another member than its own: nobody takes it,
+        # also when the run moved there and that member sees the project.
         _sql(fw, "UPDATE pm_agent_run_starts SET seat_connection_id = CAST(:c AS uuid)",
              c=fw.c["seat_a2"])
-        assert (await sync(fw, "seat_a2"))["start"] == []
+        _sql(fw, "UPDATE pm_agent_runs SET connection_id = CAST(:c AS uuid)", c=fw.c["seat_a2"])
+        _sql(fw, "INSERT INTO pm_project_grants (project_id, subject, created_by,"
+                 " organization_id) VALUES (CAST(:p AS uuid), :s, :s, CAST(:o AS uuid))",
+             p=fw.project, s=MEMBER_A2, o=fw.org_a)
+        try:
+            assert (await sync(fw, "seat_a2"))["start"] == []
+        finally:
+            _sql(fw, "DELETE FROM pm_project_grants WHERE subject = :s", s=MEMBER_A2)
 
     async def test_the_app_role_of_another_org_reads_no_order(self, fw) -> None:
         from acb_common.db import tenant_session
@@ -503,32 +539,111 @@ class TestTheJobs:
         row = _order(fw, made["id"])
         assert (row.state, row.reason, row.result) == ("refused", "room", None)
 
-    async def test_a_late_running_counts_only_from_its_instance(self, fw) -> None:
+    async def test_a_restarted_foreman_reports_its_live_job(self, fw) -> None:
+        """The seat and the journal are the lock, not the instance. Instance
+        ONE takes, the agent claims, the lease ends, and TWO reports."""
         made = await self._taken(fw)
         job = {"start_id": made["id"], "state": "running"}
-        assert _ids(await sync(fw, instance=TWO, jobs=[job]), "stop") == []
-        assert _order(fw, made["id"]).state == "taken"
+        _sql(fw, "UPDATE pm_agent_runs SET status = 'in_progress',"
+                 " last_agent_activity_at = now(), connection_id = CAST(:c AS uuid)",
+             c=fw.c["box_a_projects"])
         _sql(fw, "UPDATE pm_agent_run_starts SET lease_until = now() - interval '1 second'")
-        await sync(fw, folders=[])
+        await sync(fw, instance=TWO)
         assert _order(fw, made["id"]).state == "waiting"
-        await sync(fw, instance=TWO, folders=[], jobs=[job])
-        assert _order(fw, made["id"]).state == "waiting"
-        await sync(fw, folders=[], jobs=[job])
-        assert _order(fw, made["id"]).state == "running"
+        # Over 24 hours old, so a read says `cancelled`. A live job gets no stop.
+        _sql(fw, "UPDATE pm_agent_run_starts SET made_at = now() - interval '25 hours'")
+        out = await sync(fw, instance=TWO, jobs=[job])
+        assert out["stop"] == [] and _order(fw, made["id"]).state == "running"
+        assert (await sync(fw, instance=TWO, jobs=[job]))["stop"] == []
+        _sql(fw, "UPDATE pm_agent_runs SET status = 'stopping'")
+        assert _ids(await sync(fw, instance=TWO, jobs=[job]), "stop") == [made["id"]]
+        assert _order(fw, made["id"]).state == "stopping"
 
-    async def test_a_job_whose_order_is_gone_gets_a_stop(self, fw) -> None:
+    async def test_a_job_of_an_order_that_nobody_took_stays_waiting(self, fw) -> None:
+        await sync(fw)
+        made = await order(fw)
+        job = {"start_id": made["id"], "state": "running"}
+        assert (await sync(fw, folders=[], jobs=[job]))["stop"] == []
+        assert _order(fw, made["id"]).state == "waiting"
+
+    async def test_a_stop_needs_a_positive_reason(self, fw, monkeypatch) -> None:
+        """§4.10: one bad release, or a machine that connects again, must not
+        end every job. No stop: an unknown order, the order of another seat,
+        an order that ended, a run that the agent completed."""
+        seen: list[dict[str, Any]] = []
+        monkeypatch.setattr(starts._log, "warning", lambda _e, **kw: seen.append(kw))
         made = await self._taken(fw)
         ghost = str(uuid.uuid4())
-        jobs = [{"start_id": s, "state": "running"} for s in (ghost, made["id"])]
-        assert _ids(await sync(fw, jobs=jobs), "stop") == [ghost]
-        # The run was taken over: the running order moves to `stopping`.
-        _sql(fw, "UPDATE pm_agent_runs SET status = 'abandoned'")
-        assert set(_ids(await sync(fw, jobs=jobs), "stop")) == {ghost, made["id"]}
+        jobs = [{"start_id": x, "state": "running"} for x in (ghost, made["id"])]
+        assert (await sync(fw, jobs=jobs))["stop"] == []
+        assert seen == [{"seat": fw.c["seat_a"], "start_ids": [ghost]}]
+        await sync(fw, "seat_a_two")
+        assert (await sync(fw, "seat_a_two", jobs=[jobs[1]]))["stop"] == []
+        assert _order(fw, made["id"]).state == "running"
+        _sql(fw, "UPDATE pm_agent_runs SET status = 'completed'")
+        assert (await sync(fw, jobs=[jobs[1]]))["stop"] == []
+        _sql(fw, "UPDATE pm_agent_run_starts SET state = 'ended'")
+        assert (await sync(fw, jobs=[jobs[1]]))["stop"] == []
+        # The positive reasons: a stored `cancelled`, and a run that must stop.
+        _sql(fw, "UPDATE pm_agent_run_starts SET state = 'cancelled'")
+        assert _ids(await sync(fw, jobs=[jobs[1]]), "stop") == [made["id"]]
+        _sql(fw, "UPDATE pm_agent_run_starts SET state = 'ended'")
+        _sql(fw, "UPDATE pm_agent_runs SET status = 'released'")
+        assert _ids(await sync(fw, jobs=[jobs[1]]), "stop") == [made["id"]]
+
+    @pytest.mark.parametrize("status", ["stopping", "stopped", "abandoned", "released"])
+    async def test_each_run_that_must_stop_sends_a_stop(self, fw, status) -> None:
+        made = await self._taken(fw)
+        job = {"start_id": made["id"], "state": "running"}
+        await sync(fw, jobs=[job])
+        # The age of the order does not matter (a stop never expires).
+        _sql(fw, "UPDATE pm_agent_run_starts SET made_at = now() - interval '30 days'")
+        _sql(fw, f"UPDATE pm_agent_runs SET status = '{status}'")
+        assert _ids(await sync(fw), "stop") == [made["id"]]
         assert _order(fw, made["id"]).state == "stopping"
-        # A start id of another seat is gone for this one, and it stays as it is.
-        out = await sync(fw, "seat_a_two", jobs=[jobs[1]])
-        assert _ids(out, "stop") == [made["id"]]
-        assert _order(fw, made["id"]).state == "stopping"
+
+    async def test_a_released_run_stops_before_its_task_starts_again(self, fw) -> None:
+        made = await self._taken(fw)
+        job = {"start_id": made["id"], "state": "running"}
+        await sync(fw, jobs=[job])
+        r = await person(fw, "POST", f"/projects/agent-runs/{made['run_id']}/release", {})
+        assert r.status_code == 200, r.text
+        r = await person(fw, "POST", f"/projects/tasks/{made['task_id']}/starts",
+                         {"connection_id": fw.c["seat_a"]})
+        assert r.status_code == 201, r.text
+        new = r.json()["start"]["id"]
+        out = await sync(fw, jobs=[job])
+        assert _ids(out, "stop") == [made["id"]] and _ids(out) == []
+        assert _ids(await sync(fw, jobs=[job])) == []
+        out = await sync(fw, jobs=[{**job, "state": "ended", "result": "stopped"}])
+        assert out["stop"] == [] and _ids(out) == [new]
+
+    async def test_the_stops_leave_room_for_starts(self, fw, monkeypatch) -> None:
+        monkeypatch.setattr(agent_oauth, "FOREMAN_ORDERS_MAX", 4)
+        await sync(fw)
+        old = [(await order(fw))["id"] for _ in range(5)]
+        _sql(fw, "UPDATE pm_agent_run_starts SET state = 'stopping'")
+        assert len((await sync(fw))["stop"]) == 4
+        new = [(await order(fw))["id"] for _ in range(3)]
+        out = await sync(fw)
+        assert _ids(out) == new[:2] and len(out["stop"]) == 2
+        assert set(_ids(out, "stop")) < set(old)
+        # A live job gets its stop first, so an old order cannot hold its place.
+        live_job = {"start_id": old[0], "state": "running"}
+        assert old[0] in _ids(await sync(fw, jobs=[live_job]), "stop")
+
+    async def test_syncs_with_jobs_in_opposite_order_do_not_deadlock(self, fw) -> None:
+        await sync(fw)
+        made = [(await order(fw))["id"] for _ in range(8)]
+        await sync(fw)
+        _sql(fw, "UPDATE pm_agent_runs SET status = 'stopping' WHERE id IN"
+                 " (SELECT run_id FROM pm_agent_run_starts ORDER BY id DESC LIMIT 4)")
+        jobs = [{"start_id": x, "state": "running"} for x in made]
+        got = await asyncio.gather(*(
+            sync(fw, jobs=jobs if n % 3 == 0 else jobs[::-1] if n % 3 == 1 else jobs[2:5])
+            for n in range(18)), return_exceptions=True)
+        bad = [g for g in got if isinstance(g, BaseException)]
+        assert bad == [], bad
 
     async def test_a_stop_of_the_run_goes_down_until_the_job_ends(self, fw) -> None:
         made = await self._taken(fw)
