@@ -217,7 +217,11 @@ describe("the Questions list is the second host of the gone line (SW-121e3)", ()
     expect(panel).toContain("onRunGone={(id, g) => setGone({ id, gone: g })}");
     expect(source("./TaskBody.tsx")).toContain("onRunGone={onRunGone}");
     const run = source("./AgentRunPanel.tsx");
-    expect(run).toContain("runIsGone(run, task.id)");
+    expect(run).toContain("useRunGone(run, task.id, enabled === true, onRunGone)");
+    const hook = source("./useRunGone.ts");
+    expect(hook).toContain("goneReport(() => callback.current, taskId, gone)");
+    // The ref is written in an effect, never in render (react-hooks/refs).
+    expect(hook).not.toContain("callback.current = onRunGone;\n  const");
     expect(run).toContain("BLOCK_COPY.asksAgain(who)");
     for (const text of [panel, run, source("../lib/api.ts")]) {
       expect(text).not.toContain("agent_addressee_gone");

@@ -880,6 +880,22 @@ export function runIsGone(
   return run.open_elicitation?.addressee_gone === true;
 }
 
+/**
+ * SW-121e3. The body of the reporting effect of `useRunGone`. It reports
+ * (*taskId*, true) when *gone*, and gives back the cleanup that reports
+ * (*taskId*, false). *callback* is read when it reports, so the newest
+ * callback answers. Nothing reports for a run that is not gone.
+ */
+export function goneReport(
+  callback: () => ((taskId: string, gone: boolean) => void) | undefined,
+  taskId: string,
+  gone: boolean,
+): (() => void) | undefined {
+  if (!gone) return undefined;
+  callback()?.(taskId, true);
+  return () => callback()?.(taskId, false);
+}
+
 /** SW-121e3. The pill of a question that nobody can answer. The agent must ask again. */
 export const ASK_AGAIN_TEXT = "Ask again";
 export const ASK_AGAIN_TITLE = "Nobody can answer this question. The agent must ask again.";

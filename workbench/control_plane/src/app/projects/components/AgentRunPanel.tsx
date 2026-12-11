@@ -95,7 +95,6 @@ import {
   newestEphemeralActivity,
   panelState,
   replyPayload,
-  runIsGone,
   runToShow,
   stopPayload,
   withdrawPayload,
@@ -127,6 +126,7 @@ import { AgentFinished } from "./AgentFinished";
 import { AgentReplyBox } from "./AgentReplyBox";
 import { AgentStarting, useStartingClock } from "./AgentStarting";
 import { useAgentPlaces } from "./useAgentPlaces";
+import { useRunGone } from "./useRunGone";
 import { AgentImageStrip } from "./AgentImageStrip";
 import { AgentPill } from "./AgentPill";
 import { PausedLimitChip } from "./AgentSessionCard";
@@ -363,14 +363,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   }, [enabled, state, run?.stranded, run?.paused_limit, run?.paused_resets_at, run?.client_via, run?.member_email, run?.agent_label]);
 
   // SW-121e3: the pill of the task panel reads this, from its own state.
-  const goneNow = enabled === true && runIsGone(run, task.id);
-  const reportGone = useRef(onRunGone);
-  reportGone.current = onRunGone;
-  useEffect(() => {
-    if (!goneNow) return;
-    reportGone.current?.(task.id, true);
-    return () => reportGone.current?.(task.id, false);
-  }, [goneNow, task.id]);
+  useRunGone(run, task.id, enabled === true, onRunGone);
 
   // FORGE-W5. The places of the member, and the clock of the 90 seconds. Both
   // are hooks, so they stay above each early return.
@@ -941,6 +934,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
               ? gone === null ? BLOCK_COPY.asks(who) : BLOCK_COPY.asksAgain(who)
               : state === "stopping" ? BLOCK_COPY.stopping : BLOCK_COPY.works(who)
           }
+          wrap={asking && gone !== null}
           time={elapsed}
           end={stopControl}
           sub={

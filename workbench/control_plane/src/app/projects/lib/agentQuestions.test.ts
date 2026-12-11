@@ -45,7 +45,7 @@ import {
   asksLine,
   whyTag,
 } from "./agentQuestions";
-import { ASK_AGAIN_TEXT, agentPillText, runIsGone } from "./agentRuns";
+import { ASK_AGAIN_TEXT, agentPillText, goneReport, runIsGone } from "./agentRuns";
 
 const NOW = Date.parse("2026-11-11T12:00:00Z");
 
@@ -347,13 +347,30 @@ describe("the gone question of the Questions list (SW-121e3)", () => {
     expect(runIsGone(undefined, "t1")).toBe(false);
   });
 
-  it("a saved, keyless task row cannot clear it: the fact is not on the row", () => {
-    const row = { id: "t1", title: "T", agent_state: "awaiting" };
-    // The decision reads the run and the id. A new row changes neither.
-    const run = { task_id: "t1", status: "awaiting", open_elicitation: { addressee_gone: true } } as never;
-    expect(runIsGone(run, row.id)).toBe(true);
-    expect(runIsGone(run, { ...row, title: "Renamed" }.id)).toBe(true);
-    expect("agent_addressee_gone" in row).toBe(false);
+  it("goneReport: reports true, and its cleanup reports false, with the newest callback", () => {
+    const calls: [string, string, boolean][] = [];
+    let current: ((id: string, gone: boolean) => void) | undefined = (id, g) => calls.push(["a", id, g]);
+    // Not gone: nothing reports, and there is no cleanup.
+    expect(goneReport(() => current, "t1", false)).toBeUndefined();
+    expect(calls).toEqual([]);
+    // Gone: reports (id, true) at once.
+    const cleanup = goneReport(() => current, "t1", true);
+    expect(calls).toEqual([["a", "t1", true]]);
+    // A new callback with the same facts: no effect runs, so nothing reports.
+    current = (id, g) => calls.push(["b", id, g]);
+    expect(calls).toHaveLength(1);
+    // The run is answered, ends, or the panel unmounts: the cleanup reports
+    // false to the newest callback, for the id of the effect.
+    cleanup?.();
+    expect(calls).toEqual([["a", "t1", true], ["b", "t1", false]]);
+    // A task switch: the old effect cleans up with the OLD id, the new one reports its own.
+    const next = goneReport(() => current, "t2", true);
+    expect(calls.at(-1)).toEqual(["b", "t2", true]);
+    next?.();
+    expect(calls.at(-1)).toEqual(["b", "t2", false]);
+    // No callback: no error.
+    current = undefined;
+    expect(() => goneReport(() => current, "t3", true)?.()).not.toThrow();
   });
 
   it("the pill reads neither Needs you nor Waiting for", () => {
