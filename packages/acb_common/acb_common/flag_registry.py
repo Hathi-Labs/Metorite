@@ -1413,17 +1413,6 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_tax_id_term.py, tests/unit/test_crm_tax_id_term_r8.py.
     crm_tax_id_term_orgs: str = ""
 
-    # `crm_value_groups_orgs` (CRX rung 2b, task 6056, 2026-12-11) lists the
-    # organization ids that group the values of a CRM field, the lead source
-    # first (`crm_complete.md` §5 2b), in the grammar of `crm_orgs`. Default
-    # empty means NO organization (fail closed): each `/crm/value-groups`
-    # path answers 404, and no list, total or chat reads a group. The stored
-    # groups stay. The one reader is
-    # `gateway.routes.crm.flags.value_groups_allowed`. A name in the list
-    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
-    # tests/unit/test_crm_value_groups_r8.py.
-    crm_value_groups_orgs: str = ""
-
     # `crm_touch_orgs` (CRX rung 2a, task 6055, 2026-12-11) lists the
     # organization ids whose CRM keeps where a lead came from
     # (`crm_complete.md` §5, 2a), in the grammar of `crm_orgs`. Default empty
@@ -1434,6 +1423,17 @@ class FlagRegistry(BaseSettings):
     # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
     # tests/unit/test_crm_touch_r8.py.
     crm_touch_orgs: str = ""
+
+    # `crm_value_groups_orgs` (CRX rung 2b, task 6056, 2026-12-11) lists the
+    # organization ids that group the values of a CRM field, the lead source
+    # first (`crm_complete.md` §5 2b), in the grammar of `crm_orgs`. Default
+    # empty means NO organization (fail closed): each `/crm/value-groups`
+    # path answers 404, and no list, total or chat reads a group. The stored
+    # groups stay. The one reader is
+    # `gateway.routes.crm.flags.value_groups_allowed`. A name in the list
+    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_value_groups_r8.py.
+    crm_value_groups_orgs: str = ""
 
     # ── The dataset store (WS-DATA DATA-2a, task 5408, datasets.md §5) ──────
     #

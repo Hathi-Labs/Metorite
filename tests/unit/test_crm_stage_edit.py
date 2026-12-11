@@ -31,6 +31,7 @@ pytest.importorskip("sqlalchemy")
 from sqlalchemy import text
 
 from tests.unit._crm_fakes import crm_switch_on
+from tests.unit._tenant_ladder import triggers_off
 from tests.unit.test_crm_change_history import (  # noqa: F401 — ns is a fixture
     _admin,
     _member,
@@ -368,18 +369,18 @@ async def test_a_stage_that_a_live_form_starts_in_stays(
     ids, second = await _second(se)
     place = {"pipeline_id": second["id"], "stage_id": ids["proposal"]}
     with se.admin_engine.begin() as c:
-        c.execute(text("SET LOCAL session_replication_role = replica"))
-        c.execute(text(
-            "INSERT INTO crm_forms (organization_id, name, target, owner_rule, thank_you, "
-            "created_by, status, door_id, deal_pipeline_id, deal_stage_id, routing) VALUES "
-            "(CAST(:o AS uuid), 'Quote form', 'deal', "
-            "'{\"kind\":\"member\",\"email\":\"a@b.test\"}', "
-            "'{\"kind\":\"message\",\"text\":\"t\"}', 'm3c@b.test', CAST(:st AS text), "
-            "CASE WHEN CAST(:st AS text) = 'draft' THEN NULL ELSE gen_random_uuid() END, "
-            "CAST(:p AS uuid), CAST(:s AS uuid), CAST(:r AS jsonb))"),
-            {"o": se.org_a, "st": status, "p": None if rule else second["id"],
-             "s": None if rule else ids["proposal"],
-             "r": json.dumps({"rules": [{"when": "x", **place}]}) if rule else None})
+        with triggers_off(c, "crm_forms"):
+            c.execute(text(
+                "INSERT INTO crm_forms (organization_id, name, target, owner_rule, thank_you, "
+                "created_by, status, door_id, deal_pipeline_id, deal_stage_id, routing) VALUES "
+                "(CAST(:o AS uuid), 'Quote form', 'deal', "
+                "'{\"kind\":\"member\",\"email\":\"a@b.test\"}', "
+                "'{\"kind\":\"message\",\"text\":\"t\"}', 'm3c@b.test', CAST(:st AS text), "
+                "CASE WHEN CAST(:st AS text) = 'draft' THEN NULL ELSE gen_random_uuid() END, "
+                "CAST(:p AS uuid), CAST(:s AS uuid), CAST(:r AS jsonb))"),
+                {"o": se.org_a, "st": status, "p": None if rule else second["id"],
+                 "s": None if rule else ids["proposal"],
+                 "r": json.dumps({"rules": [{"when": "x", **place}]}) if rule else None})
     r = await _call(se, _admin(se.org_a), "DELETE", _path(second["id"], f"/{ids['proposal']}"))
     assert (r.status_code, _code(r) if code else None) == ((409, code) if code else (200, None))
     if code:
