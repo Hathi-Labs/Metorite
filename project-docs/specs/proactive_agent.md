@@ -602,7 +602,7 @@ The value flow of that plan stays, as the read-only Company map (§13.10). It ne
 - `tests/unit/test_chat_parity.py` fails when "Review and send" or the offer has no chat tool and no parity row.
 - MAP-2 adds the pane to `src/lib/nav.ts` as `preview`. `nav.test.ts` holds the live set, so the pane cannot reach the live nav by accident.
 - MAP-1 adds a test: a member who did not connect the books gets no figure from the map. Until MAP-1 lands, this rule is advisory.
-- MAP-2 adds a test: the panel "Where to look first" gives no books row to a member who did not connect the books. Until MAP-2 lands, this rule is advisory.
+- The panel "Where to look first" of MAP-2 has no books row. MAP-1 adds the first one, and a test: the panel gives no books row to a member who did not connect the books. Until MAP-1 lands, this rule is advisory.
 - MAP-4 adds a test: the "not answered" leak has no rupee value before the certify, or in a segment with fewer than 5 deals. Until MAP-4 lands, this rule is advisory.
 - PW-2 adds a test: "Review all, one by one" sends nothing without its own tap. Until PW-2 lands, this rule is advisory.
 - The colours, hatches and dashes of the map are design rules. No test holds them, so they are advisory. The UI gate captures show them.
@@ -657,7 +657,7 @@ The design adds these rules. The owner has not ruled on them.
 
 Fences: `test_crm_company_map_r8.py` (R8), `app/company-map/lib/companyMap.test.ts` and the kind `valueflow` in `lib/charts/charts.test.ts`.
 
-- **The records** are those of the cohorts report (CRX 5d). They are each lead of the CRM with its deal in any pipeline, and each deal with no lead. Each is one enquiry. The period is the last 12 months, by the entry day of the funnel. An imported record with no entry day is in no period, and the screen says how many.
+- **The records** are those of the cohorts report (CRX 5d). They are each lead of the CRM with its deal in any pipeline, and each deal with no lead. Each is one enquiry. A lead that converted to a deal that does not name it (an import) is left out, and its deal counts for it. The period is the last 12 months, by the entry day of the funnel. An imported record with no entry day is in no period, and the screen says how many.
 - **The stages.** Enquiries, Quotes and Orders won. The CRM keeps no quote record and no history of a deal amount. So a deal with an amount above zero is a quote, and its amount stands for its first quote. The answer names the source (`quote_source: deal_amount`). The join to the Quotes of a Zoho mirror is not built, because nothing proved the key from a quote to its deal. A Mirror org gets 409 from these reads.
 - **The leaks.** "Quotes lost", in rupees, by lost reason. "Lost before a quote" and "Enquiries not answered", as counts with no rupee value (MAP-Q3). Discounts do not show, because no history of an amount exists. The answer says so (`discounts_known: false`).
 - **"Not answered", a definition for the owner to confirm.** An enquiry is not answered when all of these hold. It is a lead with no deal, and it is not lost. Its stage now is of the type `open`. The stage log holds no move of it, only its `entered` row. No activity touched it later than one hour after its entry. It came in more than 3 days ago. It reads only CRM records, and never the mail of a member (D-EM-4). The hour keeps out the touch of the record's own create, such as a web form. Any later touch counts as an answer, so the count errs low.
