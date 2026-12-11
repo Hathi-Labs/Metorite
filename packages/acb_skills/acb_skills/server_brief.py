@@ -465,6 +465,11 @@ def reason_line(label: str, name: str, reason: str, detail: Unanswered | None = 
         text = PERM1_REASON_TEXT.get(reason, text)
     if text is None:
         return ""
+    if reason == "asks_each_call":
+        # TC-3a: this reason comes from the mark of the chat, so it names it.
+        from acb_skills.egress import in_words_of_mark
+
+        text = in_words_of_mark(text)
     if reason == "unreachable" and detail is not None:
         text = unanswered_text(detail)
     shown = escape(" ".join(str(label or name or "").split())) or escape(name)

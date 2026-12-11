@@ -1461,7 +1461,7 @@ async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any],
             if isinstance(reach, str) and reach else _untrusted_answer_card)
     if await card(tool_name, call_kwargs):
         return None
-    return UNTRUSTED_ANSWER_REFUSED.format(tool=tool_name)
+    return _untrusted_answer_refused_text(tool_name)
 
 
 def _untrusted_answer_hold_sync(tool_name: str, call_kwargs: dict[str, Any],
@@ -1475,7 +1475,7 @@ def _untrusted_answer_hold_sync(tool_name: str, call_kwargs: dict[str, Any],
     if verdict == _WA_APPROVED:
         return None
     return (_whatsapp_hold_text(verdict, tool_name)
-            or UNTRUSTED_ANSWER_REFUSED.format(tool=tool_name))
+            or _untrusted_answer_refused_text(tool_name))
 
 
 def _whatsapp_untrusted_answer(tool_name: str, call_kwargs: dict[str, Any]) -> str | None:
@@ -1693,6 +1693,14 @@ UNTRUSTED_ANSWER_REFUSED = (
     "approval, and the member did not approve it. Do not ask again for the "
     "same call. Answer with what you have."
 )
+
+
+def _untrusted_answer_refused_text(tool_name: str) -> str:
+    """:data:`UNTRUSTED_ANSWER_REFUSED`, in the words of the chat's mark
+    (TC-3a, ``egress.in_words_of_mark``, which never raises)."""
+    from acb_skills.egress import in_words_of_mark
+
+    return in_words_of_mark(UNTRUSTED_ANSWER_REFUSED).format(tool=tool_name)
 
 
 def _handoff_child_held(fn: Any) -> bool:
