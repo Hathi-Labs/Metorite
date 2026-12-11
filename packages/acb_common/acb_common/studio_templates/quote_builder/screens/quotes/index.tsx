@@ -321,7 +321,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           ) : (
             <>
             {/* A phone reads a list of quotes. A table of six columns would scroll to the side. */}
-            <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card @[40rem]:hidden" aria-label="Quotes">
+            <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card @[64rem]:hidden" aria-label="Quotes">
               {shown.map((row) => (
                 <li key={row.id}>
                   <button type="button" onClick={() => void openQuote(row)}
@@ -344,7 +344,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
                 </li>
               ))}
             </ul>
-            <div className="hidden @[40rem]:block">
+            <div className="hidden @[64rem]:block">
             <DataTable
               pageSize={12}
               filterable={false}
@@ -417,7 +417,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           action={<Button variant="primary" size="sm" icon="Plus" onClick={startNew}>New quote</Button>} />
       ) : (
         <>
-        <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card @[40rem]:hidden" aria-label="Customers">
+        <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card @[64rem]:hidden" aria-label="Customers">
           {customers.map((c) => (
             <li key={`${c.name}|${c.company}`}>
               <button type="button" onClick={() => { setQ(c.name); setStatus(null); setPage("quotes"); }}
@@ -437,7 +437,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
             </li>
           ))}
         </ul>
-        <div className="hidden @[40rem]:block">
+        <div className="hidden @[64rem]:block">
         <DataTable
           pageSize={12}
           filterable

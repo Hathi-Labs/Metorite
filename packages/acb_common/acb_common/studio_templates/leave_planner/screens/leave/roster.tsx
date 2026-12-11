@@ -44,11 +44,11 @@ export function Roster({ days, people, leaves, clashes, today, onOpen }: RosterP
   const clashDays = new Map<string, Set<string>>();
   for (const c of clashes) for (const p of c.people) clashDays.set(c.day, (clashDays.get(c.day) ?? new Set()).add(p));
   const shown = leaves.filter(isActive);
-  const columns = { gridTemplateColumns: `minmax(9rem, 12rem) repeat(${days.length}, minmax(1.75rem, 1fr))` };
+  const columns = { gridTemplateColumns: `minmax(8rem, 11rem) repeat(${days.length}, minmax(1.25rem, 1fr))` };
 
   return (
     <div className="overflow-x-auto rounded-xl border border-border bg-card">
-      <div role="grid" aria-label="Who is away, by day" aria-rowcount={people.length + 1} className="min-w-[56rem]">
+      <div role="grid" aria-label="Who is away, by day" aria-rowcount={people.length + 1} className="min-w-[48rem]">
         <div role="row" className="grid border-b border-border" style={columns}>
           <div role="columnheader" className="sticky left-0 z-10 bg-card px-3 py-2 text-xs font-medium text-muted-foreground">Person</div>
           {days.map((day) => {

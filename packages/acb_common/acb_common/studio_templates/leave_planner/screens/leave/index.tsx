@@ -319,10 +319,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
           {inMonth.some(isActive) ? (
             <>
-              <div className="hidden @[48rem]:block">
+              <div className="hidden @[56rem]:block">
                 <Roster days={days} people={allPeople} leaves={inMonth} clashes={monthClashes} today={today} onOpen={(l) => setOpenLeave(l.id)} />
               </div>
-              <div className="@[48rem]:hidden">
+              <div className="@[56rem]:hidden">
                 <Agenda people={allPeople} leaves={inMonth} clashes={monthClashes} onOpen={(l) => setOpenLeave(l.id)} />
               </div>
             </>
@@ -374,10 +374,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           {decided.length ? (
             <section aria-label="Decided" className="flex flex-col gap-3">
               <h3 className="text-sm font-medium text-foreground">Decided</h3>
-              <div className="@[48rem]:hidden">
+              <div className="@[64rem]:hidden">
                 <Agenda people={allPeople} leaves={decided} clashes={[]} onOpen={(l) => setOpenLeave(l.id)} all />
               </div>
-              <div className="hidden @[48rem]:block">
+              <div className="hidden @[64rem]:block">
               <DataTable
                 pageSize={10}
                 filterable={false}
@@ -453,7 +453,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           <p className="text-sm text-muted-foreground">
             Balances for {year}, in working days. Annual and casual leave use the allowance. Waiting days are not taken yet.
           </p>
-          <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card @[48rem]:hidden" aria-label="Balances">
+          <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card @[64rem]:hidden" aria-label="Balances">
             {balances.map((row) => (
               <li key={row.id}>
                 <button type="button" disabled={isSample(row.id)} onClick={() => { const p = allPeople.find((x) => x.id === row.id); if (p) setEditing(p); }}
@@ -476,7 +476,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
               </li>
             ))}
           </ul>
-          <div className="hidden @[48rem]:block">
+          <div className="hidden @[64rem]:block">
           <DataTable
             pageSize={15}
             filterable
