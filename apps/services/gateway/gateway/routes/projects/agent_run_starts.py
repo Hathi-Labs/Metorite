@@ -420,14 +420,14 @@ async def claim_with_order(db: Any, user: UserContext, task_id: str,
     found = (await db.execute(text(_ORDER_RUN_SQL), {"oid": oid})).fetchone()
     if found is None:
         raise _order_refused()
-    await _lock_run(db, str(found.run_id))
+    run = await _lock_run(db, str(found.run_id))
     order = (await db.execute(text(_CLAIM_ORDER_SQL), {"oid": oid})).fetchone()
     if (order is None or str(order.run_id) != str(found.run_id)
             or order.member_email != _member(user) or str(order.task_id) != task_id
             or order.state not in CLAIM_STATES):
         raise _order_refused()
     if order.seat_connection_id is not None:
-        await agent_runs.take_seat_run(db, user, str(order.run_id),
+        await agent_runs.take_seat_run(db, user, run,
                                        seat=str(order.seat_connection_id))
 
 

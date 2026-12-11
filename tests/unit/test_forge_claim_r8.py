@@ -48,8 +48,12 @@ not a pass.
   ``test_a_refused_order_gets_409_and_changes_nothing[other_member]``.
 * K4. ``S`` :func:`claim_with_order` drops the task check.
   ``test_a_refused_order_gets_409_and_changes_nothing[other_task]``.
-* K5. ``R`` :func:`take_seat_run` drops the guard of the seat stamp.
-  ``test_after_the_claim_a_second_session_gets_task_held``.
+* K5a. ``R`` :func:`take_seat_run` drops only the session half of the guard
+  of the seat stamp (``session_key IS NULL``, in Python and in SQL).
+  ``test_a_seat_run_that_a_session_holds_is_not_taken``.
+* K5b. ``R`` :func:`take_seat_run` drops only the connection half of the
+  guard (the run on the seat connection, in Python and in SQL).
+  ``test_a_run_on_another_connection_is_not_taken``.
 * K6. ``S`` :func:`claim_with_order` drops the flag test.
   ``test_with_the_flag_off_the_claim_and_the_list_are_as_before``.
 * K7. ``T`` ``claim_task`` calls the order after ``lock_task``.
@@ -387,6 +391,42 @@ class TestTheClaimWithAStartOrder:
         row = _run(f, run)
         assert str(row.connection_id) == f.work
         assert row.session_key == first.agent.session_key
+
+    async def test_a_seat_run_that_a_session_holds_is_not_taken(self, f) -> None:
+        """K5a. The watcher at the seat claims first, so the run keeps the
+        seat connection and takes a session key. A later order does not let
+        another session take the run from that session."""
+        task = _task(f)
+        watcher = _watcher(f)
+        async with _session(f.p) as call:
+            run, order = await _start(f, call, task)
+            first = await _claim(call, watcher, task)
+            assert first.status_code == 200, first.text
+            _order_set(f, order, "state = 'taken'")
+            got = await _claim(call, _worker(f), task, order)
+        assert got.status_code == 409, got.text
+        assert got.json()["detail"]["error"] == "task_held"
+        row = _run(f, run)
+        assert str(row.connection_id) == f.seat
+        assert row.session_key == watcher.agent.session_key
+
+    async def test_a_run_on_another_connection_is_not_taken(self, f) -> None:
+        """K5b. Another connection holds the run, with no session key. A
+        live order does not move the run off that connection."""
+        task = _task(f)
+        other = _connection(f.p, f.org, ALICE, CLIENT_ID, "Claude Code")
+        async with _session(f.p) as call:
+            run, order = await _start(f, call, task)
+            with f.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_agent_runs SET connection_id = CAST(:c AS uuid)"
+                               " WHERE id = CAST(:r AS uuid)"), {"c": other, "r": run})
+            _order_set(f, order, "state = 'taken'")
+            got = await _claim(call, _worker(f), task, order)
+        assert got.status_code == 409, got.text
+        assert got.json()["detail"]["error"] == "task_held"
+        row = _run(f, run)
+        assert str(row.connection_id) == other and row.session_key is None
+        assert row.status == "created"
 
     async def test_a_dead_connection_gets_the_401(self, f) -> None:
         """Task 4996. A connection that a revoke ended takes nothing."""

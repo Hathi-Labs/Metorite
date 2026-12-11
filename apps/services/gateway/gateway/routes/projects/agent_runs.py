@@ -8882,10 +8882,11 @@ _TAKE_SEAT_RUN_SQL = (
 )
 
 
-async def take_seat_run(db: Any, user: UserContext, run_id: str, *, seat: str) -> bool:
-    """FORGE-5 (§4.6). The AGENT caller takes the run *run_id* from the stamp
-    of its *seat*, and True when it did. ``agent_run_starts.claim_with_order``
-    calls it after it locked the run and checked the order.
+async def take_seat_run(db: Any, user: UserContext, run: Any, *, seat: str) -> bool:
+    """FORGE-5 (§4.6). The AGENT caller takes *run* from the stamp of its
+    *seat*, and True when it did. ``agent_run_starts.claim_with_order`` calls
+    it after it checked the order. *run* is the row of :func:`_lock_run`, so
+    it was read under the lock, and this function reads it no second time.
 
     The run must still hold the seat stamp: the connection *seat*, no session
     key, and a status of :data:`SEAT_TAKE_STATUSES`. Then the run takes the
@@ -8896,7 +8897,6 @@ async def take_seat_run(db: Any, user: UserContext, run_id: str, *, seat: str) -
     own connection is the 401 of branch 0 (task 4996)."""
     connection = _agent_connection(user)
     await _refuse_dead_connection(db, connection)
-    run = await _load_run(db, run_id)
     if (run.status not in SEAT_TAKE_STATUSES or run.session_key is not None
             or str(run.connection_id or "") != seat):
         return False
@@ -8904,7 +8904,7 @@ async def take_seat_run(db: Any, user: UserContext, run_id: str, *, seat: str) -
     moved = (await db.execute(text(_TAKE_SEAT_RUN_SQL), {
         "cid": connection, "via": _agent_via(user), "sk": _agent_session(user),
         "to": transition(run.status, "agent_activity"), "was": run.status, "ts": ts,
-        "own": connection, "rid": run_id, "me": _member(user), "seat": seat,
+        "own": connection, "rid": str(run.id), "me": _member(user), "seat": seat,
     })).fetchone()
     if moved is None:
         await _refuse_dead_connection(db, connection)
