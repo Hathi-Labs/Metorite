@@ -18,7 +18,7 @@
 import { orderStageList } from "./board";
 import { localStore } from "./emptyStages";
 import { CLAMPED_PROBABILITY } from "./settings";
-import type { Status, StatusKind, StatusType } from "./types";
+import type { Status, StatusKind } from "./types";
 
 /** The largest count of proposals that the card draws. */
 export const MAX_PROPOSALS = 5;
