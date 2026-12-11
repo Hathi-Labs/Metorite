@@ -6723,6 +6723,13 @@ and the owner inserts it. O-b: mint the production key with the capability
    credits in Billing." No price: "The sandbox is not priced yet, so nothing
    ran." Console down or no key: "The sandbox could not check credits, so
    nothing ran. Try again later."
+   **Amended by task 6028 (2026-12-11):** each text says what happened and
+   what to do next. A short fault says "Try once more in a minute. If it fails
+   again, an admin can contact support." An unset key, the mode `off` and a
+   refusal of the Console say that another try gives the same answer. A run
+   with no signed-in member says so. The gateway reads the slug once more
+   after a database fault. It asks the admit once more only when no connection
+   opened, so one step never holds credits twice.
 8. **The hard cap** (owner confirmation due). The recommendation: the admit
    checks the balance and the run ceiling always, with `decide_spend` and
    `decide_run_ceiling`, also while `CUSTOMER_CONSOLE_SPEND_GATE` is off. The
