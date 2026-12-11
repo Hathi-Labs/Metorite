@@ -12,6 +12,7 @@
 // divergence check (`viewDiverges`) reads those two functions and holds no
 // second opinion about what a view is.
 
+import { DEFAULT_LEAD_LIST } from "./pipelines";
 import {
   canEditView,
   dirtyState,
@@ -134,7 +135,11 @@ export function captureView(
     filters: captureFilters(view),
     sort: view.sort ? { key: view.sort, dir: view.dir } : null,
     columns: columns === null ? null : columns.slice(0, MAX_COLUMNS),
-    pipeline_id: view.tab === "deals" ? pipelineId : null,
+    // CRM-M4b: a leads view keeps its lead pipeline. The default list has no id.
+    pipeline_id:
+      view.tab === "deals" || (view.tab === "leads" && pipelineId !== DEFAULT_LEAD_LIST)
+        ? pipelineId
+        : null,
   };
 }
 
@@ -200,13 +205,20 @@ export function viewDiverges(saved: SavedView, current: ViewState): boolean {
 
 export { canEditView };
 
+/** May no view hold this screen? Then the save control does not show. */
+export function cannotSave(view: CrmView): boolean {
+  // CRM-M4b: the default lead list has no id that a view can hold.
+  return listOnly(view) || (view.tab === "leads" && view.pipelineId === DEFAULT_LEAD_LIST);
+}
+
 /**
  * Which save control the toolbar shows for the screen.
  *
  * A relation filter (CRM-UI-4) offers none. A view cannot hold it, because
  * the server refuses the name. A view saved without it would show another
  * list than the screen shows. The deal filters of a CRM Home link (AH-5)
- * follow the same rule, so the test is `listOnly`.
+ * follow the same rule, so the test is `cannotSave`. A picked
+ * lead pipeline (CRM-M4b) is a change that a view keeps.
  */
 export function screenDirtyState(
   active: SavedView | null,
@@ -214,7 +226,7 @@ export function screenDirtyState(
   columns: string[] | null,
   pipelineId: string | null,
 ): DirtyState {
-  if (listOnly(view)) return "blank";
+  if (cannotSave(view)) return "blank";
   if (active) {
     return dirtyState(
       { state: stateOf(active) },
@@ -222,7 +234,8 @@ export function screenDirtyState(
     );
   }
   const state = captureView(view, columns, pipelineId);
-  return dirtyState(null, { state, blank: isBlankState(state) });
+  const picked = view.tab === "leads" && state.pipeline_id !== null;
+  return dirtyState(null, { state, blank: !picked && isBlankState(state) });
 }
 
 /**

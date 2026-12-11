@@ -828,6 +828,36 @@ async def _read_dry(org: str, token_sha256: str) -> Any:
         return None
 
 
+async def _mark_mail_read(org: str, run_id: str, token_sha256: str | None) -> bool:
+    """Mark the run on this frame as one that read outside content, when its
+    code may have read the member's own mail (SBX-2b-1, §12.2, Q3, D233.6).
+
+    It reads the mail-read count of the token and the lost-count mark of the
+    run. It marks the run when the count is above 0, when the mark is set
+    (a lost count), or when either read fails. So a lost or unread count
+    never reads as "no mail". The org and the run id are of the run binding
+    (R5e). The mark lives in this process (``egress.mark_run_outside_text``),
+    because the door runs in the gateway. It never raises, and it gives True
+    when it marked the run.
+    Fence: ``tests/unit/test_user_tool_inline_build.py``."""
+    from acb_auth import sandbox_capabilities, sandbox_door_faults
+
+    from acb_skills import egress
+
+    if not token_sha256:
+        return False
+    try:
+        mail = await sandbox_door_faults.door_mail_reads(org, token_sha256)
+        marked = await sandbox_capabilities.refusal_marked(org, run_id)
+    except Exception as exc:
+        _log.warning("user_tool_build.mail_unreadable", error=type(exc).__name__)
+        mail, marked = 0, True
+    if mail <= 0 and not marked:
+        return False
+    egress.mark_run_outside_text()
+    return True
+
+
 @dataclass
 class ToolBuild:
     """One build: its container, its approval, its rounds and its clock."""
@@ -1210,6 +1240,9 @@ class ToolBuild:
         counts: Any = None
         faults: int | None = None
         dry: Any = None
+        # SBX-2b-1: the token of this round, and True when the mail read ran.
+        token: str | None = None
+        mail_checked = False
         # Task 5354: the smoke command holds the token and can write pkg/.
         # The finally puts back the files of the model, so each later read
         # of the session file store gives bytes that the model wrote.
@@ -1226,6 +1259,7 @@ class ToolBuild:
                 )
                 minted = True
                 self._round_token = agent_tokens.hash_token(capability.token)
+                token = self._round_token
                 ran = await broker.exec(
                     self.handle, SMOKE_COMMAND, min(float(SMOKE_COMMAND_S), budget),
                     env_file={"METORITE_API_TOKEN": capability.token},
@@ -1241,6 +1275,9 @@ class ToolBuild:
                 # SBX-5c2a: a batch of the smoke round is dry. Its counts
                 # live as long as the smoke token, so the round reads them now.
                 dry = await _read_dry(self.org, agent_tokens.hash_token(capability.token))
+                # SBX-2b-1 (Q3): a smoke that read mail marks the run.
+                await _mark_mail_read(self.org, self.run_id, token)
+                mail_checked = True
         except TimeoutError:
             return RoundResult(False, "timeout", SMOKE_TIMEOUT,
                                getattr(ran, "exit_code", None))
@@ -1250,18 +1287,24 @@ class ToolBuild:
             try:
                 await asyncio.shield(self._revoke(minted))
             finally:
-                if snapshot is not None:
-                    # Fail closed: pkg/ may hold bytes of the command. The
-                    # flag clears only when the restore ends with success, so
-                    # a cancel or a timeout of this await leaves it set.
-                    self.restore_failed = True
-                    try:
-                        await asyncio.shield(self._restore_pkg(snapshot))
-                    except Exception as exc:
-                        _log.warning("user_tool_build.restore_failed",
-                                     error=type(exc).__name__)
-                    else:
-                        self.restore_failed = False
+                try:
+                    if minted and not mail_checked:
+                        # SBX-2b-1: a timeout or a fault after the mint can
+                        # follow a mail read, so the round reads the count.
+                        await asyncio.shield(_mark_mail_read(self.org, self.run_id, token))
+                finally:
+                    if snapshot is not None:
+                        # Fail closed: pkg/ may hold bytes of the command. The
+                        # flag clears only when the restore ends with success, so
+                        # a cancel or a timeout of this await leaves it set.
+                        self.restore_failed = True
+                        try:
+                            await asyncio.shield(self._restore_pkg(snapshot))
+                        except Exception as exc:
+                            _log.warning("user_tool_build.restore_failed",
+                                         error=type(exc).__name__)
+                        else:
+                            self.restore_failed = False
         if self.revoke_failed:
             return RoundResult(False, "failed", REVOKE_FAILED, getattr(ran, "exit_code", None))
         if self.restore_failed:
@@ -1559,6 +1602,8 @@ class ToolBuild:
         ran: Any = None
         counts: Any = None
         dry: Any = None
+        # SBX-2b-1: True when the mail read of the run token ran.
+        mail_checked = False
         # SBX-5c2a: only a stored version stamps a write. A Studio build has
         # an app id and no version, so its first run mints no write scope.
         writes = copy.package.write_scopes if self.version is not None else ()
@@ -1598,6 +1643,11 @@ class ToolBuild:
                     _log.warning("user_tool_build.counts_failed", error=type(exc).__name__)
                 # SBX-5c2a: a batch of a run with no write scope is dry.
                 dry = await _read_dry(self.org, self.run_token)
+                # SBX-2b-1 (Q3): a run that read mail marks the run before
+                # the caller reads the result, so before _failed_answer and
+                # the repair gate.
+                await _mark_mail_read(self.org, self.run_id, self.run_token)
+                mail_checked = True
         except TimeoutError:
             return _as_run(RoundResult(False, "timeout", SMOKE_TIMEOUT,
                                        getattr(ran, "exit_code", None)))
@@ -1608,7 +1658,14 @@ class ToolBuild:
                 if watcher is not None:
                     self.watch_report = await self._end_watch(watcher, stop, report)
             finally:
-                await asyncio.shield(self._revoke(minted, phase="run"))
+                try:
+                    await asyncio.shield(self._revoke(minted, phase="run"))
+                finally:
+                    if minted and not mail_checked:
+                        # SBX-2b-1: a timeout or a fault after the mint can
+                        # follow a mail read, so the step reads the count.
+                        await asyncio.shield(
+                            _mark_mail_read(self.org, self.run_id, self.run_token))
         if self.revoke_failed:
             # Task 5354: the run capability may still live (run_revoke_failed).
             return _as_run(RoundResult(False, "failed", REVOKE_FAILED,
@@ -3448,7 +3505,15 @@ RUN_REFUSED_SCHEMA = ("run_tool refused: inputs do not match the input_schema of
                       "inputs that match it. Nothing ran.")
 #: The most characters of the ``input_schema`` in :data:`RUN_REFUSED_SCHEMA`.
 SCHEMA_TEXT_MAX = 2000
-RUN_NOT_STARTED = "run_tool could not start the run of the package {package} ({why})."
+RUN_NOT_STARTED = ("run_tool could not start the run of the package {package} ({why}). Nothing "
+                   "ran. Try run_tool once more with the same inputs. If it fails again, tell "
+                   "the member that the tool could not start, and to ask again in a few "
+                   "minutes.")
+#: Task 6028: a refusal comes back each time (:func:`_retry_helps`).
+RUN_NOT_STARTED_FINAL = ("run_tool could not start the run of the package {package} ({why}). "
+                         "Nothing ran. Do not call run_tool again for this request, because it "
+                         "fails the same way. Tell the member that the tool could not start, "
+                         "and answer the parts of the request that you can.")
 #: Task 5563: *reason* is :func:`plain_reason` of the code, as in :data:`FAILED`.
 RUN_FAILED = ("The run of version {version} of the package {package} failed ({why}). The "
               "reason: {reason} Tell the member that the tool gave no result, and give this "
@@ -3598,7 +3663,7 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
     why = _member_refusal(member)
     if why is not None:
         _log_run(org, run, pid, None, None, f"refused_{why}", 0)
-        return REFUSED_INLINE if inline else RUN_NOT_STARTED.format(package=pid, why=why)
+        return REFUSED_INLINE if inline else RUN_NOT_STARTED_FINAL.format(package=pid, why=why)
     copy, version, why = await _stored_tool(org, member, pid)
     if why == PKG_NO_FILES:
         _log_run(org, run, pid, version, None, f"refused_{why}", 0)
@@ -3627,15 +3692,16 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
     except sandbox_meter.MeterRefused as exc:
         _log_run(org, run, pid, version, backend, "not_started",
                  int((time.monotonic() - started) * 1000))
-        return exc.text
-    except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
+        return _meter_text(exc)
+    except (sb.SandboxBusy, sb.SandboxRefused, sb.SandboxUnavailable, ValueError) as exc:
         _log_run(org, run, pid, version, backend, "not_started",
                  int((time.monotonic() - started) * 1000))
         if inline:
-            # Only a busy box is "full" (as build_tool). A refusal comes back
-            # each time, so the model must not say "ask again later".
-            return NOT_STARTED_INLINE if isinstance(exc, sb.SandboxBusy) else REFUSED_INLINE
-        return RUN_NOT_STARTED.format(package=pid, why=type(exc).__name__)
+            # Only a start that can pass later gets "ask again later" (as
+            # build_tool). A refusal comes back each time.
+            return NOT_STARTED_INLINE if _retry_helps(exc) else REFUSED_INLINE
+        told = RUN_NOT_STARTED if _retry_helps(exc) else RUN_NOT_STARTED_FINAL
+        return told.format(package=pid, why=type(exc).__name__)
     except BuildStartFault:
         _log_run(org, run, pid, version, backend, "failed",
                  int((time.monotonic() - started) * 1000))
@@ -4422,7 +4488,12 @@ MODULE_REFUSED_INPUT = "run_module refused: {why}. Nothing ran."
 MODULE_REFUSED = ("run_module refused: the module {module} of the package {package} cannot "
                   "run ({why}). Nothing ran.")
 MODULE_NOT_STARTED = ("run_module could not start the module {module} of the package "
-                      "{package} ({why}).")
+                      "{package} ({why}). Nothing ran. Try again in a few minutes. If it "
+                      "fails again, ask the maker of the app to check it.")
+#: Task 6028: a refusal comes back each time (:func:`_retry_helps`).
+MODULE_NOT_STARTED_FINAL = ("run_module could not start the module {module} of the package "
+                            "{package} ({why}). Nothing ran. Another try gives the same "
+                            "answer. Ask the maker of the app to check it.")
 MODULE_FAILED = ("The run of the module {module} of version {version} of the package "
                  "{package} failed ({why}).")
 MODULE_RAN = ("The module {module} of version {version} of the package {package} ran. Its "
@@ -4535,7 +4606,7 @@ def _module_call(package_id: Any, name: Any,
             why=f"inputs must be a JSON object of at most {INPUTS_MAX_BYTES} bytes")
     member = str(binding.member or "").strip().lower()
     if not member:
-        return MODULE_NOT_STARTED.format(module=name, package=pid, why=NO_RUN_BOUND)
+        return MODULE_NOT_STARTED_FINAL.format(module=name, package=pid, why=NO_RUN_BOUND)
     return org, member, _run_id(binding.thread), pid, name, text
 
 
@@ -4573,10 +4644,11 @@ async def run_module(package_id: str, name: str, inputs: dict[str, Any]) -> str:
         _log_module(org, run, pid, module, version, backend, "not_started",
                     int((time.monotonic() - started) * 1000))
         return exc.text
-    except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
+    except (sb.SandboxBusy, sb.SandboxRefused, sb.SandboxUnavailable, ValueError) as exc:
         _log_module(org, run, pid, module, version, backend, "not_started",
                     int((time.monotonic() - started) * 1000))
-        return MODULE_NOT_STARTED.format(module=module, package=pid, why=type(exc).__name__)
+        told = MODULE_NOT_STARTED if _retry_helps(exc) else MODULE_NOT_STARTED_FINAL
+        return told.format(module=module, package=pid, why=type(exc).__name__)
     except BuildStartFault:
         _log_module(org, run, pid, module, version, backend, "failed",
                     int((time.monotonic() - started) * 1000))

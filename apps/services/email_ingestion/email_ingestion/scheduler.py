@@ -2605,6 +2605,31 @@ async def _run_insights_hook(hooks: Any, account_id: str) -> None:
         )
 
 
+async def _wait_for_next_cycle(
+    hooks: Any, account_id: str, interval_secs: int, *, backoff_secs: int,
+    resume_soon: bool,
+) -> None:
+    """Sleep until the next cycle of the loop.
+
+    Task 6040: after a healthy cycle with no import to go on with, the old-mail
+    hook runs first. Its time comes off the sleep, so the next sync is not late.
+    A failure of it never stops the loop, and the log carries the error type
+    only."""
+    if resume_soon:
+        await asyncio.sleep(min(SYNC_RESUME_SECS, interval_secs))
+        return
+    if backoff_secs or hooks.fill_old_mail is None:
+        await asyncio.sleep(backoff_secs or interval_secs)
+        return
+    started = time.monotonic()
+    try:
+        await run_hook(hooks.fill_old_mail, account_id)
+    except Exception as exc:
+        logger.warning("sync.old_mail_failed account_id=%s error_type=%s",
+                       account_id, type(exc).__name__)
+    await asyncio.sleep(max(0, interval_secs - int(time.monotonic() - started)))
+
+
 async def _account_sync_loop(
     account_id: str, interval_secs: int, *, organization_id: str,
 ) -> None:
@@ -2758,10 +2783,9 @@ async def _account_sync_loop(
             if backoff_secs:
                 logger.info("sync.backoff account_id=%s next_in=%s",
                             account_id, backoff_secs)
-            if resume_soon:
-                await asyncio.sleep(min(SYNC_RESUME_SECS, interval_secs))
-            else:
-                await asyncio.sleep(backoff_secs or interval_secs)
+            await _wait_for_next_cycle(
+                hooks, account_id, interval_secs, backoff_secs=backoff_secs,
+                resume_soon=resume_soon)
     finally:
         release_tenant(token)
 

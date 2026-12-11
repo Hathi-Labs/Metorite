@@ -142,7 +142,11 @@ All providers implement the `BaseEmailProvider` abstract interface:
    - The part must have the stored name and size, and the mail must have the stored Message-ID. Else it is a `ProviderFileRefused`, and never another file. A search for a moved mail leaves out Junk, Trash and Drafts. Fence: `test_email_imap_files.py`.
 24. **An inline file and an attached mail** (task 6040, `email_app_master_plan.md` §10.4.12).
    - `base.inline_document` is the ONE rule for an inline part that is a file. Gmail, Outlook and IMAP use it. An inline picture is not in it.
+   - Old IMAP mail gets its inline files from the hook `fill_old_mail`, last in a loop cycle. The gateway owns it (`transport/imap_inline_files.py`). Fence: `test_email_imap_inline_backfill.py` (R8).
    - ⚠️ An IMAP inline file has its own ids (`i` and its place in `walk()`). Never count it with the attachments. Fence: `test_email_imap_files.py`.
+25. **The read of a stored IMAP mail** (task 6066). A stored UID can name another mail. So each read that shows or stores the text of a row calls `base.read_stored_mail`, with the `StoredMail` of the row. The gateway gets it from `core._stored_mail`.
+   - IMAP proves the mail by its own Message-ID. A row with none, or with an id that Python cut, also needs the arrival date. With no proof it raises `ProviderFileRefused`, and the caller shows no text and writes nothing.
+   - ⚠️ `get_message` and `get_message_body` prove nothing. A write of a fetched body asks `body_backfill.still_the_mail` first. Fence: `test_email_imap_checked_read.py`.
 
 ## Inbound SMTP Server
 

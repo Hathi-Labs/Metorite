@@ -127,6 +127,8 @@ async def test_a_native_run_keeps_every_tool(monkeypatch) -> None:
     # The flag drop has its own fence (test_crm_pipelines_native.py).
     monkeypatch.setattr(ti, "_crm_pipelines_open", lambda: True)
     monkeypatch.setattr(ti, "_crm_modules_open", lambda: True)  # CRX-1b
+    monkeypatch.setattr(ti, "_crm_funnel_open", lambda: True)  # CRX 4f
+    monkeypatch.setattr(ti, "_crm_form_drafts_open", lambda: True)  # WF-3c
     agents = _M.build_agents()
     before = _names(agents)
     await ti._drop_mirror_record_writes(agents)

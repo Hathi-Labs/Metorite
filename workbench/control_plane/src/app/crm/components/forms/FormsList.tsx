@@ -26,14 +26,18 @@ import {
 import type { FormSummary, FormTargetDef } from "../../lib/forms/types";
 import { DEFAULT_VIEW, openForm, viewHref } from "../../lib/urlState";
 import RowMenu from "./RowMenu";
+import StartBox from "./StartBox";
+import type { TemplateId } from "../../lib/forms/templates";
 
 export const FORMS_EMPTY = "No forms yet.";
+export const PENDING_LINE = "With changes not published";
 export const FORMS_EMPTY_HINT = "A form lets visitors on your website send you a lead.";
 
 const GRID = "@3xl:grid-cols-[minmax(0,2fr)_5.5rem_minmax(0,2fr)_6rem_7rem_2.25rem]";
 
 const ICONS: Record<RowAction, string> = {
   edit: "Pencil",
+  duplicate: "Copy",
   embed: "Code",
   pause: "CirclePause",
   close: "CircleX",
@@ -51,6 +55,7 @@ export default function FormsList({
   onRetry,
   onNew,
   onAction,
+  start,
 }: {
   forms: readonly FormSummary[] | null;
   targets: readonly FormTargetDef[];
@@ -62,13 +67,20 @@ export default function FormsList({
   onRetry: () => void;
   onNew: () => void;
   onAction: (id: string, action: RowAction) => void;
+  /**
+   * The start box (WF-3a, `CRM_FORM_STUDIO_ORGS`). Absent: the list is as it was. Present: the box shows
+   * over the list, or in place of the empty state, and each row can be copied.
+   */
+  start?: { onSentence: (words: string) => void; onTemplate: (id: TemplateId) => void; busy: TemplateId | null; sentence?: boolean };
 }) {
+  const startBox = (compact: boolean) =>
+    start ? <StartBox {...start} onBlank={onNew} compact={compact} /> : null;
   const header = (
     <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-2.5">
       <h2 className="text-sm font-semibold text-foreground">
         Forms{forms ? <span className="ml-2 text-xs font-normal text-muted-foreground">{forms.length}</span> : null}
       </h2>
-      <Button variant="primary" size="sm" icon="Plus" onClick={onNew}>
+      <Button variant={start ? "secondary" : "primary"} size="sm" icon="Plus" onClick={onNew}>
         New form
       </Button>
     </div>
@@ -102,12 +114,21 @@ export default function FormsList({
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         {header}
-        <EmptyState
-          icon="ClipboardList"
-          message={FORMS_EMPTY}
-          hint={FORMS_EMPTY_HINT}
-          action={{ label: "Create form", icon: "Plus", onClick: onNew }}
-        />
+        {start ? (
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {startBox(false)}
+            <p className="px-4 py-6 text-center text-sm text-muted-foreground">
+              {FORMS_EMPTY} {FORMS_EMPTY_HINT}
+            </p>
+          </div>
+        ) : (
+          <EmptyState
+            icon="ClipboardList"
+            message={FORMS_EMPTY}
+            hint={FORMS_EMPTY_HINT}
+            action={{ label: "Create form", icon: "Plus", onClick: onNew }}
+          />
+        )}
       </div>
     );
   }
@@ -115,6 +136,7 @@ export default function FormsList({
     <div className="@container flex min-h-0 flex-1 flex-col" data-forms-list="">
       {header}
       <div className="min-h-0 flex-1 overflow-y-auto">
+        {startBox(true)}
         <div
           className={`hidden gap-3 border-b border-border px-4 py-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground @3xl:grid ${GRID}`}
           aria-hidden
@@ -150,6 +172,9 @@ export default function FormsList({
                     <StatusChip accent={statusAccentOf(f.status)} label={STATUS_WORDS[f.status]} />
                   </span>
                 </div>
+                {f.has_pending ? (
+                  <p className="text-xs text-muted-foreground" data-forms-pending="">{PENDING_LINE}</p>
+                ) : null}
                 {seenText(f) ? (
                   <p className="truncate text-[11px] text-muted-foreground" data-forms-seen="">
                     {seenText(f)}
@@ -168,7 +193,7 @@ export default function FormsList({
               <span className="justify-self-end @3xl:justify-self-auto">
                 <RowMenu
                   label={f.name}
-                  items={rowActions(f.status).map((a) => ({ id: a.id, label: a.label, icon: ICONS[a.id] }))}
+                  items={rowActions(f.status, !!start).map((a) => ({ id: a.id, label: a.label, icon: ICONS[a.id] }))}
                   onPick={(id) => onAction(f.id, id as RowAction)}
                 />
               </span>

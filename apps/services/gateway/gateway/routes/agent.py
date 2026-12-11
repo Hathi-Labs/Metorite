@@ -5168,7 +5168,7 @@ async def _same_label_as_park(
     if room is None or bool(getattr(room, "resolve_failed", True)):
         return False
     shared = bool(getattr(room, "is_shared", True))
-    now = label_of(await _run_authority(thread_id, member))
+    now = label_of(await _run_authority(thread_id, member, organization_id=org))
     if at_park is None:
         return not shared and now is None
     return now == at_park

@@ -124,7 +124,8 @@ export interface AgentQuestionCardProps {
 }
 
 export function AgentQuestionCard({ onStandIn, ...props }: AgentQuestionCardProps) {
-  const shown = Boolean(onStandIn) && !props.answer && props.open;
+  // SW-121e3: nobody can answer a gone question, so no one answers for it.
+  const shown = Boolean(onStandIn) && !props.answer && props.open && props.addresseeGone == null;
   // ⚠️ The same tree with and without the button. `onStandIn` arrives after the
   // stand-in read, and a new element type above the card would mount it again
   // and erase an answer that the member types.

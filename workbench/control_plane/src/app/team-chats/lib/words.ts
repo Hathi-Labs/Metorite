@@ -293,6 +293,25 @@ export function leftOutLine(counts: CameIn): string | null {
   return `${messageCount(counts.too_old)} ${one ? "was" : "were"} too old to keep, so we left ${one ? "it" : "them"} out.`;
 }
 
+// ── What happened ───────────────────────────────────────────────────────────
+
+export type InsightKind = "decision" | "promise" | "question" | "problem";
+
+const HEADINGS: Readonly<Record<InsightKind, string>> = {
+  decision: "Decided",
+  promise: "Promised",
+  question: "No answer yet",
+  problem: "Problem",
+};
+
+/** The heading of an item (`team_chats.md` §6.2). An answered question says "Asked". */
+export function insightHeading(kind: InsightKind, state: "open" | "closed"): string {
+  return kind === "question" && state === "closed" ? "Asked" : HEADINGS[kind];
+}
+
+/** The one sentence of a group with no item. */
+export const NOTHING_HAPPENED = "Nothing to show from the last 30 days.";
+
 // ── Remove ──────────────────────────────────────────────────────────────────
 
 /** What a remove does: "This erases 4,213 messages. It cannot be undone." */

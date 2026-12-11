@@ -24,9 +24,18 @@ from acb_common import get_logger
 from acb_common.db import current_tenant
 from email_ingestion import html_tier
 from email_ingestion import storage as ingest_storage
-from email_ingestion.body_backfill import _html_to_text
+from email_ingestion.body_backfill import _html_to_text, still_the_mail
 from email_ingestion.persist import strip_nul
-from email_ingestion.providers.base import ProviderSignInUnchecked, trash_checks_message_id
+from email_ingestion.providers.base import (
+    STORED_MAIL_COLUMNS,
+    STORED_MESSAGE_ID_EXPR,
+    ProviderFileRefused,
+    ProviderSignInUnchecked,
+    StoredMail,
+    read_stored_mail,
+    reads_check_stored_mail,
+    trash_checks_message_id,
+)
 from fastapi import APIRouter, HTTPException
 
 # The shared gateway engine (BO-10) — see the DB section below.
@@ -127,6 +136,12 @@ class EmailMessageModel(BaseModel):
     # is always false. :func:`_html_remote` is the one rule.
     html_remote: bool = False
     body_truncated: bool = False
+    # Set when the body is empty because nothing proved which mail the mailbox
+    # holds at the stored id (task 6066). A sentence for the member, shown in
+    # place of the body. It is never the body, so no reply quotes it.
+    body_notice: str | None = None
+    # True when a later try can read the text, so the pane keeps its button.
+    body_retry: bool = False
     # True when ``GET /email/messages/{id}?trim=true`` cut the quoted thread,
     # the signature or a legal footer from ``body_text`` (WS-17, 2026-10-09,
     # ``quoting.strip_for_reading``). Without ``trim`` it is always false.
@@ -233,24 +248,8 @@ async def _provider_for_message(db: Any, message_id: str, user_email: str):
     return provider, row.provider_message_id, str(row.account_id), store
 
 
-#: Task 4095 (``email_app_master_plan.md`` §18.13.3): the stored Message-ID
-#: of a row, for a trash that checks it. The IMAP sync keeps the Message-ID
-#: as the thread id and leaves ``internet_message_id`` empty, so the read
-#: falls back to ``thread_id``, as ``reply_card._read_reply_to`` does.
-#:
-#: Task 4100: a Drafts or Sent row reads no ``thread_id``. The IMAP parse puts
-#: the In-Reply-To of the parent in ``thread_id`` when a mail has no
-#: Message-ID, and an old Drafts or Sent row holds a bare UID that can name
-#: that parent in INBOX. So such a row gives NULL, and its trash moves nothing.
-#: Since task 4100 the parse stores the mail's own Message-ID in
-#: ``internet_message_id``, which wins for each folder. The gate names the
-#: folders and not ``inbox``, because the delete route and the bulk route
-#: write ``folder = 'trash'`` before this read. Known limit: an old Drafts or
-#: Sent row that those two routes trash has already lost its folder here.
-_STORED_MESSAGE_ID_EXPR = (
-    "COALESCE(NULLIF(internet_message_id, ''),"
-    " CASE WHEN LOWER(COALESCE(folder, '')) NOT IN ('drafts', 'draft', 'sent')"
-    " THEN thread_id END)")
+#: The rule and its reasons live beside ``StoredMail`` (task 6066).
+_STORED_MESSAGE_ID_EXPR = STORED_MESSAGE_ID_EXPR
 _STORED_MESSAGE_ID_SQL = (
     f"SELECT {_STORED_MESSAGE_ID_EXPR} AS message_id"
     " FROM email_messages WHERE id = CAST(:id AS uuid)")
@@ -258,6 +257,24 @@ _STORED_MESSAGE_IDS_SQL = (
     f"SELECT provider_message_id, {_STORED_MESSAGE_ID_EXPR} AS message_id"
     " FROM email_messages"
     " WHERE account_id = CAST(:aid AS uuid) AND provider_message_id = ANY(:pmids)")
+
+
+_STORED_MAIL_SQL = (
+    f"SELECT {STORED_MAIL_COLUMNS} FROM email_messages WHERE id = CAST(:id AS uuid)")
+
+
+async def _stored_mail(db: Any, provider: Any, message_id: str) -> StoredMail | None:
+    """The proof that a read of the stored mail needs (``read_stored_mail``,
+    task 6066). ``provider`` is the provider, or its name. Gmail and Outlook
+    need none, so they cost no query."""
+    if isinstance(provider, str):
+        checks = provider.lower() == "imap"
+    else:
+        checks = reads_check_stored_mail(provider)
+    if not checks:
+        return None
+    return StoredMail.of((await db.execute(
+        text(_STORED_MAIL_SQL), {"id": message_id})).fetchone())
 
 
 async def _trash_message_id(db: Any, provider: Any, message_id: str) -> str | None:
@@ -516,6 +533,11 @@ def _note_body_fetch(started: float) -> None:
         times.append(int((time.monotonic() - started) * 1000))
 
 
+def mail_refused(exc: ProviderFileRefused) -> HTTPException:
+    """The answer for a mail whose text cannot be proved (task 6066)."""
+    return HTTPException(status_code=exc.status, detail=exc.reason)
+
+
 # ── The write rules of a hydrate (one seam, two callers) ────────────────────
 # `hydrate_message_body` runs the three steps in one session. `BodyFetch` runs
 # them with no session across the provider (WS-17 EM-T17 PR-A1, §17.3.7). Both
@@ -560,9 +582,11 @@ def _hydrated_columns(full: Any, received_at: Any) -> tuple[str, str | None]:
 
 async def _store_hydrated_body(
     db: Any, message_id: str, body_text: str, body_html: str | None,
-    *, stored_bytes: Any,
+    *, stored_bytes: Any, stored: StoredMail | None = None,
 ) -> None:
     """Write a fetched body. At the storage limit, write none (EM-T6c G2)."""
+    if not await still_the_mail(db, message_id, stored):
+        return
     if ingest_storage.at_limit(stored_bytes):
         _log.info("hydrate_message_body.not_stored_at_limit",
                   message_id=message_id)
@@ -604,6 +628,9 @@ class BodyFetch:
     store_handle: Any
     body_text: str | None = None
     body_html: str | None = None
+    stored: StoredMail | None = None
+    #: Set when nothing proved that the mailbox holds this mail (task 6066).
+    refused: ProviderFileRefused | None = None
 
     @classmethod
     async def load(cls, db: Any, message_id: str, user_email: str) -> BodyFetch | None:
@@ -620,6 +647,7 @@ class BodyFetch:
                     return None
                 provider, pmid, account_id, store = await _provider_for_message(
                     db, message_id, user_email)
+                stored = await _stored_mail(db, provider, message_id)
         except HTTPException:
             raise
         except Exception as exc:  # a draft goes on without it
@@ -628,7 +656,7 @@ class BodyFetch:
             return None
         return cls(message_id=message_id, row=row, provider=provider,
                    provider_message_id=pmid, account_id=account_id,
-                   store_handle=store)
+                   store_handle=store, stored=stored)
 
     async def fetch(self, *, bound_s: float) -> None:
         """Step 2, with NO session open. It sets :attr:`body_text` and
@@ -641,8 +669,14 @@ class BodyFetch:
                 if not await self.provider.authenticate():
                     return
                 # The body only, never `get_message` (EM-T17 PR-A).
-                full = await self.provider.get_message_body(
-                    self.provider_message_id)
+                full = await read_stored_mail(
+                    self.provider, self.provider_message_id, self.stored,
+                    body_only=True)
+        except ProviderFileRefused as exc:  # the mailbox holds another mail there
+            self.refused = exc
+            _log.warning("hydrate_message_body.refused",
+                         message_id=self.message_id, reason=exc.code)
+            return
         except TimeoutError:
             _log.warning("hydrate_message_body.timeout",
                          message_id=self.message_id, bound_s=bound_s)
@@ -668,7 +702,8 @@ class BodyFetch:
                 async with _savepoint(db):
                     await _store_hydrated_body(
                         db, self.message_id, self.body_text, self.body_html,
-                        stored_bytes=getattr(self.row, "stored_bytes", None))
+                        stored_bytes=getattr(self.row, "stored_bytes", None),
+                        stored=self.stored)
             except Exception as exc:  # a cache write
                 _log.warning("hydrate_message_body.store_failed",
                              message_id=self.message_id, error=str(exc)[:200])
@@ -694,8 +729,12 @@ async def hydrate_message_body(db: Any, message_id: str, user_email: str) -> str
 
     Returns the full ``body_text`` (possibly still empty if the provider has no
     text body, e.g. a pure-HTML or attachment-only message).  Best-effort: a
-    provider/auth failure logs and returns whatever is already stored — never
-    raises, so it can't break a draft/classify call.
+    provider/auth failure logs and returns whatever is already stored — it
+    does not raise, so it can't break a draft/classify call.
+
+    One failure raises (task 6066): nothing proves that the mailbox still holds
+    this mail at the stored id. An ``HTTPException`` with words for the member
+    then stops the draft, which has no text to answer.
 
     At the storage limit of the mailbox it returns the body and writes none
     (WS-17 EM-T6c gap G2, owner answer Q4). The reply drafter and the
@@ -728,9 +767,11 @@ async def hydrate_message_body(db: Any, message_id: str, user_email: str) -> str
                 return row.body_text or ""
             # EM-T17 PR-A (§17.3.7): the body only, never `get_message`, which
             # makes Graph send each file in base64. One bound for the fetch.
+            stored = await _stored_mail(db, sess.provider, message_id)
             try:
                 full = await asyncio.wait_for(
-                    sess.provider.get_message_body(sess.provider_message_id),
+                    read_stored_mail(sess.provider, sess.provider_message_id,
+                                     stored, body_only=True),
                     timeout=BODY_FETCH_TIMEOUT_S)
             except TimeoutError:
                 _log.warning("hydrate_message_body.timeout",
@@ -740,7 +781,7 @@ async def hydrate_message_body(db: Any, message_id: str, user_email: str) -> str
                 full, getattr(row, "received_at", None))
             await _store_hydrated_body(
                 db, message_id, body_text, body_html,
-                stored_bytes=getattr(row, "stored_bytes", None))
+                stored_bytes=getattr(row, "stored_bytes", None), stored=stored)
         # No commit here: the CALLER owns the transaction boundary. Converted
         # request handlers pass a `_tenant_session` session, and a mid-block
         # commit would end that transaction and silently drop the tenant GUC
@@ -750,6 +791,10 @@ async def hydrate_message_body(db: Any, message_id: str, user_email: str) -> str
         return body_text
     except HTTPException:
         raise
+    except ProviderFileRefused as exc:
+        _log.warning("hydrate_message_body.refused", message_id=message_id,
+                     reason=exc.code)
+        raise mail_refused(exc) from None
     except Exception as exc:  # noqa: BLE001 — never break the caller on a hydrate miss
         import structlog  # noqa: PLC0415
         structlog.get_logger("email.core").warning(
@@ -1469,23 +1514,36 @@ async def _upsert_message(
     await upsert_message(db, account_id, msg, reclaim=reclaim, **marked)
 
 
+#: Task 5779, the read guard: two rows of a mail with one name, size, type and
+#: this key are copies, and the oldest shows. IMAP and Outlook keep each row:
+#: their key holds. In a Gmail mailbox a sync once left copies, and at most one
+#: of them has a part id. Two part ids are two files, an inline one and an
+#: attached one, so both show (task 6040). A draft can move a file to another
+#: part, so its rows stay copies.
+_ATTACHMENT_COPY = (
+    "CASE WHEN ac.provider <> 'gmail' THEN ea.id::text"
+    " WHEN LOWER(COALESCE(em.folder, '')) IN ('drafts', 'draft') THEN NULL"
+    " ELSE COALESCE(ea.provider_part_id, (SELECT MIN(c.provider_part_id)"
+    "  FROM email_attachments c WHERE c.message_id = ea.message_id"
+    "  AND c.filename = ea.filename AND c.size_bytes IS NOT DISTINCT FROM ea.size_bytes"
+    "  AND c.mime_type IS NOT DISTINCT FROM ea.mime_type)) END")
+
+
 async def _fetch_attachments(db: Any, message_id: str) -> list[AttachmentModel]:
     """Fetch attachment metadata for a message."""
     result = await db.execute(
         text(
-            # Task 5779, the read guard: in a Gmail mailbox, one row for each
-            # (filename, size, type), the oldest, so a copy that a sync left
-            # shows once. IMAP and Outlook keep each row: their key holds.
+            # Task 5779, the read guard (``_ATTACHMENT_COPY``).
             "SELECT * FROM ("
             " SELECT DISTINCT ON (ea.filename, ea.size_bytes, ea.mime_type,"
-            "  CASE WHEN ac.provider = 'gmail' THEN NULL ELSE ea.id END)"
+            f"  {_ATTACHMENT_COPY})"
             "  ea.id, ea.filename, ea.mime_type, ea.size_bytes, ea.download_url"
             " FROM email_attachments ea"
             " JOIN email_messages em ON em.id = ea.message_id"
             " JOIN email_accounts ac ON ac.id = em.account_id"
             " WHERE ea.message_id = :mid"
             " ORDER BY ea.filename, ea.size_bytes, ea.mime_type,"
-            "  CASE WHEN ac.provider = 'gmail' THEN NULL ELSE ea.id END,"
+            f"  {_ATTACHMENT_COPY},"
             "  ea.created_at ASC NULLS LAST, ea.id"
             ") a ORDER BY filename"
         ),
@@ -1521,14 +1579,14 @@ async def _fetch_attachments_batch(
             # Task 5779, the read guard, as in _fetch_attachments.
             "SELECT * FROM ("
             " SELECT DISTINCT ON (ea.message_id, ea.filename, ea.size_bytes,"
-            "  ea.mime_type, CASE WHEN ac.provider = 'gmail' THEN NULL ELSE ea.id END)"
+            f"  ea.mime_type, {_ATTACHMENT_COPY})"
             "  ea.message_id, ea.id, ea.filename, ea.mime_type, ea.size_bytes"
             " FROM email_attachments ea"
             " JOIN email_messages em ON em.id = ea.message_id"
             " JOIN email_accounts ac ON ac.id = em.account_id"
             " WHERE ea.message_id::text = ANY(:mids)"
             " ORDER BY ea.message_id, ea.filename, ea.size_bytes, ea.mime_type,"
-            "  CASE WHEN ac.provider = 'gmail' THEN NULL ELSE ea.id END,"
+            f"  {_ATTACHMENT_COPY},"
             "  ea.created_at ASC NULLS LAST, ea.id"
             ") a ORDER BY message_id, filename"
         ),

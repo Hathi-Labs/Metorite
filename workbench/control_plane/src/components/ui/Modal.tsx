@@ -316,6 +316,8 @@ export type ModalProps = {
    * caller expresses a height. See `CALLER_SETS_MAX_HEIGHT`.
    */
   className?: string;
+  /** A small status beside the title, before the close button (a "Saved" mark). Not a control row. */
+  headerEnd?: React.ReactNode;
   children?: React.ReactNode;
 };
 
@@ -334,6 +336,7 @@ export default function Modal({
   initialFocus,
   finalFocus,
   className = "",
+  headerEnd,
   children,
 }: ModalProps) {
   /**
@@ -471,6 +474,7 @@ export default function Modal({
                     </Dialog.Description>
                   ) : null}
                 </div>
+                {headerEnd}
                 {showClose ? (
                   <Button
                     variant="ghost"

@@ -130,6 +130,7 @@ export function PipelineSections({
   title = "Deal stages",
   action,
   lineOf,
+  controlOf,
   emptyLine = "No stages yet.",
 }: {
   pipelines: DealPipeline[] | null;
@@ -142,6 +143,8 @@ export function PipelineSections({
   action?: React.ReactNode;
   /** One line under the name of a section, or null (CRM-M4a: what a lead pipeline feeds). */
   lineOf?: (pipeline: DealPipeline) => string | null;
+  /** A control under the name of a section, in place of its line (CRM-M4b). */
+  controlOf?: (pipeline: DealPipeline) => React.ReactNode;
   /** The words of a section with no stage yet (CRM-M4a: "Loading statuses…" while they load). */
   emptyLine?: string;
 }) {
@@ -177,9 +180,10 @@ export function PipelineSections({
                     </a>
                   )}
                 </div>
-                {lineOf?.(pipeline) && (
-                  <p className="px-4 pt-0.5 text-[11px] text-muted-foreground">{lineOf(pipeline)}</p>
-                )}
+                {controlOf?.(pipeline) ??
+                  (lineOf?.(pipeline) && (
+                    <p className="px-4 pt-0.5 text-[11px] text-muted-foreground">{lineOf(pipeline)}</p>
+                  ))}
                 <NameList
                   names={stagesOf(pipeline).map((stage) => stage.name)}
                   empty={emptyLine}
