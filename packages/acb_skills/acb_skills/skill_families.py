@@ -1853,6 +1853,25 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # CRX 4f (task 6059): the one tool of the funnel of drop-offs. A dark pack, as
+    # ``crm-modules`` is: no surface, and it follows ``crm-records`` (FOLLOWS). ``tool_packs.packs_on`` adds it only for an org
+    # on CRM_FUNNEL_ORGS that already has ``crm-records``.
+    "crm-funnel": {
+        "label": "CRM funnel",
+        "summary": "Where leads and deals drop off in the CRM, step by step.",
+        "description": (
+            "A tool pack: the CRM Assistant's one tool for the funnel. It reads one "
+            "pipeline, or the leads chained into their deals, for a date range, a lead "
+            "source and an owner. It gives each step with its count and its drop. It "
+            "changes nothing. A run loads a pack only where tool packs are on, and this "
+            "one only for a company on the funnel switch."
+        ),
+        "tools": ("crm_funnel",),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
 }
 
 

@@ -449,6 +449,30 @@ def value_matches(asked: str, distinct: Sequence[tuple[str, int]] | ValueIndex) 
     return found or [asked]
 
 
+def value_key(value: Any) -> str:
+    """What makes two values of a free-text field ONE value (CRX 2b, task
+    6056): the words of :func:`_value_words` with the spaces left out, so a
+    value in another case, with another space or with another mark is the same
+    one. A space between two digits stays, because "Hall 1 2" is not "Hall
+    12". A value with no letter and no digit matches only itself, as in
+    :func:`value_matches`. An empty value gives an empty key."""
+    folded = _value_words(value)
+    if _letters(folded):
+        return _GAP.sub("", folded)
+    mark = " ".join(_fold_case(str(value or "")).split())
+    return f"= {mark}" if mark else ""
+
+
+def stands_for(asked: str, names: Sequence[str]) -> str | None:
+    """The ONE name of *names* that the short form *asked* stands for, by the
+    rule of a short form in :func:`value_matches`, or None (CRX 2b)."""
+    word = _value_words(asked)
+    found = [n for n in names
+             if _expands(_plain(word), _plain(_value_words(n)))
+             and _meaning(_value_words(n)) == _meaning(word)]
+    return found[0] if len(found) == 1 else None
+
+
 # ── A record name in part (WS-SEM SEM-3) ───────────────────────────────────
 
 @dataclass(frozen=True)
@@ -1037,6 +1061,7 @@ __all__ = [
     "rule_pick",
     "same_term",
     "slug",
+    "stands_for",
     "tax_id_candidates",
     "tax_id_hinted",
     "term_answer",
@@ -1045,6 +1070,7 @@ __all__ = [
     "term_state",
     "term_words",
     "value_index",
+    "value_key",
     "value_matches",
     "words",
 ]

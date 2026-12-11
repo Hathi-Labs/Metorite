@@ -88,13 +88,23 @@ export function shownRecordTab(entity: EntitySlug, tab: RecordTab): RecordTab {
 export const NON_ENTITY_TABS = ["settings", "reports", "module", "forms"] as const;
 export type NonEntityTab = (typeof NON_ENTITY_TABS)[number];
 
-/** The tabs inside the editor of one form (`?ftab=`). `embed` is the Share tab: the key stays, so old links work. */
-export const FORM_TABS = ["edit", "embed", "results"] as const;
+/**
+ * The tabs inside the editor of one form (`?ftab=`). `embed` is the Share tab: the key stays, so old links work.
+ * `answers` is the Answers step of WF-3a. With `CRM_FORM_STUDIO_ORGS` off, the editor draws it as Edit. With it on,
+ * Edit is Design and `embed` is Publish.
+ */
+export const FORM_TABS = ["edit", "answers", "embed", "results"] as const;
 export type FormTab = (typeof FORM_TABS)[number];
 
 /** `?ftab=`. An unknown value opens Edit. */
 export function parseFormTab(value: string | null): FormTab {
   return (FORM_TABS as readonly string[]).includes(value ?? "") ? (value as FormTab) : "edit";
+}
+
+/** A form that is not saved has no Share and no Results, so `?ftab=embed` and `?ftab=results` open Edit on it. */
+function parseNewTab(form: string | null, value: string | null): FormTab {
+  const tab = parseFormTab(value);
+  return form === "new" && (tab === "results" || tab === "embed") ? "edit" : tab;
 }
 
 /** The id that `?form=` uses for a form that is not saved yet. */
@@ -346,7 +356,7 @@ export function parseView(search: string | URLSearchParams): CrmView {
     // Only the forms tab has a form, and only an open form has a tab.
     form: tab === "forms" ? params.get("form") || null : null,
     // A new form has no Embed tab, so it always opens on Edit.
-    formTab: tab === "forms" && params.get("form") && params.get("form") !== NEW_FORM ? parseFormTab(params.get("ftab")) : "edit",
+    formTab: tab === "forms" && params.get("form") ? parseNewTab(params.get("form"), params.get("ftab")) : "edit",
   };
 }
 
@@ -490,7 +500,7 @@ export function serializeView(view: CrmView): string {
   if (view.tab === "settings" && view.section) params.set("section", view.section);
   if (view.tab === "forms" && view.form) {
     params.set("form", view.form);
-    if ((view.formTab === "embed" || view.formTab === "results") && view.form !== NEW_FORM) params.set("ftab", view.formTab);
+    if (view.formTab && view.formTab !== "edit" && (view.form !== NEW_FORM || view.formTab === "answers")) params.set("ftab", view.formTab);
   }
   // A board that carries a filter says so, or the link would reopen as a list
   // (parseLayout): the filter is what the reader sent.
@@ -501,7 +511,10 @@ export function serializeView(view: CrmView): string {
   ) {
     params.set("layout", view.layout);
   }
-  if (view.pipelineId && view.tab === "deals") params.set("pipeline", view.pipelineId);
+  // The Deals board and the Reports tab (CRM-M3f) keep their pipeline in the link.
+  if (view.pipelineId && (view.tab === "deals" || view.tab === "reports")) {
+    params.set("pipeline", view.pipelineId);
+  }
   if (view.q.trim()) params.set("q", view.q.trim());
   if (view.statusId) params.set("status", view.statusId);
   if (view.includeConverted) params.set("converted", "1");
@@ -608,6 +621,9 @@ export function selectTab(view: CrmView, tab: CrmView["tab"]): CrmView {
     includeConverted: false,
     sort: null,
     dir: "desc",
+    // The Reports tab starts on "All pipelines" and leaves no choice behind
+    // (CRM-M3f). The Deals board keeps its own remembered pipeline.
+    pipelineId: tab === "reports" || view.tab === "reports" ? null : view.pipelineId,
     // The new filters name fields of one entity, so none travels. `owner` does.
     source: null,
     ranges: {},

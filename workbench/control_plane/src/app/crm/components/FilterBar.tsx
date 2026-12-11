@@ -115,6 +115,8 @@ export type FilterBarProps = {
   /** The stage chips of the list (`chipsFor`). With none, no Stage control. */
   stages?: ReadonlyArray<Chip>;
   fieldDefs: FieldDef[] | null;
+  /** CRX 2b: the fields that are no custom field, such as the lead source. They come first. */
+  extra?: ReadonlyArray<CustomFilter>;
   /** Mirror mode: a synced record keeps no created date, so the range is hidden. */
   mirror?: boolean;
   /**
@@ -141,6 +143,7 @@ export default function FilterBar({
   search = false,
   stages = [],
   fieldDefs,
+  extra = [],
   mirror = false,
   dates = true,
   removed = [],
@@ -158,7 +161,7 @@ export default function FilterBar({
     : layout?.studio === true
       ? customFilters(layout.fields, true)
       : picklistDefs(fieldDefs).map((def) => ({ def, kind: "options" }));
-  const fields = filterFields(entity, custom, entity === null ? true : mirror).filter(
+  const fields = filterFields(entity, [...extra, ...custom], entity === null ? true : mirror).filter(
     (field) => dates || field.kind !== "range",
   );
   const linkedWords = useLinkedWords(view.linked, labels);

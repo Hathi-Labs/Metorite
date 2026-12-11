@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -369,5 +370,81 @@ describe("a click on a row of FormsList (P3d)", () => {
     onAction.mockClear();
     onClick!({ target: { closest: () => ({}) } });
     expect(onAction).not.toHaveBeenCalled();
+  });
+});
+
+describe("FormEditor steps (WF-3a, task 6089)", () => {
+  const draw = (over: object = {}) => html(createElement(FormEditor, { ...editor, form: of("draft"), ...over }));
+  const tabs = (out: string) => [...out.matchAll(/role="tab"[^>]*>([^<]*)</g)].map((m) => m[1].trim()).filter((t) => /^(Edit|Design|Answers|Share|Publish|Results)$/.test(t));
+  it("keeps the three tabs and the long column with the flag off, even for the key answers", () => {
+    for (const tab of ["edit", "answers"] as const) {
+      const out = draw({ tab });
+      expect(tabs(out)).toEqual(["Edit", "Share", "Results"]);
+      for (const w of ["Form name", "Where do submissions go?", "Fields", "Owner of new submissions", "Consent and limits"]) expect(out).toContain(w);
+    }
+    expect(draw()).not.toContain("Close on a day");
+  });
+  it("shows the four steps with the flag on", () => {
+    expect(tabs(draw({ studio: true }))).toEqual(["Design", "Answers", "Share", "Results"]);
+  });
+  it("shows the questions before the look on Design", () => {
+    const out = draw({ studio: true, tab: "edit" });
+    expect(out.indexOf("What the visitor fills in")).toBeGreaterThan(0);
+    expect(out.indexOf("What the visitor fills in")).toBeLessThan(out.indexOf("Pick a look"));
+  });
+  it("shows the link and the code of Share before the websites, the tags and the closing day", () => {
+    const out = draw({ studio: true, tab: "embed", form: of("live") });
+    expect(out.indexOf("Where may the form show up?")).toBeGreaterThan(out.indexOf("data-forms-embed"));
+    expect(out.indexOf("Close on a day")).toBeGreaterThan(out.indexOf("Source tags"));
+  });
+  it("calls the tab Share, so only the button says Publish, and says one thing on a new form", () => {
+    const out = draw({ studio: true, form: null });
+    expect(out).toContain("Publish saves the form. Then Share and Results open.");
+    expect(out).not.toContain("Save the form first. Then the Publish");
+  });
+  it("puts the look, the name and the fields on Design, and only them", () => {
+    const out = draw({ studio: true, tab: "edit" });
+    for (const w of ["Form name", "Fields"]) expect(out).toContain(w);
+    for (const w of ["Where do submissions go?", "Owner of new submissions", "After the visitor sends it", "Consent and limits", "Source tags"]) expect(out).not.toContain(w);
+  });
+  it("puts where the answers go, the owner, the end, the mail and the limits on Answers", () => {
+    const out = draw({ studio: true, tab: "answers" });
+    for (const w of ["Where do submissions go?", "Owner of new submissions", "After the visitor sends it", "Consent and limits", "Privacy contact email"]) expect(out).toContain(w);
+    for (const w of ["Form name", "Source tags"]) expect(out).not.toContain(w);
+  });
+  it("puts the websites, the tags, the closing day and Share on Publish", () => {
+    const out = draw({ studio: true, tab: "embed", form: of("live") });
+    for (const w of ["Where may the form show up?", "Source tags", "Close on a day", "Last day"]) expect(out).toContain(w);
+    expect(out).not.toContain("Consent and limits");
+  });
+  it("has one Publish button that works while the form has edits, and a new form has it too", () => {
+    const status = (out: string) => out.slice(out.indexOf("data-forms-status"), out.indexOf("</header>"));
+    expect(status(draw({ studio: true, form: null }))).toContain("Publish</");
+    expect(status(draw({ studio: true }))).toContain("Publish</");
+    expect(status(draw({ studio: true, form: of("live") }))).not.toContain("Publish</");
+    expect(status(draw({ form: null }))).not.toContain("Publish</");
+  });
+  it("gives a new form the address of the member, so the publish needs no more typing", () => {
+    const out = draw({ studio: true, form: null, tab: "answers", memberEmail: "asha@example.com" });
+    expect(out).toMatch(/type="email"[^>]*value="asha@example.com"/);
+    expect(draw({ form: null, tab: "answers", memberEmail: "asha@example.com" })).not.toContain('value="asha@example.com"');
+  });
+  it("opens a refused publish at the privacy field, on the Answers step", () => {
+    const out = draw({ studio: true, tab: "answers", form: { ...of("draft"), privacy_contact: null }, contactRefused: true });
+    expect(out).toContain(FORM_ERROR_WORDS.privacy_contact_required);
+    expect(out).toMatch(/type="email"[^>]*aria-invalid="true"/);
+  });
+  it("opens only Design for a new form, even if the address says Publish", () => {
+    expect(tabs(draw({ studio: true, form: null, tab: "embed" }))).toEqual(["Design", "Answers", "Share", "Results"]);
+    expect(draw({ studio: true, form: null, tab: "embed" })).toContain("Form name");
+  });
+});
+
+describe("FormEditor steps: the source holds the one save, then ask (WF-3a)", () => {
+  const src = readFileSync(new URL("./FormEditor.tsx", import.meta.url), "utf8").replace(/\s+/g, " ");
+  it("saves first and then shows the question of the publish, with the version that it saved", () => {
+    expect(src).toContain("const out = await save(false, base);");
+    expect(src).toContain("if (publishAsks(ready, liveAcked())) setAsking({ publish: ready });");
+    expect(src).toContain("onTab(stepToShow(found, step));");
   });
 });
