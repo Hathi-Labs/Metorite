@@ -830,3 +830,163 @@ def test_dropped_lines_counts_text_above_the_first_header():
     assert (len(r.messages), r.dropped_lines) == (1, 2)
     assert parse("13/10/26, 9:00 am - A: x\n").dropped_lines == 0
     assert parse("hello\n05/01/26, 9:00 am - A: x\n").messages == ()
+
+
+# ---- TC-L2 (task 6162): more phone languages and body shapes --------------------
+
+_ANCHOR = "25/10/26, 16:00 - Zed: anchor\n"  # a day over 12 settles the date order
+_NBSP = "\u00a0"
+
+
+def _one(body_line, anchor=_ANCHOR):
+    """The message after the anchor, for one Android line ``body_line``."""
+    r = parse(anchor + "25/10/26, 16:12 - " + body_line + "\n")
+    assert len(r.messages) == 2
+    return r.messages[1]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "25.10.26, 16:12 - Ana: hi",  # German
+        "25/10/26, 16:12 - Ana: hi",  # Spanish
+        "25/10/2026 16:12 - Ana: hi",  # Portuguese: no comma
+        "25/10/26 16.12 - Ana: hi",  # Indonesian: a dot in the time
+        "25/10/2026 à 16:12 - Ana: hi",  # French
+        "25.10.2026 um 16:12 - Ana: hi",  # German, a word
+        "25/10/2026 às 16:12 - Ana: hi",
+        "25/10/2026 alle 16:12 - Ana: hi",
+        "25/10/2026 kl. 16:12 - Ana: hi",
+        f"25/10/2026{_NBSP}à{_NBSP}16:12 - Ana: hi",
+        "25/10/26, 4:12 pm - Ana: hi",
+        "25/10/26, 4:12 PM - Ana: hi",
+        "25/10/26, 4:12 p.m. - Ana: hi",
+        "25/10/26, 4:12 p. m. - Ana: hi",
+        f"25/10/26, 4:12{_NBSP}p.{_NBSP}m. - Ana: hi",
+        f"25/10/26, 4:12{NNBSP}p.{NNBSP}m. - Ana: hi",
+        f"[25/10/26, 4:12:03{NNBSP}PM] Ana: hi",
+        f"{LRM}[25/10/2026, 16:12:03] Ana: hi",
+    ],
+)
+def test_one_header_in_each_phone_language_reads_as_16_12_ist(line):
+    r = parse(line + "\n", date_order="dmy")
+    assert len(r.messages) == 1
+    m = r.messages[0]
+    assert (m.kind, m.sender, m.body) == ("text", "Ana", "hi")
+    assert m.sent_at == utc(2026, 10, 25, 10, 42, 3 if "03" in line else 0)
+
+
+def test_the_connector_word_is_a_closed_set():
+    r = parse("25/10/2026 xx 16:12 - Ana: hi\n", date_order="dmy")
+    assert r.messages == ()
+
+
+def test_a_multi_line_message_keeps_a_header_shaped_line_with_an_impossible_date():
+    r = parse(
+        _ANCHOR
+        + "25/10/26, 16:12 - Ana: one\n31/02/26, 16:13 - two\n99/99/26, 1:00 - three\nfour\n"
+    )
+    assert len(r.messages) == 2
+    assert r.messages[1].body == "one\n31/02/26, 16:13 - two\n99/99/26, 1:00 - three\nfour"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Messages and calls are end-to-end encrypted. No one outside of this chat can read them.",
+        "Ana added Bob",
+        "Bob left",
+        'Ana created group "A: B"',
+        "Ana changed the group description",
+        "Ana changed this group's icon",
+        "You're now an admin",
+        "Disappearing messages were turned on.",
+        "Ana turned on disappearing messages. All new messages will disappear after 7 days.",
+        'Ana changed the subject from "A: B" to "C: D"',
+        'Ana changed the group name from "A: B" to "C: D"',
+        "Ana removed Bob",
+        "Bob joined using this group's invite link",
+    ],
+)
+def test_android_system_lines_have_no_sender(body):
+    m = _one(body)
+    assert (m.kind, m.sender, m.body) == ("system", None, body)
+
+
+@pytest.mark.parametrize(
+    "rest",
+    [
+        f'{LRM}Ana created group "Ops: Sales"',
+        f"{LRM}Ana added Bob",
+        f"{LRM}Bob left",
+        f"Ops: Sales: {LRM}Messages and calls are end-to-end encrypted. No one outside can read them.",
+        f"Ops: Sales: {LRM}Ana changed this group's icon",
+    ],
+)
+def test_ios_system_lines_with_the_mark_have_no_name_as_sender(rest):
+    r = parse(f"[25/10/26, 4:12:03 PM] Zed: hi\n[25/10/26, 4:13:03 PM] {rest}\n")
+    assert r.messages[1].kind == "system"
+    assert r.messages[1].sender is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "This message was deleted",
+        "You deleted this message",
+        "This message was deleted by admin Bob Rao",
+        "This message was deleted.",
+        f"{LRM}This message was deleted.",
+        f"{LRM}You deleted this message.",
+    ],
+)
+def test_every_deleted_wording_is_kind_deleted_with_one_key(body):
+    m = _one(f"Ana: {body}")
+    assert m.kind == "deleted"
+    assert m.key == _one("Ana: This message was deleted").key
+
+
+@pytest.mark.parametrize(
+    ("body", "name"),
+    [
+        ("<Media omitted>", None),
+        ("null", None),
+        ("<View once voice message omitted>", None),
+        ("<View once media omitted>", None),
+        (f"{LRM}image omitted", None),
+        (f"{LRM}sticker omitted", None),
+        (f"{LRM}Contact card omitted", None),
+        (f"{LRM}GIF omitted", None),
+        ("Arun Kumar.vcf (file attached)", "Arun Kumar.vcf"),
+    ],
+)
+def test_placeholder_bodies_are_media(body, name):
+    m = _one(f"Ana: {body}")
+    assert (m.kind, m.media_name) == ("media", name)
+
+
+def test_null_inside_a_sentence_is_text():
+    assert _one("Ana: null pointer").kind == "text"
+    assert _one("Ana: a\nnull").kind == "text"
+
+
+def test_edited_mark_with_and_without_the_hidden_mark_is_removed():
+    for tail in ("<This message was edited>", f"{LRM}<This message was edited>"):
+        m = _one(f"Ana: hello {tail}")
+        assert (m.edited, m.body) == (True, "hello")
+
+
+def test_a_poll_is_one_text_message():
+    poll = "POLL:\nLunch?\nOPTION: Pizza (2 votes)\nOPTION: Rice (0 votes)"
+    r = parse(_ANCHOR + "25/10/26, 16:12 - Ana: " + poll + "\n")
+    assert len(r.messages) == 2
+    m = r.messages[1]
+    assert (m.kind, m.sender) == ("text", "Ana")
+    assert m.body == poll
+
+
+def test_location_and_live_location_are_one_message_each():
+    a = _one("Ana: location: https://maps.google.com/?q=12.9,77.6")
+    b = _one("Ana: live location shared")
+    assert (a.kind, a.body) == ("text", "location: https://maps.google.com/?q=12.9,77.6")
+    assert (b.kind, b.sender) == ("text", "Ana")

@@ -15,6 +15,17 @@ What it reads
 * Android ``12/10/26, 4:12 pm - Arun: text`` (also ``16:12``) and iOS
   ``[10/12/26, 4:12:03 PM] Arun: text``. The date separator is ``/``, ``.``
   or ``-``. The year has 2 digits (read as 20yy) or 4 digits.
+* Other phone languages (Android, 24 hour): ``25.10.26, 16:12``, ``25/10/2026
+  16:12`` (no comma), ``25/10/26 16.12`` (a dot in the time), and a word between
+  date and time (``25/10/2026 à 16:12``, also ``um``, ``kl.``, ``alle``, ``às``).
+* 12 hour marks ``am``, ``pm``, ``a.m.``, ``p.m.`` and ``p. m.`` (a space, a
+  no-break space or U+202F inside), in any case.
+* Deleted: ``This message was deleted`` (a final dot is allowed), ``You
+  deleted this message`` and ``This message was deleted by admin Name``.
+* WhatsApp's own text with no sender (a group event, an encryption notice).
+  Placeholder bodies: ``<Media omitted>``, ``null`` (Android, a missing file),
+  ``<View once ... omitted>``, ``Name.vcf (file attached)`` and the iOS
+  ``image omitted`` family. A poll stays one message.
 * The hidden direction marks U+200E, U+200F, U+202A to U+202E and U+2066 to
   U+2069, the byte-order mark, and the narrow space U+202F.
 * A ``.zip`` that holds exactly one ``.txt`` chat. The zip is read from
@@ -206,9 +217,20 @@ _STRIP_MARKS = {ord(c): None for c in _MARKS}
 _SPACES = {0x202F: " ", 0x00A0: " "}
 
 _SP = "[ \\u202f\\u00a0]"
+#: The word some phone languages write between the date and the time: French
+#: ``à``, German ``um``, Swedish and Danish ``kl.``, Italian ``alle``, and
+#: Portuguese ``às``. The set is closed, so the regex stays linear.
+_CONNECT = r"(?:(?:à|um|kl\.|alle|às)" + _SP + r"{1,2})?"
 _DATE_TIME = (
-    r"(\d{1,2})([/.\-])(\d{1,2})\2(\d{4}|\d{2}),?" + _SP + r"{1,2}"
-    r"(\d{1,2})[:.](\d{2})(?::(\d{2}))?" + _SP + r"?(?:([AaPp])\.?[Mm]\.?)?"
+    r"(\d{1,2})([/.\-])(\d{1,2})\2(\d{4}|\d{2}),?"
+    + _SP
+    + r"{1,2}"
+    + _CONNECT
+    + r"(\d{1,2})[:.](\d{2})(?::(\d{2}))?"
+    + _SP
+    + r"?(?:([AaPp])\.?"
+    + _SP
+    + r"?[Mm]\.?)?"
 )
 _ANDROID = re.compile(_DATE_TIME + _SP + r"- ")
 _IOS = re.compile(r"\[" + _DATE_TIME + r"\] ?")
@@ -227,8 +249,15 @@ _OMITTED = {
     "video note omitted",
     "voice message omitted",
 }
+#: Newer WhatsApp: ``This message was deleted by admin Arun``. A name follows.
+_DELETED_BY_ADMIN = "this message was deleted by admin "
 _ATTACHED_SUFFIX = " (file attached)"
 _PHONE = re.compile(r"\+?[\d ()\-.]{6,24}")
+
+
+def _is_view_once(low: str) -> bool:
+    """``<View once voice message omitted>`` and its kin. ``low`` is lower case."""
+    return low.startswith("<view once ") and low.endswith(" omitted>") and len(low) < 80
 
 
 def _strip_marks(s: str) -> str:
@@ -455,6 +484,10 @@ def _split_sender(rest: str) -> tuple[str | None, str]:
         i = len(rest) - 1
     if i <= 0:
         return None, rest
+    # A group name with ``: `` in it sits before the mark: ``Ops: Sales: <mark>text``.
+    j = rest.find(": \u200e", 0, _SENDER_SCAN + 2)
+    if j >= 0 and any(p in rest[j + 3 : j + 203].lower() for p in _SYSTEM_BODY_PHRASES):
+        return None, rest
     label = rest[:i]
     if _is_system_label(label):
         return None, rest
@@ -481,9 +514,10 @@ def _classify(body: str) -> tuple[str, str | None, str]:
     first, _, caption = body.partition("\n")
     first = first.strip()
     low = first.lower()
-    if body.strip().lower() in _DELETED:
+    whole = body.strip().lower().rstrip(".")
+    if whole in _DELETED or whole.startswith(_DELETED_BY_ADMIN):
         return KIND_DELETED, None, ""
-    if low in _OMITTED:
+    if low in _OMITTED or _is_view_once(low) or body.strip().lower() == "null":
         return KIND_MEDIA, None, _norm_text(caption)
     if low.endswith(_ATTACHED_SUFFIX):
         name = first[: -len(_ATTACHED_SUFFIX)].strip()
