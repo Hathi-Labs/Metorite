@@ -25,7 +25,7 @@ import { TRY_AGAIN } from "../lib/api";
 import * as be from "../lib/bulkEdit";
 import type { BulkRun, Picked } from "../lib/bulkEdit";
 import { checkValue, formValue, isEmptyValue } from "../lib/fieldLayout";
-import type { FieldDef } from "../lib/fields";
+import { fieldOptions, type FieldDef } from "../lib/fields";
 import type { CrmOwner } from "../lib/filterBar";
 import type { EntitySlug } from "../lib/types";
 import FieldInput from "./FieldInput";
@@ -362,6 +362,16 @@ export default function BulkDialog({
                 prompt="Pick a member"
                 value={typeof value === "string" ? value : ""}
                 options={members.map((o) => ({ value: o.email, label: o.name || o.email, hint: o.name ? o.email : undefined }))}
+                filterAbove={8}
+                widthClass="w-full"
+                onChange={setValue}
+              />
+            ) : isTag(key) ? (
+              <SelectButton
+                label="Tag"
+                prompt="Pick a tag"
+                value={typeof value === "string" ? value : ""}
+                options={fieldOptions(def).map((o) => ({ value: o.value, label: o.label }))}
                 filterAbove={8}
                 widthClass="w-full"
                 onChange={setValue}

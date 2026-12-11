@@ -66,7 +66,7 @@ export function TagChips({ tags, busy, onRemove }: { tags: readonly Tag[]; busy:
       {tags.map((tag) => (
         <li
           key={tag.id}
-          className={`inline-flex max-w-full items-center rounded-md py-0.5 pl-2 text-xs ${tg.tagChip(tag.color)}`}
+          className={`inline-flex max-w-full items-center rounded-md pl-2 text-xs ${tg.tagChip(tag.color)}`}
         >
           <span className="min-w-0 truncate" title={tag.name}>
             {tag.name}

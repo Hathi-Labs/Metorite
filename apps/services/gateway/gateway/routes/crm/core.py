@@ -1777,10 +1777,9 @@ async def _custom_filters(
     # CRX 2b (task 6056): a field with value groups, such as the lead source.
     # It is a fixed column, so it is no custom key. Off the flag, no pair is
     # taken and no statement runs.
-    from gateway.routes.crm.value_groups import list_filters
-
     # CRX 6e (task 6132): the tag filter, on the same terms.
     from gateway.routes.crm import tags
+    from gateway.routes.crm.value_groups import list_filters
 
     left, tag_clauses, tag_bound = await tags.list_filters(db, entity, custom)
     left, group_clauses, group_bound = await list_filters(db, entity, left, known)
