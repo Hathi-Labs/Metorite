@@ -63,6 +63,7 @@ import {
 import {
   cardFacts,
   cardNextChip,
+  groupsClosed,
   shownCardFields,
   splitClosed,
   toggleId,
@@ -71,8 +72,8 @@ import {
 import { cardLabel } from "../lib/cardLabel";
 import { isLocked, type CrmMode } from "../lib/connect";
 import { isRetired } from "../lib/emptyStages";
-import type { FieldDef } from "../lib/fields";
-import { money, shortEmail, stageAgeLabel } from "../lib/format";
+import { ownerName, type FieldDef } from "../lib/fields";
+import { money, stageAgeLabel } from "../lib/format";
 import { CLOSED_CHOICE, laneChoices, moveTargets, MOVE_LABEL, shownChoice, showsMoveTo } from "../lib/phoneLane";
 import { plusLabel } from "../lib/reports";
 import { STATUS_TYPE_LABELS } from "../lib/settings";
@@ -216,10 +217,10 @@ export default function KanbanBoard({
     );
   }
 
-  // The won and the lost deals in one lane (CRM-X8b), on the Deals board only.
   const all = lanes as Array<BoardLane | LeadLane>;
-  const { open, closed } =
-    isDeals && shape?.shape.mergeClosed ? splitClosed(all) : { open: all, closed: [] };
+  // CRM tidy 3a: with "Won and Lost at the end", the open stages in order, then
+  // the won and the lost apart. Off, the board keeps the saved order (D137).
+  const { open, closed } = groupsClosed(shape?.shape) ? splitClosed(all) : { open: all, closed: [] };
 
   /** The three drop handlers of one stage: a lane, folded or not, or a row of the closed lane. */
   const dropProps = (status: Status) => ({
@@ -352,7 +353,9 @@ export default function KanbanBoard({
     );
   };
 
-  /** The merged won and lost lane (CRM-X8b). */
+  const noun = (n: number) => (isDeals ? (n === 1 ? "deal" : "deals") : n === 1 ? "lead" : "leads");
+
+  /** The won and lost lane: narrow and quiet, at the end (CRM-X8b, tidy 3a). */
   const closedLane = () => (
     <BoardColumn
       key="closed"
@@ -360,11 +363,14 @@ export default function KanbanBoard({
       header={{
         accent: accentForHue("gray"),
         title: CLOSED_LANE_TITLE,
-        // A count of deals. The lane draws no money of its own.
+        // A count of cards. The lane draws no money of its own.
         count: closed.reduce((n, lane) => n + lane.count, 0),
         icon: "Archive",
       }}
       fullWidth={phone}
+      // `data-quiet-lane` draws the lane narrow and dashed, with and without the
+      // refresh look (globals.css). A phone shows the lane at full width.
+      {...(phone ? {} : { "data-quiet-lane": "" })}
       {...(DESIGN_REFRESH ? { "data-rf-crm-lane": "" } : {})}
     >
       {closed.map((lane) => {
@@ -374,7 +380,7 @@ export default function KanbanBoard({
           <div
             key={status.id}
             role="group"
-            aria-label={`${status.name}, ${lane.count} ${lane.count === 1 ? "deal" : "deals"}`}
+            aria-label={`${status.name}, ${lane.count} ${noun(lane.count)}`}
             data-closed-stage={status.id}
             className={`tech-transition flex shrink-0 flex-col gap-2 rounded-md border border-border bg-background p-2 ${
               over === status.id && !readOnly ? "ring-2 ring-primary/40" : ""
@@ -394,7 +400,7 @@ export default function KanbanBoard({
             </div>
             <div className="px-1 text-[10px] text-muted-foreground">
               {/* The figures of this stage, as the gateway sent them. */}
-              <LaneTotals lane={lane} isDeals paged={showing} />
+              <LaneTotals lane={lane} isDeals={isDeals} paged={showing} />
             </div>
             {lane.count > 0 ? (
               <Button
@@ -403,13 +409,13 @@ export default function KanbanBoard({
                 className="w-full justify-start"
                 icon={showing ? "ChevronDown" : "ChevronRight"}
                 aria-expanded={showing}
-                aria-label={`${showing ? "Hide" : "Show"} the ${status.name} deals`}
+                aria-label={`${showing ? "Hide" : "Show"} the ${status.name} ${noun(2)}`}
                 disabled={!shape}
                 onClick={() =>
                   shape?.change({ openClosed: toggleId(shape.shape.openClosed, status.id) })
                 }
               >
-                {showing ? "Hide deals" : "Show deals"}
+                {showing ? `Hide ${noun(2)}` : `Show ${noun(2)}`}
               </Button>
             ) : null}
             {showing ? cardsOf(lane) : null}
@@ -657,7 +663,9 @@ function RecordCard({
           {showOwner ? (
             <>
               <Icon name="User" className="w-3 h-3 shrink-0" />
-              <span className="truncate">{shortEmail(card.owner_email)}</span>
+              <span className="truncate" title={card.owner_email ?? undefined}>
+                {ownerName(card as unknown as Record<string, unknown>)}
+              </span>
             </>
           ) : null}
           {warnLost && (

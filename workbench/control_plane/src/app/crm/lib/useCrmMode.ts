@@ -14,7 +14,7 @@ import * as api from "./api";
 import { denialOf, isNotFound, type Denial } from "./access";
 import { startPoller } from "./poller";
 import { isRunning, type SyncHealth } from "./syncHealth";
-import type { FieldDef } from "./fields";
+import { OWNERS_KEY, type FieldDef } from "./fields";
 import type { FieldLayout } from "./fieldLayout";
 import type { CrmOwner } from "./filterBar";
 import type { RecordCounts } from "./setup";
@@ -390,7 +390,7 @@ export function useLeadPipelines(enabled: boolean): PipelinesState {
  */
 export function useOwners(enabled: boolean): CrmOwner[] | null {
   const res = useCachedResource<CrmOwner[] | null>(
-    enabled ? "crm:owners" : null,
+    enabled ? OWNERS_KEY : null,
     () => api.listOwners().catch(() => null),
   );
   return res.data ?? null;
