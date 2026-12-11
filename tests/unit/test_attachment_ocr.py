@@ -1751,7 +1751,8 @@ class TestNoFalseNoWords:
         got = ocr._pdf_answer(["", ""], 200, "pages", layer)
         assert isinstance(got, at.Extracted) and got.ocr and (got.read, got.total) == (2, 200)
         assert ocr.no_words_sentence(got) == (
-            "I read the first 2 of 200 pages of this file by OCR, and OCR found no words in them."
+            "I read the first 2 of 200 pages of this file by OCR, and OCR found no words in them. "
+            + ocr._IF_WORDS
         )
         whole = ocr._pdf_answer([""], 1, None, layer)
         assert ocr.no_words_sentence(whole) == ocr.NO_WORDS_SENTENCE
@@ -1763,7 +1764,8 @@ class TestNoFalseNoWords:
         got = await _text()
         assert got.kind == "no_text", got
         assert got.reason == (
-            "I read the first 15 of 200 pages of this file by OCR, and OCR found no words in them."
+            "I read the first 15 of 200 pages of this file by OCR, and OCR found no words in them. "
+            + ocr._IF_WORDS
         )
 
 
@@ -1882,7 +1884,7 @@ class TestFixRoundThree:
         _attach(ws, SID_A, "blank.pdf", _scan([[]]))
         assert _read(ws, SID_A, "blank.pdf") == (
             "I could not read blank.pdf. I read the first 15 of 200 pages of this file by OCR, "
-            "and OCR found no words in them."
+            "and OCR found no words in them. " + ocr._IF_WORDS
         )
 
 

@@ -1675,6 +1675,34 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # TC-3b (team_chats.md §6, task 6037): the group chats of the company, such as
+    # a WhatsApp group. Three reads, each through a route that asks the one read
+    # rule (D271). The owner is org-admin, which never runs as an agent. It is
+    # hidden for an org off TEAM_CHATS_ORGS (tool_packs.hidden_packs). Fences:
+    # test_team_chats_pack.py and test_team_chats_pack_r8.py.
+    "team-chats": {
+        "label": "Team chats",
+        "summary": (
+            "Read and search the group chats of the company, such as a WhatsApp group, that "
+            "the member may read."
+        ),
+        "description": (
+            "A tool pack: the group chats of the company, for the main assistant to load "
+            "when a turn asks what people said, promised, asked or decided in a group. "
+            "The three tools only read, and each member reads only the groups that an "
+            "admin named the member for. A run loads a pack only where tool packs are "
+            "on, so until then this switch has no effect."
+        ),
+        "tools": (
+            "list_team_chats",
+            "search_team_chats",
+            "read_team_chat",
+        ),
+        "owner": "org-admin",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # PAR-11 part a (chat_parity.md wave P-7, task 4012): the chat list of the
     # member. List, rename, archive, restore, delete and move a chat, and make a
     # topic. A delete always shows one card. The owner is org-admin, which never

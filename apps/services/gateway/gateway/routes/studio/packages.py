@@ -2851,6 +2851,39 @@ async def uninstall_package(
     return {"install": _install_out(gone), "removed": True}
 
 
+@router.delete("/packages/{package_id}/pin")
+async def remove_my_pin(
+    package_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Remove the repair pin of the caller on a package (SBX-12d,
+    ``agent_sandbox.md`` §12.12, owner answer q1a and q2b).
+
+    The member comes from the session only (R5). The route reads no body and
+    no query, so a key such as ``organization_id`` or ``email`` changes
+    nothing. It does NOT read ``user_tool_repair_others``: a member must
+    always be able to drop their own pin, so a pin that runs after the
+    setting goes off can still go. 404 for a package that the caller cannot
+    see, or when the caller holds no pin. 409 ``owner_path`` for the owner.
+    200 with the version of the pin that went."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    pid = _package_id(package_id)
+    async with _tenant_session() as db:
+        try:
+            version = await store.remove_member_pin(db, user.email, pid)
+        except store.ToolPersistRefused as exc:
+            if str(exc) == "owner_path":
+                raise HTTPException(status_code=409, detail={
+                    "code": "owner_path",
+                    "message": "The owner of a package has no repair pin to remove."}) from None
+            raise _not_found() from None
+    _log.info("studio.packages.pin_removed", package_id=pid, version=version)
+    return {"package_id": pid, "removed": True, "version": version}
+
+
 # ── The member of a run with no viewer (WS-STU B6a) ─────────────────────────
 
 

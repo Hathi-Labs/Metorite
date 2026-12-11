@@ -71,6 +71,12 @@ attribute. A member's accent still wins. A brand colour appears only between
 the `BRAND-LAYER` markers. The fence is `src/lib/brandLayer.test.ts`, and
 `brand/README.md` lists the slots.
 
+**The Aroh look (AROH-10, 2026-12-11).** An Aroh build (`BRAND=aroh`) also
+changes its surface tokens, gradients, font and the first-wave layouts.
+**`project-docs/specs/aroh_look.md` is the design bible for every Aroh
+screen. Read it before you design or restyle one.** A Metorite build keeps
+the glass look.
+
 The browser keeps the mode, density and accent of a member for each signed-in
 account (`src/lib/theme/scope.ts`). An account switch does not carry them across.
 

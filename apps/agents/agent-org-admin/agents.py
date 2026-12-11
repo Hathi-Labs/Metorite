@@ -26,7 +26,9 @@ the dark pack ``calendar-connections`` is ``skill_my_tasks``'s
 ``my_tasks_calendar_connection`` (P-1c, task 3923). The three tools of the
 dark pack ``chat-threads`` are in ``acb_skills.chat_thread_tools`` (PAR-11
 part a, task 4012), and its eight tools of who is in a chat are in
-``acb_skills.chat_room_tools`` (PAR-11 part b, task 4013). This module keeps no copy. They call the admin and Integrations routes over
+``acb_skills.chat_room_tools`` (PAR-11 part b, task 4013). The three reads of the
+pack ``team-chats`` are in ``acb_skills.team_chat_tools`` (TC-3b, task 6037). This
+module keeps no copy. They call the admin and Integrations routes over
 HTTP as the member, and take no org or member argument. The routes decide
 each right.
 
@@ -58,6 +60,7 @@ from acb_skills.notes_write_tools import NOTES_WRITE_TOOLS
 from acb_skills.org_admin_more_tools import ORG_ADMIN_MORE_TOOLS, ORG_ADMIN_SEAT_TOOLS
 from acb_skills.org_admin_tools import ORG_ADMIN_TOOLS
 from acb_skills.people_tools import PEOPLE_TOOLS
+from acb_skills.team_chat_tools import TEAM_CHAT_TOOLS
 
 _INSTRUCTIONS_FILE = Path(__file__).parent / "instructions.md"
 INSTRUCTIONS = (
@@ -83,7 +86,7 @@ except ImportError:
 _TOOLS = [*ORG_ADMIN_TOOLS, *ORG_ADMIN_MORE_TOOLS, *ORG_ADMIN_SEAT_TOOLS, *PEOPLE_TOOLS,
           *_CALENDAR_CONNECTION_TOOLS, *NOTES_READ_TOOLS, *NOTES_WRITE_TOOLS,
           *NOTES_MEETING_WRITE_TOOLS, *NOTES_MEETING_LIFECYCLE_TOOLS, *NOTES_AI_TOOLS,
-          *CHAT_THREAD_TOOLS, *CHAT_ROOM_TOOLS, *CHAT_WORKSPACE_TOOLS,
+          *TEAM_CHAT_TOOLS, *CHAT_THREAD_TOOLS, *CHAT_ROOM_TOOLS, *CHAT_WORKSPACE_TOOLS,
           *AGENT_REGISTRY_TOOLS, *INTEGRATIONS_ADMIN_TOOLS]
 
 
