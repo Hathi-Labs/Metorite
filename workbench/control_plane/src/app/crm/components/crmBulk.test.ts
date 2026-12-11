@@ -84,7 +84,7 @@ describe("the words", () => {
   it("says each record that does not change", () => {
     const html = steps();
     expect(html).toContain("3 leads will change.");
-    expect(html).toContain("2 leads already have this value.");
+    expect(html).toContain("2 leads need no change.");
     expect(html).toContain("1 lead cannot change: deleted since you selected.");
     expect(html).toContain("Change 3 leads");
     expect(html).toContain("Nobody gets a message.");
@@ -97,7 +97,7 @@ describe("the words", () => {
       state: "done", counts: { changed: 3, skipped: 2, bad: 60 }, can_undo: true,
       left_out: [{ name: "Ben Roy", why: "A rule says no." }],
     });
-    expect(html).toContain("3 leads changed, 2 had the value already, 60 did not change.");
+    expect(html).toContain("3 leads changed, 2 needed no change, 60 did not change.");
     expect(html).toContain("Ben Roy");
     expect(html).toContain("And 59 more.");
     expect(html).toContain("Undo");

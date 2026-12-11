@@ -33,6 +33,11 @@ import FieldInput from "./FieldInput";
 const OWNER = "owner_email";
 const POLL_MS = 1000;
 
+/** What the dialog changes. */
+export type BulkWhat = "owner" | "field" | "tag";
+const TITLES: Record<BulkWhat, string> = { owner: "Assign owner", field: "Edit a field", tag: "Add or remove a tag" };
+const isTag = (key: string) => key.startsWith("~tag.");
+
 /** The bar over the list, while a row is ticked. */
 export function BulkBar({
   entity,
@@ -42,6 +47,7 @@ export function BulkBar({
   onAll,
   onClear,
   onEdit,
+  tags = false,
 }: {
   entity: EntitySlug;
   picked: Picked;
@@ -49,7 +55,9 @@ export function BulkBar({
   filtered: boolean;
   onAll: () => void;
   onClear: () => void;
-  onEdit: (what: "owner" | "field") => void;
+  onEdit: (what: BulkWhat) => void;
+  /** The company has the tags on (CRX 6e). */
+  tags?: boolean;
 }) {
   return (
     <div
@@ -73,6 +81,11 @@ export function BulkBar({
         <Button variant="secondary" size="sm" icon="Pencil" onClick={() => onEdit("field")}>
           Edit a field
         </Button>
+        {tags && (
+          <Button variant="secondary" size="sm" icon="Tag" onClick={() => onEdit("tag")}>
+            Tags
+          </Button>
+        )}
         <Button variant="ghost" size="sm" onClick={onClear}>
           Clear
         </Button>
@@ -192,8 +205,8 @@ export default function BulkDialog({
   onChanged,
 }: {
   entity: EntitySlug;
-  /** "owner" asks for the new owner at once. "field" asks which field first. */
-  what: "owner" | "field";
+  /** "owner" asks for the new owner at once. "field" and "tag" ask what to change first. */
+  what: BulkWhat;
   picked: Picked;
   total: number;
   /** The query string of the list on screen. */
@@ -301,7 +314,7 @@ export default function BulkDialog({
     <Modal
       open
       onClose={close}
-      title={run?.state === "undone" ? "Undone" : what === "owner" ? "Assign owner" : "Edit a field"}
+      title={run?.state === "undone" ? "Undone" : TITLES[what]}
       description={chosen}
       size="sm"
       closeLabel="Close"
@@ -330,12 +343,14 @@ export default function BulkDialog({
           )
         ) : (
           <>
-            {what === "field" && (
+            {what !== "owner" && (
               <SelectButton
-                label="Field"
-                prompt="Pick a field"
+                label={what === "tag" ? "What to do" : "Field"}
+                prompt={what === "tag" ? "Add or remove" : "Pick a field"}
                 value={key}
-                options={fields.map((f) => ({ value: f.key, label: f.label }))}
+                options={fields
+                  .filter((f) => isTag(f.key) === (what === "tag"))
+                  .map((f) => ({ value: f.key, label: f.label }))}
                 filterAbove={10}
                 widthClass="w-full"
                 onChange={pick}

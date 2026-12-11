@@ -114,6 +114,7 @@ export default function RecordSheet({
   related = NO_RELATED,
   labels = null,
   journey = false,
+  tags = null,
   ...actions
 }: {
   entity: EntitySlug;
@@ -137,6 +138,8 @@ export default function RecordSheet({
   labels?: SourceLabels | null;
   /** CRX 5a: show the journey strip on a lead or a deal (`useJourneyFlag`). */
   journey?: boolean;
+  /** CRX 6e: the tags of the record (`RecordTags`). Null draws none. */
+  tags?: ReactNode;
 } & RecordActions &
   RecordOrder) {
   const { defs } = useFieldDefs(entity);
@@ -247,6 +250,7 @@ export default function RecordSheet({
               : undefined
           }
           related={related}
+          tags={tags}
           journey={
             journey && hasJourney(entity) ? (
               <JourneyStrip
@@ -357,6 +361,7 @@ export function RecordPage({
   onViewAll,
   callRequest = 0,
   journey = null,
+  tags = null,
 }: {
   entity: EntitySlug;
   record: Row;
@@ -381,6 +386,8 @@ export function RecordPage({
   onAttach?: (contactId: string) => void;
   /** The journey strip (CRX 5a), at the top of the Overview tab. */
   journey?: ReactNode;
+  /** The tags (CRX 6e), under the summary header. */
+  tags?: ReactNode;
   /** Today, for the due dates and the next activities. A test passes a fixed one. */
   now?: Date;
 } & RecordActions) {
@@ -444,6 +451,8 @@ export function RecordPage({
         <RecordFacts facts={facts} />
         {imported && <span className="text-[11px] text-muted-foreground">{imported}</span>}
       </div>
+
+      {tags}
 
       {offer && (
         <CallOffer

@@ -170,7 +170,7 @@ export function selectAllText(total: number, entity: EntitySlug, filtered: boole
 export function planLines(run: BulkRun): string[] {
   const { change = 0, same = 0, gone = 0 } = run.counts;
   const lines = [`${countText(change, run.entity)} will change.`];
-  if (same) lines.push(`${countText(same, run.entity)} already ${same === 1 ? "has" : "have"} this value.`);
+  if (same) lines.push(`${countText(same, run.entity)} ${same === 1 ? "needs" : "need"} no change.`);
   if (gone) lines.push(`${countText(gone, run.entity)} cannot change: deleted since you selected.`);
   return lines;
 }
@@ -189,7 +189,7 @@ export function resultText(run: BulkRun): string {
     return `${parts.join(", ")}.`;
   }
   const parts = [`${countText(c.changed ?? 0, run.entity)} changed`];
-  if (c.skipped) parts.push(`${c.skipped.toLocaleString("en-US")} had the value already`);
+  if (c.skipped) parts.push(`${c.skipped.toLocaleString("en-US")} needed no change`);
   if (c.bad) parts.push(`${c.bad.toLocaleString("en-US")} did not change`);
   // A run that somebody stopped, or that stood still for a day.
   const left = run.total - (c.changed ?? 0) - (c.skipped ?? 0) - (c.bad ?? 0);

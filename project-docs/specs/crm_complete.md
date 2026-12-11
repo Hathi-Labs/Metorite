@@ -815,7 +815,17 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
 - **Flag:** `CRM_RECYCLE_BIN_ORGS`. **Files:** `records.py`, a new `routes/crm/recycle.py`, CRM settings.
 - **Owner question:** how long does a deleted record stay, for a request to erase a person? Safe default: 30 days, and an admin can empty one record at once.
 
-### 6e. Tags and saved lists. STANDARD, migration
+### 6e. Tags and saved lists. Task 6132. STANDARD, migration. BUILT 2026-12-11 (branch `crm-tags`, awaiting merge)
+- **Built.** Code: `routes/crm/tags.py` and `RecordTags.tsx`. The rules:
+  - **G1. One filter.** A tag filter has the key `~tag`, in the place of a custom field. `core.extra_filters` reads it. So the list, the board, the export, a total of the chat and the bulk edit count the same. A name that no tag has is a 422, and a deleted tag matches no record.
+  - **G2. One tag for one name.** Two names that differ by case or spaces are one tag (`import_plan.fold`). A rename keeps the id. A company has 200 tags at most, and a record has 20.
+  - **G3. Who.** Each member makes a tag and tags a record. A CRM admin renames, colours and deletes one. A delete asks first, with the count of the records.
+  - **G4. Quiet.** A tag changes no column of a record. It starts no automation and sends nothing.
+  - **G5. Import and bulk edit.** An import tags the records that it adds, and the ones that it updates. A bulk edit adds or removes one tag. Both use the one Undo.
+  - **G6. The life of a record.** A link holds the id of its record with no foreign key. So a restore of 6d gets its tags back. A final delete calls `tags.forget`, and a merge of 6b calls `tags.move`.
+- **Migration:** `721_crm_tags.sql`, expand only. **Flag:** `CRM_TAGS_ORGS` (default OFF, 404). A Mirror org reads its tags, each write is 409, and its screen shows none.
+- **Fence:** `tests/unit/test_crm_tags_r8.py`, `crmTags.test.ts`.
+- **Not built:** tags on a row of a list, and tags that move from a lead to its deal.
 - **Why:** A team wants its own short lists, such as "Expo 2026".
 - **A member can then:** tag a record, filter by a tag, and keep a fixed list of records.
 - **What exists:** saved views (`crm_views`) hold a filter, and no chosen records. A form tag is the source of a lead, and no tag of a record. Projects has task tags of its own.

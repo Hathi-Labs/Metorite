@@ -58,6 +58,8 @@ export type ImportRun = {
   sheet?: string | null;
   sheets: string[];
   on_match: "skip" | "update";
+  /** The tag of each record that it adds or updates (CRX 6e). */
+  tag_id?: string | null;
   total: number;
   done: number;
   counts: Record<string, number>;
@@ -78,6 +80,8 @@ export type ImportPatch = {
   date_order?: string;
   number_style?: string;
   on_match?: "skip" | "update";
+  /** The tag of each record. Empty for none. */
+  tag_id?: string;
 };
 
 // ── The calls ──────────────────────────────────────────────────────────────

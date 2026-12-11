@@ -24,6 +24,10 @@ import { failureWords } from "@/lib/failureWords";
 import { TRY_AGAIN } from "../lib/api";
 import * as im from "../lib/importData";
 import type { ImportEntity, ImportPatch, ImportRow, ImportRun } from "../lib/importData";
+import * as tg from "../lib/tags";
+import type { Tag } from "../lib/tags";
+import { useTags } from "../lib/useTags";
+import { TagSearch } from "./RecordTags";
 import { Card, STATE_ROW } from "./SettingsCards";
 
 export type ImportHandlers = {
@@ -31,6 +35,8 @@ export type ImportHandlers = {
   onFile: (file: File) => void;
   onSheet: (sheet: string) => void;
   onPatch: (patch: ImportPatch) => void;
+  /** The tag of each record: one that is there, a new name, or null for none. */
+  onTag: (pick: { tag_id: string } | { name: string } | null) => void;
   onStart: (run: ImportRun) => void;
   onStop: (run: ImportRun) => void;
   onUndo: (run: ImportRun) => void;
@@ -120,10 +126,13 @@ function Rows({ title, rows, total }: { title: string; rows: ImportRow[]; total:
 function Draft({
   run,
   busy,
+  tags,
   handlers,
 }: {
   run: ImportRun;
   busy: boolean;
+  /** The tags of the company (CRX 6e). Null: no tag can be put on. */
+  tags: readonly Tag[] | null;
   handlers: ImportHandlers;
 }) {
   const plan = run.plan;
@@ -288,6 +297,24 @@ function Draft({
       </section>}
       {ready && <Rows title="Duplicates" rows={plan.matches} total={plan.counts.match ?? 0} />}
       {ready && <Rows title="Rows with a problem" rows={plan.problems} total={plan.counts.bad ?? 0} />}
+      {tags !== null && (
+        <section className={PART} aria-label="Tag">
+          <h3 className={PART_TITLE}>Tag these {im.ENTITY_CHOICES.find((c) => c.value === run.entity)?.label.toLowerCase() ?? "records"}</h3>
+          <div className="max-w-64">
+            <TagSearch
+              tags={tags}
+              value={run.tag_id ? (tags.find((t) => t.id === run.tag_id) ?? { id: run.tag_id, name: "A deleted tag", color: "gray" }) : null}
+              disabled={busy}
+              onPick={handlers.onTag}
+            />
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {run.on_match === "update" && (plan.counts.match ?? 0) > 0
+              ? "Each record that this import adds or updates gets the tag."
+              : "Each record that this import adds gets the tag. You can leave this empty."}
+          </p>
+        </section>
+      )}
       <footer className="flex flex-wrap items-center gap-2 px-4 py-3">
         <Button
           size="sm"
@@ -377,6 +404,7 @@ export function ImportView({
   loading = false,
   error = null,
   busy = false,
+  tags = null,
   handlers,
 }: {
   /** The imports of the company, the newest first. Null before the first answer. */
@@ -387,6 +415,8 @@ export function ImportView({
   loading?: boolean;
   error?: string | null;
   busy?: boolean;
+  /** The tags of the company (CRX 6e). Null: no tag can be put on. */
+  tags?: readonly Tag[] | null;
   handlers: ImportHandlers;
 }) {
   const [all, setAll] = useState(false);
@@ -432,7 +462,7 @@ export function ImportView({
             <p className="text-xs text-muted-foreground">{im.FILE_LIMITS} The first row holds the headings.</p>
           </div>
         ) : run.state === "draft" ? (
-          <Draft run={run} busy={busy} handlers={handlers} />
+          <Draft run={run} busy={busy} tags={tags} handlers={handlers} />
         ) : run.state === "running" ? (
           <Running run={run} busy={busy} handlers={handlers} />
         ) : (
@@ -498,6 +528,7 @@ export default function ImportCard({ startWith = "leads" }: { startWith?: Import
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const file = useRef<File | null>(null);
+  const tagList = useTags();
 
   const act = useCallback(async (work: () => Promise<void>) => {
     setBusy(true);
@@ -588,6 +619,14 @@ export default function ImportCard({ startWith = "leads" }: { startWith?: Import
       else setError("Cancel, and choose the file again to read another sheet.");
     },
     onPatch: (patch) => run && void act(async () => setRun(await im.patchImport(run.id, patch))),
+    onTag: (pick) =>
+      run &&
+      void act(async () => {
+        const made = pick && "name" in pick ? await tg.makeTag(pick.name) : null;
+        if (made) tg.tagsChanged();
+        const id = made?.id ?? (pick && "tag_id" in pick ? pick.tag_id : "");
+        setRun(await im.patchImport(run.id, { tag_id: id }));
+      }),
     onStart: (r) => void act(async () => setRun(await im.startImport(r.id))),
     onStop: (r) =>
       void act(async () => {
@@ -624,6 +663,7 @@ export default function ImportCard({ startWith = "leads" }: { startWith?: Import
         loading={runs === null}
         error={error}
         busy={busy}
+        tags={tagList.tags}
         handlers={handlers}
       />
     </div>

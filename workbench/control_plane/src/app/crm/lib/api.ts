@@ -866,6 +866,11 @@ export type CrmModeBody = {
    */
   bulk?: boolean;
   /**
+   * CRX 6e (task 6132): true when `CRM_TAGS_ORGS` lets the members of this Native
+   * CRM tag records. Each other CRM leaves it out.
+   */
+  tags?: boolean;
+  /**
    * CRX 5c (task 6113): true when `CRM_FLOW_ORGS` gives this Native org the flow
    * charts under the funnel. Each other CRM leaves it out.
    */
