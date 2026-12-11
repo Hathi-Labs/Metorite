@@ -31,12 +31,15 @@ migration: every number is a query over what ``crm_status_changes``,
 Four facts about the DATA decide the shape of every query below, and each was
 established by reading the rows rather than the prose.
 
-1. **``crm_status_changes`` logs TRANSITIONS only.** ``records.create_record``
-   writes no row and ``import_zoho`` writes none either, so all 551 imported
-   deals have zero log rows and a deal's FIRST stage never appears as a
-   ``to_status``. The funnel's "entered" is therefore a VISITED-SET union —
-   every ``from_status``, every ``to_status``, and the deal's CURRENT stage name
-   — not a count of ``to_status`` rows, which would report an empty funnel for
+1. **``crm_status_changes`` logs TRANSITIONS only, for this report.**
+   ``import_zoho`` writes no row, so all 551 imported deals have zero log rows
+   and a deal's FIRST stage never appears as a ``to_status``. A record made
+   since CRX 4a, in an org on ``CRM_JOURNEY_LOG_ORGS``, also has one
+   ``entered`` row. This report never reads that row, so the flag changes no
+   number of it.
+   The funnel's "entered" is therefore a VISITED-SET union — every
+   ``from_status``, every ``to_status``, and the deal's CURRENT stage name —
+   not a count of ``to_status`` rows, which would report an empty funnel for
    the entire live board.
 2. **The log stores status NAMES, not ids**, deliberately (migration 144: "an
    analytics row that stops meaning anything when somebody tidies the pipeline
@@ -599,8 +602,13 @@ async def funnel_report(
             )).fetchall()
         changes = (await db.execute(
             text(
+                # Moves only (CRX 4a): an `entered` row would add the OLD name
+                # of a renamed stage to the visited set, and a new stage may
+                # hold that name now. The current stage, or the first
+                # `from_status`, already names the stage the deal came in at.
                 "SELECT entity_id, from_status, to_status, dwell_seconds "
-                "FROM crm_status_changes WHERE entity_type = :entity_type"
+                "FROM crm_status_changes WHERE entity_type = :entity_type "
+                "AND event = 'move'"
             ),
             {"entity_type": DEAL_ENTITY_TYPE},
         )).fetchall()
