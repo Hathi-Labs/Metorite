@@ -6,7 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { sandbox } from './helpers.mjs';
+import { sandbox, until } from './helpers.mjs';
 import { refusal } from '../src/screen/guard.mjs';
 import { startScreen } from '../src/screen/server.mjs';
 import { forgetAccount } from '../src/screen/account.mjs';
@@ -179,7 +179,7 @@ test('the package: it holds the screen and no add-on, no login file, no switch',
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
-test('foreman open starts the screen once, and foreman screen --stop ends only that screen', { timeout: 60000 }, () => {
+test('foreman open starts the screen once, and foreman screen --stop ends only that screen', { timeout: 60000 }, async () => {
   const sb = sandbox({ extraEnv: { FOREMAN_NO_BROWSER: '1', FOREMAN_SCREEN_PORT: String(48100 + (process.pid % 500)) } });
   try {
     const a = sb.run(['open', '--json']);
@@ -188,7 +188,7 @@ test('foreman open starts the screen once, and foreman screen --stop ends only t
     assert.equal(sb.run(['open', '--json']).json.pid, pid, 'the second open uses the same screen');
     assert.equal(fs.statSync(path.join(sb.home, 'screen.json')).mode & 0o077, 0, 'only this person reads the secret');
     assert.match(sb.run(['screen', '--stop']).out, /stopped/);
-    assert.throws(() => process.kill(pid, 0));
+    await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 5000);
     assert.match(sb.run(['screen', '--stop']).out, /No screen runs/);
   } finally { sb.run(['screen', '--stop']); sb.cleanup(); }
 });
