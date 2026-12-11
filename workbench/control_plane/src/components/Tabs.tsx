@@ -178,7 +178,7 @@ export default function Tabs({
           }`;
           const inner = (
             <>
-              {t.icon && <Icon name={t.icon} className={`w-3.5 h-3.5 ${t.iconClass ?? ""}`} />}
+              {t.icon && <Icon name={t.icon} weight={active ? "fill" : undefined} className={`w-3.5 h-3.5 ${t.iconClass ?? ""}`} />}
               {t.label}
               {t.count !== undefined && (
                 <span className={UNDERLINE_COUNT_CLASS}>{t.count}</span>
@@ -257,7 +257,7 @@ export default function Tabs({
               title={t.note}
               className={segmentClass(active)}
             >
-              {t.icon && <Icon name={t.icon} className="w-3.5 h-3.5" />}
+              {t.icon && <Icon name={t.icon} weight={active ? "fill" : undefined} className="w-3.5 h-3.5" />}
               {t.label}
               {t.count !== undefined && (
                 <span className={SEGMENTED_COUNT_CLASS}>{t.count}</span>

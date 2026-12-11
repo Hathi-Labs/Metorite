@@ -253,6 +253,22 @@ class contract, and the fallback for a name that does not exist — across some
 of all three. Only `lib/icons.tsx` may name the library, and the conformance
 test enforces that with no budget and no exceptions.
 
+**A brand can bring its own pack (AROH-10h, task 6080).** An Aroh build draws
+the Phosphor glyph of the same Lucide name (`aroh_look.md` §6, decision 17). A
+Metorite build keeps Lucide. `lib/icons.tsx` holds the table `PHOSPHOR`, and it
+is still the only file that names an icon library.
+
+```tsx
+<Icon name="Home" weight="fill" />     // the active item, a selected state
+<Icon name="Mail" weight="duotone" />  // a glyph on a tile
+```
+
+- `weight` is `bold` (the default), `fill` or `duotone`. A Metorite build
+  ignores it, so set it where the Aroh look needs it.
+- When you use a new icon name, add its row to `PHOSPHOR`. Without the row,
+  `lib/iconPack.test.ts` fails and gives the name.
+- A sandboxed frame draws Lucide in each brand (`lib/iconSvg.ts`).
+
 Need a component reference instead of an element (a `tabs={[{icon}]}` prop)?
 Use `themedIcon("Plus")` from `@/components/Icon` — memoised, so it is stable
 across renders. The name is a fossil from the engine. It means "an icon through
