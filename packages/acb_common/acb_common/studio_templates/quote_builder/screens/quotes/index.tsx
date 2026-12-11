@@ -167,17 +167,13 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       }
       const id = form.id ?? createdId(res.data);
       const fresh = await readAll(door, "object:quote.list");
+      const record = fresh.find((r) => String(r.id) === id) as Record<string, unknown> | undefined;
+      const saved = id && record ? quoteFormOf(record, await readLines(door, id)) : null;
       setRecords(fresh);
       setSamplesHidden(false);
+      setOpen(saved ? { mode: open.mode, form: saved, before: saved } : null);
+      setTried(false);
       setNotice({ tone: "success", title: `Quote ${form.number} is saved` });
-      const record = fresh.find((r) => String(r.id) === id) as Record<string, unknown> | undefined;
-      if (id && record) {
-        const saved = quoteFormOf(record, await readLines(door, id));
-        setOpen({ mode: open.mode, form: saved, before: saved });
-        setTried(false);
-      } else {
-        setOpen(null);
-      }
     } catch {
       setNotice({ tone: "error", title: `Quote ${form.number} may not be saved`, text: "The connection dropped. Open the list to check, then try again." });
     } finally {
@@ -358,8 +354,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
                   key: "number", header: "Quote", nowrap: true,
                   cell: ({ row }: { row: QuoteRow }) => (
                     <span className="inline-flex items-center gap-2">
-                      <Button variant="text" size="none" className="font-medium text-foreground hover:underline"
-                        onClick={(e) => { e.stopPropagation(); void openQuote(row); }}>{row.number}</Button>
+                      {/* The number is the keyboard way into the row: the click of a table row reaches no key. */}
+                      <button type="button" onClick={(e) => { e.stopPropagation(); void openQuote(row); }}
+                        className="rounded-sm font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                        {row.number}
+                      </button>
                       {row.sample ? <Badge variant="outline">Sample</Badge> : null}
                     </span>
                   ),
