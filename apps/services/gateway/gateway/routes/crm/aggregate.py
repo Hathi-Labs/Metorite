@@ -172,6 +172,8 @@ from acb_common.number_sense import (
 from acb_common.number_sense import findings as number_findings
 from acb_common.tool_refusals import record_semantic_refusal
 from fastapi import Depends, HTTPException, Query, Request
+from gateway.crm_sync.value_groups import GroupField
+from gateway.crm_sync.value_groups import shown as one_line
 from gateway.routes.crm.core import (
     CLOSING_TYPES,
     DEAL_PIPELINE_SQL,
@@ -281,6 +283,7 @@ from gateway.routes.crm.overlay import (
     overlay_of,
 )
 from gateway.routes.crm.records import ListParams, list_query
+from gateway.routes.crm.value_groups import counted_of, field_of, fold
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -670,6 +673,13 @@ class AggregateResponse(BaseModel):
     #: (``statuses``). Absent with no measure field and no status field.
     coverage: dict[str, Any] | None = Field(
         default=None, exclude_if=lambda value: value is None)
+    #: CRX 2b (task 6056): each approved group of a grouped answer → the stored
+    #: values that its row counted. Absent with no group.
+    value_groups: dict[str, list[str]] | None = Field(
+        default=None, exclude_if=lambda value: not value)
+    #: CRX 2b: a group by ``source`` (how a record was made) names the field of
+    #: where the lead came from, on ``CRM_VALUE_GROUPS_ORGS``. Absent otherwise.
+    source_field: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class StageDwell(BaseModel):
@@ -1030,6 +1040,8 @@ class _Read:
     #: SEM-2b: the words that the read linked, and the group field it read.
     linked: tuple[LinkedWord, ...] = ()
     group_field: str | None = None
+    #: CRX 2b: each approved value group → the values that its row counted.
+    value_groups: dict[str, list[str]] = dc_field(default_factory=dict)
 
 
 def _is_timeout(exc: DBAPIError) -> bool:
@@ -1241,6 +1253,8 @@ async def _read(
         query = await list_query(db, found, params, user)
         table, where_sql, bound = found.table, query.where, dict(query.params)
         source = ""
+        # CRX 2b: the stored values that a filter on a value group counted.
+        matched = counted_of(bound)
         if field or group_field or fields:
             scope = await core_scope(db, found.slug)
         zone = await crm_zone(db, current_tenant())
@@ -1250,11 +1264,13 @@ async def _read(
     if split:
         field = split[0].key
     measured = (split[0] if split else check_measure(scope, field)) if field and scope else None
-    grouped = check_group(scope, group_field, bucket) if group_field and scope else None
+    grouped, valued = _group_of(found, scope, group_field, bucket)
     # No group: one row over every filtered record. The statement then has
     # no GROUP BY, so an empty set still gives its one row (a count of 0).
     group_clause = " GROUP BY 1"
-    if grouped is not None and scope is not None:
+    if valued is not None:
+        key_sql, label_sql = valued.column, "NULL"
+    elif grouped is not None and scope is not None:
         group = group_sql(scope, grouped, bucket, zone=zone)
         key_sql, label_sql = group.key, group.label
         bound.update(group.params)
@@ -1337,7 +1353,12 @@ async def _read(
         probe = [*filter_probe(scope, pairs, finding)[0], *query_probe(scope, nodes)]
         close_names = await near_values(db, str(current_tenant()), scope, module, probe,
                                         matched)
-    labels = await _labels(db, found, group_by) if found and group_by else {}
+    values, value_groups = await _by_value_group(db, valued, field_measure, values)
+    labels = (
+        # CRX 2b: a value is text that a stranger can type, so one short line.
+        {name: one_line(name, 80) for name in values if name} if valued
+        else await _labels(db, found, group_by) if found and group_by else {}
+    )
     order = (
         await _status_order(db, found) if found and group_by == "status" else {}
     )
@@ -1352,7 +1373,43 @@ async def _read(
                  near=near, nearest=nearest, near_values=close_names,
                  text_numbers=text_numbers,
                  filter_words=filter_words, base=base, periods=periods,
-                 statuses=statuses, linked=linked, group_field=group_field)
+                 statuses=statuses, linked=linked, group_field=group_field,
+                 value_groups=value_groups)
+
+
+def _group_of(
+    found: Entity | None, scope: FieldScope | None, group_field: str | None,
+    bucket: str | None,
+) -> tuple[FieldRef | None, GroupField | None]:
+    """The field of ``group_field``, and its :class:`GroupField` when it is a
+    fixed column with value groups, such as the lead source (CRX 2b). A custom
+    field with the same key wins. Off ``CRM_VALUE_GROUPS_ORGS`` a fixed column
+    is the 422 of before."""
+    if not group_field or scope is None:
+        return None, None
+    valued = field_of(found.slug, group_field) if found is not None else None
+    if valued is None or group_field in scope.fields:
+        return check_group(scope, group_field, bucket), None
+    if bucket is not None:
+        raise _refuse(f"A bucket goes with a date field, not with '{group_field}'.")
+    return FieldRef(valued.key, "text", valued.label), valued
+
+
+async def _by_value_group(
+    db: Any, field: GroupField | None, measure: str, values: dict[str | None, _Acc],
+) -> tuple[dict[str | None, _Acc], dict[str, list[str]]]:
+    """CRX 2b: the raw values of a fixed column as one row for each approved
+    value group and one for each other value (``value_groups.fold``). With no
+    such column, *values* as they are."""
+    if field is None:
+        return values, {}
+
+    def join(accs: list[_Acc]) -> _Acc:
+        row = _fold(measure, accs)
+        row.parts = [_fold(measure, list(p)) for p in zip(*(a.parts for a in accs), strict=True)]
+        return row
+
+    return await fold(db, field, values, lambda acc: acc.rows, join)
 
 
 async def _with_query(
@@ -2292,6 +2349,8 @@ async def _compute(
         records=records,
         overlay=read.overlay,
         matched=read.matched or None,
+        value_groups=read.value_groups or None,
+        source_field=_source_field(found, group_by),
         near=read.near,
         nearest=read.nearest,
         near_values=read.near_values,
@@ -2312,6 +2371,15 @@ async def _compute(
         ] if sense else [],
         coverage=covered,
     )
+
+
+def _source_field(found: Entity | None, group_by: str | None) -> str | None:
+    """CRX 2b: the field of where a lead came from, for a group by ``source``,
+    which is how the record was made. None off ``CRM_VALUE_GROUPS_ORGS``."""
+    if found is None or group_by != "source":
+        return None
+    field = field_of(found.slug, "lead_source")
+    return field.key if field is not None else None
 
 
 #: The cents of :func:`cents`. The context grows with the value

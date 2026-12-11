@@ -1764,8 +1764,11 @@ async def crm_list_fields(entity: str = "", page: int = 1, query: str | None = N
     # never offered as a custom key (crm_platform.md §20.7 item 11). The
     # primary filter is the route's: `GET /crm/fields/{entity}` reads
     # `AND NOT is_system` (`fields._FIELDS_SQL`). This one is a second guard.
+    # CRX 2b (task 6056): the lead source is a fixed column with value groups.
+    # The route lists it only for an org on `CRM_VALUE_GROUPS_ORGS`.
+    asked = {"groups": "1"} if slug == "leads" else None
     defs = [
-        d for d in (await _get(f"/crm/fields/{slug}") or [])
+        d for d in (await _get(f"/crm/fields/{slug}", asked) or [])
         if isinstance(d, dict) and not d.get("is_system")
     ]
     if not defs:
@@ -3021,7 +3024,7 @@ async def _aggregate_text(slug: str, params: dict[str, Any], page: int | None,
                                      handled | {question}, box)
             return f"{chosen}\n{asked}" if chosen else asked
         return f"{refusal}\n{chosen}" if chosen else refusal
-    groups = data.get("groups") or []
+    groups = _fenced_groups(data)
     module = slug.startswith(MODULE_PREFIX)
     # On a module the amount is a field, so only a currency field is rupees.
     money = (measure in _MONEY_MEASURES and not module) or data.get("field_type") == "currency"
@@ -3049,7 +3052,8 @@ async def _aggregate_text(slug: str, params: dict[str, Any], page: int | None,
     note = _served_note(slug, data) + note
     # §18.16 part 7: each filter, and the values that it counted.
     filters = [line for line in (filters_line(params, data), find_line(data),
-                                 no_number_line(params, data)) if line]
+                                 no_number_line(params, data), value_groups_line(data),
+                                 _source_line(data)) if line]
     overlay = data.get("overlay") if isinstance(data.get("overlay"), dict) else None
     mine = [chosen] if chosen else []
     # CRM-Q25e part 4: a finding goes first, and the total gets its display.
@@ -4346,8 +4350,70 @@ def filters_line(params: dict[str, Any], data: dict[str, Any] | None) -> str:
     # rules on the token budget (follow-up row SEM-1b-2b). Until then this
     # read is dead code in the chat. test_crm_agent.py calls it with params.
     extra = _query_words(params.get("query"), matched, plain, ranges, pair_eq)
+    plain.extend(_value_filter_words(params, matched))
     parts = plain + [_range_words(k, ends) for k, ends in ranges.items()] + extra
     return f"Filters: {'; '.join(parts)}." if parts else ""
+
+
+# ── The value groups of a core field (CRX 2b, task 6056) ────────────────────
+
+#: The most values that one line names. The rest is a count.
+COUNTED_MAX = 12
+
+
+def _counted_names(values: Any) -> str:
+    """Stored values for an answer. A stranger can type one on a web form, so
+    each sits in the one fence of ``tool_refusals.data``: it is data."""
+    found = [_fenced(v) for v in values] if isinstance(values, list) else []
+    more = len(found) - COUNTED_MAX
+    return _names(found[:COUNTED_MAX] + ([f"{more} more"] if more > 0 else []))
+
+
+def _value_filter_words(params: dict[str, Any], matched: dict[str, Any]) -> list[str]:
+    """"lead_source is Online (counted «web form» and «Website»)" for each
+    ``custom.<key>`` filter that the route read as a value group or a value.
+    The route gives ``matched`` for a core entity only then."""
+    out: list[str] = []
+    for name, value in params.items():
+        key = name[len("custom."):] if name.startswith("custom.") else ""
+        word = "is one of" if key.endswith(".in") else "is"
+        key = key.removesuffix(".in")
+        if value is None or key not in matched:
+            continue
+        counted = _counted_names(matched[key])
+        out.append(f"{key} {word} {_query_text_value(value)} "
+                   f"({f'counted {counted}' if counted else 'no stored value matches'})")
+    return out
+
+
+def value_groups_line(data: dict[str, Any] | None) -> str:
+    """The line that names each value of each approved group of a grouped
+    total, or empty."""
+    found = data.get("value_groups") if isinstance(data, dict) else None
+    if not isinstance(found, dict) or not found:
+        return ""
+    parts = [f"{name} counts {_counted_names(values)}" for name, values in found.items()]
+    return f"Groups that a CRM admin approved: {'; '.join(parts)}."
+
+
+def _source_line(data: dict[str, Any]) -> str:
+    """A group by ``source`` is how each record was made. The line names the
+    field of where the lead came from, when the route serves one."""
+    key = data.get("source_field")
+    return (f"Source here is how each record was made. For where a lead came from, use "
+            f"group_field '{key}', or custom {{'{key}': value}} for one." if key else "")
+
+
+def _fenced_groups(data: dict[str, Any]) -> list[Any]:
+    """The groups of a total. A group of a free-text field is text that a
+    stranger can type, so its label sits in the fence. The name of an approved
+    value group is the choice of an admin, so it stays as it is."""
+    groups = data.get("groups") or []
+    if data.get("group_field_type") != "text":
+        return groups
+    named = data.get("value_groups") or {}
+    return [g if g.get("key") is None or g.get("key") in named
+            else {**g, "label": _fenced(g.get("label"))} for g in groups]
 
 
 #: CRM-Q34-5: each filter word of a module filter (``field_sql.FILTER_WORDS``)

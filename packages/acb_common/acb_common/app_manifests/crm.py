@@ -170,6 +170,16 @@ _OWN_MODULES = (
     "CRM-M10), with no UI. No chat tool reaches it yet. CRX-1b adds the "
     "screen and the tool, and moves this row."
 )
+
+#: CRX 2b (task 6056): the value groups of a field, behind CRM_VALUE_GROUPS_ORGS.
+#: An approved group changes each count of the company, so an admin sets it up
+#: on the screen. The chat reads the approved groups in ``crm_aggregate``,
+#: ``crm_list_records`` and ``crm_list_fields``.
+_VALUE_GROUPS = (
+    "CRX 2b: a CRM admin makes, approves and deletes the value groups in CRM settings. A group "
+    "changes each count of the company, so the chat has no tool for it. The chat counts an "
+    "approved group through crm_aggregate, and no door reaches this route."
+)
 CRM = App(
     id="crm",
     name="CRM",
@@ -357,6 +367,12 @@ CRM = App(
               off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/modules/{module}/records/{record_id}", "crm_get_module_record", "A",
               off_door=_DOOR_READ, sandbox=True),
+        # ── value_groups.py (CRX 2b, dark behind CRM_VALUE_GROUPS_ORGS) ──
+        Route("GET", "/crm/value-groups", "", "X", reason=_VALUE_GROUPS),
+        Route("POST", "/crm/value-groups", "", "X", reason=_VALUE_GROUPS),
+        Route("POST", "/crm/value-groups/suggest", "", "X", reason=_VALUE_GROUPS),
+        Route("PATCH", "/crm/value-groups/{group_id}", "", "X", reason=_VALUE_GROUPS),
+        Route("DELETE", "/crm/value-groups/{group_id}", "", "X", reason=_VALUE_GROUPS),
         # ── own_modules.py (CRX-1a, dark behind CRM_MODULES_ORGS) ──
         Route("POST", "/crm/modules", "", "X", reason=_OWN_MODULES),
         Route("PATCH", "/crm/modules/{module}", "", "X", reason=_OWN_MODULES),

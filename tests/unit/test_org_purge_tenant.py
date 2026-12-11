@@ -637,6 +637,53 @@ class TestTheTeamChatPurge:
                 _cleanup(conn, slug=bystander, org=b_org)
 
 
+_GROUP_TABLES = ("crm_value_groups", "crm_value_group_members")
+
+
+def _seed_value_group(conn, org: str) -> None:
+    """One value group with one value (CRX 2b)."""
+    conn.execute(text(
+        "WITH g AS (INSERT INTO crm_value_groups (organization_id, entity, field_key, "
+        "label, label_norm, created_by) VALUES (CAST(:o AS uuid), 'leads', 'lead_source', "
+        "'Online', 'online', 'a@x.test') RETURNING id) "
+        "INSERT INTO crm_value_group_members (organization_id, entity, field_key, "
+        "value_norm, group_id, value) SELECT CAST(:o AS uuid), 'leads', 'lead_source', "
+        "'webform', id, 'Web form' FROM g"), {"o": org})
+
+
+class TestTheValueGroupPurge:
+    async def test_an_org_with_a_value_group_purges_whole(self, eng):
+        """CRX 2b (task 6056). A value group cascades from the tenant, and its
+        values from the tenant and from the group. The purge of one org takes
+        both, and the neighbour keeps its own."""
+        from acb_auth.offboard import purge_tenant_organization
+
+        victim = f"purge-{uuid.uuid4().hex[:8]}"
+        bystander = f"stays-{uuid.uuid4().hex[:8]}"
+        with eng.begin() as conn:
+            v_org = _seed_org(conn, slug=victim)
+            b_org = _seed_org(conn, slug=bystander)
+            _seed_value_group(conn, v_org)
+            _seed_value_group(conn, b_org)
+        try:
+            async with tenant_engine_scope(_URL):
+                receipt = await purge_tenant_organization(slug=victim)
+            assert receipt["already_absent"] is False
+            with eng.begin() as conn:
+                left = {
+                    (t, name): conn.execute(
+                        text(f"SELECT count(*) FROM {t} WHERE organization_id = "
+                             "CAST(:o AS uuid)"), {"o": org}).scalar_one()
+                    for t in _GROUP_TABLES for name, org in (("gone", v_org), ("kept", b_org))
+                }
+            assert left == {(t, name): n for t in _GROUP_TABLES
+                            for name, n in (("gone", 0), ("kept", 1))}, left
+        finally:
+            with eng.begin() as conn:
+                _cleanup(conn, slug=victim, org=v_org)
+                _cleanup(conn, slug=bystander, org=b_org)
+
+
 class TestTheExclusionCannotGoStale:
     def test_every_organization_id_cascades_to_the_tenant(self, eng):
         """Every column NAMED ``organization_id`` must cascade to the tenant

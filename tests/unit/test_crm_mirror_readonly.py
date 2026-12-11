@@ -139,6 +139,10 @@ _EXEMPT = {
     # the guard of its route. The registry of the Undo functions hides
     # those calls from this scan, so `test_crm_change_history.py` holds them.
     "change_log.py",
+    # CRX 2b (task 6056): the value groups. They write `crm_value_groups` and
+    # `crm_value_group_members` and no record table, so they work in Mirror
+    # mode too: a group changes no value of Zoho.
+    "value_groups.py",
 }
 
 

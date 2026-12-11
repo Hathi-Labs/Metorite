@@ -139,7 +139,7 @@ for the check of the flags and of the forms host. The Caddy line for PR 3739
 - **Done when:** a test form post makes a lead with its touch. The dedupe post moves only `latest_touch`. A convert gives the deal the source.
 - **Not parallel with:** 3e and 4a-H1. All three edit `pipeline.py` `_create_deal`.
 
-### 2b. Value groups. STANDARD
+### 2b. Value groups. HIGH (two tables). BUILT 2026-12-11 (task 6056, branch `crm-value-groups`, awaiting merge)
 - **Why:** "Website", "WebSite Visit" and "Chat" are three values, so the chat cannot count website leads (Q9 A).
 - **A member can then:** filter and group a report by source meaning, and the chat gives the same count each time.
 - **Today:** no grouping. `routes/crm/aggregate.py` groups by raw value (`aggregate.py:293-355`). The semantic model holds the words of the org (`semantic_model.md`, D226). The builder reads it first and reuses its store if it holds value synonyms.
@@ -147,6 +147,8 @@ for the check of the flags and of the forms host. The Caddy line for PR 3739
 - **Migration:** yes, new tables only. **Flag:** `CRM_VALUE_GROUPS_ORGS` (new, default OFF). **Tier:** STANDARD.
 - **Fence:** `tests/unit/test_crm_value_groups_r8.py` (new): the same question gives the same count twice, an unapproved group never changes a count, one org never reads another's groups.
 - **Done when:** on a seeded org the chat answers "how many website leads" with the approved group count.
+- **As built:** `698_crm_value_groups.sql`, behind `CRM_VALUE_GROUPS_ORGS`. A model body may hold no value (D226), so the store is new. Lead source is a fixed column of a lead, and no reader read it before. `core.extra_filters` now takes it as `custom.lead_source`, and the total takes `group_field=lead_source`. So the list, the board, the export and the chat use one rule. A filter counts the same rows as the grouping shows. Case and spacing fold with no approval. A short form only picks a row for the word that a person asked, and it moves no value (`crm_platform.md` §18.16.6). "Suggest groups" needs the decide feature `crm.value_groups` too, which starts off.
+- **Not built:** a suggestion for a new value when it arrives. An admin presses the button. A deal and a contact have no lead source column yet (2a).
 
 ### 2c. Submissions tab and Connect a website. Tasks 5012, 5015. LOW
 `crm_conversational.md` records both as built on 2026-12-10, in review, no migration. The
@@ -387,7 +389,7 @@ Flips need a dated line in `.claude/OWNER_GRANTS.md`. `enforcement-flip` runs to
 **Dated flip tasks (D265 C).** Each flag ships OFF. The builder makes one dated flip task
 for each flag, in Backlog under epic 2732:
 - `CRM_TOUCH_ORGS` (2a).
-- `CRM_VALUE_GROUPS_ORGS` (2b).
+- `CRM_VALUE_GROUPS_ORGS` (2b). "Suggest groups" also needs `crm.value_groups=on` in `DECIDE_FEATURE_MODES`, and the org in `CRM_DECIDE_ORGS`.
 - `CRM_JOURNEY_LOG_ORGS` (4a). It flips only after the release serves everywhere.
 - `CRM_FUNNEL_ORGS` (4c to 4f).
 - `CORE_EVENTS_ORGS` and `WORKFLOW_UNATTENDED_ORGS` (4b). Check them first. D266.3 lists 16 ids, and task 5902 changes the `*` rule.

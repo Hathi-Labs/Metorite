@@ -77,6 +77,9 @@ import Reports from "./components/Reports";
 import RecordSheet from "./components/RecordSheet";
 import ModuleList from "./components/ModuleList";
 import ModuleRecordSheet from "./components/ModuleRecordSheet";
+import ValueGroupsCard from "./components/ValueGroupsCard";
+import { LEAD_SOURCE, leadSourceDef, leadSourceFilters, withLeadSource } from "./lib/valueGroups";
+import { useValueGroups } from "./lib/useValueGroups";
 import { moduleLabel, type ModuleLink } from "./lib/modules";
 import { openModuleRecord, selectModule } from "./lib/urlState";
 import { useCoreStates, useModules, useOverlays, useSourceLabels } from "./lib/useCrmMode";
@@ -277,6 +280,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   /** The collection whose records the filters narrow: a list or a board. */
   const filterEntity: EntitySlug | null = isEntity(view.tab) ? view.tab : null;
   const { defs: filterDefs, loading: defsLoading } = useFieldDefs(filterEntity);
+  // CRX 2b (task 6056): the groups of the lead sources. Off the flag there is none.
+  const valueGroups = useValueGroups(filterEntity === "leads");
+  const checkDefs = useMemo(
+    () => withLeadSource(filterEntity, filterDefs, valueGroups.on),
+    [filterEntity, filterDefs, valueGroups.on],
+  );
   /** The owner filter's choices: every member and record owner (CRM-X1). */
   // Always read: every surface names an owner by the name of this list.
   const owners = useOwners(true);
@@ -284,8 +293,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // a saved view can name a custom field that is gone, and one 422 would
   // empty the whole list.
   const pruned = useMemo(
-    () => pruneFilters(view, filterDefs, ctx.mode === "mirror"),
-    [view, filterDefs, ctx.mode],
+    () => pruneFilters(view, checkDefs, ctx.mode === "mirror"),
+    [view, checkDefs, ctx.mode],
   );
   // The member, for the choices this browser keeps (`lib/emptyStages.ts`,
   // `lib/nextActivity.ts`). Each is kept per member and organization.
@@ -304,7 +313,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   );
   /** Custom filters wait for the definitions that check them. */
   const hasCustom = Object.keys(view.custom).length > 0;
-  const waitingForDefs = defsLoading && hasCustom;
+  const waitingForDefs =
+    (defsLoading && hasCustom) || (valueGroups.unknown && LEAD_SOURCE in view.custom);
   /** The definitions failed: the custom filters cannot be checked, so nothing is fetched. */
   const unchecked = !defsLoading && pruned.unchecked;
   const boardOn = isBoardView(view);
@@ -595,7 +605,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     me: access.email,
     ctx: {
       mirror: ctx.mode === "mirror",
-      defs: filterDefs,
+      defs: checkDefs,
       defsLoading,
       pipelines,
       pipelinesLoading,
@@ -818,8 +828,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       questions: questions.gate,
       openQuestions: questionsOpen,
       rules: rules.gate,
+      valueGroups: valueGroups.on,
     }),
-    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate],
+    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on],
   );
   const settingsSection = shownSection(view.section, sectionCtx);
   // CRM-U17b-2a and U17b-3: the ONE undo scope of the CRM. It follows the tab
@@ -1204,6 +1215,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 search={!boardOn || view.tab === "deals" || view.tab === "leads"}
                 stages={boardOn ? [] : chips}
                 fieldDefs={barDefs}
+                extra={leadSourceFilters(filterEntity, leadSourceDef(valueGroups.body))}
                 mirror={ctx.mode === "mirror"}
                 removed={waitingForDefs ? [] : pruned.removed}
                 unchecked={unchecked}
@@ -1337,6 +1349,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             // WS-CRM CRM-M1: an admin section of its own. `shownSection` sends
             // a member to the default, so only an admin reaches this card.
             <ChangeHistoryCard />
+          ) : view.tab === "settings" && settingsSection === "value-groups" ? (
+            // CRX 2b: an admin section of its own, as the Change history is.
+            <ValueGroupsCard />
           ) : view.tab === "settings" ? (
             <PipelineSettings
               section={settingsSection}

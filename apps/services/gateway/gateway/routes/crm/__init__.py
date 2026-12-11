@@ -161,6 +161,11 @@ catalog product. The product is a Studio object of the system package
 a Studio object of the system package ``crm``. ``modules.py`` asks it first for
 a name that starts with ``m_``. An org outside ``CRM_MODULES_ORGS`` gets 404.
 
+``value_groups.py`` is CRX rung 2b (task 6056) — ``/crm/value-groups``, the
+groups of the values of a field, and the readers that count them (tables
+``crm_value_groups`` and ``crm_value_group_members``). An org outside
+``CRM_VALUE_GROUPS_ORGS`` gets 404.
+
 ``form_module.py`` is WF-2c (task 5896): a module of the company as the place
 of a form's answers. It adds no route. It is one ``TargetSource`` of
 ``gateway/form_targets.py``.
@@ -251,6 +256,7 @@ from gateway.routes.crm import suggestions as _suggestions  # noqa: F401
 from gateway.routes.crm import sync as _sync  # noqa: F401
 from gateway.routes.crm import sync_zoho as _sync_zoho  # noqa: F401
 from gateway.routes.crm import terms as _terms  # noqa: F401
+from gateway.routes.crm import value_groups as _value_groups  # noqa: F401
 from gateway.routes.crm import verified_queries as _verified_queries  # noqa: F401
 from gateway.routes.crm import views as _views  # noqa: F401
 from gateway.routes.crm.core import router

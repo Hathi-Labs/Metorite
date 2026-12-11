@@ -84,6 +84,11 @@ LOGGED: dict[str, str] = {
     # WS-CRM CRM-M3a: a new pipeline (company). Undo deletes it, and refuses
     # while a deal names it. Each new stage logs its own deal_stage row.
     "POST /crm/pipelines": "a new pipeline (company); Undo deletes it",
+    # CRX 2b (task 6056): the value groups of a field (company). Undo reverses each.
+    "POST /crm/value-groups": "a new value group (company); Undo deletes it",
+    "POST /crm/value-groups/suggest": "the suggested value groups (company), one row for each",
+    "PATCH /crm/value-groups/{group_id}": "a value group edit (company); Undo puts it back",
+    "DELETE /crm/value-groups/{group_id}": "a value group delete (company); Undo brings it back",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
     "DELETE /crm/pipelines/{pipeline_id}/stages/{status_id}":
         "a stage out of a pipeline (team); Undo puts it back",

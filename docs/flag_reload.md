@@ -811,6 +811,19 @@ Its one reader is `gateway.routes.crm.flags.modules_allowed`. Each route asks
 it on each call. A reload applies a change. A name in the list spends nothing,
 so the flip is `enforcement-flip`.
 
+`CRM_VALUE_GROUPS_ORGS` turns on the value groups of the CRM
+(`crm_complete.md` §5, slice 2b). For each listed org, a CRM admin puts the
+lead sources that mean the same into a group. The Leads list, the board, the
+totals and the chat then count each approved group as one source. `*` lists
+every org, and the default is empty. Empty answers 404 on the group paths, and
+the stored groups stay.
+
+Its one reader is `gateway.routes.crm.flags.value_groups_allowed`. Each route
+and each read asks it. A reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`. The button "Suggest groups" also
+needs `crm.value_groups` in `DECIDE_FEATURE_MODES` and the org in
+`CRM_DECIDE_ORGS`.
+
 `CRM_MODULE_FIND_ORGS` turns on `q` across a module of the CRM
 (`crm_platform.md` §18.17, CRM-Q34-7). For each listed org, `q` works on a
 module list and on a module total. It finds each word in the record name, a

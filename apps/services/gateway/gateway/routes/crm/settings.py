@@ -136,6 +136,7 @@ from gateway.routes.crm.flags import (
     form_landing_allowed,
     forms_allowed,
     pipelines_allowed,
+    value_groups_allowed,
 )
 from gateway.routes.crm.records import refuse_nul
 from gateway.routes.crm.seed import seed_native_pipeline
@@ -201,6 +202,8 @@ _RESET_DELETES: tuple[str, ...] = (
     "crm_convert_mappings",
     # CRM-Q28: the weekly digests count the records of the old setup.
     "crm_digests",
+    # CRX 2b (task 6056): the value groups hold the values of the old records.
+    "crm_value_group_members", "crm_value_groups",
 )
 
 #: MIR-1b (``crm_connectors.md`` §4.8): the setup check and the setup change
@@ -456,6 +459,12 @@ class CrmModeModel(BaseModel):
     form_landing: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 2b (task 6056): ``true`` when ``CRM_VALUE_GROUPS_ORGS`` holds the org.
+    #: The settings of an admin then show "Group values", and the filter bar of
+    #: the leads shows the lead source. Each other CRM leaves it OUT.
+    value_groups: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 #: CRM-Z10b: a Native CRM that the switch made. Read in Native mode only.
@@ -501,6 +510,7 @@ async def get_crm_mode(
         pipeline_create=True if mode == "native" and pipelines_allowed(org) else None,
         forms=True if mode == "native" and forms_allowed(org) else None,
         form_landing=True if mode == "native" and form_landing_allowed(org) else None,
+        value_groups=True if mode and value_groups_allowed(org) else None,
     )
 
 

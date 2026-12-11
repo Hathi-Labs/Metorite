@@ -45,6 +45,13 @@ gateway reads them.
   stay. :func:`modules_allowed` is the one check. A name in the list spends
   nothing, so its flip is gate ``enforcement-flip``. Fence:
   ``tests/unit/test_crm_own_modules_r8.py``.
+* ``CRM_VALUE_GROUPS_ORGS`` — the organization ids that group the values of a
+  CRM field (CRX rung 2b, task 6056, ``crm_complete.md`` §5). The grammar is
+  the one of ``CRM_ORGS``. An empty list allows no organization: each
+  ``/crm/value-groups`` path answers 404, the stored groups stay, and no list,
+  total or chat reads one. :func:`value_groups_allowed` is the one check. A
+  name in the list spends nothing, so its flip is gate ``enforcement-flip``.
+  Fence: ``tests/unit/test_crm_value_groups_r8.py``.
 * ``CRM_FILL_RANK_ORGS`` — the organization ids that get the fill rank and
   the source labels of the mirror (WS-53 CRM-Q17a-1, ``crm_platform.md``
   §18.9.3). The grammar is the one of ``CRM_ORGS``. An empty list allows no
@@ -427,6 +434,25 @@ def modules_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_value_groups_orgs() -> frozenset[str]:
+    """The organization ids that group the values of a field (CRX 2b). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_value_groups_orgs or ""))
+
+
+def value_groups_allowed(organization_id: str | None) -> bool:
+    """True when this org groups the values of a CRM field (CRX 2b, task 6056).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_VALUE_GROUPS_ORGS``, or ``*`` there. It reads the settings
+    and nothing else, and no module reads it at import, so a SIGHUP reload
+    applies a flip (``docs/flag_reload.md``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_value_groups_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_fill_rank_orgs() -> frozenset[str]:
     """The organization ids that get the fill rank. Empty means none."""
     return _parse_orgs(str(get_settings().crm_fill_rank_orgs or ""))
@@ -778,6 +804,20 @@ async def require_crm_modules(
     request.
     """
     if not modules_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_value_groups(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization groups values (CRX 2b).
+
+    It is a dependency of each route, so it runs before the admin check (403)
+    and before the handler reads the body. A dark org gets 404 for any
+    request. It reads ``user.organization_id`` and nothing else from the
+    request.
+    """
+    if not value_groups_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

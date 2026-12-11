@@ -672,6 +672,8 @@ export type CrmModeBody = {
   forms?: boolean;
   /** WF-4 (task 5900): true when `CRM_FORM_LANDING_ORGS` lets this org make a landing page of a form. */
   form_landing?: boolean;
+  /** CRX 2b (task 6056): true when `CRM_VALUE_GROUPS_ORGS` lets this org group its lead sources. */
+  value_groups?: boolean;
 };
 
 /**
