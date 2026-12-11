@@ -184,13 +184,7 @@ async def ns(promoted, monkeypatch):  # noqa: F811 - a fixture
         won = _deal(c, a, "W-won", "Closed Won", 1000, web, closed_days=3)
         _deal(c, a, "W-lost", "Closed Lost", 100, web, closed_days=4, reason=price)
         _deal(c, a, "W-undated", "Closed Lost", 55, web)
-        # Lead pipelines. A lead of another org must reach no figure.
-        for org in (a, b):
-            for name, kind, pos in (("New", "open", 10), ("Qualified", "won", 40)):
-                c.execute(text(
-                    "INSERT INTO crm_lead_statuses (organization_id, name, type, position) "
-                    "VALUES (CAST(:o AS uuid), :n, :t, :p)"),
-                    {"o": org, "n": name, "t": kind, "p": pos})
+        # Lead pipelines (the seed holds the lead statuses). A lead of org B must reach no figure.
         lead_web = _pipeline(c, a, "Web", "lead", 1)
         lead_show = _pipeline(c, a, "Trade show", "lead", 2)
         _lead(c, a, "L1", "New", lead_web)
@@ -266,7 +260,7 @@ async def test_the_forecast_of_one_pipeline_has_its_own_order_and_win_chance(ns,
 async def test_the_default_pipeline_keeps_the_deal_with_no_pipeline(ns, app_engine) -> None:  # noqa: F811
     body = await _get(ns, ns.org_a, f"/crm/reports/pipeline?pipeline_id={ns.ids['sales']}")
     assert [s["status"]["name"] for s in body["stages"]] == [
-        "Qualification", "Needs Analysis", "Proposal"]
+        "Qualification", "Needs Analysis", "Proposal", "Negotiation"]
     assert (body["count"], body["amount"]) == (3, 1700)
     # The default pipeline's own chances: 10%, 25%, 50%.
     assert body["weighted"] == 50 + 50 + 500
