@@ -27,6 +27,15 @@ step 1 "On read" and "The run". ``front_office_apps.md`` §2.7 rule 4a
   channel's org may ask. The map is ``audience.channel_audience``, the ONE
   map of the package. A paused channel opens no run (Q6). The run carries
   the asker in :attr:`ChannelRun.asker`. A workflow post has no asker.
+* :data:`CHANNEL_WRITE_TOOLS` is the gated list of the write tools
+  (FO-43c-2a, Q-H). It is apart from :data:`CHANNEL_RUN_TOOLS`, so no tool of
+  that list is a write. :func:`write_tool_admitted` admits a write tool only
+  when the run has an asker AND the policy names its action. A workflow post
+  never gets one. :func:`open_tag_run` binds each admitted tool on the run
+  (:attr:`ChannelRun.write_tools`). The write does not go through the pin,
+  because each method of the pin is pure.
+* :func:`create_task_for_asker` is the one write tool. It parks the write for
+  the asker through ``acts.park_act``, and it makes no task itself.
 
 Fences: ``tests/unit/test_team_channel_read_scope_r8.py`` and
 ``tests/unit/test_team_channel_outsider_pause_r8.py`` (the tag rule).
@@ -37,7 +46,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -91,6 +100,19 @@ ROW_FILTERS: dict[str, str] = {
     "read_earlier_group_messages": "own_group",
 }
 
+#: The gated list of the write tools (FO-43c-2a, Q-H). Each name maps to the
+#: policy action that admits it. A name here is never on
+#: :data:`CHANNEL_RUN_TOOLS`, and the pin never allows it.
+CHANNEL_WRITE_TOOLS: dict[str, str] = {
+    "create_task_for_asker": "create_task",
+}
+
+#: What the write tool tells the model when it parks the write.
+PARKED_TEXT = ("The task waits for the asker. It is a card in their My Day, and "
+               "nothing is made until they answer Yes there.")
+#: What the write tool tells the model when it parks nothing.
+NOT_PARKED_TEXT = "No task can be asked for here. Nothing was made."
+
 #: The namespace of the thread of a channel run.
 _CHANNEL_THREAD_NS = uuid.UUID("6a0f3f1e-6c5b-5d55-9a4e-2f3c1d7b8e90")
 
@@ -100,18 +122,41 @@ def is_channel_tool(tool: Any) -> bool:
     return tool_name(tool) in CHANNEL_RUN_TOOLS
 
 
-def _off_list(tool: Any) -> bool:
-    return not is_channel_tool(tool)
+def write_tool_admitted(run: Any, name: str) -> bool:
+    """True when the run may call the write tool *name* (Q-H).
+
+    Only a run with an asker, whose scope reads (no reason) and whose policy
+    names the action of the tool. A workflow post has no asker, so it never
+    gets a write tool. The reader's rights add nothing: the scope takes its
+    actions from the policy only.
+    """
+    action = CHANNEL_WRITE_TOOLS.get(name)
+    if action is None or run is None or not getattr(run, "asker", None):
+        return False
+    scope = getattr(run, "scope", None)
+    if scope is None or getattr(scope, "reason", None) is not None:
+        return False
+    return action in (getattr(scope, "actions", None) or frozenset())
 
 
-def channel_tool_guard() -> list[Any]:
+def _off_list_for(run: Any) -> Callable[[Any], bool]:
+    def _off(tool: Any) -> bool:
+        name = tool_name(tool)
+        return name not in CHANNEL_RUN_TOOLS and not write_tool_admitted(run, name)
+
+    return _off
+
+
+def channel_tool_guard(run: Any = None) -> list[Any]:
     """The middleware pair of a channel run: withhold, then refuse.
 
     Each tool that is not on :data:`CHANNEL_RUN_TOOLS` leaves each model
-    request. A call to one anyway gets the channel error, and the tool never
-    runs.
+    request, unless :func:`write_tool_admitted` admits it for *run*. A call
+    to one anyway gets the channel error, and the tool never runs. With no
+    run, no write tool passes.
     """
-    return [WithholdTools(_off_list), RefuseTools(_off_list, channel_refusal)]
+    off = _off_list_for(run)
+    return [WithholdTools(off), RefuseTools(off, channel_refusal)]
 
 
 @dataclass
@@ -171,6 +216,11 @@ class ChannelRun:
     ``asker`` is the member who tagged the bot. Only :func:`open_tag_run`
     sets it. It is None for a workflow post, and then the hand-off of
     ``handoff.py`` is empty (rule 3b).
+
+    ``write_tools`` maps the name of each admitted write tool to the tool,
+    bound to this run. Only :func:`open_tag_run` fills it. The caller opens
+    ``tenant_session`` for the org of the run, binds the tenant, and calls
+    a tool with that session and the model arguments.
     """
 
     channel_id: str
@@ -181,6 +231,7 @@ class ChannelRun:
     pin: ChannelPin
     history: tuple[str, ...] = ()
     asker: str | None = None
+    write_tools: Mapping[str, Callable[..., Awaitable[str]]] = field(default_factory=dict)
 
     @property
     def scope(self) -> ChannelReadScope:
@@ -257,4 +308,77 @@ async def open_tag_run(db: Any, channel_id: Any, address_kind: str,
     run = await open_channel_run(db, channel.id, member)
     if run is None or run.scope.paused:
         return None
-    return dataclasses.replace(run, asker=member)
+    tagged = dataclasses.replace(run, asker=member)
+    tagged.write_tools = bind_write_tools(tagged)
+    return tagged
+
+
+def _bound_create_task(run: ChannelRun) -> Callable[..., Awaitable[str]]:
+    """:func:`create_task_for_asker`, bound to *run*. The bound tool takes
+    ``db``, ``title`` and ``description`` and nothing more, so a call cannot
+    name another run: ``run=`` at call time raises ``TypeError``."""
+
+    async def create_task_for_asker_bound(db: Any, *, title: Any,
+                                          description: Any = "") -> str:
+        return await create_task_for_asker(db, run=run, title=title,
+                                           description=description)
+
+    # The guard reads the name of a tool from ``__name__``
+    # (``acb_skills.tool_guard.tool_name``), so the bound tool carries the
+    # name on ``CHANNEL_WRITE_TOOLS``. The inner ``def`` keeps its own name,
+    # or its body would call itself.
+    create_task_for_asker_bound.__name__ = "create_task_for_asker"
+    create_task_for_asker_bound.__qualname__ = "create_task_for_asker"
+    return create_task_for_asker_bound
+
+
+def bind_write_tools(run: ChannelRun) -> dict[str, Callable[..., Awaitable[str]]]:
+    """Each write tool that :func:`write_tool_admitted` admits for *run*,
+    bound to *run*. The model gives only the arguments of the task.
+
+    Duties of the caller that runs a bound tool:
+
+    * Open ``tenant_session`` for the org of the run, and bind the tenant of
+      the context to the same org (``ask_decision`` reads it).
+    * Pass ``title`` and ``description`` by name, each read from the model
+      call. Never splat the model arguments: any other key raises
+      ``TypeError``, and the tool writes nothing.
+    * Commit, then call ``shell.cache.bump_member_safe`` for the asker. The
+      subject task sends no event, so no sink moves My Day
+      (``park.bump_owner_my_day`` is the precedent).
+    """
+    entries: dict[str, Callable[[ChannelRun], Callable[..., Awaitable[str]]]] = {
+        "create_task_for_asker": _bound_create_task,
+    }
+    return {name: entries[name](run)
+            for name in CHANNEL_WRITE_TOOLS if write_tool_admitted(run, name)}
+
+
+async def create_task_for_asker(db: Any, *, run: ChannelRun, title: Any,
+                                description: Any = "") -> str:
+    """The write tool: ask for a task in the asker's personal project.
+
+    *db* is the caller's tenant session of the org of the run. *run* comes
+    from the binding of :func:`open_tag_run`, never from the model. The
+    model gives *title* and *description* only.
+
+    It parks the write as a My Day decision of the asker
+    (``acts.park_act``). It makes no task, and it answers the model with a
+    short text. A refusal writes nothing.
+
+    It does not commit. The caller commits the session, and then calls
+    ``shell.cache.bump_member_safe`` for ``run.asker``, as the workflow park
+    does after its commit (``park.bump_owner_my_day``). Call the bound tool
+    of :func:`bind_write_tools`, never this function with a run from model
+    input.
+    """
+    from gateway.routes.projects.decisions import DecisionRefused
+    from gateway.team_channels.acts import ActRefused, park_act
+
+    if not write_tool_admitted(run, "create_task_for_asker"):
+        return NOT_PARKED_TEXT
+    try:
+        parked = await park_act(db, run, title=title, description=description)
+    except (ActRefused, DecisionRefused):
+        return NOT_PARKED_TEXT
+    return NOT_PARKED_TEXT if parked is None else PARKED_TEXT

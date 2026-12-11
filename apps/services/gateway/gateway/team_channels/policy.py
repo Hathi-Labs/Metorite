@@ -18,8 +18,9 @@ Rules that must stay true:
   locks the ``org_group`` row ``FOR NO KEY UPDATE`` (A11), checks limit (a)
   through :func:`~gateway.team_channels.group_read.bound_group_read`, and
   writes one upsert. Each refusal is a :class:`PolicyError`, a 422.
-* The closed list of actions is empty (A2). FO-43c adds names here, with no
-  migration.
+* The closed list of actions holds ``create_task`` only (FO-43c-2a, Q-F).
+  A save that names it needs ``projects`` in ``scope.apps``
+  (:data:`ACTION_APPS`). A new name comes with no migration.
 * A CRM field is a core field of the kind only (A9): a field of the record
   model, and not a field of ``MirrorFields`` or a projected field.
 """
@@ -53,8 +54,17 @@ TITLE_FIELDS: dict[str, tuple[str, ...]] = {
     "organizations": ("name",),
 }
 
-#: The actions that a policy may allow. Empty in FO-43b (A2).
-ACTIONS: tuple[str, ...] = ()
+#: The action that makes a task in the personal project of the asker
+#: (FO-43c-2a, rule 3a). The write parks for the asker in My Day.
+CREATE_TASK = "create_task"
+
+#: The actions that a policy may allow (A2, Q-F).
+ACTIONS: tuple[str, ...] = (CREATE_TASK,)
+
+#: The app that each action needs in ``scope.apps``. A save refuses an
+#: action whose app the scope does not name, and the read rule
+#: (``read_scope.channel_read_scope``) gives no such action to a run.
+ACTION_APPS: dict[str, str] = {CREATE_TASK: "projects"}
 
 #: The keys of ``scope`` (A1).
 SCOPE_KEYS: tuple[str, ...] = ("apps", "projects", "crm_kinds", "fields")
@@ -224,10 +234,24 @@ def check_scope(raw: Any) -> dict[str, Any]:  # noqa: C901 - one branch per rule
     return out
 
 
-def check_actions(raw: Any) -> list[str]:
-    """The stored form of *raw*, or a :class:`PolicyError` (A2).
+def action_allowed(action: str, scope: Any) -> bool:
+    """True when *action* is on :data:`ACTIONS` and *scope* names its app.
 
-    The closed list :data:`ACTIONS` is empty, so each value is refused.
+    *scope* is the stored scope of a policy. A scope that is not an object
+    names no app, so the action fails closed.
+    """
+    if action not in ACTIONS:
+        return False
+    apps = scope.get("apps") if isinstance(scope, dict) else None
+    return isinstance(apps, list) and ACTION_APPS.get(action) in apps
+
+
+def check_actions(raw: Any, scope: Any = None) -> list[str]:
+    """The stored form of *raw*, or a :class:`PolicyError` (A2, Q-F).
+
+    Each value must be on the closed list :data:`ACTIONS`. Each action also
+    needs its app (:data:`ACTION_APPS`) in ``scope.apps`` of *scope*, the
+    checked scope of the same save. No scope names no app, so a name fails.
     """
     if not isinstance(raw, list) or not all(isinstance(v, str) for v in raw):
         raise PolicyError("bad_actions", "actions must be a list of strings.")
@@ -236,6 +260,11 @@ def check_actions(raw: Any) -> list[str]:
     bad = [a for a in raw if a not in ACTIONS]
     if bad:
         raise PolicyError("bad_actions", f"Unknown action(s): {bad}.")
+    for action in dict.fromkeys(raw):
+        if not action_allowed(action, scope):
+            raise PolicyError(
+                "bad_actions",
+                f"The action '{action}' needs '{ACTION_APPS[action]}' in scope.apps.")
     return list(dict.fromkeys(raw))
 
 
