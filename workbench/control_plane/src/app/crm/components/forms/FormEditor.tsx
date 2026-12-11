@@ -62,6 +62,7 @@ import {
 import { addSwitchQuestion, asksBeforeMove, followChoices, moveWords, retarget, routingIssues, rulesSentence } from "../../lib/forms/routing";
 import { codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
 import { followRead, keepEdits, landAnswer, takeRead, type Held } from "../../lib/forms/followServer";
+import { LATE_PICTURE, placePicture } from "../../lib/forms/landing";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
 import { publishAsks, publishWords } from "../../lib/forms/publishWords";
@@ -125,6 +126,7 @@ export default function FormEditor({
   onApproveMail,
   onBack,
   onSeen,
+  onSayGone,
   contactRefused = false,
   landingOn = false,
   startOn = "settings",
@@ -147,6 +149,8 @@ export default function FormEditor({
   onBack: () => void;
   /** The Share tab read which websites loaded the form (UX-5). */
   onSeen?: (id: string, seen: NonNullable<Form["seen_on"]>) => void;
+  /** Words that come after this editor is gone, so it cannot show them itself. */
+  onSayGone?: (words: string) => void;
   /** A publish from the list got 422 `privacy_contact_required`. Open at the field. */
   contactRefused?: boolean;
   /** `form_landing` of `GET /crm/mode`: the Page card shows (WF-4). Off: no card. */
@@ -213,6 +217,16 @@ export default function FormEditor({
   // The model on screen now, for an answer that comes after more typing (the save race).
   const latest = useRef(model);
   latest.current = model;
+
+  // The first save of a new form opens another editor, and Back closes this one. A picture can still arrive then.
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
+  const sayLate = (words: string) => (here.current ? setError(words) : onSayGone?.(words));
 
   /** Take the answer of a call that began with `started`. Words typed since then stay, and show as unsaved. */
   function land(started: FormModel, out: Form) {
@@ -344,7 +358,16 @@ export default function FormEditor({
       </LookCard>
 
       {landingOn ? (
-        <LandingCard landing={model.landing ?? null} onChange={(landing) => setModel((m) => patchModel(m, { landing }))}>
+        <LandingCard
+          landing={model.landing ?? null}
+          onChange={(landing) => setModel((m) => patchModel(m, { landing }))}
+          onLate={(was, id) => {
+            const landing = here.current ? placePicture(latest.current.landing, was, id) : null;
+            if (landing) set({ landing });
+            else sayLate(LATE_PICTURE);
+          }}
+          onSay={sayLate}
+        >
           <IssueLines issues={bySection("landing")} />
         </LandingCard>
       ) : null}

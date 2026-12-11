@@ -59,6 +59,7 @@ not write a second copy of that seam. A bare test file name is under
    - `confine(min_abi)` fails closed on Linux with `Refused("unavailable")`. The OCR child asks ABI 4, and the web child asks ABI 1 (the file system), because seccomp already refuses `socket`.
    - `SECCOMP_DENIED` holds `truncate` and the `chmod`, `chown`, `utime` and `xattr` calls, so a file of the gateway user is safe at every ABI. Both workers call `close_inherited_fds()` first.
    - `allow_only()` is the opt-in ALLOW list (task 6040, `one_assistant_context.md` §4.1.2). The OCR child calls it last, before its first hostile byte. After it, the child makes the twelve calls of `SECCOMP_ALLOWED` only. ⚠️ A new call there needs a reason in the table of the spec. The other children keep the deny list, and a fence pins that list byte for byte.
+   - `oom_first()` makes the kernel pick the child, and not the gateway, at an out-of-memory kill. It must run before `confine`. The OCR child calls it in `_limit_self`. The gateway unit has `OOMPolicy=continue` for the same reason.
    - Fences: `test_attachment_ocr.py` (`TestTheConfinement`), `test_attachment_ocr_allow_list.py` and `test_web_reader_confine.py`.
 5. write_artifact.py -- the `write_artifact` tool, which surfaces created files in the UI.
    - TC-3a (`team_chats.md` §6.1): `team_chat_write_refusal` is the ONE rule of a file that other people read. Each new writer of a working dir asks it, with the RESOLVED path. A chat that read a team chat writes only in its own `inputs/` and `outputs/`. Fence: `test_team_chats_files.py`.
@@ -167,6 +168,8 @@ not write a second copy of that seam. A bare test file name is under
    - Fences: `test_run_command_tool.py`, `test_maf_code_session.py` (R8), `test_projects_sandbox_tools.py`, `test_generated_addendum.py`, `test_app_builder_engine.py`.
 5f. attachment_text.py + attachment_tools.py -- `read_attachment` (spec `projects_ai_chat.md` §22).
    - `attachment_text` parses bytes only, with no subprocess and no code. Every cap is a module constant there. No regex may run over a whole line of HTML.
+   - `attachment_mail` reads an attached mail (`.eml`). Put each cap in front of the standard library parser. Fence: `test_attachment_mail.py`.
+   - Each refusal sentence says what the member does next (task 6040). Fence: `test_attachment_refusals.py`, which also fails on a new refusal with no next step.
    - `attachment_tools` takes the workspace and the thread from `artifact_context()`, and only a file name from the model. `agent_paths.upload_dir_rel` is the ONE rule for where an upload lands.
    - Do not add a second reader of an attachment. `attachment_tools.parse_bounded` is the ONE bounded parse of the process. `read_attachment` is a core floor tool in `_FLOOR_KEEP`.
    - Fences: `test_read_attachment.py`, `test_chat_upload_every_agent.py`, `test_email_attachment_text.py`, `test_attachment_xlsx.py`.

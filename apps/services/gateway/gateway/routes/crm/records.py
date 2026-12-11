@@ -92,9 +92,12 @@ from gateway.routes.crm.field_studio import (
     custom_for_patch,
 )
 from gateway.routes.crm.pipeline import (
+    ENTITY_TYPES,
     NO_EXISTING_RECORD,
+    ORIGIN_LIVE,
     _require_entry_fields,
     apply_status_transition,
+    record_entry,
 )
 from gateway.routes.projects.core import require_precondition
 from pydantic import BaseModel
@@ -484,6 +487,9 @@ async def create_record(
         if custom:
             values["custom"] = custom
         row = await insert_row(db, entity.table, values)
+        if entity.slug in ENTITY_TYPES:
+            # CRX 4a: the entry row of a new lead or deal, in this transaction.
+            await record_entry(db, entity, row, actor=actor(user), origin=ORIGIN_LIVE)
         return row_to_dict(row, entity.model)
 
 
