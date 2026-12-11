@@ -103,6 +103,9 @@ import { whenWords } from "./lib/externalEntries";
 import { useExternalEntries, visibleWindow } from "./lib/useExternalEntries";
 import { NewEventModal } from "./components/NewEventModal";
 import { useCreatedEvents } from "./lib/useCreatedEvents";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import { changeConfirm, movePatch, movedView, type MeetingPatch } from "./lib/meetingChange";
+import type { ExternalView } from "./lib/externalEntries";
 import { defaultWhen } from "@/lib/reminderClock";
 import { runReminderAct } from "@/lib/shell/reminderOpen";
 import { ShellJob } from "@/lib/shell/doJob";
@@ -185,7 +188,20 @@ export function CalendarView() {
     (variant: "success" | "error", title: string) => toast.show({ key: "calendar-event", variant, title }),
     [toast],
   );
-  const { views: externals, create: createEvent, retry: retryEvent } = useCreatedEvents(read, readExternals, sayEvent);
+  const {
+    views: externals,
+    create: createEvent,
+    retry: retryEvent,
+    change: changeMeeting,
+    cancel: cancelMeeting,
+    preview: previewMeeting,
+    unpreview: unpreviewMeeting,
+  } = useCreatedEvents(read, readExternals, sayEvent);
+  // MEET-3: the change window of a sent meeting, and the confirm of a drag.
+  const [editMeeting, setEditMeeting] = useState<ExternalView | null>(null);
+  const [moveAsk, setMoveAsk] = useState<{ view: ExternalView; patch: MeetingPatch } | null>(null);
+  // A hidden calendar still holds my time, so the clash line of both windows reads it.
+  const eventsOfMyTime = [...externals, ...readAll.filter((a) => !a.declined && !externals.some((x) => x.id === a.id))];
   const [newEvent, setNewEvent] = useState<{ date: string; time: string } | null>(null);
   const eventsOffered = calendarEventsOn() && invitesServed;
   const openNewEvent = (at?: Date) =>
@@ -935,6 +951,14 @@ export function CalendarView() {
               reserveAllDay={calendarEventsOn()}
               onOpenExternal={setExternalId}
               onMeetingCopy={(url) => void copyCallLink(url)}
+              onMoveMeeting={(id, to) => {
+                const v = externals.find((x) => x.id === id);
+                const patch = v ? movePatch(v, to.ms, to.iso, remZone) : null;
+                if (!v || !patch) return;
+                // The block moves at once, and goes back on "Keep as it was".
+                previewMeeting(movedView(v, patch));
+                setMoveAsk({ view: v, patch });
+              }}
               onMeetingRetry={(id) => {
                 const v = externals.find((x) => x.id === id);
                 if (v) void retryEvent(id, v);
@@ -1052,15 +1076,62 @@ export function CalendarView() {
           onAnswered={readExternals}
           onCopy={(url) => void copyCallLink(url)}
           onRetry={(id) => void retryEvent(id, externalOpen)}
+          onChange={(v) => {
+            setExternalId(null);
+            setEditMeeting(v);
+          }}
+          onCancelMeeting={(v) => {
+            setExternalId(null);
+            void cancelMeeting(v);
+          }}
         />
       )}
+
+      {eventsOffered && editMeeting && (
+        <NewEventModal
+          zone={remZone}
+          at={defaultWhen(Date.now(), remZone)}
+          busy={eventsOfMyTime}
+          edit={editMeeting}
+          onClose={() => setEditMeeting(null)}
+          onSave={() => setEditMeeting(null)}
+          onUpdate={(v, patch) => {
+            setEditMeeting(null);
+            void changeMeeting(v, patch);
+          }}
+        />
+      )}
+
+      {moveAsk && (() => {
+        const words = changeConfirm(moveAsk.view, moveAsk.patch);
+        return (
+          <ConfirmDialog
+            open
+            title={words.title}
+            subject={words.subject}
+            body={words.body}
+            confirmLabel={words.confirmLabel}
+            cancelLabel={words.cancelLabel}
+            icon="Send"
+            confirmVariant="primary"
+            onConfirm={() => {
+              unpreviewMeeting(moveAsk.view.id);
+              setMoveAsk(null);
+              void changeMeeting(moveAsk.view, moveAsk.patch);
+            }}
+            onCancel={() => {
+              unpreviewMeeting(moveAsk.view.id);
+              setMoveAsk(null);
+            }}
+          />
+        );
+      })()}
 
       {eventsOffered && newEvent && (
         <NewEventModal
           zone={remZone}
           at={newEvent}
-          // A hidden calendar still holds my time, so the clash line reads it.
-          busy={[...externals, ...readAll.filter((a) => !a.declined && !externals.some((x) => x.id === a.id))]}
+          busy={eventsOfMyTime}
           onClose={() => setNewEvent(null)}
           onSave={(body) => {
             setNewEvent(null);
