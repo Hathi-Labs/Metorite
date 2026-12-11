@@ -53,6 +53,13 @@ gateway reads them.
   it only after the release serves on every box (R6). A name in the list
   spends nothing, so its flip is gate ``enforcement-flip``. Fence:
   ``tests/unit/test_crm_journey_log_r8.py``.
+* ``CRM_FUNNEL_ORGS`` — the organization ids that get the funnel of drop-offs
+  (CRX rung 4c, task 6059, ``crm_complete.md`` §7). The grammar is the one of
+  ``CRM_ORGS``. An empty list allows no organization:
+  ``GET /crm/reports/funnel/v2`` and its ``/dropped`` answer 404, and
+  ``GET /crm/mode`` leaves out ``funnel``. :func:`funnel_allowed` is the one
+  check. A name in the list spends nothing, so its flip is gate
+  ``enforcement-flip``. Fence: ``tests/unit/test_crm_funnel_v2_r8.py``.
 * ``CRM_FILL_RANK_ORGS`` — the organization ids that get the fill rank and
   the source labels of the mirror (WS-53 CRM-Q17a-1, ``crm_platform.md``
   §18.9.3). The grammar is the one of ``CRM_ORGS``. An empty list allows no
@@ -414,6 +421,25 @@ def journey_log_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_journey_log_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_funnel_orgs() -> frozenset[str]:
+    """The organization ids that get the funnel (CRX 4c). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_funnel_orgs or ""))
+
+
+def funnel_allowed(organization_id: str | None) -> bool:
+    """True when this org gets the funnel of drop-offs (CRX 4c, task 6059).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_FUNNEL_ORGS``, or ``*`` there. It reads the settings on
+    each call, so a SIGHUP reload applies a flip (``docs/flag_reload.md``).
+    """
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_funnel_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -779,6 +805,19 @@ async def require_crm_forms(
     nothing else from the request.
     """
     if not forms_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_funnel(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization gets the funnel (CRX 4c).
+
+    It is a dependency of each route, so it runs before FastAPI checks a
+    query value. A dark org gets 404 for any request, also a bad one. It
+    reads ``user.organization_id`` and nothing else from the request.
+    """
+    if not funnel_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

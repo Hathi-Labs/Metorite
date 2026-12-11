@@ -32,6 +32,8 @@ _SWITCHES = frozenset({
     "crm_modules_orgs",
     # CRX rung 4a: the list of the journey log.
     "crm_journey_log_orgs",
+    # CRX rung 4c: the list of the funnel of drop-offs.
+    "crm_funnel_orgs",
 })
 
 

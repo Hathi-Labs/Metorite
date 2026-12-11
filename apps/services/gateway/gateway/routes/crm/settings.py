@@ -135,6 +135,7 @@ from gateway.routes.crm.flags import (
     crm_mirror_allowed,
     form_landing_allowed,
     forms_allowed,
+    funnel_allowed,
     pipelines_allowed,
 )
 from gateway.routes.crm.records import refuse_nul
@@ -456,6 +457,12 @@ class CrmModeModel(BaseModel):
     form_landing: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 4c (task 6059): ``true`` when ``CRM_FUNNEL_ORGS`` gives this Native CRM
+    #: the funnel of drop-offs. Each other CRM leaves it OUT. Each funnel route
+    #: checks the flag again (404).
+    funnel: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 #: CRM-Z10b: a Native CRM that the switch made. Read in Native mode only.
@@ -501,6 +508,7 @@ async def get_crm_mode(
         pipeline_create=True if mode == "native" and pipelines_allowed(org) else None,
         forms=True if mode == "native" and forms_allowed(org) else None,
         form_landing=True if mode == "native" and form_landing_allowed(org) else None,
+        funnel=True if mode == "native" and funnel_allowed(org) else None,
     )
 
 

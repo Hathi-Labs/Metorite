@@ -1152,6 +1152,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     crm_forms_orgs: str = ""
 
+    # `crm_funnel_orgs` (CRX rung 4c, task 6059, 2026-12-11) lists the
+    # organization ids whose CRM gets the funnel of drop-offs
+    # (`crm_complete.md` §7, 4c), in the grammar of `crm_orgs`. Default empty
+    # means NO organization: `GET /crm/reports/funnel/v2` and its `/dropped`
+    # answer 404, and `GET /crm/mode` leaves out `funnel`. The old funnel
+    # report needs no flag. The one reader is
+    # `gateway.routes.crm.flags.funnel_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). The routes read only, so a
+    # flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_funnel_v2_r8.py.
+    crm_funnel_orgs: str = ""
+
     # `CRM_HEALTH_ORGS` (DIG-6, task 5257, email_app_master_plan.md §24.2a)
     # lists the organization ids whose CRM store the hourly health check
     # reads, with a comma between ids, or `*`. Empty: off, the default. Off,
