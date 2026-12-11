@@ -1880,24 +1880,68 @@ def test_html_past_its_input_cap_stops(monkeypatch) -> None:
     assert got.text.count("one") == 6
 
 
-def test_a_dense_file_at_the_size_cap_answers_in_seconds() -> None:
+def test_a_dense_file_at_the_size_cap_answers_in_seconds(monkeypatch) -> None:
     """P2 of round 2: ``"<i> " * 6_000_000`` (24 MB) held a parse slot for
-    19.4 s. The input cap ends it with ``stopped`` (about 3.3 s idle)."""
-    got, took = _cpu_html(("<i> " * 6_000_000).encode())
+    19.4 s. The input cap ends it with ``stopped`` (about 3 s of CPU idle)."""
+    got, took, work = _cpu_html(monkeypatch, ("<i> " * 6_000_000).encode())
     assert got.stopped is True
-    assert took < 6.0, took
+    _assert_bounded_work(work)
+    assert took < _HANG_GUARD_S, took
 
 
 _DENSE = 24_000_000
+#: A hang guard, never a budget (task 5987). The bound that holds the slot
+#: short is the work count of :func:`_assert_bounded_work`. A 24 MB read
+#: takes about 3 s of CPU on the dev box and 6.2 s on a slow CI runner, so a
+#: seconds budget measured the runner (``test_no_new_clock_flakes.py``).
+_HANG_GUARD_S = 30.0
 
 
-def _cpu_html(data: bytes) -> tuple[at.Extracted, float]:
-    """The read and the CPU seconds of this thread. Wall time on a shared dev
-    box swings by a factor of five under the load of other sessions, and CPU
-    time does not. A slot is held for the CPU time, give or take the load."""
+class _FeedWork:
+    """What the parser was given: the characters fed, and the most that one
+    feed could scan (the held construct plus the new chunk)."""
+
+    def __init__(self) -> None:
+        self.fed = 0
+        self.widest = 0
+
+
+def _cpu_html(monkeypatch, data: bytes) -> tuple[at.Extracted, float, _FeedWork]:
+    """The read, the CPU seconds of this thread, and the work of each feed.
+
+    The parse costs CPU in proportion to the characters that each feed scans,
+    so a count of those characters is the bound that does not depend on the
+    speed or the load of the box. The seconds are only for the hang guard."""
+    work = _FeedWork()
+    feed = at._Html.feed
+
+    def counted(page: Any, chunk: str) -> None:
+        work.fed += len(chunk)
+        work.widest = max(work.widest, len(page.rawdata) + len(chunk))
+        feed(page, chunk)
+
+    monkeypatch.setattr(at._Html, "feed", counted)
     started = time.thread_time()
     got = at.extract_text(data, ".html", seconds=60.0)
-    return got, time.thread_time() - started
+    return got, time.thread_time() - started, work
+
+
+def _assert_bounded_work(work: _FeedWork) -> None:
+    """The two bounds of :func:`attachment_text._feed_bounded`: at most
+    ``MAX_HTML_CHARS`` characters in all (review round 2), and no feed scans
+    more than the held construct plus one chunk (review round 1).
+
+    The figures are fixed here, not read from the module, so a change that
+    raises a cap fails this test. 4 M characters cost about 3 s of CPU on the
+    dev box, and 24 M characters cost about 19 s."""
+    assert 0 < work.fed <= _PARSE_CHARS, work.fed
+    assert work.widest <= _FEED_SCAN, work.widest
+
+
+#: The caps of review rounds 1 and 2 (``MAX_HTML_CHARS``, and
+#: ``MAX_HTML_HELD`` plus ``_CHUNK``), as fixed figures.
+_PARSE_CHARS = 4_000_000
+_FEED_SCAN = 64 * 1024 + 64 * 1024
 _X60 = "x" * 60_000
 
 
@@ -1915,11 +1959,12 @@ def _rep(unit: str) -> bytes:
 ], ids=["quoted-attrs", "comments", "cdata", "pi", "end-no-name", "decl", "comment-in-attr",
         "nested-quotes", "slash-run", "eq-run", "bare-attrs", "unclosed-a", "unclosed-quote",
         "script-blocks", "style-blocks", "spaces", "amp-holdback", "lt-run", "td-run"])
-def test_each_hostile_file_of_24_mb_answers_in_seconds(unit: str) -> None:
+def test_each_hostile_file_of_24_mb_answers_in_seconds(monkeypatch, unit: str) -> None:
     """The 19 files of the reviewer's ``p11.py``, each at 24 MB."""
-    got, took = _cpu_html(_rep(unit))
+    got, took, work = _cpu_html(monkeypatch, _rep(unit))
     assert isinstance(got, at.Extracted)
-    assert took < 6.0, took
+    _assert_bounded_work(work)
+    assert took < _HANG_GUARD_S, took
 
 
 

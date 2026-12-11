@@ -90,9 +90,20 @@ def test_the_caps_keep_the_newest() -> None:
     many = [("user", f"turn {i}") for i in range(h.MAX_TURNS + 5)]
     kept = h.member_turns({}, _payload(*many), typed="")
     assert len(kept) == h.MAX_TURNS and kept[-1] == f"turn {h.MAX_TURNS + 4}"
-    big = h.member_turns({}, _payload(*[("user", "y" * h.TURN_CHARS)] * h.MAX_TURNS),
-                         typed="")
+    # A paste above TYPED_MAX is not the member's words, so a long turn is as
+    # long as TYPED_MAX at most (CTX-2, task 5890: 40 turns, 48,000 in all).
+    from acb_common.assistant_profile import TYPED_MAX
+
+    width = min(h.TURN_CHARS, TYPED_MAX)
+    marked = [("user", f"{i:02d}" + "y" * (width - 2)) for i in range(h.MAX_TURNS)]
+    big = h.member_turns({}, _payload(*marked), typed="")
     assert big and sum(len(t) for t in big) <= h.TOTAL_CHARS
+    # The oldest go first: the newest turn stays, and the first turn does not.
+    assert big[-1].startswith(f"{h.MAX_TURNS - 1:02d}") and not big[0].startswith("00")
+
+
+def test_the_handoff_sizes_are_the_ctx2_sizes() -> None:
+    assert (h.MAX_TURNS, h.TURN_CHARS, h.TOTAL_CHARS) == (40, 8_000, 48_000)
 
 
 def test_line_breaks_stay_and_indent_under_their_item() -> None:

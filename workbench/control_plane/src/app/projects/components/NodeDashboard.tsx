@@ -271,6 +271,11 @@ function ChildRow({
         <span className="shrink-0 text-xs text-muted-foreground">
           {child.tasks} {child.tasks === 1 ? "task" : "tasks"}
         </span>
+        {/* The row opens that child: the chevron says so (task 5923). */}
+        <Icon
+          name="ChevronRight"
+          className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+        />
       </div>
       <MixBar counts={child.by_category} total={child.tasks} />
     </button>
@@ -553,6 +558,22 @@ export default function NodeDashboard({
         <div className="md:col-span-3">
           {rows.length > 0 ? (
             <div className="space-y-1.5">
+              {/* The next step, named: what this node holds, and how many. */}
+              {children.length > 0 && level !== "mine" ? (
+                <h3
+                  data-testid="node-children-heading"
+                  className="px-1 pb-0.5 text-xs font-medium text-muted-foreground"
+                >
+                  {level === "portfolio"
+                    ? "Spaces"
+                    : level === "project" || level === "subproject"
+                      ? "Subprojects"
+                      : personal
+                        ? "Folders and projects"
+                        : "Projects"}{" "}
+                  ({children.length})
+                </h3>
+              ) : null}
               {rows.map((row) =>
                 row.kind === "own" ? (
                   <OwnRow key="__own" row={row} level={level} />

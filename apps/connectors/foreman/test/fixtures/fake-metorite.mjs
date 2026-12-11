@@ -1,0 +1,58 @@
+// A fake Metorite MCP server on 127.0.0.1. SYNTHETIC: the shapes follow
+// apps/services/agent_edge/agent_edge/tools.py (agent_run, run_activity, whoami).
+// Usage: node fake-metorite.mjs <state.json> <calls.jsonl>. It prints its port.
+// It reads the state at each request, so a test changes it by writing the file.
+import fs from 'node:fs';
+import http from 'node:http';
+
+const [, , stateFile, callsFile] = process.argv;
+// The test that started it is gone (its pipe closed): end too, so a cut test run leaves nothing.
+process.stdin.on('end', () => process.exit(0)).on('error', () => process.exit(0)).resume();
+const claimed = new Set();
+let held = []; // the answers that wait for a gate
+const record = (o) => fs.appendFileSync(callsFile, JSON.stringify({ at: Date.now(), ...o }) + '\n');
+
+http.createServer((req, res) => {
+  let raw = '';
+  req.on('data', (d) => { raw += d; });
+  req.on('end', () => {
+    const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    const goodToken = req.headers.authorization === `Bearer ${st.token}`;
+    const msg = raw ? JSON.parse(raw) : {};
+    const tool = msg.params && msg.params.name;
+    const args = (msg.params && msg.params.arguments) || {};
+    record({ path: req.url, method: msg.method, tool, args, goodToken, agent: req.headers['x-fake-agent'] === '1', session: req.headers['mcp-session-id'] || null });
+    const send = (code, body, headers = {}) => { res.writeHead(code, { 'Content-Type': 'application/json', ...headers }); res.end(body === null ? '' : typeof body === 'string' ? body : JSON.stringify(body)); };
+    if (st.status && st.status !== 200) return send(st.status, { error: 'x' }, { ...(st.status >= 300 && st.status < 400 ? { Location: '/evil' } : {}), ...(st.retryAfter ? { 'Retry-After': String(st.retryAfter) } : {}) });
+    if (req.url !== '/mcp') return send(200, { evil: true });
+    if (!goodToken) return send(401, { error: 'invalid_token' });
+    if (msg.method === 'initialize') return send(200, { jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fake', version: '1' } } }, { 'Mcp-Session-Id': `s-${st.session || 1}` });
+    if (st.session && req.headers['mcp-session-id'] && req.headers['mcp-session-id'] !== `s-${st.session}`) return send(404, { error: 'gone' });
+    if (msg.method === 'notifications/initialized') return send(202, null);
+    if (st.raw !== undefined) return send(200, st.raw);
+    let out = null;
+    const wake = (r) => `${r.task_id} ${r.last_activity_at}`;
+    const runs = (st.runs || []).map((r) => (claimed.has(wake(r)) ? { ...r, status: 'in_progress', state: 'active', needs_agent: null } : r));
+    if (tool === 'whoami') out = { email: 'me@example.invalid', organization_id: 'org', scopes: ['projects:read', 'projects:write'], connection_name: { untrusted_text: 'My PC' }, ...(st.who || {}) };
+    if (tool === 'list_agent_runs') {
+      const waits = st.noFilter ? runs : runs.filter((r) => r.needs_agent);
+      out = st.paged ? { runs: args.cursor ? waits.slice(1) : waits.slice(0, 1), nextCursor: args.cursor ? null : '1' } : { runs: waits, nextCursor: null };
+    }
+    if (tool === 'get_agent_run') {
+      const acts = ((st.activities || {})[args.run_id] || []).filter((a) => args.after === undefined || a.seq > args.after);
+      if ((st.detail || {})[args.run_id] !== 'error') out = { run: (st.detail || {})[args.run_id] || runs.find((r) => r.id === args.run_id), activities: acts, cursor: acts.length ? acts[acts.length - 1].seq : args.after ?? null };
+    }
+    if (tool === 'claim_task') { for (const r of st.runs || []) if (r.task_id === args.task_id && !st.noClaim) claimed.add(wake(r)); out = { claimed: true }; }
+    const result = out && !st.toolError ? { content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out, isError: false } : { content: [{ type: 'text', text: 'busy' }], isError: true, ...(st.toolError && st.toolError.retry_after ? { structuredContent: st.toolError } : {}) };
+    const answer = { jsonrpc: '2.0', id: msg.id, result };
+    if (st.sse) return send(200, `event: message\ndata: ${JSON.stringify(answer)}\n\n`, { 'Content-Type': 'text/event-stream' });
+    // A gate: the last read of the vet waits until `gate` watchers are there, or 5 seconds.
+    if (st.gate && tool === 'get_agent_run' && args.after !== undefined) {
+      held.push(() => send(200, answer));
+      const open = () => { for (const h of held) h(); held = []; };
+      if (held.length >= st.gate) open(); else if (held.length === 1) setTimeout(open, 5000);
+      return undefined;
+    }
+    return send(200, answer);
+  });
+}).listen(0, '127.0.0.1', function listening() { console.log(this.address().port); });

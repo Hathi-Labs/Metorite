@@ -156,6 +156,15 @@ catalog product. The product is a Studio object of the system package
 ``crm``, read and written through ``gateway/studio``. An org outside
 ``CRM_PRODUCTS_ORGS`` gets 404.
 
+``own_modules.py`` is CRX-1a (task 2734) — ``POST /crm/modules`` and ``POST
+/crm/modules/{module}/records``, the modules that a company makes. A module is
+a Studio object of the system package ``crm``. ``modules.py`` asks it first for
+a name that starts with ``m_``. An org outside ``CRM_MODULES_ORGS`` gets 404.
+
+``form_module.py`` is WF-2c (task 5896): a module of the company as the place
+of a form's answers. It adds no route. It is one ``TargetSource`` of
+``gateway/form_targets.py``.
+
 ``forms.py`` is CRM-FORMS S2 (task 4936, ``crm_conversational.md`` CRM-M10)
 — the web forms of a Native CRM: the list, the targets, the draft and its
 PATCH, publish, pause, close, the token rotate, the soft delete and the
@@ -179,6 +188,13 @@ no SQL of its own.
 ``APP_HOME_ORGS`` does not hold the org. It reuses the pipeline report, the
 board lanes, the list builder and the My Day reads, so each number equals the
 page that it links to.
+
+``form_preview.py`` is CRM-FORMS S3 and WF-1a (tasks 4937 and 5891): ``GET
+/crm/forms/{id}/preview`` and ``POST /crm/forms/preview``, the page of a saved
+form and of edits that are not saved. Both only read.
+
+``form_routing.py`` is CRM-FORMS WF-2b (task 5895): the rules that pick the
+pipeline, the stage and the owner of an answer. It has no route.
 
 ``form_test.py`` is CRM-M10-UX-4 (task 5014): ``POST /crm/forms/{id}/test``,
 the test submit of a CRM admin. It runs the one write of a post in a
@@ -210,6 +226,7 @@ from gateway.routes.crm import field_rules as _field_rules  # noqa: F401
 from gateway.routes.crm import field_studio as _field_studio  # noqa: F401
 from gateway.routes.crm import fields as _fields  # noqa: F401
 from gateway.routes.crm import form_embed as _form_embed  # noqa: F401
+from gateway.routes.crm import form_preview as _form_preview  # noqa: F401
 from gateway.routes.crm import form_test as _form_test  # noqa: F401
 from gateway.routes.crm import forms as _forms  # noqa: F401
 from gateway.routes.crm import home as _home  # noqa: F401
@@ -217,6 +234,7 @@ from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401
 from gateway.routes.crm import mapping_plans as _mapping_plans  # noqa: F401
 from gateway.routes.crm import modules as _modules  # noqa: F401
 from gateway.routes.crm import note_search as _note_search  # noqa: F401
+from gateway.routes.crm import own_modules as _own_modules  # noqa: F401
 from gateway.routes.crm import package_fields as _package_fields  # noqa: F401
 from gateway.routes.crm import pipeline as _pipeline  # noqa: F401
 from gateway.routes.crm import pipelines as _pipelines  # noqa: F401

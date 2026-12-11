@@ -1286,6 +1286,12 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "download",
         "The source of an approved Studio screen that the sandbox frame loads. It is code, not an act.",
     ),
+    # STU-FILE Q6 (task 5774): the upload of a file for a file field of a record. The parent page opens
+    # the picker and sends the bytes. The chat saves the {id} with the write that names it.
+    "POST /api/studio/packages/{}/objects/{}/files": (
+        "file-upload",
+        "The member picks a file on the device for a file field of a Studio record. A model cannot hold the bytes.",
+    ),
     "GET /api/studio/packages/{}/objects/{}/records/{}/files/{}": (
         "download",
         "The bytes of a stored file of a Studio record, opened in a new tab. The chat reads the record.",
@@ -1347,6 +1353,12 @@ EXEMPT: dict[str, tuple[str, str]] = {
     "GET /api/chat/sessions/{}/messages": (
         "chat",
         "Reads the saved turns of a thread to draw it. It is the chat's own record.",
+    ),
+    # WS-60 AM-10 (task 6041): the count in the delete dialog of a chat.
+    "GET /api/artifacts": (
+        "chat",
+        "The delete dialog of a chat counts the files that stay (lib/chatDelete.ts). The read has "
+        "no click of its own. The member's act is the delete, and delete_chat sends it.",
     ),
     # PAR-11 part a (task 4012): three requests that the chat sends by itself.
     "GET /api/chat/pending-asks": (
@@ -1850,7 +1862,7 @@ P0_CEILING: dict[str, int] = {
 #: The most debt that each app may carry. A count may go down, never up.
 #: Lower the number in the change that pays the debt.
 DEBT_CEILING: dict[str, int] = {
-    "projects": 7,  # F3: UI_PLANNED, and UI_ACTIONS rows whose tool is PLANNED. SW-43c (task 1802) built the chat tools of agentRunsApi.withdrawAnswer and agentRunsApi.replaceAnswer (9 to 7). AP-9a (task 4370) added decisionsApi.askPerson and withdrawAsk, whose tools were PLANNED (gap G25, 7 to 9). AP-10a (task 4371) built ask_person and withdraw_ask (9 to 7).
+    "projects": 6,  # FORGE-W4 (task 5993) built the chat tool of agentRunsApi.start (7 to 6). F3: UI_PLANNED, and UI_ACTIONS rows whose tool is PLANNED. SW-43c (task 1802) built the chat tools of agentRunsApi.withdrawAnswer and agentRunsApi.replaceAnswer (9 to 7). AP-9a (task 4370) added decisionsApi.askPerson and withdrawAsk, whose tools were PLANNED (gap G25, 7 to 9). AP-10a (task 4371) built ask_person and withdraw_ask (9 to 7).
     "tasks": 1,  # P-1a (task 3112) paid enrich and suggest-title (9 to 7). P-1b (task 3922) paid the six capture rows of mail (7 to 1).
     "calendar": 9,  # MEET-3 (task 5917) added the change and the cancel of a sent meeting (7 to 9), paid by task 5919. MEET-2 (task 5916) added the create of a meeting, Try again and the send options (4 to 7), paid by task 5919. CE-19b (task 4997) added the reply to a mailed invite (3 to 4), paid by task 5000. CE-16e (task 5050) paid the read of the "New invites" list (4 to 3). CE-16f (task 5056) added Add to calendar and Dismiss (3 to 4), paid by task 5071. CE-16d (task 4993) added the read of the "New invites" list (2 to 3), paid by task 5050. CE-19 (task 3774) added the meeting answer, paid by P-1 (1 to 2). Paid by task 5000. CE-10c (task 66) added the list read, Sync now and Disconnect of the calendar connections, paid by P-1 (1 to 4). The switch of CE-10c follow-up (task 66) added the PATCH, paid by P-1 (5). P-1a (task 3112) paid the list read (5 to 4). P-1c (task 3923) paid Sync now and the switch (4 to 2). Disconnect waits for the owner's decision on C-04. Paid by task 3923. CAL-6a (task 1680) paid the day-state read with my_tasks_get_day_state (2 to 1).
     "email": 1,  # HIST-3 (task 5264) added the estimate read, the extend and Stop of the mail history (1 to 4), under the baseline of 13. HIST-3b (task 5383) paid the three rows with modes of get_rules_and_settings and update_account (4 to 1). SG-1 (task 2177, 2026-11-07) added the signature image upload, paid by SG-6 (task 2182). Paid by task 3111. P-2c (task 3919) exempted drafts/save, reply-card/bcc and reply-card/discard as the chat's own cards, and paid rules/patterns/review (14 to 10). P-2a (task 3111) paid the search, the facets, the folders, the older-mail read and the org counts (10 to 5). P-2b (task 3918, owner answer 6e45d0eb) paid the delete of a mail, the load of older mail and the removal of older mail, each on one card (5 to 2). PAR-13c (task 5006, owner answer 5072291e) exempted the signature image upload as `file-upload` (2 to 1).

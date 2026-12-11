@@ -41,13 +41,13 @@ async def pair(
     while True:
         await sleep(interval)
         if clock() >= ends:
-            raise p.PairExpired("The code ended after 10 minutes. Start the pairing again.")
+            raise p.PairExpired("The code ended after 10 minutes. Connect again.")
         answer = await api.pair_poll(start.device_code)
         if isinstance(answer, p.Paired):
             return answer
         if answer == "slow_down":
             interval += p.SLOW_DOWN_STEP_S
         elif answer == "expired_token":
-            raise p.PairExpired("The code ended after 10 minutes. Start the pairing again.")
+            raise p.PairExpired("The code ended after 10 minutes. Connect again.")
         elif answer == "access_denied":
             raise p.PairDenied("The admin refused this machine.")

@@ -978,11 +978,11 @@ async def test_an_inline_build_with_a_lock_fails_and_grants_no_pypi(inline: Any)
     # 5539 changed the lock rule: the model writes pins, and the host adds hashes.
     # Its fix round 2 added the allowed licences, the age rule and the advice to
     # prefer a pure-Python package. The owner added MIT-CMU to that list on
-    # 2026-12-08.
+    # 2026-12-08. Task 6028 added the rule of an empty `read_scopes`.
     import hashlib
 
     assert hashlib.sha256(w.ute._session_instructions().encode()).hexdigest() == (
-        "b29ae406d7230749c200dbae82c72c976093fad3cc93d266cf7913dd2bc7aa9d")
+        "768ae6b2ed901e30977ab0d78f5447799f668beabd3adc5c09c7bfdbdff0d5af")
     assert "{lock_rule}" not in w.ute._session_instructions()
 
 
@@ -1270,6 +1270,33 @@ async def test_inline_refusal_is_not_called_full(
     assert "capacity" not in told and "later" not in told
     _no_sandbox_word(told)
     assert any(e.get("outcome") == "not_started_SandboxRefused" for e in events), events
+    assert w.moves == [] and w.failures == [] and w.ute._INLINE_RUNS == {}
+
+
+@pytest.mark.parametrize(("name", "later"), [
+    ("SandboxBusy", True), ("SandboxUnavailable", True),
+    ("SandboxRefused", False), ("ValueError", False),
+])
+async def test_t6028_inline_uses_the_retry_rule_of_the_chat_path(
+        inline: Any, monkeypatch: pytest.MonkeyPatch, name: str, later: bool) -> None:
+    """Task 6028 round 3. The inline branch takes the rule of the chat path
+    (``_retry_helps``). A busy box and a container that did not settle answer
+    ``NOT_STARTED_INLINE`` (ask again later). A refusal and a bad value answer
+    ``REFUSED_INLINE``. The gap does not move, and the run keeps its build.
+
+    Mutation: answer ``NOT_STARTED_INLINE`` for a busy box only -> red."""
+    from orchestrator import sandbox_broker as sb
+
+    w = inline
+    error = ValueError if name == "ValueError" else getattr(sb, name)
+
+    async def fail() -> Any:
+        raise error("no start")
+
+    monkeypatch.setattr(w.broker, "acquire_tool", fail)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert told == (w.ute.NOT_STARTED_INLINE if later else w.ute.REFUSED_INLINE), told
+    _no_sandbox_word(told)
     assert w.moves == [] and w.failures == [] and w.ute._INLINE_RUNS == {}
 
 

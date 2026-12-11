@@ -20,14 +20,16 @@
  * `read_only` from the gateway, as a built-in block does.
  */
 import { useRouter } from "next/navigation";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import CustomScreen, { ScreenCellBoundary, ScreenFailure } from "@/components/studio/CustomScreen";
 import { useScreenAsk } from "@/components/studio/ScreenAskCard";
 import StudioBlockState from "@/components/studio/StudioBlockState";
+import Button from "@/components/ui/Button";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
+import type { PickWords } from "@/lib/studio/filePick";
 import type { PackageAccess } from "@/lib/studio/realDoor";
-import { type ScreenLoad, loadScreen, screenCacheKey } from "@/lib/studio/screenFiles";
+import { type HeldScreen, type ScreenLoad, loadScreen, nextScreen, screenCacheKey, screenText } from "@/lib/studio/screenFiles";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 /**
@@ -42,25 +44,40 @@ export interface CodeScreenCellProps {
   /** The `screen` of the view: the file `screens/<Name>.tsx`, or the old folder `screens/<name>/` (L1b-2 D9). */
   screen: string;
   door: StudioDataDoor;
-  /** The `sha` of the draft files. A new one reads the screen again, so a file written after the mount shows. */
+  /**
+   * The `sha` of the draft files, or `liveScreenVersion` of a live app. A new one reads the screen again, so a
+   * file written after the mount shows, and so does the screen of a new version. The old screen stays until
+   * the new files arrive.
+   */
   version?: string | null;
+  /** STU-FILE Q6. The app name and the field labels of the button "Choose a file for <field> in <app>". */
+  pickWords?: PickWords;
 }
 
-function ScreenRead({ pkg, access, screen, door, version = null }: CodeScreenCellProps) {
+function ScreenRead({ pkg, access, screen, door, version = null, pickWords }: CodeScreenCellProps) {
   const router = useRouter();
   const ask = useScreenAsk(door);
   const read = useCachedResource<ScreenLoad>(screenCacheKey(pkg, access, screen, version),
     () => loadScreen(pkg, access, screen), { revalidateOnFocus: false });
   const load = read.data;
-  // A revalidation that gives the same files keeps the same map, so the frame does not mount again.
-  const text = load?.kind === "ok" ? JSON.stringify([load.entry, load.files]) : null;
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const source = useMemo(() => (load?.kind === "ok" ? { files: load.files, entry: load.entry } : null), [text]);
+  // A read that gives the same files keeps the same map, so the frame does not mount again. That holds over a
+  // new `version` too: a publish that changed no file restarts no screen.
+  const text = useMemo(() => screenText(load), [load]);
+  const [held, setHeld] = useState<HeldScreen | null>(null);
+  const shown = nextScreen(held, `${access}:${pkg}:${screen}`, load, text);
+  if (shown !== held) setHeld(shown);
+  const source = shown?.source ?? null;
   if (source) {
     return (
       <div data-code-screen-cell="">
+        {load?.kind === "failed" ? (
+          <div role="status" className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            The newest version of this screen did not load. You may see an older one.
+            <Button variant="secondary" size="sm" onClick={read.refresh}>Try again</Button>
+          </div>
+        ) : null}
         <CustomScreen screenId={`screen:${screen}`} files={source.files} entry={source.entry} door={door} author={access === "owner"}
-          onNavigate={(href) => router.push(href)} onAsk={ask.onAsk} />
+          onNavigate={(href) => router.push(href)} onAsk={ask.onAsk} pickWords={pickWords} />
         {ask.card}
       </div>
     );

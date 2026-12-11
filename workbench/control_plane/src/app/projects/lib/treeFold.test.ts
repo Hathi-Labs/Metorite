@@ -63,6 +63,24 @@ describe("the rules", () => {
   });
 });
 
+describe("the active space (task 5923)", () => {
+  it("a close by the member wins over an earlier open", () => {
+    const opened = withOpen(CLOSED, ["space-1"], "me");
+    const closed = toggled(opened, "space-1", "me", false);
+    expect(closed.open.has("space-1")).toBe(false);
+    // A refetch does not call openFolds again, so nothing re-opens it.
+    expect(closed.open.size).toBe(0);
+  });
+
+  it("the active space opens once for each time it becomes active", () => {
+    let st = withOpen(CLOSED, ["space-1"], "me");
+    st = toggled(st, "space-1", "me", false);
+    // The member goes to another space and comes back: the tree opens it again.
+    st = withOpen(st, ["space-1"], "me");
+    expect(st.open.has("space-1")).toBe(true);
+  });
+});
+
 describe("the store", () => {
   it("is forgotten as a whole when the member leaves the app", () => {
     toggleFold("space");
@@ -83,6 +101,12 @@ describe("the wiring (source fence)", () => {
     expect(tree).not.toMatch(/useState\(depth < 1\)/);
     // A pick opens its row in the click, not on a selection change.
     expect(tree).toMatch(/if \(children\.length > 0\) openFolds\(\[node\.id\]\);\s*onSelect\(node\);/);
+  });
+
+  it("the active space opens once for each activation, and waits for its children", () => {
+    const tree = read("../components/ProjectTree.tsx");
+    expect(tree).toContain("pendingSpace");
+    expect(tree).toMatch(/pendingSpace\.current = null;\s*openFolds\(\[activeSpace\.id\]\)/);
   });
 
   it("a create, a move and a drop keep the node they touched in view", () => {

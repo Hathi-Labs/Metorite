@@ -62,7 +62,7 @@ import { TaskCheckBlock } from "./TaskCheckBlock";
 import { activityAttribution, agentKindLabel, viaLabel } from "../lib/agentRuns";
 import { MarkdownBody } from "@/components/MarkdownMessage";
 import { taskRefResolverFor, type TaskRefResolver } from "@/lib/taskRefs";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 
 import { accentForStatus } from "../lib/accent";
@@ -85,6 +85,7 @@ import {
   writeFolded,
 } from "../lib/sectionFold";
 import { previewKind, readableSize } from "../lib/preview";
+import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { forView, keepLineBreaks, withoutImages } from "../lib/inlineUploads";
 import { type TextTarget, useInlineUploads } from "./useInlineUploads";
 import { isAutomated } from "../lib/lifecycle";
@@ -501,6 +502,12 @@ export function TaskBody({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [files, setFiles] = useState<AttachmentRow[]>([]);
+  // FORGE-W5 — the way to open "Wait on someone", or null while the form is off.
+  const [openWait, setOpenWaitState] = useState<{ open: (from: Element | null) => void } | null>(null);
+  const setOpenWait = useCallback(
+    (open: ((from: Element | null) => void) | null) => setOpenWaitState(open ? { open } : null),
+    [],
+  );
   // The Links section's row count, for its header (WS-57 TR-2).
   const [linkCount, setLinkCount] = useState(0);
   // ORC-3 — the subtasks and linked tasks, for the Related tab.
@@ -1002,6 +1009,10 @@ export function TaskBody({
     });
   }
 
+  // FORGE-W5 — the status that "Looks good, close the task" moves to.
+  const currentStatus = statuses.find((x) => x.id === task.status_id);
+  const doneStatus = statuses.find((x) => x.category === "done");
+
   // ORC-3 — what each tab holds. `tabCount` draws nothing for none.
   const tabCounts: Record<TaskTab, number> = {
     overview: 0,
@@ -1061,6 +1072,12 @@ export function TaskBody({
             personLabels={personLabels}
             onTaskChanged={onChanged}
             onActivity={() => void reloadStreams()}
+            taskDone={currentStatus?.category === "done"}
+            onCloseTask={
+              doneStatus && currentStatus?.category !== "done"
+                ? () => void changeStatus(doneStatus.id)
+                : null
+            }
           />
           {/* WS-ALN ALN-2b — the decisions of the task. It draws nothing
               while DECISIONS_ORGS does not hold the org. */}
@@ -1072,6 +1089,7 @@ export function TaskBody({
             onMoveToProject={onMoveToProject}
             waitRequest={waitRequest}
             onWaitTaken={onWaitTaken}
+            onAskReady={setOpenWait}
           />
           {/* The ADD row (owner, 2026-10-19: "all the main, commonly used
               features easily accessible"). Each button opens the tab of what
@@ -1113,6 +1131,20 @@ export function TaskBody({
             >
               Attach
             </Button>
+            {/* FORGE-W5 — "Wait on someone" is a button of this row. The panel
+                of decisions gives the way to open its form while the person
+                ask is on for the org, and a host with no wiring gives none. */}
+            {openWait ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="Hourglass"
+                data-wait-open=""
+                onClick={(e) => openWait.open(e.currentTarget)}
+              >
+                {BLOCK_COPY.waitOnSomeone}
+              </Button>
+            ) : null}
             {/* RX-6 — a reminder is a moment, a due date is a day. This sets a
                 reminder at a time, linked to the task, on the Calendar. */}
             <Button

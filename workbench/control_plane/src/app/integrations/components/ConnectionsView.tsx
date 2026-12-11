@@ -62,6 +62,7 @@ import {
   switchesSavedText,
   testMessage,
   type AppFilter,
+  type Connection,
   type HeldSwitches,
   type McpOAuthClient,
   type McpSwitches,
@@ -116,13 +117,16 @@ export function refreshConnectionsList(): void {
 export default function ConnectionsView({
   canManage,
   catalog = false,
-  onAddOffice,
+  guideOn = false,
+  onLinkReconnect,
 }: {
   canManage: boolean;
-  /** LCJ-6: the page opens the pairing dialog for another office, while the link flag is on. */
-  onAddOffice?: (name: string) => void;
   /** INT-UX: the page passes the shell switch. With it, Browse is the home. */
   catalog?: boolean;
+  /** LCJ-5: the connect guide is on (`connect_guide` and `link_connectors`). */
+  guideOn?: boolean;
+  /** LCJ-5: "Connect again" of a link row. The page opens the guide dialog on the code step. */
+  onLinkReconnect?: (row: Connection) => void;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -553,6 +557,8 @@ export default function ConnectionsView({
         canManage={canManage}
         onApiReconnect={(row) => void reconnectApi(row.provider)}
         reconnecting={reconnecting}
+        guideOn={guideOn}
+        onLinkReconnect={onLinkReconnect}
         onOpen={setOpenId}
         onClearFilters={() => {
           setApp("all");
@@ -642,7 +648,6 @@ export default function ConnectionsView({
           connecting={connecting}
           onApiReconnect={() => void reconnectApi(open.provider)}
           reconnecting={reconnecting === open.provider}
-          onAddOffice={onAddOffice ? () => onAddOffice(mcpName(open) ?? open.label) : undefined}
         />
       )}
       {/* The dialog waits for the status, so its row never reads "Connect" first. */}

@@ -22,9 +22,11 @@
   <section id="view-welcome" class="view" hidden>
     <svg class="hero" viewBox="0 0 64 64" aria-hidden="true"><rect x="7" y="15" width="22" height="30" rx="4"/><rect x="35" y="19" width="22" height="30" rx="4"/><path d="M25 32h14m-4-4 4 4-4 4"/></svg>
     <h1 class="center">Welcome</h1>
-    <p class="lead">Connect <span id="welcome-source">TallyPrime</span> to Metorite in a few minutes.</p>
+    <p class="lead" id="welcome-lead">Connect <span id="welcome-source">TallyPrime</span> to Metorite in a few minutes.</p>
+    <p class="lead" id="welcome-ended" hidden>Your admin disconnected this computer.</p>
     <div class="actions">
       <button type="button" class="primary" id="welcome-start">Get started</button>
+      <button type="button" class="primary" id="welcome-again" hidden>Connect again</button>
     </div>
     <p class="note"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 13.5 3.5v4c0 3.2-2.3 5.9-5.5 7-3.2-1.1-5.5-3.8-5.5-7v-4Zm-2.4 6.4 1.7 1.7 3.2-3.4"/></svg><span>Read only. Your books cannot be changed.</span></p>
   </section>
@@ -198,9 +200,9 @@
 
     <section id="machine" hidden class="panel">
       <h2>Keep it running</h2>
-      <p class="hint">So that Metorite can read the books when nobody is at this computer.</p>
+      <p class="hint">Turn both switches on. Then Metorite can read the books when nobody is at this computer.</p>
       <label class="switch"><input id="machine-start" type="checkbox"><span>Start TallyPrime when a person signs in</span></label>
-      <p class="hint small">TallyPrime: <code id="machine-exe"></code>. An administrator sets this path.</p>
+      <p class="hint small">TallyPrime path: <code id="machine-exe"></code></p>
       <label class="switch"><input id="machine-awake" type="checkbox"><span>Keep this computer awake</span></label>
       <div class="actions row">
         <button type="button" class="secondary" id="machine-save">Save</button>

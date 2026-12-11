@@ -83,6 +83,33 @@ _role_read_failed: ContextVar[bool] = ContextVar(
 )
 
 
+#: The address whose identity read, in THIS request, worked and named no
+#: organization (task 6025). A sibling of ``_identity_read_failed``. It holds
+#: the address, so a read of another person's identity can never stand for the
+#: caller's. Absent, nothing may say "you are not a member": a route that lost
+#: the tenant of a REAL member on the way looks the same from outside.
+_identity_no_org: ContextVar[str | None] = ContextVar(
+    "acb_auth_identity_no_org", default=None,
+)
+
+
+def note_identity(email: str | None, organization_id: str | None) -> None:
+    """Record what the identity read of the CALLER found.
+
+    Only ``deps._resolve_and_bind`` calls it, right after the read.
+    """
+    known = not organization_id and not _identity_read_failed.get()
+    key = (email or "").strip().lower()
+    _identity_no_org.set(key if known and key else None)
+
+
+def identity_has_no_org(email: str | None) -> bool:
+    """True when this request read the identity of *email*, the read worked,
+    and it named no organization. It is a fact, and never a guess."""
+    key = (email or "").strip().lower()
+    return bool(key) and _identity_no_org.get() == key
+
+
 def role_read_failed() -> bool:
     """True when this task's last :func:`resolve_access` hit a database outage.
 

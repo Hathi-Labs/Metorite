@@ -67,7 +67,7 @@ class LinkApi:
             {"domain": domain, "machine": machine, "version": version, "kind": self._kind},
         )
         if answer.status_code != 200:
-            raise p.LinkError(f"The pairing start answered HTTP {answer.status_code}.")
+            raise p.LinkError(f"The connect start answered HTTP {answer.status_code}.")
         return p.pair_start_from(_json(answer))
 
     async def pair_poll(self, device_code: str) -> p.Paired | str:
@@ -80,7 +80,7 @@ class LinkApi:
             error = _error_code(answer)
             if error in ("authorization_pending", "slow_down", "expired_token", "access_denied"):
                 return str(error)
-        raise p.LinkError(f"The pairing poll answered HTTP {answer.status_code}.")
+        raise p.LinkError(f"The connect check answered HTTP {answer.status_code}.")
 
     async def poll(
         self, credential: str, tally_up: bool, version: str, copy_at: str | None = None
@@ -92,7 +92,7 @@ class LinkApi:
             timeout=POLL_TIMEOUT_S,
         )
         if answer.status_code != 200:
-            raise p.LinkError(f"The link poll answered HTTP {answer.status_code}.")
+            raise p.LinkError(f"The request check answered HTTP {answer.status_code}.")
         return p.requests_from(_json(answer))
 
     async def reply(self, credential: str, reply: p.LinkReply) -> None:
@@ -104,7 +104,7 @@ class LinkApi:
         # 404: the request belongs to no connection of this credential, or it
         # ended. Metorite drops a late reply, so the program drops it too.
         if answer.status_code not in (200, 404):
-            raise p.LinkError(f"The link reply answered HTTP {answer.status_code}.")
+            raise p.LinkError(f"The reply answered HTTP {answer.status_code}.")
 
     async def revoke(self, credential: str) -> None:
         """RFC 7009: an unknown credential also gets 200. A revoked one is

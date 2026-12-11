@@ -139,6 +139,9 @@ const EVIDENCE: readonly string[] = [
   "agent_questions",
   // SW-121c (task 5039): who answers for the member, a read.
   "answer_stand_ins",
+  // FORGE-W4: the machines and the sessions of the member's own agents.
+  "agent_places",
+  "agent_sessions",
   "report_render",
   "open_in_app",
   "show_view",
@@ -275,6 +278,9 @@ const WRITE: readonly string[] = [
   "watch",
   // WS-55 EA-18d: the member answers one agent question, one card.
   "answer_agent_question",
+  // FORGE-W4: the member starts or stops a coding agent, one card each.
+  "start_agent",
+  "stop_agent",
   // SW-121c (task 5039): the member names or ends a stand-in, one card each.
   "add_answer_stand_in",
   "remove_answer_stand_in",
@@ -486,6 +492,7 @@ const WRITE: readonly string[] = [
   // P-3i (task 3959): the rename of a record type.
   "crm_rename_records",
   // CRM-M10 S10b (task 5352): the seven writes of a web form, each on a card.
+  // WF-6a (task 5905): a write of a draft has no card.
   "crm_create_form",
   "crm_update_form",
   "crm_pause_form",

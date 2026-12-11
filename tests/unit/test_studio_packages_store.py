@@ -1195,6 +1195,11 @@ def test_only_persist_tool_writes_files() -> None:
     calls ``_repair_persist``. So a run of a stored tool stores a version
     only through the one repair of :func:`_repair`, after its card.
 
+    SBX-12c done-when 10 (task 4889) amends it again. ``persist_member_repair``
+    passes ``files`` to ``_append_version`` too. Its one caller is
+    ``_repair_persist``
+    (``test_only_repair_persist_calls_the_member_store``).
+
     Fix round (review P3): a positional ``files``, a ``*args`` or a
     ``**kwargs`` counts, and so does raw SQL that writes ``files`` or
     ``files_sha256`` of ``app_versions``. Only the named statements of the
@@ -1216,8 +1221,8 @@ def test_only_persist_tool_writes_files() -> None:
             if found:
                 sites[path.relative_to(_ROOT).as_posix()] = sorted(set(found))
     assert sites == {"apps/services/gateway/gateway/studio/packages_store.py": [
-        ("persist_repair", "_append_version"), ("persist_tool", "publish_version"),
-        ("publish_version", "_append_version")]}, sites
+        ("persist_member_repair", "_append_version"), ("persist_repair", "_append_version"),
+        ("persist_tool", "publish_version"), ("publish_version", "_append_version")]}, sites
     # ``files`` of publish_version is keyword-only, so a fifth positional
     # argument is never ``files`` today. The scan counts one anyway.
     params = list(inspect.signature(store.publish_version).parameters.values())
@@ -1253,13 +1258,66 @@ def test_only_persist_tool_writes_files() -> None:
     assert "_persist" not in reached and "persist_tool" not in reached
 
 
+def test_only_repair_persist_calls_the_member_store() -> None:
+    """SBX-12c done-when 10 (``agent_sandbox.md`` §12.12, task 4889).
+    ``persist_member_repair`` is the one function that lets a member who is
+    not the owner write a version into the package of the owner, and it
+    pins that version to the member. Only ``_repair_persist`` of
+    ``user_tool_build.py`` calls it, and only ``_repair`` calls that. No other
+    module of apps/ or packages/ names it.
+
+    Inside the store it never runs the statement that moves the live
+    version, and it never calls the publish, the rollback or the repair of
+    the owner. So ``apps.live_version`` of the owner cannot move through it.
+
+    Mutation: call ``persist_member_repair`` from another function or module,
+    or name ``_PUBLISH_POINT_SQL`` or ``publish_version`` in its body -> red."""
+    users: dict[str, set[str]] = {}
+    for top in ("apps", "packages"):
+        for path in (_ROOT / top).rglob("*.py"):
+            parts = set(path.relative_to(_ROOT).parts)
+            if {".venv", "__pycache__", "node_modules", "tests"} & parts:
+                continue
+            source = path.read_text(encoding="utf-8", errors="replace")
+            if "persist_member_repair" not in source:
+                continue
+            rel = path.relative_to(_ROOT).as_posix()
+            for fn in ast.walk(ast.parse(source)):
+                if isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef):
+                    for node in ast.walk(fn):
+                        seen = (node.id if isinstance(node, ast.Name) else
+                                node.attr if isinstance(node, ast.Attribute) else "")
+                        if seen == "persist_member_repair":
+                            users.setdefault(rel, set()).add(fn.name)
+    build = "packages/acb_skills/acb_skills/user_tool_build.py"
+    assert users == {build: {"_repair_persist"}}, users
+    tree = ast.parse((_ROOT / build).read_text(encoding="utf-8"))
+    callers: set[str] = set()
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef):
+            for node in ast.walk(fn):
+                seen = (node.id if isinstance(node, ast.Name) else
+                        node.attr if isinstance(node, ast.Attribute) else "")
+                if seen == "_repair_persist":
+                    callers.add(fn.name)
+    assert callers == {"_repair"}, callers
+    store_tree = ast.parse((_ROOT / _STORE_PATH).read_text(encoding="utf-8"))
+    (member_fn,) = [n for n in ast.walk(store_tree)
+                    if isinstance(n, ast.AsyncFunctionDef) and n.name == "persist_member_repair"]
+    used = {node.id if isinstance(node, ast.Name) else node.attr
+            for node in ast.walk(member_fn) if isinstance(node, ast.Name | ast.Attribute)}
+    assert not used & {"_PUBLISH_POINT_SQL", "_ROLLBACK_POINT_SQL", "publish_version",
+                       "rollback", "persist_repair", "persist_tool", "_REPAIR_BASE_SQL"}, used
+    assert {"_MEMBER_REPAIR_BASE_SQL", "_append_version", "install_at_scope"} <= used
+
+
 _STORE_PATH = "apps/services/gateway/gateway/studio/packages_store.py"
 #: The statements of the store that write ``files`` and ``files_sha256``,
 #: and the one function that may use each one.
 _FILES_SQL_USERS = {"_VERSION_INSERT_SQL": {"_append_version"},
                     "_VERSION_COPY_SQL": {"_append_version"}}
 #: The callers of ``_append_version``, and the callers that pass ``copy_from``.
-_APPEND_CALLERS = {"persist_repair", "publish_version", "rollback"}
+_APPEND_CALLERS = {"persist_member_repair", "persist_repair", "publish_version", "rollback"}
 _COPY_FROM_CALLERS = {"rollback"}
 
 
@@ -1303,8 +1361,9 @@ def test_only_the_named_callers_reach_the_files_sql() -> None:
 
     1. No module but the store names a statement of ``_FILES_SQL_USERS``,
        and inside the store only ``_append_version`` uses each of them.
-    2. Only ``publish_version``, ``rollback`` and ``persist_repair`` call
-       ``_append_version``, and none of them passes ``*args`` or ``**kwargs``.
+    2. Only ``publish_version``, ``rollback``, ``persist_repair`` and
+       ``persist_member_repair`` call ``_append_version``, and none of them
+       passes ``*args`` or ``**kwargs``.
     3. Only ``rollback`` passes ``copy_from``, the copy of the files of an
        older version. No other call, from any module, passes it.
 

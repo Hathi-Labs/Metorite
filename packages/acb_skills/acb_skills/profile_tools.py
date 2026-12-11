@@ -104,6 +104,18 @@ card: one card in each chat at most (:func:`_claim_offer`, tenant Redis),
 in the web chat only. Only the typed words ground an offer. Nothing saves
 without the yes, and a sensitive fact asks a second card (D-PZ-16).
 
+**After outside text (task 6026).** A run that a read closed, and a marked
+session, refused each write before, and an offer refused in silence. Now
+:func:`profile_remember` and :func:`profile_set` ask ONE card there
+(:func:`_outside_gate`), with the reason :data:`ASK_OUTSIDE`. Only the
+member's typed words of this turn ground the value (``card=False``), so a
+text that only a mail holds never reaches the card. Only an approve writes
+(owner rule of 2026-12-07, ``agent_architecture.md`` §12.2 WS-8c items 34
+and 35). On that path :func:`profile_set` changes only a name and new style
+notes (:data:`OUTSIDE_SET_FIELDS`), and a fact takes no area. Each other
+change refuses with the gate refusal. Where no card can show, the refusal tells the member in one line,
+and each text of these tools tells the model to pass that line on.
+
 ADVISORY, not fenced (R7): a member who types the sentence of an attacker
 in their own words. The docstrings and the orchestrator prompt say "save
 only what the member says about themselves", and the PZ-10 eval measures it.
@@ -437,7 +449,8 @@ NOT_OWN_CHAT = "I can only change your profile in your own chat."
 #: page, memory). The member says it again in a new message (final verify
 #: P2-2: the persona asks for remember() first, and it closes writes).
 CLOSED_BY_READ = ("I read other content in this turn, so I cannot change your profile "
-                  "now. Say it again in a new message and I will save it.")
+                  "now. Say it again in a new message and I will save it. You can change "
+                  "it in Settings → Assistant.")
 #: A WhatsApp run of an org with its WhatsApp writes off.
 WHATSAPP_OFF = "I cannot change your profile from WhatsApp. Change it in Settings."
 #: The session read the answer of an agent that reads stranger text.
@@ -523,6 +536,13 @@ def _member_words() -> str:
 #: this message (PZ-32). The card shows the exact value, so the member's
 #: approve grounds it.
 ASK_NOT_TYPED = "You did not type these exact words in this message."
+#: The reason that a card names after the chat read outside text (task 6026).
+#: Only the member's typed words of this turn reach this card.
+ASK_OUTSIDE = ("This chat read text from outside. Approve only if these are your "
+               "own words.")
+#: The line for the model after a refusal that the member must hear (task
+#: 6026). Each refusal of a save hands the member one line.
+TELL_MEMBER = "Tell the member the line above once, in plain words."
 
 
 def _run_org() -> str:
@@ -590,7 +610,8 @@ def _ground(*values: Any, card: bool = True) -> list[str]:
     nothing, so a save from it asks the card and never saves at once. A
     turn with no words of the member (a Continue, a card answer, a paste)
     never gets that card. The caller asked :func:`_write_gate` first, so a
-    marked session never gets here."""
+    marked session gets here only through :func:`_outside_gate`, and that
+    path passes ``card=False`` (task 6026)."""
     if _confirming():
         # The member typed "Confirm" for a stored act (PZ-6b). The values
         # are the stored ones, and the card gate binds them to the card.
@@ -666,7 +687,7 @@ def _reasons(values: list[Any], sensitive: Any = False) -> list[str]:
 
 
 async def _confirm(shown: str, reasons: list[str] | None = None,
-                   title: str = CONFIRM_TITLE) -> None:
+                   title: str = CONFIRM_TITLE, *, outside: bool = False) -> None:
     """Ask the member to approve *shown*, the exact value that the write
     saves, or refuse (fix round 2, the primary fence). ONE card, through
     the one confirm seam, names every reason that applies. Only an explicit
@@ -676,7 +697,11 @@ async def _confirm(shown: str, reasons: list[str] | None = None,
     ``whatsapp_acts.PROFILE_ACTS``. The member gets the summary and the
     Confirm and Cancel buttons, and nothing is written in this turn. At
     Confirm, ``whatsapp_channel/acts.py`` runs the same call with the stored
-    arguments, and the gate says yes only to the card that the member saw."""
+    arguments, and the gate says yes only to the card that the member saw.
+
+    *outside* is True only for the card of :func:`_outside_gate` (task
+    6026). Then a read or a mark of the chat does not refuse after the
+    approve, and every other check of :func:`_still_open` holds."""
     detail = " ".join([*(reasons if reasons is not None else [ASK_ADDRESS]),
                        CONFIRM_CHECK])
     from acb_skills.ask_tools import confirmation_channel_open, request_confirmation
@@ -686,7 +711,7 @@ async def _confirm(shown: str, reasons: list[str] | None = None,
     answer = await request_confirmation(title=title, detail=detail, context=shown,
                                         responder=_current_user_email() or None)
     if answer is True:
-        await _still_open()
+        await _still_open(outside=outside)
         return
     if _channel() == "whatsapp":
         from acb_skills.whatsapp_acts import parked_line
@@ -732,24 +757,30 @@ def member_text(result: str) -> str:
     return first
 
 
-async def _write_gate() -> dict[str, str]:
+async def _write_gate(*, outside: bool = False) -> dict[str, str]:
     """Refuse before any call, or give the headers of a write.
 
     The order: a shared room, no member, a run that is not the member's own
     chat (``WRITES_OPEN``), a WhatsApp run with writes off, then a marked
-    session."""
+    session.
+
+    *outside* is True only from :func:`_outside_gate` (task 6026). Then a
+    run that a read closed, and a marked session, pass to the card of the
+    write. Each other check holds: a run closed for another reason is never
+    ``closed_by_read`` (``assistant_profile.close_writes``)."""
     user = _current_user_email()
     if user and run_member_address(user) is None:
         raise _Refused(SHARED_ROOM_WRITE, "not_your_turn")
-    if user and not writes_open() and writes_closed_by_read():
+    read_closed = bool(user) and not writes_open() and writes_closed_by_read()
+    if read_closed and not outside:
         raise _Refused(CLOSED_BY_READ, "closed_by_read")
-    if not user or not writes_open():
+    if not user or not (writes_open() or read_closed):
         raise _Refused(NOT_OWN_CHAT, "not_your_turn")
     if not channel_writes():
         raise _Refused(WHATSAPP_OFF, "not_your_turn")
     from acb_skills.egress import session_is_marked
 
-    if await session_is_marked():
+    if not outside and await session_is_marked():
         raise _Refused(MARKED, "marked")
     return {
         **internal_auth_headers(),
@@ -759,19 +790,70 @@ async def _write_gate() -> dict[str, str]:
     }
 
 
-async def _still_open() -> None:
+async def _still_open(*, outside: bool = False) -> None:
     """Refuse after an approve when the run lost its right to write while
     the card waited (PZ-32). A tool of the same turn can read other content
     or an untrusted answer in that time, and an approve never outranks the
-    fence of :func:`_write_gate`."""
+    fence of :func:`_write_gate`.
+
+    *outside* (task 6026): the card showed the member's own typed words and
+    named :data:`ASK_OUTSIDE`, so a read or a mark does not refuse the
+    approve. A run closed for another reason still refuses."""
     if not writes_open():
-        if writes_closed_by_read():
+        if not writes_closed_by_read():
+            raise _Refused(NOT_OWN_CHAT, "not_your_turn")
+        if not outside:
             raise _Refused(CLOSED_BY_READ, "closed_by_read")
-        raise _Refused(NOT_OWN_CHAT, "not_your_turn")
+    if outside:
+        return
     from acb_skills.egress import session_is_marked
 
     if await session_is_marked():
         raise _Refused(MARKED, "marked")
+
+
+def _outside_card() -> bool:
+    """True when the card of a write may follow outside text (task 6026).
+
+    The member typed words in this message, the run can show a card
+    (:func:`_card_channel`), and no stored WhatsApp act runs. A tap, a
+    Continue and a paste have no typed words, so they never get this card."""
+    return bool(_member_words().strip()) and not _confirming() and _card_channel()
+
+
+#: The refusals of :func:`_write_gate` that the card after outside text may
+#: replace (task 6026). No other refusal ever reaches that card.
+OUTSIDE_REASONS: tuple[str, ...] = ("closed_by_read", "marked")
+
+
+def _outside_refusal(reason: str) -> _Refused:
+    """The gate refusal of an outside path that may not take the card, with
+    its member line (task 6026 repair round 1)."""
+    if reason == "closed_by_read":
+        return _Refused(CLOSED_BY_READ, "closed_by_read")
+    return _Refused(MARKED, "marked")
+
+
+async def _outside_gate() -> tuple[dict[str, str], str]:
+    """:func:`_write_gate`, or the gate of the card after outside text.
+
+    Task 6026 (owner rule of 2026-12-07, ``agent_architecture.md`` §12.2
+    WS-8c items 34 and 35: after outside content, each write keeps the
+    card). A run that a read closed, or a marked session, refused each
+    write before. Now a write of the member's typed words of this turn asks
+    the ONE card, where :func:`_outside_card` holds. The second value is
+    the gate reason on that path (:data:`OUTSIDE_REASONS`), and ``""``
+    on the plain path. The caller must then ground each value on the typed
+    words alone (``_ground(card=False)``) and name :data:`ASK_OUTSIDE`. So
+    a text that only a mail holds never reaches the card. Where no card can
+    show, the refusal of the gate stands, and its line tells the member."""
+    try:
+        return await _write_gate(), ""
+    except _Refused as refused:
+        if refused.reason not in OUTSIDE_REASONS or not _outside_card():
+            raise
+        reason = refused.reason
+    return await _write_gate(outside=True), reason
 
 
 async def _send(headers: dict[str, str], method: str, path: str = "",
@@ -896,19 +978,24 @@ CONCERN_OFFER_ONLY = (f"{FOR_ASSISTANT} a concern is kept only through an offer:
 CONCERN_FORGOT = "It does not come back with an undo. Offer it again only if the member asks."
 #: The machine reason of an offer that may not run here or now.
 NO_OFFER = "no_offer"
-#: A second offer in one chat. Only the model reads it: the receipt shows no
-#: text of it.
-OFFER_USED = (f"{FOR_ASSISTANT} you already offered once in this chat, so nothing is "
-              "saved. Do not offer again in this chat, and say nothing about it.")
+#: The member's line of an offer that did not show (task 6026). The member
+#: reads it on the receipt, and the model says it once.
+OFFER_NOT_KEPT = ("I did not keep that in your profile. You can add it in "
+                  "Settings → Assistant.")
+#: A second offer in one chat. The member hears it in one line (task 6026).
+OFFER_USED = (f"{OFFER_NOT_KEPT}\n{FOR_ASSISTANT} you already offered once in this chat, "
+              f"so nothing is saved. Do not offer again in this chat. {TELL_MEMBER}")
 #: An offer in a run that can show no card, on WhatsApp, or in an org with
 #: the card writes off (``ASSISTANT_PROFILE_CARD_WRITES_ORGS``).
-OFFER_NO_CARD = (f"{FOR_ASSISTANT} you can offer to keep a fact only in the member's own "
-                 "web chat, so nothing is saved. Do not offer here, and say nothing about it.")
+OFFER_NO_CARD = (f"{OFFER_NOT_KEPT}\n{FOR_ASSISTANT} you can offer to keep a fact only in "
+                 "the member's own web chat, so nothing is saved. Do not offer here again. "
+                 f"{TELL_MEMBER}")
 #: An offer of a text that the member's typed words of this message do not
-#: hold (PZ-32 repair, P1-3): a memory, a pre-read or a Continue turn.
-OFFER_NOT_TYPED = (f"{FOR_ASSISTANT} you can offer to keep only the member's own words of "
-                   "this message, so nothing is saved. Do not offer it again, and say "
-                   "nothing about it.")
+#: hold (PZ-32 repair, P1-3): a memory, a pre-read, a Continue turn or a mail.
+OFFER_NOT_TYPED = ("I keep only your own words of this message, so I did not keep that. "
+                   "Say it in a new message, or add it in Settings → Assistant.\n"
+                   f"{FOR_ASSISTANT} the member's typed words of this message do not hold "
+                   f"the text, so nothing is saved. Do not offer it again. {TELL_MEMBER}")
 #: The tenant Redis namespace of the offer of each chat. The key is
 #: ``cc:<org>:profile-offer:<session>:<member hash>``, through the wrapper.
 OFFER_NAMESPACE = "profile-offer"
@@ -961,7 +1048,7 @@ async def _claim_offer() -> bool:
 
 
 async def _cards(shown: str, reasons: list[str], title: str = CONFIRM_TITLE, *,
-                 second: bool) -> None:
+                 second: bool, outside: bool = False) -> None:
     """Ask the card of a write, and the second card of a sensitive value.
 
     With *second* and :data:`ASK_SENSITIVE` in *reasons*, the first card
@@ -971,10 +1058,11 @@ async def _cards(shown: str, reasons: list[str], title: str = CONFIRM_TITLE, *,
     value that the member did not type (PZ-32 repair, P1-2). Else ONE card
     names every reason (PZ-6b). Only an approve of each card returns."""
     if second and ASK_SENSITIVE in reasons:
-        await _confirm(shown, [r for r in reasons if r != ASK_SENSITIVE], title)
-        await _confirm(shown, [ASK_SENSITIVE])
+        await _confirm(shown, [r for r in reasons if r != ASK_SENSITIVE], title,
+                       outside=outside)
+        await _confirm(shown, [ASK_SENSITIVE], outside=outside)
         return
-    await _confirm(shown, reasons, title)
+    await _confirm(shown, reasons, title, outside=outside)
 
 
 def _offer_ground(said: str) -> None:
@@ -991,7 +1079,8 @@ def _offer_ground(said: str) -> None:
         raise _Refused(OFFER_NOT_TYPED, NO_OFFER) from None
 
 
-async def _offer(shown: str, reasons: list[str], title: str) -> None:
+async def _offer(shown: str, reasons: list[str], title: str, *,
+                 outside: bool = False) -> None:
     """Ask the offer card, and the second card of a sensitive fact (PZ-32).
 
     The run can show a card (:func:`_card_channel`), the member typed the
@@ -1001,7 +1090,7 @@ async def _offer(shown: str, reasons: list[str], title: str) -> None:
     if not await _claim_offer():
         raise _Refused(OFFER_USED, NO_OFFER)
     detail = CONCERN_DETAIL if title == CONCERN_TITLE else OFFER_DETAIL
-    await _cards(shown, [detail, *reasons], title, second=True)
+    await _cards(shown, [detail, *reasons], title, second=True, outside=outside)
 
 
 #: The member's line of a refused area. The rest is for the model only.
@@ -1039,17 +1128,20 @@ def _fact_card(kind: str, said: str, old: dict[str, Any] | None,
     return f"{kind}: {said}", OFFER_TITLE if offering else CONFIRM_TITLE
 
 
-async def _ask_fact(card: tuple[str, str], reasons: list[str], offering: bool) -> None:
+async def _ask_fact(card: tuple[str, str], reasons: list[str], offering: bool, *,
+                    outside: bool = False) -> None:
     """Ask the card of a fact when one is due, or return. An offer always
-    asks (PZ-32). Any other fact asks when a reason applies. A sensitive
+    asks (PZ-32). Any other fact asks when a reason applies, and after
+    outside text :data:`ASK_OUTSIDE` always applies (task 6026). A sensitive
     fact that the member did not type asks a second card (:func:`_cards`)."""
     shown, title = card
     if offering:
-        await _offer(shown, reasons, title)
+        await _offer(shown, reasons, title, outside=outside)
     elif reasons or _confirming():
         # At a WhatsApp Confirm the card always asks, so no stored act can
         # write without the card that the member saw.
-        await _cards(shown, reasons, title, second=ASK_NOT_TYPED in reasons)
+        await _cards(shown, reasons, title, second=ASK_NOT_TYPED in reasons,
+                     outside=outside)
 
 
 def _held(facts: list[dict[str, Any]], kind: str, said: str, offering: bool) -> bool:
@@ -1071,6 +1163,8 @@ class _FactPlan:
     area_id: str
     facts: list[dict[str, Any]]
     reasons: list[str]
+    #: True on the path of the card after outside text (task 6026).
+    outside: bool = False
 
 
 async def _plan_fact(text: Any, kind: Any, replaces: Any, sensitive: Any, area: Any,
@@ -1095,9 +1189,19 @@ async def _plan_fact(text: Any, kind: Any, replaces: Any, sensitive: Any, area: 
     if offering:
         _offer_ground(said)
     area_id = _area_of(area)
-    headers = await _write_gate()
-    # The typed words ground it, or the one card of the write (PZ-32).
-    typed = [] if offering else _ground(said)
+    headers, outside = await _outside_gate()
+    if outside:
+        if area_id:
+            # Repair round 1: the card does not show the area, so a planted
+            # call could mark an interview area answered.
+            raise _outside_refusal(outside)
+        # Task 6026: after outside text only the typed words ground a fact,
+        # never a card, and the card always asks.
+        _ground(said, card=False)
+        typed = [ASK_OUTSIDE]
+    else:
+        # The typed words ground it, or the one card of the write (PZ-32).
+        typed = [] if offering else _ground(said)
     facts = _facts_of(await _profile(headers))
     old: dict[str, Any] | None = None
     if rid:
@@ -1110,21 +1214,29 @@ async def _plan_fact(text: Any, kind: Any, replaces: Any, sensitive: Any, area: 
         raise _Refused("Already saved.", "duplicate")
     reasons = [*typed, *_reasons([said], sensitive),
                *([ASK_REPLACES] if old is not None else [])]
-    return _FactPlan(headers, said, kind, rid, old, area_id, facts, reasons)
+    return _FactPlan(headers, said, kind, rid, old, area_id, facts, reasons,
+                     bool(outside))
 
 
-def _silent_offer(refused: _Refused) -> _Refused:
-    """A refusal of an offer before its card, as ``no_offer`` with a text for
-    the model only (PZ-32 repair round 2). The member did not ask to save
-    the fact and saw no question, so the chat draws no receipt
-    (``ProfileToolCards.drawsReceipt``). The old reason follows
-    :data:`FOR_ASSISTANT`, so the model still knows why."""
+def _offer_refusal(refused: _Refused) -> _Refused:
+    """A refusal of an offer before its card, as ``no_offer`` with ONE line
+    for the member first (task 6026, which replaces the silent refusal of
+    PZ-32 repair round 2). Nothing fails without a word to the member.
+
+    The member line is the line of the old refusal (a marked chat, learning
+    off), or :data:`OFFER_NOT_KEPT` for a fault of the call. The receipt
+    draws it as "Not saved" (``ProfileToolCards.drawsReceipt``), and the
+    model says it once. The old reason follows :data:`FOR_ASSISTANT`. An
+    offer text with its own lines, and "Already saved", stay as they are."""
+    if refused.reason in (NO_OFFER, "duplicate"):
+        return refused
     text = str(refused)
-    if text.startswith(FOR_ASSISTANT):
-        return _Refused(text, NO_OFFER)
-    return _Refused(f"{FOR_ASSISTANT} the offer did not show, so nothing is saved. Do not "
-                    "offer it again, and say nothing about it. The reason: "
-                    f"{' '.join(text.split())}", NO_OFFER)
+    member = text.split(FOR_ASSISTANT, 1)[0].strip()
+    if refused.reason == "invalid" or not member:
+        member = OFFER_NOT_KEPT
+    return _Refused(f"{' '.join(member.split())}\n{FOR_ASSISTANT} the offer did not show, "
+                    f"so nothing is saved. Do not offer it again in this chat. {TELL_MEMBER} "
+                    f"The reason: {' '.join(text.split())}", NO_OFFER)
 
 
 @_write_tool
@@ -1165,20 +1277,21 @@ async def profile_remember(text: str, kind: str, replaces: str = "",
             once in a chat, only for a fact in the member's own words of
             this message that the profile does not hold. Do not ask in words
             first: the card is the question. Where an offer cannot show, it
-            saves nothing: say nothing about it.
+            saves nothing, and the result gives one line to tell the member.
     """
     offering = _asks_sensitive(offer)
     try:
         plan = await _plan_fact(text, kind, replaces, sensitive, area, offering)
     except _Refused as refused:
-        # The member did not ask to save an offered fact, so a refusal
-        # before its card shows nothing (PZ-32 repair round 2).
-        raise (_silent_offer(refused) if offering else refused) from None
+        # Task 6026: a refusal before the card of an offer tells the member
+        # in one line, as each other refusal does.
+        raise (_offer_refusal(refused) if offering else refused) from None
     headers, said, kind, rid, old, area_id = (plan.headers, plan.said, plan.kind,
                                               plan.rid, plan.old, plan.area_id)
     # PZ-54: a save lists no other concern for the model (§20.1 item 1).
     same = [] if kind == CONCERN else [f for f in plan.facts if f.get("kind") == kind]
-    await _ask_fact(_fact_card(kind, said, old, offering), plan.reasons, offering)
+    await _ask_fact(_fact_card(kind, said, old, offering), plan.reasons, offering,
+                    outside=plan.outside)
     if old is not None:
         done = await _replace(headers, rid, old, said, kind, area_id)
         if area_id:
@@ -1390,6 +1503,51 @@ def _drop_unordered_mark(prior: dict[str, Any], merged: dict[str, Any]) -> None:
     merged.pop("language_fixed", None)
 
 
+#: The only fields that :func:`profile_set` may change after outside text
+#: (task 6026 repair round 1). Each one is free text that the typed words
+#: ground: a name, and a NEW style note. A choice field (a language, a
+#: length, a tone) is no typed word, so the card could not show where it
+#: came from.
+OUTSIDE_SET_FIELDS: dict[str, frozenset[str]] = {
+    "address": frozenset({"name"}),
+    "style": frozenset({"notes"}),
+}
+
+
+def _outside_set_allowed(key: str, prior: dict[str, Any], merged: dict[str, Any]) -> bool:
+    """True when a ``profile_set`` after outside text changes only the
+    fields of :data:`OUTSIDE_SET_FIELDS`. The name stays text, and the notes
+    only grow: a note that the profile holds never goes. The caller grounded
+    the new name and each new note on the typed words already."""
+    allowed = OUTSIDE_SET_FIELDS.get(key, frozenset())
+    changed = {f for f in set(prior) | set(merged) if prior.get(f) != merged.get(f)}
+    if not changed <= allowed:
+        return False
+    name = merged.get("name")
+    if "name" in changed and not (isinstance(name, str) and name.strip()):
+        return False
+    if "notes" in changed:
+        held = prior.get("notes") if isinstance(prior.get("notes"), list) else []
+        notes = merged.get("notes")
+        if not isinstance(notes, list) or any(n not in notes for n in held):
+            return False
+        # Repair round 2: only a string is a typed note. A dict or a number
+        # passes no grounding, so it never reaches the card.
+        if not all(isinstance(n, str) for n in notes):
+            return False
+    return True
+
+
+def _check_outside_set(outside: str, key: str, prior: dict[str, Any],
+                       merged: dict[str, Any]) -> None:
+    """On the outside path (*outside* is its gate reason), refuse a change
+    that :func:`_outside_set_allowed` does not allow, with the gate refusal
+    and its member line. A key outside :data:`OUTSIDE_SET_FIELDS`, such as
+    ``celebrations``, allows no field. On the plain path it does nothing."""
+    if outside and not _outside_set_allowed(key, prior, merged):
+        raise _outside_refusal(outside)
+
+
 @_write_tool
 async def profile_set(key: Literal["address", "style", "celebrations", "voice_language"],
                       value: dict[str, Any], sensitive: bool = False) -> str:
@@ -1433,7 +1591,7 @@ async def profile_set(key: Literal["address", "style", "celebrations", "voice_la
         raise _Refused("Give at least one field to change. Nothing saved.")
     if key == "voice_language":
         return await _set_voice_language(value)
-    headers = await _write_gate()
+    headers, outside = await _outside_gate()
     profile = await _profile(headers)
     prior = profile.get(key) if isinstance(profile.get(key), dict) else {}
     if key == "style" and value.get("language_fixed") is True and not _confirming():
@@ -1451,13 +1609,18 @@ async def profile_set(key: Literal["address", "style", "celebrations", "voice_la
     free = _free_text(key, value, prior)
     # A style note goes into every later block, so only the typed words
     # ground it, never a card (PZ-32 repair, P2-6b). A name may ask a card.
-    typed = _ground(*free, card=key == "address")
+    # Task 6026: after outside text only the typed words ground a value, and
+    # the card always asks.
+    typed = _ground(*free, card=key == "address" and not outside)
+    if outside:
+        typed = [ASK_OUTSIDE]
     merged = _merge_style(prior, value) if key == "style" else _merge(prior, value)
     if (key == "style" and "languages" in value and "language_fixed" not in value
             and prior.get("language_fixed") is True):
         _drop_unordered_mark(prior, merged)
     if merged == prior:
         raise _Refused("Already set.", "duplicate")
+    _check_outside_set(outside, key, prior, merged)
     reasons = [*typed, *_reasons(free, sensitive)]
     if key == "celebrations":
         from acb_common.celebrations import celebrations_for, is_clear
@@ -1473,7 +1636,7 @@ async def profile_set(key: Literal["address", "style", "celebrations", "voice_la
             reasons.append(ASK_CELEBRATIONS)
     if reasons or _confirming():
         await _cards(f"{key}: {json.dumps(merged, ensure_ascii=False, sort_keys=True)}",
-                     reasons, second=ASK_NOT_TYPED in reasons)
+                     reasons, second=ASK_NOT_TYPED in reasons, outside=bool(outside))
     status, data = await _send(headers, "PUT", "", {"key": key, "value": merged})
     if status >= 400:
         raise _Refused(f"The profile refused that value: {_detail(data)}. Nothing saved.")

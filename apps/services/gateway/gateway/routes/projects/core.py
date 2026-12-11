@@ -3672,6 +3672,13 @@ async def remap_task_statuses(
         ),
         {"ids": sorted(moved), "closing": sorted(CLOSING_CATEGORIES)},
     )).fetchall()
+    # WS-MCP SW-18e (task 5932). This write skips `apply_status_transition`,
+    # so it ends here each wait for review that it left out of the review
+    # lane, and closes its bells. A wait that stays in the lane holds.
+    # Imported here: `agent_review` imports this module.
+    from gateway.routes.projects.agent_review import end_waits_out_of_lane
+
+    await end_waits_out_of_lane(db, moved)
     return {
         "moved": len(moved),
         "completed": sum(1 for r in counts if r.closed),
@@ -4399,9 +4406,12 @@ async def apply_status_transition(
         values["completed_at"] = None
 
     row = await update_row(db, "pm_tasks", str(task.id), values)
-    # WS-MCP SW-18a. Any status move ends a wait for review: a person who
-    # moves the task by hand decides, through every door (the PATCH, Mark
-    # done, the bulk edit, a workflow). The redirect of an agent's done
+    # WS-MCP SW-18a. Any status move through THIS seam ends a wait for
+    # review: a person who moves the task by hand decides, through every door
+    # that calls it (the PATCH, Mark done, the bulk edit, a workflow). A
+    # direct write of `status_id` (a remap, a move across status sets, the
+    # delete of a status) ends only a wait that it leaves out of the review
+    # lane (`agent_review.end_waits_out_of_lane`, SW-18e). The redirect of an agent's done
     # starts a new wait AFTER this (`agent_review.record_request`). The test
     # reads the row that the UPDATE returned, so a caller's partial row
     # cannot hide a wait.
@@ -4409,6 +4419,14 @@ async def apply_status_transition(
         row = await update_row(db, "pm_tasks", str(task.id), {
             "agent_reviewer": None, "agent_review_requested_at": None,
         })
+        # SW-18d (task 5833). The wait ended, so its bell closes in this
+        # transaction, for every recipient. One SELECT, only when a wait
+        # ends. Imported here: `agent_review` imports this module. The list
+        # of recipients is dropped, so no caller changes: My Day reads the
+        # unread rows, so the card goes at its next read.
+        from gateway.routes.projects.agent_review import close_review_bells
+
+        await close_review_bells(db, str(task.id))
     await record_activity(
         db,
         activity_type="status_change",

@@ -5,9 +5,11 @@
  * /auth/me. Every signed-in member calls this; it is what the sidebar filters
  * and the route guard checks against.
  *
- * A gateway that is down returns NO_ACCESS rather than 500, so the shell still
- * renders. That is a UX choice, not a security one — nothing here grants
- * anything, and every real request is authorized again at the gateway.
+ * A gateway that is down, or that answers a 5xx, returns 503. `resolveAccess`
+ * reads that as "nobody answered", so the shell keeps what it last knew, and a
+ * first load still renders with no access. It used to be a 200 of NO_ACCESS,
+ * which reads as an ANSWER: a restart emptied every sidebar, and it drew the
+ * whole app around a person who is in no company (task 6025).
  *
  * A caller with NO session gets the same NO_ACCESS, and this is the one route
  * where that matters more than the 401 the others return. It previously
@@ -32,20 +34,24 @@ export async function GET(): Promise<NextResponse> {
       cache: "no-store",
       signal: AbortSignal.timeout(8000),
     });
-    // A 503 is "try again", never "nobody" (2026-10-07). The gateway answers
-    // it when the identity read timed out waiting for a database connection.
+    // A 5xx is "try again", never "nobody" (2026-10-07). The gateway answers
+    // 503 when the identity read timed out waiting for a database connection,
+    // and a proxy answers 502 while the gateway restarts.
     // A 200 of NO_ACCESS here is authoritative to `resolveAccess`, so a live
     // member lost every pane. Passed on, it reads as `unavailable`, and the
     // shell keeps what it last knew.
-    if (res.status === 503) {
-      return NextResponse.json(
-        { detail: "unavailable" },
-        { status: 503, headers: { "Retry-After": res.headers.get("Retry-After") ?? "2" } },
-      );
-    }
+    if (res.status >= 500) return unavailable(res.headers.get("Retry-After"));
     if (!res.ok) return NextResponse.json(NO_ACCESS, { status: 200 });
     return NextResponse.json(await res.json());
   } catch {
-    return NextResponse.json(NO_ACCESS, { status: 200 });
+    // No connection, a timeout, or a body that does not parse.
+    return unavailable(null);
   }
+}
+
+function unavailable(retryAfter: string | null): NextResponse {
+  return NextResponse.json(
+    { detail: "unavailable" },
+    { status: 503, headers: { "Retry-After": retryAfter ?? "2" } },
+  );
 }

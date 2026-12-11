@@ -113,9 +113,10 @@ def test_every_pack_has_a_turn_that_needs_it() -> None:
     # `calendar-day` (CAL-1a) shares the Projects owner but holds the day
     # planner, not Projects work. This work set has no turn for it. P-1b (task
     # 3922): neither does `mail-tasks`, the task from a mail. CAL-6a (task
-    # 1680): nor `calendar-day-state`, the two reads of the saved day.
+    # 1680): nor `calendar-day-state`, the two reads of the saved day. WF-6a
+    # (task 5905): nor `crm-forms`, the web forms of the CRM.
     assert needed == (set(tool_packs.owner_packs(CRM)) | set(tool_packs.owner_packs(PROJECTS))) - {
-        "calendar-day", "mail-tasks", "calendar-day-state"}
+        "calendar-day", "mail-tasks", "calendar-day-state", "crm-forms"}
     kinds = {(s.mode, s.surface) for s in CRM_SCENARIOS}
     assert ("mirror", "crm") in kinds and ("native", "") in kinds
 
@@ -535,8 +536,9 @@ def test_the_pack_flag_turns_on_every_pack_of_each_owner() -> None:
 
 @pytest.mark.parametrize(("sid", "via", "gone", "stays"), [
     # CRM page: the loader reaches the email and Projects packs, so both
-    # specialists leave. The CRM assistant has one pack, and it is loaded.
-    ("crm_pipeline", {EA, PROJECTS}, {EA, CRM, PROJECTS}, set()),
+    # specialists leave. One CRM pack is loaded. The loader reaches the other one,
+    # crm-forms (WF-6a, task 5905), so the CRM assistant is reached too.
+    ("crm_pipeline", {CRM, EA, PROJECTS}, {EA, CRM, PROJECTS}, set()),
     # Tasks page: the core Projects pack stands in the request. With the exact
     # count of OA-8f the harness base is 55 (the 3 CRM facts tools are not
     # counted for an org off the CRM list, and the count was 58 before). The

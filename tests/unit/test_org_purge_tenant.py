@@ -570,6 +570,73 @@ class TestTheTeamChannelPolicyPurge:
                 _cleanup(conn, slug=bystander, org=b_org)
 
 
+_CHAT_TABLES = ("team_channels", "team_channel_messages", "team_channel_readers",
+                "team_channel_imports")
+
+
+def _seed_team_chat(conn, org: str) -> None:
+    """One team chat with one message, one reader and one import (TC-2a). The
+    reader is the owner whom ``_seed_org`` made."""
+    cid = str(conn.execute(text(
+        "INSERT INTO team_channels (organization_id, kind, provider_id, title, "
+        "created_by, keep_days) VALUES (CAST(:o AS uuid), 'whatsapp_group', :g, 'Team', "
+        "'a@x.test', 365) RETURNING id"),
+        {"o": org, "g": f"import:{uuid.uuid4()}"}).scalar_one())
+    conn.execute(text(
+        "INSERT INTO team_channel_messages (organization_id, channel_id, source, "
+        "source_key, sent_at, kind, body) VALUES (CAST(:o AS uuid), "
+        "CAST(:c AS uuid), 'export', 'k1', now(), 'text', 'hello')"),
+        {"o": org, "c": cid})
+    conn.execute(text(
+        "INSERT INTO team_channel_readers (organization_id, channel_id, user_id, "
+        "added_by) SELECT CAST(:o AS uuid), CAST(:c AS uuid), id, 'a@x.test' "
+        "FROM app_user WHERE organization_id = CAST(:o AS uuid)"),
+        {"o": org, "c": cid})
+    conn.execute(text(
+        "INSERT INTO team_channel_imports (organization_id, channel_id, imported_by, "
+        "tz) VALUES (CAST(:o AS uuid), CAST(:c AS uuid), 'a@x.test', 'UTC')"),
+        {"o": org, "c": cid})
+
+
+def _chat_counts(conn, org: str) -> dict[str, int]:
+    return {
+        t: conn.execute(
+            text(f"SELECT count(*) FROM {t} WHERE organization_id = "
+                 "CAST(:o AS uuid)"), {"o": org},
+        ).scalar_one()
+        for t in _CHAT_TABLES
+    }
+
+
+class TestTheTeamChatPurge:
+    async def test_an_org_with_a_team_chat_purges_whole(self, eng):
+        """TC-2a (task 6036). The messages, the readers and the imports of a
+        team chat cascade from the tenant and from the channel. The purge of
+        one org takes them. The neighbour keeps its own."""
+        from acb_auth.offboard import purge_tenant_organization
+
+        victim = f"purge-{uuid.uuid4().hex[:8]}"
+        bystander = f"stays-{uuid.uuid4().hex[:8]}"
+        with eng.begin() as conn:
+            v_org = _seed_org(conn, slug=victim)
+            b_org = _seed_org(conn, slug=bystander)
+            _seed_team_chat(conn, v_org)
+            _seed_team_chat(conn, b_org)
+        try:
+            async with tenant_engine_scope(_URL):
+                receipt = await purge_tenant_organization(slug=victim)
+            assert receipt["already_absent"] is False
+            with eng.begin() as conn:
+                gone = _chat_counts(conn, v_org)
+                kept = _chat_counts(conn, b_org)
+            assert gone == {t: 0 for t in _CHAT_TABLES}, gone
+            assert kept == {t: 1 for t in _CHAT_TABLES}, kept
+        finally:
+            with eng.begin() as conn:
+                _cleanup(conn, slug=victim, org=v_org)
+                _cleanup(conn, slug=bystander, org=b_org)
+
+
 class TestTheExclusionCannotGoStale:
     def test_every_organization_id_cascades_to_the_tenant(self, eng):
         """Every column NAMED ``organization_id`` must cascade to the tenant

@@ -616,5 +616,7 @@ def test_the_buffered_console_path_writes_the_row_before_it_answers() -> None:
     assert len(records) == 1, "the buffered path has one usage write in the route body"
     assert isinstance(body[-1], ast.Return)
     assert records[0] < len(body) - 1
-    calls = [i for i, stmt in enumerate(body) if "call_chain" in _called(stmt)]
+    # Task 5675: the buffered walk is `_call_chain(...)`, on the serving loop.
+    # It was `asyncio.run(router_mod.call_chain(...))`.
+    calls = [i for i, stmt in enumerate(body) if "_call_chain" in _called(stmt)]
     assert calls and calls[-1] < records[0]

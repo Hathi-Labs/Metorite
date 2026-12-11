@@ -215,16 +215,22 @@ describe("the lead pipeline picker", () => {
   });
   it("is off when the form is locked", () => {
     expect(draw({ locked: true })).toContain("disabled");
-    expect(PLACE_LOCKED).toContain("live or has answers");
+    expect(PLACE_LOCKED).toContain("closed");
   });
-  it("reads the lead pipelines through the client and the server refuses a move once a form has answers", async () => {
-    const stub = createFormsStub({ submissions: { "form-draft": [item()] } });
+  it("reads the lead pipelines through the client, and a live form moves with the same token (WF-2a)", async () => {
+    const stub = createFormsStub({ submissions: { "form-live": [item()] } });
     vi.stubGlobal("fetch", stub.fetch);
     const lists = await getFormsApi().lists();
     expect(lists.leadPipelines?.map((p) => p.id)).toEqual(["lp-web", "lp-fair"]);
     expect(TARGETS.length).toBeGreaterThan(0);
     const f = await getFormsApi().get("form-live");
-    await expect(getFormsApi().update(f.id, { ...f, lead_pipeline_id: "lp-web" }, f.version)).rejects.toMatchObject({ status: 409, code: "form_live" });
+    const moved = await getFormsApi().update(f.id, { ...f, lead_pipeline_id: "lp-web" }, f.version);
+    expect([moved.lead_pipeline_id, moved.status, moved.token]).toEqual(["lp-web", "live", f.token]);
+    vi.stubGlobal("fetch", createFormsStub({ admin: false }).fetch);
+    await expect(getFormsApi().update(f.id, { ...f, lead_pipeline_id: "lp-web" }, 1)).rejects.toMatchObject({ status: 403, code: "not_crm_admin" });
+    const closed = await getFormsApi().get("form-closed");
+    vi.stubGlobal("fetch", createFormsStub().fetch);
+    await expect(getFormsApi().update(closed.id, { ...closed, lead_pipeline_id: "lp-web" }, 1)).rejects.toMatchObject({ status: 409, code: "form_closed" });
   });
 });
 

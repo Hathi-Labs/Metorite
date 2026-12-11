@@ -63,7 +63,7 @@ function boardOptions() {
   const trigger = new El(page, "Board options");
   const names = [
     "Empty stages",
-    "Won and lost in one lane",
+    "Won and Lost at the end",
     "Card fields",
     "Next activity first",
     "Newest first",
@@ -93,7 +93,7 @@ describe("panelFocus: a keyboard member in the Board options panel", () => {
     }
     expect(seen).toEqual([
       "Empty stages",
-      "Won and lost in one lane",
+      "Won and Lost at the end",
       "Card fields",
       "Next activity first",
       "Newest first",

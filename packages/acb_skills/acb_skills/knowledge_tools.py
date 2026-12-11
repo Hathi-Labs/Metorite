@@ -21,7 +21,7 @@ space name and a purpose are folded to one line, so they cannot forge a line.
 **Search, then read (§20.8).** ``search_company`` returns passages. The model
 opens a page with :func:`read_page` only when a passage is not enough, and it
 can ask for one section by heading path. An answer holds at most
-:data:`MAX_CHARS` characters, about 4,000 tokens.
+:data:`MAX_CHARS` characters, about 12,000 tokens.
 
 **The index block (§6.5).** :func:`index_block` builds the short list of the
 spaces that the executor puts in the orchestrator's per-turn context. It
@@ -96,8 +96,8 @@ INDEX_HEADER = (
     "Ask search_company before you answer from memory)"
 )
 
-#: The most characters one answer of :func:`read_page` holds: 4,000 tokens.
-MAX_CHARS = 16_000
+#: The most characters one answer of :func:`read_page` holds: 12,000 tokens.
+MAX_CHARS = 48_000
 
 #: The most characters the index block holds: 300 tokens.
 INDEX_MAX_CHARS = 1_200
@@ -427,7 +427,7 @@ def section_of(body: str, section: str) -> tuple[str | None, list[str]]:
 def _cap(head: str, body: str) -> str:
     """*head* and *body* in at most :data:`MAX_CHARS`, with a note when cut."""
     note = (
-        "\n[Cut at about 4,000 tokens. Ask for one section by its heading "
+        "\n[Cut at about 12,000 tokens. Ask for one section by its heading "
         "to read the rest.]"
     )
     whole = f"{head}\n{body}"

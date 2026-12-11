@@ -123,6 +123,9 @@ def test_every_staging_off_switch_is_off_here():
     # A switch that names a render var is OFF when the var is OFF by default
     # (AROH-8, task 5001: EMAIL_OTP_ENABLED from the metadata key
     # aroh-email-otp). Only the vars in RENDER_OFF_BY_DEFAULT may stand in.
+    # Task 5935 adds EMAIL_SYNC_ENABLED of the app file, from the metadata
+    # key aroh-gmail-connect-members.
+    app = {k: RENDER_OFF_BY_DEFAULT.get(v, v) for k, v in app.items()}
     wb = {k: RENDER_OFF_BY_DEFAULT.get(v, v) for k, v in wb.items()}
     bad = [f"{k}={app.get(k)}" for k, v in app_off.items() if app.get(k) != v]
     bad += [f"{k}={wb.get(k)}" for k, v in wb_off.items() if wb.get(k) != v]
@@ -131,7 +134,10 @@ def test_every_staging_off_switch_is_off_here():
 
 # A render var that stands in for an OFF switch, and the OFF value that the
 # render writes when the metadata does not name it.
-RENDER_OFF_BY_DEFAULT = {"{{var:EMAIL_OTP_ENABLED}}": "false"}
+RENDER_OFF_BY_DEFAULT = {
+    "{{var:EMAIL_OTP_ENABLED}}": "false",
+    "{{var:EMAIL_SYNC_ENABLED}}": "false",
+}
 
 
 def test_email_sign_in_is_off_unless_the_metadata_says_on():
@@ -716,8 +722,12 @@ def test_the_app_env_sets_the_tenancy_switches_of_production():
     for name in ("IDENTITY_CUTOVER", "ACB_GRAPH_TENANT_BIND"):
         assert prod.get(name) == "true", name
         assert app.get(name) == "true", name
-    # The same section of the doc keeps these two off.
-    assert app["EMAIL_SYNC_ENABLED"] == "false" and app["WORKFLOW_SCHEDULER_ENABLED"] == "false"
+    # The same section of the doc keeps these two off before the RLS
+    # promotion. db_init.sh step 5 runs that promotion once, before the
+    # gateway starts. EMAIL_SYNC_ENABLED is now a render var (task 5935),
+    # and it is OFF unless the metadata names a Gmail member.
+    sync = RENDER_OFF_BY_DEFAULT.get(app["EMAIL_SYNC_ENABLED"], app["EMAIL_SYNC_ENABLED"])
+    assert sync == "false" and app["WORKFLOW_SCHEDULER_ENABLED"] == "false"
 
 
 # ── AROH-7 (task 4257): the production stack in the project aroh-prod ────────
@@ -762,14 +772,15 @@ def test_prod_seeds_nothing_and_names_only_the_decided_people():
     """Ishaan, answer 145bd028: no demo seed on production. Ishaan decided the
     first org in chat on 2026-12-02 (task 4927): Dewin (dewin.in), with
     ishaan.pilar@dewin.in as its owner and vijay.v@dewin.in as an admin. No
-    other address may appear in the production settings."""
+    other address may appear in the production settings, except the Gmail
+    test list: Ishaan named sharat@dewin.in on 2026-12-10 (task 5935)."""
     env = _prod_env()
     assert env["AROH_SEED"] == "none"
     assert env["AROH_DEMO_EMAIL"] == "ishaan.pilar@dewin.in"
     assert env["AROH_ORG_ADMINS"] == "vijay.v@dewin.in"
     assert env["AROH_ORG_NAME"] == "Dewin" and env["AROH_ORG_DOMAIN"] == "dewin.in"
     body = _read(GCP / "gcp.prod.conf").split("# Fence:")[1]
-    assert set(re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+", body)) == {"ishaan.pilar@dewin.in", "vijay.v@dewin.in"}
+    assert set(re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+", body)) == {"ishaan.pilar@dewin.in", "vijay.v@dewin.in", "sharat@dewin.in"}
     render = _read(GCP / "render_env.sh")
     # The dev_up.sh default applies to the demo seed only.
     assert 'if [ "$seed" = demo ]; then demo_email="${demo_email:-dev@fracktal.in}"; fi' in render
@@ -1067,12 +1078,13 @@ def test_caddy_serves_the_mcp_host_to_the_edge():
     assert block, "no mcp.{{BASE}} site"
     body = block.group(1)
     assert "{{TLS}}" in body
-    assert re.search(r"request_body \{\s*max_size 6MiB\s*\}", body)
+    # FORGE-W6: 10MiB, one file of `attach_task_file` at the edge.
+    assert re.search(r"request_body \{\s*max_size 10MiB\s*\}", body)
     assert "reverse_proxy 127.0.0.1:8091 {" in body
     assert "lb_try_duration 30s" in body and "lb_try_interval 250ms" in body
     # The same cap as production.
     prod = _read(HOSTINGER / "caddy" / "Caddyfile")
-    assert re.search(r"mcp\.metorite\.com \{\s*request_body \{\s*max_size 6MiB", prod)
+    assert re.search(r"mcp\.metorite\.com \{\s*request_body \{\s*max_size 10MiB", prod)
 
 
 def test_bootstrap_installs_the_edge_and_its_sandbox():
@@ -1180,6 +1192,170 @@ def test_the_first_org_step_uses_the_gateway_and_one_guarded_sql_write():
     assert _names(_read(ENV / "app.env.template"), commented=False)["MEMBER_INVITE_EMAIL_ENABLED"] == "false"
 
 
+# ── Task 6003: the row of this box in the Console registry ───────────────────
+
+
+def _console_row_step() -> str:
+    deploy = _read(GCP / "deploy.sh")
+    return deploy[deploy.index("# ── 8d. This box in the Console registry"):deploy.index("# ── 9. The evidence")]
+
+
+def test_the_deploy_registers_its_box_and_mints_no_key():
+    """A deployment key is the owner's act (customer_console.md §8 gate 7)."""
+    step = _console_row_step()
+    assert "customer_console.deployment_keys register" in step
+    for path in sorted(GCP.rglob("*.sh")):
+        assert not re.search(r"deployment_keys\s+(mint|grant)", _read(path)), path.name
+    assert '"$console_label" "$API_URL"' in step, "the label and the address of THIS stack"
+    # The database URL holds a password. It never goes on a command line.
+    assert "export_names" in step and "--database" not in step
+    assert "AROH-CONSOLE deployment=%s state=%s" in step
+    # It runs after the gateway and the Console are up, and before the evidence.
+    deploy = _read(GCP / "deploy.sh")
+    assert deploy.index("wait_ready acb-customer-console") < deploy.index("# ── 8d.")
+    assert "fail " not in "\n".join(
+        ln for ln in step.splitlines() if not ln.lstrip().startswith("#")), "it never stops the deploy"
+
+
+def test_the_first_org_line_gives_the_id_of_the_org():
+    deploy = _read(GCP / "deploy.sh")
+    assert "SELECT o.id, o.display_name," in deploy and "GROUP BY o.id, o.display_name, o.domain" in deploy
+    assert "IFS='|' read -r o_id o_name o_domain o_count o_admins" in deploy
+    assert 'AROH-ORG slug=default id=%s name=' in deploy
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(
+    ("out", "err", "rc", "label_rc", "state"),
+    [
+        ("created", "", 0, 0, "created"),
+        ("present", "", 0, 0, "present"),
+        # uv prints above the answer: only the last line counts.
+        ("noise\npresent", "", 0, 0, "present"),
+        ("", "OperationalError: connection to postgresql://acb:s3cretpw@10.44.0.10/customer_console failed", 1, 0, "failed"),
+        # The word of a run that failed does not count.
+        ("created", "refused: x", 2, 0, "failed"),
+        ("cc_depl_secret", "", 0, 0, "failed"),
+        ("", "", 0, 0, "failed"),
+        ("created", "", 0, 1, "failed"),
+    ],
+)
+def test_the_console_row_step_reports_and_never_stops(tmp_path, out, err, rc, label_rc, state):
+    """The step runs against stubs: it prints one state, and the deploy goes on."""
+    script = tmp_path / "step.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        f"AROH_RUN='{tmp_path.as_posix()}' APP=/nowhere GCP_DIR=/nowhere API_URL=https://api.x.invalid\n"
+        "say() { :; }\nnote() { printf 'NOTE %s\\n' \"$*\"; }\n"
+        f"deployment_label() {{ [ {label_rc} = 0 ] || {{ echo 'no clear answer' >&2; exit 1; }}; printf aroh-prod; }}\n"
+        f"as_acb() {{ printf '%s\\n' '{out}'; printf '%s\\n' '{err}' >&2; return {rc}; }}\n"
+        + _console_row_step()
+        + "\necho THE-DEPLOY-GOES-ON\n",
+        encoding="utf-8", newline="\n",
+    )
+    r = subprocess.run(["bash", script.as_posix()], capture_output=True, text=True,
+                       encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stderr
+    label = "unknown" if label_rc else "aroh-prod"
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith("AROH-CONSOLE")]
+    assert lines == [f"AROH-CONSOLE deployment={label} state={state}"]
+    assert "THE-DEPLOY-GOES-ON" in r.stdout
+    assert "s3cretpw" not in r.stdout + r.stderr, "no password of a database URL reaches the log"
+    assert "cc_depl_secret" not in r.stdout + r.stderr
+
+
+_TRACEBACK = (
+    "Traceback (most recent call last):\n"
+    '  File "x.py", line 1, in <module>\n'
+    "    raise RuntimeError(\n"
+    "{last}\n"
+    "(Background on this error at: https://sqlalche.me/e/20/e3q8)"
+)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(
+    ("err", "rc", "reason"),
+    [
+        (_TRACEBACK.format(last="RuntimeError: the database URL is not set"), 1,
+         "(exit 1): RuntimeError: the database URL is not set"),
+        (_TRACEBACK.format(last="sqlalchemy.exc.OperationalError: (psycopg.OperationalError) timeout"), 1,
+         "(exit 1): sqlalchemy.exc.OperationalError: (psycopg.OperationalError) timeout"),
+        ("refused: the base URL must start with https://", 2,
+         "(exit 2): refused: the base URL must start with https://"),
+        ("!! /opt/x/.env is missing or is a symlink", 1, "(exit 1): !! /opt/x/.env is missing or is a symlink"),
+        # A hang that `timeout` kills writes nothing.
+        ("", 124, "(exit 124): no error text"),
+    ],
+)
+def test_the_console_row_step_names_the_reason(tmp_path, err, rc, reason):
+    """Nobody can open a shell on the box, so this one line is the diagnosis."""
+    (tmp_path / "err.txt").write_text(err, encoding="utf-8", newline="\n")
+    script = tmp_path / "step.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        f"AROH_RUN='{tmp_path.as_posix()}' APP=/nowhere GCP_DIR=/nowhere API_URL=https://api.x.invalid\n"
+        "say() { :; }\nnote() { printf 'NOTE %s\\n' \"$*\"; }\n"
+        "deployment_label() { printf aroh-prod; }\n"
+        f"as_acb() {{ cat '{(tmp_path / 'err.txt').as_posix()}' >&2; return {rc}; }}\n"
+        + _console_row_step(),
+        encoding="utf-8", newline="\n",
+    )
+    r = subprocess.run(["bash", script.as_posix()], capture_output=True, text=True,
+                       encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert f"NOTE the Console row was not made {reason}" in r.stdout.splitlines()
+
+
+# In two parts on purpose. A test file that names this variable whole counts as
+# a real-database suite (scripts/affected_tests.py R8_VARS), and this file opens
+# no database.
+_CONSOLE_DSN_NAME = "CUSTOMER_CONSOLE_" + "DATABASE_URL"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_the_console_row_step_runs_the_cli_with_the_right_arguments(tmp_path):
+    """The inner command runs for real, with a stand-in for uv alone."""
+    app = tmp_path / "app"
+    env_dir = app / "apps" / "services" / "customer_console"
+    env_dir.mkdir(parents=True)
+    (env_dir / ".env").write_text(
+        f"{_CONSOLE_DSN_NAME}=postgresql+psycopg://acb:s3cretpw@10.44.0.10:5432/customer_console?sslmode=verify-ca\n"
+        "PGSSLROOTCERT=/etc/aroh/ca.pem\nCUSTOMER_CONSOLE_OPERATOR_TOKEN=never-exported\n",
+        encoding="utf-8", newline="\n")
+    uv = tmp_path / "uv"
+    uv.write_text(
+        "#!/bin/bash\n"
+        f"{{ pwd; printf '%s\\n' \"$*\" \"${_CONSOLE_DSN_NAME}\" \"$PGSSLROOTCERT\""
+        f" \"$PGCONNECT_TIMEOUT\" \"${{CUSTOMER_CONSOLE_OPERATOR_TOKEN:-unset}}\"; }} > '{tmp_path.as_posix()}/seen'\n"
+        "echo created\n", encoding="utf-8", newline="\n")
+    uv.chmod(uv.stat().st_mode | stat.S_IEXEC)
+    step = _console_row_step()
+    assert step.count("/home/acb/.local/bin/uv") == 1
+    script = tmp_path / "step.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        f"AROH_RUN='{tmp_path.as_posix()}' APP='{app.as_posix()}' GCP_DIR='{GCP.as_posix()}' API_URL=https://api.x.invalid\n"
+        "say() { :; }\nnote() { printf 'NOTE %s\\n' \"$*\"; }\n"
+        "deployment_label() { printf aroh-prod; }\nas_acb() { \"$@\"; }\n"
+        + step.replace("/home/acb/.local/bin/uv", uv.as_posix()),
+        encoding="utf-8", newline="\n",
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CUSTOMER_CONSOLE_")}
+    r = subprocess.run(["bash", script.as_posix()], capture_output=True, text=True,
+                       encoding="utf-8", timeout=60, env=env)
+    assert r.returncode == 0, r.stderr
+    assert "AROH-CONSOLE deployment=aroh-prod state=created" in r.stdout.splitlines()
+    cwd, args, dsn, ca, wait, token = (tmp_path / "seen").read_text(encoding="utf-8").splitlines()
+    assert Path(cwd).resolve() == app.resolve()
+    assert args == ("run python -m customer_console.deployment_keys register "
+                    "--deployment-label aroh-prod --base-url https://api.x.invalid")
+    assert dsn.endswith("sslmode=verify-ca") and ca == "/etc/aroh/ca.pem" and wait == "10"
+    # Only the two names that the CLI needs leave the env file.
+    assert token == "unset"
+    assert "s3cretpw" not in r.stdout + r.stderr
+
+
 def test_a_comma_in_a_metadata_value_stops_infra():
     text = _read(GCP / "infra.sh")
     assert 'case "$v" in *,*) fail "the setting' in text
@@ -1194,3 +1370,286 @@ def test_the_build_heap_scales_with_the_box():
     assert builds and all("NODE_OPTIONS=--max-old-space-size=$heap_mb" in ln for ln in builds)
     assert "heap_mb=$(( mem_mb * 6 / 10 ))" in deploy
     assert '[ "$heap_mb" -ge 3072 ] || heap_mb=3072' in deploy and '[ "$heap_mb" -le 8192 ] || heap_mb=8192' in deploy
+
+
+# ── Task 5935: the Gmail connect, for listed members only ────────────────────
+# The live test of EM-G7b on the Aroh stack. The metadata key
+# aroh-gmail-connect-members names the members. No list keeps Gmail OFF, and
+# no path of deploy/gcp turns it on for every member.
+
+
+def test_gmail_connect_secrets_are_operator_secrets():
+    infra = _read(GCP / "infra.sh")
+    for sid in ("gmail-oauth-id", "gmail-oauth-secret"):
+        assert f'"{sid}:operator"' in infra, f"{sid} must be an operator secret, never generated"
+    readme = _read(GCP / "README.md")
+    assert "| `gmail-oauth-id` | operator, optional |" in readme
+    assert "| `gmail-oauth-secret` | operator, optional |" in readme
+    assert "https://app.<base>/api/email/oauth/gmail/callback" in readme
+    assert "`gmail.modify`" in readme and "`gmail.settings.basic`" in readme
+    assert "| `aroh-gmail-connect-members` | `none` (always written) |" in readme
+
+
+def test_gmail_connect_template_lines():
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    # The names that the gateway reads (acb_common settings, app_credentials.py).
+    assert app["GMAIL_OAUTH_CLIENT_ID"] == "{{secret?:gmail-oauth-id}}"
+    assert app["GMAIL_OAUTH_CLIENT_SECRET"] == "{{secret?:gmail-oauth-secret}}"
+    assert app["EMAIL_GMAIL_CONNECT"] == "{{var:EMAIL_GMAIL_CONNECT}}"
+    assert app["EMAIL_GMAIL_CONNECT_MEMBERS"] == "{{var:EMAIL_GMAIL_CONNECT_MEMBERS}}"
+    assert app["EMAIL_SYNC_ENABLED"] == "{{var:EMAIL_SYNC_ENABLED}}"
+    # The dead name stays OFF, as on staging.
+    assert app["EMAIL_BACKGROUND_SYNC_ENABLED"] == "false"
+
+
+def test_gmail_connect_is_on_only_with_a_list():
+    """The render turns the flag and the sync sweep on only when the list
+    names a member. An empty list never reaches the gateway with the flag
+    on, because the gateway reads that as every member."""
+    render = _read(GCP / "render_env.sh")
+    assert 'gmail_members="$(gmail_connect_members)" || exit 1' in render
+    assert 'if [ -n "$gmail_members" ]; then gmail_connect=true; else gmail_connect=false; fi' in render
+    assert '[EMAIL_GMAIL_CONNECT]="$gmail_connect"' in render
+    assert '[EMAIL_GMAIL_CONNECT_MEMBERS]="$gmail_members"' in render
+    assert '[EMAIL_SYNC_ENABLED]="$gmail_connect"' in render
+    assert render.index("gmail_members=") < render.index("\ndeclare -A var=(")
+    lib = _read(GCP / "lib.sh")
+    body = lib[lib.index("gmail_connect_members() {"):]
+    assert 'a="$(md_key instance/attributes/aroh-gmail-connect-members)" || exit 1' in body
+
+
+def _members(value: str) -> subprocess.CompletedProcess[str]:
+    """Run gmail_connect_members of lib.sh with md_key stubbed to *value*."""
+    script = (f'. "{(GCP / "lib.sh").as_posix()}"\n'
+              'md_key() { printf "%s" "$VAL"; }\n'
+              "gmail_connect_members\n")
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, encoding="utf-8",
+                          env={**os.environ, "VAL": value}, timeout=30)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(("value", "want"), [
+    ("", ""),
+    ("none", ""),
+    ("a@x.in", "a@x.in"),
+    ("a@x.in;B.c+d@y.co", "a@x.in,B.c+d@y.co"),
+])
+def test_gmail_connect_members_maps_the_metadata(value: str, want: str):
+    r = _members(value)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == want
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("value", ["not-an-address", "a@x.in;$(id)", "a@x.in;none"])
+def test_gmail_connect_members_refuses_a_bad_address(value: str):
+    r = _members(value)
+    assert r.returncode != 0 and r.stdout == ""
+    assert "aroh-gmail-connect-members holds" in r.stderr
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(("conf", "key"), [
+    ("gcp.prod.conf", "aroh-gmail-connect-members=ishaan.pilar@dewin.in;sharat@dewin.in"),
+    ("gcp.conf", "aroh-gmail-connect-members=none"),
+])
+def test_gmail_connect_list_reaches_the_metadata_only_from_the_conf(tmp_path: Path, conf: str, key: str):
+    """The test stack names no member, so its key is `none`. Production names
+    the list of task 5935. An exported AROH_GMAIL_CONNECT_MEMBERS never
+    reaches the metadata. The key is always written, so `none` clears an old
+    list (add-metadata removes no key)."""
+    bin_dir = _fake_gcloud(tmp_path)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
+           "AROH_GMAIL_CONNECT_MEMBERS": "someone@evil.example"}
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    out = r.stdout.replace("\\,", ",").replace(r"\;", ";")  # printf %q escapes both
+    assert key in out
+    assert "evil.example" not in out
+
+
+def test_the_prod_gmail_list_names_only_dewin_members_and_test_has_none():
+    """Task 5935: the live Gmail test is internal. Each listed address is a
+    Dewin address, so no customer is on the list before go-live."""
+    members = _prod_env()["AROH_GMAIL_CONNECT_MEMBERS"].strip("'\"")
+    assert members, "the prod list names the internal testers"
+    assert "," not in members
+    for addr in members.split(";"):
+        assert addr.strip().endswith("@dewin.in"), addr
+    assert "AROH_GMAIL_CONNECT_MEMBERS" not in _gcp_env()
+
+
+def _infra_copy(tmp_path: Path, members: str) -> Path:
+    """infra.sh and gcp.conf in *tmp_path*, with a Gmail list added to the conf."""
+    d = tmp_path / "gcp"
+    d.mkdir()
+    shutil.copy(GCP / "infra.sh", d / "infra.sh")
+    conf = _read(GCP / "gcp.conf") + f"\nAROH_GMAIL_CONNECT_MEMBERS='{members}'\n"
+    (d / "gcp.conf").write_text(conf, encoding="utf-8")
+    return d / "infra.sh"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_a_gmail_list_with_a_comma_is_refused(tmp_path: Path):
+    bin_dir = _fake_gcloud(tmp_path)
+    infra = _infra_copy(tmp_path, "a@x.in,b@y.in")
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    r = subprocess.run(["bash", str(infra), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode != 0 and "holds a comma" in r.stderr
+    assert not (bin_dir / "calls").exists()
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("value", ["Name <a@x.in>", "a@x.in;not-an-address", "a@x.in;$(id)"])
+def test_a_gmail_list_with_a_bad_address_is_refused_before_configure(tmp_path: Path, value: str):
+    """A typo stops infra.sh on the operator's machine, before any gcloud call,
+    and never later at the boot of the VM (task 5935 review)."""
+    bin_dir = _fake_gcloud(tmp_path)
+    infra = _infra_copy(tmp_path, value)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    r = subprocess.run(["bash", str(infra), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode != 0 and "which is not an address" in r.stderr
+    assert not (bin_dir / "calls").exists()
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_a_gmail_list_reaches_the_metadata(tmp_path: Path):
+    bin_dir = _fake_gcloud(tmp_path)
+    infra = _infra_copy(tmp_path, "a@x.in;b@y.in")
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    r = subprocess.run(["bash", str(infra), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    out = r.stdout.replace("\\,", ",").replace(r"\;", ";")
+    assert "aroh-gmail-connect-members=a@x.in;b@y.in" in out
+
+
+# ── Task 5952: the AI Router hop ─────────────────────────────────────────────
+# A box that is not ACB_ENV=dev has no direct model arm (acb_llm.routed), so
+# chat on Aroh needs ROUTER_SERVING_ENABLED and an org key. The metadata key
+# aroh-router-serving arms the hop. Only the conf file sets it.
+
+
+def test_router_hop_template_lines():
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    assert app["CUSTOMER_CONSOLE_ORG_KEY"] == "{{secret?:cc-org-key}}"
+    assert app["ROUTER_SERVING_ENABLED"] == "{{var:ROUTER_SERVING_ENABLED}}"
+    assert app["CUSTOMER_CONSOLE_URL"] == "http://127.0.0.1:8090"
+    assert '"cc-org-key:operator"' in _read(GCP / "infra.sh"), "the org key is an operator secret, never generated"
+    readme = _read(GCP / "README.md")
+    assert "| `cc-org-key` | operator, optional |" in readme
+    assert "| `aroh-router-serving` | `off` (always written) |" in readme
+
+
+def test_router_hop_is_on_only_when_the_metadata_says_on():
+    render = _read(GCP / "render_env.sh")
+    assert 'router_serving="$(md_key instance/attributes/aroh-router-serving)" || exit 1' in render
+    assert ('case "${router_serving:-off}" in on) router_serving=true ;; '
+            'off) router_serving=false ;; *) fail') in render
+    assert '[ROUTER_SERVING_ENABLED]="$router_serving"' in render
+    assert render.index("router_serving=") < render.index("\ndeclare -A var=(")
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(("conf", "key"), [
+    ("gcp.prod.conf", "aroh-router-serving=on"),
+    ("gcp.conf", "aroh-router-serving=off"),
+])
+def test_router_hop_reaches_the_metadata_only_from_the_conf(tmp_path: Path, conf: str, key: str):
+    """Production arms the hop. The test stack does not. An exported
+    AROH_ROUTER_SERVING never reaches the metadata, and the key is always
+    written, so `off` clears an old `on` (add-metadata removes no key)."""
+    bin_dir = _fake_gcloud(tmp_path)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
+           "AROH_ROUTER_SERVING": "on" if conf == "gcp.conf" else "off"}
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    out = r.stdout.replace("\\,", ",")
+    assert key in out
+    other = "aroh-router-serving=off" if key.endswith("=on") else "aroh-router-serving=on"
+    assert other not in out
+
+
+# ── CRM and Knowledge for listed orgs only (task 5936) ──────────────────────
+
+DEWIN_ORG = "ecdb2d7b-c865-433b-80ad-ec791f89c422"
+
+
+def test_crm_and_knowledge_template_lines():
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    assert app["CRM_ENABLED"] == "{{var:CRM_ENABLED}}"
+    assert app["CRM_ORGS"] == "{{var:CRM_ORGS}}"
+    assert app["KNOWLEDGE_ENABLED"] == "{{var:KNOWLEDGE_ENABLED}}"
+    assert app["KNOWLEDGE_ORGS"] == "{{var:KNOWLEDGE_ORGS}}"
+    assert "KNOWLEDGE_EMBED" not in app, "a vector index spends embed credits: not from this path"
+    readme = _read(GCP / "README.md")
+    assert "| `aroh-crm-orgs` | `none` (always written) |" in readme
+    assert "| `aroh-knowledge-orgs` | `none` (always written) |" in readme
+
+
+def test_crm_and_knowledge_are_on_only_for_listed_org_ids():
+    render = _read(GCP / "render_env.sh")
+    assert 'crm_orgs="$(org_ids aroh-crm-orgs)" || exit 1' in render
+    assert 'knowledge_orgs="$(org_ids aroh-knowledge-orgs)" || exit 1' in render
+    assert 'if [ -n "$crm_orgs" ]; then crm_enabled=true; else crm_enabled=false; fi' in render
+    assert 'if [ -n "$knowledge_orgs" ]; then knowledge_enabled=true; else knowledge_enabled=false; fi' in render
+    for k, v in (("CRM_ENABLED", "crm_enabled"), ("CRM_ORGS", "crm_orgs"),
+                 ("KNOWLEDGE_ENABLED", "knowledge_enabled"), ("KNOWLEDGE_ORGS", "knowledge_orgs")):
+        assert f'[{k}]="${v}"' in render
+    assert render.index("crm_orgs=") < render.index("\ndeclare -A var=(")
+    lib = _read(GCP / "lib.sh")
+    assert "org_ids() {" in lib
+    assert "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" in lib
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(("conf", "crm", "kb"), [
+    ("gcp.prod.conf", f"aroh-crm-orgs={DEWIN_ORG}", f"aroh-knowledge-orgs={DEWIN_ORG}"),
+    ("gcp.conf", "aroh-crm-orgs=none", "aroh-knowledge-orgs=none"),
+])
+def test_crm_and_knowledge_reach_the_metadata_only_from_the_conf(tmp_path: Path, conf: str, crm: str, kb: str):
+    """Production lists Dewin. The test stack lists none. An exported list
+    never reaches the metadata, and both keys are always written."""
+    bin_dir = _fake_gcloud(tmp_path)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
+           "AROH_CRM_ORGS": "*", "AROH_KNOWLEDGE_ORGS": "*"}
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    out = r.stdout.replace("\\,", ",")
+    assert crm in out
+    assert kb in out
+    assert "aroh-crm-orgs=*" not in out and "aroh-knowledge-orgs=*" not in out
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("bad", ["*", "dewin", DEWIN_ORG.upper(), f"{DEWIN_ORG};*"])
+def test_org_ids_refuses_a_star_and_a_typo(tmp_path: Path, bad: str):
+    """lib.sh org_ids is the last check before the gateway: "*" would turn CRM
+    on for every org of the box."""
+    script = (f'set -euo pipefail; AROH_RUN="{tmp_path}"; . "{GCP / "lib.sh"}"; '
+              f'md_key() {{ printf "%s" "$BAD"; }}; org_ids aroh-crm-orgs')
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, encoding="utf-8",
+                       env={**os.environ, "BAD": bad}, timeout=30)
+    assert r.returncode != 0
+    assert "is not an org id" in (r.stderr + r.stdout)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(("value", "want"), [
+    (DEWIN_ORG, DEWIN_ORG),
+    (f"{DEWIN_ORG};{DEWIN_ORG[:-1]}0", f"{DEWIN_ORG},{DEWIN_ORG[:-1]}0"),
+    ("none", ""),
+    ("", ""),
+])
+def test_org_ids_renders_a_comma_list(tmp_path: Path, value: str, want: str):
+    script = (f'set -euo pipefail; AROH_RUN="{tmp_path}"; . "{GCP / "lib.sh"}"; '
+              f'md_key() {{ printf "%s" "$VAL"; }}; org_ids aroh-crm-orgs')
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, encoding="utf-8",
+                       env={**os.environ, "VAL": value}, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == want

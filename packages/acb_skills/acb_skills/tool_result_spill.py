@@ -106,7 +106,7 @@ MAX_STORED_CHARS = 2_000_000
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
 
 #: The size of one page of :func:`read_tool_result`.
-PAGE_CHARS = 16_000
+PAGE_CHARS = 48_000
 
 #: The preview keeps at least this many characters of the head exactly as the
 #: tool returned them, because the stream cuts a tool result there
@@ -786,7 +786,7 @@ async def read_tool_result(ref: str, offset: int = 0) -> str:
 
     A tool result that was too long to show in full ends with a line that
     names its ref. Pass that ref, and the offset that the line gives. Each
-    page holds up to 16000 characters. A ref lives for 4 hours in this
+    page holds up to 48000 characters. A ref lives for 4 hours in this
     chat only. When it is gone, call the first tool again.
 
     Args:

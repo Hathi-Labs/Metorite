@@ -316,8 +316,33 @@ def test_the_folder_is_safe_before_any_file_or_run_step():
     runs before [Files] and [Run], and its error text cancels the setup."""
     prep = _pascal("function PrepareToInstall(var NeedsRestart: Boolean): String;")
     assert "Result := ProtectDataDir(not WasInstalled);" in prep
-    assert "CurStepChanged" not in ISS and "ssPostInstall" not in ISS
+    assert "ssPostInstall" not in ISS
     assert "RaiseException" not in ISS
+    # CONN-9b (task 5856): CurStepChanged may only remove the program folder of
+    # a build before CONN-9b, at ssDone, after every [Run] step. It makes no
+    # folder safe, so the rule above still holds.
+    step = _pascal("procedure CurStepChanged(CurStep: TSetupStep);")
+    assert "if CurStep = ssDone then" in step
+    assert "Protect" not in step and "commonappdata" not in step
+    assert "DelTree(Old, True, True, True);" in step
+    assert ISS.count("CurStepChanged(") == 1
+    assert '#define OldDirName "Tally Bridge"' in ISS
+
+
+def test_an_upgrade_keeps_the_old_folder_while_the_service_runs_from_it():
+    """CONN-9b (task 5856): Inno ignores a failed [Run] step. When the service
+    install step fails, ImagePath still names the old folder. So the setup
+    deletes the old folder only when ImagePath names a file of {app} and not
+    of the old folder. A failed read keeps the folder."""
+    guard = _pascal("function ServiceUsesNewDir(Old: String): Boolean;")
+    assert "Result := RegQueryStringValue(HKLM, ServiceKey, 'ImagePath', Image)" in guard
+    assert "and (Pos(Lowercase(ExpandConstant('{app}') + '\\'), Lowercase(Image)) > 0)" in guard
+    assert "and (Pos(Lowercase(Old + '\\'), Lowercase(Image)) = 0);" in guard
+    step = _pascal("procedure CurStepChanged(CurStep: TSetupStep);")
+    head = step.split("DelTree(Old, True, True, True);")[0]
+    assert "and ServiceUsesNewDir(Old) then" in head
+    # The guard is the only way in: DelTree of Old appears once, after it.
+    assert step.count("DelTree(") == 1
 
 
 def test_an_upgrade_stops_the_service_only_after_the_folder_is_safe():
@@ -401,7 +426,10 @@ def test_the_installer_file_names_take_the_product_name():
     build, iss = ((REPO / path).read_text(encoding="utf-8") for path in BUILD_FILES)
     assert "OutputBaseFilename={#SetupBase}-{#AppVersion}\n" in iss
     assert '#ifndef SetupBase\n  #define SetupBase "MetoriteConnectorSetup"\n#endif' in iss
-    assert '& $iscc "/DSetupBase=${product}ConnectorSetup" installer\\tally_bridge.iss' in build
+    # CONN-9b (task 5856): the build also gives the shown name to the setup.
+    assert ('& $iscc "/DSetupBase=${product}ConnectorSetup" "/DProductName=$product"'
+            ' installer\\tally_bridge.iss') in build
+    assert '#ifndef ProductName\n  #define ProductName "Metorite"\n#endif' in iss
     table = "; ".join(f'{key} = "{PRODUCT_NAMES[key]}"' for key in sorted(PRODUCT_NAMES))
     for text in (build, _scripts(_workflow()["jobs"]["windows"])):
         assert "@{ " + table + " }" in text
