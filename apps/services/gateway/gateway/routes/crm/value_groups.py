@@ -577,6 +577,11 @@ async def change_value_group(
             # The old name is a value of the group, so a rename keeps its count.
             kept.setdefault(old.label_norm, old.label)
         keys = {k: v for k, v in kept.items() if k not in remove}
+        if len(keys) > vg.MEMBERS_MAX:
+            raise _refused(409, "too_many_values",
+                           f"A group holds {vg.MEMBERS_MAX} values at most.", "add")
+        others = [g for g in await read_groups(db, field) if g.id != old.id]
+        _refuse_taken(others, keys, name)
         if label is not None and value_key(name) in stored and value_key(name) not in {
                 old.label_norm, *keys}:
             # The name of a group is a value of it. A rename to a lead source
@@ -585,11 +590,6 @@ async def change_value_group(
             raise _refused(409, "name_is_a_value", (
                 f"{quoted(name)} is a lead source of its own. Add it to the group "
                 "first."), "label")
-        if len(keys) > vg.MEMBERS_MAX:
-            raise _refused(409, "too_many_values",
-                           f"A group holds {vg.MEMBERS_MAX} values at most.", "add")
-        others = [g for g in await read_groups(db, field) if g.id != old.id]
-        _refuse_taken(others, keys, name)
         new = _made(name, keys, body.state or old.state, old.id)
         await _change(db, user, field, old, new, via=via)
         return await _answer(db, field, user)
