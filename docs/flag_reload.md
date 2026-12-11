@@ -789,6 +789,17 @@ Its readers are `gateway.mail_health.crm_health_orgs` and
 `gateway.mail_health.crm_org_enabled`. The seed and each job ask them, so a
 reload applies at the next hour. A flip is `enforcement-flip`.
 
+`CRM_JOURNEY_LOG_ORGS` turns on the journey log of the CRM (`crm_complete.md`
+§7, slice 4a). For each listed org, a new lead or deal writes one `entered` row
+with its first stage. A move of one also writes the pipeline, both stage ids and
+the kind of the new stage. `*` lists every org, and the default is empty. Empty
+writes the rows of before.
+
+Its one reader is `gateway.routes.crm.flags.journey_log_allowed`. Each write asks
+it. A reload applies a change. ⚠️ Flip it only after the release serves on every
+box, because an older release shows an `entered` row as a stage move. A name in
+the list spends nothing, so the flip is `enforcement-flip`.
+
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
 module or core entity adds one line when its Zoho mirror is held, not
