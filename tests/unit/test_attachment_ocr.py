@@ -23,7 +23,7 @@ R7 fences, each a test class:
    run two children, and a read that cannot get the slot answers busy.
 6. **The scrubbed env** (:class:`TestTheScrubbedEnv`). No secret of the
    gateway env reaches the child.
-7. **Dark** (:class:`TestTheFlagOff`). With ``ATTACHMENT_OCR`` off, no child
+7. **The flag** (:class:`TestTheFlagOff`). It is on by default (task 6040). Off, no child
    starts and both read paths answer as before, word for word.
 8. **The child file** (:class:`TestTheWorker`). It imports nothing from the
    platform, it names model files that the wheel holds, it never downloads,
@@ -915,6 +915,15 @@ class TestTheFlagOff:
     def test_another_image_kind_is_named_with_the_flag_on(self, ocr_on) -> None:
         row = SimpleNamespace(filename="clip.gif", mime_type="image/gif", provider="microsoft")
         assert route._no_fetch(row) == ("no_text", ocr.OTHER_IMAGE_SENTENCE)
+
+    def test_the_flag_is_on_by_default_and_false_turns_it_off(self, monkeypatch) -> None:
+        """Task 6040: every customer gets OCR, and one line in the `.env` stops it."""
+        from acb_common.settings import Settings
+
+        monkeypatch.delenv("ATTACHMENT_OCR", raising=False)
+        assert Settings(_env_file=None).attachment_ocr is True
+        monkeypatch.setenv("ATTACHMENT_OCR", "false")
+        assert Settings(_env_file=None).attachment_ocr is False
 
     def test_the_flag_reader_fails_closed(self, monkeypatch) -> None:
         import acb_common
