@@ -325,6 +325,7 @@ _READERS = {
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
     "CRM_RECYCLE_BIN_ORGS": ("gateway.routes.crm.flags", "recycle_bin_allowed"),
     "CRM_STAGE_TIME_ORGS": ("gateway.routes.crm.flags", "stage_time_allowed"),
+    "CRM_TASK_LINKS_ORGS": ("gateway.routes.crm.flags", "task_links_allowed"),
     "CRM_TAX_ID_TERM_ORGS": ("gateway.routes.crm.flags", "tax_id_term_allowed"),
     "CRM_TOUCH_ORGS": ("gateway.routes.crm.flags", "touch_allowed"),
     "CRM_VALUE_GROUPS_ORGS": ("gateway.routes.crm.flags", "value_groups_allowed"),

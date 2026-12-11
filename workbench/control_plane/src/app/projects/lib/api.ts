@@ -3427,7 +3427,9 @@ export type TaskRefKind =
   | "branch"
   | "comment"
   | "doc"
-  | "url";
+  | "url"
+  /** A record of the CRM (CRX 8a, task 6141). */
+  | "crm_record";
 
 /**
  * One link on a task: a pull request, an issue, a commit, a doc or a plain
@@ -3456,7 +3458,8 @@ export interface TaskRefRow {
 
 /** Task references (WS-57 TR-1). A second add of one URL returns its row. */
 export const refsApi = {
-  list: (taskId: string) => call<{ rows: TaskRefRow[] }>(`tasks/${taskId}/refs`),
+  /** `crm` is true when this member may link a CRM record (CRX 8a). */
+  list: (taskId: string) => call<{ rows: TaskRefRow[]; crm?: boolean }>(`tasks/${taskId}/refs`),
 
   add: (taskId: string, url: string, title?: string) =>
     call<TaskRefRow>(`tasks/${taskId}/refs`, {

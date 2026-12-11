@@ -228,6 +228,11 @@ def resuming(stored: Mapping[str, Any]) -> Iterator[Resuming]:
             _RESUMING.set(None)
 
 
+def resuming_now() -> bool:
+    """True inside the one call of a stored call that the member approved."""
+    return _RESUMING.get() is not None
+
+
 async def resume_answer(card: Any) -> bool:
     """True when *card* is the card that the member approved, so it shows
     no card and its tool writes (RESUME-2a). ``ask_tools.request_confirmation``
@@ -346,5 +351,6 @@ __all__ = [
     "current_call_id",
     "resume_answer",
     "resuming",
+    "resuming_now",
     "stored_call_of",
 ]

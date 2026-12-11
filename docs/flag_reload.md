@@ -473,6 +473,10 @@ Approve of a parked plain card approves the same card once in the next run.
 the card gate each ask it. So a reload applies at once, and an org that leaves
 the list uses no grant. A flip stays OWNER-GATE (`enforcement-flip`).
 
+It is also the kill switch of a late "Build it" in AI Studio (task 6012,
+`ai_studio_rows/G16.md`). That has no flag of its own. An org that leaves the
+list sees the plan card again after each late answer, as before.
+
 `CHAT_MOVE_OFFER_ORGS` turns on the offer line of a new request
 (`chat_organization.md` §7.4, CO-19b). For each listed org, the chat shows
 "Looks like a new request · Start it in a new chat" above the message box. A
@@ -1081,6 +1085,17 @@ can say them. `*` lists every org, and the default is empty.
 Its one reader is `gateway.routes.crm.flags.stage_time_allowed`. Each request asks
 it, so a reload applies a change. It only reads, so the flip is `enforcement-flip`.
 The strip needs `CRM_JOURNEY_STRIP_ORGS` too.
+
+`CRM_TASK_LINKS_ORGS` lets a task name a record of the CRM (`crm_complete.md` §14,
+slice 8a). For each listed org, a member links a task to a lead, a deal, a contact
+or a company, and the record shows its tasks. `*` lists every org, and the default
+is empty. Empty keeps a CRM link on a task the plain URL of before, and answers 404
+on the read of the tasks of a record. A flip back deletes no link, and it hides
+each one.
+
+Its one reader is `gateway.routes.crm.flags.task_links_allowed`. Each route asks it.
+A reload applies a change. A name in the list spends nothing, so the flip is
+`enforcement-flip`.
 
 `CRM_TAX_ID_TERM_ORGS` turns on the tax id term of the CRM (`semantic_model.md`
 §10.2, SEM-22). For each listed org, the open questions ask a CRM admin which

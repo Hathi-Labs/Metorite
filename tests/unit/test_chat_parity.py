@@ -860,9 +860,8 @@ def test_an_app_with_no_page_has_no_live_pane() -> None:
 
     live = {p.href for p in iap.PANES}
     none = {app for app, page in APP_PAGE.items() if page is None}
-    assert none == {"notes", "whatsapp", "memory", "agents", "team_chats"}
+    assert none == {"notes", "whatsapp", "memory", "agents"}
     for app in none:
-        # `team_chats` is the app of the page `/team-chats`.
         assert f"/{app.replace('_', '-')}" not in live, app
     for app in set(APP_PAGE) - none:
         assert APP_PAGE[app] in live, app
@@ -874,7 +873,7 @@ def test_each_app_with_debt_has_a_page_or_a_reason() -> None:
     for app, count in DEBT_CEILING.items():
         assert app in APP_PAGE, app
         if count and APP_PAGE[app] is None:
-            assert app in {"notes", "whatsapp", "memory", "agents", "team_chats"}, app
+            assert app in {"notes", "whatsapp", "memory", "agents"}, app
 
 
 # ── PAR-1b: the ratchet names its tasks (task 3100) ─────────────────────────
