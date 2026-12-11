@@ -905,11 +905,13 @@ def _lead_to(p: Any, org: str, status: str, deal: str | None) -> str:
     return lid
 
 
-def _answer(p: Any, org: str, form: str, tag: str | None, kind: str | None, rid: str | None) -> None:
+def _answer(p: Any, org: str, form: str, tag: str | None, kind: str | None, rid: str | None,
+            at: str | None = None) -> None:
     _exec(p, "INSERT INTO crm_form_submissions (organization_id, form_id, outcome, tag, "
-             "record_kind, record_id, answers) VALUES (CAST(:o AS uuid), CAST(:f AS uuid), "
-             "'created', :t, :k, CAST(:r AS uuid), CAST(:a AS jsonb))",
-          o=org, f=form, t=tag, k=kind, r=rid, a=json.dumps({"f1": "SECRET-ANSWER"}))
+             "record_kind, record_id, answers, created_at) VALUES (CAST(:o AS uuid), "
+             "CAST(:f AS uuid), 'created', :t, :k, CAST(:r AS uuid), CAST(:a AS jsonb), "
+             "COALESCE(CAST(:at AS timestamptz), now()))",
+          o=org, f=form, t=tag, k=kind, r=rid, at=at, a=json.dumps({"f1": "SECRET-ANSWER"}))
 
 
 @_DB_GATE
@@ -957,6 +959,77 @@ async def test_the_results_count_distinct_live_deals_for_each_tag_in_this_org_on
                     "DELETE FROM crm_deal_statuses WHERE name LIKE 'wf5a %'",
                     "DELETE FROM crm_lead_statuses WHERE name LIKE 'wf5a %'"):
             _exec(ns, sql)
+
+
+@_DB_GATE
+async def test_a_range_counts_the_answers_from_its_first_utc_day_on(ns, monkeypatch) -> None:
+    """Task 6103. The list, the total, each tag and the deals take one range. An
+    answer at 00:00 UTC of the first day is in, and one second earlier is out. A
+    deal counts by its answer: an old answer is out, also when its deal is won
+    now. Mutation: take ``_SINCE_SQL`` out of one of the three statements."""
+    monkeypatch.setattr(get_settings(), "crm_form_results_orgs", "*", raising=False)
+    a = ns.org_a
+    form, other = await _live(ns, a), await _live(ns, ns.org_b)
+    won = _status(ns, "crm_deal_statuses", a, "won")
+    old, new = _deal(ns, a, won), _deal(ns, a, won)
+    try:
+        _answer(ns, a, form["id"], "fair", "deal", old, "2026-12-04T23:59:59+00:00")
+        _answer(ns, a, form["id"], "old", "deal", old, "2026-11-01T10:00:00+00:00")
+        _answer(ns, a, form["id"], "fair", "deal", new, "2026-12-05T00:00:00+00:00")
+        _answer(ns, a, form["id"], None, None, None, "2026-12-06T09:00:00+00:00")
+        _answer(ns, ns.org_b, other["id"], "fair", None, None, "2026-12-06T09:00:00+00:00")
+        path = f"/forms/{form['id']}/submissions"
+
+        async def ask(query: str) -> dict[str, Any]:
+            res = await _call(ns, _rep(a), "GET", f"{path}?{query}")
+            assert res.status_code == 200, res.text
+            return res.json()
+
+        whole = await ask("detail=1")
+        assert len(whole["items"]) == 4 and "since" not in whole["counts"]
+        assert (whole["counts"]["total"], whole["counts"]["deals"]) == (4, 2)
+        wanted = {"total": 2, "deals": 1, "won": 1, "since": "2026-12-05T00:00:00+00:00",
+                  "by_tag": [{"tag": None, "count": 1, "deals": 0, "won": 0},
+                             {"tag": "fair", "count": 1, "deals": 1, "won": 1}]}
+        # A date, the same instant in another zone, and the chat with no answer text.
+        for query in ("detail=1&since=2026-12-05", "counts=1&since=2026-12-05",
+                      "detail=1&since=2026-12-05T05:30:00%2B05:30"):
+            got = await ask(query)
+            assert got["counts"] == wanted and len(got["items"]) == 2, query
+        # 4 December, 23:59:59 UTC is 5 December in India. A date is a day in UTC.
+        assert (await ask("detail=1&since=2026-12-05T00:00:00%2B05:30"))["counts"]["total"] == 3
+        none = await ask("detail=1&since=2027-01-01")
+        assert none["items"] == [] and none["counts"]["total"] == none["counts"]["deals"] == 0
+        for bad in ("today", "2026-13-01", "0001-01-01T00:00%2B14:00", "a%00b"):
+            res = await _call(ns, _rep(a), "GET", f"{path}?detail=1&since={bad}")
+            assert res.status_code == 422, bad
+        # The failed answers only (task 5568) and the range hold together, and the
+        # counts stay of the whole range. Each needs its own flag.
+        monkeypatch.setattr(get_settings(), "crm_form_retry_orgs", "*", raising=False)
+        _exec(ns, "UPDATE crm_form_submissions SET outcome = 'failed' WHERE form_id = "
+                  "CAST(:f AS uuid) AND (tag = 'old' OR tag IS NULL)", f=form["id"])
+        assert len((await ask("detail=1&failed=1"))["items"]) == 2
+        got = await ask("detail=1&failed=1&since=2026-12-05")
+        assert [i["outcome"] for i in got["items"]] == ["failed"] and got["items"][0]["tag"] is None
+        assert got["counts"] == wanted and got["can_retry"] is False
+        # A page after the first keeps the range.
+        from gateway.routes.crm import forms
+
+        monkeypatch.setattr(forms, "PAGE_SIZE", 1)
+        first = await ask("detail=1&since=2026-12-05")
+        second = await ask(f"detail=1&since=2026-12-05&cursor={first['next_cursor']}")
+        assert len(first["items"]) == len(second["items"]) == 1 and second["next_cursor"] is None
+        # Off the flag, the range changes nothing, not even for a bad value.
+        monkeypatch.setattr(forms, "PAGE_SIZE", 50)
+        monkeypatch.setattr(get_settings(), "crm_form_results_orgs", "", raising=False)
+        for value in ("2026-12-05", "today"):
+            off = await ask(f"detail=1&since={value}")
+            assert len(off["items"]) == off["counts"]["total"] == 4 and "since" not in off["counts"]
+    finally:
+        _exec(ns, "DELETE FROM crm_form_submissions WHERE form_id IN "
+                  "(CAST(:f AS uuid), CAST(:g AS uuid))", f=form["id"], g=other["id"])
+        _exec(ns, "DELETE FROM crm_deals WHERE name LIKE 'wf5a %'")
+        _exec(ns, "DELETE FROM crm_deal_statuses WHERE name LIKE 'wf5a %'")
 
 
 @_DB_GATE

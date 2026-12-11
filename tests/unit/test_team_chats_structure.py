@@ -32,17 +32,61 @@ def _sources() -> Iterator[tuple[Path, str]]:
 @pytest.mark.parametrize(("table", "writer"), [
     ("team_channels", "store.py"), ("team_channel_readers", "store.py"),
     ("team_channel_messages", "ingest.py"), ("team_channel_imports", "ingest.py"),
-    ("team_channel_insights", "insights.py")])
+    ("team_channel_insights", "insights.py"), ("team_channel_insight_marks", "my_day.py")])
 def test_each_table_has_one_writer(table: str, writer: str) -> None:
     """One module adds a row. A second one is a second seam."""
     pattern = re.compile(rf"INSERT\s+INTO\s+{table}\b", re.I)
     assert {p for p, src in _sources() if pattern.search(src)} == {_PACKAGE / writer}
 
 
-def test_the_table_of_the_marks_has_no_writer_yet() -> None:
-    """TC-6 adds the one writer, and it moves the table into the test above."""
+def test_one_module_changes_a_mark() -> None:
+    """TC-6 (§6.3). A mark of one member must never move by another door."""
     pattern = re.compile(r"(INSERT\s+INTO|UPDATE)\s+team_channel_insight_marks\b", re.I)
-    assert not {p for p, src in _sources() if pattern.search(src)}
+    assert {p for p, src in _sources() if pattern.search(src)} == {_PACKAGE / "my_day.py"}
+
+
+def _imports(path: Path) -> set[str]:
+    out: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
+        if isinstance(node, ast.ImportFrom):
+            out |= {f"{node.module}.{a.name}" for a in node.names} | {str(node.module)}
+        elif isinstance(node, ast.Import):
+            out |= {a.name for a in node.names}
+    return out
+
+
+#: The modules that read an insight. A second reader is a second place where a
+#: person whom no admin named can see one.
+_READS = ("insights", "insight_batch", "my_day")
+
+
+def test_no_module_of_the_shell_the_reach_or_the_brief_reads_an_insight() -> None:
+    """D-TCH-10 (§7.8 item 7). A card of the feed also reaches WhatsApp, the
+    stored brief, a second model and a copy in Redis."""
+    gateway = _PACKAGE.parent
+    files = [f for tree in ("routes/shell", "reach", "brief")
+             for f in sorted((gateway / tree).rglob("*.py"))]
+    files += [gateway / "routes" / f"{name}.py" for name in ("brief_today", "chat_brief")]
+    assert len(files) > 20, "the scan finds the modules"
+    for path in files:
+        named = {n for n in _imports(path) if "team_channels" in n or "team_chats" in n}
+        assert not {n for n in named if n.rsplit(".", 1)[-1] in _READS}, path
+        # And no SQL of their own on the two tables.
+        assert "team_channel_insight" not in path.read_text(encoding="utf-8-sig"), path
+    # And of the whole platform, two routes and the job read one.
+    users = {p for p, src in _sources() if p.parent != _PACKAGE and "team_channels" in src and any(
+        n in ("gateway.team_channels.insights", "gateway.team_channels.my_day")
+        for n in _imports(p))}
+    assert users == {gateway / "routes" / "team_chats" / "reads.py",
+                     gateway / "routes" / "team_chats" / "my_day.py",
+                     gateway / "team_chat_insights_job.py"}
+
+
+def test_no_kind_of_the_feed_is_a_team_chat() -> None:
+    from gateway.routes.shell import feed_rank
+
+    assert len(feed_rank.BASE) > 10
+    assert not [k for k in feed_rank.BASE if "team" in str(k).lower() and "chat" in str(k).lower()]
 
 
 def test_only_the_job_imports_the_read_of_the_job() -> None:

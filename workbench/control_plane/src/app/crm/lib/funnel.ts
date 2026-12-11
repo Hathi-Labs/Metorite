@@ -193,7 +193,7 @@ export function shownChoice(
 
 // ── The date range ─────────────────────────────────────────────────────────
 
-export type RangeKey = "all" | "30" | "90" | "365";
+export type RangeKey = "all" | "7" | "30" | "90" | "365";
 
 export const RANGE_OPTIONS: ReadonlyArray<{ value: RangeKey; label: string }> = [
   { value: "all", label: "All time" },
@@ -224,13 +224,15 @@ export function rangeDays(key: RangeKey, now: Date = new Date(), zone?: string):
   return { from: isoDay(start, zone), to: isoDay(now, zone) };
 }
 
+/** "2026-09-12" as "12 Sep 2026". */
+export function dayText(d: string): string {
+  const [y, m, day] = d.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, day)).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+}
+
 /** "12 Sep 2026 to 10 Dec 2026, Asia/Kolkata", or "All dates, ...". */
 export function dateLine(report: Pick<FunnelReportV2, "date_from" | "date_to" | "zone">): string {
-  const say = (d: string) => {
-    const [y, m, day] = d.split("-").map(Number);
-    return new Date(Date.UTC(y, m - 1, day)).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-  };
-  const span = report.date_from && report.date_to ? `${say(report.date_from)} to ${say(report.date_to)}` : "All dates";
+  const span = report.date_from && report.date_to ? `${dayText(report.date_from)} to ${dayText(report.date_to)}` : "All dates";
   return `${span} · ${report.zone}`;
 }
 

@@ -228,6 +228,7 @@ from gateway.routes.crm import (
     flags,
     form_consent,
     form_design,
+    form_kit,
     form_landing,
     form_mail,
     form_module,
@@ -313,6 +314,8 @@ FIELD_TEXT: dict[str, str] = {
     "select": "Choose one of the options.",
     "checkbox": "Tick or untick this box.",
     "text": "Enter text.",
+    "multiselect": "Choose from the options.",
+    "rating": "Choose a number from 1 to 5.",
     "too_long": f"Keep this under {VALUE_MAX} letters.",
 }
 
@@ -478,6 +481,18 @@ def _check_text(kind: str, field: dict[str, Any], value: str) -> tuple[Any, str 
     return value, None
 
 
+def _check_many(field: dict[str, Any], raw: Any) -> tuple[Any, str | None]:
+    """The choices of a choose-many answer (WF-3d). With none, it is empty."""
+    picked = [] if raw in ([], None) else form_kit.many(field, raw)
+    if picked is None:
+        return None, FIELD_TEXT["multiselect"]
+    if not picked:
+        return (None, FIELD_TEXT["required"]) if field.get("required") else (None, None)
+    if len(form_kit.text_of(picked)) > VALUE_MAX:
+        return None, FIELD_TEXT["too_long"]
+    return picked, None
+
+
 def check_value(field: dict[str, Any], raw: Any) -> tuple[Any, str | None]:
     """``(value, error)`` of one answer. An empty answer is ``(None, None)``,
     or the ``required`` error. A date stays as typed (FX-37)."""
@@ -491,6 +506,11 @@ def check_value(field: dict[str, Any], raw: Any) -> tuple[Any, str | None]:
         return None, FIELD_TEXT["checkbox"]
     if raw is None or (isinstance(raw, str) and not raw.strip()):
         return (None, FIELD_TEXT["required"]) if required else (None, None)
+    if kind == form_kit.CHOOSE_MANY:
+        return _check_many(field, raw)
+    if kind == form_kit.RATING:
+        number = form_kit.rating(raw)
+        return (number, None) if number is not None else (None, FIELD_TEXT["rating"])
     if kind == "number":
         return _check_number(raw)
     if not isinstance(raw, str):
@@ -509,14 +529,21 @@ def check_values(fields: list[dict[str, Any]], given: Any,
     *switch* is the key of the question that picks the pipeline (WF-2b). A
     text answer to it that the question does not offer is no error, because
     the page of a visitor can be older than the choices. It goes to "Anything
-    else", and no CRM field takes it (:func:`_create`)."""
+    else", and no CRM field takes it (:func:`_create`).
+
+    A question whose "show only if" rule hides it is never an error, and its
+    answer is dropped (WF-3d). The rule reads the checked answers, so no key
+    of the body decides it."""
     given = given if isinstance(given, dict) else {}
     answers: dict[str, Any] = {}
     errors: dict[str, str] = {}
     known = set()
+    rules = form_kit.rules(fields)
     for field in fields:
         key = str(field.get("key") or "")
         known.add(key)
+        if rules and key in form_kit.hidden_by(rules, answers):
+            continue
         value, error = check_value(field, given.get(key))
         if error == FIELD_TEXT["select"] and key == switch and isinstance(given.get(key), str):
             value, error = given[key].strip(), None
@@ -532,6 +559,9 @@ def check_values(fields: list[dict[str, Any]], given: Any,
             answers[key] = raw
         elif isinstance(raw, str) and raw.strip():
             answers[key] = raw.strip()[:VALUE_MAX]
+        elif isinstance(raw, list) and raw and all(isinstance(o, str) and o.strip() for o in raw):
+            # A choose-many question that a member removed after the page loaded.
+            answers[key] = form_kit.text_of(raw)[:VALUE_MAX]
         else:
             continue
         extra += 1
@@ -552,7 +582,7 @@ def summary(fields: list[dict[str, Any]], answers: dict[str, Any]) -> str:
             continue
         seen.add(key)
         value = answers[key]
-        shown = ("Yes" if value else "No") if isinstance(value, bool) else value
+        shown = ("Yes" if value else "No") if isinstance(value, bool) else form_kit.text_of(value)
         lines.append(f"{field.get('label') or key}: {shown}")
     return "\n".join(lines)
 
@@ -960,6 +990,8 @@ class FormSurface:
                 "unavailable": form_page.TEXTS["error"],
             },
         }
+        if form_kit.uses_kit(fields):
+            config.update(kit=True, rules=form_kit.rules(fields))  # WF-3d
         if flags.form_retry_allowed(org):
             config["again"] = True  # task 6096: the page sends a post again after a 503
         box = wording.box if form_consent.box_shows(fields, form.show_marketing_box) else None
@@ -1393,10 +1425,12 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
         values: dict[str, Any] = {}
         # WF-2b: a place that is gone. The task says so (``place_note``).
         broken = place.note is not None
+        hidden = form_kit.hidden_keys(fields, answers)  # WF-3d
         for field in fields:
             # WF-2a: a retry after a move. An answer that the form needs now
             # was no question of the page, so a member must look.
-            if twin_of is not None and field.get("required") and field.get("key") not in answers:
+            if (twin_of is not None and field.get("required") and field.get("key") not in answers
+                    and field.get("key") not in hidden):
                 broken = True
             maps = field.get("maps_to") if isinstance(field.get("maps_to"), dict) else None
             key = str(field.get("key") or "")
@@ -1415,7 +1449,7 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
                         or form_routing.unknown_choice(switch, field, answers[key])):
                     broken = True
                     continue
-                values[str(place_key)] = target_field.stored(answers[key])
+                values[str(place_key)] = target_field.stored(form_kit.text_of(answers[key]))
 
         async def recent(kind: str, record_id: str) -> bool:
             params = {"f": str(form.id), "k": kind, "r": record_id, "a": _answers_json(answers)}

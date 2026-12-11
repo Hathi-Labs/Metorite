@@ -318,10 +318,23 @@ test("the mouse shows a dashed outline on the part under it, and takes it along"
     await page.mouse.move(part.x + 5, part.y + part.height / 2);
     await expect(over).toHaveCSS("border-top-style", "dashed");
     const mark = (await over.boundingBox())!;
-    expect(Math.abs(mark.x + 5 - part.x)).toBeLessThan(1.5);
+    // The outline of a part as wide as the page keeps its sides inside the page.
+    const all = (await page.locator('iframe[title="Form preview"]').boundingBox())!;
+    const left = Math.max(part.x - 5, all.x + 1);
+    const right = Math.min(part.x + part.width + 5, all.x + all.width - 1);
+    expect(Math.abs(mark.x - left)).toBeLessThan(1.5);
     expect(Math.abs(mark.y + 5 - part.y)).toBeLessThan(1.5);
-    expect(Math.abs(mark.width - 10 - part.width)).toBeLessThan(1.5);
+    expect(Math.abs(mark.x + mark.width - right)).toBeLessThan(1.5);
   }
+  // A part from edge to edge: each side of its outline still shows.
+  await frame(page).locator("h1").evaluate((el) => ((el as HTMLElement).style.cssText = "margin: 0 calc(50% - 50vw)"));
+  const full = (await frame(page).locator("h1").boundingBox())!;
+  const all = (await page.locator('iframe[title="Form preview"]').boundingBox())!;
+  expect(full.width).toBeGreaterThan(all.width - 2);
+  await page.mouse.move(full.x + 50, full.y + full.height / 2);
+  await expect.poll(async () => (await over.boundingBox())?.x).toBeGreaterThan(all.x);
+  const edge = (await over.boundingBox())!;
+  expect(edge.x + edge.width).toBeLessThan(all.x + all.width);
   await page.mouse.move(5, 5);
   await expect(over).toHaveCount(0);
 });

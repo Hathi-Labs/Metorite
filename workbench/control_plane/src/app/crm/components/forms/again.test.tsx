@@ -78,7 +78,7 @@ describe("the failed answers only", () => {
   it("gives the button to a member who may, and asks the server for the failed answers", () => {
     const src = readFileSync(join(__dirname, "ResultsTab.tsx"), "utf8");
     expect(src).toContain("onTryAgain={current?.canRetry ? tryAgain : undefined}");
-    expect(src.match(/submissions\(form\.id, (null|current\.next), failedOnly\)/g)).toHaveLength(2);
+    expect(src.match(/submissions\(form\.id, (null|current\.next), failedOnly, since\)/g)).toHaveLength(2);
   });
   it("opens the newest one, and offers each answer", () => {
     const out = view([answer("s1", "failed"), answer("s2", "failed")], { failedOnly: true, onAll: noop });

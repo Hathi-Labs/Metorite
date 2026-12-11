@@ -1123,6 +1123,32 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_crm_fill_rank_r8.py.
     crm_fill_rank_orgs: str = ""
 
+    # `crm_form_draft_orgs` (CRM-FORMS WF-3c, task 6092, 2026-12-11) lists the
+    # organization ids whose live web forms keep a draft and old versions
+    # (`crm_conversational.md` CRM-M10), in the grammar of `crm_orgs`, or `*`.
+    # Default empty means NO organization: each route of it answers 404, no new
+    # statement runs, the chat gets no new tool, and `GET /crm/mode` leaves out
+    # `form_draft`. It acts only while `crm_forms_orgs` holds the org too. The
+    # one reader of the gateway is `gateway.routes.crm.flags.form_draft_allowed`.
+    # A `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). The
+    # flip is the owner's act, after a preview. Fences:
+    # tests/unit/test_crm_forms.py, tests/unit/test_crm_form_versions_r8.py,
+    # tests/unit/test_crm_form_draft_tools.py, tests/unit/test_flag_reload.py.
+    crm_form_draft_orgs: str = ""
+
+    # `crm_form_kit_orgs` (CRM-FORMS WF-3d, task 6093, 2026-12-11) lists the
+    # organization ids whose members may put a choose-many question, a rating or
+    # a "show only if" rule in a web form (`crm_conversational.md` CRM-M10), in
+    # the grammar of `crm_orgs`, or `*`. Default empty means NO organization: a
+    # save that adds one is 409, the editor draws as before, and `GET /crm/mode`
+    # leaves out `form_kit`. It acts only while `crm_forms_orgs` holds the org
+    # too. The one reader is `gateway.routes.crm.flags.form_kit_allowed`. A
+    # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). The
+    # flip is the owner's act, after the release is final: an older gateway
+    # refuses a stored type. Fences: tests/unit/test_crm_form_kit.py,
+    # tests/unit/test_flag_reload.py.
+    crm_form_kit_orgs: str = ""
+
     # `crm_form_landing_orgs` (CRM-FORMS WF-4 LP-1, task 5900, 2026-12-10)
     # lists the organization ids whose web forms may be a landing page
     # (`crm_conversational.md` CRM-M10, "WF-4 build notes"), in the grammar of
@@ -1398,17 +1424,6 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_tax_id_term.py, tests/unit/test_crm_tax_id_term_r8.py.
     crm_tax_id_term_orgs: str = ""
 
-    # `crm_value_groups_orgs` (CRX rung 2b, task 6056, 2026-12-11) lists the
-    # organization ids that group the values of a CRM field, the lead source
-    # first (`crm_complete.md` §5 2b), in the grammar of `crm_orgs`. Default
-    # empty means NO organization (fail closed): each `/crm/value-groups`
-    # path answers 404, and no list, total or chat reads a group. The stored
-    # groups stay. The one reader is
-    # `gateway.routes.crm.flags.value_groups_allowed`. A name in the list
-    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
-    # tests/unit/test_crm_value_groups_r8.py.
-    crm_value_groups_orgs: str = ""
-
     # `crm_touch_orgs` (CRX rung 2a, task 6055, 2026-12-11) lists the
     # organization ids whose CRM keeps where a lead came from
     # (`crm_complete.md` §5, 2a), in the grammar of `crm_orgs`. Default empty
@@ -1419,6 +1434,17 @@ class FlagRegistry(BaseSettings):
     # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
     # tests/unit/test_crm_touch_r8.py.
     crm_touch_orgs: str = ""
+
+    # `crm_value_groups_orgs` (CRX rung 2b, task 6056, 2026-12-11) lists the
+    # organization ids that group the values of a CRM field, the lead source
+    # first (`crm_complete.md` §5 2b), in the grammar of `crm_orgs`. Default
+    # empty means NO organization (fail closed): each `/crm/value-groups`
+    # path answers 404, and no list, total or chat reads a group. The stored
+    # groups stay. The one reader is
+    # `gateway.routes.crm.flags.value_groups_allowed`. A name in the list
+    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_value_groups_r8.py.
+    crm_value_groups_orgs: str = ""
 
     # ── The dataset store (WS-DATA DATA-2a, task 5408, datasets.md §5) ──────
     #
@@ -3055,6 +3081,8 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     crm_cutover_orgs
     crm_decide_orgs
     crm_digest_orgs
+    crm_form_draft_orgs
+    crm_form_kit_orgs
     crm_form_landing_orgs
     crm_form_retry_orgs
     crm_form_studio_orgs

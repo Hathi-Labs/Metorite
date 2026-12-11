@@ -592,7 +592,7 @@ def test_the_public_doors_table_is_tenant_scoped() -> None:
     assert "ALTER TABLE public_doors FORCE  ROW LEVEL SECURITY" in policies
 
 
-@pytest.mark.parametrize("table", ["crm_forms", "crm_form_submissions"])
+@pytest.mark.parametrize("table", ["crm_forms", "crm_form_submissions", "crm_form_versions"])
 def test_the_crm_forms_tables_are_tenant_scoped(table: str) -> None:
     """CRM-FORMS S2 (task 4936, ``crm_conversational.md`` CRM-M10, migration
     612). A web form and its submissions hold the data of one organization,
