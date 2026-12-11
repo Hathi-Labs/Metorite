@@ -202,6 +202,11 @@ def _called(node: ast.AST, name: str) -> list[ast.Call]:
 # ── acceptance 1, 2 and 4 ──────────────────────────────────────────────────
 
 def test_a_mail_run_writes_no_memory(monkeypatch, route_world, writes) -> None:  # noqa: F811
+    # Task 6098: each chat here is one that the company reads, so a clean
+    # turn writes the graph episode too.
+    from gateway import rooms
+    monkeypatch.setattr(rooms, "room_is_org_readable", lambda _room: True)
+
     # 1. The email assistant's own run writes to neither store.
     hook = _stream_run(monkeypatch, route_world, writes, MAIL_AGENT, "g8b-mail")
     _complete(hook)
