@@ -20,6 +20,7 @@ export const PICTURE_HINT = "or drop one here. A PNG or a JPEG, 5 MB at most.";
 export const PICTURE_ON = "The picture is on the page. See it in the preview.";
 export const PICTURE_BUSY = "Adding the picture…";
 export const ALT_NAME = "What it shows, for people who cannot see it";
+export const ALT_NEEDED = "Write this before you save.";
 export const BESIDE = "It shows beside the headline.";
 export const BESIDE_BUTTON = "Put it beside the headline";
 
@@ -112,6 +113,7 @@ export default function PictureFields({
       <div className="space-y-1">
         <label htmlFor={`${uid}-alt`} className={label}>{ALT_NAME}</label>
         <Input id={`${uid}-alt`} value={str(part.alt)} maxLength={ALT_MAX} placeholder="The new printer in a workshop" onChange={(e) => onPatch({ alt: e.target.value })} />
+        {has && !str(part.alt).trim() ? <p className="text-xs text-muted-foreground">{ALT_NEEDED}</p> : null}
       </div>
       <div className="space-y-1">
         <label htmlFor={`${uid}-caption`} className={label}>Line under it (optional)</label>

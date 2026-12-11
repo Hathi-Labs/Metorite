@@ -2585,7 +2585,7 @@ uv run pytest tests/unit/test_crm_form_landing.py tests/unit/test_crm_form_landi
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/crm
 ```
 
-**For the owner, before the flip.** A CRM admin publishes, each text is escaped, and no password input exists. Nothing stops a label that says "Password" on a plain form, or a copied logo. All organizations share one public host, so one bad page can block each QR code. `PUBLIC_DOOR_ORGS` is `*`, so staff cannot stop one organization alone. So flip the flag for named organizations only, until a takedown exists.
+**For the owner, before the flip.** A CRM admin publishes, each text is escaped, and no password input exists. Nothing stops a label that says "Password" on a plain form, or a copied logo. A picture can show any words, and no check reads them. All organizations share one public host, so one bad page can block each QR code. `PUBLIC_DOOR_ORGS` is `*`, so staff cannot stop one organization alone. So flip the flag for named organizations only, until a takedown exists.
 
 ### CRM-M11. Consent and suppression (#1439) — Wave 5
 

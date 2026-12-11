@@ -8,7 +8,7 @@ import type { Landing } from "../../lib/forms/types";
 import { OWNERS, PIPELINES, seedForms, TARGETS } from "../../lib/forms/__fixtures__/formsStub";
 import FormEditor from "./FormEditor";
 import LandingCard, { FULL_LINE, LANDING_OFF_LINE } from "./LandingCard";
-import PictureFields, { ALT_NAME, BESIDE, BESIDE_BUTTON, PICTURE_HINT, PICTURE_ON } from "./PictureFields";
+import PictureFields, { ALT_NAME, ALT_NEEDED, BESIDE, BESIDE_BUTTON, PICTURE_HINT, PICTURE_ON } from "./PictureFields";
 
 const html = (el: React.ReactElement) => renderToStaticMarkup(el);
 const noop = () => {};
@@ -70,6 +70,9 @@ describe("a picture in the Page card (LP-3)", () => {
     for (const w of ["Choose a picture", PICTURE_HINT, ALT_NAME, "data-picture-drop", 'accept="image/png,image/jpeg"']) expect(out).toContain(w);
     expect(fields({ id: "x" })).toContain(PICTURE_ON);
     expect(fields({ id: "x" })).toContain("Choose another picture");
+    expect(fields({ id: "x" })).toContain(ALT_NEEDED);
+    expect(fields({ id: "x", alt: "The printer" })).not.toContain(ALT_NEEDED);
+    expect(out).not.toContain(ALT_NEEDED);
     expect(out).toContain('maxLength="160"');
   });
   it("goes beside the headline in one press", () => {
