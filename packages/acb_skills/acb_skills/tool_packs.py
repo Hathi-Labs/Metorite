@@ -3064,7 +3064,9 @@ PACK_OUTSIDE_TEXT: Mapping[tuple[str, str], bool | tuple[str, ...]] = {
     # file names (``_send_changed_text``). A draft can quote a stranger.
     (_MAIL, "schedule_send"): True,
     (_MAIL, "send_draft"): True,
-    (_MAIL, "send_email"): ("reply_to_email_id",),  # a reply names derived addresses
+    # A reply names derived addresses. The people that the mail server refused
+    # are people that the member chose, so they mark nothing (task 6029).
+    (_MAIL, "send_email"): ("reply_to_email_id",),
     (_MAIL, "snooze_email"): True,  # the subject of the mail
     (_MAIL, "sync_account"): False,  # a count
     # The ``email-setup`` pack.

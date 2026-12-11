@@ -934,13 +934,13 @@ class TestOnARealDatabase:
         monkeypatch.setattr(core, "_decrypt_credentials", lambda _blob: ({}, None))
         monkeypatch.setattr(core, "_instantiate_provider", lambda *_a: box.provider())
         asked: list[Any] = []
-        real = IMAPProvider.get_files
+        real = IMAPProvider.get_checked_mail
 
         async def _get_files(self: Any, pmid: str, wanted: Any, **kw: Any) -> Any:
             asked.append((pmid, len(wanted), kw["message_id"], kw["received_at"]))
             return await real(self, pmid, wanted, **kw)
 
-        monkeypatch.setattr(IMAPProvider, "get_files", _get_files)
+        monkeypatch.setattr(IMAPProvider, "get_checked_mail", _get_files)
         with promoted.admin_engine.begin() as c:
             acc = str(c.execute(text(
                 "INSERT INTO email_accounts (user_id, provider, email_address, "

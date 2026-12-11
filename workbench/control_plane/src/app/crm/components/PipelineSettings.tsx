@@ -110,6 +110,7 @@ import NewPipelineDialog from "./NewPipelineDialog";
 import FieldsCard from "./FieldsCard";
 import RecordNamesCard from "./RecordNamesCard";
 import { Card, NameList, PipelineSections, STATE_ROW, VocabularyNotice } from "./SettingsCards";
+import StageTidyCard from "./StageTidyCard";
 import SuggestionsCard from "./Suggestions";
 import SyncHealthCard from "./SyncHealthCard";
 import type {
@@ -228,7 +229,10 @@ export default function PipelineSettings({
   section,
   questions,
   rules,
+  memberScope = null,
 }: {
+  /** The member and the organization, for the "Not now" of the setup check. */
+  memberScope?: string | null;
   /**
    * The settings section on screen (CRM-C1). Only its cards draw. With no
    * value, every card draws. The page decides which sections the caller and
@@ -406,6 +410,16 @@ export default function PipelineSettings({
         </>
       ) : (
         <>
+          {showAdminCards && (show("stages") || show("lead-statuses")) && (
+            // CRM tidy 3a: proposals for an admin. It writes nothing by itself.
+            <StageTidyCard
+              dealStatuses={dealStatuses}
+              leadStatuses={leadStatuses}
+              kinds={section === "stages" ? ["deal"] : section === "lead-statuses" ? ["lead"] : ["deal", "lead"]}
+              scope={memberScope ?? null}
+              saving={saving}
+            />
+          )}
           {show("stages") &&
             held(
               "Deal stages",

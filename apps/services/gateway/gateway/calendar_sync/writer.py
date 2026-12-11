@@ -41,7 +41,20 @@ _COLS = ("title", "notes", "location", "starts_at", "ends_at", "start_date",
          "external_series_id", "original_start", "original_start_date")
 _KEEP = ", ".join(
     f"{c} = CASE WHEN calendar_entries.kind = 'external' "
-    f"THEN EXCLUDED.{c} ELSE calendar_entries.{c} END" for c in _COLS)
+    f"THEN EXCLUDED.{c} ELSE calendar_entries.{c} END" for c in _COLS
+    if c not in ("conference_url", "status"))
+#: MEET-1 review P1. A meeting that Metorite sent and that the member then
+#: cancelled at Google or Outlook is cancelled here too. Any other change at
+#: the provider waits for MEET-3.
+_KEEP += (", status = CASE WHEN calendar_entries.kind = 'external' THEN EXCLUDED.status "
+          "WHEN EXCLUDED.status = 'cancelled' THEN 'cancelled' "
+          "ELSE calendar_entries.status END")
+#: MEET-1 (§8.5 rules 8 and 10). A meeting that Metorite sent keeps its own
+#: fields, but an EMPTY link takes the provider's: Google can make a Meet link
+#: a moment after the create.
+_KEEP += (", conference_url = CASE WHEN calendar_entries.kind = 'external' "
+          "THEN EXCLUDED.conference_url "
+          "ELSE COALESCE(calendar_entries.conference_url, EXCLUDED.conference_url) END")
 
 #: CE-17. The identity of the event across sources. A copy of a provider event
 #: takes the new value, and a Metorite row keeps its own. A null never clears a
@@ -127,6 +140,14 @@ _CANCEL_INVITE_SQL = (
     "AND s.organizer_email = i.organizer_email "
     f"AND (({_SERIES_INVITE}) OR s.recurrence_id IS NOT DISTINCT FROM i.recurrence_id))")
 
+#: MEET-1 review P1. The provider deleted a meeting that Metorite sent: the
+#: row stays, cancelled, so the member sees it and may delete it.
+_CANCEL_SENT_SQL = (
+    "UPDATE calendar_entries SET status = 'cancelled', updated_at = now() "
+    "WHERE organization_id = CAST(:org AS uuid) AND connection_id = CAST(:conn AS uuid) "
+    "AND external_id = :external_id AND kind = 'event' AND status <> 'cancelled' "
+    "AND " + _OF_CALENDAR)
+
 _PRUNE_SQL = (
     "DELETE FROM calendar_entries WHERE organization_id = CAST(:org AS uuid) "
     "AND connection_id = CAST(:conn AS uuid) AND kind = 'external' "
@@ -205,6 +226,8 @@ async def apply_changes(
     deleted: list[Any] = []
     for ev in result.changes:
         if ev.deleted:
+            await db.execute(text(_CANCEL_SENT_SQL), {
+                "org": org, "conn": conn.id, "external_id": ev.external_id, **scope})
             gone = (await db.execute(text(_DELETE_SQL), {
                 "org": org, "conn": conn.id, "external_id": ev.external_id,
                 **scope})).fetchall()
