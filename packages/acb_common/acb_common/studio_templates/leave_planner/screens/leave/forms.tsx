@@ -110,7 +110,7 @@ export function RequestForm(props: {
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <span className="font-medium text-foreground">{days ? daysText(days) : "No working day yet"}</span>
             {balance && counts ? (
-              <span className={`text-xs ${balance.left - balance.waiting - days < 0 ? "text-destructive" : "text-muted-foreground"}`}>
+              <span className={balance.left - balance.waiting - days < 0 ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
                 {name(draft.person)} has {balance.left} of {balance.allowance} days left in {year}
                 {balance.waiting ? `, ${balance.waiting} waiting` : ""}. After this: {balance.left - balance.waiting - days}.
               </span>

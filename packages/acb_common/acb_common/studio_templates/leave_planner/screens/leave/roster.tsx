@@ -15,6 +15,12 @@ export const FILL = {
 
 const fillOf = (status: string) => (status === "approved" ? FILL.approved : FILL.waiting);
 
+/**
+ * The classes of an element, each one a plain text. Studio finds the classes of a screen in its quoted texts, and a
+ * class inside the `${...}` of a template text is not found, so it gets no CSS. Join plain texts instead.
+ */
+const join = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(" ");
+
 const WEEKDAY = ["S", "M", "T", "W", "T", "F", "S"];
 const WEEKDAY_NAME = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -50,10 +56,10 @@ export function Roster({ days, people, leaves, clashes, today, onOpen }: RosterP
             const wd = new Date(`${day}T00:00:00Z`).getUTCDay();
             return (
               <div key={day} role="columnheader" aria-label={`${WEEKDAY_NAME[wd]} ${dayText(day)}${clash ? ", a clash" : ""}`}
-                className={`flex flex-col items-center gap-0.5 py-1.5 text-[10px] ${weekend ? "bg-muted/60 text-muted-foreground" : "text-muted-foreground"} ${clash ? "bg-destructive/10" : ""}`}>
+                className={join("flex flex-col items-center gap-0.5 py-1.5 text-[10px] text-muted-foreground", weekend && "bg-muted/60", clash && "bg-destructive/10")}>
                 <span aria-hidden>{WEEKDAY[wd]}</span>
-                <span aria-hidden className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] tabular-nums ${day === today ? "bg-foreground font-semibold text-background" : "text-foreground"}`}>{d}</span>
-                <span aria-hidden className={`h-1 w-1 rounded-full ${clash ? "bg-destructive" : "bg-transparent"}`} />
+                <span aria-hidden className={join("flex h-5 w-5 items-center justify-center rounded-full text-[11px] tabular-nums", day === today ? "bg-foreground font-semibold text-background" : "text-foreground")}>{d}</span>
+                <span aria-hidden className={join("h-1 w-1 rounded-full", clash ? "bg-destructive" : "bg-transparent")} />
               </div>
             );
           })}
@@ -67,19 +73,19 @@ export function Roster({ days, people, leaves, clashes, today, onOpen }: RosterP
             {days.map((day) => {
               const leave = shown.find((l) => l.person === person.id && day >= l.startsOn && day <= l.endsOn);
               const weekend = !isWorkingDay(day);
-              const cell = `relative h-10 ${weekend ? "bg-muted/60" : ""}`;
+              const cell = join("relative h-10", weekend && "bg-muted/60");
               if (!leave) return <div key={day} role="gridcell" className={cell} />;
               const first = day === leave.startsOn || day === days[0];
               const last = day === leave.endsOn || day === days[days.length - 1];
               const fill = fillOf(leave.status);
               const ring = clashDays.get(day)?.has(person.id) ? "ring-2 ring-inset ring-destructive" : "";
-              const bar = `absolute inset-y-2 ${first ? "left-1 rounded-l-md" : "left-0"} ${last ? "right-1 rounded-r-md" : "right-0"} ${fill} ${ring}`;
+              const bar = join("absolute inset-y-2", first ? "left-1 rounded-l-md" : "left-0", last ? "right-1 rounded-r-md" : "right-0", fill, ring);
               const label = `${person.name}, ${kindOf(leave.kind).label}, ${rangeText(leave.startsOn, leave.endsOn)}, ${statusOf(leave.status).label}`;
               return (
                 <div key={day} role="gridcell" className={cell}>
                   {first ? (
                     <button type="button" aria-label={label} title={label} onClick={() => onOpen(leave)}
-                      className={`${bar} cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`} />
+                      className={join(bar, "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring")} />
                   ) : (
                     <span aria-hidden className={bar} onClick={() => onOpen(leave)} />
                   )}
@@ -98,11 +104,11 @@ export function Legend() {
   return (
     <ul className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground" aria-label="Key">
       <li className="flex items-center gap-1.5">
-        <span aria-hidden className={`h-3 w-5 rounded-sm ${FILL.approved}`} />
+        <span aria-hidden className={join("h-3 w-5 rounded-sm", FILL.approved)} />
         Approved
       </li>
       <li className="flex items-center gap-1.5">
-        <span aria-hidden className={`h-3 w-5 rounded-sm ${FILL.waiting}`} />
+        <span aria-hidden className={join("h-3 w-5 rounded-sm", FILL.waiting)} />
         Waiting for a decision
       </li>
       <li className="flex items-center gap-1.5">
@@ -128,7 +134,7 @@ export function Agenda({ people, leaves, clashes, onOpen }: { people: PersonRow[
         <li key={l.id}>
           <button type="button" onClick={() => onOpen(l)}
             className="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-            <span aria-hidden className={`h-8 w-1.5 shrink-0 rounded-full ${fillOf(l.status)}`} />
+            <span aria-hidden className={join("h-8 w-1.5 shrink-0 rounded-full", fillOf(l.status))} />
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="truncate text-sm text-foreground">{name(l.person)}</span>
               <span className="truncate text-xs text-muted-foreground">{rangeText(l.startsOn, l.endsOn)} · {kindOf(l.kind).label}</span>

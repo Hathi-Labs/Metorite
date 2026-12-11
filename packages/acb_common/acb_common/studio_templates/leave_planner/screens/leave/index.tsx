@@ -473,7 +473,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
                   <span className="flex items-center justify-end gap-2">
                     <Progress className="hidden w-16 @[48rem]:block" aria-label={`${row.name} used ${row.taken + row.booked} of ${row.allowance} days`}
                       value={row.allowance ? Math.min(100, ((row.taken + row.booked) / row.allowance) * 100) : 0} />
-                    <span className={`tabular-nums ${row.left < 0 ? "font-medium text-destructive" : "text-foreground"}`}>{row.left}</span>
+                    <span className={row.left < 0 ? "tabular-nums font-medium text-destructive" : "tabular-nums text-foreground"}>{row.left}</span>
                   </span>
                 ),
               },

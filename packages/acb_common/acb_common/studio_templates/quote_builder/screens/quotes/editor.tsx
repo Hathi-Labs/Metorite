@@ -267,7 +267,7 @@ export function Totals(props: { totals: ReturnType<typeof formTotals>; discount:
       <Separator className="my-1" />
       <div className="flex items-baseline justify-between gap-4">
         <dt className="text-sm font-semibold text-foreground">Total</dt>
-        <dd className={`${props.large ? "text-2xl" : "text-xl"} font-semibold tabular-nums text-foreground`}>{rupees(totals.total)}</dd>
+        <dd className={[props.large ? "text-2xl" : "text-xl", "font-semibold tabular-nums text-foreground"].join(" ")}>{rupees(totals.total)}</dd>
       </div>
     </dl>
   );

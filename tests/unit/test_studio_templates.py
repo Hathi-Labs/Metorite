@@ -325,6 +325,8 @@ def test_af9b_each_framed_template_holds_a_person_field() -> None:
 # folder holds tests of its logic. The set of reference apps equals the folders on disk.
 
 CODE_IDS = sorted(reg.CODE_TEMPLATE_IDS)
+#: A quoted text with a class-like word (`left-1`, `bg-muted/60`) inside the `${...}` of a template text.
+_CLASS_IN_TEMPLATE = re.compile(r"`[^`]*\$\{[^`}]*[\"'][^\"'`]*\b[a-z]+-[a-z0-9/.\[\]-]+[^\"'`]*[\"'][^`}]*\}")
 #: A colour value, a raw Tailwind palette class, a white or black class, or an icon package.
 _NO_LOOK = re.compile(
     r"#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b|\brgba?\(|\bhsla?\(|\boklch\(|"
@@ -338,7 +340,7 @@ def test_the_reference_apps_are_the_folders_and_come_first() -> None:
     folders = {p.name.replace("_", "-") for p in DIR.iterdir()
                if p.is_dir() and p.name not in ("store", "__pycache__")}
     assert folders == reg.CODE_TEMPLATE_IDS
-    assert reg.CODE_TEMPLATE_IDS <= set(IDS)
+    assert set(IDS) >= reg.CODE_TEMPLATE_IDS
     # The gallery shows the reference apps before the block templates.
     assert set(IDS[:len(CODE_IDS)]) == reg.CODE_TEMPLATE_IDS
 
@@ -386,6 +388,10 @@ def test_each_reference_app_file_holds_no_look_of_its_own(tid: str) -> None:
         # The frame of a screen maps each `--cat-*` slot to the muted ink (`frameRuntime.ts`), so a fill of the
         # category ramp draws one grey in a reference app. Fill by a status hue instead.
         assert not re.search(r"\b(?:bg|text|border|ring|fill|stroke)-cat-\d", text), f"{tid}/{path}: a category hue"
+        # Studio finds the classes of a screen in its quoted texts (`tailwindCandidates`), and a class inside the
+        # `${...}` of a template text is not found, so it gets no CSS. Join plain texts instead.
+        found = _CLASS_IN_TEMPLATE.findall(text)
+        assert not found, f"{tid}/{path}: a class inside a template expression: {found}"
 
 
 def test_a_reference_app_is_served_only_to_a_code_first_org(monkeypatch) -> None:
