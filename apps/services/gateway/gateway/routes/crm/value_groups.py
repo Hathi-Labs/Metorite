@@ -796,6 +796,15 @@ async def pin_filters(db: Any, slug: str, filters: dict[str, Any]) -> dict[str, 
     return {**filters, "custom": out}
 
 
+async def counted_values(db: Any, field: GroupField, asked: Iterable[str]) -> list[str]:
+    """The stored values of *field* that the words of *asked* count
+    (``vg.counted``). The filter of a list, a total and the funnel
+    (``funnel.source_values``) all read this, so one question has one count."""
+    rows = await _rows(db, field)
+    return list(dict.fromkeys(
+        v for value in asked for v in vg.counted(value, rows, loose=_SHORT_FORMS.get())))
+
+
 async def list_filters(
     db: Any, entity: Entity, custom: Iterable[tuple[str, str]], known: Iterable[str],
 ) -> tuple[list[tuple[str, str]], list[str], dict[str, Any]]:
@@ -822,11 +831,8 @@ async def list_filters(
     bound: dict[str, Any] = {}
     for key, asked in wanted.items():
         field = vg.FIELDS[(entity.slug, key)]
-        rows = await _rows(db, field)
-        found = [v for value in asked
-                 for v in vg.counted(value, rows, loose=_SHORT_FORMS.get())]
         clauses.append(f"{field.column} = ANY(CAST(:{BOUND_PREFIX}{key} AS text[]))")
-        bound[f"{BOUND_PREFIX}{key}"] = list(dict.fromkeys(found))
+        bound[f"{BOUND_PREFIX}{key}"] = await counted_values(db, field, asked)
     return left, clauses, bound
 
 
@@ -887,6 +893,7 @@ __all__ = [
     "FEATURE",
     "ValueGroupsOut",
     "counted_of",
+    "counted_values",
     "field_of",
     "fold",
     "found_groups",
