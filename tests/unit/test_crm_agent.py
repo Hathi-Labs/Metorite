@@ -3829,3 +3829,12 @@ async def test_an_overlaid_crm_says_no_pipeline_applies_and_the_receipt_names_no
     assert "No pipeline applies" in out and "Deals come from the module" in out
     line = read_line(out, {"kind": "pipeline", "pipeline": "Sales"}, "crm_report")
     assert line is not None and "pipeline is" not in line
+
+
+def test_the_receipt_leaves_out_the_word_all_for_a_pipeline() -> None:
+    from acb_skills.answer_check import read_line
+
+    for word in ("all", "All pipelines"):
+        line = read_line("CRM report pipeline:\nTotal: 0 deals",
+                         {"kind": "pipeline", "pipeline": word}, "crm_report")
+        assert line is not None and "pipeline is" not in line

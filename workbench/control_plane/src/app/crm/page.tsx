@@ -376,6 +376,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // Retry does not send the same id again. Only a 404 of THIS pipeline counts: a
   // 502 keeps a valid choice. `replaceView` leaves no bad link for Back to return to.
   const [reportNotice, setReportNotice] = useState<string | null>(null);
+  /** Set by the picker, read once by the next read of the tab (CRM-M3f). */
+  const reportPick = useRef(false);
   const reportFailure = store.reportsFailure;
   useEffect(() => {
     if (view.tab !== "reports" || !reportPipeline || store.loading) return;
@@ -470,7 +472,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // `loadList("settings", …)` would request `/crm/settings` and empty the
     // screen with a 404. The vocabulary settings edits is loaded once, above;
     // reports has four reads of its own.
-    else if (view.tab === "reports") store.loadReports(loadView, reportPipeline);
+    else if (view.tab === "reports") {
+      const picked = reportPick.current;
+      reportPick.current = false;
+      store.loadReports(loadView, reportPipeline, picked);
+    }
     else if (isEntity(view.tab)) store.loadList(view.tab, loadView);
     // ⚠️ Every field `listQuery` reads has to be in this list, `sort`/`dir`
     // included: a filter the effect does not watch is a control that changes
@@ -1354,6 +1360,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               pipelineId={reportPipeline}
               onPipeline={(id) => {
                 setReportNotice(null);
+                reportPick.current = true;
                 go(selectPipeline(view, id));
               }}
               notice={reportNotice}

@@ -1141,6 +1141,10 @@ def _filter_words(arguments: Any, text: str = "") -> str:
         return ""
     # An overlaid CRM has no pipelines: the pipeline did not narrow the answer.
     skip = {"pipeline"} if "No pipeline applies" in (text or "") else set()
+    from acb_skills.crm_tools import _ALL_PIPELINES_WORDS
+
+    if str(data.get("pipeline") or "").strip().lower() in _ALL_PIPELINES_WORDS:
+        skip.add("pipeline")  # "all" is no filter
     parts = [f"{words} {data[key]}" for key, words in _FILTER_WORDS.items()
              if key not in skip and data.get(key) not in (None, "")]
     if data.get("query"):

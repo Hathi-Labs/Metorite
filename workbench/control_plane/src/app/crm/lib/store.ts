@@ -218,7 +218,7 @@ type CrmState = {
   moveLead: (move: DealMove, extra?: Record<string, unknown>) => Promise<void>;
   /** WS-26g — the reports tab's read. All four blocks, in one pass. */
   /** `pipelineId` narrows the forecast, funnel and win/loss to one deal pipeline (CRM-M3f). */
-  loadReports: (view: CrmView, pipelineId?: string | null) => Promise<void>;
+  loadReports: (view: CrmView, pipelineId?: string | null, pick?: boolean) => Promise<void>;
   /**
    * Page 1 of a view. With `keepDepth`, and the same view as on screen, it
    * re-reads as many rows as the member loaded, up to `MAX_PAGE_SIZE`, so a
@@ -557,19 +557,17 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     }
   },
 
-  async loadReports(view, pipelineId = null) {
+  async loadReports(view, pipelineId = null, pick = false) {
     // `lastView` like every other loader: `refreshCollection()` reads it to
     // decide what is on screen, and a tab that does not record itself there
     // is one a write silently fails to refresh.
     const asked = ++latestReports;
     // A new pipeline choice re-reads the three deal reports only. The owners
     // and the lead list read every pipeline, so the answer on screen stands.
-    // Only a pick on the tab itself: coming back from another tab, a write may
-    // have changed the owners.
-    const kept =
-      get().reports && get().lastView?.tab === "reports" && get().reportsPipeline !== pipelineId
-        ? get().reports
-        : null;
+    // Only a pick in the picker keeps the owners and the lead list on screen:
+    // they read every pipeline, so the pick cannot change them. Any other read
+    // (a return to the tab, a Refresh, a write elsewhere) reads all of them.
+    const kept = pick && get().reports && get().reportsPipeline !== pipelineId ? get().reports : null;
     set({ loading: true, lastView: view, reportsPipeline: pipelineId, reportsFailure: null });
     try {
       // All four together: they are four independent GETs and the tab shows

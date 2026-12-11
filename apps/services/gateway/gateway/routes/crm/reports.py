@@ -478,10 +478,13 @@ async def pipeline_totals(db: Any, pipeline_id: str | None = None) -> PipelineRe
     session.
     """
     scope = await _deal_scope(db, pipeline_id)
-    lanes = [
-        lane for lane in await _deal_stages(db, scope)
-        if getattr(lane, "type", "open") in WEIGHTED_TYPES
-    ]
+    every = await _deal_stages(db, scope)
+    if scope is not None:
+        # One pipeline: the rows follow the board (a new stage can sit anywhere).
+        every = _in_board_order(
+            every, _pipeline_ranks(every, mirror=await is_mirror_mode(db, None)),
+        )
+    lanes = [lane for lane in every if getattr(lane, "type", "open") in WEIGHTED_TYPES]
     currencies = await _currencies(db, scope)
     grid = {
         code: [
@@ -611,6 +614,8 @@ async def funnel_report(
         _union_transitions(owned, visited)
         dwell = _dwell_by_departure(owned)
 
+        if scope is not None:
+            lanes = _in_board_order(lanes, positions)
         return FunnelReport(
             stages=[
                 _funnel_stage(
@@ -670,6 +675,11 @@ def _pipeline_ranks(lanes: list[Any], *, mirror: bool = False) -> dict[str, floa
         keyed.append((base, *own(lane), lane))
     keyed.sort(key=lambda k: k[:3])
     return {k[3].name: float(i) for i, k in enumerate(keyed)}
+
+
+def _in_board_order(lanes: list[Any], ranks: dict[str, float]) -> list[Any]:
+    """The lanes of one pipeline in the order that the board draws them."""
+    return sorted(lanes, key=lambda lane: ranks.get(lane.name, 0.0))
 
 
 def _visited_sets(deals: list[Any], names: dict[str, str]) -> dict[str, set[str]]:

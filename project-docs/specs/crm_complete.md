@@ -210,8 +210,8 @@ Win/loss reads (`reports.py:424,617`). H3 (§7) reuses its pipeline filter. Buil
 **Built (2026-12-11, task 2046, no migration, no flag).** The forecast, the Win/loss
 report and the old funnel take an optional `pipeline_id` (`reports.py`). No value gives
 the old answer. An id that the organization does not hold gives 404. A lead pipeline id
-gives 422. A pipeline reads its own stages in its own order, with the win chance of its
-membership row.
+gives 422. A pipeline reads its own stages in the order that the board shows, with the win chance
+of its membership row.
 
 A pipeline also reads each stage that it does not list but that holds its deals.
 A new read, `GET /crm/reports/lead-pipelines`, gives the leads and the conversions of
