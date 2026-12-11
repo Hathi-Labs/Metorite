@@ -1373,8 +1373,11 @@ def is_org_object(name: object) -> bool:
 
 
 def org_label_key(label: object) -> str:
-    """*label* in one form, so "Event  sign-up" and "event sign-up" are one."""
-    return unicodedata.normalize("NFKC", " ".join(str(label or "").split())).casefold()
+    """*label* in one form, so "Event  sign-up" and "event sign-up" are one. A
+    character that no person sees (a joiner, a variation selector) is out of it."""
+    plain = "".join(c for c in unicodedata.normalize("NFKC", str(label or ""))
+                    if unicodedata.category(c) != "Cf" and not "\ufe00" <= c <= "\ufe0f")
+    return " ".join(plain.split()).casefold()
 
 
 def _objects_of(doc: Mapping[str, Any]) -> list[Any]:
@@ -1488,19 +1491,20 @@ def _check_org_room(own: Sequence[Mapping[str, Any]], add: Mapping[str, Any]) ->
         raise OrgObjectsFull(f"An organization makes at most {MAX_ORG_OBJECTS} of them.")
 
 
-def _merged_text(doc: dict[str, Any], stored: Mapping[str, Any], *, adding: bool) -> str:
-    """The JSON text of the manifest *doc*. With *adding*, a refusal is
-    :class:`OrgObjectsFull`: the new object passed alone, so only a cap of the
-    whole manifest is left to refuse it."""
-    try:
-        encoded = check_manifest(doc, held=held_targets(stored))
-    except PackageStoreError:
-        if adding:
-            raise OrgObjectsFull("The objects of the organization have no room left.") from None
-        raise
+def _merged_text(doc: dict[str, Any], *, adding: bool) -> str:
+    """The JSON text of the manifest *doc*: the code part and the objects of
+    the org. With *adding*, a text with no room left for the code objects of a
+    later release is :class:`OrgObjectsFull`.
+
+    It checks the size and the JSON, and no rule of a manifest. The code part
+    passed :func:`check_manifest` here, and each object of the org passed it
+    when the org made it. A rule of a text or of a field that a later release
+    makes stricter must not refuse a stored one: the org would get 503 on each
+    route of the package (CRX-1a review, P3)."""
+    encoded = json.dumps(doc, ensure_ascii=False)
     if adding and len(encoded.encode("utf-8")) > MAX_MANIFEST_BYTES - ORG_MANIFEST_ROOM:
         raise OrgObjectsFull("The objects of the organization have no room left.")
-    return encoded
+    return _manifest_text(doc)
 
 
 async def _sync_system(db: Any, package: str, manifest: dict[str, Any], *,
@@ -1539,12 +1543,44 @@ async def _sync_system(db: Any, package: str, manifest: dict[str, Any], *,
             own.append(dict(add))
         doc = {**manifest, "objects": [*_objects_of(manifest), *own]}
         if manifest_hash(stored) != manifest_hash(doc):
-            encoded = _merged_text(doc, stored, adding=add is not None)
+            encoded = _merged_text(doc, adding=add is not None)
             await db.execute(text(_SYSTEM_UPDATE_SQL),
                              {"owner": owner, "id": pid, "manifest": encoded})
-        await objects_store.sync_objects(db, actor or owner, package_id=pid,
-                                         objects=doc["objects"])
+        # The stored objects of the org stay as they are, so the sync keeps them.
+        await objects_store.sync_objects(
+            db, actor or owner, package_id=pid,
+            objects=[*_objects_of(manifest), *([dict(add)] if add is not None else [])],
+            keep=frozenset(str(o["name"]) for o in _org_objects(stored)))
     return SystemPackage(id=pid, owner=owner)
+
+
+async def set_org_object_options(db: Any, package: str, name: str, key: str,
+                                 options: Sequence[str]) -> None:
+    """Give the select field *key* of the object *name* that the bound org made
+    a longer list of *options* (CRX-1a, the stages of a CRM module).
+
+    The manifest and the stored field change together, in one SAVEPOINT, in the
+    one lock order: the anchor row, then the org lock. A list that leaves a
+    stored option out raises ``objects_store.OptionGone``, and nothing changes.
+    Raises :class:`PackageStoreError` when the org made no such object."""
+    _system_manifest(package)
+    owner = system_owner(package)
+    async with db.begin_nested():
+        async with objects_store.bounded_wait(db, ROW_LOCK_WAIT_MS):
+            row = (await db.execute(
+                text(_SYSTEM_GET_SQL + " FOR UPDATE"), {"owner": owner})).first()
+        doc = _json_doc(row[1]) if row is not None else {}
+        found = next((f for o in _objects_of(doc) if is_org_object(name) and o.get("name") == name
+                      for f in o.get("fields") or [] if f.get("key") == key), None)
+        if row is None or found is None:
+            raise PackageStoreError("The organization made no such object.")
+        pid = str(row[0])
+        found["options"] = list(options)
+        await db.execute(text(_SYSTEM_UPDATE_SQL), {
+            "owner": owner, "id": pid, "manifest": _merged_text(doc, adding=True)})
+        obj = await objects_store.get_object_by_name(db, name, package_id=pid)
+        if obj is None or not await objects_store.set_field_options(db, obj.id, key, options):
+            raise PackageStoreError("The organization made no such field.")
 
 
 def _json_doc(value: Any) -> dict[str, Any]:

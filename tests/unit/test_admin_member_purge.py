@@ -106,6 +106,9 @@ def db(monkeypatch: pytest.MonkeyPatch) -> _FakeDB:
     fake.seed_rows("user_permission_override", {"user_id": "u-priya"})
     fake.seed_rows("org_group_member", {"user_id": "u-priya"},
                    {"user_id": "u-priya"})
+    # TC-2a: an admin named Priya and Ravi for one team chat.
+    fake.seed_rows("team_channel_readers", {"user_id": "u-priya"},
+                   {"user_id": "u-ravi"})
     # Her own grant on the app of her unshared private install. It is not a
     # share, so the install still goes (WS-PKG PKG-4).
     fake.seed_rows("app_grants",
@@ -370,6 +373,10 @@ async def test_the_identity_and_every_grant_and_credential_are_gone(
     assert "u-priya" not in db.user_roles
     assert db.rows["user_permission_override"] == []
     assert db.rows["org_group_member"] == []
+    # TC-2a: she reads no team chat any more, and Ravi still reads his.
+    assert db.rows["team_channel_readers"] == [{"user_id": "u-ravi"}]
+    # The imports of the team chats name her no more.
+    assert [who for _s, who in db.importer_clears] == [PRIYA]
     # Her grants are gone. Ravi's grant on the app she shared is his own.
     assert db.rows["app_grants"] == [RAVI_GRANT]
     assert db.rows["chat_session_participant"] == []
@@ -516,6 +523,8 @@ async def test_the_response_says_what_happened_table_by_table(
         "role_grants": 1,
         "permission_overrides": 1,
         "group_memberships": 2,
+        # TC-2a: her one named read of a team chat. The chat stays.
+        "team_chat_readers": 1,
         "room_participations": 1,
         "app_grants": 1,
         "app_tool_grants": 1,
