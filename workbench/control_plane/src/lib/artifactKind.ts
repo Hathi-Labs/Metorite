@@ -44,10 +44,9 @@ const TEXT_EXTS = new Set([
   "txt", "log", "csv", "tsv", "rst", "ini", "cfg", "conf", "env",
 ]);
 
-const SHEET_EXTS = new Set(["xlsx", "xlsm", "csv", "tsv", "ods"]);
-/** FV-4: an OpenDocument text and the older Office kinds. The server reads the
- *  first and says one sentence for the others (`?format=text`). */
-const OFFICE_TEXT_EXTS = new Set(["odt", "doc", "xls", "ppt"]);
+const SHEET_EXTS = new Set(["xlsx", "xlsm", "xls", "csv", "tsv", "ods"]);
+/** FV-4: the document kinds that the server reads as plain text (`?format=text`). */
+const OFFICE_TEXT_EXTS = new Set(["odt", "doc", "msg"]);
 
 const DOCX_MIME =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -136,7 +135,7 @@ export function classifyArtifact(
   // (`?format=table`), so this comes BEFORE the code and text lists.
   if (SHEET_EXTS.has(ext)) return "sheet";
   // FV-2: a deck opens slide by slide, parsed by the server (`?format=slides`).
-  if (ext === "pptx" || ext === "odp") return "deck";
+  if (ext === "pptx" || ext === "odp" || ext === "ppt") return "deck";
   if (OFFICE_TEXT_EXTS.has(ext)) return "office";
   if (CODE_EXTS.has(ext)) return "code";
   if (IMAGE_EXTS.has(ext)) return "image";
