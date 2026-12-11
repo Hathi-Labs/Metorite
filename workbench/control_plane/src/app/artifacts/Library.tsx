@@ -80,7 +80,12 @@ export default function Library({ initial }: { initial?: Partial<LibraryFilters>
   /* eslint-enable react-hooks/set-state-in-effect */
 
   const filtered = Boolean(filters.q.trim() || filters.kind || filters.who !== "all" || filters.session);
-  const chatTitle = rows.find((r) => r.session_id === filters.session)?.source_title;
+  // The title comes from a row of that chat. While the rows load, or when none matches, the chip names no title.
+  const found = rows.find((r) => r.session_id === filters.session)?.source_title?.trim();
+  const seen = useRef<string | null>(null);
+  if (found) seen.current = found;
+  if (!filters.session) seen.current = null;
+  const chatTitle = found || seen.current;
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-library="">
@@ -119,7 +124,7 @@ export default function Library({ initial }: { initial?: Partial<LibraryFilters>
             aria-label="Show files of every chat"
             onClick={() => setFilters((f) => ({ ...f, session: "" }))}
           >
-            {chatTitle ? `From chat: ${chatTitle}` : "One chat"}
+            {chatTitle ? `From chat: ${chatTitle}` : "From one chat"}
           </Button>
         ) : null}
       </div>

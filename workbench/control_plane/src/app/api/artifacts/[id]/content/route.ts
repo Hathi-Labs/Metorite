@@ -11,7 +11,7 @@ import { refuseUnsafePath } from "@/lib/gatewayPath";
 export const dynamic = "force-dynamic";
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ): Promise<NextResponse> {
   const me = await requireIdentity();
@@ -20,7 +20,11 @@ export async function GET(
     const { id } = await params;
     const refused = refuseUnsafePath([id]);
     if (refused) return refused;
-    const res = await gatewayFetch(`${GATEWAY_URL}/artifacts/${encodeURIComponent(id)}/content`, {
+    const upstream = new URL(`${GATEWAY_URL}/artifacts/${encodeURIComponent(id)}/content`);
+    // Only the three parsed views pass. The gateway answers 422 for any other value.
+    const format = req.nextUrl.searchParams.get("format");
+    if (format) upstream.searchParams.set("format", format);
+    const res = await gatewayFetch(upstream.toString(), {
       headers: await gatewayHeaders(),
       signal: AbortSignal.timeout(30_000),
     });

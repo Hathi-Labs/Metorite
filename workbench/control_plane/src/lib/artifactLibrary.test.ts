@@ -94,7 +94,7 @@ describe("with the registry off, the page is the page it was", () => {
 
   it("falls back from the library tab to the chats", () => {
     expect(page).toContain('picked === "library" ? "chats" : picked');
-    expect(page).toContain("const libraryOn = useLibraryOn() === true;");
+    expect(page).toContain("const libraryOn = probe === true;");
   });
 
   it("adds the Library tab only while the registry is on", () => {
@@ -167,7 +167,30 @@ describe("the id reads refuse an unsafe id", () => {
       const src = read(file);
       const guard = src.indexOf("refuseUnsafePath([id])");
       expect(guard).toBeGreaterThan(-1);
-      expect(guard).toBeLessThan(src.indexOf("gatewayFetch(`"));
+      expect(guard).toBeLessThan(src.indexOf("gatewayFetch("));
     },
   );
+});
+
+describe("AM-2a repairs", () => {
+  it("the content relay forwards the format and nothing else of the query", () => {
+    const src = read("app/api/artifacts/[id]/content/route.ts");
+    expect(src).toContain('req.nextUrl.searchParams.get("format")');
+    expect(src).toContain('upstream.searchParams.set("format", format)');
+    // No other query name is read or forwarded.
+    expect(src.match(/searchParams\.(get|set)\(/g)?.length).toBe(2);
+    expect(src).not.toContain("req.nextUrl.search)");
+  });
+
+  it("the page holds its bar and body until the probe answers", () => {
+    const page = read("app/artifacts/page.tsx");
+    expect(page).toContain("probe === null ? undefined");
+    expect(page).toContain("{probe === null ? (");
+  });
+
+  it("the chat chip keeps a title and never reads 'One chat'", () => {
+    const lib = read("app/artifacts/Library.tsx");
+    expect(lib).not.toContain("One chat");
+    expect(lib).toContain("seen.current");
+  });
 });

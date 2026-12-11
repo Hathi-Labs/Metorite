@@ -45,6 +45,7 @@ import { linkedFileEntry } from "@/components/ArtifactLink";
 import { artifactsTab, chatToShow, linkedFile, type ArtifactsTab } from "./lib/chatFiles";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import Library from "./Library";
+import { SkeletonRows } from "@/components/ui/Skeleton";
 import { filtersFromParams, useLibraryOn } from "@/lib/artifactLibrary";
 
 // ─── Page ─────────────────────────────────────────────────────────────────
@@ -64,7 +65,8 @@ function ArtifactsInner() {
   const askedFile = params.get("file");
   // WS-60 AM-2a: the library is a third tab while the registry is on. With it
   // off, the page is the page it was: two tabs, and the chats first.
-  const libraryOn = useLibraryOn() === true;
+  const probe = useLibraryOn();
+  const libraryOn = probe === true;
   const [chosen, setChosen] = useState(false);
   const wantsChats = Boolean(params.get("tab") || asked || askedFile);
   const tab: ArtifactsTab = libraryOn
@@ -129,13 +131,16 @@ function ArtifactsInner() {
     </Button>
   );
 
-  const barActions = isMobile ? (libraryOn ? phoneLibrary : undefined) : tabs;
+  // Until the probe answers, the bar and the body wait, so nothing moves after load.
+  const barActions = probe === null ? undefined : isMobile ? (libraryOn ? phoneLibrary : undefined) : tabs;
 
   return (
     <div className="flex h-full flex-col" {...(DESIGN_REFRESH ? { "data-design-refresh": "artifacts" } : {})}>
       <AppTopBar title="Artifacts" subtitle="The files your chats made" actions={barActions} />
       <div className="min-h-0 flex-1">
-        {tab === "library" ? (
+        {probe === null ? (
+          <div className="p-3" data-library-state="loading"><SkeletonRows count={6} /></div>
+        ) : tab === "library" ? (
           <Library initial={filtersFromParams((n) => params.get(n))} />
         ) : tab === "chats" ? (
           <ChatFiles asked={asked} askedFile={askedFile} />

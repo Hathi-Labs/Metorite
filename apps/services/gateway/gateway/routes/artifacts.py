@@ -22,7 +22,8 @@ from __future__ import annotations
 import asyncio
 import mimetypes
 import uuid
-from typing import Any
+from pathlib import PurePosixPath
+from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_memory import artifacts as registry
@@ -152,6 +153,10 @@ async def _chat_admits(row: dict[str, Any], user: UserContext) -> bool:
 @router.get("/{artifact_id}/content")
 async def get_artifact_content(
     artifact_id: str,
+    format_: Literal["table", "slides", "text"] | None = Query(
+        None, alias="format",
+        description="table, slides or text: the file as parsed JSON, as the viewer reads it (AM-2a)",
+    ),
     _user: UserContext = Depends(get_current_user),
 ) -> Response:
     """The bytes of one artifact (AM-10 item 6). AM-2's viewer reads it too.
@@ -187,6 +192,12 @@ async def get_artifact_content(
             detail=f"File too large. Maximum is {_MAX_FILE_BYTES} bytes.",
         )
     name = str(row["path"]).rsplit("/", 1)[-1]
+    if format_ in ("table", "slides", "text"):
+        # AM-2a: the viewer asks for a workbook, a deck or an office file as
+        # parsed JSON. The parse is the one the workspace route calls.
+        from gateway.table_preview import preview_response
+
+        return await preview_response(format_, data, PurePosixPath(name).suffix)
     mime, _ = mimetypes.guess_type(name)
     media_type = mime or "application/octet-stream"
     how = "attachment" if media_type in _ACTIVE_TYPES else "inline"
