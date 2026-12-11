@@ -285,6 +285,9 @@ class LeadModel(MirrorFields):
     converted_contact_id: str | None = None
     converted_organization_id: str | None = None
     converted_deal_id: str | None = None
+    #: CRM-M4b: the lead pipeline. Left out for a lead on the default lead
+    #: list, so the body of such a lead is as before.
+    pipeline_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     source: str = "manual"
     zoho_id: str | None = None
     last_activity_at: str | None = None
@@ -310,6 +313,8 @@ class LeadIn(BaseModel):
     description: str | None = None
     lost_reason_id: str | None = None
     lost_note: str | None = None
+    #: CRM-M4b: the lead pipeline of a NEW lead. A PATCH that changes it is a 422.
+    pipeline_id: str | None = None
     source: str | None = None
     #: CRM-C4a: a partial map of custom key to value. See :class:`CustomMerge`.
     custom: dict[str, Any] | None = None
@@ -1376,7 +1381,15 @@ def list_contract(
             )
         clauses.append("status_id = CAST(:status_id AS uuid)")
         params["status_id"] = status_id
-    if pipeline_id:
+    if pipeline_id and entity.table == "crm_leads":
+        # CRM-M4b: one lead pipeline, or the default lead list, which holds
+        # each lead with no pipeline.
+        if pipeline_id.strip().lower() == DEFAULT_LEAD_LIST:
+            clauses.append("pipeline_id IS NULL")
+        else:
+            clauses.append("pipeline_id = CAST(:pipeline_id AS uuid)")
+            params["pipeline_id"] = checked_uuid(pipeline_id, "pipeline_id")
+    elif pipeline_id:
         if entity.table != "crm_deals":
             raise HTTPException(
                 status_code=422,
@@ -2555,6 +2568,75 @@ async def require_deal_pipeline(db: Any, pipeline_id: str) -> Any:
     if str(getattr(row, "kind", "deal") or "deal") != "deal":
         raise HTTPException(status_code=404, detail="Pipeline not found")
     return row
+
+
+async def require_lead_pipeline(db: Any, pipeline_id: str) -> Any:
+    """The row of one lead pipeline, else 404 (CRM-M4b). The mirror of
+    :func:`require_deal_pipeline`: a lead never names a deal pipeline."""
+    row = await require_row(db, "crm_pipelines", pipeline_id, "Pipeline")
+    if str(getattr(row, "kind", "deal") or "deal") != "lead":
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    return row
+
+
+#: ``?pipeline_id=none`` on ``GET /crm/leads``: the leads with no pipeline.
+DEFAULT_LEAD_LIST = "none"
+
+
+async def fed_pipeline_id(db: Any, lead_pipeline_id: Any) -> str | None:
+    """The deal pipeline that a lead pipeline feeds, or ``None`` (CRM-M4b).
+
+    ``None`` for a lead with no pipeline, a lead pipeline with no feed, and a
+    feed that is gone or is no deal pipeline. The caller then takes the
+    default, so a convert never fails on its feed."""
+    if not lead_pipeline_id:
+        return None
+    row = (await db.execute(
+        text(
+            "SELECT fed.id FROM crm_pipelines p "
+            "JOIN crm_pipelines fed ON fed.id = p.feeds_pipeline_id AND fed.kind = 'deal' "
+            "WHERE p.id = CAST(:p AS uuid) AND p.kind = 'lead'"
+        ),
+        {"p": str(lead_pipeline_id)},
+    )).first()
+    return str(row.id) if row is not None else None
+
+
+async def lead_closing_status(
+    db: Any, closing: str, *, pipeline_id: Any = None, visible_only: bool = False,
+) -> Any | None:
+    """The lead status that closes a lead: the ONE rule of a convert and of a
+    lead pipeline create (CRM-M4b). *closing* is ``won`` or ``lost``.
+
+    The first status of the type, in this order: a visible one before a hidden
+    one (hidden, or gone from the source), one of the lead's own *pipeline_id*
+    in that pipeline's order, then the lane order. With *visible_only* a
+    hidden status never counts: a create puts no hidden status in a pipeline.
+    A convert takes a hidden one when the org has no other, as before."""
+    rows = list((await db.execute(
+        text("SELECT * FROM crm_lead_statuses WHERE type = :t ORDER BY position, name"),
+        {"t": closing},
+    )).fetchall())
+    place: dict[str, int] = {}
+    if pipeline_id and rows:
+        listed = (await db.execute(
+            text(
+                "SELECT status_id FROM crm_lead_pipeline_stages "
+                "WHERE pipeline_id = CAST(:p AS uuid) ORDER BY position, status_id"
+            ),
+            {"p": str(pipeline_id)},
+        )).fetchall()
+        place = {str(r.status_id): i for i, r in enumerate(listed)}
+
+    def hidden(row: Any) -> bool:
+        return bool(getattr(row, "hidden", False)) or (
+            getattr(row, "source_gone_at", None) is not None)
+
+    if visible_only:
+        rows = [r for r in rows if not hidden(r)]
+    # A stable sort, so the lane order breaks each tie.
+    rows.sort(key=lambda r: (hidden(r), place.get(str(r.id), len(place))))
+    return rows[0] if rows else None
 
 
 #: One pipeline create at a time in an org (CRM-M3a). ``crm_pipelines`` has no
@@ -4098,7 +4180,8 @@ async def load_default_status(db: Any, table: str) -> Any:
 
 
 async def load_pipeline_start_status(db: Any, table: str, pipeline_id: Any) -> Any:
-    """The stage a new deal in *pipeline_id* starts in (CRM-M3).
+    """The stage a new deal in *pipeline_id* starts in (CRM-M3), or the status
+    of a new lead in a lead pipeline (CRM-M4b).
 
     The first not-closed stage (type ``open`` or ``ongoing``) that the pipeline
     lists, else its first listed stage.
@@ -4108,7 +4191,8 @@ async def load_pipeline_start_status(db: Any, table: str, pipeline_id: Any) -> A
         row = (await db.execute(
             text(
                 f"SELECT s.* FROM {table} s "
-                "JOIN crm_pipeline_stages ps ON ps.status_id = s.id "
+                f"JOIN {_STAGE_TABLES.get(table, 'crm_pipeline_stages')} ps "
+                "ON ps.status_id = s.id "
                 "WHERE ps.pipeline_id = CAST(:p AS uuid) "
                 "ORDER BY (s.type IN ('open', 'ongoing')) DESC, ps.position, s.name LIMIT 1"
             ),

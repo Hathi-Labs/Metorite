@@ -186,7 +186,8 @@ async def test_r8_a_reconnect_keeps_the_switch_off(world) -> None:
 
     async with tenant_engine_scope(_dsn(world.p)), tenant_session(world.org) as db:
         sealed = await store.load_credential(db, world.org, "google_calendar", "calendar",
-                                             scope_kind=store.SCOPE_MEMBER, member_email=ANA)
+                                             scope_kind=store.SCOPE_MEMBER, member_email=ANA,
+                                             account_key=meta.provider_meta["account_id"])
         assert "push_tasks" not in sealed.provider_meta
         await store.update_tokens(db, world.org, cid, sealed)  # what a token refresh does
     assert _meta(world, cid).provider_meta["push_tasks"] is False  # still OFF after the refresh

@@ -304,7 +304,7 @@ class _Reader:
             self.stopped = self.stopped or cut
             try:
                 lines, stopped = html_to_lines(text, self.deadline)
-            except AttachmentRefused:
+            except (AttachmentRefused, MemoryError):
                 raise
             except Exception:  # a broken HTML body keeps the headers of the mail
                 lines, stopped = [_NO_BODY], True
@@ -324,7 +324,7 @@ def mail_text(data: bytes, deadline: _Deadline) -> Extracted:
         if not any(name in mail for name in _MAIL_HEADERS):
             raise AttachmentRefused(_NOT_MAIL)
         reader.read(mail, 1)
-    except AttachmentRefused:
+    except (AttachmentRefused, MemoryError):
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_NOT_MAIL) from None

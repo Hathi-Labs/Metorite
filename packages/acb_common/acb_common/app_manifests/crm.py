@@ -218,7 +218,9 @@ CRM = App(
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/leads/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True),
-        Route("GET", "/crm/leads/{record_id}/timeline", "get_timeline", "A", off_door=_DOOR_READ),
+        # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
+        Route("GET", "/crm/leads/{record_id}/timeline", "get_timeline", "A",
+              off_door=_DOOR_READ, sandbox=True),
         Route("POST", "/crm/leads/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/leads/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
@@ -233,7 +235,9 @@ CRM = App(
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/deals/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True),
-        Route("GET", "/crm/deals/{record_id}/timeline", "get_timeline", "A", off_door=_DOOR_READ),
+        # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
+        Route("GET", "/crm/deals/{record_id}/timeline", "get_timeline", "A",
+              off_door=_DOOR_READ, sandbox=True),
         Route("POST", "/crm/deals/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/deals/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
@@ -249,8 +253,9 @@ CRM = App(
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/contacts/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True),
+        # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/contacts/{record_id}/timeline", "get_timeline", "A",
-              off_door=_DOOR_READ),
+              off_door=_DOOR_READ, sandbox=True),
         Route("POST", "/crm/contacts/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/contacts/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
@@ -266,8 +271,9 @@ CRM = App(
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/organizations/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True),
+        # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/organizations/{record_id}/timeline", "get_timeline", "A",
-              off_door=_DOOR_READ),
+              off_door=_DOOR_READ, sandbox=True),
         Route("POST", "/crm/organizations/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/organizations/{record_id}", "crm_update_record", "B",
@@ -481,7 +487,10 @@ CRM = App(
               sandbox=True),
         Route("GET", "/crm/pipelines/preview", "crm_create_pipeline", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/pipelines", "crm_create_pipeline", "B", off_door=_SETUP),
-        Route("PATCH", "/crm/pipelines/{pipeline_id}", "", "B", planned="CRM-M2j", off_door=_SETUP),
+        # ⚠️ HALF PAID: crm_create_pipeline sets what a lead pipeline feeds
+        # (CRM-M4b). The RENAME has no chat tool yet. A row holds a tool or a
+        # planned slice, never both, so the CRM-M2j row of the spec tracks it.
+        Route("PATCH", "/crm/pipelines/{pipeline_id}", "crm_create_pipeline", "B", off_door=_SETUP),
         Route("POST", "/crm/pipelines/{pipeline_id}/stages", "", "B",
               planned="CRM-M2j", off_door=_SETUP),
         Route("DELETE", "/crm/pipelines/{pipeline_id}/stages/{status_id}", "", "C",

@@ -10,6 +10,7 @@ import {
   messageView,
   nearEnd,
   nearTop,
+  quoteOf,
   snippet,
   threadItems,
   threadOf,
@@ -106,6 +107,14 @@ describe("pages", () => {
     const box = { scrollTop: EDGE_PX - 1, scrollHeight: 9000, clientHeight: 800 };
     expect([nearTop(box), nearEnd(box)]).toEqual([true, false]);
     expect(nearEnd({ ...box, scrollTop: 9000 - 800 - EDGE_PX + 1 })).toBe(true);
+  });
+});
+
+describe("the words that a quote shows", () => {
+  it("are on one line, and they leave out what stands for a photo", () => {
+    expect(quoteOf("kal\n bhej  dunga ")).toBe("kal bhej dunga");
+    expect(quoteOf("<Media omitted>\nThe broken pallet")).toBe("The broken pallet");
+    expect([quoteOf("<Media omitted>"), quoteOf("")]).toEqual(["", ""]);
   });
 });
 
