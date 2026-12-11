@@ -101,6 +101,10 @@ export function parseFormTab(value: string | null): FormTab {
   return (FORM_TABS as readonly string[]).includes(value ?? "") ? (value as FormTab) : "edit";
 }
 
+/** The range of dates of the Results tab (`?fdays=`, task 6103). Only a range that is not "all" is in the link. */
+export const FORM_RANGES = ["all", "7", "30", "90"] as const;
+export type FormRange = (typeof FORM_RANGES)[number];
+
 /** A form that is not saved has no Share and no Results, so `?ftab=embed` and `?ftab=results` open Edit on it. */
 function parseNewTab(form: string | null, value: string | null): FormTab {
   const tab = parseFormTab(value);
@@ -256,6 +260,8 @@ export type CrmView = {
   form?: string | null;
   /** The tab inside the editor (`?ftab=`). Edit unless the URL says embed. */
   formTab?: FormTab;
+  /** The range of the Results tab (`?fdays=`). All time unless the URL names one. */
+  formRange?: FormRange;
 };
 
 export type OpenModuleRecord = { module: string; id: string };
@@ -284,6 +290,7 @@ export const DEFAULT_VIEW: CrmView = {
   section: null,
   form: null,
   formTab: "edit",
+  formRange: "all",
 };
 
 export function isEntity(value: string | null): value is EntitySlug {
@@ -360,6 +367,7 @@ export function parseView(search: string | URLSearchParams): CrmView {
     form: tab === "forms" ? params.get("form") || null : null,
     // A new form has no Embed tab, so it always opens on Edit.
     formTab: tab === "forms" && params.get("form") ? parseNewTab(params.get("form"), params.get("ftab")) : "edit",
+    formRange: tab === "forms" && params.get("form") ? (FORM_RANGES.find((r) => r === params.get("fdays")) ?? "all") : "all",
   };
 }
 
@@ -504,6 +512,7 @@ export function serializeView(view: CrmView): string {
   if (view.tab === "forms" && view.form) {
     params.set("form", view.form);
     if (view.formTab && view.formTab !== "edit" && (view.form !== NEW_FORM || view.formTab === "answers")) params.set("ftab", view.formTab);
+    if (view.formRange && view.formRange !== "all" && view.form !== NEW_FORM) params.set("fdays", view.formRange);
   }
   // A board that carries a filter says so, or the link would reopen as a list
   // (parseLayout): the filter is what the reader sent.
@@ -642,22 +651,28 @@ export function selectTab(view: CrmView, tab: CrmView["tab"]): CrmView {
     section: null,
     form: null,
     formTab: "edit",
+    formRange: "all",
   };
 }
 
 /** Open one form on the forms tab (`new` for a form that is not saved). It starts on Edit. */
 export function openForm(view: CrmView, id: string, formTab: FormTab = "edit"): CrmView {
-  return { ...selectTab(view, "forms"), form: id, formTab };
+  return { ...selectTab(view, "forms"), form: id, formTab, formRange: "all" };
 }
 
 /** Back to the list of forms. */
 export function closeForm(view: CrmView): CrmView {
-  return { ...view, form: null, formTab: "edit" };
+  return { ...view, form: null, formTab: "edit", formRange: "all" };
 }
 
 /** A tab inside the editor of one form. */
 export function selectFormTab(view: CrmView, formTab: FormTab): CrmView {
   return { ...view, formTab };
+}
+
+/** The range of dates of the Results tab. The link keeps it. */
+export function selectFormRange(view: CrmView, formRange: FormRange): CrmView {
+  return { ...view, formRange };
 }
 
 /**

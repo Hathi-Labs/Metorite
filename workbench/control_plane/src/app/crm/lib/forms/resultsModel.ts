@@ -5,6 +5,8 @@
 // only turns it into text. No function here makes HTML.
 
 import { accentForHue, type StatusAccent } from "@/lib/statusAccent";
+import { dayText, rangeDays } from "../funnel";
+import type { FormRange } from "../urlState";
 import { isModuleTarget, placesOf } from "./editorState";
 import type { Form, FormField, FormTestResult, FormsLists, Submission } from "./types";
 
@@ -110,6 +112,34 @@ export function whenText(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+// ── The range of dates (task 6103) ──────────────────────────────────────────
+//
+// A day is a day in UTC, as each day of a form is on the server (the daily cap
+// and the bell). The server counts from the first instant of the first day.
+
+export const RESULT_RANGES: ReadonlyArray<{ value: FormRange; label: string }> = [
+  { value: "all", label: "All time" },
+  { value: "7", label: "Last 7 days" },
+  { value: "30", label: "Last 30 days" },
+  { value: "90", label: "Last 90 days" },
+];
+
+/** The first day of a range, as `YYYY-MM-DD` in UTC. Empty for all time. */
+export function sinceOf(range: FormRange, now: Date = new Date()): string {
+  return rangeDays(range, now, "UTC").from;
+}
+
+/** What the range counts, in plain words. */
+export function rangeNote(range: FormRange, now: Date = new Date()): string {
+  const deals = "A deal counts by the day of its answer, also when it was won later.";
+  return range === "all" ? deals : `Since ${dayText(sinceOf(range, now))}, with days in UTC. ${deals}`;
+}
+
+/** The line of a range with no answer. */
+export function rangeEmpty(range: FormRange): string {
+  return `No answers in the last ${range} days.`;
 }
 
 // ── The test ────────────────────────────────────────────────────────────────

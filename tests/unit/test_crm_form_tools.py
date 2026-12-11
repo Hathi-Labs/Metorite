@@ -342,6 +342,33 @@ async def test_the_counts_ask_is_in_the_first_read_and_the_line_has_numbers_only
     assert "SECRET" not in out
 
 
+async def test_a_range_goes_to_the_gateway_and_the_counts_say_it(monkeypatch) -> None:
+    """Task 6103. "7 days" is today and the 6 days before it, in UTC, as on the
+    Results tab. The line says the range only when the gateway counted it."""
+    from datetime import UTC, datetime, timedelta
+
+    counts = {"total": 2, "deals": 1, "won": 1, "by_tag": []}
+    calls = _gateway(monkeypatch, lambda c: (200, {
+        "items": [], "next_cursor": None, "counts": {**counts, "since": c["params"]["since"]}}))
+    before = datetime.now(UTC).date()
+    for asked, days in (("7 days", 7), ("30 days", 30), ("90 days", 90), ("1 day", 1)):
+        calls.clear()
+        out = await _M.crm_form_submissions(FORM_ID, since=asked)
+        since = calls[0]["params"]["since"]
+        assert since in {f"{d - timedelta(days=days - 1)}T00:00:00+00:00"
+                         for d in (before, datetime.now(UTC).date())}
+        assert f"Of the answers since {since}: 2 answers, 1 deals, 1 won." in out
+        assert "A deal counts when its answer is in this range" in out
+        assert "In all," not in out and f"This is each submission since {since}." in out
+    for bad in ("0 days", "7 weeks", "1000 days"):
+        calls.clear()
+        assert "is not a date" in await _M.crm_form_submissions(FORM_ID, since=bad) and not calls
+    # A gateway that does not know the range counted the whole form, and the line says so.
+    _gateway(monkeypatch, lambda _c: (200, {"items": [], "next_cursor": None, "counts": counts}))
+    out = await _M.crm_form_submissions(FORM_ID, since="7 days")
+    assert "In all, since the form started: 2 answers" in out and "in this range" not in out
+
+
 async def test_no_deal_count_from_the_gateway_gives_the_old_text(monkeypatch) -> None:
     _gateway(monkeypatch, lambda _c: (200, {"items": [_sub("2026-12-05T10:00:00Z")], "next_cursor": None}))
     out = await _M.crm_form_submissions(FORM_ID)
@@ -353,7 +380,9 @@ async def test_the_counts_ask_is_sent_once_when_the_read_pages(monkeypatch) -> N
              "p2": {"items": [_sub("2026-12-04T11:00:00+05:30")], "next_cursor": None}}
     calls = _gateway(monkeypatch, lambda c: (200, pages[c["params"].get("cursor", "")]))
     await _M.crm_form_submissions(FORM_ID, since="2026-12-05T00:00:00+05:30")
-    assert [c["params"] for c in calls] == [{"counts": 1}, {"cursor": "p2"}]
+    since = "2026-12-05T00:00:00+05:30"
+    assert [c["params"] for c in calls] == [
+        {"since": since, "counts": 1}, {"cursor": "p2", "since": since}]
     calls.clear()
     await _M.crm_form_submissions(FORM_ID, cursor="p2")
     assert calls[0]["params"] == {"cursor": "p2"}

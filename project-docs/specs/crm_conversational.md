@@ -2595,7 +2595,7 @@ Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4
 | WF-4 | 5900 | 4 | HIGH | Landing pages, in the slices LP-1 to LP-3 (see "WF-4 build notes"). The page draws the logo of the org and up to three pictures. A readable address needs an owner decision |
 | WF-5 | 5901 | 5 | HIGH | The results of each form |
 
-WF-5a BUILT 2026-12-11
+WF-5a BUILT 2026-12-11. Its range of dates (task 6103) BUILT 2026-12-11, branch `crm-form-range`, behind the same `CRM_FORM_RESULTS_ORGS`
 
 The demo tasks are 5893 (rung 1) and 5898 (rung 2).
 
@@ -2794,6 +2794,7 @@ Each new flag needs these places: `flag_registry.py`, `flags.py`, `docs/flag_rel
 - **The count.** It counts distinct deals: `record_kind = 'deal'`, or the `converted_deal_id` of the lead. A module record and a linked contact are no deal.
 - **Fences.** `test_crm_forms_r8.py` (two orgs, a converted lead, a deleted deal, two answers with one deal), `test_crm_form_tools.py` and `results.test.tsx`.
 - **Done when.** Sent, deals and won show for each source, and the chat gives the same numbers. No path is new, so the route ledger does not change.
+- **The range (task 6103).** The submissions route takes `since`: a date, or a time with its offset. The list, the total, each source and the deals then take the answers from that instant on. The Results tab offers 7, 30 and 90 days and all time, and `?fdays=` keeps the choice in the link. `crm_form_submissions` takes "7 days" in its `since`. A range of 7 days is today and the 6 days before it. A day is a day in UTC, as for the daily cap and the bell. One cohort: a deal counts by its answer, whenever it was won.
 - **Parallel with** 3a. Not with PR 4259, which deletes a submission. `crm-funnel-screen` also edits `A`.
 
 ##### WF-3c. A live form keeps a draft (task 6092)

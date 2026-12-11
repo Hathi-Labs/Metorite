@@ -214,13 +214,15 @@ export type Submission = {
   answers?: Record<string, unknown>;
 };
 
-/** The count of the whole form, never of one page. */
+/** The count of the whole form, or of a range of dates, never of one page. */
 export type SubmissionCounts = {
   total: number;
   /** WF-5a: the distinct deals that the answers made, and how many are won. Only while the org is on `CRM_FORM_RESULTS_ORGS`. */
   deals?: number;
   won?: number;
   by_tag: { tag: string | null; count: number; deals?: number; won?: number }[];
+  /** Set when the counts are of a range: its first instant. */
+  since?: string;
 };
 
 export type SubmissionPage = { items: Submission[]; next_cursor: string | null; counts?: SubmissionCounts };
@@ -286,7 +288,8 @@ export interface FormsApi {
   /** The file name of each picture that the company holds. One that is gone is absent. */
   pictureNames(ids: string[]): Promise<{ items: { id: string; name: string | null }[] }>;
   /** One page of the answers, newest first, with the counts of the whole form. */
-  submissions(id: string, cursor?: string | null): Promise<SubmissionPage>;
+  /** `since` is the first day of a range, `YYYY-MM-DD` in UTC. Empty: each answer. */
+  submissions(id: string, cursor?: string | null, since?: string): Promise<SubmissionPage>;
   /** Run the write of a real answer and keep nothing. A CRM admin only. */
   test(id: string, body: FormTestBody): Promise<FormTestResult>;
   /** The BFF address of the QR image of one source tag. */

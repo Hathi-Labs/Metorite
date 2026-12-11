@@ -77,7 +77,7 @@ import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
 import { FIX_FIRST, moduleIssues, type NewModuleAsk } from "../../lib/forms/moduleFromForm";
 import { publishAsks, publishWords } from "../../lib/forms/publishWords";
 import type { Form, FormIn, FormsLists } from "../../lib/forms/types";
-import type { FormTab } from "../../lib/urlState";
+import type { FormRange, FormTab } from "../../lib/urlState";
 import { Card } from "../SettingsCards";
 import ConsentWordingView from "./ConsentWordingView";
 import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInput";
@@ -135,6 +135,8 @@ export default function FormEditor({
   lists,
   tab,
   onTab,
+  range = "all",
+  onRange,
   onSave,
   onStatus,
   onReload,
@@ -157,6 +159,9 @@ export default function FormEditor({
   lists: FormsLists;
   tab: FormTab;
   onTab: (tab: FormTab) => void;
+  /** The range of dates of the Results step. The link holds it (task 6103). */
+  range?: FormRange;
+  onRange?: (range: FormRange) => void;
   /** `version` is null for a new form. */
   onSave: (input: FormIn, version: number | null) => Promise<Form>;
   /** `version` is the one that the member saw, for a publish. */
@@ -1073,7 +1078,7 @@ export default function FormEditor({
       ) : step === "results" && saved ? (
         <div className="@container min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-3xl">
-            <ResultsTab form={saved} onShare={() => onTab("embed")} />
+            <ResultsTab form={saved} range={range} onRange={onRange} onShare={() => onTab("embed")} />
           </div>
         </div>
       ) : (

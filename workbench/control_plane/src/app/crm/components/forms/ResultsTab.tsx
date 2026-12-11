@@ -5,7 +5,8 @@
  *
  * It lists the stored answers of the form, newest first, with "Load more" by the
  * cursor of `GET /crm/forms/{id}/submissions?detail=1`. The counts at the top come
- * from the route and cover the whole form, never the page that is loaded. A row
+ * from the route and cover the whole form, or the range of dates that the member
+ * picked (task 6103), never the page that is loaded. A row
  * opens to show each answer with its question. An answer whose question left the
  * form shows "Removed".
  *
@@ -18,6 +19,7 @@ import { useEffect, useState } from "react";
 import { EmptyState } from "@/components/EmptyState";
 import { StatusChip } from "@/components/StatusChip";
 import Button from "@/components/ui/Button";
+import SelectButton from "@/components/ui/SelectButton";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { getFormsApi } from "../../lib/forms/formsApi";
 import { formsErrorMessage } from "../../lib/forms/formsErrors";
@@ -26,10 +28,15 @@ import {
   outcomeAccent,
   outcomeLabel,
   pageText,
+  rangeEmpty,
+  rangeNote,
   recordLink,
+  RESULT_RANGES,
+  sinceOf,
   whenText,
   whoOf,
 } from "../../lib/forms/resultsModel";
+import type { FormRange } from "../../lib/urlState";
 import type { Form, FormField, Submission, SubmissionCounts } from "../../lib/forms/types";
 
 export const RESULTS_EMPTY = "No answers yet.";
@@ -129,10 +136,40 @@ export type ResultsViewProps = {
   onMore: () => void;
   onRetry: () => void;
   onShare: () => void;
+  /** The range of dates on show. */
+  range?: FormRange;
+  /** Absent: the results of deals are off for the org, so there is no range to pick (`CRM_FORM_RESULTS_ORGS`). */
+  onRange?: (range: FormRange) => void;
 };
 
+/** The dates of the results: the choice, and what it counts. */
+function Range({ range, onRange }: { range: FormRange; onRange: (range: FormRange) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5" data-forms-range="">
+      <label className="flex items-center gap-2 text-xs text-muted-foreground">
+        Dates
+        <SelectButton label="Dates" value={range} options={RESULT_RANGES} defaultValue="all" onChange={(v) => onRange(v as FormRange)} widthClass="w-40" />
+      </label>
+      <p className="min-w-0 text-xs text-muted-foreground">{rangeNote(range)}</p>
+    </div>
+  );
+}
+
+/** The tab with its range. The range stays on screen while the answers load, and when there are none. */
+export function ResultsView(props: ResultsViewProps) {
+  const { range = "all", onRange } = props;
+  return onRange ? (
+    <div className="space-y-3">
+      <Range range={range} onRange={onRange} />
+      <Answers {...props} />
+    </div>
+  ) : (
+    <Answers {...props} />
+  );
+}
+
 /** The tab with no state of its own, so a test can draw each state. */
-export function ResultsView({ fields, items, counts, error, hasMore, loadingMore, onMore, onRetry, onShare }: ResultsViewProps) {
+function Answers({ fields, items, counts, error, hasMore, loadingMore, onMore, onRetry, onShare, range = "all", onRange }: ResultsViewProps) {
   if (error && !items) {
     return (
       <div className="space-y-2" role="alert">
@@ -151,6 +188,9 @@ export function ResultsView({ fields, items, counts, error, hasMore, loadingMore
         <Skeleton className="h-16 w-full" />
       </div>
     );
+  }
+  if (items.length === 0 && onRange && range !== "all") {
+    return <EmptyState icon="Inbox" message={rangeEmpty(range)} action={{ label: "Show all time", icon: "CalendarDays", onClick: () => onRange("all") }} />;
   }
   if (items.length === 0) {
     return (
@@ -175,7 +215,17 @@ export function ResultsView({ fields, items, counts, error, hasMore, loadingMore
   );
 }
 
-export default function ResultsTab({ form, onShare }: { form: Form; onShare: () => void }) {
+export default function ResultsTab({
+  form,
+  onShare,
+  range = "all",
+  onRange,
+}: {
+  form: Form;
+  onShare: () => void;
+  range?: FormRange;
+  onRange?: (range: FormRange) => void;
+}) {
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<{ key: string; items: Submission[] | null; counts: SubmissionCounts | null; next: string | null; error: string | null }>({
     key: "",
@@ -185,24 +235,32 @@ export default function ResultsTab({ form, onShare }: { form: Form; onShare: () 
     error: null,
   });
   const [loadingMore, setLoadingMore] = useState(false);
-  const key = `${form.id}:${attempt}`;
+  // The route sends deal counts only while the results are on. Then it also takes a range.
+  const [on, setOn] = useState(false);
+  const since = sinceOf(range);
+  const key = `${form.id}:${since}:${attempt}`;
   useEffect(() => {
     let live = true;
     getFormsApi()
-      .submissions(form.id)
-      .then((page) => live && setState({ key, items: page.items, counts: page.counts ?? null, next: page.next_cursor, error: null }))
+      .submissions(form.id, null, since)
+      .then((page) => {
+        if (!live) return;
+        // A gateway that took no range gives no `since`. Then the counts are of all time, so no range shows.
+        setOn(page.counts?.deals !== undefined && (!since || !!page.counts.since));
+        setState({ key, items: page.items, counts: page.counts ?? null, next: page.next_cursor, error: null });
+      })
       .catch((e: unknown) => live && setState({ key, items: null, counts: null, next: null, error: formsErrorMessage(e, "The answers did not load.") }));
     return () => {
       live = false;
     };
-  }, [form.id, key]);
+  }, [form.id, since, key]);
   const current = state.key === key ? state : null;
 
   async function more() {
     if (!current?.next) return;
     setLoadingMore(true);
     try {
-      const page = await getFormsApi().submissions(form.id, current.next);
+      const page = await getFormsApi().submissions(form.id, current.next, since);
       setState((s) => (s.key === key ? { ...s, items: [...(s.items ?? []), ...page.items], next: page.next_cursor, error: null } : s));
     } catch (e) {
       setState((s) => (s.key === key ? { ...s, error: formsErrorMessage(e, "The next answers did not load.") } : s));
@@ -222,6 +280,8 @@ export default function ResultsTab({ form, onShare }: { form: Form; onShare: () 
       onMore={() => void more()}
       onRetry={() => setAttempt((n) => n + 1)}
       onShare={onShare}
+      range={range}
+      onRange={on ? onRange : undefined}
     />
   );
 }
