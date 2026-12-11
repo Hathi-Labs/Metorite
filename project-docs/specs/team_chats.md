@@ -1,6 +1,6 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-5a (task 6077) is built dark: migration 705 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. No chat tool and no page exist yet.**
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-5a (task 6077) is built dark: migration 705 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-6 (task 6078) is built dark: three items in My Day, with no migration and no new flag, fences `tests/unit/test_team_chats_my_day_r8.py` and `teamChatsCard.test.tsx`. The owner has not approved its captures. No chat tool and no page exist yet.**
 
 Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
@@ -129,7 +129,7 @@ The index is `(organization_id, channel_id, sent_at DESC, seq DESC)`.
 
 One message gives one row of each kind at most. The table holds no quote, no sender and no time of the message. Each read joins the message.
 
-**`team_channel_insight_marks`** (TC-6), what one member did with one insight: the org, the insight (`ON DELETE CASCADE`), `user_id` (`ON DELETE CASCADE`), `state` (`not_needed` or `task`) and the id of the task. "Not needed" hides the item for that member only. TC-5a makes the table, and TC-6 adds its writer. The id of the task has no foreign key, and TC-6 decides that. A member purge takes the marks with the `app_user` row. `_PURGE_DELETES` does not list them, because the purge shows a count of each table there (§6.2).
+**`team_channel_insight_marks`** (TC-6), what one member did with one insight: the org, the insight (`ON DELETE CASCADE`), `user_id` (`ON DELETE CASCADE`), `state` (`not_needed` or `task`) and the id of the task. "Not needed" hides the item for that member only. TC-5a makes the table. `team_channels/my_day.py` (TC-6) is its one writer. The id of the task has no foreign key, so a task that the member deletes keeps its mark, and the item does not come back. A member purge takes the marks with the `app_user` row. `_PURGE_DELETES` does not list them, because the purge shows a count of each table there (§6.2).
 
 **`team_channels.insight_seq`** and **`team_channels.insight_tries`** (TC-5a): the `seq` up to which the job read the group, and the failed tries at the next batch. `store.py` writes both.
 
@@ -299,6 +299,20 @@ The block "From your team chats" shows three items at most, from the sure and op
 - **Not needed** hides the item for that member only.
 - The block has no count, no bell and no push. The browser keeps no copy on disk.
 
+**The order.** A promise that is due by tomorrow comes first. Then a problem, a question and any other promise. Inside each, the newest message comes first.
+
+**One task.** The mark and the task are one transaction, and the mark comes first. So a second press waits, and it gives the id of the first task. A fault leaves no mark. A deleted task stays the answer, because the delete was an act of the member. "Not needed" from an old page does not change a mark that holds a task.
+
+**Where it shows.** Above the cards or the feed, for a member with the feature `chat`. It reads again when the member comes back to the tab. An open tab that nobody leaves keeps its words until then.
+
+| Route | Request | Answer |
+|---|---|---|
+| `GET /team-chats/my-day` | | `{"items": [item]}` |
+| `POST /team-chats/insights/{id}/not-needed` | | `{"status": "not_needed"}` |
+| `POST /team-chats/insights/{id}/task` | JSON: `title`, 1 to 200 characters | `{"task_id": id}` |
+
+An `item` is `id`, `kind`, `label`, `due_on`, `sent_at`, `sender`, `body` (300 characters at most), `chat_id`, `chat_title` and `message_id`. The refusals are 404 `no_item` and 422 `bad_title`, with the ones of §7.2. The two writes need no right of an admin, and they leave no audit row. An audit row would tell an admin that the insight exists.
+
 ### 6.4 `search_company` (TC-7)
 
 The chat tool `search_company` asks its route as today. In the member's own chat of an org on the flag it also asks `POST /team-chats/search` as the member, with the same words. When that gives a row, the tool calls `egress.mark_team_chat_read()` and adds at most 5 rows, each with its link, inside an `UntrustedFrame`.
@@ -324,7 +338,7 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **Demo 1** | 1 | Add one real Hathi Labs group. Ask about it, and open the message behind the answer | | TC-1 to TC-4 | 6039 |
 | **TC-5a** | 2 | What happened: the two tables of an insight, the job and the read (§6.2). **Built dark** | HIGH, migration | TC-2b | 6077 |
 | **TC-5b** | 2 | The tab "What happened" on the page of a group | STANDARD, UI | TC-4, TC-5a | 6077 |
-| **TC-6** | 2 | Three items at most in My Day, with Make a task and Not needed (§6.3). The owner approves the captures before the merge | STANDARD, UI | TC-5a, TC-4 | 6078 |
+| **TC-6** | 2 | Three items at most in My Day, with Make a task and Not needed (§6.3). **Built dark.** The owner approves the captures before the merge | STANDARD, UI | TC-5a, TC-4 | 6078 |
 | **TC-7** | 2 | Groups in the chat tool `search_company` (§6.4). Not in the graph, and not for an outside agent | HIGH | TC-3b | 6079 |
 | **Demo 2** | 2 | A promise in the real group reaches My Day, and one tap makes the task | | TC-5, TC-6 | at rung 2 |
 | FO-70a, FO-71a | 3 | The live SIM gives its messages to `ingest_messages` (`front_office_apps.md` §10) | HIGH | TC-2a | 4484, 4485 |
@@ -472,7 +486,9 @@ Fence: `tests/unit/test_team_chats_insights_r8.py` (R8), and `tests/unit/test_te
 
 ### 7.8 TC-6, done when
 
-Fence: `tests/unit/test_team_chats_my_day_r8.py` (R8), and `myDayPage.test.ts`.
+Fence: `tests/unit/test_team_chats_my_day_r8.py` (R8), `myDayPage.test.ts` and `teamChatsCard.test.tsx`.
+
+**Built on 2026-12-11.** Each item has a test but item 9, which waits for the owner.
 
 1. `GET /team-chats/my-day` gives three items at most (§6.3), over each group that the member reads.
 2. A member who reads no group gets the bytes of a reader with no item. A person who is taken off a list loses the items on the next read.
