@@ -175,6 +175,7 @@ scheduled_start
 sealed_at
 sent_at
 service_window_expires_at
+settled_at
 share_decided_at
 share_requested_at
 shared_since
