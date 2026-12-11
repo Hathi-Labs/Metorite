@@ -1,5 +1,5 @@
 -- ============================================================================
--- 696_crm_journey_log.sql — the journey log of the CRM (CRX rung 4a, H1,
+-- 701_crm_journey_log.sql — the journey log of the CRM (CRX rung 4a, H1,
 -- task 6058, epic 2732).
 --
 -- What:
