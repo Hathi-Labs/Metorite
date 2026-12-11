@@ -978,16 +978,26 @@ def _journey_time(item: dict[str, Any]) -> str:
     return length + (" (estimate)" if item.get("basis") == "estimated" else "")
 
 
+#: The steps that the chat says of a long journey: the first and the last ones.
+_JOURNEY_HEAD, _JOURNEY_TAIL = 2, 10
+
+
 def _journey_text(journey: Any) -> str:
     """The journey of a lead or a deal, in one line and its notes (CRX 5a, task 6105), or
-    "" for none. The route gives each time and each note. A stage name is fenced."""
+    "" for none. The route gives each time and each note. A stage name is fenced. Of a
+    long one it says the first 2 and the last 10 steps."""
     items = [i for i in (journey or {}).get("items") or [] if isinstance(i, dict)] \
         if isinstance(journey, dict) else []
     if not items:
         return ""
     steps: list[str] = []
     notes: dict[str, None] = {}
-    for item in items:
+    hidden = len(items) - _JOURNEY_HEAD - _JOURNEY_TAIL
+    shown = items if hidden <= 0 else [*items[:_JOURNEY_HEAD], None, *items[-_JOURNEY_TAIL:]]
+    for item in shown:
+        if item is None:
+            steps.append(f"... {hidden} more")
+            continue
         day = str(item.get("at") or "")[:10]
         if item.get("note"):
             notes[str(item["note"])] = None
@@ -1009,7 +1019,10 @@ def _journey_text(journey: Any) -> str:
         if item.get("now"):
             bits.append("so far, NOW")
         steps.append(" ".join(b for b in bits if b))
-    line = "Journey, the oldest first: " + " → ".join(steps) + "."
+    # The route gives the days in the zone of the member, or in UTC.
+    utc = any(str(i.get("at") or "").endswith(("+00:00", "Z")) for i in items)
+    line = f"Journey, the oldest first{' (days in UTC)' if utc else ''}: " \
+        + " → ".join(steps) + "."
     return "\n".join([line, *(f"  {note}" for note in notes)])
 
 

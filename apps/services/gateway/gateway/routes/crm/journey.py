@@ -23,7 +23,10 @@ They follow ``funnel.py``. Each one has a test in
 1. **Two halves.** A deal shows the stages of its lead (``crm_deals.lead_id``),
    then "Became a deal", then its own stages. A lead shows its stages, and those
    of the deal that it became (``converted_deal_id``). So both records show one
-   journey. The stages of a lead stop at the conversion.
+   journey. The stages of a lead stop at the conversion. ``core.OPEN_LEAD_SQL``
+   says when a converted lead is open again: the deal of a lead made here was
+   deleted. Then "Became a deal" keeps its place, the lead goes on after it, and
+   its last stage is ``now``. An imported lead with no deal stays converted.
 2. **One item for each visit.** A record that goes back to a stage visits it
    twice. Each visit has its start and its ``seconds``.
 3. **The name of a stage.** The id decides. The name decides for a row with no
@@ -37,7 +40,8 @@ They follow ``funnel.py``. Each one has a test in
      gives a date and no history, so its time is an estimate too.
    * ``unknown``: no date gives it. An imported record with no entry row has no
      start, because the import day is never a date. A change of stage with no row
-     in the log has none either. ``seconds`` is then null.
+     in the log has none either, and no start is known for a record with more rows
+     than ``pipeline.STAGE_LOG_MOST``. ``seconds`` is then null.
 
    Each item that is not ``recorded`` has a ``note``, in words for a person. The
    screen and the chat show the same words.
@@ -71,20 +75,27 @@ from gateway.routes.crm.core import (
     wire,
 )
 from gateway.routes.crm.flags import require_journey_strip
-from gateway.routes.crm.pipeline import ENTITY_TYPES, ORIGIN_BACKFILL, stage_log
+from gateway.routes.crm.pipeline import (
+    ENTITY_TYPES,
+    ORIGIN_BACKFILL,
+    STAGE_LOG_MOST,
+    stage_log,
+)
 from pydantic import BaseModel
 
 RECORDED, ESTIMATED, UNKNOWN = "recorded", "estimated", "unknown"
 
 NOTE_ESTIMATE = (
-    "An estimate. No move was recorded, so it counts from the day this record came in."
+    "An estimate. It counts from the day this record came in."
 )
 NOTE_IMPORT = (
     "Time not known. This record was imported, and the import does not say when "
     "it came to this stage."
 )
 NOTE_GAP = "Time not known. A change of stage was not recorded."
-NOTE_DEAL_GONE = "The deal is no longer in the CRM."
+NOTE_CUT = f"Only the last {STAGE_LOG_MOST} changes of stage show."
+NOTE_DEAL_GONE = "The deal was deleted, so this lead is open again."
+NOTE_DEAL_ELSEWHERE = "The deal is not in this CRM."
 NOTE_NO_DAY = "The day of the change to a deal is not known."
 
 #: A convert writes the deal, the stamp and the stage of the lead one after the
@@ -199,12 +210,14 @@ def _born(record: Any, entry: Any) -> datetime | None:
     return record.created_at
 
 
-def _visits(record: Any, rows: list[Any], stages: _Stages) -> list[_Visit]:
-    """Each stage that the record visited, the oldest first. Pure."""
+def _visits(record: Any, rows: list[Any], stages: _Stages,
+            cut: bool = False) -> list[_Visit]:
+    """Each stage that the record visited, the oldest first. *cut*: the log holds
+    older rows than *rows*. Pure."""
     entry = next((r for r in rows if r.event == EVENT_ENTERED), None)
     moves = [r for r in rows if r.event != EVENT_ENTERED]
     filled = entry is not None and entry.origin == ORIGIN_BACKFILL
-    born = _born(record, entry)
+    born = None if cut else _born(record, entry)
     here = stages.find(record.status_id, None)
     # The stage of a backfill row is the one of the day of the backfill. So it
     # is not the first stage of a record that has moves.
@@ -218,7 +231,8 @@ def _visits(record: Any, rows: list[Any], stages: _Stages) -> list[_Visit]:
     out: list[_Visit] = []
     if first is not None:
         out.append(_Visit(first, born, basis, NOTE_ESTIMATE if basis == ESTIMATED else None)
-                   if born is not None else _Visit(first, None, UNKNOWN, NOTE_IMPORT))
+                   if born is not None
+                   else _Visit(first, None, UNKNOWN, NOTE_CUT if cut else NOTE_IMPORT))
 
     def come(stage: _Stage, at: datetime | None) -> None:
         back = bool(out) and stages.outcome(out[-1].stage.kind) is not None
@@ -282,8 +296,8 @@ def _half(visits: list[_Visit], stages: _Stages, *, until: datetime | None,
 async def _walked(db: Any, entity: Entity, record: Any) -> tuple[list[_Visit], _Stages]:
     stages = _Stages(await read_statuses(db, entity.status_table or ""),
                      ENTITY_TYPES[entity.slug])
-    rows = await stage_log(db, entity, str(record.id))
-    return _visits(record, rows, stages), stages
+    rows, cut = await stage_log(db, entity, str(record.id))
+    return _visits(record, rows, stages, cut), stages
 
 
 async def _reason(db: Any, record: Any) -> str | None:
@@ -296,6 +310,23 @@ async def _reason(db: Any, record: Any) -> str | None:
 async def _deal_of(db: Any, lead: Any) -> Any:
     found = getattr(lead, "converted_deal_id", None)
     return await load_row(db, DEALS.table, str(found)) if found else None
+
+
+def _open_again(lead: Any, deal: Any) -> bool:
+    """A converted lead that is open now, by the rule of ``core.OPEN_LEAD_SQL``:
+    it was made here, and the deal that it became was deleted."""
+    return (deal is None and not getattr(lead, "converted_deal_id", None)
+            and not getattr(lead, "ext_source", None))
+
+
+def _turn(visits: list[_Visit], at: datetime | None) -> tuple[list[_Visit], list[_Visit]]:
+    """The visits up to a conversion at *at*, and the ones after it."""
+    if at is None:
+        return visits, []
+    for index, visit in enumerate(visits):
+        if visit.at is not None and visit.at > at + _ONE_ACT:
+            return visits[:index], visits[index:]
+    return visits, []
 
 
 async def journey_of(db: Any, entity: Entity, record_id: str) -> Journey:
@@ -326,19 +357,28 @@ async def journey_of(db: Any, entity: Entity, record_id: str) -> Journey:
             if deal is not None and str(lead.converted_deal_id or "") != str(deal.id):
                 # The lead became another deal, or no convert made this one.
                 at = deal_visits[0].at if deal_visits else None
-            if at is not None:
-                visits = [v for v in visits if v.at is None or v.at <= at + _ONE_ACT]
+            visits, after = _turn(visits, at)
+            stays = visits[-1] if visits else None
             won = None
             if len(visits) > 1 and visits[-1].stage.kind == "won" and (
                     visits[-1].at is None or at is None or at - visits[-1].at <= _ONE_ACT):
                 # The convert itself moves the lead there, so it is one act.
                 won = visits.pop().stage.name
             items += _half(visits, stages, until=at, passed=True, reason=None)
-            note = NOTE_DEAL_GONE if deal is None else None if at else NOTE_NO_DAY
+            again = _open_again(lead, deal)
+            note = NOTE_NO_DAY if at is None else None
+            if deal is None:
+                note = NOTE_DEAL_GONE if again else NOTE_DEAL_ELSEWHERE
             items.append(JourneyItem(
                 kind="converted", half="deal", stage=won, at=wire(at), note=note,
                 basis=RECORDED if at else UNKNOWN,
             ))
+            if again:
+                # The lead goes on, in the stage that the conversion found it in.
+                if stays is not None:
+                    after.insert(0, _Visit(stays.stage, at, RECORDED))
+                items += _half(after, stages, until=moment, passed=False,
+                               reason=await _reason(db, lead))
     if deal is not None and deal_stages is not None:
         items += _half(deal_visits, deal_stages, until=moment, passed=False,
                        reason=await _reason(db, deal))

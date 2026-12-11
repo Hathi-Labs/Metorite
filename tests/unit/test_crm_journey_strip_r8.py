@@ -244,15 +244,63 @@ async def test_a_second_deal_of_one_lead_starts_on_its_own_day(j) -> None:
     assert (await read(j, "lead", lead))["deal"]["id"] == first
 
 
-async def test_a_converted_lead_whose_deal_is_deleted_says_so(j) -> None:
+async def test_a_converted_lead_whose_deal_is_deleted_is_open_again(j) -> None:
+    """The rule of ``core.OPEN_LEAD_SQL``: a deal that is deleted opens its lead."""
+    from gateway.routes.crm.core import OPEN_LEAD_SQL
+
     lead = j.lead("L", "Enquiry 1 > Won 10", j.website)
     deal = j.deal("D", "Meet 10", j.machines, lead=lead)
     _convert(j, lead, deal, 10)
     j.one("DELETE FROM crm_deals WHERE id = CAST(:d AS uuid)", d=deal)
+    assert j.one(f"SELECT 1 FROM crm_leads WHERE id = CAST(:l AS uuid) AND {OPEN_LEAD_SQL}",
+                 l=lead) == 1
     body = await read(j, "lead", lead)
-    assert body["deal"] is None and body["items"][-1]["kind"] == "converted"
-    assert "no longer in the CRM" in body["items"][-1]["note"]
-    assert not any(i["now"] for i in body["items"])
+    assert body["deal"] is None and "open again" in body["items"][1]["note"]
+    assert brief(body) == [
+        ("Enquiry", 9, "recorded", None), ("→ deal", None, "recorded", None),
+        ("Qualified", 20, "recorded", "now")]
+    # Each later move shows, and the last one is now.
+    for to, at, from_ in (("Called", 15, "Won"), ("Enquiry", 20, "Called")):
+        j.row("lead", lead, to, at, from_=from_, pipeline=j.website,
+              to_id=j.stage_id(to, "lead"), from_id=j.stage_id(from_, "lead"))
+    j.one("UPDATE crm_leads SET status_id = CAST(:s AS uuid) WHERE id = CAST(:l AS uuid)",
+          s=j.stage_id("Enquiry", "lead"), l=lead)
+    assert brief(await read(j, "lead", lead)) == [
+        ("Enquiry", 9, "recorded", None), ("→ deal", None, "recorded", None),
+        ("Qualified", 5, "recorded", None), ("Called", 5, "recorded", None),
+        ("Enquiry", 10, "recorded", "now")]
+
+
+async def test_an_open_again_lead_splits_the_stage_that_it_waited_in(j) -> None:
+    lead = j.lead("L", "Enquiry 1 > Called 4", j.website)
+    deal = j.deal("D", "Meet 10", j.machines, lead=lead)
+    _convert(j, lead, deal, 10)
+    j.one("DELETE FROM crm_deals WHERE id = CAST(:d AS uuid)", d=deal)
+    assert brief(await read(j, "lead", lead)) == [
+        ("Enquiry", 3, "recorded", None), ("Called", 6, "recorded", None),
+        ("→ deal", None, "recorded", None), ("Called", 20, "recorded", "now")]
+
+
+async def test_an_imported_lead_with_no_deal_stays_converted(j) -> None:
+    lead = j.lead("L", "Enquiry 1 > Won 10", j.website, imported=True)
+    j.one("UPDATE crm_leads SET converted_at = :at WHERE id = CAST(:l AS uuid)",
+          at=day(10), l=lead)
+    items = (await read(j, "lead", lead))["items"]
+    assert items[-1]["kind"] == "converted" and not any(i["now"] for i in items)
+    assert items[-1]["note"] == "The deal is not in this CRM."
+
+
+async def test_a_very_long_log_reads_its_newest_rows_and_says_so(j, monkeypatch) -> None:
+    from gateway.routes.crm import pipeline
+
+    deal = j.deal("D", "Meet 1 > Quote 4 > Meet 5 > Trial 11", j.machines)
+    monkeypatch.setattr(pipeline, "STAGE_LOG_MOST", 2)
+    body = await read(j, "deal", deal)
+    assert brief(body) == [("Quote", None, "unknown", None), ("Meet", 6, "recorded", None),
+                           ("Trial", 19, "recorded", "now")]
+    assert body["items"][0]["note"].startswith("Only the last")
+    monkeypatch.setattr(pipeline, "STAGE_LOG_MOST", 4)
+    assert len((await read(j, "deal", deal))["items"]) == 4
 
 
 async def test_the_real_convert_route_makes_one_journey(j, monkeypatch) -> None:
@@ -329,6 +377,54 @@ async def test_a_record_of_another_organization_is_404_and_never_leaks(j) -> Non
     # A row of theirs on our record is no visit of ours.
     j.row("deal", ours, "Trial", 2, from_="Meet", org=j.b)
     assert [b[0] for b in brief(await read(j, "deal", ours))] == ["Meet"]
+
+
+async def test_the_log_read_names_its_organization_also_where_rls_hides_nothing(j) -> None:
+    """The superuser bypasses RLS, so only the term of ``stage_log`` guards here."""
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes.crm.core import DEALS
+    from gateway.routes.crm.pipeline import stage_log
+
+    deal = j.deal("ours", "Meet 1 > Quote 4", j.machines)
+    j.row("deal", deal, "Trial", 2, from_="Meet", org=j.b)
+
+    class _Db:
+        async def execute(self, sql: Any, params: Any) -> Any:
+            return conn.execute(sql, params)
+
+    scope = bind_tenant(j.a)
+    try:
+        with j.p.admin_engine.connect() as conn:
+            rows, cut = await stage_log(_Db(), DEALS, deal)
+    finally:
+        release_tenant(scope)
+    assert [r.to_status for r in rows] == ["Meet", "Quote"] and cut is False
+
+
+async def test_the_timeline_lives_when_the_journey_fails(j, monkeypatch) -> None:
+    from gateway.routes.crm import journey
+    from sqlalchemy import text
+
+    async def broken(db: Any, *_a: Any) -> Any:
+        await db.execute(text("SELECT no_such_column FROM crm_deals"))
+
+    deal = j.deal("D", "Meet 1 > Quote 4", j.machines)
+    monkeypatch.setattr(journey, "journey_of", broken)
+    page = await j.get(f"/deals/{deal}/timeline", offset=0, limit=5)
+    assert page.status_code == 200 and page.json()["entries"]
+    assert "journey" not in page.json()
+
+
+async def test_the_chat_reads_the_days_of_the_member(j) -> None:
+    deal = j.deal("D", "Meet 1 > Quote 4", j.machines)
+    admin = _admin(j.a)
+    j.one("DELETE FROM user_settings WHERE user_id = :e", e=admin.email)
+    j.one("INSERT INTO user_settings (user_id, organization_id, timezone) "
+          "VALUES (:e, CAST(:o AS uuid), 'Asia/Kolkata')", e=admin.email, o=j.a)
+    page = (await j.get(f"/deals/{deal}/timeline", offset=0, limit=5, user=admin)).json()
+    j.one("DELETE FROM user_settings WHERE user_id = :e", e=admin.email)
+    at = page["journey"]["items"][0]["at"]
+    assert at.endswith("+05:30") and datetime.fromisoformat(at) == day(1)
 
 
 async def test_the_access_rule_and_mirror_mode_hide_the_record(j) -> None:

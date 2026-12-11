@@ -10,13 +10,16 @@
  * from its first day as a lead, with the time in each one. A press on "Open the
  * lead" shows that lead.
  *
+ * A panel and a phone show the last cells, and fold the earlier ones. A wide page
+ * shows each cell in one row that scrolls (container query, so no measuring).
+ *
  * `JourneyStrip` reads. `JourneyView` draws from props, so a test needs no DOM.
  */
 
 import { useEffect, useRef, useState } from "react";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
-import { SkeletonRows } from "@/components/ui/Skeleton";
+import { Skeleton } from "@/components/ui/Skeleton";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { getJourney } from "../lib/api";
 import {
@@ -25,7 +28,7 @@ import {
   cellTitle,
   emptyLine,
   journeyNotes,
-  journeyShown,
+  journeyHidden,
   otherRecord,
   type Journey,
   type JourneyEntity,
@@ -90,9 +93,15 @@ export function JourneyView({
     setOpen(next);
   };
   const items = journey?.items ?? [];
-  const { rows, hidden } = journeyShown(items, open);
+  const hidden = journeyHidden(items, open);
+  // A wide page shows one row that scrolls. It opens at the end, at "Now".
+  const row = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    if (row.current) row.current.scrollLeft = row.current.scrollWidth;
+  }, [items.length]);
   const other = journey ? otherRecord(journey, entity) : null;
-  const empty = emptyLine(items, entity);
+  const notes = journeyNotes(items);
+  const empty = notes.length === 0 ? emptyLine(items, entity) : null;
   return (
     <section
       ref={box}
@@ -102,8 +111,8 @@ export function JourneyView({
     >
       <div className="mb-2 flex min-h-6 items-center justify-between gap-2">
         <h3 className="min-w-0 flex-1 text-xs font-medium text-muted-foreground">Journey</h3>
-        {open && journeyShown(items, false).hidden > 0 && (
-          <Button variant="ghost" size="sm" data-journey-fold="" onClick={() => fold(false)}>
+        {open && journeyHidden(items, false) > 0 && (
+          <Button variant="ghost" size="sm" className="@lg:hidden" data-journey-fold="" onClick={() => fold(false)}>
             Show fewer
           </Button>
         )}
@@ -122,24 +131,33 @@ export function JourneyView({
           </Button>
         </p>
       ) : !journey ? (
-        <SkeletonRows count={1} label="Reading the journey" />
+        <div role="status" aria-busy="true" aria-label="Reading the journey" className="grid grid-cols-1 gap-x-2 gap-y-1.5 @xs:grid-cols-2 @lg:grid-cols-5">
+          {Array.from({ length: 4 }, (_, i) => (
+            <Skeleton key={i} className="h-13" />
+          ))}
+        </div>
       ) : (
         <>
-          <ol className="grid grid-cols-1 gap-x-2 gap-y-1.5 @xs:grid-cols-2 @lg:grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))]">
-            {rows.map((item, i) =>
-              item ? (
-                <Cell key={`${item.kind}-${i}`} item={item} />
-              ) : (
-                <li key="fold" className="flex items-center">
-                  <Button variant="ghost" size="sm" aria-expanded={false} data-journey-fold="" onClick={() => fold(true)}>
-                    {`Show ${hidden} more`}
-                  </Button>
-                </li>
-              ),
-            )}
+          {hidden > 0 && (
+            <div className="mb-1.5 @lg:hidden">
+              <Button variant="ghost" size="sm" aria-expanded={false} data-journey-fold="" onClick={() => fold(true)}>
+                {`Show ${hidden} earlier`}
+              </Button>
+            </div>
+          )}
+          <ol
+            ref={row}
+            aria-label="Stages, the oldest first"
+            // The row scrolls on a wide page, so the arrow keys have to reach it.
+            tabIndex={items.length > WIDE_FIT ? 0 : undefined}
+            className="grid grid-cols-1 gap-x-2 gap-y-1.5 @xs:grid-cols-2 @lg:flex @lg:overflow-x-auto @lg:pb-1.5"
+          >
+            {items.map((item, i) => (
+              <Cell key={`${item.kind}-${i}`} item={item} folded={i < hidden} />
+            ))}
           </ol>
           {empty && <p className="mt-2 text-xs text-muted-foreground">{empty}</p>}
-          {journeyNotes(items).map((note) => (
+          {notes.map((note) => (
             <p key={note} className="mt-2 text-xs text-muted-foreground">
               {note}
             </p>
@@ -153,17 +171,20 @@ export function JourneyView({
 /** The look of one mark. The icon carries the colour, and the words stay readable. */
 const MARK = {
   neutral: { icon: "RotateCcw", tint: "text-muted-foreground" },
-  primary: { icon: "MapPin", tint: "text-primary" },
   success: { icon: "CheckCircle2", tint: "text-success" },
   destructive: { icon: "XCircle", tint: "text-destructive" },
 } as const;
 
-function Cell({ item }: { item: JourneyItem }) {
+/** The cells that fit in the row of a wide page with no scroll. */
+const WIDE_FIT = 4;
+
+/** *folded*: the cell shows on a wide page only. */
+function Cell({ item, folded }: { item: JourneyItem; folded: boolean }) {
   const line = cellLine(item);
   return (
     <li
       aria-current={item.now ? "step" : undefined}
-      className={`min-w-0 rounded-md border-l-2 px-2.5 py-1 ${
+      className={`${folded ? "hidden @lg:block " : ""}min-w-0 rounded-md border-l-2 px-2.5 py-1 @lg:min-w-36 @lg:flex-1 ${
         item.now
           ? "border-primary bg-primary/10"
           : item.kind === "converted"
@@ -171,7 +192,16 @@ function Cell({ item }: { item: JourneyItem }) {
             : "border-border"
       }`}
     >
-      <p className="break-words text-xs font-medium text-foreground">{cellTitle(item)}</p>
+      <p className="break-words text-xs font-medium text-foreground">
+        {cellTitle(item)}
+        {item.now && (
+          <span className="whitespace-nowrap font-normal text-muted-foreground">
+            {" · "}
+            <Icon name="MapPin" className="mr-0.5 inline-block h-3 w-3 align-[-1px] text-primary" />
+            <span className="font-medium text-foreground">Now</span>
+          </span>
+        )}
+      </p>
       {cellMarks(item).map((mark) => (
         <p key={mark.text} className="flex min-w-0 items-start gap-1 text-xs text-foreground">
           <Icon name={MARK[mark.tone].icon} className={`mt-0.5 h-3 w-3 shrink-0 ${MARK[mark.tone].tint}`} />

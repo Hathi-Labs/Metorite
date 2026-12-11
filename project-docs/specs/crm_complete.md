@@ -4,6 +4,7 @@
 code on `origin/main` at `e486662823` on 2026-12-10. The owner approved the ladder
 and Q1 to Q7 (all A) on 2026-12-09, and Q8 A, Q9 A and Q10 on 2026-12-10.
 Q10: the Fracktal Works team works in Metorite. Zoho is a past record.
+Rung 5 is ACTIVE by the owner's words of 2026-12-10: "make CRM fully featured as per the plan".
 
 This spec is the **single owner** of the rungs of the full CRM. Metorite holds
 the state of each slice (D118). This spec holds the scope, the order and the
@@ -572,6 +573,7 @@ numbers as the screen.
 ## 7a. Rung 5: see the whole journey
 
 The six slices were cut on 2026-12-11 (task 6105), from the code of `origin/crm-funnel-screen`.
+The owner asked for them on 2026-12-10: "make CRM fully featured as per the plan".
 The picture is `project-docs/research/crm_full_plan_2026-12/journey-flow-cumulative.png`.
 Match its structure, and not its numbers.
 
@@ -587,17 +589,17 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 | Slice | Tier | Flag (new, default OFF) | Starts after |
 |---|---|---|---|
 | 5a. The journey strip. Task 6105 | HIGH | `CRM_JOURNEY_STRIP_ORGS` | 4c |
-| 5b. Time in stage | STANDARD | `CRM_JOURNEY_STRIP_ORGS` | 5a |
+| 5b. Time in stage | STANDARD | `CRM_STAGE_TIME_ORGS` | 5a |
 | 5c. The flow chart and the cumulative flow | HIGH | `CRM_FLOW_ORGS` | 4d |
 | 5d. Cohorts and source to revenue | HIGH | `CRM_FLOW_ORGS` | 5c, 2a, 2b |
-| 5e. Saved funnels on the CRM Home | STANDARD | `CRM_FUNNEL_ORGS` | 4d |
+| 5e. Saved funnels on the CRM Home | STANDARD | `CRM_SAVED_FUNNELS_ORGS` | 4d |
 | 5f. The CRM reads for the chat's scripts | HIGH | `SANDBOX_DOOR_ORGS` (exists) | 4c, 5a |
 
 ### 5a. The journey strip. Task 6105. HIGH, R8. BUILT 2026-12-11 (branch `crm-journey-strip`, awaiting merge)
 - **Why:** The timeline lists moves one by one. No one sees the way of a deal from its first day as a lead.
 - **A member can then:** open a lead or a deal, and read each stage, the time in it, the conversion and the end.
 - **Today:** `activities._status_entries` lists moves. A deal inherits them from its lead, newest first.
-- **Change:** `routes/crm/journey.py` gives `GET /crm/leads/{id}/journey` and `GET /crm/deals/{id}/journey`. Its module docstring owns the rules. `pipeline.stage_log` is the one read of the log of a record. The strip is at the top of the Overview tab (`JourneyStrip.tsx`, `lib/journey.ts`).
+- **Change:** `routes/crm/journey.py` gives `GET /crm/leads/{id}/journey` and `GET /crm/deals/{id}/journey`. Its module docstring owns the rules. `pipeline.stage_log` reads the log for it, the newest 500 rows. `activities._status_entries` still reads the moves for the timeline. The strip is at the top of the Overview tab (`JourneyStrip.tsx`, `lib/journey.ts`).
 - **The time is honest.** Each item has `basis`: `recorded`, `estimated` or `unknown`, and a `note` in words. A backfill row and an import day are never a measured time.
 - **Chat:** no new tool. The first page of `get_timeline` holds the same journey, and the tool says it. With the flag off, the timeline route sends the body of before.
 - **Must not:** write to the log, compute a time in the browser, or show a record that the access rule hides.
@@ -613,7 +615,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Change:** the read takes `entity` and `pipeline_id`. It drops a dwell that starts at a backfill or an import row. The strip draws the median from 5 samples up. The time-in-stage card in Reports lists each stage.
 - **Files:** `aggregate.py`, `JourneyStrip.tsx`, `Reports.tsx`. **Fence:** extend `test_crm_journey_strip_r8.py`.
 - **Must not:** change the answer for a caller that sends no new input.
-- **Done when:** the median on the strip equals the one of 4c for the same stage and dates.
+- **Done when:** the median on the strip equals the one of `stage-dwell` for the same stage and pipeline. The median of 4c is another number: the days from the step before.
 - **Owner question, with the default:** the mark when there are no warning days? Default: no mark.
 
 ### 5c. The flow chart and the cumulative flow. HIGH, R8
@@ -622,7 +624,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Today:** `lib/charts/kinds.mjs` has no `sankey` kind and `funnel.py` `_cohort` holds the cohort, the dates, the source and the owner.
 - **Change:** `GET /crm/reports/flow` reuses the cohort of 4c, with three columns: source, lead outcome (a deal, lost, still open) and deal outcome. `GET /crm/reports/cumulative` counts the records in each stage at each week end, in the zone of the CRM. The chart gets the kind `sankey`. More than 6 sources fold into "Other".
 - **Files:** `funnel.py` (share `_cohort`), a new `flow.py`, `kinds.mjs`, a new `FlowScreen.tsx`.
-- **Fence:** `test_crm_flow_r8.py` (new): each column adds up to `entered` of 4c, and the last week equals the board.
+- **Fence:** `test_crm_flow_r8.py` (new): each column adds up to `entered` of 4c. The last week plus the "no date" line equals the board.
 - **Must not:** draw a record with no date in a week. A line under the chart counts them. A backfill row is a start, and never a move.
 - **Accessibility:** a table of the same numbers is one press away.
 - **Done when:** the two charts match a hand count on a seeded org, at 1280 and at 390 px.
@@ -683,7 +685,9 @@ for each flag, in Backlog under epic 2732:
 - `CRM_VALUE_GROUPS_ORGS` (2b). "Suggest groups" also needs `crm.value_groups=on` in `DECIDE_FEATURE_MODES`, and the org in `CRM_DECIDE_ORGS`.
 - `CRM_JOURNEY_LOG_ORGS` (4a). It flips only after the release serves everywhere.
 - `CRM_FUNNEL_ORGS` (4c to 4f).
-- `CRM_JOURNEY_STRIP_ORGS` (5a, 5b). It shows more once `CRM_JOURNEY_LOG_ORGS` is on.
+- `CRM_JOURNEY_STRIP_ORGS` (5a). It shows more once `CRM_JOURNEY_LOG_ORGS` is on.
+- `CRM_STAGE_TIME_ORGS` (5b).
+- `CRM_SAVED_FUNNELS_ORGS` (5e).
 - `CRM_FLOW_ORGS` (5c, 5d).
 - `CORE_EVENTS_ORGS` and `WORKFLOW_UNATTENDED_ORGS` (4b). Check them first. D266.3 lists 16 ids, and task 5902 changes the `*` rule.
 - `CRM_PIPELINES_ORGS` and `APP_HOME_ORGS`, for each org where they are off.

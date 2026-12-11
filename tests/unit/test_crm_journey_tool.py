@@ -66,6 +66,24 @@ async def test_the_open_end_is_now(monkeypatch) -> None:
     assert "No activity recorded on this deal yet." in said
 
 
+async def test_a_long_journey_says_its_first_and_its_last_steps(monkeypatch) -> None:
+    said = await _say(monkeypatch, [
+        _item(stage=f"S{n}", note="Old note." if n == 5 else None) for n in range(40)])
+    first = said.split("\n")[0]
+    assert "«S1»" in first and "... 28 more" in first and "«S30»" in first
+    assert "«S2»" not in first and "«S29»" not in first
+    # A note of a step that it does not say stays out too.
+    assert "Old note." not in said
+    few = await _say(monkeypatch, [_item(stage=f"S{n}") for n in range(12)])
+    assert "more" not in few.split("\n")[0] and few.split("\n")[0].count("«S") == 12
+
+
+async def test_it_says_when_the_days_are_in_utc(monkeypatch) -> None:
+    assert "(days in UTC)" in await _say(monkeypatch, [_item(now=True)])
+    local = await _say(monkeypatch, [_item(now=True, at="2026-10-02T01:30:00+05:30")])
+    assert "UTC" not in local and "from 2026-10-02" in local
+
+
 @pytest.mark.parametrize("items", [None, []])
 async def test_with_no_journey_the_answer_is_the_one_of_before(monkeypatch, items) -> None:
     said = await _say(monkeypatch, items)

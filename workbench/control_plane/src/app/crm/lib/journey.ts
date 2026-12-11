@@ -39,24 +39,12 @@ export function hasJourney(entity: string): entity is JourneyEntity {
   return entity === "leads" || entity === "deals";
 }
 
-/** The most items that show before the member asks for all of them. */
-export const JOURNEY_MOST = 8;
-const HEAD = 2;
-const TAIL = 5;
+/** The cells that a panel and a phone show before the member asks for the rest. */
+export const JOURNEY_LAST = 4;
 
-/**
- * The items to draw. `null` stands for the ones that are folded away, and
- * `hidden` counts them. The start and the end always show.
- */
-export function journeyShown(
-  items: JourneyItem[],
-  all: boolean,
-): { rows: (JourneyItem | null)[]; hidden: number } {
-  if (all || items.length <= JOURNEY_MOST) return { rows: items, hidden: 0 };
-  return {
-    rows: [...items.slice(0, HEAD), null, ...items.slice(-TAIL)],
-    hidden: items.length - HEAD - TAIL,
-  };
+/** How many of the first items a panel folds away. The end always shows. */
+export function journeyHidden(items: JourneyItem[], all: boolean): number {
+  return all ? 0 : Math.max(0, items.length - JOURNEY_LAST);
 }
 
 /** The name of one cell. */
@@ -82,9 +70,8 @@ export function cellLine(item: JourneyItem): string {
 }
 
 /** The marks of one cell: what it ended as, and what is odd about it. */
-export function cellMarks(item: JourneyItem): { text: string; tone: "neutral" | "primary" | "success" | "destructive" }[] {
+export function cellMarks(item: JourneyItem): { text: string; tone: "neutral" | "success" | "destructive" }[] {
   const marks: ReturnType<typeof cellMarks> = [];
-  if (item.now) marks.push({ text: "Now", tone: "primary" });
   if (item.outcome === "won") marks.push({ text: "Won", tone: "success" });
   if (item.outcome === "lost") {
     marks.push({ text: item.lost_reason ? `Lost: ${item.lost_reason}` : "Lost", tone: "destructive" });

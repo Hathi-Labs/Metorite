@@ -11,9 +11,9 @@ import {
   cellTitle,
   emptyLine,
   hasJourney,
-  JOURNEY_MOST,
+  JOURNEY_LAST,
+  journeyHidden,
   journeyNotes,
-  journeyShown,
   otherRecord,
   type Journey,
   type JourneyItem,
@@ -50,7 +50,7 @@ describe("the words of one cell", () => {
     expect(cellMarks(won)).toEqual([{ text: "Won", tone: "success" }]);
     expect(cellMarks(item({ outcome: "lost", lost_reason: "Price" }))[0]?.text).toBe("Lost: Price");
     expect(cellMarks(item({ now: true, reopened: true, gone: true })).map((m) => m.text)).toEqual([
-      "Now", "Opened again", "Deleted stage",
+      "Opened again", "Deleted stage",
     ]);
   });
   it("says where the lead became a deal", () => {
@@ -65,16 +65,25 @@ describe("the words of one cell", () => {
 
 describe("the fold of a long journey", () => {
   const many = Array.from({ length: 20 }, (_, i) => item({ stage: `S${i}` }));
-  it("shows the start and the end, and counts the rest", () => {
-    const { rows, hidden } = journeyShown(many, false);
-    expect(rows.map((r) => r?.stage ?? "…")).toEqual(["S0", "S1", "…", "S15", "S16", "S17", "S18", "S19"]);
-    expect(hidden).toBe(13);
-    expect(journeyShown(many, true).rows).toHaveLength(20);
-    expect(journeyShown(many.slice(0, JOURNEY_MOST), false).hidden).toBe(0);
+  it("shows the last four on a panel, and counts the rest", () => {
+    expect(JOURNEY_LAST).toBe(4);
+    expect(journeyHidden(many, false)).toBe(16);
+    expect(journeyHidden(many, true)).toBe(0);
+    expect(journeyHidden(many.slice(0, 4), false)).toBe(0);
+  });
+  it("folds the first cells, and a wide page still shows each one", () => {
+    const html = draw(journey(many));
+    const cells = html.match(/<li [^>]*>/g) ?? [];
+    expect(cells).toHaveLength(20);
+    expect(cells.map((c) => c.includes("hidden @lg:block"))).toEqual(many.map((_, i) => i < 16));
+    expect(html).toMatch(/<ol[^>]*@lg:flex @lg:overflow-x-auto/);
+    expect(html).toMatch(/<ol[^>]*tabindex="0"/);
   });
   it("draws a button that opens it", () => {
-    expect(draw(journey(many))).toMatch(/<button[^>]*aria-expanded="false"[^>]*>[\s\S]*Show 13 more/);
-    expect(draw(journey(many), { all: true })).toContain("Show fewer");
+    expect(draw(journey(many))).toMatch(/<button[^>]*aria-expanded="false"[^>]*>[\s\S]*Show 16 earlier/);
+    const open = draw(journey(many), { all: true });
+    expect(open).toContain("Show fewer");
+    expect(open).not.toContain("hidden @lg:block");
   });
 });
 
@@ -83,7 +92,8 @@ describe("the strip", () => {
     const html = draw(journey([item(), item({ stage: "Quote", now: true })]));
     expect(html).toMatch(/<section aria-label="Journey"/);
     expect(html.match(/aria-current="step"/g)).toHaveLength(1);
-    expect(html).toMatch(/<li aria-current="step"[^>]*>[\s\S]*Quote/);
+    // "Now" is in the title of the cell.
+    expect(html).toMatch(/<li aria-current="step"[^>]*><p [^>]*>Quote<span[\s\S]*?Now<\/span><\/span><\/p>/);
   });
   it("links the other record", () => {
     const j = journey([item(), item({ kind: "converted", stage: null })]);
@@ -98,6 +108,15 @@ describe("the strip", () => {
     expect(emptyLine([item(), item()], "deals")).toBeNull();
     expect(emptyLine([item({ outcome: "lost" })], "deals")).toBeNull();
     expect(draw(journey([item({ now: true })]))).toContain("No moves recorded yet");
+    // A note says why already, so the sentence stays out.
+    const noted = draw(journey([item({ now: true, note: "An estimate." })]));
+    expect(noted).toContain("An estimate.");
+    expect(noted).not.toContain("No moves recorded yet");
+  });
+  it("holds two rows of cells while it reads", () => {
+    const html = draw(null);
+    expect(html.match(/animate-pulse/g)).toHaveLength(4);
+    expect(html).toContain('aria-label="Reading the journey"');
   });
   it("says a failure with a way out, and draws no list", () => {
     const html = draw(null, { failed: true });
