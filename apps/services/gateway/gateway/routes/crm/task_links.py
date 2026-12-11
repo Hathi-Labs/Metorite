@@ -108,7 +108,8 @@ def split_ref(ref: Any) -> tuple[str, str] | None:
 def parse_link(url: Any) -> tuple[str, str] | None:
     """``(kind, record id)`` of a link that opens a CRM record, or None.
 
-    It knows ``/crm?tab=deals&deal=<uuid>`` (``retrieval.sources.crm_href``), with
+    It knows the link that ``retrieval.sources.crm_href`` builds (``/crm``, its tab
+    and the parameter of the record), with
     no host or with the host of ``app_public_url``. The order of the parameters
     that decide is the order of ``SHEET_PARAMS`` in ``app/crm/lib/urlState.ts``.
     """
