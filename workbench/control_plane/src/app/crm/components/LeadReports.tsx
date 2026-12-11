@@ -2,7 +2,7 @@
 
 /**
  * "Leads by month" and "Which source pays", on the Reports tab under the Funnel
- * (CRX 5d, task 6105). They show only for an org on `CRM_COHORTS_ORGS`
+ * (CRX 5d, task 6126). They show only for an org on `CRM_COHORTS_ORGS`
  * (`GET /crm/mode` says `cohorts`).
  *
  * ⚠️ **This file computes nothing.** Each number and each amount comes from
@@ -92,7 +92,7 @@ function useReport<T>(name: string, inputs: object, seen: boolean, reloadToken: 
   return res;
 }
 
-function MonthsCard({ reloadToken }: { reloadToken: number }) {
+export function MonthsCard({ reloadToken }: { reloadToken: number }) {
   const { ref, seen } = useSeen();
   const [range, setRange] = useState<RangeKey>("365");
   const [zone, setZone] = useState<string>();
@@ -105,11 +105,12 @@ function MonthsCard({ reloadToken }: { reloadToken: number }) {
       name="months"
       title="Leads by month"
       blurb="The new leads of each month, and what became of them."
-      method="Each number is about the leads that came in during that month. A lead of October that was won in December counts in October. The usual time shows when at least five leads have a recorded date."
+      method="Each number is about the leads that came in during that month. A lead of October that was won in December counts in October. Won means that a deal of the lead was won, also when it was opened again later. The usual time shows when at least five leads have a recorded date."
       controls={<DatesPick value={range} onPick={setRange} />}
       res={res}
     >
-      {res.data && <MonthsView report={res.data} dates={dates} />}
+      {/* A new question closes the list of records: they are of the old one. */}
+      {res.data && <MonthsView key={JSON.stringify(dates)} report={res.data} dates={dates} />}
     </Card>
   );
 }
@@ -167,7 +168,7 @@ export function MonthsView({ report, dates }: { report: MonthsReport; dates: Rep
   );
 }
 
-function SourcesCard({ reloadToken }: { reloadToken: number }) {
+export function SourcesCard({ reloadToken }: { reloadToken: number }) {
   const { ref, seen } = useSeen();
   const [range, setRange] = useState<RangeKey>("365");
   const [touch, setTouch] = useState<Touch>("first");
@@ -187,26 +188,26 @@ function SourcesCard({ reloadToken }: { reloadToken: number }) {
       name="sources"
       title="Which source pays"
       blurb="Where your leads come from, and the money that they brought."
-      method={`Won counts the deals in a Won stage now, as in Win / loss. The money of a deal goes to one source only.${offered ? " First touch is where a lead first came from. Latest touch is the last web form that it sent." : ""}`}
+      method={`These are the leads that came in during these dates, and what they have won up to now. The money of a deal goes to one source only.${offered ? " Source is the source field of the lead. Last form is the source of the last web form that it sent." : ""}`}
       controls={
         <>
           <DatesPick value={range} onPick={setRange} />
           {offered && (
             <ModeSwitch<Touch>
               modes={[
-                { id: "first", icon: "ArrowRight", label: "First touch" },
-                { id: "latest", icon: "ChevronsRight", label: "Latest touch" },
+                { id: "first", icon: "ArrowRight", label: "Source" },
+                { id: "latest", icon: "ChevronsRight", label: "Last form" },
               ]}
               mode={touch}
               onPick={setTouch}
-              label="Which touch counts"
+              label="Which source counts"
             />
           )}
         </>
       }
       res={res}
     >
-      {res.data && <SourcesView report={res.data} asked={asked} />}
+      {res.data && <SourcesView key={JSON.stringify(asked)} report={res.data} asked={asked} />}
     </Card>
   );
 }

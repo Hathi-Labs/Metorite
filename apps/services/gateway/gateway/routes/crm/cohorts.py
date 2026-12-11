@@ -1,4 +1,4 @@
-"""CRM · leads by month, and which source pays (CRX rung 5d, task 6105).
+"""CRM · leads by month, and which source pays (CRX rung 5d, task 6126).
 
 Spec: ``project-docs/specs/crm_complete.md`` §7a, "5d. Cohorts and source to
 revenue".
@@ -34,7 +34,8 @@ Each rule has a test in ``tests/unit/test_crm_cohorts_r8.py``.
    of the lead that 2a fills. The latest touch is the tag of the last web form of
    the lead, when a later form has one (``touch.latest_source_sql``), else the
    first touch. An org off ``CRM_TOUCH_ORGS`` has no choice. ⚠️ A lead has ONE
-   source for each choice, so the money of a deal never splits.
+   source for each choice, so the money of a deal never splits. A deal of a
+   lead with no source has its own, as in the funnel (``funnel._filters``).
 5. **The money is the one of Win/loss.** "Won" counts the deals that are in a Won
    stage NOW, because only those have won money. Rule 3 of the funnel also counts
    a deal that was won and then opened again, so the two can differ. Each deal of
@@ -433,6 +434,8 @@ async def cohorts_report(
 # ── The sources ─────────────────────────────────────────────────────────────
 
 _SOURCE_OF_DEAL = "NULLIF(trim(x.lead_source), '')"
+#: The source of a deal of the lead ``s``: the lead decides (rule 4).
+_SOURCE_OF_LED_DEAL = f"COALESCE(s.source, {_SOURCE_OF_DEAL})"
 
 
 def _source_of_lead(touch: str | None) -> str:
@@ -455,7 +458,7 @@ _UNDATED_ROW = (
     "SELECT 'undated', NULL, NULL, count(*), 0, 0 FROM person p WHERE p.entered_at IS NULL")
 
 _LEAD_SOURCES_SQL = (
-    "{cohort}, " + _SRC_SQL + " SELECT " + _DEAL_NUMBERS.replace("{source}", "s.source")
+    "{cohort}, " + _SRC_SQL + " SELECT " + _DEAL_NUMBERS.replace("{source}", _SOURCE_OF_LED_DEAL)
     + " FROM src s JOIN deal_now d ON d.lead_id = s.id JOIN crm_deals x ON x.id = d.id "
     "JOIN deal_map m ON m.id = x.status_id GROUP BY 2, 3 "
     "UNION ALL SELECT 'lead', s.source, NULL, count(*), 0, 0 FROM src s GROUP BY 2 "
@@ -669,9 +672,10 @@ async def sources_records(
             return CohortRecords(total=total, page=page, rows=rows)
         total, rows = await _page(
             db, plan.cohort,
-            f"SELECT {_DEAL_COLUMNS} FROM src p JOIN deal_now d ON d.lead_id = p.id "
+            f"SELECT {_DEAL_COLUMNS.replace('p.', 's.')} FROM src s "
+            "JOIN deal_now d ON d.lead_id = s.id "
             "JOIN crm_deals x ON x.id = d.id JOIN deal_map m ON m.id = x.status_id "
-            f"WHERE {held.format('p.source')} AND {_WON[what]}",
+            f"WHERE {held.format(_SOURCE_OF_LED_DEAL)} AND {_WON[what]}",
             skip, PAGE_SIZE, src, **mine)
         alone = await _no_lead(db, plan, user)
         if alone is not None:

@@ -621,7 +621,7 @@ export function getFunnelDropped(
   );
 }
 
-// ── "Leads by month" and "Which source pays" (CRX 5d, task 6105) ──────────
+// ── "Leads by month" and "Which source pays" (CRX 5d, task 6126) ──────────
 // `GET /crm/reports/cohorts` and `/sources`, each with its `/records`. Behind
 // `CRM_COHORTS_ORGS`.
 
@@ -862,7 +862,7 @@ export type CrmModeBody = {
    */
   funnel?: boolean;
   /**
-   * CRX 5d (task 6105): true when `CRM_COHORTS_ORGS` gives this Native org "Leads by
+   * CRX 5d (task 6126): true when `CRM_COHORTS_ORGS` gives this Native org "Leads by
    * month" and "Which source pays". Each other CRM leaves it out.
    */
   cohorts?: boolean;

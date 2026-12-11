@@ -488,7 +488,7 @@ class CrmModeModel(BaseModel):
     funnel: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
-    #: CRX 5d (task 6105): ``true`` when ``CRM_COHORTS_ORGS`` gives this Native
+    #: CRX 5d (task 6126): ``true`` when ``CRM_COHORTS_ORGS`` gives this Native
     #: CRM "Leads by month" and "Which source pays". Each other CRM leaves it
     #: OUT. Each route checks the flag again (404).
     cohorts: bool | None = Field(

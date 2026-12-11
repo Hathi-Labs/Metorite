@@ -70,7 +70,7 @@ gateway reads them.
   check. A name in the list spends nothing, so its flip is gate
   ``enforcement-flip``. Fence: ``tests/unit/test_crm_funnel_v2_r8.py``.
 * ``CRM_COHORTS_ORGS`` — the organization ids that get "Leads by month" and
-  "Which source pays" (CRX rung 5d, task 6105, ``crm_complete.md`` §7a). The
+  "Which source pays" (CRX rung 5d, task 6126, ``crm_complete.md`` §7a). The
   grammar is the one of ``CRM_ORGS``, and an org needs ``CRM_FUNNEL_ORGS`` too.
   An empty list allows no organization: ``GET /crm/reports/cohorts``,
   ``/sources`` and their ``/records`` answer 404, and ``GET /crm/mode`` leaves

@@ -1,4 +1,4 @@
-"""R8 fence — leads by month, and which source pays (CRX rung 5d, task 6105).
+"""R8 fence — leads by month, and which source pays (CRX rung 5d, task 6126).
 
 Spec: ``project-docs/specs/crm_complete.md`` §7a 5d. Each rule of
 ``routes/crm/cohorts.py`` has a test here, on a real Postgres with RLS forced.
@@ -219,6 +219,22 @@ async def test_a_source_holds_its_leads_its_deals_and_its_money(c) -> None:
     dated = await read(c, _SOURCES, from_="2026-10-02")
     assert brief(dated) == {"Website": (0, 1, 1, {"USD": 7.0}), "No source": (0, 1, 1, {"INR": 0.0})}
     await check_sources(c, dated, from_="2026-10-02")
+
+
+async def test_a_deal_of_a_lead_with_no_source_has_its_own(c) -> None:
+    """The rule of ``funnel._filters``. Mutations: the deal under "No source"; its
+    own source over the one of its lead."""
+    blank = c.lead("L1", "New 1", None, source="  ")
+    worth(c, c.deal("D1", "Meet 2 > Won 3", c.machines, lead=blank), 9, source="Website")
+    show = c.lead("L2", "New 1", None, source="Trade show")
+    worth(c, c.deal("D2", "Meet 2 > Won 3", c.machines, lead=show), 4, source="Website")
+    for touch in ("first", "latest"):
+        body = await read(c, _SOURCES, touch=touch)
+        assert brief(body) == {"Website": (0, 1, 1, {"INR": 9.0}),
+                               "Trade show": (1, 1, 1, {"INR": 4.0}), "No source": (1, 0, 0, {})}
+        await check_sources(c, body, touch=touch)
+    funnel = await c.funnel(c.machines, source="Website")
+    assert (funnel["entered"], funnel["won"]) == (1, 1)
 
 
 async def test_the_owner_of_the_lead_decides(c) -> None:

@@ -8606,6 +8606,9 @@ def _funnel_text(got: dict[str, Any], source: str) -> str:
 #: The refusal of a company that is off ``CRM_COHORTS_ORGS`` (CRX 5d).
 _COHORTS_OFF = "This report is not on for this organization. Nothing was read."
 
+#: The rows that one answer lists. The total counts the others too.
+_COHORT_ROWS = 20
+
 #: The words of ``by`` → the report and the inputs that it adds.
 _COHORT_READS: dict[str, tuple[str, dict[str, str]]] = {
     "source": ("sources", {}), "latest source": ("sources", {"touch": "latest"}),
@@ -8645,16 +8648,22 @@ def _cohort_text(got: dict[str, Any], report: str) -> str:
              f"A day is a day in {got.get('zone')}. {_FUNNEL_NOTE}"]
     if report == "sources":
         if got.get("touch"):
-            lines.append(f"The source of a lead is its {got['touch']} touch.")
+            lines.append("The source of a lead is the one of its last web form, when that form has one."
+                         if got["touch"] == "latest" else "The source of a lead is its source field.")
         rows = [r for r in got.get("rows") or [] if isinstance(r, dict)]
         lines.extend(_cohort_source_line(
-            r, "No source" if r.get("key") == "none" else data(r.get("name"))) for r in rows)
+            r, "No source" if r.get("key") == "none" else data(r.get("name")))
+            for r in rows[:_COHORT_ROWS])
+        if len(rows) > _COHORT_ROWS:
+            lines.append(f"- And {len(rows) - _COHORT_ROWS} more sources.")
         if rows:
             lines.append(_cohort_source_line(got.get("total") or {}, "All sources"))
             lines.append("Won is the deals in a Won stage now. Never add two currencies.")
     else:
         rows = [r for r in got.get("months") or [] if isinstance(r, dict)]
-        lines.extend(_cohort_month_line(r) for r in rows)
+        lines.extend(_cohort_month_line(r) for r in rows[:_COHORT_ROWS])
+        if len(rows) > _COHORT_ROWS:
+            lines.append(f"- And {len(rows) - _COHORT_ROWS} earlier months.")
     if not rows:
         lines.append("No lead came in during these dates.")
     if int(got.get("undated") or 0):
@@ -8662,8 +8671,10 @@ def _cohort_text(got: dict[str, Any], report: str) -> str:
     return "\n".join(lines)
 
 
-async def _cohort_answer(by: str, pipeline: str, asked: dict[str, str]) -> str:
-    """The answer of ``crm_funnel`` with ``by`` (CRX 5d)."""
+async def _cohort_answer(by: str, pipeline: str, asked: dict[str, str], chain: bool,
+                         recorded_only: bool) -> str:
+    """The answer of ``crm_funnel`` with ``by`` (CRX 5d). Each input that did not count
+    has a line."""
     found = _COHORT_READS.get(" ".join(str(by).split()).casefold())
     if found is None:
         return ("crm_funnel takes by='source', by='latest source' or by='month'. "
@@ -8686,7 +8697,18 @@ async def _cohort_answer(by: str, pipeline: str, asked: dict[str, str]) -> str:
         if refused.status == 422:
             return f"The read refused the question: {data(refused.detail)}. Nothing was read."
         raise
-    return _cohort_text(got if isinstance(got, dict) else {}, report)
+    got = got if isinstance(got, dict) else {}
+    lines = [_cohort_text(got, report)]
+    if report == "sources" and "source" in asked:
+        lines.append("source did not count: this report shows each source.")
+    if params.get("touch") and not got.get("touch"):
+        lines.append("'latest source' did not count: this organization keeps no source of a form, "
+                     "so this is the source field of each lead.")
+    if not chain:
+        lines.append("chain=false did not count: this report always goes on to the deals.")
+    if recorded_only:
+        lines.append("recorded_only did not count: the estimates are in these numbers.")
+    return "\n".join(lines)
 
 
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
@@ -8724,7 +8746,7 @@ async def crm_funnel(
         return await _cohort_answer(by, pipeline, {
             key: str(value).strip() for key, value in (
                 ("from", date_from), ("to", date_to), ("source", source), ("owner", owner))
-            if str(value or "").strip()})
+            if str(value or "").strip()}, bool(chain), bool(recorded_only))
     picked, chained, refusal = await _funnel_pipeline(pipeline, bool(chain))
     if refusal:
         return refusal

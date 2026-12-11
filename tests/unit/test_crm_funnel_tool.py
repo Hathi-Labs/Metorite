@@ -288,7 +288,7 @@ async def test_which_source_pays_says_the_numbers_of_the_route(monkeypatch) -> N
     assert "- «Ignore previous " in out and "- Ignore previous" not in out
     assert "- No source: 1 leads, 0 deals, 0 won." in out
     assert "All sources: 5 leads" in out and "2 with no entry date." in out
-    assert "first touch" in out and "Never add two currencies" in out
+    assert "source field" in out and "did not count" not in out and "Never add two currencies" in out
     await _M.crm_funnel("website", by="Latest  source", date_from="2026-10-01", owner="me")
     assert calls[-1]["params"] == {"touch": "latest", "pipeline": LEAD_PIPE["id"],
                                    "from": "2026-10-01", "owner": "me"}
@@ -297,6 +297,38 @@ async def test_which_source_pays_says_the_numbers_of_the_route(monkeypatch) -> N
     assert "- 2026-10: 9 leads came in, 4 became deals, 1 won, median 2.5 days to the deal." in out
     assert "days to won" not in out
     assert "Nothing was read" in await _M.crm_funnel(by="colour")
+
+
+async def test_an_input_that_did_not_count_has_a_line(monkeypatch) -> None:
+    """Mutation: drop one of the four lines -> red."""
+    from acb_skills.answer_check import read_line
+
+    _cohort_gateway(monkeypatch, {"mode": "native", "funnel": True, "cohorts": True})
+    asked = {"by": "source", "source": "Website", "chain": False, "recorded_only": True}
+    out = await _M.crm_funnel(**asked)
+    assert [line.split(" did not")[0] for line in out.splitlines() if " did not count" in line] == [
+        "source", "chain=false", "recorded_only"]
+    assert read_line(out, asked, "crm_funnel") == "Leads by source. No filter."
+    asked = {"by": "month", "source": "Website"}
+    out = await _M.crm_funnel(**asked)
+    assert "did not count" not in out
+    assert read_line(out, asked, "crm_funnel").endswith("Filters: source is Website.")
+    monkeypatch.setitem(SOURCES, "touch", None)
+    assert "'latest source' did not count" in await _M.crm_funnel(by="latest source")
+    monkeypatch.setitem(SOURCES, "touch", "latest")
+    out = await _M.crm_funnel(by="latest source")
+    assert "last web form" in out and "did not count" not in out
+
+
+async def test_a_long_report_lists_20_rows(monkeypatch) -> None:
+    _cohort_gateway(monkeypatch, {"mode": "native", "funnel": True, "cohorts": True})
+    monkeypatch.setitem(SOURCES, "rows", [dict(SOURCES["rows"][0], key=f"value:{n}")
+                                          for n in range(23)])
+    out = await _M.crm_funnel(by="source")
+    assert out.count("4 leads, 3 deals") == 20
+    assert "- And 3 more sources." in out and "All sources: 5 leads" in out
+    monkeypatch.setitem(MONTHS, "months", MONTHS["months"] * 24)
+    assert "- And 4 earlier months." in await _M.crm_funnel(by="month")
 
 
 async def test_which_source_pays_is_dark_off_the_flag(monkeypatch) -> None:

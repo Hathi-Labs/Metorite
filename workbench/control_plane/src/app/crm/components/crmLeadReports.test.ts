@@ -1,4 +1,4 @@
-// "Leads by month" and "Which source pays" (CRX 5d, task 6105): the wording and the wiring.
+// "Leads by month" and "Which source pays" (CRX 5d, task 6126): the wording and the wiring.
 import { readFileSync } from "node:fs";
 
 import { createElement } from "react";
@@ -87,7 +87,7 @@ describe("the two cards", () => {
     expect(html).not.toMatch(/cohort/i);
     expect(read("./LeadReports.tsx")).not.toMatch(/text-\[(\d|10|11)px\]/);
     // The touch switch waits for an answer that has a touch.
-    expect(html).not.toContain("Latest touch");
+    expect(html).not.toContain("Last form");
   });
   it("reads only when a card comes into view", () => {
     const src = read("./LeadReports.tsx");

@@ -1153,6 +1153,8 @@ def _filter_words(arguments: Any, text: str = "") -> str:
         return ""
     # An overlaid CRM has no pipelines: the pipeline did not narrow the answer.
     skip = {"pipeline"} if "No pipeline applies" in (text or "") else set()
+    # CRX 5d: the line of `crm_funnel` that says which input did not count.
+    skip |= set(re.findall(r"^(source|recorded_only) did not count:", text or "", re.M))
     from acb_skills.crm_tools import _ALL_PIPELINES_WORDS
 
     if str(data.get("pipeline") or "").strip().lower() in _ALL_PIPELINES_WORDS:

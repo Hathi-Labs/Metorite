@@ -1059,7 +1059,7 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_catalogue.py.
     crm_catalogue_orgs: str = ""
 
-    # `crm_cohorts_orgs` (CRX rung 5d, task 6105, 2026-12-11) lists the
+    # `crm_cohorts_orgs` (CRX rung 5d, task 6126, 2026-12-11) lists the
     # organization ids whose CRM gets "Leads by month" and "Which source pays"
     # (`crm_complete.md` §7a, 5d), in the grammar of `crm_orgs`. An org needs
     # `crm_funnel_orgs` too. Default empty means NO organization:

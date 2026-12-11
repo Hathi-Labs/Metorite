@@ -272,7 +272,7 @@ export function useFunnelFlag(enabled: boolean): boolean {
 }
 
 /**
- * CRX 5d (task 6105): true when this Native CRM shows "Leads by month" and "Which
+ * CRX 5d (task 6126): true when this Native CRM shows "Leads by month" and "Which
  * source pays" (`cohorts` of `GET /crm/mode`, behind `CRM_COHORTS_ORGS`). The same
  * one read as the labels. The routes check the flag again.
  */
