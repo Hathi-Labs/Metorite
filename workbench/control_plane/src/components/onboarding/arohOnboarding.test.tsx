@@ -569,7 +569,11 @@ describe("5. one frame, one control, one main act", () => {
     // Each field that shows no label has a name for a screen reader, in both brands.
     expect(renderToStaticMarkup(<SignInForm providers={[email]} />)).toContain('aria-label="Work email"');
     expect(renderToStaticMarkup(<CodeForm />)).toContain('aria-label="Sign-in code"');
-    expect(mains(renderToStaticMarkup(<NoMembership email="dana@example.com" onCheckAgain={async () => undefined} />))).toBe(1);
+    const noCompany = renderToStaticMarkup(<NoMembership email="dana@example.com" onCheckAgain={async () => undefined} />);
+    expect(mains(noCompany)).toBe(1);
+    // The main act is the one that changes the address, and no other act.
+    const mainAct = noCompany.split("<button").find((part) => part.includes('data-variant="primary"')) ?? "";
+    expect(mainAct.split("</button>")[0]).toContain("Sign in with another address");
     const setup = renderToStaticMarkup(<SignUpForm providers={[google, microsoft]} />);
     expect(setup).toContain('data-aroh-onboarding="setup"');
     expect(mains(setup)).toBe(1);

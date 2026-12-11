@@ -140,6 +140,16 @@ const MARK = {
   files: ["components/ArohMark.tsx", "components/ArohLockup.tsx", "components/arohMark.test.ts"],
   hexes: [...read(join(CP_SRC, "..", "..", "..", "brand", "aroh-logo.svg")).matchAll(/stop-color="(#[0-9a-fA-F]{6})"/g)].map((m) => m[1].toLowerCase()),
 };
+/**
+ * The word of the lockup has one ink, and the onboarding veil of the layer
+ * (AROH-10f) has the same value. So that ink is a brand colour to the scan.
+ * It is legal outside the layer only in the lockup. It is read from the fill
+ * of the master lockup, so an ink that drifts from the master fails here.
+ */
+const WORD = {
+  files: ["components/ArohLockup.tsx"],
+  hexes: [...read(join(CP_SRC, "..", "..", "..", "brand", "aroh-lockup.svg")).matchAll(/fill="(#[0-9a-fA-F]{6})"/g)].map((m) => m[1].toLowerCase()),
+};
 const MARK_TEXT = MARK.hexes.map((h) => `${h};`).join("\n");
 // The two apps share the brand values, so each pattern is kept once.
 const PATTERNS = [
@@ -327,12 +337,17 @@ describe("the brand layer holds the brand colours", () => {
     // The one exception: the nine gradient stops of the Aroh mark (`MARK`,
     // above). Only these values, and only in the mark files, are exempt.
     expect(MARK.hexes).toHaveLength(9);
+    // The second exception: the one ink of the lockup word (`WORD`, above),
+    // only in the lockup.
+    expect(WORD.hexes).toHaveLength(1);
     const hits: string[] = [];
     let exempt = 0;
     for (const { path, text } of scanned()) {
       const isMark = MARK.files.some((f) => path.replaceAll("\\", "/").endsWith(f));
+      const isWord = WORD.files.some((f) => path.replaceAll("\\", "/").endsWith(f));
+      const legal = [...(isMark ? MARK.hexes : []), ...(isWord ? WORD.hexes : [])];
       for (const p of PATTERNS) {
-        const rest = isMark ? MARK.hexes.reduce((t, h) => t.replace(new RegExp(h, "gi"), ""), text) : text;
+        const rest = legal.reduce((t, h) => t.replace(new RegExp(h, "gi"), ""), text);
         if (isMark && p.test(text) && !p.test(rest)) exempt++;
         if (p.test(rest)) hits.push(`${path}: ${p.source}`);
       }
