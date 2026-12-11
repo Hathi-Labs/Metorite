@@ -1,5 +1,5 @@
 -- ============================================================================
--- 695_crm_form_pictures.sql — the pictures of landing pages (CRM-FORMS WF-4,
+-- 702_crm_form_pictures.sql — the pictures of landing pages (CRM-FORMS WF-4,
 -- slice LP-3, task 5900, epic 4933).
 --
 -- What: one new table, `crm_form_pictures`. One row holds one picture as the

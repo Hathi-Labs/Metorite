@@ -1,7 +1,7 @@
 """CRM · the pictures of a landing page (CRM-FORMS WF-4, slice LP-3, task 5900).
 
 Spec: ``project-docs/specs/crm_conversational.md`` CRM-M10, "WF-4 build notes".
-Table: ``crm_form_pictures`` (migration 695). Epic 4933.
+Table: ``crm_form_pictures`` (migration 702). Epic 4933.
 
     POST   /crm/forms/pictures    201 {id, width, height, bytes, name}
     GET    /crm/forms/pictures    {items: [{id, name}]}, ?ids=<id>,<id>
@@ -77,14 +77,14 @@ UPLOAD_MAX = 5 * 1024 * 1024
 #: The most bytes of the JSON around them: base64 makes 4 of each 3.
 BODY_MAX = UPLOAD_MAX * 4 // 3 + 4096
 #: The most bytes of one stored picture, and its longest side in pixels. The
-#: CHECKs of migration 695 hold the same two numbers.
+#: CHECKs of migration 702 hold the same two numbers.
 PICTURE_MAX = 180 * 1024
 SIDE_MAX = 1280
 #: The most pictures of one org.
 SHELF_MAX = 100
 #: A picture that no form names stays this long after its last upload.
 SPARE_HOURS = 1
-#: The most letters of the name of a file. The CHECK of migration 695 holds it.
+#: The most letters of the name of a file. The CHECK of migration 702 holds it.
 NAME_MAX = 120
 #: The most bytes of the cache of drawn pictures in this process.
 CACHE_MAX = 24 * 1024 * 1024
