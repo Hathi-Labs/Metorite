@@ -89,6 +89,17 @@ The Knowledge app (spec `knowledge_base.md` §11.1 and §21). Only the first `GE
 - Every way out of a dirty page asks through `requestLeave`. A file adapted from Docmost carries the `Adapted from Docmost` header and a line in `THIRD_PARTY_NOTICES.md` (D107).
 - Fences: `lib/**/*.test.ts`, `tests/unit/test_kb_editor_golden.py`, `tests/unit/test_third_party_notices.py`.
 
+### Team chats (`app/team-chats/`)
+The messages of a company's groups (spec `team_chats.md` §7.5 and §8). The pane is `preview`, and the gateway gates it on `TEAM_CHATS_ORGS`.
+- `layout.tsx` draws the whole app, and the two pages draw nothing. So a change of group keeps the list.
+- `lib/api.ts` is the one client, and `lib/words.ts` holds each sentence. The page never shows the sentence of the server. A new code of the contract needs a sentence. Fence: `lib/words.test.ts`, which reads the codes from the spec.
+- ⚠️ No message leaves the screen. No file writes to a store of the browser, to a log or to the title of the page. The words of a search go in a POST body. Only the list goes through `dataCache`. Fence: `lib/api.test.ts`.
+- ⚠️ A 404 of the flag holds no code, and a 404 of a group holds `no_chat`. `codeOf` sorts them. An answer of `closesGroup` takes the messages off the screen.
+- ⚠️ An idle page must not keep messages that a person may not read. `lib/listPoll.ts` reads the list again each minute, and when the tab comes back. Fences: `lib/listPoll.test.ts`, `e2e/team-chats.spec.ts`.
+- ⚠️ A newer file of a group sends no time zone. The server takes the zone of the last file, and another one doubles the history.
+- ⚠️ A change of the people sends only what the admin changed (`peopleChange`), never the whole list.
+- `lib/dialog.ts` holds the steps of the upload. While a file is held or sent, a press outside does not close the dialog. Fence: `lib/dialog.test.ts`.
+
 ### Tasks and Projects
 - `app/tasks/` -- My Tasks (spec `task_manager_app.md`), a projection of the same product as `/projects`. The detail surface is DOCKED on desktop.
   - `openFocus` sets `selectedItemId` and `focusedItemId`. A new full-width surface docks a pane or leaves the overlay store-driven, or its rows become dead clicks.
