@@ -12,7 +12,8 @@ with two orgs:
 1. Each create path makes exactly one ``entered`` row: a new lead, a new deal,
    a conversion, a lead form, a deal form and the mail step. A form post that
    is sent again, a post that the worker finishes and a minimal write still
-   make one. A refused write, a failed write and a member's test make none.
+   make one. A refused write and a member's test make none. An entry that
+   fails keeps its record.
 2. A move carries both stage ids, the pipeline and the kind.
 3. A move of a deal that has no ``entered`` row still works.
 4. A rename of a stage keeps the history under one id.
@@ -42,7 +43,7 @@ pytest.importorskip("sqlalchemy")
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError, ProgrammingError
+from sqlalchemy.exc import IntegrityError
 
 from tests.unit import _r8_lists as r8_lists
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -377,15 +378,47 @@ class TestTheEntry:
         assert told["outcome"] == "created"
         assert _log(p, a) == []
 
-    async def test_the_record_and_its_entry_go_together(self, jl, monkeypatch) -> None:
-        """One transaction: no lead stays behind an entry that failed."""
+    async def test_an_entry_that_fails_keeps_the_record(self, jl, monkeypatch) -> None:
+        """Each create path, with an entry INSERT that Postgres refuses. The
+        savepoint of the entry takes the error, so the rest of the write lands.
+        Mutation: take the savepoint out -> each path loses its record."""
         from gateway.routes.crm import pipeline
 
         p, a = jl, jl.org_a
+        real = pipeline._ENTRY_SQL
+        form, deal_form = await _form(p, a), await _deal_form(p, a)
         monkeypatch.setattr(pipeline, "_ENTRY_SQL", "INSERT INTO crm_no_such_table VALUES (1)")
-        with pytest.raises(ProgrammingError):
-            await _call(p, _rep(a), "POST", "/leads", dict(ADA))
-        assert _q(p, "SELECT id FROM crm_leads WHERE organization_id = CAST(:o AS uuid)", o=a) == []
+        lead, deal = await _lead(p, a), await _deal(p, a)
+        made = await _ok(p, _rep(a), "POST", f"/leads/{lead['id']}/convert", {})
+        ben = {"first_name": "Ben", "email": "ben@journey.test", "message": "Call me"}
+        assert (await _submit(p, form, ben)).status_code == 200
+        assert (await _submit(p, deal_form, dict(DEAL_ASHA))).status_code == 200
+        assert _log(p, a, "entered") == []
+        assert len(_log(p, a, "move")) == 1, "the won move of the converted lead"
+        assert _record(p, "crm_leads", lead["id"]) and _record(p, "crm_deals", deal["id"])
+        assert _record(p, "crm_deals", made["deal"]["id"])
+        # The full write of each form, and not the minimal one.
+        subs = _q(p, "SELECT outcome, record_kind, record_id FROM crm_form_submissions "
+                     "WHERE organization_id = CAST(:o AS uuid) ORDER BY created_at, id", o=a)
+        assert [(s.outcome, s.record_kind) for s in subs] == [("created", "lead"), ("created", "deal")]
+        posted = _record(p, "crm_leads", subs[0].record_id)
+        assert (posted.first_name, posted.email, posted.description) == (
+            "Ben", "ben@journey.test", None)
+        assert _q(p, "SELECT id FROM crm_activities WHERE lead_id = CAST(:l AS uuid) "
+                     "AND type = 'task'", l=str(posted.id)), "its first task"
+        # H1b adds the missing entry later.
+        from gateway.routes.crm.core import LEADS
+
+        monkeypatch.setattr(pipeline, "_ENTRY_SQL", real)
+        token = bind_tenant(a)
+        try:
+            async with tenant_engine_scope(_app_dsn(p)), tenant_session(a) as db:
+                assert await pipeline.record_entry(
+                    db, LEADS, posted, actor="system:backfill", origin="backfill_current")
+        finally:
+            release_tenant(token)
+        (row,) = _entries(p, posted.id)
+        assert row.changed_at == posted.created_at
 
     async def test_the_import_and_the_sync_make_none(self, jl) -> None:
         """The two doors of a source, as the app role, with the flag on."""
@@ -614,6 +647,26 @@ class TestTheReaders:
         assert await _numbers(p, a) == with_rows
         assert [await _ok(p, _rep(a), "GET", f"/deals/{d}/timeline")
                 for d in records[:3]] == lines
+
+    async def test_a_new_stage_with_the_old_name_of_another_changes_no_number(self, jl) -> None:
+        """Three deals enter "New" and never move. "New" becomes "Fresh", and
+        a later stage takes the name "New". No deal went to that stage.
+        Mutation: let the funnel read the entry rows -> red."""
+        p, a = jl, jl.org_a
+        ids = p.deal[a]
+        old = _record(p, "crm_deal_statuses", ids["new"]).name
+        for name in ("One", "Two", "Three"):
+            await _deal(p, a, name=name, pipeline_id=ids["sales"], status_id=ids["new"])
+        assert [r.to_status for r in _log(p, a, "entered")] == [old] * 3
+        await _ok(p, _admin(a), "PATCH", f"/statuses/deal/{ids['new']}", {"name": "Fresh"})
+        _exec(p, "INSERT INTO crm_deal_statuses (organization_id, name, position, type, probability) "
+                 "VALUES (CAST(:o AS uuid), :n, 9, 'open', 10)", o=a, n=old)
+        funnel = await _ok(p, _rep(a), "GET", "/reports/funnel")
+        told = {s["status"]["name"]: (s["entered"], s["advanced"]) for s in funnel["stages"]}
+        assert (told["Fresh"], told[old]) == ((3, 0), (0, 0))
+        assert (funnel["transitions"], funnel["unmatched"]) == (0, [])
+        _exec(p, "DELETE FROM crm_status_changes WHERE organization_id = CAST(:o AS uuid)", o=a)
+        assert await _ok(p, _rep(a), "GET", "/reports/funnel") == funnel
 
     async def test_each_reader_gives_what_its_statement_of_before_gives(
         self, jl, monkeypatch,

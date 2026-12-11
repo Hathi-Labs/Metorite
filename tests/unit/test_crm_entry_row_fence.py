@@ -7,19 +7,23 @@ log. A create path that forgets it makes records that no funnel can date, and
 nothing else goes red. So this fence reads the source:
 
 1. **Each INSERT of a lead or a deal has its own ``record_entry`` call.** The
-   call is awaited, in the same function, after the INSERT. An INSERT is an
-   ``insert_row`` call on a lead or deal table, or a SQL text. In the CRM
-   folders a table that the reader cannot name counts too
-   (``insert_row(db, entity.table, ...)``, ``f"INSERT INTO {table}"``).
+   call is awaited, in the same function, after the INSERT, with no ``return``
+   between the two. An INSERT is an ``insert_row`` call on a lead or deal
+   table, or a SQL text. In the CRM folders a table that the reader cannot
+   name counts too (``insert_row(db, entity.table, ...)``,
+   ``f"INSERT INTO {table}"``). So does a use of ``insert_row`` that is no
+   call (``partial(insert_row, ...)``), because its table is elsewhere.
 2. **The import and the mirror sync never name ``record_entry``.** Their
    records did not come in today. H1b dates them (a job, an owner act).
 3. **``pipeline.py`` is the one writer of ``crm_status_changes``.**
 
 :data:`ALLOWED` holds the INSERTs that need no entry, each with its reason.
 
-**What it cannot see.** A call that a dead branch holds, and a table name that
-a file outside the CRM folders builds at run time. The R8 suite
-``test_crm_journey_log_r8.py`` runs each create path that exists.
+**What it cannot see.** A call that a branch skips (``if``, ``except``), the
+name ``insert_row`` built at run time, and a table name that a file outside
+the CRM folders builds at run time. It reads no ``evals/`` file: the seed of a
+test fills a scratch database. The R8 suite ``test_crm_journey_log_r8.py``
+runs each create path that exists.
 """
 
 from __future__ import annotations
@@ -37,7 +41,7 @@ CRM = GATEWAY / "routes" / "crm"
 SYNC = GATEWAY / "crm_sync"
 
 #: The trees that may make a lead or a deal.
-SCAN_ROOTS = (ROOT / "apps", ROOT / "packages", ROOT / "skills")
+SCAN_ROOTS = (ROOT / "apps", ROOT / "packages", ROOT / "skills", ROOT / "scripts")
 #: Where a table that the reader cannot name counts as a lead or deal table.
 CRM_FOLDERS = (CRM, SYNC)
 
@@ -80,17 +84,22 @@ class _Scope:
     inserts: list[tuple[int, str]] = field(default_factory=list)
     #: The line of each awaited ``record_entry`` call.
     entries: list[int] = field(default_factory=list)
+    #: The first and the last line of each ``return``.
+    returns: list[tuple[int, int]] = field(default_factory=list)
 
     def uncovered(self) -> list[tuple[int, str]]:
-        """The INSERTs with no entry call of their own after them."""
+        """The INSERTs with no entry call of their own after them, or with a
+        ``return`` on the way to it."""
         calls = sorted(self.entries)
         out = []
         for line, what in sorted(self.inserts):
             own = next((c for c in calls if c >= line), None)
             if own is None:
                 out.append((line, what))
-            else:
-                calls.remove(own)
+                continue
+            calls.remove(own)
+            if any(last >= line and first < own for first, last in self.returns):
+                out.append((line, f"{what}, a return before its entry"))
         return out
 
 
@@ -144,6 +153,8 @@ class _Reader(ast.NodeVisitor):
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 self.entities |= {a.asname or a.name: a.name for a in node.names}
+        #: The function half of each call that the visit passed.
+        self._called_names: set[int] = set()
         self.scopes = [_Scope("<module>")]
         self._stack = [self.scopes[0]]
         self.visit(tree)
@@ -181,7 +192,24 @@ class _Reader(ast.NodeVisitor):
             self._stack[-1].entries.append(node.lineno)
         self.generic_visit(node)
 
+    def visit_Return(self, node: ast.Return) -> None:
+        self._stack[-1].returns.append((node.lineno, node.end_lineno or node.lineno))
+        self.generic_visit(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self._reference(node, node.id)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self._reference(node, node.attr)
+        self.generic_visit(node)
+
+    def _reference(self, node: ast.expr, name: str) -> None:
+        """A use of ``insert_row`` that is no call. Its table is elsewhere."""
+        if self.crm and name in self.insert_names and id(node) not in self._called_names:
+            self._stack[-1].inserts.append((node.lineno, f"{INSERT} with no call"))
+
     def visit_Call(self, node: ast.Call) -> None:
+        self._called_names.add(id(node.func))
         if _called(node) in self.insert_names:
             table = next((k.value for k in node.keywords if k.arg == "table"), None)
             if table is None and len(node.args) > 1:
@@ -339,6 +367,16 @@ _PLANTED = {
         "    lead = await insert_row(db, 'crm_leads', {})\n"
         "    deal = await insert_row(db, 'crm_deals', {})\n"
         "    await record_entry(db, DEALS, deal, actor='a', origin='live')\n",
+    "a return before the entry": _CRM_IMPORT + "async def make(db, quick):\n"
+        "    row = await insert_row(db, 'crm_leads', {})\n"
+        "    if quick:\n        return row\n"
+        "    await record_entry(db, LEADS, row, actor='a', origin='live')\n    return row\n",
+    "a return of the insert": _CRM_IMPORT + "async def make(db):\n"
+        "    return await insert_row(\n        db, 'crm_leads', {})\n"
+        "    await record_entry(db, LEADS, None, actor='a', origin='live')\n",
+    "a partial": "from functools import partial\n" + _CRM_IMPORT
+        + "put = partial(insert_row, table='crm_leads')\n",
+    "the helper by another name": "from gateway.routes.crm import core\nput = core.insert_row\n",
     "an entry in another function": _CRM_IMPORT + "async def make(db):\n"
         "    return await insert_row(db, 'crm_leads', {})\n"
         "async def other(db, row):\n"
@@ -355,6 +393,8 @@ def test_a_new_insert_with_no_entry_row_goes_red(tmp_path: Path, case: str) -> N
 
 
 def test_a_literal_table_goes_red_outside_the_crm_folders_too(tmp_path: Path) -> None:
+    """A script or an agent that writes the table itself."""
+    assert ROOT / "scripts" in SCAN_ROOTS and all(r.is_dir() for r in SCAN_ROOTS)
     (tmp_path / "agent.py").write_text(_PLANTED["SQL"], encoding="utf-8")
     assert violations((tmp_path,), crm_folders=(), base=tmp_path)
 
@@ -368,6 +408,10 @@ _CLEAN = {
         "    row = await core.insert_row(db, core.DEALS.table, {})\n"
         "    if row:\n"
         "        await pipeline.record_entry(db, core.DEALS, row, actor='a', origin='live')\n",
+    "a return before the insert and after the entry": _CRM_IMPORT
+        + "async def make(db, twin):\n    if twin:\n        return None\n"
+        "    row = await insert_row(db, 'crm_leads', {})\n"
+        "    await record_entry(db, LEADS, row, actor='a', origin='live')\n    return row\n",
     "a contact": _CRM_IMPORT + "async def make(db):\n"
         "    return await insert_row(db, CONTACTS.table, {})\n",
     # WF-2c: a form can also make a record of a module of the company. It has

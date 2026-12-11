@@ -269,13 +269,15 @@ entry-row path. H1b covers the imported records.
   row on create.
   The same release ships the reader changes, which are safe with no flag.
   `home.py:362` and `activities.py:269` read `event = 'move'` only.
-  `reports.py` and `aggregate.py` treat an entry row as a visit with no departure.
+  `reports.py` and `aggregate.py` read `event = 'move'` only too, so the flag changes no
+  number of the old reports.
   `_dwell_since` keeps the newest row, so a lead's first dwell counts from its entry date.
   The flag flips only after the release serves on every box. So no old reader sees an
   `entered` row. This is the R6 two-step.
 - **Change.** One helper `pipeline.record_entry(db, entity, row, *, actor, at=None, origin)`
   inserts the `entered` row with `ON CONFLICT DO NOTHING`, in the same session and the same
-  transaction as the record insert. The four create paths call it right after the insert.
+  transaction as the record insert. The insert of the entry runs in a savepoint, so a failed
+  entry never loses the record. The four create paths call it right after the insert.
   `apply_status_transition` fills the id columns and `to_kind` on each move
   (`entity.status_table` rows are already loaded there). `pipeline_id` of a deal is its
   `pipeline_id`. For a lead it is `crm_leads.pipeline_id`, NULL for the default list.
@@ -310,10 +312,10 @@ in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` fi
   dwell of a lead reads the clock of before.
 - **B2. The actor.** A form has no member, so its entry row says `system:form`. `changed_by`
   is NOT NULL, so an empty actor becomes `system`.
-- **B3. The old funnel counts moves only.** An entry row goes into the visited set. It is
-  never a transition, a dwell sample or a name in `unmatched`. So the flip changes no number.
-- **B4. One transaction.** An entry row that fails takes its record with it. The form path
-  holds both in one savepoint, so the minimal write then makes both again.
+- **B3. The old funnel reads moves only.** An entry row holds the old name of a renamed
+  stage, and a new stage can hold that name now. So the flip changes no number.
+- **B4. A failed entry keeps its record.** `record_entry` runs in a savepoint of its own. It
+  logs the id of the record and no personal data. H1b adds the missing entry.
 - **B5. The Mirror rule is in the helper.** `record_entry` reads the mode itself. A caller
   that forgets the rule writes nothing.
 - **B6. A move with no new stage writes no row.** A PATCH can set `pipeline_id` alone, as

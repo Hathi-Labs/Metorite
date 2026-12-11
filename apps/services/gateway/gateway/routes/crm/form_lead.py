@@ -243,7 +243,7 @@ async def _insert_lead(ctx: SubmitContext, values: dict[str, Any], custom: dict[
     if checked:
         row_values["custom"] = checked
     row = await insert_row(ctx.db, "crm_leads", row_values)
-    # CRX 4a: the entry row, in the savepoint of the lead. A twin makes none.
+    # CRX 4a: the entry row. A failed one keeps the lead, and a twin makes none.
     await record_entry(ctx.db, LEADS, row, actor=FORM_ACTOR, origin=ORIGIN_LIVE)
     return str(row.id)
 

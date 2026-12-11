@@ -27,6 +27,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from acb_auth import UserContext, get_current_user
+from acb_common import get_logger
 from fastapi import Depends, HTTPException, Query, Request
 from gateway.routes.crm.convert_mapping import (
     ConversionPlan,
@@ -80,6 +81,7 @@ from gateway.routes.crm.core import (
     resolve_owner,
     router,
     row_to_dict,
+    savepoint,
     search_where,
     status_wire,
     update_row,
@@ -95,6 +97,8 @@ from gateway.routes.crm.flags import journey_log_allowed
 from gateway.routes.crm.reports import MoneyTotals
 from pydantic import BaseModel
 from sqlalchemy import text
+
+_log = get_logger("gateway.crm.pipeline")
 
 #: Entity slug → the ``crm_status_changes.entity_type`` vocabulary. Two rows,
 #: written out, because the CHECK constraint only accepts these two.
@@ -143,9 +147,15 @@ async def record_entry(
     """Write the ``entered`` row of a new lead or deal. True when it wrote one.
 
     Call it right after the INSERT of the record, with the row that the INSERT
-    returned, in the same session. So the record and its entry commit or go
-    together. Every path that makes a lead or a deal calls it. Fence:
+    returned, in the same session. So a record that rolls back takes its entry
+    with it. Every path that makes a lead or a deal calls it. Fence:
     ``tests/unit/test_crm_entry_row_fence.py``.
+
+    ⚠️ **An entry that fails never loses the record.** It runs in a savepoint
+    of its own. A failure logs ``crm.journey.entry_failed`` with the kind and
+    the id of the record, and the answer is False. The log never holds the
+    text of the error, because a SQL error can hold a bound value. The
+    backfill (H1b) finds the record with no entry row and adds one.
 
     An entry row is the birth of the record in its first stage: no
     ``from_status``, no dwell, and the ids of the pipeline and of the stage.
@@ -162,18 +172,29 @@ async def record_entry(
     """
     if origin not in ORIGINS:
         raise ValueError(f"record_entry: {origin!r} is not an origin")
-    entity_type = ENTITY_TYPES[entity.slug]
-    org = current_tenant()
-    if not journey_log_allowed(org):
+    if not journey_log_allowed(current_tenant()):
         return False
+    try:
+        async with savepoint(db):
+            return await _write_entry(db, entity, row, actor=actor, at=at, origin=origin)
+    except Exception as exc:  # the record matters more than its entry
+        _log.warning("crm.journey.entry_failed", entity_type=ENTITY_TYPES[entity.slug],
+                     record_id=str(getattr(row, "id", "")), error_class=type(exc).__name__)
+        return False
+
+
+async def _write_entry(
+    db: Any, entity: Entity, row: Any, *, actor: str | None, at: Any, origin: str,
+) -> bool:
+    """The body of :func:`record_entry`, inside its savepoint."""
     status_id = getattr(row, "status_id", None)
-    if not status_id or not entity.status_table or await is_mirror_mode(db, org):
+    if not status_id or not entity.status_table or await is_mirror_mode(db, current_tenant()):
         return False
     status = await load_row(db, entity.status_table, str(status_id))
     if status is None:
         return False
     written = (await db.execute(text(_ENTRY_SQL), {
-        "entity_type": entity_type,
+        "entity_type": ENTITY_TYPES[entity.slug],
         "entity_id": str(row.id),
         "from_status": None,
         "to_status": status.name,
@@ -198,8 +219,8 @@ def _move_ids(
     """The journey columns of a move, or ``{}`` for an org off the flag. Then
     the INSERT of the move holds the seven columns of before.
 
-    The pipeline is the one the write LEAVES: a PATCH may move the pipeline
-    and the stage at once.
+    The pipeline is the one that the record goes to. One PATCH may change the
+    pipeline and the stage, and the row then names the new pipeline.
     """
     if not journey_log_allowed(current_tenant()):
         return {}

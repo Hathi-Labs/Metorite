@@ -7,7 +7,8 @@ Code: ``gateway/routes/crm/pipeline.py`` (``record_entry``), ``flags.py`` and
 
 1. The flag ships OFF, and off means off: a create sends no statement to the
    log, and a move sends the statement of before, word for word.
-2. On, a create writes one ``entered`` row and a move writes the ids.
+2. On, a create writes one ``entered`` row and a move writes the ids. An
+   entry that fails keeps its record.
 3. An ``entered`` row changes no number of the funnel report.
 4. The migration is expand only, and it holds its long lock for a short time.
 """
@@ -209,12 +210,28 @@ async def test_an_entry_with_no_actor_names_the_system(db: FakeCrmDB, on: str) -
         assert _entered(db)[0]["changed_by"] == crm_pipeline.SYSTEM_ACTOR
 
 
+async def test_an_entry_that_fails_keeps_the_record_and_names_no_person(
+    db: FakeCrmDB, on: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mutation: take the `try` or the savepoint out of `record_entry` -> red."""
+    told: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(crm_pipeline, "_log", SimpleNamespace(
+        warning=lambda event, **kw: told.append((event, kw))))
+    db.fail_on("INSERT INTO crm_status_changes")
+    lead = await crm_records.create_record(
+        LEADS, crm_core.LeadIn(first_name="Ada", email="ada@secret.test"), USER)
+    assert [r["id"] for r in db.rows("crm_leads")] == [lead["id"]]
+    assert _entered(db) == []
+    assert (db.savepoints, db.savepoint_rollbacks) == (1, 1)
+    assert told == [("crm.journey.entry_failed", {
+        "entity_type": "lead", "record_id": lead["id"], "error_class": "RuntimeError"})]
+
+
 # ── The readers ─────────────────────────────────────────────────────────────
 
 
 async def test_an_entry_row_changes_no_number_of_the_funnel(db: FakeCrmDB) -> None:
-    """The old funnel counts moves. Mutation: count each row as a transition,
-    or tally an entry in `unmatched` -> red."""
+    """The old funnel reads moves. Mutation: drop `event = 'move'` -> red."""
     first, second = db.rows("crm_deal_statuses")
     deal = db.seed("crm_deals", name="Pump", status_id=str(second["id"]))
     fresh = db.seed("crm_deals", name="Valve", status_id=str(first["id"]))
@@ -229,16 +246,19 @@ async def test_an_entry_row_changes_no_number_of_the_funnel(db: FakeCrmDB) -> No
     assert (before.transitions, before.unmatched) == (1, [])
 
 
-async def test_an_entry_row_is_a_visit(db: FakeCrmDB) -> None:
-    """A deal that the log saw come in, and that sits in a later stage now."""
-    first, second = db.rows("crm_deal_statuses")
-    deal = db.seed("crm_deals", name="Pump", status_id=str(second["id"]))
+async def test_an_entry_row_is_no_visit_of_the_old_funnel(db: FakeCrmDB) -> None:
+    """The old name of a renamed stage names another stage now. The entry row
+    holds that old name, and the deal never went to the new stage."""
+    first, _ = db.rows("crm_deal_statuses")
+    deal = db.seed("crm_deals", name="Pump", status_id=str(first["id"]))
     db.seed("crm_status_changes", entity_type="deal", entity_id=str(deal.id), event="entered",
             from_status=None, to_status=first["name"], changed_by="a", dwell_seconds=None)
+    first["name"], old = "Fresh", first["name"]
+    db.seed("crm_deal_statuses", name=old, type="open", position=90, probability=0)
     report = await crm_reports.funnel_report(user=USER)
     assert [(s.status.name, s.entered, s.advanced) for s in report.stages] == [
-        ("Qualification", 1, 1), ("Proposal", 1, 0)]
-    assert report.transitions == 0
+        ("Fresh", 1, 0), ("Proposal", 0, 0), (old, 0, 0)]
+    assert (report.transitions, report.unmatched) == (0, [])
 
 
 # ── The fake and the migration ──────────────────────────────────────────────

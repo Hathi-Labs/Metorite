@@ -330,7 +330,7 @@ async def _new_deal(ctx: SubmitContext, place: Place, values: dict[str, Any],
         if checked:
             row["custom"] = checked
     made = await insert_row(ctx.db, "crm_deals", row)
-    # CRX 4a: the entry row, in the savepoint of the deal. A twin makes none.
+    # CRX 4a: the entry row. A failed one keeps the deal, and a twin makes none.
     await record_entry(ctx.db, DEALS, made, actor=FORM_ACTOR, origin=ORIGIN_LIVE)
     return str(made.id)
 
