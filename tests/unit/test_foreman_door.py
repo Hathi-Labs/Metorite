@@ -43,7 +43,8 @@ from agent_edge import bearer, connector_link, foreman_door, gateway_client
 from agent_edge.app import create_app
 
 REPO = Path(__file__).resolve().parents[2]
-ORG, OTHER_ORG, CONN = (str(uuid.uuid4()) for _ in range(3))
+# Fixed, because a test id may hold one (CIV-4e-2).
+ORG, OTHER_ORG, CONN = (str(uuid.UUID(int=n)) for n in (5957, 5958, 5959))
 TOKEN = "mbt_" + "A" * 43
 DEAD = "mbt_" + "B" * 43
 KEY = "foreman-door-signing-key-" + "k" * 24
