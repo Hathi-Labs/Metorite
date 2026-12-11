@@ -459,11 +459,11 @@ interface AgentChatProps {
    * CO-19a (`chat_organization.md` §7.4, `lib/chatMove.ts`): move the member's
    * words and files to a new chat. Ctrl+Shift+Enter in the message box calls
    * it, and so does "Move to a new chat" in the menu of the member's newest
-   * message. It resolves with null when the new chat opened, or with the words
+   * message. It resolves with nothing when the new chat opened, or with the words
    * of the refusal. Pass it only from the shell's dock, and only while
    * `CHAT_MOVE_ORGS` holds the org. With no prop, nothing changes.
    */
-  onMoveToNewChat?: (move: { text: string; files: File[]; typed: boolean }) => Promise<string | null>;
+  onMoveToNewChat?: (move: { text: string; files: File[]; typed: boolean }) => Promise<string | undefined>;
 }
 
 /** The `answer` of a resolved card that closed with no answer. */

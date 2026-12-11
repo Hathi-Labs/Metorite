@@ -635,7 +635,7 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
   // once through `autoSend`. The old chat is not touched, so a reply that runs
   // there runs on: its stream writes to `chatStore`, which outlives the mount.
   const moveToNewChat = useCallback(
-    async (move: { text: string; files: File[]; typed: boolean }): Promise<string | null> => {
+    async (move: { text: string; files: File[]; typed: boolean }): Promise<string | undefined> => {
       if (!activeId) return MOVE_COPY.retry;
       const opened = await requestContinue(activeId, fetch, { mode: "move" });
       if (!opened.ok) return moveCopy(opened.status);
@@ -654,7 +654,7 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
           setSessions(merged);
         })
         .catch(() => {});
-      return null;
+      return undefined;
     },
     [activeId, refresh],
   );
