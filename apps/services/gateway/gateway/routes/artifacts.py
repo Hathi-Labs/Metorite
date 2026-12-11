@@ -46,6 +46,7 @@ async def list_artifacts(
     kind: str | None = Query(None, max_length=20),
     made_by: str | None = Query(None, max_length=120),
     via: str | None = Query(None, max_length=80),
+    by: str | None = Query(None, max_length=10, description="member or agent"),
     session_id: str | None = Query(None, max_length=200),
     scope: str | None = Query(None, max_length=20),
     status: str = Query("active", max_length=20),
@@ -59,7 +60,7 @@ async def list_artifacts(
         raise _off()
     rows = await registry.list_artifacts(
         _user.email or "",
-        q=q, kind=kind, made_by=made_by, via=via, session_id=session_id,
+        q=q, kind=kind, made_by=made_by, via=via, by=by, session_id=session_id,
         scope=scope, status=status, sort=sort, limit=limit, offset=offset,
     )
     from gateway.chat_keep import stays

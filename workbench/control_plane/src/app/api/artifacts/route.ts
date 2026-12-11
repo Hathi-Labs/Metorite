@@ -1,7 +1,9 @@
 /**
- * GET /api/artifacts?session_id=&limit=
- * The artifact registry of one chat (WS-60 AM-10): the delete dialog counts the
- * files that stay. The gateway answers 404 while the registry is off.
+ * GET /api/artifacts?q=&kind=&by=&session_id=&sort=&limit=&offset=
+ * The artifact registry (WS-60 AM-10, AM-2a). The delete dialog counts the files
+ * of one chat that stay, and the library page lists and searches the member's own
+ * files. `/api/artifacts/[id]` reads one row, and `/api/artifacts/[id]/content`
+ * reads its bytes. The gateway answers 404 while the registry is off.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/lib/gateway";
@@ -13,7 +15,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   if (me instanceof NextResponse) return me;
   try {
     const upstream = new URL(`${GATEWAY_URL}/artifacts`);
-    for (const name of ["session_id", "limit"]) {
+    for (const name of ["session_id", "limit", "offset", "q", "kind", "by", "sort"]) {
       const value = req.nextUrl.searchParams.get(name);
       if (value) upstream.searchParams.set(name, value);
     }
