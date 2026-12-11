@@ -139,6 +139,18 @@ PARSER_NONE = "none"
 #: The code of a run that the adapter could not serve (KC-5b builds the fetch).
 CODE_FETCH_UNAVAILABLE = "fetch_unavailable"
 
+#: The code of a run that skipped a file, because its reader ended (task 6072).
+#: The run closes ``stopped``, so the loop waits INDEX_RETRY_SECONDS.
+CODE_FILES_SKIPPED = "files_skipped"
+
+#: A file whose reader ends this many times is refused. Two counts are this far
+#: apart, so one release or one memory shortage counts once.
+READ_TRIES = 3
+READ_TRY_GAP_SECONDS = 10 * 60
+#: ``(node id, stamp)`` to ``(count, time of the last one)``. A restart clears it.
+_read_tries: dict[tuple[str, str], tuple[int, float]] = {}
+_MAX_READ_TRIES = 1_000
+
 #: The provider answers that mean "this file, for ever": no access, or gone.
 PERMANENT_CODES = frozenset({"http_403", "http_404"})
 
@@ -308,6 +320,20 @@ async def _extract(data: bytes, suffix: str,
                 asyncio.to_thread(_read_file, data, suffix, name), timeout=EXTRACT_WAIT_SECONDS)
 
 
+def _last_try(row: _Pending) -> bool:
+    """Count one read of *row* that ended with no answer. True on the last try."""
+    key, now = (row.id, row.stamp), time.monotonic()
+    count, last = _read_tries.pop(key, (0, float("-inf")))
+    if now - last >= READ_TRY_GAP_SECONDS:
+        count, last = count + 1, now
+    if count >= READ_TRIES:
+        return True
+    if len(_read_tries) >= _MAX_READ_TRIES:
+        del _read_tries[next(iter(_read_tries))]
+    _read_tries[key] = count, last
+    return False
+
+
 class _IndexRun(engine._SourceRun):
     """One index pass of one source, after it took the lock.
 
@@ -437,6 +463,11 @@ class _IndexRun(engine._SourceRun):
         except attachment_child.ReaderEnded:
             # The child ended on this file. The file or the server is the cause,
             # so nothing is stored, and this run goes on with the next file.
+            if self.should_stop():
+                raise engine._Shutdown() from None
+            if _last_try(row):
+                await self._refuse(row, "reader_ended")
+                return
             self.counts["skipped"] = int(self.counts.get("skipped", 0)) + 1
             return
         except attachment_child.ReaderUnavailable:
@@ -556,6 +587,11 @@ async def run_index(
         _log.warning("knowledge.index_failed", organization_id=org, source_id=source_id,
                      code=out.error)
         return out
+    if run.counts.get("skipped"):
+        out = await run.close(runs.STATUS_STOPPED, CODE_FILES_SKIPPED, source_error=False)
+        _log.warning("knowledge.index_files_skipped", organization_id=org,
+                     source_id=source_id, skipped=run.counts["skipped"])
+        return out
     out = await run.close_pass()
     _log.info("knowledge.index_ok", organization_id=org, source_id=source_id,
               **{k: v for k, v in run.counts.items() if isinstance(v, int | bool)})
@@ -564,6 +600,7 @@ async def run_index(
 
 __all__ = [
     "CODE_FETCH_UNAVAILABLE",
+    "CODE_FILES_SKIPPED",
     "DEPTH",
     "MAX_BYTES",
     "MAX_FETCH_BYTES",

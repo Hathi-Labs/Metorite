@@ -33,6 +33,7 @@ import functools
 import json
 import signal
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -334,7 +335,8 @@ def _read(op: str, data: bytes, suffix: str) -> Any:
         except (ValueError, KeyError, TypeError, IndexError, AttributeError):
             answer.bad = True
     code = getattr(running._proc, "returncode", None)
-    why = ("flooded" if answer.flooded else "bad_answer" if answer.bad
+    why = ("cancelled" if running._cancelled
+           else "flooded" if answer.flooded else "bad_answer" if answer.bad
            else "timeout" if answer.timed_out or code == -getattr(signal, "SIGXCPU", 0)
            else "memory" if code == EXIT_MEMORY
            else "crash" if answer.ended else "no_answer")
@@ -346,7 +348,7 @@ def _read(op: str, data: bytes, suffix: str) -> Any:
     if why == "memory":
         # OCR draws a page in its own child, so it may still read a PDF.
         raise (FontsRefused if suffix == ".pdf" else AttachmentRefused)(_MEMORY)
-    if why == "no_answer":
+    if why in ("no_answer", "cancelled"):
         raise ReaderEnded(_CRASHED)
     raise AttachmentRefused(_CRASHED)
 
@@ -387,18 +389,28 @@ _CHECK_PDF = (
 )
 
 
+#: The tries of :func:`check`, because a busy box is no fault of the reader.
+CHECK_TRIES = 3
+CHECK_PAUSE_S = 2.0
+
+
 def check() -> bool:
     """True when a child reads a tiny text file and a tiny PDF on this system.
 
     The deploy calls it before it restarts the gateway
     (``scripts/attachment_reader_check.py``), and the gateway calls it once at
-    its start. It logs an error when a read fails.
+    its start, in a thread. It logs an error when the last try fails.
     """
-    try:
-        if extract_text(b"ok", ".txt").text == "ok" and extract_text(_CHECK_PDF, ".pdf").read == 1:
-            return True
-        why = "wrong_answer"
-    except Exception as exc:  # each fault is the answer of the check
-        why = f"{type(exc).__name__}: {exc}"[:200]
+    why = ""
+    for attempt in range(CHECK_TRIES):
+        if attempt:
+            time.sleep(CHECK_PAUSE_S)
+        try:
+            if (extract_text(b"ok", ".txt").text == "ok"
+                    and extract_text(_CHECK_PDF, ".pdf").read == 1):
+                return True
+            why = "wrong_answer"
+        except Exception as exc:  # each fault is the answer of the check
+            why = f"{type(exc).__name__}: {exc}"[:200]
     _log.error("attachment.reader_unavailable", why=why, at="check")
     return False

@@ -1357,7 +1357,9 @@ stores no refusal.
 
 **A child that ends with no answer** (`ReaderEnded`). The cause is the server or
 the file, so no caller stores a refusal. The Knowledge index skips the file in
-that run and reads the next one. Mail insights waits, and it counts the wait, so
+that run and reads the next one. That run closes `stopped` (`files_skipped`), so
+the next one waits 15 minutes. After 3 tries, at least 10 minutes apart, the file
+is refused. Mail insights waits, and it counts the wait, so
 a poison file stops after its busy limit. Out of memory is not in this class. The
 child says it with an exit code, because a line of text needs memory too.
 
@@ -1370,7 +1372,8 @@ and its slot comes back.
 
 **The check of a release.** `vps_apply.sh` reads two tiny files through the new
 code before it restarts the gateway. It tries three times. When no read works, the
-release stops and the old gateway serves on. The step also prints whether
+release stops and the old gateway serves on. `ATTACHMENT_CHECK=warn` in the `.env`
+of the box lets a hotfix ship without a reader. Remove that line after it. The step also prints whether
 `ATTACHMENT_OCR` is on, and a WARN when it is off. The gateway does the same read
 once at its start, and only logs.
 

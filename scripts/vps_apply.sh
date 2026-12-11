@@ -1541,6 +1541,13 @@ attachment_reader_check() {  # <app dir>
   if (cd "$app" && "${cmd[@]}"); then return 0; fi
   echo "    !! no attachment reads in the confined child (task 6072)."
   echo "       Look for attachment.reader_unavailable above. The cause is Landlock, seccomp or a package."
+  # The way out for a hotfix: ATTACHMENT_CHECK=warn in the environment of this
+  # script, or as a line of the .env, which a release reads.
+  if [ "${ATTACHMENT_CHECK:-}" = "warn" ] || grep -qx 'ATTACHMENT_CHECK=warn' "$app/.env" 2>/dev/null; then
+    echo "    WARN ATTACHMENT_CHECK=warn: the release goes on, and NO attachment reads after it."
+    return 0
+  fi
+  echo "       To ship a hotfix first, set ATTACHMENT_CHECK=warn in $app/.env."
   return 1
 }
 

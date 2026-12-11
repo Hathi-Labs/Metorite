@@ -363,6 +363,8 @@ class TestTheFaults:
         _fake(monkeypatch, "import os, signal; os.kill(os.getpid(), signal.SIGKILL)")
         run = object.__new__(kb_index._IndexRun)
         run.bytes, run.counts = 0, {}
+        run.should_stop = lambda: False
+        monkeypatch.setattr(kb_index, "_read_tries", {})
 
         class _Fetched:
             data, suffix = b"x", ".txt"
@@ -718,14 +720,15 @@ async def test_a_cancelled_request_kills_its_child(monkeypatch, tmp_path, door) 
             await asyncio.sleep(0.02)
         assert kills == []
         task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        [proc] = {id(p): p for p in kills}.values()
-        while proc.poll() is None:
-            await asyncio.sleep(0.02)
-        # The slot comes back when the child is gone.
-        while tools._ORG_PARSES:
-            await asyncio.sleep(0.02)
+        with capture_logs() as logs:
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            [proc] = {id(p): p for p in kills}.values()
+            # The slot comes back when the child is gone.
+            while proc.poll() is None or tools._ORG_PARSES or not logs:
+                await asyncio.sleep(0.02)
+    # Not the line of a kill by the kernel.
+    assert [(e["event"], e["why"]) for e in logs] == [("attachment.reader_ended", "cancelled")]
 
 
 # ── The check of a release ───────────────────────────────────────────────────
@@ -738,6 +741,7 @@ class TestTheReleaseCheck:
 
     def test_a_box_that_cannot_confine_fails_loudly(self, monkeypatch) -> None:
         _fake(monkeypatch, "print('{\"fault\": \"unavailable\"}')")
+        monkeypatch.setattr(ac, "CHECK_PAUSE_S", 0)
         with capture_logs() as logs:
             assert ac.check() is False
         assert ("error", "check") in [(e["log_level"], e.get("at")) for e in logs]
@@ -745,11 +749,18 @@ class TestTheReleaseCheck:
     @pytest.mark.parametrize(("answers", "code"), [
         ([True], 0), ([False, False, True], 0), ([False] * 3, 1)], ids=["good", "busy", "bad"])
     def test_a_busy_box_gets_three_tries(self, monkeypatch, answers, code) -> None:
-        script = _check_script()
         left = list(answers)
-        monkeypatch.setattr(ac, "check", lambda: left.pop(0))
-        monkeypatch.setattr(script, "PAUSE_S", 0)
-        assert script.main() == code and left == []
+
+        def _read(_data: bytes, suffix: str) -> Any:
+            if suffix == ".txt" and not left.pop(0):
+                raise ac.ReaderUnavailable("busy")
+            return at.Extracted("ok", "txt", "line", 1, 1, False)
+
+        monkeypatch.setattr(ac, "extract_text", _read)
+        monkeypatch.setattr(ac, "CHECK_PAUSE_S", 0)
+        with capture_logs() as logs:
+            assert _check_script().main() == code and left == []
+        assert len(logs) == code  # the last try only
 
     @pytest.mark.parametrize("on", [True, False])
     def test_the_release_says_whether_ocr_is_on(self, monkeypatch, capsys, on) -> None:
@@ -780,8 +791,15 @@ class TestTheReleaseCheck:
         assert "exit 1" in lines[check:lines.index("}", check)]
 
     @pytest.mark.skipif(shutil.which("bash") is None, reason="no bash")
-    @pytest.mark.parametrize("code", [0, 1])
-    def test_the_deploy_step_gives_the_code_of_the_check(self, tmp_path, code) -> None:
+    @pytest.mark.parametrize(("code", "way", "want"), [
+        (0, "", 0), (1, "", 7), (1, "env", 0), (1, "file", 0), (1, "env-off", 7),
+    ])
+    def test_the_deploy_step_gives_the_code_of_the_check(
+        self, tmp_path, code, way, want,
+    ) -> None:
+        (tmp_path / ".env").write_text("A=1\n" + "ATTACHMENT_CHECK=warn\n" * (way == "file"))
+        env = {**os.environ, "BH2_PYTHON": sys.executable,
+               "ATTACHMENT_CHECK": {"env": "warn", "env-off": "0"}.get(way, "")}
         text = (REPO / "scripts" / "vps_apply.sh").read_text(encoding="utf-8")
         fn = text[text.index("attachment_reader_check() {"):]
         fn = fn[:fn.index("\n}\n") + 3]
@@ -792,8 +810,9 @@ class TestTheReleaseCheck:
             ["bash", "-c", f'set -e\n{fn}\nattachment_reader_check "$1" || exit 7', "x",
              str(tmp_path)],
             capture_output=True, text=True, encoding="utf-8", timeout=60,
-            env={**os.environ, "BH2_PYTHON": sys.executable}, check=False)
-        assert out.returncode == (7 if code else 0), out.stderr
+            env=env, check=False)
+        assert out.returncode == want, out.stderr
+        assert ("WARN ATTACHMENT_CHECK=warn" in out.stdout) is (code == 1 and want == 0)
         assert f"in {tmp_path}" in out.stdout  # where the settings find the .env
         assert ("no attachment reads" in out.stdout) is bool(code)
 

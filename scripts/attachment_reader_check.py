@@ -10,10 +10,6 @@ It also prints whether OCR is on, as the settings of the new code read the
 from __future__ import annotations
 
 import sys
-import time
-
-ATTEMPTS = 3
-PAUSE_S = 2.0
 
 
 def ocr_line() -> str:
@@ -33,13 +29,10 @@ def main() -> int:
     from acb_skills.attachment_child import check
 
     print(ocr_line(), flush=True)
-    for attempt in range(ATTEMPTS):
-        if attempt:
-            time.sleep(PAUSE_S)
-        if check():
-            print("    the attachment reader reads in its confined child", flush=True)
-            return 0
-    return 1
+    if not check():
+        return 1
+    print("    the attachment reader reads in its confined child", flush=True)
+    return 0
 
 
 if __name__ == "__main__":
