@@ -519,10 +519,19 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
   it("gives each role of §3.1 the value of the AROH_LOOK mirror, in both modes and both apps", () => {
     // A member's accent wins over the glyph and the active row, so each of
     // the two reads the member's ink first. The brand value is the fallback.
+    // Dark writes `var(--primary-text)`, the accent as text. Light writes the
+    // member's ink with the brand value as the fallback. Any other value
+    // throws, so a wrong token cannot pass as the accent.
     const ink = (t: Record<string, string>, token: string) => {
-      const value = resolve(t, token);
+      const value = t[token];
+      if (t === dark) {
+        if (value !== "var(--primary-text)") throw new Error(`dark ${token} is ${value}`);
+        expect(t["--primary-text"]).toBe("var(--primary-text-on-dark, var(--primary))");
+        return resolve(t, "--primary");
+      }
       const own = /^var\(--primary-text-on-light, (#[0-9a-f]{6})\)$/.exec(value);
-      return own ? own[1] : resolve(t, "--primary");
+      if (!own) throw new Error(`light ${token} is ${value}`);
+      return own[1];
     };
     const cp = (t: Record<string, string>) => ({
       controlEdge: resolve(t, "--input"),
@@ -745,6 +754,11 @@ describe("6b. the contrast of aroh_look.md §3.2", () => {
       expect(t["--aroh-tile"]).not.toMatch(/--primary|color-mix/);
     }
     expect(block(CP.layer, LOOK.dark)["--aroh-active-weight"]).toBe("600");
+    // The class reads the tile tokens, so the glyph cannot take another colour.
+    const tileRule = CP.layer.match(/html\[data-brand="aroh"\] \.aroh-icon-tile \{([^}]*)\}/)?.[1] ?? "";
+    expect(tileRule).toMatch(/background-color:\s*var\(--aroh-tile\);/);
+    expect(tileRule).toMatch(/(^|[;\s])color:\s*var\(--aroh-tile-ink\);/);
+    expect(tileRule).toMatch(/box-shadow:\s*inset 0 0 0 1px var\(--border\);/);
   });
 
   it("keeps the accent as text, and the second text, at AA on a tint of the accent and on each neutral fill", () => {
@@ -908,16 +922,41 @@ describe("8. the gradients and the motion (aroh_look.md §7)", () => {
     const forced = top.filter((r) => r.head === FORCED);
     expect(forced).toHaveLength(1);
     const rules = topRules(forced[0].body);
-    const all = rules.map((r) => `${r.head}{${r.body}}`).join("\n");
-    for (const [, prop, value] of all.matchAll(/([\w-]*(?:color|background|outline))\s*:\s*([^;}]+)/g)) {
-      if (prop === "forced-color-adjust") continue;
-      expect(value.trim(), prop).toMatch(/^(Highlight|HighlightText|inherit|2px solid Highlight)$/);
+    // Each body ends with a semicolon here, so the last declaration of a
+    // rule is read too, with or without its own.
+    const all = rules.map((r) => `${r.head}{${r.body.trim().replace(/;?$/, ";")}}`).join("\n");
+    // The browser keeps its own text and ground, so no text can become
+    // unreadable in a contrast theme. A fill on a container did that.
+    expect(all).not.toContain("forced-color-adjust");
+    expect(all).not.toMatch(/(^|[;{\s])color\s*:/);
+    const decls = [...all.matchAll(/([\w-]+)\s*:\s*([^;{}]+);/g)].map((m) => [m[1], m[2].trim()]);
+    expect(decls.length).toBeGreaterThan(5);
+    for (const [prop, value] of decls) {
+      if (prop === "outline-offset") expect(value).toMatch(/^-?2px$/);
+      else if (prop === "outline") expect(value).toBe("2px solid Highlight");
+      else {
+        expect(["border-color", "background-color"], prop).toContain(prop);
+        expect(value, prop).toMatch(/^(Highlight|HighlightText)$/);
+      }
     }
-    const heads = rules.map((r) => r.head).join("\n");
-    expect(heads).toContain(":focus-visible");
-    expect(heads).toContain('[aria-current="page"]');
-    expect(heads).toContain('[aria-selected="true"]');
-    expect(heads).toContain("::before");
+    // A selected state is a ring, never a fill: only a checked input and the
+    // bar of the active row take a background.
+    for (const r of rules) {
+      if (!/background-color/.test(r.body)) continue;
+      expect(r.head, r.head).toMatch(/^html\[data-brand="aroh"\] (input:is\(:checked, :indeterminate\)(::after)?|\[aria-current="page"\]::before)$/);
+    }
+    const heads = rules.map((r) => r.head);
+    // Each state of §6a keeps its rule: a state that loses it shows nothing.
+    const ring = rules.find((r) => /outline-offset:\s*-2px/.test(r.body));
+    for (const state of ['[aria-current="page"]', '[aria-current="true"]', '[aria-selected="true"]', '[aria-pressed="true"]', '[aria-checked="true"]']) {
+      expect(ring?.head, state).toContain(state);
+    }
+    for (const head of ['[aria-current="page"]::before', "input:is(:checked, :indeterminate)", "input:is(:checked, :indeterminate)::after"]) {
+      expect(heads, head).toContain(`html[data-brand="aroh"] ${head}`);
+    }
+    // The focus ring comes last and sits outside, so it shows on a selected element.
+    expect(heads[heads.length - 1]).toBe('html[data-brand="aroh"] :focus-visible');
+    expect(rules[rules.length - 1].body).toMatch(/outline-offset:\s*2px/);
     expect(all).not.toMatch(/#[0-9a-f]{3,8}\b|rgb|var\(/i);
   });
 
