@@ -146,7 +146,7 @@ _STATE_SQL = (
     "CASE WHEN s.state IN ('waiting', 'taken')"
     f"     AND (s.made_at <= now() - interval '{ORDER_TTL_HOURS} hours'"
     "          OR NOT EXISTS (SELECT 1 FROM pm_agent_runs sr"
-    "                          WHERE sr.id = s.run_id"
+    "                          WHERE sr.id = s.run_id AND sr.task_id IS NOT NULL"
     f"                           AND sr.status IN ({_OPEN_RUN_STATES_SQL})))"
     " THEN 'cancelled' ELSE s.state END"
 )
