@@ -310,6 +310,22 @@ describe("an Aroh build draws Phosphor", SLOW, () => {
     }
   });
 
+  it("the snooze choices of one menu never share a glyph", () => {
+    // "This evening" and "Tomorrow morning" had one glyph (task 6080, second verifier).
+    const { draw } = aroh;
+    const table = /CHOICE_ICON = \{([^}]+)\}/.exec(read("lib/shell/ReminderActs.tsx"));
+    const names = [...(table?.[1] ?? "").matchAll(/"([A-Za-z0-9]+)"/g)].map((m) => m[1]);
+    expect(names.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(names.map((name) => draw({ name }))).size).toBe(names.length);
+  });
+
+  it("the panel that folds and the panel that stays open differ", () => {
+    // Settings, Appearance shows the two side by side as option pills.
+    const { draw } = aroh;
+    expect(draw({ name: "PanelLeftClose" })).not.toBe(draw({ name: "PanelLeft" }));
+    expect(draw({ name: "PanelRightClose" })).toContain('transform="scale(-1, 1)"');
+  });
+
   it("the action that removes a star draws the solid star, not the star again", () => {
     const { draw } = aroh;
     expect(draw({ name: "StarOff" })).not.toBe(draw({ name: "Star" }));

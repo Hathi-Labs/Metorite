@@ -360,6 +360,7 @@ import { ShieldCheckIcon } from "@phosphor-icons/react/dist/ssr/ShieldCheck";
 import { ShieldSlashIcon } from "@phosphor-icons/react/dist/ssr/ShieldSlash";
 import { ShieldWarningIcon } from "@phosphor-icons/react/dist/ssr/ShieldWarning";
 import { ShoppingCartIcon } from "@phosphor-icons/react/dist/ssr/ShoppingCart";
+import { SidebarIcon } from "@phosphor-icons/react/dist/ssr/Sidebar";
 import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/ssr/SidebarSimple";
 import { SigmaIcon } from "@phosphor-icons/react/dist/ssr/Sigma";
 import { SignInIcon } from "@phosphor-icons/react/dist/ssr/SignIn";
@@ -560,7 +561,8 @@ const solid = (glyph: PhosphorGlyph): PackEntry => ({ solid: glyph });
  *   both (`Trash` and `Trash2`), or has no closer one (`SearchX`).
  * - Two names that sit side by side must NOT share a glyph. The apps of the
  *   navigation are the case: `FolderKanban` (Projects) and `KanbanSquare`
- *   (CRM). `lib/iconPack.test.ts` holds it for `nav.ts`.
+ *   (CRM). `lib/iconPack.test.ts` holds it for `nav.ts` and for the snooze
+ *   choices (`Sunset` and `Sunrise`).
  * - Phosphor has no star with a stroke through it. `StarOff` is the solid
  *   star: the action that removes a star shows the star that is set.
  * - The right-hand panel names take the mirror image of the left-hand glyph.
@@ -661,9 +663,9 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     MoveHorizontal: ArrowsHorizontalIcon, MoveRight: ArrowRightIcon, Network: NetworkIcon,
     Newspaper: NewspaperIcon, OctagonAlert: WarningOctagonIcon, Package: PackageIcon,
     PackageOpen: PackageIcon, PaintBucket: PaintBucketIcon, Palette: PaletteIcon,
-    PanelLeft: SidebarSimpleIcon, PanelLeftClose: SidebarSimpleIcon,
+    PanelLeft: SidebarSimpleIcon, PanelLeftClose: SidebarIcon,
     PanelLeftOpen: SidebarSimpleIcon, PanelRight: mirrored(SidebarSimpleIcon),
-    PanelRightClose: mirrored(SidebarSimpleIcon), PanelRightOpen: mirrored(SidebarSimpleIcon),
+    PanelRightClose: mirrored(SidebarIcon), PanelRightOpen: mirrored(SidebarSimpleIcon),
     PanelTop: SquareSplitVerticalIcon, PanelsTopLeft: LayoutIcon, Paperclip: PaperclipIcon,
     Pause: PauseIcon, PauseCircle: PauseCircleIcon, PenLine: PencilSimpleLineIcon,
     PenSquare: NotePencilIcon, PenTool: PenNibIcon, Pencil: PencilSimpleIcon,
@@ -694,7 +696,7 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     StarOff: solid(StarIcon), Stethoscope: StethoscopeIcon, StickyNote: NoteIcon,
     StretchHorizontal: ArrowsOutLineHorizontalIcon, Strikethrough: TextStrikethroughIcon,
     Subscript: TextSubscriptIcon, Sun: SunIcon, SunMoon: CircleHalfIcon, Sunrise: SunHorizonIcon,
-    Sunset: SunHorizonIcon, Superscript: TextSuperscriptIcon, Table: TableIcon, Table2: TableIcon,
+    Sunset: MoonStarsIcon, Superscript: TextSuperscriptIcon, Table: TableIcon, Table2: TableIcon,
     TableCellsMerge: ArrowsMergeIcon, TableCellsSplit: ArrowsSplitIcon, Tag: TagIcon,
     Tags: TagIcon, Target: TargetIcon, Telescope: BinocularsIcon, Terminal: TerminalIcon,
     Text: TextAlignLeftIcon, TextCursorInput: TextboxIcon, ThumbsDown: ThumbsDownIcon,
