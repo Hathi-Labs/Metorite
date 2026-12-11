@@ -90,6 +90,8 @@ let latestRecord = "";
  * on the new one. The same latest-wins rule as `latestRelated`.
  */
 let latestList = 0;
+/** The newest read of the Reports tab. An older answer is dropped (CRM-M3f, M17). */
+let latestReports = 0;
 
 /** One list view as a key: the entity and its request, page included. */
 function listKey(entity: EntitySlug, view: CrmView): string {
@@ -556,6 +558,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     // `lastView` like every other loader: `refreshCollection()` reads it to
     // decide what is on screen, and a tab that does not record itself there
     // is one a write silently fails to refresh.
+    const asked = ++latestReports;
     set({ loading: true, lastView: view, reportsPipeline: pipelineId });
     try {
       // All four together: they are four independent GETs and the tab shows
@@ -571,15 +574,18 @@ export const useCrmStore = create<CrmState>((set, get) => ({
         // blanks nothing else (CRM-M3f).
         api.getLeadPipelineReport().catch(() => null),
       ]);
+      // A quick second choice in the picker wins: the older answer is dropped.
+      if (asked !== latestReports) return;
       set({ reports: { pipeline, funnel, winLoss, owners, leadPipelines }, error: null });
     } catch (err) {
+      if (asked !== latestReports) return;
       // The stale payload is dropped rather than left on screen: a report that
       // keeps rendering last week's numbers under a failed refresh is the same
       // lie as a stale row after a 409, and it is worse here because nothing
       // about a chart says how old it is.
       set({ error: message(err), reports: null });
     } finally {
-      set({ loading: false });
+      if (asked === latestReports) set({ loading: false });
     }
   },
 

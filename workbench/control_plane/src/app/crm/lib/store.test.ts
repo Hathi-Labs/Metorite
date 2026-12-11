@@ -235,6 +235,19 @@ describe("loadReports", () => {
     expect(api.getWinLossReport).toHaveBeenLastCalledWith("p-web");
   });
 
+  it("drops the answer of an older choice when a newer one is made (CRM-M3f)", async () => {
+    let release: (value: unknown) => void = () => {};
+    vi.mocked(api.getPipelineReport).mockImplementationOnce(
+      () => new Promise((resolve) => { release = resolve; }) as never,
+    );
+    const older = useCrmStore.getState().loadReports(REPORTS_VIEW, "p-old");
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, "p-new");
+    release({ stages: [], count: 99, currency: "INR", amount: 0, weighted: 0, others: [] });
+    await older;
+    expect(useCrmStore.getState().reports?.pipeline.count).toBe(0);
+    expect(useCrmStore.getState().reportsPipeline).toBe("p-new");
+  });
+
   it("keeps the tab when the lead pipeline list fails (CRM-M3f)", async () => {
     vi.mocked(api.getLeadPipelineReport).mockRejectedValueOnce(new Error("boom"));
     await useCrmStore.getState().loadReports(REPORTS_VIEW);
