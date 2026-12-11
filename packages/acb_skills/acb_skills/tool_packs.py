@@ -527,7 +527,7 @@ _FORM_LINK = re.compile(r"/crm\?(?:[^\s()\[\]]*&)?form=[^\s&()\[\]]+")
 #: the Forms tab that edits a form from one that asks for mail
 #: (:func:`_changes_a_form`).
 _MAIL_ASK = re.compile(
-    r"(?i)(?:^|[.?!,;:\n]\s*|\b(?:and|then|also|please|you|me)\s+)"
+    r"(?i)(?:^|[.?!,;:\n]\s{0,20}+|\b(?:and|then|also|please|you|me)\s{1,20}+)"
     r"(?:reply|respond|answer|forward|send|check|read|search|find|summari[sz]e|open|show|draft|write)"
     r"\b[^.?!\n]{0,40}?\b(?:e-?mails?|mails?|inbox|mailbox)\b"
     r"(?!\s+(?:questions?|fields?|labels?|address|box|column|input|type|hint|required|optional)\b)"
