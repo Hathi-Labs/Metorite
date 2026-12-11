@@ -227,6 +227,7 @@
       "tests/unit/test_tenant_ladder_ledger_r8.py",
       "tests/unit/test_tenant_policy_empty_setting_r8.py",
       "tests/unit/test_tenant_policy_nullif.py",
+      "tests/unit/test_wa_trial_isolation.py",
       "tests/unit/test_worktree_remove.py",
       "tests/unit/test_xlsx_export.py"
     ],
