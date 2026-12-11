@@ -46,6 +46,7 @@ import type {
 import type { BusinessRule, MyChoice, RuleScope, RulesBody } from "./rules";
 import { CHANGE_PAGE_SIZE, type ChangeList } from "./changeHistory";
 import type { PipelinePlan } from "./newPipeline";
+import { funnelParams, type FunnelDropped, type FunnelQuery, type FunnelReportV2 } from "./funnel";
 import type { RecordCounts, ResetThen } from "./setup";
 import type { ResetResult } from "./startOver";
 import type {
@@ -536,6 +537,25 @@ export function getFunnelReport(pipelineId?: string | null): Promise<FunnelRepor
   return call<FunnelReport>(`/reports/funnel${qs ? `?${qs}` : ""}`);
 }
 
+// ── The funnel of drop-offs (CRX 4d, task 6059) ───────────────────────────
+// `GET /crm/reports/funnel/v2` and its `/dropped`. Behind `CRM_FUNNEL_ORGS`.
+
+export function getFunnelV2(query: FunnelQuery, signal?: AbortSignal): Promise<FunnelReportV2> {
+  return call<FunnelReportV2>(`/reports/funnel/v2?${funnelParams(query)}`, { signal });
+}
+
+export function getFunnelDropped(
+  query: FunnelQuery,
+  step: string,
+  page = 1,
+  signal?: AbortSignal,
+): Promise<FunnelDropped> {
+  return call<FunnelDropped>(
+    `/reports/funnel/v2/dropped?${funnelParams(query, { step, page })}`,
+    { signal },
+  );
+}
+
 export function getWinLossReport(pipelineId?: string | null): Promise<WinLossReport> {
   const params = new URLSearchParams();
   if (pipelineId) params.set("pipeline_id", pipelineId);
@@ -730,6 +750,11 @@ export type CrmModeBody = {
    * modules of its own. Each other CRM leaves it out.
    */
   modules?: boolean;
+  /**
+   * CRX 4c (task 6059): true when `CRM_FUNNEL_ORGS` lets this Native org use the
+   * funnel of drop-offs. Each other CRM leaves it out.
+   */
+  funnel?: boolean;
 };
 
 /**

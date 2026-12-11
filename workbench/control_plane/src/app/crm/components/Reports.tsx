@@ -80,6 +80,7 @@ export default function Reports({
   pipelineId = null,
   onPipeline,
   notice = null,
+  funnelScreen = null,
 }: {
   reports: CrmReports | null;
   loading: boolean;
@@ -90,6 +91,8 @@ export default function Reports({
   onPipeline?: (id: string | null) => void;
   /** A plain line above the blocks, for a fall back to all pipelines. */
   notice?: string | null;
+  /** CRX 4d: the new Funnel screen, for an org on `CRM_FUNNEL_ORGS`. Null draws the old funnel. */
+  funnelScreen?: React.ReactNode;
 }) {
   // The picker stays while a read fails or loads, so the member can go back.
   const picker =
@@ -127,7 +130,7 @@ export default function Reports({
       >
         <DigestCard />
         <Forecast reports={reports} />
-        <Funnel reports={reports} />
+        {funnelScreen ?? <Funnel reports={reports} />}
         <div className="grid gap-6 lg:grid-cols-2">
           <WinLoss reports={reports} />
           <Leaderboard reports={reports} pipelineChosen={Boolean(pipelineId)} />

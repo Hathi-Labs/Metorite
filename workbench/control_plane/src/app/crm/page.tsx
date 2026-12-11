@@ -73,6 +73,7 @@ import ChangeHistoryCard from "./components/ChangeHistory";
 import PipelineSettings from "./components/PipelineSettings";
 import QuickCreateModal from "./components/QuickCreateModal";
 import RecordList from "./components/RecordList";
+import FunnelScreen from "./components/FunnelScreen";
 import Reports from "./components/Reports";
 import RecordSheet from "./components/RecordSheet";
 import ModuleList from "./components/ModuleList";
@@ -177,6 +178,7 @@ import {
   useFieldDefs,
   useFieldLayout,
   useModulesFlag,
+  useFunnelFlag,
   useOwners,
   useLeadPipelines,
   usePipelineCreate,
@@ -263,6 +265,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // CRX-1b (task 2734): the modules that the company makes. "New module" is for
   // an admin of a Native CRM on `CRM_MODULES_ORGS`.
   const modulesFlag = useModulesFlag(ctx.mode === "native");
+  // CRX 4d (task 6059): the Funnel screen of the Reports tab. Native and `CRM_FUNNEL_ORGS` on.
+  const funnelFlag = useFunnelFlag(ctx.mode === "native");
   const canMakeModule = makeModuleOffered({ mode: ctx.mode, flag: modulesFlag, isAdmin: ctx.isAdmin });
   const [makingModule, setMakingModule] = useState(false);
   const [makingRecord, setMakingRecord] = useState(false);
@@ -1428,6 +1432,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 go(selectPipeline(view, id));
               }}
               notice={reportNotice}
+              funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} /> : null}
             />
           ) : view.tab === "forms" ? (
             // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.

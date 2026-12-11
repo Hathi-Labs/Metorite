@@ -1,0 +1,432 @@
+"use client";
+
+/**
+ * The Funnel screen of the Reports tab (CRX 4d, task 6059). It replaces the old
+ * funnel only for an org on `CRM_FUNNEL_ORGS` (`GET /crm/mode` says `funnel`).
+ *
+ * The route is `GET /crm/reports/funnel/v2`. ⚠️ **This file computes nothing.**
+ * Each count, percent and median comes from the route. `../lib/funnel.ts`
+ * holds the choices and the wording, and `crmFunnel.test.ts` tests them.
+ *
+ * Interaction: a member picks a funnel, a date range, a source and an owner,
+ * and sees the steps with their counts. A click on the "dropped" line of a step
+ * opens the records that stopped there, with their lost reasons.
+ */
+
+import Link from "next/link";
+import { useEffect, useMemo, useRef, useState } from "react";
+
+import Icon from "@/components/Icon";
+import { ModeSwitch } from "@/components/ModeSwitch";
+import Button from "@/components/ui/Button";
+import InfoTip from "@/components/ui/InfoTip";
+import { Input } from "@/components/ui/Input";
+import SelectButton from "@/components/ui/SelectButton";
+import { SkeletonRows } from "@/components/ui/Skeleton";
+import { Switch } from "@/components/ui/Switch";
+import { CrmError, getFunnelDropped, getFunnelV2 } from "../lib/api";
+import { barClass } from "../lib/reports";
+import {
+  ANYONE,
+  barPercent,
+  dropLine,
+  footnoteLines,
+  funnelChoices,
+  funnelError,
+  funnelRows,
+  funnelTotals,
+  idleText,
+  medianLine,
+  noSourceNotice,
+  percentText,
+  rangeDays,
+  RANGE_OPTIONS,
+  recordHref,
+  type FunnelBasis,
+  type FunnelDropped,
+  type FunnelQuery,
+  type FunnelReportV2,
+  type FunnelStep,
+  type RangeKey,
+} from "../lib/funnel";
+import { ME } from "../lib/filterBar";
+import { useLeadPipelines, useOwners } from "../lib/useCrmMode";
+import type { DealPipeline } from "../lib/types";
+
+type Read =
+  | { state: "loading" }
+  | { state: "error"; message: string; mirror: boolean }
+  | { state: "ready"; report: FunnelReportV2 };
+
+export default function FunnelScreen({ pipelines }: { pipelines: DealPipeline[] | null }) {
+  const { pipelines: leadPipelines } = useLeadPipelines(true);
+  const owners = useOwners(true);
+  const choices = useMemo(() => funnelChoices(pipelines, leadPipelines), [pipelines, leadPipelines]);
+  const [picked, setPicked] = useState<string | null>(null);
+  const choice = choices.find((c) => c.value === picked) ?? choices[0] ?? null;
+  const [range, setRange] = useState<RangeKey>("90");
+  const [sourceText, setSourceText] = useState("");
+  const [source, setSource] = useState("");
+  const [owner, setOwner] = useState(ANYONE);
+  const [recordedOnly, setRecordedOnly] = useState(false);
+  const [basis, setBasis] = useState<FunnelBasis>("previous");
+  const [read, setRead] = useState<Read>({ state: "loading" });
+  const [attempt, setAttempt] = useState(0);
+
+  // The source is free text, so it reads after the member stops typing.
+  useEffect(() => {
+    const t = setTimeout(() => setSource(sourceText), 500);
+    return () => clearTimeout(t);
+  }, [sourceText]);
+
+  const query: FunnelQuery | null = useMemo(() => {
+    if (!choice) return null;
+    const days = rangeDays(range);
+    return {
+      pipeline: choice.pipeline, chain: choice.chain, from: days.from, to: days.to,
+      source, owner, recordedOnly,
+    };
+  }, [choice, range, source, owner, recordedOnly]);
+  const queryKey = query ? JSON.stringify(query) : "";
+
+  useEffect(() => {
+    if (!query) return;
+    const ctl = new AbortController();
+    setRead((r) => (r.state === "ready" ? r : { state: "loading" }));
+    getFunnelV2(query, ctl.signal)
+      .then((report) => setRead({ state: "ready", report }))
+      .catch((e: unknown) => {
+        if (ctl.signal.aborted) return;
+        const err = e instanceof CrmError ? e : null;
+        setRead({
+          state: "error",
+          message: funnelError(err?.status, err?.code, err?.message ?? ""),
+          mirror: err?.status === 409,
+        });
+      });
+    return () => ctl.abort();
+    // `queryKey` stands for `query`, and `attempt` is the retry.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queryKey, attempt]);
+
+  const ownerOptions = useMemo(
+    () => [
+      { value: ANYONE, label: "Anyone" },
+      { value: ME, label: "Me" },
+      ...(owners ?? []).map((o) => ({ value: o.email, label: o.name || o.email })),
+    ],
+    [owners],
+  );
+
+  const controls = (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2" data-funnel-controls="">
+      <label className="flex items-center gap-2 text-xs text-muted-foreground">
+        Funnel
+        <SelectButton
+          label="Funnel"
+          value={choice?.value ?? ""}
+          options={choices.map((c) => ({ value: c.value, label: c.label, group: c.group }))}
+          onChange={setPicked}
+          widthClass="w-56"
+        />
+      </label>
+      <label className="flex items-center gap-2 text-xs text-muted-foreground">
+        Dates
+        <SelectButton
+          label="Dates"
+          value={range}
+          options={RANGE_OPTIONS}
+          defaultValue="all"
+          onChange={(v) => setRange(v as RangeKey)}
+          widthClass="w-40"
+        />
+      </label>
+      <label className="flex items-center gap-2 text-xs text-muted-foreground">
+        Source
+        <Input
+          inputSize="sm"
+          value={sourceText}
+          placeholder="All sources"
+          aria-label="Lead source"
+          onChange={(e) => setSourceText(e.target.value)}
+          className="w-36"
+        />
+      </label>
+      <label className="flex items-center gap-2 text-xs text-muted-foreground">
+        Owner
+        <SelectButton
+          label="Owner"
+          value={owner}
+          options={ownerOptions}
+          defaultValue={ANYONE}
+          onChange={setOwner}
+          widthClass="w-40"
+        />
+      </label>
+      <div className="sm:ml-auto">
+        <ModeSwitch<FunnelBasis>
+          modes={[
+            { id: "previous", icon: "ArrowRight", label: "Step to step" },
+            { id: "start", icon: "ChevronsRight", label: "From start" },
+          ]}
+          mode={basis}
+          onPick={setBasis}
+          label="Percent of"
+        />
+      </div>
+    </div>
+  );
+
+  return (
+    <section
+      className="rounded-xl border border-border bg-card p-4 sm:p-5"
+      data-crm-funnel=""
+      aria-label="Funnel"
+    >
+      <h2 className="text-sm font-semibold text-foreground">Funnel</h2>
+      <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
+        How far records came, and where they dropped off.
+        <InfoTip label="How the funnel is worked out">
+          A record counts at the furthest step it reached. A step shows the share of the step before, or of the first step. Won and Lost stand apart from the steps.
+        </InfoTip>
+      </p>
+      <div className="mt-4 space-y-4">
+        {controls}
+        {!choice ? (
+          <Empty>No pipeline to read yet.</Empty>
+        ) : read.state === "loading" ? (
+          <SkeletonRows count={5} label="Reading the funnel" />
+        ) : read.state === "error" ? (
+          <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-warning/40 bg-warning/10 p-3">
+            <Icon name="AlertTriangle" className="h-3.5 w-3.5 text-warning" />
+            <p className="min-w-0 flex-1 text-xs text-foreground">{read.message}</p>
+            {!read.mirror && (
+              <Button variant="secondary" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+                Try again
+              </Button>
+            )}
+          </div>
+        ) : (
+          <FunnelBody
+            report={read.report}
+            query={query!}
+            basis={basis}
+            recordedOnly={recordedOnly}
+            onRecordedOnly={setRecordedOnly}
+          />
+        )}
+      </div>
+    </section>
+  );
+}
+
+function Empty({ children }: { children: React.ReactNode }) {
+  return <p className="py-6 text-center text-xs text-muted-foreground">{children}</p>;
+}
+
+function FunnelBody({
+  report,
+  query,
+  basis,
+  recordedOnly,
+  onRecordedOnly,
+}: {
+  report: FunnelReportV2;
+  query: FunnelQuery;
+  basis: FunnelBasis;
+  recordedOnly: boolean;
+  onRecordedOnly: (next: boolean) => void;
+}) {
+  const rows = funnelRows(report.steps);
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const noSource = noSourceNotice(report);
+  const totals = funnelTotals(report);
+  return (
+    <>
+      {noSource ? (
+        <Empty>{noSource}</Empty>
+      ) : report.entered === 0 ? (
+        <Empty>No record entered this funnel in these dates.</Empty>
+      ) : (
+        <>
+          <ul className="space-y-3" data-funnel-steps="">
+            {rows.map((step, index) => (
+              <StepRow
+                key={step.key}
+                step={step}
+                index={index}
+                rows={rows}
+                basis={basis}
+                idleAfterDays={report.idle_after_days}
+                open={openKey === step.key}
+                onToggle={() => setOpenKey(openKey === step.key ? null : step.key)}
+                query={query}
+              />
+            ))}
+          </ul>
+          <p className="text-xs text-muted-foreground" data-funnel-totals="">
+            Won {totals.won} · Lost {totals.lost} · Still open {totals.open}. Each line that says
+            “dropped” opens the records that stopped there.
+          </p>
+        </>
+      )}
+      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3 text-[11px] text-muted-foreground">
+        <Switch checked={recordedOnly} onChange={onRecordedOnly} label="Recorded moves only" />
+        <span>Recorded moves only</span>
+      </div>
+      <ul className="space-y-1 text-[11px] text-muted-foreground" data-funnel-footnote="">
+        {footnoteLines(report).map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+function StepRow({
+  step,
+  index,
+  rows,
+  basis,
+  idleAfterDays,
+  open,
+  onToggle,
+  query,
+}: {
+  step: FunnelStep;
+  index: number;
+  rows: readonly FunnelStep[];
+  basis: FunnelBasis;
+  idleAfterDays: number;
+  open: boolean;
+  onToggle: () => void;
+  query: FunnelQuery;
+}) {
+  const pct = percentText(basis === "previous" ? step.percent_of_previous : step.percent_of_start);
+  const median = medianLine(step);
+  const line = dropLine(step, idleAfterDays);
+  return (
+    <li data-funnel-step={step.key}>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 sm:grid-cols-[9rem_minmax(0,1fr)_9rem]">
+        <span className="order-1 min-w-0 break-words text-xs font-medium text-foreground">
+          {step.label}
+        </span>
+        <span className="order-2 text-right text-xs tabular-nums text-foreground sm:order-3 sm:text-left">
+          <span className="text-sm font-semibold">{step.reached}</span>
+          {pct && (
+            <span className="ml-1 text-muted-foreground">
+              {pct}
+              <span className="hidden sm:inline">{basis === "previous" ? " of the step before" : " of the start"}</span>
+            </span>
+          )}
+        </span>
+        <span className="order-3 col-span-2 h-2.5 overflow-hidden rounded-full bg-secondary sm:order-2 sm:col-span-1">
+          <span
+            className={`block h-full rounded-full ${barClass(index)}`}
+            style={{ width: `${barPercent(step, rows)}%` }}
+          />
+        </span>
+        {median && (
+          <span className="order-4 col-span-2 text-[11px] text-muted-foreground sm:col-span-1 sm:col-start-3 sm:row-start-2">
+            {median}
+          </span>
+        )}
+      </div>
+      {line && (
+        <div className="mt-1 sm:ml-[9.75rem]">
+          <Button
+            variant="text"
+            size="sm"
+            aria-expanded={open}
+            title="Open the records that stopped here"
+            onClick={onToggle}
+            className="!h-auto !min-h-0 max-w-full !whitespace-normal !px-0 text-left text-[11px]"
+          >
+            <span className="text-primary">{line.split(" · ")[0]}</span>
+            {line.includes(" · ") && <span> · {line.split(" · ").slice(1).join(" · ")}</span>}
+          </Button>
+        </div>
+      )}
+      {open && <Dropped key={JSON.stringify(query)} step={step} query={query} />}
+    </li>
+  );
+}
+
+function Dropped({ step, query }: { step: FunnelStep; query: FunnelQuery }) {
+  const [pages, setPages] = useState<FunnelDropped[]>([]);
+  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const [message, setMessage] = useState("");
+  const [more, setMore] = useState(1);
+  const asked = useRef("");
+  useEffect(() => {
+    const key = JSON.stringify([query, step.key, more]);
+    if (asked.current === key) return;
+    asked.current = key;
+    setState("loading");
+    getFunnelDropped(query, step.key, more)
+      .then((page) => {
+        setPages((p) => (more === 1 ? [page] : [...p, page]));
+        setState("ready");
+      })
+      .catch((e: unknown) => {
+        const err = e instanceof CrmError ? e : null;
+        setMessage(funnelError(err?.status, err?.code, err?.message ?? ""));
+        setState("error");
+      });
+  }, [query, step.key, more]);
+  const rows = pages.flatMap((p) => p.rows);
+  const total = pages[0]?.total ?? 0;
+  return (
+    <div
+      className="mt-2 rounded-lg border border-border bg-background p-2 sm:ml-[9.75rem]"
+      data-funnel-dropped={step.key}
+    >
+      {state === "error" ? (
+        <p role="alert" className="p-2 text-xs text-foreground">{message}</p>
+      ) : rows.length === 0 ? (
+        state === "loading" ? (
+          <SkeletonRows count={3} label="Reading the records" />
+        ) : (
+          <Empty>No record stopped here.</Empty>
+        )
+      ) : (
+        <>
+          <ul className="divide-y divide-border">
+            {rows.map((r) => (
+              <li key={r.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-2 py-1.5 text-xs">
+                <Link href={recordHref(r)} className="min-w-0 break-words font-medium text-primary hover:underline">
+                  {r.name}
+                </Link>
+                <span className="text-muted-foreground">
+                  {r.state === "lost" ? `Lost: ${r.lost_reason ?? "Not recorded"}` : "Still open"}
+                  {" · "}
+                  {r.stage}
+                  {r.deal_name ? ` · deal ${r.deal_name}` : ""}
+                </span>
+                {r.state === "open" && (
+                  <span className={r.idle ? "text-warning" : "text-muted-foreground"}>{idleText(r)}</span>
+                )}
+                {r.estimated && <span className="text-muted-foreground">estimated</span>}
+              </li>
+            ))}
+          </ul>
+          <div className="flex items-center justify-between gap-2 px-2 pt-2 text-[11px] text-muted-foreground">
+            <span>
+              {rows.length} of {total}
+            </span>
+            {rows.length < total && (
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={state === "loading"}
+                onClick={() => setMore((n) => n + 1)}
+              >
+                Show more
+              </Button>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
