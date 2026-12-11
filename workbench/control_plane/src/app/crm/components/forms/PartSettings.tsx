@@ -45,7 +45,7 @@ export default function PartSettings({ pick, title, onBack, children }: { pick: 
         <Button variant="secondary" size="sm" icon="ArrowLeft" title="Escape does this too" onClick={onBack}>
           {ALL_PARTS}
         </Button>
-        <h3 tabIndex={-1} data-pick-title="" className="min-w-0 text-sm font-semibold text-foreground outline-none">{title}</h3>
+        <h3 tabIndex={-1} data-pick-title="" className="min-w-0 text-sm font-semibold text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">{title}</h3>
       </div>
       {children}
     </section>
