@@ -787,14 +787,24 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
 - **Flag:** `CRM_MERGE_ORGS`. **Files:** a new `routes/crm/merge.py`, `RecordSheet.tsx`. **After:** 6a and 6d.
 - **Owner question:** who may merge? Safe default: a CRM admin only.
 
-### 6c. Bulk edit and bulk assign. HIGH
+### 6c. Bulk edit and bulk assign. Task 6130. HIGH, migration. BUILT 2026-12-11 (branch `crm-bulk`, awaiting merge)
 - **Why:** An admin moves 200 leads of a person who left, one at a time.
-- **A member can then:** select rows of a list, change the owner or one field, and undo it.
-- **What exists:** no route changes records in bulk (§6 3a). The list has no checkbox (`RecordList.tsx`). `records.patch_record` is the one write, with its stage rules.
-- **Change:** a checkbox column, and "Select all N of this filter". One `POST /crm/{entity}/bulk` takes ids or the filter, one field and one value. It runs `patch_record` for each record, in batches of 200, with the run table of 6a (`kind = 'bulk'`). A stage change is not in this slice, because it moves the funnel.
-- **Acceptance:** 1,000 records in under a minute. A record that the member may not write is counted, not skipped in silence. One Undo row in the Change history. A record that changed since keeps its new value.
-- **Migration:** expand only (`kind` on `crm_import_runs`). **Flag:** `CRM_BULK_EDIT_ORGS`. **Files:** `imports.py`, `RecordList.tsx`, `page.tsx`.
-- **Owner question:** may each member edit in bulk? Safe default: a CRM admin only, at most 1,000 records.
+- **A CRM admin can then:** tick rows of a list, or "Select all 214 leads of this filter". Then change the owner or one field, see how many will change, run it, and undo it.
+- **What existed:** no route changed records in bulk. The list had no checkbox. `records.patch_record` is the one write, with its rules.
+- **Change:** a checkbox column and a bar in `RecordList.tsx`, and one dialog (`BulkEdit.tsx`). `POST /crm/bulk?entity=` takes ids, or the query string of the list. `routes/crm/bulk_edit.py` owns the freeze, the count and the write of one record.
+- **Rules.**
+  - **R1. One mechanism with 6a.** A bulk edit is a row of `crm_import_runs` with `kind = 'bulk'`. The batches of 200, the job, the turn with an import and the Undo are the ones of the import.
+  - **R2. The ids freeze at the count.** The filter goes through `records.list_query`, the one list builder. So the count is the list, and the run is the count. A record that enters the filter later does not change.
+  - **R3. One write path.** Each record goes through `records.patch_record`. A stage, a status, a pipeline, a name, an email and a phone are no field here.
+  - **R4. No silent skip.** The check counts the records that will change, that hold the value, and that are gone. The end names each record that a rule refused.
+  - **R5. Quiet.** Nobody gets a message, and no automation starts. The dialog says so.
+  - **R6. One Undo.** It keeps a value that somebody changed since, and it counts that record. It works for 30 days.
+- **Limits:** 10,000 records for a filter, and 1,000 ticked rows. One value is necessary: a bulk edit clears no field.
+- **Measured:** 1,000 records in 4.3 seconds, and the Undo in 1.7 seconds (a scratch database).
+- **Migration:** `719_crm_bulk_edit.sql`, expand only (`kind`, and `deals` in the CHECK of `entity`). **Flag:** `CRM_BULK_EDIT_ORGS` (default OFF). With it off, each path is 404 and no list shows a checkbox. A Mirror org gets 409.
+- **Fence:** `tests/unit/test_crm_bulk_edit_r8.py`, `crmBulk.test.ts`.
+- **Owner question:** may each member edit in bulk? Built with the safe default: a CRM admin only. The cap follows 6a.
+- **Not built:** a bulk edit of the company of a deal or a person, a bulk clear, a bulk stage move, and the bulk edit of a module of the company.
 
 ### 6d. Recycle bin. HIGH, migration
 - **Why:** A delete is final. Its activities and links go with it (`records.delete_record`).

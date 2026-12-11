@@ -297,7 +297,7 @@ export default function BulkDialog({
       closeLabel="Close"
       className="max-h-[85vh]"
     >
-      <div className="space-y-3">
+      <div className="space-y-3 p-4">
         {error && (
           <p className="text-xs text-destructive" role="alert">
             {error}
