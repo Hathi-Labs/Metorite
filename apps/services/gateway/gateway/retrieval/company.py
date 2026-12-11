@@ -77,7 +77,8 @@ when no record holds both words. With the flag on:
   ``timed_out``, ``failed`` or ``off``. ``meaning_why`` names each source
   whose read by meaning did not answer, with ``timed_out`` or ``failed``
   (task 6027). With ``meaning`` ``ran``, another source answered. The key
-  is absent when every read answered. The log line is
+  is absent when every read answered, and with ``MAIL_SEARCH_VECTOR_ORGS``
+  off for the org (:func:`_meaning_why_on`). The log line is
   ``search.company.embed`` with ``ms`` (the embed), ``read_ms`` (the slowest
   vector read), ``read_fault`` (the worst end of a vector read),
   ``budget_ms``, ``cached``, ``waited`` (a source asked for the vector) and
@@ -816,8 +817,21 @@ async def _ask_meaning_of(
                    extra={"source": key, "why": fault, "error": type(exc).__name__})
     if came is not None or fault is not None:
         turn_vector.note_read(None if came is None else _ms_since(loop, came), fault,
-                              source=key)
+                              source=key if _meaning_why_on(user) else None)
     return hits if came is not None else None
+
+
+def _meaning_why_on(user: UserContext) -> bool:
+    """True when the answer carries ``meaning_why`` (task 6027).
+
+    It ships dark with the vector read of Email: only an org of
+    ``MAIL_SEARCH_VECTOR_ORGS``. With the flag off, the answer and the text
+    of the search tool are the ones of before. The module is read at call
+    time, as each source reads its app.
+    """
+    from gateway.routes.email.transport.search import vector_read_allowed
+
+    return vector_read_allowed(user.organization_id)
 
 
 async def _ask_meaning(
@@ -894,7 +908,7 @@ async def _pass_one(
     finally:
         if recency:
             meaning = turn_vector.outcome()
-            meaning_why = turn_vector.read_faults()
+            meaning_why = turn_vector.read_faults() if _meaning_why_on(user) else {}
             if meaning != turn_vector.MEANING_OFF:
                 _events.info(
                     "search.company.embed", ms=turn_vector.embed_ms(), outcome=meaning,

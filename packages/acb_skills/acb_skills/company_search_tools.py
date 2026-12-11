@@ -633,9 +633,11 @@ def _near_line(body: dict[str, Any]) -> str:
 
 
 #: The sentence of each source whose read by meaning did not answer, for each
-#: reason of the route's ``meaning_why`` (task 6027). It prints only when
-#: ``meaning`` reads ``ran``: another source answered, and this one did not.
-#: A closed list: a value that is not here prints nothing.
+#: reason of the route's ``meaning_why`` (task 6027). It prints only with the
+#: mark of FIND-4 (``skipped_why``), and only when ``meaning`` reads ``ran``:
+#: another source answered, and this one did not. The route sends the key
+#: only with ``MAIL_SEARCH_VECTOR_ORGS``. A closed list: a value that is not
+#: here prints nothing.
 MEANING_WHY_WORDS: dict[str, str] = {
     "timed_out": "The meaning search of {app} did not finish in time.",
     "failed": "The meaning search of {app} failed.",
@@ -677,7 +679,9 @@ def _tried_parts(body: dict[str, Any], *, marked: bool = False) -> tuple[str, st
     if body.get("broadened"):
         tried += ", then each word alone"
     meaning = _meaning_sentence(body.get("meaning"), marked=marked)
-    why = _meaning_why_sentence(body)
+    # Task 6027: only with the mark of FIND-4. With no mark, the text is the
+    # text of KR-ZERO, byte for byte.
+    why = _meaning_why_sentence(body) if marked else ""
     if why:
         meaning = f"{meaning} {why}".strip()
     if body.get("broadened"):

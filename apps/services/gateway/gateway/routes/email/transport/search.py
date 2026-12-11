@@ -539,18 +539,26 @@ VECTOR_MIN_SIM = 0.30
 #   scan goes on until VECTOR_CANDIDATES rows pass, or until it has read
 #   VECTOR_MAX_SCAN rows. The candidates then get their exact cosine
 #   distance. A scan that finds no row raises VectorScanShort, so company
-#   search reads `meaning` as `failed`, not `ran`.
+#   search counts a failed read of Email (`meaning_why`, with this flag on).
 #
 # The path follows the size of the scope. One count reads the vectors of the
 # member's mailboxes (12 ms on the large mailbox). With `after`, and more than
 # VECTOR_EXACT_MAX of them, a second count reads the scope with the date and
 # the folders, so a narrow range takes the EXACT path.
+#
+# ⚠️ The undated count has no folder filter, and the embed job embeds junk and
+# trash. A large mailbox that is mostly junk or trash takes the INDEX path,
+# and its scan can give fewer than k hits while `meaning` reads `ran`.
+# Measure the share of junk and trash before a flip (the PR of task 6027).
 
 #: A scope with at most this many vectors takes the EXACT path. Each vector
 #: costs one TOAST read. Production, 2026-12-12, the EXACT CTE on the large
-#: mailbox: 5,000 vectors in 0.81 s (5,202 pages read), 10,000 in 0.66 s
-#: (10,450 pages read). The read has about 2.4 s, and 5,000 leaves room for a
-#: colder disk.
+#: mailbox, on the first read of each date range: 5,000 vectors in 0.81 s
+#: (5,202 pages read), 10,000 in 0.66 s (10,450 pages read). The read has
+#: about 2.4 s. A fully cold disk is slower: at the random-read rate of the
+#: ivfflat probes (1,300 to 2,000 pages a second), 4,000 to 5,000 vectors can
+#: take 2 to 4 s. Then the meaning half reads `timed_out`, which is no worse
+#: than the read before task 6027.
 VECTOR_EXACT_MAX = 5000
 #: The candidates of the INDEX path that get their exact distance.
 #: Production, 2026-12-12, at the scope of 57,366 vectors, 12 queries: the 80

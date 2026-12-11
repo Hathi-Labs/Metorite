@@ -17,7 +17,7 @@ depends on:
   range takes the EXACT path.
 * (g) An INDEX scan that gives no row raises ``VectorScanShort``.
 * (h) The search tool says which source's read by meaning did not answer
-  (``meaning_why``), from a closed list.
+  (``meaning_why``), from a closed list, and only with the mark of FIND-4.
 """
 
 from __future__ import annotations
@@ -203,8 +203,14 @@ def test_the_tool_words_copy_the_reasons_of_the_route() -> None:
     ({"meaning": "ran"}, ""),
 ])
 def test_the_tool_names_the_source_whose_read_did_not_answer(body, said) -> None:
+    """With the mark of FIND-4 the sentence follows the meaning sentence.
+    With no mark, the text is the text of KR-ZERO, byte for byte."""
     from acb_skills import company_search_tools as cst
 
     assert cst._meaning_why_sentence(body) == said
-    _tried, meaning, _step = cst._tried_parts({"query": "the bill", **body})
-    assert meaning.endswith(said)
+    full = {"query": "the bill", **body}
+    bare = {key: value for key, value in full.items() if key != "meaning_why"}
+    _tried, meaning, _step = cst._tried_parts(full, marked=True)
+    _tried, before, _step = cst._tried_parts(bare, marked=True)
+    assert meaning == f"{before} {said}".strip()
+    assert cst._tried_parts(full) == cst._tried_parts(bare)
