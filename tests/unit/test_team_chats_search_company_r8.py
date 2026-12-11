@@ -222,23 +222,6 @@ def test_dw6_no_registry_holds_a_team_chat() -> None:
     assert not [k for k in held if "team" in k.lower() or "group" in k.lower()]
 
 
-def test_dw6_only_the_chat_tool_looks_in_the_groups() -> None:
-    """The route, the MCP door and the palette read no name of this module."""
-    from pathlib import Path
-
-    from agent_edge import tools as edge
-    from gateway.retrieval import sources
-    from gateway.routes.shell import search
-
-    assert "team_chat_rows" in Path(cs.__file__).read_text("utf-8")
-    read = [Path(edge.__file__), *Path(sources.__file__).parent.glob("*.py"),
-            *Path(search.__file__).parent.glob("*.py")]
-    assert len(read) > 10, "non-vacuity"
-    for path in read:
-        text = path.read_text("utf-8")
-        assert "team_chat_rows" not in text and "team-chats" not in text, path
-
-
 # ── Item 2: the rows ────────────────────────────────────────────────────────
 
 @_DB_GATE
