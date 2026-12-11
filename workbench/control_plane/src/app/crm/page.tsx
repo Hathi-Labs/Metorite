@@ -141,7 +141,7 @@ import {
 } from "./lib/pipelines";
 import { plusLabel } from "./lib/reports";
 import { useCompactMoney } from "./lib/useCompactMoney";
-import { setRefusalSink, useCrmStore } from "./lib/store";
+import { sameId, setRefusalSink, useCrmStore } from "./lib/store";
 import { invalidate } from "@/lib/dataCache";
 import { dropCounts } from "@/lib/savedViews/counts";
 import { useLiveRefresh } from "@/lib/liveRefresh";
@@ -712,11 +712,21 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // The second lock (task 6070): the record page never draws a record whose id is
   // not the id in the address. It shows its loading state until the right one lands.
   const shownRecord =
-    view.record && store.record && String(store.record.id) === view.record.id ? store.record : null;
+    view.record && store.record && sameId(store.record.id, view.record.id) ? store.record : null;
 
   /** A board drop, or the status pill in the sheet. Same request either way. */
   async function moveDeal(move: DealMove, target: Status) {
     await moveCard("deals", move, target);
+  }
+
+  /**
+   * A stage change from the record page: ONE save with no blank record. After a
+   * good save the record is read again, so the Timeline has its stage line and
+   * the link to Zoho (`ext_url`, which only the GET adds) stays. The re-read
+   * runs only while the sheet still names this record.
+   */
+  async function saveStage(entity: "deals" | "leads", id: string, body: Record<string, unknown>) {
+    if (await store.patchRecord(entity, id, body)) await store.refreshRecord(entity, id);
   }
 
   /** The same move for a lead on the Leads board. `move.dealId` holds the lead id. */
@@ -1499,7 +1509,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 });
                 return;
               }
-              void store.patchRecord(entity, id, { status_id: statusId });
+              void saveStage(entity, id, { status_id: statusId });
             }}
             onLog={(body) =>
               store.logActivity(view.record!.entity, view.record!.id, body)
@@ -1623,7 +1633,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             // half-apply, where the half that lands is the one that moved the
             // deal.
             if (pendingMove.fromRecord) {
-              await store.patchRecord(pendingMove.entity, move.dealId, { status_id: move.toStatusId, ...payload });
+              await saveStage(pendingMove.entity, move.dealId, { status_id: move.toStatusId, ...payload });
               return;
             }
             if (pendingMove.entity === "leads") await store.moveLead(move, payload);

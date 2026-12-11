@@ -23,13 +23,22 @@ describe("the record page and the race", () => {
     expect(menu).toContain("missingRequiredFields(");
     expect(menu).toContain("fromRecord: true");
     const confirm = page.slice(page.indexOf("if (pendingMove.fromRecord)"), page.indexOf("if (pendingMove.entity === \"leads\")"));
-    expect(confirm).toContain("store.patchRecord(pendingMove.entity, move.dealId");
+    expect(confirm).toContain("saveStage(pendingMove.entity, move.dealId");
+    // After a good save the record is read again: the Timeline stage line and `ext_url`.
+    expect(page).toMatch(/async function saveStage[^]*?if \(await store\.patchRecord\(entity, id, body\)\) await store\.refreshRecord\(entity, id\)/);
+    expect(menu).toContain("void saveStage(entity, id, { status_id: statusId })");
   });
 
   it("never draws a record whose id is not the id in the address", () => {
-    expect(page).toMatch(/const shownRecord =\s*view\.record && store\.record && String\(store\.record\.id\) === view\.record\.id/);
+    expect(page).toMatch(/const shownRecord =\s*view\.record && store\.record && sameId\(store\.record\.id, view\.record\.id\)/);
     expect(page).toContain("record={shownRecord}");
     expect(page).not.toContain("record={store.record}");
     expect(page).toContain("setConverting(shownRecord as unknown as Lead)");
+  });
+
+  it("shows a refusal in the card, as well as in the page banner", () => {
+    const sheet = readFileSync(new URL("./RecordSheet.tsx", import.meta.url), "utf-8");
+    expect(sheet).toContain("data-record-error");
+    expect(sheet).toContain("useCrmStore((s) => s.error)");
   });
 });

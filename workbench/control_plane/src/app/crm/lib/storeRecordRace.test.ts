@@ -15,10 +15,16 @@ vi.mock("./api", () => ({
   listRecords: vi.fn(async () => ({ rows: [], total: 0 })),
   patchRecord: vi.fn(),
   moveDeal: vi.fn(),
+  logActivity: vi.fn(async () => ({})),
+  completeTask: vi.fn(async () => ({})),
+  addDealContact: vi.fn(async () => ({})),
+  removeDealContact: vi.fn(async () => ({})),
 }));
 
 import * as api from "./api";
-import { useCrmStore } from "./store";
+import { readFileSync } from "node:fs";
+
+import { sameId, useCrmStore } from "./store";
 
 const getRecord = vi.mocked(api.getRecord);
 const patchRecord = vi.mocked(api.patchRecord);
@@ -105,5 +111,82 @@ describe("a refused save on the record on screen", () => {
     expect(state.error).toContain("Name is taken");
     expect(state.record).toEqual({ id: "b", name: "B, as stored" });
     expect(seen).not.toContain(null);
+  });
+});
+
+const getTimeline = vi.mocked(api.getTimeline);
+const listDealContacts = vi.mocked(api.listDealContacts);
+
+describe("the five writers that re-read the timeline or the contacts of A", () => {
+  beforeEach(openAThenB);
+
+  const late = async <T,>(mock: ReturnType<typeof vi.fn>, value: T) => {
+    const held = deferred<T>();
+    mock.mockReturnValueOnce(held.promise);
+    return held.resolve.bind(null, value);
+  };
+
+  it("logging a note on A does not put the timeline of A under B", async () => {
+    const release = await late(getTimeline as never, { entries: [{ id: "note-a" }] });
+    const done = useCrmStore.getState().logActivity("deals", "a", { type: "note", body: "x" } as never);
+    release();
+    await done;
+    expect(useCrmStore.getState().timeline).toEqual([]);
+  });
+
+  it("completing a task of A does not put the timeline of A under B", async () => {
+    const release = await late(getTimeline as never, { entries: [{ id: "task-a" }] });
+    const done = useCrmStore.getState().toggleTask("t1", true, "deals", "a");
+    release();
+    await done;
+    expect(useCrmStore.getState().timeline).toEqual([]);
+  });
+
+  it.each([
+    ["starring a contact", (id: string) => useCrmStore.getState().setPrimaryContact(id, "c1")],
+    ["attaching a contact", (id: string) => useCrmStore.getState().attachContact(id, "c1")],
+    ["removing a contact", (id: string) => useCrmStore.getState().detachContact(id, "c1")],
+  ])("%s on deal A does not put the contacts of A under B", async (_name, run) => {
+    listDealContacts.mockResolvedValue({ rows: [{ contact: { id: "c-of-a" } }] } as never);
+    await run("a");
+    expect(useCrmStore.getState().dealContacts).toEqual([]);
+    listDealContacts.mockResolvedValue({ rows: [] } as never);
+  });
+
+  it("still updates the record that is on screen", async () => {
+    getTimeline.mockResolvedValueOnce({ entries: [{ id: "note-b" }] } as never);
+    await useCrmStore.getState().logActivity("deals", "b", { type: "note", body: "x" } as never);
+    expect(useCrmStore.getState().timeline).toEqual([{ id: "note-b" }]);
+  });
+});
+
+describe("one form of an id", () => {
+  it("reads capitals and a missing dash as the same record", () => {
+    expect(sameId("0A1B-22", "0a1b22")).toBe(true);
+    expect(sameId("a", "b")).toBe(false);
+    expect(sameId("", "")).toBe(false);
+  });
+});
+
+describe("a fence for every writer of a record-scoped value", () => {
+  // The keys that belong to ONE open record. A `set` of one of them must sit under
+  // a guard in the same few lines, or the answer of an old record lands on a new one.
+  const KEYS = ["record", "timeline", "dealContacts", "related"];
+  const source = readFileSync(new URL("./store.ts", import.meta.url), "utf-8").split(/\r?\n/);
+
+  it("guards each set of a record-scoped key", () => {
+    const loose: string[] = [];
+    source.forEach((line, i) => {
+      const m = line.match(/\bset\(\{(.*)\}\)/);
+      if (!m) return;
+      const body = m[1];
+      const writes = KEYS.some((k) => new RegExp(`(^|[\\s,{])${k}\\s*([:,}]|$)`).test(body));
+      if (!writes) return;
+      // The first read of a new open record resets the keys, and that is the ask itself.
+      if (/record: null/.test(body)) return;
+      const near = source.slice(Math.max(0, i - 4), i + 1).join("\n");
+      if (!/isCurrentRecord\(|latestRecord !== asked|latestRelated === asked/.test(near)) loose.push(`${i + 1}: ${line.trim()}`);
+    });
+    expect(loose).toEqual([]);
   });
 });

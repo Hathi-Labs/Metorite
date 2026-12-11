@@ -137,6 +137,7 @@ export default function RecordSheet({
   // CRM-C4b: the layout draws the Fields tab when it says `studio`.
   const { layout } = useFieldLayout(entity);
   const refusal = useCrmStore((s) => s.refusal);
+  const saveError = useCrmStore((s) => s.error);
   const loadFailed = useCrmStore((s) => s.recordFailed);
   const loadRecord = useCrmStore((s) => s.loadRecord);
   const attachContact = useCrmStore((s) => s.attachContact);
@@ -200,6 +201,13 @@ export default function RecordSheet({
       ) : record === null ? (
         <p className="p-8 text-center text-xs text-muted-foreground">Loading…</p>
       ) : (
+        <>
+        {saveError ? (
+          // The page banner sits behind the card at a phone width, so the card says it too.
+          <p role="alert" data-record-error="" className="shrink-0 border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-xs text-destructive">
+            {saveError}
+          </p>
+        ) : null}
         <RecordPage
           entity={entity}
           record={record}
@@ -223,6 +231,7 @@ export default function RecordSheet({
           related={related}
           {...actions}
         />
+        </>
       )}
     </RecordCard>
   );

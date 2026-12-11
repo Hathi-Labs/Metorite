@@ -91,7 +91,17 @@ let latestRecord = "";
  * `loadRecord` changes `latestRecord`, and only a move of the member calls it.
  */
 function isCurrentRecord(entity: string, id: string): boolean {
-  return latestRecord === `${entity}:${id}`;
+  return latestRecord === recordKey(entity, id);
+}
+
+/** One form of a record id: an address in capitals or with no dashes names the same record. */
+export function sameId(a: unknown, b: unknown): boolean {
+  const form = (v: unknown) => String(v ?? "").toLowerCase().replace(/-/g, "");
+  return form(a) !== "" && form(a) === form(b);
+}
+
+function recordKey(entity: string, id: string): string {
+  return `${entity}:${String(id).toLowerCase().replace(/-/g, "")}`;
 }
 
 /**
@@ -669,7 +679,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
   },
 
   async loadRecord(entity, id) {
-    const asked = `${entity}:${id}`;
+    const asked = recordKey(entity, id);
     latestRecord = asked;
     set({ record: null, recordFailed: false, timeline: [], dealContacts: [], related: NO_RELATED });
     try {
@@ -874,7 +884,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     } finally {
       set({ saving: false });
       const timeline = await api.getTimeline(entity, id).catch(() => null);
-      if (timeline) set({ timeline: timeline.entries });
+      if (timeline && isCurrentRecord(entity, id)) set({ timeline: timeline.entries });
     }
   },
 
@@ -885,7 +895,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       set({ error: message(err) });
     }
     const timeline = await api.getTimeline(entity, id).catch(() => null);
-    if (timeline) set({ timeline: timeline.entries });
+    if (timeline && isCurrentRecord(entity, id)) set({ timeline: timeline.entries });
   },
 
   async convertLead(leadId, body) {
@@ -912,7 +922,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     } finally {
       set({ saving: false });
       const people = await api.listDealContacts(dealId).catch(() => null);
-      if (people) set({ dealContacts: people.rows });
+      if (people && isCurrentRecord("deals", dealId)) set({ dealContacts: people.rows });
     }
   },
 
@@ -931,7 +941,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     } finally {
       set({ saving: false });
       const people = await api.listDealContacts(dealId).catch(() => null);
-      if (people) set({ dealContacts: people.rows });
+      if (people && isCurrentRecord("deals", dealId)) set({ dealContacts: people.rows });
     }
   },
 
@@ -944,7 +954,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     } finally {
       set({ saving: false });
       const people = await api.listDealContacts(dealId).catch(() => null);
-      if (people) set({ dealContacts: people.rows });
+      if (people && isCurrentRecord("deals", dealId)) set({ dealContacts: people.rows });
     }
   },
 
