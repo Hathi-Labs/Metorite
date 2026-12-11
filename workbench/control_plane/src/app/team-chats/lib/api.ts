@@ -101,6 +101,13 @@ export function asTeamChatError(err: unknown): TeamChatError {
   return err instanceof TeamChatError ? err : new TeamChatError("offline");
 }
 
+/** The answers that end a read: the messages of the group leave the screen. */
+const CLOSED = new Set(["no_chat", "off", "not_allowed", "signed_out"]);
+
+export function closesGroup(error: TeamChatError): boolean {
+  return CLOSED.has(error.code);
+}
+
 export function isAbort(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
 }
