@@ -28,7 +28,7 @@ from acb_skills import tool_packs as tp
 
 ORG = "0f0f0f0f-0000-4000-8000-0000000000a1"
 GOLDEN = Path(__file__).parent / "golden"
-TOOLS = ("crm_create_module", "crm_add_module_record")
+TOOLS = ("crm_create_module", "crm_add_module_record", "crm_module_from_form")
 
 
 @pytest.fixture
@@ -61,7 +61,8 @@ def test_the_flag_turns_it_on_beside_the_crm_records_pack(box, monkeypatch) -> N
 
 def test_the_set_of_an_org_off_the_flag_is_the_set_of_before(box) -> None:
     assert tp.packs_on(ORG) == (
-        frozenset(p for p in tp.PACKS if tp.is_pack(p)) - {tp.MODULES_PACK, tp.AGENTS_PACK})
+        frozenset(p for p in tp.PACKS if tp.is_pack(p))
+        - {tp.MODULES_PACK, tp.AGENTS_PACK, tp.TEAM_CHATS_PACK})  # TC-3b hides its own
 
 
 def test_no_golden_row_names_the_pack_or_its_tools() -> None:

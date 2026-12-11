@@ -65,6 +65,9 @@ def form_answer(call: dict) -> Any:
         act = path.rsplit("/", 1)[-1]
         if act == "rotate-token":
             return {"token": TOKEN + "-new"}
+        if act == "module":  # WF-2d: the form, and the module that it feeds now
+            made = {"target_id": "m_0123456789ab", "label": body.get("name"), "fields": []}
+            return {"form": {**copy.deepcopy(FORM), "target": made["target_id"]}, "target": made}
         if act in _MOVES:
             return {**copy.deepcopy(FORM), "status": _MOVES[act]}
     return NOT_MINE
