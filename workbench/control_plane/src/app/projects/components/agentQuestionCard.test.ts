@@ -220,8 +220,13 @@ describe("the Questions list is the second host of the gone line (SW-121e3)", ()
     expect(run).toContain("useRunGone(run, task.id, enabled === true, onRunGone)");
     const hook = source("./useRunGone.ts");
     expect(hook).toContain("goneReport(() => callback.current, taskId, gone)");
-    // The ref is written in an effect, never in render (react-hooks/refs).
-    expect(hook).not.toContain("callback.current = onRunGone;\n  const");
+    // No DOM test tool runs an effect here, so the wiring is pinned: the task
+    // id is a dependency, and an effect (never a render) writes the ref.
+    expect(hook).toContain("[gone, taskId]);");
+    expect(hook).toMatch(/useEffect\(\(\) => \{\s*callback\.current = onRunGone;\s*\}, \[onRunGone\]\);/);
+    expect(hook.match(/callback\.current = /g)).toHaveLength(1);
+    // The longer gone title wraps. The live title keeps its one line.
+    expect(run).toContain("wrap={asking && gone !== null}");
     expect(run).toContain("BLOCK_COPY.asksAgain(who)");
     for (const text of [panel, run, source("../lib/api.ts")]) {
       expect(text).not.toContain("agent_addressee_gone");
