@@ -72,7 +72,7 @@ from functools import partial
 from typing import Any
 
 from acb_common import get_logger, get_settings
-from gateway.routes.crm import touch
+from gateway.routes.crm import recycle, touch
 from gateway.routes.crm.broker_handlers import broker_gate
 from gateway.routes.crm.core import (
     CONTACTS,
@@ -599,6 +599,8 @@ async def apply_zoho_deletes(
             report.zoho_deletes.cascaded_activities += await count_where(
                 db, "crm_activities", entity.activity_column, str(native.id),
             )
+            # CRX 6d: an admin can put it back from the Recycle bin.
+            await recycle.keep(db, entity, native, who="zoho")
             if entity is LEADS:
                 # CRX 2a (DPDP): as in ``records.delete_record``.
                 await touch.clear_copies(db, native)

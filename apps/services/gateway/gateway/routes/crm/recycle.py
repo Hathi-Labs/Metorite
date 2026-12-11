@@ -1,0 +1,629 @@
+"""CRM · the Recycle bin (CRX rung 6d, task 6114). Spec ``crm_complete.md`` §12 6d.
+
+    GET    /crm/recycle?q=&page=        what was deleted in the last 30 days (an admin)
+    POST   /crm/recycle/{id}/restore    put one record back (an admin, or who deleted it)
+    DELETE /crm/recycle/{id}            remove one for good (an admin)
+
+**The gates.** The CRM router runs the kill switch (404), ``feature:crm`` (403) and
+the access rule (403). Then ``flags.require_crm_recycle_bin`` gives 404 to an org off
+``CRM_RECYCLE_BIN_ORGS``. A Mirror CRM gets 409, because its records come from Zoho.
+
+**The write.** :func:`keep` copies a record, its timeline rows and its links into
+``crm_deleted_records`` (migration 718), in the transaction of its delete. So a delete
+that rolls back leaves no row here. Off the flag it sends no SQL.
+
+Two paths of a delete call it: ``records.delete_record`` (the route, and the chat's
+tool through the route) and the delete that the old two-way sync takes from Zoho
+(``sync_zoho``, off today). Four do not, and each one has its reason:
+
+* the Undo of an import. It takes back what one file made, and the file can come in again;
+* the start over. It empties the bin too (``core.RESET_TABLES``);
+* the Mirror sync. The bin is for a Native CRM;
+* a record of a module that the company made. The Studio keeps its old values.
+
+**The restore.** The same id, the same timeline, the same links. It never overwrites:
+
+* a record with that id is there → 409, and nothing changes;
+* a value of another record comes back only while that record holds none;
+* a column that came later takes its default, and one that went is ignored;
+* a stage or a pipeline that is gone → the first stage, as the import does;
+* an owner who was a member and left → the person who puts the record back;
+* a link to a record that is gone is dropped, and the answer says so. When that record
+  is in the bin too, its row remembers the link, so it comes back with it
+  (:func:`_hand_over`).
+
+It sends no event, so no automation and no bell hears it.
+
+**The size.** At most :data:`MAX_ROWS` timeline rows and :data:`MAX_BYTES` of them, the
+newest first, and :data:`MAX_LINKS` links. The answer and the list say how many rows
+were left out. A record of more than :data:`MAX_RECORD` is deleted as it is today.
+
+**Not kept.** The labels and the vectors of the notes (they are made again), and the
+values that an added app holds for a record. The delete of today drops both.
+
+Fence: ``tests/unit/test_crm_recycle_r8.py``.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+from typing import Any
+
+from acb_auth import UserContext, get_current_user, require_permission
+from acb_common import get_logger
+from fastapi import Depends, HTTPException, Query, Response
+from gateway.routes.crm import flags
+from gateway.routes.crm.access import ADMIN_PERMISSION
+from gateway.routes.crm.core import (
+    CONTACTS,
+    DEALS,
+    ENTITIES,
+    LEADS,
+    ORGANIZATIONS,
+    Entity,
+    _tenant_session,
+    actor,
+    assert_writable,
+    current_tenant,
+    default_pipeline_id,
+    from_jsonb,
+    is_mirror_mode,
+    load_pipeline_start_status,
+    load_row,
+    refuse_in_mirror_mode,
+    router,
+    wire,
+)
+from pydantic import BaseModel
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+
+_log = get_logger("crm.recycle")
+
+#: How long a deleted record stays. ``clean_up`` removes it after that.
+KEEP_DAYS = 30
+PAGE_SIZE = 50
+MAX_ROWS = 2_000
+MAX_BYTES = 4_000_000
+MAX_RECORD = 1_000_000
+MAX_LINKS = 5_000
+
+#: ``(table, column)`` of each value of another record that names this one. The
+#: delete sets it NULL. The fence reads the foreign keys of the database.
+LINKS: dict[str, tuple[tuple[str, str], ...]] = {
+    "leads": (("crm_deals", "lead_id"),),
+    "deals": (("crm_leads", "converted_deal_id"),),
+    "contacts": (("crm_leads", "converted_contact_id"),),
+    "organizations": (("crm_contacts", "company_id"), ("crm_deals", "company_id"),
+                      ("crm_leads", "converted_organization_id")),
+}
+#: The columns of this record that name another record, and which.
+REFS: dict[str, dict[str, str]] = {
+    "leads": {"converted_contact_id": "contacts", "converted_organization_id": "organizations",
+              "converted_deal_id": "deals"},
+    "deals": {"company_id": "organizations", "lead_id": "leads"},
+    "contacts": {"company_id": "organizations"},
+    "organizations": {},
+}
+#: The columns of a timeline row that name a record.
+TIMELINE_REFS: dict[str, str] = {
+    "lead_id": "leads", "deal_id": "deals", "contact_id": "contacts",
+    "company_id": "organizations",
+}
+_PAIR_COLUMN = {"deals": "deal_id", "contacts": "contact_id"}
+_NOUNS = {"leads": "lead", "deals": "deal", "contacts": "contact", "organizations": "company"}
+_SLUG_OF = {e.table: e.slug for e in (LEADS, DEALS, CONTACTS, ORGANIZATIONS)}
+
+_ADMIN = [Depends(flags.require_crm_recycle_bin), require_permission(ADMIN_PERMISSION)]
+_MIRROR = "Your CRM shows a copy of Zoho, so it has no Recycle bin. Use the one in Zoho."
+_FRESH = f"deleted_at > now() - interval '{KEEP_DAYS} days'"
+_MINE = "organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid)"
+
+
+def _refuse(status: int, code: str, message: str) -> HTTPException:
+    return HTTPException(status_code=status, detail={"code": code, "message": message})
+
+
+def _org() -> str | None:
+    tenant = current_tenant()
+    return str(tenant) if tenant else None
+
+
+# ── The write ───────────────────────────────────────────────────────────────
+
+
+def _title(entity: Entity, record: Any) -> str:
+    if entity is CONTACTS:
+        said = " ".join(str(getattr(record, k, None) or "") for k in ("first_name", "last_name"))
+    else:
+        said = str(getattr(record, "lead_name" if entity is LEADS else "name", None) or "")
+    return " ".join(said.split())[:300] or "No name"
+
+
+_OWNER_SQL = (
+    "EXISTS (SELECT 1 FROM app_user u WHERE COALESCE(u.status, 'active') = 'active' "
+    "AND lower(u.email) = lower(rec.j ->> 'owner_email'))"
+)
+
+
+def _keep_sql(entity: Entity) -> str:
+    """One statement: the record and all that goes with it, into the bin. The rows
+    never pass through Python, so each value comes back as it was."""
+    links = [f"SELECT '{t}' AS t, '{c}' AS c, id, NULL::jsonb AS v FROM {t} "
+             f"WHERE {c} = CAST(:record AS uuid)" for t, c in LINKS[entity.slug]]
+    if entity is LEADS:
+        # CRX 2a: the touch that the delete clears on the deals of the lead.
+        links.append(
+            "SELECT 'crm_deals', 'first_touch', d.id, d.first_touch FROM crm_deals d, rec "
+            "WHERE d.first_touch IS NOT NULL AND (d.lead_id = CAST(:record AS uuid) "
+            "OR d.id::text = rec.j ->> 'converted_deal_id')")
+    pair = _PAIR_COLUMN.get(entity.slug)
+    pairs = (f"(SELECT jsonb_agg(to_jsonb(p)) FROM (SELECT * FROM crm_deal_contacts WHERE {pair} "
+             f"= CAST(:record AS uuid) LIMIT {MAX_LINKS}) p)") if pair else "NULL"
+    names = [f"'owner', {_OWNER_SQL}"]
+    if entity.status_table:
+        names += [
+            f"'stage', (SELECT s.name FROM {entity.status_table} s "
+            "WHERE s.id::text = rec.j ->> 'status_id')",
+            "'pipeline', (SELECT p.name FROM crm_pipelines p "
+            "WHERE p.id::text = rec.j ->> 'pipeline_id')",
+            "'reason', (SELECT r.label FROM crm_lost_reasons r "
+            "WHERE r.id::text = rec.j ->> 'lost_reason_id')",
+        ]
+    return (
+        f"WITH rec AS (SELECT to_jsonb(t) AS j FROM {entity.table} t "
+        "WHERE t.id = CAST(:record AS uuid)), "
+        "acts AS (SELECT to_jsonb(a) AS j, row_number() OVER w AS n, "
+        "sum(octet_length(to_jsonb(a)::text)) OVER w AS size FROM crm_activities a "
+        f"WHERE a.{entity.activity_column} = CAST(:record AS uuid) "
+        "WINDOW w AS (ORDER BY COALESCE(a.occurred_at, a.created_at) DESC, a.id)), "
+        f"line AS (SELECT count(*) AS n, jsonb_agg(j) AS j FROM acts WHERE n <= {MAX_ROWS} "
+        f"AND size <= {MAX_BYTES}), "
+        f"link AS (SELECT * FROM ({' UNION ALL '.join(links)}) l LIMIT {MAX_LINKS}) "
+        "INSERT INTO crm_deleted_records (organization_id, entity, record_id, title, deleted_by, "
+        "batch_id, record, timeline, pairs, links, names, timeline_count, left_out) "
+        "SELECT CAST(:org AS uuid), CAST(:entity AS text), CAST(:record AS uuid), "
+        "CAST(:title AS text), CAST(:who AS text), "
+        "CAST(:batch AS uuid), rec.j, COALESCE(line.j, '[]'::jsonb), "
+        f"COALESCE({pairs}, '[]'::jsonb), "
+        "COALESCE((SELECT jsonb_agg(jsonb_build_object('t', t, 'c', c, "
+        "'id', id) || CASE WHEN v IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('v', v) END) "
+        "FROM link), '[]'::jsonb), "
+        f"jsonb_strip_nulls(jsonb_build_object({', '.join(names)})), "
+        "line.n, (SELECT count(*) FROM acts) - line.n FROM rec, line "
+        f"WHERE octet_length(rec.j::text) <= {MAX_RECORD} RETURNING id"
+    )
+
+
+async def keep(
+    db: Any, entity: Entity, record: Any, *, who: str, batch_id: str | None = None,
+) -> str | None:
+    """Copy *record* into the bin, before its delete, in the same transaction.
+
+    It gives the id of the new row, or None when nothing was kept: an org off the
+    flag (no SQL), a Mirror CRM, or a record that is too large. The caller read the
+    record ``FOR UPDATE``, so no new timeline row or link comes in before the
+    delete."""
+    org = _org()
+    if not flags.recycle_bin_allowed(org) or await is_mirror_mode(db, org):
+        return None
+    made = (await db.execute(text(_keep_sql(entity)), {
+        "org": org, "entity": entity.slug, "record": str(record.id),
+        "title": _title(entity, record), "who": (who or "").strip().lower()[:320],
+        "batch": batch_id,
+    })).scalar()
+    return str(made) if made else None
+
+
+async def clean_up(org: str) -> None:
+    """Remove each row that is too old. ``import_job.py`` calls it each day for each
+    company, dark ones too, because the rows are personal data."""
+    async with _tenant_session(org) as db:
+        await db.execute(text(
+            "DELETE FROM crm_deleted_records WHERE organization_id = CAST(:org AS uuid) "
+            f"AND NOT ({_FRESH})"), {"org": org})
+
+
+# ── The restore ─────────────────────────────────────────────────────────────
+
+
+async def _columns(db: Any, table: str, kept: set[str], special: dict[str, str],
+                   ) -> tuple[str, str]:
+    """``(columns, values)`` of an INSERT of a kept row ``r`` into *table* as it is now.
+
+    A column that the row does not hold is left out, so it takes its default. A key
+    with no column is never read."""
+    rows = (await db.execute(text(
+        "SELECT a.attname AS name, a.attnotnull AS required, "
+        "pg_get_expr(d.adbin, d.adrelid) AS fallback FROM pg_attribute a "
+        "LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum "
+        "WHERE a.attrelid = to_regclass(:t) AND a.attnum > 0 AND NOT a.attisdropped "
+        "AND a.attgenerated = ''"), {"t": table})).fetchall()
+    names, values = [], []
+    for c in rows:
+        if c.name not in kept and c.name not in special:
+            continue
+        said = special.get(c.name) or f'r."{c.name}"'
+        if c.required and c.fallback and c.name not in special:
+            said = f"COALESCE({said}, {c.fallback})"
+        names.append(f'"{c.name}"')
+        values.append(said)
+    return ", ".join(names), ", ".join(values)
+
+
+async def _there(db: Any, slug: str, record_id: Any) -> bool:
+    return await load_row(db, ENTITIES[slug].table, str(record_id)) is not None
+
+
+async def _hand_over(db: Any, slug: str, record_id: str, column: str,
+                     items: list[dict[str, Any]]) -> str | None:
+    """Give *items* to the bin row of a deleted record, so they come back with it.
+    *column* is ``links`` or ``pairs``. It gives the title of that row, or None."""
+    return (await db.execute(text(
+        f"UPDATE crm_deleted_records AS d SET {column} = {column} || COALESCE((SELECT "
+        "jsonb_agg(e) FROM jsonb_array_elements(CAST(:items AS jsonb)) AS e "
+        f"WHERE NOT d.{column} @> jsonb_build_array(e)), '[]'::jsonb) "
+        "WHERE organization_id = CAST(:org AS uuid) AND entity = :entity "
+        f"AND record_id = CAST(:record AS uuid) AND {_FRESH} RETURNING title"),
+        {"org": _org(), "entity": slug, "record": str(record_id),
+         "items": json.dumps(items)})).scalar()
+
+
+def _gone(noun: str, title: str | None) -> str:
+    if title:
+        return (f"Its {noun}, {title}, is in the Recycle bin too. Put it back, and the two "
+                "are linked again.")
+    return f"Its {noun} is gone, so that link is not back."
+
+
+async def _plan(db: Any, entity: Entity, entry: Any, old: dict[str, Any], who: str,
+                said: list[str]) -> dict[str, Any]:
+    """The values of the record that differ from the day of the delete. Each change
+    that a person should know adds its sentence to *said*."""
+    names = from_jsonb(entry.names) or {}
+    over: dict[str, Any] = {"organization_id": _org()}
+    for column, slug in REFS[entity.slug].items():
+        target = old.get(column)
+        if target and not await _there(db, slug, target):
+            over[column] = None
+            said.append(_gone(_NOUNS[slug], await _hand_over(
+                db, slug, target, "links",
+                [{"t": entity.table, "c": column, "id": str(entry.record_id)}])))
+    await _owner(db, old, names, who, over, said)
+    if entity.status_table:
+        await _place(db, entity, old, names, over, said)
+    await _twin(db, entity, old, over, said)
+    return over
+
+
+async def _owner(db: Any, old: dict[str, Any], names: dict[str, Any], who: str,
+                 over: dict[str, Any], said: list[str]) -> None:
+    """The rule of the import: an owner who is not a member any more → *who*. An
+    owner from Zoho who never was a member stays, because nobody left."""
+    owner = str(old.get("owner_email") or "").strip()
+    if not owner or not names.get("owner"):
+        return
+    from gateway.routes.crm.records import ACTIVE_MEMBER_RULE
+
+    if (await db.execute(text(
+            f"SELECT 1 FROM app_user WHERE {ACTIVE_MEMBER_RULE} AND lower(email) = lower(:o)"),
+            {"o": owner})).first() is None:
+        over["owner_email"] = who
+        said.append(f"{owner} is not a member of your company now, so you are the owner.")
+
+
+async def _place(db: Any, entity: Entity, old: dict[str, Any], names: dict[str, Any],
+                 over: dict[str, Any], said: list[str]) -> None:
+    """The pipeline, the stage and the lost reason, as they are now."""
+    from gateway.routes.crm.records import _check_stage_in_pipeline
+
+    lead = entity is LEADS
+    pipeline = old.get("pipeline_id")
+    if pipeline and (await db.execute(text(
+            "SELECT 1 FROM crm_pipelines WHERE id = CAST(:p AS uuid)"),
+            {"p": pipeline})).first() is None:
+        pipeline = over["pipeline_id"] = None if lead else await default_pipeline_id(db)
+        said.append(f"The pipeline {names.get('pipeline') or ''} is gone, so it is in "
+                    "the default one.".replace("  ", " "))
+    stage = old.get("status_id")
+    try:
+        status = await load_row(db, entity.status_table, str(stage))
+        fits = status is not None
+        if fits:
+            await _check_stage_in_pipeline(db, pipeline, stage, lead=lead)
+    except HTTPException:
+        fits = False
+    if not fits:
+        status = await load_pipeline_start_status(db, entity.status_table, pipeline)
+        over["status_id"] = str(status.id)
+        over["lost_reason_id"] = None
+        if not lead:
+            over["closed_at"] = None
+            over["status_changed_at"] = (await db.execute(text("SELECT now()::text"))).scalar()
+        said.append(f"The stage {names.get('stage') or ''} is gone, so it starts in "
+                    f"{status.name}.".replace("  ", " "))
+    reason = old.get("lost_reason_id")
+    if reason and "lost_reason_id" not in over and (await db.execute(text(
+            "SELECT 1 FROM crm_lost_reasons WHERE id = CAST(:r AS uuid)"),
+            {"r": reason})).first() is None:
+        over["lost_reason_id"] = None
+        said.append(f"The lost reason {names.get('reason') or ''} is gone, so it has none."
+                    .replace("  ", " "))
+
+
+async def _twin(db: Any, entity: Entity, old: dict[str, Any], over: dict[str, Any],
+                said: list[str]) -> None:
+    """The link to Zoho. A delete that Zoho has not heard yet is taken back. After
+    Zoho deleted its copy, or when another record has the link now, the record comes
+    back as one of Metorite."""
+    twin = old.get("zoho_id")
+    if twin:
+        waits = (await db.execute(text(
+            "DELETE FROM crm_zoho_tombstones WHERE organization_id = CAST(:org AS uuid) "
+            "AND zoho_id = :z AND entity_type = :e AND pushed_at IS NULL RETURNING id"),
+            {"org": _org(), "z": twin, "e": entity.zoho_entity_type})).first()
+        taken = (await db.execute(text(
+            f"SELECT 1 FROM {entity.table} WHERE zoho_id = :z LIMIT 1"), {"z": twin})).first()
+        if waits is None or taken is not None:
+            over.update(zoho_id=None, zoho_synced_at=None, zoho_push_error=None,
+                        zoho_next_attempt_at=None, zoho_push_attempts=0, zoho_dirty=True)
+            said.append("It has no copy in Zoho now.")
+    if old.get("ext_source") and old.get("ext_id") and (await db.execute(text(
+            f"SELECT 1 FROM {entity.table} WHERE ext_source = :s AND ext_id = :i LIMIT 1"),
+            {"s": old["ext_source"], "i": old["ext_id"]})).first() is not None:
+        over["ext_source"] = over["ext_id"] = None
+
+
+async def _put_record(db: Any, entity: Entity, entry: Any, old: dict[str, Any],
+                      over: dict[str, Any]) -> None:
+    columns, values = await _columns(db, entity.table, set(old) | set(over), {})
+    await db.execute(text(
+        f"INSERT INTO {entity.table} ({columns}) SELECT {values} FROM crm_deleted_records d, "
+        f"jsonb_populate_record(NULL::{entity.table}, d.record || CAST(:over AS jsonb)) r "
+        "WHERE d.id = CAST(:id AS uuid)"),
+        {"id": str(entry.id), "over": json.dumps(over)})
+
+
+async def _put_timeline(db: Any, entity: Entity, entry: Any, said: list[str]) -> None:
+    """The timeline rows. One that is there now stays as it is."""
+    args = {"id": str(entry.id)}
+    rows = ("crm_deleted_records d, jsonb_array_elements(d.timeline) AS e(j), "
+            "jsonb_populate_record(NULL::crm_activities, e.j) r WHERE d.id = CAST(:id AS uuid)")
+    kept = {k for k, in (await db.execute(text(
+        "SELECT DISTINCT jsonb_object_keys(e.j) FROM crm_deleted_records d, "
+        "jsonb_array_elements(d.timeline) AS e(j) WHERE d.id = CAST(:id AS uuid)"), args))}
+    if not kept:
+        return
+    special = {"organization_id": "d.organization_id",
+               entity.activity_column: "d.record_id",
+               "module_record_id": "(SELECT x.id FROM crm_module_records x "
+                                   "WHERE x.id = r.module_record_id)",
+               "zoho_id": "CASE WHEN NOT EXISTS (SELECT 1 FROM crm_activities x "
+                          "WHERE x.zoho_id = r.zoho_id) THEN r.zoho_id END",
+               "ext_id": "CASE WHEN NOT EXISTS (SELECT 1 FROM crm_activities x WHERE "
+                         "x.ext_source = r.ext_source AND x.ext_id = r.ext_id) THEN r.ext_id END"}
+    lost = 0
+    for column, slug in TIMELINE_REFS.items():
+        if column == entity.activity_column:
+            continue
+        table = ENTITIES[slug].table
+        special[column] = f"(SELECT x.id FROM {table} x WHERE x.id = r.{column})"
+        for miss in (await db.execute(text(
+                f"SELECT r.{column} AS target, jsonb_agg(r.id) AS ids FROM {rows} "
+                f"AND r.{column} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM {table} x "
+                f"WHERE x.id = r.{column}) GROUP BY 1"), args)).fetchall():
+            ids = from_jsonb(miss.ids)
+            lost += len(ids)
+            await _hand_over(db, slug, str(miss.target), "links",
+                             [{"t": "crm_activities", "c": column, "id": i} for i in ids])
+    columns, values = await _columns(db, "crm_activities", kept, special)
+    await db.execute(text(
+        f"INSERT INTO crm_activities ({columns}) SELECT {values} FROM {rows} "
+        "ON CONFLICT (id) DO NOTHING"), args)
+    if lost:
+        said.append(f"{lost:,} timeline {'entry' if lost == 1 else 'entries'} named another "
+                    "record that is gone.")
+    if entry.left_out:
+        said.append(f"The {entry.left_out:,} oldest timeline entries were too many to keep.")
+
+
+async def _put_pairs(db: Any, entity: Entity, entry: Any, said: list[str]) -> None:
+    """The contacts of a deal, or the deals of a contact."""
+    pairs = from_jsonb(entry.pairs) or []
+    if not pairs:
+        return
+    other = "contacts" if entity is DEALS else "deals"
+    column = _PAIR_COLUMN[other]
+    there = {str(i) for i, in await db.execute(text(
+        f"SELECT id FROM {ENTITIES[other].table} WHERE id = ANY(CAST(:ids AS uuid[]))"),
+        {"ids": sorted({p[column] for p in pairs})})}
+    missing = [p for p in pairs if p[column] not in there]
+    for p in missing:
+        await _hand_over(db, other, p[column], "pairs", [p])
+    columns, values = await _columns(
+        db, "crm_deal_contacts", {k for p in pairs for k in p},
+        {"organization_id": "d.organization_id",
+         # A deal keeps the main contact that it has now.
+         "is_primary": "COALESCE(r.is_primary, false) AND NOT EXISTS (SELECT 1 FROM "
+                       "crm_deal_contacts x WHERE x.deal_id = r.deal_id AND x.is_primary)"})
+    await db.execute(text(
+        f"INSERT INTO crm_deal_contacts ({columns}) SELECT {values} FROM crm_deleted_records d, "
+        "jsonb_array_elements(d.pairs) AS e(j), "
+        "jsonb_populate_record(NULL::crm_deal_contacts, e.j) r WHERE d.id = CAST(:id AS uuid) "
+        f"AND r.{_PAIR_COLUMN[entity.slug]} = d.record_id "
+        f"AND r.{column} = ANY(CAST(:there AS uuid[])) ON CONFLICT DO NOTHING"),
+        {"id": str(entry.id), "there": sorted(there)})
+    if missing:
+        noun = _NOUNS[other]
+        said.append(f"{len(missing):,} {noun}{'' if len(missing) == 1 else 's'} of it "
+                    f"{'is' if len(missing) == 1 else 'are'} gone, so "
+                    f"{'that link is' if len(missing) == 1 else 'those links are'} not back.")
+
+
+async def _put_links(db: Any, entity: Entity, entry: Any, said: list[str]) -> None:
+    """The values of other records that named this one. A record that names another
+    one now keeps that, and one in the bin gets its value there."""
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    allowed = {*LINKS[entity.slug], ("crm_activities", entity.activity_column)}
+    if entity is LEADS:
+        allowed.add(("crm_deals", "first_touch"))
+    for link in from_jsonb(entry.links) or []:
+        if (link.get("t"), link.get("c")) in allowed:
+            groups[(link["t"], link["c"])].append(link)
+    lost = 0
+    for (table, column), links in groups.items():
+        args = {"org": _org(), "ids": [x["id"] for x in links], "record": str(entry.record_id)}
+        if column == "first_touch":
+            await db.execute(text(
+                "UPDATE crm_deals AS t SET first_touch = e->'v' "
+                "FROM jsonb_array_elements(CAST(:items AS jsonb)) AS e "
+                "WHERE t.id = (e->>'id')::uuid AND t.first_touch IS NULL"),
+                {"items": json.dumps(links)})
+            continue
+        # A record that syncs with Zoho sends the link again.
+        dirty = (", zoho_dirty = (zoho_dirty OR zoho_id IS NOT NULL)"
+                 if table in _SLUG_OF else "")
+        back = (await db.execute(text(
+            f"UPDATE {table} SET {column} = CAST(:record AS uuid){dirty} "
+            f"WHERE id = ANY(CAST(:ids AS uuid[])) AND {column} IS NULL"), args)).rowcount
+        waits = 0
+        if table in _SLUG_OF:
+            waits = (await db.execute(text(
+                "UPDATE crm_deleted_records SET record = jsonb_set(record, "
+                f"'{{{column}}}', to_jsonb(CAST(:record AS text))) "
+                "WHERE organization_id = CAST(:org AS uuid) AND entity = :entity "
+                "AND record_id = ANY(CAST(:ids AS uuid[])) "
+                f"AND record ->> '{column}' IS NULL"),
+                {**args, "entity": _SLUG_OF[table]})).rowcount
+        lost += max(0, len(set(args["ids"])) - int(back or 0) - int(waits or 0))
+    if lost:
+        said.append(f"{lost:,} {'record' if lost == 1 else 'records'} that named it "
+                    f"{'is' if lost == 1 else 'are'} gone, or "
+                    f"{'names' if lost == 1 else 'name'} another one now.")
+
+
+class RestoreOut(BaseModel):
+    entity: str
+    record_id: str
+    title: str
+    #: What is not as it was, as sentences. Empty: all of it is back.
+    said: list[str]
+
+
+async def _entry(db: Any, entry_id: str) -> Any:
+    """One row of the bin, held to the end of the transaction, or 404."""
+    if await load_row(db, "crm_deleted_records", entry_id) is not None:
+        row = (await db.execute(text(
+            "SELECT id, entity, record_id, title, deleted_by, record, names, left_out, "
+            f"pairs, links FROM crm_deleted_records WHERE {_MINE} AND {_FRESH} FOR UPDATE"),
+            {"org": _org(), "id": entry_id})).first()
+        if row is not None:
+            return row
+    raise _refuse(404, "not_in_bin", "This record is not in the Recycle bin now.")
+
+
+async def restore_in(db: Any, entry_id: str, user: UserContext) -> RestoreOut:
+    """Put one record back, in the open session *db*. 6b calls it for its Undo."""
+    await refuse_in_mirror_mode(db, "mirror_mode_recycle", _MIRROR)
+    entry = await _entry(db, entry_id)
+    who = actor(user).lower()
+    if not user.has_permission(ADMIN_PERMISSION) and (
+            entry.deleted_by != who or not user.email):
+        raise _refuse(404, "not_in_bin", "This record is not in the Recycle bin now.")
+    entity = ENTITIES[entry.entity]
+    await assert_writable(db, _org(), entity, creating=True)
+    if await _there(db, entity.slug, entry.record_id):
+        raise _refuse(409, "record_exists", "Your CRM has this record already.")
+    # Read only. The INSERT takes each value from the stored row.
+    old = {k: v for k, v in (from_jsonb(entry.record) or {}).items() if v is not None}
+    said: list[str] = []
+    over = await _plan(db, entity, entry, old, who, said)
+    await _put_record(db, entity, entry, old, over)
+    await _put_timeline(db, entity, entry, said)
+    await _put_pairs(db, entity, entry, said)
+    await _put_links(db, entity, entry, said)
+    await db.execute(text(f"DELETE FROM crm_deleted_records WHERE {_MINE}"),
+                     {"org": _org(), "id": entry_id})
+    return RestoreOut(entity=entity.slug, record_id=str(entry.record_id), title=entry.title,
+                      said=said)
+
+
+# ── The routes ──────────────────────────────────────────────────────────────
+
+
+class RecycleRow(BaseModel):
+    id: str
+    entity: str
+    title: str
+    deleted_by: str
+    deleted_at: str
+    #: When it goes for good.
+    goes_at: str
+    timeline_count: int
+    left_out: int
+
+
+class RecycleOut(BaseModel):
+    total: int
+    page: int
+    page_size: int
+    rows: list[RecycleRow]
+
+
+@router.get("/recycle", response_model=RecycleOut, dependencies=_ADMIN)
+async def list_recycle_bin(
+    q: str = Query("", max_length=200), page: int = Query(1, ge=1, le=10_000),
+) -> RecycleOut:
+    """What was deleted in the last 30 days, the newest first."""
+    where = f"organization_id = CAST(:org AS uuid) AND {_FRESH}"
+    args: dict[str, Any] = {"org": _org()}
+    words = " ".join(q.replace("\x00", " ").split())
+    if words:
+        where += " AND strpos(lower(title), lower(:q)) > 0"
+        args["q"] = words
+    async with _tenant_session() as db:
+        await refuse_in_mirror_mode(db, "mirror_mode_recycle", _MIRROR)
+        total = (await db.execute(text(
+            f"SELECT count(*) FROM crm_deleted_records WHERE {where}"), args)).scalar()
+        rows = (await db.execute(text(
+            "SELECT id, entity, title, deleted_by, deleted_at, timeline_count, left_out, "
+            f"deleted_at + interval '{KEEP_DAYS} days' AS goes_at FROM crm_deleted_records "
+            f"WHERE {where} ORDER BY deleted_at DESC, id LIMIT {PAGE_SIZE} OFFSET :skip"),
+            {**args, "skip": (page - 1) * PAGE_SIZE})).fetchall()
+    return RecycleOut(total=int(total or 0), page=page, page_size=PAGE_SIZE, rows=[
+        RecycleRow(id=str(r.id), entity=r.entity, title=r.title, deleted_by=r.deleted_by,
+                   deleted_at=wire(r.deleted_at), goes_at=wire(r.goes_at),
+                   timeline_count=r.timeline_count, left_out=r.left_out) for r in rows])
+
+
+@router.post("/recycle/{entry_id}/restore", response_model=RestoreOut,
+             dependencies=[Depends(flags.require_crm_recycle_bin)])
+async def restore_record(
+    entry_id: str, user: UserContext = Depends(get_current_user),
+) -> RestoreOut:
+    """Put one record back. An admin, or the member who deleted it."""
+    try:
+        async with _tenant_session() as db:
+            out = await restore_in(db, entry_id, user)
+    except DBAPIError as exc:
+        # The class only. The text of a database error can hold a value.
+        _log.warning("crm.recycle.restore_failed", error_class=type(exc.orig).__name__)
+        raise _refuse(409, "not_restored", "This record could not be put back. Nothing "
+                      "changed.") from None
+    _log.info("crm.recycle.restored", entity=out.entity, record_id=out.record_id)
+    return out
+
+
+@router.delete("/recycle/{entry_id}", status_code=204, dependencies=_ADMIN)
+async def erase_record(entry_id: str) -> Response:
+    """Remove one record from the bin for good."""
+    async with _tenant_session() as db:
+        await _entry(db, entry_id)
+        await db.execute(text(f"DELETE FROM crm_deleted_records WHERE {_MINE}"),
+                         {"org": _org(), "id": entry_id})
+    _log.info("crm.recycle.erased", entry_id=entry_id)
+    return Response(status_code=204)
+
+
+__all__ = ["KEEP_DAYS", "clean_up", "keep", "restore_in"]

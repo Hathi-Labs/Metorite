@@ -145,6 +145,7 @@ from gateway.routes.crm.flags import (
     journey_strip_allowed,
     modules_allowed,
     pipelines_allowed,
+    recycle_bin_allowed,
     stage_edit_allowed,
     stage_time_allowed,
     value_groups_allowed,
@@ -520,6 +521,11 @@ class CrmModeModel(BaseModel):
     imports: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 6d (task 6114): ``true`` when ``CRM_RECYCLE_BIN_ORGS`` gives this Native
+    #: CRM a Recycle bin. Each other CRM leaves it OUT. The routes check it again.
+    recycle: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRM-FORMS WF-3a (task 6089): ``true`` when ``CRM_FORM_STUDIO_ORGS`` lets
     #: the Forms tab of this Native CRM show the start box and the four steps.
     #: Each other CRM leaves it OUT. It changes the screen only.
@@ -597,6 +603,7 @@ async def get_crm_mode(
         stage_time=True if mode == "native" and stage_time_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
         imports=True if mode == "native" and import_allowed(org) else None,
+        recycle=True if mode == "native" and recycle_bin_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
         form_retry=True if mode == "native" and form_retry_allowed(org) else None,
         form_draft=True if mode == "native" and form_draft_allowed(org) else None,

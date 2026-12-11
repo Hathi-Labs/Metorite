@@ -971,6 +971,16 @@ Its one reader is `gateway.routes.crm.flags.products_allowed`. Each route asks
 it on each call. A reload applies a change. A name in the list spends nothing,
 so the flip is `enforcement-flip`.
 
+`CRM_RECYCLE_BIN_ORGS` turns on the Recycle bin of the CRM (`crm_complete.md`
+§12, slice 6d). For each listed org, a deleted record stays for 30 days, and a
+CRM admin puts it back in CRM settings. `*` lists every org, and the default is
+empty. Empty keeps nothing at a delete and answers 404 on the bin paths. The
+records that the bin holds then still go after 30 days.
+
+Its one reader is `gateway.routes.crm.flags.recycle_bin_allowed`. Each delete and
+each route asks it. A reload applies a change. A name in the list spends nothing,
+so the flip is `enforcement-flip`.
+
 `CRM_STAGE_EDIT_ORGS` lets a CRM admin edit the stages of each deal pipeline
 (`crm_conversational.md` §8, CRM-M3c, task 2042). For each listed org, the board
 of a pipeline shows the order of that pipeline. CRM settings adds, removes and
