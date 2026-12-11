@@ -44,6 +44,7 @@ from __future__ import annotations
 import ast
 import io
 import re
+import types
 import time
 import tracemalloc
 import zipfile
@@ -266,18 +267,45 @@ class TestTheKinds:
         )
         assert ast.literal_eval(node.value) == at.KIND_NAMES
 
-    def test_the_upload_route_takes_each_kind_and_refuses_an_older_office_kind(self) -> None:
-        from fastapi import HTTPException
+    def test_the_upload_route_takes_each_kind_that_the_reader_takes(self) -> None:
         from gateway.routes import workspace
 
-        assert at.SUPPORTED_SUFFIXES <= workspace._ALLOWED_EXTENSIONS
-        for suffix in at.LEGACY_OFFICE:
-            assert suffix not in workspace._ALLOWED_EXTENSIONS
-            with pytest.raises(HTTPException) as err:
-                workspace._refuse_legacy_office(suffix)
-            assert err.value.status_code == 400
-            assert err.value.detail == at.unsupported_sentence(suffix)
-        workspace._refuse_legacy_office(".docx")  # a new kind passes
+        assert at.SUPPORTED_SUFFIXES | set(at.LEGACY_OFFICE) <= workspace._ALLOWED_EXTENSIONS
+
+    @pytest.mark.parametrize("suffix", [".doc", ".xls", ".ppt", ".XLS"])
+    async def test_the_upload_route_looks_into_an_older_office_file(
+        self, monkeypatch, tmp_path, suffix,
+    ) -> None:
+        """Task 6040. An export with such a name uploads. A real binary file is
+        refused at once, with the sentence of the reader."""
+        import io
+
+        from fastapi import HTTPException, UploadFile
+        from gateway.routes import workspace
+
+        async def _nothing(*_a, **_k):
+            return None
+
+        monkeypatch.setattr(workspace, "_refuse_unless_room", _nothing)
+        monkeypatch.setattr(workspace, "_mirror_gateway_write", _nothing)
+        monkeypatch.setattr(workspace, "_get_workspace_path", lambda *_a: tmp_path)
+        monkeypatch.setattr(workspace, "_refuse_shared_clone_write", lambda _w: None)
+        member = types.SimpleNamespace(email="a@b.test", organization_id=None)
+
+        async def _upload(name: str, data: bytes):
+            return await workspace.upload_files(
+                "thread-1", [UploadFile(io.BytesIO(data), filename=name)], member)
+
+        page = b"<html><table><tr><td>Total</td></tr></table></html>"
+        [entry] = await _upload(f"export{suffix}", page)
+        assert (tmp_path / entry.path).read_bytes() == page
+        with pytest.raises(HTTPException) as err:
+            await _upload(f"old{suffix}", at._OLE_MAGIC + bytes(600))
+        assert (err.value.status_code, err.value.detail) == (
+            400, at.unsupported_sentence(suffix))
+        assert not list(tmp_path.rglob("old*"))
+        # A new kind passes, and a file of it with a wrong start is for the reader.
+        assert await _upload("new.docx", at._OLE_MAGIC)
 
     def test_the_finance_job_reads_no_spreadsheet_kind(self) -> None:
         from gateway.routes.email.automation import insights_extract as x

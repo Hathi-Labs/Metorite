@@ -1337,7 +1337,7 @@ fails when an OCR refusal has no next step. `test_unit_hardening.py` holds the
 | 3b | C3: an allow list in `child_confine.py` (HIGH, dark). **Built: §4.1.2, PR 4350.** | OCR reads a PDF, a .png and a .jpg inside the allow list. A locked child gets EPERM for `keyctl`, `bpf`, `userfaultfd`, `perf_event_open` and `unshare`. `seccomp_program()` is byte-identical to before. | `tests/unit/test_attachment_ocr_allow_list.py`, `test_attachment_ocr.py`, `test_web_reader_confine.py` | AGENT-SAFE, dark |
 | 4 | A PDF with too many fonts reads through OCR (HIGH, dark, after C1 to C3) | The PDF that `attachment_text.py` refuses for fonts returns text through OCR. | A new test, named in its own audit | AGENT-SAFE, dark |
 | 5 | An attached .eml and the inline files of IMAP mail | Each reads as text. Build it after PR 4303 (task 6029) merges. | Named in its own audit | AGENT-SAFE |
-| 6 | Old Office files (.doc, .xls, .ppt) | Needs a design decision first. `attachment_text.py` refuses them today. | None yet | Decision, then AGENT-SAFE |
+| 6 | Old Office files (.doc, .xls, .ppt) | A true binary file needs a design decision first. `attachment_text.py` refuses it today, and it reads an export that only has the name (task 6040). | None yet | Decision, then AGENT-SAFE |
 | Flip | `ATTACHMENT_OCR` on | Vijay approves with the capacity note below. | A real scan read on production | **OWNER-GATE.** It is one global flag, and it reaches every customer. |
 
 **Capacity note for the flip.** The box has 2 cores and no swap. After slice 1, two children may run at once. Each can take a core for up to 28 seconds. Each peaks near 874 MB, and a cap holds each at 1.5 GB. Vijay reads this note before he flips the flag.

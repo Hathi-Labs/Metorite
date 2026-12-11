@@ -142,6 +142,7 @@ All providers implement the `BaseEmailProvider` abstract interface:
 24. **An inline file and an attached mail** (task 6040, `email_app_master_plan.md` §10.4.12).
    - `base.inline_document` is the ONE rule for an inline part that is a file. Gmail, Outlook and IMAP use it. An inline picture is not in it.
    - ⚠️ An IMAP inline file has its own ids (`i` and its place in `walk()`). Never count it with the attachments. Fence: `test_email_imap_files.py`.
+   - Old IMAP mail gets its inline files from the hook `fill_old_mail`, last in a loop cycle. The gateway owns it (`transport/imap_inline_files.py`). Fence: `test_email_imap_inline_backfill.py` (R8).
 
 ## Inbound SMTP Server
 

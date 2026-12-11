@@ -136,6 +136,7 @@ __all__ = [
     "Extracted",
     "FontsRefused",
     "ReaderBusy",
+    "check_legacy_office",
     "extract_slides",
     "extract_table",
     "extract_text",
@@ -639,6 +640,13 @@ def _real_kind(data: bytes, kind: str) -> str:
     if not text or not head:
         raise AttachmentRefused(unsupported_sentence(kind))
     return ".tsv" if kind == ".xls" else ".txt"
+
+
+def check_legacy_office(data: bytes, suffix: str) -> None:
+    """Refuse a real binary file with an older Office name, from its first bytes.
+    The chat upload route calls it. Each other file passes."""
+    if suffix.lower() in LEGACY_OFFICE:
+        _real_kind(data, suffix.lower())
 
 
 def _strip_bom(data: bytes) -> bytes:
