@@ -91,7 +91,11 @@ test("edit a live form, save, update, and go back", async ({ page }) => {
   await expect(page.locator('[data-forms-version="2"]')).toContainText("Live now");
   await page.locator('[data-forms-version="1"]').click();
   await expect(page.locator('[data-forms-version-page="1"]')).toContainText(`“Talk to us” becomes “${OLD}”.`);
-  await expect(page.locator('[data-forms-version-page="1"] iframe[title="Form preview"]')).toBeVisible();
+  const old = page.locator('[data-forms-version-page="1"] iframe[title="Form preview"]');
+  await expect(old).toBeVisible();
+  // A second press on the version on screen keeps it.
+  await page.locator('[data-forms-version="1"]').click();
+  await expect(old).toBeVisible();
   await page.getByRole("button", { name: "Go back to this" }).click();
   await expect(dialog(page)).toHaveCount(0);
   await expect(page.locator("[data-forms-restored]")).toContainText("press Update");
@@ -114,6 +118,7 @@ test("Update saves the edits first, and Discard brings the live form back", asyn
   await expect(bar(page)).toBeVisible();
   await button(page, "Update").click();
   await expect(dialog(page)).toContainText("becomes “Not saved”");
+  await expect(dialog(page)).toContainText("Saved by Asha Rao");
   await dialog(page).getByRole("button", { name: "Cancel" }).first().click();
   expect(visitor()).toBe(before);
 
@@ -157,7 +162,7 @@ for (const mine of [false, true]) {
   test(`the live form changed: ${mine ? "use my change" : "keep the live value"}`, async ({ page }) => {
     test.setTimeout(120_000);
     await wide(page);
-    const { form } = await open(page);
+    const { form, stub } = await open(page);
     await saveName(page, "Mine");
     // Someone changed the live form while the flag was off, so the draft began from an older value.
     Object.assign(form(), { name: "Theirs", daily_cap: 77 });
@@ -169,6 +174,9 @@ for (const mine of [false, true]) {
     expect(form().name).toBe("Theirs");
     await clash.getByRole("button", { name: mine ? "Use my change of Form name" : "Keep the live value of Form name" }).click();
     await expect(clash).toHaveCount(0);
+    if (mine) await expect(button(page, "Update")).toBeFocused();
+    // One request for a choice, so a request that fails loses no change.
+    expect(stub.calls.filter((c) => c.method === "PUT")).toHaveLength(2);
     if (!mine) {
       await expect(nameBox(page)).toHaveValue("Theirs");
       await expect(bar(page)).toHaveCount(0);
@@ -180,6 +188,22 @@ for (const mine of [false, true]) {
     expect([form().name, form().daily_cap]).toEqual(["Mine", 77]);
   });
 }
+
+test("a version that does not load can be read again", async ({ page }) => {
+  test.setTimeout(120_000);
+  await wide(page);
+  await open(page);
+  await saveName(page, "First");
+  await button(page, "Update").click();
+  await dialog(page).getByRole("button", { name: "Update", exact: true }).click();
+  await expect(bar(page)).toHaveCount(0);
+  await button(page, "History").click();
+  let fails = 1;
+  await page.route("**/versions/1", (route) => (fails-- > 0 ? route.fulfill({ status: 500, json: { detail: "no" } }) : route.fallback()));
+  await page.locator('[data-forms-version="1"]').click();
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.locator('[data-forms-version-page="1"] iframe[title="Form preview"]')).toBeVisible();
+});
 
 test("Go back asks before it takes the place of changes", async ({ page }) => {
   test.setTimeout(120_000);

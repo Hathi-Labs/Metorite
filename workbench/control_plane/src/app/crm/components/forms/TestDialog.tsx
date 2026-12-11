@@ -86,10 +86,10 @@ export function bodyOf(fields: readonly FormField[], values: Values, marketing: 
   return { fields: out, ...(marketing ? { marketing: true as const } : {}) };
 }
 
-export default function TestDialog({ open, onClose, form: saved, lists }: { open: boolean; onClose: () => void; form: Form; lists?: FormsLists }) {
+export default function TestDialog({ open, onClose, form: saved, lists, drafts = false }: { open: boolean; onClose: () => void; form: Form; lists?: FormsLists; drafts?: boolean }) {
   const uid = useId();
   // WF-3c: the test of a live form with changes is the test of those changes.
-  const form = shownForm(saved);
+  const form = shownForm(saved, drafts);
   const [values, setValues] = useState<Values>({});
   const [marketing, setMarketing] = useState(false);
   const [busy, setBusy] = useState(false);

@@ -591,6 +591,44 @@ async def test_a_live_change_to_the_value_of_the_draft_is_no_refusal(on, monkeyp
 
 
 @_DB_GATE
+async def test_a_rebase_keeps_the_change_in_one_request(on, monkeypatch) -> None:
+    """After ``live_changed`` the person keeps their own value. One PUT says so,
+    so a request that fails loses no change. Another key keeps its old base."""
+    form = await _save(on, await _form(on, on.org_a), name="Mine", daily_cap=9)
+    monkeypatch.setattr(get_settings(), "crm_form_draft_orgs", "", raising=False)
+    res = await _do(on, form, "PATCH", "", {"version": form["version"], "name": "Theirs",
+                                            "daily_cap": 8})
+    assert res.status_code == 200, res.text
+    monkeypatch.setattr(get_settings(), "crm_form_draft_orgs", "*", raising=False)
+    form = await _get(on, form)
+    for bad in ("name", [1], ["token"], {"name": 1}, None):
+        res = await _do(on, form, "PUT", "/pending", {"version": form["version"], "rebase": bad})
+        assert res.status_code == 422, (bad, res.text)
+    form = await _save(on, form, **form["pending"])
+    res = await _do(on, form, "POST", "/update", {"version": form["version"]})
+    assert (_code(res), sorted(res.json()["detail"]["keys"])) == ("live_changed",
+                                                                  ["daily_cap", "name"])
+    form = await _save(on, form, **form["pending"], rebase=["name"])
+    assert form["pending"] == {"name": "Mine", "daily_cap": 9}
+    res = await _do(on, form, "POST", "/update", {"version": form["version"]})
+    assert (_code(res), res.json()["detail"]["keys"]) == ("live_changed", ["daily_cap"])
+    form = await _update(on, await _save(on, form, **form["pending"], rebase=["daily_cap"]))
+    assert (form["name"], form["daily_cap"], form["pending"]) == ("Mine", 9, None)
+
+
+@_DB_GATE
+async def test_the_preview_of_a_member_shows_the_draft(on, monkeypatch) -> None:
+    """The card of the chat reads this page after a save of a draft (WF-6b)."""
+    fields = _fields({"key": "city", "label": "Which city?", "type": "text"})
+    form = await _save(on, await _form(on, on.org_a), name="Draft name", fields=fields)
+    page = (await _do(on, form, "GET", "/preview")).text
+    assert "Draft name" in page and "Which city?" in page
+    monkeypatch.setattr(get_settings(), "crm_form_draft_orgs", "", raising=False)
+    page = (await _do(on, form, "GET", "/preview")).text
+    assert form["name"] in page and "Which city?" not in page
+
+
+@_DB_GATE
 async def test_a_restore_takes_the_live_values_of_now_as_its_base(on, monkeypatch) -> None:
     """Going back is a choice over the form of now, so it clears the refusal."""
     form = await _update(on, await _save(on, await _form(on, on.org_a), name="New"))

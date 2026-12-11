@@ -285,7 +285,8 @@ export interface FormsApi {
   /** Publish or resume the version that the member saw. A newer one answers 409 `version_conflict`. */
   publish(id: string, version: number): Promise<Form>;
   /** Keep changes of a live form that no visitor sees (WF-3c). `keys` is the whole draft. */
-  savePending(id: string, keys: Partial<FormIn>, version: number): Promise<Form>;
+  /** `rebase` names the keys whose live change the member saw, and whose own value they keep. */
+  savePending(id: string, keys: Partial<FormIn>, version: number, rebase?: string[]): Promise<Form>;
   /** Drop them. The live page does not change. */
   dropPending(id: string, version: number): Promise<Form>;
   /** Make them live. */

@@ -2951,7 +2951,7 @@ Each new flag needs these places: `flag_registry.py`, `flags.py`, `docs/flag_rel
 
 | Route | Body | Answer |
 |---|---|---|
-| `PUT /crm/forms/{id}/pending` | `version` and each key that changes. It replaces the whole draft | The form, with `pending` |
+| `PUT /crm/forms/{id}/pending` | `version` and each key that changes. It replaces the whole draft. `rebase` names the keys that stay after `live_changed` | The form, with `pending` |
 | `DELETE /crm/forms/{id}/pending?version=` | None | The form, with `pending` null |
 | `POST /crm/forms/{id}/update` | `version` | The form. 409 `nothing_pending` |
 | `GET /crm/forms/{id}/versions` | None | `items`, each with `number`, `by`, `at`, `live` and `changed` |
@@ -2973,7 +2973,9 @@ Each new flag needs these places: `flag_registry.py`, `flags.py`, `docs/flag_rel
   - `DraftBar.tsx` says "Live, with changes not published", who saved and when, what changes, and Discard. The list says "With changes not published".
   - Update saves the edits first. Then its question lists each change in plain words. It says that a new mail text needs a new approval.
   - `HistoryPanel.tsx` shows the versions. A member sees the page of one before "Go back to this".
-  - After `live_changed`, each part offers "Keep the live value" and "Use my change".
+  - After `live_changed`, each part offers "Keep the live value" and "Use my change". Each choice is one PUT.
+  - A member who is not a CRM admin sees the state, and no Update, Discard or "Go back".
+  - The card of WF-6b reads `GET /crm/forms/{id}/preview`, which shows the draft.
 - **The fences.** `test_crm_form_versions_r8.py` (R8) and `test_crm_form_draft_tools.py`. For the screen, `drafts.test.ts`, `draft.test.tsx` and `e2e/crm-form-draft.spec.ts`.
 
 ### CRM-M11. Consent and suppression (#1439) — Wave 5

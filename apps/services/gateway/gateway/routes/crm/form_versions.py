@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/crm_conversational.md`` CRM-M10, "WF-3c build notes".
 Epic 4933. Migration 713: ``crm_forms.pending`` and ``crm_form_versions``.
 
-    PUT    /crm/forms/{form_id}/pending     {version, <keys of a form>}  -> Form
+    PUT    /crm/forms/{form_id}/pending     {version, <keys of a form>, rebase?}  -> Form
     DELETE /crm/forms/{form_id}/pending?version=                         -> Form
     POST   /crm/forms/{form_id}/update      {version}                    -> Form
     GET    /crm/forms/{form_id}/versions/{number}  one version with its values
@@ -238,15 +238,28 @@ async def _object(request: Request, *only: str) -> dict[str, Any]:
     return raw
 
 
+def _rebase_of(raw: dict[str, Any]) -> frozenset[str]:
+    """The ``rebase`` of a PUT: keys of a form, or 422."""
+    keys = raw.get("rebase", [])
+    if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+        raise RequestValidationError([{"type": "list_type", "loc": ("body", "rebase"),
+                                       "msg": "This is a list of keys of a form."}])
+    refuse_unknown_keys(dict.fromkeys(keys), "body", "rebase")
+    return frozenset(keys)
+
+
 async def _put(db: Any, user: UserContext, via: str, row: Any, held: Draft,
-               new: dict[str, Any], summary: str, *, fresh: bool = False) -> Any:
+               new: dict[str, Any], summary: str, *, fresh: bool = False,
+               rebase: frozenset[str] = frozenset()) -> Any:
     """Store *new* as the draft of the form *row*, with one Change history row. A
     draft that does not change writes nothing. Returns the row after it. A key that
     waits already keeps its base, so a later save never hides a live change. *fresh*
-    is a draft that replaces the one of before, with the live values of now."""
+    is a draft that replaces the one of before, with the live values of now. A key of
+    *rebase* takes the live value of now too: the person saw it, and keeps their own."""
     live = content_of(row)
     kept = {} if fresh else held.base
-    base = {key: kept[key] if key in kept and key in held.values else live[key] for key in new}
+    base = {key: kept[key] if key in kept and key in held.values and key not in rebase
+            else live[key] for key in new}
     if new == held.values and base == held.base:
         return row
     fid = str(row.id)
@@ -305,14 +318,17 @@ async def save_pending(form_id: str, request: Request,
                        user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
     """Keep changes of a live form that no visitor sees yet. The body holds
     ``version`` and each key that changes, and it replaces the draft of before. A
-    key with the live value leaves the draft. A CRM admin only."""
+    key with the live value leaves the draft. ``rebase`` names the keys whose live
+    change the person saw after a 409 ``live_changed``, and keeps their own value.
+    A CRM admin only."""
     _require_admin(user)
     fid = _form_id(form_id)
     via = await change_log.via_of(request)
     raw = await _object(request)
     version = version_of(raw)
-    sent = {k: v for k, v in raw.items() if k != "version"}
+    sent = {k: v for k, v in raw.items() if k not in ("version", "rebase")}
     refuse_unknown_keys(sent, "body")
+    rebase = _rebase_of(raw)
     async with _tenant_session() as db:
         await _refuse_mirror(db)
         row = await _load(db, fid, lock=True)
@@ -322,7 +338,7 @@ async def save_pending(form_id: str, request: Request,
         new = await pending_values(db, user, row, sent, held.values)
         saved = await _put(db, user, via, row, held, new,
                            f"Saved changes of the form {change_log.quoted(row.name)} that are "
-                           f"not published: {', '.join(new) or 'none'}")
+                           f"not published: {', '.join(new) or 'none'}", rebase=rebase)
         return await _out(db, saved)
 
 

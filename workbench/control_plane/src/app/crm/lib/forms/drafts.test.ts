@@ -8,8 +8,9 @@ import {
 import { modelOf, type FormModel } from "./editorState";
 import { followRead, keepEdits, landAnswer, takeRead } from "./followServer";
 import { createFormsApi } from "./formsApi";
-import { clashKeys, FORM_ERROR_WORDS } from "./formsErrors";
+import { clashKeys, FORM_ERROR_WORDS, formsErrorMessage } from "./formsErrors";
 import { draftOn } from "./formsFlag";
+import { mailView, UPDATE_FIRST_NOTE } from "./mailModel";
 import { PENDING_STAYS, publishWords } from "./publishWords";
 import type { Form, FormsLists } from "./types";
 
@@ -32,6 +33,7 @@ describe("the draft of a live form", () => {
     expect(shownForm(waits({ name: "New" })).name).toBe("New");
     const plain = live();
     expect(shownForm(plain)).toBe(plain);
+    expect(shownForm(waits({ name: "New" }), false).name).toBe(live().name);
     const closed = { ...waits({ name: "New" }), status: "closed" as const };
     expect(shownForm(closed).name).toBe(live().name);
   });
@@ -111,6 +113,15 @@ describe("what changes, in plain words", () => {
     expect(clashesOf(form, ["name"], lists)).toHaveLength(1);
     expect(said({ design: { look: "bold", columns: 2, color: "#112233" } })[0].lines).toEqual(["The look, columns and colour of the page change."]);
   });
+  it("says the old and the new words of a landing page", () => {
+    const page = (parts: object[]) => ({ ...modelOf(live()), landing: { parts } as never });
+    const from = page([{ kind: "form", title: "Ask" }, { kind: "points", title: "Why", items: [{ title: "Fast", text: "" }] }, { kind: "picture", id: "p1", alt: "", caption: "" }]);
+    const to = page([{ kind: "form", title: "Ask us" }, { kind: "points", title: "Why", items: [{ title: "Fast", text: "In a day" }] }, { kind: "picture", id: "p2", alt: "", caption: "" }]);
+    expect(whatChanges(from, to, lists)[0].lines).toEqual(["The form: “Ask” becomes “Ask us”.", "Key points: “In a day” is new.", "A picture: the picture changes."]);
+    const many = (w: string) => page([{ kind: "form", title: "" }, { kind: "questions", title: w, items: Array.from({ length: 8 }, (_, n) => ({ question: `${w}${n}`, answer: w })) }]);
+    const lines = whatChanges(many("a"), many("b"), lists)[0].lines;
+    expect([lines.length, lines.at(-1)]).toEqual([9, "9 more changes of the words."]);
+  });
   it("turns no letters around, and names a key of a later server", () => {
     expect(said({ name: "evil‮fdp" })[0].lines[0]).not.toContain("‮");
     expect(partsOfKeys(["fields", "target", "routing", "new_key"])).toEqual(["Questions", "Where answers go", "new key"]);
@@ -149,6 +160,15 @@ describe("who and when", () => {
   });
 });
 
+describe("the approval of a mail that waits", () => {
+  it("says Update first", () => {
+    const mail = { enabled: true, subject: "Hi", body: "Hello", mailbox_account_id: "m1" };
+    const saved = { ...live(), confirmation_mail: mail, confirmation_mail_approval: null } as Form;
+    const view = (waits: boolean) => mailView({ mail, saved, mailboxes: [{ id: "m1", label: "me" }] as never, fields: live().fields, dirty: false, waits, unavailable: false }).approveOff;
+    expect([view(false), view(true)]).toEqual([null, UPDATE_FIRST_NOTE]);
+  });
+});
+
 describe("the calls", () => {
   const start = () => {
     const stub = createFormsStub({ drafts: true });
@@ -171,6 +191,11 @@ describe("the calls", () => {
     form = await api.dropPending("form-live", back.version);
     expect(form.pending).toBeNull();
     expect(stub.calls.some((c) => c.method === "PATCH")).toBe(false);
+  });
+  it("gives a 404 of a draft its own words", async () => {
+    vi.stubGlobal("fetch", createFormsStub().fetch);
+    const e = await createFormsApi().savePending("form-live", { name: "x" }, 1).catch((x: unknown) => x);
+    expect(formsErrorMessage(e)).toBe(FORM_ERROR_WORDS.drafts_off);
   });
   it("reads the parts of a refusal, and has words for each", async () => {
     const { stub, api } = start();

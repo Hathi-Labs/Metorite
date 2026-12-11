@@ -282,11 +282,11 @@ export function createFormsStub(options: StubOptions = {}) {
   const versions = new Map<string, (FormVersion & { content: Keys })[]>();
   const contentOf = (x: Form): Keys => copy(Object.fromEntries(FORM_KEYS.map((k) => [k, (x as Keys)[k] ?? null])));
   const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-  function hold(x: Form, keys: Keys, fresh = false): void {
+  function hold(x: Form, keys: Keys, fresh = false, rebase: string[] = []): void {
     const live = contentOf(x);
     const was = fresh ? undefined : waits.get(x.id);
     const values = Object.fromEntries(Object.entries(keys).filter(([k, v]) => !same(v, live[k])));
-    const base = Object.fromEntries(Object.keys(values).map((k) => [k, was && k in was.values ? was.base[k] : live[k]]));
+    const base = Object.fromEntries(Object.keys(values).map((k) => [k, was && k in was.values && !rebase.includes(k) ? was.base[k] : live[k]]));
     if (Object.keys(values).length) waits.set(x.id, { values: copy(values), base, by: OWNERS[0].email, at: now() });
     else waits.delete(x.id);
     Object.assign(x, { version: x.version + 1, updated_at: now() });
@@ -312,7 +312,7 @@ export function createFormsStub(options: StubOptions = {}) {
       return one ? json(200, { ...row(one), content: one.content, missing_pictures: [] }) : refuse(409, "version_gone");
     }
     if (!admin) return refuse(403, "not_crm_admin");
-    const { version, ...keys } = (body ?? { version: Number(url.searchParams.get("version")) }) as Keys;
+    const { version, rebase, ...keys } = (body ?? { version: Number(url.searchParams.get("version")) }) as Keys;
     if (version !== x.version) return refuse(409, "version_conflict", { version: x.version });
     if (method === "DELETE") {
       hold(x, {});
@@ -322,7 +322,7 @@ export function createFormsStub(options: StubOptions = {}) {
     if (hit[2] === "pending") {
       const bad = check({ ...x, ...(keys as Partial<FormIn>) }, modules);
       if (bad) return bad;
-      hold(x, keys);
+      hold(x, keys, false, rebase as string[] | undefined);
       return answer(200, x);
     }
     if (hit[2] === "versions") {

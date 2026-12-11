@@ -33,6 +33,8 @@ export default function HistoryPanel({ form, lists, unpublished, canGoBack, onCl
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // Counts the tries of one version that did not load.
+  const [again, setAgain] = useState(0);
 
   useEffect(() => {
     let live = true;
@@ -55,9 +57,12 @@ export default function HistoryPanel({ form, lists, unpublished, canGoBack, onCl
     return () => {
       live = false;
     };
-  }, [form.id, picked]);
+  }, [form.id, picked, again]);
 
   function pick(number: number | null) {
+    // The version on screen stays. A press on one that failed reads it again.
+    if (number === picked && one) return;
+    if (number === picked) setAgain((n) => n + 1);
     setOne(null);
     setError(null);
     setPicked(number);
@@ -85,8 +90,12 @@ export default function HistoryPanel({ form, lists, unpublished, canGoBack, onCl
         {error ? (
           <div className="mb-3 flex flex-wrap items-center gap-3" role="alert">
             <p className="text-sm text-destructive">{error}</p>
-            {!all ? (
-              <Button variant="secondary" size="sm" onClick={() => { setError(null); setAttempt((n) => n + 1); }}>
+            {!all || (picked !== null && !one) ? (
+              <Button variant="secondary" size="sm" onClick={() => {
+                if (all) return pick(picked);
+                setError(null);
+                setAttempt((n) => n + 1);
+              }}>
                 Try again
               </Button>
             ) : null}
