@@ -1,4 +1,6 @@
 // A failed form answer (tasks 5568 and 5567): "Try again", the failed answers only, and the banners of FX-7 to FX-11.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi, afterEach } from "vitest";
@@ -61,6 +63,12 @@ describe("Try again", () => {
 });
 
 describe("the failed answers only", () => {
+  // The suite draws no effects, so these two wires are read in the source.
+  it("gives the button to a member who may, and asks the server for the failed answers", () => {
+    const src = readFileSync(join(__dirname, "ResultsTab.tsx"), "utf8");
+    expect(src).toContain("onTryAgain={current?.canRetry ? tryAgain : undefined}");
+    expect(src.match(/submissions\(form\.id, (null|current\.next), failedOnly\)/g)).toHaveLength(2);
+  });
   it("opens the newest one, and offers each answer", () => {
     const out = view([answer("s1", "failed"), answer("s2", "failed")], { failedOnly: true, onAll: noop });
     expect(out).toContain(FAILED_ONLY);
