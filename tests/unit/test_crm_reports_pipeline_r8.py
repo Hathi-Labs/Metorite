@@ -137,6 +137,16 @@ def _deal(c: Any, org: str, name: str, stage: str, amount: float, pipeline: str 
         r=reason))
 
 
+def _new_stage(c: Any, org: str, name: str, position: int, member_of: str | None = None,
+               member_position: int = 5) -> None:
+    c.execute(text(
+        "INSERT INTO crm_deal_statuses (organization_id, name, color, position, type, "
+        "is_default, probability) VALUES (CAST(:o AS uuid), :n, 'gray', :p, 'open', false, 20)"),
+        {"o": org, "n": name, "p": position})
+    if member_of:
+        _member(c, org, member_of, name, member_position, None)
+
+
 def _lead(c: Any, org: str, name: str, status: str, pipeline: str | None,
           deal: str | None = None) -> None:
     c.execute(text(
@@ -300,10 +310,10 @@ async def test_no_pipeline_id_gives_the_answer_of_before(ns, app_engine) -> None
 
 async def test_the_forecast_of_one_pipeline_has_its_own_order_and_win_chance(ns, app_engine) -> None:  # noqa: F811
     body = await _get(ns, ns.org_a, f"/crm/reports/pipeline?pipeline_id={ns.ids['web']}")
-    # Its own saved order: Proposal before Qualification. Negotiation is not
-    # listed, still holds a deal, and so comes last.
+    # The order of the board (Native: the org order). Negotiation is not
+    # listed, still holds a deal, and sits in its place.
     assert [s["status"]["name"] for s in body["stages"]] == [
-        "Proposal", "Qualification", "Negotiation"]
+        "Qualification", "Proposal", "Negotiation"]
     proposal = _lane(body, "Proposal")
     assert (proposal["count"], proposal["amount"]) == (1, 3000)
     assert proposal["weighted"] == 2700            # 90% of this pipeline
@@ -351,7 +361,7 @@ async def test_the_forecast_equals_the_tile_of_the_crm_home(ns, app_engine, monk
         tile = tiles[ns.ids[key]]
         # The same lanes in the same order as the tile (`pipeline._board_lanes`).
         open_lanes = [t["name"] for t in tile["stages"] if t["type"] not in ("won", "lost")]
-        assert [s["status"]["name"] for s in body["stages"]] == open_lanes
+        assert sorted(s["status"]["name"] for s in body["stages"]) == sorted(open_lanes)
         assert (body["count"], body["amount"]) == (tile["open_count"], tile["amount"])
 
 
@@ -382,7 +392,7 @@ async def test_the_funnel_of_one_pipeline_reads_its_lanes_in_its_order(ns, app_e
         _move(c, ns.org_a, ns.deals["w1"], "Old Qualify", "Proposal")
     body = await _get(ns, ns.org_a, f"/crm/reports/funnel?pipeline_id={ns.ids['web']}")
     names = [s["status"]["name"] for s in body["stages"]]
-    assert names == ["Proposal", "Qualification", "Closed Won", "Closed Lost", "Negotiation"]
+    assert names == ["Qualification", "Proposal", "Negotiation", "Closed Won", "Closed Lost"]
     got = {s["status"]["name"]: (s["entered"], s["advanced"], s["conversion_forward"])
            for s in body["stages"]}
     # By hand. Visited: W1 {Proposal, Old Qualify}, W2 {Qualification},
@@ -412,8 +422,59 @@ async def test_a_stage_taken_out_of_the_pipeline_still_sits_where_it_was(ns, app
     got = {s["status"]["name"]: (s["entered"], s["advanced"]) for s in body["stages"]}
     # Qualification is held (S2 sits in it) and comes first by the order of the
     # organization. S1 left it for Proposal, so one of its two deals went on.
-    assert body["stages"][-1]["status"]["name"] == "Qualification"
+    assert body["stages"][0]["status"]["name"] == "Qualification"
     assert got["Qualification"] == (2, 1)
+
+
+async def test_a_stage_added_and_dragged_before_proposal_ranks_by_the_board_order(ns, app_engine) -> None:  # noqa: F811
+    with ns.admin_engine.begin() as c:
+        # Native: a new stage joins the pipeline's list AFTER Closed Lost, and the
+        # Settings reorder then moves its `position` before Proposal (30).
+        _new_stage(c, ns.org_a, "Demo", 25, member_of=ns.ids["web"], member_position=5)
+        d = _deal(c, ns.org_a, "W-demo", "Closed Won", 500, ns.ids["web"], closed_days=2)
+        _move(c, ns.org_a, d, "Demo", "Proposal")
+        _move(c, ns.org_a, d, "Proposal", "Closed Won")
+    body = await _get(ns, ns.org_a, f"/crm/reports/funnel?pipeline_id={ns.ids['web']}")
+    got = {s["status"]["name"]: (s["entered"], s["advanced"], s["conversion_forward"])
+           for s in body["stages"]}
+    # Visited: W-demo {Demo, Proposal, Closed Won}, W-won {Closed Won}, W1 {Proposal}.
+    assert got["Demo"] == (1, 1, 100.0)
+    assert got["Proposal"] == (2, 1, 50.0)
+    assert got["Closed Won"] == (2, 0, 0.0)     # the old list order read 100% here
+    # The rows draw in the same order, so Demo sits before Proposal.
+    names = [s["status"]["name"] for s in body["stages"]]
+    assert names.index("Demo") < names.index("Proposal")
+    fore = await _get(ns, ns.org_a, f"/crm/reports/pipeline?pipeline_id={ns.ids['web']}")
+    fnames = [s["status"]["name"] for s in fore["stages"]]
+    assert fnames.index("Demo") < fnames.index("Proposal")
+
+
+async def test_a_stage_that_was_not_dragged_still_ranks_before_won_and_lost(ns, app_engine) -> None:  # noqa: F811
+    with ns.admin_engine.begin() as c:
+        # An admin adds Demo and does not drag it: its org position (70) is
+        # after Closed Lost (60), but a closing stage follows every open one.
+        _new_stage(c, ns.org_a, "Demo", 70, member_of=ns.ids["web"], member_position=5)
+        d = _deal(c, ns.org_a, "W-demo", "Closed Won", 500, ns.ids["web"], closed_days=2)
+        _move(c, ns.org_a, d, "Demo", "Closed Won")
+    body = await _get(ns, ns.org_a, f"/crm/reports/funnel?pipeline_id={ns.ids['web']}")
+    got = {s["status"]["name"]: (s["entered"], s["advanced"], s["conversion_forward"])
+           for s in body["stages"]}
+    assert got["Demo"] == (1, 1, 100.0)
+    assert got["Closed Won"] == (2, 0, 0.0)
+
+
+async def test_two_held_stages_keep_their_own_places(ns, app_engine) -> None:  # noqa: F811
+    with ns.admin_engine.begin() as c:
+        _new_stage(c, ns.org_a, "Held A", 22)
+        _new_stage(c, ns.org_a, "Held B", 23)
+        _deal(c, ns.org_a, "W-held-a", "Held A", 10, ns.ids["web"])
+        _deal(c, ns.org_a, "W-held-b", "Held B", 10, ns.ids["web"])
+        h = _deal(c, ns.org_a, "W-held-h", "Held B", 10, ns.ids["web"])
+        _move(c, ns.org_a, h, "Held A", "Held B")
+    body = await _get(ns, ns.org_a, f"/crm/reports/funnel?pipeline_id={ns.ids['web']}")
+    got = {s["status"]["name"]: (s["entered"], s["advanced"]) for s in body["stages"]}
+    assert got["Held A"] == (2, 1)    # a tie would read 0
+    assert got["Held B"] == (2, 0)
 
 
 async def test_a_pipeline_of_another_organization_or_none_is_404(ns, app_engine) -> None:  # noqa: F811

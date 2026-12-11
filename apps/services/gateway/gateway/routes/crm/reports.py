@@ -97,6 +97,7 @@ from gateway.routes.crm.core import (
     StatusModel,
     _tenant_session,
     checked_uuid,
+    is_mirror_mode,
     now,
     pipeline_scope_sql,
     pipeline_takes_unset,
@@ -480,10 +481,13 @@ async def pipeline_totals(db: Any, pipeline_id: str | None = None) -> PipelineRe
     session.
     """
     scope = await _deal_scope(db, pipeline_id)
-    lanes = [
-        lane for lane in await _deal_stages(db, scope)
-        if getattr(lane, "type", "open") in WEIGHTED_TYPES
-    ]
+    every = await _deal_stages(db, scope)
+    if scope is not None:
+        # One pipeline: the rows follow the board (a new stage can sit anywhere).
+        every = _in_board_order(
+            every, _pipeline_ranks(every, mirror=await is_mirror_mode(db, None)),
+        )
+    lanes = [lane for lane in every if getattr(lane, "type", "open") in WEIGHTED_TYPES]
     currencies = await _currencies(db, scope)
     grid = {
         code: [
@@ -590,7 +594,7 @@ async def funnel_report(
                 text("SELECT id, status_id FROM crm_deals"), {},
             )).fetchall()
         else:
-            positions = _pipeline_ranks(lanes)
+            positions = _pipeline_ranks(lanes, mirror=await is_mirror_mode(db, None))
             known = {lane.name for lane in await read_deal_stages(db)}
             deals = (await db.execute(
                 text(f"SELECT id, status_id FROM crm_deals WHERE {scope.where}"),
@@ -618,6 +622,8 @@ async def funnel_report(
         _union_transitions(owned, visited)
         dwell = _dwell_by_departure(owned)
 
+        if scope is not None:
+            lanes = _in_board_order(lanes, positions)
         return FunnelReport(
             stages=[
                 _funnel_stage(
@@ -632,30 +638,56 @@ async def funnel_report(
         )
 
 
-def _pipeline_ranks(lanes: list[Any]) -> dict[str, float]:
+def _pipeline_ranks(lanes: list[Any], *, mirror: bool = False) -> dict[str, float]:
     """The place of each lane of one pipeline, for "got past this stage".
 
-    A listed stage takes its index in the pipeline's own order. A HELD stage
-    (a stage that the pipeline does not list and that still holds a deal) has
-    no place in that order, so it sits just after the last listed stage that
-    comes before it in the order of the organization. A held stage placed
-    last would read as later than Closed Won.
+    Each lane gets its OWN rank (no two tie), in the order that the Deals
+    board shows (``lib/board.ts`` ``orderLanes``).
+
+    **Native mode:** the order of the organization, ``position``, then the name.
+    The Settings reorder writes ``crm_deal_statuses.position`` only, and a new
+    stage lands after Closed Lost in the pipeline's own list, so the list
+    index is not the board order. A won or lost stage follows every open one,
+    so reaching it counts as getting past each open stage.
+
+    **Mirror mode:** a listed stage takes its index in the pipeline's own order.
+    A HELD stage (one that the pipeline does not list and that still holds a
+    deal) sits just after the last listed stage that comes before it in the
+    order of the organization. A held stage placed last would read as later
+    than Closed Won.
     """
+    def own(lane: Any) -> tuple[int, str]:
+        return int(getattr(lane, "position", 0) or 0), str(lane.name).lower()
+
+    if not mirror:
+        def native_key(lane: Any) -> tuple[Any, ...]:
+            closing = getattr(lane, "type", "open") in CLOSING_TYPES
+            return (closing, *own(lane))
+
+        ordered = sorted(lanes, key=native_key)
+        return {lane.name: float(i) for i, lane in enumerate(ordered)}
     listed = [
         (index, lane) for index, lane in enumerate(lanes)
         if getattr(lane, "pipeline_position", None) is not None
     ]
-    ranks: dict[str, float] = {}
+    keyed: list[tuple[float, int, str, Any]] = []
     for index, lane in enumerate(lanes):
         if getattr(lane, "pipeline_position", None) is not None:
-            ranks[lane.name] = float(index)
-            continue
-        mine = int(getattr(lane, "position", 0) or 0)
-        before = [
-            i for i, other in listed if int(getattr(other, "position", 0) or 0) < mine
-        ]
-        ranks[lane.name] = (max(before) if before else -1) + 0.5
-    return ranks
+            base = float(index)
+        else:
+            mine = own(lane)[0]
+            before = [
+                i for i, other in listed if int(getattr(other, "position", 0) or 0) < mine
+            ]
+            base = (max(before) if before else -1) + 0.5
+        keyed.append((base, *own(lane), lane))
+    keyed.sort(key=lambda k: k[:3])
+    return {k[3].name: float(i) for i, k in enumerate(keyed)}
+
+
+def _in_board_order(lanes: list[Any], ranks: dict[str, float]) -> list[Any]:
+    """The lanes of one pipeline in the order that the board draws them."""
+    return sorted(lanes, key=lambda lane: ranks.get(lane.name, 0.0))
 
 
 def _visited_sets(deals: list[Any], names: dict[str, str]) -> dict[str, set[str]]:

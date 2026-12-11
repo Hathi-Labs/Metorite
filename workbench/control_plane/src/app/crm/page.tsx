@@ -373,18 +373,26 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
    *  request before the view changes, and a held request left the rail dead
    *  (`lib/history.ts`). */
   const go = useCallback((next: CrmView) => pushView(viewHref(next)), []);
-  // CRM-M3f: a chosen pipeline that the server cannot read (it was deleted, say)
-  // falls back to all pipelines, with one plain line, so the picker stays and
-  // Retry does not send the same id again.
+  // CRM-M3f: a chosen pipeline that the server answers with a 404 (it was deleted,
+  // say) falls back to all pipelines, with one plain line, so the picker stays and
+  // Retry does not send the same id again. Only a 404 of THIS pipeline counts: a
+  // 502 keeps a valid choice. `replaceView` leaves no bad link for Back to return to.
   const [reportNotice, setReportNotice] = useState<string | null>(null);
+  /** Set by the picker, read once by the next read of the tab (CRM-M3f). */
+  const reportPick = useRef(false);
+  const reportFailure = store.reportsFailure;
   useEffect(() => {
-    if (view.tab !== "reports" || !reportPipeline) return;
-    if (store.error && !store.reports && !store.loading) {
+    if (view.tab !== "reports" || !reportPipeline || store.loading) return;
+    if (reportFailure && reportFailure.status === 404 && reportFailure.pipelineId === reportPipeline) {
       setReportNotice(PIPELINE_GONE_NOTE);
-      go(selectPipeline(view, null));
+      replaceView(viewHref(selectPipeline(view, null)));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view.tab, reportPipeline, store.error, store.reports, store.loading]);
+  }, [view.tab, reportPipeline, reportFailure, store.loading]);
+  // The line explains the fall back and no more: it goes when the member leaves the tab.
+  useEffect(() => {
+    if (view.tab !== "reports") setReportNotice(null);
+  }, [view.tab]);
   // A click on the board or the list while a card is open shows that record in
   // the same card. It replaces the URL, so Back closes the card, as a step of
   // `j` or `k` does (ORC-1, D181).
@@ -466,7 +474,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // `loadList("settings", …)` would request `/crm/settings` and empty the
     // screen with a 404. The vocabulary settings edits is loaded once, above;
     // reports has four reads of its own.
-    else if (view.tab === "reports") store.loadReports(loadView, reportPipeline);
+    else if (view.tab === "reports") {
+      const picked = reportPick.current;
+      reportPick.current = false;
+      store.loadReports(loadView, reportPipeline, picked);
+    }
     else if (isEntity(view.tab)) store.loadList(view.tab, loadView);
     // ⚠️ Every field `listQuery` reads has to be in this list, `sort`/`dir`
     // included: a filter the effect does not watch is a control that changes
@@ -555,7 +567,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // The settings tab's collection IS the vocabulary the whole app renders
     // from, so its re-read is the same call the page makes on mount.
     else if (view.tab === "settings") void store.loadVocabulary();
-    else if (view.tab === "reports") void store.loadReports(loadView, reportPipeline);
+    else if (view.tab === "reports") {
+      setReportNotice(null);
+      void store.loadReports(loadView, reportPipeline);
+    }
     else if (view.tab === "module") setModuleReload((n) => n + 1);
     else if (view.tab === "forms") setFormsReload((n) => n + 1);
     else if (listEntity) void store.loadList(listEntity, loadView);
@@ -1348,6 +1363,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               pipelineId={reportPipeline}
               onPipeline={(id) => {
                 setReportNotice(null);
+                reportPick.current = true;
                 go(selectPipeline(view, id));
               }}
               notice={reportNotice}

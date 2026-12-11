@@ -248,13 +248,24 @@ describe("loadReports", () => {
     expect(useCrmStore.getState().reportsPipeline).toBe("p-new");
   });
 
-  it("does not read the owners again for a new choice, and does for a refresh (CRM-M3f)", async () => {
+  it("does not read the owners again for a pick, and does for every other read (CRM-M3f)", async () => {
     await useCrmStore.getState().loadReports(REPORTS_VIEW);
     vi.mocked(api.getOwnerLeaderboard).mockClear();
-    await useCrmStore.getState().loadReports(REPORTS_VIEW, "p-web");
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, "p-web", true);
     expect(api.getOwnerLeaderboard).not.toHaveBeenCalled();
-    await useCrmStore.getState().loadReports(REPORTS_VIEW, "p-web");
+    // The same read with no pick mark (a return to the tab, a Refresh).
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, null);
     expect(api.getOwnerLeaderboard).toHaveBeenCalledTimes(1);
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, "p-web");
+    expect(api.getOwnerLeaderboard).toHaveBeenCalledTimes(2);
+  });
+
+  it("records the status and the pipeline of a failed read, and clears it after a good one (CRM-M3f)", async () => {
+    vi.mocked(api.getPipelineReport).mockRejectedValueOnce(new api.CrmError("gone", 404));
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, "p-gone");
+    expect(useCrmStore.getState().reportsFailure).toEqual({ pipelineId: "p-gone", status: 404 });
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, null);
+    expect(useCrmStore.getState().reportsFailure).toBeNull();
   });
 
   it("keeps the tab when the lead pipeline list fails (CRM-M3f)", async () => {

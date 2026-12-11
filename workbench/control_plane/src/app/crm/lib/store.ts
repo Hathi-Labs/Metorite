@@ -168,6 +168,8 @@ type CrmState = {
   reports: CrmReports | null;
   /** The deal pipeline that `reports` reads, or null for every pipeline (CRM-M3f). A re-read after a write keeps it. */
   reportsPipeline: string | null;
+  /** The last failed read of the Reports tab: its pipeline and its HTTP status. Null after a good read. */
+  reportsFailure: { pipelineId: string | null; status: number | null } | null;
   loading: boolean;
   saving: boolean;
   error: string | null;
@@ -216,7 +218,7 @@ type CrmState = {
   moveLead: (move: DealMove, extra?: Record<string, unknown>) => Promise<void>;
   /** WS-26g — the reports tab's read. All four blocks, in one pass. */
   /** `pipelineId` narrows the forecast, funnel and win/loss to one deal pipeline (CRM-M3f). */
-  loadReports: (view: CrmView, pipelineId?: string | null) => Promise<void>;
+  loadReports: (view: CrmView, pipelineId?: string | null, pick?: boolean) => Promise<void>;
   /**
    * Page 1 of a view. With `keepDepth`, and the same view as on screen, it
    * re-reads as many rows as the member loaded, up to `MAX_PAGE_SIZE`, so a
@@ -383,6 +385,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
   dealContacts: [],
   reports: null,
   reportsPipeline: null,
+  reportsFailure: null,
   loading: false,
   saving: false,
   error: null,
@@ -554,15 +557,18 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     }
   },
 
-  async loadReports(view, pipelineId = null) {
+  async loadReports(view, pipelineId = null, pick = false) {
     // `lastView` like every other loader: `refreshCollection()` reads it to
     // decide what is on screen, and a tab that does not record itself there
     // is one a write silently fails to refresh.
     const asked = ++latestReports;
     // A new pipeline choice re-reads the three deal reports only. The owners
     // and the lead list read every pipeline, so the answer on screen stands.
-    const kept = get().reports && get().reportsPipeline !== pipelineId ? get().reports : null;
-    set({ loading: true, lastView: view, reportsPipeline: pipelineId });
+    // Only a pick in the picker keeps the owners and the lead list on screen:
+    // they read every pipeline, so the pick cannot change them. Any other read
+    // (a return to the tab, a Refresh, a write elsewhere) reads all of them.
+    const kept = pick && get().reports && get().reportsPipeline !== pipelineId ? get().reports : null;
+    set({ loading: true, lastView: view, reportsPipeline: pipelineId, reportsFailure: null });
     try {
       // All four together: they are four independent GETs and the tab shows
       // them on one screen, so serialising them would make the page assemble
@@ -586,7 +592,11 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       // keeps rendering last week's numbers under a failed refresh is the same
       // lie as a stale row after a 409, and it is worse here because nothing
       // about a chart says how old it is.
-      set({ error: message(err), reports: null });
+      set({
+        error: message(err),
+        reports: null,
+        reportsFailure: { pipelineId, status: err instanceof CrmError ? err.status : null },
+      });
     } finally {
       if (asked === latestReports) set({ loading: false });
     }
