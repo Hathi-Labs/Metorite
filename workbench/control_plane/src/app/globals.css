@@ -800,13 +800,17 @@ html[data-look="glass"][data-brand="aroh"].light {
   html[data-brand="aroh"] .aroh-card-glow {
     background-image: var(--aroh-card-glow);
   }
-  /* The icon tile: an accent glyph on a neutral tile. */
+  /* The icon tile: an accent glyph on a neutral tile. The tile is close to
+     the card under it (and equal to a raised card in dark mode), so a 1 px
+     inner line of the card colour gives it its edge. The line is inside, so
+     the tile keeps its size. */
   html[data-brand="aroh"] .aroh-icon-tile {
     display: grid;
     place-items: center;
     flex: none;
     border-radius: var(--aroh-radius-control);
     background-color: var(--aroh-tile);
+    box-shadow: inset 0 0 0 1px var(--border);
     color: var(--aroh-tile-ink);
   }
   /* The Home banner: the surface on the left, where the text sits, and the
@@ -888,26 +892,36 @@ html[data-look="glass"][data-brand="aroh"].light {
   }
 }
 /* Forced colours (§6a, decision 21). A forced-colours page drops each
-   background colour and each shadow. So the focus ring, the active bar and
-   each selected state take the system colours `Highlight` and
-   `HighlightText`. These rules are not in a layer: they must win over a
-   utility. They name no class, only a state. */
+   background colour and each shadow, so a state that shows by a fill is
+   lost. A system colour that the author writes stays. So each state below
+   takes `Highlight`. No rule sets `forced-color-adjust`: the browser still
+   picks the text and the ground of each element, and every text stays
+   readable in every contrast theme. A selected state is a ring INSIDE the
+   element, never a fill, so the text and the controls inside it do not
+   change. These rules are not in a layer: they must win over a utility.
+   They name no class, only a state. */
 @media (forced-colors: active) {
+  html[data-brand="aroh"] :is([aria-current="page"], [aria-current="true"], [aria-selected="true"], [aria-pressed="true"], [aria-checked="true"]) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  /* The 3 px bar of the active row. */
+  html[data-brand="aroh"] [aria-current="page"]::before {
+    background-color: Highlight;
+  }
+  /* A checked box keeps its fill and its tick. */
+  html[data-brand="aroh"] input:is(:checked, :indeterminate) {
+    border-color: Highlight;
+    background-color: Highlight;
+  }
+  html[data-brand="aroh"] input:is(:checked, :indeterminate)::after {
+    background-color: HighlightText;
+  }
+  /* The focus ring sits OUTSIDE the element, so it shows beside the ring of
+     a selected state and on a selected row. It comes last, so it wins. */
   html[data-brand="aroh"] :focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
-  }
-  html[data-brand="aroh"] :is([aria-current="page"], [aria-current="true"], [aria-selected="true"], [aria-pressed="true"], [aria-checked="true"], input:checked, input:indeterminate) {
-    forced-color-adjust: none;
-    border-color: Highlight;
-    background-color: Highlight;
-    color: HighlightText;
-  }
-  html[data-brand="aroh"] :is([aria-current="page"], [aria-current="true"], [aria-selected="true"], [aria-pressed="true"]) * {
-    color: inherit;
-  }
-  html[data-brand="aroh"] :is([aria-current="page"], [aria-current="true"])::before {
-    background: HighlightText;
   }
 }
 /* The design refresh frame (AROH-8, task 4947). The frame is always light
