@@ -111,7 +111,11 @@ def _address(value: Any) -> str | None:
     clean = _cut(value, 10 * URL_MAX)
     if not clean:
         return None
-    scheme, mark, rest = re.split(r"[?#]", clean, maxsplit=1)[0].rpartition("://")
+    bare = re.split(r"[?#]", clean, maxsplit=1)[0]
+    # The FIRST mark: a path can hold a second URL, and the mask must read it.
+    scheme, mark, rest = bare.partition("://")
+    if not mark:
+        scheme, rest = "", bare
     host, slash, path = rest.partition("/") if mark else ("", "", rest)
     host = host.rsplit("@", 1)[-1]
     return _cut(f"{scheme}{mark}{host}{slash}{_masked(path)}", URL_MAX)

@@ -154,6 +154,12 @@ def test_a_private_segment_is_masked_in_the_store_and_in_the_words(on, segment) 
     assert touch.words(got, None).endswith("/u/…/pay")
 
 
+def test_a_second_url_in_the_path_hides_nothing(on) -> None:
+    """Mutation: split at the LAST "://" -> red."""
+    got = touch.of_post(on, FORM, None, _seen(page_url="https://s.test/ada@x.test/https://b.test/y"))
+    assert got["page"] == "https://s.test/…/https://b.test/y"
+
+
 def test_the_mask_runs_before_the_cut(on) -> None:
     got = touch.of_post(on, FORM, None, _seen(
         page_url="https://s.test/" + "a/" * 237 + "ada.lovelace.long.name@x.test"))
