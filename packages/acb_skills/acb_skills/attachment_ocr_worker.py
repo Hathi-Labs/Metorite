@@ -84,6 +84,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import itertools
 import json
 import math
 import os
@@ -109,6 +110,9 @@ DET_LIMIT_SIDE = 960
 #: thread, forked a shell for ``blkid; hostname``, and wrote a device id. The
 #: confinement refused the shell and the file. Now nothing asks.
 NO_TELEMETRY = {"ORT_DISABLE_TELEMETRY": "1"}
+
+#: The image kinds that Pillow may open here.
+IMAGE_FORMATS = ["PNG", "JPEG", "TIFF", "GIF", "BMP", "WEBP"]
 
 #: The fields of a spec, each with its type. The parent sends every field.
 _SPEC_FIELDS: dict[str, type] = {
@@ -269,31 +273,50 @@ def _pdf_pages(data: bytes, spec: dict[str, Any]) -> tuple[Iterator[Callable[[],
 
 
 def _image_pages(data: bytes, spec: dict[str, Any]) -> tuple[Iterator[Callable[[], Any]], int]:
-    """A loader for the one page of an image, and the count, 1.
+    """A loader for each page of an image up to the cap, and the count of pages.
 
-    Pillow opens only PNG and JPEG. The size in the header is checked before
-    one pixel is decoded, so a decompression bomb is refused. A JPEG decodes
-    at a smaller scale when it is large (``draft``).
+    Pillow opens only the :data:`IMAGE_FORMATS`. Only a TIFF, the file of a
+    scanner or a fax, has more than one page here. The size in the header is
+    checked before one pixel is decoded, so a decompression bomb is refused. A
+    JPEG decodes at a smaller scale when it is large (``draft``). The first page
+    loads at once, so a broken image is refused.
     """
     from PIL import Image, ImageOps
 
     Image.MAX_IMAGE_PIXELS = spec["max_image_pixels"]
-    try:
-        image = Image.open(io.BytesIO(data), formats=["PNG", "JPEG"])
-        width, height = image.size
+
+    def _load(index: int) -> Any:
+        if index:
+            source.seek(index)
+        width, height = source.size
         if width <= 0 or height <= 0 or width * height > spec["max_image_pixels"]:
             raise _Refused("pixels")
-        target = _fit(width, height, spec)
-        image.draft("RGB", target)
-        image = ImageOps.exif_transpose(image).convert("RGB")
+        source.draft("RGB", _fit(width, height, spec))
+        image = ImageOps.exif_transpose(source).convert("RGB")
         image.thumbnail(_fit(image.width, image.height, spec))
+        return image
+
+    try:
+        source = Image.open(io.BytesIO(data), formats=IMAGE_FORMATS)
+        first = _load(0)
+        total = 1
+        if source.format == "TIFF":
+            try:
+                total = source.n_frames
+            except Exception:  # a broken later page: the good ones before it read
+                with contextlib.suppress(Exception):
+                    while total < spec["max_pages"]:
+                        source.seek(total)
+                        total += 1
+                total += 1
     except _Refused:
         raise
     except Image.DecompressionBombError:
         raise _Refused("pixels") from None
     except Exception:  # every decoder failure is one clean refusal
         raise _Refused("broken") from None
-    return iter([lambda: image]), 1
+    later = (lambda i=i: _load(i) for i in range(1, min(total, spec["max_pages"])))
+    return itertools.chain([lambda: first], later), total
 
 
 def _fit(width: int, height: int, spec: dict[str, Any]) -> tuple[int, int]:
@@ -345,9 +368,9 @@ def _preload(kind: str) -> Any:
     lets each library and model file be read here, because each one lies in
     a Python dir or a library dir.
 
-    After ``_allow_only`` no module can load. So the two modules that Pillow
-    loads only for some files load here: the reader of a JPEG with a second
-    picture in it (a phone photo), and the one of a file with EXIF.
+    After ``_allow_only`` no module can load. So the modules that Pillow loads
+    only for some files load here: the reader of a JPEG with a second picture in
+    it (a phone photo), the one of a TIFF or a file with EXIF, and the WebP one.
     ``test_the_parse_opens_no_file`` fails on a new one.
     """
     os.environ.update(NO_TELEMETRY)
@@ -358,6 +381,7 @@ def _preload(kind: str) -> Any:
         ImageOps,
         MpoImagePlugin,
         TiffImagePlugin,
+        WebPImagePlugin,
     )
 
     Image.preinit()

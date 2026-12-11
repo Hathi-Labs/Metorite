@@ -5277,7 +5277,7 @@ onto `origin/main` first, which holds #663 (NS-11) and its 503 for a refused con
    the query takes the canonical id. An id in braces or with `urn:uuid:` answers 404 with no
    session.
 6. **P2. The text route parses a file once.** It caches its answer for the organization under
-   `key("email-att-text", str(row.id))`, for the TTL of the bytes cache. It caches no refusal of
+   `key("email-att-text-v2", str(row.id))`, for the TTL of the bytes cache. It caches no refusal of
    the reader, because a busy pool and a deadline pass with time.
 7. **P2. One read at a time for each member.** A second read of the same member answers
    `unreadable` with a busy reason, with no fetch and no parse. The guard is a set in memory,
@@ -5375,7 +5375,7 @@ summarise a PDF that came in a mail. Each chat must quote the file.
 
 1. **A PDF with too many fonts.** The guard and its limit of 64 fonts stay, because pypdf builds each font of a page before the first check of the deadline. A page past the guard is now a page that did not parse, pypdf never parses it, and the other pages read. When no page gives text and OCR is on, OCR draws the pages in its confined child. With OCR off, the sentence says what to do.
 2. **The limit.** 256 normal fonts cost 0.36 s, so 64 is low. But a font of 40 bytes costs 0.16 s, and a rule that counts what a font holds was bypassed three times in review. Task 6072 moves each reader into a confined child with a memory limit. The limit can rise after that.
-3. **An older Office name.** The reader looks at the bytes of a `.doc`, `.xls` or `.ppt` file. A web page, rows of text, an RTF file or a new Office file with such a name reads. A real binary file gets the sentence "Open it in Excel, save it as .xlsx, and attach that file". The chat upload route uses the same rule (`attachment_text.check_legacy_office`). `uv.lock` holds no reader of these kinds, and none is added.
+3. **An older Office name.** The reader looks at the bytes of a `.doc`, `.xls` or `.ppt` file. A web page, rows of text, an RTF file or a new Office file with such a name reads. A real old Office file reads too (`one_assistant_context.md` §4.1.4). A damaged one gets the sentence "Open it in Excel, save it as .xlsx, and attach that file".
 4. **The next step.** Each refusal sentence says what the member can do.
 
 Known limits: a mail with one part, which is the file itself, shows no file on IMAP. A Gmail mail whose attached mail has no `attachmentId` does not list it. A send with a pasted file of an IMAP mailbox holds its database session during the read. Fence: `tests/unit/test_email_imap_files.py` (R8 too).
