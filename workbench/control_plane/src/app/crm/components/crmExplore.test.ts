@@ -13,6 +13,7 @@ import {
   drillScope,
   exploreHoldsReports,
   isRefusal,
+  hasFilters,
   openExplore,
   startAgain,
   NO_LINK_PIPELINES,
@@ -519,20 +520,25 @@ describe("the filters of Explore never reach the Reports tab", () => {
     const back = backToReports(filtered);
     expect(pruneFilters(back, null, false).unchecked).toBe(false);
     const parsed = parseView(serializeView(back));
-    expect(parsed).toMatchObject({ tab: "reports", explore: null, q: "", owner: null, statusId: null, source: null, ranges: {}, custom: {}, pipelineId: null });
+    expect(parsed).toMatchObject({ tab: "reports", explore: null, q: "", owner: null, statusId: null, source: null, pipelineId: null });
+    expect(parsed.ranges).toEqual({});
+    expect(parsed.custom).toEqual({});
     expect(exploreHoldsReports(parsed, true)).toBe(false);
     expect(serializeView(back)).toBe("tab=reports");
   });
 
   it("opens Explore with no filter of the Reports tab, and gives it the start choice", () => {
     const open = openExplore(viewOf({ pipelineId: "p1", custom: { Region: ["North"] } }), EXPLORE_START);
-    expect(open).toMatchObject({ explore: EXPLORE_START, pipelineId: null, custom: {} });
+    expect(open).toMatchObject({ explore: EXPLORE_START, pipelineId: null });
+    expect(open.custom).toEqual({});
     expect(serializeView(open)).toBe("tab=reports&x=leads&xg=status");
   });
 
   it("clears the filters of the old kind when the kind changes", () => {
     const next = withEntity(filtered, "leads");
-    expect(next).toMatchObject({ statusId: null, source: null, ranges: {}, custom: {}, pipelineId: null });
+    expect(next).toMatchObject({ statusId: null, source: null, pipelineId: null });
+    expect(next.ranges).toEqual({});
+    expect(next.custom).toEqual({});
     expect(next.explore).toMatchObject({ entity: "leads" });
     // The search and the owner are not fields of a kind, so they stay.
     expect(next).toMatchObject({ q: "Acme", owner: "a@x.test" });
@@ -541,7 +547,12 @@ describe("the filters of Explore never reach the Reports tab", () => {
   it("starts again on the same kind with a count by owner, and no filter", () => {
     const again = startAgain(filtered, { ...EXPLORE_START, entity: "deals", measure: "sum", field: "Gone", group: null, groupField: "Region" });
     expect(again.explore).toEqual({ entity: "deals", measure: "count", field: null, group: "owner", groupField: null, bucket: null });
-    expect(again).toMatchObject({ custom: {}, q: "", pipelineId: null });
+    expect(again).toMatchObject({ q: "", pipelineId: null });
+    expect(again.custom).toEqual({});
+    expect(again.ranges).toEqual({});
+    expect(hasFilters(again)).toBe(false);
+    // A picked pipeline is a filter: the empty answer offers to clear it.
+    expect(hasFilters(viewOf({ pipelineId: "p1" }))).toBe(true);
   });
 
   it("names the number column after the measure", () => {
