@@ -2,7 +2,7 @@
 (TC-6, task 6078).
 
 Spec: ``project-docs/specs/team_chats.md`` §6.3 and §7.8, D-TCH-10. Migration
-705 (``team_channel_insight_marks``).
+709 (``team_channel_insight_marks``).
 
 This module is the ONE writer of ``team_channel_insight_marks``. Only
 ``routes/team_chats/my_day.py`` calls it.
