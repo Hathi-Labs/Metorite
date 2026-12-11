@@ -124,6 +124,9 @@ function compareAdminOrder(a: Status, b: Status): number {
   return (a.source_position ?? a.position) - (b.source_position ?? b.position);
 }
 
+/** `Places` of `lib/pipelines.ts`, to read. */
+type ReadonlyPlaces = ReadonlyMap<string, number> & { readonly own?: boolean };
+
 /**
  * THE order of the board columns (D137, owner decision 2026-10-27). This is
  * the one place that decides it. The Deals board and the stage list in CRM
@@ -143,7 +146,9 @@ function compareAdminOrder(a: Status, b: Status): number {
  * - **Mirror mode, no saved order.** The place in the pipeline on screen
  *   first. The stages that the pipeline does not list follow, by the source
  *   position, which is the order of the Zoho picklist.
- * - **Native mode, and a mode not yet known.** The admin's order, `position`.
+ * - **Native mode, and a mode not yet known.** The own order of the pipeline on
+ *   screen, when `places` says it has one (`own`, CRM-M3c). Then the admin's
+ *   order, `position`.
  * - Last, the name.
  *
  * `places` maps a status id to its place in the pipeline on screen: the
@@ -154,9 +159,10 @@ function compareAdminOrder(a: Status, b: Status): number {
 export function orderLanes<T extends Pick<PipelineLane, "status" | "pipeline_position">>(
   lanes: readonly T[],
   mode: CrmMode,
-  places?: ReadonlyMap<string, number>
+  places?: ReadonlyPlaces
 ): T[] {
   const mirror = mode === "mirror";
+  const ownPlaces = places?.own ? places : null;
   const adminOrder = mirror && lanes.some((lane) => lane.status.admin_order);
   const placeOf = (lane: T) =>
     typeof lane.pipeline_position === "number"
@@ -176,6 +182,12 @@ export function orderLanes<T extends Pick<PipelineLane, "status" | "pipeline_pos
         (b.status.source_position ?? b.status.position);
       if (source !== 0) return source;
     } else {
+      // CRM-M3c: each Native pipeline keeps its own order. The places come from
+      // `GET /crm/pipelines`, where the default pipeline has the lane order.
+      if (ownPlaces) {
+        const place = comparePlaces(ownPlaces.get(a.status.id), ownPlaces.get(b.status.id));
+        if (place !== 0) return place;
+      }
       const own = a.status.position - b.status.position;
       if (own !== 0) return own;
     }
@@ -196,7 +208,7 @@ export function orderStageList(
   entity: "deals" | "leads" | string,
   statuses: readonly Status[],
   mode: CrmMode,
-  places?: ReadonlyMap<string, number>
+  places?: ReadonlyPlaces
 ): Status[] {
   if (entity !== "deals") {
     return [...statuses].sort(

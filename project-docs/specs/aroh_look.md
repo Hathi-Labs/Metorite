@@ -64,7 +64,7 @@ copy the word from the pictures.
 | 14 | Review | **Captures on the task, and the Aroh test stack** |
 | 15 | Motion | **Calm** |
 | 16 | Phone | **A full mobile layout** |
-| 17 | Icon pack (2026-12-11, after the preview) | **Phosphor.** Bold in the sidebar and the header, Fill for the active item, Duotone on Home card tiles. Lucide looked cheap |
+| 17 | Icon pack (2026-12-11, after the preview) | **Phosphor, Fill everywhere** (Ishaan, 2026-12-11). Fill replaces Bold, which looked almost the same as Lucide. The exceptions are in §6 |
 | 18 | Light-mode reading (2026-12-11, after the preview) | **Grey secondary text, faint card and field edges, and pale green icons and tiles were too weak.** §3.1 now holds stronger values |
 | 19 | Logo in the preview | The preview must hold 10c. The first preview left it out |
 | 20 | Icon tiles in light mode (accessibility review, 2026-12-11) | **A neutral tile, never a green tint.** `#087A50` on `#F0F4F1` (4.8:1). It replaces the `#DCECE6` tile of decision 18 |
@@ -173,11 +173,14 @@ and never a glow. Use dark neutral surfaces with restrained emerald.
   through the one icon seam: `lib/icons.tsx` maps each `<Icon name>` to a
   Phosphor glyph under `BRAND=aroh`, and keeps Lucide for Metorite. No file
   outside `lib/icons.tsx` names Phosphor.
-  - **Bold** weight in the sidebar, the header and inline controls.
-  - **Fill** for the active sidebar item and a selected state.
-  - **Duotone** on the Home card tiles and the Settings rows: the glyph in
-    `#087A50` on the neutral `#F0F4F1` tile (light) or `#35D68A` (dark),
-    with the duotone layer at 20%.
+  - **Fill** is the weight of each icon: the sidebar, the active row, the
+    header, the Home card tiles and the Settings rows. An icon does not show
+    the active state (§6a).
+  - **Bold** stays for a glyph with no body to fill (an arrow, a close or
+    check mark, a list, Search), and for an empty box, circle, star or flag
+    that shows off. `LINE_GLYPHS` in `lib/icons.tsx` is the list.
+  - A glyph on a tile is `#087A50` on the neutral `#F0F4F1` tile (light) or
+    `#35D68A` (dark).
   - 20 px in the sidebar, 24 px on a card tile, 16 px inline.
   - Every name in use must map. A test fails on a name with no Phosphor glyph.
 - **The edge of a control** (input, select, checkbox, toggle) uses the

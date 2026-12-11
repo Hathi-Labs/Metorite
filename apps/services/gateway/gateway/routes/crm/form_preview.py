@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Mapping
+from types import SimpleNamespace
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -52,6 +53,7 @@ from gateway.routes.crm.forms import (
     _json,
     _load,
     _read_json,
+    draft_of,
     stored_field,
 )
 from pydantic import ValidationError
@@ -131,11 +133,14 @@ async def preview_form(form_id: str, user: UserContext = Depends(get_current_use
     """The page of one form, as a visitor sees it, with submit off (S3). The
     renderer is the one of the hosted page. The page runs no script, and its
     CSP is a ``sandbox`` that shows only inside the product. A member with
-    CRM access reads it, in any state."""
+    CRM access reads it, in any state. A form that keeps a draft (WF-3c) shows the
+    draft, as the editor does."""
     fid = _form_id(form_id)
     async with _tenant_session() as db:
         row = await _load(db, fid)
         org = current_tenant()
+        if row.status in ("live", "paused") and flags.form_draft_allowed(org):
+            row = SimpleNamespace(**{**row._mapping, **(await draft_of(db, fid)).values})
         name = await form_consent.org_name(db, org)
         design = form_design.design_of(getattr(row, "design", None))
         logo = await form_design.read_logo(db, org, name, design)

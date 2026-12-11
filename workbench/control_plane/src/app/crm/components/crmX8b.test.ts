@@ -140,7 +140,7 @@ beforeEach(() => {
 describe("CRM-X8b the choices stay in this browser", () => {
   it("reads back what it wrote, for one member, organization and board", () => {
     const s = memStore();
-    const shape = { cardFields: ["owner"], folded: ["q"], closedAtEnd: true, openClosed: ["w"] };
+    const shape = { cardFields: ["owner"], folded: ["q"], closedAtEnd: true, openClosed: ["w"], conversionStrip: false };
     writeBoardShape("a@x.io|org1", "deals", shape, s);
     expect(Object.keys(s.m)).toEqual([`${BOARD_SHAPE_PREFIX}deals:a@x.io|org1`]);
     expect(readBoardShape("a@x.io|org1", "deals", s)).toEqual(shape);

@@ -107,6 +107,8 @@ around.
   order. Each shows a card first, and none has an Undo. The CRM refuses to
   delete a stage while a record sits in it. Offer `hidden=true` of the edit
   tool when the member only wants the row out of the pickers.
+  Send `pipeline` to the three stage tools to add, change, order or take out a
+  stage of one deal pipeline only. The other pipelines stay, and it has an Undo.
 - **The Field studio** of a CRM in Native mode: the form of each record type.
   Only a CRM admin can change it. `crm_field_layout` shows the sections and
   the fields of one form, in order. `crm_edit_field` adds or changes a field,

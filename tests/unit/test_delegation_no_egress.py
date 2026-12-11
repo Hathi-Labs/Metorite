@@ -181,6 +181,8 @@ EXPECTED_OPEN_WORLD = frozenset({
     "crm_create_module", "crm_add_module_record",
     # crm-assistant, WF-2d (task 5897): a module from a form does too.
     "crm_module_from_form",
+    # crm-assistant, WF-3c (task 6092): so do the changes of a live form.
+    "crm_publish_form_changes", "crm_restore_form",
     # task-manager (skill_my_tasks)
     "my_tasks_delegate",
     # projects-assistant, FORGE-W4 (metorite_forge.md §11.5): the instruction of

@@ -293,7 +293,7 @@ CHAT_TOOL_OWNERS: frozenset[str] = frozenset(
 #: ``email-setup`` changes the rules and the settings of the assistant.
 #: ``projects-agents`` starts a coding agent on a machine of the member, and only
 #: the member's own chat may do that (FORGE-W4, ``metorite_forge.md`` §11.5 C1).
-CHAT_TOOL_LEFT_OUT: frozenset[str] = frozenset({"email-setup", "projects-agents", "crm-modules"})
+CHAT_TOOL_LEFT_OUT: frozenset[str] = frozenset({"email-setup", "projects-agents", "crm-modules", "crm-funnel", "crm-form-drafts"})
 #: TOF-1a. A tool name with this prefix never gives a ``tool`` row.
 _STUDIO_TOOL = "studio_"
 #: TOF-5a-1. The prefix of an MCP action of the catalog: ``mcp:<server>.<tool>``.
