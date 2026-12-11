@@ -6,20 +6,18 @@
 // through the stage route that exists (`PATCH /crm/statuses/{kind}/{id}`),
 // and each write goes to the change log with an Undo.
 //
-// Three kinds of proposal:
+// Two kinds of proposal:
 //
 // - `lost`: a stage with a word of lost in its name that is not marked Lost.
 // - `alike`: two stages whose names differ only by a letter or a case. No
 //   route moves the records of a stage in bulk, so the proposal says "Rename
 //   one" and does not offer a merge.
-// - `order`: a Won or Lost stage that stands before an open one in the saved
-//   order.
 //
 // Pure, so the rules have tests without a browser. No import of `api`.
 
 import { orderStageList } from "./board";
 import { localStore } from "./emptyStages";
-import { CLAMPED_PROBABILITY, POSITION_STEP } from "./settings";
+import { CLAMPED_PROBABILITY } from "./settings";
 import type { Status, StatusKind, StatusType } from "./types";
 
 /** The largest count of proposals that the card draws. */
@@ -42,15 +40,6 @@ export type Tidy =
       /** The stage to rename. The later of the two in the saved order. */
       status: Status;
       other: Status;
-    }
-  | {
-      id: string;
-      kind: "order";
-      entity: StatusKind;
-      /** The new position of each stage that moves. */
-      patches: Array<{ id: string; from: number; to: number }>;
-      /** The closed stages that stand before an open one. */
-      closed: Status[];
     };
 
 /** The stage ids whose record count the card reads, to write the numbers. */
@@ -63,7 +52,6 @@ export function idsToCount(list: readonly Tidy[]): string[] {
   return ids;
 }
 
-const isClosed = (type: StatusType) => type === "won" || type === "lost";
 const live = (s: Status) => !s.hidden && !s.source_gone_at;
 
 /** True when the name of a stage says lost and the stage is not marked Lost. */
@@ -94,35 +82,14 @@ export function likeness(name: string): string {
     .join("");
 }
 
-/**
- * The proposals for one kind, in the order the card shows them. `several`
- * means the Deal stages card only reads (two pipelines or more), so no order
- * proposal is made there.
- */
-export function proposalsFor(
-  entity: StatusKind,
-  statuses: readonly Status[],
-  opts: { several?: boolean } = {}
-): Tidy[] {
+/** The proposals for one kind, in the order the card shows them. */
+export function proposalsFor(entity: StatusKind, statuses: readonly Status[]): Tidy[] {
   const ordered = orderStageList(entity === "deal" ? "deals" : "leads", statuses.filter(live), "native");
   const out: Tidy[] = [];
   for (const status of ordered) {
     if (!saysLost(status) || !canMarkLost(entity, status, ordered)) continue;
     // The id holds the facts, so "Not now" holds until a fact changes.
     out.push({ id: `lost:${entity}:${status.id}:${status.name}:${status.type}`, kind: "lost", entity, status });
-  }
-  const closedFirst = ordered.some((s, i) => isClosed(s.type) && ordered.slice(i + 1).some((n) => !isClosed(n.type)));
-  if (closedFirst && !opts.several) {
-    const open = ordered.filter((s) => !isClosed(s.type));
-    const won = ordered.filter((s) => s.type === "won");
-    const lost = ordered.filter((s) => s.type === "lost");
-    const target = [...open, ...won, ...lost];
-    const patches = target
-      .map((s, i) => ({ id: s.id, from: s.position, to: (i + 1) * POSITION_STEP }))
-      .filter((p) => p.from !== p.to);
-    const closed = ordered.filter((s, i) => isClosed(s.type) && ordered.slice(i + 1).some((n) => !isClosed(n.type)));
-    const facts = ordered.map((s) => `${s.id}@${s.position}`).join(",");
-    out.push({ id: `order:${entity}:${facts}`, kind: "order", entity, patches, closed });
   }
   const seen = new Map<string, Status>();
   for (const status of ordered) {
@@ -143,22 +110,18 @@ export function proposalsFor(
   return out;
 }
 
-/** The proposals of both kinds. Lost first, then order, then alike. */
-export function allProposals(
-  input: {
-    deal: readonly Status[];
-    lead: readonly Status[];
-    kinds?: readonly StatusKind[];
-    /** The list of this kind only reads (pipelines), so no order proposal. */
-    reads?: readonly StatusKind[];
-  }
-): Tidy[] {
+/** The proposals of both kinds. Lost first, then alike. */
+export function allProposals(input: {
+  deal: readonly Status[];
+  lead: readonly Status[];
+  kinds?: readonly StatusKind[];
+}): Tidy[] {
   const kinds = input.kinds ?? (["deal", "lead"] as const);
   const all = [
-    ...(kinds.includes("deal") ? proposalsFor("deal", input.deal, { several: input.reads?.includes("deal") }) : []),
-    ...(kinds.includes("lead") ? proposalsFor("lead", input.lead, { several: input.reads?.includes("lead") }) : []),
+    ...(kinds.includes("deal") ? proposalsFor("deal", input.deal) : []),
+    ...(kinds.includes("lead") ? proposalsFor("lead", input.lead) : []),
   ];
-  const rank = { lost: 0, order: 1, alike: 2 } as const;
+  const rank = { lost: 0, alike: 1 } as const;
   return all
     .map((t, i) => ({ t, i }))
     .sort((a, b) => rank[a.t.kind] - rank[b.t.kind] || a.i - b.i)
@@ -198,7 +161,7 @@ export function wordsOf(t: Tidy, counts: Readonly<Record<string, number | undefi
         : `No lead moves and no count changes. Its win chance becomes 0%. ${kept}`;
     return { title, effect, action: "Mark as Lost" };
   }
-  if (t.kind === "alike") {
+  {
     const a = counts[t.other.id];
     const b = counts[t.status.id];
     const holds =
@@ -211,20 +174,12 @@ export function wordsOf(t: Tidy, counts: Readonly<Record<string, number | undefi
       action: `Rename “${t.status.name}”`,
     };
   }
-  const list = t.closed.map((s) => s.name);
-  const names = list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}` : list[0];
-  return {
-    title: `${names} ${t.closed.length === 1 ? "stands" : "stand"} before an open stage in the saved order. Move ${t.closed.length === 1 ? "it" : "them"} to the end?`,
-    effect: "This writes the saved order. The board, the lists and the reports then show them last.",
-    action: "Move to the end",
-  };
 }
 
 /** The line of a proposal that a click settled. */
 export function doneLine(t: Tidy): string {
   if (t.kind === "lost") return `${t.status.name} is now marked Lost.`;
-  if (t.kind === "alike") return `${t.status.name} has a new name.`;
-  return "Won and Lost now stand after the open stages.";
+  return `${t.status.name} has a new name.`;
 }
 
 /**
@@ -247,11 +202,8 @@ export function isDone(t: Tidy, deal: readonly Status[], lead: readonly Status[]
   const list = t.entity === "deal" ? deal : lead;
   const now = (id: string) => list.find((s) => s.id === id);
   if (t.kind === "lost") return now(t.status.id)?.type === "lost";
-  if (t.kind === "alike") {
-    const s = now(t.status.id);
-    return !!s && s.name !== t.status.name;
-  }
-  return t.patches.every((p) => now(p.id)?.position === p.to);
+  const s = now(t.status.id);
+  return !!s && s.name !== t.status.name;
 }
 
 // ── "Not now" ──────────────────────────────────────────────────────────────

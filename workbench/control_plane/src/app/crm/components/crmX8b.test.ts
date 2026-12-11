@@ -403,7 +403,7 @@ describe("CRM-X8b the won and lost lane", () => {
       "Parked",
       "Closed Lost",
     ]);
-    expect(columns.some((c) => c.quiet)).toBe(false);
+    expect(columns.some((c) => "data-quiet-lane" in c)).toBe(false);
   });
 
   it("draws the closed lane on the Leads board too, with the word lead", () => {
@@ -412,12 +412,12 @@ describe("CRM-X8b the won and lost lane", () => {
     expect(markup).toContain('aria-label="Show the Closed Won leads"');
     expect(markup).not.toContain("deals</");
     const closed = columns.find((c) => c.header.title === CLOSED_LANE_TITLE);
-    expect(closed?.quiet).toBe(true);
+    expect(closed?.["data-quiet-lane"]).toBe("");
   });
 
   it("draws the closed lane narrow and quiet, and no open lane that way", () => {
     draw(control({ closedAtEnd: true }).value);
-    expect(columns.filter((c) => c.quiet).map((c) => c.header.title)).toEqual([CLOSED_LANE_TITLE]);
+    expect(columns.filter((c) => "data-quiet-lane" in c).map((c) => c.header.title)).toEqual([CLOSED_LANE_TITLE]);
   });
 });
 

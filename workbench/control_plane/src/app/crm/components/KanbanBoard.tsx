@@ -368,9 +368,9 @@ export default function KanbanBoard({
         icon: "Archive",
       }}
       fullWidth={phone}
-      quiet={!phone}
-      // `data-quiet-lane` keeps the dashed edge under the refresh look (globals.css).
-      data-quiet-lane=""
+      // `data-quiet-lane` draws the lane narrow and dashed, with and without the
+      // refresh look (globals.css). A phone shows the lane at full width.
+      {...(phone ? {} : { "data-quiet-lane": "" })}
       {...(DESIGN_REFRESH ? { "data-rf-crm-lane": "" } : {})}
     >
       {closed.map((lane) => {

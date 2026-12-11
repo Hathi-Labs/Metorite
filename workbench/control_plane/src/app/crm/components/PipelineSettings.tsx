@@ -416,7 +416,6 @@ export default function PipelineSettings({
               dealStatuses={dealStatuses}
               leadStatuses={leadStatuses}
               kinds={section === "stages" ? ["deal"] : section === "lead-statuses" ? ["lead"] : ["deal", "lead"]}
-              reads={[...(several ? (["deal"] as const) : []), ...(leadSections ? (["lead"] as const) : [])]}
               scope={memberScope ?? null}
               saving={saving}
             />

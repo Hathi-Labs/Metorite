@@ -50,19 +50,20 @@ describe("1 · the board draws open stages in order, then Won and Lost apart", (
     expect(groupsClosed(null)).toBe(false);
   });
 
-  it("draws a lane exactly as main does when the option is off", () => {
+  it("draws a lane exactly as main does: the shared lane file is main's, and the CRM draws the quiet lane", () => {
     const html = renderToStaticMarkup(createElement(BoardColumn, { header: { title: "New", count: 1, accent: "gray" } as never }));
     expect(html).toContain(
       'class="tech-transition relative flex shrink-0 flex-col rounded-lg border border-border bg-muted/30 w-72 p-2 "',
     );
-    const phone = renderToStaticMarkup(createElement(BoardColumn, { header: null, fullWidth: true }));
-    expect(phone).toContain("border border-border bg-muted/30 w-full p-2 ");
-    // The quiet look is opt in, and the closed lane keeps it under the refresh look.
+    // The shared file has no `quiet` prop, so the Studio sheet keeps main's classes.
+    expect(read("../../../components/board/BoardColumn.tsx")).not.toMatch(/quiet|w-56|bg-transparent/);
     const board = read("./KanbanBoard.tsx");
-    const closedLane = board.slice(board.indexOf("quiet={!phone}"), board.indexOf("{closed.map("));
-    expect(closedLane).toContain('data-quiet-lane=""');
+    const closedLane = board.slice(board.indexOf("data-quiet-lane draws"), board.indexOf("{closed.map("));
+    expect(closedLane).toContain('"data-quiet-lane": ""');
     const css = read("../../../app/globals.css");
-    expect(css).toMatch(/\[data-rf-crm-lane\]\[data-quiet-lane\] \{[^}]*border-style: dashed/);
+    // With the refresh look, and without it: narrow, dashed, no fill.
+    expect(css).toMatch(/\[data-rf-crm-lane\]\[data-quiet-lane\] \{[^}]*border-style: dashed[^}]*width: 14rem/);
+    expect(css).toMatch(/\n\[data-quiet-lane\] \{[^}]*width: 14rem[^}]*border-style: dashed[^}]*background-color: transparent/);
   });
 
   it("splits Won, then Lost, after the open stages, in the order they stand", () => {
@@ -108,9 +109,8 @@ describe("1 · the board draws open stages in order, then Won and Lost apart", (
     const modules = read("./ModuleList.tsx");
     expect(modules).not.toContain("KanbanBoard");
     expect(modules).not.toContain("groupsClosed");
-    // The narrow lane is opt in: no other board passes `quiet`.
-    expect(read("../../../components/board/BoardColumn.tsx")).toContain("quiet = false");
-    expect(board).toContain("quiet={!phone}");
+    // The narrow lane is marked by the CRM board only.
+    expect(board).toContain('"data-quiet-lane": ""');
   });
 
   it("offers the option in Board options for both boards", () => {
@@ -122,7 +122,14 @@ describe("1 · the board draws open stages in order, then Won and Lost apart", (
   it("moves a lead from the record page through the board's path, which asks for a lost reason", () => {
     const page = read("../page.tsx");
     const menu = page.slice(page.indexOf("onMoveStatus={"), page.indexOf("onLog={"));
-    expect(menu).toMatch(/entity === "leads"[^]*?void moveCard\(\s*"leads"/);
+    // A lost target asks for the reason first. Every other lead move is main's `patchRecord`.
+    expect(menu).toMatch(/entity === "leads" && target\.type === "lost"[^]*?setPendingMove\(/);
+    expect(menu).not.toContain("moveCard(");
+    expect(menu).not.toContain("loadRecord");
+    expect(menu).toContain("store.patchRecord(view.record!.entity, view.record!.id, {");
+    const confirm = page.slice(page.indexOf("if (pendingMove.fromRecord)"), page.indexOf("if (pendingMove.entity === \"leads\")"));
+    expect(confirm).toContain('store.patchRecord("leads", move.dealId, { status_id: move.toStatusId, ...payload })');
+    expect(confirm).not.toContain("loadRecord");
   });
 });
 
@@ -164,22 +171,6 @@ describe("2 · the setup check proposes and never writes", () => {
     expect(words.action).toMatch(/^Rename /);
     expect(words.effect).toContain("Nothing here moves records");
     expect(idsToCount([alike!]).sort()).toEqual(["a", "b"]);
-  });
-
-  it("finds a Won or Lost stage before an open stage, and plans the new positions", () => {
-    const order = proposalsFor("lead", LEADS).find((t) => t.kind === "order");
-    expect(order && order.kind === "order" ? order.closed.map((s) => s.id) : []).toEqual(["re"]);
-    if (order?.kind !== "order") throw new Error("no order proposal");
-    // new, rej, won, re → 10, 20, 30, 40
-    expect(order.patches).toEqual([
-      { id: "new", from: 20, to: 10 },
-      { id: "rej", from: 30, to: 20 },
-      { id: "won", from: 40, to: 30 },
-      { id: "re", from: 10, to: 40 },
-    ]);
-    // A list that reads (two pipelines) gets no order proposal, and a tidy list none.
-    expect(proposalsFor("lead", LEADS, { several: true }).some((t) => t.kind === "order")).toBe(false);
-    expect(proposalsFor("lead", [stage("a", "A", "open", 10), stage("w", "W", "won", 20)])).toEqual([]);
   });
 
   it("shows at most five, lost first", () => {
@@ -306,25 +297,15 @@ describe("2 · the setup check proposes and never writes", () => {
     await expect((typeof rename.undo === "function" ? rename.undo(undefined) : rename.undo)!.undo()).rejects.toThrow(TIDY_CHANGED);
   });
 
-  it("moves the closed stages with one logged write for each, and Undo puts the positions back", async () => {
-    const f = fake(LEADS);
-    const tidy = proposalsFor("lead", LEADS).find((t) => t.kind === "order")!;
-    if (tidy.kind !== "order") throw new Error("no order proposal");
-    const spec = tidySpec({ tidy, write: now, send: f.send });
-    await spec.write();
-    expect(f.calls.map(([id, b]) => [id, b.position])).toEqual([["new", 10], ["rej", 20], ["won", 30], ["re", 40]]);
-    f.calls.length = 0;
-    await undoOf(spec).undo();
-    expect(f.calls.map(([id, b]) => [id, b.position])).toEqual([["new", 20], ["rej", 30], ["won", 40], ["re", 10]]);
+  it("shows the refusal of a rename inside the form", () => {
+    const card = read("./StageTidyCard.tsx");
+    expect(card).toContain("setError(done.error)");
+    expect(card).toContain('data-rename-error=""');
   });
 
-  it("leaves nothing half written when the third move fails", async () => {
-    const f = fake(LEADS, 2);
-    const tidy = proposalsFor("lead", LEADS).find((t) => t.kind === "order")!;
-    if (tidy.kind !== "order") throw new Error("no order proposal");
-    const spec = tidySpec({ tidy, write: now, send: f.send });
-    await expect(spec.write()).rejects.toThrow("refused");
-    expect(f.rows.map((r) => [r.id, r.position])).toEqual(LEADS.map((r) => [r.id, r.position]));
+  it("has no proposal that rewrites the saved order", () => {
+    expect(read("../lib/stageCheck.ts")).not.toMatch(/"order"|Move to the end/);
+    expect(read("../lib/stageCheckSaves.ts")).not.toMatch(/position/);
   });
 
   it("says done only when the stage on screen shows the write", () => {

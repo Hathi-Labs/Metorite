@@ -40,7 +40,6 @@ export default function StageTidyCard({
   dealStatuses,
   leadStatuses,
   kinds,
-  reads = [],
   scope,
   saving,
 }: {
@@ -48,24 +47,20 @@ export default function StageTidyCard({
   leadStatuses: readonly Status[];
   /** The lists that the section on screen holds. */
   kinds: readonly StatusKind[];
-  /** The lists that a card only reads (two pipelines or more). */
-  reads?: readonly StatusKind[];
   /** The member and the organization, for "Not now". */
   scope: string | null;
   saving: boolean;
 }) {
   // The arrays of the caller are new on each render, so the memo reads their words.
   const kindsKey = kinds.join(",");
-  const readsKey = reads.join(",");
   const all = useMemo(
     () =>
       allProposals({
         deal: dealStatuses,
         lead: leadStatuses,
         kinds: kindsKey.split(",").filter(Boolean) as StatusKind[],
-        reads: readsKey.split(",").filter(Boolean) as StatusKind[],
       }),
-    [dealStatuses, leadStatuses, kindsKey, readsKey]
+    [dealStatuses, leadStatuses, kindsKey]
   );
   // The postponed proposals of this member. A change of member reads the store again.
   const [laterOf, setLaterOf] = useState(() => ({ scope, ids: readLater(scope) }));
@@ -250,11 +245,23 @@ function RenameForm({
   onDrop: () => void;
 }) {
   const [name, setName] = useState(tidy.status.name);
+  // A refusal (a taken name) shows here, in front of the member, and not behind the dialog.
+  const [error, setError] = useState<string | null>(null);
   const next = name.trim();
   const ok = next.length > 0 && next !== tidy.status.name;
   return (
     <div className="space-y-3">
-      <Input aria-label="Stage name" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+      <Input aria-label="Stage name" value={name} onChange={(e) => {
+          setName(e.target.value);
+          setError(null);
+        }}
+        autoFocus
+      />
+      {error ? (
+        <p role="alert" className="text-xs text-destructive" data-rename-error="">
+          {error}
+        </p>
+      ) : null}
       <p className="text-xs text-muted-foreground">Give it a name that differs from “{tidy.other.name}”.</p>
       <div className="flex items-center gap-2">
         <Button
@@ -262,6 +269,7 @@ function RenameForm({
           disabled={!ok || save.phase === "running"}
           onClick={async () => {
             onKeep();
+            setError(null);
             const done = await save.run(
               renameStageSpec({
                 kind: tidy.entity,
@@ -272,7 +280,10 @@ function RenameForm({
               })
             );
             if (done.status === "done") onClose();
-            else if (done.status === "failed") onDrop();
+            else if (done.status === "failed") {
+              setError(done.error);
+              onDrop();
+            }
           }}
         >
           Save name

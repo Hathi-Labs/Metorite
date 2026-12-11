@@ -344,6 +344,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     status: Status;
     needsReason: boolean;
     missing: RequireableField[];
+    /** A lead move from the record page: one `patchRecord`, and no record reload. */
+    fromRecord?: boolean;
   } | null>(null);
 
   /**
@@ -1474,18 +1476,22 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   },
                   target
                 );
-              } else if (view.record!.entity === "leads") {
-                // The same path as the Leads board, so a move into a lost
-                // status asks for the reason first (CRM tidy 3a).
-                void moveCard(
-                  "leads",
-                  {
+              } else if (view.record!.entity === "leads" && target.type === "lost" && !store.record?.lost_reason_id) {
+                // A lost status needs a reason. Ask first, then save the status and
+                // the reason in one `patchRecord` (CRM tidy 3a). `moveCard` reloads
+                // the record, which unmounts the sheet and loses a half-typed note.
+                setPendingMove({
+                  entity: "leads",
+                  move: {
                     dealId: view.record!.id,
                     fromStatusId: (store.record?.status_id as string) ?? null,
                     toStatusId: statusId,
                   },
-                  target
-                );
+                  status: target,
+                  needsReason: true,
+                  missing: [],
+                  fromRecord: true,
+                });
               } else {
                 store.patchRecord(view.record!.entity, view.record!.id, {
                   status_id: statusId,
@@ -1613,6 +1619,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             // PATCH that either lands or does not, rather than two that can
             // half-apply, where the half that lands is the one that moved the
             // deal.
+            if (pendingMove.fromRecord) {
+              await store.patchRecord("leads", move.dealId, { status_id: move.toStatusId, ...payload });
+              return;
+            }
             if (pendingMove.entity === "leads") await store.moveLead(move, payload);
             else await store.moveDeal(move, payload);
             if (view.record) store.loadRecord(view.record.entity, view.record.id);

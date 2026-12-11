@@ -3,10 +3,8 @@
 // Each proposal is one write through `PATCH /crm/statuses/{kind}/{id}`, the
 // route of the stage editor. The gateway puts each change in the change log.
 // Each write has an Undo that writes the old values back through the same
-// route. Three rules:
+// route. Two rules:
 //
-// - A write that fails half way puts back what it wrote, and then throws. A
-//   proposal never leaves a part of itself in the saved order.
 // - An Undo reads the stage first. When another edit changed it since, the
 //   Undo writes nothing and says so. It never overwrites a later edit.
 // - A deal stage is retyped without a win chance in the body (`markLostBody`),
@@ -28,64 +26,33 @@ type Api = {
   listStatuses: (kind: StatusKind) => Promise<Status[]>;
 };
 
-type Item = { id: string; body: Record<string, unknown> };
-
-/** Send each item. On a failure, put back the items that landed, then throw. */
-async function sendAll(send: Api, kind: StatusKind, items: Item[], back: Item[]): Promise<void> {
-  const landed: Item[] = [];
-  for (const item of items) {
-    try {
-      await send.patchStatus(kind, item.id, item.body);
-      landed.push(item);
-    } catch (err) {
-      for (const done of landed.reverse()) {
-        const was = back.find((b) => b.id === done.id);
-        if (was) await send.patchStatus(kind, was.id, was.body).catch(() => undefined);
-      }
-      throw err;
-    }
-  }
+/** Does the stage still hold `expect`? When not, another edit changed it since. */
+async function stands(send: Api, kind: StatusKind, id: string, expect: Record<string, unknown>): Promise<boolean> {
+  const now = (await send.listStatuses(kind)).find((r) => r.id === id) as unknown as Record<string, unknown> | undefined;
+  return !!now && Object.entries(expect).every(([k, v]) => now[k] === v);
 }
 
-/** Does every item of `expect` match the stage as it stands now? */
-async function stands(send: Api, kind: StatusKind, expect: Item[]): Promise<boolean> {
-  const now = await send.listStatuses(kind);
-  return expect.every((item) => {
-    const s = now.find((r) => r.id === item.id) as unknown as Record<string, unknown> | undefined;
-    return !!s && Object.entries(item.body).every(([k, v]) => s[k] === v);
-  });
-}
-
-/** The save of one proposal that marks a stage Lost, or moves the closed stages. */
+/** The save of one proposal that marks a stage Lost. */
 export function tidySpec(opts: {
-  tidy: Extract<Tidy, { kind: "lost" | "order" }>;
+  tidy: Extract<Tidy, { kind: "lost" }>;
   write: SettingsWrite;
   send?: Api;
 }): ActionSpec<void> {
   const { tidy, write, send = api } = opts;
+  const { id } = tidy.status;
   const kind = tidy.entity;
-  let after: Item[];
-  let before: Item[];
-  let label: string;
-  if (tidy.kind === "lost") {
-    after = [{ id: tidy.status.id, body: markLostBody(kind) }];
-    before = [{ id: tidy.status.id, body: unmarkBody(kind, tidy.status) }];
-    label = `marked ${tidy.status.name} as Lost`;
-  } else {
-    after = tidy.patches.map((p) => ({ id: p.id, body: { position: p.to } }));
-    before = tidy.patches.map((p) => ({ id: p.id, body: { position: p.from } }));
-    label = "moved the closed stages";
-  }
+  const after = markLostBody(kind);
+  const before = unmarkBody(kind, tidy.status);
   // `expect` is what must stand now. When it does not, the stage changed since.
-  const put = (items: Item[], back: Item[], expect: Item[] | null) =>
+  const put = (body: Record<string, unknown>, expect: Record<string, unknown> | null) =>
     write(async () => {
-      if (expect && !(await stands(send, kind, expect))) throw new Error(TIDY_CHANGED);
-      await sendAll(send, kind, items, back);
+      if (expect && !(await stands(send, kind, id, expect))) throw new Error(TIDY_CHANGED);
+      await send.patchStatus(kind, id, body);
     });
-  const run = (way: "undo" | "redo") => (way === "undo" ? put(before, after, after) : put(after, before, before));
+  const run = (way: "undo" | "redo") => (way === "undo" ? put(before, after) : put(after, before));
   return keepInScope({
-    write: () => put(after, before, null),
-    undo: putBack(run, "undo", "redo", label),
+    write: () => put(after, null),
+    undo: putBack(run, "undo", "redo", `marked ${tidy.status.name} as Lost`),
     failure: TIDY_FAILED,
   });
 }
@@ -102,7 +69,7 @@ export function renameStageSpec(opts: {
   const { kind, id, before, after, write, send = api } = opts;
   const put = (name: string, expect: string | null) =>
     write(async () => {
-      if (expect !== null && !(await stands(send, kind, [{ id, body: { name: expect } }]))) {
+      if (expect !== null && !(await stands(send, kind, id, { name: expect }))) {
         throw new Error(TIDY_CHANGED);
       }
       await send.patchStatus(kind, id, { name });
