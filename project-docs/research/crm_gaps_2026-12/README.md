@@ -71,10 +71,10 @@ Source: `../crm_full_plan_2026-12/index.html`. Rungs 2 to 4 are cut into slices.
 | Saved funnels pinned to the CRM Home | dark | #4444 (slice 5e), `CRM_SAVED_FUNNELS_ORGS`, migration 717 | |
 | The chat's scripts read CRM rows | dark | #4444 (slice 5f), `metorite_door.py` reads | |
 | Import CSV and Excel with a field map and duplicates | dark | #4444 (task 6107), `CRM_IMPORT_ORGS`, migration 716 | |
-| Find duplicates and merge them | open PR | #4480 (slice 6b), migration 731 or 732 | |
+| Find duplicates and merge them | open PR | #4480 (slice 6b), migration 732 | |
 | Bulk edit: owner, stage, tag | dark | #4451 (task 6130), `CRM_BULK_EDIT_ORGS`, migration 726 | The tag part waits for #4480 |
 | A recycle bin | dark | #4451 (task 6114), `CRM_RECYCLE_BIN_ORGS`, migration 727 | |
-| Tags and segments | open PR | #4480 (slice 6e), migration 731 or 732 | |
+| Tags and segments | open PR | #4480 (slice 6e), migration 731 | |
 | Erase a person (DPDP) and delete one submission | open | task 5017. #4259 is not in the log of main | Find why #4259 is not on main |
 | A first-run path for a new org | open | rung 6 | |
 | Funnels and journey over a Zoho or Salesforce copy, with history | dark | #4483 (slice 7a, task 6145), `CRM_MIRROR_JOURNEY_ORGS`, owner-only `CRM_MIRROR_HISTORY_ORGS`, flip task 6182 | 7b is open. It needs 7a |
