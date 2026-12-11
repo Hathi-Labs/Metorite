@@ -1358,6 +1358,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_large_reads.py.
     crm_long_read_orgs: str = ""
 
+    # `crm_meetings_orgs` (CRX rung 8c, task 6175, 2026-12-11) lists the
+    # organization ids whose CRM timeline of a deal and of a contact holds the
+    # meetings of the Calendar (`crm_complete.md` §14, 8c), in the grammar of
+    # `crm_orgs`. Default empty means NO organization: the answer of a timeline
+    # is the one of before, byte for byte. The one reader is
+    # `gateway.routes.crm.flags.meetings_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). The read spends nothing, so a
+    # flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_meetings_r8.py.
+    crm_meetings_orgs: str = ""
+
     # `crm_mirror_age_orgs` (WS-53 CRM-Q30c, task 3868, 2026-11-22) lists the
     # organization ids whose CRM read tools say how old the Zoho mirror of a
     # module is, in the grammar of `crm_orgs`. Default empty means NO

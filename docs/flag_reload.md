@@ -955,6 +955,16 @@ Its one reader is `gateway.routes.crm.flags.journey_strip_allowed`. Each request
 asks it, so a reload applies a change. The routes only read, so the flip is
 `enforcement-flip`. It shows more when `CRM_JOURNEY_LOG_ORGS` is on too.
 
+`CRM_MEETINGS_ORGS` turns on the meetings on the timeline of the CRM
+(`crm_complete.md` §14, slice 8c). For each listed org, the timeline of a deal
+and of a contact shows the past and next meetings. Each member sees only the
+meetings that the Calendar lets that member see. `*` lists every org. The default is empty. Empty keeps the
+answer of a timeline byte for byte.
+
+Its one reader is `gateway.routes.crm.flags.meetings_allowed`. Each request asks
+it, so a reload applies a change. The read changes nothing, so the flip is
+`enforcement-flip`.
+
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
 module or core entity adds one line when its Zoho mirror is held, not

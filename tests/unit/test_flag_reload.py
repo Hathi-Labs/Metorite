@@ -319,6 +319,7 @@ _READERS = {
     "CRM_IMPORT_ORGS": ("gateway.routes.crm.flags", "import_allowed"),
     "CRM_JOURNEY_LOG_ORGS": ("gateway.routes.crm.flags", "journey_log_allowed"),
     "CRM_JOURNEY_STRIP_ORGS": ("gateway.routes.crm.flags", "journey_strip_allowed"),
+    "CRM_MEETINGS_ORGS": ("gateway.routes.crm.flags", "meetings_allowed"),
     "CRM_MODULES_ORGS": ("gateway.routes.crm.flags", "modules_allowed"),
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
     "CRM_RECYCLE_BIN_ORGS": ("gateway.routes.crm.flags", "recycle_bin_allowed"),

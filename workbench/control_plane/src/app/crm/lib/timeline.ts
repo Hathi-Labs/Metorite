@@ -17,13 +17,14 @@
 
 import type { MetaChip } from "@/lib/taskCard";
 import { dueDay } from "./format";
-import type { Activity, TimelineEntry } from "./types";
+import type { Activity, Meeting, TimelineEntry } from "./types";
 
 /** Which renderer an entry belongs to, or `"unknown"` if nothing can render it. */
 export type TimelineBranch =
   | "activity"
   | "status_change"
   | "email_thread"
+  | "meeting"
   | "unknown";
 
 /**
@@ -38,6 +39,7 @@ export type TimelineBranch =
 export function timelineBranch(entry: TimelineEntry): TimelineBranch {
   if (entry.kind === "status_change" && entry.status_change) return "status_change";
   if (entry.kind === "email_thread" && entry.email_thread) return "email_thread";
+  if (entry.kind === "meeting" && entry.meeting) return "meeting";
   if (entry.kind === "activity" && entry.activity) return "activity";
   return "unknown";
 }
@@ -55,6 +57,7 @@ export function timelineKey(entry: TimelineEntry, index: number): string {
     entry.activity?.id ??
     entry.status_change?.id ??
     entry.email_thread?.thread_id ??
+    entry.meeting?.id ??
     index;
   return `${entry.kind}-${id}`;
 }
@@ -112,6 +115,8 @@ export function entryKind(entry: TimelineEntry): Exclude<TimelineFilter, "all"> 
       return "stage";
     case "email_thread":
       return "email";
+    case "meeting":
+      return "meeting";
     case "activity": {
       const type = entry.activity?.type;
       if (type === "status_change") return "stage";
@@ -277,4 +282,29 @@ export function taskDueChips(activity: Activity, now: Date = new Date()): MetaCh
     });
   }
   return chips;
+}
+
+// ── The meeting of the Calendar (CRX 8c) ──────────────────────────────────
+
+/** The two digits of a number. */
+const two = (n: number) => String(n).padStart(2, "0");
+
+/**
+ * The link that opens a meeting in the Calendar: its day, and its hour for a
+ * timed one (`/calendar?date=YYYY-MM-DD&at=HH:MM`, `calendarLink.ts`). The day
+ * is the member's own, so a timed meeting reads its local date and clock. An
+ * all-day meeting opens its date as it is.
+ */
+export function meetingHref(meeting: Meeting): string {
+  if (meeting.start_date) return `/calendar?date=${meeting.start_date}`;
+  const start = new Date(meeting.starts_at ?? meeting.at);
+  if (Number.isNaN(start.getTime())) return "/calendar";
+  const day = `${start.getFullYear()}-${two(start.getMonth() + 1)}-${two(start.getDate())}`;
+  return `/calendar?date=${day}&at=${two(start.getHours())}:${two(start.getMinutes())}`;
+}
+
+/** "Next" for a meeting that has not started, "Past" for one that has. */
+export function meetingWhen(meeting: Meeting, now: Date = new Date()): "Next" | "Past" {
+  const start = new Date(meeting.starts_at ?? meeting.start_date ?? meeting.at);
+  return start.getTime() > now.getTime() ? "Next" : "Past";
 }

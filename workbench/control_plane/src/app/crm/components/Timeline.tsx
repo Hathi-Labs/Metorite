@@ -42,7 +42,7 @@ import { Input, Textarea } from "@/components/ui/Input";
 import { useEffect, useRef, useState } from "react";
 import Badge from "@/components/ui/Badge";
 import { ONLY_IN_METORITE, onlyInMetorite } from "../lib/connect";
-import { dateTime, dwellLabel } from "../lib/format";
+import { dateTime, dwellLabel, shortDate } from "../lib/format";
 import { afterDialogsClose, browserHost } from "../lib/shellJobs";
 import {
   entryKind,
@@ -54,6 +54,8 @@ import {
   TIMELINE_FILTERS,
   taskDueChips,
   threadStatusLabel,
+  meetingHref,
+  meetingWhen,
   timelineBranch,
   timelineKey,
   type TaskState,
@@ -313,6 +315,8 @@ export function TimelineItem({
       return <StatusEntry entry={entry} />;
     case "email_thread":
       return <EmailEntry entry={entry} />;
+    case "meeting":
+      return <MeetingEntry entry={entry} now={now} />;
     case "activity":
       return (
         <ActivityEntry
@@ -335,6 +339,44 @@ function Origin({ origin }: { origin: TimelineEntry["origin"] }) {
     <span className="rounded-full bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
       from the lead
     </span>
+  );
+}
+
+/**
+ * One meeting of the Calendar (CRX 8c). A press opens it in the Calendar, at
+ * its day and its hour. The gateway sent it through the Calendar read rule of
+ * THIS member, so a line here is a meeting that the member may already open.
+ */
+function MeetingEntry({ entry, now }: { entry: TimelineEntry; now?: Date }) {
+  const meeting = entry.meeting;
+  if (!meeting) return null;
+  const when = meetingWhen(meeting, now);
+  return (
+    // crm-link-external: the Calendar is another app, so a press leaves the CRM and skips pushView.
+    <a
+      href={meetingHref(meeting)}
+      className="flex min-h-9 items-start gap-2 rounded-md hover:bg-secondary/60 tech-transition"
+      aria-label={`${meeting.title}, ${when === "Next" ? "next meeting" : "past meeting"}. Open in Calendar`}
+    >
+      <Icon name="Users" className="mt-0.5 w-3.5 h-3.5 shrink-0 text-muted-foreground" />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-xs text-foreground">{meeting.title}</p>
+        <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
+          <span className="uppercase">meeting</span>
+          <span>·</span>
+          <span>{meeting.all_day ? shortDate(`${meeting.start_date}T12:00:00`) : dateTime(meeting.starts_at)}</span>
+          {meeting.location && (
+            <>
+              <span>·</span>
+              <span className="truncate">{meeting.location}</span>
+            </>
+          )}
+          <span>·</span>
+          <span className={when === "Next" ? "text-foreground font-medium" : undefined}>{when}</span>
+          <Origin origin={entry.origin} />
+        </p>
+      </div>
+    </a>
   );
 }
 

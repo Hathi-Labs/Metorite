@@ -94,6 +94,13 @@ gateway reads them.
   :func:`journey_strip_allowed` is the one check. A name in the list spends
   nothing, so its flip is gate ``enforcement-flip``. Fence:
   ``tests/unit/test_crm_journey_strip_r8.py``.
+* ``CRM_MEETINGS_ORGS`` — the organization ids whose timeline of a deal and of a
+  contact holds the meetings of the Calendar (CRX rung 8c, task 6175,
+  ``crm_complete.md`` §14). The grammar is the one of ``CRM_ORGS``. An empty
+  list allows no organization, and the answer of a timeline is then the one of
+  before, byte for byte. :func:`meetings_allowed` is the one check. The read
+  spends nothing, so its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_meetings_r8.py``.
 * ``CRM_STAGE_TIME_ORGS`` — the organization ids that get the time in a stage
   from recorded stays (CRX rung 5b, task 6112, ``crm_complete.md`` §7a). The
   grammar is the one of ``CRM_ORGS``. An empty list allows no organization:
@@ -771,6 +778,25 @@ def journey_strip_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_journey_strip_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_meetings_orgs() -> frozenset[str]:
+    """The organization ids whose timeline holds meetings (CRX 8c). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_meetings_orgs or ""))
+
+
+def meetings_allowed(organization_id: str | None) -> bool:
+    """True when the timeline of this org holds the meetings of the Calendar (CRX 8c).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_MEETINGS_ORGS``, or ``*`` there. It reads the settings on
+    each call, so a SIGHUP reload applies a flip (``docs/flag_reload.md``).
+    """
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_meetings_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
