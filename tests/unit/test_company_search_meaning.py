@@ -219,6 +219,26 @@ class TestASlowEmbed:
         assert ("k-near" in _ids(answer)) is knowledge
         assert answer["skipped"] == []
 
+    def test_a_read_past_its_statement_limit_reads_timed_out(self, world, monkeypatch):
+        """Task 6027: ``semantic_messages`` raises ``TimeoutError`` for a count
+        or a read that Postgres cancelled at its LOCAL limit. With Email the
+        one source by meaning, ``meaning`` reads ``timed_out``."""
+        import gateway.routes.email.transport.search as email_search
+        from acb_common import get_settings
+
+        monkeypatch.setattr(get_settings(), "mail_search_vector_orgs", "*", raising=False)
+        monkeypatch.setattr(get_settings(), "knowledge_embed", "", raising=False)
+
+        async def semantic(*, embed: Any, words: str, **_kw: Any) -> list[dict[str, Any]]:
+            await embed(words)
+            raise TimeoutError("a vector read passed its statement limit")
+
+        monkeypatch.setattr(email_search, "semantic_messages", semantic)
+        answer, _took = _timed()
+        assert answer["meaning"] == "timed_out"
+        assert answer["meaning_why"] == {"email": "timed_out"}
+        assert "m-word" in _ids(answer)
+
     @pytest.mark.parametrize("flag", [False, True])
     def test_a_zero_with_a_late_mail_read_keeps_the_kr_zero_text(self, world, monkeypatch, flag):
         """Task 6027, review of 2026-12-12: Knowledge answers by meaning with

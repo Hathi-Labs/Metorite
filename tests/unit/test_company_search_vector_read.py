@@ -18,6 +18,9 @@ depends on:
 * (g) An INDEX scan that gives no row raises ``VectorScanShort``.
 * (h) The search tool says which source's read by meaning did not answer
   (``meaning_why``), from a closed list, and only with the mark of FIND-4.
+* (i) Each count keeps the mailbox scope, and the session of the counts sets a
+  LOCAL statement limit. A statement that Postgres cancels at its limit ends
+  as ``TimeoutError``, so company search reads it as ``timed_out``.
 """
 
 from __future__ import annotations
@@ -109,13 +112,18 @@ class _Db:
     """A session double: each count gives the next of *counts*, and the read
     gives *rows*. It keeps the text of each statement."""
 
-    def __init__(self, counts: list[int], rows: list[Any]) -> None:
-        self.counts, self.rows, self.sql = list(counts), rows, []
+    def __init__(self, counts: list[int], rows: list[Any],
+                 raise_on_count: BaseException | None = None) -> None:
+        self.counts, self.rows, self.sql, self.params = list(counts), rows, [], []
         self.embeds = 0
+        self.raise_on_count = raise_on_count
         self.execute = AsyncMock(side_effect=self._execute)
 
     async def _execute(self, stmt: Any, params: dict | None = None) -> Any:
         self.sql.append(str(stmt))
+        self.params.append(dict(params or {}))
+        if self.raise_on_count is not None and "count(*)" in str(stmt):
+            raise self.raise_on_count
         result = MagicMock()
         result.scalar.return_value = self.counts.pop(0) if "count(*)" in str(stmt) else None
         result.first.return_value = (1,)  # the read of before: a vector is present
@@ -214,3 +222,49 @@ def test_the_tool_names_the_source_whose_read_did_not_answer(body, said) -> None
     _tried, before, _step = cst._tried_parts(bare, marked=True)
     assert meaning == f"{before} {said}".strip()
     assert cst._tried_parts(full) == cst._tried_parts(bare)
+
+
+def test_each_count_keeps_the_mailbox_scope() -> None:
+    """Review of 2026-12-12: a count with no mailbox scope (``WHERE true``)
+    must fail here, not only in R8."""
+    assert email_search.vector_count_sql("SELECT owned").endswith(
+        "WHERE ee.account_id IN (SELECT owned) LIMIT :cap) AS s")
+    dated = email_search.vector_count_sql("SELECT owned", "em.full_scope = 1")
+    assert "JOIN email_messages em ON em.id = ee.message_id" in dated
+    assert dated.endswith(
+        "WHERE ee.account_id IN (SELECT owned) AND em.full_scope = 1 LIMIT :cap) AS s")
+
+
+async def test_the_counts_take_the_mailboxes_of_the_member_and_a_local_limit(
+        monkeypatch) -> None:
+    big = email_search.VECTOR_EXACT_MAX + 1
+    db = _Db([big, 3], [])
+    await _read(monkeypatch, db, flag="*", after="2026-12-01T00:00:00+00:00")
+    assert db.sql[0] == email_search._VECTOR_LIMIT_SQL
+    assert db.params[0] == {"ms": str(email_search.VECTOR_COUNT_MS)}
+    counts = [(sql, params) for sql, params in zip(db.sql, db.params, strict=True)
+              if "count(*)" in sql]
+    assert len(counts) == 2
+    for sql, params in counts:
+        assert "WHERE ee.account_id IN (SELECT id FROM email_accounts WHERE " in sql
+        assert params["uid"] == "member@vr6027.test"
+
+
+class QueryCanceledError(Exception):
+    """The class name and the SQLSTATE of asyncpg's error for a cancelled
+    statement."""
+
+    sqlstate = "57014"
+
+
+async def test_a_count_past_its_limit_ends_as_a_timeout(monkeypatch) -> None:
+    db = _Db([], [], raise_on_count=QueryCanceledError("canceling statement"))
+    with pytest.raises(TimeoutError):
+        await _read(monkeypatch, db, flag="*")
+    assert db.embeds == 0
+
+
+async def test_another_database_error_keeps_its_class(monkeypatch) -> None:
+    db = _Db([], [], raise_on_count=RuntimeError("the database says no"))
+    with pytest.raises(RuntimeError, match="the database says no"):
+        await _read(monkeypatch, db, flag="*")

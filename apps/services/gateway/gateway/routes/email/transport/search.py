@@ -576,6 +576,10 @@ VECTOR_MAX_SCAN = 20000
 #: ``MEANING_RESERVE_S``), so its wait ends first and names the end
 #: ``timed_out``. This limit stops a statement that nobody waits for.
 VECTOR_STATEMENT_MS = 4000
+#: The limit of each count of :func:`vector_scope_size`, in ms, set LOCAL in
+#: the session of the counts. Production, 2026-12-12: the mailbox count took
+#: 12 ms and the full-scope count 59 ms on the largest mailbox.
+VECTOR_COUNT_MS = 1000
 #: The dimension of ``email_embeddings.embedding``. The index expression of
 #: migration 733 names it, and the INDEX path must name the same expression.
 VECTOR_DIM = 1536
@@ -734,7 +738,11 @@ async def vector_scope_size(
     ``after``) and more than ``VECTOR_EXACT_MAX`` of them, a second count
     reads the full scope. With no date, the folders leave out junk and
     trash only, so the first count stands for the scope.
+
+    It sets the LOCAL limit :data:`VECTOR_COUNT_MS` on *db* first, so a slow
+    count ends at that limit.
     """
+    await db.execute(text(_VECTOR_LIMIT_SQL), {"ms": str(VECTOR_COUNT_MS)})
     params["cap"] = VECTOR_EXACT_MAX + 1
     count = (await db.execute(text(vector_count_sql(owned_sql)), params)).scalar() or 0
     if count > VECTOR_EXACT_MAX and dated:
@@ -790,6 +798,10 @@ async def semantic_messages(
        or the INDEX path (see the note above :data:`VECTOR_EXACT_MAX`), and
        keeps the hits at or above :data:`VECTOR_MIN_SIM`. An INDEX scan that
        finds no row raises :class:`VectorScanShort`.
+
+    A count or a read that Postgres cancels at its LOCAL limit
+    (:data:`VECTOR_COUNT_MS`, :data:`VECTOR_STATEMENT_MS`) raises
+    ``TimeoutError``, so company search reads it as ``timed_out``.
     """
     if not vector_read_allowed(getattr(user, "organization_id", None)):
         return await _semantic_messages_before(
@@ -797,6 +809,23 @@ async def semantic_messages(
     text_q = (words or "").strip()
     if not text_q:
         return []
+    try:
+        return await _vector_read(user, text_q, k, received_after, embed)
+    except Exception as exc:
+        # The one detector of a statement that Postgres cancelled (SQLSTATE
+        # 57014), the one that the names read uses. A count or a read past
+        # its LOCAL limit then ends as a late read does: `timed_out`.
+        from gateway.retrieval.names import _cancelled
+
+        if _cancelled(exc):
+            raise TimeoutError("a vector read passed its statement limit") from exc
+        raise
+
+
+async def _vector_read(
+    user: UserContext, text_q: str, k: int, received_after: str | None, embed: Any,
+) -> list[dict[str, Any]]:
+    """The two paths of :func:`semantic_messages` with the flag on (task 6027)."""
     uid = user.email or "anonymous"
 
     async with _tenant_session() as db:

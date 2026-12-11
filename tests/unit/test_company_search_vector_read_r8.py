@@ -23,9 +23,9 @@ The embedder is a FAKE: no test here calls a model.
   because CI runs Postgres 16 and production runs 17.
 * (h) The settings of the read are LOCAL: they end with its transaction.
 * (i) With the flag off, the read of before runs.
-* (j) Failure modes: with no index, the INDEX path still answers. A read
-  past its LOCAL statement limit ends with an error at that limit, and
-  company search takes an error as ``meaning: failed``
+* (j) Failure modes: with no index, the INDEX path still answers. A count or
+  a read past its LOCAL statement limit ends at that limit as a
+  ``TimeoutError``, and company search reads it as ``meaning: timed_out``
   (``test_company_search_meaning.py``).
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
@@ -265,8 +265,9 @@ async def test_with_no_index_the_index_path_still_answers(world, monkeypatch) ->
 
 
 async def test_a_read_past_its_limit_ends_at_the_limit(world, monkeypatch) -> None:
-    """A read that would take 5 s ends at the LOCAL statement limit, with a
-    database error. It never holds past the limit."""
+    """A read that would take 5 s ends at the LOCAL statement limit, as a
+    ``TimeoutError`` over the database error, so company search reads it as
+    ``timed_out``. It never holds past the limit."""
     from sqlalchemy.exc import DBAPIError
 
     monkeypatch.setattr(email_search, "VECTOR_EXACT_MAX", 0)
@@ -279,11 +280,35 @@ async def test_a_read_past_its_limit_ends_at_the_limit(world, monkeypatch) -> No
 
     monkeypatch.setattr(email_search, "vector_read_sql", slow)
     began = time.monotonic()
-    with pytest.raises(DBAPIError) as caught:
+    with pytest.raises(TimeoutError) as caught:
         await _ask(_user(OWNER_A, world["p"].org_a), _Embedder(QUERY))
     assert time.monotonic() - began < 3.0
-    assert "statement timeout" in str(caught.value.orig).lower() or "cancel" in str(
-        caught.value.orig).lower()
+    cause = caught.value.__cause__
+    assert isinstance(cause, DBAPIError)
+    assert "statement timeout" in str(cause.orig).lower() or "cancel" in str(cause.orig).lower()
+
+
+async def test_a_count_past_its_limit_ends_at_the_limit(world, monkeypatch) -> None:
+    """The counts run in their own session, with their own LOCAL limit
+    (review of 2026-12-12). A count that would take 5 s ends at it, as a
+    ``TimeoutError``, and calls no embed."""
+    from sqlalchemy.exc import DBAPIError
+
+    monkeypatch.setattr(email_search, "VECTOR_COUNT_MS", 300)
+    real = email_search.vector_count_sql
+
+    def slow(owned_sql: str, where_sql: str | None = None) -> str:
+        return (f"SELECT * FROM ({real(owned_sql, where_sql)}) AS slow"
+                " WHERE (SELECT count(*) FROM pg_sleep(5)) = 1")
+
+    monkeypatch.setattr(email_search, "vector_count_sql", slow)
+    embed = _Embedder(QUERY)
+    began = time.monotonic()
+    with pytest.raises(TimeoutError) as caught:
+        await _ask(_user(OWNER_A, world["p"].org_a), embed)
+    assert time.monotonic() - began < 3.0
+    assert isinstance(caught.value.__cause__, DBAPIError)
+    assert embed.calls == 0
 
 
 def _nodes(plan: dict) -> list[dict]:
