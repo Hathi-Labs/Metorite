@@ -23,7 +23,7 @@ import {
   nameClash,
   replaceWarning,
   freeName,
-  COMPANIES_NOTE,
+  companiesNote,
   approveBody,
   approveFailure,
   defaultForm,
@@ -324,8 +324,12 @@ describe("a name that exists already", () => {
     expect(freeName("tally-office", null)).toBe("tally-office");
   });
   it("says where the companies change", () => {
-    expect(COMPANIES_NOTE).toContain("http://127.0.0.1:8765/setup");
-    expect(COMPANIES_NOTE).toContain("Choose the companies there.");
+    expect(companiesNote()).toContain("http://127.0.0.1:8765/setup");
+    expect(companiesNote()).toContain("Choose the companies there.");
+  });
+  it("names the program with programName() (LCJ-2c)", () => {
+    expect(companiesNote()).toContain(`The ${programName()} on that computer`);
+    expect(companiesNote()).not.toMatch(/\b[Pp]rogram\b|\bconnector\b|\b[Mm]achine\b/);
   });
   const ready = () => ({ ...defaultForm("d@a.in", "PC", "on"), name: "tally-office", accepted: true });
   it("needs a confirm tick to replace a link row", () => {

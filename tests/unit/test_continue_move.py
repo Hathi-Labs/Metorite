@@ -25,6 +25,16 @@ What this proves. Each case names the mutation that turns it red (R7):
   session's. Read the org from the body -> red.
 - (R8) the default mode keeps its shape: ``text`` is the typed row.
 
+CO-19b adds, with no database:
+
+- ``CHAT_MOVE_OFFER_ORGS`` is off by default, reloads, is a platform setting,
+  and ``move_offer_allowed`` reads its own list. Read ``chat_move_orgs`` in
+  ``move_offer_allowed`` -> red.
+- ``move_via`` passes only a code of ``MOVE_VIA``. A missing field, a value off
+  the list and a bad body read as ``none``. Pass the raw value -> red.
+- the ``chat.moved`` line names the ``via`` code and holds no text, and a body
+  with no ``via`` still moves. Drop ``via`` from the line -> red.
+
 ⚠️ The R8 cases need a real database and skip without one. A skip is not a pass.
 """
 
@@ -239,3 +249,111 @@ def test_the_default_mode_keeps_its_shape(mv, monkeypatch) -> None:
         f"/chat/sessions/{sid}/continue", json={"mode": "continue"})
     assert res.status_code == 200, res.text
     assert _track(mv, res)["text"] == TYPED
+
+
+# ── CO-19b: the offer flag and the `via` code, with no database ─────────────
+
+
+def test_the_offer_flag_is_off_by_default_and_reloads() -> None:
+    from acb_common.env_guard import is_platform_env
+    from acb_common.settings import Settings
+    from gateway.flag_reload import reloadable
+
+    assert Settings.model_fields["chat_move_offer_orgs"].default == ""
+    assert reloadable("CHAT_MOVE_OFFER_ORGS")
+    assert is_platform_env("CHAT_MOVE_OFFER_ORGS")
+
+
+@pytest.mark.parametrize(("value", "org", "on"), [
+    ("", "org-a", False),
+    ("*", "org-a", True),
+    ("*", "", False),
+    ("org-a", "ORG-A", True),
+    ("org-b", "org-a", False),
+])
+def test_move_offer_allowed_reads_its_own_org_list(monkeypatch, value, org, on) -> None:
+    from acb_common import get_settings
+    from acb_common.chat_continue_flag import move_offer_allowed
+
+    monkeypatch.setattr(get_settings(), "chat_move_offer_orgs", value)
+    monkeypatch.setattr(get_settings(), "chat_move_orgs", "*" if not on else "")
+    assert move_offer_allowed(org) is on
+
+
+@pytest.mark.parametrize(("raw", "via"), [
+    (b"", "none"),
+    (b"not json", "none"),
+    (b"[]", "none"),
+    (b'{"mode": "move"}', "none"),
+    (b'{"mode": "move", "via": "key"}', "key"),
+    (b'{"mode": "move", "via": "menu"}', "menu"),
+    (b'{"mode": "move", "via": "offer"}', "offer"),
+    (b'{"mode": "move", "via": "OFFER"}', "none"),
+    (b'{"mode": "move", "via": "draft the board report"}', "none"),
+    (b'{"mode": "move", "via": 1}', "none"),
+    (b'{"mode": "move", "via": ["key"]}', "none"),
+])
+def test_move_via_passes_only_a_known_code(raw, via) -> None:
+    import asyncio
+
+    from gateway.routes.chat import move_via
+
+    class _Req:
+        async def body(self) -> bytes:
+            return raw
+
+    assert asyncio.run(move_via(_Req())) == via
+
+
+class _Room:
+    resolve_failed = False
+    can_read = True
+    unknown_session = False
+    agent_name = "orchestrator"
+    is_shared = False
+    since_message_ts = None
+
+
+@pytest.fixture
+def hermetic_move(monkeypatch):
+    """The route with its database steps replaced, and the log caught."""
+    from acb_common import get_settings
+    from gateway.routes import chat
+
+    monkeypatch.setattr(get_settings(), "chat_move_orgs", "*")
+    monkeypatch.setattr(chat, "resolve_room_access", lambda *_a, **_kw: _Room())
+    monkeypatch.setattr(chat, "_session_is_new", lambda *_a, **_kw: True)
+
+    async def _prepare(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(chat, "prepare_new_session", _prepare)
+    monkeypatch.setattr(chat, "_open_continued_chat", lambda *_a, **_kw: True)
+    lines: list[tuple[str, dict]] = []
+
+    class _Log:
+        def info(self, event, **kw):
+            lines.append((event, kw))
+
+        def __getattr__(self, _name):
+            return lambda *_a, **_kw: None
+
+    monkeypatch.setattr(chat, "_log", _Log())
+    return lines
+
+
+@pytest.mark.parametrize(("body", "via"), [
+    ({"mode": "move"}, "none"),
+    ({"mode": "move", "via": "key"}, "key"),
+    ({"mode": "move", "via": "menu"}, "menu"),
+    ({"mode": "move", "via": "offer"}, "offer"),
+    ({"mode": "move", "via": "pasted words"}, "none"),
+])
+def test_the_moved_line_names_the_via_code_and_no_text(hermetic_move, body, via) -> None:
+    res = _client(_user(ALICE, "org-a")).post("/chat/sessions/s-1/continue", json=body)
+    assert res.status_code == 200, res.text
+    assert res.json()["text"] == ""
+    moved = [kw for event, kw in hermetic_move if event == "chat.moved"]
+    assert len(moved) == 1
+    assert moved[0]["via"] == via
+    assert set(moved[0]) == {"source", "session_id", "via"}

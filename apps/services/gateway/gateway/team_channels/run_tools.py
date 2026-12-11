@@ -22,13 +22,20 @@ step 1 "On read" and "The run". ``front_office_apps.md`` §2.7 rule 4a
   The run has its own thread, made from the channel. It holds no line of
   the asker's 1:1 thread with the bot, no personal memory and no private
   mail.
+* :func:`open_tag_run` opens the run of a tag (FO-43c, ``front_office_apps.md``
+  §2.7 rule 7). Only a live participant who maps to an active member of the
+  channel's org may ask. The map is ``audience.channel_audience``, the ONE
+  map of the package. A paused channel opens no run (Q6). The run carries
+  the asker in :attr:`ChannelRun.asker`. A workflow post has no asker.
 
-Fence: ``tests/unit/test_team_channel_read_scope_r8.py``.
+Fences: ``tests/unit/test_team_channel_read_scope_r8.py`` and
+``tests/unit/test_team_channel_outsider_pause_r8.py`` (the tag rule).
 """
 
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import uuid
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
@@ -37,13 +44,14 @@ from typing import Any
 from acb_skills.team_channel import channel_refusal, pin_channel_run
 from acb_skills.tool_guard import RefuseTools, WithholdTools, tool_name
 
+from gateway.team_channels.audience import channel_audience
 from gateway.team_channels.flags import team_channels_allowed
 from gateway.team_channels.read_scope import (
     TASK_KIND,
     ChannelReadScope,
     channel_read_scope,
 )
-from gateway.team_channels.store import resolve_channel
+from gateway.team_channels.store import TeamChannelError, normalise_address, resolve_channel
 
 #: The ONE named list (limit (c)). Each tool returns rows, and each row is
 #: one record with its id. ``read_earlier_group_messages`` joins by D250: it
@@ -159,6 +167,10 @@ class ChannelRun:
     ``history`` is empty: the run holds no line of the asker's 1:1 thread.
     ``started_version`` is the ``participants_version`` at the start, for the
     compare of the send check.
+
+    ``asker`` is the member who tagged the bot. Only :func:`open_tag_run`
+    sets it. It is None for a workflow post, and then the hand-off of
+    ``handoff.py`` is empty (rule 3b).
     """
 
     channel_id: str
@@ -168,6 +180,7 @@ class ChannelRun:
     started_version: int
     pin: ChannelPin
     history: tuple[str, ...] = ()
+    asker: str | None = None
 
     @property
     def scope(self) -> ChannelReadScope:
@@ -195,3 +208,53 @@ async def open_channel_run(db: Any, channel_id: Any, reader: str) -> ChannelRun 
         started_version=scope.participants_version,
         pin=ChannelPin(scope=scope),
     )
+
+
+async def open_tag_run(db: Any, channel_id: Any, address_kind: str,
+                       address: str) -> ChannelRun | None:
+    """Open the run of a tag in *channel_id*, as the member who tagged.
+
+    *address_kind* and *address* name the participant who tagged the bot.
+    The caller takes them from the provider event, never from a model.
+
+    It answers None, and so the tag gets no answer, when:
+
+    * the channel does not resolve in the bound org, or the flag
+      ``TEAM_CHANNELS_ORGS`` does not hold the org;
+    * the address is not a live participant of the channel;
+    * the participant maps to no active member of the channel's org: an
+      unlinked or revoked ``wa_id``, a suspended member or a member of
+      another org (``audience.channel_audience``);
+    * the channel is paused (Q6: no run in a paused channel).
+
+    The org check reads the member again with ``resolve_organization_id``,
+    the read that ``resolve_visibility_for`` makes first. It does not hang
+    on the order of the checks of ``channel_read_scope``, which stops at a
+    missing policy before it reads the reader.
+
+    It reads no ``feature:chat`` grant. The package has no seam for that
+    read in the caller's session, so FO-43c adds none.
+    """
+    channel = await resolve_channel(db, channel_id)
+    if channel is None or not team_channels_allowed(channel.organization_id):
+        return None
+    try:
+        stored = normalise_address(address_kind, address)
+    except TeamChannelError:
+        return None
+    audience = await channel_audience(db, channel.id)
+    if audience is None or audience.paused:
+        return None
+    member = audience.member_of(address_kind, stored)
+    if not member:
+        return None
+    # Inside the function: `routes/projects` imports the admin routes, and
+    # those import this package.
+    from gateway.routes.projects.core import resolve_organization_id
+
+    if await resolve_organization_id(db, member) != channel.organization_id:
+        return None
+    run = await open_channel_run(db, channel.id, member)
+    if run is None or run.scope.paused:
+        return None
+    return dataclasses.replace(run, asker=member)

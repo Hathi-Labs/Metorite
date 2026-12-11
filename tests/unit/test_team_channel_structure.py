@@ -95,6 +95,32 @@ def test_dw6_no_code_calls_deliver_but_send_to_channel() -> None:
     assert lines["send_check"] < lines["deliver_checked"]
 
 
+def test_fo43c_the_handoff_sends_nothing_and_starts_no_turn() -> None:
+    """FO-43c (d), D-CHT-5: no module of the package names the headless
+    turn or its switch. ``handoff.py`` calls no send and imports no way out."""
+    for path in sorted(_PACKAGE.glob("*.py")):
+        used = _names(path)
+        for word in ("HEADLESS_TURN_ORGS", "headless_turn", "headless_allowed", "HeadlessTurn",
+                     "run_turn", "run_worker", "gateway.jobs.headless_turn"):
+            assert word not in used, (path.name, word)
+    used = _names(_PACKAGE / "handoff.py")
+    for word in ("gateway.team_channels.adapters", "gateway.reach", "gateway.push",
+                 "gateway.jobs", "bot_run", "run_agent", "enqueue"):
+        assert not any(n == word or n.startswith(word + ".") for n in used), word
+    tree = ast.parse((_PACKAGE / "handoff.py").read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None) or ""
+            assert not any(w in name.lower() for w in ("send", "deliver", "push", "notify")), name
+
+
+def test_fo43c_a_policy_names_only_projects_and_crm() -> None:
+    """FO-43c Q3: no Studio app joins ``policy.APPS`` before C9 (FO-8)."""
+    from gateway.team_channels import policy
+
+    assert set(policy.APPS) == {"projects", "crm"}
+
+
 def test_ch_team_2a_nothing_registers_the_email_adapter_yet() -> None:
     """CH-TEAM-2a: no code of the gateway calls ``register_email_adapter``,
     and the module runs no call at import. The R8 fixture of
