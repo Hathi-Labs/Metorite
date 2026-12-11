@@ -1293,9 +1293,6 @@ def _gate_injected_tool(fn: Any) -> Any:
     if inspect.iscoroutinefunction(fn):
         @functools.wraps(fn)
         async def _agated(*args: Any, **kwargs: Any) -> Any:
-            shape = shape_refusal(tool_name, kwargs)
-            if shape is not None:
-                return shape
             # EM-G11d round 3: an egress call asks Redis whether this chat
             # session read an untrusted agent's answer, on any turn. A call
             # that reaches nothing asks nothing. An UNKNOWN state (a Redis
@@ -1309,7 +1306,10 @@ def _gate_injected_tool(fn: Any) -> Any:
             # Task 5514 (WB-45): a forward in the run's chat refuses it too.
             # Task 5516: so does a run that the store-write hold marks
             # (:func:`_store_write_refusal`).
-            refused = await _store_write_refusal(tool_name)
+            # Task 6156: the shape refusal comes first, so the store hold is
+            # not even asked for a call that cannot run.
+            refused = (shape_refusal(tool_name, kwargs)
+                       or await _store_write_refusal(tool_name))
             if refused is not None:
                 return refused
             # WS-17 EM-G11f3 round 2: the mail agent's own run reads no mark
@@ -1347,12 +1347,10 @@ def _gate_injected_tool(fn: Any) -> Any:
 
     @functools.wraps(fn)
     def _sgated(*args: Any, **kwargs: Any) -> Any:
-        shape = shape_refusal(tool_name, kwargs)
-        if shape is not None:
-            return shape
-        allowed, reason = _gate(kwargs)
+        shape = shape_refusal(tool_name, kwargs)  # task 6156: before the gate
+        allowed, reason = (False, "") if shape else _gate(kwargs)
         if not allowed:
-            return f"[blocked by permission policy: {reason}]"
+            return shape or f"[blocked by permission policy: {reason}]"
         if _after_untrusted_answer(reason) and not _handoff_child_held(fn):
             # A sync tool cannot wait for a card, so it is refused. A
             # WhatsApp run waits for no card (WS-47 WAC-P4): it parks the
