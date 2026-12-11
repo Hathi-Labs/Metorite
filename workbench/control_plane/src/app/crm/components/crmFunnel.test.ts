@@ -266,7 +266,7 @@ describe("the source picker", () => {
 
 describe("the wiring", () => {
   it("draws the new screen only with the flag, and the old funnel otherwise", () => {
-    expect(read("../page.tsx")).toContain("funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} /> : null}");
+    expect(read("../page.tsx")).toMatch(/funnelScreen=\{funnelFlag \? <FunnelScreen pipelines=\{pipelines\} pipelineId=\{reportPipeline\} reloadToken=\{funnelReload\} flow=\{flowFlag\} saved=\{savedFunnelsFlag \? [^\n]* : null\} \/> : null\}/);
     const draw = (funnelScreen: ReactNode) =>
       renderToStaticMarkup(createElement(Reports, { reports: REPORTS, loading: false, funnelScreen }));
     const card = createElement("i", { "data-new-funnel": "" });

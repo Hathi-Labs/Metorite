@@ -2320,6 +2320,17 @@ async def default_pipeline_id(db: Any) -> str | None:
     return str(row.id) if row is not None else None
 
 
+async def own_stage_order(db: Any, pipeline_id: Any) -> bool:
+    """True when the board of one deal pipeline ranks its stages by its own
+    places (CRM-M3c): an org on ``CRM_STAGE_EDIT_ORGS``, and a pipeline that is
+    not the default. Each other board keeps the lane order of the CRM. The two
+    funnels read this, so a report never ranks in another order than the board."""
+    return (
+        stage_edit_allowed(current_tenant())
+        and str(pipeline_id) != await default_pipeline_id(db)
+    )
+
+
 def default_deal_pipeline_sql(org_column: str) -> str:
     """The default deal pipeline of the org in *org_column*, as a scalar
     subquery (CRM-M3b). The rule of :func:`default_pipeline_id`.
@@ -4016,6 +4027,9 @@ RESET_TABLES: tuple[str, ...] = (
     "crm_digests",
     # CRX 2b (task 6056): the value groups hold the values of the records above.
     "crm_value_group_members", "crm_value_groups",
+    # CRX 6a (task 2735): an import names the records above, and it holds the
+    # rows of a file of the old account.
+    "crm_import_rows", "crm_import_runs",
 )
 
 #: What the start over keeps: the access rule and the mode row, the saved
@@ -4186,12 +4200,13 @@ async def load_default_status(db: Any, table: str) -> Any:
 async def hold_deal_place(db: Any, pipeline_id: Any, status_id: Any) -> bool:
     """Hold the place of one deal stage in one pipeline until the transaction
     ends (CRM-M3c). Each write that puts a deal in a stage calls it BEFORE it
-    reads whether the pipeline lists the stage. No pipeline means the default
-    one, because its board shows the deal.
+    reads whether the pipeline lists the stage. A deal with no pipeline holds
+    the place of the DEFAULT pipeline, because that board shows it.
 
-    It returns False when the pipeline does not list the stage. The removal of
-    a stage reads the same membership ``FOR UPDATE``. So the removal waits and
-    then counts this deal, or this call waits and then reads no membership.
+    It returns False when that pipeline does not list the stage. The caller
+    then refuses, or picks another stage. The removal of a stage locks the
+    stage row ``FOR UPDATE`` first. So the removal waits for this transaction
+    and counts its deal, or this call waits and reads no membership.
 
     ``FOR KEY SHARE``: an edit of the order or of the win chance never waits.
     ⚠️ One lock order: the stage, the pipeline, then the membership. The INSERT
