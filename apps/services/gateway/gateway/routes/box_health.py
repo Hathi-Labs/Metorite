@@ -919,6 +919,20 @@ async def member_has_seat(db: Any, me: str, seat: str) -> bool:
     return row is not None
 
 
+#: FORGE-3b (task 6022). The seat read of the one start door: a machine
+#: record of one connection, of any member of the bound org (FORCE RLS).
+_SEAT_SQL = (
+    "SELECT h.connection_id FROM agent_box_health h"
+    " WHERE h.connection_id = CAST(:seat AS uuid) LIMIT 1"
+)
+
+
+async def is_seat(db: Any, seat: str) -> bool:
+    """True when *seat* is a connection with a machine record in the bound
+    org. ``forge_checks.is_seat`` asks it (SW-77a "One channel")."""
+    return (await db.execute(text(_SEAT_SQL), {"seat": seat})).fetchone() is not None
+
+
 def _iso_or_none(value: Any) -> str | None:
     """A TIMESTAMPTZ column as an ISO time, or ``None``."""
     return value.isoformat() if isinstance(value, datetime) else None
