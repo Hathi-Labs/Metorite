@@ -429,6 +429,10 @@ class StartIn(BaseModel):
     #: FORGE-3b. The key of a CLI on a start at a seat of Metorite Forge.
     #: Any other start that sends it is 422 (``agent_run_starts.check_start``).
     agent: str | None = Field(default=None, pattern=CLI_KEY_PATTERN)
+    #: FORGE-9c. A person states that the start must open a NEW run. Then a
+    #: start that finds the caller's own open run is 409, and it writes no
+    #: prompt (:func:`_refuse_stated_join`). An agent that sends it is 422.
+    new_run: bool | None = None
 
 
 #: Task 1045a. The longest ``note`` of a wait, in characters.
@@ -4234,6 +4238,25 @@ async def _replay_start(db: Any, me: str, key: str | None, task_id: str) -> dict
     return {"run": (await _runs_out(db, [by_key]))[0], "created": False}
 
 
+#: FORGE-9c. The 409 of a stated start that finds the caller's own open run.
+STATED_START_JOINS = (
+    "You already have an agent session on this task. Nothing was sent. "
+    "Answer it or stop it on the task."
+)
+
+
+def _refuse_stated_join(via: str | None, payload: StartIn) -> None:
+    """FORGE-9c (``metorite_forge.md`` §4.5). A person's start that states
+    ``new_run`` and finds the caller's own open run is 409. So the body never
+    becomes a prompt that answers the run's open question.
+
+    The caller calls it at the head of the join, after the replay read of
+    ``idempotency_key``. A retry after a lost 201 replays its first answer
+    and is never refused. A start that does not state it joins as before."""
+    if via is None and payload.new_run:
+        raise HTTPException(status_code=409, detail=STATED_START_JOINS)
+
+
 @router.post("/tasks/{task_id}/agent-runs", status_code=201, dependencies=_ENABLED)
 async def start_agent_run(
     task_id: str, payload: StartIn, response: Response,
@@ -4271,9 +4294,11 @@ async def start_agent_run(
     # SW-107: the run that dispatched it. A person's is 422.
     dispatched_by = dispatched_by_of(user, payload.dispatched_by)
     dropped: str | None = None
-    if via is not None and (payload.connection_id is not None or payload.body is not None):
+    if via is not None and (payload.connection_id is not None or payload.body is not None
+                            or payload.new_run is not None):
         raise HTTPException(
-            status_code=422, detail="An agent sends no connection_id and no body to start a run.",
+            status_code=422,
+            detail="An agent sends no connection_id, no body and no new_run to start a run.",
         )
     if via is None and (not payload.connection_id or not body):
         raise HTTPException(
@@ -4387,6 +4412,9 @@ async def start_agent_run(
                                                    dispatched_by)
             existing = await _load_run(db, str(existing.id))
         if existing is not None:
+            # FORGE-9c: a person who states a new run never joins one. First,
+            # so it writes no prompt and no order read.
+            _refuse_stated_join(via, payload)
             # The open run is the answer (EA12-6). A member's instruction is
             # not dropped: it is a prompt on that run, and the status machine
             # decides. A refusal is a 409 that names the run's status.

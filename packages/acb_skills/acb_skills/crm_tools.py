@@ -2454,8 +2454,9 @@ NO_PIPELINE_APPLIES = (
 _ALL_PIPELINES_WORDS = frozenset({"", "all", "all pipelines", "every pipeline", "any", "everything"})
 
 
-async def _report_pipeline(wanted: str) -> tuple[str | None, str]:
-    """The id and the name of the deal pipeline that the member named.
+async def _report_pipeline(wanted: str, kind: str = "deal") -> tuple[str | None, str]:
+    """The id and the name of the deal pipeline that the member named. *kind*
+    ``lead`` reads the lead pipelines, and always gives the id.
 
     The model gives a NAME (CRM-M3f). Code resolves it from ``GET /crm/pipelines``,
     so no id passes through the model. A whole name matches first, without
@@ -2466,7 +2467,10 @@ async def _report_pipeline(wanted: str) -> tuple[str | None, str]:
     pipeline belongs to it, and the route would drop those deals.
     """
     key = wanted.strip().lower()
-    pipelines = [p for p in await _get("/crm/pipelines") or [] if isinstance(p, dict)]
+    rows = await (_get("/crm/pipelines", {"kind": "lead"}) if kind == "lead"
+                  else _get("/crm/pipelines"))
+    pipelines = [p for p in rows or [] if isinstance(p, dict)
+                 and (kind != "lead" or p.get("kind") == "lead")]
     exact = [p for p in pipelines
              if str(p.get("name") or "").strip().lower() == key
              or str(p.get("id")) == wanted.strip()]
@@ -2475,12 +2479,12 @@ async def _report_pipeline(wanted: str) -> tuple[str | None, str]:
                       if word and word.search(str(p.get("name") or "").lower())]
     if len(found) == 1:
         name = str(found[0].get("name") or wanted)
-        return (str(found[0]["id"]) if len(pipelines) >= 2 else None), name
+        return (str(found[0]["id"]) if kind == "lead" or len(pipelines) >= 2 else None), name
     names = ", ".join(str(p.get("name")) for p in pipelines) or "none"
     raise GatewayRefusal(
         (f"More than one pipeline matches {wanted!r}." if found
-         else f"No deal pipeline is named {wanted!r}.")
-        + f" The deal pipelines are: {names}. Ask the member which one.")
+         else f"No {kind} pipeline is named {wanted!r}.")
+        + f" The {kind} pipelines are: {names}. Ask the member which one.")
 
 
 # read_only=False, idempotent=False in TOOL_ANNOTATIONS (§14.10.9): with
@@ -3464,16 +3468,25 @@ async def _empty_core_line(slug: str) -> str | None:
 
 
 @_read_tool
-async def crm_stage_dwell(days: int | None = None, page: int = 1) -> str:
+async def crm_stage_dwell(days: int | None = None, page: int = 1, entity: str = "",
+                          pipeline: str = "") -> str:
     """How long deals sit in each stage (median and 90th percentile days),
     and the open deals past their stage's limit. Pass days to use one limit
-    for every stage instead."""
+    for every stage instead. entity 'leads', or a pipeline's name, gives those."""
     number = _page(page)
-    data = await _get("/crm/aggregate/stage-dwell", {
-        "days": days, "page": number, "page_size": LIST_PAGE,
-    }) or {}
+    ask: dict[str, Any] = {"days": days, "page": number, "page_size": LIST_PAGE}
+    wanted = str(pipeline or "").strip()
+    if wanted.lower() in _ALL_PIPELINES_WORDS:
+        wanted = ""
+    return await _stage_time(str(entity or "").strip().lower(), wanted, ask)
+
+
+async def _stage_dwell_old(ask: dict[str, Any]) -> str:
+    """The numbers of an org outside ``CRM_STAGE_TIME_ORGS``."""
+    data = await _get("/crm/aggregate/stage-dwell", ask) or {}
     if data.get("reason"):
         return str(data["reason"])
+    number = ask["page"]
     lines = ["Days in each deal stage:"]
     for s in data.get("stages") or []:
         if not s.get("samples"):
@@ -3484,8 +3497,13 @@ async def crm_stage_dwell(days: int | None = None, page: int = 1) -> str:
             f"over {s['samples']} departures"
             + (f" · limit {s['max_dwell_days']}" if s.get("max_dwell_days") else "")
         )
-    total = int(data.get("overdue_total") or 0)
-    lines.append(f"Deals past their limit: {total}.")
+    return "\n".join([*lines, *_past_limit(data)]) + _more(
+        int(data.get("overdue_total") or 0), number, LIST_PAGE)
+
+
+def _past_limit(data: dict[str, Any]) -> list[str]:
+    """The lines of the deals past their limit."""
+    lines = [f"Deals past their limit: {int(data.get('overdue_total') or 0)}."]
     for d in data.get("overdue") or []:
         lines.append(
             f"- {d['name']} · {d['stage']} · {d['days_in_stage']} days "
@@ -3493,7 +3511,46 @@ async def crm_stage_dwell(days: int | None = None, page: int = 1) -> str:
             + (f" · owner {d['owner_email']}" if d.get("owner_email") else "")
             + f" (id={d['id']})"
         )
-    return "\n".join(lines) + _more(total, number, LIST_PAGE)
+    return lines
+
+
+#: The ``detail.code`` of the stage dwell for an org outside ``CRM_STAGE_TIME_ORGS``.
+STAGE_TIME_OFF = "stage_time_off"
+
+
+async def _stage_time(entity: str, pipeline: str, ask: dict[str, Any]) -> str:
+    """The time in each stage from recorded stays (CRX 5b, task 6112). The same
+    numbers as the journey strip and the Reports card. For an org that has it off
+    the gateway says so: deals then read the numbers of before."""
+    kind = {"": "deal", "deal": "deal", "deals": "deal", "lead": "lead", "leads": "lead"}.get(entity)
+    if kind is None:
+        raise GatewayRefusal("entity is 'deals' or 'leads'.")
+    sent, where = {**ask, "entity": f"{kind}s"}, ""
+    if pipeline:
+        found, name = await _report_pipeline(pipeline, kind=kind)
+        sent["pipeline_id"], where = found, f" in {name}"
+    try:
+        data = await _get("/crm/aggregate/stage-dwell", sent) or {}
+    except _GatewayError as exc:
+        if exc.code != STAGE_TIME_OFF:
+            raise
+        if kind == "deal" and not pipeline:
+            return await _stage_dwell_old(ask)
+        return ("The time in stage of leads, or of one pipeline, is not on for this CRM. "
+                "crm_stage_dwell with no input gives all deals.")
+    if data.get("reason"):
+        return str(data["reason"])
+    lines = [f"Days in each {kind} stage{where}. Only visits that ended, with both days "
+             "recorded, count:"]
+    for s in data.get("stages") or []:
+        days = (f"median {s['median_days']} · p90 {s['p90_days']} over {s['samples']} visits"
+                if s.get("median_days") is not None else "too few recorded visits for a median")
+        limit = f" · limit {s['max_dwell_days']}" if s.get("max_dwell_days") else ""
+        lines.append(f"- {s['name']}: {days}{limit}")
+    if kind == "lead":
+        return "\n".join(lines)
+    return "\n".join([*lines, *_past_limit(data)]) + _more(
+        int(data.get("overdue_total") or 0), ask["page"], LIST_PAGE)
 
 
 #: The ``detail.code`` of ``GET /crm/catalogue`` for an org outside

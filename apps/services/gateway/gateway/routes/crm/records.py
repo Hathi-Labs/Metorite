@@ -376,7 +376,10 @@ async def _check_stage_in_pipeline(
     if not lead:
         # CRM-M3c: hold the place before the read, so no removal lands between
         # this check and the write.
-        await hold_deal_place(db, pipeline_id, status_id)
+        held = await hold_deal_place(db, pipeline_id, status_id)
+        if not held and not pipeline_id:
+            # The default board shows a deal with no pipeline, so its stages count.
+            pipeline_id = await default_pipeline_id(db)
     if not pipeline_id or not status_id:
         return
     row = (await db.execute(

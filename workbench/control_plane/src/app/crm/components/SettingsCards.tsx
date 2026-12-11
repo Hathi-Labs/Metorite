@@ -35,17 +35,24 @@ export function Card({
   title,
   note,
   action,
+  stack = false,
   children,
 }: {
   title: string;
   note?: React.ReactNode;
+  /** The control goes under the note on a phone, where a long note is else a thin column. */
+  stack?: boolean;
   /** One control at the right end of the header, such as "New pipeline" (CRM-M3a). */
   action?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
     <section className="rounded-xl border border-border bg-card/40" aria-label={title}>
-      <header className="flex items-start gap-3 border-b border-border px-4 py-3">
+      <header
+        className={`flex gap-3 border-b border-border px-4 py-3 ${
+          stack ? "flex-col items-start sm:flex-row" : "items-start"
+        }`}
+      >
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold text-foreground">{title}</h2>
           {note && <p className="mt-0.5 text-xs text-muted-foreground">{note}</p>}
