@@ -58,7 +58,7 @@ describe("1 · the board draws open stages in order, then Won and Lost apart", (
     // The shared file has no `quiet` prop, so the Studio sheet keeps main's classes.
     expect(read("../../../components/board/BoardColumn.tsx")).not.toMatch(/quiet\??:|quiet = |w-56/);
     const board = read("./KanbanBoard.tsx");
-    const closedLane = board.slice(board.indexOf("data-quiet-lane draws"), board.indexOf("{closed.map("));
+    const closedLane = board.slice(board.indexOf("data-quiet-lane` draws"), board.indexOf("{closed.map("));
     expect(closedLane).toContain('"data-quiet-lane": ""');
     const css = read("../../../app/globals.css");
     // With the refresh look, and without it: narrow, dashed, no fill.
