@@ -23,13 +23,17 @@ Fence: ``tests/unit/test_mail_text_linear.py``.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from collections import Counter
 from email.feedparser import FeedParser
+from email.header import decode_header
 from email.message import EmailMessage, Message
 from email.policy import Compat32, EmailPolicy
 from typing import Any
+
+from acb_common.linear_text import decode
 
 from email_ingestion.persist import TRUNCATION_MARKER
 
@@ -73,13 +77,24 @@ def _cut(name: str, value: str) -> str:
     head = value[:HEADER_MAX_CHARS]
     if name.startswith("content-"):
         return head.rpartition(";")[0] or head
-    return head + TRUNCATION_MARKER if name == "subject" else head
+    if name == "subject":
+        # The cut never stands in an encoded word, which holds no white space.
+        return (head.rsplit(None, 1) or [""])[0] + TRUNCATION_MARKER
+    return head
 
 
 def _as_text(name: str, value: str) -> str:
-    """The header as plain text, which ``Message`` reads with no parse. The
-    parameters go when one of them raises there."""
+    """The header as plain text, which ``Message`` reads with no parse. Its
+    encoded words are decoded, as in a file name that a mail program writes
+    so. The parameters go when one of them raises in ``Message``."""
     text = value.replace("\r", "").replace("\n", "")
+    if "=?" in text:
+        with contextlib.suppress(Exception):  # a broken word stays as it came
+            text = "".join(
+                piece if isinstance(piece, str)
+                else decode(piece, charset) if charset
+                else piece.decode("raw-unicode-escape")
+                for piece, charset in decode_header(text))
     part = Message()
     part[name] = text
     try:

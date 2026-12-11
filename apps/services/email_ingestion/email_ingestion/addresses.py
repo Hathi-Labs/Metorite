@@ -29,6 +29,7 @@ import logging
 import re
 from collections.abc import Iterable
 from email import policy as email_policy
+from email._parseaddr import AddressList
 from email.header import decode_header, make_header
 from email.utils import getaddresses
 from typing import Any
@@ -53,10 +54,9 @@ LIST_MAX_CHARS = 200_000
 #: name of 200,000 characters took it minutes (task 6069). It is the limit of
 #: a sender, so the name of a sender decodes as before.
 NAME_MAX_CHARS = SENDER_MAX_CHARS
-#: :data:`LIST_MAX_CHARS` for a list that holds a group, as in ``Team:
-#: a@x.test, b@x.test;``. The standard library copies the whole group for each
-#: address of it, so 200,000 characters took 3 s (task 6069).
-GROUP_MAX_CHARS = 50_000
+#: A ``Reply-To`` header longer than this gives no address. The strict parse of
+#: the standard library takes quadratic time on a group (:class:`_FlatList`).
+REPLY_MAX_CHARS = 10_000
 
 #: One address that a recipient list or a sender may hold. The local part is
 #: an atom text or a quoted string. The domain is a name (IDN too) or a
@@ -146,22 +146,37 @@ def decode_display_name(name: str) -> str:
         return name
 
 
+class _FlatList(AddressList):
+    """The parser behind ``getaddresses``, in linear time (task 6069).
+
+    For a group, as in ``Team: a@x.test, b@x.test;``, the library copies the
+    group again for each address in it. 50,000 characters took 3 s. Here the
+    label of a group goes, and its addresses are addresses of the list. The
+    library drops the label too, so the addresses are the same."""
+
+    def getaddress(self) -> list[tuple[str, str]]:
+        start = self.pos
+        self.gotonext()
+        self.getphraselist()
+        self.gotonext()
+        if self.field[self.pos:self.pos + 1] == ":":
+            self.pos += 1
+            return []
+        self.pos = start
+        return super().getaddress()
+
+
 def _pairs(text: str) -> list[tuple[str, str]] | None:
     """The lenient ``getaddresses`` pairs of one raw header, or None.
 
-    ``strict=False`` keeps each real address of a loose list, such as
-    ``a@x.org, b@x.org,``. Since the fix of CVE-2023-27043 the strict parser
-    refuses the whole header for one defect. A Python from before that fix
-    has no ``strict`` keyword and parses leniently already. The checks of
-    :func:`parse_sender` do not depend on the strict mode, so the result is
-    the same on each patch version. A deep nest of comments raises
-    ``RecursionError``, and then the header gives no pair.
+    The lenient parse keeps each real address of a loose list, such as
+    ``a@x.org, b@x.org,``. Since the fix of CVE-2023-27043 the strict one of
+    ``getaddresses`` refuses the whole header for one defect. The checks of
+    :func:`parse_sender` do not depend on the strict mode. A deep nest of
+    comments raises ``RecursionError``, and then the header gives no pair.
     """
     try:
-        try:
-            return getaddresses([text], strict=False)
-        except TypeError:  # a Python from before the CVE-2023-27043 fix
-            return getaddresses([text])
+        return _FlatList(text).addresslist
     except Exception:  # a header that does not parse gives no pair
         return None
 
@@ -190,8 +205,6 @@ def parse_address_list(raw: Any) -> list[EmailAddress]:
         text = header_text(raw)
         if not text.strip() or len(text) > LIST_MAX_CHARS:
             return []
-        if len(text) > GROUP_MAX_CHARS and ":" in (_outside_quotes(text) or text):
-            return []
         out: list[EmailAddress] = []
         for name, addr in _pairs(text) or []:
             addr = addr.strip()
@@ -206,11 +219,11 @@ def parse_address_list(raw: Any) -> list[EmailAddress]:
 
 def reply_addresses(raw: Any) -> list[str]:
     """The addresses of a ``Reply-To`` header. One longer than
-    :data:`GROUP_MAX_CHARS` gives none, and the reply then goes to the
+    :data:`REPLY_MAX_CHARS` gives none, and the reply then goes to the
     sender. A cut could change the last address. A deep nest of comments
     gives none too."""
     text = str(raw or "")
-    if len(text) > GROUP_MAX_CHARS:
+    if len(text) > REPLY_MAX_CHARS:
         return []
     try:
         return [a for _n, a in getaddresses([text]) if "@" in a]
