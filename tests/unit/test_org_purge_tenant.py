@@ -767,5 +767,8 @@ class TestTheExclusionCannotGoStale:
             "crm_note_labels", "crm_note_vectors", "crm_pipeline_stages",
             "crm_pipelines",
             "crm_settings", "crm_source_profiles", "crm_status_changes",
-            "crm_sync_cursors", "crm_sync_runs", "crm_views", "crm_zoho_tombstones",
+            "crm_sync_cursors", "crm_sync_runs",
+            # CRX 2b (task 6056): the value groups of a field.
+            "crm_value_group_members", "crm_value_groups",
+            "crm_views", "crm_zoho_tombstones",
         }

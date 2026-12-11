@@ -146,7 +146,7 @@ async def test_the_fold_joins_each_part_once() -> None:
 def _clean(found: list[tuple[str, list[str]]], groups: list[vg.Group] = [],  # noqa: B006
            values: tuple[str, ...] = ("Web form", "Landing page", "Expo", "Trade show"),
            ) -> list[tuple[str, list[str]]]:
-    return vg.proposals(found, values=values, groups=groups)
+    return vg.suggestions(found, values=values, groups=groups)
 
 
 def test_a_good_answer_passes() -> None:
@@ -339,12 +339,11 @@ async def test_the_chat_names_the_values_of_each_group(monkeypatch) -> None:
         groups=[{"key": "Online", "label": "Online", "value": 9},
                 {"key": "Expo", "label": "Expo", "value": 2},
                 {"key": None, "label": "(none)", "value": 1}],
-        value_groups={"Online": [f"v{i}" for i in range(15)]}))
+        value_groups={"Online": [f"v{i}" for i in range(3)]}))
     out = await crm_tools.crm_aggregate("leads", group_field="lead_source")
     assert "- «Online»: 9" in out and "- «Expo»: 2" in out and "- (none): 1" in out
     line = next(ln for ln in out.splitlines() if ln.startswith("Groups that a CRM admin"))
-    assert line.startswith("Groups that a CRM admin approved: «Online» counts «v0», «v1»")
-    assert line.endswith("«v11» and 3 more.")
+    assert line == "Groups that a CRM admin approved: «Online» counts «v0», «v1» and «v2»."
 
 
 async def test_the_words_of_a_stranger_stay_in_the_fence(monkeypatch) -> None:

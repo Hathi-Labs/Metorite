@@ -270,6 +270,45 @@ async def test_a_filter_takes_a_value_a_short_form_and_a_list_of_values(ns) -> N
     assert await _listed(ns, "custom.lead_source=Online&q=zzzz") == 0
 
 
+async def test_the_list_the_board_and_the_export_count_the_same_leads(ns) -> None:
+    """The board reads one lane of the list at a time, as ``store.ts`` does."""
+    await _make(ns, "Online", ["Web form", "Landing page"])
+    lane = _scalar(ns, "SELECT id::text FROM crm_lead_statuses WHERE organization_id = "
+                       "CAST(:o AS uuid)", o=ns.org_a)
+    assert await _listed(ns, f"status_id={lane}&custom.lead_source.in=Online") == 11
+    got = await _call(ns, _admin(ns.org_a), "GET",
+                      "/crm/export/leads.csv?custom.lead_source.in=Online")
+    assert got.status_code == 200, got.text
+    assert len(got.text.strip().splitlines()) == 1 + 11
+
+
+async def test_the_chat_answers_with_the_count_of_the_group(ns, monkeypatch) -> None:
+    """"How many online leads": the tool of the chat, on the real route. The
+    answer is the count of the approved group, and it names each value."""
+    from urllib.parse import urlencode
+
+    from acb_skills import crm_tools
+
+    async def get(path: str, params: dict[str, Any] | None = None, **_k: Any) -> Any:
+        query = urlencode({k: v for k, v in (params or {}).items() if v is not None})
+        r = await _call(ns, _member(ns.org_a), "GET", f"{path}?{query}")
+        if r.status_code >= 400:
+            raise crm_tools._GatewayError(r.text, detail=r.text, status=r.status_code)
+        return r.json()
+
+    monkeypatch.setattr(crm_tools, "_get", get)
+    await _make(ns, "Online", ["Web form", "Landing page"])
+    fields = await crm_tools.crm_list_fields("leads")
+    assert "- Lead source (key lead_source, select) [group by value]: «Online»" in fields
+    for _ in range(2):
+        one = await crm_tools.crm_aggregate("leads", custom={"lead_source": "online"})
+        assert one.splitlines()[0] == "Leads, count: 11."
+        assert "Filters: lead_source is online (counted «Web form», «Landing page», " in one
+    rows = await crm_tools.crm_aggregate("leads", group_field="lead_source")
+    assert {"- «Online»: 11", "- «Expo, hall 2»: 2", "- (none): 3"} <= set(rows.splitlines())
+    assert "Groups that a CRM admin approved: «Online» counts «Web form», «Landing page»" in rows
+
+
 async def test_the_name_of_a_group_is_a_value_of_it(ns) -> None:
     """So no two rows have one name, and a rename moves no lead."""
     await _make(ns, "Web form", ["Landing page"])

@@ -4363,16 +4363,11 @@ def filters_line(params: dict[str, Any], data: dict[str, Any] | None) -> str:
 
 # ── The value groups of a core field (CRX 2b, task 6056) ────────────────────
 
-#: The most values that one line names. The rest is a count.
-COUNTED_MAX = 12
-
 
 def _counted_names(values: Any) -> str:
     """Stored values for an answer. A stranger can type one on a web form, so
     each sits in the one fence of ``tool_refusals.data``: it is data."""
-    found = [_fenced(v) for v in values] if isinstance(values, list) else []
-    more = len(found) - COUNTED_MAX
-    return _names(found[:COUNTED_MAX] + ([f"{more} more"] if more > 0 else []))
+    return _names([_fenced(v) for v in values] if isinstance(values, list) else [])
 
 
 def _value_filter_words(params: dict[str, Any], matched: dict[str, Any]) -> list[str]:

@@ -671,7 +671,7 @@ async def suggest_value_groups(
         await _lock(db)
         # The values and the groups again, because the answer took some seconds.
         stored = [value for value, _count in await read_values(db, field)]
-        clean = vg.proposals(found, values=stored, groups=await read_groups(db, field))
+        clean = vg.suggestions(found, values=stored, groups=await read_groups(db, field))
         for label, names in clean:
             await _create(db, user, field, _made(label, _keys(names), PROPOSED),
                           via="ai_proposal")

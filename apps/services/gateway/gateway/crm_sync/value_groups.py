@@ -152,11 +152,11 @@ def counted(asked: str, rows: Sequence[Row]) -> list[str]:
     return [v for row in rows if row.name == name for v, _n in row.values]
 
 
-def proposals(
+def suggestions(
     found: Iterable[tuple[str, Sequence[str]]], *, values: Iterable[str],
     groups: Iterable[Group],
 ) -> list[tuple[str, list[str]]]:
-    """The groups of an answer that may be saved as proposals.
+    """The groups of an answer that may be saved as suggestions.
 
     The answer is data, never an instruction. This drops a name that is empty,
     too long or taken, a value that the field does not hold, a value that a
@@ -203,7 +203,7 @@ __all__ = [
     "approved",
     "counted",
     "owners",
-    "proposals",
     "rows_of",
     "shown",
+    "suggestions",
 ]
