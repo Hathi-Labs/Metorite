@@ -310,9 +310,16 @@ describe("icons are a theme choice", () => {
    */
   const ICON_SOURCES = ["lib/icons.tsx"];
 
-  it("nothing imports lucide-react except the icon layer itself", () => {
+  /**
+   * An import of an icon library: `lucide-react`, or the Phosphor pack of an
+   * Aroh build (AROH-10h, task 6080), by any path into the package.
+   * `lib/iconPack.test.ts` holds the rest of the pack rule.
+   */
+  const ICON_LIBRARY = /from ["'](?:lucide-react|@phosphor-icons\/[^"']*)["']/;
+
+  it("nothing imports an icon library except the icon layer itself", () => {
     const offenders = sourceFiles().filter(
-      (f) => !ICON_SOURCES.includes(f) && /from ["']lucide-react["']/.test(read(f)),
+      (f) => !ICON_SOURCES.includes(f) && ICON_LIBRARY.test(read(f)),
     );
     expect(
       offenders,

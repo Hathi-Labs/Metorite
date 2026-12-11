@@ -23,7 +23,9 @@ them. `DESIGN_SYSTEM.md` §0 is the detail.
    friendly name. See rule 7 for what to use instead.
 2. **Never `import … from "lucide-react"`.** Use `<Icon name="Plus" />`, which
    owns the default size, the class contract and the unknown-name fallback.
-   Only `lib/icons.tsx` may name the library.
+   Only `lib/icons.tsx` may name the library. The same rule binds
+   `@phosphor-icons/react`, the pack of an Aroh build (AROH-10h). A new icon
+   name needs a row in `PHOSPHOR` there. Fence: `lib/iconPack.test.ts`.
 3. **Never hand-roll a control.** `Button` / `Input` / `Select` / `Textarea` /
    `Badge` from `src/components/ui/`. The `--control-*` tokens carry the
    focus ring, the state layer and the label treatment, and no class string can
