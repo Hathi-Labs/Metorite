@@ -751,16 +751,6 @@ They are `crm.lead.created`, `crm.deal.created`, `crm.deal.stage_changed`,
 `crm.deal.won` and `crm.deal.lost` (`crm_complete.md` §7 4b). The journey-log
 flag does not matter for them.
 
-`CRM_COHORTS_ORGS` turns on "Leads by month" and "Which source pays" in the CRM
-(`crm_complete.md` §7a, slice 5d). For each listed org, `GET /crm/reports/cohorts`
-and `/sources` answer, and `GET /crm/mode` says `cohorts`. An org needs
-`CRM_FUNNEL_ORGS` too. `*` lists every org, and the default is empty. Empty
-gives 404 on each of the four routes.
-
-Its one reader is `gateway.routes.crm.flags.cohorts_allowed`. Each request asks
-it, so a reload applies a change. The routes only read, so the flip is
-`enforcement-flip`.
-
 `CRM_BULK_EDIT_ORGS` turns on the bulk edit of the CRM (`crm_complete.md` §12,
 slice 6c). For each listed org, a CRM admin of a Native CRM ticks rows of a list
 and changes the owner or one field. `*` lists every org, and the default is
@@ -770,6 +760,16 @@ then pauses, and the records that it changed stay.
 Its one reader is `gateway.routes.crm.flags.bulk_edit_allowed`. Each route and
 each batch asks it. A reload applies a change. A name in the list spends
 nothing, so the flip is `enforcement-flip`.
+
+`CRM_COHORTS_ORGS` turns on "Leads by month" and "Which source pays" in the CRM
+(`crm_complete.md` §7a, slice 5d). For each listed org, `GET /crm/reports/cohorts`
+and `/sources` answer, and `GET /crm/mode` says `cohorts`. An org needs
+`CRM_FUNNEL_ORGS` too. `*` lists every org, and the default is empty. Empty
+gives 404 on each of the four routes.
+
+Its one reader is `gateway.routes.crm.flags.cohorts_allowed`. Each request asks
+it, so a reload applies a change. The routes only read, so the flip is
+`enforcement-flip`.
 
 `CRM_CORE_FILTER_WORDS_ORGS` turns on the filter words of the core CRM lists
 (`crm_platform.md` §21, CRM-UI-1g, task 4622). For each listed org, the lists
