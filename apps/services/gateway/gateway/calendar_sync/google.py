@@ -41,7 +41,7 @@ from urllib.parse import quote, urlencode
 from acb_common.ical import norm_uid, recurrence_id_date, recurrence_id_timed
 from acb_common.invite import address
 
-from gateway.calendar_sync.http import CalendarHttp, Http
+from gateway.calendar_sync.http import CalendarHttp, Http, log_forbidden
 from gateway.calendar_sync.provider import (
     METORITE_CALENDAR_NAME,
     AccountIdentity,
@@ -402,7 +402,11 @@ class GoogleCalendar:
         if status == 409:
             raise ProviderError("exists")
         if status == 403:
-            raise ProviderError("forbidden")
+            # Task 5844. Each 403 logs its reason word, and an API that is
+            # switched off in OUR Google project is not the member's fault.
+            off = bool(_reasons(answer.json()) & _SERVICE_OFF)
+            log_forbidden(PROVIDER, reason, path, service_off=off)
+            raise ProviderError("service_off" if off else "forbidden")
         raise ProviderError("server_error" if status >= 500 else "bad_request")
 
     async def account_identity(self, cred: SourceCredential) -> AccountIdentity:
@@ -587,6 +591,21 @@ class PageTooLarge(ProviderError):
 
 
 _RATE_REASONS = frozenset({"rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded"})
+
+
+#: Task 5844. The Calendar API is off in the Google Cloud project of the app.
+#: The old body says the first word, and ``error.details`` the second.
+_SERVICE_OFF = frozenset({"accessNotConfigured", "SERVICE_DISABLED"})
+
+
+def _reasons(body: Any) -> set[str]:
+    """Each reason word of a Google error, from ``errors`` and ``details``."""
+    err = body.get("error") if isinstance(body, Mapping) else None
+    if not isinstance(err, Mapping):
+        return set()
+    return {str(item["reason"]) for key in ("errors", "details")
+            for item in (err.get(key) if isinstance(err.get(key), list) else ())
+            if isinstance(item, Mapping) and item.get("reason")}
 
 
 def _reason(body: Any) -> str:
