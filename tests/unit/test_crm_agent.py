@@ -27,7 +27,7 @@ Three properties carry this slice, and each has failed in this repo before:
    ``{"GET", "POST", "PATCH"}`` — and the check survived the widening, which is
    the part worth testing. Task 3994 (owner answer 47891971, "Allow DELETE and
    PUT on listed paths only") lets a ``DELETE`` or a ``PUT`` through on the
-   nineteen entries of ``_LISTED_WRITES`` only: three of task 3994, four of
+   twenty entries of ``_LISTED_WRITES`` only: three of task 3994, four of
    the Field studio and the lead conversion map of task 3952, three of P-3e
    (task 3955), the delete of a business rule and of a saved view of P-3f
    (task 3956), the delete of a record and of a deal contact link of P-3g
@@ -74,6 +74,7 @@ from tests.unit._crm_agent_fakes import (
     fake_gateway,
     load_agent_module,
 )
+from tests.unit._crm_form_fakes import DRAFT_FORM_ID as _DRAFT_FORM_ID
 from tests.unit._crm_form_fakes import FORM_ID as _FORM_ID
 from tests.unit._crm_form_fakes import NOT_MINE as NOT_FORM
 from tests.unit._crm_form_fakes import form_answer
@@ -218,7 +219,8 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     # web forms (CRM-M10 S10b, task 5352), and the test submit of a form
     # (CRM-M10-UX-4, task 5014), and the module from a form (WF-2d, task 5897).
     # 11 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 + 1 = 82.
-    assert len(tools) == len(_M._TOOLS) == 83 + len(_T.CRM_TOOLS)
+    # WF-3c (task 6092) adds the two of the changes of a live form.
+    assert len(tools) == len(_M._TOOLS) == 85 + len(_T.CRM_TOOLS)
 
 
 def test_the_advertised_description_does_not_still_say_read_only() -> None:
@@ -288,6 +290,8 @@ def test_register_agent_tools_maps_names() -> None:
         "crm_create_module", "crm_add_module_record",
         # WF-2d (task 5897): a module from the questions of a form.
         "crm_module_from_form",
+        # WF-3c (task 6092): the changes of a live form.
+        "crm_publish_form_changes", "crm_restore_form",
         # CRX 4f (task 6059): the funnel of drop-offs, one read.
         "crm_funnel",
     } | set(_T.CRM_TOOL_NAMES)
@@ -574,6 +578,9 @@ _INVOCATIONS: dict[str, Any] = {
     "crm_add_module_record": lambda: _M.crm_add_module_record("Event sign-ups", "Asha"),
     # WF-2d (task 5897): a module from the questions of a form.
     "crm_module_from_form": lambda: _M.crm_module_from_form(_FORM_ID),
+    # WF-3c (task 6092): the changes of a live form.
+    "crm_publish_form_changes": lambda: _M.crm_publish_form_changes(_DRAFT_FORM_ID),
+    "crm_restore_form": lambda: _M.crm_restore_form(_DRAFT_FORM_ID),
     # CRX 4f (task 6059): the funnel of drop-offs, one read.
     "crm_funnel": lambda: _M.crm_funnel("leads"),
     # CRM-C7: the shared read tools, one call each.
@@ -702,6 +709,8 @@ _LISTED_PAIRS = (
     # CRM-M3c (task 2042): the stages of one pipeline.
     ("DELETE", "/crm/pipelines/{pipeline_id}/stages/{status_id}"),
     ("PUT", "/crm/pipelines/{pipeline_id}/stages/order"),
+    # CRM-FORMS WF-3c (task 6092): the draft of a live web form.
+    ("PUT", "/crm/forms/{form_id}/pending"),
 )
 
 #: The four record types of the studio routes, as the pattern spells them.
@@ -717,16 +726,16 @@ _PICKED_IDS = ("revenue", "purpose:Invoices", "key:Fee_Receipts:amount",
                "term:Invoices:net-amount")
 
 
-def test_the_listed_writes_are_exactly_the_nineteen_entries() -> None:
-    """(a) The list holds nineteen entries, each anchored, each with its body
-    keys. Mutation: add a twentieth entry, widen an alphabet, drop the UUID
+def test_the_listed_writes_are_exactly_the_twenty_entries() -> None:
+    """(a) The list holds twenty entries, each anchored, each with its body
+    keys. Mutation: add a twenty-first entry, widen an alphabet, drop the UUID
     shape from one, or widen a body -> red."""
     listed = _M._LISTED_WRITES
-    assert len(listed) == 19
+    assert len(listed) == 20
     assert [verb for verb, _, _ in listed] == [
         "DELETE", "DELETE", "PUT", "DELETE", "DELETE", "PUT", "PUT",
         "DELETE", "DELETE", "PUT", "DELETE", "DELETE", "DELETE", "DELETE", "PUT", "PUT",
-        "DELETE", "PUT", "DELETE"]
+        "DELETE", "PUT", "DELETE", "PUT"]
     uuid = _M._UUID_SEGMENT
     assert [p.pattern for _, p, _ in listed] == [
         rf"/crm/statuses/(?:deal|lead)/{uuid}",
@@ -748,11 +757,13 @@ def test_the_listed_writes_are_exactly_the_nineteen_entries() -> None:
         rf"/crm/pipelines/{uuid}/stages/{uuid}",
         rf"/crm/pipelines/{uuid}/stages/order",
         rf"/crm/forms/{uuid}",
+        rf"/crm/forms/{uuid}/pending",
     ]
     assert [sorted(keys) for _, _, keys in listed] == [
         [], [], ["ids"], [], [], ["fields", "sections"], ["rows"], [], [],
         ["amount", "date", "parent", "purpose", "revenue", "status"], [], [], [], [],
-        ["sync"], ["labels"], [], ["ids", "seen"], []]
+        ["sync"], ["labels"], [], ["ids", "seen"], [],
+        sorted({"version", *_M._FORM_KEY_WORDS, *_M._FORM_KEYS_OUTSIDE_CHAT})]
     # CRM-M3c (task 2042): the stages of one pipeline.
     stages = f"/crm/pipelines/{_ID}/stages"
     assert _M._is_listed_write("DELETE", f"{stages}/{_STATUS_ID}", {})
@@ -761,6 +772,13 @@ def test_the_listed_writes_are_exactly_the_nineteen_entries() -> None:
     assert not _M._is_listed_write("PUT", f"{stages}/order", {"json": {"ids": [], "name": "x"}})
     for bad in (stages, f"{stages}/order", f"{stages}/..", f"/crm/pipelines/{_ID}"):
         assert not _M._is_listed_write("DELETE", bad, {}), bad
+    # WF-3c (task 6092): the draft of one live form, with keys of a form only.
+    assert _M._is_listed_write("PUT", f"/crm/forms/{_ID}/pending", {"json": {"version": 2, "name": "A"}})
+    for bad, body in ((f"/crm/forms/{_ID}", {"version": 2}), (f"/crm/forms/{_ID}/update", {"version": 2}),
+                      (f"/crm/forms/{_ID}/pending", {"version": 2, "token": "x"}),
+                      (f"/crm/forms/{_ID}/pending/", {"version": 2})):
+        assert not _M._is_listed_write("PUT", bad, {"json": body}), bad
+    assert not _M._is_listed_write("DELETE", f"/crm/forms/{_ID}/pending", {})
     # CRM-M10 S10b (task 5352): one web form by its id, with no body.
     assert _M._is_listed_write("DELETE", f"/crm/forms/{_ID}", {})
     assert not _M._is_listed_write("DELETE", f"/crm/forms/{_ID}", {"json": {}})
@@ -815,7 +833,7 @@ def test_the_question_alphabets_admit_no_path_mark() -> None:
 
 
 def test_each_listed_pair_is_a_row_that_its_tool_pays() -> None:
-    """The nineteen pairs are the nineteen rows of the manifest that the tools
+    """The twenty pairs are the twenty rows of the manifest that the tools
     name. Mutation: list a pair with no row -> red."""
     from acb_common.app_manifests.crm import CRM
 
@@ -832,6 +850,7 @@ def test_each_listed_pair_is_a_row_that_its_tool_pays() -> None:
         "crm_rename_records",
         "crm_delete_form",
         "crm_delete_status", "crm_order_statuses",
+        "crm_update_form",  # WF-3c: the draft of a live form
     ], strict=True))
 
 
@@ -1190,6 +1209,7 @@ async def test_a_listed_pair_reaches_the_gateway_once(monkeypatch) -> None:
     await _M._request("DELETE", f"/crm/organizations/{_ID}")
     await _M._request("DELETE", f"/crm/deals/{_ID}/contacts/{_STATUS_ID}")
     await _M._request("DELETE", f"/crm/forms/{_ID}")
+    await _M._request("PUT", f"/crm/forms/{_ID}/pending", json={"version": 2, "name": "A"})
     assert [(c["method"], c["path"]) for c in calls] == [
         ("DELETE", f"/crm/statuses/lead/{_ID}"),
         ("DELETE", f"/crm/lost-reasons/{_ID}"),
@@ -1206,6 +1226,7 @@ async def test_a_listed_pair_reaches_the_gateway_once(monkeypatch) -> None:
         ("DELETE", f"/crm/organizations/{_ID}"),
         ("DELETE", f"/crm/deals/{_ID}/contacts/{_STATUS_ID}"),
         ("DELETE", f"/crm/forms/{_ID}"),
+        ("PUT", f"/crm/forms/{_ID}/pending"),
     ]
 
 
@@ -1326,6 +1347,8 @@ def test_every_tool_declares_its_risk_and_the_write_half_declares_it_destructive
     writers |= {"crm_create_module", "crm_add_module_record"}
     # WF-2d (task 5897): a module from the questions of a form.
     writers |= {"crm_module_from_form"}
+    # WF-3c (task 6092): the changes of a live form.
+    writers |= {"crm_publish_form_changes", "crm_restore_form"}
     seen: set[str] = set()
     for fn in _M._TOOLS:
         hints = annotations.TOOL_ANNOTATIONS.get(fn.__name__)

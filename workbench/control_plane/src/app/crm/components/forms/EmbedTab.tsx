@@ -162,7 +162,7 @@ export function EmbedCodes({ formId, name, embed }: { formId: string; name: stri
   );
 }
 
-export default function EmbedTab({ form, dirty, onRotate, lists, onSeen, linkFirst = false }: { /** The link of the form stands above all else (WF-3b). */ linkFirst?: boolean; form: Form; dirty: boolean; onRotate: () => Promise<void>; lists?: FormsLists; onSeen?: (seen: SeenOn[]) => void }) {
+export default function EmbedTab({ form, dirty, onRotate, lists, onSeen, linkFirst = false, drafts = false }: { /** The link of the form stands above all else (WF-3b). */ linkFirst?: boolean; /** The test runs the changes that wait (WF-3c). */ drafts?: boolean; form: Form; dirty: boolean; onRotate: () => Promise<void>; lists?: FormsLists; onSeen?: (seen: SeenOn[]) => void }) {
   const hasCode = form.status === "live" || form.status === "paused";
   const [attempt, setAttempt] = useState(0);
   const key = `${form.id}:${form.version}:${form.token ?? ""}:${attempt}`;
@@ -237,7 +237,7 @@ export default function EmbedTab({ form, dirty, onRotate, lists, onSeen, linkFir
         </>
       )}
 
-      {testing ? <TestDialog open onClose={() => setTesting(false)} form={form} lists={lists} /> : null}
+      {testing ? <TestDialog open onClose={() => setTesting(false)} form={form} lists={lists} drafts={drafts} /> : null}
       <ConfirmDialog
         open={asking}
         title="Make new code?"

@@ -776,6 +776,34 @@ Its one reader is `gateway.routes.crm.flags.forms_allowed`. Each route asks it o
 each call. A reload applies a change. The flip is the owner's act (CRM-M10
 "Gate").
 
+`CRM_FORM_DRAFT_ORGS` lets a live web form keep a draft (`crm_conversational.md`
+CRM-M10 "WF-3c build notes", task 6092). For each listed org, a CRM admin saves
+changes of a live form that visitors do not see, publishes them with Update, and
+goes back to an old version. A direct change of a value that waits is then 409
+`draft_pending`. `*` lists every org, and the default is empty. Empty
+gives 404 on each route of it, runs no new statement, and keeps the chat as it
+was. `GET /crm/mode` leaves out `form_draft`. It acts only where `CRM_FORMS_ORGS`
+names the org too. A flip back hides a saved draft and deletes nothing.
+
+Its one reader in the gateway is `gateway.routes.crm.flags.form_draft_allowed`.
+Each route asks it on each call. `acb_skills.tool_packs` asks the same question
+for the chat. A reload applies a change. The flip is the owner's act, after a
+preview.
+
+`CRM_FORM_KIT_ORGS` lets a web form ask more kinds of question
+(`crm_conversational.md` CRM-M10 "WF-3d build notes", task 6093). For each listed
+org, a member adds a choose-many question, a rating or a "show only if" rule. `*`
+lists every org, and the default is empty. Empty gives 409 `kit_off` on a save
+that adds one, and the editor draws as before. `GET /crm/mode` leaves out
+`form_kit`. It acts only where `CRM_FORMS_ORGS` names the org too. A flip back
+changes no form: one that holds them keeps its page, and it can still be saved.
+But a waiting change of a live form that adds one then gets 409 `kit_off` on a
+save and on Update. The way out is Discard, or the flag on again.
+
+Its one reader is `gateway.routes.crm.flags.form_kit_allowed`. Each save asks it.
+A reload applies a change. The flip is the owner's act. Flip it only after the
+release is final, because an older gateway refuses a stored question of the kit.
+
 `CRM_FORM_LANDING_ORGS` lets a web form be a landing page (`crm_conversational.md`
 CRM-M10 "WF-4 build notes", LP-1, task 5900). For each listed org, the public page
 of a form that holds a landing page shows its parts around the form. `*` lists

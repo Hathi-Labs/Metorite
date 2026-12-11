@@ -25,6 +25,8 @@ _CRM = _ROOT / "apps/services/gateway/gateway/routes/crm"
 SEAM_HELPERS: dict[str, frozenset[tuple[str, str]]] = {
     "form_new_module.py": frozenset({("own_modules.py", "make_module"),
                                      ("forms.py", "save_change")}),
+    # WF-3c (task 6092): the Update. The other three routes call the seam in ``_put``.
+    "form_versions.py": frozenset({("forms.py", "save_change")}),
 }
 
 

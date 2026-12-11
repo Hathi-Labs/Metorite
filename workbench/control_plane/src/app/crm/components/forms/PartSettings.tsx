@@ -10,6 +10,7 @@ import { useEffect, useRef } from "react";
 
 import Button from "@/components/ui/Button";
 import { TYPE_LABELS } from "../../lib/forms/editorState";
+import { ruleWords } from "../../lib/forms/kit";
 import type { PagePick } from "../../lib/forms/pagePick";
 import type { FormField } from "../../lib/forms/types";
 
@@ -44,7 +45,7 @@ export default function PartSettings({ pick, title, onBack, children }: { pick: 
         <Button variant="secondary" size="sm" icon="ArrowLeft" title="Escape does this too" onClick={onBack}>
           {ALL_PARTS}
         </Button>
-        <h3 tabIndex={-1} data-pick-title="" className="min-w-0 text-sm font-semibold text-foreground outline-none">{title}</h3>
+        <h3 tabIndex={-1} data-pick-title="" className="min-w-0 text-sm font-semibold text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">{title}</h3>
       </div>
       {children}
     </section>
@@ -86,6 +87,7 @@ export function QuestionList({
                   {TYPE_LABELS[f.type]}
                   {f.required ? " · Required" : ""}
                 </span>
+                {f.show_if ? <span className="max-w-full break-words text-xs text-muted-foreground">{ruleWords(f, fields)}</span> : null}
               </Button>
               <Button variant="ghost" size="icon-sm" icon="ArrowUp" aria-label={`Move ${name} up`} disabled={i === 0} onClick={() => onMove(f.key, -1)} />
               <Button variant="ghost" size="icon-sm" icon="ArrowDown" aria-label={`Move ${name} down`} disabled={i === fields.length - 1} onClick={() => onMove(f.key, 1)} />

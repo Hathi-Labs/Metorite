@@ -13,7 +13,7 @@
  *    one logo slot.
  *
  * The test reads the brand values from the blocks. Its one literal brand
- * colour is MARK.hex, the Evergreen of the Aroh mark. Rule 1 does not scan
+ * colours are MARK.hexes, the gradient stops of the Aroh mark. Rule 1 does not scan
  * this test file.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -129,16 +129,22 @@ describe("the brand layer holds the brand colours", () => {
   });
 
   it("1. no brand colour appears outside the two brand blocks", () => {
-    // The one exception: the Aroh mark draws in Evergreen in light mode. A
-    // logo keeps its colour under every accent, so it cannot read a token.
-    // Only this value, and only in the mark and its test, is exempt.
-    const MARK = { files: ["components/ArohMark.tsx", "components/arohMark.test.ts"], hex: "#1f6e4b" };
+    // The one exception: the Aroh mark draws in its own gradient (Forest,
+    // Growth, Sky) in light mode and in white in dark mode. A logo keeps its
+    // colours under every accent, so it cannot read a token. Only the nine
+    // gradient stops, and only in the mark and its test, are exempt. They are
+    // read from the master, so a stop that drifts from it fails here too.
+    const MARK = {
+      files: ["components/ArohMark.tsx", "components/ArohLockup.tsx", "components/arohMark.test.ts"],
+      hexes: [...read(join(CP_SRC, "..", "..", "..", "brand", "aroh-logo.svg")).matchAll(/stop-color="(#[0-9a-fA-F]{6})"/g)].map((m) => m[1].toLowerCase()),
+    };
+    expect(MARK.hexes).toHaveLength(9);
     const hits: string[] = [];
     for (const { path, text } of scanned()) {
       const isMark = MARK.files.some((f) => path.replaceAll("\\", "/").endsWith(f));
       for (const p of PATTERNS) {
-        if (isMark && p.test(MARK.hex) && !p.test(text.replaceAll(MARK.hex, ""))) continue;
-        if (p.test(text)) hits.push(`${path}: ${p.source}`);
+        const rest = isMark ? MARK.hexes.reduce((t, h) => t.replace(new RegExp(h, "gi"), ""), text) : text;
+        if (p.test(rest)) hits.push(`${path}: ${p.source}`);
       }
     }
     expect(hits).toEqual([]);
@@ -289,8 +295,17 @@ describe("the mode tile previews (THEME-1c, task 5164)", () => {
 describe("the logo slot", () => {
   it("draws the mark only through ProductMark", () => {
     const hits = sourceFiles(CP_SRC)
-      .filter((path) => !/\.test\.tsx?$/.test(path) && !path.endsWith("ProductMark.tsx"))
+      .filter((path) => !/\.test\.tsx?$/.test(path) && !path.endsWith("ProductMark.tsx") && !path.endsWith("ArohLockup.tsx"))
       .filter((path) => /from "(@\/components|\.)\/(MetoriteMark|ArohMark)"/.test(read(path)));
+    expect(hits).toEqual([]);
+  });
+
+  it("draws the lockup only through OrgBrandLockup", () => {
+    // AROH-10c (task 6047): ArohLockup imports the mark path, so the rule
+    // above lets it through. This rule keeps its importers to one file.
+    const hits = sourceFiles(CP_SRC)
+      .filter((path) => !/\.test\.tsx?$/.test(path) && !path.endsWith("OrgBrandLockup.tsx") && !path.endsWith("ArohLockup.tsx"))
+      .filter((path) => /from "(@\/components|\.)\/ArohLockup"/.test(read(path)));
     expect(hits).toEqual([]);
   });
 });

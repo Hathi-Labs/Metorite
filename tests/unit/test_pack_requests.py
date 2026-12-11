@@ -127,6 +127,11 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "crm_new_form_link": ("give the lead form a new link",),
     "crm_pause_form": ("pause the demo form",),
     "crm_publish_form": ("publish the contact form",),
+    # WF-3c (task 6092): the changes of a live form.
+    "crm_publish_form_changes": ("publish the changes of the contact form",
+                                 "update the live form with my edits"),
+    "crm_restore_form": ("go back to the old version of the quote form",
+                         "restore the last version of the form"),
     "crm_test_form": ("test the enquiry form with a sample answer",),
     "crm_update_form": ("add a question to the form", "add an optional phone question to this form"),
     "update_deal_status": ("mark the Acme deal as won",),

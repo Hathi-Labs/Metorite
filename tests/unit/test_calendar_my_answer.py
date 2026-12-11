@@ -108,6 +108,7 @@ async def test_google_asks_for_my_row_only_so_a_big_meeting_fits_a_page() -> Non
 @pytest.mark.parametrize(("first", "second", "want"), [
     ("declined", "accepted", "accepted"), ("needs_action", "accepted", "accepted"),
     ("declined", None, None), ("declined", "needs_action", "needs_action"),
+    (None, "needs_action", "needs_action"),
 ])
 async def test_r8_of_two_copies_the_one_i_answered_best_shows(world, first, second, want) -> None:
     google_side = await _connect(world, ANA)

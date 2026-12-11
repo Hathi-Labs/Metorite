@@ -8,6 +8,11 @@ export const FORM_ERROR_WORDS: Record<string, string> = {
   door_missing: "The public link of this form is gone. Make a new form.",
   version_conflict: "Someone else saved this form after you opened it.",
   form_live: "This form is in use. Close a live form before you delete it. A CRM admin can change where its answers go.",
+  nothing_pending: "This form has no changes to publish.",
+  version_gone: "This version of the form is gone. Pick another one.",
+  draft_pending: "This form has changes that are not published. Publish or discard them first.",
+  live_changed: "Someone changed the live form after you began. Discard your changes, and make them again.",
+  drafts_off: "This form is gone, or your forms keep no unpublished changes now. Reload the page.",
   form_closed: "This form is closed. A closed form cannot open again.",
   form_not_live: "This form is a draft. Publish it first.",
   duplicate_mapping: "Two fields save to the same CRM field. Change one of them.",
@@ -17,6 +22,8 @@ export const FORM_ERROR_WORDS: Record<string, string> = {
   target_not_ready: "This kind of form cannot go live yet. It stays a draft.",
   mirror_mode_create: "Your CRM is synced from Zoho, so it takes no new form or change.",
   invalid_field_spec: "A field is not valid. Check its label, type and choices.",
+  show_if_invalid: "A question waits for an answer that cannot come. Check its Show this question.",
+  kit_off: "Choose many, ratings and questions that show only for an answer are off for your company.",
   unknown_target: "This kind of record is not available for forms. Pick another one.",
   unknown_field_key: "A field saves to a CRM field that no longer exists. Pick another CRM field.",
   pipeline_not_found: "The pipeline of this form is gone. Pick another pipeline.",
@@ -52,6 +59,12 @@ export const FORM_GONE = "This form does not exist any more.";
 
 export const codeOfError = (e: unknown): string | undefined => (e instanceof CrmError ? e.code : undefined);
 
+/** The keys that a 409 `live_changed` names: the live form changed under the draft (WF-3c). */
+export function clashKeys(e: unknown): string[] {
+  const keys = e instanceof CrmError ? e.detail?.keys : null;
+  return Array.isArray(keys) ? keys.map(String) : [];
+}
+
 /** The `problems` of a 422 `invalid_field_spec`, as lines. */
 function problemsOf(e: CrmError): string[] {
   const list = e.detail?.problems;
@@ -62,7 +75,7 @@ function problemsOf(e: CrmError): string[] {
 }
 
 /** The codes whose server message says more than the map words (FX-6). */
-const NAMES_THE_CHOICE = new Set(["choice_not_in_list", "choice_ambiguous", "routing_choice"]);
+const NAMES_THE_CHOICE = new Set(["choice_not_in_list", "choice_ambiguous", "routing_choice", "show_if_invalid"]);
 
 export function formsErrorMessage(e: unknown, fallback: string = TRY_AGAIN): string {
   if (!(e instanceof CrmError)) return fallback;
