@@ -327,6 +327,8 @@ TOOL_SOURCES: tuple[str, ...] = (
     # SW-31c (task 1531): the read and the save of the agent guidance, in the settings pack.
     "packages/acb_skills/acb_skills/guidance_tools.py",
     "packages/acb_skills/acb_skills/studio_tools.py",
+    # TC-3b (task 6037): the team-chats pack sends the three reads of the page Team chats.
+    "packages/acb_skills/acb_skills/team_chat_tools.py",
 )
 
 #: An action -> the tool that sends its request to the gateway. A tuple

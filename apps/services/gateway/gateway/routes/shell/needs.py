@@ -1796,25 +1796,44 @@ async def _taken_down(user: UserContext) -> list[Item]:
 
 
 async def _crm_forms(user: UserContext) -> Found:
+    # The two reads run at once: a form that our staff closed shows in each
+    # state of the company, and it must not make the other rows wait. The first
+    # read never raises. The fault of the second is raised here, after both end.
+    taken, rows = await asyncio.gather(
+        _taken_down(user), _crm_form_rows(user), return_exceptions=True)
+    if isinstance(taken, BaseException):
+        raise taken
+    if isinstance(rows, SourceAbsent) and taken:
+        return Found(_sort(taken), len(taken), capped=False)
+    if isinstance(rows, BaseException):
+        raise rows
+    records, others = rows
+    # A form that our staff closed comes first, then the waiting mails, then the
+    # admin notices. They come before the records, so new records never push
+    # them out.
+    notices = taken + others
+    items = notices[:FORM_NOTICE_MAX] + _sort(records)
+    shown = _sort(items[:PER_APP])
+    # Each read asks for one row more than the cap, so more rows than the cap
+    # make the count a floor.
+    return Found(shown, len(shown),
+                 capped=len(items) > PER_APP or len(notices) > FORM_NOTICE_MAX)
+
+
+async def _crm_form_rows(user: UserContext) -> tuple[list[Item], list[Item]]:
+    """The record rows, then the notices: the waiting mails and the admin
+    notices. It raises ``SourceAbsent`` when the member has no web forms."""
     from gateway.retrieval.sources import crm_href
     from gateway.routes.crm import access, activities, flags, form_mail, forms
 
     org = getattr(user, "organization_id", None)
-    # A form that our staff closed shows in each state of the company.
-    taken = await _taken_down(user)
-
-    def only_taken(why: str) -> Found:
-        if not taken:
-            raise SourceAbsent(why)
-        return Found(_sort(taken), len(taken), capped=False)
-
     if not flags.forms_allowed(org):
-        return only_taken("CRM_FORMS_ORGS or the CRM switch does not hold the org")
+        raise SourceAbsent("CRM_FORMS_ORGS or the CRM switch does not hold the org")
     try:
         await access.require_crm_access(user)
     except HTTPException as exc:
         if exc.status_code == 403:
-            return only_taken("the CRM access rule refuses the member")
+            raise SourceAbsent("the CRM access rule refuses the member") from None
         raise
     found = await activities.my_form_records(user, limit=PER_APP + 1)
     records = [
@@ -1851,16 +1870,7 @@ async def _crm_forms(user: UserContext) -> Found:
             return []
 
     waits, admin = await asyncio.gather(mail_waits(), admin_notices())
-    # A form that our staff closed comes first, then the waiting mails, then the
-    # admin notices. They come before the records, so new records never push
-    # them out.
-    notices = taken + waits + admin
-    items = notices[:FORM_NOTICE_MAX] + _sort(records)
-    shown = _sort(items[:PER_APP])
-    # Each read asks for one row more than the cap, so more rows than the cap
-    # make the count a floor.
-    return Found(shown, len(shown),
-                 capped=len(items) > PER_APP or len(notices) > FORM_NOTICE_MAX)
+    return records, waits + admin
 
 
 # Approvals runs LAST of the needs providers (the module note). Three of them

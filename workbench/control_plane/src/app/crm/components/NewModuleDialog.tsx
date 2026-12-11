@@ -8,6 +8,10 @@
  * Before Create, the dialog says what stays for good, with the one sentence
  * of `NO_TAKING_AWAY`. The rules and the words live in `lib/ownModules.ts`.
  * A refusal of the server shows beside the part that it names.
+ *
+ * WF-2d (task 5897): a web form makes a module with the same form. Then each
+ * field is one question, so its type is fixed and no row is added
+ * (`fromForm`, `forms/FormModuleDialog.tsx`).
  */
 
 import Badge from "@/components/ui/Badge";
@@ -24,6 +28,7 @@ import {
   NO_TAKING_AWAY,
   STAGES_MAX,
   STAGE_MAX,
+  FIELD_TYPE_WORDS,
   addStage,
   blankField,
   emptyModuleDraft,
@@ -68,18 +73,32 @@ export default function NewModuleDialog({
   );
 }
 
+/** The dialog of a module that a web form makes (WF-2d). */
+export type FromForm = {
+  /** One field for each question. */
+  draft: ModuleDraft;
+  /** The lines under "Fields". */
+  hint: string;
+  /** What else the button does, above it. It gets the name that is typed. */
+  notice: (name: string) => string[];
+  /** The sentence of what stays for good. */
+  stays: string;
+};
+
 /** The form of the dialog. Exported for a test. */
 export function NewModuleForm({
   saving,
   onCancel,
   onCreate,
+  fromForm,
 }: {
   saving: boolean;
   onCancel: () => void;
   onCreate: (body: ReturnType<typeof moduleBody>) => Promise<CreateRefusal | null>;
+  fromForm?: FromForm;
 }) {
   const id = useId();
-  const [draft, setDraft] = useState<ModuleDraft>(emptyModuleDraft);
+  const [draft, setDraft] = useState<ModuleDraft>(() => fromForm?.draft ?? emptyModuleDraft());
   const [tried, setTried] = useState(false);
   const [refused, setRefused] = useState<DraftProblem | null>(null);
   const checked = moduleProblem(draft);
@@ -98,6 +117,7 @@ export function NewModuleForm({
     if (refusal) setRefused({ where: refusalPlace(draft, refusal.field), message: refusal.message });
   }
 
+  const notice = fromForm?.notice(draft.name.trim()) ?? [];
   const stageFull = draft.stages.length >= STAGES_MAX;
   const setField = (key: string, next: Partial<ModuleDraft["fields"][number]>) =>
     change({ ...draft, fields: draft.fields.map((f) => (f.key === key ? { ...f, ...next } : f)) });
@@ -174,7 +194,8 @@ export function NewModuleForm({
         <div className="space-y-2">
           <span className="block text-xs font-medium text-foreground">Fields</span>
           <p className="text-[11px] text-muted-foreground">
-            Every record has a name, a stage, an owner and a contact. Add the other things that you want to keep.
+            {fromForm?.hint ??
+              "Every record has a name, a stage, an owner and a contact. Add the other things that you want to keep."}
           </p>
           <ol className="space-y-2" aria-label="Fields">
             {draft.fields.map((field, index) => (
@@ -190,54 +211,69 @@ export function NewModuleForm({
                     onChange={(e) => setField(field.key, { label: e.target.value })}
                     className="min-w-0 flex-1"
                   />
-                  <SelectButton
-                    label={`Field ${index + 1} type`}
-                    value={field.type}
-                    options={TYPE_OPTIONS}
-                    defaultValue="text"
-                    disabled={saving}
-                    onChange={(type) => setField(field.key, { type })}
-                    widthClass="w-32 shrink-0"
-                  />
+                  {fromForm ? (
+                    // The type follows the question, so there is nothing to choose.
+                    <span className="w-20 shrink-0 text-xs text-muted-foreground">{FIELD_TYPE_WORDS[field.type] ?? field.type}</span>
+                  ) : (
+                    <SelectButton
+                      label={`Field ${index + 1} type`}
+                      value={field.type}
+                      options={TYPE_OPTIONS}
+                      defaultValue="text"
+                      disabled={saving}
+                      onChange={(type) => setField(field.key, { type })}
+                      widthClass="w-32 shrink-0"
+                    />
+                  )}
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon-xs"
                     icon="X"
-                    aria-label={`Remove field ${index + 1}`}
+                    aria-label={fromForm ? `Take out ${field.label.trim() || `field ${index + 1}`}` : `Remove field ${index + 1}`}
                     disabled={saving}
                     onClick={() => change({ ...draft, fields: draft.fields.filter((f) => f.key !== field.key) })}
                   />
                 </div>
+                {field.note && <p className="text-[11px] text-muted-foreground">{field.note}</p>}
                 {at(field.key) && <p role="alert" className="text-[11px] text-destructive">{at(field.key)}</p>}
               </li>
             ))}
           </ol>
           {at("fields") && <p role="alert" className="text-[11px] text-destructive">{at("fields")}</p>}
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            icon="Plus"
-            disabled={saving || draft.fields.length >= FIELDS_MAX}
-            onClick={() => change({ ...draft, fields: [...draft.fields, blankField()] })}
-          >
-            Add field
-          </Button>
+          {!fromForm && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              icon="Plus"
+              disabled={saving || draft.fields.length >= FIELDS_MAX}
+              onClick={() => change({ ...draft, fields: [...draft.fields, blankField()] })}
+            >
+              Add field
+            </Button>
+          )}
         </div>
       </div>
+
+      {notice.length > 0 && (
+        <p className="border-t border-border px-4 py-2 text-xs text-foreground">{notice.join(" ")}</p>
+      )}
 
       {at("form") && (
         <p role="alert" className="px-4 pb-2 text-xs text-destructive">{at("form")}</p>
       )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border px-4 py-3">
-        <p className="min-w-0 flex-1 basis-48 text-xs text-muted-foreground">{NO_TAKING_AWAY}</p>
-        <Button type="button" variant="secondary" size="sm" disabled={saving} onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button type="submit" size="sm" loading={saving}>
-          {saving ? "Creating…" : "Create module"}
-        </Button>
+        <p className="min-w-0 flex-1 basis-48 text-xs text-muted-foreground">{fromForm?.stays ?? NO_TAKING_AWAY}</p>
+        {/* One group, so the two buttons stay together on a phone. */}
+        <div className="ml-auto flex gap-2">
+          <Button type="button" variant="secondary" size="sm" disabled={saving} onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button type="submit" size="sm" loading={saving}>
+            {fromForm ? (saving ? "Making…" : "Make module") : saving ? "Creating…" : "Create module"}
+          </Button>
+        </div>
       </div>
     </form>
   );
