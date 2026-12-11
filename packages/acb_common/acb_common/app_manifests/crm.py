@@ -436,14 +436,16 @@ CRM = App(
         # (CRM-M4b). The RENAME has no chat tool yet. A row holds a tool or a
         # planned slice, never both, so the CRM-M2j row of the spec tracks it.
         Route("PATCH", "/crm/pipelines/{pipeline_id}", "crm_create_pipeline", "B", off_door=_SETUP),
-        Route("POST", "/crm/pipelines/{pipeline_id}/stages", "", "B",
-              planned="CRM-M2j", off_door=_SETUP),
-        Route("DELETE", "/crm/pipelines/{pipeline_id}/stages/{status_id}", "", "C",
-              planned="CRM-M2j", off_door=_SETUP),
-        # CRM-M3b: the win chance and the warning days of a stage in one
-        # pipeline. It ships dark with no UI, and CRM-M2j gives the chat its tool.
-        Route("PATCH", "/crm/pipelines/{pipeline_id}/stages/{status_id}", "", "B",
-              planned="CRM-M2j", off_door=_SETUP),
+        # CRM-M3c (task 2042): the stages of one pipeline. The three stage
+        # tools take a `pipeline`, so the chat gets no new tool.
+        Route("POST", "/crm/pipelines/{pipeline_id}/stages", "crm_edit_status", "B",
+              off_door=_SETUP),
+        Route("PUT", "/crm/pipelines/{pipeline_id}/stages/order", "crm_order_statuses", "B",
+              off_door=_SETUP),
+        Route("DELETE", "/crm/pipelines/{pipeline_id}/stages/{status_id}",
+              "crm_delete_status", "C", off_door=_SETUP),
+        Route("PATCH", "/crm/pipelines/{pipeline_id}/stages/{status_id}", "crm_edit_status", "B",
+              off_door=_SETUP),
         # ── forms ──
         # CRM-FORMS S2 (task 4936, crm_conversational.md CRM-M10): the web forms
         # ship dark behind CRM_FORMS_ORGS. S10 (task 4943) gives each route its

@@ -1326,7 +1326,7 @@ The owner said yes to the S10b proposal (answer a235d46f on task 4943). Point 3 
 
 - One read of `GET /crm/mode` refuses Mirror mode and the flag off before the card (`_forms_write_gate`). It reads the mode as `_is_mirror()` does, and the route leaves out `forms` when the flag is off. So `crm_create_form` also refuses the flag off before its card.
 - `crm_delete_form` is the second `_request("DELETE", ...)` site beside `_delete`. The structural fence of `test_crm_agent.py` names both, and the card-order fence of `test_crm_agent_write.py` counts `_request` as a write.
-- The listed-writes fence is `test_the_listed_writes_are_exactly_the_seventeen_entries` now.
+- The listed-writes fence is `test_the_listed_writes_are_exactly_the_nineteen_entries` now.
 - The update drops a `version` key of the model, and sends the `version` of its own read.
 
 **Demo (rung 3).** On the local stack, an admin says "make a demo request form" in chat and approves the card. Then the admin asks to publish it and approves that card. The form shows as live in the Forms tab.
