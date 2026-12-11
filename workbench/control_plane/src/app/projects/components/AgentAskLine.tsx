@@ -20,7 +20,7 @@ import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { Textarea } from "@/components/ui/Input";
 
-import { type BlockPlace, chooseStart, instructionOf, readLastPlace, startKey, writeLastPlace } from "../lib/agentBlock";
+import { type BlockPlace, askLineBody, chooseStart, instructionOf, readLastPlace, startKey, writeLastPlace } from "../lib/agentBlock";
 import { BLOCK_COPY, STARTERS } from "../lib/agentBlockCopy";
 import { type AgentStartResult, newIdempotencyKey } from "../lib/agentRuns";
 import { CONNECT_AGENT_HREF, MAX_INSTRUCTION, startFailure } from "../lib/askAgent";
@@ -78,11 +78,8 @@ export function AgentAskLine({ taskId, projectId, email, places, onStarted, init
     try {
       const body = instructionOf(text).slice(0, MAX_INSTRUCTION);
       attempt.current = startKey(attempt.current, place.id, body, newIdempotencyKey);
-      const result = await agentRunsApi.start(taskId, {
-        connection_id: place.id,
-        body,
-        idempotency_key: attempt.current.key,
-      });
+      // FORGE-9d: a press starts a NEW run, so it never answers a run's open question.
+      const result = await agentRunsApi.start(taskId, askLineBody(place.id, body, attempt.current.key));
       attempt.current = null;
       writeLastPlace(email, projectId, place.id);
       setText("");

@@ -77,7 +77,8 @@ import MailboxMark from "@/components/MailboxMark";
 import PackSwitchMark from "@/components/PackSwitchMark";
 import { packSwitchesOf } from "@/lib/packSwitch";
 import ContinueOffer from "@/components/ContinueOffer";
-import { MOVE_COPY, dropFrom, moveKey, moveOffered, moveWords, requestSupersede } from "@/lib/chatMove";
+import { MOVE_COPY, dropFrom, moveKey, moveOffered, moveWords, requestSupersede, type MoveVia } from "@/lib/chatMove";
+import { OFFER_COPY, chatTextsOf, offerAct, offerShown } from "@/lib/chatMoveOffer";
 import { newestOfferId, type ContinueOpened } from "@/lib/chatContinue";
 import {
   ANSWER_CAPTION, ANSWERED_IN_CHAT, type CardPicks, cardPicksOf, isBareStop, QUESTION_RESOLVED, questionResolvedFold,
@@ -181,7 +182,7 @@ import { ShareSheet } from "@/components/room/ShareSheet";
 import { PresenceRail } from "@/components/room/PresenceRail";
 import { useRoom } from "@/hooks/useRoom";
 import { peopleOf } from "@/lib/rooms";
-import { getMessages, saveMessages, fetchMessagesFromDb, cacheMessages, isSaveBlocked, type PersistedMessage } from "@/lib/sessions";
+import { getMessages, getSessions, saveMessages, fetchMessagesFromDb, cacheMessages, isSaveBlocked, type PersistedMessage } from "@/lib/sessions";
 import { hydrateRows } from "@/lib/chatOrder";
 import { computeContextUsage, activeContextSlice, isCompactionCheckpoint, ringContextWindow } from "@/lib/tokenCount";
 import { serializeReasoning } from "@/lib/chatStream";
@@ -463,7 +464,15 @@ interface AgentChatProps {
    * of the refusal. Pass it only from the shell's dock, and only while
    * `CHAT_MOVE_ORGS` holds the org. With no prop, nothing changes.
    */
-  onMoveToNewChat?: (move: { text: string; files: File[]; typed: boolean }) => Promise<string | undefined>;
+  onMoveToNewChat?: (move: { text: string; files: File[]; typed: boolean; via?: MoveVia }) => Promise<string | undefined>;
+  /**
+   * CO-19b (`chat_organization.md` §7.4, `lib/chatMoveOffer.ts`): show the
+   * line "Looks like a new request · Start it in a new chat" above the
+   * message box when the typed words look like a new piece of work. A tap
+   * moves the message through `onMoveToNewChat`. The dock passes it only
+   * while `chat_move_offer` and `chat_move` are on. With no prop, no line.
+   */
+  offerNewRequest?: boolean;
 }
 
 /** The `answer` of a resolved card that closed with no answer. */
@@ -542,6 +551,7 @@ export default function AgentChat({
   onSessionRefused,
   onContinueHeld,
   onMoveToNewChat,
+  offerNewRequest = false,
 }: AgentChatProps) {
   // Active agent / model can change mid-chat (VS Code Copilot style).
   const [currentAgentName, setCurrentAgentName] = useState(agentName);
@@ -2508,7 +2518,8 @@ export default function AgentChat({
   // CO-19a: Ctrl+Shift+Enter moves the words and the files to a new chat. The
   // old chat keeps nothing of them, and a running reply there runs on.
   const movingRef = useRef(false);
-  const handleMove = async () => {
+  // CO-19b: the offer line calls it too, with `via` "offer".
+  const handleMove = async (via: MoveVia) => {
     if (!onMoveToNewChat || movingRef.current) return;
     if (isUploading(att.items)) {
       setComposerNotice(MOVE_COPY.uploading);
@@ -2522,7 +2533,7 @@ export default function AgentChat({
     }
     movingRef.current = true;
     const words = input.trim();
-    const refused = await onMoveToNewChat({ text: words, files, typed: composerTyped(boxMarkRef.current) });
+    const refused = await onMoveToNewChat({ text: words, files, typed: composerTyped(boxMarkRef.current), via });
     movingRef.current = false;
     if (refused) {
       setComposerNotice(refused);
@@ -2588,7 +2599,7 @@ export default function AgentChat({
     // to a new chat, only while the dock passes the move. Enter never moves.
     if (onMoveToNewChat && moveKey({ ...e, isComposing: e.nativeEvent.isComposing })) {
       e.preventDefault();
-      void handleMove();
+      void handleMove("key");
       return;
     }
     // Enter sends and Shift+Enter is a new line (owner, 2026-10-31). On a
@@ -2729,7 +2740,7 @@ export default function AgentChat({
     }
     const drop = dropFrom(messagesRef.current, m.id);
     setMessages((prev) => prev.filter((x) => !drop.has(x.id)));
-    const refused = await onMoveToNewChat({ text: words, files: [], typed: m.typed === true });
+    const refused = await onMoveToNewChat({ text: words, files: [], typed: m.typed === true, via: "menu" });
     movingRef.current = false;
     if (refused) {
       // The turn already left this chat. The words come back to the box, so
@@ -3399,6 +3410,32 @@ export default function AgentChat({
   // Email to Kim", "Changing: 2 emails"). After a Stop, it claims nothing.
   const changing = steerOpen ? changingLine(confirmations.cards) : null;
   const composerRowShown = !phoneChrome || !!runView || ringInComposer || composerOverflow || steerShown || !!changing || !!answering;
+  // CO-19b (`lib/chatMoveOffer.ts`): the offer line of a new request. A strict
+  // rule in the browser, with no model call. It reads only what this page
+  // holds: the title of the chat and its newest messages. It hides while a
+  // card waits, in a group chat, outside the member's own assistant, and
+  // whenever the dock passes no move.
+  // `getSessions` parses the whole chat list, so it runs for a new message and
+  // not for each word of a reply that streams.
+  const messageCount = messages.length;
+  const offerTitle = useMemo(
+    () => (offerNewRequest && messageCount > 0 ? getSessions().find((s) => s.id === sessionId)?.title : undefined),
+    [offerNewRequest, sessionId, messageCount],
+  );
+  const offerChatTexts = useMemo(
+    () => (offerNewRequest ? chatTextsOf(offerTitle, messages) : []),
+    [offerNewRequest, offerTitle, messages],
+  );
+  const moveOfferShown = offerShown({
+    flagOn: offerNewRequest,
+    canMove: !!onMoveToNewChat,
+    ownAssistant: ownAssistantChat,
+    room: isRoom,
+    waiting: !!waiting || !!answering,
+    loading: loadingHistory,
+    text: input,
+    chatTexts: offerChatTexts,
+  });
   // The phone's tap size, on Attach and on Send (CF-8).
   const tap = phoneChrome ? "h-11 w-11" : "h-8 w-8";
   // A new chat in the full view centres its composer, with the greeting
@@ -3826,6 +3863,27 @@ export default function AgentChat({
             visible={visible}
             onClosed={focusQuietly}
           />
+          {/* CO-19b: the offer line of a new request, one line above the box.
+              A tap moves the message, as Ctrl+Shift+Enter does. Enter still
+              sends here. On a phone the lead words cut first, so the act
+              stays whole on one line (projects_ai_chat.md §24.10). */}
+          {moveOfferShown && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="none"
+              layout="flex w-full min-w-0 items-center justify-start"
+              data-move-offer=""
+              aria-label={`${OFFER_COPY.lead}. ${offerAct(isRunActive)}`}
+              onClick={() => { void handleMove("offer"); }}
+              className={`mb-1.5 gap-1.5 rounded-lg px-2 text-xs ${phoneChrome ? "min-h-9" : "min-h-7"}`}
+            >
+              <Icon name="MessageSquarePlus" size={12} className="shrink-0" />
+              <span className="min-w-0 truncate">{OFFER_COPY.lead}</span>
+              <span aria-hidden className="shrink-0">·</span>
+              <span className="shrink-0 whitespace-nowrap font-medium text-primary">{offerAct(isRunActive)}</span>
+            </Button>
+          )}
           {/* The message box (owner, 2026-10-12: "it looks quite untidy").
               The message takes the whole width, with no gutter. One bar inside
               the box holds the quiet tools at the left and ONE round control

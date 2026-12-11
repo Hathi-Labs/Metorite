@@ -32,8 +32,12 @@ Rules that must stay true:
 * The scope that :func:`channel_read_scope` gives is data. Its methods make
   no read, so a tool can ask it about each row. :func:`reads_record` reads
   the record again, for the send check (D-CHT-3).
+* :func:`asker_opens_record` is the asker check of the hand-off (FO-43c,
+  rule 3b). It reads ONLY the asker's own read, with no policy cut and no
+  group cut. It never calls ``resolve_session_access`` either.
 
-Fence: ``tests/unit/test_team_channel_read_scope_r8.py`` (R8 and hermetic).
+Fences: ``tests/unit/test_team_channel_read_scope_r8.py`` (R8 and hermetic)
+and ``tests/unit/test_team_channel_private_part_r8.py`` (the asker check).
 """
 
 from __future__ import annotations
@@ -50,6 +54,7 @@ from gateway.team_channels.policy import (
     _VISIBLE_PROJECTS_SQL,
     CRM_KINDS,
     TITLE_FIELDS,
+    action_allowed,
     crm_core_fields,
     read_policy,
 )
@@ -77,6 +82,9 @@ SELECT project_id::text AS project_id
    AND organization_id = {_BOUND_ORG}
 """
 
+#: The org that the session binds, as text, or NULL.
+_BOUND_ORG_SQL = f"SELECT {_BOUND_ORG}::text AS org"
+
 #: One CRM record in the bound org. The table name comes from
 #: ``routes/crm/core.ENTITIES``, never from caller text.
 _CRM_RECORD_SQL = """
@@ -95,7 +103,10 @@ class ChannelReadScope:
     bound group and the reader can read. ``crm_kinds`` holds the kinds that
     the policy names, when both the group and the reader can read the CRM.
     ``fields`` holds, for each of those kinds, the fields that the policy
-    names.
+    names. ``actions`` holds the actions that the policy names and that
+    ``policy.action_allowed`` admits for its scope (FO-43c-2a). A scope with
+    a reason holds no action. An action is no read: the run gets the write
+    tool of an action only through ``run_tools.write_tool_admitted``.
     """
 
     channel_id: str
@@ -106,6 +117,7 @@ class ChannelReadScope:
     projects: frozenset[str] = frozenset()
     crm_kinds: frozenset[str] = frozenset()
     fields: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    actions: frozenset[str] = frozenset()
 
     @property
     def paused(self) -> bool:
@@ -216,10 +228,13 @@ async def channel_read_scope(db: Any, channel_id: Any, reader: str) -> ChannelRe
         kind: frozenset(n for n in named_fields.get(kind) or () if n in crm_core_fields(kind))
         for kind in kinds
     }
+    # FO-43c-2a: the actions come from the policy only. The reader's own
+    # rights add none, so an admin reader gets no more than a member.
+    actions = frozenset(a for a in policy.actions if action_allowed(a, scope))
     return ChannelReadScope(
         channel_id=cid, reader=who, participants_version=version, reason=None,
         group_subject=group.group_subject, projects=projects, crm_kinds=kinds,
-        fields=fields,
+        fields=fields, actions=actions,
     )
 
 
@@ -245,3 +260,69 @@ async def reads_record(db: Any, scope: ChannelReadScope, kind: str, record_id: A
             return False
         return scope.task_row({"id": rid, "project_id": row._mapping["project_id"]}) is not None
     return False
+
+
+async def _has_permission(db: Any, who: str, permission: str) -> bool:
+    """True when the active member *who* holds *permission*.
+
+    It reads the grants as ``routes/crm/access.crm_access_for`` does: the
+    one statement ``_EFFECTIVE_PERMISSIONS_SQL``, matched by the REAL
+    ``build_access``. It keeps no copy of that statement.
+    """
+    from acb_auth import build_access
+
+    from gateway.routes.projects.core import _EFFECTIVE_PERMISSIONS_SQL
+
+    rows = (await db.execute(text(_EFFECTIVE_PERMISSIONS_SQL), {"email": who})).fetchall()
+    access = build_access(
+        [r.permission for r in rows if getattr(r, "from_role", False)],
+        [(r.permission, r.effect) for r in rows if not getattr(r, "from_role", False)],
+    )
+    return bool(access.has(permission))
+
+
+async def asker_opens_record(db: Any, asker: str, kind: str, record_id: Any) -> bool:
+    """True when *asker* can open the record *record_id* of *kind* alone.
+
+    It is the asker check of the hand-off (``front_office_apps.md`` §2.7 rule
+    3b, D-CHT-5). It reads only the asker's own read. A task needs
+    ``feature:projects`` (the gate of the Projects router) and a project that
+    ``resolve_visibility_for`` admits. A CRM kind needs ``crm_access_for``,
+    which checks ``feature:crm``. It uses no policy cut and no group cut. It
+    never calls ``resolve_session_access`` (D-CHT-2).
+
+    The record must be in the bound org, and the asker must be an active
+    member of it. A kind that it does not know fails. The caller takes
+    *asker* from the bound identity of the run, never from a model (R5).
+
+    It has no assignee arm: a task that the asker can open only as its
+    assignee, in a project that the asker cannot read, fails. So the check
+    fails closed, and the asker gets "cannot share".
+    """
+    from gateway.routes.crm.access import crm_access_for
+    from gateway.routes.projects.core import resolve_visibility_for
+
+    who = (asker or "").strip().lower()
+    rid = _channel_uuid(record_id)
+    if not who or rid is None or (kind not in CRM_KINDS and kind != TASK_KIND):
+        return False
+    org = (await db.execute(text(_BOUND_ORG_SQL))).scalar()
+    if not org:
+        return False
+    if kind in CRM_KINDS:
+        if not await crm_access_for(db, who, str(org)):
+            return False
+        from gateway.routes.crm.core import ENTITIES
+
+        sql = _CRM_RECORD_SQL.format(table=ENTITIES[kind].table, bound=_BOUND_ORG)
+        return (await db.execute(text(sql), {"rid": rid})).first() is not None
+    if not await _has_permission(db, who, "feature:projects"):
+        return False
+    mine = await resolve_visibility_for(db, who)
+    if mine.organization_id != str(org):
+        return False
+    row = (await db.execute(text(_TASK_PROJECT_SQL), {"rid": rid})).first()
+    if row is None:
+        return False
+    project = _channel_uuid(row._mapping["project_id"])
+    return project is not None and project in await _readable(db, mine, [project])

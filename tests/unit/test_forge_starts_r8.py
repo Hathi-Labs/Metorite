@@ -347,7 +347,7 @@ class TestTheStartOrder:
         of the order that fails (a CHECK here) rolls back the run and its
         prompt too, so no run stays ``created`` with no order."""
         monkeypatch.setattr(starts, "_INSERT_SQL", starts._INSERT_SQL.replace(
-            "'work', 'waiting'", "'work', 'no_such_state'"))
+            ":kind, 'waiting'", ":kind, 'no_such_state'"))
         failed = None
         async with _session(f.p) as call:
             try:

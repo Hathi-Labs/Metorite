@@ -112,6 +112,26 @@ describe("the tap", () => {
     expect(await requestContinue("s", off as unknown as typeof fetch, { mode: "move" })).toMatchObject({ ok: false, status: 404 });
   });
 
+  it("CO-19b: a move adds the `via` code, and only a code of the list", async () => {
+    for (const via of ["key", "menu", "offer"] as const) {
+      const f = reply(200, { session_id: "new-4", text: "" });
+      await requestContinue("src", f as unknown as typeof fetch, { mode: "move", via });
+      const [, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+      expect(JSON.parse(String(init.body))).toEqual({ mode: "move", via });
+    }
+    const odd = reply(200, { session_id: "new-5", text: "" });
+    await requestContinue("src", odd as unknown as typeof fetch, { mode: "move", via: "typed words" as never });
+    const [, oddInit] = odd.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(oddInit.body))).toEqual({ mode: "move" });
+  });
+
+  it("CO-19b: a `via` with no move sends the WT-2 request, with no body", async () => {
+    const f = reply(200, { session_id: "new-6", text: "typed words" });
+    await requestContinue("src", f as unknown as typeof fetch, { via: "offer" });
+    const [, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(init.body).toBeUndefined();
+  });
+
   it("uses no 'open a new chat' wording", () => {
     for (const line of Object.values(CONTINUE_COPY)) {
       expect(line).not.toMatch(/new chat/i);

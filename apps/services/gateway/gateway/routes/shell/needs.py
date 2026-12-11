@@ -578,6 +578,28 @@ def _who(actor: Any) -> str:
     return raw.split("@")[0] or raw
 
 
+#: Who asked a decision that no member asked, by its source. The My Day card
+#: and "Waiting" (``waiting.py``) read this one map, so neither shows a raw
+#: ``system:...`` actor. ``channel`` is FO-43c-2a.
+DECISION_SOURCE_WORDS: dict[str, str] = {
+    "align": "The alignment check",
+    "auto": "An unattended run",
+    "channel": "A team channel",
+}
+
+
+def decision_asker(row: Any) -> str:
+    """Who asked the decision *row*, in words: the directory name, the local
+    part of a member's address, or the words of its source."""
+    name = row.get("asked_by_name")
+    if name:
+        return str(name)
+    asked_by = str(row.get("asked_by") or "")
+    if "@" in asked_by:
+        return _who(asked_by)
+    return DECISION_SOURCE_WORDS.get(str(row.get("source") or ""), _who(asked_by))
+
+
 def client_name(via: Any) -> str:
     """``mcp:claude.ai:claude-code`` → "Claude Code", as ``clientName`` in
     ``agentRuns.ts`` reads it. An empty value reads "Agent".
@@ -1221,7 +1243,7 @@ async def _decisions(user: UserContext) -> Found:
                 entity=entity, title=entity["label"],
                 facts={"question": str(first.get("question") or ""),
                        # The directory name, as the task panel shows it.
-                       "who": first.get("asked_by_name") or _who(first.get("asked_by")),
+                       "who": decision_asker(first),
                        # Not `waiting_since`: that is a state fact, and the
                        # card's fingerprint must not move for a decision.
                        "asked_at": _iso(first.get("created_at")),

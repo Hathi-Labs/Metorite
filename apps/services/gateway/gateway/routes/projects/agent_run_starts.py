@@ -53,7 +53,8 @@ The rules:
   The gate then opens a new run, as it does for the run of another member.
 * **A read derives** ``cancelled`` for an order that has not run
   (``waiting`` or ``taken``) when it is :data:`ORDER_TTL_HOURS` old, or when
-  its run is no longer open. No sweeper writes it. The order never keeps the
+  its run is no longer open. No sweeper writes it. An answer (FORGE-6a)
+  stores it on such a ``waiting`` order of its own run. The order never keeps the
   task: only its run does, by the one open run of each task.
 * Each route takes its session from ``_tenant_session()``, so the tenant and
   the member are those of the session, never of the request (R5).
@@ -69,6 +70,12 @@ claim of a task with an open fix order, unless the connection is a box
 connection that reaches the one project of the task. The code is 403
 ``fix_needs_pinned_connection``. No module of the Forge calls the merge of
 GitHub (rule B8). Fence: ``tests/unit/test_forge_fix_r8.py``.
+
+**The order of an answer (FORGE-6a, task 5959).** ``agent_runs._write_activity``
+calls :func:`after_member_prompt` after a new prompt of a person. An answer
+of the run's member makes one order of kind ``answer`` at the seat of the
+newest order, and a withdraw cancels one that did not start.
+Fence: ``tests/unit/test_forge_answer_start_r8.py``.
 """
 
 from __future__ import annotations
@@ -124,7 +131,9 @@ _log = get_logger("gateway.projects.agent_run_starts")
 DEFAULT_WISH = "Work on this task"
 #: The age of an order that has not run, after which a read says ``cancelled``.
 ORDER_TTL_HOURS = 24
-#: The states of the table (migration 705). No code writes ``cancelled``.
+#: The states of the table (migration 705). Two writes store ``cancelled``,
+#: and both are of FORGE-6a: :data:`_STALE_WAITING_SQL` and
+#: :data:`_CANCEL_ANSWER_SQL`. Each changes only a ``waiting`` order.
 START_STATES: tuple[str, ...] = (
     "waiting", "taken", "running", "stopping", "ended", "refused", "cancelled",
 )
@@ -209,7 +218,7 @@ _INSERT_SQL = (
     "INSERT INTO pm_agent_run_starts AS s"
     " (run_id, task_id, member_email, ordered_by, seat_connection_id, agent, kind, state)"
     " VALUES (CAST(:rid AS uuid), CAST(:tid AS uuid), :me, :by, CAST(:seat AS uuid),"
-    "         :agent, 'work', 'waiting')"
+    "         :agent, :kind, 'waiting')"
     f" RETURNING {_COLUMNS_SQL}"
 )
 
@@ -364,14 +373,16 @@ async def skips_prompt(db: Any, run: Any, payload: StartIn, *, on: bool) -> bool
 
 
 async def write_order(db: Any, *, on: bool, run_id: str, task_id: str, me: str,
-                      seat: str, agent: str | None) -> dict[str, Any] | None:
+                      seat: str, agent: str | None,
+                      kind: str = "work") -> dict[str, Any] | None:
     """Write the order of a new run in *db*, the transaction of the run. An
-    error rolls back both. ``None`` and no write when *on* is false."""
+    error rolls back both. ``None`` and no write when *on* is false. *kind*
+    is a word of §4.4. A member start writes ``work``."""
     if not on:
         return None
     row = (await db.execute(text(_INSERT_SQL), {
         "rid": run_id, "tid": task_id, "me": me, "by": ORDERED_BY_MEMBER,
-        "seat": seat, "agent": agent,
+        "seat": seat, "agent": agent, "kind": kind,
     })).fetchone()
     return start_out(row)
 
@@ -538,6 +549,121 @@ def with_start(result: dict[str, Any], order: dict[str, Any] | None, *,
     if on:
         result["start"] = order
     return result
+
+
+# ── The order of an answer (FORGE-6a, task 5959) ────────────────────────────
+
+#: ``kind`` of the order that a person's answer makes (§4.9).
+KIND_ANSWER = "answer"
+
+_OPEN_STATES_SQL = ", ".join(f"'{s}'" for s in OPEN_STATES)
+
+#: The newest order of one run: its seat and its CLI. An answer order takes
+#: both from here, never from a request body.
+_LAST_ORDER_SQL = (
+    "SELECT s.seat_connection_id, s.agent FROM pm_agent_run_starts s"
+    " WHERE s.run_id = CAST(:rid AS uuid)"
+    " ORDER BY s.made_at DESC, s.id LIMIT 1"
+)
+
+#: One order of kind ``answer``. The conflict target names the predicate of
+#: the unique index ``pm_agent_run_starts_one_open_per_run`` (migration 705).
+#: That index reads the STORED state. So a run that still has an open order
+#: gets no second one, and the answer gets no 500.
+_ANSWER_INSERT_SQL = (
+    "INSERT INTO pm_agent_run_starts AS s"
+    " (run_id, task_id, member_email, ordered_by, seat_connection_id, agent, kind, state)"
+    " VALUES (CAST(:rid AS uuid), CAST(:tid AS uuid), :me, :by, CAST(:seat AS uuid),"
+    "         :agent, :kind, 'waiting')"
+    f" ON CONFLICT (run_id) WHERE state IN ({_OPEN_STATES_SQL}) DO NOTHING"
+    " RETURNING s.id"
+)
+
+#: A ``waiting`` order of the run that a read shows as ``cancelled``
+#: (:data:`_STATE_SQL`: too old, or its run is closed) gets the stored
+#: ``cancelled``. The unique index reads the STORED state, so else a stale
+#: order blocks each later answer order. It never touches ``taken``,
+#: ``running`` or ``stopping``, at any age (§4.10).
+_STALE_WAITING_SQL = (
+    "UPDATE pm_agent_run_starts AS s SET state = 'cancelled', ended_at = clock_timestamp()"
+    " WHERE s.run_id = CAST(:rid AS uuid) AND s.state = 'waiting'"
+    f" AND ({_STATE_SQL}) = 'cancelled'"
+)
+
+#: The writer of one answer of the run. A withdraw reads it.
+_ANSWER_WRITER_SQL = (
+    "SELECT a.actor, a.actor_via FROM pm_agent_run_activities a"
+    " WHERE a.id = CAST(:aid AS uuid) AND a.run_id = CAST(:rid AS uuid)"
+)
+
+#: A withdraw cancels the answer order that has not started. A ``taken``,
+#: ``running`` or ``stopping`` order stays as it is.
+_CANCEL_ANSWER_SQL = (
+    "UPDATE pm_agent_run_starts SET state = 'cancelled', ended_at = clock_timestamp()"
+    " WHERE run_id = CAST(:rid AS uuid) AND kind = :kind AND state = 'waiting'"
+    " RETURNING id"
+)
+
+
+def _runs_member(run: Any, who: str | None) -> bool:
+    """True when *who* is the member of *run*. The vet of CIV-14f."""
+    return bool(who) and str(who).strip().lower() == str(run.member_email or "").strip().lower()
+
+
+async def after_member_prompt(db: Any, run: Any, user: UserContext, *,
+                              answered: bool, withdraws: str | None) -> None:
+    """FORGE-6a (§4.9). ``agent_runs._write_activity`` calls it after it
+    wrote a NEW prompt of a person, in the same transaction, on the LOCKED
+    run. A replay of a key returns before this point, so it writes nothing.
+
+    It does nothing for an agent, for a run of no task, and while
+    ``FORGE_ORGS`` does not hold the org of the run. Else:
+
+    * *withdraws* names the answer that a person took back. When the run's
+      member wrote that answer, the answer order of the run that is still
+      ``waiting`` becomes ``cancelled``. A started order stays.
+    * *answered* is true for a prompt that answers a question. When the
+      run's member wrote it and the newest order of the run names a seat,
+      one order of kind ``answer`` goes to the same seat and CLI. First, a
+      ``waiting`` order that a read shows as ``cancelled`` gets the stored
+      ``cancelled``. An open order of the run (by the stored state) makes
+      the insert do nothing.
+
+    A replace is a withdraw and a new answer, so it cancels and then writes.
+    The member, the seat and the org come from the session and the rows,
+    never from a request (R5). A skip writes a log line with no text."""
+    if getattr(user, "agent", None) is not None or getattr(run, "task_id", None) is None:
+        return
+    if not forge_allowed(getattr(run, "organization_id", None)):
+        return
+    rid = str(run.id)
+    if withdraws is not None:
+        writer = (await db.execute(text(_ANSWER_WRITER_SQL),
+                                   {"aid": withdraws, "rid": rid})).fetchone()
+        if writer is None or writer.actor_via is not None or not _runs_member(run, writer.actor):
+            return
+        gone = (await db.execute(text(_CANCEL_ANSWER_SQL),
+                                 {"rid": rid, "kind": KIND_ANSWER})).fetchall()
+        if gone:
+            _log.info("forge.answer_order_cancelled", run_id=rid, orders=len(gone))
+        return
+    if not answered:
+        return
+    if not _runs_member(run, _member(user)):
+        _log.info("forge.answer_order_skipped", run_id=rid, reason="not_the_runs_member")
+        return
+    last = (await db.execute(text(_LAST_ORDER_SQL), {"rid": rid})).fetchone()
+    if last is None or last.seat_connection_id is None:
+        return
+    # P2-1: a stale `waiting` order must not block the new order.
+    await db.execute(text(_STALE_WAITING_SQL), {"rid": rid})
+    made =(await db.execute(text(_ANSWER_INSERT_SQL), {
+        "rid": rid, "tid": str(run.task_id), "me": _member(user),
+        "by": ORDERED_BY_MEMBER, "seat": str(last.seat_connection_id),
+        "agent": last.agent, "kind": KIND_ANSWER,
+    })).fetchone()
+    if made is None:
+        _log.info("forge.answer_order_skipped", run_id=rid, reason="open_order")
 
 
 # ── The routes ──────────────────────────────────────────────────────────────
