@@ -435,6 +435,47 @@ def test_zip_with_no_chat_or_two_chats_or_garbage_is_refused():
     assert e.value.code == "zip_bad"
 
 
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_a_zip_that_one_read_unpacks_whole_is_refused_unread(method, monkeypatch):
+    """``zipfile`` caps the output of one read for DEFLATE only. With these two
+    one read unpacks all of it, whatever size the zip declares."""
+    bomb = _zip([("_chat.txt", b"\0" * (20 * 1024 * 1024))], method)
+    assert len(bomb) < 20_000, "it is small on the wire, and 20 MiB is under the limit"
+    # The same zip, which declares 10 bytes in its central directory.
+    lie = bytearray(bomb)
+    at = lie.index(b"PK\x01\x02") + 24
+    lie[at:at + 4] = (10).to_bytes(4, "little")
+
+    def never(*a, **k):
+        raise AssertionError("the chat was unpacked")
+
+    monkeypatch.setattr(wx.zipfile.ZipFile, "open", never)
+    for data in (bomb, bytes(lie)):
+        with pytest.raises(ExportError) as e:
+            parse_export(data, tz=IST)
+        assert e.value.code == "zip_bad"
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+def test_a_damaged_zip_is_a_typed_error(method):
+    """Each byte of a real zip is damaged in turn, and the zip is cut at each
+    place. A decoder has errors of its own, so a fault must never be a plain
+    one."""
+    chat = "".join(f"13/10/26, 09:{i:02} - Arun: word {i * 7919}\n" for i in range(40))
+    data = _zip([("_chat.txt", chat)], method)
+    assert len(parse_export(data, tz=IST).messages) == 40
+    bad = [data[:i] for i in range(2, len(data))]
+    for mask in (0xFF, 0x01):
+        bad += [data[:i] + bytes([data[i] ^ mask]) + data[i + 1:] for i in range(2, len(data))]
+    codes = set()
+    for damaged in bad:
+        try:
+            parse_export(damaged, tz=IST, date_order="dmy")
+        except ExportError as e:
+            codes.add(e.code)
+    assert "zip_bad" in codes
+
+
 def test_zip_with_traversal_name_writes_nothing(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     data = _zip([("../../evil/_chat.txt", ANDROID), ("/abs/path/IMG-1.jpg", b"x")])

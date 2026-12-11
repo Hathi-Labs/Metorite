@@ -590,6 +590,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_calendar_rsvp_itip.py.
     calendar_rsvp_orgs: str = ""
 
+    # CALENDAR_SEND_INVITES_ORGS: a comma list of organization ids, or `*`.
+    # Empty: off, the default. On, a member can make a meeting with guests in
+    # Metorite, and Google or Microsoft sends the invite to each guest, a real
+    # person, from the member's own account (MEET-1, calendar_events_reminders.md
+    # §8.5). The Google connect also asks `calendar.events.owned` for a listed
+    # org. A send also needs CALENDAR_EVENTS and CALENDAR_SYNC_READ. The one
+    # reader is `gateway.calendar_sync.flags.send_invites_allowed`. A SIGHUP
+    # reload applies a change (`gateway/flag_reload.py`). The flip is OWNER-GATE
+    # (`enforcement-flip`): an invite reaches a real person. Fence:
+    # tests/unit/test_calendar_sync_write.py.
+    calendar_send_invites_orgs: str = ""
+
     # ── Celebrations (WS-63 PZ-43, personalization.md §16.6) ────────────────
     #
     # CELEBRATIONS_ORGS: a comma list of organization ids, or `*`. Empty: off,
@@ -1150,6 +1162,19 @@ class FlagRegistry(BaseSettings):
     # task. A flip on a box is gate `enforcement-flip`. Fences:
     # tests/unit/test_crm_health_r8.py, tests/unit/test_data_health_coverage.py.
     crm_health_orgs: str = ""
+
+    # `crm_journey_log_orgs` (CRX rung 4a, task 6058, 2026-12-11) lists the
+    # organization ids whose CRM writes the journey log
+    # (`crm_complete.md` §7, 4a), in the grammar of `crm_orgs`. Default empty
+    # means NO organization: a new lead or deal writes no `entered` row, and
+    # a move writes the seven columns of before. The one reader is
+    # `gateway.routes.crm.flags.journey_log_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). 🔴 Flip it only after
+    # the release serves on every box, because an older release shows an
+    # `entered` row as a stage move. A name in the list spends nothing, so a
+    # flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_journey_log_r8.py.
+    crm_journey_log_orgs: str = ""
 
     # `crm_long_read_orgs` (WS-53 CRM-Q25e part 5, task 2985 HRD-6,
     # 2026-11-13) lists the organization ids whose CRM totals may take a
@@ -2887,6 +2912,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     assistant_chat_summary_orgs
     bc_connector_orgs
     calendar_rsvp_orgs
+    calendar_send_invites_orgs
     chat_continue_orgs
     chat_packs_batch_orgs
     chat_paste_frame_orgs

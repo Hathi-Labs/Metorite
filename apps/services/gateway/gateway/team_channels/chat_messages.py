@@ -50,8 +50,7 @@ SEARCH_ROWS = 50
 SEARCH_SCAN = 20_000
 #: The LOCAL ``statement_timeout`` of a search, in milliseconds.
 SEARCH_TIMEOUT_MS = 3_000
-#: The most words of one search, and the longest text of it.
-MAX_WORDS = 8
+#: The longest text of one search.
 MAX_QUERY = 200
 
 #: A ``seq`` before each one. With a time, it is the place just before the
@@ -392,7 +391,7 @@ async def search(
         return None
     if not channels:
         return Found((), None, False)
-    words = clean_text(q, MAX_QUERY).split()[:MAX_WORDS]
+    words = list(dict.fromkeys(clean_text(q, MAX_QUERY).split()))
     person = clean_text(sender, MAX_QUERY).strip()
     shape = {"after": after is not None, "before": before is not None,
              "place": place is not None}

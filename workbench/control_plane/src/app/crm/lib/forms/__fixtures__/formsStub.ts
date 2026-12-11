@@ -346,6 +346,11 @@ export function createFormsStub(options: StubOptions = {}) {
       return { status: 200, contentType: "text/html; charset=utf-8", body: `<!doctype html><title>${title}</title><h1>${title}</h1>` };
     }
     if (options.mirror && method !== "GET") return refuse(409, "mirror_mode_create");
+    if (method === "POST" && p === "/forms/pictures") {
+      const name = (body as { name?: string } | null)?.name ?? null;
+      return json(201, { id: "3f2b8c1e-5d4a-4b7e-9c11-0a1b2c3d4e5f", width: 1280, height: 853, bytes: 90000, name });
+    }
+    if (method === "GET" && p === "/forms/pictures") return json(200, { items: [] });
     if (p === "/forms") {
       if (method === "POST") {
         const input = body as FormIn;

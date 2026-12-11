@@ -21,6 +21,11 @@ two requests at the same time cannot make one title twice.
 orgs, and the next one gets 503 before it reads its file. The file goes after
 the parse, and each message goes when the store has it.
 
+**The time.** An import stops after :data:`IMPORT_S` seconds with a 503, and
+its transaction rolls back. The browser route waits 180 seconds, so nothing
+runs on after it gave up. The parse is in a thread, which nothing can stop. It
+takes some seconds.
+
 No connection is open while the body comes in and while the parse runs.
 """
 
@@ -29,8 +34,8 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections import deque
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -66,6 +71,8 @@ from gateway.team_channels.whatsapp_export import ExportError, ParsedMessage, pa
 _RUNNING: set[str] = set()
 #: The most imports that run at once in this process, over all the orgs.
 MAX_IMPORTS = 2
+#: The longest import, in seconds. ``UPLOAD_MS`` of the browser route is longer.
+IMPORT_S = 170
 
 #: The value of the form field ``keep_days`` for "until I remove the group".
 NO_END = "none"
@@ -73,18 +80,29 @@ NO_END = "none"
 _MAX_TZ = 64
 
 
-@contextmanager
-def _one_import(user: UserContext) -> Iterator[None]:
+@asynccontextmanager
+async def _one_import(user: UserContext) -> AsyncIterator[None]:
+    """The place of one import, for :data:`IMPORT_S` seconds at most."""
     org = str(user.organization_id)
     if org in _RUNNING:
         raise busy()
     if len(_RUNNING) >= MAX_IMPORTS:
         raise server_busy()
     _RUNNING.add(org)
+    late = False
     try:
-        yield
+        async with asyncio.timeout(IMPORT_S) as limit:
+            yield
+    except TimeoutError:
+        late = limit.expired()
+        if not late:  # another wait ran out
+            raise
     finally:
         _RUNNING.discard(org)
+    if late:
+        # It does not say that nothing was saved: the stop can come in the commit.
+        raise refuse(503, "import_timeout", "The import took too long, and it was stopped. "
+                                            "Look at the list before you try again.")
 
 
 def _keep_days(raw: str | None) -> int | None:
@@ -211,7 +229,7 @@ async def _add_file(chat_id: str, request: Request, user: UserContext) -> dict[s
 async def add_team_chat(
     request: Request, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    with _one_import(user):
+    async with _one_import(user):
         return await answered(_add(request, user))
 
 
@@ -219,5 +237,5 @@ async def add_team_chat(
 async def import_team_chat(
     chat_id: str, request: Request, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    with _one_import(user):
+    async with _one_import(user):
         return await answered(_add_file(chat_id, request, user))

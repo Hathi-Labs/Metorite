@@ -437,7 +437,8 @@ No CRM agent exists to hand a task to.
 - A landing page is a form with the key landing. Make it in one call: a
   headline, two to four parts and the form. Write it from what the member said.
   Never make up a fact, a number, a price, a customer or a quote. Use a quote
-  part only for words that the member gave. Say what the member can add.
+  part only for words that the member gave. Say what the member can add. A
+  photo that the member attached goes in as a picture part, by its file name.
 - crm_create_form and crm_update_form save a draft at once. Say what you made,
   that it is a draft, and give its link. A draft takes no answer until
   crm_publish_form makes it live. Publish only when the member asks for it.
@@ -3064,7 +3065,9 @@ PACK_OUTSIDE_TEXT: Mapping[tuple[str, str], bool | tuple[str, ...]] = {
     # file names (``_send_changed_text``). A draft can quote a stranger.
     (_MAIL, "schedule_send"): True,
     (_MAIL, "send_draft"): True,
-    (_MAIL, "send_email"): ("reply_to_email_id",),  # a reply names derived addresses
+    # A reply names derived addresses. The people that the mail server refused
+    # are people that the member chose, so they mark nothing (task 6029).
+    (_MAIL, "send_email"): ("reply_to_email_id",),
     (_MAIL, "snooze_email"): True,  # the subject of the mail
     (_MAIL, "sync_account"): False,  # a count
     # The ``email-setup`` pack.

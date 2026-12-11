@@ -143,13 +143,15 @@ describe("/api/team-chats", () => {
     expect((await call("GET", [])).status).toBe(500);
   });
 
-  it("says that a slow import can still finish", async () => {
+  it("says that a slow import did not finish, and to look at the list first", async () => {
     gateway.answer = () => Promise.reject(new DOMException("timed out", "TimeoutError"));
     const res = await call("POST", [], "", {
       body: "a",
       headers: { ...BOUNDARY, "content-length": "1" },
     });
-    expect([res.status, (await res.json()).detail.code]).toEqual([504, "timeout"]);
+    const { code, message } = (await res.json()).detail;
+    expect([res.status, code]).toEqual([504, "timeout"]);
+    expect(message).toMatch(/did not finish.*Look at the list/);
     expect((await call("GET", [])).status).toBe(502);
     expect((await call("POST", ["search"], "", { body: "{}" })).status).toBe(502);
   });

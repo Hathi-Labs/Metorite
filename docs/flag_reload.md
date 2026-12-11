@@ -312,6 +312,15 @@ shows no answer button, and the route answers 404. Its one reader is
 `gateway.calendar_sync.flags.rsvp_allowed`. A reload applies a change. The flip
 is OWNER-GATE (`enforcement-flip`).
 
+`CALENDAR_SEND_INVITES_ORGS` lets a member make a meeting with guests in
+Metorite (`calendar_events_reminders.md` §8.5, MEET-1). Google or Microsoft then
+sends the invite to each guest, a real person, from the member's own account.
+The org also needs `CALENDAR_EVENTS` and `CALENDAR_SYNC_READ`. `*` lists every
+org, and the default is empty. Empty refuses guests, an account and a call, and
+the Google connect asks no new scope. Its one reader is
+`gateway.calendar_sync.flags.send_invites_allowed`. A reload applies a change.
+The flip is OWNER-GATE (`enforcement-flip`).
+
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
 (`chat_failure_modes.md` §6 row HRD-10a). For each listed org, `update_task`
 sends the `updated_at` of the read that the card shows as `If-Match`. A task
@@ -760,9 +769,9 @@ CRM-M10 "WF-4 build notes", LP-1, task 5900). For each listed org, the public pa
 of a form that holds a landing page shows its parts around the form. `*` lists
 every org, and the default is empty. Empty keeps each public page byte for byte.
 A new landing page is then 409 `landing_off`, each form reads as a plain form, and
-`GET /crm/mode` leaves out `form_landing`. It acts only where `CRM_FORMS_ORGS`
-names the org too. ⚠️ A flip back shows the stored page of each live form at once,
-with no new approval.
+`GET /crm/mode` leaves out `form_landing`. An upload of a picture is 404 (LP-3).
+It acts only where `CRM_FORMS_ORGS` names the org too. ⚠️ A flip back shows the
+stored page of each live form at once, with no new approval.
 
 Its one reader is `gateway.routes.crm.flags.form_landing_allowed`. The page, the
 preview and each save ask it on each call. A reload applies a change. The flip is
@@ -779,6 +788,17 @@ canary reads it zero.
 Its readers are `gateway.mail_health.crm_health_orgs` and
 `gateway.mail_health.crm_org_enabled`. The seed and each job ask them, so a
 reload applies at the next hour. A flip is `enforcement-flip`.
+
+`CRM_JOURNEY_LOG_ORGS` turns on the journey log of the CRM (`crm_complete.md`
+§7, slice 4a). For each listed org, a new lead or deal writes one `entered` row
+with its first stage. A move of one also writes the pipeline, both stage ids and
+the kind of the new stage. `*` lists every org, and the default is empty. Empty
+writes the rows of before.
+
+Its one reader is `gateway.routes.crm.flags.journey_log_allowed`. Each write asks
+it. A reload applies a change. ⚠️ Flip it only after the release serves on every
+box, because an older release shows an `entered` row as a stage move. A name in
+the list spends nothing, so the flip is `enforcement-flip`.
 
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one

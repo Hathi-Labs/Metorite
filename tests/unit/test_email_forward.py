@@ -14,7 +14,8 @@ R7 fences named here, each a test class:
   original, and the original HTML is kept. A mail of another member is 404
   before any fetch. A named file of another mail is 404. A named mailbox that
   does not hold the mail is 404. The size cap holds before the fetch and after
-  it. A file with no bytes stops the forward. An IMAP mailbox forwards no file.
+  it. A file with no bytes stops the forward. The forward from an IMAP mailbox
+  is in ``test_email_forward_imap.py``.
 * ``email-forward-subject`` (:class:`TestTheSubject`). ``Fwd:``, once.
 * ``email-forward-tool`` (:class:`TestTheForwardTool`). ``forward_email`` is
   registered and in ``own_tool_scope``, shows a card that names each file and
@@ -35,7 +36,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import random
 import re
+import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -389,15 +392,6 @@ class TestTheForwardRoute:
         assert "quote.pdf" in exc.value.detail
         assert h.sent == []
 
-    async def test_an_imap_mailbox_forwards_no_file(self, monkeypatch) -> None:
-        h = _Harness(monkeypatch, provider="imap")
-        with pytest.raises(HTTPException) as exc:
-            await _forward()
-        assert exc.value.status_code == 422
-        assert h.fetched == [] and h.sent == []
-        await _forward(include_attachments=False)
-        assert len(h.sent) == 1
-
     async def test_a_cold_mail_takes_its_html_from_the_provider(self, monkeypatch) -> None:
         h = _Harness(monkeypatch, body_html=None)
         await _forward()
@@ -589,6 +583,118 @@ def _load_agents() -> Any:
 
 
 agents = _load_agents()
+
+
+class TestNoMailHoldsTheLoop:
+    """Task 6029. A pattern that is quadratic in the mail holds the event loop,
+    and every organization waits. Before: 30 s at 200 KB."""
+
+    @staticmethod
+    def _took(call: Any) -> float:
+        start = time.process_time()
+        call()
+        return time.process_time() - start
+
+    @pytest.mark.parametrize("html", [
+        "<body>" * 350_000, "<body " * 350_000, "<body>" + "</body" * 350_000,
+        "<body>x</body>" * 150_000, "<" * 2_000_000,
+    ], ids=["open", "no-end", "cut-close", "many-close", "less-than"])
+    def test_two_mb_of_body_tags(self, html) -> None:
+        assert self._took(lambda: fwd.forward_bodies("", None, [], "", html)) < 1
+
+    def test_a_subject_of_one_mb(self) -> None:
+        assert self._took(lambda: fwd.forward_subject("re" + " " * 1_000_000)) < 1
+        assert self._took(lambda: fwd.forward_subject("re: " * 250_000)) < 1
+
+    @pytest.mark.parametrize("html", [
+        '<a href="http://x.test">' * 80_000, "<a " * 600_000, '<a href="' * 200_000,
+        '<a href="http://x.test">' + "<" * 2_000_000 + "</a>",
+        '<a href="http://x.test">' + "<a" * 900_000 + "</a>",
+    ], ids=["no-close", "no-end", "no-quote", "less-than-inside", "open-inside"])
+    def test_two_mb_of_anchors(self, html) -> None:
+        from email_ingestion.providers.base import find_unsubscribe_link_in_html
+
+        assert self._took(lambda: find_unsubscribe_link_in_html(html)) < 1
+
+    def test_the_answers_are_the_ones_of_the_patterns(self) -> None:
+        """On mails of a few random pieces, also with no end of a tag."""
+        from email_ingestion.providers import base
+
+        rng = random.Random(6029)
+        old_body = re.compile(r"<body[^>]*>(.*)</body>", re.IGNORECASE | re.DOTALL)
+        pieces = ["<body>", "<BODY class='x'>", "<body", "</body>", "</Body>", ">", "<p>",
+                  "İx", "\n", "</body", "<html>"]
+        for _ in range(4_000):
+            html = "".join(rng.choices(pieces, k=rng.randint(0, 7)))
+            old = old_body.search(html)
+            assert fwd._inner_body(html) == (old.group(1) if old else None), html
+        old_link = re.compile(
+            r'<a\b[^>]*\bhref\s*=\s*["\']([^"\']+)["\'][^>]*>(.*?)</a>',
+            re.IGNORECASE | re.DOTALL)
+        parts = ['<a href="http://x.test/1">', "<A class='b' HREF = 'http://x.test/opt-out'>",
+                 '<a name="n">', "Unsubscribe", "<b>manage preferences</b>", "</a>", "</A>",
+                 "text", "<abbr>", '<a href="mailto:u@x.test">', "\n"]
+        for _ in range(4_000):
+            html = "".join(rng.choices(parts, k=rng.randint(0, 8)))
+            old = None
+            for m in old_link.finditer(html):
+                href = m.group(1).strip()
+                words = f"{href.lower()} {re.sub(r'<[^>]+>', ' ', m.group(2)).lower()}"
+                if href.startswith("http") and any(w in words for w in base._UNSUB_WORDS):
+                    old = href
+                    break
+            assert base.find_unsubscribe_link_in_html(html) == old, html
+
+
+class TestTheAnswerOfASend:
+    """Task 6029. The gateway can still send after the 60 s of ``_post``, so
+    the words of a send with no answer never say that nothing was sent."""
+
+    @pytest.mark.parametrize("fault", [
+        httpx.ReadTimeout("60 s"), httpx.ConnectError("down"),
+        agents.GatewayError("Email POST /email/forward failed (502)", 502),
+    ], ids=["timeout", "no-gateway", "a-502-with-no-words"])
+    async def test_no_answer_says_look_in_sent(self, monkeypatch, fault) -> None:
+        """The WHOLE text that the model reads. A status of its own, such as a
+        504, adds "Next: Try again once", and the model then sends again."""
+        from acb_common.tool_refusals import refusals_as_text
+
+        async def _post(_path: str, _body: Any) -> Any:
+            raise fault
+
+        async def forward_email() -> Any:
+            return await agents._post_mail("/email/forward", {})
+
+        monkeypatch.setattr(agents, "_post", _post)
+        out = await refusals_as_text(forward_email, agents.EMAIL_VOICE)()
+        assert "Look in Sent before you send it again" in out
+        assert out.splitlines()[-1] == (
+            "Next: The mail provider did not answer. Tell the member, and check Sent or "
+            "Drafts before you try again.")
+        assert "Try again once" not in out and "/email/forward" not in out
+
+    async def test_a_refusal_keeps_its_own_words(self, monkeypatch) -> None:
+        async def _post(_path: str, _body: Any) -> Any:
+            raise agents.GatewayError("x", 422, detail="Nothing was sent.")
+
+        monkeypatch.setattr(agents, "_post", _post)
+        with pytest.raises(agents.GatewayError) as exc:
+            await agents._post_mail("/email/forward", {})
+        assert (exc.value.status, exc.value.detail) == (422, "Nothing was sent.")
+
+    @pytest.mark.parametrize("path", [
+        "/email/forward", "/email/send", "/email/held-card/act", "/email/new-card/act",
+        "/email/reply-card/act", "/email/drafts/send"])
+    def test_each_send_of_the_chat_uses_it(self, path) -> None:
+        src = (_AGENT_DIR / "agents.py").read_text(encoding="utf-8")
+        calls = re.findall(rf'(\w+)\(\s*"{path}"', src)
+        assert calls and set(calls) == {"_post_mail"}
+
+    async def test_a_refused_person_is_not_named_as_sent(self, monkeypatch) -> None:
+        res = {"id": "x", "to": ["a@x.test"], "refused": ["b@x.test"]}
+        assert agents._held_sent_text(res, "Forwarded") == (
+            "Forwarded: To a@x.test. The mail server refused b@x.test, so they got nothing.")
+        assert agents._sent_people(res) == ["a@x.test"]
 
 _ACCOUNTS = [
     {"id": BOX, "email_address": "dana@fracktal.in", "label": "Fracktal"},

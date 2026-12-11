@@ -110,7 +110,7 @@ from gateway.routes.team_chats import router as team_chats_router
 from gateway.team_channels import chat_admin, chat_messages, ingest
 from gateway.team_channels.chat_read import readable_channels
 from gateway.team_channels.ingest import IngestError, SourceMessage, ingest_messages
-from gateway.team_channels.store import create_channel
+from gateway.team_channels.store import add_readers, create_channel
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
@@ -290,6 +290,27 @@ async def test_dw8_the_sweep_starts_once_and_stops(monkeypatch) -> None:
     assert ran == [True], "it runs at once, in the background lane"
     await sweep.stop_sweep()
     assert first.cancelled() and sweep._task is None
+
+
+async def test_dw8_a_pass_that_fails_does_not_end_the_sweep(monkeypatch) -> None:
+    passes: list[int] = []
+    second = asyncio.Event()
+
+    async def _once() -> int:
+        passes.append(1)
+        if len(passes) == 1:
+            raise RuntimeError("the list of the orgs did not come")
+        second.set()
+        return 0
+
+    monkeypatch.setattr(sweep, "sweep_once", _once)
+    monkeypatch.setattr(sweep, "SWEEP_EVERY_S", 0)
+    monkeypatch.setattr(sweep, "_task", None)
+    await sweep.start_sweep()
+    try:
+        await asyncio.wait_for(second.wait(), timeout=10)
+    finally:
+        await sweep.stop_sweep()
 
 
 async def test_the_look_for_equal_messages_is_bounded() -> None:
@@ -993,6 +1014,38 @@ async def test_two_imports_run_at_once_and_the_third_reads_no_file(ns, parsers) 
 
 
 @_DB_GATE
+async def test_an_import_that_takes_too_long_stops_and_saves_nothing(ns, monkeypatch) -> None:
+    """The limit is in the place of the import, so a slow file, a slow parse
+    and a slow database all end. The browser route waits longer."""
+    assert imports.IMPORT_S == 170
+    inside: list[tuple[int, ...]] = []
+    real = imports.ingest_messages
+
+    async def _slow(db: Any, *a: Any, **k: Any) -> Any:
+        counts = await real(db, *a, **k)
+        inside.append((await db.execute(
+            text("SELECT count(*) FROM team_channel_messages"))).scalar_one())
+        await asyncio.sleep(60)
+        return counts
+
+    monkeypatch.setattr(imports, "IMPORT_S", 3)
+    monkeypatch.setattr(imports, "ingest_messages", _slow)
+    r = await asyncio.wait_for(_add(ns), timeout=30)
+    assert (r.status_code, _code(r)) == (503, "import_timeout")
+    assert inside == [3], "the rows were there"
+    assert _all(ns) == (0, 0, 0, 0) and ns.audit == []
+    assert not imports._RUNNING, "the place is free again"
+    # Another wait that runs out is not this limit.
+    async def _other(*a: Any, **k: Any) -> Any:
+        raise TimeoutError
+
+    monkeypatch.setattr(imports, "ingest_messages", _other)
+    assert (await _add(ns)).status_code == 500
+    monkeypatch.setattr(imports, "ingest_messages", real)
+    assert (await _add(ns)).status_code == 201
+
+
+@_DB_GATE
 async def test_an_import_lets_its_file_and_its_messages_go(ns, monkeypatch) -> None:
     """The form goes after the parse, and each message goes when the store has
     it. Else one import holds them all until the end."""
@@ -1438,6 +1491,10 @@ async def test_dw7_the_search_finds_the_words_in_the_groups_of_the_caller(ns) ->
     assert await find(q="late", after=t.isoformat()) == ["The Pune ORDER is late"]
     assert await find(q="late", before=t.isoformat()) == []
     assert await find(q="a\x00b" + "x" * 100) == []
+    # Each word counts, also the ones after the eighth.
+    nine = "the pune order is late pun ord lat e"
+    assert len(nine.split()) == 9 and await find(q=nine) == ["The Pune ORDER is late"]
+    assert await find(q=f"{nine} nowhere") == []
     assert await find(q="late", chat=None, sender=None, after=None, before=None) == [
         "The Pune ORDER is late"], "null is the same as no key"
     r = await _search(ns, "asha", q="late")
@@ -1452,6 +1509,8 @@ async def test_dw7_a_bad_search_is_a_typed_error(ns) -> None:
     chat = await _group(ns, "asha")
     for asked, code in (
         ({}, "no_words"), ({"q": "  "}, "no_words"), ({"chat": MISSING}, "no_words"),
+        # A NUL goes out of the words, so a search for one holds no word.
+        ({"q": "\x00"}, "no_words"), ({"q": " \x00 ", "sender": "\x00"}, "no_words"),
         ({"q": "x" * 201}, "bad_search"), ({"sender": "x" * 201}, "bad_search"),
         ({"q": ["x"]}, "bad_search"), ({"q": 1}, "bad_search"),
         ({"q": "x", "after": 1700000000}, "bad_search"), ({"q": "x", "after": "soon"}, "bad_time"),
@@ -1834,6 +1893,92 @@ async def test_the_last_reader_and_a_suspended_one_may_go(ns) -> None:
     assert (r.status_code, r.json()["chat"]["readers"]) == (200, [])
     assert (await _http(ns, "asha", "GET", "/team-chats")).json()["chats"] == []
     assert _all(ns) == (1, 0, 0, 0)
+
+
+@_DB_GATE
+async def test_a_removal_takes_the_person_off_one_group_only(ns) -> None:
+    one, two = await _group(ns, "asha", "ben"), await _group(ns, "asha", "ben", title="Nashik")
+    r = await _http(ns, "admin", "PATCH", f"/team-chats/{one}",
+                    json={"remove_readers": [_email("ben")]})
+    assert r.status_code == 200, r.text
+    read = (await _http(ns, "ben", "GET", "/team-chats")).json()["chats"]
+    assert [c["id"] for c in read] == [two]
+    assert _all(ns) == (2, 0, 3, 0)
+
+
+@_DB_GATE
+async def test_a_naming_holds_the_status_of_the_member(ns) -> None:
+    """A naming and a suspension take turns. Else a suspension at the same
+    time drops the naming before it is there, and it stays."""
+    chat = await _group(ns, "asha")
+
+    def free() -> bool:
+        try:
+            # The lock of a change of the status.
+            _admin(ns.p, ns.a, "SELECT 1 FROM app_user WHERE id = CAST(:u AS uuid) "
+                               "FOR NO KEY UPDATE NOWAIT", u=ns.uid["ben"])
+        except OperationalError:
+            return False
+        return True
+
+    async with _as(ns) as db:
+        assert free()
+        assert await add_readers(db, chat, [_email("ben")], added_by=_email("admin")) == (
+            _email("ben"),)
+        assert not free()
+    assert free()
+
+
+@_DB_GATE
+async def test_a_person_whose_address_has_no_utf_8_is_a_typed_error(ns) -> None:
+    """A lone surrogate is good JSON, and it has no UTF-8."""
+    chat = await _group(ns, "asha")
+    for key, status in (("add_readers", 422), ("remove_readers", 200)):
+        r = await _http(ns, "admin", "PATCH", f"/team-chats/{chat}",
+                        content=b'{"%s": ["a\\ud800@x.test"]}' % key.encode())
+        assert r.status_code == status, r.text
+        if status == 422:
+            assert _code(r) == "unknown_reader"
+            assert r.json()["detail"]["emails"] == ["a?@x.test"]
+    assert _all(ns) == (1, 0, 1, 0)
+
+
+@_DB_GATE
+async def test_the_two_time_limits_end_with_their_transaction(ns) -> None:
+    """A limit that stays on the connection goes to the next request of the
+    pool, and that one can be of another company."""
+    from acb_common.db import bind_tenant, release_tenant, tenant_session
+
+    asked = text("SELECT pg_backend_pid(), current_setting('lock_timeout'), "
+                 "current_setting('statement_timeout')")
+    async with tenant_engine_scope(ns.dsn):
+        token = bind_tenant(ns.a)
+        try:
+            async with tenant_session() as db:
+                pid, *before = (await db.execute(asked)).one()
+            async with core.write_session(turn=False) as db:
+                held = (await db.execute(asked)).one()
+                assert (held[0], held[1]) == (pid, "5s")
+            await _group_search(ns)
+            async with tenant_session() as db:
+                after = (await db.execute(asked)).one()
+        finally:
+            release_tenant(token)
+    assert after[0] == pid, "it is the same connection"
+    assert list(after[1:]) == before
+
+
+async def _group_search(w: Any) -> None:
+    """One search in the bound org, on the pool of the caller."""
+    from acb_common.db import tenant_session
+
+    async with tenant_session() as db:
+        made = await create_channel(db, title="Limits", created_by=_email("owner"),
+                                    readers=[_email("asha")])
+        channels = await readable_channels(db, _email("asha"))
+        assert [c.id for c in channels] == [made.id]
+        await chat_messages.search(db, channels, q="x")
+        assert (await db.execute(text("SHOW statement_timeout"))).scalar_one() == "3s"
 
 
 @_DB_GATE
