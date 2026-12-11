@@ -16,16 +16,16 @@ admin who is not named for a group gets the 404 of an unknown id.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
-from fastapi import Depends, Query, Request
+from fastapi import Depends, HTTPException, Query, Request
 from gateway.db import tenant_session
 from gateway.routes.team_chats.core import (
     answered,
     can_manage,
     chat_rows,
+    moment,
     readable,
     refuse,
     router,
@@ -36,9 +36,9 @@ from gateway.team_channels.chat_messages import ChatMessage
 from gateway.team_channels.chat_read import readable_channels
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-#: The longest id of a query.
+#: The longest id, and the longest time, of a query.
 _MAX_ID = 64
-#: The largest body of a search: two texts of 200 characters, an id and two times.
+#: The largest body of a search: two texts of 200 characters, two ids and two times.
 MAX_SEARCH_BYTES = 8 * 1024
 
 
@@ -50,13 +50,13 @@ class Search(BaseModel):
     q: str | None = Field(None, max_length=chat_messages.MAX_QUERY)
     sender: str | None = Field(None, max_length=chat_messages.MAX_QUERY)
     chat: str | None = Field(None, max_length=_MAX_ID)
-    after: datetime | None = None
-    before: datetime | None = None
+    after: str | None = Field(None, max_length=_MAX_ID)
+    before: str | None = Field(None, max_length=_MAX_ID)
+    before_id: str | None = Field(None, max_length=_MAX_ID)
 
 
-def _utc(at: datetime | None) -> datetime | None:
-    """A time with no zone reads as UTC."""
-    return at.replace(tzinfo=UTC) if at is not None and at.tzinfo is None else at
+def _no_message() -> HTTPException:
+    return refuse(404, "no_message", "This message is not here any more.")
 
 
 def _row(m: ChatMessage) -> dict[str, Any]:
@@ -81,16 +81,20 @@ async def _search(request: Request, user: UserContext) -> dict[str, Any]:
         asked = None
     if asked is None:
         # Outside the `except`: the text of that error holds the words.
-        raise refuse(422, "bad_search", "A search holds q, sender, chat, after and before.")
+        raise refuse(422, "bad_search", "A search holds q, sender, chat, after, before "
+                                        "and before_id, with 200 characters at most.")
     q, sender, chat = ((v or "").strip() for v in (asked.q, asked.sender, asked.chat))
     if not q and not sender:
         raise refuse(422, "no_words", "Type a word or the name of a person.")
+    after, before = moment(asked.after), moment(asked.before)
     async with tenant_session() as db:
         channels = ((await readable(db, user, chat),) if chat
                     else await readable_channels(db, user.email or ""))
         found = await chat_messages.search(
-            db, channels, q=q, sender=sender, after=_utc(asked.after),
-            before=_utc(asked.before))
+            db, channels, q=q, sender=sender, after=after, before=before,
+            before_id=asked.before_id or None)
+    if found is None:
+        raise _no_message()
     titles = {c.id: c.title for c in channels}
     return {
         "messages": [{**_row(m), "chat_id": m.channel_id, "chat_title": titles[m.channel_id]}
@@ -114,7 +118,7 @@ async def read_team_chat(
     around: str | None = Query(None, max_length=_MAX_ID),
     before: str | None = Query(None, max_length=_MAX_ID),
     after: str | None = Query(None, max_length=_MAX_ID),
-    at: datetime | None = None,
+    at: str | None = Query(None, max_length=_MAX_ID),
     limit: int = Query(chat_messages.PAGE, ge=1, le=chat_messages.MAX_PAGE),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -126,10 +130,10 @@ async def read_team_chat(
             if sum(x is not None for x in (around, before, after, at)) > 1:
                 raise refuse(422, "bad_page", "Give one of around, before, after and at.")
             page = await chat_messages.read_page(
-                db, channel, around=around, before=before, after=after, at=_utc(at),
+                db, channel, around=around, before=before, after=after, at=moment(at),
                 limit=limit)
             if page is None:
-                raise refuse(404, "no_message", "This message is not here any more.")
+                raise _no_message()
         return {
             "chat": {"id": channel.id, "title": channel.title, "kind": channel.kind},
             "messages": [_row(m) for m in page.messages],
