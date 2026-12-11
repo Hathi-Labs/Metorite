@@ -35,6 +35,8 @@ from collections import Counter
 from importlib import metadata
 from pathlib import Path
 
+#: The probe leaves no file: no ``.pyc`` of a module that it imports.
+sys.dont_write_bytecode = True
 REPO = Path(__file__).resolve().parents[1]
 WORKER = REPO / "packages/acb_skills/acb_skills/attachment_ocr_worker.py"
 #: The caps of ``attachment_ocr``, and more time: this measures, it serves nobody.
@@ -65,6 +67,7 @@ CALLS = {
 }
 LOCK = r'''
 import ctypes, importlib.util, json, sys
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("w", sys.argv[1])
 w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)
 libc = ctypes.CDLL(None, use_errno=True); libc.syscall.restype = ctypes.c_long

@@ -462,8 +462,8 @@ def confine(min_abi: int) -> None:
     starts later. A thread that runs already stays free, and a parser bug
     shares its memory (fix round 3, LOW-1). So the child must have exactly
     one thread here, and it confines itself before any native library can
-    start one. The onnxruntime helper thread of ``_preload`` then starts
-    confined. It raises ``Refused("unavailable")`` when a step fails, so
+    start one. A thread that a library starts later, such as the one of
+    onnxruntime in the web reader, then starts confined. It raises ``Refused("unavailable")`` when a step fails, so
     the child never parses unconfined on Linux. It does nothing on other
     systems.
     """
@@ -513,8 +513,8 @@ def confine(min_abi: int) -> None:
 def close_limits() -> None:
     """No fork, no new thread and no file growth, after the preload.
 
-    ``RLIMIT_NPROC`` 0 must come after ``_preload``, because onnxruntime
-    starts a thread there. ``setrlimit`` is ``prlimit64`` on the child
+    ``RLIMIT_NPROC`` 0 must come after the preload, because a library can start
+    a thread there (onnxruntime in the web reader). ``setrlimit`` is ``prlimit64`` on the child
     itself, which the filter lets pass (pid 0). It does nothing off Linux.
     """
     if sys.platform != "linux":

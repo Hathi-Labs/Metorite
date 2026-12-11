@@ -38,6 +38,7 @@ def probe(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(sys, "argv", ["ocr_confine_probe.py"])
     monkeypatch.setattr(module, "pages", lambda: {"a .png": ("image", b"x")})
     monkeypatch.setattr(module, "read", lambda *_a: (LINES, GOOD, 0, 3.0))
+    module.real_refusals = module.refusals
     monkeypatch.setattr(module, "refusals", lambda _w: {})
     monkeypatch.setattr(module, "trace", lambda *_a: {})
     monkeypatch.setattr(module, "oom_policy", lambda: "continue")
@@ -101,3 +102,19 @@ def test_a_call_that_passes_fails(probe, capsys, monkeypatch) -> None:
     monkeypatch.setattr(probe, "refusals", lambda _w: {"execve": "passed"})
     code, last, _out = _last(probe, capsys)
     assert code == 1 and last == "FAIL: the refusals"
+
+
+def test_the_real_refusals_pass_here_and_leave_no_file(probe, tmp_path) -> None:
+    """The worker runs from a copy, as before a release. The driver imports it,
+    and an import writes a ``.pyc`` beside the file unless it is told not to."""
+    pytest.importorskip("rapidocr")
+    here = ROOT / "packages" / "acb_skills" / "acb_skills"
+    for name in ("attachment_ocr_worker.py", "child_confine.py"):
+        (tmp_path / name).write_bytes((here / name).read_bytes())
+    worker = tmp_path / "attachment_ocr_worker.py"
+    got = probe.real_refusals(worker)
+    if set(got.values()) == {None}:
+        pytest.skip("this kernel has no Landlock ABI 4, so the child fails closed")
+    assert got == {}
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "attachment_ocr_worker.py", "child_confine.py"]

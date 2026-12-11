@@ -310,22 +310,29 @@ class TestTheRefusals:
 
     def test_the_real_main_locks_itself_before_the_bytes(self) -> None:
         """The probe calls ``_allow_only`` itself. This one runs the whole
-        ``main`` of the worker, with the real load of the libraries, and asks
-        from where ``main`` starts to read the file."""
+        ``main`` of the worker, with the real load of the libraries. It asks
+        when ``main`` takes its first byte of stdin, and when it parses."""
         pytest.importorskip("rapidocr")
         code = _LOAD + (
             "import ctypes\n"
             "libc = ctypes.CDLL(None, use_errno=True)\n"
-            "def probe(*_a):\n"
+            "def ask(when):\n"
             "    out = []\n"
             "    for args in ((59, 0, 0, 0), (41, 2, 1, 0), (257, -100, 0, 0), (57,), (39,)):\n"
             "        out.append([libc.syscall(*args), ctypes.get_errno()])\n"
-            "    w._emit({'got': out})\n"
-            "w._read = probe\n"
+            "    w._emit({when: out})\n"
+            "class Stdin:\n"
+            "    buffer = property(lambda self: self)\n"
+            "    def read(self, _size):\n"
+            "        ask('first byte')\n"
+            "        return b'x'\n"
+            "sys.stdin = Stdin()\n"
+            "w._read = lambda *_a: ask('parse')\n"
             "sys.exit(w.main(['w', sys.argv[2]]))\n"
         )
         got = _child(code, json.dumps({**ocr._spec("image", 99), "landlock_abi": ABI}))
-        assert got == [{"got": [[-1, 1]] * 5}], got
+        refused = [[-1, 1]] * 5
+        assert got == [{"first byte": refused}, {"parse": refused}], got
 
 
 #: The start of each driver: it loads the worker by its path as ``w``.
@@ -500,6 +507,17 @@ class TestTheAnswer:
     def test_each_refusal_says_what_to_do_next(self, text: str) -> None:
         assert NEXT.search(text), text
         assert ";" not in text and text.endswith(".")
+
+    @linux_only
+    @pytest.mark.parametrize("sig", ["SIGKILL", "SIGSEGV", "SIGSYS", "SIGXCPU"])
+    async def test_a_killed_child_says_what_to_do_next(
+        self, ocr_on, monkeypatch, sig: str,  # noqa: F811
+    ) -> None:
+        """The memory kill, a crash of a decoder, the filter and the CPU cap."""
+        base._fake_child(
+            monkeypatch, f"import os, signal; os.kill(os.getpid(), signal.{sig})")
+        got = await tools.parse_bounded(base._image(["x"], "PNG"), ".png")
+        assert got == ocr._FAILED and NEXT.search(got)
 
     def test_a_lone_surrogate_never_leaves_the_parent(self) -> None:
         """The child's JSON can spell one, and nothing can write it as UTF-8."""

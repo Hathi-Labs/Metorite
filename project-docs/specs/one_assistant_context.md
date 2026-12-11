@@ -62,8 +62,9 @@ OA-9c is BUILT, dark behind `SPAWN_SUBAGENTS_ORGS` (2026-10-29, "As built, OA-9c
 
 OA-9f is BUILT, dark behind `SPAWN_SUBAGENTS_ORGS` (2026-10-30, "As built, OA-9f" in §4.5). It changes the rule of §6.3 from a count to a kind of job. A child reads long material or runs a chain of steps. The main assistant makes light reads itself, in parallel. The flag flip stays OWNER-GATE.
 
-OA-3 is built, dark behind `ATTACHMENT_OCR`, and §4.1 holds three conditions
-for the flip. OA-6 is DECIDED (D117,
+OA-3 is built, dark behind `ATTACHMENT_OCR`. The three conditions of §4.1 are
+built too (C1, C2 and C3, 2026-12-11). The flip waits for the probe on the box
+(§4.1.2). OA-6 is DECIDED (D117,
 2026-10-26): yes, for all apps. §4.2 (OA-7), §4.3 (OA-8) and §6 (OA-9) hold
 the design of 2026-10-26, with the owner's answers. Each slice waits for an
 audit. OA-7g shipped live (PR #1356, `344cad4fc`). The auditor's gates and narrowings are in §4.5. Verified against code on 2026-10-26 at `1e43fc5c0`. Metorite: epic #445 in *AI Chat Interface*,
@@ -912,8 +913,9 @@ ships dark behind `CHAT_CONSTRAINTS`, default off.
   is not a request, so the model does not act on it.
 
 **OA-3 is built and dark (2026-10-25).** The flag `ATTACHMENT_OCR` turns it
-on, and it is off by default. §4.1 records what was built, and the three
-conditions to meet before the flag turns on.
+on, and it is off by default. §4.1 records what was built. The three
+conditions before the flip are built (2026-12-11): C1 in §4.1.1, C2 in §4.1a
+and C3 in §4.1.2. The flip waits for the probe on kernel 6.8.
 
 **Owner:** WS-67. **Amends:** D99 item 2, for conversational work (D117,
 2026-10-26). **Composes with:** `navigation_shell.md` §7.1 (D99, one assistant),
@@ -1099,8 +1101,9 @@ waited there answered 504 before the gateway asked the provider.
 - A Windows dev box runs the child unconfined, because Windows has no
   Landlock and no seccomp.
 
-**Conditions before the flag turns on.** The fix rounds of 2026-10-25 record
-these three, and build none of them:
+**Conditions before the flag turns on.** The fix rounds of 2026-10-25 recorded
+these three, and built none of them. **All three are built since 2026-12-11:
+§4.1.1, §4.1a and §4.1.2.**
 
 1. **A share for each organization.** One child slot serves the whole
    process. A long scan holds it for up to 30 s. In that time each other
@@ -1211,7 +1214,7 @@ answer for 68 files. The worker of `main` crashed on the other one.
 | Call | What passes | Why the parse needs it | Why that is safe |
 |---|---|---|---|
 | `read` | descriptor 0 | the bytes of the file | It reaches stdin alone. |
-| `write` | descriptors 1 and 2 | the answer | 1 is the pipe to the parent, and 2 is `/dev/null`. |
+| `write` | descriptors 1 and 2 | the answer | 1 goes to the parent, and 2 is `/dev/null`. Under uvloop, 0 and 1 are Unix sockets and not pipes. The list has no `sendmsg`, so no descriptor passes. |
 | `mmap` | anonymous memory, no `PROT_EXEC` | memory for a page | No file maps, and no new code runs. |
 | `mprotect` | no `PROT_EXEC` | `malloc` under memory pressure (reasoned, not seen) | Data never turns into code. |
 | `munmap`, `brk`, `mremap` | any argument | memory | They act on the child alone, under `RLIMIT_AS`. |
@@ -1237,6 +1240,11 @@ answer for 68 files. The worker of `main` crashed on the other one.
 does nothing in both cases. With EPERM, a library that can do without the call
 reads on, as PDFium does with no fonts. A call of another architecture kills
 the child.
+
+**Two calls that no filter sees.** Kernel 7.0 passes `uretprobe` (335) and
+`uprobe` (336) around each seccomp filter. They serve a probe that root set. In
+the locked child, 335 ended the child (SIGILL) and 336 answered EPROTO. So they
+give an exploit nothing.
 
 **It fails closed.** The child answers "unavailable" when the filter does not
 install, when one thread stays unbound, or on another machine than x86-64. Then
