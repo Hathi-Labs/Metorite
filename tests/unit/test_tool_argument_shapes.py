@@ -261,13 +261,16 @@ async def test_a_native_list_becomes_the_string_of_a_str_batch_parameter(
 
 
 def test_the_table_of_str_batch_params_tells_the_truth() -> None:
-    """Each entry is a ``str`` parameter of a real Projects tool, and the tool
-    reads JSON. Mutation: add an entry for a parameter that is no ``str`` or
-    that no tool parses (a typo in a name) → red."""
+    """Each entry is a ``str`` parameter of a real Projects tool, or of the
+    floor tool ``ask_questions`` (task 6156), and the tool reads JSON.
+    Mutation: add an entry for a parameter that is no ``str`` or that no tool
+    parses (a typo in a name) → red."""
     import skill_projects as sp
+    from acb_skills import ask_tools
 
     for name, params in ptg.STRING_PARAMS.items():
-        fn = inspect.unwrap(getattr(sp, name))
+        owner = ask_tools if name == "ask_questions" else sp
+        fn = inspect.unwrap(getattr(owner, name))
         hints = typing.get_type_hints(fn)
         for param, mode in params.items():
             assert hints[param] is str, f"{name}.{param}"
@@ -324,3 +327,386 @@ def test_the_studio_calls_of_production_read_a_json_string(
     ptg.take_bad(tool_name_)
     tool._prepare_arguments(_args_for(tool, **{param: '{"a": '}))  # must not raise
     assert ptg.take_bad(tool_name_) == ((param, shape),)
+
+
+# ── Task 6156: the floor tools and the MCP tools ────────────────────────────
+#
+# Production, 2026-12-03 to 12-10, 15 failed calls. An MCP tool got its object
+# parameters as JSON strings, and each string read as an object (8 calls).
+# ``make_document`` (3) and ``ask_questions`` (4) got a JSON string that does
+# not parse: one closing bracket short. The first kind now runs. The second
+# kind gets a refusal that names the shape and the next step, and no body and
+# no server gets the call. The fixtures below are synthetic.
+
+#: The schema of an MCP tool, as a server lists it.
+_MCP_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "tool_name": {"type": "string"},
+        "body": {"type": "object"},
+        "query_params": {"type": "object"},
+        "path_params": {"type": ["object", "null"]},
+        "ids": {"type": "array"},
+        "note": {"type": "string"},
+        "either": {"anyOf": [{"type": "object"}, {"type": "string"}]},
+    },
+    "required": ["tool_name"],
+}
+_BODY = '{"customer_id": "c-1", "lines": [{"qty": 2}]}'
+#: The production shape: the same object, one closing brace short.
+_SHORT = _BODY[:-1]
+
+
+def _mcp_function(seen: list[dict[str, Any]], name: str = "books-mcp_executeTool",
+                  remote: str = "executeTool") -> FunctionTool:
+    """An MCP function as ``MCPStreamableHTTPTool`` builds it: the server's
+    JSON schema is the input model. The call records what reaches the server."""
+    from orchestrator import _maf_mcp
+
+    async def call_server(**kwargs: Any) -> str:
+        _maf_mcp._note_server_answer()
+        seen.append(kwargs)
+        return "ok"
+
+    return FunctionTool(name=name, func=call_server, description="d", input_model=_MCP_SCHEMA,
+                        additional_properties={"_mcp_is_tool": True,
+                                               "_mcp_remote_name": remote})
+
+
+def _mcp_server(fn: FunctionTool, *, always_confirm: bool = False,
+                hints: dict[str, bool] | None = None) -> Any:
+    """One attached server of *fn*. By default its tool can change data."""
+    from orchestrator import _maf_mcp
+
+    remote = fn.additional_properties["_mcp_remote_name"]
+    return types.SimpleNamespace(
+        name="books", _functions=[fn], _ws8c_always_confirm=always_confirm,
+        _ws8c_tool_meta={remote: _maf_mcp.ToolMeta(
+            hints=hints or {"destructiveHint": True}, description="d")})
+
+
+async def _through_maf(fn: FunctionTool, server: Any, arguments: dict[str, Any]) -> str:
+    """One model call of *fn* as MAF runs it: ``_auto_invoke_function``, with
+    the real ``McpPermissionGate`` of a member's run as its middleware."""
+    from agent_framework import Content
+    from agent_framework._middleware import FunctionMiddlewarePipeline
+    from agent_framework._tools import _auto_invoke_function
+    from orchestrator import _maf_mcp
+
+    gate = _maf_mcp.McpPermissionGate(tools=[server], member_present=True)
+    call = Content.from_function_call(call_id="call-1", name=fn.name, arguments=arguments)
+    out = await _auto_invoke_function(
+        call, config={"include_detailed_errors": True}, tool_map={fn.name: fn},
+        middleware_pipeline=FunctionMiddlewarePipeline(gate))
+    return str(out.result)
+
+
+@pytest.fixture
+def _card_queue():
+    """Path A of ``request_confirmation``: the native run's event queue."""
+    import asyncio
+
+    from orchestrator import executor
+
+    queue: asyncio.Queue[Any] = asyncio.Queue()
+    token = executor._active_run_queue.set(queue)
+    executor._pending_user_input.clear()
+    try:
+        yield queue
+    finally:
+        executor._active_run_queue.reset(token)
+        executor._pending_user_input.clear()
+
+
+def test_schema_shapes_reads_only_a_top_level_object_or_list() -> None:
+    """Mutation: count ``anyOf`` or a type list with ``string`` → ``either``
+    shows up → red. Drop the ``null`` rule → ``path_params`` is missing → red."""
+    assert ptg.schema_shapes(_MCP_SCHEMA) == {
+        "body": "object", "query_params": "object", "path_params": "object", "ids": "array"}
+    assert ptg.schema_shapes({"properties": {"x": {"type": ["object", "string"]}}}) == {}
+    assert ptg.schema_shapes({"properties": {"x": {"$ref": "#/$defs/X"}}}) == {}
+    assert ptg.schema_shapes({"type": "object"}) == {}
+    assert ptg.schema_shapes(None) == {}
+
+
+async def test_an_mcp_object_sent_as_a_json_string_runs_and_the_card_shows_the_object(
+    monkeypatch, _card_queue,
+) -> None:
+    """The production case ``Invalid type for 'body'``, through MAF and the
+    real gate of a server that always confirms. The card shows the parsed
+    object, and the server gets the same object. Mutation: skip
+    ``install_arg_shapes`` → "Invalid type for 'body'" → red. Read the string
+    after the gate (in the call) → the card shows the quoted string → red."""
+    import asyncio
+
+    from orchestrator import _maf_mcp, executor
+
+    _flag(monkeypatch, True)
+    seen: list[dict[str, Any]] = []
+    fn = _mcp_function(seen)
+    server = _mcp_server(fn, always_confirm=True)
+    assert _maf_mcp.install_arg_shapes(server) == 1
+    task = asyncio.create_task(_through_maf(
+        fn, server, {"tool_name": "create_invoice", "body": _BODY,
+                     "query_params": '{"org": "o-1"}'}))
+    while True:
+        event = await asyncio.wait_for(_card_queue.get(), timeout=10)
+        if event and event.get("name") == "confirmation_requested":
+            card = event["value"]
+            break
+    executor._pending_user_input[card["request_id"]].set_result({"answer": "APPROVE"})
+    result = await asyncio.wait_for(task, timeout=10)
+    assert "Invalid type" not in result and "ok" in result
+    assert seen == [{"tool_name": "create_invoice", "body": json.loads(_BODY),
+                     "query_params": {"org": "o-1"}}]
+    shown = card["context"]
+    assert '"customer_id": "c-1"' in shown, "the card did not show the parsed object"
+    assert '\\"customer_id\\"' not in shown, "the card showed the JSON string"
+
+
+@pytest.mark.parametrize("param", ["query_params", "body"])
+async def test_each_production_param_of_an_mcp_tool_reads_a_json_string(
+    monkeypatch, param,
+) -> None:
+    """``query_params`` of ``getSchema`` and ``listTools``, and ``body`` of
+    ``executeTool``, in a member's run with no card. Mutation: drop the
+    schema branch of ``_tool_shapes`` → "Invalid type" → red."""
+    from orchestrator import _maf_mcp
+
+    _flag(monkeypatch, True)
+    seen: list[dict[str, Any]] = []
+    fn = _mcp_function(seen, name="books-mcp_getSchema", remote="getSchema")
+    server = _mcp_server(fn)
+    _maf_mcp.install_arg_shapes(server)
+    result = await _through_maf(fn, server, {"tool_name": "x", param: '{"a": 1}'})
+    assert "ok" in result and seen == [{"tool_name": "x", param: {"a": 1}}]
+
+
+@pytest.mark.parametrize("bad", [_SHORT, "customer c-1", "[1, 2]", '"text"'])
+async def test_an_mcp_string_that_does_not_read_is_refused_and_never_reaches_the_server(
+    monkeypatch, bad,
+) -> None:
+    """The refusal names the shape and the next step. The server never gets
+    the call, and no empty value takes the place of the string. Mutation:
+    replace a bad string with ``{}`` as a pack tool does → the server gets
+    the call → red."""
+    from orchestrator import _maf_mcp
+
+    _flag(monkeypatch, True)
+    seen: list[dict[str, Any]] = []
+    fn = _mcp_function(seen)
+    server = _mcp_server(fn)
+    _maf_mcp.install_arg_shapes(server)
+    result = await _through_maf(fn, server, {"tool_name": "x", "body": bad})
+    assert seen == [], "the server got a call that did not read"
+    assert "body must be a JSON object" in result and "Next: send body as" in result
+    assert "may have" not in result, "a refused call read as a lost write"
+
+
+async def test_a_well_formed_mcp_call_is_unchanged_and_logs_nothing(monkeypatch) -> None:
+    """A native object, a real string and an ``anyOf`` string stay as they
+    are, and nothing logs ``tool_args.coerced``. A string inside the object
+    stays a string. Mutation: parse every string → ``note`` or ``either``
+    becomes an object → red."""
+    import structlog
+    from orchestrator import _maf_mcp
+
+    _flag(monkeypatch, True)
+    seen: list[dict[str, Any]] = []
+    fn = _mcp_function(seen)
+    server = _mcp_server(fn)
+    _maf_mcp.install_arg_shapes(server)
+    args = {"tool_name": "x", "body": {"inner": '{"a": 1}'}, "note": '{"keep": "me"}',
+            "either": '{"b": 2}', "ids": [1, 2]}
+    with structlog.testing.capture_logs() as logs:
+        result = await _through_maf(fn, server, dict(args))
+    assert "ok" in result and seen == [args]
+    assert not [e for e in logs if e.get("event") == "tool_args.coerced"]
+
+
+async def test_a_string_inside_a_parsed_object_stays_a_string(monkeypatch) -> None:
+    """Only the top level is read. Mutation: parse the values of a parsed
+    object too → ``inner`` becomes an object → red."""
+    import structlog
+    from orchestrator import _maf_mcp
+
+    _flag(monkeypatch, True)
+    seen: list[dict[str, Any]] = []
+    fn = _mcp_function(seen)
+    server = _mcp_server(fn)
+    _maf_mcp.install_arg_shapes(server)
+    with structlog.testing.capture_logs() as logs:
+        await _through_maf(fn, server, {"tool_name": "x", "body": '{"inner": "{\\"a\\": 1}"}'})
+    assert seen == [{"tool_name": "x", "body": {"inner": '{"a": 1}'}}]
+    coerced = [e for e in logs if e.get("event") == "tool_args.coerced"]
+    assert coerced == [{"event": "tool_args.coerced", "tool": "books-mcp_executeTool",
+                        "param": "body", "log_level": "info"}], "the line must hold no value"
+
+
+async def test_a_huge_string_is_never_parsed(monkeypatch) -> None:
+    """A string over ``MAX_JSON_CHARS`` is refused before ``json.loads`` sees
+    it. Mutation: drop the length check → the spy sees the parse → red."""
+    from orchestrator import _maf_mcp
+
+    _flag(monkeypatch, True)
+    parsed: list[int] = []
+
+    def spy(text: str, *a: Any, **k: Any) -> Any:
+        parsed.append(len(text))
+        return json.loads(text, *a, **k)
+
+    monkeypatch.setattr(ptg, "json", types.SimpleNamespace(loads=spy, dumps=json.dumps))
+    seen: list[dict[str, Any]] = []
+    fn = _mcp_function(seen)
+    server = _mcp_server(fn)
+    _maf_mcp.install_arg_shapes(server)
+    huge = '{"a": "' + "x" * ptg.MAX_JSON_CHARS + '"}'
+    result = await _through_maf(fn, server, {"tool_name": "x", "body": huge})
+    assert seen == [] and parsed == [], "a huge string reached json.loads"
+    assert "body must be a JSON object" in result
+
+
+async def test_with_the_flag_off_an_mcp_tool_refuses_as_before(monkeypatch) -> None:
+    """Ship dark. A read keeps the text of MAF. Mutation: read the flag the
+    wrong way round → red."""
+    from orchestrator import _maf_mcp
+
+    _flag(monkeypatch, False)
+    seen: list[dict[str, Any]] = []
+    fn = _mcp_function(seen)
+    server = _mcp_server(fn, hints={"readOnlyHint": True})
+    assert _maf_mcp.install_arg_shapes(server) == 0
+    result = await _through_maf(fn, server, {"tool_name": "x", "body": _BODY})
+    assert seen == [] and "Invalid type for 'body'" in result
+
+
+async def test_each_load_of_the_mcp_list_installs_the_shapes_once(monkeypatch) -> None:
+    """``RunScopedMCPTool`` runs the install after each load of the list, and
+    a function that it reuses is not changed twice. Mutation: drop
+    ``_shaping_args`` from the class → no mark → red."""
+    from agent_framework import MCPStreamableHTTPTool
+    from orchestrator import _maf_mcp
+
+    _flag(monkeypatch, True)
+    fn = _mcp_function([])
+
+    async def load(self: Any) -> None:
+        self._functions[:] = [fn]
+
+    monkeypatch.setattr(MCPStreamableHTTPTool, "_load_tools_locked", load)
+    scoped = _maf_mcp._run_scoped_tool_class()
+    holder = types.SimpleNamespace(name="books", _functions=[])
+    await scoped._load_tools_locked(holder)
+    assert fn.__dict__.get(ptg.SHAPES_ATTR) == id(fn)
+    first = fn._prepare_arguments
+    await scoped._load_tools_locked(holder)
+    assert fn._prepare_arguments is first, "a reload wrapped the function twice"
+    assert fn._prepare_arguments({"tool_name": "x", "body": _BODY})["body"] == json.loads(_BODY)
+
+
+def test_the_refusal_class_of_maf_is_there() -> None:
+    """The refusal of a tool with no guard is MAF's own argument error, which
+    MAF answers with its text. Mutation (a MAF release): the class leaves →
+    the refusal falls back to MAF's text → red here first."""
+    from agent_framework._tools import _FunctionArgumentValidationError
+
+    error = ptg._arg_refusal("body", "object")
+    assert isinstance(error, _FunctionArgumentValidationError)
+    assert str(error) == ptg.bad_shape_text("body", "object")
+
+
+def _floor_tools(monkeypatch, on: bool = True) -> dict[str, FunctionTool]:
+    """The platform tools that ``_inject_agent_tools`` gives a native MAF
+    agent in ``enforce`` mode, as MAF makes them, by name."""
+    import orchestrator.app_tools as app_tools
+
+    _flag(monkeypatch, on)
+    monkeypatch.setenv("AGENT_PERMISSION_MODE", "enforce")
+    monkeypatch.setattr(ti, "_build_registry_block", lambda: "Registered agents: (stub)")
+    monkeypatch.setattr(ti, "_load_disabled_skill_families", lambda name: frozenset())
+    monkeypatch.setattr(app_tools, "load_app_action_tools", lambda name: [])
+    ti._build_injected_tools_addendum.cache_clear()
+    agent = types.SimpleNamespace(name="fake-agent",
+                                  default_options={"tools": [], "instructions": "Base."})
+    try:
+        ti._inject_agent_tools([agent], agent_name="fake-agent", agent_config={})
+    finally:
+        ti._build_injected_tools_addendum.cache_clear()
+    pool = agent.default_options["tools"]
+    return {t.name: t for t in normalize_tools(list(pool))}
+
+
+def test_make_document_reads_its_spec_as_a_json_string(monkeypatch) -> None:
+    """The production case ``Input should be a valid dictionary`` for
+    ``spec``, through the injection and the input model of MAF. Mutation:
+    drop ``_install_floor_shapes`` → "Invalid arguments" → red."""
+    tool = _floor_tools(monkeypatch)["make_document"]
+    spec = '{"format": "pdf", "title": "T", "slides": [{"type": "title"}]}'
+    assert tool._prepare_arguments({"spec": spec}) == {"spec": json.loads(spec)}
+    assert tool._prepare_arguments({"spec": {"format": "pdf"}}) == {"spec": {"format": "pdf"}}
+
+
+@pytest.mark.parametrize("bad", [
+    '{"format": "pdf", "slides": [{"type": "title"]}',  # production: a } left out inside
+    "a pdf deck", "[1]"])
+def test_make_document_refuses_a_spec_that_does_not_read(monkeypatch, bad) -> None:
+    """The refusal names the shape and the next step. Mutation: replace the
+    string with ``{}`` (the pack mode) → the check passes → red."""
+    from agent_framework._tools import _FunctionArgumentValidationError
+
+    tool = _floor_tools(monkeypatch)["make_document"]
+    with pytest.raises(_FunctionArgumentValidationError) as caught:
+        tool._prepare_arguments({"spec": bad})
+    assert "spec must be a JSON object" in str(caught.value)
+    assert "Next: send spec as a JSON object itself" in str(caught.value)
+
+
+async def test_a_floor_body_never_runs_on_a_string_that_does_not_read(monkeypatch) -> None:
+    """Through ``tool.invoke`` of MAF. Mutation: the pack mode (an empty value
+    takes the place of the string) → the body runs with ``{}`` → red."""
+    ran: list[Any] = []
+
+    async def make_document(spec: dict[str, Any]) -> str:
+        ran.append(spec)
+        return "ok"
+
+    _flag(monkeypatch, True)
+    gated = ti._gate_injected_tool(make_document)
+    ti._install_floor_shapes([gated])
+    tool = normalize_tools([gated])[0]
+    with pytest.raises(Exception, match="spec must be a JSON object"):
+        await tool.invoke(arguments={"spec": _SHORT})
+    assert ran == []
+
+
+def test_ask_questions_takes_the_object_and_the_string(monkeypatch) -> None:
+    """A native list or object for ``questions`` becomes its JSON string, which
+    the body reads. A string never changes, also one that does not parse.
+    Mutation: drop ``ask_questions`` from ``STRING_PARAMS`` → "Invalid
+    arguments" → red."""
+    tool = _floor_tools(monkeypatch)["ask_questions"]
+    question = {"header": "Pick", "question": "Which one?"}
+    as_list = tool._prepare_arguments({"questions": [question]})["questions"]
+    assert json.loads(as_list) == [question]
+    as_object = tool._prepare_arguments({"questions": {"questions": [question]}})["questions"]
+    assert json.loads(as_object) == {"questions": [question]}
+    text = '{"questions": [{"header": "Pick", "question": "Which one?"}]'  # production: short
+    assert tool._prepare_arguments({"questions": text}) == {"questions": text}
+
+
+def test_the_floor_schemas_are_the_same_on_and_off(monkeypatch) -> None:
+    """The model reads the same tools. Mutation: put the validator in a
+    ``Field`` → the schema changes → red."""
+    off = {n: t.parameters() for n, t in _floor_tools(monkeypatch, on=False).items()}
+    on = {n: t.parameters() for n, t in _floor_tools(monkeypatch, on=True).items()}
+    assert {"make_document", "ask_questions"} <= on.keys()
+    assert off == on
+
+
+def test_with_the_flag_off_a_floor_tool_refuses_as_before(monkeypatch) -> None:
+    """Ship dark. Mutation: install the floor shapes with the flag off → red."""
+    from agent_framework._tools import _FunctionArgumentValidationError
+
+    tool = _floor_tools(monkeypatch, on=False)["make_document"]
+    with pytest.raises(_FunctionArgumentValidationError, match="valid dictionary"):
+        tool._prepare_arguments({"spec": '{"format": "pdf"}'})

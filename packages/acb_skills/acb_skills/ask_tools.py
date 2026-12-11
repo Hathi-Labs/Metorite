@@ -645,7 +645,11 @@ _QUESTIONS_SHAPE_HINT = (
     'Pass a JSON string like \'{"questions":[{"header":"Confirm",'
     '"question":"Proceed?"}]}\'. A JSON array of question objects also works.'
 )
-_QUESTIONS_SHAPE_ERROR = "Error: questions is not valid JSON of the expected shape. " + _QUESTIONS_SHAPE_HINT
+# Task 6156: production sent the object as a JSON string with its last "}"
+# left out, 4 times. The text names the shape and the next step on one line.
+_QUESTIONS_SHAPE_ERROR = (
+    "Error: questions is not valid JSON of the expected shape. Check that each { and [ "
+    "has its closing } and ]. " + _QUESTIONS_SHAPE_HINT)
 
 
 def _member_waits() -> None:
@@ -733,10 +737,11 @@ async def ask_questions(questions: str) -> str:
     # Task 1533: a model sends three shapes. A JSON string of an object with a
     # 'questions' key (the documented one), a JSON string of the list itself,
     # and a list or object that is already parsed. All three are accepted.
-    # MAF reads the parameter as `questions: str`, so a model call through MAF
-    # always gives a string, and the parsed shape never comes from that path.
-    # The parsed branch serves a direct Python caller, and it costs nothing.
-    # Fence: tests/unit/test_ask_questions_shapes.py.
+    # MAF reads the parameter as `questions: str`. Task 6156: with
+    # TOOL_ARG_SHAPES on, a native list or object of the model becomes its JSON
+    # string before the check of MAF (`pack_tool_guard.STRING_PARAMS`), so this
+    # body reads it as the documented shape. The parsed branch serves a direct
+    # Python caller. Fence: tests/unit/test_ask_questions_shapes.py.
     data: Any = questions
     if isinstance(questions, (str, bytes)):
         try:

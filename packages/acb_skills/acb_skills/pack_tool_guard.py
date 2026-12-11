@@ -64,6 +64,27 @@ is an object or a list is read, and only a string that starts with ``{`` or
 function it is a validator on the annotation, so the JSON schema that the
 model reads does not change.
 
+**Every chat tool, not only a pack tool (task 6156).** The same flag and the
+same reader serve two more kinds of tool:
+
+* a platform tool of the floor (``make_document``, ``ask_questions``).
+  ``_tool_injection._inject_agent_tools`` calls :func:`install_annotations`
+  with ``refuse=True`` on each new gate wrapper;
+* an MCP tool. ``_maf_mcp.RunScopedMCPTool`` calls :func:`install_tool_shapes`
+  with ``refuse=True`` after each load of the list. The shapes come from the
+  JSON schema of the server (:func:`schema_shapes`).
+
+Such a tool has no :func:`guard` to read :func:`take_bad`. So a string that
+does not read is never replaced by an empty value. MAF refuses the call with
+the text of :func:`bad_shape_text`, and the body never runs. The body, the
+permission gate and the card of an MCP call all read the one parsed value,
+because MAF prepares the arguments before its middleware runs.
+
+A string longer than :data:`MAX_JSON_CHARS` is never parsed. Only the top
+level of the arguments is read, so a string inside an object stays a string.
+Each value that the reader parses logs ``tool_args.coerced``, with the tool
+name and the parameter name and no value.
+
 **The failure log (TOF-2c).** The guard is the capture site C1 (the
 ``except`` branch) and C2 (the ``take_bad`` branch) of
 ``tool_failure_log.md`` §4.2. Each hands ONE record to
@@ -103,6 +124,7 @@ _log = get_logger("acb_skills.pack_tool_guard")
 
 __all__ = [
     "GUARDED_ATTR",
+    "MAX_JSON_CHARS",
     "REFUSAL_STATUSES",
     "SECOND_TRY_WITHIN_S",
     "STRING_PARAMS",
@@ -114,6 +136,7 @@ __all__ = [
     "guard",
     "install_annotations",
     "install_tool_shapes",
+    "schema_shapes",
     "shape_of",
     "take_bad",
     "with_second_try",
@@ -131,7 +154,8 @@ SECOND_TRY_WITHIN_S = 60.0
 #: The tools whose ``str`` parameter holds a batch that the tool parses as
 #: JSON (``json``), or as one title on each line (``lines``). A model that
 #: sends a native list gets it joined here. The Projects batch tools are the
-#: set of HRD-3. The fence reads each body to prove the claim.
+#: set of HRD-3. ``ask_questions`` reads a JSON object or list (task 6156).
+#: The fence reads each body to prove the claim.
 STRING_PARAMS: dict[str, dict[str, str]] = {
     "create_tasks": {"tasks": "json"},
     "update_tasks": {"changes": "json"},
@@ -140,7 +164,13 @@ STRING_PARAMS: dict[str, dict[str, str]] = {
     "create_types": {"types": "json"},
     "file_tasks": {"moves": "json"},
     "add_subtasks": {"titles": "lines"},
+    "ask_questions": {"questions": "json"},
 }
+
+#: The longest string that the reader parses as JSON (task 6156). A longer
+#: string is refused before ``json.loads`` sees it, so one argument cannot
+#: hold the event loop.
+MAX_JSON_CHARS = 200_000
 
 _NEXT_READ = (
     "Next: tell the member that this step failed, or use a different tool. "
@@ -288,12 +318,48 @@ def _empty(shape: str) -> Any:
 
 
 def bad_shape_text(param: str, shape: str) -> str:
-    """The refusal for a *param* that does not read as *shape*."""
+    """The refusal for a *param* that does not read as *shape*.
+
+    The first line names the shape. The second line is the next step. A model
+    that sends an object as a string in quotes often drops a closing bracket
+    (task 6156), so the next step asks for the value itself."""
     what = "a JSON object" if shape == "object" else "a JSON list"
     return (
         f"{REFUSED} {param} must be {what}, and the text that you sent does not read "
-        f"as {what}.\nNext: send {param} as {what}, and call the tool once more."
+        f"as {what}.\nNext: send {param} as {what} itself, not as a string in quotes. "
+        f"Close each bracket that you open, and call the tool once more."
     )
+
+
+def _note_coerced(tool: str, param: str) -> None:
+    """Log one value that the reader changed (task 6156). The names only: a
+    value can hold what a member typed."""
+    _log.info("tool_args.coerced", tool=tool, param=param)
+
+
+def schema_shapes(schema: Any) -> dict[str, str]:
+    """The object and list parameters of a JSON *schema*, by name (task 6156).
+
+    This is the schema that an MCP server gives, which MAF checks with
+    ``_validate_arguments_against_schema``. Only the top level counts. A
+    property counts when its ``type`` is ``object`` or ``array``, or a list of
+    types that holds one of the two and ``null`` at most. ``anyOf``, ``$ref``
+    and a property with no ``type`` give nothing, because MAF does not refuse
+    a string there. So the reader touches only a value that MAF refuses today."""
+    props = schema.get("properties") if isinstance(schema, Mapping) else None
+    if not isinstance(props, Mapping):
+        return {}
+    out: dict[str, str] = {}
+    for name, prop in props.items():
+        if not isinstance(prop, Mapping):
+            continue
+        kind = prop.get("type")
+        if isinstance(kind, list):
+            kinds = {k for k in kind if isinstance(k, str)} - {"null"}
+            kind = next(iter(kinds)) if len(kinds) == 1 else None
+        if kind in ("object", "array"):
+            out[str(name)] = kind
+    return out
 
 
 _ARRAYS = (list, tuple, set, frozenset)
@@ -331,7 +397,12 @@ def _read_string(param: str, text: str, shape: str) -> Any:
     """The object or list in *text*, or the marker, or *text* itself.
 
     Only a string that starts with ``{`` or ``[`` is read. Any other string
-    comes back as it is, so MAF refuses it as before."""
+    comes back as it is, so MAF refuses it as before. A string longer than
+    :data:`MAX_JSON_CHARS` is never parsed: it gives the marker (task 6156).
+    The parse is strict, as ``json.loads`` is by default: a raw new line
+    inside a JSON string does not read."""
+    if len(text) > MAX_JSON_CHARS:
+        return _UNREADABLE
     body = text.strip()
     if not body.startswith(("{", "[")):
         return text
@@ -360,37 +431,70 @@ def _join(value: Any, mode: str) -> Any:
 
 def coerce_arguments(
     arguments: Any, shapes: Mapping[str, str], strings: Mapping[str, str] | None = None,
+    *, tool: str = "",
 ) -> Any:
     """*arguments* with each parameter in *shapes* read as its shape, and each
     parameter in *strings* joined. Other arguments stay as they are.
 
     A string that cannot be read stays an ``_UNREADABLE`` sentinel, and the
-    caller decides what to do with it."""
+    caller decides what to do with it. Each value that changed logs
+    ``tool_args.coerced`` for *tool*."""
     if not isinstance(arguments, Mapping):
         return arguments
     out = dict(arguments)
     for name, shape in shapes.items():
         if isinstance(out.get(name), str):
             out[name] = _read_string(name, out[name], shape)
+            if not isinstance(out[name], (str, _Unreadable)):
+                _note_coerced(tool, name)
     for name, mode in (strings or {}).items():
         if name in out:
-            out[name] = _join(out[name], mode)
+            joined = _join(out[name], mode)
+            if joined is not out[name]:
+                _note_coerced(tool, name)
+            out[name] = joined
     return out
 
 
-def _validator(tool: str, param: str, shape: str) -> Any:
+def _validator(tool: str, param: str, shape: str, *, refuse: bool = False) -> Any:
+    """The reading validator of one object or list parameter.
+
+    *refuse* is for a tool with no :func:`guard` (task 6156). A string that
+    does not read then fails the check with :func:`bad_shape_text`, so the
+    body never runs, and no empty value takes its place."""
     from pydantic import WrapValidator
 
     def read(value: Any, handler: Any) -> Any:
         if isinstance(value, str):
-            value = _read_string(param, value, shape)
-            if value is _UNREADABLE:
+            got = _read_string(param, value, shape)
+            if refuse and isinstance(got, (str, _Unreadable)):
+                raise ValueError(bad_shape_text(param, shape))
+            if got is _UNREADABLE:
                 # The guard answers with text. The tool body never runs.
                 _note_bad(tool, param, shape)
                 return _empty(shape)
+            if not isinstance(got, str):
+                _note_coerced(tool, param)
+            value = got
         return handler(value)
 
     return WrapValidator(read)
+
+
+def _join_validator(tool: str, param: str, mode: str) -> Any:
+    """The validator of a ``str`` parameter in :data:`STRING_PARAMS`: a native
+    list or object becomes its string (task 6156). A string never changes."""
+    from pydantic import WrapValidator
+
+    def join(value: Any, handler: Any) -> Any:
+        if not isinstance(value, str):
+            joined = _join(value, mode)
+            if isinstance(joined, str):
+                _note_coerced(tool, param)
+                value = joined
+        return handler(value)
+
+    return WrapValidator(join)
 
 
 def _described(hint: Any) -> tuple[Any, list[Any]]:
@@ -404,14 +508,19 @@ def _described(hint: Any) -> tuple[Any, list[Any]]:
     return base, [Field(description=e) if isinstance(e, str) else e for e in extras]
 
 
-def install_annotations(wrapper: Any, tool: str) -> int:
+def install_annotations(wrapper: Any, tool: str, *, refuse: bool = False) -> int:
     """Put a reading validator on each object or list parameter of *wrapper*.
 
     MAF builds its input model from ``typing.get_type_hints(wrapper)``, which
     reads the ``__annotations__`` of the wrapper. A ``WrapValidator`` in
     ``Annotated`` runs inside the pydantic check, and it leaves the JSON
-    schema as it was. Returns the number of parameters it changed. A hint that
-    does not resolve changes nothing."""
+    schema as it was. A ``str`` parameter of *tool* in :data:`STRING_PARAMS`
+    gets the joining validator. Returns the number of parameters it changed.
+    A hint that does not resolve changes nothing.
+
+    *wrapper* must be a function that this caller owns, because its
+    annotations change. *refuse* is for a tool with no :func:`guard`
+    (:func:`_validator`)."""
     try:
         hints = typing.get_type_hints(wrapper, include_extras=True)
     except Exception as exc:
@@ -419,20 +528,69 @@ def install_annotations(wrapper: Any, tool: str) -> int:
                   error_type=type(exc).__name__)
         return 0
     notes = dict(getattr(wrapper, "__annotations__", {}))
+    strings = STRING_PARAMS.get(tool, {})
     changed = 0
     for param, hint in hints.items():
-        shape = None if param == "return" else shape_of(hint)
-        if shape is None:
+        if param == "return":
+            continue
+        shape = shape_of(hint)
+        if shape is not None:
+            check = _validator(tool, param, shape, refuse=refuse)
+        elif param in strings and _strip(hint) is str:
+            check = _join_validator(tool, param, strings[param])
+        else:
             continue
         base, extras = _described(hint)
-        notes[param] = Annotated[(base, *extras, _validator(tool, param, shape))]  # type: ignore[misc]
+        notes[param] = Annotated[(base, *extras, check)]  # type: ignore[misc]
         changed += 1
     if changed:
         wrapper.__annotations__ = notes
     return changed
 
 
-def install_tool_shapes(tool: Any) -> int:
+#: Marks a ``FunctionTool`` that :func:`install_tool_shapes` changed, with its
+#: ``id``. A copy (``copy.copy``) holds another id, so it is changed again.
+SHAPES_ATTR = "__tool_arg_shapes__"
+
+
+def _arg_refusal(param: str, shape: str) -> Exception | None:
+    """The argument error of MAF with :func:`bad_shape_text`, or None.
+
+    MAF answers this class with its text, and the body never runs. It is a
+    private class of MAF, so a release without it gives None, and the caller
+    then lets MAF refuse the call with its own text."""
+    try:
+        from agent_framework._tools import _FunctionArgumentValidationError
+    except ImportError:
+        return None
+    return _FunctionArgumentValidationError(bad_shape_text(param, shape))
+
+
+def _tool_shapes(tool: Any) -> tuple[dict[str, str], dict[str, str]]:
+    """The object and list parameters of *tool*, and its joined ``str``
+    parameters. A tool with a pydantic input model reads its annotations. A
+    tool with a JSON schema (an MCP tool) reads the schema (task 6156)."""
+    model = getattr(tool, "input_model", None)
+    fields = getattr(model, "model_fields", None)
+    if fields and not getattr(tool, "_schema_supplied", False):
+        shapes = {name: shape for name, info in fields.items()
+                  if (shape := shape_of(info.annotation)) is not None}
+        strings = {
+            p: mode for p, mode in STRING_PARAMS.get(str(getattr(tool, "name", "")), {}).items()
+            if p in fields and _strip(fields[p].annotation) is str
+        }
+        return shapes, strings
+    if not getattr(tool, "_schema_supplied", False):
+        return {}, {}
+    try:
+        return schema_shapes(tool.parameters()), {}
+    except Exception as exc:  # a schema that does not read changes nothing
+        _log.info("pack_tool_guard.schema_unread", tool=str(getattr(tool, "name", "")),
+                  error_type=type(exc).__name__)
+        return {}, {}
+
+
+def install_tool_shapes(tool: Any, *, refuse: bool = False) -> int:
     """Read the arguments of a MAF ``FunctionTool`` before MAF checks them.
 
     *tool* must be a copy that this caller owns. The method
@@ -440,20 +598,16 @@ def install_tool_shapes(tool: Any) -> int:
     instance gets a version that reads first. A string that does not read is
     noted (:func:`take_bad`) and replaced by an empty value, so the check
     passes. The guard then refuses the call before the body runs. Returns the
-    number of parameters it watches."""
-    model = getattr(tool, "input_model", None)
-    fields = getattr(model, "model_fields", None)
-    if not fields:
+    number of parameters it watches.
+
+    *refuse* is for a tool with no :func:`guard`, such as an MCP tool (task
+    6156). A string that does not read, or that is no JSON at all, then
+    raises :func:`_arg_refusal`. Nothing takes its place, so the outside
+    server never gets an empty value. A second call on the same object
+    changes nothing (:data:`SHAPES_ATTR`)."""
+    if getattr(tool, "__dict__", {}).get(SHAPES_ATTR) == id(tool):
         return 0
-    shapes: dict[str, str] = {}
-    for name, info in fields.items():
-        shape = shape_of(info.annotation)
-        if shape is not None:
-            shapes[name] = shape
-    strings = {
-        p: mode for p, mode in STRING_PARAMS.get(str(getattr(tool, "name", "")), {}).items()
-        if p in fields and _strip(fields[p].annotation) is str
-    }
+    shapes, strings = _tool_shapes(tool)
     if not shapes and not strings:
         return 0
     original = tool._prepare_arguments
@@ -461,18 +615,27 @@ def install_tool_shapes(tool: Any) -> int:
     label = str(getattr(tool, "name", ""))
 
     def prepare(arguments: Any) -> Any:
-        take_bad(label)  # a failed check of an earlier call leaves nothing behind
-        given = coerce_arguments(arguments, shapes, strings)
+        if not refuse:
+            take_bad(label)  # a failed check of an earlier call leaves nothing behind
+        given = coerce_arguments(arguments, shapes, strings, tool=label)
         if not isinstance(given, Mapping):
             return original(arguments)
         clean = dict(given)
         for key, value in given.items():
+            if key not in shapes:
+                continue
+            if refuse and isinstance(value, (str, _Unreadable)):
+                error = _arg_refusal(key, shapes[key])
+                if error is None:
+                    return original(arguments)
+                raise error
             if value is _UNREADABLE:
                 _note_bad(label, key, shapes[key])
                 clean[key] = _empty(shapes[key])
         return original(clean)
 
     tool._prepare_arguments = prepare
+    tool.__dict__[SHAPES_ATTR] = id(tool)
     return len(shapes) + len(strings)
 
 
