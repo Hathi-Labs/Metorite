@@ -539,12 +539,13 @@ def _field(field: Mapping[str, Any], *, wide: bool = False, rule: str | None = N
             f"{_input(field)}{error}</div>")
 
 
-def consent_html(notice: str | None, box: str | None, *, two: bool = False) -> str:
+def consent_html(notice: str | None, box: str | None, *, two: bool = False,
+                 line: bool = False) -> str:
     """The marketing box and the notice. Each text is escaped. The box is
-    never ticked at the start."""
+    never ticked at the start. In one *line*, the two stand under the button."""
     out = ""
     if box:
-        out += (f'<div class="{"f w" if two else "f"}"><div class="cb"><input type="checkbox" id="mk" '
+        out += (f'<div class="{"f w last" if line else "f w" if two else "f"}"><div class="cb"><input type="checkbox" id="mk" '
                 f'name="{BOX_NAME}" value="1"><label for="mk">{esc(box)}</label></div></div>')
     if notice:
         out += f'<p class="notice" id="notice">{esc(notice)}</p>'
@@ -613,11 +614,10 @@ def form_block(fields: Sequence[Mapping[str, Any]], look: Mapping[str, Any], *, 
                             for key, source, choice in form_kit.rules(fields)}
     nth: list[str | None] = [None] * len(fields)
     if not live and form_layout.steps(look, fields):
-        nth = [form_layout.AT.format(n=n, all=len(fields)) for n in range(1, len(fields) + 1)]
-        nth[0] = f"{nth[0]}. {form_layout.PREVIEW_STEPS}"
+        nth = form_layout.preview_lines(fields)
     body = "".join(_field(f, wide=w, rule=said.get(str(f.get("key"))), nth=n)
                    for f, w, n in zip(fields, wide, nth, strict=True))
-    consent = consent_html(notice, box, two=two or line)
+    consent = consent_html(notice, box, two=two, line=line)
     honeypot = (
         f'<div class="hp" aria-hidden="true"><label for="hp">Leave this empty</label>'
         f'<input type="text" id="hp" name="{HONEYPOT_NAME}" tabindex="-1" autocomplete="off">'
@@ -625,11 +625,8 @@ def form_block(fields: Sequence[Mapping[str, Any]], look: Mapping[str, Any], *, 
     )
     disabled = "" if live else " disabled"
     send = f'<button type="submit" id="send"{disabled}>{esc(send_word(look))}</button>'
-    # In one line, the button stands beside the questions. The eye, the Tab key
-    # and a screen reader then meet the consent texts after it, in one order.
-    tail = f"{honeypot}{send}{consent}" if line else f"{consent}{honeypot}{send}"
     return (
-        f'<form id="form" method="post" novalidate>{body}{tail}</form>'
+        f'<form id="form" method="post" novalidate>{body}{consent}{honeypot}{send}</form>'
         '<p id="status" role="status" aria-live="polite"></p>'
         f'<p><a id="go" href="#" target="_top" rel="noopener" hidden>{esc(TEXTS["go"])}</a></p>'
     )
@@ -645,6 +642,8 @@ def script_tag(nonce: str, config: Mapping[str, Any] | None) -> str:
         script = _SCRIPT_AGAIN if config.get("again") else _SCRIPT
     if config.get("s"):
         script = _STEPS_OF[script]
+    if config.get("popup"):
+        script = form_layout.popup_script(script)
     return f'<script nonce="{esc(nonce)}">var C={script_json(config)};{script}</script>'
 
 

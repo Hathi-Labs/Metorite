@@ -26,6 +26,7 @@ Mutations this file catches (R7):
 
 from __future__ import annotations
 
+import asyncio
 import re
 import struct
 import sys
@@ -104,6 +105,11 @@ LOOK = {"look": "picture", "picture": PIC, "picture_alt": "Our printer"}
 PAGES: dict[str, Any] = {
     "steps": lambda: _page(STEPS, box="Send me news."),
     "steps_embed": lambda: _page(STEPS, embedded=True).replace('"pm":null', '"pm":"https://shop.test"'),
+    # The same page in the dialog of a popup: one line more in its script.
+    "popup": lambda: form_page.render_form(
+        "Tell us", LINE_FIELDS, "n0nce", {**_config(LINE_FIELDS), "kit": False, "popup": True},
+        embedded=True).decode().replace('"pm":null', '"pm":"https://shop.test"'),
+    "steps_plain": lambda: _page(STEPS, LINE_FIELDS),
     "line": lambda: _page(LINE, LINE_FIELDS, box="Send me news."),
     "picture": lambda: _page({**LOOK, "headline": "Get a quote", "intro": "We answer in a day."},
                              LINE_FIELDS, picture=_photo()),
@@ -155,12 +161,15 @@ def test_the_steps_get_the_words_of_the_server_and_the_required_questions() -> N
     assert '"s":' not in _page(STEPS, FIELDS[:1]), "one question has no steps"
 
 
-def test_in_one_line_the_consent_comes_after_the_button() -> None:
-    """One order for the eye, the Tab key and a screen reader."""
+def test_in_one_line_a_visitor_still_meets_the_consent_before_send() -> None:
+    """On a phone, for Tab and for a screen reader. A wide screen draws the two
+    under the row."""
     body = _body(_page(LINE, LINE_FIELDS, box="Send me news."))
-    assert (body.index('id="f_email"') < body.index('id="send"') < body.index('id="mk"')
-            < body.index('id="notice"') < body.index("</form>"))
-    assert '<div class="f w"><div class="cb"><input type="checkbox" id="mk"' in body
+    assert (body.index('id="f_email"') < body.index('id="mk"') < body.index('id="notice"')
+            < body.index('id="send"') < body.index("</form>"))
+    assert '<div class="f w last"><div class="cb"><input type="checkbox" id="mk"' in body
+    narrow, wide = form_layout.LINE_STYLE.split("@media (min-width:560px)")
+    assert "order:" not in narrow and "form .last,form .notice{order:1}" in wide
     plain = _body(_page({}, LINE_FIELDS, box="Send me news."))
     assert plain.index('id="mk"') < plain.index('id="notice"') < plain.index('id="send"')
 
@@ -211,12 +220,49 @@ def test_each_rule_is_a_constant() -> None:
 
 def test_the_preview_says_each_step_and_runs_no_script() -> None:
     page = _page(STEPS, live=False)
-    assert "Question 1 of 5. Visitors see one question at a time." in page
-    assert "Question 5 of 5" in page and "<script" not in page
+    assert "Question 1. Visitors see one question at a time." in page
+    assert "Question 5<" in page and "<script" not in page
     assert page.count('class="nth"') == 5
     # The click of the editor finds each question (``pagePick.ts``).
     assert len(re.findall(r'<div class="f"><p class="nth">[^<]*</p>', page)) == 5
     assert 'class="nth"' not in _page(STEPS)
+    assert "Question 2 of 2" in _page(STEPS, LINE_FIELDS, live=False)
+
+
+def test_a_form_with_a_rule_shows_no_count_of_questions() -> None:
+    """An answer changes the count, so "1 of 4" would become "of 5"."""
+    ruled = [*FIELDS[:2], {**FIELDS[2], "show_if": {"key": FIELDS[1]["key"], "is": "A demo"}}]
+    lines = form_layout.preview_lines(ruled)
+    assert lines[0] == "Question 1. Visitors see one question at a time."
+    assert lines[1:] == ["Question 2", "Question 3"]
+    script = form_page._STEPS_OF[form_page._KIT_SCRIPT]
+    assert "many=C.rules&&C.rules.length" in script and "say.hidden=!!many;" in script
+
+
+def test_only_the_page_of_a_popup_listens_for_escape(world) -> None:  # noqa: F811
+    token = world.add(_form(design=LINE))
+    quiet = [world.client.get(f"/f/{token}{q}").text for q in ("", "?embed=1", "?popup=1",
+                                                               "?embed=1&popup=2")]
+    assert not any("form:close" in page or '"popup"' in page for page in quiet)
+    page = world.client.get(f"/f/{token}?embed=1&popup=1").text
+    assert page.count("form:close") == 1 and "e.key==='Escape'" in page
+    for script in (form_page._SCRIPT, form_page._SCRIPT_AGAIN, form_page._KIT_SCRIPT,
+                   *form_page._STEPS_OF.values()):
+        assert form_layout.popup_script(script).count("form:close") == 1
+
+
+def test_a_picture_that_no_page_draws_is_not_checked(monkeypatch) -> None:
+    asked: list[Any] = []
+
+    async def look(_db: Any, picture: Any, stored: Any) -> None:
+        asked.append((picture, stored))
+
+    monkeypatch.setattr(form_pictures, "check_look", look)
+    hidden = {"look": "bold", "picture": PIC}
+    for design, held in ((hidden, None), (LOOK, hidden), (hidden, LOOK), (LOOK, LOOK)):
+        asyncio.run(forms.check_picture(None, forms.FormIn(name="F", design=design),
+                                        SimpleNamespace(design=held)))
+    assert asked == [(None, None), (PIC, None), (None, PIC), (PIC, PIC)]
 
 
 def test_a_landing_page_takes_a_layout_and_no_picture() -> None:

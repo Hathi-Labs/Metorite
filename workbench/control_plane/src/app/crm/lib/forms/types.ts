@@ -215,6 +215,9 @@ export type FormEmbed = {
   hosted_url: string;
   script_snippet: string;
   iframe_snippet: string;
+  /** The script for a button, or a tab at the side, that opens the form (WF-3e). Absent: `form_kit` is off. */
+  popup_snippet?: string;
+  tab_snippet?: string;
   links: { tag: string | null; url: string }[];
   qr: { tag: string | null; svg_url: string }[];
 };

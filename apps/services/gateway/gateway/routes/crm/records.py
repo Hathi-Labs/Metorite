@@ -358,6 +358,10 @@ async def _resolve_pipeline(db: Any, entity: Entity, values: dict[str, Any]) -> 
     organization has one. An organization with no pipeline leaves it ``None``.
     """
     stated = values.get("pipeline_id")
+    if entity is DEALS and isinstance(stated, str) and not stated.strip():
+        # An empty text is no id, and the column refuses it with a fault.
+        raise HTTPException(status_code=422, detail={
+            "code": "pipeline_invalid", "message": "Give the id of a pipeline, or null for none."})
     if entity is LEADS and stated:
         await require_lead_pipeline(db, checked_uuid(str(stated), "pipeline_id"))
     if entity is not DEALS:
@@ -590,7 +594,7 @@ async def patch_record(
                 db, entity.slug, given_custom, stored if isinstance(stored, dict) else {},
             )
             merge = CustomMerge(put=put, drop=drop)
-        if values.get("pipeline_id"):
+        if values.get("pipeline_id") is not None:
             await _resolve_pipeline(db, entity, values)
         # Only a CHANGE is checked: a new stage, or a new pipeline. A deal that
         # keeps its stage is never refused for it.

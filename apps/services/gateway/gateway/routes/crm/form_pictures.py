@@ -409,7 +409,7 @@ async def _check(db: Any, ids: set[str]) -> None:
     if not new:
         return
     if await missing(db, new):
-        raise _refuse("unknown_picture", ("A picture of this page is gone. Add it again.", 422))
+        raise _refuse("unknown_picture", ("A picture of this form is gone. Add it again.", 422))
 
 
 # ── The draw ────────────────────────────────────────────────────────────────

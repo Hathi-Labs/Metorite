@@ -41,7 +41,9 @@ const send = (p: Place) => p.getByRole("button", { name: "Send" });
 const email = (p: Place) => p.getByLabel(/^Email/);
 const need = (p: Place) => p.getByLabel(/What do you need/);
 const size = (p: Place) => p.getByLabel(/How many people/);
-const place = (p: Place) => p.locator("#step p");
+/** The bar over the question: the part of the form that is behind the visitor. */
+const place = (p: Place) => p.locator("#step i");
+const part = (n: number, of: number) => new RegExp(`width: ${Math.floor((n / of) * 100)}(\\.|%)`);
 
 // ── One question at a time ─────────────────────────────────────────────────
 
@@ -51,17 +53,17 @@ test("a visitor answers one question at a time, and the form sends them all", as
   await expect(email(page)).not.toBeFocused(); // A page that loads takes no focus, so a website with a form does not jump.
   for (const part of [need(page), send(page), back(page), page.locator("#notice"), page.locator("#mk")]) await expect(part).toBeHidden();
   // A rule hides two of the five, so they are no step.
-  await expect(place(page)).toHaveText("Question 1 of 3");
+  await expect(place(page)).toHaveAttribute("style", part(1, 3));
   await email(page).fill("ana@shop.test");
   await next(page).click();
   await expect(need(page)).toBeFocused();
   await expect(email(page)).toBeHidden();
   await need(page).selectOption("A demo");
-  await expect(place(page)).toHaveText("Question 2 of 4");
+  await expect(place(page)).toHaveAttribute("style", part(2, 4));
   await next(page).click();
   await page.getByLabel("Sales, CRM").check();
   await page.getByLabel("Tasks").check();
-  await expect(place(page)).toHaveText("Question 3 of 5");
+  await expect(place(page)).toHaveAttribute("style", part(3, 5));
   await next(page).click();
   await size(page).fill("12");
   await next(page).click();
@@ -72,7 +74,7 @@ test("a visitor answers one question at a time, and the form sends them all", as
   await page.getByLabel("4", { exact: true }).check();
   await send(page).click();
   await expect(page.getByText("Thanks")).toBeVisible();
-  for (const part of [send(page), back(page), place(page)]) await expect(part).toBeHidden();
+  for (const it of [send(page), back(page), place(page)]) await expect(it).toBeHidden();
   expect(sent).toHaveLength(1);
   expect(sent[0].fields).toEqual({ email: "ana@shop.test", need: "A demo", which: ["Sales, CRM", "Tasks"], size: "12", stars: "4" });
   expect(sent[0].consent.marketing).toBe(true);
@@ -89,7 +91,7 @@ test("Next asks for a required answer, and says so to a screen reader", async ({
   await expect(email(page)).toHaveAttribute("aria-invalid", "true");
   await email(page).fill("   ");
   await next(page).click();
-  await expect(place(page)).toHaveText("Question 1 of 3");
+  await expect(place(page)).toHaveAttribute("style", part(1, 3));
   await email(page).fill("ana@shop.test");
   await next(page).click();
   await expect(email(page)).not.toHaveAttribute("aria-invalid", "true");
@@ -114,7 +116,7 @@ test("Back keeps the answers, and another answer takes a question away", async (
   await expect(need(page)).toBeFocused();
   await expect(need(page)).toHaveValue("A demo");
   await need(page).selectOption("Help");
-  await expect(place(page)).toHaveText("Question 2 of 3");
+  await expect(place(page)).toHaveAttribute("style", part(2, 3));
   await back(page).click();
   await expect(email(page)).toHaveValue("ana@shop.test");
   await expect(back(page)).toBeHidden();
@@ -123,6 +125,18 @@ test("Back keeps the answers, and another answer takes a question away", async (
   await send(page).click();
   await expect(page.getByText("Thanks")).toBeVisible();
   expect(sent[0].fields).toEqual({ email: "ana@shop.test", need: "Help", stars: "" });
+});
+
+test("a form with no rule says its number, and a form with one shows the bar alone", async ({ page }) => {
+  await visit(page, "steps_plain");
+  await expect(page.locator("#step p")).toHaveText("Question 1 of 2");
+  await page.getByLabel(/^Name/).fill("Ana");
+  await next(page).click();
+  await expect(page.locator("#step p")).toHaveText("Question 2 of 2");
+  await page.unrouteAll();
+  await visit(page, "steps");
+  await expect(page.locator("#step p")).toBeHidden();
+  await expect(place(page)).toBeVisible();
 });
 
 test("the keyboard alone goes through, and Enter is Next until the last question", async ({ page }) => {
@@ -240,12 +254,22 @@ test("one line: the questions and the button in one row, and the consent under i
   await page.keyboard.press("Tab");
   await page.keyboard.type("ana@shop.test");
   await page.keyboard.press("Tab");
+  await expect(page.locator("#mk")).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(send(page)).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByText("Thanks")).toBeVisible();
   await expect(send(page)).toBeHidden();
   expect(sent[0].fields).toEqual({ name: "Ana", email: "ana@shop.test" });
   expect(errors).toEqual([]);
+});
+
+test("one line on a phone: the consent stands before Send", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await visit(page, "line");
+  const [box, note, button] = await Promise.all([page.locator("#mk"), page.locator("#notice"), send(page)].map(async (l) => (await l.boundingBox())!));
+  expect(note.y).toBeGreaterThan(box.y);
+  expect(button.y).toBeGreaterThan(note.y + note.height);
 });
 
 test("the picture is beside the form on a wide page, and over it on a phone", async ({ page }) => {

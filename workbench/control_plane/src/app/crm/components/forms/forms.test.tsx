@@ -8,7 +8,8 @@ import type { FormDesign, FormEmbed, FormStatus, FormSummary, FormsLists } from 
 import { BOX_NEEDS_EMAIL, BOX_OFF, NO_NOTICE_YET } from "./ConsentWordingView";
 import { FORM_ERROR_WORDS } from "../../lib/forms/formsErrors";
 import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInput";
-import EmbedTab, { copyText, EmbedCodes, STATUS_LINES } from "./EmbedTab";
+import { embedAs } from "../../lib/forms/platforms";
+import EmbedTab, { copyText, EmbedCodes, ShowCard, STATUS_LINES } from "./EmbedTab";
 import FormEditor, { CLOSED_NOTE, NAME_HIDDEN, NAME_SHOWS, PRIVACY_HINT } from "./FormEditor";
 import FormPreview, { LOCAL_PREVIEW_NOTE, LocalFormPreview, PageFrame, PREVIEW_LOADING } from "./FormPreview";
 import FormsList, { FORMS_EMPTY } from "./FormsList";
@@ -321,6 +322,21 @@ describe("EmbedTab", () => {
     expect(out).toContain('download="Website-contact-form-poster-qr.svg"');
     const labels = [...out.matchAll(/aria-label="([^"]+)"/g)].map((m) => m[1]);
     expect(new Set(labels).size).toBe(labels.length);
+  });
+  it("shows the popup and the side tab only when the server gives their code (WF-3e)", () => {
+    const stub = createFormsStub();
+    const plain = JSON.parse(stub.handle("GET", "/api/crm/forms/form-live/embed").body) as FormEmbed;
+    const draw = (embed: FormEmbed, show: "inline" | "popup" | "tab") => html(createElement(ShowCard, { embed, show, onShow: () => {} }));
+    const { popup_snippet: popup, tab_snippet: side, ...off } = plain;
+    expect(popup && side).toBeTruthy();
+    expect(draw(off as FormEmbed, "popup")).toBe("");
+    for (const w of ["Inline", "Popup", "Side tab", "where you paste the line"]) expect(draw(plain, "inline")).toContain(w);
+    expect(draw(plain, "inline")).not.toContain("<" + "textarea");
+    expect(draw(plain, "popup")).toContain("data-show=&quot;popup&quot;");
+    expect(draw(plain, "tab")).toContain("data-show=&quot;tab&quot;");
+    expect(embedAs(plain, "tab")).toEqual({ ...plain, script_snippet: side });
+    expect(embedAs(off as FormEmbed, "tab")).toEqual(off);
+    expect(embedAs(plain, "inline")).toBe(plain);
   });
   it("copies, and says a failure plainly", async () => {
     const write = vi.fn().mockResolvedValue(undefined);

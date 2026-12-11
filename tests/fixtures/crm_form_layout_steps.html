@@ -45,7 +45,7 @@ if(first)to(first.id.slice(2));return fail(C.t.invalid);}
 var code=j&&typeof j.error==='string'?j.error:'';
 if(code==='too_fast'&&typeof j.message==='string')return fail(j.message);
 fail(own(C.codes,code)?C.codes[code]:C.t.error);}
-var S=C.s,Q='',stp=document.createElement('div'),say=document.createElement('p'),
+var S=C.s,Q='',many=C.rules&&C.rules.length,stp=document.createElement('div'),say=document.createElement('p'),
 trk=document.createElement('b'),bar=document.createElement('i'),nav=document.createElement('div');
 function mk(id,t){var b=document.createElement('button');b.type='button';b.id=id;b.textContent=t;
 nav.appendChild(b);return b;}
@@ -59,7 +59,7 @@ C.fields.forEach(function(x){off(part(x.key),x.key!==Q);});
 var mb=document.getElementById('mk');off(mb&&mb.closest('.f'),!end);
 off(document.getElementById('notice'),!end);off(btn,!end);
 bk.hidden=n<1;nx.hidden=end;stp.hidden=l.length<2;
-var m=S.at.replace('{n}',n+1).replace('{all}',l.length);if(say.textContent!==m)say.textContent=m;
+var m=S.at.replace('{n}',n+1).replace('{all}',l.length);if(!many&&say.textContent!==m)say.textContent=m;
 bar.style.width=(l.length?(n+1)/l.length*100:0)+'%';}
 function to(k){Q=k;paint();var i=el('f_',k);if(i)(i.querySelector('input')||i).focus();}
 function blank(x){var v=value(x);
@@ -73,9 +73,11 @@ bk.addEventListener('click',function(){var l=list(),n=at(l);show('');if(n>0)to(l
 nx.addEventListener('click',next);
 f.addEventListener('submit',function(ev){if(nx.hidden)return;
 ev.preventDefault();ev.stopImmediatePropagation();next();});
+f.addEventListener('keydown',function(ev){if(ev.key!=='Enter'||ev.isComposing||nx.hidden||
+ev.target.tagName!=='INPUT')return;ev.preventDefault();next();});
 f.addEventListener('change',paint);f.addEventListener('input',paint);
 W.addEventListener('pageshow',paint);
-stp.id='step';nav.id='nav';say.setAttribute('aria-live','polite');trk.setAttribute('aria-hidden','true');
+stp.id='step';nav.id='nav';say.hidden=!!many;say.setAttribute('aria-live','polite');trk.setAttribute('aria-hidden','true');
 trk.appendChild(bar);stp.appendChild(say);stp.appendChild(trk);
 f.insertBefore(stp,f.firstChild);f.appendChild(nav);nav.appendChild(btn);paint();
 f.addEventListener('submit',function(ev){ev.preventDefault();if(btn.disabled)return;

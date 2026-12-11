@@ -18,6 +18,11 @@ another org is 404 (R5). This module runs no SQL of its own.
 token, so a paused form keeps its code. A ``draft`` is 409 ``form_not_live``.
 A ``closed`` form is 409 ``form_closed``.
 
+**A popup or a side tab** (WF-3e, task 6094). An org on ``CRM_FORM_KIT_ORGS``
+also gets ``popup_snippet`` and ``tab_snippet``. Each one is the script code with
+``data-show``, the words and the two colours of the button. The flag stops the
+codes only: a code that stands on a website works after a flip back.
+
 **The base** is ``brand.forms_base_url()``. When it is empty, both routes
 give 503 ``forms_host_missing``. A link is never relative.
 
@@ -106,6 +111,25 @@ def script_snippet(base: str, token: str) -> str:
     return f'<script src="{src}" data-form="{form_page.esc(token)}" async></script>'
 
 
+#: The most letters of a headline that the button of a popup takes.
+BUTTON_WORDS_MAX = 32
+BUTTON_WORDS = "Open the form"
+
+
+def popup_snippet(base: str, token: str, show: str, design: dict[str, Any], name: str) -> str:
+    """:func:`script_snippet` for a button that opens the form in a dialog.
+    *show* is ``popup`` or ``tab``. The words name the dialog too."""
+    title = form_design.headline(design, name).strip()
+    if not 0 < len(title) <= BUTTON_WORDS_MAX:
+        title = design.get("button") or BUTTON_WORDS
+    color = design.get("color")
+    more = {"data-show": show, "data-title": title}
+    if color:
+        more |= {"data-color": color, "data-ink": form_design.ink_on(color)}
+    words = "".join(f' {k}="{form_page.esc(v)}"' for k, v in more.items())
+    return script_snippet(base, token).replace(" async>", f"{words} async>")
+
+
 def iframe_height(row: Any, design: dict[str, Any]) -> int:
     """The height of the frame of one form, in pixels."""
     out = IFRAME_HEIGHT
@@ -139,17 +163,20 @@ def qr_path(form_id: str, tag: str | None) -> str:
     return tagged(f"/crm/forms/{form_id}/qr.svg", tag)
 
 
-def embed_out(row: Any, base: str) -> dict[str, Any]:
-    """The answer of ``GET /crm/forms/{id}/embed`` for an open form."""
+def embed_out(row: Any, base: str, *, popups: bool = False) -> dict[str, Any]:
+    """The answer of ``GET /crm/forms/{id}/embed`` for an open form. *popups* adds
+    the codes of WF-3e."""
     url = hosted_url(base, row.token)
     tags: list[str | None] = [None, *[t for t in (row.source_tags or []) if t]]
     design = form_design.design_of(getattr(row, "design", None))
+    title = form_design.headline(design, row.name)
     return {
         "hosted_url": url,
         "script_snippet": script_snippet(base, row.token),
         # A visitor reads the title, so it is the headline (WF-1a).
-        "iframe_snippet": iframe_snippet(url, form_design.headline(design, row.name),
-                                         iframe_height(row, design)),
+        "iframe_snippet": iframe_snippet(url, title, iframe_height(row, design)),
+        **({f"{show}_snippet": popup_snippet(base, row.token, show, design, row.name)
+            for show in ("popup", "tab")} if popups else {}),
         "links": [{"tag": t, "url": tagged(url, t)} for t in tags],
         "qr": [{"tag": t, "svg_url": qr_path(str(row.id), t)} for t in tags],
     }
@@ -170,7 +197,7 @@ async def form_embed(form_id: str, user: UserContext = Depends(get_current_user)
     fid = _form_id(form_id)
     async with _tenant_session() as db:
         row = _open_row(await _load(db, fid))
-    return embed_out(row, _base())
+    return embed_out(row, _base(), popups=flags.form_kit_allowed(user.organization_id))
 
 
 @router.get("/forms/{form_id}/qr.svg", dependencies=_GATE)
@@ -198,6 +225,7 @@ __all__ = [
     "hosted_url",
     "iframe_height",
     "iframe_snippet",
+    "popup_snippet",
     "qr_svg",
     "script_snippet",
 ]

@@ -995,6 +995,8 @@ class FormSurface:
             config.update(kit=True, rules=form_kit.rules(fields))  # WF-3d
         if form_layout.steps(design, fields):  # WF-3e: one question at a time
             config["s"] = form_layout.steps_config(fields, FIELD_TEXT["required"])
+        if embedded and req.query.get("popup") == "1":
+            config["popup"] = True  # WF-3e: the form is in the dialog of a website
         if flags.form_retry_allowed(org):
             config["again"] = True  # task 6096: the page sends a post again after a 503
         box = wording.box if form_consent.box_shows(fields, form.show_marketing_box) else None

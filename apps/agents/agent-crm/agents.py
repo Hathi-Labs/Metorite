@@ -10672,6 +10672,9 @@ async def crm_form_embed(form: str) -> str:
         "the token of the form.",
         "QR images (the member must be signed in to open one):",
     ]
+    if got.get("popup_snippet"):
+        out.insert(2, "There the member also picks how the form shows: in the page, as a popup or as "
+                      "a side tab. The last two show a button, and nothing opens by itself.")
     for qr in _rows_of(got.get("qr")):
         tag = qr.get("tag")
         if not tag:

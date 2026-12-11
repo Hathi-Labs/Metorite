@@ -95,6 +95,7 @@ import FieldRow from "./FieldRow";
 import { MOVE_NOTE } from "./FormModuleDialog";
 import FormPreview from "./FormPreview";
 import LandingCard from "./LandingCard";
+import PageLink from "./PageLink";
 import LookCard from "./LookCard";
 import PartSettings, { pickTitle, QuestionList, QUESTIONS_NOTE } from "./PartSettings";
 import { ThankYouMailSection } from "./ThankYouMailCard";
@@ -704,6 +705,7 @@ export default function FormEditor({
         else sayLate(LATE_PICTURE);
       }}
       onSay={sayLate}
+      pageLink={kit && saved?.status === "live" ? <PageLink formId={saved.id} token={saved.token} /> : null}
     >
       <IssueLines issues={bySection("look")} />
     </LookCard>

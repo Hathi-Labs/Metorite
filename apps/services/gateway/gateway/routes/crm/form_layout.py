@@ -5,8 +5,9 @@ notes". Keys: ``design.layout``, ``design.picture`` (``form_design``). Epic 4933
 
 ``form_page`` draws each page with this module. It holds no SQL and no flag.
 
-* ``line``: the questions and the button stand in one row on a wide screen. The
-  notice and the marketing box come after the button.
+* ``line``: the questions and the button stand in one row on a wide screen, with
+  the marketing box and the notice under it. The HTML keeps the order of each
+  form, so on a phone, for Tab and for a screen reader, Send comes last.
 * ``steps``: one question at a time, with Back and Next. **The script makes it.**
   The HTML is the whole form, so a page with no script shows each question. The
   last question shows the marketing box, the notice and Send.
@@ -15,7 +16,12 @@ notes". Keys: ``design.layout``, ``design.picture`` (``form_design``). Epic 4933
 **The steps.** Next asks for an answer that is required, as the server does after
 Send. The server still decides. After a refused post, the page goes to the first
 question that the server marked. A question that a rule of the kit hides is no
-step. Enter is Next until the last question.
+step. Enter is Next until the last question. A form with a rule shows no number,
+because an answer changes how many questions there are.
+
+**The popup** (:func:`popup_script`). ``embed.js`` opens the form in a dialog and
+sends ``popup=1``. An Escape in the frame does not reach the website, so the page
+tells it with ``form:close``.
 
 No stored value reaches the CSS or the script. :func:`steps_config` gives the keys
 of the questions, and ``form_page.script_json`` writes them.
@@ -37,6 +43,13 @@ NEXT, BACK = "Next", "Back"
 AT = "Question {n} of {all}"
 #: The line of a preview, over its first question.
 PREVIEW_STEPS = "Visitors see one question at a time."
+
+
+def preview_lines(fields: Sequence[Mapping[str, Any]]) -> list[str | None]:
+    """The line of each question in the preview of a form of steps."""
+    words = "Question {n}" if form_kit.rules(fields) else AT
+    out = [words.format(n=n, all=len(fields)) for n in range(1, len(fields) + 1)]
+    return [f"{out[0]}. {PREVIEW_STEPS}", *out[1:]]
 
 
 def steps(design: Mapping[str, Any], fields: Sequence[Mapping[str, Any]]) -> bool:
@@ -72,10 +85,11 @@ def steps_config(fields: Sequence[Mapping[str, Any]], need: str) -> dict[str, An
 
 #: A form with ``hidden`` is sent, so each rule leaves it alone.
 LINE_STYLE = (
-    "main,.h main{max-width:920px}#send{margin:0 0 16px}"
+    "main,.h main{max-width:920px}"
     "@media (min-width:560px){form:not([hidden]){display:flex;flex-wrap:wrap;"
     "align-items:flex-start;column-gap:12px}"
     "form .f{flex:1 1 170px;min-width:0}form .w,form .notice{flex:1 0 100%}"
+    "form .last,form .notice{order:1}"
     # The button starts where a box starts: under one line of label.
     "#send{flex:none;width:auto;min-height:48px;margin:calc(1.5em + 6px) 0 12px}}"
 )
@@ -140,7 +154,7 @@ _FOCUS = "if(first)first.focus();"
 _FOCUS_KIT = "if(first)(first.querySelector('input')||first).focus();"
 
 #: It comes before the listener of the post, so it can stop it.
-_STEPS = r"""var S=C.s,Q='',stp=document.createElement('div'),say=document.createElement('p'),
+_STEPS = r"""var S=C.s,Q='',many=C.rules&&C.rules.length,stp=document.createElement('div'),say=document.createElement('p'),
 trk=document.createElement('b'),bar=document.createElement('i'),nav=document.createElement('div');
 function mk(id,t){var b=document.createElement('button');b.type='button';b.id=id;b.textContent=t;
 nav.appendChild(b);return b;}
@@ -154,7 +168,7 @@ C.fields.forEach(function(x){off(part(x.key),x.key!==Q);});
 var mb=document.getElementById('mk');off(mb&&mb.closest('.f'),!end);
 off(document.getElementById('notice'),!end);off(btn,!end);
 bk.hidden=n<1;nx.hidden=end;stp.hidden=l.length<2;
-var m=S.at.replace('{n}',n+1).replace('{all}',l.length);if(say.textContent!==m)say.textContent=m;
+var m=S.at.replace('{n}',n+1).replace('{all}',l.length);if(!many&&say.textContent!==m)say.textContent=m;
 bar.style.width=(l.length?(n+1)/l.length*100:0)+'%';}
 function to(k){Q=k;paint();var i=el('f_',k);if(i)(i.querySelector('input')||i).focus();}
 function blank(x){var v=value(x);
@@ -168,9 +182,11 @@ bk.addEventListener('click',function(){var l=list(),n=at(l);show('');if(n>0)to(l
 nx.addEventListener('click',next);
 f.addEventListener('submit',function(ev){if(nx.hidden)return;
 ev.preventDefault();ev.stopImmediatePropagation();next();});
+f.addEventListener('keydown',function(ev){if(ev.key!=='Enter'||ev.isComposing||nx.hidden||
+ev.target.tagName!=='INPUT')return;ev.preventDefault();next();});
 f.addEventListener('change',paint);f.addEventListener('input',paint);
 W.addEventListener('pageshow',paint);
-stp.id='step';nav.id='nav';say.setAttribute('aria-live','polite');trk.setAttribute('aria-hidden','true');
+stp.id='step';nav.id='nav';say.hidden=!!many;say.setAttribute('aria-live','polite');trk.setAttribute('aria-hidden','true');
 trk.appendChild(bar);stp.appendChild(say);stp.appendChild(trk);
 f.insertBefore(stp,f.firstChild);f.appendChild(nav);nav.appendChild(btn);paint();
 """
@@ -183,5 +199,16 @@ def steps_script(script: str) -> str:
     return swap(script, _SUBMIT, _STEPS + _SUBMIT)
 
 
-__all__ = ["AT", "BACK", "NEXT", "PICTURE_STYLE", "PREVIEW_STEPS", "css", "line", "steps",
+_KEY = "var ID=key();"
+
+
+def popup_script(script: str) -> str:
+    """*script*, in the dialog of a website: Escape asks the website to close it."""
+    return swap(script, _KEY, _KEY + """
+W.addEventListener('keydown',function(e){
+if(e.key==='Escape'&&!e.defaultPrevented&&!e.isComposing)tell('form:close');});""")
+
+
+__all__ = ["AT", "BACK", "NEXT", "PICTURE_STYLE", "PREVIEW_STEPS", "css", "line",
+           "popup_script", "preview_lines", "steps",
            "steps_config", "steps_script", "swap", "two_columns", "whole_row"]

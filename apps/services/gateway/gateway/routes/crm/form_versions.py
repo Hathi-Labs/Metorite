@@ -59,6 +59,7 @@ Fences: ``tests/unit/test_crm_form_versions_r8.py`` (R8) and
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Annotated, Any
@@ -258,6 +259,26 @@ def _rebase_of(raw: dict[str, Any]) -> frozenset[str]:
     return frozenset(keys)
 
 
+_PLACE = "Where answers go"
+#: The name of each part of a form, for a person. ``partsOfKeys`` of the workbench
+#: (``lib/forms/drafts.ts``) has the same words.
+PART_WORDS: dict[str, str] = {
+    "name": "Form name", "design": "Words and look", "landing": "Page", "fields": "Questions",
+    **dict.fromkeys(("target", "lead_pipeline_id", "deal_pipeline_id", "deal_stage_id",
+                     "routing"), _PLACE),
+    "owner_rule": "Owner of new answers", "thank_you": "After the visitor sends it",
+    "confirmation_mail": "Thank-you mail", "show_marketing_box": "Marketing opt-in box",
+    "daily_cap": "Daily cap", "privacy_contact": "Privacy contact", "closes_at": "Last day",
+    "allowed_origins": "Websites that may show the form", "source_tags": "Source tags",
+    "campaign_id": "Campaign",
+}
+
+
+def parts_of(keys: Iterable[str]) -> list[str]:
+    """The names of the parts that *keys* belong to, once each."""
+    return list(dict.fromkeys(PART_WORDS.get(k) or k.replace("_", " ") for k in keys))
+
+
 async def _put(db: Any, user: UserContext, via: str, row: Any, held: Draft,
                new: dict[str, Any], summary: str, *, fresh: bool = False,
                rebase: frozenset[str] = frozenset()) -> Any:
@@ -348,7 +369,7 @@ async def save_pending(form_id: str, request: Request,
         new = await pending_values(db, user, row, sent, held.values)
         saved = await _put(db, user, via, row, held, new,
                            f"Saved changes of the form {change_log.quoted(row.name)} that are "
-                           f"not published: {', '.join(new) or 'none'}", rebase=rebase)
+                           f"not published: {', '.join(parts_of(new)) or 'none'}", rebase=rebase)
         return await _out(db, saved)
 
 
