@@ -64,12 +64,16 @@ one look, they do not replace it:
 An admin sets org-wide defaults for the same three and can lock personal
 overrides off.
 
-**A brand build sets a default accent** (AROH-3d, task 4568). A build with
-`BRAND=aroh` puts `data-brand` on `<html>`, and the brand block of
-`globals.css` sets the five accent tokens. A Metorite build has no such
-attribute. A member's accent still wins. A brand colour appears only between
-the `BRAND-LAYER` markers. The fence is `src/lib/brandLayer.test.ts`, and
-`brand/README.md` lists the slots.
+**A brand build sets its own look** (AROH-3d, task 4568, widened by AROH-10b,
+task 6046). A build with `BRAND=aroh` puts `data-brand` on `<html>`. The brand
+block of `globals.css` then sets the look of `specs/aroh_look.md`: the surface
+and accent tokens, Geist Sans, the corners, the shadows and the gradients. A
+Metorite build has no such attribute, so it matches no rule of the block. A
+member's accent and colour mode still win.
+
+A brand colour appears only between the `BRAND-LAYER` markers, and in the
+`AROH_LOOK` mirror of `src/lib/theme/themes.ts` that only the tests read. The
+fence is `src/lib/brandLayer.test.ts`, and `brand/README.md` lists the slots.
 
 **The Aroh look (AROH-10, 2026-12-11).** An Aroh build (`BRAND=aroh`) also
 changes its surface tokens, gradients, font and the first-wave layouts.

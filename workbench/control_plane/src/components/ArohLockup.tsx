@@ -13,8 +13,8 @@
  *
  * Colours are the master's literals, as in `ArohMark`: a brand mark keeps its
  * own colours under every accent. Light mode takes the gradient mark and the
- * ink word. Dark mode takes white, which reads on `#080E0C` (the gradient's
- * dark end would not).
+ * ink word. Dark mode takes white, which reads on the dark ground of the
+ * look (the gradient's dark end would not).
  *
  * Fence: `src/components/arohMark.test.ts`.
  */
