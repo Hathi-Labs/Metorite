@@ -17,6 +17,8 @@
  * Pure apart from the one fetch. Fence (R7): `chatContinue.test.ts`.
  */
 
+import { isMoveVia, type MoveVia } from "@/lib/chatMove";
+
 export const CONTINUE_OFFER_EVENT = "chat_continue_offer";
 
 /** The words on the pill. */
@@ -98,13 +100,18 @@ export function continueCopy(status: number): string {
  * body is `{"mode": "move"}` and nothing else. The server carries nothing, so
  * `text` is empty, and the caller sends the member's own words to the new
  * chat. With no `opts`, the request is the WT-2 request, byte for byte.
+ *
+ * CO-19b: `opts.via` adds the code of how the member asked (`MOVE_VIA` in
+ * `lib/chatMove.ts`). It goes only with a move, and only when it is a code
+ * of the list. The server logs the code and nothing else.
  */
 export async function requestContinue(
   sourceId: string,
   fetchImpl: typeof fetch = fetch,
-  opts?: { mode?: "move" },
+  opts?: { mode?: "move"; via?: MoveVia },
 ): Promise<ContinueResult> {
   const move = opts?.mode === "move";
+  const via = move && isMoveVia(opts?.via) ? opts.via : undefined;
   try {
     const res = await fetchImpl(
       continuePath(sourceId),
@@ -113,7 +120,7 @@ export async function requestContinue(
           method: "POST",
           cache: "no-store",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ mode: "move" }),
+          body: JSON.stringify(via ? { mode: "move", via } : { mode: "move" }),
         }
         : { method: "POST", cache: "no-store" },
     );

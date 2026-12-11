@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { approveFailure, connectTitle, defaultForm, lookupFailure, programName, replaceWarning, successLine, type Lookup } from "../lib/connectorPairing";
+import { approveFailure, companiesNote, connectTitle, defaultForm, lookupFailure, programName, replaceWarning, successLine, type Lookup } from "../lib/connectorPairing";
 import { CONNECTOR_NOTICE_PARAGRAPHS } from "../lib/connectorNotice";
 import { ApproveStep, CodeStep, DoneStep } from "./ConnectorPairModal";
 
@@ -363,6 +363,7 @@ describe("plain words on the link screens (LCJ-2c)", () => {
       approveFailure(500, null, null, "everyone").text,
       replaceWarning({ kind: "link", machine: "OFFICE-PC" }, "tally-x", "NEW-PC"),
       successLine("OFFICE-PC"),
+      companiesNote(),
     ];
     for (const t of texts) expect(t).not.toMatch(SOFT);
   });

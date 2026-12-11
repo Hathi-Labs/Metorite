@@ -245,6 +245,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # typed message to a new chat. It changes the chat of each member, so
     # only the operator writes it. The `CHAT_` prefix covers it too.
     "CHAT_MOVE_ORGS",
+    # chat_organization.md §7.4 CO-19b: the orgs where the chat offers the
+    # move for a message that looks like a new request. Only the operator
+    # writes it.
+    "CHAT_MOVE_OFFER_ORGS",
     # projects_ai_chat.md §31 VOX-1: the orgs whose chat shows the mic. Each
     # clip draws AI credits, so only the operator writes it.
     "CHAT_VOICE_ORGS",
