@@ -122,7 +122,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import lzma
 import re
 import struct
 import unicodedata
@@ -708,7 +707,6 @@ def _read_capped(fp: io.BufferedIOBase | zipfile.ZipExtFile) -> bytes:
 _ZIP_FAULTS = (
     zipfile.BadZipFile,
     zlib.error,
-    lzma.LZMAError,
     struct.error,
     RuntimeError,
     OSError,
@@ -747,6 +745,11 @@ def _chat_bytes_from_zip(data: bytes) -> bytes:
         info = chats[0]
         if info.flag_bits & 0x1:
             raise ExportError(ExportError.E_ZIP_ENCRYPTED)
+        # WhatsApp makes DEFLATE only. `zipfile` caps the output of one read for
+        # these two. With BZIP2 or LZMA one read unpacks ALL of it, before
+        # `_read_capped` counts a byte, and the declared size can lie.
+        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise ExportError(ExportError.E_ZIP_BAD)
         if info.file_size > MAX_TEXT_BYTES:
             raise ExportError(ExportError.E_TOO_LARGE)
         try:
