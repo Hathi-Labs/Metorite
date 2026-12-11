@@ -14,6 +14,7 @@ import { AppTopBar } from "@/components/AppTopBar";
 import ArtifactViewerModal from "@/components/ArtifactViewerModal";
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
+import Library from "../Library";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { contentUrl, fromChatLabel, viewerEntry, type LibraryRow } from "@/lib/artifactLibrary";
 
@@ -72,12 +73,11 @@ export default function ArtifactPage() {
           </div>
         ) : row ? (
           <>
-            {fromChatLabel(row) ? (
-              <p className="sr-only">{fromChatLabel(row)}</p>
-            ) : null}
+            <Library />
             <ArtifactViewerModal
               sessionId=""
               entry={viewerEntry(row)}
+              caption={fromChatLabel(row) ?? ""}
               downloadUrl={contentUrl(row.id)}
               readOnly
               onClose={() => router.push("/artifacts")}

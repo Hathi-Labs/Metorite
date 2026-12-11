@@ -133,3 +133,41 @@ describe("the BFF reads", () => {
     expect(content).toContain("requireIdentity");
   });
 });
+
+describe("the page of one file shows no storage path", () => {
+  const page = read("app/artifacts/[id]/page.tsx");
+  const viewer = read("components/ArtifactViewerModal.tsx");
+
+  it("gives the viewer a caption, so the header holds the name and the chat, never the path", () => {
+    expect(page).toContain("caption={fromChatLabel(row) ?? \"\"}");
+    expect(viewer).toContain("caption === undefined ?");
+    // The path shows only when no caption is set.
+    expect(viewer.match(/\{entry\.path\}<\/span>/g)?.length).toBe(1);
+  });
+
+  it("draws the chat line as visible text, not for a screen reader only", () => {
+    expect(page).not.toContain("sr-only");
+  });
+
+  it("the file name is the base name, not the folder path", () => {
+    const e = viewerEntry({ path: "outputs/.kept/abc/inputs/Q3 notes.md", title: "Q3 notes", size: 1, mime_type: "text/markdown", last_activity_at: "" });
+    expect(e.name).toBe("Q3 notes.md");
+    expect(e.name).not.toContain("/");
+  });
+
+  it("draws the list behind the viewer, so a phone shows no blank page", () => {
+    expect(page).toContain("<Library />");
+  });
+});
+
+describe("the id reads refuse an unsafe id", () => {
+  it.each(["app/api/artifacts/[id]/route.ts", "app/api/artifacts/[id]/content/route.ts"])(
+    "%s calls refuseUnsafePath on the id before the gateway read",
+    (file) => {
+      const src = read(file);
+      const guard = src.indexOf("refuseUnsafePath([id])");
+      expect(guard).toBeGreaterThan(-1);
+      expect(guard).toBeLessThan(src.indexOf("gatewayFetch(`"));
+    },
+  );
+});
