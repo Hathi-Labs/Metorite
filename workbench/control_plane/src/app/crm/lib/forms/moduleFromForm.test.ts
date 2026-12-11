@@ -136,21 +136,24 @@ describe("Make module", () => {
     expect(sent).toMatchObject({ version: 1, fields: [{ question: "f2", label: "Email" }, { question: "f3", label: "Session" }] });
     expect(sent).not.toHaveProperty("changes");
   });
-  it("makes the first draft with no mapping and no routing, so a mapping that is left cannot fail it", async () => {
+  it("the first draft keeps each mapping and the routing, so a refusal and Cancel lose nothing", async () => {
     const { stub, api } = setup();
-    const two = model({
+    const maps = { target_id: "lead", field_key: "email" };
+    const routing = { field_key: "f3", rules: [{ choice: "Printer", pipeline_id: "p1", stage_id: null, owner_rule: null }] };
+    const mine = model({
       fields: [
-        { ...q("f1", "Name", "text"), maps_to: { target_id: "lead", field_key: "last_name" } },
-        { ...q("f2", "Surname", "text"), maps_to: { target_id: "lead", field_key: "last_name" } },
-        { ...q("f3", "Email", "email"), maps_to: { target_id: "lead", field_key: "email" } },
+        q("f1", "Email of your manager", "email"),
+        { ...q("f2", "Your email", "email"), maps_to: maps },
+        q("f3", "Product", "select"),
       ],
-      routing: { field_key: "f1", rules: [{ choice: "Nothing", pipeline_id: "gone", stage_id: null, owner_rule: null }] },
+      routing,
     });
-    const ask = { form: null, model: two, dirty: true };
-    await makeModuleOf(api, ask, moduleBody(moduleDraftOf(two)), () => undefined);
+    const ask = { form: null, model: mine, dirty: true };
+    await makeModuleOf(api, ask, moduleBody(moduleDraftOf(mine)), () => undefined);
     const sent = stub.calls.find((c) => c.method === "POST" && c.path.endsWith("/forms"))!.body as FormIn;
-    expect(sent.fields.map((f) => f.maps_to)).toEqual([null, null, null]);
-    expect(sent.routing).toBeNull();
+    // The server plans the person of each answer from these, so "Your email" wins over the first question.
+    expect(sent.fields.map((f) => f.maps_to)).toEqual([null, maps, null]);
+    expect(sent.routing).toEqual(routing);
   });
   it("sends the edits of a saved form in the one call, and nothing for a form with none", async () => {
     const { stub, api } = setup();

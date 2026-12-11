@@ -180,15 +180,9 @@ export async function makeModuleOf(
   let form = ask.form;
   if (!form) {
     const input = toInput(ask.model);
-    // The form moves to the new module, which has no mapping and no routing yet. So the draft takes
-    // none, and a mapping that the person leaves (two questions on one lead field, a routing rule
-    // of the old place) cannot fail it. `moduleIssues` checks the form with the words of the new place.
-    form = await api.create({
-      ...input,
-      name: input.name || body.name,
-      fields: input.fields.map((f) => ({ ...f, maps_to: null })),
-      routing: null,
-    });
+    // The draft keeps each mapping and the routing of the editor: the server reads the person of each answer
+    // from them, and a person who cancels after a refusal loses none of them.
+    form = await api.create({ ...input, name: input.name || body.name });
     onSaved(form);
   }
   let changes: Partial<FormIn> | null = null;
