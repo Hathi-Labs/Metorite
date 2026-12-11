@@ -847,6 +847,12 @@ export interface AgentPillFacts {
    * else. Without it, the pill reads as it did before EA-13d.
    */
   viewerEmail?: string | null;
+  /**
+   * SW-121e3. The server says nobody can answer the open question
+   * (`open_elicitation.addressee_gone`). An `awaiting` pill then reads
+   * `ASK_AGAIN_TEXT`, neither "Needs you" nor "Waiting for <name>".
+   */
+  gone?: boolean;
   labels?: ReadonlyMap<string, string>;
   /** Task 1045a. The wait of a `waiting` run: `agent_waiting` of the row. */
   waiting?: Pick<AgentWaiting, "on" | "until"> | null;
@@ -857,6 +863,42 @@ export interface AgentPillFacts {
   /** The clock for the minutes of a wait. Tests pass it. */
   nowMs?: number;
 }
+
+/**
+ * SW-121e3. True when the run of the task *taskId* waits on a question that
+ * nobody can answer: the server's key `open_elicitation.addressee_gone`, on a
+ * run that is still open. The task panel holds this fact in its own state, not
+ * in the task row, so a save of the row cannot drop it. False for no run, a run
+ * of another task, an ended or answered run, and a live question.
+ */
+export function runIsGone(
+  run: Pick<AgentRun, "task_id" | "status" | "open_elicitation"> | null | undefined,
+  taskId: string,
+): boolean {
+  if (!run || run.task_id !== taskId) return false;
+  if (run.status !== "awaiting" && run.status !== "in_progress") return false;
+  return run.open_elicitation?.addressee_gone === true;
+}
+
+/**
+ * SW-121e3. The body of the reporting effect of `useRunGone`. It reports
+ * (*taskId*, true) when *gone*, and gives back the cleanup that reports
+ * (*taskId*, false). *callback* is read when it reports, so the newest
+ * callback answers. Nothing reports for a run that is not gone.
+ */
+export function goneReport(
+  callback: () => ((taskId: string, gone: boolean) => void) | undefined,
+  taskId: string,
+  gone: boolean,
+): (() => void) | undefined {
+  if (!gone) return undefined;
+  callback()?.(taskId, true);
+  return () => callback()?.(taskId, false);
+}
+
+/** SW-121e3. The pill of a question that nobody can answer. The agent must ask again. */
+export const ASK_AGAIN_TEXT = "Ask again";
+export const ASK_AGAIN_TITLE = "Nobody can answer this question. The agent must ask again.";
 
 export interface AgentPillText {
   text: string;
@@ -896,6 +938,7 @@ function pillText(
 ): AgentPillText {
   switch (state) {
     case "awaiting":
+      if (facts.gone === true) return { text: ASK_AGAIN_TEXT, title: ASK_AGAIN_TITLE };
       if (isViewer(facts.memberEmail, facts.viewerEmail)) {
         // EA3-50: the question is the viewer's to answer.
         return {

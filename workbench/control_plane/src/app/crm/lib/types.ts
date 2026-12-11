@@ -362,6 +362,8 @@ export type Lead = Provenance & {
   converted_organization_id?: string | null;
   /** The link that decides "converted", never the timestamp (§3.3 / B6). */
   converted_deal_id?: string | null;
+  /** CRM-M4b: the lead pipeline. Absent: the lead is on the default lead list. */
+  pipeline_id?: string | null;
   /** CRM-X3. Null: nothing is planned. Absent: an older gateway. */
   next_activity?: NextActivity | null;
 };

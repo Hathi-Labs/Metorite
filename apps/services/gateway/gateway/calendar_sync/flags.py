@@ -75,6 +75,15 @@ def send_invites_allowed(org: str | None, member: str | None = None) -> bool:
             and read_allowed(org, member))
 
 
+def multi_account_allowed(org: str | None, member: str | None = None) -> bool:
+    """True when ``CALENDAR_MULTI_ACCOUNT_ORGS`` names the org (CE-10i-2,
+    D267) and the read sync runs for the member. Off, a consent for a second
+    account of a provider replaces the first one, as before. A flip off keeps
+    every account that is connected: the loop and the disconnect go by id."""
+    return (_named(get_settings().calendar_multi_account_orgs, org)
+            and read_allowed(org, member))
+
+
 def invites_allowed(org: str | None) -> bool:
     """True when ``CALENDAR_INVITES_ORGS`` names the org (CE-16, CE-17).
 

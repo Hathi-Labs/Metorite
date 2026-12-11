@@ -23,10 +23,10 @@ export interface MeetingFacts {
 export function meetingFacts(view: ExternalView): MeetingFacts | null {
   const m = view.meeting;
   if (!m) return null;
-  const url = m.state === "sent" || m.state === "failed" ? safeHttps(view.conferenceUrl) : null;
+  const url = !view.cancelled && (m.state === "sent" || m.state === "failed") ? safeHttps(view.conferenceUrl) : null;
   return {
     // A sent meeting with a link needs no line: Join says it. Without a link, the line says it went.
-    line: m.state === "sent" && url ? null : inviteStateLine(m.state, m.error, !!m.stuck),
+    line: m.state === "sent" && url ? null : inviteStateLine(m.state, m.error, !!m.stuck, view.cancelled),
     joinUrl: url,
     canCopy: !!url,
     // The server takes a Try again on a row pending for 2 minutes (meetings._CLAIM_SQL).

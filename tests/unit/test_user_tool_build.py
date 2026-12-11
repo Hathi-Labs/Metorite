@@ -347,6 +347,29 @@ class Stores:
         #: The answer count of each token hash (SBX-12a), and a read fault.
         self.answers: dict[str, int] = {}
         self.answers_error = False
+        #: The mail-read count of each token hash (SBX-2b-1), a read fault,
+        #: and the lost-count mark of the run that the base world reads.
+        self.mail: dict[str, int] = {}
+        self.mail_error = False
+        self.run_marked = False
+
+
+def _mail_fakes(monkeypatch: pytest.MonkeyPatch, stores: Stores) -> None:
+    """SBX-2b-1: the mail-read count of the door and the lost-count mark of
+    the run, which the smoke round and the run step read. A persist world
+    replaces the mark (``_persist_fakes``)."""
+    from acb_auth import sandbox_capabilities, sandbox_door_faults
+
+    async def door_mail_reads(org: str, token_sha256: str) -> int:
+        if stores.mail_error:
+            raise ConnectionError("redis is down")
+        return int(stores.mail.get(token_sha256, 0))
+
+    async def refusal_marked(org: str, run_id: str) -> bool:
+        return bool(stores.run_marked)
+
+    monkeypatch.setattr(sandbox_door_faults, "door_mail_reads", door_mail_reads)
+    monkeypatch.setattr(sandbox_capabilities, "refusal_marked", refusal_marked)
 
 
 @pytest.fixture
@@ -419,6 +442,7 @@ def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     _keep_real_door_faults()
     monkeypatch.setattr(sandbox_door_faults, "door_faults", door_faults)
     monkeypatch.setattr(sandbox_door_faults, "door_answers", door_answers)
+    _mail_fakes(monkeypatch, stores)
     monkeypatch.setattr(sandbox_dry_writes, "dry_writes", dry_writes)
     # SBX-12a: the suites of this world pin the answers of a run with no
     # repair. tests/unit/test_user_tool_repair.py turns repairs on.
@@ -4212,9 +4236,12 @@ async def test_a_door_5xx_stops_the_persist(chat: Any, case: str,
             "counts_fault": "run_counts_unreadable"}[case]
     assert code in told, told
     if case in ("smoke_5xx", "smoke_unreadable"):
-        assert len(_main_execs(w)) == 1 and w.mark_reads == [], "no first run, no persist"
+        # SBX-2b-1: the smoke round reads the mark for its mail read.
+        assert len(_main_execs(w)) == 1, "no first run, no persist"
+        assert set(w.mark_reads) <= {(ENGINE_ORG, CHAT_RUN)}, "the org and the run of the binding"
     elif case != "counts_fault":
-        assert w.mark_reads == [(ENGINE_ORG, CHAT_RUN)], "the org and the run of the binding"
+        assert w.mark_reads and set(w.mark_reads) == {(ENGINE_ORG, CHAT_RUN)}, \
+            "the org and the run of the binding"
     assert sandbox_door_faults.FAULTS_NAMESPACE != sandbox_capabilities.REFUSALS_NAMESPACE
 
 
@@ -6702,3 +6729,28 @@ async def test_t6028_a_start_retries_only_a_busy_or_unsettled_box(
     assert ("Do not call build_tool again" in told) is not retry
     assert "did not settle" not in told
     assert w.moves == [] and w.sessions == []
+
+
+@pytest.mark.parametrize("name", ["SandboxUnavailable", "SandboxRefused"])
+async def test_t6028_run_module_answers_a_sandbox_that_did_not_start(
+        monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """``run_module`` gives its fixed text, and no raw error goes up.
+    Mutation: drop ``SandboxUnavailable`` from its catch -> red."""
+    from acb_skills import user_tool_build as ute
+    from orchestrator import sandbox_broker as sb
+
+    async def stored(*_a: Any) -> Any:
+        return SimpleNamespace(package=SimpleNamespace(input_schema={})), 1, None
+
+    def start(**_k: Any) -> Any:
+        raise getattr(sb, name)("The sandbox container did not settle after start.")
+
+    monkeypatch.setattr(ute, "_module_call", lambda *a: ("o", "m", "r", "p", "count", "{}"))
+    monkeypatch.setattr(ute, "_stored_module", stored)
+    monkeypatch.setattr(ute, "_valid", lambda *a: True)
+    monkeypatch.setattr(ute, "start_run", start)
+    told = await ute.run_module("p", "count", {})
+    retry = name == "SandboxUnavailable"
+    want = ute.MODULE_NOT_STARTED if retry else ute.MODULE_NOT_STARTED_FINAL
+    assert told == want.format(module="count", package="p", why=name)
+    assert "did not settle" not in told and ("Try again" in told) is retry
