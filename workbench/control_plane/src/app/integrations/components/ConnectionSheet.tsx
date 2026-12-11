@@ -65,7 +65,7 @@ import { ASK_ADMIN_LINE, RECONNECT_LABEL, SALESFORCE_PROVIDER, reconnectOffer, u
 import { USERS_UNREAD_LINE, hasUsersList, usedByView, usersUnknown, type ConnectionUsers, type UsersStatus } from "../lib/usedBy";
 
 import { linkStateLine } from "../lib/connectorLink";
-import { COMPANIES_NOTE } from "../lib/connectorPairing";
+import { companiesNote } from "../lib/connectorPairing";
 import { AlwaysConfirmField, ReadOnlyKeyField } from "./AddMcpModal";
 import { UsedBySection } from "./ApiConnect";
 import { ConnectionState } from "./ConnectionList";
@@ -197,7 +197,7 @@ function OfficeActions({ onAddOffice }: { onAddOffice: () => void }) {
       </Button>
       {companiesOpen ? (
         <p className="w-full rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground" data-companies-note="">
-          {COMPANIES_NOTE}
+          {companiesNote()}
         </p>
       ) : null}
     </>
