@@ -22,6 +22,11 @@ and the stage of the record. ``contact.<key>``: the contact columns of the deal
 target. No field of a module is required. The ``Answers`` field of the record
 always holds every answer, and no question maps to it.
 
+**One answer, two places** (``MapsTo.also``, WF-2d). A question that fills a
+field of the module can name the person too, so "Email" is a field of the
+record and the email of the contact (:func:`feeds_contact`). A module that is
+gone loses the first place only, so the contact is still made.
+
 **One post** (:func:`create_record`), inside the savepoint of the pipeline:
 
 1. The person locks of the other targets, the email and then the phone. Two
@@ -146,6 +151,10 @@ CONTACT_FIELDS: tuple[TargetField, ...] = tuple(
     TargetField(field_key=key, label=label, types=types)
     for key, label, types, _ in DEAL_COLUMNS if key.startswith("contact."))
 
+#: The columns of the contact that an answer may fill beside a module field.
+PERSON_KEYS: frozenset[str] = frozenset({
+    "contact.first_name", "contact.last_name", "contact.email", "contact.phone"})
+
 _CONTACT_ALIVE_SQL = "SELECT 1 FROM crm_contacts WHERE id = CAST(:r AS uuid)"
 
 _SCHEME_RE = re.compile(r"\A[a-z][a-z0-9+.-]*:", re.IGNORECASE)
@@ -168,6 +177,13 @@ def _module_fields(own: own_modules.OwnModule) -> list[TargetField]:
             out.append(TargetField(field_key=f"{MODULE}{f.key}", label=label,
                                    types=FORM_TYPES[f.type]))
     return out
+
+
+def feeds_contact(target_id: object, field_key: str, also: str) -> bool:
+    """True when an answer that fills *field_key* of a module may fill *also*, a
+    column of the person, too (WF-2d)."""
+    return (packages_store.is_org_object(target_id) and field_key.startswith(MODULE)
+            and also in PERSON_KEYS)
 
 
 def target_of(own: own_modules.OwnModule) -> FormTarget:
@@ -464,9 +480,11 @@ __all__ = [
     "CONTACT_FIELDS",
     "FORM_TYPES",
     "GONE_LINE",
+    "PERSON_KEYS",
     "VIEWER",
     "create_record",
     "every",
+    "feeds_contact",
     "find",
     "keep_the_person",
     "lost",

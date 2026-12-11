@@ -60,10 +60,18 @@ export function groupOf(targetId: string, fieldKey: string, label = ""): string 
 export const sameMapping = (a: FieldMapping | null, b: FieldMapping | null): boolean =>
   !!a && !!b && a.target_id === b.target_id && a.field_key === b.field_key;
 
+/** Each field that an answer fills: its own, and the one of the person beside it (WF-2d). */
+export const placesOf = (m: FieldMapping | null): string[] => (m ? [m.field_key, ...(m.also ? [m.also] : [])] : []);
+
 const targetOf = (lists: Pick<FormsLists, "targets">, id: string) => lists.targets.find((t) => t.target_id === id);
 
 export function findMappable(lists: Pick<FormsLists, "targets">, mapping: FieldMapping | null): TargetField | undefined {
   return mapping ? targetOf(lists, mapping.target_id)?.fields.find((f) => f.field_key === mapping.field_key) : undefined;
+}
+
+/** True when the pick of a CRM field is the one that the field has now. Then nothing changes, and the second place (`also`) stays. */
+export function isSamePick(current: FieldMapping | null, picked: string): boolean {
+  return picked === (current?.field_key ?? "");
 }
 
 /** The CRM fields a form field of this type may map to, for this target. */
@@ -400,7 +408,15 @@ export function validate(m: FormModel, lists: FormsLists): Issue[] {
     if (!hit.types.includes(f.type)) {
       bad(`"${label || "A field"}" is a ${TYPE_LABELS[f.type].toLowerCase()} field. It cannot fill ${crm}.`);
     }
-    const first = seen.find((o) => sameMapping(o.maps_to, f.maps_to));
+    if (f.maps_to.also) {
+      // The second place, a column of the person: it takes the type of the field too.
+      const person = findMappable(lists, { ...f.maps_to, field_key: f.maps_to.also });
+      if (!person || !person.types.includes(f.type)) {
+        bad(`"${label || "A field"}" is a ${TYPE_LABELS[f.type].toLowerCase()} field. It cannot also fill ${person ? `the person's ${person.label.toLowerCase()}` : "a field of the person"}.`);
+      }
+    }
+    const places = placesOf(f.maps_to);
+    const first = seen.find((o) => placesOf(o.maps_to).some((p) => places.includes(p)));
     if (first) {
       bad(`"${first.label.trim() || "A field"}" and "${label || "another field"}" fill the same CRM field (${crm}). Each CRM field takes one answer.`);
     } else seen.push(f);
@@ -463,7 +479,7 @@ export function targetSentence(
   if (isModuleTarget(m.target)) {
     const label = targetOf({ targets: lists.targets ?? [] }, m.target)?.label;
     if (!label) return "New answers wait in Results until you pick another place.";
-    const asks = m.fields?.some((f) => f.maps_to?.field_key === "contact.email" || f.maps_to?.field_key === "contact.phone");
+    const asks = m.fields?.some((f) => placesOf(f.maps_to).some((p) => p === "contact.email" || p === "contact.phone"));
     return `Each submission becomes a record in ${label}. ${asks ? "It links to the contact of the person." : "Ask for an email or a phone to link it to a contact."}`;
   }
   const pipeline = lists.pipelines.find((p) => p.id === m.deal_pipeline_id);
