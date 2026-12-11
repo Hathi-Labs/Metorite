@@ -672,7 +672,8 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Must not:** store a number, or show a shared funnel to a member with no CRM access.
 - **Done when:** a saved funnel opens with each choice back, and its tile shows the numbers of the screen.
 - **Built as:** the rules are in `routes/crm/saved_funnels.py`, and `views.py` keeps the routes. A migration was needed: the CHECK of `crm_views.entity` refused the word, and a pin needs a place (`crm_views.pinned_by`). Two routes are new: `PUT` and `DELETE /crm/views/{id}/pin`. A dark org gets the 422 of an unknown entity.
-- **The range is a word,** such as "Last 90 days", so a saved funnel moves with the day. `GET /crm/home` does not change: the Home reads the pins from `/crm/views`, and each tile reads 4c when it comes into view.
+- **The range is a word,** such as "Last 90 days", so a saved funnel moves with the day. `GET /crm/home` does not change: the Home reads `/crm/views?entity=funnel&pinned=true`. Each tile reads 4c when it comes into view, one tile after the other.
+- **A replay of the ladder is safe.** 287 keeps a CHECK that takes a module already, so it never removes `funnel`. The ledger applies the edited 287 one more time, and it changes nothing.
 - **A part that is gone** is said in words (`problems` of the list): the pipeline, the owner or the source group. With no pipeline, the screen shows no funnel.
 - **Fences:** `test_crm_saved_funnels_r8.py` (R8), `crmSavedFunnels.test.ts`.
 - **Not built:** a chat tool. The chat lists no saved funnel.

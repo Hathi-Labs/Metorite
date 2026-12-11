@@ -3,8 +3,8 @@
 /**
  * The pinned funnels on the CRM Home (CRX 5e): one tile for each, four at most.
  *
- * Each tile reads `GET /crm/reports/funnel/v2` when it comes into view, so a
- * tile shows the numbers of the Funnel screen of now. ⚠️ **This file computes
+ * Each tile reads `GET /crm/reports/funnel/v2` when it comes into view, one tile
+ * after the other. So a tile shows the numbers of the Funnel screen of now. ⚠️ **This file computes
  * nothing.** `lib/funnel.ts` folds and words the answer, as for the screen.
  *
  * Interaction: a member opens the CRM Home and reads a pinned funnel. A press of
@@ -16,15 +16,17 @@ import { useEffect, useRef, useState } from "react";
 import { HomeOwn, RegionError } from "@/components/appHome/AppHomeFrame";
 import { CardTile } from "@/components/ui/CardTile";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { serialQueue } from "@/lib/artifactCompileClient";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import { CrmError, getFunnelV2 } from "../lib/api";
 import { barPercent, funnelError, funnelRows, funnelTotals, noSourceNotice, percentText, type FunnelReportV2 } from "../lib/funnel";
-import { choicesLine, goneText, pinnedFunnels, pipelineLine, savedFunnelHref, savedQuery, type SavedFunnel } from "../lib/savedFunnels";
+import { choicesLine, goneText, pinnedFunnels, pipelineLine, savedFunnelHref, savedQuery, tileRows, type SavedFunnel } from "../lib/savedFunnels";
 import { useSavedFunnels } from "../lib/useSavedViews";
 
 export default function HomeFunnels({ zone, memberScope }: { zone: string; memberScope: string }) {
-  const { funnels, error, refresh } = useSavedFunnels(true);
+  const { funnels, error, refresh } = useSavedFunnels(true, true);
+  const [inTurn] = useState(serialQueue);
   const pinned = pinnedFunnels(funnels);
   // Nothing while the list loads: a member with no pin must see no flash of a region.
   if (!funnels && !error) return null;
@@ -41,7 +43,7 @@ export default function HomeFunnels({ zone, memberScope }: { zone: string; membe
       <ul className="grid min-w-0 grid-cols-1 gap-3 @2xl:grid-cols-2" data-home-funnels="">
         {pinned.map((f) => (
           <li key={f.id} className="min-w-0">
-            <FunnelTile funnel={f} zone={zone} memberScope={memberScope} />
+            <FunnelTile funnel={f} zone={zone} memberScope={memberScope} inTurn={inTurn} />
           </li>
         ))}
       </ul>
@@ -65,7 +67,7 @@ function useNearView<T extends HTMLElement>() {
   return { ref, near };
 }
 
-function FunnelTile({ funnel, zone, memberScope }: { funnel: SavedFunnel; zone: string; memberScope: string }) {
+function FunnelTile({ funnel, zone, memberScope, inTurn }: { funnel: SavedFunnel; zone: string; memberScope: string; inTurn: ReturnType<typeof serialQueue> }) {
   const { ref, near } = useNearView<HTMLDivElement>();
   // A part that is gone makes the numbers of another question, or of none. An owner who left keeps records.
   const gone = goneText(funnel, "pipeline") ?? goneText(funnel, "source");
@@ -73,7 +75,7 @@ function FunnelTile({ funnel, zone, memberScope }: { funnel: SavedFunnel; zone: 
   const read = useCachedResource<FunnelReportV2>(
     near && !gone ? `crm:funnel-tile:${memberScope}:${JSON.stringify(query)}` : null,
     () =>
-      getFunnelV2(query).catch((e: unknown) => {
+      inTurn(() => getFunnelV2(query)).catch((e: unknown) => {
         const err = e instanceof CrmError ? e : null;
         throw new Error(funnelError(err?.status, err?.code, err?.message ?? ""));
       }),
@@ -111,12 +113,12 @@ export function FunnelTileBody({
   const owner = goneText(funnel, "owner");
   const { range, basis } = funnel.filters;
   const empty = report ? (noSourceNotice(report) ?? (report.entered === 0 ? `No record entered this funnel${range === "all" ? "" : " in these dates"}.` : null)) : null;
-  const rows = report ? funnelRows(report.steps) : [];
+  const { shown: rows, hidden } = tileRows(report ? funnelRows(report.steps) : []);
   const totals = report ? funnelTotals(report) : null;
   return (
     <div className="flex min-w-0 flex-col gap-2">
       {gone ? (
-        <p role="status" className="break-words text-xs text-foreground">{gone}</p>
+        <p role="status" className="break-words text-xs text-foreground">{gone} Open this funnel to do that.</p>
       ) : !report || !totals ? (
         <div role="status" aria-busy="true" aria-label={`Reading ${funnel.name}`} className="space-y-2">
           {Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-4 w-full" />)}
@@ -142,6 +144,11 @@ export function FunnelTileBody({
               );
             })}
           </ul>
+          {hidden > 0 ? (
+            <p className="text-xs text-muted-foreground">
+              Steps with no record, not shown: {hidden}
+            </p>
+          ) : null}
           <p className="text-xs text-muted-foreground">
             Won {totals.won} · Lost {totals.lost} · Still open {totals.open}
             {report.estimated > 0 ? ` · ${report.estimated} estimated` : ""}

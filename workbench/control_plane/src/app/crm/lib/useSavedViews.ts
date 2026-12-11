@@ -38,13 +38,14 @@ export function useAllSavedViews(): Record<EntitySlug, SavedView[]> {
 /**
  * The saved funnels that this member sees (CRX 5e). `on` is the flag. Each other
  * reader gives no views for a failed read, and this one says the failure: a link
- * to a saved funnel must not open another funnel with no word.
+ * to a saved funnel must not open another funnel with no word. With `pinned`, it
+ * reads the ones on the CRM Home only.
  */
-export function useSavedFunnels(on: boolean): {
+export function useSavedFunnels(on: boolean, pinned = false): {
   funnels: SavedFunnel[] | undefined;
   error: string | null;
   refresh: () => void;
 } {
-  const res = useCachedResource<SavedFunnel[]>(on ? `${KEY}funnel` : null, () => api.listFunnels());
+  const res = useCachedResource<SavedFunnel[]>(on ? `${KEY}funnel${pinned ? ":pinned" : ""}` : null, () => api.listFunnels(pinned));
   return { funnels: res.data, error: res.error, refresh: res.refresh };
 }

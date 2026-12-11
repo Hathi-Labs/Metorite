@@ -31,6 +31,10 @@ there is no ORM-managed schema; everything is plain SQL migrations.
 - Every `02+` migration **must be idempotent**: `CREATE TABLE/INDEX IF NOT
   EXISTS`, `ADD COLUMN IF NOT EXISTS`, `INSERT … ON CONFLICT DO NOTHING`, guarded
   `DO $$ … $$`. The runner executes all of them on every deploy.
+- **A file that widens a CHECK again breaks a replay of the older file.** The
+  older file then narrows the CHECK, and a stored row refuses it. Guard the older
+  file, as 287 does: it keeps a CHECK that is wide enough already. The ledger
+  applies the edited file one more time, so the guard must change nothing.
 
 ### Adding or changing schema
 1. Add `NN_<topic>.sql` (next number) with a header comment (what / why /

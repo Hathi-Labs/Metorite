@@ -50,11 +50,12 @@ export default function SavedFunnelsBar({
   const appHome = useAppHomeOn();
   const [busy, setBusy] = useState(false);
 
-  async function run(act: () => Promise<void>, fallback: string) {
+  async function run(act: () => Promise<void>, fallback: string, done?: string) {
     setBusy(true);
     try {
       await act();
       invalidateViews();
+      if (done) toast.show({ key: "crm-funnel", variant: "success", title: done });
     } catch (err) {
       toast.show({
         key: "crm-funnel", variant: "error", title: fallback,
@@ -77,6 +78,7 @@ export default function SavedFunnelsBar({
         void run(
           async () => void (await (active.pinned ? api.unpinFunnel(active.id) : api.pinFunnel(active.id))),
           active.pinned ? "The funnel was not unpinned." : "The funnel was not pinned.",
+          active.pinned ? `“${active.name}” is off your CRM Home.` : `“${active.name}” is on your CRM Home.`,
         )
       }
     >

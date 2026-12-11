@@ -439,15 +439,18 @@ async def _load(db: Any, view_id: str, me: str) -> Any:
 async def list_views(
     response: Response,
     entity: str = Depends(_entity_query),
+    pinned: bool = Query(False),
     user: UserContext = Depends(get_current_user),
 ) -> list[ViewOut]:
-    """The caller's own views and the shared ones for one entity."""
+    """The caller's own views and the shared ones for one entity. With *pinned*,
+    only the saved funnels on the caller's CRM Home (CRX 5e). A list has no pin."""
     me = actor(user).lower()
+    on_home = "AND CAST(:me AS text) = ANY(pinned_by) " if pinned and entity == FUNNEL else ""
     async with _tenant_session() as db:
         rows = (await db.execute(
             text(
                 f"SELECT {_COLUMNS} FROM crm_views WHERE entity = :entity "
-                "AND (shared OR lower(owner_email) = :me) "
+                f"AND (shared OR lower(owner_email) = :me) {on_home}"
                 "ORDER BY position, created_at, id"
             ),
             {"entity": entity, "me": me},

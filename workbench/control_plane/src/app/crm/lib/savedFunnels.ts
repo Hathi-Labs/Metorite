@@ -8,7 +8,7 @@
 
 import { orderViews, stableJson, type DirtyState, type SavedView as BaseView } from "@/lib/savedViews";
 
-import { RANGE_OPTIONS, rangeDays, type FunnelBasis, type FunnelChoice, type FunnelQuery, type FunnelReportV2, type RangeKey } from "./funnel";
+import { RANGE_OPTIONS, rangeDays, type FunnelBasis, type FunnelChoice, type FunnelQuery, type FunnelReportV2, type FunnelStep, type RangeKey } from "./funnel";
 import { ME } from "./filterBar";
 import { readToken } from "./valueGroups";
 
@@ -92,6 +92,15 @@ export function withFresh(list: readonly SavedFunnel[], fresh: SavedFunnel | nul
 /** The funnels of the Home, in the order of the chips. */
 export function pinnedFunnels(list: readonly SavedFunnel[] | null | undefined): SavedFunnel[] {
   return orderViews((list ?? []).filter((f) => f.pinned)).slice(0, MAX_PINS);
+}
+
+/**
+ * The rows of one tile. A step that no record reached goes, so the tile of a
+ * chain stays short. The first row and the last one ("Won") always stay.
+ */
+export function tileRows(rows: readonly FunnelStep[]): { shown: FunnelStep[]; hidden: number } {
+  const shown = rows.filter((r, i) => r.reached > 0 || i === 0 || i === rows.length - 1);
+  return { shown, hidden: rows.length - shown.length };
 }
 
 /** The link that opens a saved funnel with each choice. */

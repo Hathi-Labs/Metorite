@@ -9,7 +9,7 @@ import { AppHomeFrame, type AppHomeFrameProps } from "@/components/appHome/AppHo
 import { funnelChoices, type FunnelReportV2, type FunnelStep } from "../lib/funnel";
 import {
   choicesLine, funnelDirty, MAX_PINS, pickOf, pinnedFunnels, pipelineLine, savedChoice, savedFunnelHref,
-  savedQuery, withFresh, type FunnelChoices, type SavedFunnel,
+  savedQuery, tileRows, withFresh, type FunnelChoices, type SavedFunnel,
 } from "../lib/savedFunnels";
 import { parseView, selectTab, viewHref } from "../lib/urlState";
 import { FunnelTileBody } from "./HomeFunnels";
@@ -121,7 +121,19 @@ describe("the tiles of the Home", () => {
     const gone = body({ report: null, gone: PIPELINE_GONE[0].message });
     expect(gone).toContain("The pipeline of this funnel is gone.");
     expect(gone).not.toContain("Reading");
+    // And where: the tile opens the funnel.
+    expect(gone).toContain("Pick another one. Open this funnel to do that.");
     expect(body({ stale: true })).toContain("These are the numbers from before.");
+  });
+  it("leaves out each step that no record reached, and says how many", () => {
+    const at = (key: string, reached: number) => step({ key, label: key, reached });
+    const steps = [at("a", 9), at("b", 4), at("c", 0), at("d", 0), at("won", 0)];
+    expect(tileRows(steps)).toEqual({ shown: [steps[0], steps[1], steps[4]], hidden: 2 });
+    expect(tileRows([])).toEqual({ shown: [], hidden: 0 });
+    const html = body({ report: report({ steps }) });
+    expect(html.match(/<li /g)).toHaveLength(3);
+    expect(html).toContain("Steps with no record, not shown: 2");
+    expect(body()).not.toContain("not shown");
   });
   it("keeps the numbers of an owner who left, and says so", () => {
     const html = body({ funnel: funnel({ problems: [{ part: "owner", message: "ana@x.test is not an active member now." }] }) });
@@ -157,6 +169,23 @@ describe("the wiring", () => {
   it("reads a tile only near the view, and only with no gone part", () => {
     expect(read("./HomeFunnels.tsx")).toContain("near && !gone ?");
     expect(read("./HomeFunnels.tsx")).toContain("IntersectionObserver");
+  });
+  it("reads one tile after the other, and the pinned funnels only", () => {
+    const src = read("./HomeFunnels.tsx");
+    // One queue for the region, so each tile waits for the one before. `serialQueue` has its own tests.
+    expect(src).toContain("const [inTurn] = useState(serialQueue);");
+    expect(src).toContain("inTurn(() => getFunnelV2(query))");
+    expect(src.match(/getFunnelV2\(/g)).toHaveLength(1);
+    expect(src).toContain("useSavedFunnels(true, true)");
+  });
+  it("gives the pinned list its own cache key, under the prefix that a write drops", () => {
+    expect(read("../lib/useSavedViews.ts")).toContain('`${KEY}funnel${pinned ? ":pinned" : ""}`');
+  });
+  it("says that a pin worked", () => {
+    const src = read("./SavedFunnelsBar.tsx");
+    expect(src).toContain("is on your CRM Home.");
+    expect(src).toContain("is off your CRM Home.");
+    expect(src.replace(/\s+/g, " ")).toContain('invalidateViews(); if (done) toast.show({ key: "crm-funnel", variant: "success"');
   });
   it("computes no figure of its own", () => {
     for (const file of ["./HomeFunnels.tsx", "../lib/savedFunnels.ts"]) {

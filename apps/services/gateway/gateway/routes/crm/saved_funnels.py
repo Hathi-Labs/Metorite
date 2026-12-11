@@ -120,7 +120,9 @@ async def check_save(db: Any, choices: dict[str, Any]) -> dict[str, Any]:
 
 
 async def problems(db: Any, rows: list[Any]) -> dict[str, list[FunnelProblem]]:
-    """Each saved funnel of *rows*, by id, with each of its parts that is gone."""
+    """Each saved funnel of *rows*, by id, with each of its parts that is gone.
+
+    One question for each different pipeline, and never one for each funnel."""
     if not rows:
         return {}
     members = {str(r.email).lower() for r in (await db.execute(
@@ -132,10 +134,14 @@ async def problems(db: Any, rows: list[Any]) -> dict[str, list[FunnelProblem]]:
     groups = ({g.id for g in vg.approved(await value_groups.read_groups(db, field))}
               if field is not None else set())
     out: dict[str, list[FunnelProblem]] = {}
+    refusals: dict[tuple[str, bool], str | None] = {}
     for row in rows:
         choices = {**_DEFAULTS, **(row.filters or {})}
         found: list[FunnelProblem] = []
-        refusal = await pipeline_refusal(db, choices["pipeline"], choices["chain"])
+        asked = (str(choices["pipeline"]), bool(choices["chain"]))
+        if asked not in refusals:
+            refusals[asked] = await pipeline_refusal(db, *asked)
+        refusal = refusals[asked]
         if refusal is not None:
             found.append(FunnelProblem(part="pipeline", message=refusal))
         owner = str(choices["owner"])

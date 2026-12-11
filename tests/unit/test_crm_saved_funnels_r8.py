@@ -29,7 +29,7 @@ from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
 from tests.unit.test_crm_forms_r8 import _call, _principal
-from tests.unit.test_crm_funnel_v2_r8 import w  # noqa: F401 — a fixture
+from tests.unit.test_crm_funnel_v2_r8 import statements, w  # noqa: F401 — a fixture
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401 — fixtures
     _DB_GATE,
     app_engine,
@@ -294,7 +294,8 @@ async def test_a_funnel_that_was_made_private_takes_no_place(f) -> None:
 
 
 async def test_a_purge_takes_the_address_off_each_pin(f) -> None:
-    from gateway.routes.crm import saved_funnels
+    """Through the purge itself, so the call of `scrub_member` there has a fence."""
+    from gateway.routes.admin import members
 
     from tests.unit._tenant_ladder import tenant_engine_scope
     from tests.unit.test_crm_forms_r8 import _app_dsn
@@ -312,12 +313,47 @@ async def test_a_purge_takes_the_address_off_each_pin(f) -> None:
         scope = bind_tenant(f.a)
         try:
             async with _tenant_session() as db:
-                await saved_funnels.scrub_member(db, f.a, "Ana@funnels.test")
+                await members.purge_crm_member(db, f.a, "Ana@funnels.test")
         finally:
             release_tenant(scope)
     pins = "SELECT array_to_string(pinned_by, ',') FROM crm_views WHERE id = CAST(:i AS uuid)"
     assert f.one(pins, i=ours["id"]) == "bob@funnels.test"
     assert f.one(pins, i=other["id"]) == "ana@funnels.test"
+
+
+async def test_the_home_reads_the_pinned_funnels_only(f) -> None:
+    ana, bob = _member(f.a), _member(f.a, "bob")
+    ours = await _saved(f, _admin(f.a), name="Ours", shared=True)
+    await _saved(f, ana, name="Mine")
+    await _call(f.p, ana, "PUT", f"/views/{ours['id']}/pin")
+
+    async def names(user: Any, entity: str = "funnel") -> list[str]:
+        return [v["name"] for v in await _list(f, user, f"{entity}&pinned=true")]
+
+    assert await names(ana) == ["Ours"]
+    assert await names(bob) == []
+    assert {v["name"] for v in await _list(f, ana)} == {"Ours", "Mine"}
+    # A list of records has no pin, so the word changes nothing there.
+    await _call(f.p, ana, "POST", "/views", {"entity": "leads", "name": "L"})
+    assert await names(ana, "leads") == ["L"]
+
+
+async def test_the_list_asks_once_for_each_different_pipeline(f) -> None:
+    ana = _member(f.a)
+
+    async def cost() -> int:
+        with statements() as seen:
+            await _list(f, ana)
+        return len(seen)
+
+    await _saved(f, ana, name="F0")
+    first = await cost()
+    for i in range(1, 5):
+        await _saved(f, ana, name=f"F{i}", range="365")
+    assert await cost() == first
+    # Another question of the same pipeline is another one.
+    await _saved(f, ana, name="Leads only", chain=False)
+    assert await cost() == first + 1
 
 
 # ── A part that is gone ─────────────────────────────────────────────────────
@@ -415,6 +451,36 @@ async def test_the_change_history_names_a_funnel_and_undoes_it(f, monkeypatch) -
 # ── The migration ───────────────────────────────────────────────────────────
 
 
+def _bare(sql: str) -> str:
+    return sql.replace("BEGIN;", "").replace("COMMIT;", "")
+
+
+async def test_a_replay_of_the_ladder_keeps_a_saved_funnel(f) -> None:
+    """`MIGRATION_REPLAY_ALL=1` runs 287 again, and its check knows no funnel."""
+    [older] = [p for p in _MIGRATIONS.glob("*_crm_views_module_entity.sql")]
+    old = _bare(older.read_text(encoding="utf-8"))
+    entity = ("INSERT INTO crm_views (organization_id, entity, name, owner_email) "
+              "VALUES (CAST(:o AS uuid), :e, 'V', 'ana@funnels.test')")
+    with f.p.admin_engine.connect() as c:
+        trans = c.begin()
+        try:
+            c.execute(text(entity), {"o": f.a, "e": "funnel"})
+            for sql in (old, _bare(_migration()), old):
+                c.exec_driver_sql(sql)
+            c.execute(text(entity), {"o": f.a, "e": "funnel"})
+            c.execute(text(entity), {"o": f.a, "e": "module:Invoices"})
+            # On the check of 250, it still widens.
+            c.exec_driver_sql(
+                "DELETE FROM crm_views; "
+                "ALTER TABLE crm_views DROP CONSTRAINT crm_views_entity_known; "
+                "ALTER TABLE crm_views ADD CONSTRAINT crm_views_entity_known CHECK "
+                "(entity IN ('leads', 'deals', 'contacts', 'organizations'))")
+            c.exec_driver_sql(old)
+            c.execute(text(entity), {"o": f.a, "e": "module:Invoices"})
+        finally:
+            trans.rollback()
+
+
 def _migration() -> str:
     found = [p for p in sorted(_MIGRATIONS.glob("*.sql"))
              if p.name != "schema.generated.sql"
@@ -425,7 +491,7 @@ def _migration() -> str:
 
 @pytest.mark.parametrize("filled", [False, True], ids=["empty", "filled"])
 async def test_the_migration_keeps_each_view_and_runs_twice(f, filled) -> None:
-    sql = _migration().replace("BEGIN;", "").replace("COMMIT;", "")
+    sql = _bare(_migration())
     old = ("ALTER TABLE crm_views DROP COLUMN pinned_by; "
            "ALTER TABLE crm_views DROP CONSTRAINT crm_views_entity_known; "
            "ALTER TABLE crm_views ADD CONSTRAINT crm_views_entity_known CHECK (entity IN "

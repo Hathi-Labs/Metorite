@@ -1325,8 +1325,9 @@ export function patchView(id: string, body: Partial<SavedViewBody>): Promise<Sav
 
 // The saved funnels (CRX 5e): a view of the entity `funnel`. Behind `CRM_SAVED_FUNNELS_ORGS`.
 
-export function listFunnels(): Promise<SavedFunnel[]> {
-  return call<SavedFunnel[]>("/views?entity=funnel");
+/** With `pinned`, the ones on this member's CRM Home only. */
+export function listFunnels(pinned = false): Promise<SavedFunnel[]> {
+  return call<SavedFunnel[]>(`/views?entity=funnel${pinned ? "&pinned=true" : ""}`);
 }
 
 export function createFunnel(name: string, shared: boolean, filters: FunnelChoices): Promise<SavedFunnel> {
