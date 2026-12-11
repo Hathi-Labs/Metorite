@@ -19,6 +19,7 @@ import { getStageTime } from "../lib/api";
 import { useLeadPipelines } from "../lib/useCrmMode";
 import {
   pastLimit,
+  stagesShown,
   stageLimit,
   stageTimeLine,
   stageTimeOptions,
@@ -38,7 +39,7 @@ export default function StageTime({ pipelineId }: { pipelineId: string | null })
   return (
     <Block
       title="Time in stage"
-      blurb="The usual time in each stage."
+      blurb="The median time in each stage."
       method="The median of the stays that ended, with both days recorded. Imported and estimated times do not count. A stage shows a median from 5 stays."
     >
       <div className="mb-4">
@@ -85,10 +86,11 @@ export function StageTimeView({
       </p>
     );
   }
-  const widths = stageTimeWidths(body.stages);
+  const stages = stagesShown(body.stages);
+  const widths = stageTimeWidths(stages);
   return (
     <ul className="space-y-3 sm:space-y-2">
-      {body.stages.map((stage, i) => (
+      {stages.map((stage, i) => (
         <li key={stage.status_id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 text-xs sm:grid-cols-[9rem_minmax(0,1fr)_13rem]">
           <span className="truncate text-foreground" title={stage.name}>
             {stage.name}

@@ -46,6 +46,11 @@ export function stageTimeQuery(choice: string, dealPipeline: string | null): Sta
   return { entity: "leads", pipeline: choice.startsWith(IN) ? choice.slice(IN.length) : null };
 }
 
+/** The stages to draw. A closing stage is no wait, so it shows only with a median. */
+export function stagesShown(stages: StageTimeStage[]): StageTimeStage[] {
+  return stages.filter((s) => s.median_days !== null || (s.type !== "won" && s.type !== "lost"));
+}
+
 /** The words of one stage. A median never shows without the stays that it is over. */
 export function stageTimeLine(stage: StageTimeStage): string {
   if (stage.median_days === null) return "Not enough recorded stays yet";

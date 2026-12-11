@@ -88,7 +88,7 @@ export function cellMarks(item: JourneyItem): { text: string; tone: "neutral" | 
     marks.push({ text: item.lost_reason ? `Lost: ${item.lost_reason}` : "Lost", tone: "destructive" });
   }
   if (item.reopened) marks.push({ text: "Opened again", tone: "neutral" });
-  if (item.past_limit_days) marks.push({ text: `Past the limit of ${medianLabel(item.past_limit_days)}`, tone: "warning" });
+  if (item.past_limit_days) marks.push({ text: `Past the ${item.past_limit_days}-day limit`, tone: "warning" });
   if (item.gone) marks.push({ text: "Deleted stage", tone: "neutral" });
   return marks;
 }

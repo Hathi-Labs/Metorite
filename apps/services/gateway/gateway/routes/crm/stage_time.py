@@ -17,9 +17,8 @@ A stay is one visit to a stage that **ended** with a move in the log.
 
 1. **Both days are recorded.** A stay starts at the row before the move, or at
    the birth of a record that was made here. An import day is never a start. A
-   stay that starts at a row of the backfill counts nowhere, and one that starts
-   at an ``entered`` row of the Zoho history counts nowhere. The row before has
-   to name the stage that the move leaves. If not, a change was not recorded.
+   stay that starts at an ``entered`` row counts only for a live row. A row of
+   the backfill or of the Zoho history is no start. The row before has to name the stage that the move leaves. If not, a change was not recorded.
 2. **The stage.** The id decides. The name decides for a row with no id, or
    with an id that names no stage now.
 3. **The pipeline.** It is the one that the row before names, else the one of the
@@ -47,7 +46,7 @@ from gateway.routes.crm.core import (
     default_deal_pipeline_sql,
     load_row,
 )
-from gateway.routes.crm.pipeline import ENTITY_TYPES, ORIGIN_BACKFILL, ORIGIN_LIVE
+from gateway.routes.crm.pipeline import ENTITY_TYPES, ORIGIN_LIVE
 from sqlalchemy import text
 
 #: The ``detail.code`` of the 404 of an org off ``CRM_STAGE_TIME_ORGS``.
@@ -109,7 +108,7 @@ def _stays_sql(entity: Entity, pipeline: str | None, one_stage: bool) -> str:
         "AND m.event = 'move' "
         "AND CASE WHEN p.id IS NULL THEN "
         "COALESCE(r.ext_source, '') = '' AND r.zoho_id IS NULL "
-        "WHEN p.origin = :backfill OR (p.event = :entered AND p.origin IS DISTINCT FROM :live) "
+        "WHEN p.event = :entered AND p.origin IS DISTINCT FROM :live "
         "THEN false "
         "WHEN p.to_status_id IS NOT NULL AND m.from_status_id IS NOT NULL "
         "THEN p.to_status_id = m.from_status_id "
@@ -129,7 +128,7 @@ async def stage_times(
     :data:`NO_PIPELINE`, or None for all of them."""
     bound = {
         "org": current_tenant(), "kind": ENTITY_TYPES[entity.slug],
-        "entered": EVENT_ENTERED, "backfill": ORIGIN_BACKFILL, "live": ORIGIN_LIVE,
+        "entered": EVENT_ENTERED, "live": ORIGIN_LIVE,
     }
     if pipeline not in (None, NO_PIPELINE):
         bound["pipeline"] = pipeline

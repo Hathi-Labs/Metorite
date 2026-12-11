@@ -41,12 +41,12 @@ describe("the stage of now on the strip", () => {
     expect(cellUsual(item())).toBe("");
   });
   it("marks a deal past its limit, and draws both", () => {
-    expect(cellMarks(item({ past_limit_days: 10 }))).toEqual([{ text: "Past the limit of 10 days", tone: "warning" }]);
+    expect(cellMarks(item({ past_limit_days: 10 }))).toEqual([{ text: "Past the 10-day limit", tone: "warning" }]);
     const draw = (i: JourneyItem) =>
       renderToStaticMarkup(createElement(JourneyView, { journey: { lead: null, deal: null, items: [i] }, entity: "deals" }));
     const html = draw(item({ usual, past_limit_days: 10 }));
     expect(html).toContain("Median 9 days · 12 recorded stays");
-    expect(html).toContain("Past the limit of 10 days");
+    expect(html).toContain("Past the 10-day limit");
     expect(draw(item())).not.toMatch(/Median|limit/);
   });
 });
@@ -58,6 +58,11 @@ describe("the words of the card", () => {
     const html = view([stage({ median_days: null, samples: 4 })]);
     expect(html).toContain("No stage has 5 recorded stays yet");
     expect(html).not.toContain("<li");
+  });
+  it("hides a closing stage with no median", () => {
+    const html = view([stage(), stage({ status_id: "w", name: "Closed Won", type: "won", median_days: null })]);
+    expect(html).toContain("Meet");
+    expect(html).not.toContain("Closed Won");
   });
   it("says the limit, and a median past it", () => {
     expect(stageLimit(stage())).toBe("");
