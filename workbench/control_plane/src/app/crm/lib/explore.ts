@@ -407,9 +407,10 @@ export type ExploreChart = { currency: string | null; spec: Record<string, unkno
 /**
  * One bar chart for each currency of the answer, or one chart for an answer with
  * no money. The chart is the one renderer (`kinds.mjs`): this builds its spec.
+ * The spec holds no title: the card names the report, and a caption names the currency.
  * A group with no value in a currency is a zero bar there, and the table says "No value" only for an average.
  */
-export function exploreCharts(body: AggregateBody, title: string): ExploreChart[] {
+export function exploreCharts(body: AggregateBody): ExploreChart[] {
   const groups = body.groups.slice(0, CHART_BARS);
   if (groups.length === 0) return [];
   const codes = currencies(body);
@@ -418,7 +419,6 @@ export function exploreCharts(body: AggregateBody, title: string): ExploreChart[
     shownGroups: groups.length,
     spec: {
       type: "bar",
-      title: currency ? `${title} (${currency})` : title,
       labels: groups.map((g) => g.label || "(none)"),
       values: groups.map((g) => valueIn(body, g, currency) ?? 0),
     },

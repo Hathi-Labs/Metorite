@@ -142,7 +142,8 @@ export default function ExploreScreen({
         </Button>
       </div>
 
-      <div className="flex flex-wrap items-center gap-3" role="group" aria-label="What to show">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2" role="group" aria-label="What to show">
+        <span className="text-xs text-muted-foreground">Show</span>
         <SelectButton
           label="Records"
           value={choice.entity}
@@ -169,6 +170,7 @@ export default function ExploreScreen({
             widthClass="w-48"
           />
         ) : null}
+        <span className="text-xs text-muted-foreground">grouped by</span>
         <SelectButton
           label="Group by"
           value={groupValue(choice)}
@@ -289,7 +291,7 @@ function Result({
       </div>
     );
   }
-  const charts = exploreCharts(body, title);
+  const charts = exploreCharts(body);
   const { rows, other, total, heads } = exploreRows(body);
   const grouped = body.groups.length > 0 && Boolean(body.group_by || body.group_field);
   // Each row that opens no list says why, once, in words.
@@ -300,6 +302,7 @@ function Result({
       {grouped
         ? charts.map((c) => (
             <div key={c.currency ?? "all"} data-explore-chart="">
+              {c.currency && charts.length > 1 ? <p className="text-xs font-medium text-foreground">{c.currency}</p> : null}
               <div aria-hidden="true">
                 <LiveChart
                   bare

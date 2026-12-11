@@ -218,17 +218,19 @@ describe("money in several currencies", () => {
   });
 
   it("draws one chart for each currency, named by its code", () => {
-    const charts = exploreCharts(MONEY, "Deals: total amount, by owner");
+    const charts = exploreCharts(MONEY);
     expect(charts.map((c) => c.currency)).toEqual(["INR", "USD"]);
     expect(charts[0].spec).toMatchObject({ type: "bar", labels: ["A", "B", "C"], values: [1000, 0, 500] });
-    expect(charts[1].spec).toMatchObject({ values: [50, 30, 0], title: "Deals: total amount, by owner (USD)" });
+    expect(charts[1].spec).toMatchObject({ values: [50, 30, 0] });
+    // The card names the report, and a caption names the currency: the chart holds no title of its own.
+    expect(charts[1].spec).not.toHaveProperty("title");
   });
 
   it("shows a plain count and a plain field with no currency", () => {
     const body: AggregateBody = { entity: "leads", measure: "count", group_by: "owner", groups: [{ key: "a", label: "A", value: 4 }], total: 4, records: 4 };
     expect(currencies(body)).toEqual([]);
     expect(exploreRows(body).heads).toEqual([null]);
-    expect(exploreCharts(body, "t")).toHaveLength(1);
+    expect(exploreCharts(body)).toHaveLength(1);
     expect(exploreRows({ ...body, measure: "avg", total: 2.456, groups: [{ key: "a", label: "A", value: 2.456 }] }).total.cells[0].text).toBe("2.46");
   });
 
@@ -241,7 +243,7 @@ describe("money in several currencies", () => {
   it("cuts the chart to the bars that kinds.mjs takes, and says so", () => {
     const groups = Array.from({ length: CHART_BARS + 5 }, (_, i) => ({ key: `k${i}`, label: `G${i}`, value: i }));
     const body: AggregateBody = { entity: "leads", measure: "count", group_by: "source", groups, total: 99, records: 99 };
-    expect((exploreCharts(body, "t")[0].spec.labels as string[]).length).toBe(CHART_BARS);
+    expect((exploreCharts(body)[0].spec.labels as string[]).length).toBe(CHART_BARS);
     expect(chartNote(body)).toBe("The chart shows the first 30 of 35 groups. The table has all of them.");
     expect(chartNote({ ...body, groups: groups.slice(0, 5) })).toBeNull();
   });
