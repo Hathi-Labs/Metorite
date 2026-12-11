@@ -33,7 +33,13 @@ from gateway.routes.crm import forms as crm_forms
 from tests.unit import _r8_lists as r8_lists
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_crm_forms_r8 import _admin, _call, _code, _exec, _q, _rep
-from tests.unit.test_crm_public_form_r8 import _app_dsn, _door, _form, _submit, ns  # noqa: F401 — a fixture
+from tests.unit.test_crm_public_form_r8 import (  # noqa: F401 — a fixture
+    _app_dsn,
+    _door,
+    _form,
+    _submit,
+    ns,
+)
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401 — fixtures
     _DB_GATE,
     app_engine,
