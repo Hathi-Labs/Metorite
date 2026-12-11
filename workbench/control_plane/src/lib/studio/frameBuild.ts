@@ -109,7 +109,10 @@ function kitOptions(root: string, opts: KitBuildOptions = {}): BuildOptions {
     jsx: "automatic",
     logLevel: "silent",
     legalComments: "none",
-    define: { "process.env.NODE_ENV": '"production"' },
+    // ⚠️ The empty brand is for `lib/icons.tsx`, which reads the brand when it
+    // loads (AROH-10h, task 6080). A frame has no `process`, and it draws
+    // Lucide in each brand. Fence: `lib/iconPackFrames.test.ts`.
+    define: { "process.env.NODE_ENV": '"production"', "process.env.NEXT_PUBLIC_BRAND": '""' },
     tsconfig: path.join(root, "tsconfig.json"),
     plugins: [kitPlugin(root, opts)],
   };

@@ -10,7 +10,7 @@ the access rule (403). Then ``flags.require_crm_recycle_bin`` gives 404 to an or
 An admin can list and erase while rows are there, also off the flag or in Mirror mode.
 
 **The write.** :func:`keep` copies a record, its timeline rows and its links into
-``crm_deleted_records`` (migration 718), in the transaction of its delete. So a delete
+``crm_deleted_records`` (migration 722), in the transaction of its delete. So a delete
 that rolls back leaves no row here. Off the flag it sends no SQL.
 
 Two paths of a delete call it: ``records.delete_record`` (the route, and the chat's
@@ -452,7 +452,8 @@ async def _put_timeline(db: Any, entity: Entity, entry: Any, said: list[str]) ->
     special = {"organization_id": "d.organization_id",
                entity.activity_column: "d.record_id",
                "module_record_id": "(SELECT x.id FROM crm_module_records x "
-                                   "WHERE x.id = r.module_record_id)",
+                                   "WHERE x.id = r.module_record_id "
+                                   "AND x.ext_source IS DISTINCT FROM 'salesforce')",
                "zoho_id": "CASE WHEN NOT EXISTS (SELECT 1 FROM crm_activities x "
                           "WHERE x.zoho_id = r.zoho_id) THEN r.zoho_id END",
                "ext_id": "CASE WHEN NOT EXISTS (SELECT 1 FROM crm_activities x WHERE "
