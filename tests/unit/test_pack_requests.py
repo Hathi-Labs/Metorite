@@ -120,6 +120,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "crm_form_submissions": ("show today's form submissions",),
     "crm_form_targets": ("which crm fields can a web form fill",),
     "crm_get_form": ("show me the contact form",),
+    # WF-2d (task 5897): a module from the questions of a form.
+    "crm_module_from_form": ("make a module from this form", "turn this form into a module"),
     "crm_list_forms": ("list my web forms",),
     "crm_new_form_link": ("give the lead form a new link",),
     "crm_pause_form": ("pause the demo form",),

@@ -467,6 +467,8 @@ No CRM agent exists to hand a task to.
   "Event sign-ups". When the member asks for one, call crm_create_module now.
   Choose its name, its stages and its fields yourself. The card is the question.
   Say that stages and fields cannot be taken away later.
+- To make a module from a web form, call crm_module_from_form. It makes one field
+  for each question, and the form then sends its answers to the module.
 - To put a person or a thing in a module, call crm_add_module_record with the
   name of the module. crm_list_modules names the company's own modules as its own.
 - On a refusal, tell the member its words. Never name a tool to the member.
@@ -480,6 +482,11 @@ _MODULE_ACT = re.compile(
 _MODULE_RECORD = re.compile(
     r"(?i)\b(?:add|put|log|save|enter)\b[^.?!\n]{0,60}?\b(?:to|in|into)\s+(?:the\s+|my\s+|our\s+)?"
     r"[\w'\u2019 -]{1,40}?\bmodule\b"
+)
+#: "turn this form into a module" (WF-2d).
+_MODULE_FORM = re.compile(
+    r"(?i)\b(?:turn|make|convert)\b[^.?!\n]{0,40}?\bforms?\b[^.?!\n]{0,20}?\binto\s+"
+    r"(?:a|an|my|our|its\s+own)\s+(?:[\w'\u2019-]+\s+){0,2}?module\b"
 )
 
 #: The member's words that load ``crm-forms`` by the act. ``_FORM_ACT`` is "make
@@ -3018,14 +3025,14 @@ PACKS: dict[str, Pack] = {
         words=_AGENT_REGISTRY_WORDS,
         delegation_refusal=_AGENT_REGISTRY_DELEGATION_REFUSED,
     ),
-    # CRX-1b (task 2734): the two module tools. DARK: no surface, not in FOLLOWS, and
+    # CRX-1b (task 2734): the module tools. DARK: no surface, not in FOLLOWS, and
     # ``packs_on`` adds it only for an org on CRM_MODULES_ORGS. Off the flag, no tool, no
     # pack and no word of it reaches a turn.
     "crm-modules": Pack(
         slug="crm-modules",
         when="Load to make a module of the company's own in the CRM, or to add a record to one.",
         rules=_CRM_MODULES_RULES,
-        references=(_MODULE_ACT, _MODULE_RECORD),
+        references=(_MODULE_ACT, _MODULE_RECORD, _MODULE_FORM),
         words=("crm module", "crm modules", "my own module", "our own module", "custom crm module"),
         delegation_refusal=_CRM_DELEGATION_REFUSED,
         quiet_on=("studio",),

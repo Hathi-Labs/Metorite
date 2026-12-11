@@ -2175,10 +2175,11 @@ MIRROR_RECORD_WRITES: frozenset[str] = frozenset({
 #: the run, and the model never offers it.
 PIPELINE_WRITES: frozenset[str] = frozenset({"crm_create_pipeline"})
 
-#: The two CRM writes that ``CRM_MODULES_ORGS`` keeps out of a run (CRX-1b, task 2734).
+#: The CRM writes that ``CRM_MODULES_ORGS`` keeps out of a run (CRX-1b, task 2734, and WF-2d).
 #: An org off the list gets 404 from the routes, so the tools leave the run, and the
 #: model never offers them. A flag-off run is the run of before.
-MODULE_WRITES: frozenset[str] = frozenset({"crm_create_module", "crm_add_module_record"})
+MODULE_WRITES: frozenset[str] = frozenset({
+    "crm_create_module", "crm_add_module_record", "crm_module_from_form"})
 
 
 def _crm_modules_open() -> bool:

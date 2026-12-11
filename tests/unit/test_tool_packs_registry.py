@@ -640,12 +640,12 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # (CRM-M10 S10a, task 4943), and the seven writes of the web forms
     # (CRM-M10 S10b, task 5352), and the test submit of a form (CRM-M10-UX-4,
     # task 5014), and the two tools of the modules that a company makes
-    # (CRX-1b, task 2734).
-    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 = 95.
+    # (CRX-1b, task 2734), and the module from a form (WF-2d, task 5897).
+    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 + 1 = 96.
     # The owner chooses the pack of a tool, so those are not in crm-records: with
     # the 12 shared reads, 80 tools are not in it (12 + 2 + 5 + 6 + 6 + 3 + 3
-    # + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 = 82).
-    assert len(scope) == 95, "non-vacuity: the owner declares 95 tools"
+    # + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 + 1 = 83).
+    assert len(scope) == 96, "non-vacuity: the owner declares 96 tools"
     family = sf.SKILL_FAMILIES["crm-records"]
     assert tuple(family["tools"]) == CRM_TOOLS and family["owner"] == CRM
     assert set(family["tools"]) <= scope
@@ -684,10 +684,10 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
         "crm_form_embed", "crm_create_form", "crm_update_form", "crm_pause_form",
         "crm_publish_form", "crm_close_form", "crm_new_form_link", "crm_delete_form",
         "crm_test_form"}
-    # CRX-1b (task 2734): the two module tools are in their own dark pack.
+    # CRX-1b (task 2734) and WF-2d (task 5897): the module tools are in their own dark pack.
     assert set(sf.SKILL_FAMILIES["crm-modules"]["tools"]) == {
-        "crm_create_module", "crm_add_module_record"}
-    assert len(scope - set(family["tools"])) == 82
+        "crm_create_module", "crm_add_module_record", "crm_module_from_form"}
+    assert len(scope - set(family["tools"])) == 83
     assert "crm_change_history" in family["tools"]
     assert "crm_change_history" not in _orchestrator_scope()
 

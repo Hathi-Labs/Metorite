@@ -111,6 +111,8 @@ LOGGED: dict[str, str] = {
     "POST /crm/forms/{form_id}/pause": "a pause (company); a paused form logs nothing",
     "POST /crm/forms/{form_id}/close": "a close (always_ask)",
     "POST /crm/forms/{form_id}/rotate-token": "a new link (always_ask); the row holds no token",
+    # WF-2d (task 5897): two rows, one of the module and one of the form (company).
+    "POST /crm/forms/{form_id}/module": "a module from a form (company)",
     "POST /crm/forms/{form_id}/confirmation-mail/approve": "the approval of the thank-you mail (always_ask)",
 }
 
