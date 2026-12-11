@@ -517,9 +517,10 @@ export const NAV_SECTIONS: NavSection[] = [
         // production). For any other org the app shows its off state.
         launch: "live",
       },
-      // TC-4 (task 6038, `team_chats.md` §8). ⚠️ `preview`, and the gateway also
-      // answers 404 while `TEAM_CHATS_ORGS` does not hold the org. The page then
-      // says that Team chats is not on yet. The feature is `chat`, because the
+      // TC-4 (task 6038, `team_chats.md` §8). `live` since 2026-12-11, by owner
+      // decision on task 6039 (TC-L1, task 6161). ⚠️ The gateway answers only
+      // for an org on `TEAM_CHATS_ORGS`, which is `*` on production. For any
+      // other org the page says that Team chats is not on yet. The feature is `chat`, because the
       // gateway gates each `/team-chats` route on it.
       {
         href: "/team-chats",
@@ -529,7 +530,7 @@ export const NAV_SECTIONS: NavSection[] = [
         icon: "MessagesSquare",
         note: "The messages of the company's groups",
         feature: "chat",
-        launch: "preview",
+        launch: "live",
       },
       // The six Center landing pages, kept as `preview` so they remain
       // reachable with the flag on and by URL always (D49 / launch_surface.md

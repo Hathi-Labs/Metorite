@@ -92,6 +92,7 @@ from gateway.routes.crm.core import (
     EFFECTIVE_STATUS_COLUMNS,
     OPEN_LEAD_SQL,
     PIPELINE_STAGE_COLUMNS,
+    SHOWN_MOVES_SQL,
     WEIGHTED_SQL,
     WEIGHTED_TYPES,
     StatusModel,
@@ -614,7 +615,7 @@ async def funnel_report(
                 # `from_status`, already names the stage the deal came in at.
                 "SELECT entity_id, from_status, to_status, dwell_seconds "
                 "FROM crm_status_changes WHERE entity_type = :entity_type "
-                "AND event = 'move'"
+                f"AND event = 'move' AND {SHOWN_MOVES_SQL}"
             ),
             {"entity_type": DEAL_ENTITY_TYPE},
         )).fetchall()

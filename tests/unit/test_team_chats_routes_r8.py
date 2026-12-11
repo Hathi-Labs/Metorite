@@ -2067,7 +2067,7 @@ def logs(ns, monkeypatch, caplog):
     """Each log line of the package and of the routes while the test runs. The
     logger of a module is a new one, so a cached one cannot hide a line."""
     caplog.set_level(logging.DEBUG)
-    for module in (ingest, sweep):
+    for module in (ingest, sweep, imports):
         monkeypatch.setattr(module, "_log", structlog.get_logger("tc2b"))
     with structlog.testing.capture_logs() as events:
         yield lambda: "\n".join([*(json.dumps(e, default=str) for e in events),
@@ -2094,6 +2094,29 @@ async def test_no_log_line_holds_a_text_a_name_a_phone_or_a_title(ns, logs) -> N
     await _http(ns, "admin", "DELETE", path)
     shown = logs()
     assert "team_chats.ingested" in shown and "team_chats.swept" in shown
+    assert not _leaks(shown), shown
+
+
+@_DB_GATE
+async def test_a_refused_import_logs_one_line_with_a_code_and_nothing_private(ns, logs) -> None:
+    """TC-L4: each import that does not succeed gives ONE ``import_refused``
+    line, and one that succeeds gives ONE ``import_done`` line."""
+    t = _noon()
+    file = _export((t, SECRET_NAME, SECRET_TEXT), (t, f"+{SECRET_PHONE}", "hi"))
+    made = await _add(ns, file, title=SECRET_TITLE)
+    chat = made.json()["chat"]["id"]
+    new = await _add(ns, b"hello\nthere\n", title=f"{SECRET_TITLE} two")
+    later = await _later(ns, chat, b"hello\nthere\n")
+    assert (new.status_code, later.status_code) == (422, 422)
+    shown = logs()
+    lines = [json.loads(x) for x in shown.splitlines() if x.startswith("{")]
+    refused = [e for e in lines if e.get("event") == "team_chats.import_refused"]
+    assert [(e["code"], e["status"], e["kind"]) for e in refused] == [
+        ("no_messages", 422, "new"), ("no_messages", 422, "later")]
+    assert refused[1]["channel_id"] == chat and refused[0]["organization_id"] == str(ns.a)
+    assert all(e["log_level"] == "info" for e in refused)
+    done = [e for e in lines if e.get("event") == "team_chats.import_done"]
+    assert len(done) == 1 and done[0]["kind"] == "new" and done[0]["added"] == 2
     assert not _leaks(shown), shown
 
 

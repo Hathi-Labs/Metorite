@@ -227,3 +227,47 @@ describe("the heading comes from a component", () => {
     expect(offenders).toEqual([]);
   });
 });
+
+describe("AppHeading writes the heading element, for the bar and for one page with no bar", () => {
+  // Task 6143. `AppTopBar.tsx` exports `AppHeading`, and the `<h1>` scan
+  // above cannot see a file that uses it. So this list names each file that
+  // may. The Home of an Aroh build has no bar, and its banner holds the
+  // heading. A new page takes a bar or a heading component, not this list.
+  const MAY_USE_APP_HEADING = ["lib/shell/ArohHome.tsx"];
+  const USES = /<AppHeading[\s>]/g;
+  const code = (rel: string) => stripComments(fs.readFileSync(path.join(SRC, rel), "utf8"));
+  function sourceFiles(dir: string, out: string[] = []): string[] {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) sourceFiles(full, out);
+      else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) out.push(full);
+    }
+    return out;
+  }
+
+  it("only the named page uses it outside the bar's own file", () => {
+    // `.ts` files too: a re-export under another name from a `.ts` file
+    // hides the name from every page that takes it. Test files only quote it.
+    const users = sourceFiles(SRC)
+      .filter((f) => path.basename(f) !== APP_BAR)
+      .filter((f) => /\bAppHeading\b/.test(stripComments(fs.readFileSync(f, "utf8"))))
+      .map((f) => path.relative(SRC, f).split(path.sep).join("/"));
+    expect(users).toEqual(MAY_USE_APP_HEADING);
+  });
+
+  it("the bar's file uses it once, for the name, and writes the element once, in AppHeading", () => {
+    const bar = code(`components/${APP_BAR}`);
+    expect(bar.match(USES) ?? []).toHaveLength(1);
+    expect(bar).toMatch(/export function AppHeading\([^)]*\)[^{]*\{\s*return <h1 className=\{className\}>\{children\}<\/h1>;\s*\}/);
+  });
+
+  it.each(MAY_USE_APP_HEADING)("%s uses it once and draws no bar, so the page has one heading of level 1", (rel) => {
+    const page = code(rel);
+    expect(page.match(USES) ?? []).toHaveLength(1);
+    expect(page).not.toMatch(/<AppTopBar\b/);
+    // One export, the page itself. An exported part that wraps the heading
+    // gives it to a file that this list does not name.
+    expect(page.match(/^export\b.*$/gm) ?? []).toHaveLength(1);
+    expect(page).toMatch(/^export default function \w+\(/m);
+  });
+});
