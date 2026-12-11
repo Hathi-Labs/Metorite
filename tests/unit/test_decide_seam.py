@@ -54,6 +54,8 @@ BEFORE: dict[str, tuple[str, bool]] = {
     "crm.map_target": ("crm_decide_orgs", True),
     "crm.map_stage": ("crm_decide_orgs", True),
     "crm.map_catalogue": ("crm_decide_orgs", True),
+    # CRX 2b (task 6056): the suggestions of the value groups.
+    "crm.value_groups": ("crm_decide_orgs", True),
 }
 #: DEC-2a: the three yes/no steps of Tasks AI.
 DEC2A = ("projects.vague_title", "projects.atomize_dedup", "projects.commitment")

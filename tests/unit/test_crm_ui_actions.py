@@ -98,7 +98,9 @@ SPEC = REPO_ROOT / "project-docs" / "specs" / "crm_conversational.md"
 #: CRM-M4b (task 2045) gave the PATCH of a pipeline a tool, for the feed of a
 #: lead pipeline (13 to 12). The rename of a pipeline still has no chat tool:
 #: the CRM-M2j row of crm_conversational.md tracks it.
-PLANNED_CEILING = 12
+#: CRM-M3c (task 2042) paid the three stage routes of a pipeline: the three
+#: stage tools take a `pipeline` (12 to 9).
+PLANNED_CEILING = 9
 
 #: The directory of the CRM client files, relative to ``src``.
 CLIENT_DIR = "app/crm/lib/"

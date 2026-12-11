@@ -46,6 +46,8 @@ import type {
 import type { BusinessRule, MyChoice, RuleScope, RulesBody } from "./rules";
 import { CHANGE_PAGE_SIZE, type ChangeList } from "./changeHistory";
 import type { PipelinePlan } from "./newPipeline";
+import { funnelParams, type FunnelDropped, type FunnelQuery, type FunnelReportV2 } from "./funnel";
+import type { Journey, JourneyEntity } from "./journey";
 import type { RecordCounts, ResetThen } from "./setup";
 import type { ResetResult } from "./startOver";
 import type {
@@ -64,6 +66,7 @@ import type {
   Organization,
   OwnerLeaderboard,
   Pipeline,
+  LeadPipelineReport,
   PipelineReport,
   StageMetadataReport,
   Status,
@@ -397,6 +400,49 @@ export function setPipelineFeed(id: string, feeds: string | null): Promise<DealP
   );
 }
 
+// The stages of one pipeline (CRM-M3c, task 2042). Native mode and an admin
+// only. Each write wakes `usePipelines`, so the board and the card follow.
+
+/** Put a stage in one pipeline: a `status_id`, or the `name` of a new stage. */
+export function addPipelineStage(id: string, body: Record<string, unknown>): Promise<DealPipeline> {
+  return writeAndWake(() =>
+    call<DealPipeline>(`/pipelines/${encodeURIComponent(id)}/stages`, { method: "POST", body: JSON.stringify(body) }),
+  );
+}
+
+/** Take a stage out of one pipeline. A stage that holds deals is a 409 with the count. */
+export function removePipelineStage(id: string, statusId: string): Promise<DealPipeline> {
+  return writeAndWake(() =>
+    call<DealPipeline>(`/pipelines/${encodeURIComponent(id)}/stages/${encodeURIComponent(statusId)}`, {
+      method: "DELETE",
+    }),
+  );
+}
+
+/** The win chance and the warning days of a stage in one pipeline. */
+export function setPipelineStageValues(
+  id: string,
+  statusId: string,
+  values: Record<string, number | null>,
+): Promise<unknown> {
+  return writeAndWake(() =>
+    call(`/pipelines/${encodeURIComponent(id)}/stages/${encodeURIComponent(statusId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(values),
+    }),
+  );
+}
+
+/** The column order of one pipeline. `seen` is the order the admin saw. */
+export function orderPipelineStages(id: string, ids: string[], seen?: string[]): Promise<DealPipeline> {
+  return writeAndWake(() =>
+    call<DealPipeline>(`/pipelines/${encodeURIComponent(id)}/stages/order`, {
+      method: "PUT",
+      body: JSON.stringify({ ids, ...(seen ? { seen } : {}) }),
+    }),
+  );
+}
+
 /**
  * The one place a deal changes lane. `board.moveRequest` decides the shape and
  * this issues it — the drag and the status pill therefore send the same
@@ -530,16 +576,58 @@ export function importZohoStages(
 // payload so the surface can label the number it is showing rather than
 // assuming one.
 
-export function getPipelineReport(): Promise<PipelineReport> {
-  return call<PipelineReport>("/reports/pipeline");
+// The three deal reports take an optional deal pipeline (CRM-M3f). No id reads
+// every pipeline, as before. Each one builds its query string as `getPipeline`
+// does, so the chat-parity reader can follow the path.
+
+export function getPipelineReport(pipelineId?: string | null): Promise<PipelineReport> {
+  const params = new URLSearchParams();
+  if (pipelineId) params.set("pipeline_id", pipelineId);
+  const qs = params.toString();
+  return call<PipelineReport>(`/reports/pipeline${qs ? `?${qs}` : ""}`);
 }
 
-export function getFunnelReport(): Promise<FunnelReport> {
-  return call<FunnelReport>("/reports/funnel");
+export function getFunnelReport(pipelineId?: string | null): Promise<FunnelReport> {
+  const params = new URLSearchParams();
+  if (pipelineId) params.set("pipeline_id", pipelineId);
+  const qs = params.toString();
+  return call<FunnelReport>(`/reports/funnel${qs ? `?${qs}` : ""}`);
 }
 
-export function getWinLossReport(): Promise<WinLossReport> {
-  return call<WinLossReport>("/reports/win-loss");
+// ── The funnel of drop-offs (CRX 4d, task 6059) ───────────────────────────
+// `GET /crm/reports/funnel/v2` and its `/dropped`. Behind `CRM_FUNNEL_ORGS`.
+
+export function getFunnelV2(query: FunnelQuery, signal?: AbortSignal): Promise<FunnelReportV2> {
+  return call<FunnelReportV2>(`/reports/funnel/v2?${funnelParams(query)}`, { signal });
+}
+
+export function getFunnelDropped(
+  query: FunnelQuery,
+  step: string,
+  page = 1,
+  signal?: AbortSignal,
+): Promise<FunnelDropped> {
+  return call<FunnelDropped>(
+    `/reports/funnel/v2/dropped?${funnelParams(query, { step, page })}`,
+    { signal },
+  );
+}
+
+/** The journey of one lead or deal (CRX 5a, task 6105). Behind `CRM_JOURNEY_STRIP_ORGS`. */
+export function getJourney(entity: JourneyEntity, id: string): Promise<Journey> {
+  return call<Journey>(`/${entity}/${encodeURIComponent(id)}/journey`);
+}
+
+export function getWinLossReport(pipelineId?: string | null): Promise<WinLossReport> {
+  const params = new URLSearchParams();
+  if (pipelineId) params.set("pipeline_id", pipelineId);
+  const qs = params.toString();
+  return call<WinLossReport>(`/reports/win-loss${qs ? `?${qs}` : ""}`);
+}
+
+/** The leads and conversions of each lead pipeline (CRM-M3f). */
+export function getLeadPipelineReport(): Promise<LeadPipelineReport> {
+  return call<LeadPipelineReport>("/reports/lead-pipelines");
 }
 
 export function getOwnerLeaderboard(): Promise<OwnerLeaderboard> {
@@ -712,6 +800,8 @@ export type CrmModeBody = {
    * create a pipeline. Each other CRM leaves it out.
    */
   pipeline_create?: boolean;
+  /** CRM-M3c: true when `CRM_STAGE_EDIT_ORGS` opens the stages of each pipeline. */
+  stage_edit?: boolean;
   /**
    * CRM-FORMS-UI (task 4934): true when `CRM_FORMS_ORGS` lets this Native org
    * use the Forms section. Each other CRM leaves it out.
@@ -719,11 +809,31 @@ export type CrmModeBody = {
   forms?: boolean;
   /** WF-4 (task 5900): true when `CRM_FORM_LANDING_ORGS` lets this org make a landing page of a form. */
   form_landing?: boolean;
+  /** CRX 2b (task 6056): true when `CRM_VALUE_GROUPS_ORGS` lets this org group its lead sources. */
+  value_groups?: boolean;
+  /** WF-3a (task 6089): true when `CRM_FORM_STUDIO_ORGS` lets this org use the start box and the four steps. */
+  form_studio?: boolean;
+  /** UX-1b2 (task 5568): true when `CRM_FORM_RETRY_ORGS` holds this org. The form editor shows its banners. */
+  form_retry?: boolean;
+  /** WF-3c (task 6092): true when `CRM_FORM_DRAFT_ORGS` holds this org. A live form then keeps its changes until Update. */
+  form_draft?: boolean;
+  /** WF-3d (task 6093): true when `CRM_FORM_KIT_ORGS` holds this org. The editor then offers choose many, a rating and "show only if". */
+  form_kit?: boolean;
   /**
    * CRX-1b (task 2734): true when `CRM_MODULES_ORGS` lets this Native org make
    * modules of its own. Each other CRM leaves it out.
    */
   modules?: boolean;
+  /**
+   * CRX 4c (task 6059): true when `CRM_FUNNEL_ORGS` lets this Native org use the
+   * funnel of drop-offs. Each other CRM leaves it out.
+   */
+  funnel?: boolean;
+  /**
+   * CRX 5a (task 6105): true when `CRM_JOURNEY_STRIP_ORGS` gives this Native org the
+   * journey strip of a record. Each other CRM leaves it out.
+   */
+  journey?: boolean;
 };
 
 /**
