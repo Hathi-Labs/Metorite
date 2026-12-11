@@ -501,7 +501,10 @@ export function serializeView(view: CrmView): string {
   ) {
     params.set("layout", view.layout);
   }
-  if (view.pipelineId && view.tab === "deals") params.set("pipeline", view.pipelineId);
+  // The Deals board and the Reports tab (CRM-M3f) keep their pipeline in the link.
+  if (view.pipelineId && (view.tab === "deals" || view.tab === "reports")) {
+    params.set("pipeline", view.pipelineId);
+  }
   if (view.q.trim()) params.set("q", view.q.trim());
   if (view.statusId) params.set("status", view.statusId);
   if (view.includeConverted) params.set("converted", "1");
@@ -608,6 +611,9 @@ export function selectTab(view: CrmView, tab: CrmView["tab"]): CrmView {
     includeConverted: false,
     sort: null,
     dir: "desc",
+    // The Reports tab starts on "All pipelines" and leaves no choice behind
+    // (CRM-M3f). The Deals board keeps its own remembered pipeline.
+    pipelineId: tab === "reports" || view.tab === "reports" ? null : view.pipelineId,
     // The new filters name fields of one entity, so none travels. `owner` does.
     source: null,
     ranges: {},

@@ -86,7 +86,9 @@ from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from gateway.routes.crm.core import (
     CLOSING_TYPES,
+    EFFECTIVE_STATUS_COLUMNS,
     OPEN_LEAD_SQL,
+    PIPELINE_STAGE_COLUMNS,
     WEIGHTED_SQL,
     WEIGHTED_TYPES,
     StatusModel,
@@ -344,16 +346,40 @@ async def _deal_stages(db: Any, scope: _Scope | None = None) -> list[Any]:
     deal pipeline (CRM-M3b), as the board of all pipelines reads them. With a
     scope it is the lanes of the board of that pipeline: its own stages in its
     own saved order with its own win chance, then each stage that it does not
-    list and that still holds one of its deals (``pipeline._board_lanes``).
+    list and that still holds one of its deals (as ``pipeline._board_lanes``).
     """
     if scope is None:
         return await read_deal_stages(db)
-    # Imported here: `pipeline` imports this module (`MoneyTotals`).
-    from gateway.routes.crm.pipeline import _LANE_SQL, _board_lanes
-
-    return await _board_lanes(
-        db, scope.pipeline_id, f"{_LANE_SQL} AND {scope.where}", dict(scope.params),
-    )
+    # The lanes of the board of one pipeline, as ``pipeline._board_lanes`` reads
+    # them for the Deals board and the Home tile. This module may import the
+    # leaf only (`test_reports_imports_only_the_leaf`), so the two reads sit
+    # here, and an R8 test holds them equal to the Home tile.
+    listed = (await db.execute(
+        text(
+            f"SELECT {PIPELINE_STAGE_COLUMNS}, ps.position AS pipeline_position "
+            "FROM crm_deal_statuses s "
+            "JOIN crm_pipeline_stages ps ON ps.status_id = s.id "
+            "WHERE ps.pipeline_id = CAST(:pipeline_id AS uuid) "
+            "ORDER BY ps.position, s.name"
+        ),
+        scope.params,
+    )).fetchall()
+    # No deal disappears: a stage that the pipeline does not list is a lane
+    # while it holds a deal of the pipeline.
+    held = (await db.execute(
+        text(
+            f"SELECT {EFFECTIVE_STATUS_COLUMNS['crm_deal_statuses']} "
+            "FROM crm_deal_statuses s "
+            "WHERE NOT EXISTS (SELECT 1 FROM crm_pipeline_stages ps "
+            "WHERE ps.pipeline_id = CAST(:pipeline_id AS uuid) "
+            "AND ps.status_id = s.id) "
+            "AND EXISTS (SELECT 1 FROM crm_deals "
+            f"WHERE status_id = s.id AND {scope.where}) "
+            "ORDER BY s.position, s.name"
+        ),
+        scope.params,
+    )).fetchall()
+    return [*listed, *held]
 
 
 async def _currencies(db: Any, scope: _Scope | None = None) -> list[str]:

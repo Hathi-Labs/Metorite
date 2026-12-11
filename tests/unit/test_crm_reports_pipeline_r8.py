@@ -348,6 +348,9 @@ async def test_the_forecast_equals_the_tile_of_the_crm_home(ns, app_engine, monk
     for key in ("sales", "web"):
         body = await _get(ns, ns.org_a, f"/crm/reports/pipeline?pipeline_id={ns.ids[key]}")
         tile = tiles[ns.ids[key]]
+        # The same lanes in the same order as the tile (`pipeline._board_lanes`).
+        open_lanes = [t["name"] for t in tile["stages"] if t["type"] not in ("won", "lost")]
+        assert [s["status"]["name"] for s in body["stages"]] == open_lanes
         assert (body["count"], body["amount"]) == (tile["open_count"], tile["amount"])
 
 

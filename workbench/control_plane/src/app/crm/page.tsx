@@ -140,6 +140,7 @@ import {
   showPicker,
 } from "./lib/pipelines";
 import { plusLabel } from "./lib/reports";
+import { reportPipelineId } from "./lib/reportPipeline";
 import { useCompactMoney } from "./lib/useCompactMoney";
 import { setRefusalSink, useCrmStore } from "./lib/store";
 import { invalidate } from "@/lib/dataCache";
@@ -273,6 +274,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const [remembered, setRemembered] = useState<string | null>(() => readRemembered());
   /** The pipeline a request filters by, or null for "no filter". */
   const pipelineId = resolvePipeline(pipelines, view.pipelineId, remembered);
+  /** The Reports tab reads one pipeline only when the link names a known one (CRM-M3f). */
+  const reportPipeline = view.tab === "reports" ? reportPipelineId(pipelines, view.pipelineId) : null;
   /** The view the loaders read: the URL's view plus the pipeline in effect. */
   /** The collection whose records the filters narrow: a list or a board. */
   const filterEntity: EntitySlug | null = isEntity(view.tab) ? view.tab : null;
@@ -437,7 +440,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // AH-6: the dashboard reads its own read. The view loads when the member leaves it.
     if (showHome) return;
     // Deals waits for the pipeline list, so the board loads once and not twice.
-    if (view.tab === "deals" && pipelinesLoading) return;
+    // Reports waits too, so a link with `?pipeline=` reads once (CRM-M3f).
+    if ((view.tab === "deals" || view.tab === "reports") && pipelinesLoading) return;
     if (waitingForDefs || unchecked) return;
     if (boardOn) {
       if (view.tab === "leads") store.loadLeadBoard(loadView);
@@ -447,7 +451,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // `loadList("settings", …)` would request `/crm/settings` and empty the
     // screen with a 404. The vocabulary settings edits is loaded once, above;
     // reports has four reads of its own.
-    else if (view.tab === "reports") store.loadReports(loadView);
+    else if (view.tab === "reports") store.loadReports(loadView, reportPipeline);
     else if (isEntity(view.tab)) store.loadList(view.tab, loadView);
     // ⚠️ Every field `listQuery` reads has to be in this list, `sort`/`dir`
     // included: a filter the effect does not watch is a control that changes
@@ -457,6 +461,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     view.tab,
     view.layout,
     pipelineId,
+    reportPipeline,
     pipelinesLoading,
     view.q,
     view.statusId,
@@ -535,7 +540,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // The settings tab's collection IS the vocabulary the whole app renders
     // from, so its re-read is the same call the page makes on mount.
     else if (view.tab === "settings") void store.loadVocabulary();
-    else if (view.tab === "reports") void store.loadReports(loadView);
+    else if (view.tab === "reports") void store.loadReports(loadView, reportPipeline);
     else if (view.tab === "module") setModuleReload((n) => n + 1);
     else if (view.tab === "forms") setFormsReload((n) => n + 1);
     else if (listEntity) void store.loadList(listEntity, loadView);
@@ -1320,7 +1325,13 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               counts={viewCounts}
             />
           ) : view.tab === "reports" ? (
-            <Reports reports={store.reports} loading={store.loading} />
+            <Reports
+              reports={store.reports}
+              loading={store.loading}
+              pipelines={pipelines}
+              pipelineId={reportPipeline}
+              onPipeline={(id) => go(selectPipeline(view, id))}
+            />
           ) : view.tab === "forms" ? (
             // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.
             <FormsSection

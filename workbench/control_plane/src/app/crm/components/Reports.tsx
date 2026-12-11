@@ -34,6 +34,7 @@ import { useEffect, useState } from "react";
 
 import Icon from "@/components/Icon";
 import InfoTip from "@/components/ui/InfoTip";
+import SelectButton from "@/components/ui/SelectButton";
 import { listDigests } from "../lib/api";
 import { stageAccent } from "../lib/board";
 import { useCrmModeValue } from "../lib/modeContext";
@@ -62,14 +63,29 @@ import {
   undatedNotice,
   windowLabel,
 } from "../lib/reports";
-import type { CrmDigest, CrmReports } from "../lib/types";
+import {
+  leadPipelineLine,
+  leadPipelineRows,
+  OWNERS_NOTE,
+  reportPipelineOptions,
+} from "../lib/reportPipeline";
+import { showPicker } from "../lib/pipelines";
+import type { CrmDigest, CrmReports, DealPipeline } from "../lib/types";
 
 export default function Reports({
   reports,
   loading,
+  pipelines = null,
+  pipelineId = null,
+  onPipeline,
 }: {
   reports: CrmReports | null;
   loading: boolean;
+  /** The deal pipelines. The picker shows for two or more (CRM-M3f). */
+  pipelines?: DealPipeline[] | null;
+  /** The pipeline that the three reports read, or null for all of them. */
+  pipelineId?: string | null;
+  onPipeline?: (id: string | null) => void;
 }) {
   if (!reports) {
     return (
@@ -82,6 +98,19 @@ export default function Reports({
   }
   return (
     <div className="pb-askbar flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
+      {onPipeline && pipelines && showPicker(pipelines) && (
+        <div className="flex flex-wrap items-center gap-3">
+          <SelectButton
+            label="Pipeline"
+            value={pipelineId ?? ""}
+            options={reportPipelineOptions(pipelines)}
+            defaultValue=""
+            onChange={(id) => onPipeline(id || null)}
+            widthClass="w-48"
+          />
+          {pipelineId && <p className="text-xs text-muted-foreground">{OWNERS_NOTE}</p>}
+        </div>
+      )}
       <DigestCard />
       <Forecast reports={reports} />
       <Funnel reports={reports} />
@@ -89,6 +118,7 @@ export default function Reports({
         <WinLoss reports={reports} />
         <Leaderboard reports={reports} />
       </div>
+      <LeadPipelines reports={reports} />
     </div>
   );
 }
@@ -144,6 +174,31 @@ function Figure({
       <p className="mt-0.5 text-lg font-semibold text-foreground">{value}</p>
       {hint && <p className="text-[11px] text-muted-foreground">{hint}</p>}
     </div>
+  );
+}
+
+// ── Leads for each lead pipeline (CRM-M3f) ────────────────────────────────
+
+/** One small list. It shows only for an org that has a lead pipeline. */
+function LeadPipelines({ reports }: { reports: CrmReports }) {
+  const rows = leadPipelineRows(reports.leadPipelines);
+  if (rows.length === 0) return null;
+  return (
+    <Block
+      title="Leads by lead pipeline"
+      blurb="How many leads each lead pipeline holds, and how many became deals."
+    >
+      <ul className="divide-y divide-border">
+        {rows.map((row) => (
+          <li key={row.id ?? "default"} className="flex items-center justify-between gap-3 py-2">
+            <span className="min-w-0 truncate text-xs text-foreground">{row.name}</span>
+            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+              {leadPipelineLine(row)}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </Block>
   );
 }
 

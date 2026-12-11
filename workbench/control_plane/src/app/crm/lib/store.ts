@@ -211,7 +211,8 @@ type CrmState = {
   /** A lead dropped on a Lead Status lane. `move.dealId` holds the lead id. */
   moveLead: (move: DealMove, extra?: Record<string, unknown>) => Promise<void>;
   /** WS-26g — the reports tab's read. All four blocks, in one pass. */
-  loadReports: (view: CrmView) => Promise<void>;
+  /** `pipelineId` narrows the forecast, funnel and win/loss to one deal pipeline (CRM-M3f). */
+  loadReports: (view: CrmView, pipelineId?: string | null) => Promise<void>;
   /**
    * Page 1 of a view. With `keepDepth`, and the same view as on screen, it
    * re-reads as many rows as the member loaded, up to `MAX_PAGE_SIZE`, so a
@@ -548,7 +549,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     }
   },
 
-  async loadReports(view) {
+  async loadReports(view, pipelineId = null) {
     // `lastView` like every other loader: `refreshCollection()` reads it to
     // decide what is on screen, and a tab that does not record itself there
     // is one a write silently fails to refresh.
@@ -558,13 +559,16 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       // them on one screen, so serialising them would make the page assemble
       // itself in front of the reader. `Promise.all` also means a single
       // refusal surfaces once, with its own status, rather than four times.
-      const [pipeline, funnel, winLoss, owners] = await Promise.all([
-        api.getPipelineReport(),
-        api.getFunnelReport(),
-        api.getWinLossReport(),
+      const [pipeline, funnel, winLoss, owners, leadPipelines] = await Promise.all([
+        api.getPipelineReport(pipelineId),
+        api.getFunnelReport(pipelineId),
+        api.getWinLossReport(pipelineId),
         api.getOwnerLeaderboard(),
+        // The small lead list is a bonus read: a failure leaves it out and
+        // blanks nothing else (CRM-M3f).
+        api.getLeadPipelineReport().catch(() => null),
       ]);
-      set({ reports: { pipeline, funnel, winLoss, owners }, error: null });
+      set({ reports: { pipeline, funnel, winLoss, owners, leadPipelines }, error: null });
     } catch (err) {
       // The stale payload is dropped rather than left on screen: a report that
       // keeps rendering last week's numbers under a failed refresh is the same
