@@ -196,8 +196,7 @@ gateway reads them.
   form shows how many answers became deals (CRM-FORMS WF-5a, task 6091,
   ``crm_conversational.md`` CRM-M10). The grammar is the one of ``CRM_ORGS``.
   An empty list allows no organization: ``GET /crm/forms/{id}/submissions``
-  answers as before, with no new query, and ``GET /crm/mode`` leaves out
-  ``form_results``. :func:`form_results_allowed` is the one check, and it needs
+  answers as before, with no new query. :func:`form_results_allowed` is the one check, and it needs
   :func:`forms_allowed` too. The flag moves no money and reaches no person.
   Fences: ``tests/unit/test_crm_forms.py``, ``tests/unit/test_crm_forms_r8.py``.
 * ``CRM_FORMS_MAIL_ORGS`` — the organization ids whose web forms may queue

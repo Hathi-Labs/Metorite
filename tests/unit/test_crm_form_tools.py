@@ -337,7 +337,7 @@ async def test_the_counts_ask_is_in_the_first_read_and_the_line_has_numbers_only
                                                     "next_cursor": None, "counts": counts}))
     out = await _M.crm_form_submissions(FORM_ID)
     assert calls[0]["params"] == {"counts": 1}
-    assert "In all: 5 answers, 2 deals, 1 won." in out
+    assert "In all, since the form started: 5 answers, 2 deals, 1 won." in out
     assert f"«{INJECT}»: 4 answers, 2 deals, 1 won" in out and "«no tag»: 1 answers, 0 deals, 0 won" in out
     assert "SECRET" not in out
 
@@ -345,7 +345,7 @@ async def test_the_counts_ask_is_in_the_first_read_and_the_line_has_numbers_only
 async def test_no_deal_count_from_the_gateway_gives_the_old_text(monkeypatch) -> None:
     _gateway(monkeypatch, lambda _c: (200, {"items": [_sub("2026-12-05T10:00:00Z")], "next_cursor": None}))
     out = await _M.crm_form_submissions(FORM_ID)
-    assert "In all:" not in out and out.startswith("1 submissions (form id=")
+    assert "In all," not in out and out.startswith("1 submissions (form id=")
 
 
 async def test_the_counts_ask_is_sent_once_when_the_read_pages(monkeypatch) -> None:
@@ -354,6 +354,9 @@ async def test_the_counts_ask_is_sent_once_when_the_read_pages(monkeypatch) -> N
     calls = _gateway(monkeypatch, lambda c: (200, pages[c["params"].get("cursor", "")]))
     await _M.crm_form_submissions(FORM_ID, since="2026-12-05T00:00:00+05:30")
     assert [c["params"] for c in calls] == [{"counts": 1}, {"cursor": "p2"}]
+    calls.clear()
+    await _M.crm_form_submissions(FORM_ID, cursor="p2")
+    assert calls[0]["params"] == {"cursor": "p2"}
 
 
 # ── The manifest and the live path ──────────────────────────────────────────

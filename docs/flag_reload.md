@@ -786,8 +786,7 @@ build notes").
 became deals (`crm_conversational.md` CRM-M10, WF-5a, task 6091). For each listed
 org, `GET /crm/forms/{id}/submissions?detail=1` adds `deals` and `won` to the
 total and to each source tag. `*` lists every org, and the default is empty.
-Empty runs no new query, keeps the body as before, and `GET /crm/mode` leaves out
-`form_results`. It acts only where `CRM_FORMS_ORGS` names the org too.
+Empty runs no new query and keeps the body as before. It acts only where `CRM_FORMS_ORGS` names the org too.
 
 Its one reader is `gateway.routes.crm.flags.form_results_allowed`. The route
 asks it on each call. A reload applies a change.

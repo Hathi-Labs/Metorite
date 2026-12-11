@@ -9623,11 +9623,11 @@ def _submission_line(item: dict[str, Any]) -> str:
 def _deals_line(counts: Any) -> str:
     """One line of numbers: the answers of the whole form, and how many became
     deals and won deals, in all and for each source tag. It holds no answer
-    text. A tag comes from a visitor, so it is fenced. "" when the gateway sent
+    text. A tag comes from the form, so it is fenced. "" when the gateway sent
     no deal count, which is the case while the org is off the flag."""
     if not isinstance(counts, dict) or "deals" not in counts:
         return ""
-    line = (f"In all: {_int(counts.get('total'))} answers, {_int(counts.get('deals'))} deals, "
+    line = (f"In all, since the form started: {_int(counts.get('total'))} answers, {_int(counts.get('deals'))} deals, "
             f"{_int(counts.get('won'))} won.")
     tags = [f"{data(c.get('tag') or 'no tag')}: {_int(c.get('count'))} answers, "
             f"{_int(c.get('deals'))} deals, {_int(c.get('won'))} won"
@@ -9643,7 +9643,9 @@ def _int(value: Any) -> int:
 async def crm_form_submissions(form: str, since: str = "", cursor: str = "") -> str:
     """Read the submissions of one web form, newest first: the time, the
     outcome, the source tag, the utm keys and the record that each one made.
-    The answers of the visitor are not in it. Open a record with get_record.
+    The answers of the visitor are not in it. It also gives how many answers
+    became deals and won deals, in all and for each source tag, when the CRM
+    shows them. Open a record with get_record.
 
     ``form`` is the id from crm_list_forms, or the exact name of the form.
     ``since`` is a date (2026-12-05) or a time with its offset
@@ -9666,7 +9668,7 @@ async def crm_form_submissions(form: str, since: str = "", cursor: str = "") -> 
         # The first read also asks for the counts (WF-5a). The gateway ignores it while the
         # org is off CRM_FORM_RESULTS_ORGS, so the read is as before.
         params = {"cursor": nxt} if nxt else {}
-        if turn == 0:
+        if turn == 0 and not cursor:
             params["counts"] = 1
         got, refusal = await _forms_get(f"/crm/forms/{record}/submissions", params or None)
         if refusal:

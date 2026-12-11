@@ -706,8 +706,6 @@ export type CrmModeBody = {
   forms?: boolean;
   /** WF-4 (task 5900): true when `CRM_FORM_LANDING_ORGS` lets this org make a landing page of a form. */
   form_landing?: boolean;
-  /** WF-5a (task 6091): true when `CRM_FORM_RESULTS_ORGS` lets the Results tab count deals. */
-  form_results?: boolean;
   /**
    * CRX-1b (task 2734): true when `CRM_MODULES_ORGS` lets this Native org make
    * modules of its own. Each other CRM leaves it out.

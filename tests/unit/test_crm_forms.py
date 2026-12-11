@@ -187,18 +187,15 @@ def test_the_flag_is_owner_only_and_the_mode_names_forms() -> None:
     assert 'forms=True if mode == "native" and forms_allowed(org) else None' in src
 
 
-def test_the_results_flag_has_one_reader_and_one_mode_key() -> None:
-    """WF-5a (task 6091). ``form_results`` is a mode key, it needs the forms flag
-    too, and the route runs the deal query only behind the one reader."""
+def test_the_results_flag_has_one_reader() -> None:
+    """WF-5a (task 6091). The reader needs the forms flag too. The route runs the
+    deal query only behind that reader."""
     from gateway.routes.crm import flags
-    from gateway.routes.crm import settings as crm_settings
 
-    assert "form_results" in crm_settings.CrmModeModel.model_fields
-    src = inspect.getsource(crm_settings.get_crm_mode)
-    assert 'form_results=True if mode == "native" and form_results_allowed(org) else None' in src
     assert "forms_allowed(organization_id)" in inspect.getsource(flags.form_results_allowed)
     route = inspect.getsource(forms.list_submissions)
     assert "flags.form_results_allowed(current_tenant())" in route
+    assert "not (cursor and not counts_only)" in route
     assert route.index("if results:") > route.index("_SUBMISSION_COUNTS_SQL")
 
 

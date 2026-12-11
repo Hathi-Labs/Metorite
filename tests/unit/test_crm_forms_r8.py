@@ -974,8 +974,6 @@ async def test_with_the_flag_off_the_body_is_as_before_and_no_deal_query_runs(ns
     assert res.json()["counts"] == {"total": 1, "by_tag": [{"tag": "fair", "count": 1}]}
     short = await _call(ns, _rep(ns.org_a), "GET", f"/forms/{form['id']}/submissions?counts=1")
     assert "counts" not in short.json()
-    mode = (await _call(ns, _rep(ns.org_a), "GET", "/mode")).json()
-    assert "form_results" not in mode
 
 
 # ── 11. The source CHECK ────────────────────────────────────────────────────

@@ -92,7 +92,8 @@ describe("ResultsView", () => {
     };
     const out = view([item()], { counts });
     expect(out).toContain("12 deals, 1 won");
-    expect(out).toContain("<span>, 9 deals, 1 won</span>");
+    expect(out).toContain("</span> answers<span>, 9 deals, 1 won</span>");
+    expect(out).toContain("flex-col");
     expect(out).toContain("<span>, 1 deal, 0 won</span>");
     expect(out).toContain("Answers and deals for each source tag");
   });

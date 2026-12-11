@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { formsGate, formsOn, resultsOn, showFormsRow } from "./formsFlag";
+import { formsGate, formsOn, showFormsRow } from "./formsFlag";
 import { rowActions, rowOpensOnClick, statusAccentOf, STATUS_WORDS, submissionsText, targetText, updatedText } from "./listModel";
 import { mayLeaveForms, setFormsDirty } from "./leaveGuard";
 import { canSave, saveNote } from "./editorState";
@@ -34,12 +34,6 @@ describe("the flag seam", () => {
     expect(formsOn({ mode: "native" })).toBe(false);
     expect(formsOn(null)).toBe(false);
     expect(formsOn({ mode: "native", forms: "yes" } as never)).toBe(false);
-  });
-  it("reads the results key only as an explicit true (WF-5a)", () => {
-    expect(resultsOn({ mode: "native", form_results: true } as never)).toBe(true);
-    expect(resultsOn({ mode: "native" })).toBe(false);
-    expect(resultsOn({ mode: "native", form_results: 1 } as never)).toBe(false);
-    expect(resultsOn(undefined)).toBe(false);
   });
   it("opens only for a Native org with the flag on", () => {
     expect(formsGate("native", true)).toBe("on");

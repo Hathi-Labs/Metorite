@@ -1130,8 +1130,7 @@ class FlagRegistry(BaseSettings):
     # the organization ids whose Results tab of a web form counts the answers
     # that became deals and won deals (`crm_conversational.md` CRM-M10), in the
     # grammar of `crm_orgs`, or `*`. Default empty means NO organization: the
-    # submissions route runs no new query, its body is as before, and
-    # `GET /crm/mode` leaves out `form_results`. It acts only while
+    # submissions route runs no new query, and its body is as before. It acts only while
     # `crm_forms_orgs` holds the org too. The one reader is
     # `gateway.routes.crm.flags.form_results_allowed`. A `*_ORGS` key, so a
     # SIGHUP reload applies it (`docs/flag_reload.md`). Fences:

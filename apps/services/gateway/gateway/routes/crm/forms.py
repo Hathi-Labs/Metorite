@@ -1727,7 +1727,8 @@ async def list_submissions(
     counts: list[Any] = []
     deals: list[Any] = []
     results = flags.form_results_allowed(current_tenant())
-    want = detail or (counts_only and results)
+    # A page after the first asks for no counts, because the client keeps the first ones.
+    want = (detail or (counts_only and results)) and not (cursor and not counts_only)
     async with _tenant_session() as db:
         await _load(db, fid)
         rows = (await db.execute(text(_SUBMISSIONS_SQL), {

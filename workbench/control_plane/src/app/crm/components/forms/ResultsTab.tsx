@@ -57,12 +57,12 @@ function Counts({ counts }: { counts: SubmissionCounts }) {
         </span>
       ) : null}
       {counts.by_tag.length > 1 || counts.by_tag.some((c) => c.tag) ? (
-        <ul className="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground" aria-label={all ? "Answers and deals for each source tag" : "Answers for each source tag"}>
+        <ul className="flex w-full min-w-0 flex-col gap-y-1 text-muted-foreground @md:w-auto @md:flex-row @md:flex-wrap @md:gap-x-3" aria-label={all ? "Answers and deals for each source tag" : "Answers for each source tag"}>
           {counts.by_tag.map((c) => {
             const line = dealsText(c.deals, c.won);
             return (
               <li key={c.tag ?? ""} className="min-w-0 break-words">
-                {c.tag || "No tag"}: <span className="text-foreground">{fmt(c.count)}</span>
+                {c.tag || "No tag"}: <span className="text-foreground">{fmt(c.count)}</span>{" "}{c.count === 1 ? "answer" : "answers"}
                 {line ? <span>{`, ${line}`}</span> : null}
               </li>
             );
@@ -146,7 +146,7 @@ export function ResultsView({ fields, items, counts, error, hasMore, loadingMore
   if (!items) {
     return (
       <div className="space-y-2" role="status" aria-label="Loading the answers">
-        <Skeleton className="h-6 w-48" />
+        <Skeleton className="h-12 w-64" />
         <Skeleton className="h-16 w-full" />
         <Skeleton className="h-16 w-full" />
       </div>
