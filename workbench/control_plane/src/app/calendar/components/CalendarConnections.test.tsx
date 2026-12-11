@@ -5,7 +5,17 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { parseList, type CalendarConnection, type ConnectionsList } from "../lib/calendarConnections";
+import {
+  addable,
+  cleanedHref,
+  disconnectCopy,
+  errorCopy,
+  parseList,
+  reconnectHint,
+  returnNotice,
+  type CalendarConnection,
+  type ConnectionsList,
+} from "../lib/calendarConnections";
 import { ADMIN_NOTE } from "../lib/connectGuide";
 import { AdminConsentView, ConnectedCalendarsView, HowToConnectPanel, type SectionViewProps } from "./CalendarConnections";
 
@@ -215,6 +225,78 @@ describe("the Connected calendars section", () => {
   });
 });
 
+describe("CE-10i-3: several accounts of one provider", () => {
+  const home = row({ id: "a", account_email: "ada@home.example" });
+  const work = row({ id: "b", account_email: "ada@work.example" });
+  const multi = { multi_account: true, account_limit: 5 };
+
+  it("draws one row for each address", () => {
+    const html = buttons(draw({ list: list([home, work], multi) }));
+    expect(html).toContain('aria-label="ada@home.example"');
+    expect(html).toContain('aria-label="ada@work.example"');
+  });
+
+  it("offers another account under the limit, and none at the limit", () => {
+    const l = list([home, work], multi);
+    expect(addable(l)).toEqual([
+      { provider: "google", label: "Another Google calendar" },
+      { provider: "outlook", label: "Outlook" },
+    ]);
+    const five = [1, 2, 3, 4, 5].map((n) => row({ id: `g${n}`, account_email: `a${n}@x.example` }));
+    expect(addable(list(five, multi)).map((c) => c.provider)).toEqual(["outlook"]);
+    const full = list([...five, ...five.map((r) => ({ ...r, id: `o${r.id}`, provider: "outlook" as const }))], multi);
+    expect(buttons(draw({ list: full }))).not.toContain("Add a calendar");
+    // The switch off: one account of a provider, as before.
+    expect(addable(list([home])).map((c) => c.label)).toEqual(["Outlook"]);
+  });
+
+  it("puts the connected line above two rows, because the return names no account", () => {
+    const html = draw({ list: list([home, work], multi), notice: { kind: "connected", provider: "google" } });
+    expect(html.split("Connected. Your events appear in about a minute.").length - 1).toBe(1);
+    expect(html.indexOf("Connected. Your events")).toBeLessThan(html.indexOf("ada@home.example"));
+  });
+
+  it("never says Connected inside a row that needs a sign-in", () => {
+    const html = draw({ list: list([{ ...home, status: "needs_reconnect" }], multi), notice: { kind: "connected", provider: "google" } });
+    expect(html.indexOf("Connected. Your events")).toBeLessThan(html.indexOf("ada@home.example"));
+  });
+
+  it("names the account that still needs a sign-in, and no account that the list does not hold", () => {
+    const l = list([home, { ...work, status: "needs_reconnect" }], multi);
+    const said = draw({ list: l, notice: { kind: "connected", provider: "google", reconnect: "Ada@Work.example" } });
+    expect(said).toContain("ada@work.example still needs you to sign in. Press Reconnect in its row.");
+    for (const reconnect of ["eve@evil.example", "ada@home.example"]) {
+      expect(draw({ list: l, notice: { kind: "connected", provider: "google", reconnect } })).not.toContain("still needs you to sign in");
+    }
+  });
+
+  it("sends the address of the row on Reconnect, only with several accounts on", () => {
+    expect(reconnectHint(list([work], multi), work)).toBe("ada@work.example");
+    expect(reconnectHint(list([work]), work)).toBeUndefined();
+    expect(reconnectHint(list([], multi), { account_email: "" })).toBeUndefined();
+    const src = readFileSync(new URL("./CalendarConnections.tsx", import.meta.url), "utf8");
+    expect(src).toContain("p.onConnect(row.provider, reconnectHint(list, row))");
+    expect(src).toContain("connect(p, hint)");
+  });
+
+  it("names the address in the disconnect dialog", () => {
+    const c = disconnectCopy("google", "ada@work.example");
+    expect(c.title).toBe("Disconnect ada@work.example?");
+    expect(c.body).toContain("The Google events of ada@work.example leave Metorite.");
+  });
+
+  it("reads the return and the limit from the wire", () => {
+    const q = new URLSearchParams("calendar_connected=google&calendar_reconnect=ada%40work.example");
+    expect(returnNotice(q)).toEqual({ kind: "connected", provider: "google", reconnect: "ada@work.example" });
+    expect(returnNotice(new URLSearchParams("calendar_connected=google&calendar_reconnect=%3Cb%3E"))).toEqual({ kind: "connected", provider: "google" });
+    expect(cleanedHref("/calendar", q)).toBe("/calendar");
+    const wire = { enabled: true, providers: {}, connections: [] };
+    expect(parseList(wire)).toMatchObject({ multi_account: false, account_limit: 1 });
+    expect(parseList({ ...wire, multi_account: true, account_limit: 5 })).toMatchObject({ multi_account: true, account_limit: 5 });
+    expect(errorCopy("too_many_accounts", "google").text).toContain("Disconnect one");
+  });
+});
+
 describe("the How to connect panel", () => {
   const html = renderToStaticMarkup(createElement(HowToConnectPanel));
   it("holds the four lists, the admin note and the sync block", () => {
@@ -235,7 +317,7 @@ describe("the disconnect dialog", () => {
   const src = readFileSync(new URL("./CalendarConnections.tsx", import.meta.url), "utf8");
   it("uses the shared ConfirmDialog with the disconnect copy", () => {
     expect(src).toContain('import ConfirmDialog from "@/components/ui/ConfirmDialog"');
-    expect(src).toContain("disconnectCopy(asking.provider)");
+    expect(src).toContain("disconnectCopy(asking.provider, asking.account_email)");
     expect(src).toContain('confirmVariant="destructive"');
   });
 });

@@ -160,7 +160,7 @@ describe("the one line (CE-10h)", () => {
     // CE-10i: several accounts of one provider sync, so the note would be false.
     expect(needsOutlookNote(list([O, O2], { multi_account: true }))).toBe(false);
     expect(parseList({ enabled: true, multi_account: true })?.multi_account).toBe(true);
-    expect(parseList({ enabled: true })?.multi_account).toBeUndefined();
+    expect(parseList({ enabled: true })?.multi_account).toBe(false);
     const html = draw({ list: list([O, O2]), outlookNote: true });
     expect(html.indexOf("One Outlook calendar can sync at a time.")).toBeLessThan(html.indexOf("bo@contoso.com"));
     expect(draw({ list: list([O, O2]) })).not.toContain("One Outlook");
