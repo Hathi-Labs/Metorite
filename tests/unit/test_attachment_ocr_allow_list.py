@@ -47,6 +47,7 @@ PIL = pytest.importorskip("PIL", reason="Pillow builds the scanned files")
 from acb_skills import attachment_ocr as ocr  # noqa: E402
 from acb_skills import attachment_text as at  # noqa: E402
 from acb_skills import attachment_tools as tools  # noqa: E402
+from gateway.routes.email.transport import attachments as mail_route  # noqa: E402
 from PIL import Image, TiffImagePlugin  # noqa: E402, F401
 
 from tests.unit import test_attachment_ocr as base  # noqa: E402
@@ -502,7 +503,11 @@ NEXT = re.compile(r"\b([Aa]sk the member|Open|Save|Try|Attach)\b")
 class TestTheAnswer:
     @pytest.mark.parametrize("text", [
         *ocr._REASONS.values(), ocr._FAILED, ocr._TOO_SLOW, ocr._NO_START, ocr._BUSY,
-        ocr._NOT_AN_IMAGE, ocr.OTHER_IMAGE_SENTENCE,
+        ocr._NOT_AN_IMAGE, ocr.OTHER_IMAGE_SENTENCE, ocr.NO_WORDS_SENTENCE,
+        ocr.no_words_sentence(at.Extracted(
+            text="", kind="pdf", unit="page", read=2, total=9, stopped=True, ocr=True)),
+        mail_route._IMAGE_REASON, mail_route._NO_TEXT_REASON,
+        mail_route._too_large(15 * 1024 * 1024),
     ])
     def test_each_refusal_says_what_to_do_next(self, text: str) -> None:
         assert NEXT.search(text), text

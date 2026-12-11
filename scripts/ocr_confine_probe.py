@@ -10,9 +10,11 @@ Run it on the released tree, as the user of the gateway (``acb``), with the
 Python of the gateway. The last line is ``PASS`` or ``FAIL``, and the exit code
 is 0 or 1. Spec: ``project-docs/specs/one_assistant_context.md`` §4.1.2.
 
-A file is BAD when it does not read, when it takes more than 20 s (production
-stops a read there), or when the child has no lock or no first place in an
-out-of-memory kill. The gateway unit must have ``OOMPolicy=continue``.
+A file is BAD when it does not read, when it takes more than 28 s (production
+kills the read there), or when the child has no lock or no first place in an
+out-of-memory kill. A read of 20 to 28 s is SLOW: production then gives the
+pages that it read. SLOW alone does not fail. The gateway unit must have
+``OOMPolicy=continue``.
 """
 from __future__ import annotations
 
@@ -49,8 +51,10 @@ ENV = {
     "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
     "MALLOC_ARENA_MAX": "2",
 }
-#: Production starts no new page after this (``OCR_SOFT_SECONDS``).
+#: Production starts no new page after this (``OCR_SOFT_SECONDS``), and it
+#: kills the child after that (``OCR_TIMEOUT_S``).
 SLOW_S = 20.0
+KILL_S = 28.0
 #: The worker's own ``main``. Where it starts to read a file, it asks the kernel
 #: for each of these calls instead. No one may pass.
 CALLS = {
@@ -224,9 +228,10 @@ def main() -> int:
         lines, seen, code, seconds = read(worker, kind, data)
         last = lines[-1] if lines else None
         ok = (code == 0 and "4471" in json.dumps(lines) and last == {"end": None}
-              and seconds <= SLOW_S and seen.get("filters", 0) >= 2
+              and seconds <= KILL_S and seen.get("filters", 0) >= 2
               and seen.get("threads") == 1 and seen.get("oom") == 1000)
-        print(f"{'ok  ' if ok else 'BAD '} {name}: exit {code}, {seconds:.1f} s of {SLOW_S:.0f}, "
+        verdict = "BAD " if not ok else "SLOW" if seconds > SLOW_S else "ok  "
+        print(f"{verdict} {name}: exit {code}, {seconds:.1f} s of {SLOW_S:.0f}, "
               f"memory peak {seen.get('peak_kb', 0) // 1024} MB, "
               f"oom_score_adj {seen.get('oom')}, threads {seen.get('threads')}, "
               f"seccomp filters {seen.get('filters')}, last line {last}")
@@ -242,10 +247,13 @@ def main() -> int:
             kind, data = files["a .png"]
             print(f"     strace: refused in a good read: {trace(worker, kind, data)}")
         policy = oom_policy()
-        if policy:
-            print(f"{'ok  ' if policy == 'continue' else 'BAD '} OOMPolicy of acb-gateway: {policy}")
-            if policy != "continue":
-                bad.append("the OOMPolicy of acb-gateway")
+        if not policy:
+            print("     OOMPolicy of acb-gateway: not checked, systemctl gave no answer")
+        elif policy == "continue":
+            print(f"ok   OOMPolicy of acb-gateway: {policy}")
+        else:
+            print(f"BAD  OOMPolicy of acb-gateway: {policy}")
+            bad.append("the OOMPolicy of acb-gateway")
     except subprocess.TimeoutExpired as exc:
         print(f"BAD  {Path(str(exc.cmd[0])).name} took more than {exc.timeout:.0f} s")
         bad.append("a step that did not end")
