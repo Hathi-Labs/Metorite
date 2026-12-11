@@ -59,7 +59,8 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, NoReturn
@@ -448,20 +449,9 @@ async def create_module(
     body = await _read_body(request, ModuleIn)
     entry = module_entry(body)
     via = await change_log.via_of(request)
-    try:
+    with refusals(entry):
         async with _tenant_session() as db:
-            own = await add_module(db, viewer, entry)
-            await change_log.log_change(db, user, change_log.Change(
-                area="module", action=change_log.CREATE, ladder=change_log.COMPANY,
-                summary=f"Made the module {change_log.quoted(entry['label'])}",
-                entity_id=own.name, reversible=False, after={
-                    "name": entry["label"], "stages": own.stages,
-                    "fields": [f["label"] for f in entry["fields"]]},
-            ), via=via)
-    except packages_store.OrgObjectRefused as exc:
-        raise _entry_refusal(exc, entry) from None
-    except _REFUSALS as exc:
-        _store_refusal(exc)
+            own = await make_module(db, user, viewer, entry, via)
     return OwnModuleOut(**own.summary().model_dump(), stages=own.stages,
                         field_defs=own.field_defs())
 
@@ -557,6 +547,33 @@ async def add_module(db: Any, viewer: Viewer, entry: dict[str, Any]) -> OwnModul
         raise packages_store.PackageStoreError("The new module is not there.")
     _log.info("crm.modules.created", module=name)
     return OwnModule(anchor.id, obj)
+
+
+@contextmanager
+def refusals(entry: Mapping[str, Any]) -> Iterator[None]:
+    """Turn a refusal of the Studio store into the answer of the module *entry*.
+    Open it OUTSIDE the session, so a refusal rolls the transaction back."""
+    try:
+        yield
+    except packages_store.OrgObjectRefused as exc:
+        raise _entry_refusal(exc, entry) from None
+    except _REFUSALS as exc:
+        _store_refusal(exc)
+
+
+async def make_module(db: Any, user: UserContext, viewer: Viewer, entry: dict[str, Any],
+                      via: str) -> OwnModule:
+    """:func:`add_module` and its Change history row, in the open session *db*.
+    ``POST /crm/modules`` and the module that a form makes (WF-2d) call it."""
+    own = await add_module(db, viewer, entry)
+    await change_log.log_change(db, user, change_log.Change(
+        area="module", action=change_log.CREATE, ladder=change_log.COMPANY,
+        summary=f"Made the module {change_log.quoted(entry['label'])}",
+        entity_id=own.name, reversible=False, after={
+            "name": entry["label"], "stages": own.stages,
+            "fields": [f["label"] for f in entry["fields"]]},
+    ), via=via)
+    return own
 
 
 async def find(db: Any, module: str, user: Any) -> OwnModule | None:

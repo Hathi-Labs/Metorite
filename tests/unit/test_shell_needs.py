@@ -2098,6 +2098,29 @@ class TestTheFormBell:
             self._notice(form_id=f"f-{n}", failed=1, failed_at=NOW) for n in range(shell.PER_APP)])
         assert "crm_forms:taken:f-9" in [r["id"] for r in self._mine(run(self._crm_admin()))]
 
+    def test_it_does_not_make_the_other_rows_wait(self, monkeypatch):
+        """Each read starts before the other one ends. Mutation: await the read
+        of the closed forms alone -> red (its time limit drops the row)."""
+        from gateway.routes.crm import activities
+        from gateway.routes.crm import forms as crm_forms
+
+        self._on(monkeypatch, [], taken=self._taken())
+        taken_in, records_in = asyncio.Event(), asyncio.Event()
+
+        async def my_taken_down(user, *, limit):
+            taken_in.set()
+            await records_in.wait()
+            return self._taken()
+
+        async def my_form_records(user, *, limit):
+            records_in.set()
+            await taken_in.wait()
+            return []
+
+        monkeypatch.setattr(crm_forms, "my_taken_down", my_taken_down)
+        monkeypatch.setattr(activities, "my_form_records", my_form_records)
+        assert [r["id"] for r in self._mine(run(self._crm_admin()))] == ["crm_forms:taken:f-9"]
+
     def test_a_fault_of_it_keeps_the_other_rows(self, monkeypatch, caplog):
         from gateway.routes.crm import forms as crm_forms
 
@@ -2417,7 +2440,7 @@ class TestTheFormBell:
         assert order[-1] == "approvals"
 
     def test_the_provider_writes_no_sql(self):
-        source = inspect.getsource(shell._crm_forms)
+        source = inspect.getsource(shell._crm_forms) + inspect.getsource(shell._crm_form_rows)
         assert "text(" not in source and "SELECT" not in source.upper()
         assert "my_form_records" in source
 

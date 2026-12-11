@@ -62,9 +62,9 @@ OA-9c is BUILT, dark behind `SPAWN_SUBAGENTS_ORGS` (2026-10-29, "As built, OA-9c
 
 OA-9f is BUILT, dark behind `SPAWN_SUBAGENTS_ORGS` (2026-10-30, "As built, OA-9f" in §4.5). It changes the rule of §6.3 from a count to a kind of job. A child reads long material or runs a chain of steps. The main assistant makes light reads itself, in parallel. The flag flip stays OWNER-GATE.
 
-OA-3 is built, dark behind `ATTACHMENT_OCR`. The three conditions of §4.1 are
-built too (C1, C2 and C3, 2026-12-11). The flip waits for the probe on the box
-(§4.1.2). OA-6 is DECIDED (D117,
+OA-3 is built and ON by default (`ATTACHMENT_OCR`, task 6040, 2026-12-11). The
+three conditions of §4.1 are built too (C1, C2 and C3). The probe of §4.1.2
+ended in PASS on the production box. OA-6 is DECIDED (D117,
 2026-10-26): yes, for all apps. §4.2 (OA-7), §4.3 (OA-8) and §6 (OA-9) hold
 the design of 2026-10-26, with the owner's answers. Each slice waits for an
 audit. OA-7g shipped live (PR #1356, `344cad4fc`). The auditor's gates and narrowings are in §4.5. Verified against code on 2026-10-26 at `1e43fc5c0`. Metorite: epic #445 in *AI Chat Interface*,
@@ -912,10 +912,12 @@ ships dark behind `CHAT_CONSTRAINTS`, default off.
   line, after the limits, and they hold for the rest of the chat. A decision
   is not a request, so the model does not act on it.
 
-**OA-3 is built and dark (2026-10-25).** The flag `ATTACHMENT_OCR` turns it
-on, and it is off by default. §4.1 records what was built. The three
-conditions before the flip are built (2026-12-11): C1 in §4.1.1, C2 in §4.1a
-and C3 in §4.1.2. The flip waits for the probe on kernel 6.8.
+**OA-3 is built (2026-10-25), and it is ON by default since 2026-12-11.** The
+owner ordered the flip (task 6040). The three conditions before it are built:
+C1 in §4.1.1, C2 in §4.1a and C3 in §4.1.2. The probe ended in PASS on the
+production box on 2026-12-11 at 03:20 UTC (kernel 6.8.0-149). To turn OCR off,
+write `ATTACHMENT_OCR=false` in the `.env` and restart the gateway. §4.1
+records what was built.
 
 **Owner:** WS-67. **Amends:** D99 item 2, for conversational work (D117,
 2026-10-26). **Composes with:** `navigation_shell.md` §7.1 (D99, one assistant),
@@ -999,7 +1001,7 @@ moves them.
 
 ### 4.1 OA-3 as built (2026-10-25)
 
-**What it does.** With `ATTACHMENT_OCR` on, the one bounded parse
+**What it does.** With `ATTACHMENT_OCR` on (the default), the one bounded parse
 (`attachment_tools.parse_bounded`) reads two kinds of file by OCR. The first
 is a PDF whose text layer gives no words. The second is a `.png`, `.jpg` or
 `.jpeg` image. The text starts with the OCR marker. A read takes 15 pages at
@@ -1124,10 +1126,10 @@ Fence: `tests/unit/test_attachment_ocr.py`. Its Linux class
 
 #### 4.1.1 · C1 as built: a share for each organization
 
-**Status.** Built and dark, 2026-12-11, task 6040. No migration. The flag
-`ATTACHMENT_OCR` is unchanged and stays off. The flip is the owner's gate.
+**Status.** Built on 2026-12-11, task 6040, and live with the default of
+`ATTACHMENT_OCR`. No migration.
 
-Risk HIGH (a tenant key and concurrency). Gate AGENT-SAFE, because it is dark.
+Risk HIGH (a tenant key and concurrency). It was AGENT-SAFE, because it was dark.
 
 **What changed.** The process has two child slots (`MAX_OCR_CHILDREN = 2`),
 and the pool for the blocking path has two workers. One organization holds at
@@ -1146,7 +1148,7 @@ The 55 s worst case and the flag-off path do not change.
 organization already scans, or when both slots run. A second read of the same
 organization answers busy at once. It does not wait the 3 s.
 
-**Capacity note for the flip task.** Two children can take both cores of the
+**Capacity note.** Two children can take both cores of the
 2-core box for 28 s. The box has no swap. Each child peaks near 874 MB and is
 capped at 1.5 GB. Each child is a child process of the gateway, so systemd counts
 its memory in the cgroup of `acb-gateway`. That unit has no `MemoryMax`. The
@@ -1154,8 +1156,8 @@ its memory in the cgroup of `acb-gateway`. That unit has no `MemoryMax`. The
 `MemAvailable` falls under `MEM_PRESSURE_PCT` (10 %), the watchdog
 (`deploy/hostinger/health-watchdog.sh`, task 5675) restarts the `acb-*` unit with
 the largest `MemoryCurrent`. That is the gateway, and the restart cuts the
-requests in flight of every organization. The flip task must measure the memory
-of the gateway cgroup with two children at work, and not only the load.
+requests in flight of every organization. A measure of the memory of the gateway
+cgroup with two children at work is still open.
 
 **Fence.** `TestTheShare` in `tests/unit/test_attachment_ocr.py` (R7). Four
 mutations make it fail. They drop the share for each organization, read the
@@ -1166,10 +1168,10 @@ organization from a parameter, skip the release on an exception, and set
 
 #### 4.1.2 · C3 as built: an allow list for the parse
 
-**Status.** Built and dark, 2026-12-11, task 6040. No migration. The flag
-`ATTACHMENT_OCR` is unchanged and stays off. The flip is the owner's gate.
+**Status.** Built on 2026-12-11, task 6040, and live with the default of
+`ATTACHMENT_OCR`. No migration.
 
-Risk HIGH (the isolation of hostile bytes). Gate AGENT-SAFE, because it is dark.
+Risk HIGH (the isolation of hostile bytes). It was AGENT-SAFE, because it was dark.
 
 **The verdict of the review.**
 
@@ -1278,8 +1280,9 @@ and not use TCP. So a mistake in the list alone opens no file of the gateway.
 - The load runs inside the deny list alone. A hostile wheel is out of scope here.
 - A Windows dev box has no filter.
 
-**What to check on the box (kernel 6.8).** The trace ran on kernel 7.0. After
-the release and before the flip, run this as the user `acb`. It reads three
+**What to check on the box (kernel 6.8).** The trace ran on kernel 7.0. On
+2026-12-11 at 03:20 UTC this ended in PASS on the production box. After a kernel
+change, run it again as the user `acb`. It reads three
 made-up pages. It opens no customer file, no database and no network, and it
 leaves no file:
 
@@ -1325,7 +1328,7 @@ fails when an OCR refusal has no next step. `test_unit_hardening.py` holds the
 
 #### 4.1a · The three conditions: slices, done-whens and the trace (2026-12-11, task 6040)
 
-**Status, 2026-12-11.** C1 (the share, §4.1.1), C2 (the texts) and C3 (the allow list, §4.1.2) are built. `ATTACHMENT_OCR` stays OFF by default. The flip waits for the probe on kernel 6.8 (§4.1.2) and for Vijay.
+**Status, 2026-12-11.** C1 (the share, §4.1.1), C2 (the texts) and C3 (the allow list, §4.1.2) are built. The probe on kernel 6.8 (§4.1.2) ended in PASS. Vijay ordered the flip, and `ATTACHMENT_OCR` is ON by default.
 
 **The slices.** Gate labels: AGENT-SAFE means an agent may build and merge it, dark. OWNER-GATE means only Vijay decides.
 
@@ -1338,9 +1341,9 @@ fails when an OCR refusal has no next step. `test_unit_hardening.py` holds the
 | 4 | A PDF with too many fonts reads through OCR (HIGH, dark, after C1 to C3) | The PDF that `attachment_text.py` refuses for fonts returns text through OCR. | A new test, named in its own audit | AGENT-SAFE, dark |
 | 5 | An attached .eml and the inline files of IMAP mail | Each reads as text. Build it after PR 4303 (task 6029) merges. | Named in its own audit | AGENT-SAFE |
 | 6 | Old Office files (.doc, .xls, .ppt) | Needs a design decision first. `attachment_text.py` refuses them today. | None yet | Decision, then AGENT-SAFE |
-| Flip | `ATTACHMENT_OCR` on | Vijay approves with the capacity note below. | A real scan read on production | **OWNER-GATE.** It is one global flag, and it reaches every customer. |
+| Flip | `ATTACHMENT_OCR` on by default. **Built on 2026-12-11, by order of Vijay.** | Every customer gets it. `ATTACHMENT_OCR=false` in the `.env` and a restart turn it off. | A real scan read on production | **OWNER-GATE**, opened by Vijay. It is one global flag, and it reaches every customer. |
 
-**Capacity note for the flip.** The box has 2 cores and no swap. After slice 1, two children may run at once. Each can take a core for up to 28 seconds. Each peaks near 874 MB, and a cap holds each at 1.5 GB. Vijay reads this note before he flips the flag.
+**Capacity note for the flip.** The box has 2 cores and no swap. After slice 1, two children may run at once. Each can take a core for up to 28 seconds. Each peaks near 874 MB, and a cap holds each at 1.5 GB.
 
 **The trace of C3 (slice 3a, 2026-12-11).** §4.1.2 replaces this first trace: it starts at the first byte of the file, and it has the telemetry of onnxruntime off. The trace ran on `aroh-dev-1`. The files are in `/tmp/ocr-trace-6040/` (`trace2.txt` for a PNG, `trace3.txt` for a PDF, `allow_union.txt` for the union). The command, run in `/tmp`:
 
@@ -1364,9 +1367,23 @@ fails when an OCR refusal has no next step. `test_unit_hardening.py` holds the
 - The other two are the line in `instructions.md` ("such as an image") and the silent docstring of `read_attachment`.
 - Slice 2 changes the first three and leaves `read_attachment` as it is on purpose. With OCR off and image analysis on, an OCR sentence would send the model to the free tool before `analyze_image`.
 - The new fence is `tests/unit/test_attachment_ocr_texts.py`. The `addendum.py` sections name only the kinds of `_ATTACHMENT_KINDS`. They are true both ways, so slice 2 leaves them.
-- Correction 2026-12-11: section 4.1 does not know `analyze_image` (VOX-3). `IMAGE_CALL_RULE` sends "to read its text" to the paid `analyze_image`. With OCR on, that routes a scan to a paid tool when `read_attachment` could read it. This is a routing conflict, not a false statement. Settle it in the flip task.
+- Correction 2026-12-11: section 4.1 does not know `analyze_image` (VOX-3). `IMAGE_CALL_RULE` sends "to read its text" to the paid `analyze_image`. With OCR on, that routed a scan to a paid tool. **Settled on 2026-12-11: see "The words of the model" below.**
 - Correction 2026-12-11: the trace box (aroh-dev-1) runs kernel 7.0.0-1018-gcp. The target box runs 6.8.
 - Correction 2026-12-11: while confined, the preload forks `/bin/sh` and tries an IPv6 socket. The kernel refuses both, and OCR still works.
+
+**The words of the model (2026-12-11, task 6040).** "A scan or image needs OCR" reads as "I cannot". So the model made no call, and a flip changed nothing for the member. With `ATTACHMENT_OCR` on, these texts now change. With it off, each one keeps its words.
+
+| Text | With the flag on |
+|---|---|
+| The docstring of `read_email_attachment`, and of its `save_file` form | "It reads a scan and a .png, .jpg or .jpeg image by OCR." |
+| `instructions.md` of the email assistant, "Reading an attachment" | The same sentence |
+| The docstring of `read_attachment` | The same sentence |
+| The two sections of `read_attachment` in `addendum.py` | It also reads a scan and an image by OCR, which costs no credits |
+| `IMAGE_CALL_RULE`, in the docstring of `analyze_image` and in its two sections | `IMAGE_CALL_RULE_OCR`: the TEXT of a scan or an image goes to `read_attachment` first. `analyze_image` stays for what an image shows, and for a text that `read_attachment` did not find |
+
+Some texts changed in both forms. The instructions of the Projects assistant no longer list the kinds, because the list named no image. Five docstrings lost their "Returns" part or their examples: `read_attachment`, `remember`, `recall_timeline`, `save_episode` and `search_timeline`. The model sees the answer itself. The reason: on Python 3.12, the request of a Studio chat with four packs had exactly 400 tokens of room on main, and `CAP_TURN4_MARGIN` asks for 400. It now has 651, and 630 with the flag on.
+
+The flag is a setting of the process. `flag_reload` never changes it, so a flip needs a restart. So each turn of a chat gets the same tools and the same words, and the prompt cache holds. `attachment_ocr.ocr_form` gives the same function object each time, and the addendum cache has the flag in its key. Fence: `tests/unit/test_attachment_ocr_texts.py`. The eval `evals/image_need` runs with the flag as the process has it, and its labels hold with the flag on and off.
 
 ### 4.2 OA-7: the email tool pack, and the pack mechanism
 

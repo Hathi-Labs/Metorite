@@ -373,7 +373,7 @@ export function AccountCard({
             Reconnect
           </Button>
         )}
-        <CardMenu name={row.account_email} items={menu} />
+        <CardMenu name={row.account_email} items={menu} busy={syncing} />
       </div>
       {justConnected && (
         <p role="status" className="mt-2 text-xs text-success">
@@ -578,6 +578,7 @@ export function ConnectedCalendarsSection({
   }, []);
 
   async function sync(row: CalendarConnection) {
+    if (syncingId === row.id) return;
     setSyncingId(row.id);
     const r = await syncNow(row.id);
     setSyncLines((m) => ({ ...m, [row.id]: r.kind === "ok" ? syncResultLine(r.result) : r.message }));

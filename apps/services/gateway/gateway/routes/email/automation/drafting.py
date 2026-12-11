@@ -1523,8 +1523,9 @@ def _address_in(addr: str, people: list[str]) -> bool:
         return False
     for person in people:
         p = (person or "").strip().lower()
-        m = re.search(r"<([^>]*)>", p)
-        if (m.group(1).strip() if m else p) == want:
+        start = p.find("<")
+        end = p.find(">", start + 1) if start >= 0 else -1
+        if (p[start + 1:end].strip() if end >= 0 else p) == want:
             return True
     return False
 

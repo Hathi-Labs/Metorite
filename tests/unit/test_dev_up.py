@@ -649,6 +649,33 @@ class TestTheRestore:
         # docker cp, because pg_restore -L needs a file it can seek in.
         assert restore.index('dk cp "$host_copy/$f"') < restore.index('bash -c "$RESTORE_SH"')
 
+    @needs_bash
+    def test_an_extension_of_the_image_is_never_skipped(self, tmp_path):
+        """Task 6088. `printf | grep -q` under pipefail lost a race: grep stops
+        at the match, printf dies of SIGPIPE, and the pipe is a failure. The
+        restore then skipped pg_trgm, which the image holds. The slow `printf`
+        here makes that race certain."""
+        sh = _restore_sh()
+        start = sh.index("while IFS='|' read -r ext nsp; do")
+        done = 'done < "$d/extensions.txt"'
+        loop = sh[start: sh.index(done, start) + len(done)]
+        (tmp_path / "extensions.txt").write_text(
+            "pg_trgm|public\npg_graphql|graphql\n", encoding="utf-8", newline="\n")
+        script = tmp_path / "loop.sh"
+        script.write_text(f"""set -euo pipefail
+d='{tmp_path.as_posix()}'
+q() {{ echo "made: $2"; }}
+printf() {{ shift; while IFS= read -r line; do echo "$line"; sleep 0.3; done <<<"$1"; }}
+available=$'pg_trgm\nuuid-ossp\nvector'
+{loop}
+""", encoding="utf-8", newline="\n")
+        res = subprocess.run([_BASH, script.as_posix()], capture_output=True, text=True,
+                             encoding="utf-8", timeout=60)
+        assert res.returncode == 0, res.stderr
+        assert 'CREATE EXTENSION IF NOT EXISTS "pg_trgm"' in res.stdout, res.stdout
+        assert "extension pg_trgm is not in the image" not in res.stdout
+        assert "extension pg_graphql is not in the image, so it is skipped" in res.stdout
+
     def test_the_prod_server_has_room_for_the_ivfflat_index(self):
         """An IVFFlat index (lists = 100) on about 9,500 vector(1536) rows
         needs 65 MB. The default is 64 MB, and production's nightly verify

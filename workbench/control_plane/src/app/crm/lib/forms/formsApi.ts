@@ -8,12 +8,14 @@
 // Each call goes through `call` of `../api`, so a refusal keeps
 // its status and its code. `formsErrors.ts` turns them into words.
 
+import { invalidate } from "@/lib/dataCache";
 import { call, listLeadPipelines, listOwners, listPipelines } from "../api";
 import type {
   Form,
   FormEmbed,
   FormFieldType,
   FormIn,
+  FormModuleMade,
   FormPage,
   FormTargetDef,
   FormTestResult,
@@ -31,6 +33,11 @@ function typeOf(value: string): FormFieldType {
   return (value === "longText" ? "textarea" : value) as FormFieldType;
 }
 
+/** A target with the field types in the words of the UI. */
+function shown(target: FormTargetDef): FormTargetDef {
+  return { ...target, fields: target.fields.map((f) => ({ ...f, types: f.types.map(typeOf) })) };
+}
+
 export function createFormsApi(): FormsApi {
   return {
     list: (cursor) => call<FormPage>(`/forms${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
@@ -46,6 +53,12 @@ export function createFormsApi(): FormsApi {
       call<Form>(`${at(id)}/confirmation-mail/approve`, { method: "POST", body: JSON.stringify({ version }) }),
     remove: async (id) => {
       await call<void>(at(id), { method: "DELETE" });
+    },
+    makeModule: async (id, body) => {
+      const made = await call<FormModuleMade>(`${at(id)}/module`, { method: "POST", body: JSON.stringify(body) });
+      // The rail of the CRM lists the modules.
+      invalidate("crm:modules");
+      return { ...made, target: shown(made.target) };
     },
     embed: (id) => call<FormEmbed>(`${at(id)}/embed`),
     // Not `call`: the answer is a page and not JSON, and a preview changes
@@ -81,10 +94,7 @@ export function createFormsApi(): FormsApi {
         leadPipelines: leadPipelines ?? [],
         // Only a member can own a lead (422 `owner_not_member`).
         owners: owners.filter((o) => o.member),
-        targets: targets.items.map((t) => ({
-          ...t,
-          fields: t.fields.map((f) => ({ ...f, types: f.types.map(typeOf) })),
-        })),
+        targets: targets.items.map(shown),
       };
     },
   };

@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.linear_text import strip_tags
 
 _log = get_logger("acb_memory.artifacts")
 
@@ -121,10 +122,7 @@ def classify_kind(path: str, mime_type: str = "") -> str:
     return "other"
 
 
-_MD_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", re.MULTILINE)
-_HTML_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
-_HTML_H1 = re.compile(r"<h1[^>]*>(.*?)</h1>", re.IGNORECASE | re.DOTALL)
-_TAG = re.compile(r"<[^>]+>")
+_MD_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.+)$", re.MULTILINE)
 _WS = re.compile(r"\s+")
 
 
@@ -132,6 +130,15 @@ def _decode(data: bytes, limit: int = _INDEX_BYTES) -> str:
     """The first *limit* bytes as text. A NUL is dropped: Postgres refuses
     one in a text column, and a UTF-16 export is full of them."""
     return data[:limit].decode("utf-8", errors="ignore").replace("\x00", "")
+
+
+def _first_element(text: str, tag: str) -> str | None:
+    """What is inside the first ``<tag ...>`` of *text*, or None. No later one
+    closes when the first one does not."""
+    start = re.search(f"<{tag}", text, re.IGNORECASE)
+    inner = text.find(">", start.end()) + 1 if start else 0
+    close = re.compile(f"</{tag}>", re.IGNORECASE).search(text, inner) if inner else None
+    return text[inner:close.start()] if close else None
 
 
 def title_of(path: str, data: bytes, kind: str) -> str:
@@ -147,11 +154,15 @@ def title_of(path: str, data: bytes, kind: str) -> str:
     found = ""
     if kind == "document" and _ext_of(name) in ("md", "markdown", "mdx"):
         m = _MD_HEADING.search(_decode(data, 8192))
-        found = m.group(1) if m else ""
+        # The ``#`` at the end of a heading are no part of its text. One
+        # pattern for the whole line took cubic time (task 6069).
+        found = m.group(1).rstrip().rstrip("#") if m else ""
     elif kind == "html":
         text = _decode(data, 16384)
-        m = _HTML_TITLE.search(text) or _HTML_H1.search(text)
-        found = _TAG.sub("", m.group(1)) if m else ""
+        inner = _first_element(text, "title")
+        if inner is None:
+            inner = _first_element(text, "h1")
+        found = strip_tags(inner or "")
     title = _WS.sub(" ", found).strip() or stem or name or "untitled"
     return title[:_TITLE_MAX]
 
@@ -166,7 +177,7 @@ def extract_text(kind: str, data: bytes) -> str:
         return ""
     text = _decode(data)
     if kind == "html":
-        text = _TAG.sub(" ", text)
+        text = strip_tags(text, " ")
     return _WS.sub(" ", text).strip()
 
 
