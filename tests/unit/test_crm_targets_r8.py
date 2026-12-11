@@ -161,13 +161,13 @@ def _deal(p: Any, org: str, *, amount: float | None, stage: str = "Won",
           pipeline: str | None = "Sales", owner: str | None = None, currency: str = "INR",
           closed: datetime | None = None) -> str:
     """One deal, as the superuser, with the statement of the old code."""
-    return str(_scalar(p, (
+    return str(_run(p, (
         "INSERT INTO crm_deals (organization_id, name, status_id, pipeline_id, owner_email, "
         "amount, currency, closed_at) VALUES (CAST(:o AS uuid), :n, CAST(:s AS uuid), "
-        "CAST(:p AS uuid), :w, :a, :c, :d) RETURNING id"),
+        "CAST(:pl AS uuid), :w, :a, :c, :d) RETURNING id"),
         o=org, n=f"D {uuid.uuid4().hex[:6]}", s=_id(p, org, "crm_deal_statuses", stage),
-        p=_id(p, org, "crm_pipelines", pipeline) if pipeline else None, w=owner, a=amount,
-        c=currency, d=closed))
+        pl=_id(p, org, "crm_pipelines", pipeline) if pipeline else None, w=owner, a=amount,
+        c=currency, d=closed)[0][0])
 
 
 async def _ok(p: Any, user: Any, method: str, path: str, body: Any = None,
@@ -261,14 +261,14 @@ def test_r8_one_key_holds_one_target_and_null_is_a_value(ns) -> None:
     org = ns.org_a
     insert = ("INSERT INTO crm_targets (organization_id, period_kind, period_start, owner_email, "
               "pipeline_id, amount, currency, created_by, updated_by) VALUES (CAST(:o AS uuid), "
-              "'month', DATE '2026-12-01', :w, CAST(:p AS uuid), 10, :c, 'x', 'x')")
+              "'month', DATE '2026-12-01', :w, CAST(:pl AS uuid), 10, :c, 'x', 'x')")
     sales = _id(ns, org, "crm_pipelines", "Sales")
     for owner, pipeline in ((None, None), (_email(org, "asha"), None), (None, sales)):
-        _run(ns, insert, o=org, w=owner, p=pipeline, c="INR")
+        _run(ns, insert, o=org, w=owner, pl=pipeline, c="INR")
         with pytest.raises(Exception, match="crm_targets_one"):
-            _run(ns, insert, o=org, w=owner, p=pipeline, c="INR")
+            _run(ns, insert, o=org, w=owner, pl=pipeline, c="INR")
     # Another currency is another key.
-    _run(ns, insert, o=org, w=None, p=None, c="USD")
+    _run(ns, insert, o=org, w=None, pl=None, c="USD")
     for bad in ("amount = 0", "currency = 'inr'", "period_start = DATE '2026-12-02'",
                 "owner_email = 'Asha@X.test'"):
         with pytest.raises(Exception, match="crm_targets_"):
@@ -480,8 +480,8 @@ async def test_r8_a_member_writes_nothing_and_reads_plain_words(ns) -> None:
 
 async def test_r8_the_write_checks_its_values_in_words(ns) -> None:
     org = ns.org_a
-    lead = str(_scalar(ns, "INSERT INTO crm_pipelines (organization_id, name, kind) VALUES "
-                           "(CAST(:o AS uuid), 'Web', 'lead') RETURNING id", o=org))
+    lead = str(_run(ns, "INSERT INTO crm_pipelines (organization_id, name, kind) VALUES "
+                        "(CAST(:o AS uuid), 'Web', 'lead') RETURNING id", o=org)[0][0])
     other = _id(ns, ns.org_b, "crm_pipelines", "Sales")
     admin = _admin(org)
     for body, status, code in (
@@ -581,10 +581,11 @@ async def test_r8_the_undo_of_a_clear_refuses_when_a_newer_target_holds_the_key(
     org = ns.org_a
     await _set(ns, org, 1000, owner=_email(org, "asha"))
     await _set(ns, org, None, owner=_email(org, "asha"))
-    cleared = (await _history(ns, org))[0]["id"]
+    rows = await _history(ns, org)
+    assert [r["action"] for r in rows] == ["delete", "create"], rows
     await _set(ns, org, 3000, owner=_email(org, "asha"))
-    got = await _undo(ns, org, cleared, 409)
-    assert got["detail"]["code"] == "changed_since"
+    got = await _undo(ns, org, rows[0]["id"], 409)
+    assert got["detail"]["code"] == "changed_since", (got, await _history(ns, org))
     assert [ln["amount"] for ln in (await _read(ns, _admin(org)))["lines"]] == [3000]
 
 
