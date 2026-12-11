@@ -3657,6 +3657,24 @@ def _agent_connection(user: UserContext) -> str | None:
     return str(agent.connection_id) if agent is not None else None
 
 
+async def check_fix_run(db: Any, run: Any, user: UserContext) -> None:
+    """FORGE-12 (``metorite_forge.md`` §9 rule B4). The ONE call of
+    ``agent_run_starts.check_fix_claim`` for a route that writes on a run it
+    has locked. It does nothing for a person, and for a run with no task.
+
+    Each agent write route on one run calls it after :func:`_lock_run`: the
+    activity, the plan, the outside decision, the dispatch, the finish, the
+    release, and the sub-agent and job reports (:func:`_parent_for_child`).
+    The gate :func:`_gate_task` calls ``check_fix_claim`` itself for a start,
+    an adoption and a takeover."""
+    if getattr(user, "agent", None) is None or getattr(run, "task_id", None) is None:
+        return
+    from gateway.routes.projects import agent_run_starts as forge
+
+    await forge.check_fix_claim(db, str(run.task_id), connection=_agent_connection(user),
+                                organization_id=getattr(user, "organization_id", None))
+
+
 async def _own_run(db: Any, args: dict[str, Any], session: str | None) -> Any | None:
     """The caller's own open run (:data:`_OPEN_RUN_SQL`), or None. SW-7: an
     agent session adopts an own run that has no session key.
@@ -4939,6 +4957,9 @@ async def _parent_for_child(db: Any, user: UserContext, parent_id: str, *,
         raise refused
     if str(parent.connection_id) != (_agent_connection(user) or ""):
         raise HTTPException(status_code=403, detail=CHILD_OTHER_CONNECTION)
+    # FORGE-12 (§9 rule B4): a sub-agent or a job of a fix run needs the
+    # pinned box connection too.
+    await check_fix_run(db, parent, user)
     if start:
         await _check_open_parent(db, user, parent)
     return parent
@@ -5810,6 +5831,7 @@ async def dispatch_task(
         if getattr(run, "kind", "run") != "run" or run.task_id is None:
             raise HTTPException(status_code=404, detail="Agent run not found")
         _own_open_run(run, user, own=await may_end_run(db, run, user))
+        await check_fix_run(db, run, user)  # FORGE-12 (§9 rule B4)
         task = await load_visible_task(db, await resolve_visibility(db, user), task_id)
         row = (await db.execute(text(_INSERT_DISPATCH_SQL), {
             "tid": str(task.id), "rid": run_id, "label": label, "by": _member(user),
@@ -6246,16 +6268,12 @@ async def post_agent_activity(
         run = await _lock_run(db, run_id)
         if not agent:
             await _refuse_an_outside_answer(db, run, user, payload)
-        elif run.task_id is not None:
+        else:
             # FORGE-12 (§9 rule B4): an agent writes on the run of a task with
             # an open fix order only from the pinned box connection. A run
             # that the seat holds with no session reaches this route without
-            # the gate, so the route checks it too.
-            from gateway.routes.projects import agent_run_starts as forge
-
-            await forge.check_fix_claim(db, str(run.task_id),
-                                        connection=_agent_connection(user),
-                                        organization_id=getattr(user, "organization_id", None))
+            # the gate, so the route checks it too (:func:`check_fix_run`).
+            await check_fix_run(db, run, user)
         written = await _write_activity(
             db, run, user, kind=payload.type, key=payload.idempotency_key,
             body=_clean_body(payload.body), options=payload.options,
@@ -6392,6 +6410,7 @@ async def finish_agent_run(
         run = await _lock_run(db, run_id)
         # Task 5019: before the replay and before any write.
         await _refuse_dead_connection(db, _agent_connection(user))
+        await check_fix_run(db, run, user)  # FORGE-12 (§9 rule B4)
         replay = await _existing_activity(db, run_id, payload.idempotency_key)
         if replay is not None:
             out_run = (await _runs_out(db, [run]))[0]
@@ -7561,6 +7580,7 @@ async def release_agent_run(
             raise HTTPException(
                 status_code=403, detail="You may not release this agent run.",
             )
+        await check_fix_run(db, run, user)  # FORGE-12 (§9 rule B4)
         # SW-118: the taker rides into the one release body, which checks
         # it after the replay check and before any write.
         to = payload.handoff.to if payload.handoff is not None else None
@@ -9258,6 +9278,7 @@ async def record_outside_decision(
         if not await may_end_run(db, run, user):
             raise _refusal(403, OUTSIDE_NOT_YOURS,
                            "This agent run belongs to another member or another agent client.")
+        await check_fix_run(db, run, user)  # FORGE-12 (§9 rule B4)
         replay = await _existing_activity(db, run_id, key)
         if replay is not None:
             if not _marked_outside(replay):
@@ -9359,6 +9380,7 @@ async def set_run_plan(
             raise HTTPException(
                 status_code=403,
                 detail="This agent run belongs to another member or another agent client.")
+        await check_fix_run(db, run, user)  # FORGE-12 (§9 rule B4)
         written = await _write_activity(
             db, run, user, kind="action", key=None, body=None,
             action=PLAN_ACTION, parameters=counts,

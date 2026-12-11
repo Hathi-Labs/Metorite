@@ -1,8 +1,8 @@
 """FORGE-12 (task 5965): the claim of a fix, and no Forge module merges (R8).
 
 Spec: ``project-docs/specs/metorite_forge.md`` §9 rules B4 and B8, and §14.3
-FORGE-12. The owner answer 1f941df0 on task 5965 clears B4 and B8 only. B1,
-B2 and B9 are later slices.
+FORGE-12. The answer 1f941df0 on task 5965 narrows the slice to B4 and B8.
+The owner has not confirmed it yet. B1, B2 and B9 are later slices.
 
 **B4. The agent reaches one project.** While ``FORGE_FIX_ORGS`` holds the
 org, an agent claim of a task with an open start order of the kind ``fix``
@@ -12,12 +12,12 @@ each one, never the request.
 1. Its credential is ``box``.
 2. Its scopes are ``projects:read`` and ``projects:write``, and no other.
 3. Its one pin is the project of the task. A pin of the parent project of
-   the task is outside the pin (owner decision b).
+   the task is outside the pin (decision b of answer 1f941df0).
 4. ``include_personal`` is false.
 
 Any other claim gets 403 ``fix_needs_pinned_connection``. A claim with no
-``start_order`` gets the same check, so a claim cannot skip it (owner
-decision a). With the flag off, and for a run with no fix order, the claim is
+``start_order`` gets the same check, so a claim cannot skip it (decision
+a of answer 1f941df0). With the flag off, and for a run with no fix order, the claim is
 as before.
 
 **B8. Nothing merges without a person.** A structural case reads the source
@@ -230,7 +230,10 @@ MERGE_CALLS: tuple[re.Pattern[str], ...] = tuple(
         r"\benablePullRequestAutoMerge\b",
         r"\bmerge_pull_request\b",
         r"\.pulls\.merge\b",
-        r"\bauto-?merge\b",
+        # Only a call shape of auto-merge, never the bare word: a hub module
+        # may name auto-merge in a comment or a fixed text (LBB-2).
+        r"\benable_?auto_?merge\s*\(",
+        r"['\"`]?auto_merge['\"`]?\s*[:=]\s*(?:true|1)\b",
     )
 )
 
@@ -311,10 +314,25 @@ class TestNothingMerges:
             'subprocess.run(["gh", "pr", "merge", str(n)])',
             "fetch(`${pullsUrl}` + '/merge', { method: 'PUT' })",
             "url = '/merge'; put(pulls_url + url)",
+            "gh.enable_auto_merge(pr)",
+            "client.enableAutoMerge({ pr })",
+            '{"auto_merge": true}',
         ],
     )
     def test_the_patterns_see_each_call(self, call) -> None:
         assert any(p.search(call) for p in MERGE_CALLS), call
+
+    @pytest.mark.parametrize(
+        "text_",
+        [
+            "# A person merges by hand. The Forge never uses auto-merge.",
+            "Land them first: the merge bot queues an automerge.",
+            "merge_children(tree)",
+        ],
+    )
+    def test_a_mention_is_no_call(self, text_) -> None:
+        """A comment or a fixed text that names a merge does not trip B8."""
+        assert not any(p.search(text_) for p in MERGE_CALLS), text_
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -497,7 +515,7 @@ class TestTheClaimOfAFix:
         elif case == "personal":
             conn = _box(f.p, f.org, scopes=both, pins=pins, personal=True)
         elif case == "parent_pin":
-            # The task sits in a child of the pinned project (owner decision b).
+            # The task sits in a child of the pinned project (decision b).
             parent = _new_project(f.p, f.org)
             with f.p.admin_engine.begin() as c:
                 c.execute(
@@ -557,7 +575,7 @@ class TestTheClaimOfAFix:
 
     @pytest.mark.parametrize("state", ["waiting", "taken"])
     async def test_a_claim_with_no_order_cannot_skip_the_check(self, f, state) -> None:
-        """Owner decision a. The watcher at the seat claimed a run with a
+        """Decision a of answer 1f941df0. The watcher at the seat claimed a run with a
         waiting order before (FORGE-5). On a fix it gets 403, and so does a
         session on another connection."""
         task = _task(f)
@@ -811,3 +829,78 @@ class TestTheOtherDoors:
             body = got.json()
             assert (body["agent_run_id"] if door == "claim" else body["run"]["id"]) != run
             assert _run_row(f, run).status == "abandoned"
+
+
+#: Fix round 3. Each agent write route on one run, its request, and the
+#: status of a call that passes rule B4. The outside decision then meets a
+#: run with no question, so it answers 409, never the 403 of B4.
+_ROUTES: dict[str, tuple[str, str, Any, Any]] = {
+    "plan": ("PUT", "plan", {"steps": [{"content": "Look", "status": "pending"}]}, 200),
+    "outside_decision": (
+        "POST",
+        "outside-decision",
+        {"decision": "Yes", "where": "chat", "idempotency_key": "f12-out"},
+        409,
+    ),
+    # The seat's run is still created, and a finish of a created run is 409.
+    "finish": ("POST", "finish", {"summary": "Done."}, {"pinned": 200, "flag_off": 409}),
+    "release": ("POST", "release", {}, 200),
+    "children": ("POST", "children", {"agent_id": "f12-a1", "agent_label": "Explore"}, 201),
+    "jobs": (
+        "POST",
+        "jobs",
+        {"job_id": "f12-j1", "kind": "ci_local", "name": "tests", "state": "running"},
+        201,
+    ),
+    "dispatch": ("POST", "dispatches", None, 201),
+}
+
+
+@_DB_GATE
+class TestEachRunRoute:
+    """Fix round 3. Each agent write route on one run calls
+    ``agent_runs.check_fix_run``: the seat of a fix run gets 403, the pinned
+    connection passes, and with the flag off the route is as before."""
+
+    @pytest.fixture(autouse=True)
+    def _map_flags(self, monkeypatch) -> None:
+        # The sub-agent, job and dispatch routes are dark behind these two.
+        monkeypatch.setattr(get_settings(), "agent_map_orgs", "*")
+        monkeypatch.setattr(get_settings(), "agent_dispatch_record_orgs", "*")
+
+    @pytest.mark.parametrize("mode", ["seat", "pinned", "flag_off"])
+    @pytest.mark.parametrize("route", sorted(_ROUTES))
+    async def test_the_route_checks_rule_b4(self, f, monkeypatch, route, mode) -> None:
+        method, tail, body, passed = _ROUTES[route]
+        task = _task(f)
+        project = _project_of(f.p, task)
+        async with _session(f.p) as call:
+            run, order = await _fix(f, call, task)
+            if mode == "pinned":
+                conn = _box(f.p, f.org, scopes=_both(), pins=[project])
+                who = _caller(f, conn, [project])
+                claimed = await _claim(call, who, task, order)
+                assert claimed.status_code == 200, claimed.text
+            else:
+                who = _caller(f, f.seat)
+            if mode == "flag_off":
+                monkeypatch.setattr(get_settings(), "forge_fix_orgs", "")
+            if route == "dispatch":
+                other = _task(f)
+                body = {"task_id": other, "agent_label": "Builder"}
+                if mode == "pinned":
+                    # The reads of the caller reach the task that it dispatches.
+                    who = dataclasses.replace(
+                        who,
+                        agent=dataclasses.replace(
+                            who.agent, pinned_projects=(project, _project_of(f.p, other))
+                        ),
+                    )
+            got = await call(who, method, f"/projects/agent-runs/{run}/{tail}", body)
+        if mode == "seat":
+            _refused(got)
+            _held_by_seat(f, run)
+        else:
+            want = passed[mode] if isinstance(passed, dict) else passed
+            assert got.status_code == want, got.text
+            assert "fix_needs_pinned_connection" not in got.text

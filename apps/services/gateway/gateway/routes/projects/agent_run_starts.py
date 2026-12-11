@@ -506,8 +506,9 @@ async def check_fix_claim(db: Any, task_id: str, *, connection: str | None,
     * ``claim_with_order``, with or without a start order;
     * ``agent_runs._gate_task``, the one gate of each agent start, each
       adoption of an own run and each takeover after the lease ended;
-    * ``agent_runs.post_agent_activity``, for an activity of an agent on a
-      run that it did not adopt through the gate.
+    * ``agent_runs.check_fix_run``, the one call for each agent write route
+      on a locked run: the activity, the plan, the outside decision, the
+      dispatch, the finish, the release, and the sub-agent and job reports.
 
     An open order is one whose derived state (:data:`_STATE_SQL`) is in
     :data:`FIX_OPEN_STATES`. *connection* comes from
