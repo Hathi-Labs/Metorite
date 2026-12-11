@@ -54,7 +54,7 @@ export function CardTile({ href, title, line, icon, detail, shape = "stack" }: C
           // radius. No tint of the accent here. The class does nothing in a
           // Metorite build, and no Metorite screen uses the row shape.
           <span className="aroh-icon-tile h-9 w-9 shrink-0" aria-hidden>
-            <Icon name={icon} size={18} weight="duotone" />
+            <Icon name={icon} size={18} />
           </span>
         ) : null}
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
