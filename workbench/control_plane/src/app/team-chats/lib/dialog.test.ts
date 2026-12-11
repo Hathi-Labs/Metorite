@@ -114,7 +114,7 @@ describe("a refusal goes back to the step that repairs it", () => {
   });
 
   it("a busy server says that another file runs", () => {
-    expect(refused("db_busy").error?.words).toBe("Metorite is busy with another file. Try again in a minute.");
+    expect(refused("db_busy").error?.words).toBe("We are busy with another file. Try again in a minute.");
   });
 
   it.each(["timeout", "import_timeout"])("a send that ran out of time (%s) can have worked, so it does not go again", (code) => {

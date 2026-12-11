@@ -67,9 +67,9 @@ const ERRORS: Readonly<Record<string, string>> = {
   // 500, 502, 503, 504
   import_failed: "We could not bring in the messages, and nothing was saved. Try again.",
   search_timeout: "The search took too long. Try one more word, or another word.",
-  db_busy: "Metorite is busy right now. Try again in a minute.",
+  db_busy: "We are busy right now. Try again in a minute.",
   /** `db_busy` of an upload: two files run on the server already. */
-  file_busy: "Metorite is busy with another file. Try again in a minute.",
+  file_busy: "We are busy with another file. Try again in a minute.",
   store_failed: "That did not save. Try again in a minute.",
   no_answer: "We got no answer. Try again in a minute.",
   timeout: TOOK_TOO_LONG,
