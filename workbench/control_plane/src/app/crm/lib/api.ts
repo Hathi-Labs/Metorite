@@ -44,7 +44,7 @@ import type {
   SumCheck,
 } from "./questions";
 import type { BusinessRule, MyChoice, RuleScope, RulesBody } from "./rules";
-import { CHANGE_PAGE_SIZE, type ChangeList } from "./changeHistory";
+import { CHANGE_PAGE_SIZE, type ChangeList, type ChangesOf } from "./changeHistory";
 import type { PipelinePlan } from "./newPipeline";
 import { funnelParams, type FunnelDropped, type FunnelQuery, type FunnelReportV2 } from "./funnel";
 import type { CumulativeReport, FlowPick, FlowRecords, FlowReport } from "./flow";
@@ -704,9 +704,11 @@ export async function listDigests(limit = 4): Promise<CrmDigest[]> {
 /**
  * One page of the Change history of the CRM set-up, newest first (WS-CRM
  * CRM-M1). Read only. The chat reads the same route (`crm_change_history`).
+ * `of` is one thing only, such as one web form (task 5671).
  */
-export function listChanges(page = 1): Promise<ChangeList> {
-  return call<ChangeList>(`/change-history?page=${page}&page_size=${CHANGE_PAGE_SIZE}`);
+export function listChanges(page = 1, of?: ChangesOf): Promise<ChangeList> {
+  const one = of ? `&area=${encodeURIComponent(of.area)}&entity=${encodeURIComponent(of.entity)}` : "";
+  return call<ChangeList>(`/change-history?page=${page}&page_size=${CHANGE_PAGE_SIZE}${one}`);
 }
 
 // ── The generic Zoho modules (WS-53 CRM-Q6b) ──────────────────────────────

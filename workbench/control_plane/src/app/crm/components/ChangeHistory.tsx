@@ -10,6 +10,9 @@
  * once. Loading, failed and empty each have their own words, in the one
  * state row of the CRM settings (`STATE_ROW`, CRM-U17a).
  *
+ * One web form shows its own changes with the same list (task 5671):
+ * `<ChangesOfOne>`, in the History dialog of the form editor.
+ *
  * ⚠️ No Undo button in PR 1. `lib/changeHistory.ts` says why.
  *
  * The page draws this card for the section `change-history`. It is not a
@@ -36,6 +39,8 @@ import {
   whoLabel,
   type ChangeList,
   type ChangeRow,
+  type ChangesOf,
+  type ChangesShown,
 } from "../lib/changeHistory";
 import { dateTime } from "../lib/format";
 import { Card, STATE_ROW } from "./SettingsCards";
@@ -46,8 +51,9 @@ const KEY = "crm:change-history";
 const STATE_TONES = { undone: "neutral", undo: "info", final: "warning" } as const;
 
 /** One change: the summary, then when, who and through what, then the fields. */
-export function ChangeItem({ row }: { row: ChangeRow }) {
-  const state = changeState(row);
+export function ChangeItem({ row, screen }: { row: ChangeRow; screen?: string }) {
+  // Of one thing, no row has an Undo. So the badge would say the same on each of them.
+  const state = screen ? null : changeState(row);
   const lines = changeLines(row);
   return (
     <li className="px-4 py-3">
@@ -60,7 +66,7 @@ export function ChangeItem({ row }: { row: ChangeRow }) {
         )}
       </div>
       <p className="mt-0.5 text-xs text-muted-foreground">
-        {dateTime(row.at)} · {whoLabel(row)} · {viaLabel(row.via)} · {row.area_label}
+        {dateTime(row.at)} · {whoLabel(row)} · {screen && row.via === "ui" ? screen : viaLabel(row.via)}{screen ? "" : ` · ${row.area_label}`}
       </p>
       {lines.length > 0 && (
         <dl className="mt-1.5 space-y-0.5 text-xs">
@@ -95,6 +101,7 @@ export function ChangeHistoryView({
   onMore,
   loadingMore = false,
   moreError = null,
+  shown,
 }: {
   data?: ChangeList | null;
   loading: boolean;
@@ -105,12 +112,15 @@ export function ChangeHistoryView({
   onMore?: () => void;
   loadingMore?: boolean;
   moreError?: string | null;
+  shown?: ChangesShown;
 }) {
-  const state = listState({ data, loading, error });
-  const rows = [...(data?.rows ?? []), ...extra];
-  const more = data ? moreLine(rows.length, data.total) : null;
+  const all = [...(data?.rows ?? []), ...extra];
+  const rows = shown?.hide ? all.filter((row) => !shown.hide?.(row)) : all;
+  const more = data ? moreLine(rows.length, data.total - (all.length - rows.length)) : null;
+  const read = listState({ data, loading, error });
+  const state = read === "rows" && rows.length === 0 && !more ? "empty" : read;
   return (
-    <Card title={CHANGE_HISTORY_TITLE} note={CHANGE_HISTORY_NOTE}>
+    <Card title={shown?.title ?? CHANGE_HISTORY_TITLE} note={shown?.note ?? CHANGE_HISTORY_NOTE}>
       {state === "loading" && (
         <p className={STATE_ROW} role="status">
           {CHANGE_HISTORY_LOADING}
@@ -124,12 +134,12 @@ export function ChangeHistoryView({
           </Button>
         </div>
       )}
-      {state === "empty" && <p className={STATE_ROW}>{CHANGE_HISTORY_EMPTY}</p>}
+      {state === "empty" && <p className={STATE_ROW}>{shown?.empty ?? CHANGE_HISTORY_EMPTY}</p>}
       {state === "rows" && (
         <>
           <ol className="divide-y divide-border/60" aria-label="Changes, newest first">
             {rows.map((row) => (
-              <ChangeItem key={row.id} row={row} />
+              <ChangeItem key={row.id} row={row} screen={shown?.screen} />
             ))}
           </ol>
           {more && (
@@ -153,9 +163,9 @@ export function ChangeHistoryView({
   );
 }
 
-/** Settings → Change history. Admin only: the page draws it for an admin. */
-export default function ChangeHistoryCard() {
-  const res = useCachedResource<ChangeList>(KEY, () => api.listChanges(1));
+/** Each page of the changes, of the whole CRM or of one thing. */
+function useChanges(key: string, of?: ChangesOf) {
+  const res = useCachedResource<ChangeList>(key, () => api.listChanges(1, of));
   const [extra, setExtra] = useState<ChangeRow[]>([]);
   const [page, setPage] = useState(1);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -165,7 +175,7 @@ export default function ChangeHistoryCard() {
     setLoadingMore(true);
     setMoreError(null);
     try {
-      const next = await api.listChanges(page + 1);
+      const next = await api.listChanges(page + 1, of);
       const seen = new Set([...(res.data?.rows ?? []), ...extra].map((r) => r.id));
       setExtra([...extra, ...next.rows.filter((r) => !seen.has(r.id))]);
       setPage(page + 1);
@@ -176,18 +186,24 @@ export default function ChangeHistoryCard() {
     }
   };
 
+  return {
+    data: res.data, loading: res.loading, error: res.error, onRetry: res.refresh,
+    extra, onMore: () => void showMore(), loadingMore, moreError,
+  };
+}
+
+/** Settings → Change history. Admin only: the page draws it for an admin. */
+export default function ChangeHistoryCard() {
+  const view = useChanges(KEY);
   return (
     <div className="flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
-      <ChangeHistoryView
-        data={res.data}
-        loading={res.loading}
-        error={res.error}
-        onRetry={res.refresh}
-        extra={extra}
-        onMore={() => void showMore()}
-        loadingMore={loadingMore}
-        moreError={moreError}
-      />
+      <ChangeHistoryView {...view} />
     </div>
   );
+}
+
+/** The changes of one thing. `version` moves with each change of it, so an open editor never reads an old list. */
+export function ChangesOfOne({ of, version, shown }: { of: ChangesOf; version: string; shown: ChangesShown }) {
+  const view = useChanges(`${KEY}:${of.area}:${of.entity}:${version}`, of);
+  return <ChangeHistoryView {...view} shown={shown} />;
 }
