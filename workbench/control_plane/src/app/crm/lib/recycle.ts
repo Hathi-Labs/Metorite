@@ -8,7 +8,7 @@
 
 import { invalidate } from "@/lib/dataCache";
 
-import { call } from "./api";
+import { call, CrmError } from "./api";
 import { dateTime, shortDate } from "./format";
 import type { EntitySlug } from "./types";
 import { ENTITY_NOUN } from "./views";
@@ -40,10 +40,22 @@ export type Restored = { entity: EntitySlug; record_id: string; title: string; s
 
 // ── The calls ──────────────────────────────────────────────────────────────
 
-export function listBin(q: string, page = 1): Promise<BinPage> {
+/**
+ * With the bin off, the server lists what it still holds, and it answers 404 (a Mirror
+ * CRM: 409) when nothing is left. Both are an empty bin. As an error they would keep the
+ * old rows on the screen, so a person that an admin just erased would stay there.
+ */
+export async function listBin(q: string, page = 1): Promise<BinPage> {
   const query = new URLSearchParams({ page: String(page) });
   if (q) query.set("q", q);
-  return call<BinPage>(`/recycle?${query}`);
+  try {
+    return await call<BinPage>(`/recycle?${query}`);
+  } catch (err) {
+    const gone = err instanceof CrmError
+      && (err.status === 404 || err.code === "mirror_mode_recycle");
+    if (!gone) throw err;
+    return { total: 0, can_restore: false, page: 1, page_size: 50, rows: [] };
+  }
 }
 
 export function putBack(id: string): Promise<Restored> {
