@@ -595,7 +595,9 @@ def _input_refusal(text: str, task: str, title: str, project: str) -> str:
 async def _post_start(tid: str, place: _Place, text: str) -> tuple[Any, str]:
     """``(the answer of the route, "")``, or ``(None, why)``. The route says why
     in one sentence. A broken connection gives :data:`START_UNKNOWN`."""
-    body = {"connection_id": place.id, "body": text,
+    # FORGE-9c (§11.5 C7): the chat states a new run, so its text never
+    # becomes a prompt that answers an open question of a run.
+    body = {"connection_id": place.id, "body": text, "new_run": True,
             "idempotency_key": f"chat-start-{uuid.uuid4().hex}"}
     try:
         return await post(f"/projects/tasks/{tid}/agent-runs", body), ""
