@@ -3415,7 +3415,13 @@ export default function AgentChat({
   // holds: the title of the chat and its newest messages. It hides while a
   // card waits, in a group chat, outside the member's own assistant, and
   // whenever the dock passes no move.
-  const offerTitle = offerNewRequest ? getSessions().find((s) => s.id === sessionId)?.title : undefined;
+  // `getSessions` parses the whole chat list, so it runs for a new message and
+  // not for each word of a reply that streams.
+  const messageCount = messages.length;
+  const offerTitle = useMemo(
+    () => (offerNewRequest && messageCount > 0 ? getSessions().find((s) => s.id === sessionId)?.title : undefined),
+    [offerNewRequest, sessionId, messageCount],
+  );
   const offerChatTexts = useMemo(
     () => (offerNewRequest ? chatTextsOf(offerTitle, messages) : []),
     [offerNewRequest, offerTitle, messages],
