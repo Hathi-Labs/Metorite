@@ -1016,7 +1016,7 @@ async def test_an_import_lets_its_file_and_its_messages_go(ns, monkeypatch) -> N
     r = await _add(ns, _export(*_day(30)))
     assert (r.status_code, r.json()["counts"]["added"]) == (201, 30)
     assert len(forms) == 1 and len(alive) == 30
-    assert max(alive) <= 1, "only the message that goes out now"
+    assert alive == [0] * 30, "no file, and no message that went out before"
 
 
 @_DB_GATE
@@ -1512,13 +1512,14 @@ async def _pages(w: Any, **asked: Any) -> list[list[str]]:
     """Each page of a search, by ``before_id``."""
     pages: list[list[str]] = []
     last: str | None = None
-    while True:
+    for _ in range(10):
         r = await _search(w, "asha", **asked, before_id=last)
         assert r.status_code == 200, r.text
         pages.append([m["body"] for m in r.json()["messages"]])
         if not r.json()["more"]:
             return pages
         last = r.json()["messages"][-1]["id"]
+    raise AssertionError(f"the pages have no end: {[len(p) for p in pages]}")
 
 
 @_DB_GATE
