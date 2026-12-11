@@ -50,6 +50,7 @@ import type { PipelinePlan } from "./newPipeline";
 import { funnelParams, type FunnelDropped, type FunnelQuery, type FunnelReportV2 } from "./funnel";
 import type { CumulativeReport, FlowPick, FlowRecords, FlowReport } from "./flow";
 import type { Journey, JourneyEntity } from "./journey";
+import type { RecordTasksPage } from "./recordTasks";
 import type { StageTimeBody, StageTimeQuery } from "./stageTime";
 import {
   reportParams,
@@ -676,6 +677,11 @@ export function getJourney(entity: JourneyEntity, id: string): Promise<Journey> 
   return call<Journey>(`/${entity}/${encodeURIComponent(id)}/journey`);
 }
 
+/** The tasks that name one record (CRX 8a, task 6141). Behind `CRM_TASK_LINKS_ORGS`. */
+export function getRecordTasks(entity: EntitySlug, id: string): Promise<RecordTasksPage> {
+  return call<RecordTasksPage>(`/${entity}/${encodeURIComponent(id)}/tasks`);
+}
+
 /** The time in each stage, from recorded stays (CRX 5b, task 6112). Behind `CRM_STAGE_TIME_ORGS`. */
 export function getStageTime(query: StageTimeQuery): Promise<StageTimeBody> {
   const params = new URLSearchParams({ entity: query.entity });
@@ -913,6 +919,11 @@ export type CrmModeBody = {
    * Recycle bin. Each other CRM leaves it out.
    */
   recycle?: boolean;
+  /**
+   * CRX 8a (task 6141): true when `CRM_TASK_LINKS_ORGS` lets a task name a record of
+   * this CRM. Each other CRM leaves it out.
+   */
+  task_links?: boolean;
   /**
    * CRX 5c (task 6113): true when `CRM_FLOW_ORGS` gives this Native org the flow
    * charts under the funnel. Each other CRM leaves it out.

@@ -196,3 +196,68 @@ async def test_a_text_the_door_refuses_stays_pending_and_the_run_stops(two_orgs,
     assert got["rows"] == 4 and got["failures"] >= 1
     assert _count(p.admin_engine, two_orgs["a"]) == 4
     assert len(door.calls) <= 2 + mod.MAX_FAILED_IN_A_ROW, "the run did not stop"
+
+
+def _seed_blank(admin: Any, org: str, acct: str) -> None:
+    """Task 6158: mail with an empty subject and a body of white space only."""
+    with admin.begin() as c:
+        c.execute(text(
+            "INSERT INTO email_messages (account_id, provider_message_id, folder, "
+            "from_address, to_addresses, subject, body_text, received_at, organization_id) "
+            "SELECT CAST(:a AS uuid), 'blank-' || b.n, 'inbox', "
+            "'{\"name\": \"S\", \"email\": \"s@x.test\"}'::jsonb, '[]'::jsonb, "
+            "b.s, b.body, now(), CAST(:o AS uuid) "
+            "FROM (VALUES (1, '', E' \\n\\t\\r\\n '), (2, NULL, E'\\u00a0\\n\\u3000'), "
+            "(3, E' \\n', E'\\u2003\\u200a')) AS b(n, s, body)"),
+            {"a": acct, "o": org})
+
+
+async def test_blank_mail_is_never_pending_and_real_mail_still_embeds(two_orgs, door,
+                                                                      monkeypatch) -> None:
+    p = two_orgs["p"]
+    _seed_blank(p.admin_engine, p.org_a, two_orgs["a"])
+    monkeypatch.setattr(get_settings(), "email_semantic_search_enabled", True)
+    from acb_common.db import tenant_session
+    from email_ingestion.email_embeddings import count_pending
+    async with tenant_session(p.org_a) as db:
+        assert (await count_pending(db, two_orgs["a"]))[0] == 5, "a blank mail is pending"
+    # A batch of the blank mails and the real mails: the real ones embed.
+    assert await sched._embed_messages(p.org_a, two_orgs["a"]) == 5
+    assert [c["n"] for c in door.calls] == [5]
+    # Nothing waits, so the next tick calls the door no more.
+    assert await sched._embed_messages(p.org_a, two_orgs["a"]) == 0
+    assert len(door.calls) == 1
+    assert _count(p.admin_engine, two_orgs["a"]) == 5
+
+
+async def test_a_mailbox_of_only_blank_mail_calls_the_door_never(two_orgs, door,
+                                                                 monkeypatch) -> None:
+    p = two_orgs["p"]
+    with p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM email_messages WHERE account_id = CAST(:a AS uuid)"),
+                  {"a": two_orgs["a"]})
+    _seed_blank(p.admin_engine, p.org_a, two_orgs["a"])
+    monkeypatch.setattr(get_settings(), "email_semantic_search_enabled", True)
+    assert await sched._embed_messages(p.org_a, two_orgs["a"]) == 0
+    assert door.calls == []
+
+
+async def test_a_long_body_of_only_spaces_is_still_selected_the_known_limit(
+    two_orgs, door, monkeypatch,
+) -> None:
+    """Pins the limit of the size guard: a blank body over 256 bytes is selected."""
+    p = two_orgs["p"]
+    with p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM email_messages WHERE account_id = CAST(:a AS uuid)"),
+                  {"a": two_orgs["a"]})
+        c.execute(text(
+            "INSERT INTO email_messages (account_id, provider_message_id, folder, "
+            "from_address, to_addresses, subject, body_text, received_at, organization_id) "
+            "VALUES (CAST(:a AS uuid), 'long-blank', 'inbox', "
+            "'{\"name\": \"S\", \"email\": \"s@x.test\"}'::jsonb, '[]'::jsonb, '', "
+            "repeat(' ', 300), now(), CAST(:o AS uuid))"),
+            {"a": two_orgs["a"], "o": p.org_a})
+    from acb_common.db import tenant_session
+    from email_ingestion.email_embeddings import count_pending
+    async with tenant_session(p.org_a) as db:
+        assert (await count_pending(db, two_orgs["a"]))[0] == 1

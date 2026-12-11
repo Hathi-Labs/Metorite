@@ -1369,6 +1369,26 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_mirror_age.py, tests/unit/test_crm_mirror_age_note.py.
     crm_mirror_age_orgs: str = ""
 
+    # `crm_mirror_history_orgs` (CRX rung 7a, task 6145, 2026-12-11) lists the
+    # Mirror organizations whose old Zoho stage history the owner lets us read
+    # (`crm_complete.md` §13 7a). Organization ids with a comma between them, and
+    # `*` counts for nothing. Default empty means NO organization (fail closed):
+    # `scripts/crm_zoho_history.py --mirror` refuses. The one reader is
+    # `gateway.routes.crm.flags.mirror_history_allowed`. A run spends the API
+    # credits of the customer, so the flip is owner-only. Fence:
+    # tests/unit/test_crm_mirror_journey_r8.py.
+    crm_mirror_history_orgs: str = ""
+
+    # `crm_mirror_journey_orgs` (CRX rung 7a, task 6145, 2026-12-11) lists the
+    # organization ids whose Zoho mirror keeps the stage moves of its leads and
+    # deals (`crm_complete.md` §13 7a), in the grammar of `crm_orgs`. Default
+    # empty means NO organization (fail closed): the sync writes no move. The
+    # one reader is `gateway.routes.crm.flags.mirror_journey_allowed`. A `*_ORGS`
+    # key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A name in the
+    # list spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_mirror_journey_r8.py.
+    crm_mirror_journey_orgs: str = ""
+
     # `crm_mirror_orgs` (WS-53 CRM-L2, 2026-10-11) lists the organization ids
     # that may use the mirror, in the grammar of `crm_orgs`: ids with a comma
     # between them, or `*`. Default empty means NO organization (fail closed).
@@ -1505,6 +1525,17 @@ class FlagRegistry(BaseSettings):
     # reload applies it (`docs/flag_reload.md`). It reads only, so a flip on a
     # box is gate `enforcement-flip`. Fence: tests/unit/test_crm_stage_time_r8.py.
     crm_stage_time_orgs: str = ""
+
+    # `crm_task_links_orgs` (CRX rung 8a, task 6141, 2026-12-11) lists the
+    # organization ids whose tasks may name a CRM record (`crm_complete.md` §14
+    # 8a), in the grammar of `crm_orgs`. Default empty means NO organization
+    # (fail closed): a CRM link on a task is the plain URL of before, each
+    # `/crm/.../tasks` path answers 404, and `GET /crm/mode` leaves out
+    # `task_links`. The one reader is `gateway.routes.crm.flags.task_links_allowed`.
+    # A `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A name
+    # in the list spends nothing, so a flip on a box is gate `enforcement-flip`.
+    # Fence: tests/unit/test_crm_task_links_r8.py.
+    crm_task_links_orgs: str = ""
 
     # `crm_tax_id_term_orgs` (WS-SEM SEM-22, task 4247, 2026-11-29) lists the
     # organization ids whose CRM admin may certify one text field of the
@@ -3195,6 +3226,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     crm_form_studio_orgs
     crm_forms_mail_orgs
     crm_forms_orgs
+    crm_mirror_history_orgs
     crm_module_reread_orgs
     crm_note_search_orgs
     decide_feature_modes

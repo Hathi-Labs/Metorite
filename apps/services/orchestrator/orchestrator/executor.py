@@ -2373,8 +2373,8 @@ def _start_pack_turn(
 
     RESUME-2a review, P1-B: *resume_tool* is the tool name of the stored call
     of a continuation run, from the server's ``resume_call`` kwarg only
-    (R11). The pack that holds it (``tool_packs.pack_of_tool``, within the
-    allowed packs) goes into the turn as a pack used now
+    (R11). The pack that holds it, and a code-first pack that follows it
+    (``tool_packs.resume_packs``, within the allowed packs), go into the turn as packs used now
     (``tool_packs.with_resume_pack``), so the run holds the stored tool. It
     lifts no guard above, and an admin toggle still drops the pack.
     """
@@ -2409,7 +2409,7 @@ def _start_pack_turn(
     # run, and begin_turn cleans it again. It adds the core pack of that app
     # only when the flag allows it, and it changes no guard.
     surface = "" if whatsapp else tool_packs.current_surface()
-    hold = tool_packs.pack_of_tool(resume_tool, allowed) if resume_tool else ""
+    holds = tool_packs.resume_packs(resume_tool, allowed, organization_id) if resume_tool else ()
 
     async def _read() -> tuple[Any, frozenset[str]]:
         if whatsapp:  # G2: the sticky state of the WhatsApp channel only
@@ -2422,7 +2422,7 @@ def _start_pack_turn(
                 _named_packs(organization_id, verified, words, allowed))
             if named:
                 turn = dataclasses.replace(turn, named=named)
-        if hold:
+        for hold in holds:
             turn = tool_packs.with_resume_pack(turn, hold)
         return turn, allowed
 
@@ -4199,11 +4199,12 @@ def _sub_call_events(
 ) -> list[dict[str, Any]]:
     """The ``SUB_AGENT_TOOL_CALL_START`` and ``_RESULT`` events of a batch
     sub-run's calls, in the shape ``wrap_sub_agent_events`` gives a streamed
-    sub-run: the arguments as JSON text, the result capped at ``RESULT_CAP``.
+    sub-run: the arguments as JSON text, the result capped at ``RESULT_CAP``
+    (``capped_result``: a failed result keeps its head and its tail, task 6157).
     """
     import json as _json
 
-    from orchestrator.event_translator import RESULT_CAP
+    from orchestrator.event_translator import capped_result
 
     events: list[dict[str, Any]] = []
     for c in calls:
@@ -4218,7 +4219,7 @@ def _sub_call_events(
         events.append({
             "type": "SUB_AGENT_TOOL_CALL_RESULT", "agentName": agent_name,
             "runId": run_id, "toolCallId": cid,
-            "content": str(c.get("result") or "")[:RESULT_CAP],
+            "content": capped_result(str(c.get("result") or ""), c.get("success") is not False),
             "success": c.get("success") is not False,
         })
     return events
@@ -8213,9 +8214,9 @@ def _resume_refusal(tool: Any, agent_name: str, stored: Any) -> str | None:
 
     Each test fails closed: a stored call of another shape, no tool of that
     name in the run, a stored agent that is not this run's agent (a card of a
-    delegated child run, C8), a tool that fails the three tests of
-    ``egress.is_card_write_tool`` (so an MCP tool with a borrowed name never
-    runs), and a module that is not the stored module."""
+    delegated child run, C8), a tool that fails the tests of
+    ``late_approve.may_take_late_yes`` (so an MCP tool with a borrowed name
+    never runs), and a module that is not the stored module."""
     try:
         if not isinstance(stored, dict) or stored.get("v") != 1 \
                 or stored.get("kind") != "confirmation":
@@ -8227,10 +8228,10 @@ def _resume_refusal(tool: Any, agent_name: str, stored: Any) -> str | None:
         label = _run_agent_label(agent_name)
         if str(stored.get("agent") or "") != label:
             return "agent"
-        from acb_skills.egress import is_card_write_tool
+        from acb_skills.late_approve import may_take_late_yes
         from acb_skills.stored_call import _module_of
 
-        if not is_card_write_tool(tool):
+        if not may_take_late_yes(tool):
             return "not_card_write"
         if _module_of(tool, label) != str(stored.get("module") or ""):
             return "module"
@@ -8381,6 +8382,8 @@ async def _resume_prologue(
             except Exception as exc:  # the tool's fault is its answer
                 ok = False
                 result = f"The tool failed ({type(exc).__name__})."
+        # Task 6012: the plan that the member approved goes to the model whole, apart from the result.
+        result, plan = _plan_of_result(name, result)
         text = "" if result is None else str(result)
         yield _sse({"type": "TOOL_CALL_RESULT", "toolCallId": call_id,
                     "content": text[:2000], "success": ok})
@@ -8390,8 +8393,21 @@ async def _resume_prologue(
                    "unknown": RESUMED_UNKNOWN}.get(state.outcome, RESUMED_APPROVED)
         _log.info("executor.resume_ran", agent=agent_name, tool=name[:60],
                   outcome=state.outcome or "no_card", ok=ok)
-        note = compose_resumed_call_note(title, text, outcome)
+        note = compose_resumed_call_note(title, text, outcome, plan=plan)
     _set_run_note(event_payload, note)
+
+
+def _plan_of_result(name: str, result: Any) -> tuple[Any, Any]:
+    """*result* with no plan, and the plan that the member approved, or None (task 6012). Only a tool of
+    ``late_approve.BUILD_TOOLS`` holds one, under ``manifest``. It counts only with the ``decision``
+    ``approved``, or with ``approved_already`` (``studio_tools._plan_not_needed``: the plan is on record). The
+    note says that the member approved it, so any other answer hands over none."""
+    from acb_skills.late_approve import BUILD_TOOLS
+
+    if name not in BUILD_TOOLS or not isinstance(result, dict) or not isinstance(result.get("manifest"), dict):
+        return result, None
+    approved = result.get("decision") == "approved" or result.get("approved_already") is True
+    return {k: v for k, v in result.items() if k != "manifest"}, result["manifest"] if approved else None
 
 
 def _set_run_note(event_payload: dict[str, Any], note: str) -> None:

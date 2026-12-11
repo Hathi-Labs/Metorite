@@ -106,6 +106,8 @@ from gateway.routes.crm import access as crm_access
 from gateway.routes.crm import flags
 from gateway.routes.crm.core import (
     DEAL_PIPELINE_SQL,
+    DEALS,
+    LEADS,
     STAGE_RESTAMP_BATCH,
     compute_lead_name,
     delete_from_source,
@@ -1299,6 +1301,7 @@ class _PicklistValue:
 
 async def _source_status(
     db: Any, table: str, value: _PicklistValue, listed: frozenset[str],
+    journey_org: str | None = None,
 ) -> str:
     """Keep one status row equal to one picklist value. Returns its id.
 
@@ -1325,6 +1328,9 @@ async def _source_status(
       the gone rule marks it. Its deals keep it, until the full read of
       :func:`_label_collision` moves each record that carries this label.
 
+    *journey_org* (CRX 7a) is the org whose mirror keeps its moves. A fold then
+    takes back the moves that the rename made (``pipeline.fold_mirror_stage``).
+
     No savepoint here catches a failure. A failed merge fails the picklist
     step, and the run logs it.
     """
@@ -1342,6 +1348,11 @@ async def _source_status(
         other_ext = getattr(by_name, "ext_id", None)
         if other_ext is None and target is not None:
             await merge_status_from_source(db, table, target, str(by_name.id), value.name)
+            if journey_org is not None:
+                from gateway.routes.crm import pipeline
+
+                await pipeline.fold_mirror_stage(
+                    db, DEALS if deal else LEADS, journey_org, target, str(by_name.id))
         elif other_ext is None or (target is None and other_ext not in listed):
             target = str(by_name.id)  # the row takes the Zoho id of this value
         else:
@@ -1507,9 +1518,10 @@ async def _mirror_statuses(
         listed = frozenset(v.ext_id for v in values if v.ext_id)
         rows = (await db.execute(text(_STATUS_EXT_ROWS_SQL.format(table=table)))).fetchall()
         collided = _label_collision(values, list(rows), listed)
+        journey = {"journey_org": ctx.org} if flags.mirror_journey_allowed(ctx.org) else {}
         for value in values:
             async with savepoint(db):
-                await _source_status(db, table, value, listed)
+                await _source_status(db, table, value, listed, **journey)
         if listed:
             await db.execute(
                 text(_STATUS_GONE_SQL.format(table=table)), {"listed": sorted(listed)},
@@ -1658,6 +1670,66 @@ def _keep_dropped(
         )
 
 
+#: The stage that the mirror holds for a record, before the sync writes it. The
+#: lock is the one that the write takes a moment later.
+_STAGE_HELD_SQL = (
+    "SELECT status_id, ext_modified_at FROM {table} "
+    "WHERE organization_id = CAST(:org AS uuid) AND ext_source = :src "
+    "AND ext_id = :ext FOR UPDATE"
+)
+
+
+async def _stage_held(ctx: _Ctx, db: Any, entity: str, ext_id: str) -> Any:
+    """The stage of a record before this write, for an org whose mirror keeps
+    its moves (CRX 7a). None for a record that the mirror sees for the first
+    time, and for each other org, which sends no SQL."""
+    if entity not in _STATUS_FIELDS or not flags.mirror_journey_allowed(ctx.org):
+        return None
+    return (await db.execute(
+        text(_STAGE_HELD_SQL.format(table=_table(entity))),
+        {"org": ctx.org, "src": EXT_SOURCE, "ext": ext_id},
+    )).first()
+
+
+async def _keep_move(
+    ctx: _Ctx, db: Any, entity: str, record: SourceRecord, held: Any, row: Any,
+    staged: datetime | None,
+) -> None:
+    """Write the move of a mirrored lead or deal (CRX 7a, task 6145).
+
+    Only a change in the provider is a move. Our own repair of a stage reads
+    records again and can put them in another stage, and those records have the
+    time of before. So with no newer ``Modified_Time``, and during the full read
+    of the label repair (:data:`LABEL_REREAD_KEY`), there is no move. A
+    provider that hides that time gives no such proof, and the move counts.
+
+    The time is *staged*, the provider's time of the stage, if it is newer than
+    what the mirror held. The row holds our own time when there is none. Else it is the time of the last change of the record. With
+    neither, it is now.
+    """
+    if str(held.status_id) == str(row.status_id) or entity in ctx.label_rereads:
+        return
+    now = _now()
+    # A hidden Modified_Time: ``modified_at`` is then the day it was created.
+    changed = record.modified_at if record.fields.get("Modified_Time") else None
+    before = held.ext_modified_at
+    if changed is not None and before is not None and changed <= before:
+        return
+    at = now
+    for seen in (staged, changed):
+        if seen is not None and seen <= now and (before is None or seen > before):
+            at = seen
+            break
+    from gateway.routes.crm import pipeline
+
+    await pipeline.record_mirror_move(
+        db, DEALS if entity == "deal" else LEADS, ctx.org, record_id=str(row.id),
+        pipeline_id=str(row.pipeline_id) if getattr(row, "pipeline_id", None) else None,
+        old_status_id=str(held.status_id), new_status_id=str(row.status_id), at=at,
+        no_stage=UNKNOWN_STATUS,
+    )
+
+
 async def _write_record(  # noqa: C901 - one record, one linear mapping to columns
     ctx: _Ctx, db: Any, entity: str, record: SourceRecord, caches: _Caches,
 ) -> bool:
@@ -1725,7 +1797,11 @@ async def _write_record(  # noqa: C901 - one record, one linear mapping to colum
                 await _local_id(ctx, db, key, ext, caches.links) if ext else None
             )
 
+    held = await _stage_held(ctx, db, entity, record.ext_id)
     row = await upsert_from_source(db, mapped.table, values)
+    if held is not None:
+        await _keep_move(
+            ctx, db, entity, record, held, row, values.get("status_changed_at"))
     if mapped.conversion is not None:
         ctx.step("converted_leads", "seen")
         ctx.step("converted_leads", "upserted")

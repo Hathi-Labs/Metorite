@@ -1,0 +1,3 @@
+# A test value of the WhatsApp group trial (task 4484): the hex digits 0 to f, twice.
+# A later commit replaced it. The PR scan reads each commit, so the old one stays here.
+44996e000b0d864e192f81d32f70c011e821fa6f:apps/services/wa_group_trial/config_test.go:generic-api-key:13

@@ -265,7 +265,8 @@ _DROP_RELEASED_SQL = (
     "SELECT id FROM studio_record_files "
     f"WHERE organization_id = {_BOUND_ORG} "
     "AND released_at IS NOT NULL AND released_at < :cutoff "
-    "ORDER BY released_at LIMIT :n FOR UPDATE SKIP LOCKED))"
+    "ORDER BY released_at LIMIT :n FOR UPDATE SKIP LOCKED)) "
+    "RETURNING object_key"
 )
 
 #: D13c-3. Each row of one record and one field but the row *keep*, in ONE
@@ -596,11 +597,16 @@ async def drop_stale_staged(db: Any, *, cutoff: datetime, limit: int = SWEEP_LIM
     return int(res.rowcount or 0)
 
 
-async def drop_released(db: Any, *, cutoff: datetime, limit: int = SWEEP_LIMIT) -> int:
+async def drop_released(db: Any, *, cutoff: datetime, limit: int = SWEEP_LIMIT,
+                        keys: list[str] | None = None) -> int:
     """STU-FILE Q9. Delete at most *limit* rows of the bound org released
-    before *cutoff*, and answer the count."""
-    res = await db.execute(text(_DROP_RELEASED_SQL), {"cutoff": cutoff, "n": _limit(limit)})
-    return int(res.rowcount or 0)
+    before *cutoff*, and answer the count. *keys* gets the object key of each
+    row that went."""
+    binds = {"cutoff": cutoff, "n": _limit(limit)}
+    rows = (await db.execute(text(_DROP_RELEASED_SQL), binds)).all()
+    if keys is not None:
+        keys.extend(str(r[0]) for r in rows)
+    return len(rows)
 
 
 async def drop_replaced(db: Any, *, package_id: str, object_id: str, record_id: str,

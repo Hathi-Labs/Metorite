@@ -65,6 +65,11 @@ interface ArtifactViewerModalProps {
    *  have a download URL — there is nothing to PUT/DELETE. */
   readOnly?: boolean;
   /**
+   * A line that replaces the storage path in the header (the library, AM-2a).
+   * With it set, no storage path shows. An empty string shows nothing.
+   */
+  caption?: string;
+  /**
    * Where the file comes from, as the host says: "workspace" for a session
    * workspace or the artifacts registry. Only then may a report draw as a
    * report. Absent means "other", and `readOnly` forces it, so an email
@@ -323,7 +328,7 @@ function PdfViewer({ url }: { url: string }) {
 
 // ─── Main component ───────────────────────────────────────────────────────────
 
-export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelete, downloadUrl: externalDownloadUrl, saveUrl: externalSaveUrl, deleteUrl: externalDeleteUrl, readOnly = false, origin = "other" }: ArtifactViewerModalProps) {
+export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelete, downloadUrl: externalDownloadUrl, saveUrl: externalSaveUrl, deleteUrl: externalDeleteUrl, readOnly = false, caption, origin = "other" }: ArtifactViewerModalProps) {
   const fileOrigin: FileOrigin = origin === "workspace" && !readOnly ? "workspace" : "other";
   const [state, setState] = useState<ViewerState>({ status: "loading" });
   const [editing, setEditing] = useState(false);
@@ -599,7 +604,11 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-4 py-3 shrink-0 glass:border-transparent">
           <div className="order-1 flex min-w-0 flex-1 basis-40 items-center gap-2">
             <span className="min-w-0 truncate text-sm font-semibold text-foreground" title={entry.name}>{entry.name}</span>
-            <span className="text-xs text-muted-foreground truncate hidden sm:block">{entry.path}</span>
+            {caption === undefined ? (
+              <span className="text-xs text-muted-foreground truncate hidden sm:block">{entry.path}</span>
+            ) : caption ? (
+              <span className="text-xs text-muted-foreground truncate">{caption}</span>
+            ) : null}
             {/* A file that a link opened has no known size (`ArtifactLink.tsx`). */}
             {entry.size > 0 && (
               <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">· {formatBytes(entry.size)}</span>
