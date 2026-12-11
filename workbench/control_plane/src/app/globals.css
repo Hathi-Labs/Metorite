@@ -4842,16 +4842,18 @@ html[data-refresh] [data-drawer-row="active"] {
   font-size: 1rem;
   line-height: 1.35;
 }
-/* Decision 10: every icon is emerald, on the tint of the icon tile. A
-   reminder row keeps its amber tile: that hue is a status, not an identity. */
-.ah-home [data-home-card] > header > svg,
-.ah-home [data-activity-row] > span:first-child,
-.ah-home [data-needs-list] li a > span.bg-secondary {
+/* Decisions 10 and 20: every icon is emerald. An icon in a tile takes the
+   two tile tokens of the look, the neutral tile and its glyph colour, as
+   `aroh-icon-tile` does. The icon of a card title has no tile, so it is
+   accent text. A reminder row keeps its amber tile: that hue is a status,
+   not an identity. */
+.ah-home [data-home-card] > header > svg {
   color: var(--primary-text);
 }
 .ah-home [data-activity-row] > span:first-child,
 .ah-home [data-needs-list] li a > span.bg-secondary {
   background-color: var(--aroh-tile);
+  color: var(--aroh-tile-ink);
 }
 
 /* The launcher. A card describes: a tile, a name, one line and an arrow. */

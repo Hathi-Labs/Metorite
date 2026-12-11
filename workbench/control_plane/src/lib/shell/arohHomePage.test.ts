@@ -137,6 +137,11 @@ describe("/ in an Aroh build", () => {
     const html = await renderHome("aroh");
     expect(html).not.toContain('data-testid="aroh-needs"');
     expect(html).toContain('<h2 id="ah-apps-title" class="sr-only">Your apps</h2>');
+    // The group stays inside the landmark in this state too.
+    const from = html.indexOf('data-testid="aroh-apps"');
+    const group = html.indexOf('data-launcher="personal"');
+    expect(group).toBeGreaterThan(from);
+    expect(html.indexOf("</section>", from)).toBeGreaterThan(group);
   });
 
   it("parts the name from the note in the accessible name of an app card", async () => {
@@ -292,6 +297,9 @@ describe("the seams of the Aroh Home", () => {
     // The one token that the section reads from the layer exists there too.
     expect(section).toContain("var(--aroh-tile)");
     expect(layer).toMatch(/--aroh-tile:/);
+    // A glyph in a tile reads the glyph token of the tile (decision 20).
+    expect(section).toMatch(/background-color: var\(--aroh-tile\);\s*color: var\(--aroh-tile-ink\);/);
+    expect(layer).toMatch(/--aroh-tile-ink:/);
   });
 
   it("reaches into a shared card only where the shared markup still has the mark", () => {
