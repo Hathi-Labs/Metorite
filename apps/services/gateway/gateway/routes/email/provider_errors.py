@@ -14,6 +14,8 @@ status:
   or a failure at the token endpoint): 409, with :data:`RECONNECT_DETAIL`.
   Not 401, because a 401 of the gateway reads as an expired session of the
   member, and the member's session is fine.
+* an IMAP mail that nothing proves to be the stored one (task 6066): its own
+  status, with its own words.
 * anything else: 500. The log line names the route.
 
 A sign-in probe that gives False (``authenticate()``) is a 503 with
@@ -36,9 +38,13 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from email_ingestion.providers.base import ProviderRateLimited, ProviderSignInUnchecked
+from email_ingestion.providers.base import (
+    ProviderFileRefused,
+    ProviderRateLimited,
+    ProviderSignInUnchecked,
+)
 from fastapi import HTTPException
-from gateway.routes.email.core import _log
+from gateway.routes.email.core import _log, mail_refused
 
 #: The wait that the route sends when the provider sends no usable value.
 DEFAULT_RETRY_AFTER_SECS = 30
@@ -214,6 +220,9 @@ def provider_http_error(
         _log.warning("email.sign_in_unchecked", route=route, step=exc.step,
                      **log_fields)
         return sign_in_unchecked()
+    if isinstance(exc, ProviderFileRefused):
+        _log.warning("email.mail_refused", route=route, reason=exc.code, **log_fields)
+        return mail_refused(exc)
     if is_message_gone(exc):
         _log.info("email.provider_message_gone", route=route, **log_fields)
         return HTTPException(status_code=404, detail=MESSAGE_GONE_DETAIL)

@@ -42,7 +42,7 @@ import Modal from "@/components/ui/Modal";
 import ThemeToggle, { ThemeToggleMenuItem } from "@/components/ThemeToggle";
 import { useAccess } from "@/components/AccessProvider";
 import { ProductMark } from "@/components/ProductMark";
-import { productName } from "@/lib/brand";
+import { brand, productName } from "@/lib/brand";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { BrandMark, useOrgBranding } from "@/components/OrgBrandLockup";
 import { categoricalAccent } from "@/lib/categorical";
@@ -1206,7 +1206,8 @@ export function AccountFootMenu({
 
 /**
  * The account acts for a member with NO organization (review of 2026-10-14,
- * P1). `AccessGate` shows them in its org-less card, on every frame.
+ * P1). `onboarding/NoMembership.tsx` shows them after "Sign in with another
+ * address", when this browser holds another account (task 6025).
  *
  * The sidebar does not mount for an org-less member (`Sidebar.tsx`, the
  * `canPoll` gate), so the foot cannot carry them. Before 2026-10-14 the bar's
@@ -1317,9 +1318,10 @@ export function DrawerAccountHeader({ onClose }: { onClose: () => void }) {
             {/* Under the organization's name. Our square comet puts the name
                 beside it, so the address takes the same indent. A customer's
                 logo stands alone with no name beside it, so the address
-                stays at its left edge. */}
+                stays at its left edge. The Aroh lockup does the same: its
+                word fills the space where the indent would start. */}
             {email && (
-              <span className={`mt-1 block truncate text-xs text-muted-foreground ${branding?.logo ? "" : "pl-[38px]"}`}>
+              <span className={`mt-1 block truncate text-xs text-muted-foreground ${branding?.logo || brand().key === "aroh" ? "" : "pl-[38px]"}`}>
                 {email}
               </span>
             )}

@@ -517,7 +517,11 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
 #: binds the tenant of the meeting and writes in one `_tenant_session()`
 #: (-1). `copilot.py` has no `get_db()` left.
 #: Fence: `test_notes_copilot_persist_bound_r8.py`.
-H2_BASELINE_ELSEWHERE = 30
+#: 30 → 27: task 3886 (2026-12-11). `settings.load` and
+#: `settings.load_for_meeting` take a required bound `db` and lost their
+#: unbound branch (-2). `copilot_agenda.instructions_for_meeting` had no
+#: caller and is gone (-1). Fence: `test_notes_copilot_bound_r8.py`.
+H2_BASELINE_ELSEWHERE = 27
 
 #: routes/apps (H2 slice, 2026-08-10): the sites that STAY on the unbound
 #: seam, as file → exact remaining count. Counts rather than whole files

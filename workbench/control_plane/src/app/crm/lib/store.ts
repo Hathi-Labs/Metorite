@@ -84,6 +84,43 @@ let latestRelated = "";
 // to the record on screen, not the one in the URL (ORC-1).
 let latestRecord = "";
 
+/** How many saves of each record began. A re-read that began before the newest save is old. */
+const saveCount = new Map<string, number>();
+const savesOf = (key: string) => saveCount.get(key) ?? 0;
+
+/** The name of a record, when the store holds it: the open one, or a row of the list. */
+function recordName(state: { record: Record<string, unknown> | null; rows: Rows }, entity: string, id: string): string | null {
+  const read = (row: Record<string, unknown> | null | undefined) => {
+    if (!row) return null;
+    for (const k of ["name", "lead_name", "full_name", "title"]) {
+      if (typeof row[k] === "string" && row[k]) return row[k] as string;
+    }
+    return null;
+  };
+  if (state.record && sameId(state.record.id, id)) return read(state.record);
+  return read(Array.isArray(state.rows) ? state.rows.find((r) => sameId(r.id, id)) : null);
+}
+
+/**
+ * The one guard of a late answer (CRM record race, task 6070). A write or a
+ * re-read that finishes after the member moved to another record must not
+ * touch the record on screen. Each such step asks this first. Only
+ * `loadRecord` changes `latestRecord`, and only a move of the member calls it.
+ */
+function isCurrentRecord(entity: string, id: string): boolean {
+  return latestRecord === recordKey(entity, id);
+}
+
+/** One form of a record id: an address in capitals or with no dashes names the same record. */
+export function sameId(a: unknown, b: unknown): boolean {
+  const form = (v: unknown) => String(v ?? "").toLowerCase().replace(/-/g, "");
+  return form(a) !== "" && form(a) === form(b);
+}
+
+export function recordKey(entity: string, id: string): string {
+  return `${entity}:${String(id).toLowerCase().replace(/-/g, "")}`;
+}
+
 /**
  * The list read asked for last (CRM-X1). `loadList` counts up, and an answer
  * for an older count is dropped, so a slow page of an old view never lands
@@ -174,6 +211,15 @@ type CrmState = {
    */
   refusal: CrmRefusal | null;
   /**
+   * The words of the last refused `patchRecord`, kept WITH the key of its
+   * record (`recordKey`). The card of that record draws them, and no other card
+   * does. The page banner does not show them, so they are not said twice. The
+   * next good save of that record clears them.
+   */
+  recordRefusal: { key: string; text: string } | null;
+  /** Dismiss the words of `recordRefusal`. */
+  dismissRecordRefusal: () => void;
+  /**
    * CRM-C1: the unsaved edits of the settings rows, by row key. A section
    * change unmounts the rows, and this keeps the edits (`draftOf`).
    */
@@ -238,6 +284,12 @@ type CrmState = {
    */
   exportList: (entity: EntitySlug, view: CrmView, format?: ExportFormat) => Promise<void>;
   loadRecord: (entity: EntitySlug, id: string) => Promise<void>;
+  /**
+   * Re-read the record on screen after a write, with no blank in between, so
+   * the page stays mounted. It does nothing when the sheet names another
+   * record by now (`isCurrentRecord`).
+   */
+  refreshRecord: (entity: EntitySlug, id: string) => Promise<void>;
   loadRelated: (entity: EntitySlug, id: string) => Promise<void>;
   loadDirectories: () => Promise<void>;
   moveDeal: (move: DealMove, extra?: Record<string, unknown>) => Promise<void>;
@@ -307,6 +359,8 @@ type CrmState = {
    * `usePipelines` wakes through the api call.
    */
   createPipeline: (body: Record<string, unknown>) => Promise<string | null>;
+  /** CRM-M4b: the deal pipeline that a lead pipeline feeds. Null: the default one. */
+  setPipelineFeed: (id: string, feeds: string | null) => Promise<void>;
   saveLostReason: (
     reasonId: string | null,
     body: Record<string, unknown>
@@ -381,6 +435,8 @@ export const useCrmStore = create<CrmState>((set, get) => ({
   saving: false,
   error: null,
   refusal: null,
+  recordRefusal: null,
+  dismissRecordRefusal: () => set({ recordRefusal: null }),
   lastView: null,
   settingsDrafts: {},
   newPipeline: { open: false, draft: null },
@@ -508,6 +564,8 @@ export const useCrmStore = create<CrmState>((set, get) => ({
   },
 
   async loadLeadBoard(view) {
+    // As `loadBoard`: an old answer never replaces a newer pick (CRM-M4b).
+    const mine = ++latestBoard;
     set({ loading: true, lastView: view });
     try {
       // The statuses come from the vocabulary when it is loaded, and from the
@@ -524,13 +582,17 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       statuses.forEach((status, i) => {
         byStatus[status.id] = pages[i];
       });
+      if (mine !== latestBoard) return;
       set({ leadLanes: toLeadLanes(statuses, byStatus), error: null });
     } catch (err) {
+      if (mine !== latestBoard) return;
       set({ error: message(err), leadLanes: [] });
     } finally {
-      set({ loading: false });
-      // CRM-UI-3: one round for the board, after the read of each lane.
-      recountAfterListRead(VIEW_COUNT_PREFIX);
+      if (mine === latestBoard) {
+        set({ loading: false });
+        // CRM-UI-3: one round for the board, after the read of each lane.
+        recountAfterListRead(VIEW_COUNT_PREFIX);
+      }
     }
   },
 
@@ -653,9 +715,11 @@ export const useCrmStore = create<CrmState>((set, get) => ({
   },
 
   async loadRecord(entity, id) {
-    const asked = `${entity}:${id}`;
+    const asked = recordKey(entity, id);
     latestRecord = asked;
     set({ record: null, recordFailed: false, timeline: [], dealContacts: [], related: NO_RELATED });
+    // The words of a refusal belong to their own record. Another record starts clean.
+    if (get().recordRefusal?.key !== asked) set({ recordRefusal: null });
     try {
       const [record, timeline] = await Promise.all([
         api.getRecord<Record<string, unknown>>(entity, id),
@@ -677,6 +741,30 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       else set({ error: message(err) });
     }
     if (latestRecord === asked) await get().loadRelated(entity, id);
+  },
+
+  async refreshRecord(entity, id) {
+    if (!isCurrentRecord(entity, id)) return;
+    const began = savesOf(recordKey(entity, id));
+    try {
+      const [record, timeline] = await Promise.all([
+        api.getRecord<Record<string, unknown>>(entity, id),
+        api.getTimeline(entity, id),
+      ]);
+      // A save that began after this read began makes the answer old.
+      if (!isCurrentRecord(entity, id) || savesOf(recordKey(entity, id)) !== began) return;
+      set({ record, timeline: timeline.entries });
+      if (entity === "deals") {
+        const people = await api.listDealContacts(id);
+        if (!isCurrentRecord(entity, id)) return;
+        set({ dealContacts: people.rows });
+      }
+    } catch {
+      // The write already landed, or its refusal is on screen. A failed re-read
+      // keeps what the sheet shows, and the next open reads it again.
+      return;
+    }
+    if (isCurrentRecord(entity, id)) await get().loadRelated(entity, id);
   },
 
   async loadRelated(entity, id) {
@@ -766,6 +854,8 @@ export const useCrmStore = create<CrmState>((set, get) => ({
   },
 
   async patchRecord(entity, id, body) {
+    const key = recordKey(entity, id);
+    saveCount.set(key, savesOf(key) + 1);
     set({ saving: true, error: null, refusal: null });
     try {
       const record = await api.patchRecord<Record<string, unknown>>(
@@ -773,7 +863,10 @@ export const useCrmStore = create<CrmState>((set, get) => ({
         id,
         body
       );
-      set({ record });
+      // A late answer for another record never replaces the one on screen.
+      if (isCurrentRecord(entity, id)) set({ record });
+      // A good save clears the words of an earlier refusal of this record.
+      if (get().recordRefusal?.key === key) set({ recordRefusal: null });
       // The sheet is open OVER a list, and the list is showing the row that
       // was just edited: renaming a deal and watching the card behind the
       // sheet keep the old name is the same class of lie as a stale row
@@ -782,10 +875,18 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       return true;
     } catch (err) {
       const text = message(err);
-      set({ error: text, refusal: refusalOf(err, text) });
       // Re-read on EVERY response, refusals included: a stale row after a 409
-      // reads as success.
-      await get().loadRecord(entity, id);
+      // reads as success. It reads only while the sheet still names this record.
+      await get().refreshRecord(entity, id);
+      // The words come AFTER the re-read, so nothing clears them. They go with the
+      // key of their record. The card of that record draws them. When the member
+      // moved on, the page banner says them, with the name of the record.
+      if (isCurrentRecord(entity, id)) {
+        set({ recordRefusal: { key, text: text ?? "That did not work. Try again." }, refusal: refusalOf(err, text) });
+      } else {
+        const name = recordName(get(), entity, id);
+        set({ error: name ? `${name}: ${text}` : text, refusal: refusalOf(err, text) });
+      }
       return false;
     } finally {
       set({ saving: false });
@@ -834,7 +935,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     } finally {
       set({ saving: false });
       const timeline = await api.getTimeline(entity, id).catch(() => null);
-      if (timeline) set({ timeline: timeline.entries });
+      if (timeline && isCurrentRecord(entity, id)) set({ timeline: timeline.entries });
     }
   },
 
@@ -845,7 +946,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       set({ error: message(err) });
     }
     const timeline = await api.getTimeline(entity, id).catch(() => null);
-    if (timeline) set({ timeline: timeline.entries });
+    if (timeline && isCurrentRecord(entity, id)) set({ timeline: timeline.entries });
   },
 
   async convertLead(leadId, body) {
@@ -872,7 +973,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     } finally {
       set({ saving: false });
       const people = await api.listDealContacts(dealId).catch(() => null);
-      if (people) set({ dealContacts: people.rows });
+      if (people && isCurrentRecord("deals", dealId)) set({ dealContacts: people.rows });
     }
   },
 
@@ -891,7 +992,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     } finally {
       set({ saving: false });
       const people = await api.listDealContacts(dealId).catch(() => null);
-      if (people) set({ dealContacts: people.rows });
+      if (people && isCurrentRecord("deals", dealId)) set({ dealContacts: people.rows });
     }
   },
 
@@ -904,7 +1005,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     } finally {
       set({ saving: false });
       const people = await api.listDealContacts(dealId).catch(() => null);
-      if (people) set({ dealContacts: people.rows });
+      if (people && isCurrentRecord("deals", dealId)) set({ dealContacts: people.rows });
     }
   },
 
@@ -1015,6 +1116,17 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     } finally {
       set({ saving: false });
       await get().loadVocabulary();
+    }
+  },
+
+  async setPipelineFeed(id, feeds) {
+    set({ saving: true, error: null });
+    try {
+      await api.setPipelineFeed(id, feeds);
+    } catch (err) {
+      set({ error: message(err) });
+    } finally {
+      set({ saving: false });
     }
   },
 

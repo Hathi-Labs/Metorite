@@ -18,14 +18,18 @@ R7 fences named here:
 * ``wb45-flag-off-same`` (A2): with the flag off, the turn record, the
   payload and the ``run_agent`` arguments are as before, and no artifact
   context is bound.
+* ``wb45-forward-no-answer`` (task 4715): with the flag on or off, a forward
+  is never the member's Confirm, Cancel, YES, NO or pick. It voids the act
+  that waits, or drops the CRM ask that waits. So no later word runs a stale
+  one. With the flag off and nothing pending, the run is as before.
 * ``wb45-framed`` (A3, A9): a forward is one ``FORWARDED MESSAGE`` block with
   a new token for each run, and the note holds the same token.
 * ``wb45-no-act`` (A4, A5): a forwarded "create a task and send a mail"
   parks nothing, writes no act, sends no Confirm and reaches nothing. Each
   provider call goes to the member.
 * ``wb45-one-is-forwarded`` (A6).
-* ``wb45-no-settle`` (A7, A8, A10): a forward settles no act and no CRM ask,
-  and opens no quick view.
+* ``wb45-no-settle`` (A8, A10): a forward settles no CRM ask, and with the
+  flag on it opens no quick view. ``wb45-forward-no-answer`` holds A7.
 * ``wb45-foreign-turns`` (A11): with the guard on, a past forward is in
   ``handoff.FOREIGN_TURNS``, so the member's words of a later typed turn, and
   each delegation head under it, hold no forward.
@@ -34,7 +38,8 @@ R7 fences named here:
   empty ``member_message``, and the CRM number check takes no forwarded
   number as sourced. ``test_delegation_no_egress.py`` runs the real executor.
 * ``wb45-web-door`` (A12): with the guard on, no web door runs in a thread
-  that holds a forward. With the flag off, the door reads no row.
+  that holds a forward. With the flag off, the door reads no row. Task 4733
+  adds ``/copilot/chat`` and the supersede route, which deletes rows.
 * ``wb45-parent-context`` (T6) and ``wb45-batch-history`` (T8): the bind of
   ``no_egress`` and ``member`` changes no other value of the run, and the
   batch run reads the history of the payload.
@@ -46,8 +51,10 @@ model never says that it acted. No unit test can prove a model's words.
 from __future__ import annotations
 
 import ast
+import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import orchestrator._tool_injection as ti
@@ -141,11 +148,11 @@ def marks(world: _World, monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def thread_turns(sid: str, mid: str):
         if sid in st.shared:
-            return None, []
+            return None, [], False
         msgs = st.threads.get(sid, [])
         at = next((i for i, m in enumerate(msgs) if m["id"] == mid), None)
         if at is None:
-            return None, []
+            return None, [], False
         index = {m["id"]: i for i, m in enumerate(msgs)}
 
         def _before(i: int, m: dict[str, Any]) -> bool:
@@ -160,7 +167,7 @@ def marks(world: _World, monkeypatch: pytest.MonkeyPatch) -> _World:
                     **({bot_run.HISTORY_FORWARDED: True}
                        if m["role"] == "user" and m["id"] in st.forwarded else {})}
                    for i, m in enumerate(msgs) if i != at and _before(i, m)]
-        return msgs[at]["content"], history
+        return msgs[at]["content"], history, mid in st.forwarded
 
     monkeypatch.setattr(bot_run, "_thread_turns", thread_turns)
     return world
@@ -247,36 +254,37 @@ async def test_with_the_flag_off_the_payload_and_the_arguments_are_as_before(
         assert all(bot_run.HISTORY_FORWARDED not in m for m in call["payload"]["messages"])
 
 
-async def test_with_the_flag_off_the_forward_mark_is_read_where_it_was(
-    env: _Env, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("orgs", ["", ORG_A], ids=["off", "on"])
+async def test_a_forward_settles_as_a_forward_and_drops_the_crm_ask(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, orgs: str,
 ) -> None:
-    """Today the mark is read after the settle, the CRM ask and the view."""
+    """Task 4715: in both modes the mark reaches the settle, and a forward
+    drops the CRM ask in place of an answer to it."""
     order: list[str] = []
-    real_settle, real_fwd = acts.settle, bot_run._turn_forwarded
+    real_settle = acts.settle
 
-    async def settle(req, message):
-        order.append("settle")
-        return await real_settle(req, message)
-
-    async def turn_forwarded(sid, mid):
-        order.append("forwarded")
-        return await real_fwd(sid, mid)
+    async def settle(req, message, *, forwarded=False):
+        order.append(f"settle:{forwarded}")
+        return await real_settle(req, message, forwarded=forwarded)
 
     async def crm(req, message):
         order.append("crm")
         return None
 
-    monkeypatch.setattr(acts, "settle", settle)
-    monkeypatch.setattr(bot_run, "_turn_forwarded", turn_forwarded)
-    monkeypatch.setattr(bot_run, "_crm_text_answer", crm)
-    env.world.agent = _CtxAgent()
-    await _post_and_run(_forwarded())
-    assert order == ["settle", "crm", "forwarded"]
+    async def drop(req):
+        order.append("drop")
 
-    order.clear()
-    _guard(monkeypatch, ORG_A)
+    monkeypatch.setattr(acts, "settle", settle)
+    monkeypatch.setattr(bot_run, "_crm_text_answer", crm)
+    monkeypatch.setattr(bot_run, "_drop_crm_ask", drop)
+    _guard(monkeypatch, orgs)
+    env.world.agent = agent = _CtxAgent()
     await _post_and_run(_forwarded())
-    assert order == ["forwarded"], "a guarded forward settled or asked the CRM"
+    assert order == ["settle:True", "drop"]
+    await _post_and_run(_message("Typed by me"))
+    assert order == ["settle:True", "drop", "settle:False", "crm"]
+    # The settle reads the writes of the org. The run of the forward does not.
+    assert [call["writes"] for call in agent.calls] == [not orgs, True]
 
 
 async def test_the_turn_record_is_the_same_with_the_flag_on_and_off(
@@ -451,8 +459,9 @@ def test_the_frame_of_build_payload_names_each_past_forward() -> None:
 
 
 def test_with_the_flag_off_the_payload_names_no_foreign_turn() -> None:
-    """A2 holds for the new key: no frame, no ``FOREIGN_TURNS``. Today's
-    flag-off reading of a forward as the member's words is task 4715."""
+    """A2 holds for the new key: no frame, no ``FOREIGN_TURNS``. The flag-off
+    reading of a past forward as the member's words is a known gap
+    (``whatsapp_bots.md`` §14.3). Task 4715 does not close it."""
     from acb_skills.handoff import FOREIGN_TURNS
 
     history = [{"role": "user", "content": ASK, bot_run.HISTORY_FORWARDED: True}]
@@ -593,18 +602,137 @@ async def test_a_web_door_refuses_a_thread_that_holds_a_forward(
 def test_both_web_doors_ask_before_any_run() -> None:
     """A12: the stream door asks right after its room check, before the agent
     and the run. ``_guard_run_thread`` (``/agent/run`` and ``/run/async``)
-    asks after its room check."""
-    route = (REPO / "apps/services/gateway/gateway/routes/agent.py").read_text(
-        encoding="utf-8")
-    tree = ast.parse(route)
-    funcs = {n.name: n for n in tree.body
-             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
-    for name, after, before in (
-            ("run_agent_stream_endpoint", "room.denied", "_address_agent("),
-            ("_guard_run_thread", "room.denied", "_prepare_if_new_thread(")):
-        body = ast.get_source_segment(route, funcs[name]) or ""
+    asks after its room check. Task 4733: ``/copilot/chat`` asks before it
+    builds the agent, and the supersede route asks after its room checks and
+    before it deletes a row."""
+    gateway = REPO / "apps/services/gateway/gateway"
+    for file, name, after, before in (
+            ("routes/agent.py", "run_agent_stream_endpoint", "room.denied", "_address_agent("),
+            ("routes/agent.py", "_guard_run_thread", "room.denied", "_prepare_if_new_thread("),
+            ("main.py", "copilot_chat", "_organization_id = ", "build_orchestrator_agent(\n"),
+            ("routes/chat.py", "supersede_message", "refuse_run_of_another_org(",
+             "await supersede_turn(")):
+        source = (gateway / file).read_text(encoding="utf-8")
+        (func,) = [n for n in ast.walk(ast.parse(source))
+                   if isinstance(n, ast.AsyncFunctionDef) and n.name == name]
+        body = ast.get_source_segment(source, func) or ""
         at = body.index("await _refuse_forward_thread(")
         assert body.index(after) < at < body.index(before), name
+
+
+@pytest.fixture()
+def held(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Each thread holds a forward. The list is each read of a web door."""
+    asked: list[tuple[str, str]] = []
+
+    async def thread_holds_forward(org: str, sid: str) -> bool:
+        asked.append((org, sid))
+        return True
+
+    monkeypatch.setattr(bot_run, "thread_holds_forward", thread_holds_forward)
+    return asked
+
+
+@pytest.mark.parametrize("key", ["thread_id", "threadId"])
+async def test_the_copilot_door_refuses_before_it_builds_an_agent(
+    held: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch, key: str,
+) -> None:
+    """Task 4733 (A12): the REAL ``/copilot/chat`` handler."""
+    import gateway.main as main
+    import orchestrator.agents as agents
+    from agent_framework_ag_ui import AGUIRequest
+    from fastapi import BackgroundTasks, HTTPException
+
+    class _Built(Exception):
+        """The door went on to the agent build."""
+
+    def build(**_kw: Any) -> Any:
+        raise _Built
+
+    monkeypatch.setattr(agents, "build_orchestrator_agent", build)
+    (door,) = [r for r in main.app.routes if getattr(r, "path", "") == "/copilot/chat"]
+    body = AGUIRequest.model_validate(
+        {"messages": [{"role": "user", "content": "Summarise that"}], key: "wa-thread-1"})
+
+    async def call(org: str | None) -> Any:
+        return await door.endpoint(body, BackgroundTasks(),
+                                   user=SimpleNamespace(email=MEMBER, organization_id=org))
+
+    with pytest.raises(_Built):
+        await call(ORG_A)
+    assert held == [], "the flag-off door read a row"
+
+    _guard(monkeypatch, ORG_A)
+    with pytest.raises(HTTPException) as refused:
+        await call(ORG_A)
+    assert refused.value.status_code == 409
+    assert refused.value.detail["error"] == "forwarded_thread"
+    assert held == [(ORG_A, "wa-thread-1")]
+    with pytest.raises(_Built):
+        await call(ORG_B)  # off for B
+
+
+async def test_the_supersede_route_deletes_no_forward(
+    held: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 4733 (A12): an edit deletes the row that holds the mark. Then
+    the web door would open on the edited text, so this route asks first."""
+    import gateway.chat_supersede as supersede
+    from fastapi import HTTPException
+    from gateway.routes import chat
+
+    deleted: list[str] = []
+
+    async def supersede_turn(session_id: str, superseded_id: str, **_kw: Any) -> Any:
+        deleted.append(superseded_id)
+        return SimpleNamespace(removed_ids=[superseded_id])
+
+    async def no_run(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(supersede, "supersede_turn", supersede_turn)
+    monkeypatch.setattr(chat, "refuse_run_of_another_org", no_run)
+    monkeypatch.setattr(chat, "resolve_room_access",
+                        lambda *_a, **_k: SimpleNamespace(can_send=True, is_shared=False))
+
+    async def call(org: str) -> Any:
+        return await chat.supersede_message(
+            "wa-thread-1", chat.SupersedeRequest(superseded_id="wa-in-1"),
+            user=SimpleNamespace(email=MEMBER, organization_id=org))
+
+    assert await call(ORG_A) == {"ok": True, "removed": ["wa-in-1"]}
+    assert held == [] and deleted == ["wa-in-1"], "the flag off changed the route"
+
+    deleted.clear()
+    _guard(monkeypatch, ORG_A)
+    with pytest.raises(HTTPException) as refused:
+        await call(ORG_A)
+    assert refused.value.status_code == 409
+    assert refused.value.detail["error"] == "forwarded_thread"
+    assert held == [(ORG_A, "wa-thread-1")] and deleted == []
+    assert (await call(ORG_B))["removed"] == ["wa-in-1"]  # off for B
+
+
+async def test_the_service_caller_has_no_org_so_no_forward_check_can_run(
+    held: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 4733, item 3b: a written decision (``whatsapp_bots.md`` §14.3).
+    ``/agent/run`` and ``/run/async`` let the service caller pass before the
+    forward check. A check for it would read nothing, because branch 1b of
+    ``get_current_user`` builds that caller with no org. Give that caller an
+    org, and this pin goes red. Then the check must come first."""
+    from acb_auth.deps import get_current_user
+    from gateway.routes import agent as agent_route
+    from gateway.routes.workspace import _is_service_caller
+
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", "t-4733-service")
+    _guard(monkeypatch, "*")
+    user = await get_current_user(authorization="Bearer t-4733-service")
+    assert user.email == "system:internal" and _is_service_caller(user)
+    assert user.organization_id is None
+    await agent_route._guard_run_thread(user, "wa-thread-1", "orchestrator")
+    await agent_route._refuse_forward_thread("wa-thread-1", user.organization_id)
+    assert held == []
 
 
 def test_build_payload_with_no_frame_drops_the_mark_and_frames_nothing() -> None:
@@ -775,27 +903,8 @@ def test_one_is_forwarded_remains_and_it_needs_true() -> None:
 
 
 # ── A7: a forward settles no act ───────────────────────────────────────────
-
-
-@pytest.mark.parametrize("word", ["Confirm", "Cancel"])
-async def test_a_forwarded_confirm_or_cancel_leaves_the_act_pending(
-    ask: _Env, monkeypatch: pytest.MonkeyPatch, word: str,
-) -> None:
-    from tests.unit.test_wac_writes import _ActAgent
-
-    _guard(monkeypatch, ORG_A)
-    ask.world.agent = _ActAgent(dict(CREATE))
-    await _post_and_run(_message("Add a task: pay the invoice"))
-    row = ask.acts.only()
-    assert row["state"] == "pending" and row["offered_seq"] is not None
-    ask.world.agent = _CtxAgent()
-    await _post_and_run(_forwarded(word))
-    assert ask.acts.only()["state"] == "pending", "a forward settled the act"
-    assert _creates(ask) == []
-    assert len(ask.world.agent.calls) == 1, "the forward ran as a message"
-    # The control: the member's own tap still confirms it.
-    await _post_and_run(_tap("Confirm", of=ask.prov.button_wamids[-1]))
-    assert ask.acts.only()["state"] == "done" and len(_creates(ask)) == 1
+#
+# ``test_a_forward_voids_the_act_and_never_answers_it`` below, in both modes.
 
 
 async def test_a_forwarded_code_answer_keeps_the_h391_reply(
@@ -832,6 +941,218 @@ async def test_a_forwarded_pick_settles_no_crm_ask(
     await _post_and_run(_message(text_))
     assert picks == [text_]
     assert marks.sent[-1] == (PHONE, "Saved the rule.")
+
+
+# ── Task 4715: a forward is no answer, with the flag on or off ────────────
+#
+# The act, or the CRM ask, is CONSUMED and not only skipped. A skip would
+# leave it live, and a later typed word would then answer a stale one.
+
+
+@pytest.fixture(params=["off", "on"])
+def guard(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> bool:
+    """Both modes of ``WHATSAPP_FORWARD_GUARD_ORGS``. True when it is on."""
+    on = request.param == "on"
+    _guard(monkeypatch, ORG_A if on else "")
+    return on
+
+
+async def _wait_on_an_act(env: _Env) -> dict[str, Any]:
+    from tests.unit.test_wac_writes import _ActAgent
+
+    env.world.agent = _ActAgent(dict(CREATE))
+    await _post_and_run(_message("Add a task: pay the invoice"))
+    row = env.acts.only()
+    assert row["state"] == "pending" and row["offered_seq"] is not None
+    env.world.agent = _CtxAgent()
+    return row
+
+
+def _said(calls: list[dict[str, Any]], guard: bool) -> list[str]:
+    """The words of each run. With the guard on, the FIRST run is the forward
+    and must be one block, and each later run is the member's own words."""
+    out = [call["payload"]["message"] for call in calls]
+    if guard and out:
+        block = _BLOCK.match(out[0])
+        assert block, "the guarded forward is not framed"
+        out[0] = block.group(2)
+    return out
+
+
+@pytest.mark.parametrize("word", ["Confirm", "Cancel", "YES", "NO", "2"])
+async def test_a_forward_voids_the_act_and_never_answers_it(
+    env: _Env, guard: bool, word: str,
+) -> None:
+    row = await _wait_on_an_act(env)
+    await _post_and_run(_forwarded(word))
+    assert _creates(env) == [], "a forwarded Confirm ran the act"
+    assert (row["state"], row["code"]) == ("void", "forwarded")
+    calls = env.world.agent.calls
+    assert _said(calls, guard) == [word], "the forward runs as a message"
+    assert calls[0]["writes"] is not guard, "a guarded forward ran with writes"
+    assert acts.REPLY_CANCELLED not in [text_ for _to, text_ in env.world.sent]
+
+    # The stale Confirm: a typed one, and a tap on the old card, run nothing.
+    await _post_and_run(_message("Confirm"))
+    await _post_and_run(_tap("Confirm", of=env.prov.button_wamids[-1]))
+    assert _creates(env) == [], "a later Confirm ran the voided act"
+    assert row["state"] == "void"
+    assert _said(calls, guard) == [word, "Confirm", "Confirm"]
+
+
+async def test_a_fault_of_the_mark_read_keeps_the_act_and_a_retry_settles_it(
+    env: _Env, guard: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mark is in the read of the turn (``_TURN_SQL``), so a fault of it
+    fails the try, as each other read of ``_answer`` does. It is never read
+    as a forward. ``test_wac_writes_r8.py`` runs the SQL (R8)."""
+    assert '[{"name": "forwarded"}]' in bot_run._TURN_SQL
+    row = await _wait_on_an_act(env)
+    faults, real = [1], bot_run._thread_turns
+
+    async def thread_turns(sid: str, mid: str) -> Any:
+        if faults:
+            faults.clear()
+            raise RuntimeError("the database went away")
+        return await real(sid, mid)
+
+    monkeypatch.setattr(bot_run, "_thread_turns", thread_turns)
+    sent = len(env.world.sent)
+    await _post_and_run(_tap("Confirm", of=env.prov.button_wamids[-1]))
+    assert (row["state"], _creates(env)) == ("pending", [])
+    assert len(env.world.sent) == sent, "the member heard something untrue"
+
+    (msg,) = [r for r in env.world.store.inbound_rows() if r["state"] == "received"]
+    await bot_run.run_message(bot_run.RunRequest(
+        msg["id"], ORG_A, MEMBER, PHONE, msg["wamid"], msg["sid"]))
+    assert row["state"] == "done" and len(_creates(env)) == 1
+
+
+@pytest.mark.parametrize("word", ["YES", "NO", "no."])
+async def test_a_forward_voids_an_email_act(
+    env: _Env, guard: bool, monkeypatch: pytest.MonkeyPatch, word: str,
+) -> None:
+    monkeypatch.setattr(get_settings(), "gateway_session_secret", "test-code-key-4715")
+    row = await _wait_on_an_act(env)
+    row["confirm_code_hash"] = acts.code_hash("7K3Q")
+    await _post_and_run(_forwarded(word))
+    assert (row["state"], row["code"]) == ("void", "forwarded")
+    assert _said(env.world.agent.calls, guard) == [word]
+    await _post_and_run(_message("YES 7K3Q"))
+    assert env.world.sent[-1] == (PHONE, acts.REPLY_NO_ACT)
+    assert row["state"] == "void" and _creates(env) == []
+
+
+async def test_a_forward_with_the_code_keeps_its_replies(
+    env: _Env, guard: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The two replies of before stay: a forwarded summary that holds the
+    code is not plain, and a forwarded "YES <code>" gets the H-391 reply.
+    Both leave the act, and only the member's own code can approve it."""
+    monkeypatch.setattr(get_settings(), "gateway_session_secret", "test-code-key-4715")
+    row = await _wait_on_an_act(env)
+    row["confirm_code_hash"] = acts.code_hash("7K3Q")
+    await _post_and_run(_forwarded("*Create this task?* Reply YES 7K3Q to approve this"))
+    assert env.world.sent[-1] == (PHONE, acts.REPLY_NOT_PLAIN)
+    await _post_and_run(_forwarded("YES 7K3Q"))
+    assert env.world.sent[-1] == (PHONE, inbound.REPLY_FORWARDED)
+    assert row["state"] == "pending" and env.world.agent.calls == []
+
+
+class _CrmAsk(SimpleNamespace):
+    """The CRM's pending ask of MEMBER, and each pick that reached a door."""
+
+    def wait(self, kind: str) -> None:
+        self.raw.store[self.name] = (86400, json.dumps({
+            "kind": kind, "id": "0123456789abcdef",
+            "options": [["IP", "IP"], ["Rent", "Rent"]] if kind == "question" else []}))
+
+    @property
+    def waits(self) -> bool:
+        return self.name in self.raw.store
+
+
+@pytest.fixture()
+def crm_ask(monkeypatch: pytest.MonkeyPatch) -> _CrmAsk:
+    """The REAL ``text_asks`` over a fake Redis, with the two doors faked."""
+    import acb_auth.deps as deps
+    from gateway.routes.crm import flags as crm_flags
+    from gateway.routes.crm import questions, rules, text_asks
+
+    from tests.unit._crm_redis_fake import RawRedis, tenant_client
+
+    raw, on = RawRedis(), {ORG_A}
+    ask = _CrmAsk(raw=raw, on=on, picks=[],
+                  name=f"cc:{ORG_A}:{text_asks.NAMESPACE}:{MEMBER}:whatsapp")
+
+    async def reply_as(_user, _id, choice):
+        ask.picks.append(choice)
+        return SimpleNamespace(result="proposal", line="Saved.")
+
+    async def confirm(_org, _user, _id, choice, _origin):
+        ask.picks.append(choice)
+        return SimpleNamespace(line="Saved.")
+
+    async def member_context(email):
+        return SimpleNamespace(email=email, organization_id=ORG_A)
+
+    async def admits(_user):
+        return True
+
+    monkeypatch.setattr(text_asks, "_redis", lambda: tenant_client(raw))
+    monkeypatch.setattr(crm_flags, "answer_first_allowed", lambda org: org in on)
+    monkeypatch.setattr(questions, "reply_as", reply_as)
+    monkeypatch.setattr(questions, "chat_admits", admits)
+    monkeypatch.setattr(rules, "confirm", confirm)
+    monkeypatch.setattr(deps, "member_context", member_context)
+    return ask
+
+
+@pytest.mark.parametrize(("kind", "word", "pick"), [
+    ("question", "2", "Rent"), ("question", "Rent", "Rent"),
+    ("rule", "YES", "save"), ("rule", "NO", "skip"),
+])
+async def test_a_forward_drops_the_crm_ask_and_picks_nothing(
+    marks: _World, crm_ask: _CrmAsk, guard: bool, kind: str, word: str, pick: str,
+) -> None:
+    marks.agent = agent = _CtxAgent()
+    crm_ask.wait(kind)
+    await _post_and_run(_forwarded(word))
+    assert crm_ask.picks == [], "a forward settled the CRM ask"
+    assert not crm_ask.waits, "the ask waits for 24 hours for a later word"
+    assert _said(agent.calls, guard) == [word]
+
+    # The stale word: the member's own one picks nothing of that old question.
+    await _post_and_run(_message(word))
+    assert crm_ask.picks == [] and len(agent.calls) == 2
+    # The control: the member's own word settles an ask that waits.
+    crm_ask.wait(kind)
+    await _post_and_run(_message(word))
+    assert crm_ask.picks == [pick] and len(agent.calls) == 2
+
+
+async def test_a_forward_of_a_dark_crm_org_touches_no_ask(
+    marks: _World, crm_ask: _CrmAsk, guard: bool,
+) -> None:
+    """An org off ``CRM_ANSWER_FIRST_ORGS`` reaches no Redis key, as before."""
+    crm_ask.on.clear()
+    crm_ask.wait("question")
+    marks.agent = _CtxAgent()
+    await _post_and_run(_forwarded("2"))
+    assert crm_ask.waits and crm_ask.picks == []
+
+
+@pytest.mark.parametrize("word", ["Confirm", "Cancel", "YES", "NO", "2"])
+async def test_with_the_flag_off_and_nothing_pending_the_word_reaches_the_model(
+    env: _Env, crm_ask: _CrmAsk, word: str,
+) -> None:
+    env.world.agent = agent = _CtxAgent()
+    await _post_and_run(_forwarded(word))
+    (call,) = agent.calls
+    expected = bot_run.build_payload(word, [], MEMBER, native=True, writes=True, org=ORG_A)
+    assert _without_loader(call["payload"]) == _without_loader(expected)
+    assert call["writes"] is True and call["ctx"] == {}
+    assert env.acts.rows == {} and crm_ask.picks == []
 
 
 async def test_a_guarded_forward_offers_no_crm_question(

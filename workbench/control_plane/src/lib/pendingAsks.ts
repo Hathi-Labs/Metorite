@@ -78,6 +78,36 @@ export async function fetchPendingAsksOrNull(
 }
 
 /**
+ * ASK-1b (task 5887, review P1-2): the ids, of the cards that the chat shows as
+ * waiting, whose row on the server PROVES that they wait no more. The server
+ * says so for each id (`state: "settled"`). An id that is missing proves
+ * nothing: the row of a live card can fail to write or come late, and a read
+ * can fail. So a failed read, an older gateway and a missing id all give
+ * nothing, and the card stays.
+ */
+export async function fetchSettledAsks(
+  threadId: string,
+  ids: readonly string[],
+  fetchFn: typeof fetch = fetch,
+): Promise<string[]> {
+  if (ids.length === 0) return [];
+  try {
+    const res = await fetchFn(
+      `/api/chat/pending-asks?threadId=${encodeURIComponent(threadId)}&ids=${encodeURIComponent(ids.join(","))}`,
+      { cache: "no-store" },
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as unknown;
+    if (!Array.isArray(data)) return [];
+    const settled = new Set(data.flatMap((r) =>
+      (r && typeof r === "object" && (r as { state?: unknown }).state === "settled" ? [String((r as { requestId?: unknown }).requestId)] : [])));
+    return ids.filter((id) => settled.has(id));
+  } catch {
+    return [];
+  }
+}
+
+/**
  * The redrawn cards to settle: the ones that still draw as waiting and that
  * the server's real list does not hold as pending. With no list (null),
  * nothing settles.

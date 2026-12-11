@@ -15,6 +15,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import {
   rowActions,
   rowOpensOnClick,
+  seenText,
   STATUS_WORDS,
   statusAccentOf,
   submissionsText,
@@ -136,17 +137,24 @@ export default function FormsList({
                 if (rowOpensOnClick(e.target as Element | null)) onAction(f.id, "edit");
               }}
             >
-              <div className="flex min-w-0 items-center gap-2">
-                <ControlLink
-                  href={viewHref(openForm(DEFAULT_VIEW, f.id))}
-                  onActivate={() => onAction(f.id, "edit")}
-                  className="block min-w-0 truncate text-sm font-medium text-foreground hover:underline"
-                >
-                  {f.name}
-                </ControlLink>
-                <span className="@3xl:hidden">
-                  <StatusChip accent={statusAccentOf(f.status)} label={STATUS_WORDS[f.status]} />
-                </span>
+              <div className="min-w-0">
+                <div className="flex min-w-0 items-center gap-2">
+                  <ControlLink
+                    href={viewHref(openForm(DEFAULT_VIEW, f.id))}
+                    onActivate={() => onAction(f.id, "edit")}
+                    className="block min-w-0 truncate text-sm font-medium text-foreground hover:underline"
+                  >
+                    {f.name}
+                  </ControlLink>
+                  <span className="@3xl:hidden">
+                    <StatusChip accent={statusAccentOf(f.status)} label={STATUS_WORDS[f.status]} />
+                  </span>
+                </div>
+                {seenText(f) ? (
+                  <p className="truncate text-[11px] text-muted-foreground" data-forms-seen="">
+                    {seenText(f)}
+                  </p>
+                ) : null}
               </div>
               <span className="hidden @3xl:block">
                 <StatusChip accent={statusAccentOf(f.status)} label={STATUS_WORDS[f.status]} />

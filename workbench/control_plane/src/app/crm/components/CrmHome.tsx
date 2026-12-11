@@ -161,6 +161,8 @@ export default function CrmHome() {
       aside: <OpenOnControl appLabel="CRM" value={openOnValue} onChange={chooseOpenOn} disabled={!shell.enabled} />,
     },
     numbers: {
+      // The tiles wrap on a phone and never scroll out of sight (CRM 1c).
+      wrap: true,
       read: fromHome(read, (b) => homeNumbers(b, words), "the numbers"),
       empty: {
         message: `No ${viewLabel("deals", labels).toLowerCase()} yet.`,

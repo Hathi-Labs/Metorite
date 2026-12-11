@@ -23,7 +23,7 @@ R7 fences, each a test class:
    run two children, and a read that cannot get the slot answers busy.
 6. **The scrubbed env** (:class:`TestTheScrubbedEnv`). No secret of the
    gateway env reaches the child.
-7. **Dark** (:class:`TestTheFlagOff`). With ``ATTACHMENT_OCR`` off, no child
+7. **The flag** (:class:`TestTheFlagOff`). It is on by default (task 6040). Off, no child
    starts and both read paths answer as before, word for word.
 8. **The child file** (:class:`TestTheWorker`). It imports nothing from the
    platform, it names model files that the wheel holds, it never downloads,
@@ -86,6 +86,7 @@ import pytest
 
 PIL = pytest.importorskip("PIL", reason="Pillow builds the scanned files")
 from acb_common import get_settings  # noqa: E402
+from acb_common.db import bind_tenant, release_tenant  # noqa: E402
 from acb_skills import attachment_ocr as ocr  # noqa: E402
 from acb_skills import attachment_text as at  # noqa: E402
 from acb_skills import attachment_tools as tools  # noqa: E402
@@ -201,6 +202,22 @@ def ocr_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(get_settings(), "attachment_ocr", False, raising=False)
 
 
+#: The organization that every test reads for, unless it binds another.
+_ORG = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+_ORG_2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+
+
+@pytest.fixture(autouse=True)
+def _bound_tenant():
+    """A read needs a bound tenant (C1). Each test starts with one bound and
+    with no organization count left over."""
+    token = bind_tenant(_ORG)
+    ocr._ORG_COUNTS.clear()
+    yield
+    release_tenant(token)
+    ocr._ORG_COUNTS.clear()
+
+
 @pytest.fixture(autouse=True)
 def _no_reader_held():
     """The email route's set of members with a read in flight starts empty,
@@ -227,7 +244,14 @@ def spawn_trap(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _trap("create_subprocess_exec"))
     monkeypatch.setattr(subprocess, "run", _trap("subprocess.run"))
-    monkeypatch.setattr(subprocess, "Popen", _trap("subprocess.Popen"))
+    real, refuse = subprocess.Popen, _trap("subprocess.Popen")
+
+    def _popen(argv: Any, *a: Any, **k: Any) -> Any:
+        # The text reader has a child of its own (task 6072). It is no OCR.
+        text_reader = any(str(part).endswith("attachment_text_worker.py") for part in argv)
+        return real(argv, *a, **k) if text_reader else refuse(argv)
+
+    monkeypatch.setattr(subprocess, "Popen", _popen)
     return calls
 
 
@@ -284,10 +308,21 @@ async def _wait_until(test: Any, seconds: float = 15.0) -> bool:
 
 
 def _slot_is_free() -> bool:
-    if ocr._SLOT.acquire(blocking=False):
+    """True when every process slot is free."""
+    got = 0
+    while got < ocr.MAX_OCR_CHILDREN and ocr._SLOT.acquire(blocking=False):
+        got += 1
+    for _ in range(got):
         ocr._SLOT.release()
-        return True
-    return False
+    return got == ocr.MAX_OCR_CHILDREN
+
+
+def _take_all_slots() -> int:
+    """Hold every process slot. Returns the count, to give back."""
+    got = 0
+    while ocr._SLOT.acquire(blocking=False):
+        got += 1
+    return got
 
 
 # ── 1. It reads ─────────────────────────────────────────────────────────────
@@ -333,7 +368,7 @@ class TestItReads:
         assert got.kind == "pdf", got
         assert got.text.startswith(ocr.OCR_MARKER) and "4471" in got.text
         # The OCR answer is cached under its own name (see _cache_namespace).
-        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text-ocr:{ATT_ID}"]
+        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text-v2-ocr:{ATT_ID}"]
 
         h = _Harness(monkeypatch, filename="photo", mime="image/jpeg",
                      payload=_image(["Total 1200 INR"], "JPEG"))
@@ -440,7 +475,7 @@ class TestCleanRefusals:
     @needs_real_ocr
     async def test_a_broken_image_gives_one_sentence(self, ocr_on) -> None:
         got = await tools.parse_bounded(b"\x89PNG\r\n\x1a\n" + b"junk" * 50, ".png")
-        assert got == "I could not read this file. It can be damaged."
+        assert got == ocr._REASONS["broken"]
 
     @needs_real_ocr
     async def test_a_decompression_bomb_is_refused(self, ocr_on) -> None:
@@ -448,7 +483,7 @@ class TestCleanRefusals:
         assert got == ocr._REASONS["pixels"]
 
     async def test_a_file_that_is_not_an_image_starts_no_child(self, ocr_on, spawn_trap) -> None:
-        assert await tools.parse_bounded(b"GIF89a" + b"x" * 64, ".png") == ocr._NOT_AN_IMAGE
+        assert await tools.parse_bounded(b"%PDF-" + b"x" * 64, ".png") == ocr._NOT_AN_IMAGE
         big = b"\x89PNG\r\n\x1a\n" + b"x" * ocr.MAX_IMAGE_BYTES
         assert await tools.parse_bounded(big, ".jpg") == ocr._REASONS["size"]
         assert spawn_trap == []
@@ -592,25 +627,196 @@ class TestOneChildAtATime:
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", _count)
         png = _image(["x"], "PNG")
+        # One tenant is bound (the autouse fixture), so one organization has
+        # one child at a time: the second read is busy at once.
         both = await asyncio.gather(ocr.ocr_bounded(png, ".png"), ocr.ocr_bounded(png, ".png"))
-        assert all(isinstance(g, at.Extracted) and "fake words" in g.text for g in both)
+        good = [g for g in both if isinstance(g, at.Extracted)]
+        assert len(good) == 1 and "fake words" in good[0].text
+        assert [g for g in both if isinstance(g, at.ReaderBusy)] == [ocr._BUSY]
         assert peak == 1
 
     async def test_a_read_that_cannot_get_the_slot_answers_busy(
         self, ocr_on, monkeypatch, spawn_trap,
     ) -> None:
         monkeypatch.setattr(ocr, "OCR_SLOT_WAIT_S", 0.3)
-        assert ocr._SLOT.acquire(blocking=False)
+        held = _take_all_slots()
+        assert held == ocr.MAX_OCR_CHILDREN
         try:
             got = await ocr.ocr_bounded(_image(["x"], "PNG"), ".png")
         finally:
-            ocr._SLOT.release()
+            for _ in range(held):
+                ocr._SLOT.release()
         assert got == ocr._BUSY and isinstance(got, at.ReaderBusy)
         assert spawn_trap == []
 
-    def test_the_slot_is_one_for_the_process(self) -> None:
-        assert ocr.MAX_OCR_CHILDREN == 1
-        assert ocr._POOL._max_workers == 1
+    # The pin on the slot count moved to TestTheShare.
+
+
+class TestTheShare:
+    """C1 (task 6040): two process slots, and one child for each organization.
+
+    The organization is the bound tenant, read inside ``ocr_bounded``. R7
+    mutations that make this class fail (each was run and each fails):
+    (a) drop the per-organization cap, (b) read the organization from a
+    parameter, or skip the check for no bound tenant, (c) skip the release
+    of the organization count on an exception, (d) MAX_OCR_CHILDREN back to 1.
+    """
+
+    @staticmethod
+    async def _as(org: str | None, png: bytes) -> Any:
+        """One read in its own task, with *org* bound there."""
+        async def _run() -> Any:
+            if org is not None:
+                bind_tenant(org)
+            else:
+                from acb_common.db import clear_tenant
+                clear_tenant()
+            return await ocr.ocr_bounded(png, ".png")
+        return await asyncio.create_task(_run())
+
+    def test_the_numbers_are_pinned(self) -> None:
+        assert ocr.MAX_OCR_CHILDREN == 2
+        assert ocr.MAX_OCR_PER_ORG == 1
+        assert ocr._POOL._max_workers == 2
+
+    def test_no_org_parameter_exists(self) -> None:
+        import inspect
+
+        for fn in (ocr.ocr_bounded, tools.parse_bounded):
+            names = set(inspect.signature(fn).parameters)
+            assert not {n for n in names if "org" in n or "tenant" in n}, (fn, names)
+
+    async def test_two_orgs_run_two_children_at_once(self, ocr_on, monkeypatch) -> None:
+        _fake_child(monkeypatch, _ok_child(seconds=0.8))
+        live = peak = 0
+        real = asyncio.create_subprocess_exec
+
+        async def _count(*args: Any, **kwargs: Any) -> Any:
+            nonlocal live, peak
+            proc = await real(*args, **kwargs)
+            live += 1
+            peak = max(peak, live)
+            real_wait = proc.wait
+            ended: list[bool] = []
+
+            async def _wait() -> Any:
+                nonlocal live
+                code = await real_wait()
+                if not ended:
+                    ended.append(True)
+                    live -= 1
+                return code
+
+            proc.wait = _wait
+            return proc
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", _count)
+        png = _image(["x"], "PNG")
+        both = await asyncio.gather(self._as(_ORG, png), self._as(_ORG_2, png))
+        assert all(isinstance(g, at.Extracted) and "fake words" in g.text for g in both), both
+        assert peak == 2
+        assert _slot_is_free() and ocr._ORG_COUNTS == {}
+
+    async def test_a_second_read_of_one_org_is_busy_at_once(
+        self, ocr_on, monkeypatch, spawn_trap,
+    ) -> None:
+        monkeypatch.setattr(ocr, "OCR_SLOT_WAIT_S", 3.0)
+        ocr._ORG_COUNTS[_ORG] = 1  # this organization already scans
+        start = time.monotonic()
+        got = await ocr.ocr_bounded(_image(["x"], "PNG"), ".png")
+        assert got == ocr._BUSY and isinstance(got, at.ReaderBusy)
+        assert time.monotonic() - start < 1.0, "the share check must not wait"
+        assert spawn_trap == []
+        assert _slot_is_free() and ocr._ORG_COUNTS == {_ORG: 1}
+
+    async def test_a_second_org_is_not_blocked_by_the_first(
+        self, ocr_on, monkeypatch,
+    ) -> None:
+        _fake_child(monkeypatch, _ok_child())
+        ocr._ORG_COUNTS[_ORG] = 1
+        got = await self._as(_ORG_2, _image(["x"], "PNG"))
+        assert isinstance(got, at.Extracted) and "fake words" in got.text
+
+    async def test_no_bound_tenant_is_busy_and_starts_no_child(
+        self, ocr_on, spawn_trap,
+    ) -> None:
+        got = await self._as(None, _image(["x"], "PNG"))
+        assert got == ocr._BUSY and isinstance(got, at.ReaderBusy)
+        assert spawn_trap == []
+        assert _slot_is_free() and ocr._ORG_COUNTS == {}
+
+    async def test_both_slots_busy_blocks_a_second_org_and_releases_its_count(
+        self, ocr_on, monkeypatch, spawn_trap,
+    ) -> None:
+        monkeypatch.setattr(ocr, "OCR_SLOT_WAIT_S", 0.3)
+        held = _take_all_slots()
+        try:
+            got = await self._as(_ORG_2, _image(["x"], "PNG"))
+        finally:
+            for _ in range(held):
+                ocr._SLOT.release()
+        assert got == ocr._BUSY and spawn_trap == []
+        assert ocr._ORG_COUNTS == {}
+
+    async def test_the_count_is_released_after_success(self, ocr_on, monkeypatch) -> None:
+        _fake_child(monkeypatch, _ok_child())
+        assert isinstance(await ocr.ocr_bounded(_image(["x"], "PNG"), ".png"), at.Extracted)
+        assert ocr._ORG_COUNTS == {} and _slot_is_free()
+
+    async def test_the_count_is_released_after_a_time_kill(self, ocr_on, monkeypatch) -> None:
+        monkeypatch.setattr(ocr, "OCR_TIMEOUT_S", 1.5)
+        _fake_child(monkeypatch, "import time; time.sleep(120)")
+        assert await ocr.ocr_bounded(_image(["x"], "PNG"), ".png") == ocr._TOO_SLOW
+        assert ocr._ORG_COUNTS == {} and _slot_is_free()
+
+    async def test_the_count_is_released_after_a_cancel(self, ocr_on, monkeypatch) -> None:
+        monkeypatch.setattr(ocr, "OCR_TIMEOUT_S", 120.0)
+        _fake_child(monkeypatch, "import time; time.sleep(120)")
+        task = asyncio.create_task(ocr.ocr_bounded(_image(["x"], "PNG"), ".png"))
+        assert await _wait_until(lambda: ocr._ORG_COUNTS == {_ORG: 1})
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert await _wait_until(lambda: ocr._ORG_COUNTS == {} and _slot_is_free())
+
+    async def test_the_count_is_released_after_a_cancel_in_the_slot_wait(
+        self, ocr_on, monkeypatch,
+    ) -> None:
+        monkeypatch.setattr(ocr, "OCR_SLOT_WAIT_S", 30.0)
+        held = _take_all_slots()
+        try:
+            task = asyncio.create_task(ocr.ocr_bounded(_image(["x"], "PNG"), ".png"))
+            assert await _wait_until(lambda: ocr._ORG_COUNTS == {_ORG: 1})
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            for _ in range(held):
+                ocr._SLOT.release()
+        assert ocr._ORG_COUNTS == {}
+
+    async def test_the_count_is_released_after_an_exception(
+        self, ocr_on, monkeypatch,
+    ) -> None:
+        async def _boom(*_a: Any, **_k: Any) -> Any:
+            raise RuntimeError("bug in the child run")
+
+        monkeypatch.setattr(ocr, "_run_child", _boom)
+        assert await ocr.ocr_bounded(_image(["x"], "PNG"), ".png") == ocr._FAILED
+        assert ocr._ORG_COUNTS == {} and _slot_is_free()
+
+    async def test_the_blocking_path_takes_the_org_before_the_hop(
+        self, ocr_on, monkeypatch, blocking_path,
+    ) -> None:
+        """The pool thread has no tenant, so the org is read in the caller.
+        With the count held, the blocking path answers busy and starts no child."""
+        _fake_child(monkeypatch, _ok_child())
+        got = await ocr.ocr_bounded(_image(["x"], "PNG"), ".png")
+        assert isinstance(got, at.Extracted)
+        assert ocr._ORG_COUNTS == {} and _slot_is_free()
+        ocr._ORG_COUNTS[_ORG] = 1
+        assert await ocr.ocr_bounded(_image(["x"], "PNG"), ".png") == ocr._BUSY
+        assert len(blocking_path) == 1
 
 
 # ── 6. The scrubbed env ─────────────────────────────────────────────────────
@@ -639,7 +845,7 @@ class TestTheScrubbedEnv:
         )
         _fake_child(monkeypatch, dump)
         monkeypatch.setattr(ocr, "MAX_PAGE_CHARS", 1_000_000)
-        held = await ocr._take_slot(1.0)
+        held = await ocr._take_slot(1.0, _ORG)
         assert held is not None
         try:
             stream = await ocr._run_child(b"x", ocr._spec("image", 10), held, 20.0)
@@ -689,9 +895,9 @@ class TestTheFlagOff:
     def test_the_chat_tool_names_the_image_kinds_only_with_the_flag_on(
         self, ocr_on, ws, spawn_trap,  # noqa: F811
     ) -> None:
-        _attach(ws, SID_A, "clip.gif", b"GIF89a")
-        assert _read(ws, SID_A, "clip.gif") == (
-            f"I cannot read clip.gif. {at.SUPPORTED_SENTENCE} {ocr.IMAGES_SENTENCE} "
+        _attach(ws, SID_A, "clip.ico", b"icon")
+        assert _read(ws, SID_A, "clip.ico") == (
+            f"I cannot read clip.ico. {at.SUPPORTED_SENTENCE} {ocr.IMAGES_SENTENCE} "
             "Ask the member for one of those."
         )
         assert spawn_trap == []
@@ -705,17 +911,26 @@ class TestTheFlagOff:
         row = SimpleNamespace(filename=filename, mime_type=mime, provider="microsoft")
         monkeypatch.setattr(get_settings(), "attachment_ocr", False, raising=False)
         assert route._no_fetch(row) == ("no_text", route._IMAGE_REASON)
-        assert route._cache_namespace() == "email-att-text"
+        assert route._cache_namespace() == "email-att-text-v2"
         monkeypatch.setattr(get_settings(), "attachment_ocr", True, raising=False)
         assert route._no_fetch(row) is None
-        assert route._cache_namespace() == "email-att-text-ocr"
+        assert route._cache_namespace() == "email-att-text-v2-ocr"
         # A read that asks for no OCR answers as with the flag off (round 2).
         assert route._no_fetch(row, ocr=False) == ("no_text", route._IMAGE_REASON)
-        assert route._cache_namespace(ocr=False) == "email-att-text"
+        assert route._cache_namespace(ocr=False) == "email-att-text-v2"
 
     def test_another_image_kind_is_named_with_the_flag_on(self, ocr_on) -> None:
-        row = SimpleNamespace(filename="clip.gif", mime_type="image/gif", provider="microsoft")
+        row = SimpleNamespace(filename="clip.heic", mime_type="image/heic", provider="microsoft")
         assert route._no_fetch(row) == ("no_text", ocr.OTHER_IMAGE_SENTENCE)
+
+    def test_the_flag_is_on_by_default_and_false_turns_it_off(self, monkeypatch) -> None:
+        """Task 6040: every customer gets OCR, and one line in the `.env` stops it."""
+        from acb_common.settings import Settings
+
+        monkeypatch.delenv("ATTACHMENT_OCR", raising=False)
+        assert Settings(_env_file=None).attachment_ocr is True
+        monkeypatch.setenv("ATTACHMENT_OCR", "false")
+        assert Settings(_env_file=None).attachment_ocr is False
 
     def test_the_flag_reader_fails_closed(self, monkeypatch) -> None:
         import acb_common
@@ -827,16 +1042,16 @@ class TestTheWorker:
 
     def test_the_child_confines_itself_before_it_reads_the_bytes(self) -> None:
         """The order of main() is the control (fix round 3): check, confine
-        while the child has one thread, preload, close the limits, then
-        stdin. A refactor that preloads first, or reads stdin earlier, fails
-        here."""
+        while the child has one thread, preload, close the limits, put the
+        allow list on (task 6040, C3), then stdin. A refactor that preloads
+        first, or reads stdin earlier, fails here."""
         tree = ast.parse(WORKER.read_text(encoding="utf-8"))
         main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
         calls = [
             ast.unparse(n.func) for n in ast.walk(main) if isinstance(n, ast.Call)
         ]
         steps = ["_limit_self", "_check_landlock", "_confine", "_preload", "_close_limits",
-                 "sys.stdin.buffer.read", "_read"]
+                 "_allow_only", "sys.stdin.buffer.read", "_read"]
         order = [c for c in calls if c in set(steps)]
         assert order == steps, order
 
@@ -844,7 +1059,7 @@ class TestTheWorker:
 def _run_bpf(
     program: list[tuple[int, int, int, int]], nr: int, arch: int, args: tuple[int, ...] = (),
 ) -> int:
-    """Run a seccomp filter of the worker's four opcodes, for one call.
+    """Run a seccomp filter of the six opcodes of ``child_confine``, for one call.
 
     *args* are the call's arguments, as 64-bit values. The filter reads the
     low and high 32-bit words of each, as the kernel lays them out.
@@ -864,6 +1079,11 @@ def _run_bpf(
             pc += 1 + (jt if acc == k else jf)
         elif code == 0x35:  # BPF_JMP | BPF_JGE | BPF_K
             pc += 1 + (jt if acc >= k else jf)
+        elif code == 0x45:  # BPF_JMP | BPF_JSET | BPF_K
+            pc += 1 + (jt if acc & k else jf)
+        elif code == 0x54:  # BPF_ALU | BPF_AND | BPF_K
+            acc &= k
+            pc += 1
         elif code == 0x06:  # BPF_RET | BPF_K
             return k
         else:
@@ -1425,7 +1645,7 @@ class TestTheCallers:
         h = _Harness(monkeypatch, filename="order.pdf", payload=_scan([["PURCHASE ORDER 4471"]]))
         got = await df._read_text(ATT_ID, _user())
         assert (got.kind, got.reason) == ("no_text", route._NO_TEXT_REASON)
-        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text:{ATT_ID}"]
+        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text-v2:{ATT_ID}"]
         h = _Harness(monkeypatch, filename="photo.png", mime="image/png",
                      payload=_image(["x"], "PNG"))
         got = await df._read_text(ATT_ID, _user())
@@ -1445,7 +1665,7 @@ class TestTheCallers:
         got = await _text()
         assert got.kind == "pdf" and "ocr words" in got.text, got
         assert sorted(h.text_redis.store) == [
-            f"cc:{ORG_A}:email-att-text-ocr:{ATT_ID}", f"cc:{ORG_A}:email-att-text:{ATT_ID}",
+            f"cc:{ORG_A}:email-att-text-v2-ocr:{ATT_ID}", f"cc:{ORG_A}:email-att-text-v2:{ATT_ID}",
         ]
 
     async def test_a_busy_ocr_slot_answers_busy_and_is_not_cached(
@@ -1454,11 +1674,12 @@ class TestTheCallers:
         monkeypatch.setattr(ocr, "OCR_SLOT_WAIT_S", 0.2)
         h = _Harness(monkeypatch, filename="photo.png", mime="image/png",
                      payload=_image(["x"], "PNG"))
-        assert ocr._SLOT.acquire(blocking=False)
+        held = _take_all_slots()
         try:
             got = await _text()
         finally:
-            ocr._SLOT.release()
+            for _ in range(held):
+                ocr._SLOT.release()
         assert (got.kind, got.reason) == ("busy", ocr._BUSY)
         assert h.text_redis.store == {}
 
@@ -1546,7 +1767,8 @@ class TestNoFalseNoWords:
         got = ocr._pdf_answer(["", ""], 200, "pages", layer)
         assert isinstance(got, at.Extracted) and got.ocr and (got.read, got.total) == (2, 200)
         assert ocr.no_words_sentence(got) == (
-            "I read the first 2 of 200 pages of this file by OCR, and OCR found no words in them."
+            "I read the first 2 of 200 pages of this file by OCR, and OCR found no words in them. "
+            + ocr._IF_WORDS
         )
         whole = ocr._pdf_answer([""], 1, None, layer)
         assert ocr.no_words_sentence(whole) == ocr.NO_WORDS_SENTENCE
@@ -1558,7 +1780,8 @@ class TestNoFalseNoWords:
         got = await _text()
         assert got.kind == "no_text", got
         assert got.reason == (
-            "I read the first 15 of 200 pages of this file by OCR, and OCR found no words in them."
+            "I read the first 15 of 200 pages of this file by OCR, and OCR found no words in them. "
+            + ocr._IF_WORDS
         )
 
 
@@ -1677,7 +1900,7 @@ class TestFixRoundThree:
         _attach(ws, SID_A, "blank.pdf", _scan([[]]))
         assert _read(ws, SID_A, "blank.pdf") == (
             "I could not read blank.pdf. I read the first 15 of 200 pages of this file by OCR, "
-            "and OCR found no words in them."
+            "and OCR found no words in them. " + ocr._IF_WORDS
         )
 
 
@@ -1698,11 +1921,15 @@ class TestTheSessionFaultsWithOcr:
     def test_no_organization_is_the_403_of_main(self, monkeypatch, handlers_client) -> None:  # noqa: F811
         from acb_common.db import TenantUnbound
 
+        import gateway.main as gw_main
+
+        # The directory says that this person has no organization (task 6025).
+        monkeypatch.setattr(gw_main, "identity_has_no_org", lambda _email: True)
         h = _Harness(monkeypatch, filename="notes.txt", payload=b"words")
         h.on_enter = TenantUnbound("no tenant bound")
         res = _get(handlers_client, "text")
         assert res.status_code == 403, res.text
-        assert res.json()["code"] == "no_organization"
+        assert res.json()["code"] == "no_membership"
         assert h.provider_calls == 0
 
     def test_an_unreachable_directory_is_the_503_of_main(
@@ -1734,7 +1961,7 @@ class TestTheSessionFaultsWithOcr:
         h.on_provider = httpx.ConnectError("the provider is down")
         res = _get(handlers_client, "text")
         assert res.status_code == 502, res.text
-        assert res.json()["detail"] == "The mail provider did not give the file."
+        assert res.json()["detail"] == route._FAILED_FETCH
 
 
 def _slow_provider(monkeypatch: pytest.MonkeyPatch, payload: bytes, seconds: float) -> list[int]:

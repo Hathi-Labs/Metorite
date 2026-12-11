@@ -468,7 +468,7 @@ describe("the boundary of a settings URL", () => {
     expect(key("tab=settings&section=fields")).not.toBe(key("tab=settings&section=setup"));
     expect(key("tab=deals")).toBe("deals:board");
     expect(read("../page.tsx")).toContain(
-      "<CrmBoundary key={boundaryKey(withShownSection(view, sectionCtx), pipelineId)}>",
+      "<CrmBoundary key={boundaryKey(withShownSection(view, sectionCtx), listPipelineId)}>",
     );
   });
 });

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
+from acb_common.linear_text import sub_closed
 from acb_skills.untrusted import UntrustedFrame
 from fastapi import HTTPException
 from gateway import decide_features
@@ -1212,11 +1213,14 @@ async def _load_rule_patterns(
     return out
 
 
+_IN_PARENTHESES = re.compile(r"\([^)]*\)")
+
+
 def _generalize_subject(s: str) -> str:
     """Strip parenthesised content, numbers and IDs (inbox-zero's
     generalizeSubject) so a learned subject pattern matches across varying
     invoice / order / ticket numbers."""
-    s = re.sub(r"\([^)]*\)", "", s or "")
+    s = sub_closed(_IN_PARENTHESES, "", s or "", ")")
     s = re.sub(r"(?:#\d+|\b\d+\b)", "", s)
     return re.sub(r"\s+", " ", s).strip()
 

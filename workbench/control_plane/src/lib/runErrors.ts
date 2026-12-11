@@ -49,6 +49,7 @@ export type RunErrorCode =
   | "answered_by_you"
   | "credit_cap"
   | "forwarded_thread"
+  | "answer_cap"
   | "unknown";
 
 export interface RunErrorWords {
@@ -105,13 +106,27 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
       "reached a spending limit. Ask an admin of your organization.",
     retry: false,
   },
-  // STU-J3b-2b: a 403 `build_cap_exceeded` or `run_ceiling_exceeded`.
+  // STU-J3b-2b: a 403 `build_cap_exceeded`, the cap of a Studio build.
   credit_cap: {
     title: "Credit cap reached",
     body:
       `This build used its 500 credits, so ${productName()} stopped. Your draft is saved. ` +
       "An admin can see the spend in Settings, Billing.",
     retry: false,
+  },
+  // RUN-CEIL-1 (task 4718): a 403 `run_ceiling_exceeded`. One answer used its
+  // credits. The reply stays in the chat (`settleFailedTurn`), and Continue goes
+  // on from it (`retryPlan`). The last line of the reply says what the chat
+  // keeps, so the notice promises nothing. It holds no number, because an
+  // organization can have another limit.
+  answer_cap: {
+    title: "This answer reached its limit",
+    body:
+      "It used the credits that one answer may use, so it stopped. " +
+      "Press Continue to carry on, or ask for a smaller part.",
+    retry: true,
+    tone: "notice",
+    action: "Continue",
   },
   cancelled: {
     title: "Stopped",
@@ -363,6 +378,20 @@ export const CHAT_REFUSAL_WORDS = {
       "organization, switch to it, or start a new chat.",
     retry: true,
   },
+  /** The gateway's 403 `no_membership` (task 6025): the no-company screen's words. */
+  noMembership: {
+    title: "This address is not a member of any company here",
+    body: "Sign in with another address, or ask an admin to invite this one.",
+    retry: false,
+  },
+  /** The gateway's 410 `chat_deleted` (task 6075): another tab or device
+   *  still shows the chat. Nothing failed, so it draws as a slim notice. */
+  deleted: {
+    title: "This chat was deleted",
+    body: "Start a new chat to go on.",
+    retry: false,
+    tone: "notice",
+  },
   unavailable: {
     title: "Could not reach this chat",
     body: "We could not reach this chat just now. Try again in a moment.",
@@ -392,7 +421,9 @@ export function isRoomRoleRefusal(raw: string): boolean {
 export function refusalWordsFor(view: RunErrorView): RunErrorWords | null {
   const status = view.status;
   if (typeof status !== "number") return null;
+  if (status === 410) return CHAT_REFUSAL_WORDS.deleted;
   if (status === 403) {
+    if (/\bno_membership\b/.test(view.raw)) return CHAT_REFUSAL_WORDS.noMembership;
     return view.code === "permission" && !isRoomRoleRefusal(view.raw) ? CHAT_REFUSAL_WORDS.forbidden : null;
   }
   if (status === 503) return view.code === "connection" ? CHAT_REFUSAL_WORDS.unavailable : null;
@@ -466,7 +497,8 @@ export function syncRefusalHidesRow(status: number | null, text: string): boolea
  * the chat goes on as before.
  */
 export function refusalShowsRow(status: number, retryAfter: string | null | undefined): boolean {
-  if (status === 403) return true;
+  // 410: the member deleted the chat on another tab or device (task 6075).
+  if (status === 403 || status === 410) return true;
   if (status === 503) return retryAfterMs(retryAfter) !== null;
   return status >= 500 && status !== 502 && status !== 504;
 }
