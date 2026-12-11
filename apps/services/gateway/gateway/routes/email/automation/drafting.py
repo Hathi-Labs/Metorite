@@ -2094,6 +2094,7 @@ async def _agent_draft_reply(
     follow_up: bool = False, confidence: str = "ALL_EMAILS",
     model: str = "tier-powerful", account_id: str = "",
     interactive_fallback: bool = False, extra_instructions: str = "",
+    remember: bool = True,
     on_activity: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     on_delta: Callable[[str, str], Awaitable[None]] | None = None,
 ) -> str:
@@ -2109,7 +2110,9 @@ async def _agent_draft_reply(
     box's AI-bar prompt, a nudge preset) — it reaches the drafter as extra
     instructions alongside the follow-up/confidence ones.
 
-    ``model`` is the account's draft-writing model (default the powerful tier)."""
+    ``model`` is the account's draft-writing model (default the powerful tier).
+
+    ``remember`` False writes no memory of this draft (:func:`_orchestrate_draft`)."""
     instructions = _FOLLOW_UP_INSTRUCTION if follow_up else ""
     if (extra_instructions or "").strip():
         instructions = (instructions + "\n" + extra_instructions.strip()).strip()
@@ -2129,6 +2132,8 @@ async def _agent_draft_reply(
         instructions=instructions, model=model, account_id=account_id,
         interactive_fallback=interactive_fallback,
         on_activity=on_activity, on_delta=on_delta,
+        # Only a False goes on, so each other call keeps its arguments.
+        **({} if remember else {"remember": False}),
     )
 
 
@@ -2229,7 +2234,7 @@ async def _orchestrate_draft(
     email: dict[str, str], about: str, signature: str, user_email: str,
     *, max_agents: int = 2, agent_timeout: float = 90.0, instructions: str = "",
     model: str = "tier-powerful", account_id: str = "",
-    interactive_fallback: bool = False,
+    interactive_fallback: bool = False, remember: bool = True,
     on_activity: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     on_delta: Callable[[str, str], Awaitable[None]] | None = None,
 ) -> str:
@@ -2242,9 +2247,15 @@ async def _orchestrate_draft(
     Setting the ContextVar here only steers this in-process ``remember`` call —
     it is NOT the agent's gateway-auth identity, so a scoped value is safe.
 
+    ``remember`` False writes no precedent of this draft to the memory of the
+    mailbox (TC-3a): the chat that asked read a team chat, and no memory keeps
+    a message of one. The read of the memory does not change.
+
     ``on_activity(event)`` (optional) receives structured progress events for
     streaming UIs (see _emit_activity). ``on_delta(kind, text)`` streams the
     draft itself (see _llm_draft_reply)."""
+    # A local name, because the memory tool below is a ``remember`` too.
+    keep_precedent = remember
     context_parts: list[str] = []
     mem_scope = email_memory_scope(user_email or "", account_id)
 
@@ -2367,7 +2378,7 @@ async def _orchestrate_draft(
     # finds. With no mailbox, the old code wrote "default" or the bare member
     # key, and no disconnect could ever delete that memory.
     write_scope = (writable_memory_scope(user_email, account_id, "draft_precedent")
-                   if not _is_no_draft(draft) else None)
+                   if keep_precedent and not _is_no_draft(draft) else None)
     if write_scope is not None:
         try:
             from acb_memory import add_memories_background  # noqa: PLC0415
@@ -2613,6 +2624,9 @@ class DraftReplyRequest(BaseModel):
     #: §22.6: the chat asks for the card's default. The draft takes Reply all
     #: when anyone besides the sender and the member is on the mail.
     auto_reply_all: bool = False
+    #: TC-3a: False writes no memory of the draft. The chat sends it when it
+    #: read a team chat. It can only take a write away.
+    remember: bool = True
 
 
 async def _auto_reply_lists(message_id: str, owner: str) -> tuple[list[str], list[str]]:
@@ -2681,6 +2695,7 @@ async def draft_reply_smart(
                 max_agents=1, agent_timeout=18.0, follow_up=req.follow_up,
                 model=EMAIL_TASK_TIERS["compose"], account_id=req.account_id,
                 interactive_fallback=True, extra_instructions=req.instruction,
+                remember=req.remember,
             )
         except HTTPException:
             # Task 3541, review P1. A failed model raises here, inside this
