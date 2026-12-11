@@ -155,7 +155,7 @@ async def put_team_channel_policy(
     try:
         subject = check_group_subject(body.group_subject)
         scope = check_scope(body.scope)
-        actions = check_actions(body.actions)
+        actions = check_actions(body.actions, scope)
     except PolicyError as exc:
         raise _unprocessable(str(exc)) from exc
 

@@ -764,11 +764,14 @@ def _announce_offenders(root: Path) -> set[str]:
 def test_only_the_parked_gate_sends_no_created_event() -> None:
     """``announce=False`` takes a task out of every automation, so only the
     parked gate may pass it, and the human step of STU-E4 (the same loop
-    reason: its task could start the workflow that made it). A ``**``
-    expansion counts as a pass too."""
+    reason: its task could start the workflow that made it). FO-43c-2a adds
+    the park of a team channel write (``team_channels/acts.py``): its task is
+    the card of the asker, not the act. A ``**`` expansion counts as a pass
+    too."""
     assert _announce_offenders(_ROOT) == {
         "apps/services/gateway/gateway/routes/workflows/human_step.py",
         "apps/services/gateway/gateway/routes/workflows/park.py",
+        "apps/services/gateway/gateway/team_channels/acts.py",
     }
 
 

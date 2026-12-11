@@ -728,7 +728,9 @@ async def create_personal_task(
 
     **`announce=False` sends no `pm.task.created` event** (WS-AUTO AUTO-7b).
     Only the parked gate of a workflow run passes it
-    (`routes/workflows/park.py`). Its task holds a question for the owner, and
+    (`routes/workflows/park.py`), with the human step of STU-E4 and the park
+    of a team channel write (`team_channels/acts.py`, FO-43c-2a). Its task
+    holds a question for the owner, and
     an event could start a workflow that parks and makes the next task, with
     no end. Every other caller keeps the default, and a source scan holds
     that. With no event, the `shell.cache.on_event` sink moves no My Day

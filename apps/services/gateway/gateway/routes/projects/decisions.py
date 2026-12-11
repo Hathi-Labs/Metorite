@@ -91,8 +91,9 @@ _KEY = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 LABEL_MAX = 80
 #: The optional reason of an answer. The CHECK holds it too.
 REASON_MAX = 500
-#: ``pm_decisions.source``.
-SOURCES: tuple[str, ...] = ("align", "auto", "person")
+#: ``pm_decisions.source``. ``channel`` is the My Day card of a write that a
+#: tag in a team channel asked for (FO-43c-2a, migration 707).
+SOURCES: tuple[str, ...] = ("align", "auto", "person", "channel")
 #: ``pm_decisions.subject_kind``. Only a task is open in ALN-2a.
 SUBJECT_KINDS: tuple[str, ...] = ("task", "page")
 OPEN_SUBJECT_KINDS: tuple[str, ...] = ("task",)
@@ -241,7 +242,7 @@ async def ask_decision(
     if subject_kind not in OPEN_SUBJECT_KINDS:
         raise DecisionRefused("subject_kind", "ALN-2a asks about a task only.")
     if source not in SOURCES:
-        raise DecisionRefused("source", "source is align, auto or person.")
+        raise DecisionRefused("source", "source is align, auto, person or channel.")
     q = (question or "").strip()
     if not q or len(q) > QUESTION_MAX:
         raise DecisionRefused("bad_question", f"A question is 1 to {QUESTION_MAX} characters.")
