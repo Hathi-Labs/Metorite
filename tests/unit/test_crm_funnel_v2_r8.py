@@ -795,18 +795,18 @@ async def test_the_row_of_a_backfill_is_no_sign_of_life(w) -> None:
 
 async def test_a_record_of_a_file_import_is_an_import(w) -> None:
     """It has no id of a source, and its ``created_at`` is the import day. Its
-    live entry row (4a, note B9) wins. Mutation: drop the source from
+    live entry row holds that day too, so it has no date. Mutation: drop the source from
     ``imported`` -> red."""
     bare = w.deal("file", "Quote 5", w.machines, log="none", made=2)
     live = w.deal("file, with the log on", "Quote 5", w.machines, made=2)
     for deal in (bare, live):
         w.one("UPDATE crm_deals SET source = 'import' WHERE id = CAST(:d AS uuid)", d=deal)
     inside = await w.funnel(w.machines, **{"from": "2020-01-01", "to": "2030-01-01"})
-    assert (inside["entered"], inside["undated"]) == (1, 1)
+    assert (inside["entered"], inside["undated"]) == (0, 2)
     page = await w.dropped(w.machines, w.stage_id("Quote"))
     assert {r["name"]: (r["entered_at"] is None, r["idle"], r["idle_days"])
             for r in page["rows"]} == {
-        "file": (True, True, None), "file, with the log on": (False, True, 25)}
+        "file": (True, True, None), "file, with the log on": (True, True, 25)}
 
 
 async def test_a_drop_of_more_than_50_records_has_pages(w) -> None:
@@ -1330,7 +1330,9 @@ class Model:
             first = next((r for r in moves if self.counts(half, r)), None)
             if first and first is not began and self.step_of(half, first.from_):
                 known = False
-        entries = [r.at for r in rec.rows if r.event == "entered"]
+        # The live entry row of a file import holds the import day.
+        entries = [r.at for r in rec.rows if r.event == "entered"
+                   and not (rec.imported and r.origin == "live")]
         entered = min(entries) if entries else (None if rec.imported else rec.made)
         life = [r.at for r in rec.rows if r.origin != "backfill_current"]
         life += [rec.alive] if rec.alive is not None else []
