@@ -49,8 +49,8 @@ export default function FileDialog({
   chat: TeamChat | null;
   me: Person;
   onClose: () => void;
-  /** The messages are in. `added` is the new group, or null. */
-  onSaved: (added: TeamChat | null) => void;
+  /** The messages are in. `added` is the new group, and `isNew` says if any message is new. */
+  onSaved: (added: TeamChat | null, isNew: boolean) => void;
   /** Open the group that the dialog added. */
   onOpen: (chatId: string) => void;
 }) {
@@ -84,7 +84,7 @@ export default function FileDialog({
       if (chat) {
         const { counts } = await bringInFile(chat.id, file, dateOrder);
         dispatch({ type: "sent", counts });
-        onSaved(null);
+        onSaved(null, counts.added > 0);
       } else {
         const { chat: added, counts } = await addGroup({
           file,
@@ -94,7 +94,7 @@ export default function FileDialog({
           dateOrder,
         });
         dispatch({ type: "sent", counts, chat: added });
-        onSaved(added);
+        onSaved(added, true);
       }
     } catch (err) {
       const error = asTeamChatError(err);
@@ -103,7 +103,7 @@ export default function FileDialog({
       );
       dispatch({ type: "refused", code: error.code, names });
       // The upload can still finish on the server, so the list reads again.
-      if (error.code === "timeout") onSaved(null);
+      if (error.code === "timeout") onSaved(null, false);
     } finally {
       sending.current = false;
     }
@@ -140,8 +140,7 @@ export default function FileDialog({
       initialFocus={() => firstThing() ?? true}
     >
       <div ref={steps} className="flex min-h-0 flex-1 flex-col">
-        {/* One least height, so the dialog does not jump between its steps (M1). */}
-        <div className="min-h-56 flex-1 overflow-y-auto px-4 py-4">
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
           {state.step === "file" ? <FileStep error={error("file")} onPick={pick} /> : null}
 
           {state.step === "details" ? (

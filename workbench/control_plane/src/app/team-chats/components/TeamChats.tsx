@@ -86,6 +86,13 @@ export default function TeamChats() {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   /** The group that the server closed to me while I read it. */
   const [goneId, setGoneId] = useState<string | null>(null);
+  /**
+   * The group that the page opened on, with no group in the address. It stays,
+   * so a list that reads again never takes the messages from under the eye.
+   */
+  const [firstId, setFirstId] = useState<string | null>(null);
+  /** The groups that I removed. They leave the screen before the list reads again. */
+  const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
   /** A new number opens the group again at its newest message. */
   const [opened, setOpened] = useState(0);
 
@@ -94,10 +101,13 @@ export default function TeamChats() {
   if (seenRoute !== routeId) {
     setSeenRoute(routeId);
     setGoneId(null);
+    setFirstId(null);
   }
-  const chats = list.data?.on ? list.data.chats : [];
+  const chats = list.data?.on ? list.data.chats.filter((c) => !removed.has(c.id)) : [];
   // On a desktop the page opens on messages: the newest group that I read.
-  const openId = routeId ?? (isMobile ? null : (chats.find((c) => c.can_read)?.id ?? null));
+  const newest = chats.find((c) => c.can_read)?.id ?? null;
+  if (firstId === null && newest !== null) setFirstId(newest);
+  const openId = routeId ?? (isMobile ? null : (firstId ?? newest));
   const open = openId === goneId ? undefined : chats.find((c) => c.id === openId);
 
   const onGone = () => {
@@ -203,10 +213,10 @@ export default function TeamChats() {
           chat={dialog.act === "file" ? dialog.chat : null}
           me={me}
           onClose={close}
-          onSaved={(added) => {
+          onSaved={(added, isNew) => {
             if (added) showChat(added);
-            else if (dialog.act === "file") setOpened((n) => n + 1);
-            invalidate(LIST_KEY);
+            else invalidate(LIST_KEY);
+            if (dialog.act === "file" && isNew) setOpened((n) => n + 1);
           }}
           onOpen={(id) => router.push(groupHref(id), { scroll: false })}
         />
@@ -223,6 +233,8 @@ export default function TeamChats() {
           onRemoved={() => {
             const { chat } = dialog;
             close();
+            setFirstId(null);
+            setRemoved((ids) => new Set([...ids, chat.id]));
             toast.show({ key: `team-chat:${chat.id}`, variant: "success", title: `Removed ${chat.title}` });
             invalidate(LIST_KEY);
             router.replace("/team-chats", { scroll: false });
