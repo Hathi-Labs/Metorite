@@ -30,9 +30,10 @@ Rules that must stay true:
   package of ``create_personal_task(announce=False)``
   (``test_team_channel_structure.py``).
 * It runs in the caller's tenant session, and it opens no connection. It
-  takes the org and the asker from the run, never from a model. The bound
-  org of the session must be the org of the run (R5). The caller binds the
-  tenant of the context too, because ``ask_decision`` reads it.
+  takes the org and the asker from the run, never from a model. The tenant
+  of the context (``current_tenant``, a ContextVar) and the bound org of the
+  session must both be the org of the run (R5). Each check runs before the
+  first write.
 * With ``TEAM_CHANNELS_ORGS`` or ``DECISIONS_ORGS`` off for the org, it
   writes nothing.
 * It reads the read rule again (``read_scope.channel_read_scope``), so a
@@ -202,15 +203,26 @@ async def park_act(db: Any, run: Any, *, title: Any, description: Any = "") -> P
 
     *db* is the caller's tenant session of the org of *run*. *run* is the
     ``run_tools.ChannelRun`` of a tag, so ``run.asker`` is set. Nothing here
-    commits. The writes run in one savepoint, so a refusal after the first
-    write leaves no row.
+    commits.
 
     Returns None, and writes nothing, while ``TEAM_CHANNELS_ORGS`` or
-    ``DECISIONS_ORGS`` does not hold the org. Raises :class:`ActRefused` or
-    ``decisions.DecisionRefused`` when a fact is missing, and writes nothing.
+    ``DECISIONS_ORGS`` does not hold the org.
+
+    Refusals BEFORE the savepoint raise :class:`ActRefused` before any
+    write: no asker, a context tenant or a session org that is not the org
+    of the run, a bad title or description, a scope that does not name
+    ``create_task``, and an asker with no ``feature:projects``.
+
+    Refusals INSIDE the savepoint come after the first write:
+    ``decisions.DecisionRefused`` from ``ask_decision`` (for example the
+    decider cannot open the task, or the context flag is off), or a database
+    error. The savepoint rolls back the personal project, the subject task
+    and the decision, so no row stays. The error then goes to the caller.
     """
     # Inside the function: `routes/projects` imports the admin routes, and
-    # those import this package.
+    # those import this package. `current_tenant` reads a ContextVar only.
+    from acb_common.db import current_tenant
+
     from gateway.routes.projects.decisions import decisions_allowed
 
     org = str(getattr(run, "organization_id", "") or "").strip().lower()
@@ -219,6 +231,10 @@ async def park_act(db: Any, run: Any, *, title: Any, description: Any = "") -> P
     asker = str(getattr(run, "asker", "") or "").strip().lower()
     if not asker or "@" not in asker:
         raise ActRefused(NO_ASKER, "Only a member who tagged the bot can ask for a task.")
+    # The tenant of the context must be the org of the run, before any read
+    # or write. `ask_decision` reads it, and an unbound value refuses too.
+    if str(current_tenant() or "").strip().lower() != org:
+        raise ActRefused(WRONG_ORG, "The context is not bound to the org of the run.")
     cid = _channel_uuid(getattr(run, "channel_id", None))
     bound = (await db.execute(text(_BOUND_ORG_SQL))).scalar()
     if cid is None or not bound or str(bound).lower() != org:

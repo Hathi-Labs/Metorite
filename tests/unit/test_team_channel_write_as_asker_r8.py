@@ -40,6 +40,8 @@ Mutation table (R7).
 | W4 | ``park_act`` passes ``announce=True`` | ``test_dw3_a_call_parks_one_card_and_one_act``, and ``test_auto_park.py::test_only_the_parked_gate_sends_no_created_event`` | yes, 2026-12-11 |
 | W5 | ``park_act`` skips the flag check of ``DECISIONS_ORGS`` | ``test_dw3_either_flag_off_writes_nothing`` | yes, 2026-12-11 |
 | W6 | ``acts._READ_SQL`` drops ``organization_id = <bound org>`` | ``test_dw6_the_org_clause_of_read_act_holds_without_rls`` | yes, 2026-12-11 |
+| S1 | ``park_act`` writes with no savepoint (``async with db.begin_nested():`` becomes ``if True:``) | ``test_dw3_a_refusal_inside_the_savepoint_leaves_no_row`` | yes, 2026-12-11 |
+| W7 | ``park_act`` drops the check of ``current_tenant()`` | ``test_dw3_a_context_of_no_org_or_of_org_b_parks_nothing`` | yes, 2026-12-11 |
 
 Run (real Postgres)::
 
@@ -359,11 +361,13 @@ def world(promoted):  # noqa: F811 - a fixture
     ana = _person(p, a, "ana", ("feature:projects",))
     ben = _person(p, a, "ben", ("feature:projects",))
     dan = _person(p, a, "dan", ("feature:projects", "data:org:read", "admin:access:manage"))
+    # Fay has no personal project until a park makes one.
+    fay = _person(p, a, "fay", ("feature:projects",))
     _person(p, b, "bob", ("feature:projects", "data:org:read"))
     gid = _admin_sql(p, a,
                      "INSERT INTO org_group (organization_id, slug, display_name, created_by) "
                      "VALUES (CAST(:o AS uuid), :s, :s, 'seed') RETURNING id::text", s=SALES)[0]
-    for uid in (erin, ana, ben, dan):
+    for uid in (erin, ana, ben, dan, fay):
         _admin_sql(p, a,
                    "INSERT INTO org_group_member (group_id, user_id, role, added_by, "
                    "organization_id) VALUES (CAST(:g AS uuid), CAST(:u AS uuid), 'member', "
@@ -380,7 +384,7 @@ def world(promoted):  # noqa: F811 - a fixture
     # A stored row that a save refuses: the action with no Projects app.
     ch = _channel(p, a, "Admins", ["erin"], {"apps": ["crm"], "crm_kinds": ["deals"]},
                   ["create_task"])
-    ops = _channel(p, a, "Ops floor", ["ana", "ben", "dan"],
+    ops = _channel(p, a, "Ops floor", ["ana", "ben", "dan", "fay"],
                    {"apps": ["projects"], "projects": [pid]}, ["create_task"])
     w = SimpleNamespace(p=p, a=a, b=b, ch=ch, ops=ops, p1=pid,
                         dsn=p.app_url.render_as_string(hide_password=False),
@@ -410,12 +414,18 @@ def ns(world, monkeypatch):
     return world
 
 
-async def _in(w: Any, org: str, fn: Any, *, dsn: str | None = None) -> Any:
-    """Run *fn(db)* in one ``tenant_session`` of *org*, with the tenant bound,
-    as the app role (or as the role of *dsn*)."""
-    from acb_common.db import bind_tenant, release_tenant, tenant_session
+_SAME = object()
 
-    token = bind_tenant(org)
+
+async def _in(w: Any, org: str, fn: Any, *, dsn: str | None = None,
+              context: Any = _SAME) -> Any:
+    """Run *fn(db)* in one ``tenant_session`` of *org*, as the app role (or
+    as the role of *dsn*). The tenant of the context is *org*, or *context*
+    when given (None leaves it unbound)."""
+    from acb_common.db import bind_tenant, clear_tenant, release_tenant, tenant_session
+
+    bound = org if context is _SAME else context
+    token = bind_tenant(bound) if bound else clear_tenant()
     try:
         async with tenant_engine_scope(dsn or w.dsn), tenant_session(org) as db:
             return await fn(db)
@@ -429,15 +439,18 @@ async def _tag(w: Any, channel: str, key: str) -> Any:
     return run
 
 
-def _counts(w: Any, who: str) -> tuple[int, int, int]:
-    """The tasks that *who* made, the decisions that *who* decides, and the
-    acts that *who* asked for, in org A, as the owner."""
+def _counts(w: Any, who: str) -> tuple[int, int, int, int]:
+    """The tasks that *who* made, the decisions that *who* decides, the
+    acts that *who* asked for, and the personal projects of *who*, in org A,
+    as the owner."""
     row = _admin_sql(w.p, w.a,
                      "SELECT (SELECT count(*) FROM pm_tasks WHERE created_by = :e "
                      "        AND organization_id = CAST(:o AS uuid)),"
                      "       (SELECT count(*) FROM pm_decisions WHERE decider = :e "
                      "        AND organization_id = CAST(:o AS uuid)),"
                      "       (SELECT count(*) FROM team_channel_acts WHERE asker = :e "
+                     "        AND organization_id = CAST(:o AS uuid)),"
+                     "       (SELECT count(*) FROM pm_projects WHERE personal_owner = :e "
                      "        AND organization_id = CAST(:o AS uuid))", e=_email(who))
     return tuple(row)
 
@@ -477,6 +490,12 @@ async def test_dw2_a_tag_run_with_the_action_gets_the_write_tool(ns) -> None:
     assert dan.scope.actions == ana.scope.actions
     assert set(dan.write_tools) == set(ana.write_tools)
     await _assert_guarded(_writes(), dan)
+    # The bound tool takes no run at call time, so a call cannot swap it.
+    before = _counts(ns, "dan")
+    with pytest.raises(TypeError):
+        await _in(ns, ns.a, lambda db: ana.write_tools[WRITE_TOOL](
+            db, run=dan, title="Swapped", description=""))
+    assert _counts(ns, "dan") == before
 
 
 @_DB_GATE
@@ -506,7 +525,8 @@ async def test_dw3_a_call_parks_one_card_and_one_act(ns) -> None:
     said = await _in(ns, ns.a, lambda db: run.write_tools[WRITE_TOOL](
         db, title="Call the supplier", description="About the price of steel."))
     assert said == PARKED_TEXT
-    assert _counts(ns, "ben") == (before[0] + 1, before[1] + 1, before[2] + 1)
+    assert _counts(ns, "ben")[:3] == (before[0] + 1, before[1] + 1, before[2] + 1)
+    assert _counts(ns, "ben")[3] == 1
     assert "pm.task.created" not in ns.events
 
     act = _admin_sql(ns.p, ns.a,
@@ -588,6 +608,55 @@ async def test_dw3_a_refusal_writes_nothing(ns) -> None:
     finally:
         _admin_sql(ns.p, ns.a, "UPDATE team_channel_policies SET actions = '{create_task}' "
                                "WHERE channel_id = CAST(:c AS uuid)", c=ns.ops)
+    assert _counts(ns, "ana") == before
+
+
+@_DB_GATE
+async def test_dw3_a_refusal_inside_the_savepoint_leaves_no_row(ns, monkeypatch) -> None:
+    """S1: ``ask_decision`` refuses AFTER the personal project and the
+    subject task exist in the transaction. The savepoint takes them back:
+    Fay keeps no task, no decision, no act and no personal project, and the
+    tool tells the model that nothing was made."""
+    from gateway.routes.projects import decisions
+
+    calls: list[str] = []
+
+    async def _refuse(db: Any, **kw: Any) -> Any:
+        made = (await db.execute(text(
+            "SELECT count(*) FROM pm_tasks WHERE id = CAST(:t AS uuid)"),
+            {"t": kw["task_id"]})).scalar()
+        calls.append(f"task rows {made}")
+        raise decisions.DecisionRefused("decider_cannot_open", "refused for the test")
+
+    monkeypatch.setattr(decisions, "ask_decision", _refuse)
+    run = await _tag(ns, ns.ops, "fay")
+    before = _counts(ns, "fay")
+    assert before == (0, 0, 0, 0)
+    said = await _in(ns, ns.a, lambda db: run.write_tools[WRITE_TOOL](
+        db, title="Inside the savepoint", description="It never stays."))
+    assert said == NOT_PARKED_TEXT
+    # The refusal came after the first write, inside the savepoint.
+    assert calls == ["task rows 1"]
+    assert _counts(ns, "fay") == before
+    with pytest.raises(decisions.DecisionRefused):
+        await _in(ns, ns.a, lambda db: acts.park_act(db, run, title="Again"))
+    assert _counts(ns, "fay") == before
+
+
+@_DB_GATE
+async def test_dw3_a_context_of_no_org_or_of_org_b_parks_nothing(ns) -> None:
+    """W7: the session binds org A, and the tenant of the context is unbound
+    or org B. The park refuses before its first write."""
+    run = await _tag(ns, ns.ops, "ana")
+    before = _counts(ns, "ana")
+    for context in (None, ns.b):
+        with pytest.raises(acts.ActRefused) as caught:
+            await _in(ns, ns.a, lambda db: acts.park_act(db, run, title="Wrong context"),
+                      context=context)
+        assert caught.value.reason == acts.WRONG_ORG, context
+        said = await _in(ns, ns.a, lambda db: run.write_tools[WRITE_TOOL](
+            db, title="Wrong context", description=""), context=context)
+        assert said == NOT_PARKED_TEXT, context
     assert _counts(ns, "ana") == before
 
 

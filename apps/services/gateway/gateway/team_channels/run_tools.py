@@ -45,7 +45,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import functools
 import uuid
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -314,13 +313,38 @@ async def open_tag_run(db: Any, channel_id: Any, address_kind: str,
     return tagged
 
 
+def _bound_create_task(run: ChannelRun) -> Callable[..., Awaitable[str]]:
+    """:func:`create_task_for_asker`, bound to *run*. The bound tool takes
+    ``db``, ``title`` and ``description`` and nothing more, so a call cannot
+    name another run: ``run=`` at call time raises ``TypeError``."""
+
+    async def create_task_for_asker_bound(db: Any, *, title: Any,
+                                          description: Any = "") -> str:
+        return await create_task_for_asker(db, run=run, title=title,
+                                           description=description)
+
+    return create_task_for_asker_bound
+
+
 def bind_write_tools(run: ChannelRun) -> dict[str, Callable[..., Awaitable[str]]]:
     """Each write tool that :func:`write_tool_admitted` admits for *run*,
-    bound to *run*. The model gives only the arguments of the task."""
-    entries: dict[str, Callable[..., Awaitable[str]]] = {
-        "create_task_for_asker": create_task_for_asker,
+    bound to *run*. The model gives only the arguments of the task.
+
+    Duties of the caller that runs a bound tool:
+
+    * Open ``tenant_session`` for the org of the run, and bind the tenant of
+      the context to the same org (``ask_decision`` reads it).
+    * Pass ``title`` and ``description`` by name, each read from the model
+      call. Never splat the model arguments: any other key raises
+      ``TypeError``, and the tool writes nothing.
+    * Commit, then call ``shell.cache.bump_member_safe`` for the asker. The
+      subject task sends no event, so no sink moves My Day
+      (``park.bump_owner_my_day`` is the precedent).
+    """
+    entries: dict[str, Callable[[ChannelRun], Callable[..., Awaitable[str]]]] = {
+        "create_task_for_asker": _bound_create_task,
     }
-    return {name: functools.partial(entries[name], run=run)
+    return {name: entries[name](run)
             for name in CHANNEL_WRITE_TOOLS if write_tool_admitted(run, name)}
 
 
@@ -335,6 +359,12 @@ async def create_task_for_asker(db: Any, *, run: ChannelRun, title: Any,
     It parks the write as a My Day decision of the asker
     (``acts.park_act``). It makes no task, and it answers the model with a
     short text. A refusal writes nothing.
+
+    It does not commit. The caller commits the session, and then calls
+    ``shell.cache.bump_member_safe`` for ``run.asker``, as the workflow park
+    does after its commit (``park.bump_owner_my_day``). Call the bound tool
+    of :func:`bind_write_tools`, never this function with a run from model
+    input.
     """
     from gateway.routes.projects.decisions import DecisionRefused
     from gateway.team_channels.acts import ActRefused, park_act
