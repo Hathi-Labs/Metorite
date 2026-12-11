@@ -358,7 +358,7 @@ export function idleText(r: FunnelRecord): string {
 }
 
 /** The link of a record of a drop. A chain gives the lead. */
-export function recordHref(r: FunnelRecord): string {
+export function recordHref(r: Pick<FunnelRecord, "id" | "kind">): string {
   return `/crm?${r.kind}=${encodeURIComponent(r.id)}`;
 }
 

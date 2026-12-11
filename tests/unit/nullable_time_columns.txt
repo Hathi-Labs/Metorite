@@ -13,6 +13,7 @@ approved_at
 archived_at
 auto_run_chosen_at
 avatar_updated_at
+beat_at
 built_at
 cancelled_at
 categorized_at

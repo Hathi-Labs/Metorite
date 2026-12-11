@@ -648,11 +648,13 @@ class TestTheTeamChatPurge:
                 _cleanup(conn, slug=bystander, org=b_org)
 
 
-_GROUP_TABLES = ("crm_value_groups", "crm_value_group_members")
+_GROUP_TABLES = ("crm_value_groups", "crm_value_group_members",
+                 # CRX 6a (task 2735): an import and its rows.
+                 "crm_import_runs", "crm_import_rows")
 
 
 def _seed_value_group(conn, org: str) -> None:
-    """One value group with one value (CRX 2b)."""
+    """One value group with one value (CRX 2b), and one import with one row (6a)."""
     conn.execute(text(
         "WITH g AS (INSERT INTO crm_value_groups (organization_id, entity, field_key, "
         "label, label_norm, created_by) VALUES (CAST(:o AS uuid), 'leads', 'lead_source', "
@@ -660,6 +662,12 @@ def _seed_value_group(conn, org: str) -> None:
         "INSERT INTO crm_value_group_members (organization_id, entity, field_key, "
         "value_norm, group_id, value) SELECT CAST(:o AS uuid), 'leads', 'lead_source', "
         "'webform', id, 'Web form' FROM g"), {"o": org})
+    conn.execute(text(
+        "WITH r AS (INSERT INTO crm_import_runs (organization_id, entity, file_name, file_sha, "
+        "headers, mapping, total, created_by) VALUES (CAST(:o AS uuid), 'leads', 'a.csv', 'x', "
+        "'[]'::jsonb, '[]'::jsonb, 1, 'a@x.test') RETURNING id) "
+        "INSERT INTO crm_import_rows (organization_id, run_id, n, cells) "
+        "SELECT CAST(:o AS uuid), id, 1, '[]'::jsonb FROM r"), {"o": org})
 
 
 class TestTheValueGroupPurge:
@@ -775,6 +783,8 @@ class TestTheExclusionCannotGoStale:
             "crm_consents",
             # CRM-FORMS S13b (task 5349, migration 644): the thank-you mail queue.
             "crm_form_mails",
+            # CRX 6a (task 2735): the imports.
+            "crm_import_rows", "crm_import_runs",
             "crm_lead_pipeline_stages",
             "crm_lead_statuses",
             "crm_leads",

@@ -64,12 +64,16 @@ one look, they do not replace it:
 An admin sets org-wide defaults for the same three and can lock personal
 overrides off.
 
-**A brand build sets a default accent** (AROH-3d, task 4568). A build with
-`BRAND=aroh` puts `data-brand` on `<html>`, and the brand block of
-`globals.css` sets the five accent tokens. A Metorite build has no such
-attribute. A member's accent still wins. A brand colour appears only between
-the `BRAND-LAYER` markers. The fence is `src/lib/brandLayer.test.ts`, and
-`brand/README.md` lists the slots.
+**A brand build sets its own look** (AROH-3d, task 4568, widened by AROH-10b,
+task 6046). A build with `BRAND=aroh` puts `data-brand` on `<html>`. The brand
+block of `globals.css` then sets the look of `specs/aroh_look.md`: the surface
+and accent tokens, Geist Sans, the corners, the shadows and the gradients. A
+Metorite build has no such attribute, so it matches no rule of the block. A
+member's accent and colour mode still win.
+
+A brand colour appears only between the `BRAND-LAYER` markers, and in the
+`AROH_LOOK` mirror of `src/lib/theme/themes.ts` that only the tests read. The
+fence is `src/lib/brandLayer.test.ts`, and `brand/README.md` lists the slots.
 
 **The Aroh look (AROH-10, 2026-12-11).** An Aroh build (`BRAND=aroh`) also
 changes its surface tokens, gradients, font and the first-wave layouts.
@@ -254,6 +258,29 @@ class contract, and the fallback for a name that does not exist — across some
 1,400 call sites. `import { Plus } from "lucide-react"` opts that one glyph out
 of all three. Only `lib/icons.tsx` may name the library, and the conformance
 test enforces that with no budget and no exceptions.
+
+**A brand can bring its own pack (AROH-10h, task 6080).** An Aroh build draws
+the Phosphor glyph of the same Lucide name (`aroh_look.md` §6, decision 17). A
+Metorite build keeps Lucide. `lib/icons.tsx` holds the table `PHOSPHOR`, and it
+is still the only file that names an icon library.
+
+```tsx
+<Icon name="Home" />                        // filled in an Aroh build
+<Icon name="Star" fill={on ? "currentColor" : "none"} />  // a shape that shows on and off
+```
+
+- An Aroh build draws the **Fill** weight, on a tile and on the active row
+  too. Pass no `weight`, except on a toggle: `weight={on ? "fill" : "bold"}`.
+  A navigation icon does not show the active state, so use a bar, a tint or
+  the text weight. Advisory: no test holds this line.
+- A glyph with no body (an arrow, `X`, `Check`, a list) draws **Bold**, and so
+  does a `Circle`, `Square`, `Star` or `Flag` that is off. The set is
+  `LINE_GLYPHS` in `lib/icons.tsx`. `lib/iconPack.test.ts` samples it, so a
+  new glyph with no body needs a look.
+- When you use a new icon name, add its row to `PHOSPHOR`. Without the row,
+  `lib/iconPack.test.ts` fails and gives the name.
+- A sandboxed frame draws Lucide in each brand (`lib/iconSvg.ts`). It also
+  ignores `weight`. Fence: `lib/iconPackFrames.test.ts`.
 
 Need a component reference instead of an element (a `tabs={[{icon}]}` prop)?
 Use `themedIcon("Plus")` from `@/components/Icon` — memoised, so it is stable
