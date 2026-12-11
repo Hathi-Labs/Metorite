@@ -1345,6 +1345,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_large_reads.py.
     crm_long_read_orgs: str = ""
 
+    # `crm_merge_orgs` (CRX rung 6b, task 6131, 2026-12-11) lists the
+    # organization ids whose admins merge duplicate records (`crm_complete.md`
+    # §12 6b), in the grammar of `crm_orgs`. Default empty means NO organization
+    # (fail closed): the duplicates and the merge answer 404. It needs
+    # `crm_recycle_bin_orgs` too. The one reader is
+    # `gateway.routes.crm.flags.merge_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_merge_r8.py.
+    crm_merge_orgs: str = ""
+
     # `crm_mirror_age_orgs` (WS-53 CRM-Q30c, task 3868, 2026-11-22) lists the
     # organization ids whose CRM read tools say how old the Zoho mirror of a
     # module is, in the grammar of `crm_orgs`. Default empty means NO

@@ -88,6 +88,7 @@ import RecordTags from "./components/RecordTags";
 import TagsCard from "./components/TagsCard";
 import DeleteRecord, { type DeleteAsk } from "./components/DeleteRecord";
 import ImportCard from "./components/ImportCard";
+import DuplicatesCard from "./components/DuplicatesCard";
 import RecycleBinCard from "./components/RecycleBinCard";
 import ValueGroupsCard from "./components/ValueGroupsCard";
 import { TAG, tagFilters, withTags } from "./lib/tags";
@@ -212,6 +213,7 @@ import {
   useSavedFunnelsFlag,
   useJourneyFlag,
   useBinLeft,
+  useMergeFlag,
   useRecycleFlag,
   useStageTimeFlag,
   useOwners,
@@ -313,6 +315,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const [bulkEditing, setBulkEdit] = useState<{ on: string; what: BulkWhat } | null>(null);
   // CRX 6d (task 6114): a delete with an Undo, and the Recycle bin of an admin.
   const recycleFlag = useRecycleFlag();
+  // CRX 6b (task 6131): the duplicates, for an admin.
+  const mergeFlag = useMergeFlag(ctx.isAdmin);
   // The bin is off and it still holds records: an admin can delete one for good.
   const binLeft = useBinLeft(ctx.isAdmin && !recycleFlag && view.tab === "settings");
   const [deleting, setDeleting] = useState<DeleteAsk | null>(null);
@@ -1010,8 +1014,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       imports: importFlag,
       tags: tags.on,
       recycle: recycleFlag || binLeft,
+      merge: mergeFlag,
     }),
-    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, tags.on, recycleFlag, binLeft],
+    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, tags.on, recycleFlag, binLeft, mergeFlag],
   );
   const settingsSection = shownSection(view.section, sectionCtx);
   // CRM-U17b-2a and U17b-3: the ONE undo scope of the CRM. It follows the tab
@@ -1607,6 +1612,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           ) : view.tab === "settings" && settingsSection === "import" ? (
             // CRX 6a: an admin section of its own, as the value groups are.
             <ImportCard startWith={importEntity} />
+          ) : view.tab === "settings" && settingsSection === "duplicates" ? (
+            // CRX 6b: an admin section of its own, as the import is.
+            <DuplicatesCard
+              onOpen={(entity, id) => {
+                const param = SHEET_PARAMS.find((p) => SHEET_ENTITY[p] === entity);
+                if (param) go(openRecord(view, param, id));
+              }}
+            />
           ) : view.tab === "settings" && settingsSection === "recycle-bin" ? (
             // CRX 6d: an admin section of its own, as the import is.
             <RecycleBinCard

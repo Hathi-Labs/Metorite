@@ -145,6 +145,7 @@ from gateway.routes.crm.flags import (
     funnel_allowed,
     import_allowed,
     journey_strip_allowed,
+    merge_allowed,
     modules_allowed,
     pipelines_allowed,
     recycle_bin_allowed,
@@ -556,6 +557,11 @@ class CrmModeModel(BaseModel):
     recycle: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 6b (task 6131): ``true`` when ``CRM_MERGE_ORGS`` lets the admins of this
+    #: Native CRM merge two records. Each other CRM leaves it OUT.
+    merge: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRM-FORMS WF-3a (task 6089): ``true`` when ``CRM_FORM_STUDIO_ORGS`` lets
     #: the Forms tab of this Native CRM show the start box and the four steps.
     #: Each other CRM leaves it OUT. It changes the screen only.
@@ -638,6 +644,7 @@ async def get_crm_mode(
         bulk=True if mode == "native" and bulk_edit_allowed(org) else None,
         tags=True if mode == "native" and tags_allowed(org) else None,
         recycle=True if mode == "native" and recycle_bin_allowed(org) else None,
+        merge=True if mode == "native" and merge_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
         form_retry=True if mode == "native" and form_retry_allowed(org) else None,
         form_draft=True if mode == "native" and form_draft_allowed(org) else None,

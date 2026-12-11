@@ -792,14 +792,25 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
 - **Done when:** on a seeded org an admin imports 5,000 leads, a second run of the same file makes no record, and Undo gives the old counts.
 - **Not built:** deals (6a-2, the same path, with a pipeline and a stage for each row). The AI mapper for a header that no rule knows. A saved map for the next file. **Retention:** the rows of a file go after 30 days, and a draft after 7. A daily job deletes them, for each company.
 
-### 6b. Duplicates and merge, with Undo. HIGH, migration
+### 6b. Duplicates and merge, with Undo. Task 6131. HIGH, migration. BUILT 2026-12-11 (branch `crm-merge-records`, awaiting merge)
 - **Why:** An import, a form and a mail can each make the same person.
 - **A CRM admin can then:** open a list of likely duplicates, pick the value of each field, merge two records, and undo it.
 - **What exists:** a match on arrival only. `form_lead.find_match` and `form_deal.find_contact` (email, then phone), `_resolve_organization` in `pipeline.py` (name), and the matcher of 6a. No route merges two records. `merge_status_from_source` merges stages, not records.
-- **Change:** one `GET /crm/duplicates/{entity}` that uses the matcher of 6a. One `POST /crm/{entity}/{id}/merge` that moves the timeline, the deals, the contacts of deals, the form entries and the journey rows to the kept record. The record that goes is written to the recycle bin (6d), so Undo puts each moved row back.
+- **Change:** one `GET /crm/duplicates/{entity}` that uses the matcher of 6a. One `POST /crm/{entity}/{id}/merge` that moves the timeline, the deals, the contacts of deals, the people, the form entries and the consents to the kept record. The record that goes is written to the recycle bin (6d), so Undo puts each moved row back.
+- **The rules, as built:**
+  - **R1. The stage log does not move.** The rows of `crm_status_changes` stay under the id of the record that goes. Each report joins that log to a live record, so the pair counts once. Two logs under one id make a stay in a stage that nobody made. This differs from the first text of this slice, which named the journey rows.
+  - **R2. The kept record keeps its stage and its date.** Of two first visits, the older one stays. Of two latest visits, the newer one stays.
+  - **R3. The Undo overwrites nothing.** A row that names another record now stays, and so does a value that changed since. The sentence of the Undo counts the rows and names the values. The Undo works while the bin holds the record, 30 days. It is one row of the Change history, and the result line and the Recycle bin offer it.
+  - **R4. One matcher.** The list asks `import_plan.Index`, so it agrees with the import. It leaves out a converted lead, and a key that more than 50 records share. One read compares at most 4,000 records. On 50,000 made-up records the read takes 0.6 to 0.9 seconds.
+  - **R5. One lock order:** the turn lock of the imports, then the two records in the order of their ids. A merge of a record that changed on the way gets 409.
+  - **R6. A copy in Zoho** follows the rule of the delete, and the screen says so. A value of an added app does not move, and the screen says that too.
+  - **R7. An erase of the kept record** takes its old values out of the bin row of the merge.
+- **Migration:** `723_crm_merges.sql`, one nullable column on `crm_deleted_records`.
+- **Fences:** `tests/unit/test_crm_merge_r8.py`, `crmMerge.test.ts`.
+- **Not built:** a merge of deals. "These are not the same", which hides a pair for good. The chat has no tool (class X).
 - **Acceptance (R8):** no timeline row is lost. The funnel counts the pair once. Undo gives both records back with their own rows. A record of another org gives 404. A Mirror org gives 409.
 - **Flag:** `CRM_MERGE_ORGS`. **Files:** a new `routes/crm/merge.py`, `RecordSheet.tsx`. **After:** 6a and 6d.
-- **Owner question:** who may merge? Safe default: a CRM admin only.
+- **Owner questions:** who may merge? Safe default, as built: a CRM admin only. May an admin hide a pair that is not the same, for good? It needs one small table.
 
 ### 6c. Bulk edit and bulk assign. Task 6130. HIGH, migration. BUILT 2026-12-11 (branch `crm-bulk`, awaiting merge)
 - **Why:** An admin moves 200 leads of a person who left, one at a time.
@@ -838,7 +849,7 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
 - **Zoho.** A delete still leaves its note for Zoho. A restore takes back a note that Zoho has not heard. After that, the record comes back with no copy in Zoho.
 - **Acceptance (R8):** restore gives the same id, the same timeline and the same links. A link to a record that is gone is dropped and named. A purge of the org takes the bin. The bin of one org never shows in another. Fence: `test_crm_recycle_r8.py`.
 - **Flag:** `CRM_RECYCLE_BIN_ORGS`.
-- **Owner question:** how long does a deleted record stay, for a request to erase a person? Safe default, as built: 30 days, and an admin can empty one record at once.
+- **Owner question:** how long does a deleted record stay, for a request to erase a person? Safe default, as built: 30 days, and an admin can empty one record at once. The admin can do that after the flag goes off too, while the bin holds a record.
 
 ### 6e. Tags and saved lists. Task 6132. STANDARD, migration. BUILT 2026-12-11 (branch `crm-tags`, awaiting merge)
 - **Built.** Code: `routes/crm/tags.py` and `RecordTags.tsx`. The rules:

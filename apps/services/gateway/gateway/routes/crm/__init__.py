@@ -206,6 +206,10 @@ org outside ``CRM_BULK_EDIT_ORGS`` gets 404.
 deleted record for 30 days (migration 722, ``crm_deleted_records``). An org outside
 ``CRM_RECYCLE_BIN_ORGS`` gets 404, and its deletes keep nothing.
 
+``merge.py`` is CRX rung 6b (task 6131) — ``/crm/duplicates/{entity}`` and
+``/crm/{entity}/{id}/merge``: the likely duplicates, and the merge of two, with Undo.
+The record that goes is in the Recycle bin. An org outside ``CRM_MERGE_ORGS`` gets 404.
+
 ``form_module.py`` is WF-2c (task 5896): a module of the company as the place
 of a form's answers. It adds no route. It is one ``TargetSource`` of
 ``gateway/form_targets.py``.
@@ -302,6 +306,7 @@ from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401
 from gateway.routes.crm import imports as _imports  # noqa: F401
 from gateway.routes.crm import journey as _journey  # noqa: F401
 from gateway.routes.crm import mapping_plans as _mapping_plans  # noqa: F401
+from gateway.routes.crm import merge as _merge  # noqa: F401
 from gateway.routes.crm import modules as _modules  # noqa: F401
 from gateway.routes.crm import note_search as _note_search  # noqa: F401
 from gateway.routes.crm import own_modules as _own_modules  # noqa: F401

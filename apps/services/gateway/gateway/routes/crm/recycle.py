@@ -57,7 +57,7 @@ from typing import Annotated, Any
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common import get_logger
 from fastapi import Depends, HTTPException, Query, Response
-from gateway.routes.crm import flags
+from gateway.routes.crm import change_log, flags
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
     CONTACTS,
@@ -224,7 +224,7 @@ def _keep_sql(entity: Entity) -> str:
         f"link AS (SELECT * FROM all_links LIMIT {MAX_LINKS}) "
         "INSERT INTO crm_deleted_records (organization_id, entity, record_id, title, deleted_by, "
         "batch_id, record, timeline, pairs, links, names, timeline_count, left_out, "
-        "links_left_out) SELECT CAST(:org AS uuid), CAST(:entity AS text), CAST(:record AS uuid), "
+        "links_left_out, merged) SELECT CAST(:org AS uuid), CAST(:entity AS text), CAST(:record AS uuid), "
         "CAST(:title AS text), CAST(:who AS text), "
         "CAST(:batch AS uuid), rec.j, COALESCE(line.j, '[]'::jsonb), "
         f"COALESCE({pairs}, '[]'::jsonb), "
@@ -233,27 +233,28 @@ def _keep_sql(entity: Entity) -> str:
         "FROM link), '[]'::jsonb), "
         f"jsonb_strip_nulls(jsonb_build_object({', '.join(names)})), "
         "line.n, (SELECT count(*) FROM acts) - line.n, "
-        f"{gone} FROM rec, line "
+        f"{gone}, CAST(:merged AS jsonb) FROM rec, line "
         f"WHERE octet_length(rec.j::text) <= {MAX_RECORD} RETURNING id"
     )
 
 
 async def keep(
     db: Any, entity: Entity, record: Any, *, who: str, batch_id: str | None = None,
+    merged: dict[str, Any] | None = None,
 ) -> str | None:
     """Copy *record* into the bin, before its delete, in the same transaction.
 
     It gives the id of the new row, or None when nothing was kept: an org off the
     flag (no SQL), a Mirror CRM, or a record that is too large. The caller read the
     record ``FOR UPDATE``, so no new timeline row or link comes in before the
-    delete."""
+    delete. *merged* is what a merge must know for its Undo (6b)."""
     org = _org()
     if not flags.recycle_bin_allowed(org) or await is_mirror_mode(db, org):
         return None
     made = (await db.execute(text(_keep_sql(entity)), {
         "org": org, "entity": entity.slug, "record": str(record.id),
         "title": _title(entity, record), "who": (who or "").strip().lower()[:320],
-        "batch": batch_id,
+        "batch": batch_id, "merged": json.dumps(merged) if merged is not None else None,
     })).scalar()
     return str(made) if made else None
 
@@ -609,18 +610,31 @@ async def _entry(db: Any, entry_id: str) -> Any:
     if await load_row(db, "crm_deleted_records", entry_id) is not None:
         row = (await db.execute(text(
             "SELECT id, entity, record_id, title, deleted_by, record, names, left_out, "
-            f"links_left_out, pairs, links FROM crm_deleted_records WHERE {_MINE} AND {_FRESH} FOR UPDATE"),
+            f"links_left_out, pairs, links, merged FROM crm_deleted_records "
+            f"WHERE {_MINE} AND {_FRESH} FOR UPDATE"),
             {"org": _org(), "id": entry_id})).first()
         if row is not None:
             return row
     raise _refuse(404, "not_in_bin", "This record is not in the Recycle bin now.")
 
 
-async def restore_in(db: Any, entry_id: str, user: UserContext) -> RestoreOut:
+async def merged_row(db: Any, entry_id: str) -> Any | None:
+    """The row that a merge put in the bin, held to the end of the transaction, or
+    None when it is gone (``merge.py``)."""
+    return (await db.execute(text(
+        f"SELECT entity, record_id, merged FROM crm_deleted_records WHERE {_MINE} "
+        f"AND {_FRESH} AND merged IS NOT NULL FOR UPDATE"),
+        {"org": _org(), "id": entry_id})).first()
+
+
+async def restore_in(
+    db: Any, entry_id: str, user: UserContext, *, merge: bool = False,
+) -> RestoreOut:
     """Put one record back, in the open session *db*. A row of the bin that does not
-    hold a record gives 409, and the caller's transaction rolls back."""
+    hold a record gives 409, and the caller's transaction rolls back. *merge*: the Undo
+    of a merge calls, so a merged record comes back too."""
     try:
-        return await _restore(db, entry_id, user)
+        return await _restore(db, entry_id, user, merge)
     except (DBAPIError, AttributeError, KeyError, TypeError, ValueError) as exc:
         # The class only. The text of a database error can hold a value.
         _log.warning("crm.recycle.restore_failed",
@@ -629,13 +643,16 @@ async def restore_in(db: Any, entry_id: str, user: UserContext) -> RestoreOut:
                       "changed.") from None
 
 
-async def _restore(db: Any, entry_id: str, user: UserContext) -> RestoreOut:
+async def _restore(db: Any, entry_id: str, user: UserContext, merge: bool) -> RestoreOut:
     await refuse_in_mirror_mode(db, "mirror_mode_recycle", _MIRROR)
     entry = await _entry(db, entry_id)
     who = actor(user).lower()
     if not user.has_permission(ADMIN_PERMISSION) and (
             entry.deleted_by != who or not user.email):
         raise _refuse(404, "not_in_bin", "This record is not in the Recycle bin now.")
+    if entry.merged is not None and not merge:
+        raise _refuse(409, "merged", "This record was merged into another one. Undo that "
+                      "merge in the Recycle bin.")
     entity = ENTITIES[entry.entity]
     await assert_writable(db, _org(), entity, creating=True)
     if await _there(db, entity.slug, entry.record_id):
@@ -660,6 +677,7 @@ async def _restore(db: Any, entry_id: str, user: UserContext) -> RestoreOut:
 class RecycleRow(BaseModel):
     id: str
     entity: str
+    record_id: str
     title: str
     deleted_by: str
     deleted_at: str
@@ -668,6 +686,9 @@ class RecycleRow(BaseModel):
     timeline_count: int
     left_out: int
     links_left_out: int
+    #: The change of the Change history that merged it into another record. The Undo of
+    #: that change brings it back.
+    merge_id: str | None = None
 
 
 class RecycleOut(BaseModel):
@@ -703,17 +724,20 @@ async def list_recycle_bin(
         total = (await db.execute(text(
             f"SELECT count(*) FROM crm_deleted_records WHERE {where}"), args)).scalar()
         rows = (await db.execute(text(
-            "SELECT id, entity, title, deleted_by, deleted_at, timeline_count, left_out, "
-            f"links_left_out, deleted_at + interval '{KEEP_DAYS} days' AS goes_at FROM crm_deleted_records "
+            "SELECT id, entity, record_id, title, deleted_by, deleted_at, timeline_count, left_out, "
+            f"links_left_out, merged IS NOT NULL AS merged, "
+            f"deleted_at + interval '{KEEP_DAYS} days' AS goes_at FROM crm_deleted_records "
             f"WHERE {where} ORDER BY deleted_at DESC NULLS LAST, id "
             f"LIMIT {PAGE_SIZE} OFFSET :skip"),
             {**args, "skip": (page - 1) * PAGE_SIZE})).fetchall()
+        merges = {str(r.id): await change_log.open_change(
+            db, "merge", change_log.CHANGE, str(r.id)) for r in rows if r.merged}
     can_restore = can_restore and flags.recycle_bin_allowed(_org())
     return RecycleOut(total=int(total or 0), can_restore=can_restore, page=page, page_size=PAGE_SIZE, rows=[
-        RecycleRow(id=str(r.id), entity=r.entity, title=r.title, deleted_by=r.deleted_by,
+        RecycleRow(id=str(r.id), entity=r.entity, record_id=str(r.record_id), title=r.title, deleted_by=r.deleted_by,
                    deleted_at=wire(r.deleted_at), goes_at=wire(r.goes_at),
                    timeline_count=r.timeline_count, left_out=r.left_out,
-                   links_left_out=r.links_left_out) for r in rows])
+                   links_left_out=r.links_left_out, merge_id=merges.get(str(r.id))) for r in rows])
 
 
 @router.post("/recycle/{entry_id}/restore", response_model=RestoreOut,
@@ -735,6 +759,11 @@ async def erase_record(
     """Remove one record from the bin for good."""
     async with _tenant_session() as db:
         entry = await _entry(db, entry_id)
+        # A merge into this record kept its old values for an Undo. They go too.
+        await db.execute(text(
+            "UPDATE crm_deleted_records SET merged = NULL WHERE organization_id = "
+            "CAST(:org AS uuid) AND merged ->> 'kept' = :record"),
+            {"org": _org(), "record": str(entry.record_id)})
         await db.execute(text(f"DELETE FROM crm_deleted_records WHERE {_MINE}"),
                          {"org": _org(), "id": entry_id})
         await _forget_tags(db, _org(), entry.entity, [str(entry.record_id)])

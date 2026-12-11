@@ -146,6 +146,9 @@ AREAS: dict[str, str] = {
     # CRX 6a (task 2735): an import of a file. ``entity_id`` is the id of the
     # import. Its Undo takes back the records that it made.
     "import": "Import",
+    # CRX 6b (task 6131): a merge of two records. ``entity_id`` is the id of the row
+    # in the Recycle bin. Its Undo gives both records back.
+    "merge": "Merge",
     # CRX 6c (task 6130): one change of many records. ``entity_id`` is the id of
     # the run. Its Undo puts the old values back.
     "bulk_edit": "Bulk edit",
@@ -158,7 +161,7 @@ AREAS: dict[str, str] = {
 ADMIN_AREAS: frozenset[str] = frozenset({
     "access", "setup", "record_names", "deal_stage", "lead_status",
     "lost_reason", "pipeline", "pipeline_stage", "mapping_suggestion", "analysis",
-    "module", "value_group", "import", "bulk_edit", "tag",
+    "module", "value_group", "import", "merge", "bulk_edit", "tag",
 })
 
 #: The longest summary. The CHECK of migration 341 holds the same number.

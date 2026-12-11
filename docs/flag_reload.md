@@ -947,6 +947,16 @@ Its one reader is `gateway.routes.crm.flags.journey_strip_allowed`. Each request
 asks it, so a reload applies a change. The routes only read, so the flip is
 `enforcement-flip`. It shows more when `CRM_JOURNEY_LOG_ORGS` is on too.
 
+`CRM_MERGE_ORGS` lets a CRM admin find and merge duplicate records
+(`crm_complete.md` §12, slice 6b). For each listed org, CRM settings shows
+Duplicates. `*` lists every org, and the default is empty. Empty answers 404 on the
+duplicates and on the merge. An org needs a place on `CRM_RECYCLE_BIN_ORGS` too,
+because the record that goes waits in the bin. A flip back changes no record, and the
+Change history still undoes an earlier merge.
+
+Its one reader is `gateway.routes.crm.flags.merge_allowed`. Each request asks it, so
+a reload applies a change. The flip is `enforcement-flip`.
+
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
 module or core entity adds one line when its Zoho mirror is held, not

@@ -918,6 +918,8 @@ export type CrmModeBody = {
    * Recycle bin. Each other CRM leaves it out.
    */
   recycle?: boolean;
+  /** CRX 6b (task 6131): true when `CRM_MERGE_ORGS` lets an admin merge two records. */
+  merge?: boolean;
   /**
    * CRX 5c (task 6113): true when `CRM_FLOW_ORGS` gives this Native org the flow
    * charts under the funnel. Each other CRM leaves it out.
