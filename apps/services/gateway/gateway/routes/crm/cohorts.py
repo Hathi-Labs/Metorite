@@ -56,7 +56,7 @@ from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException, Query
 from gateway.crm_sync import value_groups as vg
 from gateway.crm_sync.terms import value_key
-from gateway.routes.crm import flags
+from gateway.routes.crm import flags, reports
 from gateway.routes.crm.core import (
     _tenant_session,
     current_tenant,
@@ -84,7 +84,7 @@ from gateway.routes.crm.funnel import (
     _pipeline,
     _times_sql,
 )
-from gateway.routes.crm.reports import DEFAULT_LEAD_LIST, SECONDS_PER_DAY, _amount
+from gateway.routes.crm.reports import DEFAULT_LEAD_LIST, SECONDS_PER_DAY
 from gateway.routes.crm.touch import latest_source_sql
 from gateway.routes.crm.value_groups import field_of, read_groups
 from pydantic import BaseModel
@@ -492,7 +492,7 @@ def _key_of(value: str | None, owners: dict[str, vg.Group]) -> str:
 def _money(rows: list[Any]) -> list[SourceMoney]:
     """The won money of *rows*, by the one rule of Win/loss (rule 5)."""
     won = [r for r in rows if int(r.won)]
-    return [SourceMoney(currency=code, amount=_amount(won, code))
+    return [SourceMoney(currency=code, amount=reports._amount(won, code))
             for code in ordered_currencies(r.currency for r in won)]
 
 

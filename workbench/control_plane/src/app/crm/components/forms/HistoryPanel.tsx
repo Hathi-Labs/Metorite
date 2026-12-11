@@ -95,7 +95,7 @@ export default function HistoryPanel({ versions = true, changes = false, form, l
   const row = all?.find((v) => v.number === picked) ?? null;
   const back = one ? whatChanges(modelOf(form), versionModel(form, one.content), lists) : [];
   return (
-    <Modal open onClose={onClose} title="History" description={changes ? "The versions of this form, and who changed it." : "The versions of this form that were live."} icon="History" size="6xl" className="flex max-h-[90dvh] flex-col">
+    <Modal open onClose={onClose} title="History" description={!versions ? "Who changed this form." : changes ? "The versions of this form, and who changed it." : "The versions of this form that were live."} icon="History" size="6xl" className="flex max-h-[90dvh] flex-col">
       <div className="@container min-h-0 flex-1 overflow-y-auto p-4" data-forms-history="">
         {versions && changes ? (
           <div className="mb-3">
