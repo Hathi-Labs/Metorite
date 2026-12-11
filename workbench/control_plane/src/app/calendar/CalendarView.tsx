@@ -206,6 +206,8 @@ export function CalendarView() {
   // `/calendar?reminder=<id>` (RX-2): the Reminders panel marks this row.
   const [markReminder, setMarkReminder] = useState<string | null>(null);
   const [remSheet, setRemSheet] = useState(false);
+  // The phone has no side panel, so its Calendars list opens as a sheet (CAL-UX-5).
+  const [calSheet, setCalSheet] = useState(false);
   // The flag turned off (list "absent"): close the forms and the sheet.
   if (!remShown && remList.status === "absent" && (remForm || remSheet)) {
     setRemForm(null);
@@ -702,6 +704,12 @@ export function CalendarView() {
   };
   const dayTools = (
     <>
+      {isMobile && (
+        <Button variant="secondary" size="none" radius="keep" layout="" type="button" aria-haspopup="dialog" onClick={() => setCalSheet(true)} className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium">
+          <Icon name="CalendarDays" className="h-3.5 w-3.5" />
+          Calendars
+        </Button>
+      )}
       <BarMenu
         label="Plan my day"
         icon="Sparkles"
@@ -1038,6 +1046,21 @@ export function CalendarView() {
             onResolve={(id, action) => void resolveReminderAs(id, action)}
           />
           )}
+        </Modal>
+      )}
+
+      {calSheet && (
+        <Modal open onClose={() => setCalSheet(false)} title="Calendars" icon="CalendarDays" placement="sheet" size="md" className="max-h-[80dvh]">
+          <CalendarsTab
+            hidden={hiddenCalendars}
+            onToggle={toggleCalendar}
+            showDeclined={showDeclined}
+            onShowDeclined={setShowDeclined}
+            onOpenSettings={() => {
+              setCalSheet(false);
+              setSettingsOpen(true);
+            }}
+          />
         </Modal>
       )}
 
