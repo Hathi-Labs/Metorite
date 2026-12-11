@@ -132,7 +132,7 @@ class TestTheShare:
         assert box.state() == {"done": True}
         [line] = box.lines
         assert line == {"event": "email.inline_files_filled", "account_id": box.acc,
-                        "done": True, "read": 3, "bytes": line["bytes"], "with_files": 2,
+                        "done": True, "day_limit": False, "read": 3, "bytes": line["bytes"], "with_files": 2,
                         "files": 4, "no_file": 1}
         # A mailbox that is done costs nothing.
         box.mailbox.server.log.clear()
@@ -153,7 +153,7 @@ class TestTheShare:
             seen.append([m for m, _n in box.files()])
             if len(seen) < 3:
                 last = box.ids[2 * len(seen) - 1]
-                assert box.state() == {"at": box.state()["at"], "id": last, "tries": 0}
+                assert (box.state()["id"], box.state()["tries"]) == (last, 0)
         assert seen == [[1, 2], [1, 2, 3, 4], [1, 2, 3, 4, 5]], "not the newest first"
         assert box.mailbox.server.whole_reads() == 5, "a restart read a mail again"
         assert box.state() == {"done": True}
@@ -290,6 +290,67 @@ class TestTheShare:
         monkeypatch.setattr(fill, "SHARE_MAX_S", 120.0)
         await box.cycle()
         assert box.files() == [(1, "A.pdf")]
+
+    @pytest.mark.parametrize("answer", [
+        [None], [b"1 (UID 1 BODYSTRUCTURE NIL)"], [b"1 (UID 1 BODYSTRUCTURE (("],
+        [b'1 (UID 1 BODYSTRUCTURE ("application" "pdf" NIL NIL NIL "base64" 9))'],
+        [(b"1 (UID 1 BODYSTRUCTURE (\"application\" \"pdf\" ({4}", b"name"), b" \"x\")"],
+    ], ids=["nothing", "nil", "cut", "no-disposition", "a-literal"])
+    async def test_a_structure_that_says_too_little_gives_the_whole_mail(
+        self, make, answer,
+    ) -> None:
+        box = make(_with_pdf("A"))
+        uid = box.mailbox.server.uid
+        box.mailbox.server.uid = lambda *a: (
+            ("OK", answer) if "BODYSTRUCTURE" in str(a) else uid(*a))
+        await box.cycle()
+        assert box.files() == [(1, "A.pdf")]
+
+    async def test_a_mail_with_attachments_only_is_not_read_whole(self, make) -> None:
+        """Its files have their rows. A mail inside a mail can hold an inline
+        file, and the envelope of it fools no one."""
+        holds, not_holds = _mail("H"), _mail("N")
+        holds.add_attachment(_with_pdf("inner"))
+        not_holds.add_attachment(_add(_mail("inner"), "x.pdf", PDF))
+        box = make(_add(_mail("A"), "a.pdf", PDF), not_holds, holds)
+        await box.cycle()
+        assert box.mailbox.server.whole_reads() == 1
+        assert box.lines[0]["no_file"] == 2 and box.lines[0]["with_files"] == 1
+
+    async def test_a_day_has_a_limit_of_bytes(self, make, monkeypatch) -> None:
+        box = make(*(_with_pdf(t) for t in "ABC"))
+        monkeypatch.setattr(fill, "MAILS", 1)
+        size = len(box.mailbox.server.boxes["INBOX"][1][0])
+        # Room for the largest mail after one read, and not after two.
+        monkeypatch.setattr(
+            fill, "DAY_BYTES", fill.imap_mod.FILE_MAIL_MAX_BYTES + size)
+        monkeypatch.setattr(fill, "_today", lambda: "2026-12-11")
+        for _ in range(4):
+            await box.cycle()
+        assert [m for m, _n in box.files()] == [1, 2]
+        assert box.state()["bytes"] == 2 * size
+        assert [line["day_limit"] for line in box.lines] == [False, True]
+        box.mailbox.server.log.clear()
+        await box.cycle()
+        assert box.mailbox.server.log == [], "it asked the mail server"
+        monkeypatch.setattr(fill, "_today", lambda: "2026-12-12")
+        await box.cycle()
+        assert [m for m, _n in box.files()] == [1, 2, 3]
+
+    async def test_a_read_that_fails_counts_as_the_largest_mail(
+        self, make, monkeypatch,
+    ) -> None:
+        box = make(_with_pdf("A"))
+
+        def _fails(*_a: Any) -> Any:
+            raise OSError("dropped")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(fill, "_read_mail", _fails)
+            await box.cycle()
+            await box.cycle()
+        assert box.state()["tries"] == 2
+        assert box.state()["bytes"] == fill.imap_mod.FILE_MAIL_MAX_BYTES
 
     async def test_a_redis_that_is_down_changes_nothing(self, make, monkeypatch) -> None:
         box = make(_with_pdf("A"))

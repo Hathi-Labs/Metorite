@@ -211,14 +211,27 @@ def _arrival(mail: bytes) -> str:
 
 
 def _structure(mail: bytes) -> str:
-    """The parts of a BODYSTRUCTURE that name a file."""
-    out = []
-    for part in message_from_bytes(mail).walk():
-        for param, header in (("name", "Content-Type"), ("filename", "Content-Disposition")):
-            value = part.get_param(param, header=header)
-            out.append(f'("{part.get_content_type()}" ("{param}" "x"))' if value else
-                       f'("{part.get_content_type()}" ("charset" "utf-8"))')
-    return " ".join(out)
+    """The BODYSTRUCTURE of a mail (RFC 3501), as Dovecot writes it."""
+    def _params(part: Any, header: str) -> str:
+        pairs = [f'"{k}" "x"' for k, _v in (part.get_params(header=header) or [])[1:]]
+        return f"({' '.join(pairs)})" if pairs else "NIL"
+
+    def _part(part: Any) -> str:
+        main, sub = part.get_content_maintype(), part.get_content_subtype()
+        how = part.get_content_disposition()
+        dsp = f'("{how}" {_params(part, "Content-Disposition")})' if how else "NIL"
+        if main == "multipart":
+            inner = "".join(_part(p) for p in part.get_payload())
+            return f'({inner} "{sub}" ("boundary" "b") NIL NIL NIL)'
+        head = f'("{main}" "{sub}" {_params(part, "Content-Type")} NIL NIL "7bit" 10'
+        if (main, sub) == ("message", "rfc822"):
+            envelope = '("a date" "say \\"inline\\" (" NIL NIL NIL NIL NIL NIL NIL "<i@t>")'
+            head += f" {envelope} {_part(part.get_payload(0))} 9"
+        elif main == "text":
+            head += " 9"
+        return f"{head} NIL {dsp} NIL NIL)"
+
+    return _part(message_from_bytes(mail))
 
 
 class _Server(FakeImap):
@@ -250,7 +263,7 @@ class _Server(FakeImap):
     def _fetch(self, box: dict, cmd: str, uid_set: Any, items: str):
         hits = [u for u in self._uids(uid_set) if u in box]
         if "BODYSTRUCTURE" in items:
-            return "OK", [f"1 (UID {u} BODYSTRUCTURE ({_structure(box[u][0])}))".encode()
+            return "OK", [f"1 (UID {u} BODYSTRUCTURE {_structure(box[u][0])})".encode()
                           for u in hits] or [None]
         if "BODY.PEEK[]" in items:
             self.on_fetch()
@@ -1039,8 +1052,10 @@ class TestTheBackfill:
         must find it first."""
         script = _backfill()
         _assert_non_priv(app_engine)
-        box = _Mailbox(monkeypatch, _inline_files(twin=True),
-                       _add(_mail("B"), "b.pdf", PDF))
+        other = _add(_mail("B"), "b.pdf", PDF)
+        other.get_payload()[-1].replace_header(
+            "Content-Disposition", 'inline; filename="b.pdf"')
+        box = _Mailbox(monkeypatch, _inline_files(twin=True), other)
         monkeypatch.undo()  # the real session, SQL and seam
         monkeypatch.setattr(inline_files, "STORED_BEFORE", datetime(2100, 1, 1, tzinfo=UTC))
         rows = await box.rows()
