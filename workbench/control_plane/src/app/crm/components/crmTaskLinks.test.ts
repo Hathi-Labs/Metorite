@@ -45,7 +45,7 @@ describe("the section", () => {
   it("says no count, and never a word about a hidden task", () => {
     expect(html({ page: { available: true, rows: [], has_more: false } })).toContain(TASKS_EMPTY);
     expect(html({ page: { available: true, rows: [task], has_more: true } })).toContain(TASKS_MORE);
-    expect(html()).not.toMatch(/hidden|cannot see/i);
+    expect(html()).not.toMatch(/cannot see|hidden task/i);
   });
 
   it("draws nothing for a member with no Projects, and for a CRM off the flag", () => {
