@@ -3937,6 +3937,10 @@ async def run_agent_stream_endpoint(
     # a paste send none, so they never get that card (PZ-32 repair 1).
     _sent_text = (_sent_words
                   if _card_answer is None and not _resume and not _followup else "")
+    # Task 6012: no message of the member started this run. They pressed
+    # Continue, or Yes or No on a card. An answer of a question is a message.
+    _click = _resume or (isinstance(_card_answer, dict)
+                         and _card_answer.get("kind") == "confirmation")
     # §18.11 step 2: a steer of the web chat keeps the member's version of an
     # open new-mail card BEFORE the steer goes out, so the tool that the
     # steer wakes finds it. This door is the web chat's: no WhatsApp turn
@@ -4413,7 +4417,7 @@ async def run_agent_stream_endpoint(
         # A continuation has no app of the dock, so it binds no surface. Its
         # raw parts hold only the steers that ENGAGE replayed, which follow
         # the server's note: a bound run with no member words.
-        with member_typed(_typed, sent=_sent_text), surface_scope(None), \
+        with member_typed(_typed, sent=_sent_text, click=True), surface_scope(None), \
                 bind_raw_parts(_raw_parts):
             count_member_steers(_actor, _taken_steers)
             # Review, P2: `exclusive` refuses while ANY run is live on the
@@ -4492,7 +4496,7 @@ async def run_agent_stream_endpoint(
             # copies the context here, so the run reads them, and nothing
             # else does. D-PZ-37: `sent` is the sent words. They open only
             # the confirm card, and they feed the tool-pack chooser.
-            with member_typed(_typed, sent=_sent_text), surface_scope(_surface):
+            with member_typed(_typed, sent=_sent_text, click=_click), surface_scope(_surface):
                 # PZ-31: the session's member is the run member. Their own
                 # typed steers that ENGAGE took count now, and a tool result
                 # that reads one later adds it (`steer.take_steer_turns`).
@@ -4676,6 +4680,9 @@ async def _late_answer_from_row(
     resend = await card_answer_from_ask(req.thread_id, row, req.answer, organization_id=org)
     if resend is None:
         return None, True
+    # Task 6012: the web card sends "Not now" as the answer REJECT.
+    _turned_down = (await _call_of_late_no(org, req.request_id)
+                    if str(req.answer or "").strip().upper().startswith("REJECT") else None)
     try:
         moved = await asyncio.to_thread(
             pending_ask.move_ask, org, req.request_id,
@@ -4707,6 +4714,7 @@ async def _late_answer_from_row(
         from gateway.chat_recovery import with_late_approve_note
 
         resend = with_late_approve_note(resend)
+    await _close_late_plan(org, me, _turned_down)
     # The question no longer waits, so its My Day card leaves at once (WS-58
     # MD-3f fix round 1, §5.9 item 14). `bump_member_safe` waits 0.5 seconds
     # at most and never raises, so the answer stands.
@@ -4868,8 +4876,8 @@ async def _resume_from_row(
     * The row of the session's org (RLS) waits, the session's member is its
       ``actor_email``, the request's thread is its thread, and its kind is
       ``confirmation``.
-    * The stored call is version 1 of kind ``confirmation``, its tool is on
-      ``egress.HELD_CARD_WRITE_TOOLS``, and its agent is the row's agent (a
+    * The stored call is version 1 of kind ``confirmation``, its tool is one
+      of ``late_approve.late_yes_names``, and its agent is the row's agent (a
       card of a delegated child run, C8, takes the old path).
     * No run is live on the thread (case C, RESUME-2c, keeps today's path).
       An open row whose run is dead is closed and saved first.
@@ -4977,6 +4985,8 @@ async def _resume_from_row(
     from acb_skills.late_approve import drop_offer
 
     await drop_offer(org, me, req.thread_id, req.request_id)
+    if declined:
+        await _close_late_plan(org, me, claimed)
     # RESUME-2b: case A (the same reply) when the parked turn is the last
     # turn and its stream still ends in the park. Any doubt gives case B.
     # A decline (RESUME-4a-2) NEVER takes case A: it keeps no run and no
@@ -5242,16 +5252,16 @@ async def _declined_with_no_run(
 
 def _stored_call_resumes(stored: Any, row: dict[str, Any]) -> bool:
     """True when *stored* may resume for *row* (RESUME-2a): version 1 of kind
-    ``confirmation``, a tool on ``egress.HELD_CARD_WRITE_TOOLS``, the row's
+    ``confirmation``, a tool of ``late_approve.late_yes_names``, the row's
     agent, and arguments that are an object. A fault reads False."""
     try:
-        from acb_skills.egress import HELD_CARD_WRITE_TOOLS
+        from acb_skills.late_approve import late_yes_names
 
         return (
             isinstance(stored, dict)
             and stored.get("v") == 1
             and stored.get("kind") == "confirmation"
-            and str(stored.get("tool") or "") in HELD_CARD_WRITE_TOOLS
+            and str(stored.get("tool") or "") in late_yes_names()
             and bool(row.get("agent_name"))
             and str(stored.get("agent") or "") == str(row.get("agent_name") or "")
             and isinstance(stored.get("arguments"), dict)
@@ -5283,6 +5293,37 @@ async def _resume_or_late_send(
         request_id=req.request_id, answer=req.answer, thread_id=req.thread_id,
         user=user, background=background or BackgroundTasks(),
     )
+
+
+async def _call_of_late_no(org: str, request_id: str) -> dict[str, Any] | None:
+    """The stored call of a card that the member turns down late, read BEFORE
+    its row moves, because the move clears it. None with no stored call, and
+    after a fault. With ``CHAT_RESUME_ORGS`` or ``CHAT_LATE_APPROVE_ORGS`` off
+    for *org* it reads nothing, as :func:`_resumable_row`."""
+    import asyncio
+
+    from acb_skills.late_approve import late_approve_on
+    from acb_skills.stored_call import chat_resume_on
+    from orchestrator import pending_ask
+
+    if not chat_resume_on(org) or not late_approve_on(org):
+        return None
+    try:
+        return await asyncio.to_thread(pending_ask.read_stored_call, org, request_id)
+    except Exception as exc:  # class only: the row holds the arguments of the call
+        _log.warning("agent.late_no_read_failed", error=type(exc).__name__)
+        return None
+
+
+async def _close_late_plan(org: str, me: str, stored: dict[str, Any] | None) -> None:
+    """Task 6012: a late "Not now" to the plan card of a Studio app closes that
+    plan (``studio_tools.close_late_plan``). *org* and *me* are the session's
+    (R5, R11). A card of another tool does nothing. It never raises."""
+    if not stored:
+        return
+    from acb_skills.studio_tools import close_late_plan
+
+    await close_late_plan(org, me, stored)
 
 
 async def _late_decline_from_row(
@@ -5332,6 +5373,7 @@ async def _late_decline_from_row(
             )
         elif liveness != "idle":
             return False
+    _turned_down = await _call_of_late_no(org, req.request_id)
     try:
         moved = await asyncio.to_thread(
             pending_ask.move_ask, org, req.request_id,
@@ -5347,6 +5389,7 @@ async def _late_decline_from_row(
     from acb_skills.late_approve import drop_offer
 
     await drop_offer(org, me, str(row.get("thread_id") or ""), req.request_id)
+    await _close_late_plan(org, me, _turned_down)
     from gateway.routes.shell import cache as feed_cache
 
     await feed_cache.bump_member_safe(org, me)

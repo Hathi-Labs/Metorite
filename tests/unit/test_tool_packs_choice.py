@@ -1382,7 +1382,11 @@ def test_the_gateway_pops_the_surface_and_binds_it_with_the_typed_words() -> Non
     red."""
     text = GATEWAY_ROUTE.read_text(encoding="utf-8")
     assert '_surface = req.payload.pop("surface", None)' in text
-    assert "with member_typed(_typed, sent=_sent_text), surface_scope(_surface):" in text
+    # ``click=`` (STU-LATE-YES) says whether a card click alone started the run.
+    assert (
+        "with member_typed(_typed, sent=_sent_text, click=_click), surface_scope(_surface):"
+        in text
+    )
     assert text.count("_surface") == 2, "popped once and bound once"
     assert "payload.get(\"surface\")" not in text and "payload[\"surface\"]" not in text
 

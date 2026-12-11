@@ -473,6 +473,10 @@ Approve of a parked plain card approves the same card once in the next run.
 the card gate each ask it. So a reload applies at once, and an org that leaves
 the list uses no grant. A flip stays OWNER-GATE (`enforcement-flip`).
 
+It is also the kill switch of a late "Build it" in AI Studio (task 6012,
+`ai_studio_rows/G16.md`). That has no flag of its own. An org that leaves the
+list sees the plan card again after each late answer, as before.
+
 `CHAT_MOVE_OFFER_ORGS` turns on the offer line of a new request
 (`chat_organization.md` §7.4, CO-19b). For each listed org, the chat shows
 "Looks like a new request · Start it in a new chat" above the message box. A
