@@ -358,6 +358,28 @@ IMAGE_CALL_RULE = (
     "forward, email or move an image. Those tools move the file by its name, "
     "and no model looks at it."
 )
+#: The same rule with ``ATTACHMENT_OCR`` on (task 6040). The TEXT of a scan or
+#: of an image goes to ``read_attachment`` first, because that read is free.
+IMAGE_CALL_RULE_OCR = (
+    "Call it only when the answer needs what the image shows: to describe "
+    "the image, to find the error in a screenshot, or to write a task "
+    "description from it. To read the text of a scan or of a .png, .jpg or "
+    ".jpeg image, call read_attachment first, because it costs no credits. "
+    "Call this tool for text only when read_attachment gives none. Never call "
+    "it to attach, file, forward, email or move an image. Those tools move "
+    "the file by its name, and no model looks at it."
+)
+#: What the two forms of the ``read_attachment`` section say of the kinds it
+#: reads, and what they say with ``ATTACHMENT_OCR`` on.
+_KINDS_FULL = f"attached in THIS chat: {_ATTACHMENT_KINDS}."
+_KINDS_FULL_OCR = (
+    f"{_KINDS_FULL} It also reads a scan and a .png, .jpg or .jpeg image by OCR, "
+    "which costs no credits."
+)
+_KINDS_SHORT = f"the text of a {_ATTACHMENT_KINDS} file attached in this chat"
+_KINDS_SHORT_OCR = (
+    f"{_KINDS_SHORT}, and by OCR of a scan or a .png, .jpg or .jpeg image, at no credits"
+)
 
 
 FULL_SECTIONS: tuple[Section, ...] = (
@@ -891,10 +913,25 @@ def rendered_parts(
                 parts.append((section.family, rendered))
             continue
         text = section.text
-        parts.append(
-            (section.family, text(ctx) if callable(text) else text)
-        )
+        rendered = text(ctx) if callable(text) else text
+        if section.gate in (("read_attachment",), ("analyze_image",)):
+            rendered = _ocr_said(rendered)
+        parts.append((section.family, rendered))
     return parts
+
+
+def _ocr_said(text: str) -> str:
+    """*text* of a section about the files of a chat, in the words that
+    ``ATTACHMENT_OCR`` gives (task 6040). With the flag off it does not change."""
+    from acb_skills.attachment_ocr import ocr_words
+
+    for off, on in (
+        (_KINDS_FULL, _KINDS_FULL_OCR),
+        (_KINDS_SHORT, _KINDS_SHORT_OCR),
+        (IMAGE_CALL_RULE, IMAGE_CALL_RULE_OCR),
+    ):
+        text = ocr_words(text, off, on)
+    return text
 
 
 def render_injected_tools_addendum(

@@ -30,7 +30,10 @@ export type RefusalKind =
   | "meter_off"
   | "no_credits"
   | "queue"
+  | "no_member"
+  | "run_limit"
   | "not_started"
+  | "lost"
   | "failed";
 
 /** The fixed refusals, matched by their start. */
@@ -40,11 +43,14 @@ const REFUSALS: ReadonlyArray<{ start: string; kind: RefusalKind }> = [
   { start: "compute_run: the daily count is not available now", kind: "daily_unknown" },
   { start: "The sandbox is not priced yet", kind: "not_priced" },
   // The meter off (`meter_off`) and each meter refusal with no named cause
-  // share this text (`sandbox_meter.UNAVAILABLE_TEXT`).
+  // share this start (`sandbox_meter.UNAVAILABLE_TEXT` and `BLOCKED_TEXT`).
   { start: "The sandbox could not check credits", kind: "meter_off" },
+  { start: "The sandbox runs only for a signed-in member", kind: "no_member" },
+  { start: "This run reached its AI credit limit", kind: "run_limit" },
   { start: "The sandbox did not start. Your organization has no AI credits", kind: "no_credits" },
   { start: "The sandbox did not start in time", kind: "queue" },
   { start: "compute_run: the sandbox could not start the run", kind: "not_started" },
+  { start: "compute_run: the sandbox gave no answer", kind: "lost" },
   { start: "compute_run: the run failed", kind: "failed" },
 ];
 

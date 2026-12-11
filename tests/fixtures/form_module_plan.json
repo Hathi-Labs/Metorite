@@ -1,0 +1,119 @@
+{
+  "_note": "The cases of WF-2d (task 5897) that the server and the dialog must answer alike. Readers: tests/unit/test_form_module_plan.py and src/app/crm/lib/forms/moduleFromForm.test.ts.",
+  "plans": [
+    {
+      "case": "the form of the spec",
+      "questions": [
+        {"key": "f1", "label": "Name", "type": "text", "maps_to": {"target_id": "lead", "field_key": "last_name"}},
+        {"key": "f2", "label": "Work email", "type": "email", "maps_to": {"target_id": "lead", "field_key": "email"}},
+        {"key": "f3", "label": "Phone", "type": "phone", "maps_to": null},
+        {"key": "f4", "label": "Company", "type": "text", "maps_to": null},
+        {"key": "f5", "label": "Session", "type": "select", "maps_to": null}
+      ],
+      "name": "f1",
+      "person": {"f1": "last_name", "f2": "email", "f3": "phone"},
+      "fields": [
+        {"question": "f2", "label": "Work email", "type": "email"},
+        {"question": "f3", "label": "Phone", "type": "phone"},
+        {"question": "f4", "label": "Company", "type": "text"},
+        {"question": "f5", "label": "Session", "type": "text"}
+      ]
+    },
+    {
+      "case": "each type, two names and two emails",
+      "questions": [
+        {"key": "a", "label": "First name", "type": "text", "maps_to": null},
+        {"key": "b", "label": "Last name", "type": "text", "maps_to": null},
+        {"key": "c", "label": "Email", "type": "email", "maps_to": null},
+        {"key": "d", "label": "Email of a friend", "type": "email", "maps_to": null},
+        {"key": "e", "label": "Message", "type": "textarea", "maps_to": null},
+        {"key": "f", "label": "Stored long", "type": "longText", "maps_to": null},
+        {"key": "g", "label": "I agree", "type": "checkbox", "maps_to": null},
+        {"key": "h", "label": "Seats", "type": "number", "maps_to": null},
+        {"key": "i", "label": "Day", "type": "date", "maps_to": null},
+        {"key": "j", "label": "A kind of a later release", "type": "stars", "maps_to": null}
+      ],
+      "name": null,
+      "person": {"a": "first_name", "b": "last_name", "c": "email"},
+      "fields": [
+        {"question": "a", "label": "First name", "type": "text"},
+        {"question": "b", "label": "Last name", "type": "text"},
+        {"question": "c", "label": "Email", "type": "email"},
+        {"question": "d", "label": "Email of a friend", "type": "email"},
+        {"question": "e", "label": "Message", "type": "longText"},
+        {"question": "f", "label": "Stored long", "type": "longText"},
+        {"question": "g", "label": "I agree", "type": "checkbox"},
+        {"question": "h", "label": "Seats", "type": "number"},
+        {"question": "i", "label": "Day", "type": "date"},
+        {"question": "j", "label": "A kind of a later release", "type": "text"}
+      ]
+    },
+    {
+      "case": "names that a module has already, and names that two questions share",
+      "questions": [
+        {"key": "a", "label": "Stage", "type": "select", "maps_to": null},
+        {"key": "b", "label": "owner", "type": "text", "maps_to": null},
+        {"key": "c", "label": "Name", "type": "email", "maps_to": null},
+        {"key": "d", "label": "City", "type": "text", "maps_to": null},
+        {"key": "e", "label": "  city ", "type": "text", "maps_to": null},
+        {"key": "f", "label": "CITY", "type": "text", "maps_to": null},
+        {"key": "g", "label": "***", "type": "text", "maps_to": null},
+        {"key": "h", "label": "Your  full   name", "type": "text", "maps_to": null},
+        {"key": "i", "label": "Na​me", "type": "text", "maps_to": null}
+      ],
+      "name": "h",
+      "person": {"c": "email", "h": "last_name"},
+      "fields": [
+        {"question": "a", "label": "Stage 2", "type": "text"},
+        {"question": "b", "label": "owner 2", "type": "text"},
+        {"question": "c", "label": "Name 2", "type": "email"},
+        {"question": "d", "label": "City", "type": "text"},
+        {"question": "e", "label": "city 2", "type": "text"},
+        {"question": "f", "label": "CITY 3", "type": "text"},
+        {"question": "g", "label": "Question 7", "type": "text"},
+        {"question": "i", "label": "Name 3", "type": "text"}
+      ]
+    },
+    {
+      "case": "a question that saves to the name of a lead, in other words",
+      "questions": [
+        {"key": "a", "label": "Who are you?", "type": "text", "maps_to": {"target_id": "lead", "field_key": "first_name"}},
+        {"key": "b", "label": "Surname", "type": "text", "maps_to": {"target_id": "deal", "field_key": "contact.first_name"}},
+        {"key": "c", "label": "Mobile", "type": "phone", "maps_to": {"target_id": "lead", "field_key": "mobile"}}
+      ],
+      "name": null,
+      "person": {"a": "first_name", "b": "last_name", "c": "phone"},
+      "fields": [
+        {"question": "a", "label": "Who are you?", "type": "text"},
+        {"question": "b", "label": "Surname", "type": "text"},
+        {"question": "c", "label": "Mobile", "type": "phone"}
+      ]
+    },
+    {
+      "case": "the email that fills the email of a lead wins over an earlier one",
+      "questions": [
+        {"key": "a", "label": "Email of your manager", "type": "email", "maps_to": null},
+        {"key": "b", "label": "Your email", "type": "email", "maps_to": {"target_id": "lead", "field_key": "email"}},
+        {"key": "c", "label": "Office phone", "type": "phone", "maps_to": null},
+        {"key": "d", "label": "Your phone", "type": "phone", "maps_to": {"target_id": "deal", "field_key": "contact.phone"}}
+      ],
+      "name": null,
+      "person": {"b": "email", "d": "phone"},
+      "fields": [
+        {"question": "a", "label": "Email of your manager", "type": "email"},
+        {"question": "b", "label": "Your email", "type": "email"},
+        {"question": "c", "label": "Office phone", "type": "phone"},
+        {"question": "d", "label": "Your phone", "type": "phone"}
+      ]
+    },
+    {"case": "no question", "questions": [], "name": null, "person": {}, "fields": []}
+  ],
+  "names": [
+    ["Event sign-up", "Event sign-up"],
+    ["  Event   sign-up ", "Event sign-up"],
+    ["", ""],
+    ["Sign up for the yearly partner conference of 2027", "Sign up for the yearly partner"],
+    ["abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz", "abcdefghijklmnopqrstuvwxyzabcdefghijklmn"],
+    ["Sign up for the yearly partner confer 40", "Sign up for the yearly partner confer 40"]
+  ]
+}
