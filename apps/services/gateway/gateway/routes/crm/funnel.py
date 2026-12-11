@@ -953,8 +953,8 @@ async def _open(db: Any, ask: FunnelAsk, user: Any) -> tuple[_Funnel, _Cohort, s
     """The checks and the plan of both routes."""
     await refuse_in_mirror_mode(
         db, "mirror_mode_funnel",
-        "The funnel reads the stage moves that Metorite logs. Another system owns the "
-        "stages of this CRM, so Metorite logs none here.",
+        "The funnel reads the stage moves that this CRM logs. Another system owns the "
+        "stages here, so there is no move to read.",
     )
     funnel = await _funnel(db, ask)
     zone = await crm_zone(db, current_tenant())
