@@ -759,6 +759,11 @@ export type CrmModeBody = {
    * funnel of drop-offs. Each other CRM leaves it out.
    */
   funnel?: boolean;
+  /**
+   * CRX 6a (task 2735): true when `CRM_IMPORT_ORGS` lets an admin of this Native
+   * CRM import a file. Each other CRM leaves it out.
+   */
+  imports?: boolean;
 };
 
 /**
