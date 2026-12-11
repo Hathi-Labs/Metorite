@@ -87,12 +87,13 @@ test('the seam: an add-on gives a tab, routes and account fields, and each route
   const addon = {
     id: 'demo', title: 'Demo', tab: '/tab',
     routes: { 'GET /tab': () => ({ body: '<p>tab</p>' }), 'POST /do': ({ body }) => ({ json: { got: body } }) },
-    account: async () => ({ usage: { fiveHour: { percent: 42, resetsAt: '2026-12-12T00:00:00Z' } } }),
+    account: async () => ({ usage: { fiveHour: { percent: 42, resetsAt: '2026-12-12T00:00:00Z' } }, addonProblem: 'Run the build.' }),
   };
   return withScreen(async ({ s, call }) => {
     const st = JSON.parse((await call('/api/state')).text);
     assert.deepEqual(st.tabs, [{ id: 'demo', title: 'Demo', src: '/addon/demo/tab' }]);
     assert.equal(st.account.usage.fiveHour.percent, 42);
+    assert.equal(st.account.addonProblem, 'Run the build.', 'an add-on can say why it does not work');
     assert.equal((await call('/addon/demo/tab')).text, '<p>tab</p>');
     const origin = `http://127.0.0.1:${s.port}`;
     const hdr = { origin, 'content-type': 'application/json' };

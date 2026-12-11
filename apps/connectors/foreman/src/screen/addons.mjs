@@ -7,6 +7,7 @@
  * A route function gets `{ method, path, query, body }` and returns `{ status?, type?, body }` or `{ json }`.
  * The screen shows the tab in an iframe of its own address, and it guards each route like its own.
  * `account` may add fields (such as the use in percent) to the account block of the page.
+ * It may also add `addonProblem`, one short text that the page shows when the add-on cannot work (with its next step).
  *
  * The package that customers get holds no add-on. The list is a file of the home folder, and only
  * `foreman addon add <folder>` writes it. Fence: test/screen.test.mjs.

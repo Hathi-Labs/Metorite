@@ -33,7 +33,8 @@ function render(s) {
     a.append(row('Limit', acc.limit && acc.limit.reached ? `Hit at ${when(acc.limit.since)}` : 'None in 6 hours', acc.limit && acc.limit.reached ? 'bad' : 'ok'));
     if (acc.usage && acc.usage.fiveHour) a.append(...usage('5 hours', acc.usage.fiveHour));
     if (acc.usage && acc.usage.weekly) a.append(...usage('Week', acc.usage.weekly));
-    if (!acc.usage) a.append(el('p', 'muted', 'This screen shows the account and the limit. The use in percent needs an add-on.'));
+    if (typeof acc.addonProblem === 'string') a.append(el('p', 'muted', acc.addonProblem.slice(0, 300)));
+    else if (!acc.usage) a.append(el('p', 'muted', 'This screen shows the account and the limit. The use in percent needs an add-on.'));
   }
   const jobs = $('jobs'); jobs.replaceChildren();
   if (!s.jobs.length) jobs.append(el('p', 'empty', 'No jobs yet.'));
