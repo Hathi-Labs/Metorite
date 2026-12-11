@@ -468,7 +468,7 @@ class TestCleanRefusals:
     @needs_real_ocr
     async def test_a_broken_image_gives_one_sentence(self, ocr_on) -> None:
         got = await tools.parse_bounded(b"\x89PNG\r\n\x1a\n" + b"junk" * 50, ".png")
-        assert got == "I could not read this file. It can be damaged."
+        assert got == ocr._REASONS["broken"]
 
     @needs_real_ocr
     async def test_a_decompression_bomb_is_refused(self, ocr_on) -> None:
