@@ -347,44 +347,49 @@ def test_a_slow_child_and_a_busy_one(desk) -> None:
 
 
 async def test_each_org_has_its_turn(monkeypatch) -> None:
-    """An org draws one picture at a time, so its many uploads never stop the
-    upload of the next company. The process draws two. Mutation: one turn for
-    all -> the second company waits -> red. No limit -> three -> red."""
-    running: list[str] = []
-    most: dict[str, int] = {"all": 0}
-    gate = asyncio.Event()
+    """One child of the gateway stays free for the other images, and the orgs
+    take turns at the rest. So five uploads of one org never hold up the one of
+    the next org for longer than one picture. Mutations: all children for
+    pictures -> red. First come, first served -> red."""
+    assert 1 <= form_pictures.AT_ONCE < signature_image.MAX_CHILDREN
+    assert form_pictures.WAIT_S > signature_image.TIMEOUT_S, "one slow picture never costs a turn"
+    ran: list[str] = []
+    now: list[str] = []
+    most = 0
 
     async def run_worker(_kind: str, data: bytes, **_k: Any) -> Any:
+        nonlocal most
         org = data[-1:].decode()
-        running.append(org)
-        most["all"] = max(most["all"], len(running))
-        most[org] = max(most.get(org, 0), running.count(org))
-        await gate.wait()
-        running.remove(org)
+        ran.append(org)
+        now.append(org)
+        most = max(most, len(now))
+        assert now.count(org) == 1
+        await asyncio.sleep(0.06)
+        now.remove(org)
         return json.dumps({"ok": {
             "content_type": "image/jpeg", "width": 1, "height": 1, "confined": True,
             "data": base64.b64encode(JPEG).decode()}}).encode(), False
 
     monkeypatch.setattr(signature_image, "run_worker", run_worker)
-    jobs = [asyncio.create_task(form_pictures.make(PNG + org.encode(), f"org-{org}"))
-            for org in "aaaabbc"]
-    for _ in range(200):
-        if len(running) == form_pictures.AT_ONCE:
-            break
-        await asyncio.sleep(0.01)
-    assert sorted(running) == ["a", "b"], "two companies, one picture each"
-    gate.set()
-    await asyncio.gather(*jobs)
-    assert most == {"all": form_pictures.AT_ONCE, "a": 1, "b": 1, "c": 1}
-    assert form_pictures._TURNS.orgs == set()
-    # An org that waits too long gets words, and the next company goes on.
+    await asyncio.gather(*(form_pictures.make(PNG + org.encode(), f"org-{org}") for org in "aaaabbc"))
+    # The first runs at once. Then each org in the line has one, again and again.
+    assert "".join(ran) == "aabcaba", "in turn, and not in the order of arrival"
+    assert most == form_pictures.AT_ONCE
+    assert (form_pictures._TURNS.running, dict(form_pictures._TURNS.line)) == (set(), {})
+    # Two at a time, in a gateway with more children: an org still has one.
+    monkeypatch.setattr(form_pictures, "AT_ONCE", 2)
+    most = 0
+    await asyncio.gather(*(form_pictures.make(PNG + org.encode(), f"org-{org}") for org in "aaab"))
+    assert most == 2
+    # An org that waits too long gets words, and it leaves the line.
+    monkeypatch.setattr(form_pictures, "AT_ONCE", 1)
     monkeypatch.setattr(form_pictures, "WAIT_S", 0)
-    assert form_pictures._TURNS.take("org-a")
+    form_pictures._TURNS.running.add("org-x")
     with pytest.raises(HTTPException) as exc:
         await form_pictures.make(PNG + b"a", "org-a")
     assert (exc.value.status_code, exc.value.detail["code"]) == (503, "picture_busy")
-    await form_pictures.make(PNG + b"b", "org-b")
-    form_pictures._TURNS.give("org-a")
+    form_pictures._TURNS.give("org-x")
+    assert dict(form_pictures._TURNS.line) == {}
 
 
 @pytest.mark.parametrize("fault", [
@@ -396,7 +401,7 @@ async def test_a_turn_always_comes_back(monkeypatch, fault: BaseException) -> No
     monkeypatch.setattr(signature_image, "run_worker", run_worker)
     with pytest.raises((HTTPException, RuntimeError, asyncio.CancelledError)):
         await form_pictures.make(PNG, ORG)
-    assert form_pictures._TURNS.orgs == set()
+    assert (form_pictures._TURNS.running, dict(form_pictures._TURNS.line)) == (set(), {})
 
 
 def test_a_dark_org_gets_404(desk, monkeypatch) -> None:

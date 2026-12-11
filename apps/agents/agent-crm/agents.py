@@ -9547,7 +9547,7 @@ _FORM_CODE_WORDS: dict[str, str] = {
     "picture_busy": "Other pictures are being read now. Try again in a moment.",
     "pictures_full": (
         "The company holds 100 pictures, the most that it can. Take a picture out of a form "
-        "that nobody uses, and save that form. A picture that no form uses makes room one hour "
+        "that nobody uses, and save that form. A picture that no form uses makes room 12 hours "
         "after it was added."),
     "unknown_picture": "A picture of this page is gone. Ask the member to attach it again.",
     "mail_off": "The thank-you mail is off for this company. Ask the owner of the company.",
@@ -9765,30 +9765,37 @@ def _is_uuid(value: Any) -> bool:
         return False
 
 
-async def _landing_files(landing: Any) -> tuple[dict[str, bytes], str]:
-    """The bytes of each file that a picture of *landing* names, or the words
-    that refuse it (WF-4 LP-3). The files are the ones that the member attached
-    to this chat, read with the member's own rights
-    (``attachment_tools.read_attachment_bytes``). It reads before the card, so
-    no card shows for a file that is not there. Nothing is sent yet."""
+async def _landing_files(landing: Any) -> tuple[Any, dict[str, bytes], str]:
+    """``(the page, the bytes of each file, "")``, or the words that refuse it
+    (WF-4 LP-3). The files are the ones that the member attached to this chat,
+    read with the member's own rights (``attachment_tools.read_attachment_bytes``).
+    The page that comes back names each file as the reader found it, and not as
+    the model wrote it: "our-printer.jpg/passport.jpg" reads ``passport.jpg``, so
+    a card must say ``passport.jpg``. It reads before the card, so no card shows
+    for a file that is not there. Nothing is sent yet."""
     names = [str(p["file"]) for p in _landing_parts(landing)
              if p.get("kind") == "picture" and p.get("file")]
     if not names:
-        return {}, ""
+        return landing, {}, ""
     from acb_skills.attachment_tools import read_attachment_bytes
 
+    found: dict[str, str] = {}
     out: dict[str, bytes] = {}
     for name in dict.fromkeys(names):
         got = await read_attachment_bytes(name)
         if isinstance(got, str):
-            return {}, f"Nothing was changed. {got}"
-        content = got[1]
+            return landing, {}, f"Nothing was changed. {got}"
+        real, content = got
         if len(content) > _PICTURE_BYTES:
-            return {}, f"Nothing was changed. {_FORM_CODE_WORDS['picture_too_large']}"
+            return landing, {}, f"Nothing was changed. {_FORM_CODE_WORDS['picture_too_large']}"
         if not content.startswith(_PICTURE_MAGIC):
-            return {}, f"Nothing was changed. {_FORM_CODE_WORDS['picture_invalid']}"
-        out[name] = content
-    return out, ""
+            return landing, {}, f"Nothing was changed. {_FORM_CODE_WORDS['picture_invalid']}"
+        found[name] = real
+        out[real] = content
+    parts = [{**p, "file": found[str(p["file"])]}
+             if isinstance(p, dict) and p.get("kind") == "picture" and p.get("file") else p
+             for p in landing["parts"]]
+    return {**landing, "parts": parts}, out, ""
 
 
 async def _landing_upload(landing: Any, files: dict[str, bytes]) -> Any:
@@ -10573,7 +10580,7 @@ async def crm_create_form(
     refusal = await _forms_write_gate(landing) or _form_required_refusal(fields)
     if refusal:
         return refusal
-    files, refusal = await _landing_files(landing)
+    landing, files, refusal = await _landing_files(landing)
     if refusal:
         return refusal
     body: dict[str, Any] = {"name": name, "target": target, "fields": fields,
@@ -10689,11 +10696,12 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     refusal = _form_required_refusal(sent.get("fields"))
     if refusal:
         return refusal
-    files, refusal = await _landing_files(sent.get("landing"))
+    page_given, files, refusal = await _landing_files(sent.get("landing"))
     if refusal:
         return refusal
+    if files:
+        sent["landing"] = page_given
     changed = ", ".join(_FORM_KEY_WORDS[k].lower() for k in sent)
-    page_given = sent.get("landing")
     before = _form_draft_change(row, sent)
     # WF-6a: a draft in a clear chat needs no card, except for the lines of
     # *asks*. Then the card shows those lines only, and it names each key that

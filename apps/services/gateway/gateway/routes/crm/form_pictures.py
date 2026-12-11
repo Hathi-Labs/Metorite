@@ -17,8 +17,9 @@ comes from the bytes, and only a PNG and a JPEG pass. The child of
 refuses more than 40 million pixels, so no bomb is decoded. Then it decodes the
 image, turns it upright, and writes a new one of at most :data:`SIDE_MAX` pixels
 and :data:`PICTURE_MAX` bytes. No EXIF and no GPS block survives. No database
-session is open while it runs. An org draws one picture at a time, and this
-process at most :data:`AT_ONCE` (:class:`_Turns`), so no org stops another one.
+session is open while it runs. Pictures take all children but one
+(:data:`AT_ONCE`), so a signature or a profile photo always finds one. The orgs
+take turns (:class:`_Turns`), so the many uploads of one org stop no other org.
 
 **The name** of the file is for a member only: a card of the chat and the editor
 say which picture a page has. It is outside data, so :func:`clean_name` cuts it
@@ -82,16 +83,19 @@ PICTURE_MAX = 180 * 1024
 SIDE_MAX = 1280
 #: The most pictures of one org.
 SHELF_MAX = 100
-#: A picture that no form names stays this long after its last upload.
-SPARE_HOURS = 1
+#: A picture that no form names stays this long after its last upload. It is
+#: longer than a day of work, because an editor can hold a picture unsaved.
+SPARE_HOURS = 12
 #: The most letters of the name of a file. The CHECK of migration 695 holds it.
 NAME_MAX = 120
 #: The most bytes of the cache of drawn pictures in this process.
 CACHE_MAX = 24 * 1024 * 1024
-#: How long an upload waits for its turn, and the most pictures at one time in
-#: this process. An org has one of them at most.
-WAIT_S = 5.0
-AT_ONCE = 2
+#: The most pictures at one time in this process: one child stays free for the
+#: other images of the gateway (``signature_image.MAX_CHILDREN``).
+AT_ONCE = max(1, signature_image.MAX_CHILDREN - 1)
+#: How long an upload waits for its turn. It is longer than one child can run,
+#: so an org never loses its turn to one slow picture of another org.
+WAIT_S = signature_image.TIMEOUT_S + 2.0
 #: The most ids of one read of names.
 READ_MAX = 16
 
@@ -107,7 +111,7 @@ _HEAVY = ("This picture has too much detail for a page. Use a simpler one, or sa
 _BUSY = ("Other pictures are being read now. Try again in a moment.", 503)
 _FULL = (f"Your company holds {SHELF_MAX} pictures, the most that it can. Take a picture out of a "
          "form that you no longer use, and save that form. A picture that no form uses makes room "
-         "one hour after it was added.", 409)
+         f"{SPARE_HOURS} hours after it was added.", 409)
 _CODES: dict[str, tuple[str, tuple[str, int]]] = {
     "size": ("picture_too_large", _TOO_LARGE),
     "broken": ("picture_invalid", _BROKEN),
@@ -177,24 +181,40 @@ class Made:
 
 
 class _Turns:
-    """The orgs whose picture runs now: each org once, and :data:`AT_ONCE` in
-    this process. So a company that sends many pictures waits for itself, and
-    the next company has a child."""
+    """Whose picture runs now, and whose is next. An org has one at a time, and
+    the process :data:`AT_ONCE`. After its turn an org goes to the end of the
+    line. So an org that sends many pictures waits for itself, and the next org
+    waits for one picture of each org before it, and not for all of them."""
 
     def __init__(self) -> None:
-        self.orgs: set[str] = set()
+        self.running: set[str] = set()
+        #: Each org that waits, in order, with the count of its uploads.
+        self.line: OrderedDict[str, int] = OrderedDict()
         self.lock = threading.Lock()
+
+    def join(self, org: str) -> None:
+        with self.lock:
+            self.line[org] = self.line.get(org, 0) + 1
+
+    def leave(self, org: str) -> None:
+        with self.lock:
+            self.line[org] -= 1
+            if self.line[org] <= 0:
+                del self.line[org]
 
     def take(self, org: str) -> bool:
         with self.lock:
-            if org in self.orgs or len(self.orgs) >= AT_ONCE:
+            if len(self.running) >= AT_ONCE:
                 return False
-            self.orgs.add(org)
+            if next((o for o in self.line if o not in self.running), None) != org:
+                return False
+            self.running.add(org)
+            self.line.move_to_end(org)
             return True
 
     def give(self, org: str) -> None:
         with self.lock:
-            self.orgs.discard(org)
+            self.running.discard(org)
 
 
 _TURNS = _Turns()
@@ -210,10 +230,14 @@ async def make(data: bytes, org: str) -> Made:
         raise _refuse("picture_invalid", _NOT_ONE) from None
     loop = asyncio.get_running_loop()
     end = loop.time() + WAIT_S
-    while not _TURNS.take(org):
-        if loop.time() >= end:
-            raise _refuse("picture_busy", _BUSY)
-        await asyncio.sleep(0.05)
+    _TURNS.join(org)
+    try:
+        while not _TURNS.take(org):
+            if loop.time() >= end:
+                raise _refuse("picture_busy", _BUSY)
+            await asyncio.sleep(0.05)
+    finally:
+        _TURNS.leave(org)
     try:
         answer, timed_out = await signature_image.run_worker(
             signature_image.CAPTURE, data, max_bytes=UPLOAD_MAX, capture_side=SIDE_MAX,
