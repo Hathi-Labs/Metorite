@@ -1,5 +1,5 @@
 -- ============================================================================
--- 713_crm_form_versions.sql — the draft and the old versions of a live form
+-- 715_crm_form_versions.sql — the draft and the old versions of a live form
 -- (CRM-FORMS WF-3c, task 6092, epic 4933).
 --
 -- What: `crm_forms` gains `pending`, a nullable JSONB object. It holds the

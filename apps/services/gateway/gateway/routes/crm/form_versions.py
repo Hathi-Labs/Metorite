@@ -1,7 +1,7 @@
 """CRM · the draft and the old versions of a live form (CRM-FORMS WF-3c, task 6092).
 
 Spec: ``project-docs/specs/crm_conversational.md`` CRM-M10, "WF-3c build notes".
-Epic 4933. Migration 713: ``crm_forms.pending`` and ``crm_form_versions``.
+Epic 4933. Migration 715: ``crm_forms.pending`` and ``crm_form_versions``.
 
     PUT    /crm/forms/{form_id}/pending     {version, <keys of a form>, rebase?}  -> Form
     DELETE /crm/forms/{form_id}/pending?version=                         -> Form
