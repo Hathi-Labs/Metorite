@@ -14,6 +14,7 @@ import {
   FORWARD_DETAIL_MARKERS,
   FORWARD_UNSURE,
   OUTLOOK_ALL_OR_NONE,
+  SEND_UNCONFIRMED_MARKER,
   fileSizeText,
   forwardFailure,
   forwardFilesOf,
@@ -134,8 +135,27 @@ describe("the words of each refusal", () => {
     expect(f.offerNoFiles).toBe(true);
   });
 
-  it("422 of an IMAP mailbox or a file with no bytes offers a forward without files", () => {
-    expect(forwardFailure(refusal(422, "I cannot forward the files of an IMAP mailbox yet, so nothing was sent.")).offerNoFiles).toBe(true);
+  it("an unread file of an IMAP mailbox offers a forward without files", () => {
+    for (const status of [422, 503]) {
+      const words = "I could not read the files of this email, so nothing was sent. This mail moved or was deleted in the mailbox.";
+      expect(forwardFailure(refusal(status, words))).toEqual({ text: words, offerNoFiles: true, unsure: false });
+    }
+  });
+
+  // Mutation caught: a mail server that took the mail and then dropped the
+  // line read "did not send ... Try again", and the member sent it twice.
+  it("a send that the server could not confirm offers Sent, and no retry", () => {
+    const words = "We could not confirm that it was sent. Look in Sent before you send it again.";
+    expect(forwardFailure(refusal(502, words))).toEqual({ text: words, offerNoFiles: false, unsure: true });
+    const send = readFileSync(
+      join(__dirname, "../../../../../../apps/services/gateway/gateway/routes/email/transport/send.py"),
+      { encoding: "utf-8" },
+    );
+    expect(send.replace(/"\s*\n\s*"/g, "")).toContain(words);
+    expect(words).toContain(SEND_UNCONFIRMED_MARKER);
+  });
+
+  it("422 of a file with no bytes offers a forward without files", () => {
     expect(forwardFailure(refusal(422, "The mail provider gave no bytes for the file 'a.eml'.")).offerNoFiles).toBe(true);
   });
 
