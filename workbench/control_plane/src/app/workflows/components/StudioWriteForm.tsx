@@ -8,7 +8,8 @@
  * action takes the record from a picker, and the fields that the owner adds.
  * Every rule lives in `lib/studioWrite.ts`, and this file only draws it.
  *
- * Every choice comes from a read: `listPackages`, then one `getPackage`, then
+ * Every choice comes from a read: `listPackages`, then one `getLivePackage` (the step runs on the published
+ * version, so the form offers its actions), then
  * the records through a door of the READ actions only (`readActions`). The
  * form never runs an action of the door, and it writes no JSON and takes no
  * typed id.
@@ -29,7 +30,7 @@ import { blurProblem, type Drafts } from "@/lib/studio/formModel";
 import { fieldSpecs, recordTitle } from "@/lib/studio/packagePreview";
 import {
   createDoorKeeper,
-  getPackage,
+  getLivePackage,
   listPackages,
   readActions,
   type ObjectRow,
@@ -114,7 +115,7 @@ export default function StudioWriteForm({
   // Only the owner reads the packages. Another member never starts a read.
   const packages = useCachedResource<PackageSummary[]>(isOwner ? PACKAGES_KEY : null, () => listPackages());
   const detailKey = isOwner && PACKAGE_ID.test(packageId) ? `${PACKAGES_KEY}/${packageId}` : null;
-  const detailRead = useCachedResource<PackageDetail>(detailKey, () => getPackage(packageId));
+  const detailRead = useCachedResource<PackageDetail>(detailKey, () => getLivePackage(packageId));
 
   const view = useMemo<PackageView | null | undefined>(
     () => (detailRead.data ? packageView(detailRead.data) : detailRead.error && detailKey ? null : undefined),

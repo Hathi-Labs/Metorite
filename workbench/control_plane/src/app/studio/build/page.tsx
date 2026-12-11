@@ -89,6 +89,7 @@ import { heldPart } from "@/lib/studio/draftEditor";
 import { useFoldKeyLabel, useIdeFoldKey } from "@/lib/studio/useIdeFoldKey";
 import { monacoLanguage } from "@/lib/code/monacoLanguage";
 import { buildHref, draftHash, type PackageDraft } from "@/lib/studio/packageDraft";
+import { OPEN_LIVE_APP, switchedQuery } from "@/lib/studio/draftLive";
 import { previewHref } from "@/lib/studio/packagePreview";
 import { OUTSIDE_KIT_HREF, OUTSIDE_KIT_LABEL, OUTSIDE_KIT_TITLE, outsideKitFileName } from "@/lib/studio/outsideKit/download";
 
@@ -517,10 +518,15 @@ function Ide({ pkg }: { pkg: string }) {
         change={changeBar} changed={change.landed !== null} versions={versions}
         publishBlock={block} onPublish={() => { setPublishProblems([]); setPublishOpen(true); }}
         onRun={() => { void files.refresh(); watch.refresh(); setIdeTabs((s) => showTab(s, APP_TAB)); }}
+        onAppView={() => {
+          const qs = switchedQuery(params.toString());
+          if (qs !== params.toString()) router.replace(`/studio/build?${qs}`, { scroll: false });
+        }}
         onLogoChanged={watch.refresh}
         menu={[
           // A menu item is no link, so the leave guard cannot see it: the page asks first.
-          { label: "Open app", icon: "ExternalLink", onSelect: () => { if (mayLeave(editor.dirty || files.dirty)) router.push(previewHref(pkg, object ?? undefined)); } },
+          // STU-RUN-2: the page of an app draws the published version, so the item says so. With none, it draws the draft.
+          { label: live ? OPEN_LIVE_APP : "Open app", icon: "ExternalLink", onSelect: () => { if (mayLeave(editor.dirty || files.dirty)) router.push(previewHref(pkg, object ?? undefined)); } },
           { label: OUTSIDE_KIT_LABEL, icon: "Download", onSelect: saveOutsideKit },
           { label: "Delete app", icon: "Trash2", onSelect: () => void remove.ask(), danger: true },
         ]}

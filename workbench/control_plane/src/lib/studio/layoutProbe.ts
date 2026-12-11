@@ -30,6 +30,12 @@ export const PROBE_PARAM = "layout_report";
 /** The query key of the empty pass. Only the probe sets it, on the URL of its own frame. */
 export const EMPTY_PARAM = "layout_probe";
 export const EMPTY_VALUE = "empty";
+/**
+ * The query key of each frame of the probe (STU-RUN-2, task 6019): draw the DRAFT. The page of an app draws the
+ * published version, and the report is about the draft. The page honours it in a frame only, and it draws the draft
+ * on sample rows, so no draft meets a real record.
+ */
+export const DRAFT_PARAM = "layout_draft";
 
 /** A page that the browser has opened at one width. `dispose` removes it. */
 export interface OpenPage { root: Element; dispose: () => void; hash?: string | null }
@@ -82,6 +88,11 @@ export async function runLayoutReport(
  */
 export function emptyProbeOn(search: string, framed: boolean): boolean {
   return framed && new URLSearchParams(search).get(EMPTY_PARAM) === EMPTY_VALUE;
+}
+
+/** True when the page must draw the draft for the probe. Only a hidden frame honours it (`framed` true). */
+export function draftProbeOn(search: string, framed: boolean): boolean {
+  return framed && new URLSearchParams(search).get(DRAFT_PARAM) === "1";
 }
 
 /**
@@ -162,6 +173,7 @@ export function frameUrl(href: string, empty = false): string {
   const u = new URL(href);
   u.searchParams.delete(PROBE_PARAM);
   u.searchParams.delete(EMPTY_PARAM);
+  u.searchParams.set(DRAFT_PARAM, "1");
   if (empty) u.searchParams.set(EMPTY_PARAM, EMPTY_VALUE);
   return u.toString();
 }
