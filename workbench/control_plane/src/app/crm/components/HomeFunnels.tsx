@@ -52,14 +52,10 @@ export default function HomeFunnels({ zone, memberScope }: { zone: string; membe
 /** True once the element came near the view. With no observer, it is true at once. */
 function useNearView<T extends HTMLElement>() {
   const ref = useRef<T>(null);
-  const [near, setNear] = useState(false);
+  const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
   useEffect(() => {
     const el = ref.current;
     if (near || !el) return;
-    if (typeof IntersectionObserver === "undefined") {
-      setNear(true);
-      return;
-    }
     const io = new IntersectionObserver((entries) => {
       if (entries.some((e) => e.isIntersecting)) setNear(true);
     }, { rootMargin: "100px" });

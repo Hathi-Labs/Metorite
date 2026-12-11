@@ -137,12 +137,9 @@ export default function FunnelScreen({
     apply(f.filters, { value: pickOf(f.filters), under: pipelineId });
     setApplied(f.id);
   };
-  useEffect(() => {
-    if (active && applied !== active.id) applySaved(active);
-    if (!savedId && applied) setApplied(null);
-    // Only another saved funnel puts its choices on the screen. A new read of the list does not.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active?.id, savedId, applied]);
+  // Only another saved funnel puts its choices on the screen. A new read of the list does not.
+  if (active && applied !== active.id) applySaved(active);
+  if (!savedId && applied) setApplied(null);
   // The first read is the one of the saved funnel, and never of another funnel before it.
   const opening = savedId !== null && (active ? applied !== active.id : listed === undefined && !listError);
   const lost = savedId !== null && !active && !opening;

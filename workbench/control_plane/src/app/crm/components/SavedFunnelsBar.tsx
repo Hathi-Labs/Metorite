@@ -14,6 +14,7 @@ import { useState } from "react";
 
 import Button from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
+import { useViewMode } from "@/components/ViewModeProvider";
 import ViewChips from "@/components/ViewChips";
 import { useAppHomeOn } from "@/lib/shell/shellPrefs";
 
@@ -44,6 +45,7 @@ export default function SavedFunnelsBar({
   onSaved: (funnel: SavedFunnel | null) => void;
   onReset: () => void;
 }) {
+  const { isMobile } = useViewMode();
   const toast = useToast();
   const appHome = useAppHomeOn();
   const [busy, setBusy] = useState(false);
@@ -68,6 +70,7 @@ export default function SavedFunnelsBar({
       variant="ghost"
       size="sm"
       icon={active.pinned ? "PinOff" : "Pin"}
+      title={active.pinned ? "Unpin from CRM Home" : "Pin to CRM Home"}
       aria-label={active.pinned ? "Unpin from CRM Home" : "Pin to CRM Home"}
       loading={busy}
       onClick={() =>
@@ -77,7 +80,7 @@ export default function SavedFunnelsBar({
         )
       }
     >
-      <span className="hidden sm:inline">{active.pinned ? "Unpin from CRM Home" : "Pin to CRM Home"}</span>
+      <span className="hidden sm:inline">{active.pinned ? "Unpin" : "Pin"}</span>
     </Button>
   ) : null;
 
@@ -85,6 +88,7 @@ export default function SavedFunnelsBar({
     <div className="-mx-4 -mt-4 mb-4 sm:-mx-5 sm:-mt-5" data-crm-saved-funnels="">
       <ViewChips<SavedFunnel>
         noun="funnel"
+        controlsOutside={!isMobile}
         allLabel="Standard funnel"
         stripLabel="Saved funnels"
         views={funnels}

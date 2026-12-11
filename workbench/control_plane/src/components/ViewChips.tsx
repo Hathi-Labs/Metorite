@@ -82,6 +82,8 @@ export type ViewChipsProps<V extends SavedView> = {
   shareNote?: string;
   /** What one view is called in the controls: "Save view". The CRM Funnel saves a "funnel". */
   noun?: string;
+  /** Put the save controls after the strip, so a long row of chips never hides them. Absent: in the strip. */
+  controlsOutside?: boolean;
   /**
    * The chips that can have a count, by view id (null: the default view).
    * `value` is the count, or null while there is none to show.
@@ -153,6 +155,7 @@ export default function ViewChips<V extends SavedView>({
   stripLabel = "Views",
   shareNote,
   noun = "view",
+  controlsOutside = false,
   counts,
 }: ViewChipsProps<V>) {
   const chips = chipList(allLabel, views, activeId, me, allActive);
@@ -195,6 +198,39 @@ export default function ViewChips<V extends SavedView>({
   }
 
   const menuView = menu ? byId(menu.id) : null;
+
+  const saveControls = (
+    <>
+      {dirty === "unsaved" ? (
+        <SaveButton isAdmin={isAdmin} busy={busy} onSave={onSave} shareNote={shareNote} noun={noun} />
+      ) : null}
+      {dirty === "changed" && active ? (
+        <>
+          {canEditView(active, isAdmin) ? (
+            <Button
+              size="sm"
+              icon="Save"
+              className="shrink-0 whitespace-nowrap"
+              loading={busy}
+              title={`${active.name} has unsaved changes`}
+              onClick={() => void onUpdate()}
+            >
+              Update {noun}
+            </Button>
+          ) : null}
+          <Button
+            variant="ghost"
+            size="sm"
+            icon="RotateCcw"
+            className="shrink-0 whitespace-nowrap"
+            onClick={onReset}
+          >
+            Reset
+          </Button>
+        </>
+      ) : null}
+    </>
+  );
 
   return (
     <div
@@ -257,36 +293,10 @@ export default function ViewChips<V extends SavedView>({
               />
             </span>
           ) : null}
-          {dirty === "unsaved" ? (
-            <SaveButton isAdmin={isAdmin} busy={busy} onSave={onSave} shareNote={shareNote} noun={noun} />
-          ) : null}
-          {dirty === "changed" && active ? (
-            <>
-              {canEditView(active, isAdmin) ? (
-                <Button
-                  size="sm"
-                  icon="Save"
-                  className="shrink-0 whitespace-nowrap"
-                  loading={busy}
-                  title={`${active.name} has unsaved changes`}
-                  onClick={() => void onUpdate()}
-                >
-                  Update {noun}
-                </Button>
-              ) : null}
-              <Button
-                variant="ghost"
-                size="sm"
-                icon="RotateCcw"
-                className="shrink-0 whitespace-nowrap"
-                onClick={onReset}
-              >
-                Reset
-              </Button>
-            </>
-          ) : null}
+          {controlsOutside ? null : saveControls}
         </ScrollStrip>
       </div>
+      {controlsOutside ? <div className="flex shrink-0 items-center gap-1">{saveControls}</div> : null}
       {trailing ? (
         <div className="flex shrink-0 items-center gap-1">{trailing}</div>
       ) : null}
