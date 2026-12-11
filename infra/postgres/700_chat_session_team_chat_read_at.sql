@@ -1,5 +1,5 @@
 -- ============================================================================
--- 697_chat_session_team_chat_read_at.sql - the chat that read a team chat
+-- 700_chat_session_team_chat_read_at.sql - the chat that read a team chat
 -- (WS-WA TC-3a, task 6044)
 -- ============================================================================
 -- Spec: project-docs/specs/team_chats.md §6.1 and §7.3, D-TCH-8 and D271.
