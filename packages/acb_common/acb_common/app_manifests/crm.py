@@ -359,7 +359,10 @@ CRM = App(
               off_door=_DOOR_READ, sandbox=True),
         # ── own_modules.py (CRX-1a, dark behind CRM_MODULES_ORGS) ──
         Route("POST", "/crm/modules", "", "X", reason=_OWN_MODULES),
+        Route("PATCH", "/crm/modules/{module}", "", "X", reason=_OWN_MODULES),
         Route("POST", "/crm/modules/{module}/records", "", "X", reason=_OWN_MODULES),
+        Route("DELETE", "/crm/modules/{module}/records/{record_id}", "", "X",
+              reason=_OWN_MODULES),
         # P-3g (task 3957): the timeline read, and the edit on one card.
         Route("GET", "/crm/modules/{module}/records/{record_id}/timeline",
               "crm_module_timeline", "A", off_door=_DOOR_READ, sandbox=True),
