@@ -161,6 +161,15 @@ describe("the five writers that re-read the timeline or the contacts of A", () =
 });
 
 describe("one form of an id", () => {
+  it("an address in capitals still names the record that loaded", async () => {
+    getRecord.mockReset();
+    getRecord.mockResolvedValue({ id: "0a1b22", name: "X" });
+    await useCrmStore.getState().loadRecord("deals", "0A1B-22");
+    getRecord.mockClear();
+    await useCrmStore.getState().refreshRecord("deals", "0a1b22");
+    expect(getRecord).toHaveBeenCalledTimes(1);
+  });
+
   it("reads capitals and a missing dash as the same record", () => {
     expect(sameId("0A1B-22", "0a1b22")).toBe(true);
     expect(sameId("a", "b")).toBe(false);
