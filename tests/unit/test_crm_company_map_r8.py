@@ -353,7 +353,10 @@ async def test_the_eighth_part_folds_into_other(m) -> None:
 
 
 async def test_another_org_never_counts(m) -> None:
-    """RLS and the tenant term. Mutation: the org term of the company join left out."""
+    """RLS keeps each other org out. The org term of each join is a second
+    guard: with one term left out the test stays green, because RLS still holds
+    (run on 2026-12-12). Mutation that turns it red: a read as a role that
+    bypasses RLS, which the app role is not."""
     seed(m)
     m.deal("B2", "Qualification 2 > Won 5", org=m.b)
     a = await read(m)
