@@ -130,6 +130,13 @@ gateway reads them.
   The daily clean-up still runs. :func:`recycle_bin_allowed` is the one check. A
   name in the list spends nothing, so its flip is gate ``enforcement-flip``.
   Fence: ``tests/unit/test_crm_recycle_r8.py``.
+* ``CRM_TASK_LINKS_ORGS`` — the organization ids whose tasks may name a CRM record
+  (CRX rung 8a, task 6141, ``crm_complete.md`` §14). The grammar is the one of
+  ``CRM_ORGS``. An empty list allows no organization: a CRM link on a task is the
+  plain URL of before, each ``/crm/.../tasks`` path answers 404, and
+  ``GET /crm/mode`` leaves out ``task_links``. :func:`task_links_allowed` is the one
+  check. A name in the list spends nothing, so its flip is gate
+  ``enforcement-flip``. Fence: ``tests/unit/test_crm_task_links_r8.py``.
 * ``CRM_MIRROR_JOURNEY_ORGS`` — the organization ids whose Zoho mirror keeps the
   moves of its leads and deals (CRX rung 7a, task 6145, ``crm_complete.md``
   §13). The grammar is the one of ``CRM_ORGS``. An empty list allows no
@@ -866,6 +873,24 @@ def recycle_bin_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_recycle_bin_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_task_links_orgs() -> frozenset[str]:
+    """The organization ids whose tasks may name a CRM record (CRX 8a). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_task_links_orgs or ""))
+
+
+def task_links_allowed(organization_id: str | None) -> bool:
+    """True when a task of this org may name a CRM record (CRX 8a, task 6141).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_TASK_LINKS_ORGS``, or ``*`` there. It reads the settings and
+    nothing else, so a SIGHUP reload applies a flip (``docs/flag_reload.md``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_task_links_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
