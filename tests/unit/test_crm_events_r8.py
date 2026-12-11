@@ -218,7 +218,7 @@ class TestTheMoves:
         lead = await _lead(p, a)
         _forget(p)
         stage = _q(p, "SELECT id FROM crm_lead_statuses WHERE organization_id = CAST(:o AS uuid) "
-                      "AND id <> CAST(:s AS uuid) LIMIT 1", o=a, s=lead["status_id"])[0].id
+                      "AND id <> CAST(:s AS uuid) AND type NOT IN ('lost', 'won') LIMIT 1", o=a, s=lead["status_id"])[0].id
         await _ok(p, _rep(a), "PATCH", f"/leads/{lead['id']}", {"status_id": str(stage)})
         assert p.events == []
 
