@@ -65,7 +65,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager
 from functools import partial
 from typing import Any
 
@@ -84,6 +84,7 @@ from gateway.routes.crm import flags, form_deal, own_modules
 from gateway.routes.crm.core import OWN_MODULE, assert_writable, current_tenant
 from gateway.routes.crm.form_lead import (
     DESCRIPTION_MAX,
+    ROW_WAIT_MS,
     add_activity,
     note_subject,
     phone_key,
@@ -127,7 +128,6 @@ _SERVER_FILLS = frozenset({"added_at", "owner", "contact", "answers"})
 #: The Studio lock first: a publish holds it for seconds, and the retry job runs
 #: the post again. Then a row or a person that another post holds.
 STUDIO_WAIT_MS = 100
-ROW_WAIT_MS = 1_000
 
 #: The line of the note when the Studio store has no room for the record.
 FULL_LINE = (
@@ -203,13 +203,10 @@ async def every(db: Any) -> list[FormTarget]:
     return [target_of(own) for own in await own_modules.read_modules(db)]
 
 
-def form_wait(db: Any, target_id: str) -> AbstractAsyncContextManager[None]:
-    """The bound of the wait for the form row, when the form feeds a module.
-    Past it, ``StoreBusy``, and the door answers 503. A lead or a deal form
-    waits as before."""
-    if packages_store.is_org_object(target_id):
-        return objects_store.bounded_wait(db, ROW_WAIT_MS)
-    return nullcontext()
+def form_wait(db: Any) -> AbstractAsyncContextManager[None]:
+    """The bound of the wait for the form row, for each target (its value is :data:`ROW_WAIT_MS` of ``form_lead``). Past it,
+    ``StoreBusy``, and the door answers 503."""
+    return objects_store.bounded_wait(db, ROW_WAIT_MS)
 
 
 def lost(target_id: str) -> FormTarget:
