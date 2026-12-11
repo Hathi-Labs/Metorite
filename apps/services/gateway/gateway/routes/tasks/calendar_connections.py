@@ -251,8 +251,16 @@ async def connect(
     past the cap answers 409 ``too_many_accounts``. Mail and calendar stay separate grants (D215).
     """
     org, me = _scope(user)
-    hint = me
-    if body is not None and body.login_hint is not None:
+    hint: str | None = me
+    if body is None or body.login_hint is None:
+        # CE-10i-3: "Add another ... calendar". My own address as the hint would
+        # sign me in to the account that is already here, so the provider asks.
+        if flags.multi_account_allowed(org, me):
+            async with _tenant_session() as db:
+                if any(c.provider == ROWS[provider] and c.status != store.STATUS_DISCONNECTED
+                       for c in await connections.member_connections(db, org, me)):
+                    hint = None
+    else:
         want = body.login_hint.strip().lower()
         if not _EMAIL.match(want):
             raise HTTPException(status_code=422, detail="unknown_mailbox")

@@ -592,6 +592,38 @@ async def test_r8_at_the_cap_no_offer_shows_and_a_new_address_is_refused(w) -> N
     assert (no.status_code, no.json()["detail"]) == (409, "too_many_accounts")
 
 
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_add_another_asks_which_account(w, monkeypatch) -> None:
+    """CE-10i-3. The first connect names my own address. With an account of this
+    provider here, no hint goes out, so the provider asks which account. Mutation:
+    keep ``hint = me`` -> the provider opens the account that is already here."""
+    assert (await press(w, None)).status_code == 200
+    await consent(w, A)
+    assert (await press(w, None)).status_code == 200
+    assert (await press(w, None, word="outlook")).status_code == 200
+    assert w.google.hints == [ANA, None] and w.outlook.hints == [ANA]
+    # A colleague with no account keeps the own hint. So does a member with the flag off.
+    assert (await press(w, None, member=BOB)).status_code == 200
+    assert w.google.hints[-1] == BOB
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "calendar_multi_account_orgs", "", raising=False)
+    assert (await press(w, None)).status_code == 200
+    assert w.google.hints[-1] == ANA
+
+
+def test_google_lets_me_choose_when_there_is_no_hint() -> None:
+    from gateway.calendar_sync.google import GoogleCalendar
+
+    from tests.unit.test_calendar_sync_read import CLIENT, FakeHttp
+
+    prov = GoogleCalendar(CLIENT, FakeHttp())  # type: ignore[arg-type]
+    assert "prompt=consent&" in prov.consent_url(state="S", login_hint=ANA) + "&"
+    url = prov.consent_url(state="S")
+    assert "prompt=consent+select_account" in url and "login_hint" not in url
+
+
 def test_the_row_of_an_account_goes_by_id_then_by_address() -> None:
     def row(**meta: Any) -> Any:
         return SimpleNamespace(provider_meta=meta)
