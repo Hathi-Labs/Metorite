@@ -135,10 +135,19 @@ def _opens(verb: str, table: str, rest: str) -> bool:
     return columns is None or not columns <= HARMLESS[table]
 
 
+#: A piece of a SET list that the code builds: one assignment, and no more.
+_PIECE = re.compile(
+    r'(?:\w+\.)?"?(?:visibility|user_id|subject|session_id)"?\s*=\s*[^=<>]*', re.I)
+
+
 def _openings(text: str) -> list[str]:
-    """Each statement of *text* that can open a chat, on one line."""
+    """Each statement of *text* that can open a chat, on one line. A piece of a
+    SET list counts too, such as ``visibility = :v``: the code can put it into
+    the ``{}`` of a known statement."""
     flat = " ".join(_COMMENT.sub(" ", text).split())
     found = list(_WRITE.finditer(flat))
+    if not found and _PIECE.fullmatch(flat) and not re.search(r"\b(?:and|or)\b", flat, re.I):
+        return [flat]
     out = []
     for i, m in enumerate(found):
         end = found[i + 1].start() if i + 1 < len(found) else len(flat)
@@ -285,6 +294,9 @@ def found() -> list[tuple[str, str, int, str]]:
             rel = path.relative_to(ROOT).as_posix()
             rows = (_python(source) if path.suffix == ".py"
                     else [("<sql>", 0, s) for s in _openings(source)])
+            # A piece counts only beside a statement whose SET the code builds.
+            if not any(re.search(r"\bset \{", s, re.I) for _fn, _line, s in rows):
+                rows = [r for r in rows if _WRITE.search(r[2])]
             out.extend((rel, fn, line, _pin(s)) for fn, line, s in rows)
     return out
 
@@ -347,8 +359,13 @@ TRIES = (
     "INSERT INTO chat_message SELECT * FROM chat_message",
     "INSERT INTO chat_message (id, session_id) SELECT (SELECT 1 FROM x), m.s FROM chat_message m",
     "UPDATE chat_message SET session_id = :new WHERE session_id = :old",
+    # A piece that the code puts into the SET of a known statement.
+    "visibility = :v", "visibility = 'org'", "s.visibility = COALESCE(:v, 'org')",
+    "user_id = :u", "subject = :x",
 )
 QUIET = (
+    "title = :title", "archived_at = NULL", "s.user_id = :uid AND s.id = :id",
+    "visibility", "history_visibility = :h", "visibility == 'org'",
     "SELECT subject FROM chat_session_participant",
     "DELETE FROM chat_session_participant WHERE session_id = :s",
     "UPDATE chat_session_participant SET role = :r WHERE subject = :s",

@@ -544,10 +544,14 @@ async def mark_untrusted_answer(
     if session is None:
         _log.warning("egress.untrusted_answer_unmarked")
         return False
-    with _MARKED_LOCK:
-        _MARKED_SESSIONS.add(session, source)
-        if _MARKED_SESSIONS.source(session) == MARK_SOURCE_TEAM_CHAT:
-            source = MARK_SOURCE_TEAM_CHAT
+    if source != MARK_SOURCE_TEAM_CHAT:
+        # A team chat joins the process set only when Redis holds its mark
+        # (below). Its caller gives no message before that, so a mark that
+        # failed must not hold a chat that read nothing (TC-3a).
+        with _MARKED_LOCK:
+            _MARKED_SESSIONS.add(session, source)
+            if _MARKED_SESSIONS.source(session) == MARK_SOURCE_TEAM_CHAT:
+                source = MARK_SOURCE_TEAM_CHAT
     if _minted_session(ctx if ctx is not None else _bound_context()):
         _log.info("egress.untrusted_answer_marked", store="process", source=source)
         return True
@@ -563,10 +567,10 @@ async def mark_untrusted_answer(
                 # TC-3a: a team chat wins over email, also after a restart
                 # emptied the process cache. It picks words only.
                 source = MARK_SOURCE_TEAM_CHAT
-                with _MARKED_LOCK:
-                    _MARKED_SESSIONS.add(session, source)
             if source != MARK_SOURCE_PROGRAM:
                 await client.setex(mark, MARK_TTL_S, source)
+                with _MARKED_LOCK:
+                    _MARKED_SESSIONS.add(session, source)
             elif not (await client.set(mark, MARK_SOURCE_PROGRAM, ex=MARK_TTL_S, nx=True)
                       or await client.expire(mark, MARK_TTL_S)):
                 # ``SET NX`` keeps a mark that is there already, and ``EXPIRE``

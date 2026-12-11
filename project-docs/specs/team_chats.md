@@ -218,6 +218,7 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 
 **What stays open, by name.**
 
+- A deleted chat comes back with no mark when the gateway restarted AND Redis lost the mark.
 - When Redis loses the mark, the cards of a held chat are off until the next hold reads the column. The end of each run is such a hold.
 - A reply that the member SENDS teaches the mailbox, as each sent reply does (`_learn_from_sent`).
 - A draft goes to Drafts with no card, so in a shared mailbox a colleague can read it.

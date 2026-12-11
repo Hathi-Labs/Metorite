@@ -138,8 +138,12 @@ async def test_a_fault_of_redis_is_a_no(store, marks, monkeypatch) -> None:
     def _down() -> Any:
         raise ConnectionError("no Redis")
 
-    monkeypatch.setattr(egress, "get_tenant_redis", _down)
-    assert await egress.mark_team_chat_read() is egress.TeamChatMark.UNAVAILABLE
+    with monkeypatch.context() as m:
+        m.setattr(egress, "get_tenant_redis", _down)
+        assert await egress.mark_team_chat_read() is egress.TeamChatMark.UNAVAILABLE
+    # The chat read nothing, so nothing holds it.
+    assert not egress.read_untrusted_answer()
+    assert await egress.session_mark_state() == egress.MARK_CLEAR
 
 
 @pytest.mark.parametrize("ctx", [
