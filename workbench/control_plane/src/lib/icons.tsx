@@ -141,6 +141,8 @@ import { CaretUpIcon } from "@phosphor-icons/react/dist/ssr/CaretUp";
 import { CaretUpDownIcon } from "@phosphor-icons/react/dist/ssr/CaretUpDown";
 import { CatIcon } from "@phosphor-icons/react/dist/ssr/Cat";
 import { ChartBarIcon } from "@phosphor-icons/react/dist/ssr/ChartBar";
+import { ChartDonutIcon } from "@phosphor-icons/react/dist/ssr/ChartDonut";
+import { ChartPolarIcon } from "@phosphor-icons/react/dist/ssr/ChartPolar";
 import { ChatIcon } from "@phosphor-icons/react/dist/ssr/Chat";
 import { ChatCircleIcon } from "@phosphor-icons/react/dist/ssr/ChatCircle";
 import { ChatCircleDotsIcon } from "@phosphor-icons/react/dist/ssr/ChatCircleDots";
@@ -152,6 +154,7 @@ import { CheckIcon } from "@phosphor-icons/react/dist/ssr/Check";
 import { CheckCircleIcon } from "@phosphor-icons/react/dist/ssr/CheckCircle";
 import { CheckSquareIcon } from "@phosphor-icons/react/dist/ssr/CheckSquare";
 import { ChecksIcon } from "@phosphor-icons/react/dist/ssr/Checks";
+import { ChefHatIcon } from "@phosphor-icons/react/dist/ssr/ChefHat";
 import { CircleIcon } from "@phosphor-icons/react/dist/ssr/Circle";
 import { CircleDashedIcon } from "@phosphor-icons/react/dist/ssr/CircleDashed";
 import { CircleHalfIcon } from "@phosphor-icons/react/dist/ssr/CircleHalf";
@@ -188,12 +191,13 @@ import { DatabaseIcon } from "@phosphor-icons/react/dist/ssr/Database";
 import { DesktopIcon } from "@phosphor-icons/react/dist/ssr/Desktop";
 import { DeviceMobileIcon } from "@phosphor-icons/react/dist/ssr/DeviceMobile";
 import { DoorOpenIcon } from "@phosphor-icons/react/dist/ssr/DoorOpen";
-import { DotOutlineIcon } from "@phosphor-icons/react/dist/ssr/DotOutline";
+import { DotIcon } from "@phosphor-icons/react/dist/ssr/Dot";
 import { DotsSixIcon } from "@phosphor-icons/react/dist/ssr/DotsSix";
 import { DotsSixVerticalIcon } from "@phosphor-icons/react/dist/ssr/DotsSixVertical";
 import { DotsThreeIcon } from "@phosphor-icons/react/dist/ssr/DotsThree";
 import { DotsThreeVerticalIcon } from "@phosphor-icons/react/dist/ssr/DotsThreeVertical";
 import { DownloadSimpleIcon } from "@phosphor-icons/react/dist/ssr/DownloadSimple";
+import { DropIcon } from "@phosphor-icons/react/dist/ssr/Drop";
 import { EnvelopeSimpleIcon } from "@phosphor-icons/react/dist/ssr/EnvelopeSimple";
 import { EnvelopeSimpleOpenIcon } from "@phosphor-icons/react/dist/ssr/EnvelopeSimpleOpen";
 import { EraserIcon } from "@phosphor-icons/react/dist/ssr/Eraser";
@@ -244,6 +248,7 @@ import { GridFourIcon } from "@phosphor-icons/react/dist/ssr/GridFour";
 import { HammerIcon } from "@phosphor-icons/react/dist/ssr/Hammer";
 import { HandIcon } from "@phosphor-icons/react/dist/ssr/Hand";
 import { HandHeartIcon } from "@phosphor-icons/react/dist/ssr/HandHeart";
+import { HandPointingIcon } from "@phosphor-icons/react/dist/ssr/HandPointing";
 import { HandshakeIcon } from "@phosphor-icons/react/dist/ssr/Handshake";
 import { HardDriveIcon } from "@phosphor-icons/react/dist/ssr/HardDrive";
 import { HardDrivesIcon } from "@phosphor-icons/react/dist/ssr/HardDrives";
@@ -383,7 +388,6 @@ import { StarIcon } from "@phosphor-icons/react/dist/ssr/Star";
 import { StethoscopeIcon } from "@phosphor-icons/react/dist/ssr/Stethoscope";
 import { StopCircleIcon } from "@phosphor-icons/react/dist/ssr/StopCircle";
 import { SunIcon } from "@phosphor-icons/react/dist/ssr/Sun";
-import { SunDimIcon } from "@phosphor-icons/react/dist/ssr/SunDim";
 import { SunHorizonIcon } from "@phosphor-icons/react/dist/ssr/SunHorizon";
 import { SwapIcon } from "@phosphor-icons/react/dist/ssr/Swap";
 import { TableIcon } from "@phosphor-icons/react/dist/ssr/Table";
@@ -391,6 +395,7 @@ import { TagIcon } from "@phosphor-icons/react/dist/ssr/Tag";
 import { TargetIcon } from "@phosphor-icons/react/dist/ssr/Target";
 import { TerminalIcon } from "@phosphor-icons/react/dist/ssr/Terminal";
 import { TerminalWindowIcon } from "@phosphor-icons/react/dist/ssr/TerminalWindow";
+import { TextAUnderlineIcon } from "@phosphor-icons/react/dist/ssr/TextAUnderline";
 import { TextAaIcon } from "@phosphor-icons/react/dist/ssr/TextAa";
 import { TextAlignCenterIcon } from "@phosphor-icons/react/dist/ssr/TextAlignCenter";
 import { TextAlignJustifyIcon } from "@phosphor-icons/react/dist/ssr/TextAlignJustify";
@@ -537,10 +542,14 @@ export type IconGlyph = ForwardRefExoticComponent<
  */
 export const iconWeights: boolean = process.env.NEXT_PUBLIC_BRAND === "aroh";
 
-/** A row of the table: a glyph, or a glyph drawn as its mirror image. */
-type PackEntry = PhosphorGlyph | { flip: PhosphorGlyph };
+/**
+ * A row of the table: a glyph, a glyph drawn as its mirror image, or a glyph
+ * that draws the Fill weight when the call site names no weight.
+ */
+type PackEntry = PhosphorGlyph | { flip: PhosphorGlyph } | { solid: PhosphorGlyph };
 
 const mirrored = (flip: PhosphorGlyph): PackEntry => ({ flip });
+const solid = (glyph: PhosphorGlyph): PackEntry => ({ solid: glyph });
 
 /**
  * Lucide name to Phosphor glyph, for each name that the app uses.
@@ -548,7 +557,12 @@ const mirrored = (flip: PhosphorGlyph): PackEntry => ({ flip });
  * - A name with no row draws its Lucide glyph (`packIcon`), so the app never
  *   breaks. `lib/iconPack.test.ts` fails on a name in use with no row.
  * - Two Lucide names may share a glyph, where Phosphor has one drawing for
- *   both (`Trash` and `Trash2`), or has no closer one (`StarOff`).
+ *   both (`Trash` and `Trash2`), or has no closer one (`SearchX`).
+ * - Two names that sit side by side must NOT share a glyph. The apps of the
+ *   navigation are the case: `FolderKanban` (Projects) and `KanbanSquare`
+ *   (CRM). `lib/iconPack.test.ts` holds it for `nav.ts`.
+ * - Phosphor has no star with a stroke through it. `StarOff` is the solid
+ *   star: the action that removes a star shows the star that is set.
  * - The right-hand panel names take the mirror image of the left-hand glyph.
  */
 let PHOSPHOR: Record<string, PackEntry> | null = null;
@@ -569,7 +583,7 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     BadgeCheck: SealCheckIcon, Ban: ProhibitIcon, BarChart2: ChartBarIcon, BarChart3: ChartBarIcon,
     Barcode: BarcodeIcon, Battery: BatteryFullIcon, BatteryLow: BatteryLowIcon,
     BatteryMedium: BatteryMediumIcon, Bell: BellIcon, BellOff: BellSlashIcon,
-    BellPlus: BellSimpleRingingIcon, BellRing: BellRingingIcon,
+    Baseline: TextAUnderlineIcon, BellPlus: BellSimpleRingingIcon, BellRing: BellRingingIcon,
     BetweenHorizontalEnd: RowsPlusBottomIcon, BetweenHorizontalStart: RowsPlusTopIcon,
     BetweenVerticalEnd: ColumnsPlusRightIcon, BetweenVerticalStart: ColumnsPlusLeftIcon,
     Blocks: LegoIcon, Bold: TextBIcon, BookMarked: BookBookmarkIcon, BookOpen: BookOpenIcon,
@@ -591,14 +605,14 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     CirclePause: PauseCircleIcon, CirclePlus: PlusCircleIcon, CircleSlash: ProhibitIcon,
     CircleStop: StopCircleIcon, CircleX: XCircleIcon, ClipboardCheck: ClipboardTextIcon,
     ClipboardList: ClipboardTextIcon, ClipboardPaste: ClipboardIcon, Clock: ClockIcon,
-    Cloud: CloudIcon, CloudOff: CloudSlashIcon, CloudSun: CloudSunIcon, Code: CodeSimpleIcon,
+    ChefHat: ChefHatIcon, Cloud: CloudIcon, CloudOff: CloudSlashIcon, CloudSun: CloudSunIcon, Cloudy: CloudIcon, Code: CodeSimpleIcon,
     Code2: CodeIcon, Coffee: CoffeeIcon, Cog: GearIcon, Coins: CoinsIcon, Columns: ColumnsIcon,
     Columns2: ColumnsIcon, Columns3: ColumnsIcon, Columns4: ColumnsIcon, Command: CommandIcon,
     Compass: CompassIcon, Computer: DesktopIcon, Contact: IdentificationCardIcon, Copy: CopyIcon,
     CopyX: CopySimpleIcon, CornerDownLeft: ArrowElbowDownLeftIcon,
     CornerDownRight: ArrowElbowDownRightIcon, Cpu: CpuIcon, CreditCard: CreditCardIcon,
     Crosshair: CrosshairIcon, Currency: CurrencyCircleDollarIcon, Database: DatabaseIcon,
-    Delete: BackspaceIcon, Diff: PlusMinusIcon, DoorOpen: DoorOpenIcon, Dot: DotOutlineIcon,
+    Delete: BackspaceIcon, Diff: PlusMinusIcon, Donut: ChartDonutIcon, DoorOpen: DoorOpenIcon, Droplets: DropIcon, Dot: DotIcon,
     Download: DownloadSimpleIcon, Edit: NotePencilIcon, Ellipsis: DotsThreeIcon,
     Eraser: EraserIcon, Expand: ArrowsOutIcon, ExternalLink: ArrowSquareOutIcon, Eye: EyeIcon,
     EyeOff: EyeSlashIcon, Factory: FactoryIcon, File: FileIcon, FileArchive: FileZipIcon,
@@ -607,10 +621,10 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     FileSearch: FileMagnifyingGlassIcon, FileSpreadsheet: FileXlsIcon, FileText: FileTextIcon,
     FileX: FileXIcon, Files: FilesIcon, Filter: FunnelIcon, FilterX: FunnelXIcon, Flag: FlagIcon,
     Flame: FireIcon, FlaskConical: FlaskIcon, Focus: CrosshairSimpleIcon, Folder: FolderIcon,
-    FolderClosed: FolderSimpleIcon, FolderInput: FolderOpenIcon, FolderKanban: KanbanIcon,
+    FolderClosed: FolderSimpleIcon, FolderInput: FolderOpenIcon, FolderKanban: FoldersIcon,
     FolderOpen: FolderOpenIcon, FolderPlus: FolderPlusIcon, FolderTree: TreeStructureIcon,
     FolderUp: UploadSimpleIcon, Folders: FoldersIcon, Footprints: FootprintsIcon,
-    Form: TextboxIcon, Forward: ArrowBendUpRightIcon, Funnel: FunnelIcon, Gauge: GaugeIcon,
+    Form: TextboxIcon, Forward: ArrowBendUpRightIcon, Funnel: FunnelIcon, Gauge: GaugeIcon, Grid: GridFourIcon,
     Gem: SketchLogoIcon, GitBranch: GitBranchIcon, GitCommitHorizontal: GitCommitIcon,
     GitCompareArrows: GitDiffIcon, GitFork: GitForkIcon, GitMerge: GitMergeIcon,
     GitPullRequest: GitPullRequestIcon, GitPullRequestClosed: GitPullRequestIcon,
@@ -656,15 +670,15 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     PencilLine: PencilLineIcon, Percent: PercentIcon, Phone: PhoneIcon, PhoneCall: PhoneCallIcon,
     PhoneIncoming: PhoneIncomingIcon, PhoneOff: PhoneSlashIcon, Pilcrow: ParagraphIcon,
     Pin: PushPinIcon, PinOff: PushPinSlashIcon, Plane: AirplaneTiltIcon, Play: PlayIcon,
-    Plug: PlugIcon, PlugZap: PlugChargingIcon, Plus: PlusIcon, Power: PowerIcon,
+    Plug: PlugIcon, PlugZap: PlugChargingIcon, Plus: PlusIcon, Pointer: HandPointingIcon, Power: PowerIcon,
     PowerOff: PowerIcon, Presentation: PresentationIcon, Printer: PrinterIcon,
-    Puzzle: PuzzlePieceIcon, Quote: QuotesIcon, Radio: BroadcastIcon, Receipt: ReceiptIcon,
+    Puzzle: PuzzlePieceIcon, Quote: QuotesIcon, Radar: ChartPolarIcon, Radio: BroadcastIcon, Receipt: ReceiptIcon,
     Redo: ArrowUUpRightIcon, Redo2: ArrowUUpRightIcon, RefreshCcw: ArrowsCounterClockwiseIcon,
     RefreshCw: ArrowsClockwiseIcon, RemoveFormatting: TextTSlashIcon, Repeat: RepeatIcon,
     Replace: SwapIcon, Reply: ArrowBendUpLeftIcon, ReplyAll: ArrowBendDoubleUpLeftIcon,
     Rocket: RocketLaunchIcon, Rose: FlowerIcon, RotateCcw: ArrowCounterClockwiseIcon,
     RotateCw: ArrowClockwiseIcon, Router: WifiHighIcon, Rows3: RowsIcon, Save: FloppyDiskIcon,
-    Scale: ScalesIcon, Scan: ScanIcon, ScanEye: EyeglassesIcon, ScrollText: ScrollIcon,
+    Scale: ScalesIcon, Scan: ScanIcon, ScanEye: EyeglassesIcon, Scroll: ScrollIcon, ScrollText: ScrollIcon,
     Search: MagnifyingGlassIcon, SearchX: MagnifyingGlassIcon, Section: SquareSplitVerticalIcon,
     Send: PaperPlaneTiltIcon, SeparatorHorizontal: SplitVerticalIcon, Server: HardDrivesIcon,
     Settings: GearSixIcon, Settings2: SlidersHorizontalIcon, Shapes: ShapesIcon, Share: ExportIcon,
@@ -677,10 +691,10 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     Speaker: SpeakerHifiIcon, Square: SquareIcon, SquareArrowOutUpRight: ArrowSquareOutIcon,
     SquareCheck: CheckSquareIcon, SquareCode: CodeBlockIcon, SquareKanban: KanbanIcon,
     SquarePen: NotePencilIcon, SquareTerminal: TerminalWindowIcon, Star: StarIcon,
-    StarOff: StarIcon, Stethoscope: StethoscopeIcon, StickyNote: NoteIcon,
+    StarOff: solid(StarIcon), Stethoscope: StethoscopeIcon, StickyNote: NoteIcon,
     StretchHorizontal: ArrowsOutLineHorizontalIcon, Strikethrough: TextStrikethroughIcon,
     Subscript: TextSubscriptIcon, Sun: SunIcon, SunMoon: CircleHalfIcon, Sunrise: SunHorizonIcon,
-    Sunset: SunDimIcon, Superscript: TextSuperscriptIcon, Table: TableIcon, Table2: TableIcon,
+    Sunset: SunHorizonIcon, Superscript: TextSuperscriptIcon, Table: TableIcon, Table2: TableIcon,
     TableCellsMerge: ArrowsMergeIcon, TableCellsSplit: ArrowsSplitIcon, Tag: TagIcon,
     Tags: TagIcon, Target: TargetIcon, Telescope: BinocularsIcon, Terminal: TerminalIcon,
     Text: TextAlignLeftIcon, TextCursorInput: TextboxIcon, ThumbsDown: ThumbsDownIcon,
@@ -719,7 +733,8 @@ function hasA11yProp(props: Record<string, unknown>): boolean {
  */
 function phosphorAdapter(name: string, entry: PackEntry): IconGlyph {
   const flip = "flip" in entry;
-  const Glyph: PhosphorGlyph = "flip" in entry ? entry.flip : entry;
+  const preset = "solid" in entry;
+  const Glyph: PhosphorGlyph = "flip" in entry ? entry.flip : "solid" in entry ? entry.solid : entry;
   const Adapter: IconGlyph = forwardRef(function PhosphorAdapter(props, ref) {
     const { size = 24, strokeWidth, absoluteStrokeWidth, fill, color, weight, ...rest } = props;
     void strokeWidth;
@@ -729,7 +744,7 @@ function phosphorAdapter(name: string, entry: PackEntry): IconGlyph {
     return createElement(Glyph, {
       ref,
       size,
-      weight: weight ?? (filled ? "fill" : "bold"),
+      weight: weight ?? (filled || preset ? "fill" : "bold"),
       color: color ?? (painted && fill !== "currentColor" ? fill : undefined),
       ...(flip ? { mirrored: true } : null),
       ...(hasA11yProp(rest) ? null : { "aria-hidden": true }),
@@ -765,10 +780,12 @@ function packIcon(table: Record<string, PackEntry>, name: string): IconGlyph {
   const key = name && typeof name === "string" ? name : "Zap";
   const known = packGlyphs.get(key);
   if (known) return known;
-  const entry = table[key] ?? table[toPascal(key)];
+  // `Object.hasOwn`: an agent can name anything, and "constructor" is not a row.
+  const row = Object.hasOwn(table, key) ? key : toPascal(key);
+  const entry = Object.hasOwn(table, row) ? table[row] : undefined;
   // A name that no pack knows draws the fallback of the pack, and takes no
-  // place in the map: an agent can name anything.
-  if (!entry && !isKnownIcon(key)) return packIcon(table, "Zap");
+  // place in the map.
+  if (!entry && (key in Object.prototype || !isKnownIcon(key))) return packIcon(table, "Zap");
   const glyph = entry ? phosphorAdapter(key, entry) : lucideInPack(key, resolveLucideIcon(key));
   packGlyphs.set(key, glyph);
   return glyph;
@@ -792,7 +809,7 @@ export function resolveIcon(name: string): IconGlyph {
  */
 export function hasPackGlyph(name: string): boolean {
   if (!PHOSPHOR || !name) return false;
-  return PHOSPHOR[name] != null || PHOSPHOR[toPascal(name)] != null;
+  return Object.hasOwn(PHOSPHOR, name) || Object.hasOwn(PHOSPHOR, toPascal(name));
 }
 
 /** The Lucide names that have a row in the pack table. Empty in a Metorite build. */

@@ -70,7 +70,8 @@ const NOT_A_GLYPH = new Set(["Icon", "icon"]);
 
 /** The places where a file names an icon with a literal, in any spelling. */
 const NAME_SITES = [
-  /<Icon\b[^>]*?\bname=\{?\s*["']([A-Za-z0-9-]+)["']/g,
+  // `\w*Icon`: a wrapper such as `TIcon` takes a name too.
+  /<\w*Icon\b[^>]*?\bname=\{?\s*["']([A-Za-z0-9-]+)["']/g,
   /\bthemedIcon\(\s*["']([A-Za-z0-9-]+)["']/g,
   /\bresolveIcon\(\s*["']([A-Za-z0-9-]+)["']/g,
   /\bicon(?:Name)?\s*[=:]\s*\{?\s*["']([A-Za-z][A-Za-z0-9-]+)["']/gi,
@@ -99,6 +100,12 @@ function namesInUse(isKnownIcon: (name: string) => boolean): Map<string, string>
       for (const m of text.matchAll(site)) add(m[1], file);
     }
     for (const m of text.matchAll(/["'`]([A-Z][A-Za-z0-9]+)["'`]/g)) add(m[1], file);
+    // A file that draws through `TIcon` holds its names in lower case, and
+    // some sit in a data row (`["chef-hat", …]`). So each lower-case literal
+    // of such a file counts.
+    if (/\bTIcon\b/.test(text)) {
+      for (const m of text.matchAll(/["'`]([a-z][a-z0-9]*(?:-[a-z0-9]+)*)["'`]/g)) add(m[1], file);
+    }
   }
   inUse = found;
   return found;
@@ -278,6 +285,37 @@ describe("an Aroh build draws Phosphor", SLOW, () => {
     expect(icons.resolveIcon("no-such-icon")).toBe(icons.resolveIcon("Zap"));
     expect(icons.resolveIcon("")).toBe(icons.resolveIcon("Zap"));
     expect(draw({ name: "no-such-icon" })).toContain('viewBox="0 0 256 256"');
+  });
+
+  it("a name of Object.prototype draws the fallback, and never throws", () => {
+    const { icons, draw } = aroh;
+    for (const name of ["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"]) {
+      expect(icons.resolveIcon(name), name).toBe(icons.resolveIcon("Zap"));
+      expect(icons.hasPackGlyph(name), name).toBe(false);
+      expect(draw({ name }), name).toContain('viewBox="0 0 256 256"');
+    }
+  });
+
+  it("two apps of the navigation never share a glyph", () => {
+    // A collapsed rail shows only the glyph. Projects and CRM had one glyph
+    // for two Lucide names (task 6080, verifier finding 1).
+    const { draw } = aroh;
+    const names = [...new Set([...read("lib/nav.ts").matchAll(/\bicon:\s*"([A-Za-z0-9]+)"/g)].map((m) => m[1]))];
+    expect(names.length).toBeGreaterThan(15);
+    const byMarkup = new Map<string, string>();
+    for (const name of names) {
+      const markup = draw({ name });
+      expect(byMarkup.get(markup), `${name} draws the glyph of ${byMarkup.get(markup)}`).toBeUndefined();
+      byMarkup.set(markup, name);
+    }
+  });
+
+  it("the action that removes a star draws the solid star, not the star again", () => {
+    const { draw } = aroh;
+    expect(draw({ name: "StarOff" })).not.toBe(draw({ name: "Star" }));
+    expect(draw({ name: "StarOff" })).toBe(draw({ name: "Star", weight: "fill" }));
+    // A call site that names a weight still wins.
+    expect(draw({ name: "StarOff", weight: "bold" })).toBe(draw({ name: "Star" }));
   });
 
   it("the name vocabulary stays Lucide", () => {

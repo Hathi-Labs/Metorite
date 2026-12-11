@@ -93,7 +93,11 @@ Rules for the slots:
 - The icon pack reads the literal `process.env.NEXT_PUBLIC_BRAND` in
   `lib/icons.tsx`, and not `arohLook()`. The bundler then drops each Phosphor
   glyph from a Metorite build. `lib/iconPack.test.ts` holds the two answers
-  equal. It also fails on an icon name in use with no row in `PHOSPHOR`.
+  equal for `aroh`, `metorite` and an empty value. It also fails on an icon
+  name in use with no row in `PHOSPHOR`.
+- Write the setting as `BRAND=aroh`, in lower case with no space. `brandKey`
+  also reads `Aroh`, and the icon pack does not. With `BRAND=Aroh` the look
+  is Aroh and the icons stay Lucide. Advisory: no test holds this line.
 - Only `lib/icons.tsx` names an icon library. A sandboxed frame draws Lucide
   in each brand.
 - Only `lib/brand.ts` names the `data-brand` attribute in code. No component
