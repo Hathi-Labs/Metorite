@@ -76,7 +76,10 @@ function showChat(chat: TeamChat): void {
 
 export default function TeamChats() {
   const params = useParams<{ chatId?: string }>();
-  const messageId = useSearchParams().get("message");
+  const query = useSearchParams();
+  const messageId = query.get("message");
+  // A link to a message always opens the messages.
+  const happened = messageId === null && query.get("view") === "happened";
   const router = useRouter();
   const toast = useToast();
   const { isMobile } = useViewMode();
@@ -195,6 +198,7 @@ export default function TeamChats() {
         me={access.email}
         isMobile={isMobile}
         messageId={routeId ? messageId : null}
+        happened={routeId !== null && happened}
         onAct={canManage ? (kind) => act(kind, open) : undefined}
         onGone={onGone}
       />

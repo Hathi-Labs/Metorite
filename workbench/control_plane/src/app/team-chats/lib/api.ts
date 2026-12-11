@@ -13,7 +13,7 @@
 
 import { personDisplayName } from "@/lib/personName";
 
-import { errorWords, type CameIn, type Keep } from "./words";
+import { errorWords, type CameIn, type InsightKind, type Keep } from "./words";
 
 export interface ChatReader {
   email: string;
@@ -54,6 +54,22 @@ export interface FoundPage {
   messages: ChatMessage[];
   read_back_to: string | null;
   more: boolean;
+}
+
+/** What happened in one message of a group (TC-5b, `team_chats.md` §6.2). */
+export interface Insight {
+  id: string;
+  kind: InsightKind;
+  /** The line of the model, which is never empty. */
+  label: string;
+  /** False shows as "Maybe". */
+  sure: boolean;
+  state: "open" | "closed";
+  message_id: string;
+  sent_at: string;
+  sender: string | null;
+  /** The start of the message. It is empty for a voice note or a photo. */
+  body: string;
 }
 
 /** The list, or the words of an answer that shows no group at all. */
@@ -172,6 +188,14 @@ export async function readMessages(
     has_older: body.has_older === true,
     has_newer: body.has_newer === true,
   };
+}
+
+/** What happened in one group in the last 30 days, with the newest message first. */
+export async function readInsights(chatId: string, signal?: AbortSignal): Promise<Insight[]> {
+  const body = (await send(() =>
+    fetch(`/api/team-chats/${chatId}/insights`, { cache: "no-store", signal }),
+  )) as { insights?: Insight[] };
+  return body.insights ?? [];
 }
 
 /**

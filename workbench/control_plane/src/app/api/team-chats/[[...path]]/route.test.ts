@@ -1,4 +1,4 @@
-// `/api/team-chats/[[...path]]` (TC-2b): the seven calls reach the gateway, an
+// `/api/team-chats/[[...path]]` (TC-2b): the calls reach the gateway, an
 // upload passes byte-exact, and an error of the proxy holds no URL.
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -51,6 +51,7 @@ describe("/api/team-chats", () => {
   it.each([
     ["GET", [], "", "/team-chats"],
     ["GET", [ID, "messages"], "?limit=5", `/team-chats/${ID}/messages?limit=5`],
+    ["GET", [ID, "insights"], "", `/team-chats/${ID}/insights`],
     ["PATCH", [ID], "", `/team-chats/${ID}`],
     ["DELETE", [ID], "", `/team-chats/${ID}`],
     ["POST", [], "", "/team-chats"],
