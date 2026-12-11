@@ -58,7 +58,9 @@ describe("the parameters of the route", () => {
   it("sends no sort, no page, no pipeline of the Reports tab and no filter of a Home link", () => {
     const view = viewOf({ sort: "name", dir: "asc", pipelineId: "p1", state: "open", closed: { closed_from: "2026-01-01" }, linked: { company_id: "c1" }, includeConverted: true });
     const q = exploreQuery({ ...EXPLORE_START, entity: "deals", group: "owner" }, view);
-    expect(Object.keys(q).sort()).toEqual(["entity", "group_by", "measure"]);
+    // The deals list narrows to a pipeline, so a picked pipeline narrows the report. A lead list does not.
+    expect(Object.keys(q).sort()).toEqual(["entity", "group_by", "measure", "pipeline_id"]);
+    expect(Object.keys(exploreQuery(EXPLORE_START, view)).sort()).toEqual(["entity", "group_by", "measure"]);
   });
 
   it("sends a picklist filter as the list does", () => {
@@ -274,6 +276,21 @@ describe("the records behind a number", () => {
     expect(go({ ...EXPLORE_START, group: "created_month" }, "2024-02").view?.ranges?.created_to).toBe("2024-02-29");
     expect(go({ ...EXPLORE_START, group: "updated_month" }, "2026-12").view?.ranges).toMatchObject({ updated_from: "2026-12-01", updated_to: "2026-12-31" });
     expect(go({ ...EXPLORE_START, entity: "deals", group: "close_month" }, "2026-04").view?.ranges).toMatchObject({ close_from: "2026-04-01", close_to: "2026-04-30" });
+  });
+
+  it("opens no list for a deal report over two pipelines, because the list shows one", () => {
+    const deals = { ...EXPLORE_START, entity: "deals" as const, group: "owner" as const };
+    const none = drill(deals, base, "a@x.test", fields, true);
+    expect(none.view).toBeNull();
+    expect(none.why).toMatch(/more than one deal pipeline/);
+    expect(drill(deals, base, undefined, fields, true).view).toBeNull();
+    // One pipeline picked: the report and the list read the same one.
+    const picked = drill(deals, { ...base, pipelineId: "p1" }, "a@x.test", fields, true).view;
+    expect(picked).toMatchObject({ tab: "deals", pipelineId: "p1", owner: "a@x.test" });
+    // The group is the pipeline: the key names it.
+    expect(drill({ ...deals, group: "pipeline" }, base, "p2", fields, true).view?.pipelineId).toBe("p2");
+    // Leads and the rest have no such rule.
+    expect(drill(EXPLORE_START, base, "s1", fields, false).view?.pipelineId).toBeNull();
   });
 
   it("keeps the date range of the report beside the month of a group of another date", () => {

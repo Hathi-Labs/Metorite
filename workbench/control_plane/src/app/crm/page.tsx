@@ -1561,6 +1561,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               owners={owners}
               mirror={ctx.mode === "mirror"}
               reloadToken={funnelReload}
+              pipelines={pipelines}
+              statuses={{ leads: store.leadStatuses, deals: store.dealStatuses }}
             />
           ) : view.tab === "reports" ? (
             <Reports

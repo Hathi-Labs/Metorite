@@ -810,8 +810,9 @@ applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`.
 
 `CRM_EXPLORE_ORGS` turns on the Explore screen of the CRM (`crm_complete.md` §15,
-slice 9a, task 6149). For each listed org, a member of the Reports tab picks a
-record kind, a measure, a group and the filters, and sees a chart with its table.
+slice 9a, task 6149). For each listed org, the Reports tab gets an Explore button.
+A member picks a record kind, a measure, a group and the filters. The screen then
+shows a chart with its table.
 `*` lists every org, and the default is empty. Empty keeps the Reports tab as
 before, and `GET /crm/mode` leaves out `explore`. The screen adds no route: it
 reads `GET /crm/aggregate`, which every member of the CRM can read.

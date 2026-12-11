@@ -251,13 +251,14 @@ export function unfit(choice: ExploreChoice, fields: Fields | null): string | nu
  * The parameters of `GET /crm/aggregate` for a choice and the filters of a view.
  *
  * The filters are the ones of the list (`exportQuery`), so the total counts the
- * rows of the list. The sort, the page and the pipeline of the Reports tab are
- * not filters of a report, so they never go.
+ * rows of the list. The sort and the page are not filters of a report, so they
+ * never go. The pipeline goes for deals only, as the list narrows by it.
  */
 export function exploreQuery(choice: ExploreChoice, view: CrmView): Record<string, string> {
   const clean: CrmView = {
     ...view,
-    pipelineId: null,
+    // Only the deals list narrows to a pipeline (`resolvePipeline`). A lead list covers every one.
+    pipelineId: choice.entity === "deals" ? view.pipelineId : null,
     sort: null,
     linked: {},
     state: null,
@@ -472,6 +473,8 @@ const MONTH = /^\d{4}-\d{2}$/;
 /** What a press on a group cannot open, said in plain words. */
 export const NO_LINK_OTHER = "The Other row holds many groups, so it has no one list. Add a filter to see them.";
 export const NO_LINK_NONE = "This group holds the records with no value, and the list cannot filter on an empty value yet.";
+export const NO_LINK_PIPELINES =
+  "This company has more than one deal pipeline, and the list shows one at a time. Pick a pipeline above to open these records.";
 export const NO_LINK_FIELD = "The list cannot filter by this field yet, so the records of this group do not open.";
 
 /** The filters of a view that a press carries to the list. A kind of record does not take another kind's filters. */
@@ -480,6 +483,7 @@ function carry(view: CrmView, entity: EntitySlug): CrmView {
     ...DEFAULT_VIEW,
     tab: entity,
     layout: "list",
+    pipelineId: entity === "deals" ? view.pipelineId : null,
     q: view.q,
     owner: view.owner,
     statusId: entity === "leads" || entity === "deals" ? view.statusId : null,
@@ -494,10 +498,19 @@ function carry(view: CrmView, entity: EntitySlug): CrmView {
 /**
  * The list behind one group: the same filters, and the group as one more filter.
  * Null (with the reason in `why`) for a group that the list cannot filter by.
- * `key` null is the group of records with no value.
+ * `key` null is the group of records with no value. `many` is true for a deal
+ * report over two pipelines or more with none picked.
  */
-export function drill(choice: ExploreChoice, view: CrmView, key: string | null | undefined, fields?: Fields | null): { view: CrmView | null; why: string | null } {
+export function drill(
+  choice: ExploreChoice,
+  view: CrmView,
+  key: string | null | undefined,
+  fields?: Fields | null,
+  many = false,
+): { view: CrmView | null; why: string | null } {
   const base = carry(view, choice.entity);
+  // The deals list of a company with two pipelines or more shows one pipeline. A report over all of them has no one list, unless the group is the pipeline.
+  if (many && !view.pipelineId && choice.group !== "pipeline") return { view: null, why: NO_LINK_PIPELINES };
   if (key === undefined) return { view: base, why: null };
   if (key === null || key === "") return { view: null, why: NO_LINK_NONE };
   const done = (next: CrmView) => ({ view: next, why: null });

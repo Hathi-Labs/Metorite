@@ -55,6 +55,10 @@ import {
   type ExploreRow,
 } from "../lib/explore";
 import type { CrmOwner } from "../lib/filterBar";
+import { chipsFor } from "../lib/filters";
+import { showPicker } from "../lib/pipelines";
+import { reportPipelineOptions } from "../lib/reportPipeline";
+import type { DealPipeline, Status } from "../lib/types";
 import { pushOnPlainClick, pushView } from "../lib/history";
 import { clearFilters } from "../lib/savedViews";
 import { useFieldDefs, useSourceLabels } from "../lib/useCrmMode";
@@ -73,6 +77,8 @@ export default function ExploreScreen({
   owners = null,
   mirror = false,
   reloadToken = 0,
+  pipelines = null,
+  statuses,
 }: {
   /** The view of the page. Its filters are the filters of the report. */
   view: CrmView;
@@ -82,6 +88,10 @@ export default function ExploreScreen({
   mirror?: boolean;
   /** One more for each press of Refresh. It reads the report again. */
   reloadToken?: number;
+  /** The deal pipelines. With two or more, a deal report has a Pipeline picker. */
+  pipelines?: DealPipeline[] | null;
+  /** The stages of the leads and of the deals, for the Stage control of the filter bar. */
+  statuses: { leads: Status[]; deals: Status[] };
 }) {
   const { defs } = useFieldDefs(choice.entity);
   // The names that the source gives each kind of record: the filter bar says "Filter existing sites".
@@ -126,7 +136,11 @@ export default function ExploreScreen({
     ...fields.groups.map((d) => ({ value: `field:${d.key}`, label: d.label })),
   ];
   const dated = choice.groupField !== null && choice.bucket !== null;
-  const opener = (key: string | null | undefined) => drill(choice, view, key, fields);
+  // The list of deals shows one pipeline at a time. A report over all of them opens no one list.
+  const many = choice.entity === "deals" && showPicker(pipelines) && !view.pipelineId;
+  const opener = (key: string | null | undefined) => drill(choice, view, key, fields, many);
+  // The Stage control narrows the report as it narrows the list. The Converted chip does not: a report never counts a converted lead.
+  const stages = chipsFor(choice.entity, statuses[choice.entity === "leads" ? "leads" : "deals"], view, mirror ? "mirror" : "native").filter((c) => c.id !== "converted");
 
   return (
     <div className="pb-askbar flex-1 space-y-4 overflow-y-auto p-4 sm:p-6" data-crm-explore="">
@@ -189,6 +203,16 @@ export default function ExploreScreen({
             widthClass="w-36"
           />
         ) : null}
+        {choice.entity === "deals" && pipelines && showPicker(pipelines) ? (
+          <SelectButton
+            label="Pipeline"
+            value={view.pipelineId ?? ""}
+            options={reportPipelineOptions(pipelines)}
+            defaultValue=""
+            onChange={(id) => onChange({ ...view, pipelineId: id || null, statusId: null })}
+            widthClass="w-48"
+          />
+        ) : null}
         {fields.left.length > 0 ? (
           <span className="flex items-center gap-1 text-xs text-muted-foreground">
             {fields.left.length} {fields.left.length === 1 ? "field is" : "fields are"} not offered
@@ -212,7 +236,7 @@ export default function ExploreScreen({
         onChange={onChange}
         owners={owners}
         search
-        stages={[]}
+        stages={stages}
         fieldDefs={defs}
         mirror={mirror}
         count={body?.records ?? null}
