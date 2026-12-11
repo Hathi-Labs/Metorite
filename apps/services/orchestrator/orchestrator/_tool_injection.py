@@ -6086,10 +6086,11 @@ async def _apply_tool_packs(
     allow = _without_closed_repair(allow)
     # STU-LAND: the logo pack is off for an org off STUDIO_LOGO_ORGS, as the repair pack is.
     allow = _without_closed_logo(allow)
-    # FORGE-W4: a read-only turn (WhatsApp, a batch run) is not the member's own
-    # chat, so it holds no pack of the member's coding agents.
+    # FORGE-W4 and TC-3b: a read-only turn (WhatsApp, a batch run) is not the
+    # member's own chat in the web app, so it holds no pack of the member's
+    # coding agents and no team chat.
     if read_only:
-        allow -= {tool_packs.AGENTS_PACK}
+        allow -= tool_packs.WEB_CHAT_PACKS
     # WS-STU F3: the published skills that the words of this turn name. G2: a
     # WhatsApp turn loads none.
     # TOF-3a F12b: the facts of each skill that the turn reads, for the record
