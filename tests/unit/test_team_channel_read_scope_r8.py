@@ -18,7 +18,8 @@ Two halves.
   through ``tenant_session`` under FORCE RLS. Org A holds two members of the
   bound group (Asha, Ben), a group member with ``data:org:read`` (Dora), a
   member of a second group (Carl), an admin outside the group (Erin) and an
-  outsider address. Org B is the second org, with a group of the same slug.
+  outsider address. Gil is a group member with no ``feature:projects``
+  (task 6073). Org B is the second org, with a group of the same slug.
 
 Done-when of the CH-TEAM-1 list → test (the CH-TEAM-1b items):
 
@@ -67,6 +68,7 @@ The column "Run" says if the build ran the mutation (2026-12-07, or the date in 
 | M6 | ``send_check`` keeps a line with a uuid of no known kind | ``test_dw3_a_mail_thread_never_reaches_a_channel`` | yes |
 | M7 | ``_channel_list`` reads a kind that the pin does not read | ``test_dw1_a_policy_that_leaves_out_atlas_never_reads_or_sends_it``, ``test_dw12_a_run_with_no_policy_sends_no_tool_read`` | yes, 2026-12-10 |
 | M8 | ``channel_read_scope`` cuts the projects by the reader only | ``test_dw4_a_record_that_the_group_cannot_read_never_passes`` | yes, 2026-12-10 |
+| M9 | ``channel_read_scope`` skips the check of ``feature:projects`` (task 6073) | ``test_6073_a_reader_with_no_feature_projects_reads_no_task`` | yes, 2026-12-11 |
 
 Run (real Postgres)::
 
@@ -412,15 +414,17 @@ def world(promoted):  # noqa: F811 - a fixture
     records and channels."""
     p = promoted
     a, b = p.org_a, p.org_b
-    crm = ("feature:crm",)
+    crm = ("feature:crm", "feature:projects")
     asha = _person(p, a, "asha", crm)
     ben = _person(p, a, "ben", crm)
     dora = _person(p, a, "dora", ("data:org:read", *crm))
     carl = _person(p, a, "carl", crm)
     _person(p, a, "erin", ("admin:access:manage",))
     fay = _person(p, a, "fay", crm)
+    # Task 6073: Gil is in the group with the CRM and with no Projects.
+    gil = _person(p, a, "gil", ("feature:crm",))
     bob = _person(p, b, "bob", crm)
-    _group(p, a, SALES, [asha, ben, dora, fay])
+    _group(p, a, SALES, [asha, ben, dora, fay, gil])
     _group(p, a, OPS, [carl])
     _group(p, b, SALES, [bob])
     w = SimpleNamespace(p=p, a=a, b=b, dsn=p.app_url.render_as_string(hide_password=False))
@@ -680,6 +684,30 @@ async def test_dw4_a_record_that_the_reader_cannot_open_never_passes(ns) -> None
     assert not await _in(ns, ns.a, lambda db: reads_record(db, carl, TASK_KIND, ns.t1))
     stranger = await _in(ns, ns.a, lambda db: channel_read_scope(db, ns.ch_main, OUTSIDER))
     assert stranger.reason == NO_READER and stranger.reads_nothing
+
+
+@_DB_GATE
+async def test_6073_a_reader_with_no_feature_projects_reads_no_task(ns, monkeypatch) -> None:
+    """Task 6073: the Projects router needs ``feature:projects``. Gil is in
+    the bound group and can read P1 through it, but he holds no
+    ``feature:projects``. His scope holds no project and no reason, so the
+    CRM still reads. ``list_tasks`` and the send check give him no task."""
+    from skill_projects.reads import list_tasks
+
+    gil = await _scope(ns, ns.ch_main, "gil")
+    assert gil.reason is None
+    assert gil.projects == frozenset()
+    assert gil.crm_kinds == frozenset({"deals", "contacts"})
+    assert gil.task_row(_task_row(ns.t1, ns.p1, "Ship the brochure")) is None
+    assert not await _in(ns, ns.a, lambda db: reads_record(db, gil, TASK_KIND, ns.t1))
+    calls = _fake_tasks(monkeypatch, {ns.p1: [_task_row(ns.t1, ns.p1, "Ship the brochure")]})
+    run = await _run(ns, ns.ch_main, "gil")
+    with run.pinned():
+        shown = await list_tasks()
+    assert "Ship the brochure" not in shown and ns.t1 not in shown
+    assert calls == [] and run.pin.returned == {}
+    # The control: Asha holds the feature and reads P1.
+    assert (await _scope(ns, ns.ch_main, "asha")).projects == frozenset({ns.p1})
 
 
 @_DB_GATE

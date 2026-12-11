@@ -141,10 +141,17 @@ def _admin_sql(p: Any, org: str, sql: str, **params: Any) -> Any:
 
 
 def _person(p: Any, org: str, key: str, status: str = "active") -> str:
-    return _admin_sql(p, org,
-                      "INSERT INTO app_user (email, display_name, role, status, organization_id) "
-                      "VALUES (:e, :e, 'employee', :st, CAST(:o AS uuid)) RETURNING id::text",
-                      e=_email(key), st=status)[0]
+    """A member who opens the Projects app. Task 6073: a channel run reads a
+    task only for a reader with ``feature:projects``."""
+    uid = _admin_sql(p, org,
+                     "INSERT INTO app_user (email, display_name, role, status, organization_id) "
+                     "VALUES (:e, :e, 'employee', :st, CAST(:o AS uuid)) RETURNING id::text",
+                     e=_email(key), st=status)[0]
+    _admin_sql(p, org,
+               "INSERT INTO user_permission_override (user_id, permission, effect, reason, "
+               "set_by, organization_id) VALUES (CAST(:u AS uuid), 'feature:projects', 'allow', "
+               "'task 6073', 'seed@email-adapter-r8.test', CAST(:o AS uuid))", u=uid)
+    return uid
 
 
 def _group(p: Any, org: str, slug: str, members: list[str]) -> None:
