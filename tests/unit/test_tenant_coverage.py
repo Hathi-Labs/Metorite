@@ -693,7 +693,7 @@ def test_the_team_channel_policy_table_is_tenant_scoped() -> None:
 
 def test_the_team_channel_act_table_is_tenant_scoped() -> None:
     """FO-43c-2a (task 6099, ``whatsapp_assistant_channel.md`` §19.3 Q-D,
-    migration 707). An act holds the write that a member asked for in a team
+    migration 725). An act holds the write that a member asked for in a team
     channel of one organization, and its task text. It may not be exempt, and
     the committed policy phase must carry it (R5). Mutation: remove the table
     from ``generated/04``, and this fails."""
