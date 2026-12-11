@@ -590,7 +590,10 @@ jobs:
     runs-on: ubuntu-24.04
     needs: [lint, release-commit]
     if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.skip_tests) }}
-    timeout-minutes: 60
+    # Task 6183. A shard takes 32 to 55 minutes, and on 2026-12-11 shard 3 hit
+    # 60 at 96%, so the 21:30 release shipped nothing. 90 gives the slow shard
+    # room, and a normal release does not get slower.
+    timeout-minutes: 90
     # One run reports the failures of every shard.
     strategy:
       fail-fast: false
