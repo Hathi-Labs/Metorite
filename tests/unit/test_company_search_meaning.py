@@ -246,7 +246,8 @@ class TestASlowEmbed:
 
         monkeypatch.setattr(email_search, "search_messages", no_mail)
         monkeypatch.setattr(kb_search, "search_pages", no_pages)
-        answer, _took = _timed()
+        # A member who holds Email and Knowledge only, so no other app answers.
+        answer, _took = _timed(user=member("email", "knowledge"))
         assert answer["hits"] == [] and answer["meaning"] == "ran"
         assert "skipped_why" not in answer
         if flag:
