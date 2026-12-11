@@ -412,8 +412,7 @@ async def test_a_stage_that_a_draft_of_a_form_needs_stays(
         "target": {"target": "deal"}, "name": {"name": "Other"},
         "other": {"deal_pipeline_id": pipeline, "deal_stage_id": ids["qualify"]},
     }[pending]
-    with se.admin_engine.begin() as c:
-        c.execute(text("SET LOCAL session_replication_role = replica"))
+    with se.admin_engine.begin() as c, triggers_off(c, "crm_forms"):
         c.execute(text(
             "INSERT INTO crm_forms (organization_id, name, target, owner_rule, thank_you, "
             "created_by, status, door_id, deal_pipeline_id, deal_stage_id, pending) VALUES "
