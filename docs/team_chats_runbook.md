@@ -1,0 +1,150 @@
+# Team chats: the runbook for support
+
+This runbook tells support and the owner what to do about Team chats in production. The spec is `project-docs/specs/team_chats.md`. The state of each case is in `project-docs/research/whatsapp_groups_2026-12/live_readiness.md`.
+
+## 1. What Team chats is
+
+An admin exports a WhatsApp group on a phone and adds the file on the Team chats page. The company keeps the messages, and a named person reads them, in the page or through Mira in the chat. The messages go after the period that the admin chose.
+
+## 2. Remove a group on request
+
+Support cannot remove a group for a company. The admin of the company does it. Support tells the admin these steps.
+
+1. Open **Team chats** and open the group.
+2. Open the menu **Change this group**.
+3. Choose **Remove group**.
+4. Read the words "Remove this group?" and choose **Remove group** again.
+
+The remove erases the messages, the records of each file, the list of readers and the items of What happened. The channel row stays, with its state set to archived. The remove cannot be undone.
+
+An admin who does not read the group can still remove it. `DELETE /team-chats/{id}` needs only the right `admin:access:manage` (`routes/team_chats/changes.py`, `core.require_manage`). The admin sees the group in the list for that reason.
+
+## 3. Remove one person's messages (after task 6163 merges)
+
+Do not use this section before task 6163 is on production. Task 6163 builds the action "Remove one person's messages".
+
+1. The admin names themselves a reader of the group, if they are not one. The action needs a reader.
+2. The admin opens the group and opens the group menu.
+3. The admin picks the person.
+4. The admin confirms.
+
+The messages of the person go. The items of What happened that came from them go too. A later file keeps their messages out.
+
+## 4. Turn Team chats off for one company
+
+`TEAM_CHATS_ORGS` is `*` on production since 2026-12-11. The reader is `team_channels/flags.team_chats_allowed`. It reads a comma list of org ids, and `*` opens every org. **The flag has no `*` minus a list.** A value of `*,<org id>` still opens every org.
+
+To exclude one company, replace `*` with the list of every other org id. Use `scripts/flag_flip.sh TEAM_CHATS_ORGS --set "<id>,<id>,..." --task <n>`. Count the org ids with the owner before you run it. A new company then needs an `--add` to get Team chats.
+
+The flag reloads with no restart (`docs/flag_reload.md`). The flip is an owner act. Any value other than empty is OWNER-ONLY, so the command needs `--owner-approved <answer id>`.
+
+What the company sees when the flag is off:
+
+- Each route under `/team-chats` answers 404 with the code `not_found`.
+- The page says "Team chats is not on for your company yet."
+- The pack `team-chats` hides itself for the org (`tool_packs.hidden_packs`). Mira has no tool to read a group, and a run of that org no longer reads a team chat.
+- The job that finds What happened stops with the reason `off`.
+
+The data stays. A listed org gets it all back when the flag opens again.
+
+## 5. Roll back the flag for everybody
+
+This is an owner act. It needs a dated `enforcement-flip` grant in `.claude/OWNER_GRANTS.md`. Run it on the box as `acb`.
+
+1. Run `bash scripts/flag_flip.sh TEAM_CHATS_ORGS --off --task <n>`. Add `--dry-run` first to see the change.
+2. The tool writes one backup for each env file, named `.env.bak.<stamp>.flagflip-<n>`. It keeps the file inode.
+3. The gateway reloads on SIGHUP. The tool waits for the line `flags.reloaded`. No restart happens.
+
+The data stays. The hourly delete keeps running, because `routes/team_chats/sweep.py` reads no flag. Each group keeps its promise of the period.
+
+To remove the pack `team-chats` from `TOOL_PACKS` too, edit that value and restart the gateway. `TOOL_PACKS` is not a `*_ORGS` flag, so it does not reload. The flag already hides the pack, so you rarely need this step.
+
+## 6. The log lines
+
+All lines are in the gateway log. No line holds a title, a file name, a name, an email, a phone number or a message. The fence is `test_no_log_line_holds_a_text_a_name_a_phone_or_a_title`.
+
+On the box, run `sudo journalctl -u acb-gateway --since "1 hour ago" -o cat | grep team_chats.`
+
+| Event | Level | Meaning |
+|---|---|---|
+| `team_chats.ingested` | info | The store took one file. Fields: `channel_id`, `import_id`, `source`, `read`, `added`, `skipped`, `too_old`. |
+| `team_chats.ingest_failed` | warning | The store failed in the transaction. Nothing was saved. The admin sees `import_failed`. |
+| `team_chats.import_done` | info | One import finished. Fields: `kind` (`new` or `later`), `organization_id`, `channel_id`, `read`, `added`, `skipped`, `too_old`, `duration_ms`. |
+| `team_chats.import_refused` | info for 4xx, warning for 5xx | One import did not succeed. Fields: `code`, `status`, `kind`, `organization_id`, `channel_id` (when known). |
+| `team_chats.swept` | info | The hourly delete removed `rows` old messages. |
+| `team_chats.sweep_org_failed` | warning | The delete failed for one org. The others go on. Fields: `organization_id`, `error_type`. |
+| `team_chats.sweep_failed` | warning | A whole pass failed. The loop tries again in one hour. |
+| `team_chats.sweep_started` | info | The loop started with the gateway. |
+| `team_chats.insights_batch` | info | The job read one batch of messages and saved the items. |
+| `team_chats.insights_end` | info | The job ended. Field `reason`: `read` (all read), `more` (a second run follows), `nothing_new`, `off` (the flag or the Router is off), `no_group`, `daily_cap` (the credit cap of the day), `no_answer` (the model gave none), `bad_answer`, `stale` (a newer run or a remove came first). |
+| `team_chats.insights_refused` | warning | The Router refused the call. Field `router_status`. |
+| `team_chats.insights_no_answer` | warning | The call failed, with the error class. |
+| `team_chats.insights_failed` | warning | The job raised an error, and the queue tries it again. |
+| `team_chats.insights_not_queued` | warning | The import saved the messages, but the job did not reach the queue. |
+
+What to tell the admin for each `code` of `team_chats.import_refused`. These words come from `workbench/control_plane/src/app/team-chats/lib/words.ts`. The page shows the same words.
+
+| Code | Status | Tell the admin |
+|---|---|---|
+| `too_large` | 413 | "This file is too big. Export the chat again, and choose Without media." |
+| `too_many_messages` | 413 | "This group has too many messages. We can take 100,000 at most." |
+| `no_messages` | 422 | "There are no WhatsApp messages in this file. Export the chat again, and choose the new file." |
+| `no_file`, `bad_form` | 422, 400 | Choose the file from the phone first. Try again. |
+| `date_order_unknown` | 409 | "We need to know how this phone writes a date." The admin picks the order in the dialog. |
+| `bad_timezone`, `bad_date_order` | 422 | Change the time zone or the date, and try again. |
+| `busy` | 409 | "Someone in your company is changing Team chats right now. Try again in a minute." Only one import runs for each org. |
+| `title_taken` | 409 | "You already have a group with this name. Give this one another name." |
+| `db_busy` | 503 | "We are busy right now. Try again in a minute." Two imports run on the server already, or the database is slow. |
+| `import_timeout` | 503 | "This took too long, but it may have worked." Look at the list before a retry. |
+| `import_failed` | 500 | "We could not bring in the messages, and nothing was saved. Try again." Look for `team_chats.ingest_failed` and for an error in the log. |
+| `zip_bad`, `zip_encrypted`, `zip_no_chat`, `zip_many_chats` | 422 | The file is damaged, has a password, holds no chat, or holds more than one chat. Export the group again. |
+| `unknown_reader`, `inactive_reader`, `no_readers` | 422 | A person on the list is not an active member, or the list is empty. |
+| `store_failed` | 503 | "That did not save. Try again in a minute." |
+
+## 7. Common questions from an admin
+
+**The file is too big.** Export the chat again and choose **Without media**. The limit is 30 MiB.
+
+**What does "4/5" mean?** A phone writes 4/5 for the 4th of May or for the 5th of April. The file does not say which. The page asks the admin to choose. The code is `date_order_unknown`.
+
+**The import timed out.** The import may have worked. The admin looks at the group list before a retry. A second try of a new group can make the group twice. See "The same group twice".
+
+**A newer export.** Open the group menu and choose **Bring in a newer file**. The import skips the messages that the group already has.
+
+**The same group twice.** The second import to **Add a group** with the same title gets `title_taken`. With another title, it makes a second group. The admin removes the extra group (section 2).
+
+**The time zone of the phone.** The times in the file are in the zone of the phone. The dialog asks for the zone and shows it. A later file may come from a phone in another zone. The admin changes the zone in that dialog.
+
+**A member left and came back.** The member needs to be named a reader again. The admin opens **Change who can read it** and names them.
+
+**"What happened" shows nothing.**
+
+It needs five things:
+
+- The job queue runs, and the Router is on.
+- The group has a reader.
+- The newest import names an active member.
+- The company has credits.
+
+Check `team_chats.insights_end` for the `reason`. A member who left leaves a gap, and task 6169 closes it.
+
+## 8. Mira's demo check
+
+The owner runs this check once, with one real group, on Hathi Labs only. No real model has answered these questions yet, because the build machine has no key. The tests ran with a stub.
+
+Ask Mira these five questions:
+
+1. What happened in `<group>` this week?
+2. Did anyone promise something to `<customer>`?
+3. What did `<person>` say about `<thing>`?
+4. Is any question still open in `<group>`?
+5. Show me the message where the date changed.
+
+A good answer does all of these:
+
+- It names the person and the day.
+- It has a link to the message.
+- It says up to which day the history goes.
+- It never says that nobody said that, when the search stopped early.
+
+Then a colleague who is not on the list asks question 1. Mira must say that they read no such group. Nothing in the answer may hint that messages exist.
