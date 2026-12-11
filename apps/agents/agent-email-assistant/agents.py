@@ -2618,6 +2618,9 @@ def _thread_page_line(total: int, start: int, shown: int) -> str:
 #: Messages a page in read_thread, and urgent mails a page in find_urgent.
 _THREAD_PAGE = 50
 _URGENT_PAGE = 10
+#: Task 6176: the urgent list reads the last 14 days, and 90 at most.
+_URGENT_DAYS = 14
+_URGENT_DAYS_MAX = 90
 
 
 def _page_start(offset: Any, size: int) -> tuple[int, int]:
@@ -2654,15 +2657,28 @@ def _reply_state(e: dict[str, Any]) -> str:
 
 
 @_annotate_risk(open_world=False)
-async def find_urgent(account_id: str | None = None, offset: int = 0) -> str:
-    """Find emails that look urgent / need attention soon. A mail that the
-    member answered later in its thread is left out."""
+async def find_urgent(account_id: str | None = None, offset: int = 0,
+                      days: int = _URGENT_DAYS) -> str:
+    """Find recent emails that read as urgent. A mail that the member answered
+    later in its thread is left out, and so is mail of newsletter, marketing,
+    notification and cold-email senders. ``days`` sets the window, 14 by
+    default, 90 at most."""
     start, size = _page_start(offset, _URGENT_PAGE)
+    try:
+        days = int(days)
+    except (TypeError, ValueError):
+        days = _URGENT_DAYS
+    days = max(1, min(days, _URGENT_DAYS_MAX))
+    since = (datetime.now(UTC) - timedelta(days=days)).isoformat()
     params: dict[str, Any] = {
         "query": "urgent OR deadline OR ASAP OR action required OR by EOD",
         "page_size": str(size), "page": str(start // size + 1),
         # EMR-1: the list holds open mail only.
         "unanswered": "true",
+        # Task 6176: a window, and no bulk sender. The keyword alone matched
+        # mail from years back (9,965 mails on one mailbox).
+        "received_after": since,
+        "exclude_bulk": "true",
     }
     if account_id:
         params["account_id"] = account_id
@@ -2670,12 +2686,13 @@ async def find_urgent(account_id: str | None = None, offset: int = 0) -> str:
     emails = data.get("emails", [])
     total = int(data.get("total") or len(emails))
     if not emails:
-        return page_line(total, start, 0) or "No urgent emails found."
+        return page_line(total, start, 0) or f"No emails from the last {days} days read as urgent."
     # Tag each result with its account when the query spans multiple accounts
     # (no account_id given) so cross-account results aren't ambiguous.
     labels = {} if account_id else await _account_labels()
     multi = len(labels) > 1
-    lines = ["Urgent / needs attention:"]
+    lines = [f"{total} mail{'s' if total != 1 else ''} from the last {days} days "
+             "read as urgent. This is a keyword match, not a flag. Urgent / needs attention:"]
     for e in emails:
         frm = e.get("from_address", {}) or {}
         acct = f" [{labels.get(str(e.get('account_id')), '?')}]" if multi else ""
@@ -2740,7 +2757,7 @@ async def _find_needs_reply_one(account_id: str, offset: int = 0) -> str:
 
 @_annotate_risk(open_world=False)
 async def find_priority(account_id: str | None = None, kind: str = "needs_reply",
-                        offset: int = 0) -> str:
+                        offset: int = 0, days: int | None = None) -> str:
     """Surface the emails that most need attention, by ``kind``:
 
       • ``needs_reply`` (default) — threads whose latest message is inbound and
@@ -2748,7 +2765,10 @@ async def find_priority(account_id: str | None = None, kind: str = "needs_reply"
       • ``important`` — the ranked "what should I check?" list (needs-reply +
         unread + high-importance + starred + personal/support senders, minus
         newsletters/marketing/notifications/cold email).
-      • ``urgent`` — mail that reads as time-sensitive (deadline / ASAP / EOD…).
+      • ``urgent`` — recent mail that reads as time-sensitive (deadline / ASAP /
+        EOD…), no bulk senders. ``days`` sets the window: 14 by default, 90 at
+        most. The answer names the window. Say "read as urgent" and never
+        "flagged".
 
     Results render as an interactive card. For a categorized breakdown across
     departments/projects, gather ids here and pass them to present_email_groups.
@@ -2760,7 +2780,9 @@ async def find_priority(account_id: str | None = None, kind: str = "needs_reply"
     if k in ("important", "priority", "check"):
         return await get_important_emails(account_id, offset=offset)
     if k in ("urgent", "time_sensitive", "urgent_or_important"):
-        return await find_urgent(account_id, offset=offset)
+        if days is None:
+            return await find_urgent(account_id, offset=offset)
+        return await find_urgent(account_id, offset=offset, days=days)
     # Default and any unknown value → needs-reply (the most common ask).
     return await find_needs_reply(account_id, offset=offset)
 
