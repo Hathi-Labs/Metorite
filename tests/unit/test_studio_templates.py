@@ -44,6 +44,10 @@ def test_each_template_names_only_declared_blocks_and_fields(tid: str) -> None:
     actions = {a["id"] for a in doc["actions"]}
     views = {v["id"] for v in doc["views"]}
     for v in doc["views"]:
+        if v["block"] == "code":
+            # A code view (task 5554) names its screen, and the screen reads its own objects.
+            assert v["screen"], v["id"]
+            continue
         if (v.get("source") or {}).get("action") and "object" not in (
             v.get("source") or {}
         ):  # a stat or chart reads an action
@@ -67,6 +71,10 @@ def test_each_template_names_only_declared_blocks_and_fields(tid: str) -> None:
         if a["uses"].startswith("object:"):
             assert a["uses"].split(":")[1].split(".")[0] in objects
         assert set(a.get("set", {})) <= objects["visit"] if "visit" in objects else True
+    if tid in reg.CODE_TEMPLATE_IDS:
+        # A reference app draws its own screen, so it names no card and no job (task 5554).
+        assert "cards" not in doc["skill"] and "shell" not in doc, tid
+        return
     assert set(doc["skill"]["cards"]) <= views
     assert {j["view"] for j in doc["shell"]["jobs"]} <= views
 
@@ -85,7 +93,10 @@ def test_the_files_equal_the_registry() -> None:
 
 
 #: The views that each template holds. Only built blocks: no calendar (D5), no map (D10).
+#: A reference app of task 5554 holds one code view, and its screen draws the rest.
 EXPECTED_BLOCKS: dict[str, set[str]] = {
+    "quote-builder": {"code"},
+    "leave-planner": {"code"},
     "field-visits": {"board", "form", "table", "detail", "stat", "chart"},
     "support-desk": {"board", "form", "table", "detail", "stat", "chart"},
     "purchase-requests": {"board", "form", "table", "detail", "stat", "chart"},
@@ -107,8 +118,10 @@ def test_each_template_holds_its_blocks_and_nothing_unbuilt(tid: str) -> None:
     doc = _doc(tid)
     blocks = {v["block"] for v in doc["views"]}
     assert blocks == EXPECTED_BLOCKS[tid]
-    # What is not built stays out: D5 calendar, D10 map, workflows, connections.
-    assert not blocks & {"calendar", "map", "timeline", "mindMap", "processFlow", "custom", "code"}
+    # What is not built stays out: D5 calendar, D10 map, workflows, connections. Only a
+    # reference app (task 5554) holds a code view.
+    unbuilt = {"calendar", "map", "timeline", "mindMap", "processFlow", "custom"}
+    assert not blocks & (unbuilt if tid in reg.CODE_TEMPLATE_IDS else unbuilt | {"code"})
     assert "workflows" not in doc and "connections" not in doc
     assert "tell_customer" not in {a["id"] for a in doc["actions"]}
     # A template uses object actions only. The one exception is the logic action of the
@@ -176,7 +189,8 @@ def test_a_framed_template_declares_a_rail_over_its_pages(tid: str) -> None:
 #: Templates that declare their own rail (K7 and K8, PR 2305, on purpose). AF-9 does not touch them.
 OWN_RAIL = ("shipment-tracker", "site-survey")
 #: The templates that still have no `nav`: the client draws the default rail for them (§5.5 rule 3).
-NO_RAIL = ("expense-claims", "hiring", "spares", "operations")
+#: A reference app (task 5554) has no `nav` either: the `AppShell` of its screen is its rail.
+NO_RAIL = ("expense-claims", "hiring", "spares", "operations", "quote-builder", "leave-planner")
 
 
 def test_a_template_has_a_rail_from_af9_or_k7_k8_or_none_on_purpose() -> None:
@@ -301,3 +315,71 @@ def test_af9b_each_framed_template_holds_a_person_field() -> None:
     for tid, key in PERSON.items():
         fields = {f["key"]: f["type"] for o in _doc(tid)["objects"] for f in o["fields"]}
         assert fields[key] == "person"
+
+
+# --- Task 5554 (STU-CF-EX): the reference apps carry their draft files ------------
+# Fence (R7): each reference app is a code view over screen files that a member save
+# takes (the path rules, the limits, the key shapes and the hidden characters of
+# `check_draft_files`), that the Studio import check takes on a code-first org, and
+# that hold no colour value, no raw palette class and no icon package. Each screen
+# folder holds tests of its logic. The set of reference apps equals the folders on disk.
+
+CODE_IDS = sorted(reg.CODE_TEMPLATE_IDS)
+#: A colour value, a raw Tailwind palette class, a white or black class, or an icon package.
+_NO_LOOK = re.compile(
+    r"#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b|\brgba?\(|\bhsla?\(|\boklch\(|"
+    r"\b(?:bg|text|border|ring|fill|stroke|from|via|to|shadow|outline|divide)-"
+    r"(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|"
+    r"blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}\b|"
+    r"\b(?:bg|text|border)-(?:white|black)\b|lucide-react|@phosphor-icons|\bstyle=\{\{[^}]*color")
+
+
+def test_the_reference_apps_are_the_folders_and_come_first() -> None:
+    folders = {p.name.replace("_", "-") for p in DIR.iterdir()
+               if p.is_dir() and p.name not in ("store", "__pycache__")}
+    assert folders == reg.CODE_TEMPLATE_IDS
+    assert reg.CODE_TEMPLATE_IDS <= set(IDS)
+    # The gallery shows the reference apps before the block templates.
+    assert set(IDS[:len(CODE_IDS)]) == reg.CODE_TEMPLATE_IDS
+
+
+def test_a_block_template_has_no_files_and_a_copy_is_fresh() -> None:
+    assert reg.get_template_files("field-visits") is None
+    assert reg.get_template_files(None) is None
+    assert reg.get_template_files(["quote-builder"]) is None
+    files = reg.get_template_files("quote-builder")
+    assert files
+    files["screens/quotes/index.tsx"] = "changed"
+    assert reg.get_template_files("quote-builder")["screens/quotes/index.tsx"] != "changed"
+
+
+@pytest.mark.parametrize("tid", CODE_IDS)
+def test_each_code_view_has_its_screen_and_tests(tid: str) -> None:
+    doc, files = _doc(tid), reg.get_template_files(tid)
+    screens = [v["screen"] for v in doc["views"] if v["block"] == "code"]
+    assert screens, tid
+    for name in screens:
+        assert f"screens/{name}/index.tsx" in files, name
+        tests = [p for p in files if p.startswith(f"screens/{name}/tests/") and p.endswith(".test.ts")]
+        assert tests, f"{tid}: the screen {name} has no tests"
+    # Each file belongs to a screen folder, so the folder of the kit shows it under pages/.
+    assert all(p.startswith("screens/") for p in files), sorted(files)
+
+
+@pytest.mark.parametrize("tid", CODE_IDS)
+def test_each_reference_app_passes_the_draft_checks(tid: str) -> None:
+    pytest.importorskip("sqlalchemy")
+    from gateway.studio.packages_store import check_draft_files
+    from gateway.studio.screen_imports import screen_import_problems
+
+    files = reg.get_template_files(tid)
+    check_draft_files(files)  # raises on a path, a size, a key shape or a hidden character
+    assert screen_import_problems(files, code_first=True) == [], tid
+
+
+@pytest.mark.parametrize("tid", CODE_IDS)
+def test_each_reference_app_file_holds_no_look_of_its_own(tid: str) -> None:
+    for path, text in reg.get_template_files(tid).items():
+        found = _NO_LOOK.findall(text)
+        assert not found, f"{tid}/{path}: {found}"
+        assert not re.search(r"\b(password|secret|api_?key)\b", text, re.I), path

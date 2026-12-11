@@ -1,0 +1,60 @@
+{
+  "studio": 1,
+  "id": "quote-builder",
+  "name": "Quote builder",
+  "purpose": "Price a job line by line, add discounts and GST, and send a clean quote.",
+  "team": "sales",
+  "objects": [
+    {
+      "name": "quote",
+      "label": "Quote",
+      "fields": [
+        {"key": "number", "type": "text", "label": "Quote number", "required": true},
+        {"key": "customer", "type": "text", "label": "Customer", "required": true},
+        {"key": "company", "type": "text", "label": "Company"},
+        {"key": "email", "type": "email", "label": "Email"},
+        {"key": "phone", "type": "phone", "label": "Phone"},
+        {"key": "address", "type": "longText", "label": "Billing address"},
+        {"key": "issued_on", "type": "date", "label": "Issued on"},
+        {"key": "valid_until", "type": "date", "label": "Valid until"},
+        {"key": "status", "type": "select", "label": "Status", "options": ["draft", "sent", "accepted", "declined"]},
+        {"key": "discount_percent", "type": "number", "label": "Discount on the quote (%)"},
+        {"key": "tax_percent", "type": "number", "label": "GST (%)"},
+        {"key": "terms", "type": "longText", "label": "Terms and notes"},
+        {"key": "total", "type": "money", "label": "Total"},
+        {"key": "lines", "type": "relation", "label": "Line items", "to": "quote_line", "lines": "quote"}
+      ]
+    },
+    {
+      "name": "quote_line",
+      "label": "Line item",
+      "fields": [
+        {"key": "quote", "type": "relation", "label": "Quote", "to": "quote"},
+        {"key": "item", "type": "text", "label": "Item", "required": true},
+        {"key": "detail", "type": "text", "label": "Description"},
+        {"key": "quantity", "type": "number", "label": "Quantity"},
+        {"key": "unit", "type": "text", "label": "Unit"},
+        {"key": "unit_price", "type": "money", "label": "Unit price"},
+        {"key": "discount_percent", "type": "number", "label": "Line discount (%)"},
+        {"key": "position", "type": "number", "label": "Order"}
+      ]
+    }
+  ],
+  "actions": [
+    {"id": "find_quotes", "uses": "object:quote.list"},
+    {"id": "quote_get", "uses": "object:quote.get"},
+    {"id": "quote_create", "uses": "object:quote.create"},
+    {"id": "quote_update", "uses": "object:quote.update"},
+    {"id": "quote_delete", "uses": "object:quote.delete"},
+    {"id": "find_lines", "uses": "object:quote_line.list"},
+    {"id": "line_delete", "uses": "object:quote_line.delete"}
+  ],
+  "views": [
+    {"id": "main", "block": "code", "screen": "quotes"}
+  ],
+  "skill": {
+    "description": "Use for quotes: find a quote, read its total, start a new quote for a customer.",
+    "instructions": "Ask for the customer and the items first. Never mark a quote accepted or declined for the member. A total is subtotal less discounts, plus GST on the rest.",
+    "actions": ["object:quote.create"]
+  }
+}
