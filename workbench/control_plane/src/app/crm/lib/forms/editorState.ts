@@ -1,4 +1,6 @@
+import type { FormTab } from "../urlState";
 import { cleanDesign, colorIssue } from "./design";
+import { hasChoices, isKit, KIT_TYPES, ruleProblem } from "./kit";
 import { landingProblems } from "./landing";
 import { mailIssues, tidy as tidyMail } from "./mailModel";
 import { normaliseOrigin } from "./origins";
@@ -38,9 +40,17 @@ export const TYPE_LABELS: Record<FormFieldType, string> = {
   checkbox: "Tick box",
   number: "Number",
   date: "Date",
+  multiselect: "Choose many",
+  rating: "Rating (1 to 5)",
 };
 
 export const TYPES = Object.keys(TYPE_LABELS) as FormFieldType[];
+
+/** The types that the editor offers for a question. One that it has now is always there (WF-3d). */
+export const typesFor = (kit: boolean, now: FormFieldType): FormFieldType[] => TYPES.filter((t) => kit || t === now || !KIT_TYPES.includes(t));
+
+/** A question of these types shows no example text. */
+export const takesExample = (type: FormFieldType): boolean => type !== "checkbox" && !isKit(type);
 
 // A deal target names the record first: `contact.email`, `company.name`, `deal.amount`.
 const GROUPS: Record<string, string> = { contact: "Contact", company: "Company", deal: "Deal", lead: "Lead" };
@@ -60,10 +70,18 @@ export function groupOf(targetId: string, fieldKey: string, label = ""): string 
 export const sameMapping = (a: FieldMapping | null, b: FieldMapping | null): boolean =>
   !!a && !!b && a.target_id === b.target_id && a.field_key === b.field_key;
 
+/** Each field that an answer fills: its own, and the one of the person beside it (WF-2d). */
+export const placesOf = (m: FieldMapping | null): string[] => (m ? [m.field_key, ...(m.also ? [m.also] : [])] : []);
+
 const targetOf = (lists: Pick<FormsLists, "targets">, id: string) => lists.targets.find((t) => t.target_id === id);
 
 export function findMappable(lists: Pick<FormsLists, "targets">, mapping: FieldMapping | null): TargetField | undefined {
   return mapping ? targetOf(lists, mapping.target_id)?.fields.find((f) => f.field_key === mapping.field_key) : undefined;
+}
+
+/** True when the pick of a CRM field is the one that the field has now. Then nothing changes, and the second place (`also`) stays. */
+export function isSamePick(current: FieldMapping | null, picked: string): boolean {
+  return picked === (current?.field_key ?? "");
 }
 
 /** The CRM fields a form field of this type may map to, for this target. */
@@ -221,9 +239,9 @@ export function setType(m: FormModel, key: string, type: FormFieldType, lists: P
       if (f.key !== key) return f;
       const fit = findMappable(lists, f.maps_to)?.types.includes(type) ?? false;
       const next: FormField = { ...f, type, maps_to: fit ? f.maps_to : null };
-      if (type === "select") next.options = f.options?.length ? f.options : ["Option 1"];
+      if (hasChoices(type)) next.options = f.options?.length ? f.options : ["Option 1"];
       else delete next.options;
-      if (type === "checkbox") delete next.placeholder;
+      if (!takesExample(type)) delete next.placeholder;
       return next;
     }),
   };
@@ -322,8 +340,9 @@ export function toInput(m: FormModel): FormIn {
     fields: m.fields.map((f) => {
       const out: FormField = { key: f.key, label: f.label.trim(), type: f.type, required: f.required, maps_to: f.maps_to };
       const ph = f.placeholder?.trim();
-      if (ph && f.type !== "checkbox") out.placeholder = ph;
-      if (f.type === "select") out.options = (f.options ?? []).map((o) => o.trim()).filter(Boolean);
+      if (ph && takesExample(f.type)) out.placeholder = ph;
+      if (f.show_if) out.show_if = { key: f.show_if.key, is: f.show_if.is };
+      if (hasChoices(f.type)) out.options = (f.options ?? []).map((o) => o.trim()).filter(Boolean);
       return out;
     }),
     daily_cap: m.daily_cap ?? CAP_DEFAULT,
@@ -340,8 +359,72 @@ export function isDirty(model: FormModel, baseline: FormModel): boolean {
 
 // ── Validation ─────────────────────────────────────────────────────────────
 
-export type IssueSection = "look" | "landing" | "name" | "target" | "routing" | "fields" | "owner" | "origins" | "thanks" | "consent" | "tags" | "mail";
+export type IssueSection = "look" | "landing" | "name" | "target" | "routing" | "fields" | "owner" | "origins" | "thanks" | "consent" | "tags" | "mail" | "closes";
 export type Issue = { section: IssueSection; message: string; fieldKey?: string };
+
+// ── The four steps (WF-3a, task 6089) ──────────────────────────────────────
+
+/** The step of the editor that holds the part of the form of each section. Design is `edit`, and Publish is `embed`. */
+export const STEP_OF: Record<IssueSection, Exclude<FormTab, "results">> = {
+  look: "edit",
+  landing: "edit",
+  name: "edit",
+  fields: "edit",
+  target: "answers",
+  routing: "answers",
+  owner: "answers",
+  thanks: "answers",
+  mail: "answers",
+  consent: "answers",
+  origins: "embed",
+  tags: "embed",
+  closes: "embed",
+};
+
+/** The step of the privacy contact: its field is under the limits. */
+export const PRIVACY_STEP: FormTab = STEP_OF.consent;
+
+/**
+ * The step to open after a refused save: the one on screen when it holds a problem, else the step of the
+ * first problem. With no problem it is the step on screen.
+ */
+export function stepToShow(issues: readonly Issue[], current: FormTab): FormTab {
+  if (issues.length === 0 || issues.some((i) => STEP_OF[i.section] === current)) return current;
+  return STEP_OF[issues[0].section];
+}
+
+/**
+ * A last day that the member picked and that is already past. The form would go live and shut at once.
+ * Only a day that differs from the saved one counts, so an old closed form still saves.
+ */
+export function pastCloseIssue(m: Pick<FormModel, "closes_at">, baseline: Pick<FormModel, "closes_at">, now: Date = new Date()): Issue | null {
+  const day = closesDay(m.closes_at);
+  if (!day || m.closes_at === baseline.closes_at) return null;
+  return day < now.toISOString().slice(0, 10) ? { section: "closes", message: "This day is past. The form would close at once. Pick a day that has not come." } : null;
+}
+
+/**
+ * Each CRM field of the target that the CRM needs: a form that publishes must have a required question that saves to it.
+ * A publish without it gets 422 `required_unmapped`, so the editor says it first.
+ */
+export function requiredIssues(m: Pick<FormModel, "target" | "fields">, lists: Pick<FormsLists, "targets">): Issue[] {
+  return missingFields(m, lists).map((crm) => ({ section: "fields", message: `The CRM needs ${crm}. Add a required question that saves to it, then publish.` }));
+}
+
+/** The names of those CRM fields, such as "the Lead's phone". */
+export function missingFields(m: Pick<FormModel, "target" | "fields">, lists: Pick<FormsLists, "targets">): string[] {
+  const target = targetOf(lists, m.target);
+  if (!target) return [];
+  return target.fields
+    .filter((need) => need.required && !m.fields.some((f) => f.required && !f.show_if && f.maps_to && placesOf(f.maps_to).includes(need.field_key)))
+    .map((need) => `${groupOf(m.target, need.field_key, target.label)} ${need.label.toLowerCase()}`);
+}
+
+/** The date of a `closes_at` for an input of type date. */
+export const closesDay = (closes: string | null): string => (closes && /^\d{4}-\d{2}-\d{2}/.test(closes) ? closes.slice(0, 10) : "");
+
+/** The `closes_at` of a day that the member picked: the end of that day, in UTC. An empty day clears it. */
+export const closesAtOf = (day: string): string | null => (/^\d{4}-\d{2}-\d{2}$/.test(day) ? `${day}T23:59:00Z` : null);
 
 const LEAD_IDENTITY = new Set(["first_name", "last_name", "email", "phone"]);
 const DEAL_IDENTITY = new Set(["contact.first_name", "contact.last_name", "contact.email"]);
@@ -384,12 +467,14 @@ export function validate(m: FormModel, lists: FormsLists): Issue[] {
   // Fields.
   if (m.fields.length === 0) out.push({ section: "fields", message: "Add at least one field." });
   const seen: FormField[] = [];
-  for (const f of m.fields) {
+  for (const [at, f] of m.fields.entries()) {
     const label = f.label.trim();
     const bad = (message: string) => out.push({ section: "fields", fieldKey: f.key, message });
     if (!label) bad("Every field needs a label.");
     else if (label.length > LABEL_MAX) bad(`The label "${label.slice(0, 20)}…" is too long. Use ${LABEL_MAX} letters at most.`);
-    if (f.type === "select" && optionsCount(f) === 0) bad(`"${label || "A dropdown list"}" needs at least one option.`);
+    const rule = ruleProblem(m, at);
+    if (rule) bad(rule);
+    if (hasChoices(f.type) && optionsCount(f) === 0) bad(`"${label || TYPE_LABELS[f.type]}" needs at least one option.`);
     if (!f.maps_to) continue;
     const hit = findMappable(lists, f.maps_to);
     if (!hit || f.maps_to.target_id !== m.target) {
@@ -400,10 +485,19 @@ export function validate(m: FormModel, lists: FormsLists): Issue[] {
     if (!hit.types.includes(f.type)) {
       bad(`"${label || "A field"}" is a ${TYPE_LABELS[f.type].toLowerCase()} field. It cannot fill ${crm}.`);
     }
-    const first = seen.find((o) => sameMapping(o.maps_to, f.maps_to));
+    if (f.maps_to.also) {
+      // The second place, a column of the person: it takes the type of the field too.
+      const person = findMappable(lists, { ...f.maps_to, field_key: f.maps_to.also });
+      if (!person || !person.types.includes(f.type)) {
+        bad(`"${label || "A field"}" is a ${TYPE_LABELS[f.type].toLowerCase()} field. It cannot also fill ${person ? `the person's ${person.label.toLowerCase()}` : "a field of the person"}.`);
+      }
+    }
+    const places = placesOf(f.maps_to);
+    const first = seen.find((o) => placesOf(o.maps_to).some((p) => places.includes(p)));
     if (first) {
       bad(`"${first.label.trim() || "A field"}" and "${label || "another field"}" fill the same CRM field (${crm}). Each CRM field takes one answer.`);
     } else seen.push(f);
+    if (hit.required && f.required && f.show_if) bad(`The CRM needs ${crm}, so "${label || "this field"}" must always show.`);
     if (hit.required && !f.required) bad(`The CRM needs ${crm}. Make "${label || "this field"}" required.`);
   }
   const identity = (set: Set<string>) => m.fields.some((f) => f.maps_to?.target_id === m.target && set.has(f.maps_to.field_key));
@@ -424,6 +518,9 @@ export function validate(m: FormModel, lists: FormsLists): Issue[] {
   for (const o of m.allowed_origins) {
     if (normaliseOrigin(o) !== o) out.push({ section: "origins", message: `"${o}" is not an https website address.` });
   }
+
+  // The day that it stops.
+  if (m.closes_at && !closesDay(m.closes_at)) out.push({ section: "closes", message: "Pick a day for the form to close, or clear it." });
 
   // Source tags.
   for (const t of m.source_tags) {
@@ -463,7 +560,7 @@ export function targetSentence(
   if (isModuleTarget(m.target)) {
     const label = targetOf({ targets: lists.targets ?? [] }, m.target)?.label;
     if (!label) return "New answers wait in Results until you pick another place.";
-    const asks = m.fields?.some((f) => f.maps_to?.field_key === "contact.email" || f.maps_to?.field_key === "contact.phone");
+    const asks = m.fields?.some((f) => placesOf(f.maps_to).some((p) => p === "contact.email" || p === "contact.phone"));
     return `Each submission becomes a record in ${label}. ${asks ? "It links to the contact of the person." : "Ask for an email or a phone to link it to a contact."}`;
   }
   const pipeline = lists.pipelines.find((p) => p.id === m.deal_pipeline_id);

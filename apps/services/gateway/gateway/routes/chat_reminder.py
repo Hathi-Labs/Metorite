@@ -49,6 +49,7 @@ from uuid import UUID
 
 from acb_auth import UserContext, get_current_user, require_feature_router
 from fastapi import APIRouter, Depends, HTTPException, Response, status
+from gateway import chat_deleted
 from gateway.rooms import resolve_room_access
 from gateway.routes.chat_brief import DEFAULT_AGENT, _post_row
 from gateway.routes.projects import reminders
@@ -136,6 +137,7 @@ async def open_reminder_in_chat(
         raise HTTPException(status_code=404, detail="Session not found")
     if not room.can_send:
         raise HTTPException(status_code=room.refusal_status, detail=room.denied("open a reminder"))
+    await chat_deleted.refuse_if_deleted(room, session_id, org)  # task 6075
     if room.is_shared:
         # A reminder is one member's. It never lands in a room.
         response.status_code = status.HTTP_204_NO_CONTENT
@@ -153,6 +155,7 @@ async def open_reminder_in_chat(
             organization_id=org, lead=opened["message"],
             event=reminder_event(opened["card"]),
             now_ms=int(datetime.now(UTC).timestamp() * 1000),
+            make_chat=room.unknown_session,
         )
         # Two calls at once: the other one wrote the row, and this one's fill
         # was declined. The chat holds the row either way.

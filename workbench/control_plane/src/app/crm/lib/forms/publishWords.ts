@@ -9,13 +9,14 @@ import { withoutBidi } from "@/lib/bidi";
 import { nameOf, partsOf } from "./landing";
 import type { Form } from "./types";
 
+export const PENDING_STAYS = "Your changes that are not published do not go live with this. Press Update after it.";
 export const LIVE_WORDS = "Anyone with the link can send you a submission.";
 
 /** Text of a form on one line, with no mark that can turn its letters around. */
-const plain = (value: string) => withoutBidi(value).replace(/[\s\u200B-\u200D\u2060\uFEFF]+/g, " ").trim();
+export const plain = (value: string) => withoutBidi(value).replace(/[\s\u200B-\u200D\u2060\uFEFF]+/g, " ").trim();
 
 /** The host of an address, and the address. A letter that does not show, or that is not plain, reads as its code. */
-function pageOf(url: string): { host: string; address: string } {
+export function pageOf(url: string): { host: string; address: string } {
   try {
     const read = new URL(url);
     return { host: read.hostname, address: read.href };
@@ -30,7 +31,8 @@ export function publishWords(form: Form, landingOn = false): string {
   const out = [LIVE_WORDS];
   if (form.landing) {
     const parts = partsOf(form.landing).map((p) => {
-      const title = plain(typeof p.title === "string" ? p.title : "");
+      const words = p.kind === "picture" ? p.alt : p.title;
+      const title = plain(typeof words === "string" ? words : "");
       return title ? `${nameOf(p)} (${title})` : nameOf(p);
     });
     const names = landingOn ? `: ${parts.join(", ")}` : "";
@@ -48,6 +50,8 @@ export function publishWords(form: Form, landingOn = false): string {
   }
   const contact = plain(form.privacy_contact ?? "");
   if (contact) out.push(`Privacy requests go to ${contact}.`);
+  // WF-3c: a publish makes the saved form live, and leaves the draft of it alone.
+  if (form.pending) out.push("", PENDING_STAYS);
   return out.join("\n");
 }
 

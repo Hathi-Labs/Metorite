@@ -130,6 +130,10 @@ WHEN = {
     "notes": (
         "Load for your meetings, transcripts, notes, actions, agenda or notetaker, "
         "or Note Taker settings, copilot instructions, glossary."),
+    # TC-3b (task 6037): the team-chats pack of the same owner.
+    "team-chats": (
+        "Load for what people said, promised, asked or decided in a WhatsApp group or "
+        "team chat of the company, or for a message of one."),
     # PAR-11 part a (task 4012): the dark chat-threads pack of the same owner.
     # PAR-11 part b (task 4013): and who is in a chat.
     "chat-threads": (
@@ -143,6 +147,13 @@ WHEN = {
     "agent-registry": (
         "Load for the Agent Registry, the mutation queue, the office roster, the AI cost, "
         "the run history, the machines or an agent avatar."),
+    # CRX-1b (task 2734): the dark pack of the modules that a company makes. The catalog
+    # names it only to an org on CRM_MODULES_ORGS (``hidden_packs``, ``packs_on``).
+    "crm-modules": "Load to make a module of the company's own in the CRM, or to add a record to one.",
+    "crm-funnel": "Load to read where leads or deals drop off in the CRM, step by step.",
+    # WF-3c (task 6092): dark, off CRM_FORM_DRAFT_ORGS.
+    "crm-form-drafts": (
+        "Load to publish the changes of a live web form, or to go back to an old version of one."),
 }
 
 

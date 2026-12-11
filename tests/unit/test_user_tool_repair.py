@@ -475,6 +475,105 @@ async def test_the_door_counts_its_answers(monkeypatch: pytest.MonkeyPatch) -> N
         sandbox_door_faults.FAULTS_NAMESPACE, sandbox_capabilities.REFUSALS_NAMESPACE)
 
 
+#: SBX-2b-1: the four CRM record timelines, which hold the member's own mail.
+_MAIL_TIMELINES = ("/crm/leads/{record_id}/timeline", "/crm/deals/{record_id}/timeline",
+                   "/crm/contacts/{record_id}/timeline",
+                   "/crm/organizations/{record_id}/timeline")
+
+
+async def test_the_door_counts_its_mail_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-2b-1 done-when 10 (§12.2, Q3). The real ``SandboxDoorLimits``
+    counts each 200 of an admitted call of the four CRM record timelines
+    under ``sandbox_door_mail_reads``, before the status leaves, once for
+    each request. A 200 on a record row counts nothing. A 403, a 404 or a
+    500 on a timeline counts nothing. A refused call counts nothing. The key
+    has the life of the 5xx count. A lost count sets the mark, and a failed
+    mark logs its own event. ``door_mail_reads`` reads the count in the org
+    of the run binding only.
+
+    Mutation: drop the call of ``_count_mail_read`` from the middleware,
+    count a status other than 200, count a record row, call it after
+    ``send(start)``, or drop the mark of ``count_mail_read`` -> red."""
+    import structlog
+    from acb_auth import agent_tokens, sandbox_capabilities, sandbox_door_faults
+    from acb_common import tenant_redis
+    from gateway.sandbox_door import SandboxDoorLimits
+
+    from tests.unit import _sandbox_door_kit as kit
+
+    redis = kit.FakeRedis()
+    monkeypatch.setattr(tenant_redis, "get_tenant_redis", lambda **_: redis)
+    cap = kit.capability()
+    key = f"cc:{kit.ORG_A}:{sandbox_door_faults.MAIL_READS_NAMESPACE}:{cap.token_sha256}"
+    seen_at_start: list[Any] = []
+
+    def app_of(status: int, template: str, *, admit: bool = True) -> Any:
+        async def app(scope: Any, receive: Any, send: Any) -> None:
+            sandbox_capabilities._note_lookup(cap)
+            if admit:
+                sandbox_capabilities.admit(cap, "GET", template, 1)
+            await send({"type": "http.response.start", "status": status, "headers": []})
+            await send({"type": "http.response.body", "body": b"{}", "more_body": False})
+        return app
+
+    async def call(status: int, template: str, *, admit: bool = True) -> None:
+        async def receive() -> Any:
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message: Any) -> None:
+            if message["type"] == "http.response.start":
+                seen_at_start.append(redis.counts.get(key, 0))
+
+        await SandboxDoorLimits(app_of(status, template, admit=admit))(
+            {"type": "http"}, receive, send)
+
+    await call(200, "/crm/leads/{record_id}")
+    await call(200, "/crm/modules/{module}/records/{record_id}/timeline")
+    for status in (403, 404, 500):
+        await call(status, _MAIL_TIMELINES[0])
+    await call(200, _MAIL_TIMELINES[0], admit=False)
+    assert redis.counts.get(key, 0) == 0, "only a 200 of an admitted timeline call counts"
+    for n, template in enumerate(_MAIL_TIMELINES, start=1):
+        await call(200, template)
+        assert redis.counts[key] == n and seen_at_start[-1] == n, "counted before the status"
+    assert redis.ttls[key] == cap.seconds_left + sandbox_capabilities.CALLS_GRACE_S
+    assert await sandbox_door_faults.door_mail_reads(kit.ORG_A, cap.token_sha256) == 4
+    assert await sandbox_door_faults.door_mail_reads(kit.ORG_B, cap.token_sha256) == 0
+    marks: list[Any] = []
+
+    class _Session:
+        async def execute(self, statement: Any, params: Any = None) -> None:
+            marks.append((str(statement), params))
+
+    async def run(work: Any) -> Any:
+        return await work(_Session())
+
+    monkeypatch.setattr(agent_tokens, "_run", run)
+    redis.down = True
+    await call(200, _MAIL_TIMELINES[1])
+    assert marks[-1] == (sandbox_capabilities._MARK_SQL, {
+        "hash": cap.token_sha256, "org": cap.organization_id}), "a lost count marks the row"
+
+    async def broken(work: Any) -> Any:
+        raise ConnectionError("the database is down")
+
+    monkeypatch.setattr(agent_tokens, "_run", broken)
+    with structlog.testing.capture_logs() as logs:
+        await call(200, _MAIL_TIMELINES[2])
+    events = [line["event"] for line in logs]
+    assert "sandbox.door_mail_count_failed" in events
+    assert "sandbox.door_mail_mark_failed" in events
+    assert "sandbox.door_answer_mark_failed" not in events, "an operator tells them apart"
+    assert cap.token_sha256 not in repr(logs)
+    with pytest.raises(ConnectionError):
+        await sandbox_door_faults.door_mail_reads(kit.ORG_A, cap.token_sha256)
+    with pytest.raises(ValueError):
+        await sandbox_door_faults.door_mail_reads("not-a-uuid", cap.token_sha256)
+    assert sandbox_door_faults.MAIL_READS_NAMESPACE not in (
+        sandbox_door_faults.FAULTS_NAMESPACE, sandbox_door_faults.ANSWERS_NAMESPACE,
+        sandbox_capabilities.REFUSALS_NAMESPACE)
+
+
 @pytest.mark.parametrize("redis_up", [True, False])
 def test_one_count_and_one_mark_for_each_door_call(
         monkeypatch: pytest.MonkeyPatch, armed_tripwire: Any, redis_up: bool) -> None:  # noqa: F811

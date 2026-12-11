@@ -251,8 +251,8 @@ async def load_draft_files(
     see_images = images_on() if vision is None else vision
     loop = asyncio.get_running_loop()
     deadline = loop.time() + budget_s
-    total = 0
-    for i, row in enumerate(rows):
+    total = taken = 0
+    for row in rows:
         name = str(getattr(row, "filename", "") or "file").strip() or "file"
         mime = str(getattr(row, "mime_type", "") or "")
         size = int(getattr(row, "size_bytes", 0) or 0)
@@ -260,20 +260,23 @@ async def load_draft_files(
         image = _is_image(name, mime)
         if image and 0 < size < MIN_IMAGE_BYTES:
             continue  # a logo in a signature: never named, never read
-        if i >= MAX_FILES:
+        vmime = _VISION_MIME.get(_suffix(name, mime))
+        if image and not (see_images and vmime and len(out.images) < MAX_IMAGES
+                          and size <= MAX_IMAGE_BYTES):
+            # It takes no place of a file that the draft reads: six pasted
+            # pictures once hid the PDF after them (task 6040).
+            out.unread.append((name, UNREAD_IMAGE))
+            continue
+        if taken >= MAX_FILES:
             out.unread.append((name, UNREAD_LIMIT))
             continue
+        taken += 1
         left = deadline - loop.time()
         if user is None or left <= 0:
             out.unread.append((name, UNREAD_IMAGE if image else UNREAD_SLOW))
             continue
         try:
             if image:
-                vmime = _VISION_MIME.get(_suffix(name, mime))
-                if not (see_images and vmime and len(out.images) < MAX_IMAGES
-                        and size <= MAX_IMAGE_BYTES):
-                    out.unread.append((name, UNREAD_IMAGE))
-                    continue
                 url = await asyncio.wait_for(_read_image(aid, user, vmime), timeout=left)
                 if url:
                     out.images.append((name, url))

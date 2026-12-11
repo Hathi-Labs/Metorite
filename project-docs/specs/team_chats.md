@@ -1,6 +1,8 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. No route, sweep, chat tool or page exists yet.** Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-7 (task 6079) is built dark: the rows of a group in the chat tool `search_company` (§6.4), fence `tests/unit/test_team_chats_search_company_r8.py`.**
+
+Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
 **What it is.** A company keeps the messages of its work groups in Metorite. A named person asks the AI chat about a group, and gets the few things that need a person. WhatsApp groups come first. Slack and Teams use the same store later.
 
@@ -70,6 +72,10 @@
 | **D-TCH-6** | The default period is 365 days. The admin picks 30, 90 or 365 days, or "until I remove the group" | D241.11 gives the period to the admin. The owner asked for a backup |
 | **D-TCH-7** | No full-text index at first. The search reads the newest 20,000 rows of each group through the index of §3 | A text index does not work under row level security here (task 5827). A local test took 65 ms for each 20,000 rows |
 | **D-TCH-8** | A chat that read a group message cannot be shared with another person | A shared chat shows every answer to each person in it, also one who may not read the group |
+| **D-TCH-9** | An insight is a row of its own table, with a foreign key to its message. It holds no quote and no sender. The label is the words of the model, so it can name what the message names | The delete of a message deletes the insight in the same statement. So the sweep, the remove of a group and the purge need no new code |
+| **D-TCH-10** | The My Day block reads its own route. It is no provider of the Shell feed | A feed card also reaches the WhatsApp reach loop, the stored morning brief, a second model and a Redis copy that lives 600 seconds. Each one leaves the named person |
+| **D-TCH-11** | The job that reads a group bills the member of the newest import. No member, no call | A job needs a member for its usage row. That member is an admin who sees the group already. A reader must not show on the Usage page |
+| **D-TCH-12** | `search_company` gives group rows from the chat tool, and never from the registry of sources | The registry also feeds the command palette, the outside agents, the Studio apps and the names of the sources that did not answer. Each one would tell a person who is not named that the groups exist |
 
 ---
 
@@ -108,13 +114,32 @@ The index is `(organization_id, channel_id, sent_at DESC, seq DESC)`.
 
 **`team_channel_imports`**, one row for each file: `id`, the org, the channel, `imported_by`, `tz`, the counts `read`, `added`, `skipped` and `too_old`, the first and last `sent_at`, and `created_at`. The page shows what the history covers from it.
 
+**`team_channel_insights`** (TC-5a), one row for each insight. §6.2 owns the rules.
+
+| Column | Rule |
+|---|---|
+| `id`, `organization_id` | As above |
+| `channel_id`, `message_id` | `(organization_id, channel_id, message_id)` references the same three columns of `team_channel_messages`, `ON DELETE CASCADE`. TC-5a adds the unique index there |
+| `kind` | `promise`, `question`, `problem` or `decision` |
+| `label` | One line of 120 characters at most, which the model writes. It is data and never an instruction |
+| `due_on` | A date, or null |
+| `sure` | False when the model says that it is not sure |
+| `state` | `open` or `closed` |
+| `created_at` | |
+
+One message gives one row of each kind at most. The table holds no quote, no sender and no time of the message. Each read joins the message.
+
+**`team_channel_insight_marks`** (TC-6), what one member did with one insight: the org, the insight (`ON DELETE CASCADE`), `user_id` (`ON DELETE CASCADE`), `state` (`not_needed` or `task`) and the id of the task. "Not needed" hides the item for that member only. TC-5a makes the table. `team_channels/my_day.py` (TC-6) is its one writer. The id of the task has no foreign key, so a task that the member deletes keeps its mark, and the item does not come back. A member purge takes the marks with the `app_user` row. `_PURGE_DELETES` does not list them, because the purge shows a count of each table there (§6.2).
+
+**`team_channels.insight_seq`** and **`team_channels.insight_tries`** (TC-5a): the `seq` up to which the job read the group, and the failed tries at the next batch. `store.py` writes both.
+
 **`team_channels.keep_days`**, a nullable `int`. NULL means "until I remove the group". A new row of this spec sets 365.
 
-**The writer.** `team_channels/store.py` stays the one writer of `team_channels`. It gains `create_channel`, `rename_channel`, `set_keep_days`, `set_readers` and `archive_channel`. `ingest.record_import` writes the row of an import.
+**The writer.** `team_channels/store.py` stays the one writer of `team_channels`. It gains `create_channel`, `rename_channel`, `set_keep_days`, `set_readers`, `add_readers`, `remove_readers` and `archive_channel`. `ingest.record_import` writes the row of an import.
 
 - **No policy row.** This spec writes no `team_channel_policies` row. A policy rebinds a group for posts, and it must never open the history.
 - **Remove a group.** One transaction deletes its messages, its imports and its readers, and archives the channel. The `provider_id` becomes `removed:<channel id>`, so an admin can add the same group again.
-- **The copy for a developer.** The nightly reduced copy of production (`infra/staging/minimise.sql`) deletes each row of the three tables.
+- **The copy for a developer.** The nightly reduced copy of production (`infra/staging/minimise.sql`) deletes each row of the three tables, and of the two tables of TC-5a.
 - **A member purge** keeps the messages, because a group's history belongs to the org. An UPDATE in the purge clears `imported_by` of that member.
 
 ---
@@ -128,6 +153,8 @@ The index is `(organization_id, channel_id, sent_at DESC, seq DESC)`.
 3. A `team_channel_readers` row names the member for the channel.
 
 No role, no `data:org:read` and no admin right widens it. The function reads the row at each call. A person whom the admin takes off the list loses the read at once.
+
+**A change names who comes and who goes, and never the whole list.** A page that is out of date would give a removed person the read again. A removal takes no lock on the group, so it waits for no import. The last reader may go.
 
 **A member who comes back must be named again.** A removal or a suspension deletes each reader row of the member, in its transaction. A suspension that ends gives none back. `members.drop_team_chat_reads` does it for each door.
 
@@ -148,10 +175,14 @@ No role, no `data:org:read` and no admin right widens it. The function reads the
 **The export file.** The parser is TC-1 (`whatsapp_export.py`).
 
 - The route checks the flag and the right first. Then it reads at most 30 MiB by hand, as `chat_transcribe.py` does. FastAPI parses a declared file before any dependency runs.
-- The parse runs in `asyncio.to_thread`. One import runs for each org at a time. The session holds `mark_background()`.
-- The browser route waits 180 seconds.
+- The parse runs in `asyncio.to_thread`. One import runs for each org at a time, and a second one gets a 409 with `busy`. The session holds `mark_background()`.
+- Two imports run at once over all the orgs, because one takes about 380 MB. The next one gets a 503 with `db_busy` before its body is read.
+- The title and the readers of a new group are checked before the parse, with no lock. The readers are named after its messages, in the same transaction. A naming locks the row of each member, and a suspension must not wait for an import.
+- A message is cut at 131,072 characters before any work on it. One C call on a long text stops the event loop, and any person of the group can write that text.
+- The gateway stops an import after 170 seconds, with a 503 and `import_timeout`. The browser route waits 180 seconds, so nothing runs on after it gave up.
 - A second active group with the same title gets a 409. Else a retry after a timeout makes two groups.
-- The import stores its time zone, and a later import of the same group uses it. Another zone changes each key.
+- `tz` is a field of each import. With no field, the zone of the group's last import counts. The phone of a second person may be in another zone. A wrong zone changes each key and doubles the history. So the page asks for the zone of the first file only. A newer file sends no zone, and it uses the one of the last import.
+- A file with no WhatsApp message gets a 422 with `no_messages`.
 - A file that does not say the date order gets a 409 with `date_order_unknown`. The page then asks "Is 4/5 the 4th of May or the 5th of April?".
 
 **An edited message.** It has a new key in a later export, so it adds one row.
@@ -170,13 +201,145 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 | `search_team_chats` | The messages that hold the words, newest first, 50 at most, with a person, a group and a date filter. It says the date that it read back to |
 | `read_team_chat` | The messages of one group around a date or a message, 100 for each page |
 
-- **The link.** Each row carries `/team-chats/<channel>?message=<id>`, so the answer shows a source pill.
-- **All text is untrusted.** Each answer sits in an `UntrustedFrame`. An answer holds 56,000 characters at most.
-- **Mark first.** The tool calls `egress.mark_untrusted_answer()` before it returns a row, as `home_tools._mark_read` does. A mark that fails gives no row. The refusals gain a word for a group message, because today they say "email".
-- **The member's own run only.** The tool needs `executor.run_is_solo()`. A room, a workflow and a headless run get a refusal.
-- **No memory.** The mark holds the run-end extraction and the five `STORE_WRITES` tools. TC-3a closes the save on close (`routes/memory.py`), which checks a forward only today.
+The code is `acb_skills/team_chat_tools.py`. The owner of the pack is `org-admin`, which never runs as an agent.
+
+- **The link.** Each message carries `/team-chats/<channel>?message=<id>` as a token of its own, on a line with a title in guillemets. The chat draws a source pill from that shape (`linkChips.ts`). A pill also needs the pane of TC-4.
+- **The pill of a long answer.** The browser gets the first 2,000 characters of a tool's answer (`event_translator.RESULT_CAP`). So the first rows draw a pill, and the link of a later row is an ordinary link of the app.
+- **All text is untrusted.** Each answer sits in an `UntrustedFrame`. A line of a message starts with `|`, so it cannot look like the row of another person.
+- **An answer holds 56,000 characters at most.** It says how many messages it left out, and how to read them. One message shows 4,000 characters at most in a page, and 1,500 in a search.
+- **Mark first.** The tool calls `egress.mark_team_chat_read()` before it returns a row (§6.1). Each answer but `ok` gives no row. The refusals name a team chat, and not an email.
+- **The list marks too.** The titles say which groups the member reads, and a shared chat would tell that to another person (D-TCH-3). An answer with no message marks too, because it says which days the history covers. So does a refusal about a group. Only "no group" marks nothing.
+- **Only the groups that the member reads.** `GET /team-chats` gives an admin each group. The tools drop a group with `can_read` false, and they say nothing of it. An unread group and an unknown one get the same words.
+- **The history.** Each answer says what the history covers. It comes from a file, so a question about a later day has no answer in it.
+- **A day is a day of the member,** in the zone of the "Now" line of the chat (`executor.member_zone`).
+- **A refusal has a code.** Its text starts with `Not read (<code>).` The codes are `team_chat_tools.REFUSALS`.
+- **The member's own run only.** The tool needs `executor.run_is_solo()`. A room, a workflow, a headless run, a WhatsApp run and a run of a team channel get `own_chat_only`, with no request.
+- **Not in a delegated run.** The pack stays out of each run that another run starts. Such a batch run binds a session of its own, so nothing would hold the chat that asked. The seam answers `not_a_chat` there. A sub-agent holds no tool of the pack (`subagent_contract.TEAM_CHAT_READS`).
+- **The words.** "WhatsApp group", "team chat", "group chat" and a link of the page load the pack. So does the title of a group that the member reads (`gateway/team_chat_words.py`). The title of any other group is a word with no meaning. A title can be a common word, such as "Sales", so it loads the pack only when no other pack leaves for it.
+- **The flag.** `tool_packs.hidden_packs` hides the pack from an org that `TEAM_CHATS_ORGS` does not hold, also with `TOOL_PACKS=*`.
+- **No memory.** The column of §6.1 holds the run-end extraction, the five `STORE_WRITES` tools, the run trace, the save on close, `query_history`, the Knowledge writes and each shared file.
 - **Not in a channel run.** The three tools never join `CHANNEL_RUN_TOOLS`.
 - **Not for an outside agent.** The MCP door does not give them, and no pair of `MCP_ROUTES` holds `/team-chats`.
+
+### 6.1 The chat that read a team chat (TC-3a)
+
+**The choice.** The column `chat_session.team_chat_read_at` says that a chat read a team chat, and the Redis mark gets the source `team_chat` for its words only. The Redis mark cannot decide a share, because a chat that read mail holds it too, Redis can lose it, and only a row lock puts a share and a read in one order.
+
+**The seam.** `await egress.mark_team_chat_read(ctx=None) -> TeamChatMark` is the one call of a tool that reads a team chat.
+
+| Answer | What it means | What the tool says |
+|---|---|---|
+| `ok` | The column and the Redis mark both hold | It gives the rows |
+| `shared` | Another person can read this chat | Start a chat of your own |
+| `unavailable` | The database or Redis did not answer, and nothing changed | Try again |
+| `not_a_chat` | No member, no chat row, another member's chat, a batch run, a run that another run started, or an org out of the flag | It cannot read a team chat here |
+
+- Call it before the first row, and give no row unless it answers `ok`. Only `ok` is true in an `if`. An answer with no message needs the call too.
+- The Redis mark is set before the commit of the column. A Redis fault rolls the column back, so a chat that read nothing can still be shared.
+- The column takes the mark only for the solo chat of the member of the run. A tool still asks `executor.run_is_solo()` first, for a room, a workflow and a headless run.
+
+**The race.** `mark_chat` and `refuse_share` each lock the `chat_session` row first (`FOR NO KEY UPDATE`). A share that comes first makes the chat a room, so the mark writes nothing and the tool gives no row. A read that comes first makes the share refuse.
+
+| Door | What it does now |
+|---|---|
+| A person, a group or the org joins (`routes/rooms.py`) | A 409: "This chat used a team chat, so it can't be shared. Start a new chat to share something else." The Share dialog shows the sentence |
+| The visibility leaves `private` (`routes/rooms.py`) | The same 409 |
+| The save on close (`routes/memory.py`) | It saves nothing. A fault of the read saves nothing too. So does a chat that is gone, because another tab can have deleted it |
+| The run-end memory, the `STORE_WRITES` tools, the run trace and the data sets | In an org on the flag, `egress.run_holds_mail` asks the column when the Redis mark is clear, once for each run. A chat that lost its Redis mark gets it back |
+| The search of past chats | Its SQL leaves the chat out |
+| `query_history` | It gives the rows of that chat to that chat only. Else its answers come into a chat that can be shared |
+| Each Knowledge write of the chat | It shows no card and saves nothing. A card alone let a message into a page that others read. A fault says "I could not check this chat. Try again." |
+| A file that others read (`write_artifact.team_chat_write_refusal`) | `agent-data/` is refused in each dir, because a later run reads it. In a shared dir, only the chat's own `inputs/` and `outputs/` are free. `write_artifact`, the document tools, a delegated run and the file tools of a sandbox all ask it |
+| "I replied: ..." in the memory of the mailbox | A draft of that chat sends `remember: false`, so the drafter writes none |
+
+**The words.** Each text that gives mail as a reason goes through `egress.in_words_of_mark`. In a chat that read a team chat it says "the messages of a team chat". Two texts of the reply card stay, because their route holds no run.
+
+**What stays open.** A member can copy a message by hand. A task, a mail or a file that the member asks for can hold a message, behind its card. Those are acts of the member, and D271 lets the member read the group.
+
+**The flag.** A run of an org that `TEAM_CHATS_ORGS` does not hold reads no column, so a slow database never holds it. In an org on the flag, the read waits 2 seconds at most, and a fault holds the run.
+
+**An org that leaves the flag.** A chat that was marked before stays closed for a share, for the save on close, for the search and for `query_history`. Each of them reads the column in its own SQL. Its run-end memory, its store writes and its run trace go by the Redis mark, as for mail. A shared file, the memory of a reply and a Knowledge write ask that mark for a team chat. They wait half a second at most, and a fault holds nobody. A fault of the flag read counts as off.
+
+**What stays open, by name.**
+
+- A deleted chat can come back, and then the column is empty. The member deletes it during its own run, or while another tab shows it, and the run or the tab saves into it. The member can then share it, and the save on close takes it. Task 6075 owns the cause.
+- A `code_task` container mounts `agent-data/` read-write, and `run_script` runs in the working dir. In a chat that read a team chat, each one asks the member's card first.
+- A person who leaves the list loses each new read at once. The answers that Mira gave before stay in that person's own chats, as a message that the person copied does. The same holds for a group that an admin removes, and for a message past its period.
+- When Redis loses the mark, the cards of a held chat are off until the next hold reads the column. The end of each run is such a hold. In an org that left the flag, no hold reads the column, so the chat is then open for a shared file, a reply and Knowledge.
+- A reply that the member SENDS teaches the mailbox, as each sent reply does (`_learn_from_sent`).
+- A draft goes to Drafts with no card, so in a shared mailbox a colleague can read it.
+- A code save of a Studio app that is not live shows no card for an org on `STUDIO_CODE_FIRST_ORGS`. The people of that app read its code.
+
+### 6.2 What happened in a group (TC-5)
+
+**Who sees an insight.** Only a member who reads the group at that moment. Each read calls `readable_channels` in its own session and keeps no copy. A person who leaves the list loses each insight at once. No list, count, badge, audit row, log line or refusal tells another person that an insight exists.
+
+**What it finds.** Four kinds, and nothing else.
+
+| Kind | Heading | What counts |
+|---|---|---|
+| `decision` | Decided | The group settled something about the work |
+| `promise` | Promised | A person says that they will do a thing. A plain "ok" or "done" is no promise |
+| `question` | No answer yet | A person asks for something, and nobody answered |
+| `problem` | Problem | Something about the work or a customer is wrong |
+
+**The words.** The label comes from the model. The person, the time and the quote come from the message, at the moment of the read. So the model can never put words in the mouth of a person.
+
+**"I am not sure."** The model says `sure` for each item. An item that is not sure shows as "Maybe" in the group, and it never reaches My Day. A wrong promise is worse than a missed one. A joke, a greeting or an old plan is no item.
+
+**Hinglish and messages with no name.** The prompt says that the messages mix Hindi, English and other languages, and that a message can name nobody. "I", "main" and "hum" mean the sender. The label is in plain English. A sender that is a phone number stays a phone number. The model must not guess a name.
+
+**The text is data.** The messages sit in an `UntrustedFrame`, with a number for each one. The answer gives numbers, and the code maps a number to a message of the batch. A number outside the batch, an unknown kind, a label that is too long and a broken answer write nothing. An answer gives 8 items at most. A `due` that is no real day from 31 days before to 366 days after the job becomes null. An open insight has a number from 101, so the number of a message closes nothing. The job has no tool, so a message that gives an order can at most make a wrong label or close an open item.
+
+**When it runs.** After an import commits, the import puts one job on the queue (`gateway/jobs`). The 15-minute seed of the worker finds each group that has newer messages, so the live source of rung 3 needs no new code. The queue runs only with `JOB_QUEUE` on. The seed and the job also need the Router (`routed.routing_is_on`), because only that path bills the member. An import that runs holds the row of the group. The job then ends, and that import queues a new one.
+
+**What it reads.** The messages of the last 30 days that came in after `insight_seq`, and none from more than a day in the future, 60 for each call, with the 20 before them as context. It also shows the open questions, promises and problems that are not newer than the batch, and the model gives back the numbers that a later message closes. A first import of a year reads 30 days only.
+
+**A bad answer.** Three bad answers in a row move the group past that batch. Each one ends the job, and a later seed tries again. A request that the AI vendor refuses (400, 413 or 422, such as a content filter) counts as a bad answer. If not, one message could stop the group for ever. So a vendor that refuses each request for an hour makes a group lose a batch. A refused payment, a cap and a call with no answer move nothing, and they count no try. A job makes 10 calls at most, and it starts none after 120 seconds. The rest waits 60 seconds for a new job, because the one worker serves each org.
+
+**What it costs.** One call goes to `tier-fast` through `acb_llm`, with no thinking. A group of 200 messages a day needs about 4 calls a day. That is about 0.5 million input tokens and 40,000 output tokens a month, about 0.25 US dollars, or about 5 credits at D19.2. An org makes 100 calls a day at most (`gateway/jobs/daily_cap.py`). So a day costs about 0.20 US dollars at most.
+
+**Who pays.** The org. The usage row names the member of the newest import (D-TCH-11), and the feature `team_chats.insights`. It names no group.
+
+**What it does not do.** It makes no task, sends no message, writes no memory, and it scores nobody. No chat tool reads an insight. A later tool that does must call `egress.mark_team_chat_read()` first. It cannot say which member a sender is (task 5110), so each reader of the group sees the same items.
+
+### 6.3 My Day (TC-6)
+
+The block "From your team chats" shows three items at most, from the sure and open promises, questions and problems of the last 7 days. A decision needs nobody, so it stays on the page of the group. A question shows after 24 hours. Each item shows the group, the person, the time, the words that the person wrote and a link to the message.
+
+- **Make a task** opens a small window with the title, which the member can change. It makes one private task in the member's own personal project. The task holds the link, and not the words. It sends no `pm.task.created` event. Each member with Workflows reads the payload of a run, and the payload holds the title. So no workflow starts from this task.
+- **Not needed** hides the item for that member only.
+- The block has no count, no bell and no push. The browser keeps no copy on disk.
+
+**The order.** A promise that is due by tomorrow comes first. Then a problem, a question and any other promise. Inside each, the newest message comes first.
+
+**One task.** The mark and the task are one transaction, and the mark comes first. So a second press waits, and it gives the id of the first task. A fault leaves no mark. A deleted task stays the answer, because the delete was an act of the member. "Not needed" from an old page does not change a mark that holds a task.
+
+**Where it shows.** Above the cards or the feed, for a member with the feature `chat`. It reads again when the member comes back to the tab, once each minute at most. A 404 stops the reads until the next visit. An open tab that nobody leaves keeps its words until then.
+
+| Route | Request | Answer |
+|---|---|---|
+| `GET /team-chats/my-day` | | `{"items": [item]}` |
+| `POST /team-chats/insights/{id}/not-needed` | | `{"status": "not_needed"}` |
+| `POST /team-chats/insights/{id}/task` | JSON: `title`, 1 to 200 characters | `{"task_id": id}` |
+
+An `item` is `id`, `kind`, `label`, `due_on`, `sent_at`, `sender`, `body` (300 characters at most), `chat_id`, `chat_title` and `message_id`. The refusals are 404 `no_item` and 422 `bad_title`, with the ones of §7.2. The two writes need no right of an admin, and they leave no audit row. An audit row would tell an admin that the insight exists.
+
+### 6.4 `search_company` (TC-7)
+
+The chat tool `search_company` asks its route as today. In the member's own chat of an org on the flag it also asks `POST /team-chats/search` as the member, with the words of the question. When that gives a row, the tool calls `egress.mark_team_chat_read()` and adds at most 5 rows, each with its link, inside an `UntrustedFrame`.
+
+- **No row, no word.** A member who reads no group, a member with no match, a fault and a chat that cannot hold the mark all get the answer of today, byte for byte.
+- **The route is unchanged.** So the outside agents, the command palette, a Studio app and a run of another kind never meet a group.
+- **Fewer marks.** A mark closes a chat for good, so a weak match must not set it. The search asks for each word of the question, less the words that only ask. It reads 90 days back, or from the `after` of the search.
+- **A special word.** One word at least must hold 4 letters or more, and must not be a common word of business or of a chat, in any form ("deliveries", "approved"). So "delivery status" alone looks in no group. A shorter or common word stays as a condition, because one more condition gives fewer wrong rows.
+- **Each word, from the start of a word.** "Arun" does not find "Varun". The test runs on the newest 50 hits, and on the 600 characters that a row shows. So it can miss a rare older message, or a word late in a long one. There is no second try with fewer words: "Kaveri Foods" finds no "Kaveri". The pack answers the deeper question.
+- **No notice.** A notice of the group, such as a person who joined, is no match.
+- **A narrowed search looks in no group.** That is a search with `apps`, `verified_only` or `explain`.
+- **The time.** The look starts with the search of the company, and it ends 2.5 seconds later at most. The mark takes 5 seconds at most. A search that fails cancels the look.
+- **The place.** The rows come after the records. They come first when no record matches, because that answer says that nothing was found. The sum holds 56,000 characters at most, and a row that does not fit stays out. With no row, there is no mark.
+
+The code is `acb_skills/team_chat_rows.py`.
 
 ---
 
@@ -189,13 +352,14 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **TC-1** | 1 | The export parser | STANDARD | none | 6033 |
 | **TC-2a** | 1 | The three tables, the writers, the readers, `ingest_messages`, `readable_channels`, the flag and the purge | HIGH, migration | TC-1 | 6036 |
 | **TC-2b** | 1 | The routes with the import, the search, the change and the remove, and the sweep | HIGH | TC-2a | 6043 |
-| **TC-3a** | 1 | The guards: the save on close, the share refusal (D-TCH-8) and the word of the mark | HIGH | none | 6044 |
-| **TC-3b** | 1 | The chat pack (§6) | HIGH | TC-2b, TC-3a, PR 4288 | 6037 |
+| **TC-3a** | 1 | The guards: the save on close, the share refusal (D-TCH-8) and the word of the mark. **Built, no flag** | HIGH, migration | none | 6044 |
+| **TC-3b** | 1 | The chat pack (§6). **Built dark** | HIGH | TC-2b, TC-3a, PR 4288 | 6037 |
 | **TC-4** | 1 | The page Team chats, and the Add a group dialog | STANDARD, UI | TC-2b | 6038 |
 | **Demo 1** | 1 | Add one real Hathi Labs group. Ask about it, and open the message behind the answer | | TC-1 to TC-4 | 6039 |
-| **TC-5** | 2 | What happened: decisions, promises, unanswered questions and problems, each with its message | HIGH | Demo 1 | at rung 2 |
-| **TC-6** | 2 | Three items at most in My Day, with Make a task and Not needed | STANDARD | TC-5 | at rung 2 |
-| **TC-7** | 2 | Groups in `search_company`, so a question about a customer finds them. Not in the graph, and not for an outside agent | HIGH | TC-3b | at rung 2 |
+| **TC-5a** | 2 | What happened: the two tables of an insight, the job and the read (§6.2). **Built dark** | HIGH, migration | TC-2b | 6077 |
+| **TC-5b** | 2 | The tab "What happened" on the page of a group. **Built dark** | STANDARD, UI | TC-4, TC-5a | 6077 |
+| **TC-6** | 2 | Three items at most in My Day, with Make a task and Not needed (§6.3). **Built dark.** The owner approved the captures on 2026-12-11 | STANDARD, UI | TC-5a, TC-4 | 6078 |
+| **TC-7** | 2 | Groups in the chat tool `search_company` (§6.4). Not in the graph, and not for an outside agent. **Built dark** | HIGH | TC-3b | 6079 |
 | **Demo 2** | 2 | A promise in the real group reaches My Day, and one tap makes the task | | TC-5, TC-6 | at rung 2 |
 | FO-70a, FO-71a | 3 | The live SIM gives its messages to `ingest_messages` (`front_office_apps.md` §10) | HIGH | TC-2a | 4484, 4485 |
 | **TC-8** | 3 | Voice notes as text, and a hole that shows on the page | HIGH | FO-71a | at rung 3 |
@@ -223,17 +387,48 @@ Fence: `tests/unit/test_team_chats_r8.py`, R8, with two members and a second org
 
 ### 7.2 TC-2b, done when
 
-Fence: `tests/unit/test_team_chats_routes_r8.py` (planned), R8.
+Fence: `tests/unit/test_team_chats_routes_r8.py`, R8.
 
-| Route | Who | What |
-|---|---|---|
-| `GET /team-chats` | Any member | `{"chats": [...], "can_manage": bool}`. A chat gives `id`, `title`, `kind`, `message_count`, `first_at`, `last_at`, `can_read` and, for an admin, `readers` and `keep_days`. An admin also gets the chats with `can_read` false |
-| `POST /team-chats` | Admin | Multipart: `title`, `readers` (emails), `keep_days`, `tz`, `date_order`, `file`. It gives the chat and the counts |
-| `POST /team-chats/{id}/import` | Admin | Multipart: `file`, `date_order`. It gives the counts |
-| `GET /team-chats/{id}/messages` | A reader | `around`, `before` or `after` a message id, or `at` a time. 50 for each page, 100 at most. Each row gives `id`, `sent_at`, `kind`, `sender`, `body`, `media_name` and `edited` |
-| `GET /team-chats/search` | A reader | `q`, `chat`, `sender`, `after`, `before`. 50 rows at most, and `read_back_to` |
-| `PATCH /team-chats/{id}` | Admin | `title`, `readers`, `keep_days` |
-| `DELETE /team-chats/{id}` | Admin | Remove the group |
+| Route | Who | Request | Answer |
+|---|---|---|---|
+| `GET /team-chats` | Any member | | `{"chats": [chat], "can_manage": bool}` |
+| `POST /team-chats` | Admin | Multipart: `file`, `title`, `readers`, `tz`, `keep_days`, `date_order` | 201, `{"chat": chat, "counts": counts}` |
+| `POST /team-chats/{id}/import` | Admin | Multipart: `file`, `tz`, `date_order` | `{"counts": counts}` |
+| `GET /team-chats/{id}/messages` | A reader | One of `around`, `before` and `after` (a message id) and `at` (a time), or none. `limit` is 50, and 100 at most | `{"chat": {"id", "title", "kind"}, "messages": [message], "has_older": bool, "has_newer": bool}` |
+| `POST /team-chats/search` | A reader | JSON: `q`, `chat`, `sender`, `after`, `before`, `before_id` | `{"messages": [message], "read_back_to": time or null, "more": bool}` |
+| `PATCH /team-chats/{id}` | Admin | JSON: `title` and `keep_days`, or `add_readers` and `remove_readers` | `{"chat": chat}` |
+| `DELETE /team-chats/{id}` | Admin | | `{"status": "removed", "id": id}` |
+
+**The shapes.**
+
+- **`chat`**: `id`, `title`, `kind`, `message_count`, `first_at`, `last_at` and `can_read`. For an admin also `keep_days` and `readers`, a list of `{"email", "name", "active"}`. An admin also gets the chats with `can_read` false.
+- **`counts`**: `read`, `added`, `skipped`, `too_old`, `first_at`, `last_at`, `pasted_lines` and `dropped_lines`.
+- **`message`**: `id`, `sent_at`, `kind`, `sender`, `body`, `media_name` and `edited`. The search adds `chat_id` and `chat_title`.
+- **A refusal**: `{"detail": {"code", "message"}}` on each route. The `message` is a sentence for the member.
+
+**The requests.**
+
+- `readers` is one form field for each email. In a PATCH, `add_readers` and `remove_readers` are JSON lists of emails. The answer gives the list as it is now.
+- A PATCH holds the people, or the title and the period, and not both. The people change at once, and the rest can wait for an import.
+- In a form, `keep_days` is `30`, `90`, `365` or `none`, and no field gives 365. In a PATCH, null is "no end", and a key that is absent changes nothing.
+- `date_order` is `dmy` or `mdy`. A form with no field lets the file decide.
+- The fields of an upload and of a search are in the body. A URL stands in the access log and in the history of the browser. A title, an email, the words of a search and the name of a person must not.
+- The search is a POST for that reason only. It is a read: it needs no right of a write, and it leaves no audit row.
+- A page of messages is oldest first, and with no place it is the newest page. `around` puts the message in the middle.
+- No answer and no cursor holds `seq`, because it counts over every company. A page starts at a message id.
+- A search needs `q` or `sender`. Each word of `q` must be in the message. `after` is the first time that counts, and `before` is the first that does not.
+- The next page of a search is the same search with `before_id`, the id of the last message. `more` says if there is one.
+- A time is ISO 8601 with its time zone, such as `2026-12-11T09:00:00+05:30`. A time with no zone is refused.
+
+**The answers.**
+
+- `read_back_to` is null when the search read every message that its dates let in. Else it read every message after that time.
+- 409: `busy` (try again), `title_taken`, `date_order_unknown`.
+- 403: `not_allowed`. 404: `not_found` (the flag), `no_chat`, `no_message`. 413: `too_large`, `too_many_messages`.
+- 422: `bad_title`, `bad_keep_days`, `bad_timezone`, `bad_date_order`, `no_readers`, `unknown_reader`, `inactive_reader`, `no_file`, `no_messages`, `bad_change`, `bad_page`, `bad_search`, `bad_time`, `bad_request`, `no_words`, and a `zip_` code of the parser. The two reader codes add `emails`.
+- 400: `bad_form`. 500: `import_failed`. 503: `search_timeout`, `import_timeout`, `db_busy`, `store_failed`.
+
+**The browser.** The proxy is `/api/team-chats`, with the same paths. It adds 411 `bad_form`, 502 `no_answer` and 504 `timeout`. After a 504 or an `import_timeout`, look at the list before a second try.
 
 1. Each route answers 404 first while `TEAM_CHATS_ORGS` does not hold the org. A write then answers 403 without `admin:access:manage`.
 2. A group that the caller does not read gives the same answer, byte for byte, as an id that does not exist.
@@ -241,22 +436,22 @@ Fence: `tests/unit/test_team_chats_routes_r8.py` (planned), R8.
 4. The same file twice adds nothing the second time. A later export adds only the new messages.
 5. A file over 30 MiB, a bad zip and an unknown date order each give a typed error, and no row. The route refuses a big body before it parses it.
 6. A failure in the middle of an import leaves no group and no row.
-7. The search names the groups one at a time (a LATERAL on the index). It sets a local time limit of 3 seconds, and it gives `read_back_to`.
-8. The sweep deletes a message older than `keep_days`. It runs each hour beside `org_events.start_sweep`, from `team_channels/sweep.py`, and it reads no flag.
+7. The search names the groups one at a time (a LATERAL on the index). It sets a local time limit of 3 seconds, and it gives `read_back_to`. The limit gives a 503 with `search_timeout`.
+8. The sweep deletes a message older than `keep_days`. It runs each hour beside `org_events.start_sweep`, from `routes/team_chats/sweep.py`, and it reads no flag. The package `team_channels` opens no session, so the loop is not there.
 9. Each write leaves an audit row (`record_admin_change`).
 
 ### 7.3 TC-3a, done when
 
-Fence: `tests/unit/test_team_chats_guards_r8.py` (planned).
+Fences: `tests/unit/test_team_chats_guards_r8.py` (R8), `tests/unit/test_team_chats_guards.py`, `tests/unit/test_team_chats_share_doors.py` and `tests/unit/test_team_chats_words.py`.
 
-1. The save on close (`routes/memory.py`) writes nothing from a chat that the mark holds.
+1. The save on close (`routes/memory.py`) writes nothing from a chat that read a team chat.
 2. A chat that read a group message refuses a share with a 409. That holds at `add_participant` and at the visibility change. The page says why.
 3. The refusal of a held tool names a group message, and not an email, when a group message was read.
 4. A chat that read mail behaves as today.
 
 ### 7.4 TC-3b, done when
 
-Fence: `tests/unit/test_team_chats_pack_r8.py` (planned).
+Fences: `tests/unit/test_team_chats_pack_r8.py` (R8) and `tests/unit/test_team_chats_pack.py`.
 
 1. The words "WhatsApp group", "team chat" and the title of a group load the pack. With `TOOL_PACKS=*`, an org that `TEAM_CHATS_ORGS` does not hold sees no pack.
 2. Each row holds its link. The text sits in a frame, and the chat is marked before the first row.
@@ -272,25 +467,93 @@ Fence: `tests/unit/test_team_chats_pack_r8.py` (planned).
 4. A member with no group sees one sentence that says what Team chats is, and who to ask.
 5. The pane is `preview`, with the feature `chat`.
 6. Captures in dark and light, at a phone width, stand beside the Email app. `npx tsc --noEmit` and `npx vitest run` pass.
+7. Each call of the page has its row in `acb_skills/chat_parity.py`. The two uploads are EXEMPT. The GETs and the search are DEBT until TC-3b. The PATCH and the DELETE have a reason. The fence refuses a row that no page sends, so TC-2b adds none.
+
+### 7.6 TC-5a, done when
+
+Fence: `tests/unit/test_team_chats_insights_r8.py` (R8), and `tests/unit/test_team_chats_insights.py` where the item says "hermetic".
+
+**Built on 2026-12-11.** Each item has a test. Item 18 runs a hand-written answer through the real checks (`evals/team_chat_insights/`). It calls no model, so nothing measures yet how well `tier-fast` does it.
+
+⚠️ A known gap: an import can bring an old question after its answer is stored. The job does not see that newer answer, so the question shows as open.
+
+⚠️ A known gap: the same message from two sources (an export, and the live SIM of rung 3) is two rows. So it can give two insights.
+
+1. With the org off `TEAM_CHATS_ORGS`, the seed and the job make no model call and write no row. The route answers 404.
+2. `GET /team-chats/{id}/insights` gives a reader the insights, newest first. An owner, an admin and a holder of `data:org:read` who are not named get the bytes of an unknown id.
+3. A reader who is taken off the list gets that 404 on the next read.
+4. The sweep, the remove of a group and the org purge each leave no insight and no mark.
+5. An insight cannot name a message of another org or of another channel. The database refuses it.
+6. Hermetic: a number outside the batch, an unknown kind, a label that is too long and broken JSON write no row. One bad item does not lose the good ones.
+7. Three bad answers move the group past the batch. The job never loops.
+8. The same batch twice gives each insight once. A job that lost its lease writes nothing.
+9. A first import reads the last 30 days only, and the cursor ends at the newest `seq`.
+10. A group with no reader, and a group whose newest import has no active member, make no call.
+11. The cap of the day stops the calls. A refused payment moves no cursor.
+12. Hermetic: no session is open during the model call.
+13. Hermetic: a message that gives an order, and a message that holds the end marker of the frame, stay inside the frame.
+14. No log line, no `jobs.payload`, no `jobs.last_error` and no usage label holds a text, a name or a title.
+15. A later message that answers a question closes it.
+16. `test_team_chats_structure.py`: one writer for each table, and only the job imports the read of the job.
+17. `GET /team-chats` and the answer of an import show no count of insights, also to an admin.
+18. The test set `evals/` holds an invented Hinglish group, with the items that the model must find and must not find.
+
+### 7.7 TC-5b, done when
+
+**Built on 2026-12-11.** "Messages" stays the tab that opens first. The other tab is `?view=happened`, and a link with `?message=` always opens the messages. The newest message comes first, and the kinds make no groups. A closed item shows "Closed", and a closed question has the heading "Asked". A voice note shows the label and no quote.
+
+1. The page of a group has two tabs, "What happened" and "Messages". Each item has its heading, the person, the time, the words and a link that opens at the message.
+2. An item that is not sure shows "Maybe". A group with no item shows one sentence.
+3. A call of the page has its row in `chat_parity.py`. Captures in dark and light, at a phone width. `npx tsc --noEmit` and `npx vitest run` pass.
+
+### 7.8 TC-6, done when
+
+Fence: `tests/unit/test_team_chats_my_day_r8.py` (R8), `myDayPage.test.ts` and `teamChatsCard.test.tsx`.
+
+**Built on 2026-12-11.** Each item has a test but item 9. The owner approved it on 2026-12-11.
+
+1. `GET /team-chats/my-day` gives three items at most (§6.3), over each group that the member reads.
+2. A member who reads no group gets the bytes of a reader with no item. A person who is taken off a list loses the items on the next read.
+3. The answer is `Cache-Control: no-store`.
+4. "Not needed" hides the item for this member only, and a second run of the job does not bring it back.
+5. "Make a task" makes one private task in the member's personal project. A second press gives the same task. `origin` is NULL, and the description holds the link and no quote.
+6. Each of the two writes checks the read again. An insight that the member does not read gives the bytes of an unknown id.
+7. `test_team_chats_structure.py`: no module of `routes/shell`, `reach` or `brief` imports the insights.
+8. The block shows with the feed on and with the feed off, and it adds nothing to a count. A fault draws nothing.
+9. Captures in dark and light, at 1440 and 390 wide. The owner approves them on task 6078 before the merge.
+
+### 7.9 TC-7, done when
+
+Fence: `tests/unit/test_team_chats_search_company_r8.py` (R8).
+
+1. With the org off the flag, each answer of the tool is the same, byte for byte, and no query reads a team chat.
+2. In the member's own chat a match gives at most 5 rows, each with its link, in a frame. The chat is marked before the first row.
+3. The owner who is not named, a member with no match, a fault of the search and a mark that does not answer `ok` all give the answer of item 1.
+4. No match leaves `team_chat_read_at` NULL.
+5. A room, a workflow, a headless run, a delegated run, a WhatsApp run and a channel run give the answer of item 1.
+6. The registry of sources and `SEARCH_APP_KEYS` hold no team chat. The MCP search and the command palette never name one.
+7. The token budget tests pass with no new number.
 
 ---
 
 ## 8. The page and the Shell manifest (R9)
 
-Rung 1 holds the list, the messages and the dialog. "What happened" comes in rung 2.
+Rung 1 holds the list, the messages and the dialog. Rung 2 adds "What happened" (TC-5b).
 
 | Field | Value |
 |---|---|
 | Team | `across` |
 | Purpose | Read and ask about the company's group chats |
 | Pane | `/team-chats`, `preview`, feature `chat` |
-| Jobs | "Add a group" (an admin). "Ask about a group" |
-| Search | None at rung 1. TC-7 adds it |
-| Needs you | TC-6: a promise, an unanswered question, a problem |
+| Jobs | "Add a group" (an admin). "Ask about a group". Both are built dark. They show only where the pane shows. The first opens the add form for an admin only, and the page decides that. The job is not an admin job of the coordinator. The second puts a start text in the composer and sends nothing. |
+| Search | None. TC-7 is a chat tool, and the Shell search never names a group (D-TCH-12) |
+| Needs you | None. My Day holds a block of its own (D-TCH-10, §6.3) |
 | Cards | None at rung 1 |
 | Agent | Mira |
 
 The app declares no palette, no bell, no rail and no key listener of its own (D89).
+
+A web address in a message is a link (`lib/links.ts`). It must start with `http://` or `https://`, hold only plain ASCII, and have no user or password. It opens in a new tab with `noopener noreferrer nofollow`. A link shows its real address. The marks `. , ) ! ?` at its end stay outside it.
 
 **The notice.** "Our AI, Mira, reads this group for the company. These people can look it up: (the names). Ask (the admin) if you have a question."
 

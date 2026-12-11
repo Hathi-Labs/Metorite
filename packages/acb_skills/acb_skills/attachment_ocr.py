@@ -7,8 +7,8 @@ image model (D116). This module is that library's one door.
 
 **One reader.** :func:`acb_skills.attachment_tools.parse_bounded` is the ONE
 bounded parse of the process. It calls this module when the flag is on, for
-a PDF whose text layer gives no words (:func:`wants_ocr`) and for a ``.png``,
-``.jpg`` or ``.jpeg`` image (:func:`image_suffix`). The chat tool
+a PDF whose text layer gives no words (:func:`wants_ocr`) and for an image of
+:data:`IMAGE_SUFFIXES` (:func:`image_suffix`). The chat tool
 ``read_attachment`` and the email text route both call ``parse_bounded``, so
 both get OCR and neither holds a second reader. :mod:`acb_skills.attachment_text`
 stays pure: it starts no process.
@@ -74,7 +74,8 @@ pages that it read, and the text says how many.
 count of pages read. A refusal, a crash, a timeout and a busy slot each give
 one sentence, never a traceback.
 
-**Dark.** With ``ATTACHMENT_OCR`` off (the default) nothing here runs, and
+**The flag.** ``ATTACHMENT_OCR`` is on by default since 2026-12-11 (task 6040).
+``ATTACHMENT_OCR=false`` and a restart turn it off. Then nothing here runs, and
 both read paths are byte-identical to the paths before OA-3.
 
 Fence: ``tests/unit/test_attachment_ocr.py``.
@@ -83,14 +84,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -123,6 +127,8 @@ __all__ = [
     "no_words_sentence",
     "ocr_bounded",
     "ocr_enabled",
+    "ocr_form",
+    "ocr_words",
     "wants_ocr",
 ]
 
@@ -131,19 +137,32 @@ _log = get_logger("acb_skills.attachment_ocr")
 #: The first line of every text that OCR read.
 OCR_MARKER = "(Text read by OCR from a scanned file. It can hold misread words.)"
 
-#: The image kinds that OCR reads. Pillow in the child opens PNG and JPEG only.
-IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
+#: The image kinds that OCR reads. Pillow in the child opens no other
+#: (``attachment_ocr_worker.IMAGE_FORMATS``).
+IMAGE_SUFFIXES = frozenset({
+    ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".gif", ".bmp", ".webp",
+})
 #: An image with no name suffix is read by its type.
-_IMAGE_MIMES = {"image/png": ".png", "image/jpeg": ".jpg"}
+_IMAGE_MIMES = {
+    "image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/tiff": ".tif",
+    "image/gif": ".gif", "image/bmp": ".bmp", "image/x-ms-bmp": ".bmp", "image/webp": ".webp",
+}
 #: The one sentence that names the image kinds.
-IMAGES_SENTENCE = "I read the text of a .png, .jpg or .jpeg image by OCR."
+IMAGES_SENTENCE = (
+    "I read the text of a .png, .jpg, .jpeg, .tif, .tiff, .gif, .bmp or .webp image by OCR."
+)
 #: The sentence for an image of another kind, while the flag is on.
 OTHER_IMAGE_SENTENCE = (
     f"This attachment is an image of a kind that I do not read. {IMAGES_SENTENCE} "
     "Save it as one of those kinds, and attach that file."
 )
 #: The sentence for a scan in which OCR found no words.
-NO_WORDS_SENTENCE = "I read this file by OCR, and OCR found no words in it."
+#: "No words" can be a faint scan, so the sentence says what to do next.
+_IF_WORDS = (
+    "Open the file. If it holds words, type the part that matters, or attach a "
+    "sharper copy."
+)
+NO_WORDS_SENTENCE = f"I read this file by OCR, and OCR found no words in it. {_IF_WORDS}"
 
 #: The pages of one file that OCR reads.
 MAX_OCR_PAGES = 15
@@ -205,8 +224,10 @@ _THREAD_VALUES = {
 }
 
 _WORKER = Path(__file__).resolve().with_name("attachment_ocr_worker.py")
-_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-_JPEG_MAGIC = b"\xff\xd8\xff"
+#: How a file of :data:`IMAGE_SUFFIXES` starts: PNG, JPEG, TIFF, GIF, BMP, WebP.
+_IMAGE_MAGIC = (
+    b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"II*\x00", b"MM\x00*", b"GIF8", b"BM", b"RIFF",
+)
 
 _BUSY = "Another scanned file is being read now. Try again in a moment."
 _TOO_SLOW = (
@@ -262,6 +283,50 @@ def ocr_enabled() -> bool:
     except Exception:  # a fault in the settings read is off
         _log.warning("attachment_ocr.flag_read_failed")
         return False
+
+
+# ── The words for the model (task 6040) ──────────────────────────────────────
+#
+# A text that says "a scan needs OCR" reads as "I cannot", so the model made no
+# call and a flip changed nothing for the member. With the flag on, the tool
+# texts say what OCR reads. Each caller holds its two sentences: the words with
+# OCR off, which its docstring holds, and the words with OCR on. The flag is a
+# setting of the process and not of a request, and a restart alone changes it.
+# So each turn of a chat gets the same text, and the prompt cache holds.
+
+
+def ocr_words(text: str, off: str, on: str) -> str:
+    """*text*, with *on* in the place of *off* while ``ATTACHMENT_OCR`` is on.
+
+    A line break in *text* counts as a space, so a sentence of a docstring is
+    found where it wraps. With the flag off the text comes back as it is.
+    """
+    if not ocr_enabled():
+        return text
+    return re.sub(r"\s+".join(re.escape(w) for w in off.split()), lambda _m: on, text)
+
+
+def ocr_form(fn: Any, off: str, on: str) -> Any:
+    """*fn*, or with ``ATTACHMENT_OCR`` on the form of it whose docstring says
+    *on* in the place of *off* (:func:`ocr_words`).
+
+    The model reads the docstring of a tool. The form has the name, the
+    signature and the marks of *fn*, and it runs *fn*. The same *fn* gives the
+    same object each time, so a tool list does not change between two turns.
+    """
+    doc = fn.__doc__ or ""
+    said = ocr_words(doc, off, on)
+    return fn if said == doc else _form(fn, said)
+
+
+@functools.lru_cache(maxsize=32)
+def _form(fn: Callable[..., Any], doc: str) -> Callable[..., Any]:
+    @functools.wraps(fn)
+    async def form(*args: Any, **kwargs: Any) -> Any:
+        return await fn(*args, **kwargs)
+
+    form.__doc__ = doc
+    return form
 
 
 def image_suffix(suffix: str, mime: str = "") -> str | None:
@@ -703,7 +768,7 @@ def no_words_sentence(got: Extracted) -> str:
     if got.total and got.read < got.total:
         return (
             f"I read the first {got.read} of {got.total} pages of this file by OCR, "
-            "and OCR found no words in them."
+            f"and OCR found no words in them. {_IF_WORDS}"
         )
     return NO_WORDS_SENTENCE
 
@@ -784,7 +849,11 @@ def _answer_of(
     if kind == "image":
         if stop == "time" and not stream.pages:
             return _TOO_SLOW
-        return _image_answer(stream.pages)
+        if total <= 1:
+            return _image_answer(stream.pages)
+        # A TIFF of a scanner holds its pages, so it answers as a scanned PDF.
+        got = _pdf_answer(stream.pages, total, stop, None)
+        return got if isinstance(got, str) else replace(got, kind="image")
     return _pdf_answer(stream.pages, total, stop, text_layer)
 
 
@@ -806,7 +875,7 @@ async def ocr_bounded(
     if kind == "image":
         if len(data) > MAX_IMAGE_BYTES:
             return _REASONS["size"]
-        if not data.startswith((_PNG_MAGIC, _JPEG_MAGIC)):
+        if not data.startswith(_IMAGE_MAGIC):
             return _NOT_AN_IMAGE
     max_bytes = MAX_FILE_BYTES if kind == "pdf" else MAX_IMAGE_BYTES
     loop = asyncio.get_running_loop()

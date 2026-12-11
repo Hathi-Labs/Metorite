@@ -72,6 +72,7 @@ import {
   withoutReconnect,
   type GuideKind,
 } from "./lib/connectGuide";
+import { programName } from "./lib/connectorPairing";
 import { READ_DENIED, addMcpAsk, consoleAccess, mcpName, withoutAddMcp, type AddMcpAsk } from "./lib/connections";
 import { isReturnAddress, parseView, viewHref, viewLine, visibleViews, type ViewId } from "./lib/views";
 
@@ -115,6 +116,8 @@ function IntegrationsPageInner() {
   const [addingMcp, setAddingMcp] = useState(false);
   // LNK-4: the pairing dialog of a local connector.
   const [pairing, setPairing] = useState(false);
+  // LCJ-6: "Add another office" on a link row. The name of the row it adds to.
+  const [anotherOf, setAnotherOf] = useState<string | null>(null);
   // The server says whether LINK_CONNECTOR_ORGS holds this org. A failed read is off.
   const linkFlag = useCachedResource(canRead && canManage ? "integrations:link-flag" : null, api.getLinkConnectorsFlag);
   const linkOn = mcpOpen && linkFlag.data === true;
@@ -262,6 +265,7 @@ function IntegrationsPageInner() {
                   setGuide(guideKindOf(row));
                   setGuideAgain(row.detail?.name ?? null);
                 }}
+                onAddOffice={linkOn ? setAnotherOf : undefined}
               />
             ) : (
               <EmptyState icon="Lock" message={READ_DENIED} />
@@ -327,11 +331,18 @@ function IntegrationsPageInner() {
         <ShellJob id={TALLY_JOB} ungated onOpen={() => setGuide("tally")} />
       )}
 
-      {pairing && (
+      {(pairing || anotherOf !== null) && (
         <ConnectorPairModal
           rows={list.data ?? null}
+          anotherOf={anotherOf}
+          {...(anotherOf !== null
+            ? { title: "Add another office", description: `Approve the ${programName()} on the other computer. It gets a new name.` }
+            : {})}
           download={linkOn && downloadFlag.data === true}
-          onClose={() => setPairing(false)}
+          onClose={() => {
+            setPairing(false);
+            setAnotherOf(null);
+          }}
           onPaired={() => {
             invalidateConnections();
             if (view !== "connections") router.push(viewHref("connections", {}, catalog));

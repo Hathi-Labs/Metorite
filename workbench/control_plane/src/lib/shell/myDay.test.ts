@@ -141,6 +141,25 @@ describe("Needs you", () => {
     ]);
   });
 
+  // Task 5567. Mutation: label by kind alone, and a failed answer reads "New from a form".
+  it("gives a failed answer and a full form their own words, after the new records", () => {
+    const items = [
+      row("crm_forms:lead:1", "form_record"),
+      { ...row("crm_forms:failed:1", "form_record"), group: "form_failed" },
+      { ...row("crm_forms:failed:2", "form_record"), group: "form_failed" },
+      { ...row("crm_forms:full:1", "form_record"), group: "form_full" },
+      { ...row("crm_forms:x:1", "form_record"), group: "toString" },
+    ];
+    const groups = groupNeeds(items);
+    expect(groups.map((g) => [g.label, g.items.length])).toEqual([
+      ["New from a form", 2], ["Failed form answers", 2], ["Form full today", 1],
+    ]);
+    expect(new Set(groups.map((g) => g.key)).size).toBe(3);
+    expect(groups.flatMap((g) => g.items)).toHaveLength(5);
+    // With the flag off the server sends no group, so the bell draws as before.
+    expect(groupNeeds(items.map(({ id, kind }) => row(id, kind))).map((g) => g.label)).toEqual(["New from a form"]);
+  });
+
   it("keeps the server's order inside a group, and drops an empty group", () => {
     const items = [row("o2", "overdue"), row("o1", "overdue"), row("n1", "notification")];
     const groups = groupNeeds(items);

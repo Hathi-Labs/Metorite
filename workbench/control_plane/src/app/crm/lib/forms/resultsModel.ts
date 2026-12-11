@@ -5,7 +5,9 @@
 // only turns it into text. No function here makes HTML.
 
 import { accentForHue, type StatusAccent } from "@/lib/statusAccent";
-import { isModuleTarget } from "./editorState";
+import { dayText, rangeDays } from "../funnel";
+import type { FormRange } from "../urlState";
+import { isModuleTarget, placesOf } from "./editorState";
 import type { Form, FormField, FormTestResult, FormsLists, Submission } from "./types";
 
 type OutcomeLook = { label: string; hue: "gray" | "green" | "blue" | "amber" | "red" };
@@ -16,7 +18,7 @@ const OUTCOMES: Record<string, OutcomeLook> = {
   linked: { label: "Linked to existing", hue: "blue" },
   duplicate: { label: "Duplicate", hue: "gray" },
   spam: { label: "Blocked as spam", hue: "gray" },
-  retrying: { label: "Failed, retrying", hue: "amber" },
+  retrying: { label: "Retrying", hue: "amber" },
   failed: { label: "Failed", hue: "red" },
   needs_fix: { label: "Needs a fix", hue: "amber" },
 };
@@ -66,7 +68,7 @@ export function whoOf(fields: readonly FormField[], answers: Record<string, unkn
   const given = answers ?? {};
   const by = (keys: string[]) =>
     keys
-      .map((k) => fields.find((f) => f.maps_to?.field_key === k))
+      .map((k) => fields.find((f) => placesOf(f.maps_to).includes(k)))
       .filter((f): f is FormField => !!f)
       .map((f) => valueText(given[f.key]).trim())
       .filter(Boolean)
@@ -110,6 +112,57 @@ export function whenText(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+/** True for an answer from more than a day ago. */
+export const isDayOld = (at: string, now = Date.now()): boolean => now - Date.parse(at) > 24 * 60 * 60 * 1000;
+
+/** What "Try again" did with a failed answer (UX-1b2). A failed one says that it failed again. */
+export function retryWords(out: Pick<Submission, "outcome" | "record">): { worked: boolean; text: string } {
+  const link = recordLink(out.record);
+  const made = link ? link.label.replace(/^Open /, "") : "record";
+  switch (out.outcome) {
+    case "failed":
+      return { worked: false, text: "It failed again. Check where this form sends its answers, then try again, or tell support." };
+    case "created":
+      return { worked: true, text: `It worked. Your CRM has a new ${made}.` };
+    case "linked":
+      return { worked: true, text: `It worked. The answer is on a ${made} that you already have.` };
+    case "duplicate":
+      return { worked: true, text: "It worked. The same answer was there already, so it made no new record." };
+    case "needs_fix":
+      return { worked: true, text: out.record ? `Your CRM has a new ${made}, with only part of the answer. It needs a fix.` : "It made no record. It needs a fix." };
+    default:
+      return { worked: true, text: `It ended as "${outcomeLabel(out.outcome)}".` };
+  }
+}
+
+// ── The range of dates (task 6103) ──────────────────────────────────────────
+//
+// A day is a day in UTC, as each day of a form is on the server (the daily cap
+// and the bell). The server counts from the first instant of the first day.
+
+export const RESULT_RANGES: ReadonlyArray<{ value: FormRange; label: string }> = [
+  { value: "all", label: "All time" },
+  { value: "7", label: "Last 7 days" },
+  { value: "30", label: "Last 30 days" },
+  { value: "90", label: "Last 90 days" },
+];
+
+/** The first day of a range, as `YYYY-MM-DD` in UTC. Empty for all time. */
+export function sinceOf(range: FormRange, now: Date = new Date()): string {
+  return rangeDays(range, now, "UTC").from;
+}
+
+/** What the range counts, in plain words. All time needs none. */
+export function rangeNote(range: FormRange, now: Date = new Date()): string {
+  if (range === "all") return "";
+  return `Since ${dayText(sinceOf(range, now))}, with days in UTC. A deal counts by the day of its answer, also when it was won later.`;
+}
+
+/** The line of a range with no answer. */
+export function rangeEmpty(range: FormRange, failed = false): string {
+  return `No ${failed ? "failed " : ""}answers in the last ${range} days.`;
 }
 
 // ── The test ────────────────────────────────────────────────────────────────
@@ -159,15 +212,15 @@ export function testWords(result: FormTestResult, form: Pick<Form, "target" | "d
         // The module is gone, or it is there and the CRM has no room for one more record.
         const there = lists.targets?.some((t) => t.target_id === form.target) ?? false;
         lines.push(
-          `${there ? "The CRM has no room for one more record" : "The module that this form sends answers to is gone"}, so it would make no record. The answer would wait in Results, marked "Needs a fix".${result.record_kind === "contact" ? " The person would be a contact." : ""} ${there ? "Delete records that you do not use." : "Pick another place in the Edit tab."}`,
+          `${there ? "The CRM has no room for one more record" : "The module that this form sends answers to is gone"}, so it would make no record. The answer would wait in Results, marked "Needs a fix".${result.record_kind === "contact" ? " The person would be a contact." : ""} ${there ? "Delete records that you do not use." : "Pick another place in the form editor."}`,
         );
         break;
       }
       if (place?.gone) {
-        lines.push(`It would make a ${kind}${where}${forWho}, marked "Needs a fix". The place that the form names for this answer is gone. Pick another one in the Edit tab.`);
+        lines.push(`It would make a ${kind}${where}${forWho}, marked "Needs a fix". The place that the form names for this answer is gone. Pick another one in the form editor.`);
         break;
       }
-      lines.push(`It would make a ${kind}${where}${forWho}, with only part of the answers. A field this form saves to has changed. Fix the mapping in the Edit tab.`);
+      lines.push(`It would make a ${kind}${where}${forWho}, with only part of the answers. A field this form saves to has changed. Fix the mapping in the form editor.`);
       break;
     case "linked":
       lines.push(

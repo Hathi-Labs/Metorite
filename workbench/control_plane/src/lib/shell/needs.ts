@@ -93,6 +93,8 @@ export interface NeedsItem {
   id: string;
   app: NeedsApp;
   kind: NeedsKind;
+  /** A `form_record` row that is no new record names its group (task 5567). `FORM_GROUP_LABELS` has the words. */
+  group?: string;
   title: string;
   detail: string | null;
   href: string;

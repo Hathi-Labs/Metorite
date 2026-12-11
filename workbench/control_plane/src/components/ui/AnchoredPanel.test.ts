@@ -222,6 +222,11 @@ describe("containFocus (task 4909)", () => {
       .filter((f) => /\.tsx$/.test(f) && !f.includes("components/ui/AnchoredPanel"))
       .filter((f) => /\bcontainFocus\b/.test(readFileSync(resolve(root, f), "utf-8")))
       .map((f) => f.split(sep).join("/"));
-    expect(users).toEqual(["app/crm/components/CrmViewBar.tsx"]);
+    // WF-2d (task 5897): the list of the places of a form ends in "New module". `SelectButton` passes the prop on.
+    expect(users.sort()).toEqual([
+      "app/crm/components/CrmViewBar.tsx",
+      "app/crm/components/forms/PlacePicker.tsx",
+      "components/ui/SelectButton.tsx",
+    ]);
   });
 });

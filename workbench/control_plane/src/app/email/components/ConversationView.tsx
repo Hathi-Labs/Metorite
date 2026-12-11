@@ -306,7 +306,7 @@ export function ConversationView({
                   />
                 ) : (
                   <div className="text-xs text-muted-foreground italic py-2">
-                    No preview text.
+                    {view.bodyNotice || "No preview text."}
                   </div>
                 )}
                 {renderReplyBar?.(view)}

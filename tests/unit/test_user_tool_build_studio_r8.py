@@ -87,6 +87,11 @@ def _revs(w: Any, pid: str) -> list[tuple[Any, ...]]:
             "WHERE app_id = CAST(:i AS uuid) ORDER BY seq"), {"i": pid}).all()]
 
 
+async def _no_mail(org: str, token_sha256: str) -> int:
+    """SBX-2b-1: the run step reads the mail count. The R8 world has no Redis."""
+    return 0
+
+
 async def _no_dry(org: str, token_sha256: str) -> Any:
     """No dry write and no dry refusal (SBX-5c2a)."""
     from acb_auth import sandbox_dry_writes
@@ -141,6 +146,7 @@ def builder(world: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     async def refusal_marked(org: str, run_id: str) -> bool:
         return False
 
+
     async def record_run(db: Any, **kw: Any) -> str:
         w.rows.append(kw)
         return "row"
@@ -172,6 +178,7 @@ def builder(world: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     monkeypatch.setattr(sandbox_capabilities, "door_counts", door_counts)
     monkeypatch.setattr(sandbox_capabilities, "refusal_marked", refusal_marked)
     monkeypatch.setattr(sandbox_door_faults, "door_faults", door_faults)
+    monkeypatch.setattr(sandbox_door_faults, "door_mail_reads", _no_mail)
     monkeypatch.setattr(sandbox_dry_writes, "dry_writes", _no_dry)
     monkeypatch.setattr(user_tool_runs, "record_run", record_run)
     monkeypatch.setattr(user_tool_pkgcheck, "check_lock", check_lock)

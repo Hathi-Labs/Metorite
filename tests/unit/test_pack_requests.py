@@ -109,19 +109,29 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "log_activity": ("log a call with Acme",),
     "search_crm": ("search the crm for Acme",),
     # -- crm-forms (WF-6a, task 5905) --
+    "crm_add_module_record": ("add Asha to the Event sign-ups module",),
     "crm_close_form": ("close the contact form for good",),
     "crm_create_form": ("make a quote form with name, work email and what do you need to print",
                         "make a form", "I need a landing page form for the Bengaluru launch",
                         "set up a lead capture form", "create an event sign-up form"),
+    "crm_create_module": ("make a module for event sign-ups with company size and city",),
     "crm_delete_form": ("delete the old demo form",),
     "crm_form_embed": ("embed a form on our pricing page", "how do I embed the form"),
     "crm_form_submissions": ("show today's form submissions",),
     "crm_form_targets": ("which crm fields can a web form fill",),
+    "crm_funnel": ("where do website leads drop off?",),
     "crm_get_form": ("show me the contact form",),
+    # WF-2d (task 5897): a module from the questions of a form.
+    "crm_module_from_form": ("make a module from this form", "turn this form into a module"),
     "crm_list_forms": ("list my web forms",),
     "crm_new_form_link": ("give the lead form a new link",),
     "crm_pause_form": ("pause the demo form",),
     "crm_publish_form": ("publish the contact form",),
+    # WF-3c (task 6092): the changes of a live form.
+    "crm_publish_form_changes": ("publish the changes of the contact form",
+                                 "update the live form with my edits"),
+    "crm_restore_form": ("go back to the old version of the quote form",
+                         "restore the last version of the form"),
     "crm_test_form": ("test the enquiry form with a sample answer",),
     "crm_update_form": ("add a question to the form", "add an optional phone question to this form"),
     "update_deal_status": ("mark the Acme deal as won",),
@@ -522,6 +532,12 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "notes_reject_action": ("reject a meeting action item of the sales sync",),
     # -- notes: the AI question about one meeting (task 4727) --
     "notes_ask_meeting": ("ask the meeting transcript of the sales sync who owns the quote",),
+    # -- team-chats: the group chats of the company (TC-3b, task 6037) --
+    "list_team_chats": ("which WhatsApp groups can you read?", "list my team chats"),
+    "search_team_chats": ("did anyone in the WhatsApp group promise something to Kaveri Foods?",
+                          "what did Arun say about the boxes in the group chat?"),
+    "read_team_chat": ("what happened in the Dispatch WhatsApp group this week?",
+                       "is any question still open in the team chat Site visits?"),
     # -- chat-threads: the chat list of the member (PAR-11 part a, task 4012) --
     # The pack is dark, and EVERY names each pack, so this table reads the pack
     # set of a box whose TOOL_PACKS line names it.
@@ -716,7 +732,9 @@ def _all_tools() -> list[tuple[str, str]]:
 def _chosen(words: str) -> tuple[str, ...]:
     turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (), words, True, surface="")
     # FORGE-W4: with the pack that AGENT_CHAT_START_ORGS hides, as an org on it has.
-    return tp.choose(turn, allowed=EVERY | {tp.AGENTS_PACK}, base_tools=BASE).slugs
+    # TC-3b: and with the one that TEAM_CHATS_ORGS hides.
+    return tp.choose(turn, allowed=EVERY | {tp.AGENTS_PACK, tp.TEAM_CHATS_PACK},
+                     base_tools=BASE).slugs
 
 
 def holders(tool: str) -> set[str]:

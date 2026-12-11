@@ -43,6 +43,7 @@ FORM_PATH: tuple[str, ...] = (
     "routes/crm/form_page.py",
     # WF-4 LP-1 (task 5900): the landing page of a form.
     "routes/crm/form_landing.py",
+    "routes/crm/form_pictures.py",
     # WF-1a (task 5891): the look of the page, and the previews.
     "routes/crm/form_design.py",
     "routes/crm/form_preview.py",
@@ -56,6 +57,12 @@ FORM_PATH: tuple[str, ...] = (
     "routes/crm/form_targets.py",
     # WF-2c (task 5896): a module of the company as a place.
     "routes/crm/form_module.py",
+    # WF-2d (task 5897): a module from the questions of a form.
+    "routes/crm/form_new_module.py",
+    # WF-3c (task 6092): the draft and the old versions of a live form.
+    "routes/crm/form_versions.py",
+    # WF-3d (task 6093): choose many, a rating and "show only if".
+    "routes/crm/form_kit.py",
     "form_targets.py",
     "routes/crm/form_consent.py",
     "routes/crm/form_retry.py",
@@ -63,6 +70,8 @@ FORM_PATH: tuple[str, ...] = (
     "routes/crm/form_mail_job.py",
     # CRM-M10-UX-4 (task 5014): the test submit of a CRM admin.
     "routes/crm/form_test.py",
+    # CRM-M10-UX-1b2 (task 5568): the try of a CRM admin on a failed answer.
+    "routes/crm/form_again.py",
     "public_door.py",
     "routes/public_door.py",
 )

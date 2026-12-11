@@ -99,6 +99,11 @@ def test_the_pack_holds_each_form_tool_of_the_crm_assistant() -> None:
 
     module = load_agent_module("apps/agents/agent-crm")
     built = {t.__name__ for t in module._TOOLS if re.search(r"_forms?(_|$)", t.__name__)}
+    # WF-2d (task 5897): the tool that makes a MODULE from a form is in the dark pack of the
+    # modules, so a company off CRM_MODULES_ORGS gets no word of it.
+    built -= set(tp.PACKS[tp.MODULES_PACK].tools)
+    # WF-3c (task 6092): so are the two tools of the changes of a live form, off CRM_FORM_DRAFT_ORGS.
+    built -= set(tp.PACKS[tp.FORM_DRAFTS_PACK].tools)
     assert len(built) == 13 and set(tp.PACKS[FORM].tools) == built
     assert tp.PACKS[FORM].owner == CRM
     assert sf.SKILL_FAMILIES[FORM]["scope_governed"] is True
@@ -143,6 +148,7 @@ def test_the_rules_say_how_to_build_a_form() -> None:
     "I need a landing page for Formnext", "write a short landing page for the K1200",
     "Our stall needs a landing page", "build a launch page", "turn this form into a landing page",
     "make this form a landing page", "publish the landing page", "add a quote to the landing page",
+    "add this photo to the landing page", "put this picture on our landing page",
     "make the headline of our landing page shorter", "a landing page for the new printer",
 ])
 def test_a_plain_request_loads_the_pack(words: str, production) -> None:

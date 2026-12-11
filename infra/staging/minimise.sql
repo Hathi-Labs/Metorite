@@ -170,6 +170,9 @@ BEGIN
   UPDATE public.chat_session            SET member_summary = NULL;
   -- The messages of a company's WhatsApp groups (TC-2a, team_chats.md §3), who
   -- may read them and who imported them. The copy goes to a developer's PC.
+  -- What happened in one (TC-5a) goes too, with the marks of the members.
+  DELETE FROM public.team_channel_insight_marks;
+  DELETE FROM public.team_channel_insights;
   DELETE FROM public.team_channel_messages;
   DELETE FROM public.team_channel_imports;
   DELETE FROM public.team_channel_readers;

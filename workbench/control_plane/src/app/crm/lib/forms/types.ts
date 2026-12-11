@@ -10,15 +10,22 @@
 
 import type { CrmOwner } from "../filterBar";
 import type { DealPipeline } from "../types";
+import type { FormVersion, FormVersionFull } from "./drafts";
+import type { FormModuleIn } from "./moduleFromForm";
 
 /** What a visitor types into one input. */
-export type FormFieldType = "text" | "email" | "phone" | "textarea" | "select" | "checkbox" | "number" | "date";
+export type FormFieldType = "text" | "email" | "phone" | "textarea" | "select" | "checkbox" | "number" | "date" | "multiselect" | "rating";
+
+/** WF-3d: a question shows only when the earlier question `key` holds the choice `is`. */
+export type ShowIf = { key: string; is: string };
 
 /** Where the answer of a field goes: a field of a registered target. */
 export type FieldMapping = {
   target_id: string;
   /** A lead column or `custom.<key>`. For a deal: `contact.email`, `deal.custom.<key>`. */
   field_key: string;
+  /** WF-2d: a column of the person that the same answer fills too, such as `contact.email`. Beside a module field only. */
+  also?: string | null;
 };
 
 export type FormField = {
@@ -28,10 +35,12 @@ export type FormField = {
   type: FormFieldType;
   required: boolean;
   placeholder?: string | null;
-  /** For `select`: the choices, in order. */
+  /** For `select` and `multiselect`: the choices, in order. */
   options?: string[] | null;
   /** Null: the answer stays on the submission and goes to no CRM field. */
   maps_to: FieldMapping | null;
+  /** WF-3d (`kit.ts`). Absent: it always shows. */
+  show_if?: ShowIf | null;
 };
 
 export type OwnerRule =
@@ -149,6 +158,13 @@ export type Form = FormIn & {
   consent_wording?: ConsentWording | null;
   /** Null while the form has no mail block. */
   confirmation_mail_approval?: MailApproval | null;
+  /**
+   * WF-3c: the changes of a live form that no visitor sees yet, by key. Absent while the org is off
+   * `CRM_FORM_DRAFT_ORGS`. Null: none. `pending_by` and `pending_at` are the last save of them.
+   */
+  pending?: Partial<FormIn> | null;
+  pending_by?: string | null;
+  pending_at?: string | null;
   id: string;
   status: FormStatus;
   version: number;
@@ -170,6 +186,8 @@ export type FormSummary = {
   submissions_total?: number;
   /** The website that loaded the form last. Outside data. */
   seen_host?: string | null;
+  /** WF-3c: changes wait for Update. Absent while the org is off `CRM_FORM_DRAFT_ORGS`. */
+  has_pending?: boolean;
   updated_at: string;
 };
 
@@ -211,13 +229,25 @@ export type Submission = {
   answers?: Record<string, unknown>;
 };
 
-/** The count of the whole form, never of one page. */
-export type SubmissionCounts = { total: number; by_tag: { tag: string | null; count: number }[] };
+/** The count of the whole form, or of a range of dates, never of one page. */
+export type SubmissionCounts = {
+  total: number;
+  /** WF-5a: the distinct deals that the answers made, and how many are won. Only while the org is on `CRM_FORM_RESULTS_ORGS`. */
+  deals?: number;
+  won?: number;
+  by_tag: { tag: string | null; count: number; deals?: number; won?: number }[];
+  /** Set when the counts are of a range: its first instant. */
+  since?: string;
+};
 
-export type SubmissionPage = { items: Submission[]; next_cursor: string | null; counts?: SubmissionCounts };
+/** `can_retry`: the member may run a failed answer again (UX-1b2). Absent while the org is off `CRM_FORM_RETRY_ORGS`. */
+export type SubmissionPage = { items: Submission[]; next_cursor: string | null; counts?: SubmissionCounts; can_retry?: boolean };
+
+/** The answer of `POST /crm/forms/{id}/submissions/{id}/retry` (`routes/crm/form_again.py`). `failed`: it failed again. */
+export type Retried = Pick<Submission, "id" | "outcome" | "record">;
 
 /** The body of `POST /crm/forms/{id}/test`. */
-export type FormTestBody = { fields: Record<string, unknown>; marketing?: true };
+export type FormTestBody = { fields: Record<string, unknown>; marketing?: true; draft?: true };
 
 /** The answer of `POST /crm/forms/{id}/test` (`routes/crm/form_test.py`). Nothing was saved. */
 export type FormTestResult = {
@@ -239,6 +269,9 @@ export type FormTestResult = {
   door: string;
 };
 
+/** The answer of `POST /crm/forms/{id}/module` (WF-2d): the form, and the module that it feeds now. */
+export type FormModuleMade = { form: Form; target: FormTargetDef };
+
 export type FormsLists = {
   pipelines: DealPipeline[];
   /** The lead pipelines of the org. Absent in an older fixture. */
@@ -246,6 +279,9 @@ export type FormsLists = {
   owners: CrmOwner[];
   targets: FormTargetDef[];
 };
+
+/** A picture of a landing page, from `POST /crm/forms/pictures` (WF-4 LP-3). The page shows it, and it has no address. `name` is the file that a member chose. */
+export type PictureMade = { id: string; width: number; height: number; bytes: number; name: string | null };
 
 /** The API the UI uses. The gateway client implements it. */
 export interface FormsApi {
@@ -255,17 +291,37 @@ export interface FormsApi {
   update(id: string, input: FormIn, version: number): Promise<Form>;
   /** Publish or resume the version that the member saw. A newer one answers 409 `version_conflict`. */
   publish(id: string, version: number): Promise<Form>;
+  /** Keep changes of a live form that no visitor sees (WF-3c). `keys` is the whole draft. */
+  /** `rebase` names the keys whose live change the member saw, and whose own value they keep. */
+  savePending(id: string, keys: Partial<FormIn>, version: number, rebase?: string[]): Promise<Form>;
+  /** Drop them. The live page does not change. */
+  dropPending(id: string, version: number): Promise<Form>;
+  /** Make them live. */
+  updateLive(id: string, version: number): Promise<Form>;
+  versions(id: string): Promise<{ items: FormVersion[] }>;
+  version(id: string, number: number): Promise<FormVersionFull>;
+  /** Put an old version in the draft. The live page does not change. */
+  restore(id: string, number: number, version: number): Promise<Form & { missing_pictures: string[]; left_out: string[] }>;
   pause(id: string): Promise<Form>;
   close(id: string): Promise<Form>;
   rotateToken(id: string): Promise<{ token: string }>;
   /** The owner of the mailbox approves the saved text of the thank-you mail (S13b). */
   approveMail(id: string, version: number): Promise<Form>;
   remove(id: string): Promise<void>;
+  /** Make a module from the questions, and send the answers there. One transaction. A CRM admin only. */
+  makeModule(id: string, body: FormModuleIn): Promise<FormModuleMade>;
   embed(id: string): Promise<FormEmbed>;
   /** The page of unsaved edits, as HTML. Show it in a sandboxed frame only. */
   preview(input: FormPreviewIn, signal?: AbortSignal): Promise<string>;
+  /** Keep one picture for a landing page. `data` is the file as base64, and `name` its file name. */
+  picture(data: string, name: string): Promise<PictureMade>;
+  /** The file name of each picture that the company holds. One that is gone is absent. */
+  pictureNames(ids: string[]): Promise<{ items: { id: string; name: string | null }[] }>;
   /** One page of the answers, newest first, with the counts of the whole form. */
-  submissions(id: string, cursor?: string | null): Promise<SubmissionPage>;
+  /** `failed`: the failed answers only. `since`: the first day of a range, `YYYY-MM-DD` in UTC. Empty: each answer. */
+  submissions(id: string, cursor?: string | null, failed?: boolean, since?: string): Promise<SubmissionPage>;
+  /** Run one failed answer again. A CRM admin only. */
+  retrySubmission(id: string, submissionId: string): Promise<Retried>;
   /** Run the write of a real answer and keep nothing. A CRM admin only. */
   test(id: string, body: FormTestBody): Promise<FormTestResult>;
   /** The BFF address of the QR image of one source tag. */

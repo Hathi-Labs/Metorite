@@ -132,6 +132,7 @@ from typing import Any
 from acb_common import get_logger
 from acb_common.brand import branded
 from acb_llm.routed import OUT_OF_CREDITS
+from gateway import chat_deleted
 from gateway.db import bind_tenant, release_tenant, tenant_session
 from gateway.routes.whatsapp_channel import flags
 from sqlalchemy import text
@@ -780,8 +781,10 @@ async def _thread_shared(session_id: str) -> bool:
 
 async def _write_session(
     org: str, email: str, session_id: str, *, agent: str, preview: str,
-    count: int,
+    count: int, make: bool = True,
 ) -> None:
+    """Write the thread's row. ``make=False`` is for a thread that has one:
+    when a delete took it, this raises ``ChatDeleted`` (task 6075)."""
     from gateway.routes.chat import SessionUpsertRequest, _upsert_session
 
     await asyncio.to_thread(
@@ -790,7 +793,7 @@ async def _write_session(
             id=session_id, agent_name=agent, title=THREAD_TITLE,
             last_preview=preview, message_count=count,
         ),
-        organization_id=org, channel=CHANNEL,
+        organization_id=org, channel=CHANNEL, make=make,
     )
 
 
@@ -830,12 +833,18 @@ async def _write_turn(
     from gateway.routes.chat import MessageRecord, _upsert_messages
 
     mid = turn_id(wamid)
-    sid = await _find_thread(email) or new_thread_id(org, email, wamid)
+    found = await _find_thread(email)
+    sid = found or new_thread_id(org, email, wamid)
+    # Task 6075: a late copy of the message that opened a thread which the
+    # member has deleted since. The thread stays deleted.
+    if found is None and await chat_deleted.marked(sid, org):
+        return sid
     agent, others, has_turn = await _session_state(sid, mid)
     if has_turn:
         return sid
     await _write_session(org, email, sid, agent=agent or AGENT,
-                         preview=_preview(body), count=others + 1)
+                         preview=_preview(body), count=others + 1,
+                         make=found is None)
     declined = await asyncio.to_thread(
         _upsert_messages, sid,
         [MessageRecord(id=mid, role="user", content=body, timestamp=_now_ms(),
@@ -853,9 +862,15 @@ async def _write_reply(req: RunRequest, reply: str) -> None:
 
     mid = reply_id(req.wamid)
     agent, others, _has = await _session_state(req.chat_session_id, mid)
-    await _write_session(req.organization_id, req.member_email,
-                         req.chat_session_id, agent=agent or AGENT,
-                         preview=_preview(reply), count=others + 1)
+    try:
+        await _write_session(req.organization_id, req.member_email,
+                             req.chat_session_id, agent=agent or AGENT,
+                             preview=_preview(reply), count=others + 1, make=False)
+    except chat_deleted.ChatDeleted:
+        # Task 6075: the member deleted the thread during the run. WhatsApp
+        # still gets its answer, and the thread stays deleted.
+        _log.info("whatsapp_channel.run.thread_deleted", message_id=req.message_id)
+        return
     if not await persist_channel_reply(
         req.chat_session_id, mid, reply,
         user_id=req.member_email, agent_name=AGENT,

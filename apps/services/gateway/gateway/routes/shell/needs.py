@@ -170,6 +170,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from acb_auth import UserContext, agent_oauth, get_current_user
+from acb_common.brand import branded
 from acb_common.priority import task_cell
 from fastapi import Depends, HTTPException
 from gateway.routes.projects.personal import NOT_NOW_DISPOSITIONS
@@ -1748,9 +1749,30 @@ def _mail_wait_items(rows: list[dict[str, Any]]) -> list[Item]:
     return out
 
 
-def _form_notice_items(notices: list[dict[str, Any]]) -> list[Item]:
+#: The group of each form row that is no new record, by the start of its id
+#: (task 5567). The client gives each group its own words
+#: (``FORM_GROUP_LABELS`` in ``lib/shell/myDay.ts``).
+_FORM_GROUPS = (("crm_forms:failed:", "form_failed"), ("crm_forms:full:", "form_full"),
+                ("crm_forms:mail_wait:", "form_mail_wait"), ("crm_forms:taken:", "form_taken"))
+
+
+def _form_groups(items: list[Item], org: Any) -> list[Item]:
+    """Each form row with its ``group``, for an org on ``CRM_FORM_RETRY_ORGS``.
+    For each other org the rows keep their keys, so the bell draws as before."""
+    from gateway.routes.crm import flags
+
+    if flags.form_retry_allowed(org):
+        for item in items:
+            group = next((g for start, g in _FORM_GROUPS if item["id"].startswith(start)), None)
+            if group is not None:
+                item["group"] = group
+    return items
+
+
+def _form_notice_items(notices: list[dict[str, Any]], *, at_failed: bool = False) -> list[Item]:
     """The rows of the form notices. The id of a full row holds the UTC day, so
-    a form gives at most one such row for each day."""
+    a form gives at most one such row for each day. With *at_failed*, the row of
+    the failed answers opens them in the Results tab (task 5567)."""
     from gateway.retrieval.sources import crm_form_href
 
     out: list[Item] = []
@@ -1763,7 +1785,8 @@ def _form_notice_items(notices: list[dict[str, Any]]) -> list[Item]:
                 id=f"crm_forms:failed:{form_id}", app="crm", kind="form_record",
                 title=(f"{row['failed']} form answers did not reach the CRM" if many
                        else "A form answer did not reach the CRM"),
-                detail=name, href=href, at=row.get("failed_at")))
+                detail=name, href=crm_form_href(form_id, failed=True) if at_failed else href,
+                at=row.get("failed_at")))
         if row["full_today"]:
             out.append(_item(
                 id=f"crm_forms:full:{form_id}:{row['day']}", app="crm", kind="form_record",
@@ -1772,7 +1795,56 @@ def _form_notice_items(notices: list[dict[str, Any]]) -> list[Item]:
     return out
 
 
+async def _taken_down(user: UserContext) -> list[Item]:
+    """The web forms that our own staff closed (task 5900), for a CRM admin. A
+    fault costs only these rows, and the log holds the error type only."""
+    from gateway.retrieval.sources import crm_form_href
+    from gateway.routes.crm import access, forms
+
+    if not user.has_permission(access.ADMIN_PERMISSION):
+        return []
+    try:
+        rows = await asyncio.wait_for(
+            forms.my_taken_down(user, limit=PER_APP), FORM_NOTICE_TIMEOUT_S)
+    except Exception as exc:
+        logger.warning("shell.needs form takedowns failed",
+                       extra={"provider": "crm_forms", "error": type(exc).__name__})
+        return []
+    return [_item(
+        id=f"crm_forms:taken:{row['form_id']}", app="crm", kind="form_record",
+        title=branded("Metorite closed a web form"),
+        detail=f"{row.get('name') or 'A form that is gone'}: {row['reason']}",
+        href=crm_form_href(row["form_id"]), at=row.get("at")) for row in rows]
+
+
 async def _crm_forms(user: UserContext) -> Found:
+    # The two reads run at once: a form that our staff closed shows in each
+    # state of the company, and it must not make the other rows wait. The first
+    # read never raises. The fault of the second is raised here, after both end.
+    taken, rows = await asyncio.gather(
+        _taken_down(user), _crm_form_rows(user), return_exceptions=True)
+    if isinstance(taken, BaseException):
+        raise taken
+    if isinstance(rows, SourceAbsent) and taken:
+        return Found(_sort(taken), len(taken), capped=False)
+    if isinstance(rows, BaseException):
+        raise rows
+    records, others = rows
+    # A form that our staff closed comes first, then the waiting mails, then the
+    # admin notices. They come before the records, so new records never push
+    # them out.
+    notices = taken + others
+    items = notices[:FORM_NOTICE_MAX] + _sort(records)
+    shown = _form_groups(_sort(items[:PER_APP]), getattr(user, "organization_id", None))
+    # Each read asks for one row more than the cap, so more rows than the cap
+    # make the count a floor.
+    return Found(shown, len(shown),
+                 capped=len(items) > PER_APP or len(notices) > FORM_NOTICE_MAX)
+
+
+async def _crm_form_rows(user: UserContext) -> tuple[list[Item], list[Item]]:
+    """The record rows, then the notices: the waiting mails and the admin
+    notices. It raises ``SourceAbsent`` when the member has no web forms."""
     from gateway.retrieval.sources import crm_href
     from gateway.routes.crm import access, activities, flags, form_mail, forms
 
@@ -1801,7 +1873,8 @@ async def _crm_forms(user: UserContext) -> Found:
             return []
         try:
             return _sort(_form_notice_items(await asyncio.wait_for(
-                forms.my_form_notices(user, limit=PER_APP + 1), FORM_NOTICE_TIMEOUT_S)))
+                forms.my_form_notices(user, limit=PER_APP + 1), FORM_NOTICE_TIMEOUT_S),
+                at_failed=flags.form_retry_allowed(org)))
         except Exception as exc:
             logger.warning("shell.needs form notices failed",
                            extra={"provider": "crm_forms", "error": type(exc).__name__})
@@ -1820,15 +1893,7 @@ async def _crm_forms(user: UserContext) -> Found:
             return []
 
     waits, admin = await asyncio.gather(mail_waits(), admin_notices())
-    # The waiting mails come first, then the admin notices. The notices come
-    # before the records, so new records never push them out.
-    notices = waits + admin
-    items = notices[:FORM_NOTICE_MAX] + _sort(records)
-    shown = _sort(items[:PER_APP])
-    # Each read asks for one row more than the cap, so more rows than the cap
-    # make the count a floor.
-    return Found(shown, len(shown),
-                 capped=len(items) > PER_APP or len(notices) > FORM_NOTICE_MAX)
+    return records, waits + admin
 
 
 # Approvals runs LAST of the needs providers (the module note). Three of them
