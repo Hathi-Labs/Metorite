@@ -370,7 +370,7 @@ _CLAIM_SQL = (
 )
 
 _FORM_SQL = (
-    "SELECT name, deleted_at, privacy_contact, confirmation_mail FROM crm_forms "
+    "SELECT name, deleted_at, privacy_contact, confirmation_mail, status, door_id FROM crm_forms "
     "WHERE organization_id = CAST(:o AS uuid) AND id = CAST(:f AS uuid)"
 )
 
@@ -425,7 +425,8 @@ async def claim_due(db: Any, org: str) -> Any | None:
 
 
 async def read_form(db: Any, org: str, form_id: str) -> Any | None:
-    """The form of a queue row: its name, delete time, contact and block."""
+    """The form of a queue row: its name, delete time, contact, block, status
+    and door."""
     return (await db.execute(text(_FORM_SQL), {"o": org, "f": form_id})).first()
 
 

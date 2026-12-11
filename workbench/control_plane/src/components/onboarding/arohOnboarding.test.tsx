@@ -36,7 +36,7 @@ import CodeForm from "../../app/signin/code/CodeForm";
 import SignUpForm from "../../app/signup/SignUpForm";
 import { ArohOnboardingFrame, arohOnboardingPhotos, type OnboardingScene } from "./ArohOnboardingFrame";
 import { OnboardingAct } from "./OnboardingAct";
-import { OrglessWelcome } from "./OrglessWelcome";
+import { NoMembership } from "./NoMembership";
 import pixels from "./arohOnboardingPixels.json";
 
 // The views render with no router, no session provider and no account list.
@@ -569,7 +569,7 @@ describe("5. one frame, one control, one main act", () => {
     // Each field that shows no label has a name for a screen reader, in both brands.
     expect(renderToStaticMarkup(<SignInForm providers={[email]} />)).toContain('aria-label="Work email"');
     expect(renderToStaticMarkup(<CodeForm />)).toContain('aria-label="Sign-in code"');
-    expect(mains(renderToStaticMarkup(<OrglessWelcome email="dana@example.com" onCheckAgain={() => undefined} />))).toBe(1);
+    expect(mains(renderToStaticMarkup(<NoMembership email="dana@example.com" onCheckAgain={async () => undefined} />))).toBe(1);
     const setup = renderToStaticMarkup(<SignUpForm providers={[google, microsoft]} />);
     expect(setup).toContain('data-aroh-onboarding="setup"');
     expect(mains(setup)).toBe(1);
@@ -589,9 +589,10 @@ describe("5. one frame, one control, one main act", () => {
       // An act outside the provider list is the submit of the form, one at most.
       expect(acts.length - ranked.length, f).toBeLessThanOrEqual(1);
     }
-    const welcome = read("./OrglessWelcome.tsx");
-    expect(welcome.match(/<OnboardingAct\b/g)?.length).toBe(2);
-    expect(welcome.match(/rank="second"/g)?.length).toBe(1);
+    // The no-company screen (task 6025): one main act and two second acts.
+    const welcome = read("./NoMembership.tsx");
+    expect(welcome.match(/<OnboardingAct\b/g)?.length).toBe(3);
+    expect(welcome.match(/rank="second"/g)?.length).toBe(2);
     expect(read("../../app/signin/code/CodeForm.tsx").match(/<OnboardingAct\b/g)?.length).toBe(1);
   });
 
@@ -601,7 +602,7 @@ describe("5. one frame, one control, one main act", () => {
       "../../app/signin/code/CodeForm.tsx",
       "../../app/signup/SignUpForm.tsx",
       "../../app/signup/page.tsx",
-      "./OrglessWelcome.tsx",
+      "./NoMembership.tsx",
       "../AccessGate.tsx",
     ]) {
       expect(read(f), f).not.toContain("ArohOnboardingFrame");

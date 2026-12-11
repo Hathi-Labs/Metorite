@@ -122,9 +122,25 @@ and read. The submissions stay (the key from a submission to its form keeps
 them). A live or paused form gives 409 ``form_live`` (Forms UX, Decision 3).
 A closed form needs a CRM admin. A member deletes a draft.
 
+**The landing page** (WF-4 LP-1, task 5900, migration 690). ``landing`` is a key
+of ``FormIn`` (``form_landing.Landing``), and null is a plain form. While the
+org is off ``CRM_FORM_LANDING_ORGS``, a form reads as a plain form: no answer
+holds the key, and no check reads the page. :func:`landing_value` keeps the
+stored page then, and a new page is 409 ``landing_off``. A publish of a landing
+page whose label asks for a password or a card number is 422 ``asks_for_secret``.
+A save that names a picture that the org does not hold is 422
+``unknown_picture`` (LP-3, ``form_pictures``).
+
 **The look** (WF-1a and UX-6, tasks 5891 and 5016, migration 679). ``design`` is
 a key of ``FormIn`` (``form_design.FormDesign``). ``form_design`` is its one
 reader and writer, and ``form_page`` draws with it.
+
+**The install check** (CRM-M10-UX-5, task 5015, migration 686). Each ``Form``
+answer carries ``seen_on``, the websites that loaded the form
+(``form_seen.shown``): the host, and never a page. It is no key of ``FormIn``
+and not in the history. A new link clears it. A list row carries
+``seen_host``, the newest website. Both leave out a website that is not on the
+list of allowed sites now.
 
 **Tenancy (R5).** The org is the bound session of the request, and the
 member is ``user.email``. No body key and no query names either. Each
@@ -154,12 +170,14 @@ import binascii
 import json
 import re
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
+from acb_common.brand import branded
 from acb_common.studio_fields import validate_field_spec
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -169,8 +187,12 @@ from gateway.routes.crm import (
     flags,
     form_consent,
     form_design,
+    form_landing,
     form_mail,
+    form_module,
+    form_pictures,
     form_routing,
+    form_seen,
 )
 from gateway.routes.crm import form_targets as crm_form_targets
 from gateway.routes.crm.access import ADMIN_PERMISSION
@@ -189,8 +211,10 @@ from starlette.responses import Response
 
 _log = get_logger("gateway.crm.forms")
 
-# The import registers ``lead`` and ``deal``. Name it so the import stays.
+# The imports register ``lead`` and ``deal``, and the modules that a company
+# makes (WF-2c). Name them so the imports stay.
 _TARGETS_MODULE = crm_form_targets
+_MODULE_TARGETS = form_module
 
 #: The kind of a form's row of ``public_doors``. S3 registers its handler.
 DOOR_KIND = "crm_form"
@@ -222,6 +246,9 @@ class MapsTo(BaseModel):
 
     target_id: str = Field(max_length=40)
     field_key: str = Field(max_length=120)
+    #: WF-2d: the column of the contact that the same answer fills too, such as
+    #: ``contact.email``. Only beside a field of a module (:func:`check_mappings`).
+    also: str | None = Field(default=None, max_length=120)
 
 
 class FormFieldIn(BaseModel):
@@ -296,6 +323,8 @@ class FormIn(BaseModel):
     confirmation_mail: form_mail.ConfirmationMailIn | None = None
     #: The words and the look of the page (WF-1a).
     design: form_design.FormDesign | None = None
+    #: The parts of a landing page (WF-4). None is a plain form.
+    landing: form_landing.Landing | None = None
     #: "Depends on an answer" (WF-2b). None is one place.
     routing: form_routing.Routing | None = None
 
@@ -468,7 +497,13 @@ def form_out(row: Any, org_name: str | None = None) -> dict[str, Any]:
         "created_by": row.created_by,
         "created_at": _iso(row.created_at),
         "updated_at": _iso(row.updated_at),
+        # UX-5: the websites that loaded the form. A claim of the browser.
+        "seen_on": form_seen.shown(getattr(row, "seen_on", None), row.allowed_origins),
     }
+    if flags.form_landing_allowed(current_tenant()):
+        # With the flag off, the form reads as a plain form. The key is absent
+        # and not null, so an editor sends none, and the stored page stays.
+        out["landing"] = form_landing.landing_out(getattr(row, "landing", None))
     if org_name is not None:
         out["consent_wording"] = form_consent.wording_out(org_name, row.privacy_contact)
     return out
@@ -486,7 +521,7 @@ HISTORY_KEYS: tuple[str, ...] = (
     "name", "status", "target", "lead_pipeline_id", "deal_pipeline_id", "deal_stage_id",
     "fields", "owner_rule", "allowed_origins", "thank_you", "show_marketing_box",
     "source_tags", "daily_cap", "privacy_contact", "campaign_id", "closes_at",
-    "confirmation_mail", "design", "routing",
+    "confirmation_mail", "design", "landing", "routing",
 )
 #: The keys of one field in a history row.
 HISTORY_FIELD_KEYS: tuple[str, ...] = (
@@ -501,7 +536,10 @@ def history_values(row: Any) -> dict[str, Any]:
     The mail block keeps its member keys and the approver, and never the
     approval hash."""
     out = form_out(row)
-    values = {key: out[key] for key in HISTORY_KEYS if key not in ("fields", "confirmation_mail")}
+    values = {key: out[key] for key in HISTORY_KEYS
+              if key not in ("fields", "confirmation_mail", "landing")}
+    # A record of what the row holds, so it names a page with the flag off too.
+    values["landing"] = form_landing.landing_out(getattr(row, "landing", None))
     values["fields"] = [{key: f.get(key) for key in HISTORY_FIELD_KEYS} for f in out["fields"]]
     mail = form_mail.stored_block(getattr(row, "confirmation_mail", None))
     values["confirmation_mail"] = None if mail is None else {
@@ -537,7 +575,9 @@ def _form_in_of(row: Any) -> dict[str, Any]:
     """The :class:`FormIn` keys of a stored form, for a PATCH merge and the
     checks of a publish."""
     out = form_out(row)
-    return {key: out[key] for key in FORM_KEYS}
+    if "landing" in out:  # the model knows no part of a later release
+        out["landing"] = form_landing.landing_of(getattr(row, "landing", None))
+    return {key: out[key] for key in FORM_KEYS if key in out}
 
 
 # ── The checks of a save ────────────────────────────────────────────────────
@@ -598,7 +638,8 @@ def stored_field(field: FormFieldIn) -> dict[str, Any]:
         **field_spec(field),
         "placeholder": field.placeholder,
         "options": field.options,
-        "maps_to": field.maps_to.model_dump() if field.maps_to else None,
+        # With no ``also``, the two keys of before.
+        "maps_to": field.maps_to.model_dump(exclude_none=True) if field.maps_to else None,
     }
 
 
@@ -659,7 +700,32 @@ async def check_mappings(db: Any, target: form_targets.FormTarget,
                                f"Choice '{twice[0]}' matches two options in the CRM list. "
                                "Rename an option in the CRM, or change the form choice.",
                                field=index, field_key=key, choices=twice)
+    _check_also(target, fields, by_key, taken)
     return by_key
+
+
+def _check_also(target: form_targets.FormTarget, fields: list[FormFieldIn],
+                by_key: dict[str, form_targets.TargetField], taken: dict[str, int]) -> None:
+    """The second place of an answer (``MapsTo.also``, WF-2d): a column of the
+    contact, beside a field of a module. It takes the form type, and no other
+    field fills it (FX-2). *taken* holds the first place of each field."""
+    for index, field in enumerate(fields):
+        also = field.maps_to.also if field.maps_to else None
+        if also is None:
+            continue
+        tf = by_key.get(also)
+        if tf is None or not form_module.feeds_contact(target.target_id, field.maps_to.field_key, also):
+            raise _refused("unknown_field_key",
+                           f"'{field.label}' saves to a field of the person that this form cannot fill.",
+                           field=index, field_key=also)
+        if field.type not in tf.types:
+            raise _refused("invalid_field_spec", "A field cannot save to its CRM field.",
+                           problems=[{"field": index, "path": "maps_to",
+                                      "message": f"A {field.type} field cannot save to {tf.label}."}])
+        if also in taken:
+            raise _refused("duplicate_mapping", f"Two fields save to {tf.label}. Pick one.",
+                           field=index, field_key=also)
+        taken[also] = index
 
 
 _LEAD_PIPELINE_SQL = "SELECT 1 FROM crm_pipelines WHERE id = CAST(:p AS uuid) AND kind = 'lead'"
@@ -749,7 +815,7 @@ async def check_owner(db: Any, rule: dict[str, Any]) -> dict[str, Any]:
 
 async def check_form(db: Any, body: FormIn, member: str) -> dict[str, Any]:
     """Each check of a save, in one order. Returns the column values."""
-    target = form_targets.target_for(body.target)
+    target = await form_targets.resolve_target(db, body.target)
     if target is None:
         raise _refused("unknown_target", "This form target is not known.", target=body.target)
     origins: list[str] = []
@@ -797,6 +863,33 @@ async def check_form(db: Any, body: FormIn, member: str) -> dict[str, Any]:
     }
 
 
+async def landing_value(db: Any, body: FormIn, row: Any = None, *, sent: bool = True,
+                        later: Sequence[tuple[int, dict[str, Any]]] = ()) -> str | None:
+    """The ``landing`` that a save stores, as JSON text, or None. *row* is the
+    stored form of a PATCH, *sent* is True when the body names the key, and
+    *later* holds the parts that ``form_landing.set_aside`` took out of it.
+
+    A save that does not name the key writes the stored value back as it is, so
+    it never drops a part. While the org is off ``CRM_FORM_LANDING_ORGS``, null
+    removes the page, the same page stays, and any other is 409 ``landing_off``."""
+    kept = _json(getattr(row, "landing", None))
+    if not sent:
+        return None if kept is None else json.dumps(kept)
+    page = form_landing.stored(body.landing)
+    if not flags.form_landing_allowed(current_tenant()):
+        if page is not None and page != form_landing.landing_of(kept):
+            raise _refused("landing_off", "Landing pages are off for your company.", status=409)
+        return None if page is None or kept is None else json.dumps(kept)
+    if page is None:
+        return None
+    await form_pictures.check(db, page, kept)
+    whole = json.dumps(form_landing.put_back(page, later))
+    if later and len(whole) > form_landing.LANDING_MAX:
+        raise RequestValidationError([{"type": "value_error", "loc": ("body", "landing"),
+                                       "msg": "This page is too long. Make its texts shorter."}])
+    return whole
+
+
 def _privacy_contact_required() -> HTTPException:
     return _refused("privacy_contact_required",
                     "Add the email address that takes privacy requests for this form.")
@@ -814,13 +907,19 @@ async def check_publish(db: Any, body: FormIn, member: str) -> dict[str, Any]:
     each check of a save, and each required CRM field has a required form
     field (FX-1). A publish, a resume and a PATCH of a live or paused form
     run it. Returns the column values."""
-    target = form_targets.target_for(body.target)
+    target = await form_targets.resolve_target(db, body.target)
     if target is None:
         raise _refused("unknown_target", "This form target is not known.", target=body.target)
     if not target.publish_ready:
         raise _refused("target_not_ready",
                        f"A {target.label} form cannot go live yet.", target=body.target)
     values = await check_form(db, body, member)
+    if (body.landing is not None and flags.form_landing_allowed(current_tenant())
+            and (secret := form_landing.secret_label(json.loads(values["fields"])))):
+        raise _refused("asks_for_secret",
+                       f"The question '{secret[:60]}' asks for a password, a PIN or a card number. "
+                       "A landing page must not. Change its words or remove it, or make the form "
+                       "a plain form.")
     if body.target == "deal":
         await check_deal_place(db, body)
     await check_routing(db, body, publish=True)
@@ -883,22 +982,22 @@ def names_the_person(target: form_targets.FormTarget, fields: list[FormFieldIn])
 
 _COLUMNS = (
     "id, name, target, lead_pipeline_id, deal_pipeline_id, deal_stage_id, fields, "
-    "owner_rule, allowed_origins, thank_you, show_marketing_box, source_tags, "
+    "owner_rule, allowed_origins, thank_you, show_marketing_box, source_tags, landing, "
     "daily_cap, privacy_contact, campaign_id, closes_at, status, version, door_id, "
     "token, submissions_total, created_by, created_at, updated_at, confirmation_mail, design, "
-    "routing"
+    "routing, seen_on"
 )
 
 _INSERT_SQL = (
     "INSERT INTO crm_forms (name, target, lead_pipeline_id, deal_pipeline_id, "
     "deal_stage_id, fields, owner_rule, allowed_origins, thank_you, show_marketing_box, "
     "source_tags, daily_cap, privacy_contact, campaign_id, closes_at, created_by, "
-    "confirmation_mail, design, routing) VALUES (:name, :target, CAST(:lead_pipeline_id AS uuid), CAST(:deal_pipeline_id AS uuid), "
+    "confirmation_mail, design, landing, routing) VALUES (:name, :target, CAST(:lead_pipeline_id AS uuid), CAST(:deal_pipeline_id AS uuid), "
     "CAST(:deal_stage_id AS uuid), CAST(:fields AS jsonb), CAST(:owner_rule AS jsonb), "
     "CAST(:allowed_origins AS text[]), CAST(:thank_you AS jsonb), :show_marketing_box, "
     "CAST(:source_tags AS text[]), :daily_cap, :privacy_contact, CAST(:campaign_id AS uuid), "
     ":closes_at, :created_by, CAST(:confirmation_mail AS jsonb), CAST(:design AS jsonb), "
-    "CAST(:routing AS jsonb)) "
+    "CAST(:landing AS jsonb), CAST(:routing AS jsonb)) "
     f"RETURNING {_COLUMNS}"
 )
 
@@ -912,7 +1011,8 @@ _UPDATE_SQL = (
     "source_tags = CAST(:source_tags AS text[]), daily_cap = :daily_cap, "
     "privacy_contact = :privacy_contact, campaign_id = CAST(:campaign_id AS uuid), "
     "closes_at = :closes_at, confirmation_mail = CAST(:confirmation_mail AS jsonb), "
-    "design = CAST(:design AS jsonb), routing = CAST(:routing AS jsonb), "
+    "design = CAST(:design AS jsonb), landing = CAST(:landing AS jsonb), "
+    "routing = CAST(:routing AS jsonb), "
     "version = version + 1, updated_at = now() "
     f"WHERE id = CAST(:id AS uuid) RETURNING {_COLUMNS}"
 )
@@ -932,8 +1032,10 @@ _PUBLISH_SQL = (
     f"WHERE id = CAST(:id AS uuid) RETURNING {_COLUMNS}"
 )
 
+#: UX-5: the old code stops at once, so no website is connected any more.
 _TOKEN_SQL = (
-    "UPDATE crm_forms SET token = :token, version = version + 1, updated_at = now() "
+    "UPDATE crm_forms SET token = :token, seen_on = NULL, version = version + 1, "
+    "updated_at = now() "
     "WHERE id = CAST(:id AS uuid)"
 )
 
@@ -951,6 +1053,7 @@ _HAS_SUBMISSION_SQL = "SELECT 1 FROM crm_form_submissions WHERE form_id = CAST(:
 
 _LIST_SQL = (
     "SELECT f.id, f.name, f.target, f.status, f.submissions_total, f.updated_at, "
+    "f.seen_on, f.allowed_origins, "
     "(SELECT count(*) FROM crm_form_submissions s WHERE s.form_id = f.id "
     " AND s.created_at > now() - interval '7 days') AS submissions_7d "
     "FROM crm_forms f WHERE f.deleted_at IS NULL "
@@ -1029,6 +1132,17 @@ _NOTICES_SQL = (
 )
 #: How long a ``failed`` submission stays in the bell.
 FAILED_NOTICE_DAYS = 7
+#: The forms that our staff closed lately (:func:`take_down`), the newest first.
+#: ``idx_crm_change_log_at`` serves the range of the org.
+_TAKEN_SQL = (
+    "SELECT c.entity_id AS id, f.name, c.after ->> 'taken_down' AS reason, max(c.at) AS at "
+    "FROM crm_change_log c LEFT JOIN crm_forms f ON f.organization_id = c.organization_id "
+    "  AND CAST(f.id AS text) = c.entity_id "
+    "WHERE c.organization_id = CAST(:org AS uuid) AND c.area = 'form' AND c.via = 'system' "
+    "  AND c.actor_email = :actor AND c.after ->> 'taken_down' IS NOT NULL "
+    "  AND c.at >= now() - make_interval(days => :days) "
+    "GROUP BY 1, 2, 3 ORDER BY 4 DESC LIMIT :limit"
+)
 
 
 async def my_form_notices(user: UserContext, *, limit: int) -> list[dict[str, Any]]:
@@ -1055,6 +1169,27 @@ async def my_form_notices(user: UserContext, *, limit: int) -> list[dict[str, An
         "form_id": str(r.id), "name": r.name, "day": r.day, "failed": int(r.failed),
         "failed_at": r.failed_at, "full_today": bool(r.full_today), "last_at": r.last_at,
     } for r in rows]
+
+
+async def my_taken_down(user: UserContext, *, limit: int) -> list[dict[str, Any]]:
+    """The forms that our own staff closed lately (:func:`take_down`), the newest
+    first, for a CRM admin. The needs source ``crm_forms`` calls it, also in an
+    org that is off the forms flag: the company must read it in each state. It
+    opens ONE tenant session, and the tenant is the bound one.
+
+    Each row is ``{form_id, name, reason, at}``. ``name`` is None for a form
+    that is gone."""
+    if not user.has_permission(ADMIN_PERMISSION):
+        return []
+    async with _tenant_session() as db:
+        org = current_tenant()
+        if not org:
+            return []
+        rows = (await db.execute(text(_TAKEN_SQL), {
+            "org": str(org), "actor": change_log.STAFF_ACTOR, "days": TAKEN_NOTICE_DAYS,
+            "limit": max(1, int(limit)),
+        })).fetchall()
+    return [{"form_id": str(r.id), "name": r.name, "reason": r.reason, "at": r.at} for r in rows]
 
 
 # ── The cursor ──────────────────────────────────────────────────────────────
@@ -1104,6 +1239,7 @@ async def list_forms(
         "id": str(r.id), "name": r.name, "target": r.target, "status": r.status,
         "submissions_7d": int(r.submissions_7d), "submissions_total": int(r.submissions_total),
         "updated_at": _iso(r.updated_at),
+        "seen_host": next((s["host"] for s in form_seen.shown(r.seen_on, r.allowed_origins)), None),
     } for r in page]
     more = len(rows) > PAGE_SIZE
     return {"items": items,
@@ -1115,7 +1251,7 @@ async def list_targets(user: UserContext = Depends(get_current_user)) -> dict[st
     """Each form target, with the fields that a form field may map to."""
     items: list[dict[str, Any]] = []
     async with _tenant_session() as db:
-        for target in form_targets.targets():
+        for target in await form_targets.org_targets(db):
             fields = await target.fields(db)
             items.append({"target_id": target.target_id, "label": target.label,
                           "fields": [f.out() for f in fields]})
@@ -1134,6 +1270,7 @@ async def create_form(request: Request, user: UserContext = Depends(get_current_
     async with _tenant_session() as db:
         await _refuse_mirror(db)
         values = await check_form(db, body, member)
+        values["landing"] = await landing_value(db, body)
         values["confirmation_mail"] = await check_mail(db, user, body.confirmation_mail, None)
         row = (await db.execute(text(_INSERT_SQL), {**values, "created_by": member})).first()
         await _log_form(db, user, via, str(row.id), action=change_log.CREATE,
@@ -1176,6 +1313,79 @@ async def _check_move(db: Any, row: Any, user: UserContext) -> None:
                        status=409)
 
 
+def version_of(raw: dict[str, Any]) -> int:
+    """The ``version`` that a change names, or 422."""
+    version = raw.get("version")
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise RequestValidationError([{"type": "missing", "loc": ("body", "version"),
+                                       "msg": "A change needs the version of the form."}])
+    return version
+
+
+def refuse_unknown_keys(sent: dict[str, Any], *loc: str) -> None:
+    """422 for a key that is no key of a form."""
+    unknown = sorted(set(sent) - set(FORM_KEYS))
+    if unknown:
+        raise RequestValidationError([{"type": "extra_forbidden", "loc": (*loc, k),
+                                       "msg": "This key is not a key of a form."} for k in unknown])
+
+
+def refuse_stale(row: Any, version: int) -> None:
+    """409 ``version_conflict`` when the stored form is not *version* (FX-13)."""
+    if int(row.version) != version:
+        raise _refused("version_conflict",
+                       "Someone changed this form. Load it again, then save.",
+                       status=409, version=int(row.version))
+
+
+async def save_change(db: Any, user: UserContext, via: str, row: Any,
+                      sent: dict[str, Any]) -> Any:
+    """The ONE write of a change of a form: the PATCH, and the module that a
+    form makes (``form_new_module.py``, WF-2d). *row* is the form ``FOR UPDATE``,
+    and the caller checked the admin rule and the version. *sent* holds the
+    keys that change. Returns the new row.
+
+    It runs the rule of a move (WF-2a), the checks of a save, and the checks of
+    a publish for a live or paused form. Then it writes the form, the sites of
+    its door, and one Change history row."""
+    fid, member = str(row.id), _member(user)
+    # LP-3: the parts of a page that this release does not know go back as they are.
+    sent, later = dict(sent), []
+    if "landing" in sent:
+        sent["landing"], later = form_landing.set_aside(sent["landing"], row.landing)
+    try:
+        body = FormIn.model_validate({**_form_in_of(row), **sent})
+    except ValidationError as exc:
+        raise _bad_body(exc) from None
+    moved = moved_keys(body, _form_in_of(row))
+    if moved:
+        await _check_move(db, row, user)
+    if row.status in ("live", "paused"):
+        values = await check_publish(db, body, member)
+    else:
+        values = await check_form(db, body, member)
+    values["landing"] = await landing_value(db, body, row, sent="landing" in sent, later=later)
+    values["confirmation_mail"] = await check_mail(
+        db, user, body.confirmation_mail, form_mail.stored_block(row.confirmation_mail))
+    updated = (await db.execute(text(_UPDATE_SQL), {**values, "id": fid})).first()
+    if row.door_id is not None and list(values["allowed_origins"]) != list(row.allowed_origins or []):
+        try:
+            await public_door.set_door_origins(db, str(row.door_id), values["allowed_origins"])
+        except public_door.DoorMissing:
+            raise _door_missing() from None
+    before, after = change_log.diff(history_values(row), history_values(updated))
+    # A save that changes no value writes no row: a row of the history can
+    # never be removed, so it must name what changed.
+    if after:
+        await _log_form(db, user, via, fid, action=change_log.CHANGE, ladder=change_log.COMPANY,
+                        summary=(f"Changed the form {change_log.quoted(updated.name)}: "
+                                 f"{', '.join(after)}"),
+                        before=before, after=after)
+    if moved:
+        _log.info("crm.forms.moved", form_id=fid, keys=moved, status=str(row.status))
+    return updated
+
+
 @router.patch("/forms/{form_id}", dependencies=_GATE)
 async def patch_form(form_id: str, request: Request,
                      user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
@@ -1183,62 +1393,24 @@ async def patch_form(form_id: str, request: Request,
     that is not a draft needs a CRM admin. A live or paused form takes the
     checks of a publish. A change of where the answers go is a move
     (:func:`_check_move`)."""
-    member = _member(user)
+    _member(user)
     fid = _form_id(form_id)
     via = await change_log.via_of(request)
     raw = await _read_json(request)
     if not isinstance(raw, dict):
         raise RequestValidationError([{"type": "dict_type", "loc": ("body",),
                                        "msg": "The body is an object."}])
-    version = raw.get("version")
-    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
-        raise RequestValidationError([{"type": "missing", "loc": ("body", "version"),
-                                       "msg": "A change needs the version of the form."}])
+    version = version_of(raw)
     sent = {k: v for k, v in raw.items() if k != "version"}
-    unknown = sorted(set(sent) - set(FORM_KEYS))
-    if unknown:
-        raise RequestValidationError([{"type": "extra_forbidden", "loc": ("body", k),
-                                       "msg": "This key is not a key of a form."} for k in unknown])
+    refuse_unknown_keys(sent, "body")
     async with _tenant_session() as db:
         await _refuse_mirror(db)
         row = await _load(db, fid, lock=True)
         if row.status != "draft":
             _require_admin(user)
-        if int(row.version) != version:
-            raise _refused("version_conflict",
-                           "Someone changed this form. Load it again, then save.",
-                           status=409, version=int(row.version))
-        try:
-            body = FormIn.model_validate({**_form_in_of(row), **sent})
-        except ValidationError as exc:
-            raise _bad_body(exc) from None
-        moved = moved_keys(body, _form_in_of(row))
-        if moved:
-            await _check_move(db, row, user)
-        if row.status in ("live", "paused"):
-            values = await check_publish(db, body, member)
-        else:
-            values = await check_form(db, body, member)
-        values["confirmation_mail"] = await check_mail(
-            db, user, body.confirmation_mail, form_mail.stored_block(row.confirmation_mail))
-        updated = (await db.execute(text(_UPDATE_SQL), {**values, "id": fid})).first()
-        if row.door_id is not None and list(values["allowed_origins"]) != list(row.allowed_origins or []):
-            try:
-                await public_door.set_door_origins(db, str(row.door_id), values["allowed_origins"])
-            except public_door.DoorMissing:
-                raise _door_missing() from None
-        before, after = change_log.diff(history_values(row), history_values(updated))
-        # A save that changes no value writes no row: a row of the history can
-        # never be removed, so it must name what changed.
-        if after:
-            await _log_form(db, user, via, fid, action=change_log.CHANGE, ladder=change_log.COMPANY,
-                            summary=(f"Changed the form {change_log.quoted(updated.name)}: "
-                                     f"{', '.join(after)}"),
-                            before=before, after=after)
-        out = await _out(db, updated)
-    if moved:
-        _log.info("crm.forms.moved", form_id=fid, keys=moved, status=str(row.status))
-    return out
+        refuse_stale(row, version)
+        updated = await save_change(db, user, via, row, sent)
+        return await _out(db, updated)
 
 
 async def _publish_version(request: Request) -> int | None:
@@ -1338,6 +1510,77 @@ async def close_form(form_id: str, request: Request,
         closed = (await db.execute(text(_STATUS_SQL), {"status": "closed", "id": fid})).first()
         await _log_status(db, user, via, row, closed, verb="Closed", ladder=change_log.ALWAYS_ASK)
         return await _out(db, closed)
+
+
+# ── Taking a form off the public host (our own staff) ───────────────────────
+
+#: The key of ``after`` that holds why our staff closed a form (``_TAKEN_SQL``).
+TAKEN_DOWN = "taken_down"
+#: The most letters of the reason, and the days that it stays in the bell.
+REASON_MAX = 300
+TAKEN_NOTICE_DAYS = 30
+
+
+def clean_reason(value: str) -> str | None:
+    """Why our staff closed a form, as one line, or None for no words."""
+    line = " ".join(form_landing.seen_text(value).split())[:REASON_MAX].strip()
+    return line if len(line) >= 3 else None
+
+
+async def public_form(db: Any, form_id: str) -> dict[str, Any] | None:
+    """What our staff reads of a form, before and after they close it. No
+    answer, no field and no token. ``up`` is True while its link opens it. *db*
+    is the session of its org."""
+    row = (await db.execute(text(_LOAD_SQL), {"id": form_id})).first()
+    return None if row is None else {
+        "form_id": str(row.id), "form": row.name, "status": row.status,
+        "up": await _door_up(db, row)}
+
+
+async def _door_up(db: Any, row: Any) -> bool:
+    return row.door_id is not None and await public_door.door_open(db, str(row.door_id))
+
+
+async def take_down(db: Any, form_id: str, reason: str, staff: str = "") -> dict[str, Any] | None:
+    """Close a form for good and close its public door, for our own staff
+    (``routes/operator.py``). None when the org of *db* has no such form.
+
+    The door goes too, so the link, the frame and a post get the flat 404 of the
+    host. The "This form is closed" page is not enough here, because it shows
+    the headline that the company wrote. Nothing opens a closed form again. A
+    draft stays a draft with no door. The Change history row is the record, and
+    the bell of the CRM admins reads it (:func:`my_taken_down`). It names the
+    person, *staff*, for us only (``change_log.STAFF_KEY``). A repeat writes
+    nothing.
+
+    It has no CRM flag and no Mirror refusal, because a bad page must go down in
+    each state of the company."""
+    row = (await db.execute(text(_LOAD_SQL + " FOR UPDATE"), {"id": form_id})).first()
+    if row is None:
+        return None
+    door = await _door_up(db, row)
+    done = row.status in ("closed", "draft") and not door
+    if not done:
+        if row.status in ("live", "paused"):
+            await db.execute(text(_STATUS_SQL), {"status": "closed", "id": form_id})
+        if door:
+            await public_door.close_door(db, str(row.door_id))
+        await change_log.log_change(db, _Staff(), change_log.Change(
+            area=HISTORY_AREA, action=change_log.CHANGE, ladder=change_log.ALWAYS_ASK,
+            # ``branded`` takes a literal only, never the words of a person.
+            summary=(branded("Metorite closed the form")
+                     + f" {change_log.quoted(row.name)}: {reason}"),
+            entity_id=form_id, before={"status": row.status},
+            after={"status": "closed", TAKEN_DOWN: reason,
+                   **({change_log.STAFF_KEY: staff} if staff else {})},
+            reversible=False), via="system")
+    return {"form_id": form_id, "form": row.name, "already_closed": done}
+
+
+class _Staff:
+    """Our own staff, as the actor of a Change history row."""
+
+    email = change_log.STAFF_ACTOR
 
 
 @router.post("/forms/{form_id}/rotate-token", dependencies=_GATE)

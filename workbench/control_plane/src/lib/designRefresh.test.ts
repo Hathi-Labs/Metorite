@@ -47,7 +47,7 @@ describe("the design refresh flag", () => {
 
   it("each onboarding screen keeps its classic markup behind the flag", () => {
     // The refresh branch returns early; the classic return stays below it.
-    for (const f of ["../app/signin/SignInForm.tsx", "../app/signin/code/CodeForm.tsx", "../app/signup/SignUpForm.tsx", "../components/AccessGate.tsx"]) {
+    for (const f of ["../app/signin/SignInForm.tsx", "../app/signin/code/CodeForm.tsx", "../app/signup/SignUpForm.tsx", "../components/onboarding/NoMembership.tsx"]) {
       const src = readFileSync(new URL(f, import.meta.url), "utf8");
       // AROH-10f (task 6050): the gate is `onboardingFrameOn()`, the flag or
       // an Aroh build. The sign-up form reads it once, as `frame`.

@@ -169,7 +169,10 @@ export type CrmView = {
   tab: NonEntityTab | EntitySlug;
   /** List or board. Only Deals and Leads have a board; the rest are lists. */
   layout: CrmLayout;
-  /** The deal pipeline in view, or null for the remembered or default one. */
+  /**
+   * On Deals, the deal pipeline in view, or null for the remembered or default
+   * one. On Leads, a lead pipeline or `none` (CRM-M4b), or null for all leads.
+   */
   pipelineId: string | null;
   /** The record the sheet is showing, or null when it is closed. */
   record: OpenRecord | null;
@@ -501,7 +504,8 @@ export function serializeView(view: CrmView): string {
   ) {
     params.set("layout", view.layout);
   }
-  if (view.pipelineId && view.tab === "deals") params.set("pipeline", view.pipelineId);
+  // A deal pipeline on Deals, and a lead pipeline on Leads (CRM-M4b).
+  if (view.pipelineId && (view.tab === "deals" || view.tab === "leads")) params.set("pipeline", view.pipelineId);
   if (view.q.trim()) params.set("q", view.q.trim());
   if (view.statusId) params.set("status", view.statusId);
   if (view.includeConverted) params.set("converted", "1");
@@ -601,6 +605,8 @@ export function selectTab(view: CrmView, tab: CrmView["tab"]): CrmView {
   return {
     ...view,
     tab,
+    // CRM-M4b: a deal pipeline names no lead pipeline, and the other way round.
+    pipelineId: tab === "leads" || view.tab === "leads" ? null : view.pipelineId,
     layout: defaultLayout(tab),
     record: null,
     recordTab: "overview",

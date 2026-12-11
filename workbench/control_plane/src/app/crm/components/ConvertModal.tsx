@@ -34,6 +34,7 @@ export default function ConvertModal({
   lead,
   contacts,
   organizations,
+  dealPipeline = null,
   saving,
   onClose,
   onConvert,
@@ -41,6 +42,8 @@ export default function ConvertModal({
   lead: Lead;
   contacts: Contact[];
   organizations: Organization[];
+  /** CRM-M4b: the name of the deal pipeline where the deal opens, when known. */
+  dealPipeline?: string | null;
   saving: boolean;
   onClose: () => void;
   onConvert: (body: Record<string, unknown>) => void;
@@ -189,7 +192,7 @@ export default function ConvertModal({
             aria-label="Deal name"
             className="w-full"
           />
-          <div className="flex gap-2">
+          <div className="grid grid-cols-2 gap-2">
             <Input
               inputSize="sm"
               value={choice.deal.amount}
@@ -202,7 +205,7 @@ export default function ConvertModal({
               inputMode="decimal"
               placeholder="Amount (₹)"
               aria-label="Amount"
-              className="min-w-0 flex-1"
+              className="w-full min-w-0"
             />
             <Input
               inputSize="sm"
@@ -215,10 +218,14 @@ export default function ConvertModal({
                 }))
               }
               aria-label="Expected close"
+              className="w-full min-w-0"
             />
           </div>
           <p className="text-[10px] text-muted-foreground">
-            The deal starts in the default stage. It keeps the notes and calls of this lead.
+            {dealPipeline
+              ? `The deal opens in the pipeline ${dealPipeline}.`
+              : "The deal starts in the default stage."}{" "}
+            It keeps the notes and calls of this lead.
           </p>
         </section>
       </div>

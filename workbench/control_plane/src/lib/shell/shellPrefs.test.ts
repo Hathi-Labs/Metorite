@@ -31,6 +31,8 @@ import {
   __newShellPageForTests,
   asLayout,
   bodyFor,
+  chatFilesStay,
+  chatFilesStayOn,
   chatPinAllowed,
   agentLensesAllowed,
   agentLensesOn,
@@ -246,6 +248,36 @@ describe("the nudge (WS-62 CF-2)", () => {
     expect(readNudgeRetired(SCOPE)).toBe(true);
   });
 
+  // Task 6025: each message of the member wrote the mark again while the
+  // server refused it, 276 times in 15 minutes. Mutation: drop the
+  // `markTries` line of `markChatFirstMessage`, and each of these two fails.
+  it("a write that the server keeps refusing goes out three times at the most, each after a longer wait", async () => {
+    vi.useFakeTimers();
+    try {
+      const put503 = vi.fn(async () => new Response("{}", { status: 503 }));
+      vi.stubGlobal("fetch", put503);
+      const at: number[] = [];
+      const from = Date.now();
+      // The member writes once each second for ten minutes.
+      for (let s = 0; s < 600; s++) {
+        const before = put503.mock.calls.length;
+        await markChatFirstMessage(SCOPE);
+        if (put503.mock.calls.length > before) at.push((Date.now() - from) / 1000);
+        vi.advanceTimersByTime(1_000);
+      }
+      expect(at).toEqual([0, 30, 150]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([401, 403])("a %i on that write is final", async (status) => {
+    const refused = vi.fn(async () => new Response("{}", { status }));
+    vi.stubGlobal("fetch", refused);
+    for (let i = 0; i < 5; i++) await markChatFirstMessage(SCOPE);
+    expect(refused).toHaveBeenCalledTimes(1);
+  });
+
   it("a layout save never names the mark as null, so the server keeps the stored one", async () => {
     vi.stubGlobal("fetch", gateway(NEVER));
     await saveShellPrefs({ ...NEVER, pins: ["/chat"] });
@@ -279,6 +311,7 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
       skill_offer?: boolean;
       chat_pin?: boolean;
       chat_topics?: boolean;
+      chat_files_stay?: boolean;
       agent_lenses?: boolean;
       integrations_catalog?: boolean;
       app_home?: boolean;
@@ -439,6 +472,20 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     await readShellPrefs();
     expect(chatTopicsAllowed()).toBe(false);
     expect(asLayout({ ...NEVER, chat_topics: true })).not.toHaveProperty("chat_topics");
+  });
+
+  // Mutation: take a missing field as on, and the question promises a loss away.
+  it("the read says whether a chat's files stay, and a new member resets it (AM-10)", async () => {
+    expect(chatFilesStayOn({ ...NEVER, chat_files_stay: true })).toBe(true);
+    for (const body of [{ ...NEVER }, { ...NEVER, chat_files_stay: "true" }, null]) {
+      expect(chatFilesStayOn(body)).toBe(false);
+    }
+    vi.stubGlobal("fetch", server({ ...NEVER, chat_files_stay: true }));
+    await readShellPrefs();
+    expect(chatFilesStay()).toBe(true);
+    clearAll();
+    expect(chatFilesStay()).toBe(false);
+    expect(asLayout({ ...NEVER, chat_files_stay: true })).not.toHaveProperty("chat_files_stay");
   });
 
   it("the read sets the Agents lenses switch, and a new member resets it (AMR-1)", async () => {

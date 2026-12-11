@@ -6,10 +6,36 @@ import { describe, expect, it } from "vitest";
 
 import { genUiFlow } from "@/lib/chatPlacement";
 import { collapsedReceipts, confirmationReducer, EMPTY_CONFIRMATIONS, receiptText } from "@/lib/confirmationQueue";
-import { receiptHome, recordCutoff, textCount, textSegments } from "@/lib/receiptPlace";
+import { receiptHome, recordCutoff, textCount, textSegments, turnRecords } from "@/lib/receiptPlace";
 
 // Task 5553 (owner, 2026-12-07): receipts and a notice collected under the
 // finished answer.
+
+// ASK-1b (task 5887): the answered questions and the approval lines of a turn.
+describe("the first answer stands first at one place of a turn", () => {
+  const q = { answeredAt: 20 };
+  const early = { at: 10 };
+  const late = { at: 30 };
+
+  it("a question between two approvals splits their lines", () => {
+    expect(turnRecords([{ at: 1, card: q }], [{ at: 1, line: early }, { at: 1, line: late }])).toEqual([
+      { at: 1, lines: [early] }, { at: 1, card: q }, { at: 1, lines: [late] },
+    ]);
+  });
+
+  it("with a time that is not known, the question stands first", () => {
+    expect(turnRecords([{ at: 1, card: {} }], [{ at: 1, line: early }])).toEqual([
+      { at: 1, card: {} }, { at: 1, lines: [early] },
+    ]);
+    expect(turnRecords([{ at: 1, card: q }], [{ at: 1, line: {} }])[0]).toEqual({ at: 1, card: q });
+  });
+
+  it("two places stay two records, and no line is lost", () => {
+    expect(turnRecords([], [{ at: 2, line: late }, { at: 1, line: early }])).toEqual([
+      { at: 2, lines: [late] }, { at: 1, lines: [early] },
+    ]);
+  });
+});
 
 describe("where a record draws among the text of a turn", () => {
   it("keeps the place where the card was answered", () => {

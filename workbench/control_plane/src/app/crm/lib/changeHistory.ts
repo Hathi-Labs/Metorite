@@ -98,6 +98,8 @@ const FIELD_WORDS: Record<string, string> = {
   body: "Rule",
   scope: "For",
   stage: "Stage",
+  // CRM-M4b: the deal pipeline that a lead pipeline feeds.
+  feeds: "Feeds deals into",
 };
 
 /** The fields that a create or a delete shows: the name of the thing. */
@@ -121,6 +123,11 @@ function cut(text: string): string {
 
 /** One value of a change in plain words. Empty reads as "None". */
 export function valueText(key: string, value: unknown): string {
+  if (key === "feeds") {
+    // No feed follows the default deal pipeline of that moment.
+    const name = (value as { name?: string } | null | undefined)?.name;
+    return name ? cut(name) : "The default deal pipeline";
+  }
   if (value === null || value === undefined || value === "") {
     return key === "mode" ? "Not chosen" : "None";
   }

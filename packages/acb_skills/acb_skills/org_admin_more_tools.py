@@ -1615,8 +1615,8 @@ _PURGE_LOSS_WORDS: dict[str, str] = {
             "keys, its copy of the mail and messages, and each send that waits",
     "grants": "each grant to an app, to an app tool and to a mailbox, and each private app "
               "install",
-    "chats": "the private chats, the places in shared rooms, the chat topics, the cards and "
-             "the questions that wait",
+    "chats": "the private chats, the places in shared rooms, the read of each team chat, the "
+             "chat topics, the cards and the questions that wait",
     "crm": "the private CRM rules, changes and views",
     "studio": "the private Studio skills, skill runs and views, and the tool runs of "
               "the member",
@@ -1627,7 +1627,7 @@ _PURGE_LOSS_WORDS: dict[str, str] = {
 #: The keys of ``members._PURGE_KEEPS``: what a purge keeps. The same fence.
 _PURGE_KEEPS: frozenset[str] = frozenset({
     "audit_entries", "audit_events", "agent_runs", "shared_rooms", "apps", "workflows",
-    "meetings", "knowledge_proposals", "agent_run_strands", "cycle_capacity",
+    "meetings", "knowledge_proposals", "agent_run_strands", "agent_run_starts", "cycle_capacity",
     "shared_app_installs", "shared_private_app_installs", "studio_shared_views",
     "studio_shared_skills",
 })

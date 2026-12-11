@@ -53,9 +53,13 @@ MAX_CHUNKS = 512
 #: Between two levels of a heading path.
 PATH_SEP = " > "
 
-_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
+_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*)$")
 _FENCE = re.compile(r"^ {0,3}(```|~~~)")
-_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+#: A run with a ``+`` after it (``*+``) never gives a character back. Two runs
+#: of ``\s*`` beside each other took a line of 100 KB of spaces minutes (task
+#: 6069).
+_TABLE_SEP = re.compile(
+    r"^\s*+\|?\s*+:?-{3,}+:?\s*+(?:\|\s*+:?-{3,}+:?\s*+)*+\|?\s*+$")
 
 
 @dataclass(frozen=True)
@@ -280,6 +284,14 @@ class _Section:
     lines: list[str] = field(default_factory=list)
 
 
+def _heading_text(rest: str) -> str:
+    """The text of a heading, less a run of ``#`` at the end of its line that
+    white space stands before."""
+    kept = rest.rstrip(" \t")
+    less = kept.rstrip("#")
+    return (less if less != kept and less.endswith((" ", "\t")) else kept).strip()
+
+
 def _sections(title: str, body_md: str) -> list[_Section]:
     """The heading sections of a body, each with its heading path."""
     root = (title or "").strip()
@@ -295,7 +307,7 @@ def _sections(title: str, body_md: str) -> list[_Section]:
         if match is None:
             sections[-1].lines.append(line)
             continue
-        level, text = len(match.group(1)), match.group(2).strip()
+        level, text = len(match.group(1)), _heading_text(match.group(2))
         if not stack and level == 1 and text.lower() == root.lower():
             # A body that opens with the page title as `# Title` adds no level.
             continue
