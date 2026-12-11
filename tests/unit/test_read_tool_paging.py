@@ -333,6 +333,15 @@ ALLOWED: dict[str, str] = {
     "packages/acb_skills/acb_skills/integrations_admin_tools.py::_users_rows::names[:shown]":
         "No row is lost to the model: this cut trims the names on the human disconnect card "
         "to 1200 characters and adds 'and K more.' The tool result keeps the full framed used_by list (IN-10b).",
+    "packages/acb_skills/acb_skills/ask_tools.py::closed_question_text::' '.join(str(result.get('picks') or '').split())[:QUESTION_TEXT_MAX * 4]":
+        "One string, not rows: the picks that a member made on a question card before writing, "
+        "cut as one line of the tool result. The member's message itself reaches the model whole (ASK-1).",
+    "packages/acb_skills/acb_skills/team_chat_tools.py::_name::line[:NAME_CHARS]":
+        "One string, not rows: the name of a person or a group in a row, cut to 80 characters "
+        "with an ellipsis. No row is behind the cut (TC-3b).",
+    "packages/acb_skills/acb_skills/team_chat_tools.py::_text_lines::body[:most]":
+        "One string, not rows: the text of one message. The next line says how many characters "
+        "are left, and the link of the row shows all of it (TC-3b).",
 }
 
 #: The size of :data:`ALLOWED`. Raising it is a deliberate edit of this file.
@@ -376,7 +385,11 @@ ALLOWED: dict[str, str] = {
 #: Task 4902 (G16c-1) added one: the error lines of studio_check_screen, at most 20
 #: with a last line that counts the rest (101).
 #: IN-10b added one: the names on the disconnect card, with 'and K more.' (102).
-ALLOWED_CEILING = 103  # PERM-1 (task 5527): the skipped-call line
+#: ASK-1 (task 5887) added one: the picks of a question card that a message
+#: closed, cut as one string. With the skipped-call line of PERM-1 (task 5527), 104.
+#: TC-3b (task 6037) added two: a name and the text of one message of a team chat,
+#: each cut as one string (106).
+ALLOWED_CEILING = 106
 
 
 def _stringy(node: ast.AST) -> bool:
@@ -963,13 +976,13 @@ def test_query_inbox_page_two_holds_items_31_to_35(monkeypatch, ea) -> None:
 def test_read_thread_pages_the_newest_messages_in(monkeypatch, ea) -> None:
     """The old read showed the oldest 25 of at most 50, and called the
     dropped NEWEST ones 'earlier'. Since 2026-10-22 the first page holds
-    the NEWEST 25, oldest first within the page, and offset pages back."""
+    the NEWEST 50, oldest first within the page, and offset pages back."""
     _gw(monkeypatch, ea, _paged_messages(_messages(60)))
     first = asyncio.run(ea.read_thread(thread_id="t1"))
     assert "60 message(s)" in first
-    assert "[36]" in first and "[60]" in first and "x60@y.io" in first
-    assert "[35]" not in first
-    assert ("Showing messages 36-60 of 60. Call again with offset=25 for the 25 "
+    assert "[11]" in first and "[60]" in first and "x60@y.io" in first
+    assert "[10]" not in first
+    assert ("Showing messages 11-60 of 60. Call again with offset=50 for the 10 "
             "messages before these.") in first
     last = asyncio.run(ea.read_thread(thread_id="t1", offset=50))
     assert "[1]" in last and "[10]" in last and "[11]" not in last
@@ -1502,6 +1515,7 @@ def history(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             return _HistoryResult(sink["rows"][start:start + limit])
 
     monkeypatch.setattr(ht, "_acting_user", lambda: "alice@example.test")
+    monkeypatch.setattr(ht, "_own_chat", lambda: True)
     monkeypatch.setattr(executor, "_graph_session_opener_current", lambda: _Session)
     return sink
 
@@ -1541,6 +1555,73 @@ def test_query_history_says_the_last_page_and_past_the_end(history: dict[str, An
     # One page that holds everything stays a bare JSON array.
     history["rows"] = [_said(k) for k in range(3)]
     assert json.loads(run(query_history()))[2]["content"] == "message 2"
+
+
+def test_query_history_trims_a_page_to_the_whole_result_bound(history: dict[str, Any]) -> None:
+    """CTX-2 (task 5890): 50 messages of 2,000 characters, one answer, 56,000 or less."""
+    from acb_skills.history_tools import query_history
+
+    history["rows"] = [("user", "x" * 5000, "2026-10-01", "t1", "orchestrator", "T")
+                       for _ in range(60)]
+    out = run(query_history(limit=50))
+    rows, line = _history_rows(out)
+    assert 0 < len(rows) < 50 and len(out) <= 56_000
+    assert all(len(r["content"]) == 2003 for r in rows)
+    assert "More messages exist" in line and f"offset={len(rows)}" in line
+
+
+def test_query_history_bounds_a_page_of_forwards_and_closes_each_block(
+    history: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 4733 (WB-45): the note and the two marker lines of a forward count
+    in the bound of the whole answer, and each block that stays is whole."""
+    from acb_skills.history_tools import query_history
+    from acb_skills.untrusted import open_blocks
+
+    monkeypatch.setattr(_HistoryResult, "keys", lambda self: [
+        "role", "content", "created_at", "thread_id", "agent_name", "title", "forwarded"])
+    history["rows"] = [("user", "x" * 5000, "2026-10-01", "t1", "orchestrator", "T", k % 2 == 0)
+                       for k in range(60)]
+    out = run(query_history(limit=50))
+    rows, line = _history_rows(out)
+    assert 2 < len(rows) < 50 and len(out) <= 56_000
+    assert [r["role"] for r in rows] == ["forwarded" if k % 2 == 0 else "user"
+                                         for k in range(len(rows))]
+    for row in rows:
+        assert "forwarded" not in row
+        if row["role"] == "user":
+            assert len(row["content"]) == 2003 and "note" not in row
+        else:
+            assert row["content"].startswith("<<<FORWARDED MESSAGE ")
+            assert "x" * 2000 + "...\n<<<END FORWARDED MESSAGE " in row["content"]
+            assert list(row).index("note") < list(row).index("content")
+    assert open_blocks(out) == []
+    assert "More messages exist" in line and f"offset={len(rows)}" in line
+
+
+def test_the_injected_query_history_keeps_the_block_of_a_forward(
+    history: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 4733: through the REAL wrapper of an injected tool, the model
+    reads the block whole, and a page with no forward reads as before."""
+    import orchestrator._tool_injection as ti
+    from acb_skills.history_tools import query_history
+    from acb_skills.untrusted import open_blocks
+
+    tool = ti._gate_injected_tool(query_history)
+    history["rows"] = [_said(0)]
+    plain = run(tool())
+    assert plain == run(query_history()) and "<<<" not in plain
+
+    monkeypatch.setattr(_HistoryResult, "keys", lambda self: [
+        "role", "content", "created_at", "thread_id", "agent_name", "title", "forwarded"])
+    history["rows"] = [(*_said(0), True)]
+    out = run(tool())
+    (row,) = json.loads(out)
+    assert row["role"] == "forwarded"
+    assert row["content"].startswith("<<<FORWARDED MESSAGE ")
+    assert "\nmessage 0\n<<<END FORWARDED MESSAGE " in row["content"]
+    assert open_blocks(out) == []
 
 
 def _notes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str) -> Any:

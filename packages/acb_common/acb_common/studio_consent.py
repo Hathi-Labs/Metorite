@@ -193,7 +193,7 @@ NO_REACH: dict[str, str] = {
 FIELD_PARTS: dict[str, dict[str, str]] = {
     "Manifest": {
         "studio": "none", "kind": "app", "id": "app", "name": "none",
-        "purpose": "none", "team": "app", "connections": "connections",
+        "purpose": "none", "team": "app", "connections": "connections", "logo": "app",
         "roles": "viewers", "objects": "viewers", "actions": "reads writes sends",
         "views": "reads sends", "pages": "none", "nav": "none",
         "workflows": "reads sends", "skill": "reads writes sends knowledge",
@@ -295,6 +295,10 @@ UNKNOWN_RULE = "?"
 #: The field keys that decide reach. The keys of :data:`NO_REACH` are the rest.
 _FIELD_REACH_KEYS = ("type", "to", "lines", "hot", "many")
 _APP_KEYS = ("kind", "id", "team")
+#: STU-LOGO (task 5588), STU-LAND (task 5554): the app keys that join the ``app`` part only
+#: when the manifest names them. The logo stamp is what an install shows, so a new logo
+#: widens. A manifest with no ``logo`` keeps the consent hash that it had before.
+_APP_OPTIONAL_KEYS = ("logo",)
 
 #: The top-level keys that :func:`consent` reads. Each other key lands in
 #: ``unclassified``, and a change to it widens.
@@ -560,7 +564,8 @@ def _shapes(m: Mapping[str, Any]) -> dict[str, Any]:
         if isinstance(view, Mapping) and isinstance(view.get("id"), str):
             view_sources.setdefault(view["id"], _canon(view.get("source")))
     return {
-        "app": {k: _canon(m.get(k)) for k in _APP_KEYS},
+        "app": {**{k: _canon(m.get(k)) for k in _APP_KEYS},
+                **{k: _canon(m.get(k)) for k in _APP_OPTIONAL_KEYS if m.get(k) is not None}},
         "rules": rules,
         "action_sets": action_sets,
         "fields": dict(sorted(fields.items())),
@@ -728,8 +733,8 @@ def _rule_lines(a: dict[str, Any], b: dict[str, Any], out: list[str]) -> None:
 
 def _shape_lines(a: dict[str, Any], b: dict[str, Any], out: list[str]) -> None:
     """Each change widens, in both directions (fail closed)."""
-    for key in _APP_KEYS:
-        if a["app"][key] != b["app"][key]:
+    for key in (*_APP_KEYS, *_APP_OPTIONAL_KEYS):
+        if a["app"].get(key) != b["app"].get(key):
             out.append(f"Changes the app `{key}`.")
     _rule_lines(a["rules"], b["rules"], out)
     for aid, value in b["action_sets"].items():

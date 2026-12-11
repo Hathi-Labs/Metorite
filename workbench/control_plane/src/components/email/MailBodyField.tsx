@@ -1,21 +1,23 @@
 "use client";
 
 /**
- * The body of a chat email card (task 5536, owner 2026-12-07).
+ * The body of a chat email card (task 5536, task 5909).
  *
- * The card opens on the formatted mail: bold, italics, lists and links, as
- * the gateway's converter draws them (`POST /email/markdown/preview`). So the
- * member reads the mail that the recipient gets, with no `**` and no `- `.
- * "Edit text" opens the text box with a small toolbar (bold, italic, list,
- * numbered list, link). The preview stays under it and follows each edit.
+ * Task 5909 (owner 2026-12-10): the email is on the card ONCE. The member
+ * clicks the words and types, and each key is the edit. There is no "Edit
+ * text" button and no second copy.
+ *
+ * - A text with no Markdown mark, and each held card, is one text box in the
+ *   app's own type. It grows with its text, and a hover shows a soft border.
+ * - A text with marks shows the formatted mail (`POST /email/markdown/preview`).
+ *   A click, a tap or Tab on it opens the text box in its place, with a small
+ *   toolbar, and the preview comes back when the focus leaves. It never shows
+ *   both. (PR 2 of task 5909 edits the formatted mail itself.)
  *
  * The body stays Markdown, the format of the card's answer and of the send
  * (`body_markdown`). The toolbar adds marks to the text (`lib/mailBody.ts`),
  * and it never parses and writes the whole body again, so an edit changes
  * only what the member changed.
- *
- * A held card sends text alone. Its preview is the text part, which has no
- * marks either.
  */
 
 import DOMPurify from "dompurify";
@@ -27,6 +29,7 @@ import {
   LINK_SCHEMES,
   PREVIEW_TAGS,
   STYLE_THAT_LOADS,
+  hasMailMarks,
   insertLink,
   linkAddress,
   toggleInline,
@@ -41,13 +44,6 @@ export interface MailPreview {
   text: string;
   html: string | null;
 }
-
-/**
- * True after the member opens "Edit text", until "Done editing". The next
- * card of the page then opens on the text box too: a redraft, or a change of
- * tab, keeps the member where they were.
- */
-let editingPreferred = false;
 
 /** The wait after the last key before the preview asks again. */
 const PREVIEW_WAIT_MS = 250;
@@ -86,11 +82,15 @@ export function previewHtml(html: string): string {
 }
 
 /** The preview of `body`, asked again a short time after each edit. */
-function useMailPreview(body: string, held: boolean): { preview: PreviewOf | null; failed: boolean } {
+function useMailPreview(
+  body: string, held: boolean, enabled: boolean,
+): { preview: PreviewOf | null; failed: boolean } {
   const [preview, setPreview] = useState<PreviewOf | null>(null);
   const [failed, setFailed] = useState(false);
   const asked = useRef(false);
   useEffect(() => {
+    // A text with no mark has no preview to ask for.
+    if (!enabled) return;
     let live = true;
     // The first ask goes at once. Each later ask waits for a pause in typing.
     const wait = asked.current ? PREVIEW_WAIT_MS : 0;
@@ -110,7 +110,7 @@ function useMailPreview(body: string, held: boolean): { preview: PreviewOf | nul
       live = false;
       clearTimeout(timer);
     };
-  }, [body, held]);
+  }, [body, held, enabled]);
   return { preview, failed };
 }
 
@@ -152,11 +152,18 @@ export default function MailBodyField({
   /** The name of the text box ("Email text", "Reply text"). */
   label: string;
 }) {
-  // An empty body has nothing to show, so the card opens on the text box.
-  const [editing, setEditing] = useState(() => editingPreferred || !value.trim());
+  // Task 5909: a text with no mark, a held card and an empty body are the
+  // text box itself. A text with marks shows its preview until it has focus.
+  const plain = held || !hasMailMarks(value);
+  const [focused, setFocused] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
   const pending = useRef<BodyEdit | null>(null);
-  const { preview, failed } = useMailPreview(value, held);
+  const focusBox = useRef(false);
+  const { preview, failed } = useMailPreview(value, held, !plain);
+
+  // The link field keeps the field open while it has focus.
+  const [link, setLink] = useState<{ start: number; end: number } | null>(null);
+  const showBox = plain || focused || link !== null || !value.trim();
 
   // The box is as tall as its text, so no line hides under an inner scroll.
   useLayoutEffect(() => {
@@ -164,6 +171,11 @@ export default function MailBodyField({
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight + 2}px`;
+    // A click on the preview puts the cursor in the box that replaces it.
+    if (focusBox.current) {
+      focusBox.current = false;
+      el.focus();
+    }
     // After a toolbar edit, the selection goes where the edit left it.
     const p = pending.current;
     if (p) {
@@ -171,7 +183,7 @@ export default function MailBodyField({
       el.focus();
       el.setSelectionRange(p.start, p.end);
     }
-  }, [value, editing]);
+  }, [value, showBox]);
 
   const apply = useCallback(
     (edit: (text: string, s: number, e: number) => BodyEdit | null) => {
@@ -187,7 +199,6 @@ export default function MailBodyField({
 
   // The Link button opens a field in the card, never a browser dialog. The
   // selection of the text box is kept for the link.
-  const [link, setLink] = useState<{ start: number; end: number } | null>(null);
   const [address, setAddress] = useState("");
   const [linkError, setLinkError] = useState("");
   const openLink = () => {
@@ -226,6 +237,14 @@ export default function MailBodyField({
     setLink(null);
   };
 
+  // A click, a tap or Tab on the preview opens the box in its place.
+  const onLink = (t: EventTarget | null) => t instanceof Element && t.closest("a") !== null;
+  const openBox = () => {
+    if (disabled) return;
+    focusBox.current = true;
+    setFocused(true);
+  };
+
   const state = shownFor(value, preview, failed);
   const asText = (text: string, kind: string) => (
     <p className="min-w-0 whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground" data-mail-preview={kind}>
@@ -233,21 +252,12 @@ export default function MailBodyField({
     </p>
   );
   let shown: React.ReactNode;
-  if (state.kind === "as-written") shown = asText(value, "as-written");
-  else if (state.kind === "loading")
-    // The text as written, muted, until the first preview comes: the card
-    // never hides the text that Send sends, not even for a moment.
-    shown = (
-      <p className="min-w-0 whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground" data-mail-preview="loading">
-        {value}
-      </p>
-    );
+  if (state.kind === "as-written" || state.kind === "loading") shown = asText(value, state.kind);
   else if (state.kind === "html" && preview?.html)
     shown = (
       <div
         className={PREVIEW_CLASS}
         data-mail-preview="html"
-        onClick={openLinkApart}
         dangerouslySetInnerHTML={{ __html: previewHtml(preview.html) }}
       />
     );
@@ -255,95 +265,112 @@ export default function MailBodyField({
   const stale = (state.kind === "html" || state.kind === "text") && state.stale;
 
   return (
-    <div className="space-y-1.5" data-mail-body="" data-max-length={maxLength} data-mail-held={held ? "" : undefined}>
-      {editing && (
-        <>
-          <div className="flex flex-wrap items-center gap-0.5" role="toolbar" aria-label="Format the text">
-            <Button variant="ghost" size="icon-xs" icon="Bold" aria-label="Bold" title="Bold" disabled={disabled || link !== null}
-              onMouseDown={(e) => e.preventDefault()} onClick={() => apply((t, s, e) => toggleInline(t, s, e, "bold"))} />
-            <Button variant="ghost" size="icon-xs" icon="Italic" aria-label="Italic" title="Italic" disabled={disabled || link !== null}
-              onMouseDown={(e) => e.preventDefault()} onClick={() => apply((t, s, e) => toggleInline(t, s, e, "italic"))} />
-            <Button variant="ghost" size="icon-xs" icon="List" aria-label="Bulleted list" title="Bulleted list" disabled={disabled || link !== null}
-              onMouseDown={(e) => e.preventDefault()} onClick={() => apply((t, s, e) => toggleList(t, s, e, "bullet"))} />
-            <Button variant="ghost" size="icon-xs" icon="ListOrdered" aria-label="Numbered list" title="Numbered list" disabled={disabled || link !== null}
-              onMouseDown={(e) => e.preventDefault()} onClick={() => apply((t, s, e) => toggleList(t, s, e, "number"))} />
-            <Button variant="ghost" size="icon-xs" icon="Link2" aria-label="Link" title="Link" disabled={disabled || link !== null}
-              onMouseDown={(e) => e.preventDefault()} onClick={openLink} />
-          </div>
-          {link && (
-            <div className="space-y-1" data-mail-link="">
-              <div className="flex items-center gap-1.5">
-                <Input
-                  inputSize="sm"
-                  aria-label="Link address"
-                  placeholder="https://… or name@company.com"
-                  value={address}
-                  autoFocus
-                  onChange={(e) => setAddress(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      addLink();
-                    } else if (e.key === "Escape") {
-                      e.preventDefault();
-                      closeLink();
-                    }
-                  }}
-                  className="min-w-0 flex-1"
-                />
-                <Button size="sm" variant="secondary" onClick={addLink}>Add link</Button>
-                <Button size="sm" variant="text" onClick={closeLink}>Cancel</Button>
-              </div>
-              {linkError && <p className="text-[11px] text-destructive" role="alert">{linkError}</p>}
-            </div>
-          )}
-          <Textarea
-            ref={box}
-            aria-label={label}
-            rows={4}
-            value={value}
-            maxLength={maxLength}
-            onChange={(e) => onChange(e.target.value)}
-            disabled={disabled}
-            // The link field keeps the selection by its offsets, so the text
-            // must not change while it is open (review P2-b).
-            readOnly={link !== null}
-            className="w-full resize-none overflow-hidden font-mono text-xs"
-          />
-          <p className="text-[10px] text-muted-foreground">
-            {held ? "The email goes as plain text. It reads:" : "The recipient sees:"}
-          </p>
-        </>
+    <div
+      className="space-y-1.5"
+      data-mail-body=""
+      data-max-length={maxLength}
+      data-mail-held={held ? "" : undefined}
+      // A link of the preview takes the focus on a mouse press. That focus
+      // must not open the box, or the preview unmounts before the click
+      // reaches the link (verify of #4235).
+      onFocus={(e) => { if (!onLink(e.target)) setFocused(true); }}
+      onBlur={(e) => {
+        // The focus left the whole field: the formatted view comes back.
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false);
+      }}
+    >
+      {showBox ? (
+        <Textarea
+          ref={box}
+          aria-label={label}
+          rows={plain ? 1 : 4}
+          value={value}
+          maxLength={maxLength}
+          onChange={(e) => onChange(e.target.value)}
+          disabled={disabled}
+          // The link field keeps the selection by its offsets, so the text
+          // must not change while it is open (review P2-b).
+          readOnly={link !== null}
+          data-mail-text=""
+          className="w-full resize-none! overflow-hidden px-2.5 py-2 text-xs leading-relaxed cursor-text border-transparent! hover:border-border! focus:border-primary/50!"
+        />
+      ) : (
+        // The formatted mail, in the place of the text box. It is the text
+        // box for a keyboard and a screen reader, and a click on a link
+        // still opens the link.
+        <div
+          role="textbox"
+          aria-label={label}
+          aria-multiline="true"
+          aria-readonly={disabled ? "true" : undefined}
+          tabIndex={disabled ? -1 : 0}
+          className={`cursor-text rounded-lg border border-transparent px-2.5 py-2 transition-[opacity,border-color] hover:border-border ${stale ? "opacity-60" : ""}`}
+          aria-busy={stale || state.kind === "loading"}
+          data-mail-shown={state.kind}
+          onClick={(e) => {
+            if ((e.target as HTMLElement).closest("a")) openLinkApart(e);
+            else openBox();
+          }}
+          onFocus={(e) => { if (!onLink(e.target)) openBox(); }}
+        >
+          {shown}
+        </div>
       )}
-      <div
-        className={`rounded-md border border-border px-2.5 py-2 transition-opacity ${stale ? "opacity-60" : ""}`}
-        aria-label="The email as it goes out"
-        aria-busy={stale || state.kind === "loading"}
-        data-mail-shown={state.kind}
-      >
-        {shown}
-      </div>
-      {/* Always in the layout, and only seen while the view updates, so the
-          Send row never moves under the pointer (review P2-a). */}
-      <p
-        className={`text-[10px] text-muted-foreground ${stale ? "" : "invisible"}`}
-        data-mail-preview-stale={stale ? "" : undefined}
-        aria-hidden={!stale}
-      >
-        Updating the formatted view…
-      </p>
-      {state.kind === "as-written" && (
+      {showBox && !held && (
+        // A held card sends plain text, so it has no toolbar. The toolbar
+        // never comes and goes with the focus, so the card does not move
+        // under the next click.
+        <div className="flex flex-wrap items-center gap-0.5" role="toolbar" aria-label="Format the text">
+          <Button variant="ghost" size="icon-xs" icon="Bold" aria-label="Bold" title="Bold" disabled={disabled || link !== null}
+            onMouseDown={(e) => e.preventDefault()} onClick={() => apply((t, s, e) => toggleInline(t, s, e, "bold"))} />
+          <Button variant="ghost" size="icon-xs" icon="Italic" aria-label="Italic" title="Italic" disabled={disabled || link !== null}
+            onMouseDown={(e) => e.preventDefault()} onClick={() => apply((t, s, e) => toggleInline(t, s, e, "italic"))} />
+          <Button variant="ghost" size="icon-xs" icon="List" aria-label="Bulleted list" title="Bulleted list" disabled={disabled || link !== null}
+            onMouseDown={(e) => e.preventDefault()} onClick={() => apply((t, s, e) => toggleList(t, s, e, "bullet"))} />
+          <Button variant="ghost" size="icon-xs" icon="ListOrdered" aria-label="Numbered list" title="Numbered list" disabled={disabled || link !== null}
+            onMouseDown={(e) => e.preventDefault()} onClick={() => apply((t, s, e) => toggleList(t, s, e, "number"))} />
+          <Button variant="ghost" size="icon-xs" icon="Link2" aria-label="Link" title="Link" disabled={disabled || link !== null}
+            onMouseDown={(e) => e.preventDefault()} onClick={openLink} />
+        </div>
+      )}
+      {link && (
+        <div className="space-y-1" data-mail-link="">
+          <div className="flex items-center gap-1.5">
+            <Input
+              inputSize="sm"
+              aria-label="Link address"
+              placeholder="https://… or name@company.com"
+              value={address}
+              autoFocus
+              onChange={(e) => setAddress(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addLink();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  closeLink();
+                }
+              }}
+              className="min-w-0 flex-1"
+            />
+            <Button size="sm" variant="secondary" onClick={addLink}>Add link</Button>
+            <Button size="sm" variant="text" onClick={closeLink}>Cancel</Button>
+          </div>
+          {linkError && <p className="text-[11px] text-destructive" role="alert">{linkError}</p>}
+        </div>
+      )}
+      {held && <p className="text-[10px] text-muted-foreground">The email goes as plain text.</p>}
+      {!showBox && stale && (
+        <p className="text-[10px] text-muted-foreground" data-mail-preview-stale="">
+          Updating the formatted view…
+        </p>
+      )}
+      {!showBox && state.kind === "as-written" && (
         <p className="text-[10px] text-muted-foreground" data-mail-preview-failed="" role="status">
           The formatted view did not load. The text shows as you wrote it.
         </p>
       )}
-      <Button variant="text" size="sm" icon={editing ? "Check" : "Pencil"} disabled={disabled}
-        onClick={() => {
-          editingPreferred = !editing;
-          setEditing(!editing);
-        }} data-mail-edit="">
-        {editing ? "Done editing" : "Edit text"}
-      </Button>
     </div>
   );
 }

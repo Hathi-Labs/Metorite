@@ -108,6 +108,26 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "get_timeline": ("show the timeline of the Acme deals",),
     "log_activity": ("log a call with Acme",),
     "search_crm": ("search the crm for Acme",),
+    # -- crm-forms (WF-6a, task 5905) --
+    "crm_add_module_record": ("add Asha to the Event sign-ups module",),
+    "crm_close_form": ("close the contact form for good",),
+    "crm_create_form": ("make a quote form with name, work email and what do you need to print",
+                        "make a form", "I need a landing page form for the Bengaluru launch",
+                        "set up a lead capture form", "create an event sign-up form"),
+    "crm_create_module": ("make a module for event sign-ups with company size and city",),
+    "crm_delete_form": ("delete the old demo form",),
+    "crm_form_embed": ("embed a form on our pricing page", "how do I embed the form"),
+    "crm_form_submissions": ("show today's form submissions",),
+    "crm_form_targets": ("which crm fields can a web form fill",),
+    "crm_get_form": ("show me the contact form",),
+    # WF-2d (task 5897): a module from the questions of a form.
+    "crm_module_from_form": ("make a module from this form", "turn this form into a module"),
+    "crm_list_forms": ("list my web forms",),
+    "crm_new_form_link": ("give the lead form a new link",),
+    "crm_pause_form": ("pause the demo form",),
+    "crm_publish_form": ("publish the contact form",),
+    "crm_test_form": ("test the enquiry form with a sample answer",),
+    "crm_update_form": ("add a question to the form", "add an optional phone question to this form"),
     "update_deal_status": ("mark the Acme deal as won",),
     # -- projects (the core pack) --
     "add_subtasks": ("add subtasks to the website task",),
@@ -290,6 +310,13 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # SW-18c: the review of agent work. The authority pack is full after SW-121c.
     "approve_agent_work": ("approve the agent's work on the extruder task",
                            "send the work back to the agent: add the unit tests"),
+    # FORGE-W4: the member's own coding agents.
+    "agent_places": ("where can an agent work for me?",),
+    "start_agent": ("start an agent on the extruder task",
+                    "ask an agent to fix the login bug",
+                    "have an agent write the price page"),
+    "agent_sessions": ("what are my agents doing?", "show the agent sessions"),
+    "stop_agent": ("stop the agent on the extruder task",),
     # -- studio (STU-G1) --
     "studio_describe": ("which field types can a studio app manifest use?",),
     "studio_draft": ("draft an app manifest in AI Studio",),
@@ -353,6 +380,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "studio_check_look": ("check the look of my studio app",
                           "does my app looks good on a phone",
                           "read the layout report of the first page"),
+    # STU-LOGO (task 5588): the logo of an app, in the dark pack studio-logo.
+    "studio_logo": ("make a logo for my studio app",
+                    "make a new logo for my studio app"),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),
@@ -496,6 +526,12 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "notes_reject_action": ("reject a meeting action item of the sales sync",),
     # -- notes: the AI question about one meeting (task 4727) --
     "notes_ask_meeting": ("ask the meeting transcript of the sales sync who owns the quote",),
+    # -- team-chats: the group chats of the company (TC-3b, task 6037) --
+    "list_team_chats": ("which WhatsApp groups can you read?", "list my team chats"),
+    "search_team_chats": ("did anyone in the WhatsApp group promise something to Kaveri Foods?",
+                          "what did Arun say about the boxes in the group chat?"),
+    "read_team_chat": ("what happened in the Dispatch WhatsApp group this week?",
+                       "is any question still open in the team chat Site visits?"),
     # -- chat-threads: the chat list of the member (PAR-11 part a, task 4012) --
     # The pack is dark, and EVERY names each pack, so this table reads the pack
     # set of a box whose TOOL_PACKS line names it.
@@ -689,7 +725,10 @@ def _all_tools() -> list[tuple[str, str]]:
 
 def _chosen(words: str) -> tuple[str, ...]:
     turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (), words, True, surface="")
-    return tp.choose(turn, allowed=EVERY, base_tools=BASE).slugs
+    # FORGE-W4: with the pack that AGENT_CHAT_START_ORGS hides, as an org on it has.
+    # TC-3b: and with the one that TEAM_CHATS_ORGS hides.
+    return tp.choose(turn, allowed=EVERY | {tp.AGENTS_PACK, tp.TEAM_CHATS_PACK},
+                     base_tools=BASE).slugs
 
 
 def holders(tool: str) -> set[str]:

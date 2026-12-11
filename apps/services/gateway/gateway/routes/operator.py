@@ -1,4 +1,4 @@
-"""The operator door — three acts on the tenant plane, all staff-only.
+"""The operator door — four acts on the tenant plane, all staff-only.
 
 1. **Organization purge (CP-2g).** ``DELETE /internal/operator/organizations/
    {slug}`` destroys every tenant-plane row an organization owns. Since WS-17
@@ -18,6 +18,12 @@
    ``clean_display_name``. The slug never changes. Like the member door, it
    does not call the Customer Console: the BFF calls the Console's
    ``POST /registry/orgs/rename`` itself, after this door answered 200.
+
+4. **Closing one public form (task 5900).** ``POST /internal/operator/forms/
+   find`` names the organization of a public link. ``POST /internal/operator/
+   organizations/{slug}/forms/{form_id}/close`` takes that ONE form off the
+   public host for good (``routes/crm/forms.py`` ``take_down``). All companies
+   share the host, so one bad page can harm each of them.
 
 The operator console's BFF is the ONLY intended caller. It holds
 ``GATEWAY_OPERATOR_TOKEN`` server-side (the ``CUSTOMER_CONSOLE_OPERATOR_TOKEN``
@@ -62,7 +68,9 @@ header, and no member identity becomes the actor.
 from __future__ import annotations
 
 import os
+import re
 import secrets
+import uuid
 from functools import partial
 from typing import Annotated, Any
 
@@ -89,7 +97,7 @@ from gateway.routes.email.teardown import (
     finish_teardowns,
     read_teardown_plans,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 _log = get_logger("gateway.routes.operator")
@@ -124,6 +132,29 @@ class OrganizationRename(BaseModel):
     model_config = {"extra": "forbid"}
 
     name: str
+
+
+class FormLink(BaseModel):
+    """The body of the find door: the public link of a form, or its token."""
+
+    model_config = {"extra": "forbid"}
+
+    link: str = Field(max_length=2000)
+
+
+class FormClose(BaseModel):
+    """The body of the close door. The org comes from the PATH (R11)."""
+
+    model_config = {"extra": "forbid"}
+
+    reason: str = Field(max_length=1000)
+    #: The person at the operator console, for our own records. Empty for the
+    #: break-glass token, which names nobody. The company never reads it.
+    staff: str = Field(default="", max_length=320)
+
+
+#: The token of a public link (``public_door.TOKEN_RE``), alone or after ``/f/``.
+_LINK_RE = re.compile(r"(?:\A|/f/)([A-Za-z0-9_-]{43})(?:\Z|[/?#])")
 
 
 def _require_operator_token(presented: str | None) -> None:
@@ -298,6 +329,118 @@ async def rename_organization(
                         organization_id=org_id, display_name=name, via="operator")
     return {"slug": row["slug"], "organization_id": row["id"],
             "display_name": row["display_name"]}
+
+
+_ORG_OF_SQL = "SELECT slug, display_name FROM organization WHERE id = CAST(:org AS uuid)"
+
+
+@router.post("/forms/find")
+async def find_public_form(
+    body: FormLink,
+    x_operator_token: Annotated[
+        str | None, Header(alias="X-Operator-Token")
+    ] = None,
+) -> dict[str, Any]:
+    """Whose form a public link opens, so a person sees it before they close it
+    (task 5900). It changes nothing.
+
+    The operator token comes first. Then 400 for a text that holds no link, and
+    404 for a link that opens no form now. The org is the one of the door row
+    (``public_door.resolve``), never a value of the body."""
+    _require_operator_token(x_operator_token)
+    found = _LINK_RE.search(body.link.strip())
+    if found is None:
+        raise HTTPException(status_code=400, detail="This is not the link of a form.")
+
+    from gateway import public_door
+    from gateway.routes.crm import forms
+
+    door = await public_door.resolve(found.group(1))
+    if door is None or door.kind != forms.DOOR_KIND:
+        raise HTTPException(status_code=404, detail="No form is open at this link.")
+    async with _tenant_session(door.organization_id) as db:
+        org = (await db.execute(text(_ORG_OF_SQL), {"org": door.organization_id})).first()
+        form = await forms.public_form(db, door.ref_id)
+    if org is None or form is None:
+        raise HTTPException(status_code=404, detail="No form is open at this link.")
+    return {"slug": org.slug, "organization": org.display_name, **form}
+
+
+async def _form_org(slug: str) -> str:
+    """The org of the PATH slug, or a 404. Whitespace-trim ONLY, never
+    case-fold: the org purge's rule."""
+    from acb_auth.offboard import organization_id_for_slug
+
+    org_id = await organization_id_for_slug((slug or "").strip())
+    if org_id is None:
+        raise HTTPException(status_code=404, detail=f"no organization {slug!r}")
+    return org_id
+
+
+@router.get("/organizations/{slug}/forms/{form_id}")
+async def read_public_form(
+    slug: str,
+    form_id: uuid.UUID,
+    x_operator_token: Annotated[
+        str | None, Header(alias="X-Operator-Token")
+    ] = None,
+) -> dict[str, Any]:
+    """One form as it is now: its name, its status, and ``up``, which says if
+    its link opens it (task 5900). The console reads it before a close, and
+    after a close whose answer it lost. It changes nothing."""
+    _require_operator_token(x_operator_token)
+    from gateway.routes.crm import forms
+
+    org_id = await _form_org(slug)
+    async with _tenant_session(org_id) as db:
+        form = await forms.public_form(db, str(form_id))
+    if form is None:
+        raise HTTPException(status_code=404, detail="no such form in this organization")
+    return {"slug": slug.strip(), **form}
+
+
+@router.post("/organizations/{slug}/forms/{form_id}/close")
+async def close_public_form(
+    slug: str,
+    form_id: uuid.UUID,
+    body: FormClose,
+    x_operator_token: Annotated[
+        str | None, Header(alias="X-Operator-Token")
+    ] = None,
+) -> dict[str, Any]:
+    """Take ONE form off the public host for good (task 5900).
+
+    The org is looked up by the PATH slug, as the rename door does, and the
+    tenant session is bound to it. So a form of another org is a 404. The one
+    writer of ``crm_forms`` does the rest (``forms.take_down``): the form
+    closes, its link opens nothing, the Change history says why, and the CRM
+    admins of the company read it in their bell. A repeat changes nothing and
+    answers ``already_closed``, so a retry is safe."""
+    _require_operator_token(x_operator_token)
+
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes.crm import forms
+
+    reason = forms.clean_reason(body.reason)
+    if reason is None:
+        raise HTTPException(status_code=422, detail="Say why, in a few words. The company reads it.")
+    staff = " ".join(body.staff.split())
+    org_id = await _form_org(slug)
+    # The Change history reads the bound tenant, and this door binds none.
+    bound = bind_tenant(org_id)
+    try:
+        async with _tenant_session(org_id) as db:
+            done = await forms.take_down(db, str(form_id), reason, staff)
+    finally:
+        release_tenant(bound)
+    if done is None:
+        raise HTTPException(status_code=404, detail="no such form in this organization")
+    if not done["already_closed"]:
+        _log.warning("operator_form_closed", slug=slug, organization_id=org_id,
+                     form_id=str(form_id), reason=reason, staff=staff)
+        record_admin_change(_OPERATOR_ACTOR, "crm.form_taken_down", f"form:{form_id}",
+                            organization_id=org_id, reason=reason, staff=staff, via="operator")
+    return {"slug": slug.strip(), "organization_id": org_id, **done}
 
 
 @router.delete("/organizations/{slug}/members/{email}")

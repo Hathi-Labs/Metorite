@@ -538,3 +538,25 @@ def test_the_steps_of_a_form_widen_nothing() -> None:
     stepped = _m(views=[{**form, "steps": [{"title": "One", "fields": ["name"]}]}])
     assert widens(plain, stepped) == []
     assert consent(plain) == consent(stepped)
+
+
+# STU-LAND (task 5554): the logo stamp of STU-LOGO is a real part of the consent, the `app`
+# part, and it joins it only when the manifest names it. Mutation: give `logo` the part
+# `none` -> the widen line goes -> red. Mutation: put `logo` in every app part -> the hash
+# of a manifest with no logo moves -> red.
+
+
+def test_the_logo_is_an_app_part_and_a_manifest_with_no_logo_keeps_its_hash() -> None:
+    from acb_common import studio_consent as sc
+
+    plain = _m()
+    assert "logo" not in plain
+    assert FIELD_PARTS["Manifest"]["logo"] == "app"
+    assert set(consent(plain)["shapes"]["app"]) == {"kind", "id", "team"}
+    first = {**plain, "logo": "0123456789ab"}
+    second = {**plain, "logo": "ba9876543210"}
+    assert consent(first)["shapes"]["app"]["logo"] == sc._canon("0123456789ab")
+    assert consent_hash(first) != consent_hash(plain) != consent_hash(second)
+    assert "Changes the app `logo`." in widens(first, second)
+    assert "Changes the app `logo`." in widens(plain, first)
+    assert widens(first, first) == []

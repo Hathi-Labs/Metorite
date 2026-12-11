@@ -31,6 +31,7 @@ from acb_common.tenant_redis import (
 )
 from acb_skills import attachment_ocr
 from acb_skills.attachment_text import (
+    LEGACY_OFFICE,
     SUPPORTED_SUFFIXES,
     ReaderBusy,
     text_state,
@@ -40,6 +41,7 @@ from acb_skills.attachment_tools import parse_bounded
 from fastapi import Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from gateway.db import TenantUnbound
+from gateway.pdf_render import attachment_disposition
 from gateway.routes.email.core import (
     ATTACHMENT_CACHE_TTL_SECS,
     _log,
@@ -171,12 +173,18 @@ class _OwnedAttachment:
 
     ``stopped`` holds what the caller's ``stop`` returned, and then
     ``content`` is empty: the helper read no cache and called no provider.
+
+    ``pending`` is the read of a file of an IMAP mailbox, which is still to
+    come (task 6029). ⚠️ Each caller gives the answer to
+    ``imap_files.read_pending``, after its session has closed. Fence:
+    ``tests/unit/test_email_imap_files_source.py``.
     """
 
     row: Any
     content: bytes = b""
     cached: bool = False
     stopped: Any = None
+    pending: Any = None
 
 
 async def _fetch_owned_attachment(
@@ -225,7 +233,8 @@ async def _fetch_owned_attachment(
         text(
             """SELECT ea.id, ea.filename, ea.mime_type, ea.size_bytes,
                       ea.provider_attachment_id, ea.storage_path,
-                      em.provider_message_id, em.account_id, p.provider
+                      em.provider_message_id, em.account_id, p.provider,
+                      em.id AS message_id, em.received_at
                FROM email_attachments ea
                JOIN email_messages em ON ea.message_id = em.id
                JOIN email_accounts p ON em.account_id = p.id
@@ -244,6 +253,35 @@ async def _fetch_owned_attachment(
     if max_bytes is not None and (row.size_bytes or 0) > max_bytes:
         raise HTTPException(status_code=413, detail=_too_large(max_bytes))
 
+    return await _bytes_of_row(
+        db, row, org_id=user.organization_id,
+        user_email=user.email or "anonymous", max_bytes=max_bytes)
+
+
+async def _bytes_of_row(
+    db: Any, row: Any, *, org_id: Any, user_email: str | None,
+    max_bytes: int | None,
+) -> _OwnedAttachment:
+    """The bytes of an attachment row that a caller already proved it may
+    read: the cache, then the provider, then a cache write.
+
+    The ONE inner fetch of :func:`_fetch_owned_attachment` (the owner proof of
+    a member) and :func:`fetch_attachment_for_account` (the account proof of
+    a background job). Both share the cache and its caps (§13.5 item 4).
+    ``user_email`` None selects the unscoped loader of ``provider_session``,
+    which the background jobs use.
+
+    A file of an IMAP mailbox comes back ``pending`` when it is not in the
+    cache (task 6029, ``imap_files``). Its caller calls ``read_pending``.
+    """
+    if str(getattr(row, "provider", None) or "").lower() == "imap":
+        from gateway.routes.email.transport import imap_files
+
+        ready = await imap_files.prepare(db, row, org_id=org_id, user_email=user_email)
+        if isinstance(ready, bytes):
+            return _OwnedAttachment(row=row, content=ready, cached=True)
+        return _OwnedAttachment(row=row, pending=ready)
+
     # ── Ownership confirmed — NOW it's safe to serve from the Redis cache.
     #    Reading the cache before this check was an IDOR: any caller who knew
     #    an attachment_id could pull another user's cached bytes. ──
@@ -254,7 +292,6 @@ async def _fetch_owned_attachment(
     #    The key holds the id of the ROW, never the path text (review round
     #    1): `uuid.UUID` and asyncpg read an upper-case id and extra hyphens,
     #    and each spelling used to write its own 15 MB entry.
-    org_id = user.organization_id
     use_cache = bool(org_id)
     cached: bytes | None = None
     if use_cache:
@@ -274,7 +311,7 @@ async def _fetch_owned_attachment(
     # 401'd) and never persisting a rotated refresh token (silently dropped,
     # so the NEXT request re-authed from a stale token).
     async with provider_session(
-        db, user.email or "anonymous", account_id=str(row.account_id),
+        db, user_email, account_id=str(row.account_id),
     ) as sess:
         content = await sess.provider.get_attachment(
             row.provider_message_id, row.provider_attachment_id
@@ -298,6 +335,57 @@ async def _fetch_owned_attachment(
             pass
 
     return _OwnedAttachment(row=row, content=content or b"")
+
+
+#: The columns that :func:`_bytes_of_row` reads, by the ACCOUNT of a job.
+_ACCOUNT_FILE_SQL = text(
+    """SELECT ea.id, ea.filename, ea.mime_type, ea.size_bytes,
+              ea.provider_attachment_id, ea.storage_path,
+              em.provider_message_id, em.account_id, p.provider,
+              em.id AS message_id, em.received_at
+       FROM email_attachments ea
+       JOIN email_messages em ON ea.message_id = em.id
+       JOIN email_accounts p ON em.account_id = p.id
+       WHERE ea.id = CAST(:aid AS uuid)
+         AND em.account_id = CAST(:account_id AS uuid)""")
+
+
+async def fetch_attachment_for_account(
+    db: Any, attachment_id: str, account_id: str, *, max_bytes: int,
+) -> _OwnedAttachment | None:
+    """The row and the bytes of a file of the mailbox ``account_id``, or None.
+
+    WS-17 EM-T14b-2 (§13.5 item 4). A background job holds an account id
+    from the loop, never a member request. The SQL binds the account, so a
+    file of another mailbox answers None (fence: M6 of §13.9.2). Row level
+    security binds the organization, which comes from ``current_tenant()``.
+    A file over ``max_bytes`` by its stored size answers None before the
+    cache and the provider. The caller opens the tenant session. The
+    provider fetch runs inside it, as for the route.
+    """
+    from gateway.db import current_tenant
+
+    aid = _canonical_uuid(attachment_id)
+    acc = _canonical_uuid(account_id)
+    if aid is None or acc is None:
+        return None
+    row = (await db.execute(
+        _ACCOUNT_FILE_SQL, {"aid": aid, "account_id": acc})).fetchone()
+    if row is None or (row.size_bytes or 0) > max_bytes:
+        return None
+    org = current_tenant()
+    return await _bytes_of_row(db, row, org_id=str(org) if org else None,
+                               user_email=None, max_bytes=max_bytes)
+
+
+#: The bytes of one chunk of a download. A ``BytesIO`` gives one chunk for
+#: each LINE, so a file of 26 MB took 30 s (task 6029).
+DOWNLOAD_CHUNK_BYTES = 64 * 1024
+
+_NO_BYTES = (
+    "The mail provider gave no bytes for this file. It can be a link to a "
+    "cloud file. Open it in the mail app."
+)
 
 
 @router.get("/attachments/{attachment_id}/download")
@@ -327,7 +415,14 @@ async def download_attachment(
         except Exception as exc:
             _log.error("download_attachment.failed", aid=attachment_id, error=str(exc)[:200])
             raise HTTPException(status_code=500, detail="Failed to download attachment")
+    from gateway.routes.email.transport.imap_files import read_pending
+
+    got = await read_pending(got)
     row = got.row
+    attached_mail = _mime_base(row.mime_type).startswith("message/")
+    if not got.content and (attached_mail or getattr(row, "size_bytes", None)):
+        # Task 6029: an attached mail came back as a file of 0 bytes.
+        raise HTTPException(status_code=422, detail=_NO_BYTES)
     if format_ in ("table", "slides", "text"):
         # The ownership check and the provider fetch above are the download's,
         # so the preview has the download's access (FV-1, FV-2).
@@ -335,21 +430,21 @@ async def download_attachment(
 
         return await preview_response(format_, got.content, _text_suffix(row.filename, row.mime_type))
 
-    # Sanitise the filename for the Content-Disposition header — strip quotes
-    # / CR / LF so an attacker-controlled attachment name can't break out of
-    # the quoted value (header-injection / filename-spoofing).
-    safe_name = (
-        (row.filename or "attachment")
-        .replace('"', "'").replace("\n", " ").replace("\r", " ")
-    )
     # A hit keeps the octet-stream default, and a miss sends the row's type
     # as it is, exactly as the route did before EM-T11.
     media_type = (row.mime_type or "application/octet-stream") if got.cached else row.mime_type
+    name = row.filename or "attachment"
+    if _mime_base(row.mime_type) == _ATTACHED_MAIL and _name_suffix(name) != ".eml":
+        name += ".eml"  # Outlook names it after its subject
+    content, step = got.content, DOWNLOAD_CHUNK_BYTES
     return StreamingResponse(
-        io.BytesIO(got.content),
+        (content[i:i + step] for i in range(0, len(content), step)),
         media_type=media_type,
         headers={
-            "Content-Disposition": f'attachment; filename="{safe_name}"',
+            # A sender chooses the name. The one builder drops the quotes and
+            # the line breaks, and it carries a name outside Latin-1, which
+            # answered 500 before task 6029.
+            "Content-Disposition": attachment_disposition(name),
             "Content-Length": str(len(got.content)),
             "X-Cache": "HIT" if got.cached else "MISS",
         },
@@ -362,7 +457,7 @@ async def download_attachment(
 MAX_TEXT_INPUT_BYTES = 15 * 1024 * 1024
 #: The characters that the text route returns at most. ``truncated`` says when
 #: it cut. The shared reader's own caps bind first (``attachment_text``).
-MAX_TEXT_OUTPUT_CHARS = 20_000
+MAX_TEXT_OUTPUT_CHARS = 48_000
 
 #: The type of a file whose name has no suffix. A name WITH a suffix decides by
 #: the suffix alone, so a ``.exe`` that claims ``text/plain`` stays unread and a
@@ -393,6 +488,8 @@ _SUFFIX_OF_MIME = {
     "application/vnd.ms-excel": ".xls",
     "application/vnd.ms-powerpoint": ".ppt",
 }
+#: The type of an attached mail. It wins over the suffix of the name.
+_ATTACHED_MAIL = "message/rfc822"
 _IMAGE_SUFFIXES = frozenset({
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".heic",
 })
@@ -403,29 +500,25 @@ _UUID_TEXT = re.compile(r"[0-9A-Fa-f-]+")
 #: database, and the text route never blames the mail provider for it.
 _DB_LIBRARIES = frozenset({"sqlalchemy", "asyncpg", "psycopg", "psycopg_pool"})
 
-_IMAP_REASON = (
-    "I cannot read a file of an IMAP mailbox yet. Ask the member to open it "
-    "in their mail app."
-)
-_ATTACHED_MAIL_REASON = (
-    "This attachment is a mail, and I cannot read an attached mail yet. Ask "
-    "the member to open it in the Email app."
-)
 _IMAGE_REASON = (
     "This attachment is an image. I cannot read the text of an image, "
-    "because I have no OCR."
+    "because I have no OCR. Ask the member to type the words that matter, or "
+    "for a PDF with text."
 )
 _EMPTY_REASON = (
-    "The mail provider gave no bytes for this attachment. It can be an "
-    "attached mail or a link to a cloud file, and I cannot read those."
+    "The mail provider gave no bytes for this attachment. It can be a link "
+    "to a cloud file. Ask the member to open it in the mail app, and to attach "
+    "the file here."
 )
 _NO_TEXT_REASON = (
     "This file holds no text that I can read. A scanned page is an image, "
-    "and I cannot read the text of an image."
+    "and I cannot read the text of an image. Ask the member for a copy with "
+    "text, or to type the words that matter."
 )
 _NO_PAGE_REASON = (
     "I could not read the text of any page of this PDF. The file can be "
-    "damaged, or its pages use a form that I cannot read."
+    "damaged, or its pages use a form that I cannot read. Ask the member to "
+    "print it to a new PDF, or for a text copy."
 )
 _BUSY_REASON = (
     "I am reading another file for you now, and it took too long. "
@@ -439,7 +532,7 @@ class AttachmentTextModel(BaseModel):
     ``kind`` is the type that the shared reader read (a key of
     ``acb_skills.attachment_text.KIND_NAMES``, such as ``pdf``, ``docx`` or
     ``pptx``), or one of four answers with no text:
-    ``unsupported`` (a type or a source that the slice does not read),
+    ``unsupported`` (a type that the slice does not read),
     ``no_text`` (an image, or a file with no text layer) and ``unreadable``
     (the reader refused the file: a password, a limit, a broken file, no page
     that parsed, or a busy reader), and ``busy`` (the OCR slot was in use,
@@ -462,7 +555,10 @@ class AttachmentTextModel(BaseModel):
 
 
 def _too_large(limit: int) -> str:
-    return f"This file is larger than {limit // (1024 * 1024)} MB, so I did not read it."
+    return (
+        f"This file is larger than {limit // (1024 * 1024)} MB, so I did not read it. "
+        "Attach a smaller file, or a part of it."
+    )
 
 
 def _mime_base(mime: str | None) -> str:
@@ -477,23 +573,25 @@ def _name_suffix(filename: str | None) -> str:
 
 def _text_suffix(filename: str | None, mime: str | None) -> str:
     """The suffix of the file name, lower case. With none, the suffix of the
-    type, else ``""``."""
+    type, else ``""``. An attached mail is ``.eml`` whatever its name is,
+    because Outlook names it after its subject, which can end in ``.pdf``."""
+    if _mime_base(mime) == _ATTACHED_MAIL:
+        return ".eml"
     return _name_suffix(filename) or _SUFFIX_OF_MIME.get(_mime_base(mime), "")
 
 
 def _no_fetch(row: Any, *, ocr: bool = True) -> tuple[str, str] | None:
     """``(kind, reason)`` when the route answers without the bytes, else None.
 
-    The owned row decides it, before the cache and the provider: an IMAP
-    mailbox (its ids are ordinals and its fetch gives an encoded MIME part),
-    an attached mail, an image, and a type that the shared reader does not
-    read. Never a guess: an unknown type is never decoded as text.
+    The owned row decides it, before the cache and the provider: an image, and
+    a type that the shared reader does not read. Never a guess: an unknown
+    type is never decoded as text. A file of an IMAP mailbox has the same
+    rules as each other file (task 6029).
 
     A name with a suffix decides by the suffix alone (departure 2), so an
     image type does not override ``.txt`` or ``.pdf`` (review round 1). The
-    one type that wins over a suffix is ``message/rfc822``. It only refuses,
-    and Outlook names an attached mail after its subject, which can end in
-    ``.pdf``.
+    one type that wins over a suffix is ``message/rfc822``, an attached mail
+    (:func:`_text_suffix`). The route reads one since task 6040.
 
     *ocr* ``False`` answers as with ``ATTACHMENT_OCR`` off (fix round 2): the
     reply drafter reads with no OCR.
@@ -501,11 +599,9 @@ def _no_fetch(row: Any, *, ocr: bool = True) -> tuple[str, str] | None:
     use_ocr = ocr and attachment_ocr.ocr_enabled()
     named = _name_suffix(row.filename)
     mime = _mime_base(row.mime_type)
-    suffix = named or _SUFFIX_OF_MIME.get(mime, "")
-    if str(row.provider or "").lower() == "imap":
-        return "unsupported", _IMAP_REASON
-    if suffix == ".eml" or mime == "message/rfc822":
-        return "unsupported", _ATTACHED_MAIL_REASON
+    suffix = _text_suffix(row.filename, row.mime_type)
+    if suffix == ".eml":
+        return None
     if suffix in _IMAGE_SUFFIXES or (not named and mime.startswith("image/")):
         # WS-67 OA-3: with ATTACHMENT_OCR on, a .png, .jpg or .jpeg image
         # is fetched and read by OCR. Any other image kind says so.
@@ -514,7 +610,10 @@ def _no_fetch(row: Any, *, ocr: bool = True) -> tuple[str, str] | None:
         if use_ocr:
             return "no_text", attachment_ocr.OTHER_IMAGE_SENTENCE
         return "no_text", _IMAGE_REASON
-    if suffix not in SUPPORTED_SUFFIXES:
+    # An older Office name can be on a file of another kind, such as a web page
+    # that a bank calls ``.xls``. The reader looks at the bytes (task 6040). The
+    # drafter (*ocr* ``False``) has no time for a fetch that mostly refuses.
+    if suffix not in SUPPORTED_SUFFIXES and not (ocr and suffix in LEGACY_OFFICE):
         return "unsupported", unsupported_sentence(suffix)
     return None
 
@@ -721,8 +820,10 @@ _CACHED_FIELDS = ("kind", "text", "truncated", "chars", "reason")
 
 #: The most characters of one file that the cache holds and that an offset
 #: can reach (review of #1220, P2). A 2,000,000-character entry can take
-#: about 12 MB of Redis after JSON escapes. 200,000 is about 60 pages.
-MAX_CACHED_TEXT_CHARS = 200_000
+#: about 12 MB of Redis after JSON escapes. 1,000,000 is about 300 pages of a document.
+MAX_CACHED_TEXT_CHARS = 1_000_000
+#: The cap before task 5890. An entry cut there is a miss (see :func:`_cached_text`).
+_OLD_CACHE_CAP = 200_000
 
 
 def _text_part(answer: AttachmentTextModel, offset: int) -> AttachmentTextModel:
@@ -772,6 +873,8 @@ async def _cached_text(
         data = json.loads(raw)
         if data.get("whole") is not True:
             return None
+        if data.get("truncated") and data.get("chars") == _OLD_CACHE_CAP:
+            return None  # cut at the old cap: read again, the cap is higher now
         return AttachmentTextModel(**_base(row), **{f: data[f] for f in _CACHED_FIELDS})
     except Exception:
         return None
@@ -817,7 +920,9 @@ FETCH_TIMEOUT_S = 30.0
 #: read that waited there answered 504 before the provider was asked.
 MAX_BACKGROUND_FETCHES = 2
 #: The 504 of a fetch that did not end in time, for each path that answers it.
-_SLOW_FETCH = "The mail provider did not give the file in time."
+_SLOW_FETCH = "The mail provider did not give the file in time. Try again in a minute."
+#: The 502 of a fetch that failed.
+_FAILED_FETCH = "The mail provider did not give the file. Try again in a minute."
 #: The longest one fetch may run in total, also after its route answered.
 #: httpx bounds each read of the provider, not the whole download.
 BACKGROUND_FETCH_LIMIT_S = 120.0
@@ -926,6 +1031,8 @@ async def attachment_text(  # noqa: C901 - one branch over the limit: the hold w
     time bound on the fetch. The reply drafter (``draft_files.py``) passes
     it, because it reads up to six files in a budget of 8 to 20 s.
     """
+    from gateway.routes.email.transport.imap_files import read_pending
+
     aid = _canonical_uuid(attachment_id)
     if aid is None:
         raise HTTPException(status_code=404, detail="Attachment not found")
@@ -969,12 +1076,13 @@ async def attachment_text(  # noqa: C901 - one branch over the limit: the hold w
         ``_fetch_for_text`` raises each fault of the database as it is.
         """
         async with _tenant_session() as own:
-            return await asyncio.wait_for(
+            got = await asyncio.wait_for(
                 _fetch_owned_attachment(
                     own, aid, user, max_bytes=MAX_TEXT_INPUT_BYTES, stop=_answer_first,
                 ),
                 BACKGROUND_FETCH_LIMIT_S,
             )
+        return await asyncio.wait_for(read_pending(got), BACKGROUND_FETCH_LIMIT_S)
 
     async def _fetch_once() -> Any:
         if use_ocr:
@@ -986,12 +1094,13 @@ async def attachment_text(  # noqa: C901 - one branch over the limit: the hold w
         # ⚠️ The session opens OUTSIDE the try (review round 1), so
         # `TenantUnbound` and a refused connect reach main.py's handlers.
         async with _tenant_session() as db:
-            return await _fetch_for_text(
+            got = await _fetch_for_text(
                 _fetch_owned_attachment(
                     db, aid, user, max_bytes=MAX_TEXT_INPUT_BYTES, stop=_answer_first,
                 ),
                 aid, None,
             )
+        return await _fetch_for_text(read_pending(got), aid, None)
 
     try:
         got = await _fetch_once()
@@ -1032,6 +1141,11 @@ async def attachment_text(  # noqa: C901 - one branch over the limit: the hold w
             # Not cached: a busy pool and a deadline pass with time.
             _log.info("attachment_text.refused", aid=aid, kind=suffix, size=len(got.content))
             kind = "busy" if isinstance(parsed, ReaderBusy) else "unreadable"
+            if suffix in LEGACY_OFFICE and parsed == unsupported_sentence(suffix):
+                # A real binary file stays one, so this refusal is cached.
+                refused = AttachmentTextModel(**base, kind="unsupported", reason=parsed)
+                await _remember_text(org_id, row, refused, namespace)
+                return refused
             return AttachmentTextModel(**base, kind=kind, reason=str(parsed))
         answer = _parsed_answer(base, parsed, aid, len(got.content))
         await _remember_text(org_id, row, answer, namespace)
@@ -1111,7 +1225,7 @@ async def _fetch_for_text(
             raise
         _log.error("attachment_text.fetch_failed", aid=aid, error=str(exc)[:200])
         raise HTTPException(
-            status_code=502, detail="The mail provider did not give the file.",
+            status_code=502, detail=_FAILED_FETCH,
         ) from None
 
 
@@ -1180,6 +1294,8 @@ async def owned_attachment_files(
     member may not read, or that does not exist, is 404 with one sentence, and
     nothing is sent. The caps of the Attach button apply to the whole set.
     """
+    from gateway.routes.email.transport.imap_files import read_pending
+
     ids = list(dict.fromkeys(str(a) for a in (attachment_ids or []) if a))
     if not ids:
         return []
@@ -1194,7 +1310,9 @@ async def owned_attachment_files(
                 status_code=404,
                 detail="Attachment not found. Remove the pasted file and copy it again.",
             )
-        got = await _fetch_owned_attachment(db, aid, user, max_bytes=MAX_REFERENCED_BYTES)
+        # The session is the caller's, so it stays open here.
+        got = await read_pending(await _fetch_owned_attachment(
+            db, aid, user, max_bytes=MAX_REFERENCED_BYTES))
         if not got.content:
             raise HTTPException(
                 status_code=422,

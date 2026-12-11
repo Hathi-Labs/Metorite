@@ -33,13 +33,13 @@ candidate query, so it's touched exactly once.
 
 from __future__ import annotations
 
-import html as _html
 import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from acb_common.linear_text import strip_tags, unescape
 from sqlalchemy import text
 
 from email_ingestion import html_tier
@@ -58,53 +58,33 @@ _BR_RE = re.compile(r"(?i)<\s*+br\s*+/?>")
 _BLOCK_END_RE = re.compile(r"(?i)</\s*+(p|div|tr|li|h[1-6]|table)\s*+>")
 
 
-def _strip_tags(s: str) -> str:
-    """Remove each ``<...>`` with one or more characters inside.
-
-    It removes the same text as ``re.sub(r"<[^>]+>", "", s)``, in one pass.
-    The regex tried each ``<`` to the end of the text when no ``>`` followed,
-    so a run of ``<`` cost quadratic time.
-    """
-    out: list[str] = []
-    pos = 0
-    while True:
-        start = s.find("<", pos)
-        if start < 0:
-            break
-        end = s.find(">", start + 1)
-        if end < 0:
-            break  # no ``>`` after this ``<``, so no later ``<`` closes either
-        if end == start + 1:  # ``<>`` holds no character, so it stays
-            out.append(s[pos:end])
-            pos = end
-            continue
-        out.append(s[pos:start])
-        pos = end + 1
-    out.append(s[pos:])
-    return "".join(out)
-
-
-def _html_to_text(s: str) -> str:
+def html_text(s: str) -> str:
     """Crude HTML→plain-text (block/break tags → newlines, strip the rest,
-    unescape entities). Mirrors gateway.routes.email.signature.html_to_text;
-    inlined here so the ingestion package needs no gateway import. Used to
-    populate body_text from body_html when a provider returns HTML only — so
-    full-text search (which indexes body_text) can match it.
+    unescape entities), of the WHOLE input. The one maker of it:
+    ``gateway.routes.email.signature.html_to_text`` is this function.
 
-    ⚠️ **Linear time (WS-17 EM-S3 fix round 1).** The sync calls it inside
-    its transaction. The input stops at :data:`HTML_TEXT_INPUT_CAP`, and no
-    step backtracks. The old patterns ``<[^>]+>`` and ``[ \\t]+\\n`` took
-    31 s on 80 KB of hostile input. Fence:
+    ⚠️ **Linear time (WS-17 EM-S3 fix round 1).** No step backtracks. The old
+    patterns ``<[^>]+>`` and ``[ \\t]+\\n`` took 31 s on 80 KB of hostile
+    input. Fence:
     ``tests/unit/test_email_html_hot_only.py::TestTheHtmlToText``."""
-    s = (s or "")[:HTML_TEXT_INPUT_CAP]
-    s = _BR_RE.sub("\n", s)
+    s = _BR_RE.sub("\n", s or "")
     s = _BLOCK_END_RE.sub("\n", s)
-    s = _strip_tags(s)
-    s = _html.unescape(s)
+    s = strip_tags(s)
+    s = unescape(s)
     # Remove the spaces and tabs at the end of each line, as `[ \t]+\n` did.
     # The last line keeps none either, and the strip below removes them anyway.
     s = "\n".join(line.rstrip(" \t") for line in s.split("\n"))
     return re.sub(r"\n{3,}", "\n\n", s).strip()
+
+
+def _html_to_text(s: str) -> str:
+    """:func:`html_text` of the first :data:`HTML_TEXT_INPUT_CAP` characters.
+
+    Used to populate body_text from body_html when a provider returns HTML
+    only, so full-text search (which indexes body_text) can match it. The sync
+    calls it inside its transaction."""
+    return html_text((s or "")[:HTML_TEXT_INPUT_CAP])
+
 
 # How many bodies to hydrate per sync tick. Small enough that the extra
 # provider round-trips never dominate a sync cycle; the backlog drains over
@@ -149,6 +129,8 @@ class FetchedBody:
     body_html: str | None
     snippet: str
     has_attachments: bool | None
+    #: Each file of a mail that holds an inline file (task 6040), else empty.
+    files: tuple[Any, ...] = ()
 
 
 async def select_missing_bodies(
@@ -209,9 +191,16 @@ async def fetch_bodies(
             # candidate query stops re-selecting this row.
             body_text = " "
         snippet = (getattr(full, "snippet", "") or body_text or "")[:200]
+        # Graph says "no files" for a mail with an inline file only, so the next
+        # list clears the flag, and no open looks for the file. Its rows keep it
+        # (``persist``). Each file or none: an open stores the files of a mail
+        # only when it holds no row. A mail with no inline file waits for that.
+        files = tuple(getattr(full, "attachments", None) or ())
+        if not any(getattr(f, "inline", False) for f in files):
+            files = ()
         fetched.append(FetchedBody(
             id=r.id, body_text=body_text, body_html=body_html, snippet=snippet,
-            has_attachments=getattr(full, "has_attachments", None)))
+            has_attachments=getattr(full, "has_attachments", None), files=files))
     return fetched
 
 
@@ -230,7 +219,11 @@ async def write_bodies(
     that held none. The row decides by its own ``received_at``, so a
     candidate needs no date."""
     # persist imports this module, so the import stays here (task 5395).
-    from email_ingestion.persist import strip_nul  # noqa: PLC0415
+    from email_ingestion.persist import (  # noqa: PLC0415
+        ATTACHMENT_UPSERT_BY_ID,
+        attachment_params,
+        strip_nul,
+    )
 
     cold_before = html_tier.cold_before()
     for b in fetched:
@@ -246,6 +239,9 @@ async def write_bodies(
              "html_cold_before": cold_before,
              "sn": strip_nul(b.snippet), "ha": b.has_attachments},
         )
+        for f in b.files:
+            await db.execute(text(ATTACHMENT_UPSERT_BY_ID),
+                             {"message_id": b.id, **attachment_params(f)})
     if fetched:
         logger.info("body_backfill.done account=%s hydrated=%d", account_id,
                     len(fetched))

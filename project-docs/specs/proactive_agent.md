@@ -1,10 +1,13 @@
 # Proactive agent — Mira acts for each person without being asked (WS-AUTO)
 
-> **Product:** Metorite · **Feature:** automations, standing watches and the chase, on a trust ladder · **Updated:** 2026-11-13 · **Owner:** vjvarada
+> **Product:** Metorite · **Feature:** automations, standing watches and the chase, on a trust ladder · **Updated:** 2026-12-09 · **Owner:** vjvarada
 > **Status:** 📋 **SPEC, EIGHT SLICES BUILT.** The first slice of AUTO-2 is merged (PR 1442, migration 313, dark): the run ledger, the incidents and the stall guard. The brief is its only caller. AUTO-3 is decided (D131). AUTO-7a is merged (PR 1615). H-328 parts (a) and (b) are merged, and part (c) is open. **AUTO-7b is built, dark behind `AUTO_PARK_ORGS` (task 1411), and waits for review** (§4.2, §9). **AUTO-8a is on main (PR 1878), dark behind `HEADLESS_TURN_ORGS` (task 1392). It has no production caller, and its tests prove it** (§4.4, §9). **AUTO-8b-1 is merged (`b70734959`, PR 1945, 2026-11-08, task 2194).** The settle of a round has a time limit, and each round checks the bound of the goal cap (§4.4). **The owner decided AUTO-8b-2 on 2026-11-08 at 04:50 UTC, on task 2230: "Build all three, dark."** The three are the Console door for the spend of a run, the lower-only ceiling header and the attribution seam. §9 splits them into four slices, 8b-2a to 8b-2d (tasks 3080 to 3083). **AUTO-8b-2a is merged (`9a81e72ec`, PR 2201), dark.** A mark on the goal before each call keeps the cost of a lost round. The slice also repairs the six P2 notes of the AUTO-8b-1 review (§4.4). **AUTO-8b-2d is built, dark, and waits for review (task 3083).** The Console door `POST /registry/usage/run` gives the spend of one run, and the default meter of the turn reads it (§4.4). **AUTO-8b-2b is merged (PR 2206, task 3081, 2026-11-13):** the header `X-CC-Run-Ceiling` can only lower the ceiling of 500. It is inert until the owner turns on `CUSTOMER_CONSOLE_SPEND_GATE`. The board holds the state of 8b-2c. **The owner answered AUTO-Q1 on 2026-11-06** with the recommended option (D192, §12).
 > **Verified against code on 2026-11-02 at `ce29836ea`.** Each path in §10 was read on that commit. The AUTO-7b paths were read again on `0591d53b3` (2026-11-04). The AUTO-8a paths were read on `2d2e71978` (2026-11-05). The AUTO-8b-1 paths were read on `6c8d48d81` (2026-11-08), the base of the branch `auto-8b-mt-57b4e62c`. The AUTO-8b-2d paths were read on `ecd99b003` (2026-11-13). The line numbers of Open Instinct come from a read on 2026-11-02, and no code of it ran.
 > **Board:** WS-AUTO in `work_plan.md` §2.1. **Decision:** D161, and D192 for the answer of §12. D75, D100, D103, D124, D129, D131, D132, D140, D145 and workflows G5 bind it.
 > **Metorite:** project "Automations", epic 807, this spec task 1396. The slices are AUTO-1 (816), AUTO-4 (817), AUTO-5 to AUTO-10 (1389 to 1394). AUTO-8a is task 1392, AUTO-8b-1 is task 2194 and AUTO-8b-2 is task 2230. Its four slices are tasks 3080 to 3083. AUTO-2 is task 814, AUTO-3 is task 815 and AUTO-Q1 is task 1395.
+
+> **Prepared work (D262, 2026-12-09):** §13. Mira prepares the work that arrives, and a person approves each act that leaves the company. Epic "PW · Prepared work" (task 5786) in the project Proactive Intelligence. PW-0 is task 5709. The Company map is §13.10.
+
 > **Research first:** the comments "Research notes, 2026-11-02 (Open Instinct)" on epic 807, copied into §8, and the Hermes research of 2026-10-27.
 > **Gate summary:** every slice is AGENT-SAFE. A flag that spends credits stays the owner's flip. A slice that changes what a member sees follows the D145 loop.
 
@@ -466,3 +469,213 @@ For AUTO-8b-1: the AUTO-8a command, plus `tests/unit/test_job_effects_fence.py`,
 | 3. Who pays | A watch spends AI credits with no person present | **The member's allowance.** The confirm card shows "about X credits a month". Over the cap, the watch pauses and tells the member once |
 
 **What the answer does not change.** Each slice ships dark. Each slice that changes what a member sees needs a D145 preview and the owner's approval. Each flag that spends credits stays the owner's flip. An eval over USD 0.50 still needs the owner's OK.
+
+---
+
+## 13. Prepared work (D262)
+
+**Mira prepares the work that arrives. A person approves each act that leaves the company.** The owner set this rule in chat on 2026-12-09, and D262 records it. This section holds the one shared pattern. Each routine keeps its owning spec, and this section only points to it.
+
+The owner said: "It will have a human in the loop appropriately before executing the final sending or execution." Autonomy may come later, as its own decision.
+
+**The intent page** (D265) is `project-docs/research/prepared_work_2026-12/README.md`. It says what a person gets.
+
+### 13.1 The rule, and the gates that exist
+
+The rule adds no gate. It restates D131 rule 4 and D124.2 for prepared work.
+
+| Act | Gate | Source |
+|---|---|---|
+| Read mail, books, stock or the CRM, inside the member's grants | None. A read is never held after outside content | Owner, 2026-12-07 |
+| Prepare a draft, a quote, a note or a suggested task | None. A draft changes nothing outside | D131 "Suggest", `email_ai_drafts` |
+| Make an internal task, a reminder or a label that a person can undo | None at "Act and report". A card at "Ask each run" | D131 |
+| Send mail, a WhatsApp message or a quote to an outside person | A person approves each send. The held card shows the recipient rows. It is dark behind `EMAIL_HELD_CARD_SEND` | D124.2, `routes/email/automation/held_card.py` |
+| Send to many outside people at once | Each send asks. PW-Q1 asks if one tap may send a reviewed batch | D124.2, D131 rule 4 |
+| Move money, or write the books | A person approves each act. Mira posts no voucher | D131 rule 4 |
+| Write a member or a role, delete, or change in bulk | Always asks | D131 rule 4 |
+| A second sign-off, such as a discount over a limit | A person raises a `pm_decisions` ask, and the named decider answers | ALN-2a, AP-8 |
+
+An unattended run sends nothing to an outside person (§1.2 non-goal 7). So prepared work waits for a person, and the person sends it.
+
+### 13.2 The pattern
+
+Every routine fills the same eight parts. A routine that cannot fill a part is not ready to build.
+
+| Part | What it is | Owner |
+|---|---|---|
+| 1. Trigger | The event that starts the work: a mail, a due date, a stock level, a stage move | The workflows engine (G5), the mail pipeline, the feed providers |
+| 2. Prepared work | The draft, the quote, the note or the suggested task | The app that owns the object |
+| 3. Addressee | One member: the owner of the thread, the deal or the task | The owner field of that object |
+| 4. Where it shows | My Day "Needs you" or "Ready for you", or the chat when the member asks | `my_day_feed.md` §4.3 |
+| 5. Gate | The row of §13.1 | D131 |
+| 6. Channel | Mail, WhatsApp, or a phone task | The owner of the channel |
+| 7. Follow-up | What happens when no reply comes | Reply Zero, `routes/email/automation/followups.py` |
+| 8. Record | The sent item, a task comment or a CRM activity | The app that owns the object |
+
+**The load rule.** My Day shows at most 5 prepared cards of one kind to one member. The rest fold into "Show more". Mira makes one card for one thread, and never a second card for the same thread.
+
+**The draft volume.** The cap counts cards, not drafts. The follow-up job drafts at most 50 threads in one scan, from the last 30 days, and each thread once. So the offer to turn on drafts shows the credit cost.
+
+### 13.3 Access: option (a) now
+
+**A routine that reads the books reaches only the admin who connected the books.** `proactive_loop.md` §8.5 sets this rule. The books grant is the whole server or nothing, so a narrow read needs its own slice.
+
+What option (a) costs:
+
+- The card of a salesperson shows no stock figure, no price from the books and no dues. The card of the admin shows them.
+- The check from an enquiry to a quote runs only for the admin who connected the books.
+- The routines for debtors and creditors reach only that admin.
+
+Option (b) is a narrow read. A named role sees named figures from the books, such as stock, price and the dues of its own customers. It is a later HIGH slice, and it needs its own decision.
+
+### 13.4 The routines, by function
+
+Each row points to its owner. This section builds none of them.
+
+| Function | Routine | Owner | State on 2026-12-09 |
+|---|---|---|---|
+| Sales | A sent mail with no reply gets a drafted follow-up | Reply Zero, `followups.py`, PW-1 | Built. Drafts are off by default (migration 81) |
+| Sales | An enquiry becomes a draft quote, which a person sends | The CRM quote. D205.7 makes the CRM catalog the owner of price | Not built. The old enquiry classifier in `orchestrator/triage/email.py` has no live caller. The catalog product has no price field (OPM-1b, dark), and the price book CRX-3a (task 2736) is not built |
+| Sales | A quiet deal or a passed close date | `my_day_feed.md` kinds `deal_quiet` and `deal_close_passed`, LOOP-28 | Built, not listed on production |
+| Finance | Debtor reminders, from the books | `operations_apps.md` OPM-13, the CRM invoice CRX-3c | Not built. Needs PW-Q1. The Tally `outstanding` tool gives party names with no mail address, so each reminder needs a match to a CRM contact |
+| Finance | Creditor due dates | OPM-13 | Not built |
+| Operations | Stock at or under the reorder point | OPM-2b, kind `ops_reorder` | Spec |
+| Operations | Purchase requests and approvals | OPM-3 | Spec |
+| Operations | A late task, and who it delays | The chase, AUTO-9 (§9) | Spec |
+| Service | A ticket goes to the next free person | `ticket_queues.md` | Spec, proposed on 2026-11-16. Nothing built |
+| Phone | A call becomes a CRM activity | The CRM job "Log a call" | Built. Mira cannot start it yet |
+| WhatsApp | An enquiry on the company number | `front_office_apps.md` | In build. D115 freezes the personal send |
+
+### 13.5 The ladder
+
+Each rung ends in a demo that the owner uses on production (D211). The tasks of a later rung wait in Backlog until the rung before it passes its demo. Rungs 2 to 4 also grow the Company map (§13.10).
+
+1. **Rung 1.** A mail with no reply for 3 business days shows a drafted follow-up in My Day. One tap opens it, and the person sends it. Demo task 5788.
+2. **Rung 2.** The admin asks Mira in chat for the debtors over 60 days. Mira drafts one reminder for each, and the admin sends each one. "Review all, one by one" (PW-2) opens the drafts in turn.
+3. **Rung 3.** An enquiry by mail gives the admin a draft quote, with the stock checked. The price comes from the catalog when it has one (PW-Q2). The admin edits the quote and sends it.
+4. **Rung 4.** Option (b) gives a salesperson the stock and price figures on their own cards. After the cost split is certified, the draft quote shows its margin (PW-3).
+
+### 13.6 The rung 1 slices
+
+| Id | Task | What | Done when | Tier |
+|---|---|---|---|---|
+| **PW-0** | 5709 | This section, D262, and the removal of the Compass plan | The lint passes. INDEX and `work_plan.md` agree | LOW, docs |
+| **LOOP-28** | 4196 | List the built risk kinds in `MY_DAY_PROVIDERS`, `no_answer` included | `test_shell_feed.py` passes. The kind shows on production | LOW. The box change needs `env-write` |
+| **PW-1** | 5787 | The `no_answer` card shows the draft through `DraftPreview` (MD-4), with "Review and send". A mailbox with drafts off sees the offer "Draft follow-ups for me" once. My Day shows at most 5 such cards | A fixture thread with a draft gives one card. No send happens without the tap. The offer sets the wait in days and the drafts together, because the wait defaults to 0 and a wait of 0 stops the job. The offer shows the credit cost (§12). Undo clears both. `test_chat_parity.py` passes | STANDARD, UI, D145 preview |
+| **Demo** | 5788 | The owner sees a drafted follow-up in My Day on production. One tap opens it, and the owner sends it | The owner says so on the task | — |
+
+### 13.6a Later prepared-work slices
+
+The owner added these designs in chat on 2026-12-09: "put this all into the plan". The design reference is `specs/mockups/aroh_product_direction.html`.
+
+| Id | Task | Rung | What | Done when | Tier |
+|---|---|---|---|---|---|
+| **PW-2** | 5845 | 2 | "Ready for you" gets one act, "Review all N, one by one". It opens each prepared draft in turn. Each send still asks on its own (D124.2), and PW-Q1 stays open. The summary line of My Day counts the prepared work and names the item that has waited longest. It extends `summaryLine` (MD-7 of `my_day_feed.md`) and adds no second line. Mockup page 7 | A fixture of 7 drafts opens 7 reviews in order, and no send happens without its own tap. `test_chat_parity.py` passes | STANDARD, UI |
+| **PW-3** | 5849 | 4 | The facts strip of a draft quote gains a row "Margin", with the minimum margin. The margin comes from FIN-4. The minimum margin is a rule part of the Finance area (`company_model.md` §3.9), and not a new setting. Mockup page 11 | A fixture quote under the minimum shows the row in the warning tone. With no certified cost split, the row is absent. A member who did not connect the books gets no row | STANDARD, UI. Needs FIN-4 (5823) and the rung 3 quote |
+
+### 13.7 Open questions
+
+| Id | Question | Recommendation |
+|---|---|---|
+| **PW-Q1** | May one tap send a batch of reminders that a person read? D124.2 asks for each send today | Ask for each send in rung 2. Decide before a batch of more than 10 |
+| **MAP-Q3** | Which value stands for an enquiry that got no answer? It has no quote yet | **ANSWERED** (owner in chat, 2026-12-10: "go with your recommendation for MAP-Q3"). The median value of a first quote in the same segment over the last 12 months. The admin confirms it once, and the leak then draws dashed with "about". §13.10 holds the decision and the rules that the design adds |
+| **PW-Q2** | Where does the pilot keep its prices today? D205.7 makes the CRM catalog the owner, but the catalog product has no price field yet | Rung 3 waits on the price book CRX-3a (task 2736) or on the owner's answer. Until then, a draft leaves the price empty and names the item. The person fills it |
+| **Option (b)** | Which roles may read which figures from the books? | A HIGH slice after rung 3, with its own decision |
+| **MAP-Q1** | May Aroh spend research credits on the market part of the Company map? | Yes, with a cap for each quarter. Each figure is an estimate with its source, and the owner confirms it |
+| **MAP-Q2** | The name. `company_model.md` §3 keeps "map" off the company model, and its model view in AI Studio has a "Map tab" (ONT-1f, task 5317) | Keep "Company map" for this app. It shows records and money. Name the tab of ONT-1f "Types", because it shows one card for each type |
+
+Two tests run by hand in chat, on the admin's own data, before rung 3. Test A asks for the numbers. Test B takes an enquiry to a draft quote, and it stops at the draft. They run only with the owner's OK.
+
+### 13.8 What D262 withdrew
+
+D262 withdraws the Compass plan of 2026-12-08 (WS-DIR, never merged): its spec, its mockup and the slices DIR-1 to DIR-16. Founders do not open an app to set direction. **Direction stays optional.** Mira may say what might be possible when a member asks. Nothing waits on a direction that a person sets. The research stays in `project-docs/research/founder_direction_2026-12.md`.
+
+The value flow of that plan stays, as the read-only Company map (§13.10). It needs no setup and no direction.
+
+### 13.9 Fences (R7)
+
+- `tests/unit/test_decision_ids.py` fails when two D262 entries merge.
+- `tests/unit/test_index_completeness.py` fails when a spec file has no INDEX row.
+- `.claude/hooks/ste-lint.mjs` checks the words of this section.
+- PW-1 adds a test to `tests/unit/test_feed_mail_kinds.py`: a `no_answer` card with a draft carries the draft and no send act. Until PW-1 lands, this rule is advisory.
+- `tests/unit/test_chat_parity.py` fails when "Review and send" or the offer has no chat tool and no parity row.
+- MAP-2 adds the pane to `src/lib/nav.ts` as `preview`. `nav.test.ts` holds the live set, so the pane cannot reach the live nav by accident.
+- MAP-1 adds a test: a member who did not connect the books gets no figure from the map. Until MAP-1 lands, this rule is advisory.
+- MAP-2 adds a test: the panel "Where to look first" gives no books row to a member who did not connect the books. Until MAP-2 lands, this rule is advisory.
+- MAP-4 adds a test: the "not answered" leak has no rupee value before the certify, or in a segment with fewer than 5 deals. Until MAP-4 lands, this rule is advisory.
+- PW-2 adds a test: "Review all, one by one" sends nothing without its own tap. Until PW-2 lands, this rule is advisory.
+- The colours, hatches and dashes of the map are design rules. No test holds them, so they are advisory. The UI gate captures show them.
+
+
+### 13.10 The Company map (D262 item 6)
+
+The Company map is a read-only app under "Across teams". It shows how value flows through the company, and how its records connect. The owner chose this home on 2026-12-09. The owner and the admins see it first. Each role sees its own stretch after option (b) (§13.3).
+
+**Option (a) holds on the map.** A stretch from the books shows its figures only to the admin who connected the books. Another admin sees that stretch with no figures, and one line names who can see them. A stretch from the CRM shows each member the deals that they may open.
+
+**The mockups.** `specs/mockups/prepared_work.html` pages 11 to 15 show the map, page 16 shows it on a phone, and pages 5 to 9 show the prepared work. `specs/mockups/aroh_product_direction.html` is the product brochure of 2026-12-09. Its page 9 shows the Flow view and the panel "Where to look first". Page 7 shows My Day with PW-2, and page 11 shows the quote. Where a mockup and this section differ, this section wins. Their company and figures are invented.
+
+**Two views.**
+
+- **Flow.** The stages are the market, enquiries, quotes, orders won, invoiced, cash in and kept. Line width is rupees a year. Each stage also shows the value that waits there now, and its days. Leaks drop out below: not answered, lost, discounts and not collected. A control splits the lines by segment, channel, product line or team.
+- **Connections.** It opens at one record and shows a few steps each way. It uses the layout of the Agents map (`agent_coordination.md` §3.12). Line width is the rupees at stake.
+
+**The design of the Flow view** (owner in chat, 2026-12-09: "put this all into the plan").
+
+- **Stage labels.** Each label shows the yearly flow, then "now ₹X · N days". The legend has a key for the line width.
+- **Leaks.** Each leak keeps the colours of the segments that it came from. A hatch marks a leak, and an estimate has a dashed edge and the word "about". A row that matches no segment draws in one neutral band, with its count.
+- **The panel "Where to look first".** It opens beside the canvas when no stage is picked. It ranks the leaks of the stretch on screen by rupees a year. A leak with a count and no value comes last. Each row has a bar split by segment, one line that says why, and one act.
+- **The act opens the prepared work of the viewer only.** Work prepared for another member shows as a count for each owner, with "Ask <owner>".
+- **"Kept" by segment.** After a person certifies the cost split (FIN-4), "Kept" divides by segment (MAP-8). Before that, the panel shows "Review the cost split" to the holder of the Finance area only.
+- **Segment.** The split by segment reads the CRM account field `industry` (`routes/crm/core.py`), until the company model has a certified type "Market segment". A leak from the books needs a match from the party to a CRM account.
+- **The market start.** The market draws as nested squares, to scale by area. Lines carry "what we could win" into each segment and then into the sales won. The part still open draws hatched beside each segment. The owner liked this design on 2026-12-09 (mockup `aroh_product_direction.html` page 8).
+- **Option (a) holds in the panel too.** A row from the books, such as money owed or the cost split, shows only to the admin who connected the books.
+
+**The rules.**
+
+1. One measure sets the line width: rupees a year. A value that waits now is a label.
+2. Code computes each figure, and each figure passes `number_check`. A model never writes a figure.
+3. A fact draws solid. An estimate draws dashed, with its source and the person who confirmed it. An enquiry with no answer has no quote value. So its leak shows a count until the admin confirms the value basis of MAP-Q3.
+4. The canvas has no act. A side panel opens the prepared work in My Day or in the chat.
+5. The map opens at a stage, a stretch or a record, and never at the whole company. The panel "Where to look first" ranks only the leaks of the stretch on screen.
+6. The map adds no store. It reads the books, the CRM and the company model.
+7. The pane ships as `preview`. It joins the live nav after the owner approves the preview (D145).
+
+**The value of an enquiry with no answer (MAP-Q3).** The owner decided three things on 2026-12-10. The value is the median first quote of the same segment over the last 12 months. The admin confirms it once. The leak then draws dashed, with "about ₹X".
+
+The design adds these rules. The owner has not ruled on them.
+
+- **The confirm is a certify.** The basis is a measure part of the Sales area of the company model (`company_model.md` §3.2). The admin certifies it in the review of ONT-1g (task 5318), which shows the figure of each segment. A change of the basis needs a new certify. Code computes the figure at each read.
+- **Before the confirm,** the leak shows a count, and its enquiries stay out of the rupee sum of the stage. So MAP-3 ships the count, and MAP-4 adds the value. The value is what the customers asked about. It is not a forecast of lost sales.
+- **The source of a first quote.** A company on Zoho CRM can have mirrored Quotes in `crm_module_records`, and the first quote of each deal comes from there. The native CRM has no quote record, and it keeps no history of a deal amount (read on 2026-12-10). There, the amount of the deal stands for its first quote. The review names the source.
+- **A floor of 5.** The median reads the deals of the segment that have a quote or an amount from the last 12 months, in one currency. With fewer than 5 of them, the segment keeps its count. So the median does not show a member the value of one deal that they may not open.
+- **No segment, no value.** An enquiry that matches no segment stays a count in the neutral band.
+- **"Not answered" needs a definition.** The `no_answer` card does not fit. It is about mail that the member sent, in one private mailbox (D-EM-4). The CRM does not record the first answer to an enquiry. So MAP-3 defines "not answered" from CRM records first, and its spec audit checks that definition.
+
+**What each stretch needs.** Read on 2026-12-08.
+
+| Stretch | Source | State |
+|---|---|---|
+| Invoice to cash | The books reads: Tally `outstanding` and Zoho Books invoices | Built. The pilot reads are not proven |
+| Enquiry to order | CRM deals, stages and lost reasons, as in `routes/crm/reports.py` | Built. `crm_status_changes` records native moves only, so imported deals have few dates |
+| The whole flow | The company-model life cycles (ONT rung 1) and the dated states (KG-30) | Planned |
+| The market | Research with sources, which the owner confirms | Not built. It waits on MAP-Q1 |
+| Connections | Company-model links and `kb_links` behind `search_company` (D128) | Planned |
+
+**One definition for each money figure (D263).** The money measures of the map are those of `company_model.md` §3.9. FIN-2 moves the debtor days of MAP-1 into the company model, and the value does not change. A margin by segment shows only after a person certifies the cost split (FIN-4).
+
+**The slices.** Each slice waits in Backlog until the rung before it passes its demo.
+
+| Id | Task | Rung | What | Done when | Tier |
+|---|---|---|---|---|---|
+| **MAP-1** | 5810 | 2 | The read of the stretch from invoice to cash, for the admin who connected the books | A fixture ledger gives the figures. A member who did not connect the books gets none | HIGH, books access |
+| **MAP-2** | 5811 | 2 | The pane under "Across teams" as `preview`, the Flow view with the design above, the panel "Where to look first", the stage panel, and the stages as a list on a phone | The UI gate passes. `nav.test.ts` and `test_chat_parity.py` pass. The panel gives no books row to a member who did not connect the books | STANDARD, UI, D145 preview |
+| **MAP-3** | 5812 | 3 | The stretch from enquiry to order, split by segment and `lead_source`. It defines "not answered", and that leak shows a count | A fixture pipeline gives the figures. A member sees only the deals that they may open. The "not answered" leak has no rupee value | STANDARD |
+| **MAP-4** | 5813 | 4 | The whole flow, with the market part as an estimate. The "not answered" leak gets its value by MAP-Q3 | On fixtures, what comes in equals what goes on plus the leaks. Each estimate shows its source. With no certified basis, or under 5 deals in a segment, the leak shows a count | STANDARD. Waits on ONT rung 1, KG-30 and MAP-Q1 |
+| **MAP-5** | 5814 | 4 | The Connections view, opened at one record | A fixture late purchase order shows the customer orders that it holds up. A hidden record never shows | STANDARD, UI. Waits on ONT rung 1 |
+| **MAP-6** | 5815 | 4 | The stretch of each role, under option (b) | Each role sees only its stretch | HIGH. Needs the option (b) decision |
+| **MAP-7** | 5846 | 3 | "Compare with" the last quarter or the last year. Each stage and each leak shows its change | On fixtures, each change equals the difference of two figures. A period with no data says "no earlier data". `crm_status_changes` records native moves only, so imported deals have few dates | STANDARD, UI |
+| **MAP-8** | 5847 | 4 | "Kept" divides by segment, from the margin of FIN-4 | The parts add up to "Kept". With no certified split, "Kept" is one band. A member who did not connect the books gets no margin | STANDARD, UI. Needs FIN-4 (5823) and MAP-4 |
+| **MAP-9** | 5848 | Later | Connections: "What if it arrives on <date>". Move the date of a late record, and see which orders slip | A fixture date gives the slip of each order. It is a forecast, so it runs in shadow until its hit rate passes ONT-Q1 | STANDARD, UI. Needs ONT-6c (5345) and MAP-5 |
+
+The rung demos are tasks 5816 (rung 2), 5817 (rung 3) and 5818 (rung 4). MAP-9 has no demo yet. It joins the ladder after the ONT Rung 6 demo (task 5310).

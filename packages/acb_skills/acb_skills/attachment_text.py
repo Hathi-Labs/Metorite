@@ -30,7 +30,9 @@ The rules, each with a test in ``tests/unit/test_read_attachment.py``,
   font entry before the first operator, where the visitor does not run. So
   each resource dictionary that a page can reach holds at most
   :data:`PDF_MAX_FONTS` entries and :data:`PDF_MAX_FONT_BYTES` of font program
-  bytes (:func:`_check_fonts`).
+  bytes (:func:`_check_fonts`). A page past a cap is not parsed, and the other
+  pages are read. A PDF with no other text raises :class:`FontsRefused`, and
+  OCR may then read its pages (``attachment_tools``).
 * **A Word part is UTF-8 and has no DTD.** Another encoding is refused before
   the parse, and the parser refuses a DTD and an entity declaration at its
   first event, so no entity is ever expanded. The parse keeps no tree, each
@@ -65,6 +67,9 @@ The rules, each with a test in ``tests/unit/test_read_attachment.py``,
 * **RTF is a small control-word stripper** (:func:`_rtf_text`). It skips
   pictures, objects, field codes and each ``{\\*\\...}`` group, skips the
   bytes of ``\\binN``, and caps the open groups (:data:`MAX_RTF_DEPTH`).
+* **An attached mail goes through** :mod:`acb_skills.attachment_mail` (task
+  6040). It gives the headers, the names of the files and the body, and it
+  holds the caps in front of the standard library parser.
 * **A text kind is never parsed.** ``.json``, ``.xml``, ``.yaml`` and the
   rest are lines of text, so an ``.xml`` file loads no DTD and expands no
   entity.
@@ -129,6 +134,7 @@ __all__ = [
     "TEXT_PREVIEW_SUFFIXES",
     "AttachmentRefused",
     "Extracted",
+    "FontsRefused",
     "ReaderBusy",
     "extract_slides",
     "extract_table",
@@ -173,6 +179,11 @@ PDF_MAX_FONTS = 64
 #: (measured: a 285 KB CMap in 0.094 s). So 2 MB bounds the font setup of one
 #: dictionary to under 1 s, and a shared CMap counts once for each entry.
 PDF_MAX_FONT_BYTES = 2 * 1024 * 1024
+#: The pages past the font guard after which a PDF with no text is refused, and
+#: after which each read stops (task 6040). pypdf keeps what the guard decoded
+#: of a page.
+_MAX_FONT_PAGES = 5
+_MAX_FONT_PAGES_READ = 20
 #: The XObject entries that the font walk of one page looks at.
 _MAX_XOBJECT_WALK = 2_000
 #: A read that the deadline cut inside a form, with less text than this, is
@@ -218,19 +229,22 @@ _TEXT_SUFFIXES = frozenset({
     ".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".yaml", ".yml", ".log",
 })
 _HTML_SUFFIXES = frozenset({".html", ".htm"})
+#: An attached mail. ``attachment_mail`` reads it (task 6040).
+_MAIL_SUFFIXES = frozenset({".eml"})
 #: The OpenDocument kinds. Each reads ``content.xml`` only.
 _ODF_SUFFIXES = frozenset({".odt", ".ods", ".odp"})
 #: The kinds that are a zip package. Their bytes start with :data:`_ZIP_MAGIC`.
 _ZIP_SUFFIXES = frozenset({".docx", ".xlsx", ".pptx"}) | _ODF_SUFFIXES
 SUPPORTED_SUFFIXES = (
     _ZIP_SUFFIXES | frozenset({".pdf", ".rtf"}) | _HTML_SUFFIXES | _TEXT_SUFFIXES
+    | _MAIL_SUFFIXES
 )
 #: The ONE sentence that lists the kinds. ``attachment_tools`` and the email
 #: text route of the gateway say it too. A test parses it, and it must name
 #: each suffix of :data:`SUPPORTED_SUFFIXES` and no other.
 SUPPORTED_SENTENCE = (
     "I read .docx, .xlsx, .pptx, .pdf, .odt, .ods, .odp, .rtf, .html, .htm, "
-    ".txt, .md, .csv, .tsv, .json, .xml, .yaml, .yml and .log files."
+    ".txt, .md, .csv, .tsv, .json, .xml, .yaml, .yml, .log and .eml files."
 )
 #: The name of each kind, by ``Extracted.kind``. The chat tool and the email
 #: assistant show it in the head line of the text.
@@ -253,9 +267,11 @@ KIND_NAMES = {
     "yaml": "YAML file",
     "yml": "YAML file",
     "log": "log file",
+    "eml": "mail",
 }
 #: The older binary Office kinds. No reader takes them: an OLE parser is a
-#: large attack surface, and the app saves each one again in its new kind.
+#: large attack surface, and the app saves each one again in its new kind. A
+#: file of another kind with such a name is read (:func:`_real_kind`).
 #: ``(app, new suffix)``.
 LEGACY_OFFICE = {
     ".doc": ("Word", ".docx"),
@@ -275,8 +291,39 @@ def unsupported_sentence(suffix: str) -> str:
     legacy = LEGACY_OFFICE.get(kind)
     if legacy is not None:
         app, new = legacy
-        return f"This is an older {app} file. Save it as {new} and attach it again."
-    return f"I cannot read a {kind or 'file without a type'} file. {SUPPORTED_SENTENCE}"
+        return (
+            f"This is an older {app} file ({kind}), and I cannot read it. Open it "
+            f"in {app}, save it as {new}, and attach that file."
+        )
+    if kind in _NEXT_STEPS:
+        return _NEXT_STEPS[kind]
+    named = f"a {kind} file" if kind else "a file without a type"
+    return (
+        f"I cannot read {named}. {SUPPORTED_SENTENCE} Save it as one of those "
+        "kinds, and attach that file."
+    )
+
+
+#: The kinds that no "save it as" helps, each with its own next step.
+_NEXT_STEPS = {
+    ".msg": (
+        "This is a mail file of Outlook (.msg), and I cannot read it. Open it in "
+        "Outlook, save it as .html, and attach that file."
+    ),
+    ".zip": (
+        "This is a .zip file, and I do not open one. Unpack it, and attach the "
+        "files that you want me to read."
+    ),
+}
+
+
+def too_large_sentence() -> str:
+    """The refusal for a file over :data:`MAX_FILE_BYTES`."""
+    return (
+        f"This file is too large. I read files of at most {MAX_FILE_BYTES // 1_048_576} "
+        "MB. Attach a smaller file, or a part of it."
+    )
+
 
 #: The bytes of a Word part that the parser takes between two deadline checks.
 _CHUNK = 64 * 1024
@@ -293,6 +340,14 @@ MAX_DOCX_ELEMENTS = 1_000_000
 
 class AttachmentRefused(ValueError):
     """A file this module will not read. ``str()`` is a sentence for the member."""
+
+
+class FontsRefused(AttachmentRefused):
+    """A PDF whose pages have too many fonts for the text parser (task 6040).
+
+    OCR draws a page in its confined child, and builds no font here. So
+    ``attachment_tools`` gives such a PDF to OCR when OCR is on.
+    """
 
 
 class ReaderBusy(str):
@@ -378,13 +433,12 @@ def extract_text(data: bytes, suffix: str, *, seconds: float | None = None) -> E
     cap, for a file that does not parse and for a parse past the deadline.
     """
     kind = suffix.lower()
+    if kind in LEGACY_OFFICE:
+        kind = _real_kind(data, kind)
     if kind not in SUPPORTED_SUFFIXES:
         raise AttachmentRefused(unsupported_sentence(kind))
     if len(data) > MAX_FILE_BYTES:
-        raise AttachmentRefused(
-            f"This file is {len(data)} bytes, and I read files of at most "
-            f"{MAX_FILE_BYTES} bytes."
-        )
+        raise AttachmentRefused(too_large_sentence())
     _check_magic(data, kind)
     deadline = _Deadline(DEADLINE_SECONDS if seconds is None else seconds)
     got = _dispatch(data, kind, deadline)
@@ -428,10 +482,7 @@ def extract_table(
     if kind not in TABLE_SUFFIXES:
         raise AttachmentRefused(unsupported_sentence(kind))
     if len(data) > MAX_FILE_BYTES:
-        raise AttachmentRefused(
-            f"This file is {len(data)} bytes, and I read files of at most "
-            f"{MAX_FILE_BYTES} bytes."
-        )
+        raise AttachmentRefused(too_large_sentence())
     _check_magic(data, kind)
     deadline = _Deadline(DEADLINE_SECONDS if seconds is None else seconds)
     if kind == ".xlsx":
@@ -519,7 +570,10 @@ def _delimited_table(
             if cells > MAX_XLSX_CELLS:
                 break
     except csv.Error:
-        raise AttachmentRefused("This file is not a readable table.") from None
+        raise AttachmentRefused(
+            "This file is not a readable table. Open it in a spreadsheet app, save "
+            "it as .xlsx, and attach that file."
+        ) from None
     return [grid.table()], stopped
 
 
@@ -538,6 +592,10 @@ def _dispatch(data: bytes, kind: str, deadline: _Deadline) -> Extracted:
         return _rtf_text(data, deadline)
     if kind in _HTML_SUFFIXES:
         return _html_text(data, deadline)
+    if kind in _MAIL_SUFFIXES:
+        from acb_skills.attachment_mail import mail_text
+
+        return mail_text(data, deadline)
     return _plain_text(data, kind, deadline)
 
 
@@ -553,6 +611,36 @@ _OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _BINARY_MAGIC = (_ZIP_MAGIC, _OLE_MAGIC, b"%PDF-", b"\x89PNG", b"\xff\xd8\xff")
 
 
+#: How an HTML file starts, in lower case.
+_HTML_STARTS = (b"<html", b"<!doctype html", b"<head", b"<meta", b"<table", b"<style")
+
+
+def _real_kind(data: bytes, kind: str) -> str:
+    """The kind of a file that has an older Office name.
+
+    A bank or an ERP system exports a web page, or rows of text, and calls it
+    ``.xls``. Word saves an RTF file as ``.doc``. Each of these is a kind that
+    this module reads, so the bytes decide. A real binary file raises
+    :class:`AttachmentRefused` with the sentence of :data:`LEGACY_OFFICE`.
+    """
+    if data.startswith(_ZIP_MAGIC):
+        return LEGACY_OFFICE[kind][1]
+    head = _strip_bom(data[:4096]).lstrip()
+    if head.startswith(b"{\\rtf"):
+        return ".rtf"
+    if head[:64].lower().startswith(_HTML_STARTS):
+        return ".html"
+    if head.startswith(b"<?xml"):
+        return ".xml"
+    if head.startswith(b"%PDF-"):
+        return ".pdf"
+    text = data.startswith((b"\xff\xfe", b"\xfe\xff")) or not any(
+        c < 0x20 and c not in (9, 10, 12, 13) for c in head)
+    if not text or not head:
+        raise AttachmentRefused(unsupported_sentence(kind))
+    return ".tsv" if kind == ".xls" else ".txt"
+
+
 def _strip_bom(data: bytes) -> bytes:
     """*data* without a leading UTF-8 byte order mark."""
     return data[3:] if data.startswith(_UTF8_BOM) else data
@@ -566,7 +654,8 @@ def _wrong_content(kind: str) -> str:
     fmt = _kind_name(kind)
     return (
         f"I could not read this file as {_article(fmt)} {fmt}. Its name ends in "
-        f"{kind}, but its content is a different kind of file."
+        f"{kind}, but its content is a different kind of file. Open it in the app "
+        "that made it, save it again, and attach that file."
     )
 
 
@@ -607,7 +696,10 @@ def _decode(data: bytes) -> str:
     else:
         text = data.decode("utf-8-sig", errors="replace")
     if "\x00" in text:
-        raise AttachmentRefused("This file holds binary data, so it is not a text file.")
+        raise AttachmentRefused(
+            "This file holds binary data, so it is not a text file. Open it in the "
+            "app that made it, save it as PDF or text, and attach that file."
+        )
     return text
 
 
@@ -909,21 +1001,28 @@ def _html_text(data: bytes, deadline: _Deadline) -> Extracted:
     a deadline check before each one (:func:`_feed_bounded`).
     """
     text = _decode(data)
+    try:
+        lines, stopped = html_to_lines(text, deadline)
+    except AttachmentRefused:
+        raise
+    except Exception:  # every parser failure is one clean refusal
+        raise AttachmentRefused(_NOT_HTML) from None
+    return Extracted(
+        text="\n".join(lines)[:MAX_EXTRACT_CHARS], kind="html", unit="line",
+        read=len(lines), total=None if stopped else len(lines), stopped=stopped,
+    )
+
+
+def html_to_lines(text: str, deadline: _Deadline) -> tuple[list[str], bool]:
+    """The lines of the HTML *text*, and whether a cap stopped the read. The
+    HTML of an attached mail goes through it too (``attachment_mail``)."""
     page = _Html()
     try:
         _feed_bounded(page, text, deadline)
         page.end_line()
     except _Stop:
         pass
-    except AttachmentRefused:
-        raise
-    except Exception:  # every parser failure is one clean refusal
-        raise AttachmentRefused(_NOT_HTML) from None
-    return Extracted(
-        text="\n".join(page.lines)[:MAX_EXTRACT_CHARS], kind="html", unit="line",
-        read=len(page.lines), total=None if page.stopped else len(page.lines),
-        stopped=page.stopped,
-    )
+    return page.lines, page.stopped
 
 
 # ── .docx ───────────────────────────────────────────────────────────────────
@@ -960,7 +1059,10 @@ def _too_complex(fmt: str) -> str:
 
 
 def _too_large(fmt: str) -> str:
-    return f"This {fmt} is too large once unpacked, so I did not read it."
+    return (
+        f"This {fmt} is too large once unpacked, so I did not read it. Attach a "
+        "smaller file, or a PDF of it."
+    )
 
 
 #: The sentences of a ``.docx``, the same as before EM-T11b.
@@ -2170,10 +2272,7 @@ def extract_slides(
     if kind not in (".pptx", ".odp"):
         raise AttachmentRefused(unsupported_sentence(kind))
     if len(data) > MAX_FILE_BYTES:
-        raise AttachmentRefused(
-            f"This file is {len(data)} bytes, and I read files of at most "
-            f"{MAX_FILE_BYTES} bytes."
-        )
+        raise AttachmentRefused(too_large_sentence())
     _check_magic(data, kind)
     deadline = _Deadline(DEADLINE_SECONDS if seconds is None else seconds)
     if kind == ".odp":
@@ -2246,8 +2345,8 @@ def _open_pdf(data: bytes) -> Any:
 
 
 _TOO_MANY_FONTS = (
-    "This PDF has a page with too many fonts, or with too much font data, so "
-    "I did not read it. Ask the member for a text copy."
+    "This PDF has too many fonts, or too much font data, so I did not read it. "
+    "Ask the member to print it to a new PDF, or for a text copy."
 )
 
 
@@ -2287,7 +2386,8 @@ def _font_bytes(font: Any, sizes: dict[int, int]) -> int:
 
 
 def _check_fonts(page: Any, deadline: _Deadline) -> None:
-    """Refuse a page whose font setup the deadline could not stop in time.
+    """Refuse a page whose font setup the deadline could not stop in time, with
+    :class:`FontsRefused`.
 
     pypdf builds every font entry of a page, and of each form it enters,
     before the first operator, and the deadline hook runs only between
@@ -2310,16 +2410,19 @@ def _check_fonts(page: Any, deadline: _Deadline) -> None:
         fonts = _resolve(resources.get("/Font"))
         if isinstance(fonts, DictionaryObject):
             if len(fonts) > PDF_MAX_FONTS:
-                raise AttachmentRefused(_TOO_MANY_FONTS)
-            if sum(_font_bytes(_resolve(fonts[n]), sizes) for n in fonts) > PDF_MAX_FONT_BYTES:
-                raise AttachmentRefused(_TOO_MANY_FONTS)
+                raise FontsRefused(_TOO_MANY_FONTS)
+            size = 0
+            for name in fonts:  # it stops at the cap, so a refused page decodes 3 MB
+                size += _font_bytes(_resolve(fonts[name]), sizes)
+                if size > PDF_MAX_FONT_BYTES:
+                    raise FontsRefused(_TOO_MANY_FONTS)
         xobjects = _resolve(resources.get("/XObject"))
         if not isinstance(xobjects, DictionaryObject):
             continue
         for name in xobjects:
             walked += 1
             if walked > _MAX_XOBJECT_WALK:
-                raise AttachmentRefused(_TOO_MANY_FONTS)
+                raise FontsRefused(_TOO_MANY_FONTS)
             form = _resolve(xobjects[name])
             if (isinstance(form, StreamObject) and form.get("/Subtype") == "/Form"
                     and id(form) not in seen):
@@ -2359,13 +2462,21 @@ def _pdf_text(data: bytes, deadline: _Deadline) -> Extracted:
     parts: list[str] = []
     chars = 0
     words = 0
+    fonts: FontsRefused | None = None
+    heavy = 0
     try:
         with pypdf.apply_configuration(**_PDF_CONFIG):
             pages = _open_pdf(data).pages
             total = len(pages)
             for index in range(min(total, MAX_PDF_PAGES)):
                 deadline.check()
-                part, count = _page_text(pages, index, deadline)
+                try:
+                    part, count = _page_text(pages, index, deadline)
+                except FontsRefused as exc:  # this page only (task 6040)
+                    fonts, heavy = exc, heavy + 1
+                    if heavy >= _MAX_FONT_PAGES and not words:
+                        raise
+                    part, count = f"[Page {index + 1}]\n{PAGE_UNREADABLE}", 0
                 parts.append(part)
                 words += count
                 chars += len(part) + 1
@@ -2373,8 +2484,11 @@ def _pdf_text(data: bytes, deadline: _Deadline) -> Extracted:
                 # (PR #609 fix round 2, P2). Little text is a refusal.
                 if deadline.fired and words < _MIN_PARTIAL_CHARS:
                     raise AttachmentRefused(_TOO_SLOW)
-                if deadline.fired or chars >= MAX_EXTRACT_CHARS:
+                if (deadline.fired or chars >= MAX_EXTRACT_CHARS
+                        or heavy >= _MAX_FONT_PAGES_READ):
                     break
+        if fonts is not None and not words:
+            raise fonts
     except AttachmentRefused:
         raise
     except Exception:  # every parser failure is one clean refusal

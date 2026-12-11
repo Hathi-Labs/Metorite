@@ -1,13 +1,14 @@
-# Every 2 minutes (CIV-14f). The timer ships DISABLED: `install` copies it and
+# Every 30 seconds (CIV-14f, FORGE-W1 task 5944). A press of "Ask an agent" starts a
+# session at the next tick. The service is a oneshot, so two ticks never overlap. The timer ships DISABLED: `install` copies it and
 # `enable` turns it on. Enabling it is OWNER-GATE (`deploy`), and it needs the
 # read-only token first (D-EA-5 box token, scope projects:read).
 [Unit]
-Description=Metorite answer watcher every 2 minutes (CIV-14f)
+Description=Metorite answer watcher every 30 seconds (CIV-14f, FORGE-W1)
 
 [Timer]
-OnBootSec=2min
-OnUnitActiveSec=2min
-AccuracySec=15s
+OnBootSec=1min
+OnUnitActiveSec=30s
+AccuracySec=1s
 
 [Install]
 WantedBy=timers.target

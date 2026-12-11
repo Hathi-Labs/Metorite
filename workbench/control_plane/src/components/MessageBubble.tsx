@@ -28,7 +28,7 @@ import { crmEvidence } from "@/components/crm/CrmEvidence";
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import ConfirmationReceipts from "@/components/ConfirmationReceipts";
 import { collapsedReceipts, type ConfirmationReceipt } from "@/lib/confirmationQueue";
-import { recordCutoff, textCount, textSegments } from "@/lib/receiptPlace";
+import { recordCutoff, textCount, textSegments, turnRecords } from "@/lib/receiptPlace";
 import { splitStepLines, stepAnswer, stepNarrationOn, turnIsLive, withStepCutoffs } from "@/lib/stepNarration";
 import { genUiFlow, placementOf, genUiPlacement, genUiTitle, type FlowBlock } from "@/lib/chatPlacement";
 import { answerStart, stepOfAnswer, type TrailInsert } from "@/lib/studio/codingTrail";
@@ -81,6 +81,10 @@ export interface TurnCard {
   key: string;
   /** The text segments of the turn at the answer (`cardInTurn`). */
   at: number;
+  /** ASK-1b: the step of the turn that asked it. The coding trail draws the card after that step. */
+  step?: string;
+  /** ASK-1b: when the member answered, for the order of two records at one place. */
+  answeredAt?: number;
   node: React.ReactNode;
 }
 
@@ -453,16 +457,13 @@ function MessageBubble({
   });
   // A finished turn can end on an empty segment. It is no text.
   const said = live ? segs.length : textCount(segs);
-  const places = new Map<number, ConfirmationReceipt[]>();
-  for (const r of lines) {
-    const at = recordCutoff(r.cutoff, said, live);
-    places.set(at, [...(places.get(at) ?? []), r]);
-  }
-  // One entry per answered question card, one per place of the receipt lines,
-  // then one for the write cards. At one place the question came first.
+  // The answered question cards and the receipt lines, then one entry for the
+  // write cards. At one place, the first answer stands first (`turnRecords`).
   const records: { at: number; lines?: ConfirmationReceipt[]; card?: TurnCard }[] = [
-    ...(turnCards ?? []).map((card) => ({ at: recordCutoff(card.at, said, live), card })),
-    ...[...places].map(([at, group]) => ({ at, lines: group })),
+    ...turnRecords(
+      (turnCards ?? []).map((card) => ({ at: recordCutoff(card.at, said, live), card })),
+      lines.map((line) => ({ at: recordCutoff(line.cutoff, said, live), line })),
+    ),
     ...(writes.length
       ? [{ at: recordCutoff(stamps.length ? Math.max(...stamps) : undefined, said, live) }]
       : []),
@@ -917,11 +918,25 @@ function MessageBubble({
       if (step) byStep.set(step, [...(byStep.get(step) ?? []), r]);
       else byWords.set(clamp(r.cutoff), [...(byWords.get(clamp(r.cutoff)) ?? []), r]);
     }
-    for (const [id, lines] of byStep) {
-      inserts.push({ key: `rcpt:${id}`, node: renderRecord({ lines }), place: { kind: "step", id } });
+    // ASK-1b: the answered cards and the approval lines, in the order of the answers, so the first
+    // one stands first at one place. A question card draws right after the step that asked it, when
+    // no words came between. Without a step it draws among the words, as before.
+    const answered: { time: number; add: () => void }[] = [];
+    for (const card of turnCards ?? []) {
+      const at = clamp(card.at);
+      const asked = dedupedToolEvents.find((e) => e.id === card.step && (e.segmentCutoff ?? at) >= at);
+      answered.push({ time: card.answeredAt ?? 0, add: () => (asked
+        ? inserts.push({ key: `turn:${card.key}`, node: renderRecord({ card }), place: { kind: "step", id: asked.id } })
+        : place(`turn:${card.key}`, at, renderRecord({ card }))) });
     }
-    for (const [at, lines] of byWords) place(`rcpt@${at}`, at, renderRecord({ lines }));
-    for (const card of turnCards ?? []) place(`turn:${card.key}`, clamp(card.at), renderRecord({ card }));
+    for (const [id, lines] of byStep) {
+      answered.push({ time: lines[0].at ?? Number.MAX_SAFE_INTEGER, add: () =>
+        inserts.push({ key: `rcpt:${id}`, node: renderRecord({ lines }), place: { kind: "step", id } }) });
+    }
+    for (const [at, lines] of byWords) {
+      answered.push({ time: lines[0].at ?? Number.MAX_SAFE_INTEGER, add: () => place(`rcpt@${at}`, at, renderRecord({ lines })) });
+    }
+    answered.sort((a, b) => a.time - b.time).forEach((a) => a.add());
     // A card reads the names of the turn, as in main's flow.
     const ui = (i: number) => <EntityIndexContext.Provider value={entityIndex}>{renderGenUi(i)}</EntityIndexContext.Provider>;
     genUiEvents.forEach((spec, i) => {
@@ -1181,7 +1196,8 @@ export default React.memo(MessageBubble, (a, b) =>
   // The question cards of the turn (task 5538): the key names the card and its
   // answer, and a folded card has nothing else that changes.
   (a.turnCards?.length ?? 0) === (b.turnCards?.length ?? 0) &&
-  (a.turnCards ?? []).every((c, i) => c.key === b.turnCards?.[i].key && c.at === b.turnCards?.[i].at) &&
+  (a.turnCards ?? []).every((c, i) => c.key === b.turnCards?.[i].key && c.at === b.turnCards?.[i].at
+    && c.step === b.turnCards?.[i].step) &&
   a.trailWaiting === b.trailWaiting &&
   sameParticipants(a.participants, b.participants),
 );

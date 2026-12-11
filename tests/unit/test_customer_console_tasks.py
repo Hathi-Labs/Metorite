@@ -2372,7 +2372,12 @@ class TestTheEndpointHasNoTenantCaller:
         "/v1/audio/transcriptions": [
             "packages/acb_auth/acb_auth/console_resolve.py",
         ],
-        "/v1/images/generations": [],
+        # STU-LOGO (task 5588): the Studio logo is the one tenant caller of the image door, behind
+        # STUDIO_ORGS and STUDIO_LOGO_ORGS (customer_console.md §6A.10c clause 3, amended).
+        "/v1/images/generations": [
+            "packages/acb_auth/acb_auth/console_resolve.py",
+            "packages/acb_llm/acb_llm/routed.py",
+        ],
         "/v1/audio/speech": [],
     }
 

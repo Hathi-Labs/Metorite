@@ -2,9 +2,11 @@
 
 > **Booking (D205.2, D206.2).** §13 is the booking section, written by BK-0 (task 2676) on 2026-11-30. §13.10 holds the rows BK-1 to BK-8 and BK-1a, each with its gate.
 
+> **Meetings from Metorite (owner, 2026-12-10, epic 5914).** §8.5 holds the send of a meeting with a Google Meet or Teams link, and the rows MEET-1 to MEET-6 (tasks 5915 to 5922). MEET-1 is BUILT, 2026-12-10, dark behind `CALENDAR_SEND_INVITES_ORGS` (migration 699).
+
 <!-- ste-tier: strict -->
 
-- **Status:** **Events (§3, §4, §8) are DECIDED, 2026-10-29 (D138).** **CE-10e (§8.1a point 6, task 5839) is BUILT, 2026-12-09, behind `CALENDAR_SYNC_READ`. It reads each calendar that the member owns or may edit (migration 669).** **§8.4, invites from a connected inbox (CE-16 to CE-19, tasks 3771 to 3775, docs task 3776): CE-17, CE-16a and CE-16b are BUILT, 2026-12-03, and CE-16c is BUILT, 2026-12-04, dark behind `CALENDAR_INVITES_ORGS`. CE-17 is the match. CE-16a is the parser and the writer. CE-16b feeds it from Gmail, and CE-16c from Outlook. CE-18, my answer from the provider, is BUILT, 2026-12-03, dark. CE-19, my answer to an Outlook meeting from Metorite, is BUILT, 2026-12-03, dark. CE-16d is BUILT, 2026-12-04, with a read-only "New invites" list. CE-19b, my answer to a mailed invite, is BUILT, 2026-12-04, dark. CE-19c is not built. The owner answers Q11 to Q13.** **Reminders
+- **Status:** **Events (§3, §4, §8) are DECIDED, 2026-10-29 (D138).** **CE-10e (§8.1a point 6, task 5839) is BUILT, 2026-12-09, behind `CALENDAR_SYNC_READ`. It reads each calendar that the member owns or may edit (migration 669).** **CE-10i (D267, owner, 2026-12-10) gives one member several Google and Outlook accounts (§8.1a point 5). CE-10i-1, the expand, is BUILT, 2026-12-10 (migration 681). CE-10i-2 to CE-10i-4 are not built.** **§8.4, invites from a connected inbox (CE-16 to CE-19, tasks 3771 to 3775, docs task 3776): CE-17, CE-16a and CE-16b are BUILT, 2026-12-03, and CE-16c is BUILT, 2026-12-04, dark behind `CALENDAR_INVITES_ORGS`. CE-17 is the match. CE-16a is the parser and the writer. CE-16b feeds it from Gmail, and CE-16c from Outlook. CE-18, my answer from the provider, is BUILT, 2026-12-03, dark. CE-19, my answer to an Outlook meeting from Metorite, is BUILT, 2026-12-03, dark. CE-16d is BUILT, 2026-12-04, with a read-only "New invites" list. CE-19b, my answer to a mailed invite, is BUILT, 2026-12-04, dark. CE-19c is not built. The owner answers Q11 to Q13.** **Reminders
   (§5) are DECIDED, 2026-10-25 (D114).** **PN-1 (the web push platform) is
   BUILT, 2026-10-25, dark behind `WEB_PUSH_ENABLED`** (migration 306,
   `gateway/push/`, `public/sw.js`). **RM-1 (the reminder store and API) is
@@ -1745,6 +1747,9 @@ gate.
    catch it, because the provider gives each instance its own id.
 6. **Conflicts.** `block_overlap` and MD-11's `meeting_overlap` read the busy
    external entries. The day planner treats them as fixed.
+   BUILT for the planner (CE-20, task 6085): a free, cancelled, declined or
+   all-day entry takes no time. Fence: `tests/unit/test_calendar_plan_meetings_r8.py`.
+   `block_overlap` reads no entry yet (CE-6).
 
 ### 8.1a The build decisions (D215, 2026-11-12)
 
@@ -1782,6 +1787,37 @@ CE-11 and CE-13.
    'calendar'`, `scope_kind = 'member'`. One row for each member and
    provider. A reconnect updates the row. The sync cursor and the chosen
    calendars live in `provider_meta`.
+   **Amended by D267 (owner, 2026-12-10: "yes, allow several Google and
+   Outlook calendars per person").** One row for each member, provider and
+   ACCOUNT. `account_key` is a generated column. For a calendar row it is
+   `provider_meta.account_id`: the Google address, or the Graph user id. For
+   every other app it is ''. The unique key adds it (migration 681). The rules:
+   - **The cap.** At most 5 accounts for each provider. A row in
+     `connected` or `needs_reconnect` counts. A `disconnected` row does not.
+   - **Connect.** A consent for a new account adds a row and never
+     disconnects another account. A consent for an account that has a row
+     refreshes that row. The connect lock key stays
+     `calendar.connect:{org}:{member}:{provider}`, so the cap and the first
+     account are safe from a race.
+   - **Reconnect.** Reconnect on a row sends the row's own address as
+     `login_hint`. When the member picks another account there, Metorite
+     adds it, and the return URL names the account that still needs a
+     reconnect (`calendar_reconnect=<address>`).
+   - **Task blocks out.** `push_tasks` is on for the first calendar account
+     of a member, over both providers, and off for each later account. A
+     row that exists keeps its value.
+   - **Duplicates.** One meeting in two or three accounts shows once
+     (`_NOT_SECOND_COPY`), on every reader, with or without
+     `CALENDAR_INVITES_ORGS`. When the copy that shows goes, the next copy
+     shows.
+   - **Answers.** Accept and Decline go through the Outlook copy that holds
+     the member's attendee seat.
+   - **The flag.** `CALENDAR_MULTI_ACCOUNT_ORGS`, default off. Off keeps
+     the switch of today: a second account replaces the first.
+   The build has four slices, CE-10i-1 to CE-10i-4 (§10). CE-10i-1 adds the
+   column and the 6-part index BESIDE the old index, because the code before
+   it names the 5-part key in each `ON CONFLICT` (R6). CE-10i-2 drops the
+   old index in a later release.
 6. **Which calendars.** After consent, Metorite reads every calendar that
    the member owns or may edit, except holiday and birthday calendars and
    the calendar "Metorite". The member may untick a calendar in settings.
@@ -2063,6 +2099,61 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 
 **The demo of this rung (task 3775).** A member gets a Zoom invite by mail. It shows on the calendar, light, within 2 minutes, with **Join**. The member accepts it in Gmail. At the next sync it draws solid, and it shows once. The demo needs CE-10 live, so the owner gates of §8.3 come first.
 
+### 8.5 Meetings from Metorite (owner, 2026-12-10, epic 5914)
+
+The owner asked for this on 2026-12-10, in chat. The words are the owner's, so they sit in a block that the linter does not read.
+
+```text
+build out the ability to create calendar invites via Metorite as well. Where
+either Teams or Google Meet can be done via Metorite so that we don't have to
+go to Google or Outlook to actually do that. Figure out what is needed for
+doing this and plan that out as well.
+```
+
+**What it is.** This is CE-11 of §8.2 for a meeting with guests. The member makes the meeting in Metorite. Metorite writes it to the member's own Google or Outlook calendar. Google or Microsoft makes the call link and sends the invite, from the member's own address. Metorite sends no mail itself (§4.2, D205.2).
+
+**What exists on 2026-12-10.** The event table has `conference_url`, `push_to_provider` and the write-out state (migration 331). The sync reads Meet and Teams links. The writer of task blocks (`task_out.py`) creates a provider event with a safe retry. No route takes guests, no window makes a meeting, and no chat tool makes one.
+
+**The rules.**
+
+1. **The flag.** `CALENDAR_SEND_INVITES_ORGS` is a list of organization ids, or `*`. It is empty by default. A send also needs `CALENDAR_EVENTS`, and `CALENDAR_SYNC_READ` for the member, because only the read flag gives a connection. It does not need `CALENDAR_SYNC_WRITE`, which writes task blocks. With the flag off, `POST /tasks/calendar/entries` refuses `guests`, `connection_id` and a call with 422, and sends no request. 🔴 The flip is the owner's, because an invite reaches a real person.
+2. **The body.** `POST /tasks/calendar/entries` takes `guests` (an address and a name, at most 100), `connection_id` and `call`. `call` is `meet`, `teams`, `link` or `none`. `meet` needs a Google account, `teams` needs an Outlook account, and `link` needs `conference_url`. `connection_id` must name a connected calendar account of the caller in the caller's org. Any other id is a 422 with the same text, so the answer does not tell that the row exists. A guest list or a call needs `connection_id`. The caller is always the organizer.
+3. **The guests.** Each guest is one attendee row with `role = 'attendee'`, `rsvp = 'needs_action'`, the address in `email` and `member_email` NULL. So a guest row gives nobody the entry (§3.3). An address of a colleague is a guest row too. A colleague view of the entry stays with CE-9. The address of the account that sends is not a guest.
+4. **Who presses Send.** A guest comes from the member's own press. Some sessions are not a person: an outside agent, a sandbox or a dispatched run (`agent`, `sandbox` or `run_agent`). Such a request answers 403 when it names a guest, an account or a call. The chat sends a meeting only through a card that the member presses (MEET-4).
+5. **The limit.** A member sends at most 50 meetings in 24 hours. The next one answers 429, and nothing is saved.
+6. **Save first, then send once.** The route saves the row and its attendee rows with `provider_sync_state = 'pending'`, `push_to_provider`, `push_connection_id` and `call_kind`, and commits. Then it makes ONE provider create, with no database session open. The send reads the token of the `push_connection_id` row by its id. Any other row of the member gives `failed` with `not_connected`. The answer puts `connection_id`, `external_id`, `etag`, `external_url` and the link in `conference_url` on the SAME row, with `sent`. A failure puts `failed` and a short code in `provider_sync_error`, and keeps the event. The answer of the route says `invite_state` and `invite_error`.
+   - **The write-back.** In one transaction, it first deletes an `external` row with the same connection and `external_id`. A sync that ran between the create and the write-back can make such a row. Then it updates the row, and only `WHERE push_connection_id` is the same account and the state is still `pending`. When no row matches, it logs `meeting_row_moved` and sends nothing again.
+   - **Until MEET-3.** A `PATCH` or a `DELETE` of a row with `push_connection_id` answers 409. Otherwise a delete during the send would leave a live invite that Metorite does not track.
+7. **Never two invites.** The client id is a hash of the entry id and the connection id. Google takes it as the event id. Outlook takes it as the `transactionId`, and a repeat answers with the event that the first create made. **Try again** (`POST /tasks/calendar/entries/{id}/send`) takes a `failed` row, or a `pending` row older than 2 minutes, under the row lock. For Google it first reads the event with the client id, and adopts it when it exists. A 409 on a Google create also adopts the event. So a lost answer never sends a second invite.
+   - Google keeps the id of a deleted event as a cancelled event. The send never adopts it, and writes `failed` with `deleted_at_provider`.
+   - Try again answers 404 when the flag is off or the row is not mine, and 403 for an outside agent, a sandbox or a dispatched run. It does not count toward the limit of rule 5.
+8. **Google.** The connect asks `calendar.events.owned` too, but only for an org that the flag names. The event goes to the calendar `primary` of the account, never to the calendar "Metorite". The create sends `conferenceDataVersion=1` and `sendUpdates=all`. For Meet it also sends `conferenceData.createRequest` of type `hangoutsMeet`. A Meet link can come a moment later. The send reads the event again, at most 3 times, 1 second apart. The next sync fills an empty `conference_url`. A grant without the scope answers `needs_permission` before any request. The window then offers one press to connect again.
+9. **Outlook.** The event goes to the default calendar (`/me/events`), never to "Metorite". A Teams call sends `isOnlineMeeting = true` and `onlineMeetingProvider = teamsForBusiness`. The send first reads `allowedOnlineMeetingProviders` of the default calendar. An account with no Teams answers `no_teams` before any invite goes. `Calendars.ReadWrite` is already in the grant, so Outlook needs no new consent.
+10. **No second copy.** The sync finds the sent row by the unique key of §3.3 and makes no `external` copy. It keeps the fields of the row, and fills only an empty `conference_url`. A series follows §8.1 item 5.
+11. **What an account can do.** `GET /tasks/calendar/connections/{id}/send-options` answers `calls` (`meet` or `teams`), `needs_permission` and `no_teams`, for the window. It answers 404 with the flag off, and for an account of another member.
+12. **A disconnect.** Step 2 of §8.1 item 3 also finds a row by `push_connection_id`, because a waiting row has no `connection_id`. It clears `push_connection_id` and `call_kind`. So the delete of a connection never fails on a meeting.
+
+**Not in MEET-1.** A change or a cancel (MEET-3). A meeting that repeats: the route answers 422. A colleague view of the meeting (CE-9). The guests' answers (MEET-6). The chat (MEET-4). A window (MEET-2).
+
+**The code.** `routes/tasks/entries.py` (the body, the checks, Try again), `routes/tasks/meeting_send.py` (rule 11), `calendar_sync/meetings.py` (the send), `calendar_sync/{google,outlook,outlook_graph,provider,connections,writer,flags}.py`, and migration 699.
+
+**Verify.** `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`, then `uv run pytest tests/unit/test_calendar_sync_write.py tests/unit/test_calendar_entries_r8.py tests/unit/test_calendar_sync_read.py tests/unit/test_calendar_sync_read_outlook.py tests/unit/test_calendar_sync_tasks.py tests/unit/test_calendar_sync_google_out.py tests/unit/test_calendar_sync_outlook_out.py`.
+
+**The owner's steps before the demo.** Add `calendar.events.owned` to the Google consent screen, and pass Google's review of this sensitive scope. Press Connect once more on each Google calendar. Approve the flag flip at the demo (MEET-D1, task 5918).
+
+**The rows.** Each row ships dark behind `CALENDAR_SEND_INVITES_ORGS`.
+
+| Row | Task | Gate | Scope | Accept | Fence (R7) |
+|---|---|---|---|---|---|
+| **MEET-1** The send | 5915 | HIGH, dark. Migration 699 (R1, R6) | Rules 1 to 12, server only | With recorded answers, one create gives one provider event and one row. A retry after a lost answer gives no second event. Another member's `connection_id` is a 422. The flag off sends no request and takes no guests | `tests/unit/test_calendar_sync_write.py` (new, with R8) |
+| **MEET-2** The New event window — ✅ **BUILT 2026-12-10, dark** | 5916 | STANDARD UI, owner preview | The Event part of the composer of §6.1: title, time, guests, call, and the account to send from | Vitest for each state. The keyboard alone makes a meeting | Vitest in `src/app/calendar`, and a visual review |
+| **MEET-3** Change or cancel | 5917 | HIGH, dark. After MEET-1 and MEET-2 | A move, a new title, a guest added or removed, and a cancel, after one confirm that names who gets mail | One change sends one update. Only the owner changes it. The flag off sends nothing | `tests/unit/test_calendar_sync_write.py` |
+| **MEET-D1** Rung 1 demo | 5918 | 🔴 Owner | One Google Meet and one Teams meeting from Metorite on production | A guest joins each | — |
+| **MEET-4** The chat sets up a meeting | 5919 | HIGH, dark. After MEET-D1 | One card, and one press sends | The chat sends nothing without the press | To be named in its PR |
+| **MEET-5** Schedule a meeting from an email, a contact, a deal or a task | 5920 | STANDARD UI | The window opens with the people filled in | Vitest | Vitest |
+| **MEET-D2** Rung 2 demo | 5921 | 🔴 Owner | The chat and an email make a meeting on production | — | — |
+| **MEET-6** Who said yes, and a free time | 5922 | STANDARD | Guests' answers on the meeting, Accept for Google (task 4998), and free slots from my own calendars | To be named in its row | To be named in its PR |
+
 ## 9. Flags
 
 Every flag is OFF by default. Off gives today's behaviour.
@@ -2081,6 +2172,7 @@ Every flag is OFF by default. Off gives today's behaviour.
 | `CALENDAR_SYNC_WRITE` | Gateway | CE-11 | No write-out. 🔴 Owner flip |
 | `CALENDAR_INVITES_ORGS` | Gateway, a per-org list, or `*` | CE-16, CE-17 | No invite is read from a mailbox, and no UID match runs |
 | `CALENDAR_RSVP_ORGS` | Gateway, a per-org list. A synced meeting also needs `CALENDAR_SYNC_READ`. A mailed invite also needs `CALENDAR_INVITES_ORGS` | CE-19, CE-19b | The sheet shows no Accept, Maybe or Decline, and the routes answer 404. 🔴 Owner flip: a reply reaches a real person |
+| `CALENDAR_SEND_INVITES_ORGS` | Gateway, a per-org list, or `*`. A send also needs `CALENDAR_EVENTS` and `CALENDAR_SYNC_READ` | MEET-1 to MEET-6 (§8.5) | The entry routes refuse guests, an account and a call, and no invite goes. The connect asks no new Google scope. 🔴 Owner flip: an invite reaches a real person |
 
 **The UID needs no invites flag (CE-17).** The sync of CE-10 stores the UID and
 the `RECURRENCE-ID` of each copy under `CALENDAR_SYNC_READ`. Nothing that a
@@ -2111,6 +2203,10 @@ needs no decision change.
 | **CE-10a** Google read, and the shared sync core | 🔴 OWNER-GATE for the live flip (§8.3). The code is AGENT-SAFE | §8.1 and §8.1a: the connect leg, the calendar row, the 60-second loop, the row writer and the Google provider | With recorded replies, a sync writes each instance once, and a second sync adds nothing. A disconnect removes the rows of that connection. A calendar state never writes a mailbox | `tests/unit/test_calendar_sync_read.py` (R8, new) and the loop in `test_db_engine_seam.py` |
 | **CE-10b** Outlook read | As CE-10a. After the core of CE-10a | The Graph provider on the same core: a delta query for each calendar | As CE-10a, with recorded Graph replies, and an `@removed` item sets `cancelled` | `test_calendar_sync_read.py` |
 | **CE-10c** The connect UI and the help panel | AGENT-SAFE, dark | **Connect Google Calendar** and **Connect Outlook** in `CalendarSettings.tsx`, the states "Syncing…" and "Reconnect", the calendar ticks, and the panel "How to connect" that links `docs/calendar_connect.md` | A member connects from the settings in one click. A revoked token shows "Reconnect". The panel shows the member steps | Vitest for the settings and the panel, and a visual review |
+| **CE-10i-1** The account key, the expand (task 5910) | HIGH, no visible change. A migration on a shared credentials table (R1, R6) | Migration 681: the generated column `account_key` and the index `integration_connections_account_live_idx` beside the old index. The three `ON CONFLICT` targets of `connections/store.py` name the 6 parts. The callback writes a consent into the row that exists, by id (`store.save_credential_by_id`) | As the NOBYPASSRLS role: the upsert of the code before 681 still runs. The key is the account for a calendar row and '' for each other app. Another app keeps one row. A second calendar row is still refused. A consent for another account keeps one row with its id. Org A reads no key of org B | `tests/unit/test_calendar_account_key_r8.py` (R8, new) and `test_calendar_push_tasks.py` |
+| **CE-10i-2** The contract and the backend (task 5924) | HIGH, dark behind `CALENDAR_MULTI_ACCOUNT_ORGS`. 🔴 OWNER-GATE for the flip. Merge only when CE-10i-1 serves on production and on Aroh | A migration drops `integration_connections_one_live_idx` (never edit 245). `_KEY_WHERE` adds `account_key`. The token read, the purge and the disconnect go by id. Connect adds or refreshes by account, under the lock, with the cap. `push_tasks` off for a later account. The 409 `already_connected` per address. Offers per address | Two Outlook rows of one member. Another app still refuses two. Connecting B leaves the events, the cursors and the token of A unchanged. Disconnecting B deletes only the events of B. Org and colleague isolation holds. The code of CE-10i-1 runs on the new schema | `test_calendar_account_key_r8.py`, `test_calendar_mailbox_offers.py`, `test_crm_connection_r8.py` and a ladder fence: no `one_live_idx` after the last migration |
+| **CE-10i-3** The settings UI for several accounts (task 5925) | STANDARD UI, one app, owner preview. After CE-10i-2 | `CalendarConnections.tsx`: one row for each address, "Add another Google calendar" and "Add another Outlook calendar" under the cap, a Disconnect confirm that names the address, Reconnect with the row's address as `login_hint`, and the notice for `calendar_reconnect`. `CalendarConnectionsGroup.tsx` shows the address | A member with two Outlook accounts sees two rows by address. At 5 accounts the add button goes. The confirm names the address | Vitest for the four states, and a visual review |
+| **CE-10i-4** One meeting in several accounts, and the answer path (task 5926) | STANDARD. After CE-10i-2 | `_NOT_SECOND_COPY` on every reader, with or without `CALENDAR_INVITES_ORGS`. `_answer` uses the Outlook copy that holds the member's seat | One meeting in two Outlook accounts, and in three accounts, shows once. When that copy goes, the next copy shows. Accept goes through the account of the seat | `test_calendar_entries_r8.py` and a new R8 case in `test_calendar_account_key_r8.py` |
 | **CE-5a** External entries on the grid | AGENT-SAFE, dark | The read-only look of an `external` entry on the grid (§6.2) | An external entry shows in its time, locked, with the provider mark. A busy one counts in the overlap | Vitest for the grid, and a visual review |
 | **CE-13** Tasks out, two ways | 🔴 OWNER-GATE for the live flip (§8.3). After CE-10a | §8.1a points 7 and 8: the calendar "Metorite", the table `calendar_task_links`, the writer, and the return path | A scheduled task block makes one provider event in "Metorite". A move at the provider moves the block. A delete at the provider unschedules the block and keeps the task. A done task deletes the event. The flag off sends no request | `tests/unit/test_calendar_sync_tasks.py` (R8, new) |
 | **CE-14** The setup guide | AGENT-SAFE | `docs/calendar_connect.md` (§8.1a point 10) | A member can connect each of the four account types from the text alone | `ste-lint` on the file |
@@ -2127,6 +2223,7 @@ needs no decision change.
 | **CE-19** Accept or decline an Outlook meeting in Metorite (task 3774). ✅ **BUILT 2026-12-03, dark** | 🔴 OWNER-GATE for the live flip, because a reply reaches a real person. The code is AGENT-SAFE, dark. After CE-18. It needs no CE-11 | §8.4 rule 7, the Outlook path | Accept sends one reply through Microsoft and stores my answer, and sends no mail of ours. A Google meeting links to Google Calendar. The flag off sends nothing | `tests/unit/test_calendar_rsvp_reply.py` (R8), `ExternalSheet.test.tsx` |
 | **CE-19b** Answer a mailed invite by iTIP (task 4997). ✅ **BUILT 2026-12-04, dark** | HIGH, dark. After CE-16b and CE-16d | §8.4 rule 7, the mail path | One `REPLY` goes from my mailbox after one confirm. The flag off sends nothing | `tests/unit/test_calendar_rsvp_itip.py` (new) |
 | **CE-19c** Answer a Google meeting in Metorite (task 4998) | 🔴 OWNER-GATE: a new Google scope and a console step | §8.4 rule 7 | An Accept changes my answer at Google | `tests/unit/test_calendar_rsvp_reply.py`, widened |
+| **MEET-1 to MEET-6** Meetings from Metorite (epic 5914, tasks 5915 to 5922) | §8.5 holds the rows and their gates | §8.5 | §8.5 | §8.5 |
 
 **The order.** CE-1 and CE-3 now. CE-0 is decided (D138). Then CE-4, CE-5,
 CE-6, CE-7b, CE-8, CE-9 and CE-12. Then CE-10 and CE-11 together, for Google

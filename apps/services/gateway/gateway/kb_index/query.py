@@ -72,7 +72,7 @@ PER_PAGE = 2
 QUERY_EMBED_TIMEOUT_S = 0.8
 
 #: The most characters of chunk text in a hit.
-TEXT_CHARS = 400
+TEXT_CHARS = 2000
 
 #: The kinds of source that the index can answer today. ``file`` and
 #: ``document`` arrive with KB-2a and KB-7.

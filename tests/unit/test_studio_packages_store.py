@@ -322,6 +322,19 @@ def test_each_read_and_update_filters_on_org_format_and_member(name: str) -> Non
     assert ":org" not in sql
 
 
+def test_the_pin_lock_statement_binds_the_org_and_filters_no_status() -> None:
+    """SBX-12d. The statement of a pin removal binds the org (RLS is a second
+    layer), locks ``FOR KEY SHARE``, and names no status or pause column, so a
+    pin of a paused or archived package can go."""
+    sql = store._MEMBER_PIN_LOCK_SQL
+    assert f"organization_id = {store._BOUND_ORG}" in sql
+    assert "format = 'manifest'" in sql
+    assert sql.rstrip().endswith("FOR KEY SHARE")
+    assert ":org" not in sql
+    for word in ("status", "paused", "archived"):
+        assert word not in sql, word
+
+
 def test_the_update_changes_no_slug_visibility_status_or_format() -> None:
     sets = store._UPDATE_SQL.split(" SET ", 1)[1].split(" WHERE ", 1)[0]
     for column in ("slug", "visibility", "status", "format", "owner_email"):
@@ -676,6 +689,22 @@ def test_rollback_copies_the_old_manifest_into_a_new_version_and_the_draft() -> 
     assert (audit["to_version"], audit["new_version"], audit["from_version"]) == (1, 3, 2)
     assert audit["draft_overwritten"] is True and db.calls[7][1]["kind"] == "rollback"
 
+
+
+def test_rollback_keeps_the_logo_stamp_of_the_draft() -> None:
+    """STU-LOGO (PR 4187 review P2-1). The store holds only the logo of now, and no version keeps an
+    old one. So the copy takes the stamp of the draft, in the new version and in the draft. Mutation:
+    copy ``old.manifest`` as it is -> the stamp is gone -> red."""
+    stamp = "0123456789ab"
+    old = _manifest(name="Old name")
+    cur = {**_manifest(name="New name"), "logo": stamp}
+    db = _FakeDb(_pkg_row(cur, live=2), _ver_row(old, 1), (None,), (None, None), _ver_row(old, 3))
+    new = _run(store.rollback(db, "ana@x.test", str(uuid.uuid4()), 1, catalog={},
+                              author=store.NO_HISTORY))
+    assert new is not None
+    encoded = store.check_manifest({**old, "logo": stamp})
+    assert db.calls[4][1]["manifest"] == encoded
+    assert db.calls[5][1]["manifest"] == encoded and db.calls[5][1]["name"] == "Old name"
 
 def test_rollback_refuses_the_live_version_and_a_missing_one() -> None:
     doc = _manifest()
@@ -1179,6 +1208,11 @@ def test_only_persist_tool_writes_files() -> None:
     calls ``_repair_persist``. So a run of a stored tool stores a version
     only through the one repair of :func:`_repair`, after its card.
 
+    SBX-12c done-when 10 (task 4889) amends it again. ``persist_member_repair``
+    passes ``files`` to ``_append_version`` too. Its one caller is
+    ``_repair_persist``
+    (``test_only_repair_persist_calls_the_member_store``).
+
     Fix round (review P3): a positional ``files``, a ``*args`` or a
     ``**kwargs`` counts, and so does raw SQL that writes ``files`` or
     ``files_sha256`` of ``app_versions``. Only the named statements of the
@@ -1200,8 +1234,8 @@ def test_only_persist_tool_writes_files() -> None:
             if found:
                 sites[path.relative_to(_ROOT).as_posix()] = sorted(set(found))
     assert sites == {"apps/services/gateway/gateway/studio/packages_store.py": [
-        ("persist_repair", "_append_version"), ("persist_tool", "publish_version"),
-        ("publish_version", "_append_version")]}, sites
+        ("persist_member_repair", "_append_version"), ("persist_repair", "_append_version"),
+        ("persist_tool", "publish_version"), ("publish_version", "_append_version")]}, sites
     # ``files`` of publish_version is keyword-only, so a fifth positional
     # argument is never ``files`` today. The scan counts one anyway.
     params = list(inspect.signature(store.publish_version).parameters.values())
@@ -1237,13 +1271,110 @@ def test_only_persist_tool_writes_files() -> None:
     assert "_persist" not in reached and "persist_tool" not in reached
 
 
+def test_only_repair_persist_calls_the_member_store() -> None:
+    """SBX-12c done-when 10 (``agent_sandbox.md`` §12.12, task 4889).
+    ``persist_member_repair`` is the one function that lets a member who is
+    not the owner write a version into the package of the owner, and it
+    pins that version to the member. Only ``_repair_persist`` of
+    ``user_tool_build.py`` calls it, and only ``_repair`` calls that. No other
+    module of apps/ or packages/ names it.
+
+    Inside the store it never runs the statement that moves the live
+    version, and it never calls the publish, the rollback or the repair of
+    the owner. So ``apps.live_version`` of the owner cannot move through it.
+
+    Mutation: call ``persist_member_repair`` from another function or module,
+    or name ``_PUBLISH_POINT_SQL`` or ``publish_version`` in its body -> red."""
+    users: dict[str, set[str]] = {}
+    for top in ("apps", "packages"):
+        for path in (_ROOT / top).rglob("*.py"):
+            parts = set(path.relative_to(_ROOT).parts)
+            if {".venv", "__pycache__", "node_modules", "tests"} & parts:
+                continue
+            source = path.read_text(encoding="utf-8", errors="replace")
+            if "persist_member_repair" not in source:
+                continue
+            rel = path.relative_to(_ROOT).as_posix()
+            for fn in ast.walk(ast.parse(source)):
+                if isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef):
+                    for node in ast.walk(fn):
+                        seen = (node.id if isinstance(node, ast.Name) else
+                                node.attr if isinstance(node, ast.Attribute) else "")
+                        if seen == "persist_member_repair":
+                            users.setdefault(rel, set()).add(fn.name)
+    build = "packages/acb_skills/acb_skills/user_tool_build.py"
+    assert users == {build: {"_repair_persist"}}, users
+    tree = ast.parse((_ROOT / build).read_text(encoding="utf-8"))
+    callers: set[str] = set()
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef):
+            for node in ast.walk(fn):
+                seen = (node.id if isinstance(node, ast.Name) else
+                        node.attr if isinstance(node, ast.Attribute) else "")
+                if seen == "_repair_persist":
+                    callers.add(fn.name)
+    assert callers == {"_repair"}, callers
+    store_tree = ast.parse((_ROOT / _STORE_PATH).read_text(encoding="utf-8"))
+    (member_fn,) = [n for n in ast.walk(store_tree)
+                    if isinstance(n, ast.AsyncFunctionDef) and n.name == "persist_member_repair"]
+    used = {node.id if isinstance(node, ast.Name) else node.attr
+            for node in ast.walk(member_fn) if isinstance(node, ast.Name | ast.Attribute)}
+    assert not used & {"_PUBLISH_POINT_SQL", "_ROLLBACK_POINT_SQL", "publish_version",
+                       "rollback", "persist_repair", "persist_tool", "_REPAIR_BASE_SQL"}, used
+    assert {"_MEMBER_REPAIR_BASE_SQL", "_append_version", "install_at_scope"} <= used
+
+
+def test_only_the_pin_route_calls_remove_member_pin() -> None:
+    """SBX-12d (``agent_sandbox.md`` §12.12, task 6010). ``remove_member_pin``
+    deletes an install row of a member who is not the owner. Only the handler
+    ``remove_my_pin`` of ``routes/studio/packages.py`` calls it. No other
+    function of apps/ or packages/ names it, and the store function itself
+    never calls the publish, the repair or the persist of a version.
+
+    Mutation: call ``remove_member_pin`` from another function or module,
+    or name ``persist_member_repair`` in its body -> red."""
+    users: dict[str, set[str]] = {}
+    for top in ("apps", "packages"):
+        for path in (_ROOT / top).rglob("*.py"):
+            parts = set(path.relative_to(_ROOT).parts)
+            if {".venv", "__pycache__", "node_modules", "tests"} & parts:
+                continue
+            source = path.read_text(encoding="utf-8", errors="replace")
+            if "remove_member_pin" not in source:
+                continue
+            rel = path.relative_to(_ROOT).as_posix()
+            for fn in ast.walk(ast.parse(source)):
+                if isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef):
+                    for node in ast.walk(fn):
+                        seen = (node.id if isinstance(node, ast.Name) else
+                                node.attr if isinstance(node, ast.Attribute) else "")
+                        if seen == "remove_member_pin" and fn.name != "remove_member_pin":
+                            users.setdefault(rel, set()).add(fn.name)
+    route = "apps/services/gateway/gateway/routes/studio/packages.py"
+    assert users == {route: {"remove_my_pin"}}, users
+    store_tree = ast.parse((_ROOT / _STORE_PATH).read_text(encoding="utf-8"))
+    (fn,) = [n for n in ast.walk(store_tree)
+             if isinstance(n, ast.AsyncFunctionDef) and n.name == "remove_member_pin"]
+    used = {node.id if isinstance(node, ast.Name) else node.attr
+            for node in ast.walk(fn) if isinstance(node, ast.Name | ast.Attribute)}
+    assert not used & {"persist_member_repair", "persist_repair", "publish_version",
+                       "rollback", "_append_version", "_PUBLISH_POINT_SQL"}, used
+    assert {"_MEMBER_PIN_LOCK_SQL", "install_at_scope", "remove_install", "_audit"} <= used
+    # The lock order: the ``apps`` row first, then the org lock of the install
+    # store (a publish, a pause and a delete take the same order).
+    body = ast.get_source_segment((_ROOT / _STORE_PATH).read_text(encoding="utf-8"), fn) or ""
+    order = [body.index(n) for n in ("text(_MEMBER_PIN_LOCK_SQL)", "install_store.install_at_scope(",
+                                      "install_store.remove_install(", "await _audit(")]
+    assert order == sorted(order), order
+
+
 _STORE_PATH = "apps/services/gateway/gateway/studio/packages_store.py"
 #: The statements of the store that write ``files`` and ``files_sha256``,
 #: and the one function that may use each one.
 _FILES_SQL_USERS = {"_VERSION_INSERT_SQL": {"_append_version"},
                     "_VERSION_COPY_SQL": {"_append_version"}}
 #: The callers of ``_append_version``, and the callers that pass ``copy_from``.
-_APPEND_CALLERS = {"persist_repair", "publish_version", "rollback"}
+_APPEND_CALLERS = {"persist_member_repair", "persist_repair", "publish_version", "rollback"}
 _COPY_FROM_CALLERS = {"rollback"}
 
 
@@ -1287,8 +1418,9 @@ def test_only_the_named_callers_reach_the_files_sql() -> None:
 
     1. No module but the store names a statement of ``_FILES_SQL_USERS``,
        and inside the store only ``_append_version`` uses each of them.
-    2. Only ``publish_version``, ``rollback`` and ``persist_repair`` call
-       ``_append_version``, and none of them passes ``*args`` or ``**kwargs``.
+    2. Only ``publish_version``, ``rollback``, ``persist_repair`` and
+       ``persist_member_repair`` call ``_append_version``, and none of them
+       passes ``*args`` or ``**kwargs``.
     3. Only ``rollback`` passes ``copy_from``, the copy of the files of an
        older version. No other call, from any module, passes it.
 
@@ -1471,6 +1603,17 @@ def test_off_code_first_a_save_that_keeps_the_stored_samples_passes() -> None:
     assert [e.path for e in store.dark_key_errors(moved, stored, {"samples": False})] == ["$.objects[0].samples"]
 
 
+def test_off_the_logo_flag_a_new_logo_gets_mains_refusal() -> None:
+    with_logo = {**_DARK_BASE, "logo": "abcdefabcdef"}
+    got = store.dark_key_errors(with_logo, None, {"logo": False})
+    assert [(e.path, e.message) for e in got] == [("$.logo", _main_unknown_key("$.logo", "logo"))]
+    assert store.dark_key_errors(with_logo, None, {"logo": True}) == []
+    stored = {**_DARK_BASE, "logo": "abcdefabcdef"}
+    assert store.dark_key_errors(dict(stored), stored, {"logo": False}) == []
+    assert [e.path for e in store.dark_key_errors({**stored, "logo": "000000000000"}, stored, {"logo": False})] == [
+        "$.logo"]
+
+
 def _folder_save(open_keys: dict[str, bool]) -> tuple[Any, _FakeDb]:
     """One folder save (``save_draft_tree``) of :func:`_samples_draft` over a stored draft with no samples, on
     the fake database. Answers the refusal or None, and the database."""
@@ -1509,10 +1652,12 @@ def test_each_route_that_takes_a_manifest_passes_the_flags_of_the_session_org(mo
     org = "22222222-2222-4222-8222-222222222222"
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
     monkeypatch.setattr(get_settings(), "studio_code_first_orgs", org if on else "")
+    monkeypatch.setattr(get_settings(), "studio_logo_orgs", org if on else "")
     user = UserContext(email="ana@land.test", role=UserRole.EMPLOYEE, access=build_access(["feature:studio"]),
                        organization_id=org)
     keys = route._dark_keys_open(user)["open_keys"]
     assert keys["samples"] is on
+    assert keys["logo"] is on
     src = inspect.getsource(route)
     assert src.count("**_dark_keys_open(user)") == 3
     assert "store.create_package(db, user.email, manifest, author=_draft_author(user),\n" in src

@@ -10,6 +10,7 @@
 
 import type { CrmOwner } from "../filterBar";
 import type { DealPipeline } from "../types";
+import type { FormModuleIn } from "./moduleFromForm";
 
 /** What a visitor types into one input. */
 export type FormFieldType = "text" | "email" | "phone" | "textarea" | "select" | "checkbox" | "number" | "date";
@@ -19,6 +20,8 @@ export type FieldMapping = {
   target_id: string;
   /** A lead column or `custom.<key>`. For a deal: `contact.email`, `deal.custom.<key>`. */
   field_key: string;
+  /** WF-2d: a column of the person that the same answer fills too, such as `contact.email`. Beside a module field only. */
+  also?: string | null;
 };
 
 export type FormField = {
@@ -44,10 +47,58 @@ export type ThankYou =
 
 export type FormStatus = "draft" | "live" | "paused" | "closed";
 
+export type FormLook = "clean" | "soft" | "bold" | "quiet" | "night";
+
+/** The words and the look of the public page (WF-1a). No key is the plain page. */
+export type FormDesign = {
+  headline?: string | null;
+  intro?: string | null;
+  button?: string | null;
+  look?: FormLook | null;
+  columns?: 1 | 2 | null;
+  corners?: "square" | "soft" | "round" | null;
+  /** `#rrggbb`. */
+  color?: string | null;
+  background?: "auto" | "clear" | null;
+  logo?: boolean | null;
+};
+
+/**
+ * The landing page of a form (WF-4, `form_landing.Landing`): its parts in the
+ * order of the page. The editor of LP-1 only carries it. The server checks each
+ * part, and it draws the page.
+ */
+export type Landing = { parts: ({ kind: string } & Record<string, unknown>)[] };
+
+/** The thank-you mail of a form: the keys a member sends (CRM-FORMS S13d, `ConfirmationMailIn`). */
+export type MailIn = {
+  enabled: boolean;
+  subject: string;
+  body: string;
+  /** The private mailbox that sends it, or null while none is chosen. */
+  mailbox_account_id: string | null;
+};
+
+/** The approval of the mail, from `form_mail.approval_out`. It reads false after any change of the mail. */
+export type MailApproval = { approved: boolean; approved_by: string | null; approved_at: string | null };
+
+/** One choice of the switch question, and where its answers go (WF-2b, `form_routing.Rule`). */
+export type RoutingRule = {
+  choice: string;
+  pipeline_id: string;
+  /** The stage of a new Deal. Null for a Lead. */
+  stage_id: string | null;
+  /** Null: the owner rule of the form. */
+  owner_rule: { kind: "member"; email: string } | null;
+};
+
+/** "Depends on an answer". "Anything else" is the form's own pipeline, stage and owner. */
+export type Routing = { field_key: string; rules: RoutingRule[] };
+
 /** The keys a member sends. */
 export type FormIn = {
   name: string;
-  /** A registered `target_id`: `lead` or `deal`. */
+  /** A `target_id`: `lead`, `deal`, or the id of a module that the company made (WF-2c). */
   target: string;
   lead_pipeline_id: string | null;
   deal_pipeline_id: string | null;
@@ -63,7 +114,20 @@ export type FormIn = {
   privacy_contact: string | null;
   campaign_id: string | null;
   closes_at: string | null;
+  design?: FormDesign;
+  /** Null: a plain form (WF-4). The server leaves the key out while landing pages are off. */
+  landing?: Landing | null;
+  /** Null: one place (WF-2b). */
+  routing?: Routing | null;
+  /**
+   * The thank-you mail. Leave it out to keep the stored block. A null clears it,
+   * so the editor sends the key only when a block exists (S13b, `new_block`).
+   */
+  confirmation_mail?: MailIn | null;
 };
+
+/** The keys that the preview of unsaved edits reads. */
+export type FormPreviewIn = Pick<FormIn, "name" | "fields" | "show_marketing_box" | "privacy_contact" | "design" | "landing">;
 
 /** The consent texts of a form, for members only (`form_consent.wording_out`). */
 export type ConsentWording = {
@@ -75,8 +139,19 @@ export type ConsentWording = {
   box: string;
 };
 
+/**
+ * One website that loaded the form (CRM-M10-UX-5, `form_seen.py`). Outside data:
+ * anybody can claim a website. Draw it as text only. It never holds a page, because
+ * the address of a page can name a visitor.
+ */
+export type SeenOn = { host: string; via: "script" | "iframe"; first_at: string; last_at: string };
+
 export type Form = FormIn & {
+  /** The newest website first. Empty: no website loaded it yet. */
+  seen_on?: SeenOn[];
   consent_wording?: ConsentWording | null;
+  /** Null while the form has no mail block. */
+  confirmation_mail_approval?: MailApproval | null;
   id: string;
   status: FormStatus;
   version: number;
@@ -95,6 +170,9 @@ export type FormSummary = {
   target: string;
   status: FormStatus;
   submissions_7d: number;
+  submissions_total?: number;
+  /** The website that loaded the form last. Outside data. */
+  seen_host?: string | null;
   updated_at: string;
 };
 
@@ -108,7 +186,7 @@ export type TargetField = {
   required: boolean;
 };
 
-/** One registered target, from `GET /crm/forms/targets`. */
+/** One place that a form can send its answers to, from `GET /crm/forms/targets`. */
 export type FormTargetDef = { target_id: string; label: string; fields: TargetField[] };
 
 /** The answer of `GET /crm/forms/{id}/embed` (S6). The server builds each code. */
@@ -120,11 +198,63 @@ export type FormEmbed = {
   qr: { tag: string | null; svg_url: string }[];
 };
 
+/** One stored answer of a form, from `GET /crm/forms/{id}/submissions?detail=1`. */
+export type Submission = {
+  id: string;
+  created_at: string;
+  /** `created`, `linked`, `duplicate`, `retrying`, `failed` or `needs_fix`. A new word may come. */
+  outcome: string;
+  tag: string | null;
+  utm: Record<string, unknown> | null;
+  /** The lead, deal, contact or module record that the answer made or matched. A module record has the module id as its kind. */
+  record: { kind: string; id: string } | null;
+  /** Outside data. Draw it as text only. */
+  page_url?: string | null;
+  /** The answers by field key. Outside data. Draw it as text only. */
+  answers?: Record<string, unknown>;
+};
+
+/** The count of the whole form, never of one page. */
+export type SubmissionCounts = { total: number; by_tag: { tag: string | null; count: number }[] };
+
+export type SubmissionPage = { items: Submission[]; next_cursor: string | null; counts?: SubmissionCounts };
+
+/** The body of `POST /crm/forms/{id}/test`. */
+export type FormTestBody = { fields: Record<string, unknown>; marketing?: true };
+
+/** The answer of `POST /crm/forms/{id}/test` (`routes/crm/form_test.py`). Nothing was saved. */
+export type FormTestResult = {
+  outcome: string;
+  record_kind: string | null;
+  /** Set for a new lead or deal. */
+  record: { values: Record<string, unknown>; owner_email: string | null } | null;
+  /**
+   * Where the new record lands, by name. `choice` is the answer whose rule picked it. `other` is
+   * "Anything else". `gone` says that the place of the form is gone. Null with no new record.
+   */
+  place?: { pipeline: string | null; stage: string | null; choice: string | null; other: boolean; gone: boolean } | null;
+  /** An email, `match_owner`, or null. */
+  task_to: string | null;
+  consent: unknown[];
+  mail: unknown;
+  mail_on: boolean;
+  /** `open`, `draft`, `paused`, `full_today` or `door_off`. */
+  door: string;
+};
+
+/** The answer of `POST /crm/forms/{id}/module` (WF-2d): the form, and the module that it feeds now. */
+export type FormModuleMade = { form: Form; target: FormTargetDef };
+
 export type FormsLists = {
   pipelines: DealPipeline[];
+  /** The lead pipelines of the org. Absent in an older fixture. */
+  leadPipelines?: DealPipeline[];
   owners: CrmOwner[];
   targets: FormTargetDef[];
 };
+
+/** A picture of a landing page, from `POST /crm/forms/pictures` (WF-4 LP-3). The page shows it, and it has no address. `name` is the file that a member chose. */
+export type PictureMade = { id: string; width: number; height: number; bytes: number; name: string | null };
 
 /** The API the UI uses. The gateway client implements it. */
 export interface FormsApi {
@@ -132,12 +262,27 @@ export interface FormsApi {
   get(id: string): Promise<Form>;
   create(input: FormIn): Promise<Form>;
   update(id: string, input: FormIn, version: number): Promise<Form>;
-  publish(id: string): Promise<Form>;
+  /** Publish or resume the version that the member saw. A newer one answers 409 `version_conflict`. */
+  publish(id: string, version: number): Promise<Form>;
   pause(id: string): Promise<Form>;
   close(id: string): Promise<Form>;
   rotateToken(id: string): Promise<{ token: string }>;
+  /** The owner of the mailbox approves the saved text of the thank-you mail (S13b). */
+  approveMail(id: string, version: number): Promise<Form>;
   remove(id: string): Promise<void>;
+  /** Make a module from the questions, and send the answers there. One transaction. A CRM admin only. */
+  makeModule(id: string, body: FormModuleIn): Promise<FormModuleMade>;
   embed(id: string): Promise<FormEmbed>;
+  /** The page of unsaved edits, as HTML. Show it in a sandboxed frame only. */
+  preview(input: FormPreviewIn, signal?: AbortSignal): Promise<string>;
+  /** Keep one picture for a landing page. `data` is the file as base64, and `name` its file name. */
+  picture(data: string, name: string): Promise<PictureMade>;
+  /** The file name of each picture that the company holds. One that is gone is absent. */
+  pictureNames(ids: string[]): Promise<{ items: { id: string; name: string | null }[] }>;
+  /** One page of the answers, newest first, with the counts of the whole form. */
+  submissions(id: string, cursor?: string | null): Promise<SubmissionPage>;
+  /** Run the write of a real answer and keep nothing. A CRM admin only. */
+  test(id: string, body: FormTestBody): Promise<FormTestResult>;
   /** The BFF address of the QR image of one source tag. */
   qrUrl(id: string, tag: string | null): string;
   lists(): Promise<FormsLists>;

@@ -81,6 +81,10 @@ WS-STU LOOK-4c-1 (task 5074) added the dark pack ``studio-look`` of one tool,
 with no surface and the Studio owner. It is not in FOLLOWS, so :func:`_allowed`
 leaves it out for the same reason, and no row of the golden file changed.
 
+WS-STU STU-LOGO (task 5588) added the dark pack ``studio-logo`` of one tool, with
+no surface and the Studio owner. It is not in FOLLOWS, so :func:`_allowed` leaves
+it out for the same reason, and no row of the golden file changed.
+
 AP-10a (task 4371) added the pack ``projects-waiting`` of two tools. It follows
 ``projects``, so :func:`_allowed` holds it. It has only its own narrow words,
 and no case of the matrix says them, so no case loads it. Each row whose
@@ -94,6 +98,12 @@ of those rows lost ``projects-authority``. The rows are
 ``projects_plan_and_reports_sticky_the_follower_named|held=off`` and
 ``projects_plan_and_reports_sticky_with_email|held=off``, in BOTH columns. No
 other field of a row changed.
+
+CRM-FORMS WF-6a (task 5905) added the pack ``crm-forms`` of 13 tools. It follows
+``crm-records``, so :func:`_allowed` holds it. Its words load it in no case of the
+matrix, and on the Studio surface they never do (``Pack.quiet_on``). Each row whose
+loader offer has room for 13 tools gained ``crm-forms`` in ``offered``, in BOTH
+columns. No other field of a row changed.
 
 The sticky state of a chat from before the split has its own tests at the end.
 
@@ -278,13 +288,16 @@ def _allowed(workflows: bool) -> frozenset[str]:
     3108, no surface) is out for the same reason. The dark ``studio-code`` (WS-STU
     G16a, task 4787, two tools, no surface, not in FOLLOWS) is out for the same
     reason. The dark ``studio-look`` (WS-STU LOOK-4c-1, task 5074, one tool, no
-    surface, not in FOLLOWS) is out for the same reason."""
+    surface, not in FOLLOWS) is out for the same reason. ``projects-agents``
+    (FORGE-W4) is out because ``AGENT_CHAT_START_ORGS`` is empty, which hides it.
+    ``team-chats`` (TC-3b) is out because ``TEAM_CHATS_ORGS`` is empty."""
     every = frozenset(sf.pack_slugs()) - {"studio-share", "studio-repair", "org-admin",
+                                          tp.AGENTS_PACK, tp.TEAM_CHATS_PACK,
                                           "people", "studio-apps", "calendar-connections",
                                           "notes", "chat-threads", "chat-files",
                                           "studio-approvals", "studio-views", "studio-code",
-                                          "studio-look", "agent-registry",
-                                          "settings"}
+                                          "studio-look", "studio-logo", "agent-registry",
+                                          "settings", "crm-modules"}
     if workflows:
         return every
     named = every - frozenset(tp.FOLLOWS) - {"studio-workflows"}

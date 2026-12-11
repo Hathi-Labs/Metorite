@@ -106,7 +106,9 @@ _REGENERATE = "consent_id = gen_random_uuid()"
 
 
 def test_four_writers_write_a_new_consent_id_and_a_refresh_keeps_it() -> None:
-    writers = ("_UPSERT_SQL", "_UPSERT_NO_SECRET_SQL", "_HEADERS_REPLACE", "_ATTACH_OAUTH_SQL")
+    # CE-10i-1 (task 5910): ``_SAVE_BY_ID_SQL`` is the SET of ``_UPSERT_SQL``, by id.
+    writers = ("_UPSERT_SQL", "_UPSERT_NO_SECRET_SQL", "_HEADERS_REPLACE", "_ATTACH_OAUTH_SQL",
+               "_SAVE_BY_ID_SQL")
     for name in writers:
         assert _REGENERATE in getattr(connections_store, name), name
     keeps = ("_UPDATE_TOKENS_SQL", "_SET_STATUS_SQL", "_NEEDS_RECONNECT_SQL", "_NEEDS_RESET_SQL",

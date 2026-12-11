@@ -731,17 +731,18 @@ _PAGE = 25
 
 
 def _plan(world: Any, obj: Any, specs: list[dict[str, Any]], filter: Any = None,
-          sort: Any = None) -> list[dict[str, Any]]:
+          sort: Any = None, seqscan: bool = True) -> list[dict[str, Any]]:
     """The plan of the one page statement of `build_query`, in org B."""
     fields = [sf.parse_field_spec(f) for f in specs]
     query = studio_query.parse_query(fields, filter, sort)
     sql, params = store.build_query(query, object_id=obj.id, package_id=obj.package_id,
                                     limit=_PAGE, offset=0)
-    return _explain(world, sql, params)
+    return _explain(world, sql, params, seqscan=seqscan)
 
 
-def _page_plan(world: Any, filter: Any = None, sort: Any = None) -> list[dict[str, Any]]:
-    return _plan(world, world.big, _BIG_FIELDS, filter, sort)
+def _page_plan(world: Any, filter: Any = None, sort: Any = None,
+               seqscan: bool = True) -> list[dict[str, Any]]:
+    return _plan(world, world.big, _BIG_FIELDS, filter, sort, seqscan)
 
 
 def _count_plan(world: Any, filter: Any, cap: int) -> list[dict[str, Any]]:
@@ -801,8 +802,17 @@ def test_r8_a_hot_sort_reads_its_index_in_order_and_sorts_only_the_page(
         world, key: str, index: str, desc: bool) -> None:
     """The head reads the hot index in order (an Incremental Sort sorts the
     ties by id). A Sort node takes at most the head and the tail of one page,
-    never the object. The total of the same statement reads the records index."""
-    nodes = _page_plan(world, sort={"field": key, "dir": "desc" if desc else "asc"})
+    never the object. The total of the same statement reads the records index.
+
+    ⚠️ The plan is read with `enable_seqscan` off (task 6088). The count of the
+    head takes 25 rows in no order, and here each key holds a quarter of the
+    hot table. So a Seq Scan that stops at 25 costs almost the same as the
+    index, and the random sample of ANALYZE chose it about once in 360 plans.
+    In production the object is a small share of the table. A statement that
+    defeats the index still fails here: it keeps its Seq Scan, or it reads more
+    than 1,000 rows."""
+    nodes = _page_plan(world, sort={"field": key, "dir": "desc" if desc else "asc"},
+                       seqscan=False)
     assert _uses(nodes, index), [n["Node Type"] for n in nodes]
     _no_seq_scan(nodes)
     assert all(rows <= 2 * _PAGE for rows in _sort_inputs(nodes)), _sort_inputs(nodes)

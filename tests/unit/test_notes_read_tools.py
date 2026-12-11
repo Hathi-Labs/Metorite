@@ -386,17 +386,20 @@ async def test_a_capped_library_never_says_last_page(gw, marks) -> None:
 
 async def test_the_transcript_pages_by_its_own_offset(gw, marks) -> None:
     out = await nt.notes_meeting(MID)
-    assert out["transcript_total"] == 30 and out["transcript_shown"] == 25
-    assert "segments_offset=25" in out["transcript_page"]
-    more = await nt.notes_meeting(MID, segments_offset=25)
+    # CTX-2 (task 5890): a page holds 400 segments, so 30 come whole.
+    assert out["transcript_total"] == 30 and out["transcript_shown"] == 30
+    assert "segments_offset" not in out["transcript_page"]
+    first = await nt.notes_meeting(MID, segments_limit=25)
+    assert first["transcript_shown"] == 25 and "segments_offset=25" in first["transcript_page"]
+    more = await nt.notes_meeting(MID, segments_offset=25, segments_limit=25)
     assert more["transcript_shown"] == 5 and "line 29" in more["meeting"]
     assert "last_runs" in out["meeting"] and out["meeting"].count('"kind"') == 3
 
 
 async def test_a_long_summary_is_cut(gw, marks) -> None:
-    gw.detail["summary_md"] = "word " * 5000
+    gw.detail["summary_md"] = "word " * 20000
     out = await nt.notes_meeting(MID)
-    assert len(out["meeting"]) < 9000 and "..." in out["meeting"]
+    assert len(out["meeting"]) <= nt.MAX_RESULT_CHARS and "..." in out["meeting"]
 
 
 # ── 7. The shape of each answer ─────────────────────────────────────────────
