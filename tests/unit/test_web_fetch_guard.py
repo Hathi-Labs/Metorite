@@ -960,7 +960,12 @@ async def test_a_worst_case_read_keeps_the_event_loop_going(
     153 ms with 4 xdist workers on 4 vCPU (CIV-4e-2). It still failed on 5 PRs
     with 152 to 216 ms (task 5863), so the gap is the CPU time of the loop
     thread (:func:`_longest_cpu_gap`), which a busy runner does not stretch.
-    A read that stops the loop stops it on each try, so the bound stays 150 ms."""
+    A read that stops the loop stops it on each try, so the bound stays 150 ms.
+
+    The strip gives the loop a turn after each of its four passes
+    (:func:`web_tools._strip_steps`). Task 6053: one strip step held the loop
+    for 60 ms of CPU, the frame added about 30 ms more, and a slow CI core
+    read 153 ms. Now one stall is one pass or the frame."""
     body = page * (_WIRE_CAP // len(page))
     markdown = jina * (_WIRE_CAP // len(jina)) if jina else b""
 
@@ -991,18 +996,18 @@ async def test_the_text_work_never_passes_its_bounds(monkeypatch) -> None:
     assert web_tools.MAX_MARKDOWN_BYTES == 4 * web_tools.MAX_CHARS
     decoded: list[int] = []
     stripped: list[int] = []
-    real_decode, real_strip = web_tools._decode, web_tools._strip_html
+    real_decode, real_strip = web_tools._decode, web_tools._strip_steps
 
     async def _spy_decode(body: bytes, charset: str | None) -> str:
         decoded.append(len(body))
         return await real_decode(body, charset)
 
-    def _spy_strip(raw: str) -> str:
+    async def _spy_strip(raw: str) -> str:
         stripped.append(len(raw))
-        return real_strip(raw)
+        return await real_strip(raw)
 
     monkeypatch.setattr(web_tools, "_decode", _spy_decode)
-    monkeypatch.setattr(web_tools, "_strip_html", _spy_strip)
+    monkeypatch.setattr(web_tools, "_strip_steps", _spy_strip)
     page = b"<p>word</p>" * (_WIRE_CAP // 11)
     _Net(pages={("big.example.com", "/"): lambda _r: httpx.Response(
              200, headers={"content-type": "text/html"}, stream=_Socket(page))},
@@ -1053,20 +1058,22 @@ async def test_a_decode_gives_the_loop_a_turn_after_each_step(monkeypatch) -> No
 
 async def test_the_frame_gets_its_own_loop_step(monkeypatch) -> None:
     """The strip and the frame each pass over up to their bound. The loop
-    runs between them, so their two passes never hold it at once."""
+    runs between them, so their two passes never hold it at once. ``seen``
+    holds the turn count when the strip ends."""
     turns = [0]
     seen: dict[str, int] = {}
-    real_strip, real_frame = web_tools._strip_html, web_tools.frame_page
+    real_strip, real_frame = web_tools._strip_steps, web_tools.frame_page
 
-    def _strip(raw: str) -> str:
+    async def _strip(raw: str) -> str:
+        out = await real_strip(raw)
         seen["strip"] = turns[0]
-        return real_strip(raw)
+        return out
 
     def _frame(*args: object) -> str:
         seen["frame"] = turns[0]
         return real_frame(*args)
 
-    monkeypatch.setattr(web_tools, "_strip_html", _strip)
+    monkeypatch.setattr(web_tools, "_strip_steps", _strip)
     monkeypatch.setattr(web_tools, "frame_page", _frame)
     _Net(pages={("f.example.com", "/"): _page("<p>direct text</p>")}).install(monkeypatch)
     _Dns({"f.example.com": [PUBLIC_IP]}).install(monkeypatch)

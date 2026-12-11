@@ -41,6 +41,8 @@ The door kind skips `PUBLIC_DOOR_ORGS` and the `CRM_FORMS_*` flags (B7). `flag_r
 
 **Tasks 5891 and 5016 (CRM-FORMS slices WF-1a and CRM-M10-UX-6) are built in part (2026-12-10, in review, migration 679). It follows `CRM_FORMS_ORGS`, which is on for each organization (D266).** A form has a look and its own words for a visitor. The editor shows the page of the server for edits that are not saved. See "WF-1a and UX-6 build notes" under CRM-M10.
 
+**Task 5897 (CRM-FORMS slice WF-2d) is built (2026-12-11, in review, no migration, dark behind `CRM_MODULES_ORGS`).** A CRM admin makes a module from the questions of a web form. See "WF-2d build notes" under CRM-M10.
+
 **Task 5896 (CRM-FORMS slice WF-2c) is built (2026-12-11, in review, no migration, dark behind `CRM_MODULES_ORGS`).** A web form can send its answers to a module of the company. See "WF-2c build notes" under CRM-M10.
 
 **Task 2734 (CRM-FORMS slice CRX-1b) is built (2026-12-11, in review, no migration, dark behind `CRM_MODULES_ORGS`).** A CRM admin makes a module with a dialog or from the chat. Each member adds a record, opens it, edits it and drags it on a board. The chat adds a record too. See "CRX-1b build notes" under CRM-M10.
@@ -751,6 +753,7 @@ A `form` value needs a migration on the `source` CHECK of four tables (`crm_comp
 | `GET /crm/forms/{id}` | 200 `Form` |
 | `PATCH /crm/forms/{id}` (`FormIn` fields and `version`) | 200 `Form`, 409 `version_conflict`, 409 `form_closed` for a change of target, pipeline, stage or rules on a closed form (WF-2a) |
 | `POST /crm/forms/{id}/publish` | 200 `Form`. It also resumes a paused form. An optional body `{version}` publishes that version only, else 409 `version_conflict` (WF-6a) |
+| `POST /crm/forms/{id}/module` (`version`, `name`, `stages`, `fields`, `changes`) | 201 `{form, target}`. It makes a module from the questions, and the form feeds it (WF-2d). A CRM admin only |
 | `POST /crm/forms/{id}/pause` | 200 `Form` with status `paused`, 409 `form_closed` |
 | `POST /crm/forms/{id}/close` | 200 `Form`, 409 `form_closed` |
 | `POST /crm/forms/{id}/rotate-token` | 200 `{token}`. The old token gives a flat 404 at once |
@@ -766,7 +769,7 @@ A `form` value needs a migration on the `source` CHECK of four tables (`crm_comp
 `FormIn` holds these keys:
 
 - `name`, `target` (a registered `target_id`), `lead_pipeline_id`, `deal_pipeline_id` and `deal_stage_id`.
-- `fields`: `[{key,label,type,required,placeholder,options,maps_to}]`. `type` is `text`, `email`, `phone`, `textarea`, `select`, `checkbox`, `number` or `date`. The server stores `textarea` as the `studio_fields` type `longText`.
+- `fields`: `[{key,label,type,required,placeholder,options,maps_to}]`. `type` is `text`, `email`, `phone`, `textarea`, `select`, `checkbox`, `number` or `date`. The server stores `textarea` as the `studio_fields` type `longText`. `maps_to` is `{target_id, field_key}`, and a question of a module form may add `also` (see "WF-2d build notes").
 - `owner_rule`: `{"kind":"member","email":"a@b.example"}` or `{"kind":"round_robin","emails":[...]}` with two members or more.
 - `allowed_origins`: https origins with no path and no wildcard. Example: `https://www.shop.example`.
 - `thank_you`, `show_marketing_box` (default true), `source_tags`, `daily_cap` (default 500), `privacy_contact`, `campaign_id` (null for now) and `closes_at`.
@@ -1943,7 +1946,7 @@ A see-through page shows the website of the customer. The server cannot see that
 | CRX-1a, the store | 2734 | HIGH | `packages_store.add_org_object`, `POST /crm/modules`, `POST /crm/modules/{m}/records`, and the two GET paths and the PATCH path for a name that starts with `m_`. No screen | Two creates at once give two modules. A changed `crm_objects.MANIFEST` keeps them. `/crm/products` still answers. Company B reads none. Flag off gives 404. A member who is not a CRM admin gets 403. The newest record is first. Fence: `test_crm_own_modules_r8.py` |
 | CRX-1b, the screen and the chat | 2734 | STANDARD | The rail row, the list, the record sheet, the edit row and a "New record" dialog. The board is the Studio board with a small adapter, and a drag PATCHes `stage`. The chat tools `crm_create_module` (one card) and `crm_add_module_record` join the pack `crm-forms`. It stacks on PR 4256 | A member adds a record, edits it and drags it. Mira makes a module |
 | WF-2c, a form feeds a module | 5896 | HIGH | `resolve_target(db, id)` at each `target_for` site: `forms.py`, `public_form.py` and `form_test.py`. The new file is `form_module.py`. The editor shows a list in place of the Lead and Deal tabs. It stacks on PR 4256. **BUILT 2026-12-11, in review** | A post makes one module record that links to one contact. The same post again is `duplicate`. A module id of company B resolves to nothing. With the module gone, the row stays `needs_fix`. R8 proves each one |
-| WF-2d, a module from a form | 5897 | HIGH | `POST /crm/forms/{id}/module`. Each question becomes a field, and then the form maps to them, in one transaction. An admin gets a "New module" button, and the chat gets `crm_module_from_form` (one card). It reuses the move check of WF-2a | "Event sign-up" gives a list, a board and a mapped draft. A stale version gives 409 and no module |
+| WF-2d, a module from a form | 5897 | HIGH | `POST /crm/forms/{id}/module`. Each question becomes a field, and then the form maps to them, in one transaction. An admin gets a "New module" button, and the chat gets `crm_module_from_form` (one card). It reuses the move check of WF-2a. **BUILT 2026-12-11, in review** | "Event sign-up" gives a list, a board and a mapped draft. A stale version gives 409 and no module |
 
 **Out of these slices.** A rename or a delete of a module, the delete of a field, the association table, tags, segments, totals and the export stay out. An imported Zoho module is not a destination, because its records come from Zoho.
 
@@ -2047,6 +2050,44 @@ Fences: `test_crm_form_module.py`, `test_crm_form_module_r8.py` (R8), `test_crm_
 **Two people drag one card.** The last write wins, and the board shows the stage that the server holds after the next read.
 
 Fences: `crmModules.test.ts`, `test_crm_own_module_tools.py`, `test_crm_modules_pack_dark.py` and `test_crm_own_modules_ui.py`.
+
+#### WF-2d build notes (task 5897, 2026-12-11)
+
+**Status: BUILT 2026-12-11, in review, no migration, dark behind `CRM_MODULES_ORGS`.** A CRM admin makes a module from the questions of a form, and the form then sends its answers there. The route is `routes/crm/form_new_module.py`. The rules of the proposal are `acb_common/form_module_plan.py`.
+
+**What a person does.**
+
+1. A CRM admin opens a form and opens "Send each answer to". The list ends with "New module". Nobody else sees that row. A company with no module gets the list in place of the two buttons, for such an admin only.
+2. A dialog opens. It proposes a name, the stages New, In progress and Done, and one field for each question. The person takes a field out or gives it another name. The type follows the question.
+3. The person presses "Make module". The form now feeds the module, and the editor shows it.
+
+**The route.** `POST /crm/forms/{id}/module` takes `{version, name, stages, fields, changes}` and answers 201 `{form, target}`. `fields` is a list of `{question, label}`. The server gives each field its type. `changes` holds the edits of the form that are not saved.
+
+| Refusal | Answer |
+|---|---|
+| The org is off `CRM_FORMS_ORGS` or off `CRM_MODULES_ORGS`, or the form is of another company | 404 |
+| A member who is not a CRM admin | 403 `not_crm_admin` |
+| A stale version | 409 `version_conflict` |
+| A closed form | 409 `form_closed` |
+| A name that the CRM has already, or no room | 409 `module_name_taken` or `module_no_room` |
+| A form with no question | 422 `form_no_questions` |
+| A question that the form does not have, or two fields for one question | 422 `question_unknown` or `question_twice` |
+| The Studio store is busy | 503 `store_busy` |
+
+1. **One transaction.** The order is the mode, the form row `FOR UPDATE`, and then the locks of the Studio store, as a post takes them. Each refusal and each fault leaves the session, so no module and no change of the form stays. `own_modules.make_module` is the one path of a new module. `forms.save_change` is the one write of a change of a form, and the PATCH calls it too.
+2. **A form in use.** The route runs the checks of WF-2a: a move, and the checks of a publish for a live or paused form. The dialog shows the words of the move above its button, so one click confirms both.
+3. **The types.** A dropdown becomes a text field, because a module takes no dropdown. The dialog and the card say so. The marketing box is no question, so it makes no field.
+4. **The name.** Each module has a Name already. So a text question "Name" fills the name of the record, and it makes no field of its own.
+5. **One answer, two places.** `maps_to` gets an optional key `also`. The first email, the first phone and the name questions fill a field of the module. They also fill the person in the contacts (`contact.email` and others). So the record links to a contact, as in WF-2c. Only a field of a module takes `also`, and a form with none stores the two keys of before.
+6. **The module is gone later.** The answer still makes the contact, because the second place stands alone.
+7. **A question that the person takes out** gets no field. An email, a phone or a name still finds the person. Each other answer stays in "Answers".
+8. **A form that nobody saved.** The editor saves the draft first, in the same click. A form with no name takes the name of the module. When the module is refused, the draft stays, and the dialog keeps what the person typed.
+9. **No Undo.** No route removes a module. So the dialog and the card say: "The module, its stages and its fields cannot be taken away later." The person can send the answers to another place.
+10. **No way back.** A release from before WF-2d refuses a save of a form whose `maps_to` has `also`. So do not flip the flag before that release is final.
+11. **The chat.** "Make a module from this form" calls `crm_module_from_form`. One card names the module, its stages, its fields and the form. The tool is in the dark pack `crm-modules`. A held chat drops it.
+12. **The keyboard.** The open list holds the focus when it ends with "New module" (`SelectButton` `containFocus`). Before, Tab left the list for the page behind it.
+
+Fences: `test_crm_module_from_form.py`, `test_crm_module_from_form_r8.py` (R8), `test_form_module_plan.py`, `lib/forms/moduleFromForm.test.ts` and `components/forms/moduleDialog.test.tsx`. Both sides read the cases of `tests/fixtures/form_module_plan.json`.
 
 #### WF-2a and WF-2b build notes (tasks 5894 and 5895, 2026-12-10)
 
@@ -2544,7 +2585,7 @@ Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4
 | CRX-1a | 2734 | 2 | HIGH | The module store. MERGED (PR 4329). See "Modules, the build rows" |
 | CRX-1b | 2734 | 2 | STANDARD | Modules on the screen and in the chat. BUILT 2026-12-11, in review. See "CRX-1b build notes" |
 | WF-2c | 5896 | 2 | HIGH | Every module is a destination. BUILT 2026-12-11, in review. See "WF-2c build notes" |
-| WF-2d | 5897 | 2 | HIGH | A new module from a form. See "Modules, the build rows" |
+| WF-2d | 5897 | 2 | HIGH | A new module from a form. BUILT 2026-12-11, in review. See "WF-2d build notes" |
 | WF-3 | 5899 | 3 | HIGH | The start box, the editor on the page, the looks, the draft. To be cut after the Rung 1 demo |
 | WF-6b | 5906 | 3 | STANDARD | A form that the chat makes draws in the chat, and opens beside it |
 | WF-4 | 5900 | 4 | HIGH | Landing pages, in the slices LP-1 to LP-3 (see "WF-4 build notes"). The page draws the logo of the org and up to three pictures. A readable address needs an owner decision |

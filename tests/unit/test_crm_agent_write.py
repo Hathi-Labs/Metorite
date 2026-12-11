@@ -1897,3 +1897,8 @@ _CALLS["crm_create_module"] = lambda: _M.crm_create_module(
 _CALLS["crm_add_module_record"] = lambda: _M.crm_add_module_record("Event sign-ups", "Asha")
 _CARD_MUST_NAME["crm_create_module"] = "Stages and fields cannot be taken away later."
 _CARD_MUST_NAME["crm_add_module_record"] = "«Asha»"
+
+# WF-2d (task 5897): a module from the questions of a form.
+_WRITE_TOOLS += ["crm_module_from_form"]
+_CALLS["crm_module_from_form"] = lambda: _M.crm_module_from_form(_FORM_ID)
+_CARD_MUST_NAME["crm_module_from_form"] = "cannot be taken away later."
