@@ -166,7 +166,7 @@ describe("the wiring", () => {
     expect(section).toContain("useAssistantFacts(on ? formsAssistantFacts(held ? detail.form : null) : null)");
     expect(section).toContain("name: OPEN_FORM_TOOL");
     const editor = read("FormEditor.tsx");
-    expect(editor).toContain("followRead({ saved, baseline, model }, form)");
+    expect(editor).toContain("followRead({ saved, baseline, model }, form, drafts)");
     expect(editor).toContain('if (form && follow === "take") replace(form);');
     expect(editor).toContain("<NewerVersionNotice");
   });

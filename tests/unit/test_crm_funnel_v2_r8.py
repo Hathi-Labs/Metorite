@@ -499,6 +499,28 @@ async def test_the_steps_follow_the_order_of_the_board(w) -> None:
     assert reached(body)["Demo"] == 1 and reached(body)["Proposal"] == 0
 
 
+@pytest.mark.parametrize("editor", [True, False])
+async def test_a_second_pipeline_ranks_by_its_own_order_with_the_stage_editor(
+    w, monkeypatch, editor: bool,
+) -> None:
+    """CRM-M3c (task 2042). "Renewals" lists Proposal before Qualification, so a
+    deal that came in at Qualification reached Proposal too. The default pipeline
+    keeps the order of the lanes. Mutation: rank by the lanes -> red."""
+    monkeypatch.setattr(get_settings(), "crm_pipelines_orgs", "*", raising=False)
+    monkeypatch.setattr(
+        get_settings(), "crm_stage_edit_orgs", w.a if editor else "", raising=False)
+    renewals = w.pipeline("Renewals", ["Proposal", "Qualification"])
+    w.deal("D1", "Qualification 1", renewals)
+    body = await w.funnel(renewals)
+    own = ["Proposal", "Qualification"]
+    assert [s["label"] for s in body["steps"]] == [
+        "Entered", *(own if editor else reversed(own)), "Won"]
+    assert reached(body)["Proposal"] == (1 if editor else 0)
+    sales = await w.funnel(w.sales())
+    assert [s["label"] for s in sales["steps"]] == [
+        "Entered", "Qualification", "Needs Analysis", "Proposal", "Negotiation", "Won"]
+
+
 async def test_the_lead_steps_follow_the_order_of_the_leads_board(w) -> None:
     """The pipeline lists Called before Enquiry, and the board does not read that."""
     w.one("UPDATE crm_lead_pipeline_stages SET position = -1 WHERE status_id = CAST(:s AS uuid)",
@@ -739,6 +761,37 @@ async def test_idle_is_more_than_14_days_with_no_move_and_no_activity(w) -> None
         "lost": (False, 27),
     }
     assert body["idle_after_days"] == 14
+
+
+async def test_the_row_of_a_backfill_is_no_sign_of_life(w) -> None:
+    """Its date is the creation in Zoho, long before the import. Mutation: let
+    it count as life -> the first deal is 900 days idle."""
+    w.deal("imported this week", "Quote -870", w.machines, log="backfill", imported=True, made=25)
+    w.deal("imported long ago", "Quote -870", w.machines, log="backfill", imported=True, made=1)
+    w.deal("made here", "Quote 1", w.machines, log="backfill")
+    moved = w.deal("moved this week", "Quote -870", w.machines, log="backfill", imported=True, made=1)
+    w.row("deal", moved, "Quote", 28, from_="Meet", pipeline=w.machines,
+          from_id=w.stage_id("Meet"), to_id=w.stage_id("Quote"))
+    page = await w.dropped(w.machines, w.stage_id("Quote"))
+    assert {r["name"]: (r["idle"], r["idle_days"]) for r in page["rows"]} == {
+        "imported this week": (False, None), "imported long ago": (True, None),
+        "made here": (True, 29), "moved this week": (False, 2)}
+
+
+async def test_a_record_of_a_file_import_is_an_import(w) -> None:
+    """It has no id of a source, and its ``created_at`` is the import day. Its
+    live entry row (4a, note B9) wins. Mutation: drop the source from
+    ``imported`` -> red."""
+    bare = w.deal("file", "Quote 5", w.machines, log="none", made=2)
+    live = w.deal("file, with the log on", "Quote 5", w.machines, made=2)
+    for deal in (bare, live):
+        w.one("UPDATE crm_deals SET source = 'import' WHERE id = CAST(:d AS uuid)", d=deal)
+    inside = await w.funnel(w.machines, **{"from": "2020-01-01", "to": "2030-01-01"})
+    assert (inside["entered"], inside["undated"]) == (1, 1)
+    page = await w.dropped(w.machines, w.stage_id("Quote"))
+    assert {r["name"]: (r["entered_at"] is None, r["idle"], r["idle_days"])
+            for r in page["rows"]} == {
+        "file": (True, True, None), "file, with the log on": (False, True, 25)}
 
 
 async def test_a_drop_of_more_than_50_records_has_pages(w) -> None:
@@ -1218,7 +1271,7 @@ class Model:
                 known = False
         entries = [r.at for r in rec.rows if r.event == "entered"]
         entered = min(entries) if entries else (None if rec.imported else rec.made)
-        life = [r.at for r in rec.rows]
+        life = [r.at for r in rec.rows if r.origin != "backfill_current"]
         life += [rec.alive] if rec.alive is not None else []
         life += [] if rec.imported else [rec.made]
         return {
@@ -1429,15 +1482,17 @@ class Dice:
             for rec in self.records:
                 c.execute(text(
                     f"INSERT INTO {_RECORDS[rec.kind]} (id, organization_id, status_id, "
-                    "pipeline_id, created_at, last_activity_at, ext_source, lost_reason_id, "
+                    "pipeline_id, created_at, last_activity_at, ext_source, source, lost_reason_id, "
                     f"owner_email, {'lead_name' if rec.kind == 'lead' else 'lead_id, name'}) "
                     "VALUES (CAST(:id AS uuid), CAST(:o AS uuid), CAST(:s AS uuid), "
-                    "CAST(:p AS uuid), :made, :alive, :ext, CAST(:reason AS uuid), :owner, "
+                    "CAST(:p AS uuid), :made, :alive, :ext, :source, CAST(:reason AS uuid), :owner, "
                     + ("" if rec.kind == "lead" else "CAST(:lead AS uuid), ") + ":id)"),
                     {"id": rec.id, "o": w.a, "s": self.ids[rec.kind][rec.stage],
                      "p": rec.pipeline, "made": day(rec.made),
                      "alive": day(rec.alive) if rec.alive is not None else None,
-                     "ext": "zoho" if rec.imported else None, "owner": rec.owner,
+                     # A file import has no id of a source.
+                     "ext": "zoho" if rec.imported and rec.id[0] < "8" else None,
+                     "source": "import" if rec.imported else "manual", "owner": rec.owner,
                      "reason": self.reasons.get(rec.reason or ""),
                      **({} if rec.kind == "lead" else {"lead": rec.lead})})
                 whole = _SHORT[rec.kind]

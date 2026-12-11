@@ -29,6 +29,15 @@ gateway reads them.
   ``crm_create_pipeline``. :func:`pipelines_allowed` is the one check, and
   :func:`require_crm_pipelines` is the dependency. A name in the list spends
   nothing, so its flip is gate ``enforcement-flip``.
+* ``CRM_STAGE_EDIT_ORGS`` — the organization ids whose admins edit the stages
+  of each deal pipeline (WS-CRM CRM-M3c, task 2042,
+  ``crm_conversational.md`` §8). The grammar is the one of ``CRM_ORGS``. An
+  empty list allows no organization: ``GET /crm/mode`` leaves out
+  ``stage_edit``, the order route answers 404, and the older stage routes
+  answer as before. :func:`stage_edit_allowed` is the one check, and it needs
+  :func:`pipelines_allowed` too. :func:`require_crm_stage_edit` is the
+  dependency. A name in the list spends nothing, so its flip is gate
+  ``enforcement-flip``. Fence: ``tests/unit/test_crm_stage_edit.py``.
 * ``CRM_PRODUCTS_ORGS`` — the organization ids that get the catalog product
   (WS-OPS OPM-1b, task 4609, ``operations_apps.md`` §5.1). The grammar is
   the one of ``CRM_ORGS``. An empty list allows no organization:
@@ -83,6 +92,12 @@ gateway reads them.
   total or chat reads one. :func:`value_groups_allowed` is the one check. A
   name in the list spends nothing, so its flip is gate ``enforcement-flip``.
   Fence: ``tests/unit/test_crm_value_groups_r8.py``.
+* ``CRM_TOUCH_ORGS`` — the organization ids that keep where a lead came from
+  (CRX rung 2a, task 6055, ``crm_complete.md`` §5). The grammar is the one of
+  ``CRM_ORGS``. An empty list allows no organization: no write names a touch
+  column, and no record read holds ``touch``. :func:`touch_allowed` is the one
+  check. Its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_touch_r8.py``.
 * ``CRM_FILL_RANK_ORGS`` — the organization ids that get the fill rank and
   the source labels of the mirror (WS-53 CRM-Q17a-1, ``crm_platform.md``
   §18.9.3). The grammar is the one of ``CRM_ORGS``. An empty list allows no
@@ -237,6 +252,31 @@ gateway reads them.
   only. :func:`form_studio_allowed` is the one check, and it needs
   :func:`forms_allowed` too. 🔴 The flip is the owner's act. Fence:
   ``tests/unit/test_crm_forms.py``.
+* ``CRM_FORM_RETRY_ORGS`` — the organization ids whose CRM admin may run a
+  failed form answer again (CRM-FORMS UX-1b2, tasks 5568, 5567 and 6096,
+  ``crm_conversational.md`` "UX-1b2"). The grammar is the one of ``CRM_ORGS``.
+  An empty list allows no organization: the retry route answers 404, the bell
+  and the editor draw as before, and the public page keeps its bytes.
+  :func:`form_retry_allowed` is the one check, and it needs
+  :func:`forms_allowed` too. 🔴 The flip is the owner's act. Fence:
+  ``tests/unit/test_crm_form_again.py``.
+* ``CRM_FORM_DRAFT_ORGS`` — the organization ids whose live web forms keep a
+  draft and old versions (CRM-FORMS WF-3c, task 6092, ``crm_conversational.md``
+  CRM-M10). The grammar is the one of ``CRM_ORGS``. An empty list allows no
+  organization: each route of ``form_versions.py`` answers 404, a form answer
+  has no ``pending``, no new statement runs, and ``GET /crm/mode`` leaves out
+  ``form_draft``. :func:`form_draft_allowed` is the one check, and it needs
+  :func:`forms_allowed` too. 🔴 The flip is the owner's act. Fences:
+  ``tests/unit/test_crm_forms.py``, ``tests/unit/test_crm_form_versions_r8.py``.
+* ``CRM_FORM_KIT_ORGS`` — the organization ids whose members may put a
+  choose-many question, a rating or a "show only if" rule in a web form
+  (CRM-FORMS WF-3d, task 6093, ``crm_conversational.md`` CRM-M10). The grammar
+  is the one of ``CRM_ORGS``. An empty list allows no organization: a save that
+  adds one is 409 ``kit_off``, and ``GET /crm/mode`` leaves out ``form_kit``. A
+  form that holds one already keeps its page. :func:`form_kit_allowed` is the
+  one check, and it needs :func:`forms_allowed` too. 🔴 The flip is the owner's
+  act, after the release is final, because an older gateway refuses a stored
+  type. Fence: ``tests/unit/test_crm_form_kit.py``.
 * ``CRM_FORMS_MAIL_ORGS`` — the organization ids whose web forms may queue
   the thank-you mail (CRM-FORMS S13b, task 5349, ``crm_conversational.md``
   CRM-M12 and "S13 build notes" B9). The grammar is the one of ``CRM_ORGS``.
@@ -374,6 +414,27 @@ def pipelines_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_stage_edit_orgs() -> frozenset[str]:
+    """The organization ids that edit the stages of each pipeline (CRM-M3c).
+    Empty means none."""
+    return _parse_orgs(str(get_settings().crm_stage_edit_orgs or ""))
+
+
+def stage_edit_allowed(organization_id: str | None) -> bool:
+    """True when an admin of this org may edit the stages of ONE deal pipeline
+    (CRM-M3c, task 2042).
+
+    It needs :func:`pipelines_allowed` AND a place on ``CRM_STAGE_EDIT_ORGS``,
+    or ``*`` there. It reads the settings on each call, so a reload applies a
+    flip (``docs/flag_reload.md``).
+    """
+    if not pipelines_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_stage_edit_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_forms_orgs() -> frozenset[str]:
     """The organization ids that get web forms (CRM-FORMS S2). Empty means none."""
     return _parse_orgs(str(get_settings().crm_forms_orgs or ""))
@@ -450,6 +511,64 @@ def form_studio_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_form_retry_orgs() -> frozenset[str]:
+    """The organization ids whose CRM admin may run a failed form answer again
+    (UX-1b2). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_form_retry_orgs or ""))
+
+
+def form_retry_allowed(organization_id: str | None) -> bool:
+    """True when a failed form answer of this org can run again (task 5568).
+
+    It needs :func:`forms_allowed` AND a place on ``CRM_FORM_RETRY_ORGS``, or
+    ``*`` there. It reads the settings on each call, so a reload applies a flip.
+    """
+    if not forms_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_form_retry_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_form_draft_orgs() -> frozenset[str]:
+    """The organization ids whose live forms keep a draft (WF-3c). Empty means
+    none."""
+    return _parse_orgs(str(get_settings().crm_form_draft_orgs or ""))
+
+
+def form_draft_allowed(organization_id: str | None) -> bool:
+    """True when the live forms of this org keep a draft (task 6092).
+
+    It needs :func:`forms_allowed` AND a place on ``CRM_FORM_DRAFT_ORGS``, or
+    ``*`` there. It reads the settings on each call, so a reload applies a flip.
+    """
+    if not forms_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_form_draft_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_form_kit_orgs() -> frozenset[str]:
+    """The organization ids whose forms take the question kit (WF-3d). Empty
+    means none."""
+    return _parse_orgs(str(get_settings().crm_form_kit_orgs or ""))
+
+
+def form_kit_allowed(organization_id: str | None) -> bool:
+    """True when a member of this org may save a choose-many question, a rating
+    or a "show only if" rule (task 6093).
+
+    It needs :func:`forms_allowed` AND a place on ``CRM_FORM_KIT_ORGS``, or ``*``
+    there. It reads the settings on each call, so a reload applies a flip.
+    """
+    if not forms_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_form_kit_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_forms_mail_orgs() -> frozenset[str]:
     """The organization ids whose forms may queue the thank-you mail (S13b).
     Empty means none."""
@@ -516,6 +635,26 @@ def funnel_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_funnel_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_touch_orgs() -> frozenset[str]:
+    """The organization ids that keep a touch (CRX 2a). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_touch_orgs or ""))
+
+
+def touch_allowed(organization_id: str | None) -> bool:
+    """True when the CRM of this org keeps and shows a touch (CRX 2a, task 6055).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_TOUCH_ORGS``, or ``*`` there. It reads the settings and
+    nothing else, and no module reads it at import, so a SIGHUP reload applies
+    a flip (``docs/flag_reload.md``).
+    """
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_touch_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -928,6 +1067,15 @@ async def require_crm_pipelines(
         raise HTTPException(status_code=404, detail="Not Found")
 
 
+async def require_crm_stage_edit(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization edits the stages of one pipeline
+    (CRM-M3c). It runs before the admin floor, so a dark org gets 404."""
+    if not stage_edit_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
 async def require_crm_forms(
     user: Annotated[UserContext, Depends(get_current_user)],
 ) -> None:
@@ -974,6 +1122,25 @@ async def require_form_landing(
     (CRM-FORMS WF-4). It is a dependency of the upload of a picture, after
     :func:`require_crm_forms`, so a dark org gets the same 404."""
     if not form_landing_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_form_retry(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless a failed form answer of the caller's organization can run
+    again (CRM-FORMS UX-1b2). A dark org gets the same 404 as with no forms."""
+    if not form_retry_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_form_draft(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the live forms of the caller's organization keep a draft
+    (CRM-FORMS WF-3c). It runs after :func:`require_crm_forms`, before the admin
+    check and before FastAPI reads a value, so a dark org gets the same 404."""
+    if not form_draft_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

@@ -30,6 +30,7 @@ import StartBox from "./StartBox";
 import type { TemplateId } from "../../lib/forms/templates";
 
 export const FORMS_EMPTY = "No forms yet.";
+export const PENDING_LINE = "With changes not published";
 export const FORMS_EMPTY_HINT = "A form lets visitors on your website send you a lead.";
 
 const GRID = "@3xl:grid-cols-[minmax(0,2fr)_5.5rem_minmax(0,2fr)_6rem_7rem_2.25rem]";
@@ -171,6 +172,9 @@ export default function FormsList({
                     <StatusChip accent={statusAccentOf(f.status)} label={STATUS_WORDS[f.status]} />
                   </span>
                 </div>
+                {f.has_pending ? (
+                  <p className="text-xs text-muted-foreground" data-forms-pending="">{PENDING_LINE}</p>
+                ) : null}
                 {seenText(f) ? (
                   <p className="truncate text-[11px] text-muted-foreground" data-forms-seen="">
                     {seenText(f)}

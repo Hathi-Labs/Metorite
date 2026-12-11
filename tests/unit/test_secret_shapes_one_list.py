@@ -30,6 +30,11 @@ _ALLOWED: dict[str, str] = {
         "acb_common, and test_console_dependency_boundary keeps the two apart. "
         "Its _KEY_SHAPE scrubs a vendor error and needs 6-character fragments."
     ),
+    "apps/connectors/tally_bridge/tally_bridge/diagnostics.py": (
+        "The Tally Bridge is a program on the customer's computer. Its pyproject "
+        "lists no acb_common and the program never ships it. Its _JWT scrubs one "
+        "log line of the diagnostics block, with no length floor (task 5878)."
+    ),
     "scripts/reaper.py": (
         "A stdlib-only operations script. It runs outside the workspace venv, so "
         "it cannot import acb_common."

@@ -219,13 +219,23 @@ async def test_the_receipt_names_each_filter(monkeypatch) -> None:
 async def test_the_receipt_of_a_dated_funnel_keeps_the_dates_once(monkeypatch) -> None:
     from acb_skills.answer_check import read_line
 
-    world = _World()
-    world.report = {**REPORT, "date_from": "2026-10-01", "date_to": "2026-12-10"}
-    _gateway(monkeypatch, world)
-    asked = {"date_from": "2026-10-01", "date_to": "2026-12-10"}
-    line = read_line(await _M.crm_funnel(**asked), asked, "crm_funnel")
-    assert line == ("Funnel of «Default list» into «Machines». Filters: entered from "
-                    "2026-10-01; entered to 2026-12-10.")
+    start, end = {"date_from": "2026-10-01"}, {"date_to": "2026-12-10"}
+    for asked, said, filters in (
+        ({**start, **end}, " from 2026-10-01 to 2026-12-10. A day",
+         "entered from 2026-10-01; entered to 2026-12-10"),
+        # One date leaves the other end open. It is not "for all dates".
+        (start, " into «Machines» from 2026-10-01. A day", "entered from 2026-10-01"),
+        (end, " into «Machines» to 2026-12-10. A day", "entered to 2026-12-10"),
+    ):
+        world = _World()
+        world.report = {**REPORT, **asked}
+        _gateway(monkeypatch, world)
+        out = await _M.crm_funnel(**asked)
+        assert said in out and "all dates" not in out
+        assert read_line(out, asked, "crm_funnel") == (
+            f"Funnel of «Default list» into «Machines». Filters: {filters}.")
+    _gateway(monkeypatch)
+    assert "into «Machines» for all dates. A day" in await _M.crm_funnel()
 
 
 # ── The pack is dark ────────────────────────────────────────────────────────
@@ -264,7 +274,7 @@ def test_the_flag_turns_it_on_beside_the_crm_records_pack(box, monkeypatch) -> N
 def test_the_set_of_an_org_off_the_flag_is_the_set_of_before(box) -> None:
     assert tp.packs_on(ORG) == frozenset(
         p for p in tp.PACKS if tp.is_pack(p)) - {
-            tp.MODULES_PACK, tp.FUNNEL_PACK, tp.AGENTS_PACK, tp.TEAM_CHATS_PACK}
+            tp.MODULES_PACK, tp.FUNNEL_PACK, tp.FORM_DRAFTS_PACK, tp.AGENTS_PACK, tp.TEAM_CHATS_PACK}
     assert {tp.FUNNEL_PACK, tp.MODULES_PACK} <= tp.hidden_packs(ORG)
 
 

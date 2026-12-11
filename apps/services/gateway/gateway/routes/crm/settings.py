@@ -133,13 +133,17 @@ from gateway.routes.crm.fill_rank import (
 )
 from gateway.routes.crm.flags import (
     crm_mirror_allowed,
+    form_draft_allowed,
+    form_kit_allowed,
     form_landing_allowed,
+    form_retry_allowed,
     form_studio_allowed,
     forms_allowed,
     funnel_allowed,
     journey_strip_allowed,
     modules_allowed,
     pipelines_allowed,
+    stage_edit_allowed,
     stage_time_allowed,
     value_groups_allowed,
 )
@@ -453,6 +457,13 @@ class CrmModeModel(BaseModel):
     pipeline_create: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRM-M3c (task 2042): ``true`` when ``CRM_STAGE_EDIT_ORGS`` holds this
+    #: Native CRM. Each deal pipeline then keeps its own column order, for
+    #: each member, and CRM settings edits its stages, for an admin. Each
+    #: other CRM leaves it OUT. Each route checks the flag again.
+    stage_edit: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRM-FORMS S2 (task 4936): ``true`` when ``CRM_FORMS_ORGS`` gives this
     #: Native CRM the web forms of CRM-M10. The rail shows Forms only then.
     #: Each other CRM leaves it OUT. Each form route checks the flag again (404).
@@ -501,6 +512,24 @@ class CrmModeModel(BaseModel):
     form_studio: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRM-FORMS UX-1b2 (task 5568): ``true`` when ``CRM_FORM_RETRY_ORGS`` holds
+    #: the org of this Native CRM. The form editor then shows the banners of FX-7
+    #: to FX-11. Each other CRM leaves it OUT.
+    form_retry: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRM-FORMS WF-3c (task 6092): ``true`` when ``CRM_FORM_DRAFT_ORGS`` lets a
+    #: live form of this Native CRM keep a draft. Each other CRM leaves it OUT.
+    #: Each route checks the flag again (404).
+    form_draft: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRM-FORMS WF-3d (task 6093): ``true`` when ``CRM_FORM_KIT_ORGS`` lets a
+    #: form of this Native CRM take choose many, a rating and "show only if". Each
+    #: other CRM leaves it OUT. Each save checks the flag again (409).
+    form_kit: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 #: CRM-Z10b: a Native CRM that the switch made. Read in Native mode only.
@@ -544,6 +573,7 @@ async def get_crm_mode(
         mode=mode, labels=labels, overlays=overlays or None, entities=entities,
         cutover_done=True if switched else None,
         pipeline_create=True if mode == "native" and pipelines_allowed(org) else None,
+        stage_edit=True if mode == "native" and stage_edit_allowed(org) else None,
         forms=True if mode == "native" and forms_allowed(org) else None,
         modules=True if mode == "native" and modules_allowed(org) else None,
         form_landing=True if mode == "native" and form_landing_allowed(org) else None,
@@ -552,6 +582,9 @@ async def get_crm_mode(
         stage_time=True if mode == "native" and stage_time_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
+        form_retry=True if mode == "native" and form_retry_allowed(org) else None,
+        form_draft=True if mode == "native" and form_draft_allowed(org) else None,
+        form_kit=True if mode == "native" and form_kit_allowed(org) else None,
     )
 
 

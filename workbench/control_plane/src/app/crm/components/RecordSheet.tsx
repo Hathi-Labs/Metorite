@@ -43,6 +43,7 @@ import CallOffer, { CallTap } from "./CallOffer";
 import FieldsPanel from "./FieldsPanel";
 import JourneyStrip from "./JourneyStrip";
 import { RecordCard, RecordFacts, RecordLoadFailed, RecordTabBar } from "./RecordShell";
+import RecordTouch from "./RecordTouch";
 import StatusPill from "./StatusPill";
 import Timeline, { TimelineItem } from "./Timeline";
 import type { DealContact, EntitySlug, Status, TimelineEntry } from "../lib/types";
@@ -425,6 +426,7 @@ export function RecordPage({
   return (
     <CallTap.Provider value={(phone) => setPendingCall({ id: String(record.id), phone })}>
     <div className="flex min-h-0 flex-1 flex-col" {...{ [RECORD_PAGE_ATTR]: "" }}>
+      <RecordTouch key={String(record.id)} record={record} />
       {/* The summary header (CRM-X4 item 1). It wraps in a narrow card. */}
       <div className="@container flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-4 py-3">
         {statuses.length > 0 && (

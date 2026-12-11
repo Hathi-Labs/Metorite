@@ -401,6 +401,49 @@ export function setPipelineFeed(id: string, feeds: string | null): Promise<DealP
   );
 }
 
+// The stages of one pipeline (CRM-M3c, task 2042). Native mode and an admin
+// only. Each write wakes `usePipelines`, so the board and the card follow.
+
+/** Put a stage in one pipeline: a `status_id`, or the `name` of a new stage. */
+export function addPipelineStage(id: string, body: Record<string, unknown>): Promise<DealPipeline> {
+  return writeAndWake(() =>
+    call<DealPipeline>(`/pipelines/${encodeURIComponent(id)}/stages`, { method: "POST", body: JSON.stringify(body) }),
+  );
+}
+
+/** Take a stage out of one pipeline. A stage that holds deals is a 409 with the count. */
+export function removePipelineStage(id: string, statusId: string): Promise<DealPipeline> {
+  return writeAndWake(() =>
+    call<DealPipeline>(`/pipelines/${encodeURIComponent(id)}/stages/${encodeURIComponent(statusId)}`, {
+      method: "DELETE",
+    }),
+  );
+}
+
+/** The win chance and the warning days of a stage in one pipeline. */
+export function setPipelineStageValues(
+  id: string,
+  statusId: string,
+  values: Record<string, number | null>,
+): Promise<unknown> {
+  return writeAndWake(() =>
+    call(`/pipelines/${encodeURIComponent(id)}/stages/${encodeURIComponent(statusId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(values),
+    }),
+  );
+}
+
+/** The column order of one pipeline. `seen` is the order the admin saw. */
+export function orderPipelineStages(id: string, ids: string[], seen?: string[]): Promise<DealPipeline> {
+  return writeAndWake(() =>
+    call<DealPipeline>(`/pipelines/${encodeURIComponent(id)}/stages/order`, {
+      method: "PUT",
+      body: JSON.stringify({ ids, ...(seen ? { seen } : {}) }),
+    }),
+  );
+}
+
 /**
  * The one place a deal changes lane. `board.moveRequest` decides the shape and
  * this issues it — the drag and the status pill therefore send the same
@@ -765,6 +808,8 @@ export type CrmModeBody = {
    * create a pipeline. Each other CRM leaves it out.
    */
   pipeline_create?: boolean;
+  /** CRM-M3c: true when `CRM_STAGE_EDIT_ORGS` opens the stages of each pipeline. */
+  stage_edit?: boolean;
   /**
    * CRM-FORMS-UI (task 4934): true when `CRM_FORMS_ORGS` lets this Native org
    * use the Forms section. Each other CRM leaves it out.
@@ -776,6 +821,12 @@ export type CrmModeBody = {
   value_groups?: boolean;
   /** WF-3a (task 6089): true when `CRM_FORM_STUDIO_ORGS` lets this org use the start box and the four steps. */
   form_studio?: boolean;
+  /** UX-1b2 (task 5568): true when `CRM_FORM_RETRY_ORGS` holds this org. The form editor shows its banners. */
+  form_retry?: boolean;
+  /** WF-3c (task 6092): true when `CRM_FORM_DRAFT_ORGS` holds this org. A live form then keeps its changes until Update. */
+  form_draft?: boolean;
+  /** WF-3d (task 6093): true when `CRM_FORM_KIT_ORGS` holds this org. The editor then offers choose many, a rating and "show only if". */
+  form_kit?: boolean;
   /**
    * CRX-1b (task 2734): true when `CRM_MODULES_ORGS` lets this Native org make
    * modules of its own. Each other CRM leaves it out.

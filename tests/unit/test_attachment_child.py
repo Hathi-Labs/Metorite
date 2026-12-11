@@ -28,7 +28,7 @@ import pytest
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant
 from acb_skills import attachment_child as ac
-from acb_skills import attachment_mail, attachment_ocr, child_confine
+from acb_skills import attachment_mail, attachment_ocr, attachment_old_office, child_confine
 from acb_skills import attachment_text as at
 from acb_skills import attachment_tools as tools
 from gateway import table_preview
@@ -455,14 +455,17 @@ class TestTheFaults:
         with pytest.raises(at.AttachmentRefused, match="reader stopped"):
             ac.extract_text(b"x", ".txt")
 
-    @pytest.mark.parametrize("module", [at, attachment_mail], ids=["text", "mail"])
+    @pytest.mark.parametrize("module", [at, attachment_mail, attachment_old_office],
+                             ids=["text", "mail", "old-office"])
     def test_each_refusal_of_a_reader_is_on_the_list(self, module) -> None:
         """A new sentence that is off the list would read as a crash."""
         formats = {*at.KIND_NAMES.values(), at._WORD, at._EXCEL, at._POWERPOINT, at._RTF}
-        kinds = {*at.SUPPORTED_SUFFIXES, *at.LEGACY_OFFICE, *at.TABLE_SUFFIXES}
+        kinds = {*at.READ_SUFFIXES, *at.TABLE_SUFFIXES}
+        old = at.OLD_OFFICE | at.ZIP_OFFICE
         by_arg = {"_not_readable": formats, "_not_utf8": formats, "_too_complex": formats,
                   "_too_large": formats, "unsupported_sentence": kinds, "_wrong_content": kinds,
-                  "_locked": kinds, "too_large_sentence": {None}}
+                  "_locked": kinds, "_password": kinds, "_damaged": old, "_secret": old,
+                  "too_large_sentence": {None}}
         seen = 0
         for node in ast.walk(ast.parse(Path(module.__file__).read_text(encoding="utf-8"))):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
@@ -524,15 +527,17 @@ async def test_one_organization_never_takes_every_slot(monkeypatch) -> None:
 # ── The fence (R7) ───────────────────────────────────────────────────────────
 
 #: The modules that parse. Only the child loads them to call them.
-_READER_MODULES = {"attachment_text", "attachment_mail"}
-#: What may call a reader of those modules: the two modules and the child.
+_READER_MODULES = {"attachment_text", "attachment_mail", "attachment_old_office"}
+#: The libraries that parse. Only a reader or the child imports one.
+_LIBRARIES = {"pypdf", "olefile", "xlrd"}
+#: What may call a reader of those modules: the modules and the child.
 _MAY_CALL = {PACKAGE / f"{n}.py" for n in (
-    "attachment_text", "attachment_mail", "attachment_text_worker")}
+    "attachment_text", "attachment_mail", "attachment_old_office", "attachment_text_worker")}
 
 
 def _is_reader(name: str) -> bool:
     return name in {"extract_text", "extract_table", "extract_slides", "mail_text",
-                    "html_to_lines"} or (
+                    "html_to_lines", "old_text", "xls_book"} or (
         name.startswith("_") and (name.endswith("_text") or name.startswith("_open")
                                   or name in {"_dispatch", "_read_deck", "_read_book"}))
 
@@ -554,10 +559,10 @@ def _direct_reads(source: str) -> list[str]:
             for alias in node.names:
                 if alias.name.rsplit(".", 1)[-1] in _READER_MODULES:
                     names.add(alias.asname or alias.name.rsplit(".", 1)[-1])
-                if alias.name.split(".")[0] == "pypdf":
-                    bad.append(f"line {node.lineno}: import pypdf")
-        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "pypdf":
-            bad.append(f"line {node.lineno}: import pypdf")
+                if alias.name.split(".")[0] in _LIBRARIES:
+                    bad.append(f"line {node.lineno}: import {alias.name}")
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in _LIBRARIES:
+            bad.append(f"line {node.lineno}: import {node.module}")
     for node in ast.walk(tree):
         if (isinstance(node, ast.Attribute) and _is_reader(node.attr)
                 and ((isinstance(node.value, ast.Name) and node.value.id in names)
@@ -575,7 +580,7 @@ class TestNoReaderRunsHere:
                 if path in _MAY_CALL or {"tests", "node_modules", ".venv"} & set(path.parts):
                     continue
                 source = path.read_text(encoding="utf-8", errors="replace")
-                if "attachment_" in source or "pypdf" in source:
+                if "attachment_" in source or any(n in source for n in _LIBRARIES):
                     bad += [f"{path.relative_to(REPO)}: {b}" for b in _direct_reads(source)]
         assert bad == [], "Call acb_skills.attachment_child. No reader runs in the gateway."
 
@@ -585,6 +590,7 @@ class TestNoReaderRunsHere:
         "import acb_skills.attachment_text\nacb_skills.attachment_text.extract_text(b'', '.pdf')",
         "def f():\n    from acb_skills.attachment_mail import mail_text",
         "from acb_skills import attachment_text\nattachment_text._pdf_text(b'', None)",
+        "import olefile", "from acb_skills.attachment_old_office import old_text",
         "import pypdf", "from pypdf.generic import DictionaryObject",
     ])
     def test_the_fence_sees_each_spelling(self, source) -> None:

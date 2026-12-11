@@ -298,6 +298,7 @@ _READERS = {
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
     "CRM_STAGE_TIME_ORGS": ("gateway.routes.crm.flags", "stage_time_allowed"),
     "CRM_TAX_ID_TERM_ORGS": ("gateway.routes.crm.flags", "tax_id_term_allowed"),
+    "CRM_TOUCH_ORGS": ("gateway.routes.crm.flags", "touch_allowed"),
     "CRM_VALUE_GROUPS_ORGS": ("gateway.routes.crm.flags", "value_groups_allowed"),
     "FORGE_ORGS": ("gateway.routes.projects.forge_checks", "forge_allowed"),
     "GITHUB_WRITEBACK_ORGS": ("gateway.github_writeback", "writeback_org_listed"),
@@ -651,6 +652,59 @@ def test_crm_form_results_orgs_reloads_and_its_reader_follows(env, monkeypatch) 
     env(**{**_START, "CRM_FORMS_ORGS": "", "CRM_FORM_RESULTS_ORGS": "acme"})
     fr.reload_flags()
     assert not crm_flags.form_results_allowed("acme")
+
+
+def test_crm_form_retry_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """CRM-FORMS UX-1b2, task 5568. The reload list holds the key, and the one
+    reader sees a change with no restart. It needs the forms flag too."""
+    assert fr.reloadable("CRM_FORM_RETRY_ORGS")
+    monkeypatch.setenv("CRM_FORM_RETRY_ORGS", "")
+    monkeypatch.setenv("CRM_FORMS_ORGS", "*")
+    get_settings.cache_clear()
+    assert not crm_flags.form_retry_allowed("acme")
+    env(**{**_START, "CRM_FORMS_ORGS": "*", "CRM_FORM_RETRY_ORGS": "acme"})
+    assert "CRM_FORM_RETRY_ORGS" in fr.reload_flags().applied
+    assert crm_flags.form_retry_allowed("acme")
+    assert not crm_flags.form_retry_allowed("globex")
+    env(**{**_START, "CRM_FORMS_ORGS": "", "CRM_FORM_RETRY_ORGS": "acme"})
+    fr.reload_flags()
+    assert not crm_flags.form_retry_allowed("acme")
+
+
+def test_crm_form_draft_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """CRM-FORMS WF-3c, task 6092. The reload list holds the key, and the one
+    reader of the draft of a live form sees a change with no restart. The reader
+    needs the forms flag too, so a list of one flag alone opens nothing."""
+    assert fr.reloadable("CRM_FORM_DRAFT_ORGS")
+    monkeypatch.setenv("CRM_FORM_DRAFT_ORGS", "")
+    monkeypatch.setenv("CRM_FORMS_ORGS", "*")
+    get_settings.cache_clear()
+    assert not crm_flags.form_draft_allowed("acme")
+    env(**{**_START, "CRM_FORMS_ORGS": "*", "CRM_FORM_DRAFT_ORGS": "acme"})
+    assert "CRM_FORM_DRAFT_ORGS" in fr.reload_flags().applied
+    assert crm_flags.form_draft_allowed("acme")
+    assert not crm_flags.form_draft_allowed("globex")
+    env(**{**_START, "CRM_FORMS_ORGS": "", "CRM_FORM_DRAFT_ORGS": "acme"})
+    fr.reload_flags()
+    assert not crm_flags.form_draft_allowed("acme")
+
+
+def test_crm_form_kit_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """CRM-FORMS WF-3d, task 6093. The reload list holds the key, and the one
+    reader of the question kit of a form sees a change with no restart. The reader
+    needs the forms flag too, so a list of one flag alone opens nothing."""
+    assert fr.reloadable("CRM_FORM_KIT_ORGS")
+    monkeypatch.setenv("CRM_FORM_KIT_ORGS", "")
+    monkeypatch.setenv("CRM_FORMS_ORGS", "*")
+    get_settings.cache_clear()
+    assert not crm_flags.form_kit_allowed("acme")
+    env(**{**_START, "CRM_FORMS_ORGS": "*", "CRM_FORM_KIT_ORGS": "acme"})
+    assert "CRM_FORM_KIT_ORGS" in fr.reload_flags().applied
+    assert crm_flags.form_kit_allowed("acme")
+    assert not crm_flags.form_kit_allowed("globex")
+    env(**{**_START, "CRM_FORMS_ORGS": "", "CRM_FORM_KIT_ORGS": "acme"})
+    fr.reload_flags()
+    assert not crm_flags.form_kit_allowed("acme")
 
 
 def test_crm_module_reread_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:

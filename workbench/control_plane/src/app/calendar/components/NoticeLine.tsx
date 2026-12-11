@@ -18,7 +18,7 @@ import AnchoredPanel from "@/components/ui/AnchoredPanel";
 import { moreWords, splitNotices, type Notice } from "../lib/notices";
 
 /** The height of the line, in the tokens of the app. Fixed, so the grid stays still. */
-export const NOTICE_LINE_HEIGHT = "h-10";
+export const NOTICE_LINE_HEIGHT = "h-[5.25rem] md:h-10";
 
 function Words({ n }: { n: Notice }) {
   return (
@@ -74,12 +74,12 @@ export function NoticeLine({ notices }: { notices: readonly Notice[] }) {
         inside.current = false;
         setHeld(false);
       }}
-      className={`flex ${NOTICE_LINE_HEIGHT} shrink-0 items-center gap-3 border-b border-border px-4 text-xs ${first ? "bg-warning/5" : ""}`}
+      className={`flex ${NOTICE_LINE_HEIGHT} shrink-0 flex-wrap content-center items-center gap-x-3 gap-y-1 border-b md:flex-nowrap border-border px-4 text-xs ${first ? "bg-warning/5" : ""}`}
     >
       {first && (
         <>
           <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-warning" />
-          <span className="min-w-0 flex-1 truncate text-foreground" title={`${first.text}${first.strong ?? ""}${first.rest ?? ""}`}>
+          <span className="line-clamp-2 min-w-0 flex-1 basis-[calc(100%-1.25rem)] text-foreground md:block md:basis-0 md:truncate" title={`${first.text}${first.strong ?? ""}${first.rest ?? ""}`}>
             <Words n={first} />
           </span>
           {first.secondary && (

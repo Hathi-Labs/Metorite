@@ -235,7 +235,7 @@ function Heading({
   return (
     <div className="flex flex-wrap items-start justify-between gap-x-3 px-4 pt-3">
       <div className="min-w-0">
-        <h3 className="flex min-h-6 items-center text-[11px] font-medium text-muted-foreground">{children}</h3>
+        <h3 className="flex min-h-6 items-center text-xs font-medium text-muted-foreground">{children}</h3>
         {note && <p className="text-xs text-muted-foreground">{note}</p>}
       </div>
       {right}

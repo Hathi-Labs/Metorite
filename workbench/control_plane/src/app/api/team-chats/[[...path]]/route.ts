@@ -10,6 +10,9 @@
  * - POST   /api/team-chats/search          search the messages (JSON)
  * - GET    /api/team-chats/{id}/messages   one page of a group
  * - GET    /api/team-chats/{id}/insights   what happened in a group
+ * - GET    /api/team-chats/my-day          the three items of My Day
+ * - POST   /api/team-chats/insights/{id}/not-needed   hide one of them
+ * - POST   /api/team-chats/insights/{id}/task         make a task from one (JSON)
  * - POST   /api/team-chats/{id}/import     add a later file (multipart)
  * - PATCH  /api/team-chats/{id}            the title, the readers, the period
  * - DELETE /api/team-chats/{id}            remove the group
@@ -20,12 +23,17 @@
  * The search is a POST, so that its words and the name of a person stand in no
  * URL, no log and no history. It is a read: it waits as a read does, and a
  * connection that the gateway refused is tried again.
+ *
+ * Each answer is `no-store`: it can hold the words of a group.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayFetch, gatewayHeaders, requireIdentity } from "@/lib/gateway";
 import { refuseUnsafePath } from "@/lib/gatewayPath";
 
 export const dynamic = "force-dynamic";
+
+/** An answer holds the words of a group, so no browser keeps a copy. */
+const NO_STORE = { "Cache-Control": "no-store" };
 
 /** Longer than `IMPORT_S` (170 s) of the gateway's `routes/team_chats/imports.py`. */
 const UPLOAD_MS = 180_000;
@@ -41,7 +49,7 @@ type Ctx = { params: Promise<{ path?: string[] }> };
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
 
 function refusal(status: number, code: string, message: string): NextResponse {
-  return NextResponse.json({ detail: { code, message } }, { status });
+  return NextResponse.json({ detail: { code, message } }, { status, headers: NO_STORE });
 }
 
 function upstreamUrl(path: string[], req: NextRequest): string {
@@ -87,7 +95,9 @@ async function forward(method: Method, req: NextRequest, ctx: Ctx): Promise<Next
   if (refused) return refused;
 
   const isSearch = method === "POST" && path.length === 1 && path[0] === "search";
-  const isUpload = method === "POST" && !isSearch;
+  // A new group, or a later file of one. Each other POST is JSON.
+  const isUpload =
+    method === "POST" && (path.length === 0 || (path.length === 2 && path[1] === "import"));
   const extra: Record<string, string> = {};
   let body: BodyInit | undefined;
   if (isUpload) {
@@ -96,7 +106,7 @@ async function forward(method: Method, req: NextRequest, ctx: Ctx): Promise<Next
     // Byte-exact, with the boundary of the browser.
     extra["Content-Type"] = req.headers.get("content-type") ?? "";
     body = Buffer.from(bytes);
-  } else if (isSearch || method === "PATCH") {
+  } else if (method === "POST" || method === "PATCH") {
     const text = await jsonBody(req);
     if (text instanceof NextResponse) return text;
     extra["Content-Type"] = "application/json";
@@ -117,7 +127,7 @@ async function forward(method: Method, req: NextRequest, ctx: Ctx): Promise<Next
     if (answer === null) {
       return refusal(res.ok ? 502 : res.status, "no_answer", "The server did not answer. Try again.");
     }
-    return NextResponse.json(answer, { status: res.status });
+    return NextResponse.json(answer, { status: res.status, headers: NO_STORE });
   } catch (err) {
     if (isUpload && err instanceof Error && err.name === "TimeoutError") {
       // The gateway stops an import before this wait ends, so nothing runs on.

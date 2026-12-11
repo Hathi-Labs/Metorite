@@ -1240,6 +1240,12 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "model": _AGENT_SESSION_REASON,
         "role": _AGENT_SESSION_REASON,  # SW-59a
         "dispatched_by": _DISPATCHED_BY_REASON,
+        # FORGE-3b: the CLI key of a start order. Only the `/starts` route builds it
+        # (`SeatStartIn`). A chat start names a seat with `connection_id` and sends no agent.
+        "agent": (
+            "The CLI key of a Forge start order (FORGE-3b). Only the /starts route "
+            "sets it. The chat start sends a seat and no agent key."
+        ),
     },
     # SW-115: the topology of the team that the run leads. Only a signed agent sends it.
     ("PUT", "/projects/agent-runs/{run_id}/plan"): {

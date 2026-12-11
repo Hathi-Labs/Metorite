@@ -192,6 +192,27 @@ describe("the pipeline at the top of the tab", () => {
   });
 });
 
+describe("the Refresh button of the tab", () => {
+  it("reads the funnel again, its sources and its open list too", () => {
+    const page = read("../page.tsx");
+    const reload = page.slice(page.indexOf("function reload()"), page.indexOf("useLiveRefresh("));
+    expect(reload).toMatch(/view\.tab === "reports"\) \{[^}]*setFunnelReload\(\(n\) => n \+ 1\);/);
+    const src = read("./FunnelScreen.tsx");
+    // The token is in the key of the read, so the effect runs and the old numbers fade.
+    expect(src).toContain("`${JSON.stringify(query)}#${reloadToken}`");
+    expect(src).toContain("if (reloadToken > 0) refreshSources();");
+    expect(src).toContain("<Dropped key={readKey}");
+  });
+});
+
+describe("the small text (UX_RUBRIC.md U15)", () => {
+  it("draws no text under 12 px in the funnel and the strip", () => {
+    for (const file of ["./FunnelScreen.tsx", "./ConversionStrip.tsx"]) {
+      expect(read(file)).not.toMatch(/text-\[(\d|10|11)px\]/);
+    }
+  });
+});
+
 describe("a report read beside the funnel", () => {
   const card = createElement("i", { "data-new-funnel": "" });
   const tree = (reports: typeof REPORTS | null, loading: boolean) =>
@@ -245,7 +266,7 @@ describe("the source picker", () => {
 
 describe("the wiring", () => {
   it("draws the new screen only with the flag, and the old funnel otherwise", () => {
-    expect(read("../page.tsx")).toContain("funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} /> : null}");
+    expect(read("../page.tsx")).toContain("funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} /> : null}");
     const draw = (funnelScreen: ReactNode) =>
       renderToStaticMarkup(createElement(Reports, { reports: REPORTS, loading: false, funnelScreen }));
     const card = createElement("i", { "data-new-funnel": "" });
@@ -257,6 +278,11 @@ describe("the wiring", () => {
       expect(draw(null)).toContain(block);
     }
     expect(read("../lib/useCrmMode.ts")).toContain("useModeBody(enabled)?.funnel === true");
+  });
+  it("keeps the numbers when a Refresh of the same question fails, and says so", () => {
+    const src = read("./FunnelScreen.tsx");
+    expect(src).toContain("{ ...r, key: queryKey, failed: message }");
+    expect(src).toContain("These are the numbers from before.");
   });
   it("computes no figure of its own", () => {
     expect(read("./FunnelScreen.tsx")).not.toMatch(/reached\s*[/*+-]|\.reduce\(/);

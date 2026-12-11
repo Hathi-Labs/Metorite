@@ -107,3 +107,18 @@ describe("the owner and the last day (review of PR 4393)", () => {
     expect(copyInput({ ...live, closes_at: "2026-11-01T23:59:00+00:00" }, ME).closes_at).toBeNull();
   });
 });
+
+describe("the required marks of the templates (review of PR 4393)", () => {
+  const marks = (id: (typeof TEMPLATES)[number]["id"]) => templateModel(id, lists, ME).fields.filter((f) => f.required).map((f) => f.label);
+  it("marks the city of a dealer, and no other extra question", () => {
+    const extras = TEMPLATES.flatMap((t) => t.extra.map((x) => [t.id, x.label]));
+    expect(extras).toHaveLength(3);
+    expect(extras.filter(([id, label]) => marks(id as never).includes(label))).toEqual([["dealer", "City or region"]]);
+  });
+  it("marks the phone of a service request and the company of a dealer", () => {
+    expect(marks("service")).toContain("Phone");
+    expect(marks("dealer")).toContain("Company");
+    expect(marks("quote")).not.toContain("Phone");
+    expect(marks("event")).not.toContain("Company");
+  });
+});

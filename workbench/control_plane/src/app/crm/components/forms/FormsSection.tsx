@@ -35,7 +35,7 @@ import { newerDetail, OPEN_FORM_TOOL, openFormPlan, startSide } from "../../lib/
 import type { FormsGate } from "../../lib/forms/formsFlag";
 import { getFormsApi } from "../../lib/forms/formsApi";
 import { codeOfError, FORM_GONE, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
-import { formsDirty } from "../../lib/forms/leaveGuard";
+import { formsDirty, mayOpenLate } from "../../lib/forms/leaveGuard";
 import type { RowAction } from "../../lib/forms/listModel";
 import { makeModuleOf, withTarget, type NewModuleAsk } from "../../lib/forms/moduleFromForm";
 import { copyInput, sendSentence, templateModel, type TemplateId } from "../../lib/forms/templates";
@@ -43,10 +43,11 @@ import { toInput } from "../../lib/forms/editorState";
 import { type moduleBody } from "../../lib/ownModules";
 import { publishWords } from "../../lib/forms/publishWords";
 import type { Form, FormIn, FormSummary, FormsLists } from "../../lib/forms/types";
-import { closeForm, NEW_FORM, openForm, selectFormTab, type CrmView } from "../../lib/urlState";
+import { closeForm, NEW_FORM, openForm, selectFormRange, selectFormTab, type CrmView } from "../../lib/urlState";
 import { CrmError } from "../../lib/api";
 import type { CreateRefusal } from "../NewModuleDialog";
 import FormEditor, { CLOSE_WORDS, type StatusAction } from "./FormEditor";
+import FormBanners from "./FormBanners";
 import FormModuleDialog from "./FormModuleDialog";
 import FormsList from "./FormsList";
 
@@ -77,6 +78,7 @@ function rowOf(form: Form, old?: FormSummary): FormSummary {
     submissions_7d: old?.submissions_7d ?? 0,
     submissions_total: form.submissions_total,
     seen_host: form.seen_on?.[0]?.host ?? null,
+    ...("pending" in form ? { has_pending: !!form.pending } : {}),
   };
 }
 
@@ -85,6 +87,10 @@ export default function FormsSection({
   landing = false,
   canMakeModule = false,
   studio = false,
+  banners = false,
+  drafts = false,
+  kit = false,
+  admin = false,
   memberEmail = null,
   view,
   onNavigate,
@@ -97,6 +103,14 @@ export default function FormsSection({
   canMakeModule?: boolean;
   /** `form_studio` of `GET /crm/mode`: the start box and the four steps (WF-3a). */
   studio?: boolean;
+  /** `form_retry` of `GET /crm/mode`: the editor shows the banners of FX-7 to FX-11 (task 5567). */
+  banners?: boolean;
+  /** `form_draft` of `GET /crm/mode`: a live form keeps its changes until Update (WF-3c). */
+  drafts?: boolean;
+  /** `form_kit` of `GET /crm/mode`: choose many, a rating and "show only if" (WF-3d). */
+  kit?: boolean;
+  /** A CRM admin. Only an admin changes a form in use, so each other member reads "Ask a CRM admin". */
+  admin?: boolean;
   /** The address of the member. A template and a copy use it as the privacy contact (WF-3a). */
   memberEmail?: string | null;
   view: CrmView;
@@ -106,6 +120,9 @@ export default function FormsSection({
   reloadToken?: number;
 }) {
   const toast = useToast();
+  const [fixPart, setFixPart] = useState<{ id: string; part: "target" | "fields" | "owner"; n: number } | null>(null);
+  // A press on a banner belongs to the form on screen.
+  useEffect(() => setFixPart(null), [view.form]);
   const [rows, setRows] = useState<FormSummary[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [lists, setLists] = useState<FormsLists | null>(null);
@@ -375,7 +392,7 @@ export default function FormsSection({
       } else {
         await status(ask.row.id, ask.kind, ask.kind === "publish" ? ask.form.version : 0);
         // With the steps on, a form that went live opens on Share, where the link and the code are (WF-3a).
-        if (ask.kind === "publish" && studio && viewNow.current.tab === "forms") onNavigate(openForm(viewNow.current, ask.row.id, "embed"));
+        if (ask.kind === "publish" && studio && mayOpenLate(viewNow.current, ask.row.id)) onNavigate(openForm(viewNow.current, ask.row.id, "embed"));
       }
     } catch (e) {
       say(formsErrorMessage(e), "error");
@@ -383,6 +400,8 @@ export default function FormsSection({
       if (codeOfError(e) === "version_conflict") return void askPublish(ask.row);
       // Take the member to the field. A fresh read gives the editor the newest version.
       if (codeOfError(e) === PRIVACY_CODE) {
+        // Edits that began while the publish ran stay on screen. The toast says what is missing.
+        if (studio && (formsDirty() || !mayOpenLate(viewNow.current, ask.row.id))) return;
         setContactFor(ask.row.id);
         setDetail(null);
         onNavigate(openForm(view, ask.row.id));
@@ -468,13 +487,22 @@ export default function FormsSection({
     }
     return (
       <>
+        {banners && current ? (
+          <FormBanners form={current} lists={lists} canFix={admin} onFix={(part) => setFixPart((p) => ({ id: current.id, part, n: (p?.n ?? 0) + 1 }))} />
+        ) : null}
         <FormEditor
           key={view.form}
           form={current}
+          failedAnswers={view.failedAnswers ?? false}
+          fixPart={fixPart?.id === view.form ? fixPart : null}
+          onFixed={() => setFixPart(null)}
+          onAllAnswers={() => onNavigate({ ...view, failedAnswers: false }, true)}
           landingOn={landing}
           lists={lists}
           tab={view.formTab ?? "edit"}
           onTab={(tab) => onNavigate(selectFormTab(view, tab), true)}
+          range={view.formRange ?? "all"}
+          onRange={(range) => onNavigate(selectFormRange(view, range), true)}
           contactRefused={contactFor === view.form}
           startOn={startSide(chatOpened, isNew ? null : view.form)}
           onBack={() => {
@@ -498,6 +526,33 @@ export default function FormsSection({
             const out = adopt(await api.update(current.id, input, version));
             setContactFor(null);
             say("Form saved");
+            return out;
+          }}
+          drafts={drafts}
+          kit={kit}
+          canUpdate={admin}
+          onHistory={() => toast.dismiss("crm:forms")}
+          onSaveDraft={async (keys, version, rebase) => {
+            const out = adopt(await getFormsApi().savePending(view.form as string, keys, version, rebase));
+            setContactFor(null);
+            say(out.pending ? "Saved. Visitors do not see it yet." : "Saved. The form is the same as the live one.");
+            return out;
+          }}
+          onUpdate={async (version) => {
+            const out = adopt(await getFormsApi().updateLive(view.form as string, version));
+            say(out.status === "paused" ? "Form updated" : "Your changes are live");
+            return out;
+          }}
+          onDiscardDraft={async (version) => {
+            const out = adopt(await getFormsApi().dropPending(view.form as string, version));
+            say("Changes discarded");
+            return out;
+          }}
+          onRestore={async (number, version) => {
+            const out = await getFormsApi().restore(view.form as string, number, version);
+            const { missing_pictures: _m, left_out: _l, ...form } = out;
+            adopt(form as Form);
+            say("You went back. Visitors do not see it yet.");
             return out;
           }}
           onStatus={(action, version) =>

@@ -201,7 +201,7 @@ export function Block({
   return (
     <section className="rounded-xl border border-border bg-card p-4 sm:p-5">
       <h2 className="text-sm font-semibold text-foreground">{title}</h2>
-      {note && <p className="text-[11px] text-muted-foreground">{note}</p>}
+      {note && <p className="text-xs text-muted-foreground">{note}</p>}
       <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
         {blurb}
         {method && <InfoTip label={`How ${title.toLowerCase()} is worked out`}>{method}</InfoTip>}

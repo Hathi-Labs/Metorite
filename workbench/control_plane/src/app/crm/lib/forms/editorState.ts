@@ -1,5 +1,6 @@
 import type { FormTab } from "../urlState";
 import { cleanDesign, colorIssue } from "./design";
+import { hasChoices, isKit, KIT_TYPES, ruleProblem } from "./kit";
 import { landingProblems } from "./landing";
 import { mailIssues, tidy as tidyMail } from "./mailModel";
 import { normaliseOrigin } from "./origins";
@@ -39,9 +40,17 @@ export const TYPE_LABELS: Record<FormFieldType, string> = {
   checkbox: "Tick box",
   number: "Number",
   date: "Date",
+  multiselect: "Choose many",
+  rating: "Rating (1 to 5)",
 };
 
 export const TYPES = Object.keys(TYPE_LABELS) as FormFieldType[];
+
+/** The types that the editor offers for a question. One that it has now is always there (WF-3d). */
+export const typesFor = (kit: boolean, now: FormFieldType): FormFieldType[] => TYPES.filter((t) => kit || t === now || !KIT_TYPES.includes(t));
+
+/** A question of these types shows no example text. */
+export const takesExample = (type: FormFieldType): boolean => type !== "checkbox" && !isKit(type);
 
 // A deal target names the record first: `contact.email`, `company.name`, `deal.amount`.
 const GROUPS: Record<string, string> = { contact: "Contact", company: "Company", deal: "Deal", lead: "Lead" };
@@ -230,9 +239,9 @@ export function setType(m: FormModel, key: string, type: FormFieldType, lists: P
       if (f.key !== key) return f;
       const fit = findMappable(lists, f.maps_to)?.types.includes(type) ?? false;
       const next: FormField = { ...f, type, maps_to: fit ? f.maps_to : null };
-      if (type === "select") next.options = f.options?.length ? f.options : ["Option 1"];
+      if (hasChoices(type)) next.options = f.options?.length ? f.options : ["Option 1"];
       else delete next.options;
-      if (type === "checkbox") delete next.placeholder;
+      if (!takesExample(type)) delete next.placeholder;
       return next;
     }),
   };
@@ -331,8 +340,9 @@ export function toInput(m: FormModel): FormIn {
     fields: m.fields.map((f) => {
       const out: FormField = { key: f.key, label: f.label.trim(), type: f.type, required: f.required, maps_to: f.maps_to };
       const ph = f.placeholder?.trim();
-      if (ph && f.type !== "checkbox") out.placeholder = ph;
-      if (f.type === "select") out.options = (f.options ?? []).map((o) => o.trim()).filter(Boolean);
+      if (ph && takesExample(f.type)) out.placeholder = ph;
+      if (f.show_if) out.show_if = { key: f.show_if.key, is: f.show_if.is };
+      if (hasChoices(f.type)) out.options = (f.options ?? []).map((o) => o.trim()).filter(Boolean);
       return out;
     }),
     daily_cap: m.daily_cap ?? CAP_DEFAULT,
@@ -397,18 +407,17 @@ export function pastCloseIssue(m: Pick<FormModel, "closes_at">, baseline: Pick<F
  * Each CRM field of the target that the CRM needs: a form that publishes must have a required question that saves to it.
  * A publish without it gets 422 `required_unmapped`, so the editor says it first.
  */
-export function requiredIssues(m: FormModel, lists: Pick<FormsLists, "targets">): Issue[] {
+export function requiredIssues(m: Pick<FormModel, "target" | "fields">, lists: Pick<FormsLists, "targets">): Issue[] {
+  return missingFields(m, lists).map((crm) => ({ section: "fields", message: `The CRM needs ${crm}. Add a required question that saves to it, then publish.` }));
+}
+
+/** The names of those CRM fields, such as "the Lead's phone". */
+export function missingFields(m: Pick<FormModel, "target" | "fields">, lists: Pick<FormsLists, "targets">): string[] {
   const target = targetOf(lists, m.target);
   if (!target) return [];
-  const out: Issue[] = [];
-  for (const need of target.fields.filter((f) => f.required)) {
-    const has = m.fields.some((f) => f.required && f.maps_to && placesOf(f.maps_to).includes(need.field_key));
-    if (!has) {
-      const crm = `${groupOf(m.target, need.field_key, target.label)} ${need.label.toLowerCase()}`;
-      out.push({ section: "fields", message: `The CRM needs ${crm}. Add a required question that saves to it, then publish.` });
-    }
-  }
-  return out;
+  return target.fields
+    .filter((need) => need.required && !m.fields.some((f) => f.required && !f.show_if && f.maps_to && placesOf(f.maps_to).includes(need.field_key)))
+    .map((need) => `${groupOf(m.target, need.field_key, target.label)} ${need.label.toLowerCase()}`);
 }
 
 /** The date of a `closes_at` for an input of type date. */
@@ -458,12 +467,14 @@ export function validate(m: FormModel, lists: FormsLists): Issue[] {
   // Fields.
   if (m.fields.length === 0) out.push({ section: "fields", message: "Add at least one field." });
   const seen: FormField[] = [];
-  for (const f of m.fields) {
+  for (const [at, f] of m.fields.entries()) {
     const label = f.label.trim();
     const bad = (message: string) => out.push({ section: "fields", fieldKey: f.key, message });
     if (!label) bad("Every field needs a label.");
     else if (label.length > LABEL_MAX) bad(`The label "${label.slice(0, 20)}…" is too long. Use ${LABEL_MAX} letters at most.`);
-    if (f.type === "select" && optionsCount(f) === 0) bad(`"${label || "A dropdown list"}" needs at least one option.`);
+    const rule = ruleProblem(m, at);
+    if (rule) bad(rule);
+    if (hasChoices(f.type) && optionsCount(f) === 0) bad(`"${label || TYPE_LABELS[f.type]}" needs at least one option.`);
     if (!f.maps_to) continue;
     const hit = findMappable(lists, f.maps_to);
     if (!hit || f.maps_to.target_id !== m.target) {
@@ -486,6 +497,7 @@ export function validate(m: FormModel, lists: FormsLists): Issue[] {
     if (first) {
       bad(`"${first.label.trim() || "A field"}" and "${label || "another field"}" fill the same CRM field (${crm}). Each CRM field takes one answer.`);
     } else seen.push(f);
+    if (hit.required && f.required && f.show_if) bad(`The CRM needs ${crm}, so "${label || "this field"}" must always show.`);
     if (hit.required && !f.required) bad(`The CRM needs ${crm}. Make "${label || "this field"}" required.`);
   }
   const identity = (set: Set<string>) => m.fields.some((f) => f.maps_to?.target_id === m.target && set.has(f.maps_to.field_key));

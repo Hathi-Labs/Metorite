@@ -7,7 +7,8 @@
  * they are four steps: Design (`edit`), Answers, Publish (`embed`) and Results, and one Publish button saves
  * and then asks. Edit has the settings on the left and the preview
  * on the right (a Settings and Preview switch on a phone). A Save bar pins to
- * the bottom with Save and Discard and a mark for edits not saved.
+ * the bottom with Save and Discard and a mark for edits not saved. A click on the page shows the settings of one
+ * part only (WF-3b, `lib/forms/pagePick.ts`), and Escape shows the list of the questions again.
  *
  * The status changes only through Publish, Pause and Close. They are off while
  * there are unsaved edits, so a status change never hides the work of another
@@ -15,7 +16,7 @@
  * The rules are in `lib/forms/editorState.ts`. This file only draws them.
  */
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import UnsavedMark from "@/components/UnsavedMark";
 import { StatusChip } from "@/components/StatusChip";
@@ -53,6 +54,7 @@ import {
   pastCloseIssue,
   patchModel,
   PRIVACY_STEP,
+  STEP_OF,
   removeField,
   requiredIssues,
   setMapping,
@@ -69,15 +71,18 @@ import {
 } from "../../lib/forms/editorState";
 import { ownedBy } from "../../lib/forms/templates";
 import { addSwitchQuestion, asksBeforeMove, followChoices, moveWords, retarget, routingIssues, rulesSentence } from "../../lib/forms/routing";
-import { codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
+import { clashKeys, codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
+import { clashesOf, draftBody, draftChanges, keepsDraft, restoredWords, shownForm, updateBody, updateNotes, savedWords, updateTitle, withoutKeys } from "../../lib/forms/drafts";
 import { followRead, keepEdits, landAnswer, takeRead, type Held } from "../../lib/forms/followServer";
+import { followRules, sourcesFor } from "../../lib/forms/kit";
 import { LATE_PICTURE, placePicture } from "../../lib/forms/landing";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
+import { livePick, type PagePick } from "../../lib/forms/pagePick";
 import { FIX_FIRST, moduleIssues, type NewModuleAsk } from "../../lib/forms/moduleFromForm";
 import { publishAsks, publishWords } from "../../lib/forms/publishWords";
 import type { Form, FormIn, FormsLists } from "../../lib/forms/types";
-import type { FormTab } from "../../lib/urlState";
+import type { FormRange, FormTab } from "../../lib/urlState";
 import { Card } from "../SettingsCards";
 import ConsentWordingView from "./ConsentWordingView";
 import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInput";
@@ -91,11 +96,17 @@ import { MOVE_NOTE } from "./FormModuleDialog";
 import FormPreview from "./FormPreview";
 import LandingCard from "./LandingCard";
 import LookCard from "./LookCard";
+import PartSettings, { pickTitle, QuestionList, QUESTIONS_NOTE } from "./PartSettings";
 import { ThankYouMailSection } from "./ThankYouMailCard";
 import NewerVersionNotice from "./NewerVersionNotice";
+import DraftBar, { ChangeList, ClashList } from "./DraftBar";
+import HistoryPanel from "./HistoryPanel";
 
 export const CLOSE_WORDS = "Closing is final. The form takes no more answers, and it cannot open again.";
 export const CLOSED_NOTE = "A closed form cannot open again.";
+export const DISCARD_WORDS = "Nobody but your team saw these changes. The form goes back to what visitors see now. You cannot undo this.";
+export const DISCARD_BOTH = "The edits that you did not save go too.";
+export const MODULE_WAITS = "This form has changes that are not published. Publish or discard them first. Then make the module.";
 export const SAVE_FIRST = "Save or discard your changes first.";
 export const PRIVACY_HINT = "Publish needs this address. The privacy notice tells visitors to write to it.";
 export const NAME_HIDDEN = "Your page shows the headline, not this name.";
@@ -135,6 +146,8 @@ export default function FormEditor({
   lists,
   tab,
   onTab,
+  range = "all",
+  onRange,
   onSave,
   onStatus,
   onReload,
@@ -151,14 +164,42 @@ export default function FormEditor({
   studio = false,
   memberEmail = null,
   onAskPublish,
+  failedAnswers = false,
+  onAllAnswers,
+  fixPart = null,
+  onFixed,
+  drafts = false,
+  kit = false,
+  canUpdate = true,
+  onHistory,
+  onSaveDraft,
+  onUpdate,
+  onDiscardDraft,
+  onRestore,
 }: {
   /** Null makes a new form. A newer version of the open form follows `lib/forms/followServer.ts`. */
   form: Form | null;
   lists: FormsLists;
   tab: FormTab;
   onTab: (tab: FormTab) => void;
+  /** The range of dates of the Results step. The link holds it (task 6103). */
+  range?: FormRange;
+  onRange?: (range: FormRange) => void;
   /** `version` is null for a new form. */
   onSave: (input: FormIn, version: number | null) => Promise<Form>;
+  /** `form_draft` of `GET /crm/mode` (WF-3c): a live form keeps its changes until Update. Off: a save is live, as before. */
+  drafts?: boolean;
+  /** `form_kit` of `GET /crm/mode` (WF-3d, task 6093): choose many, a rating and "show only if". */
+  kit?: boolean;
+  /** Keep `keys`, the whole draft of a live form. */
+  onSaveDraft?: (keys: Partial<FormIn>, version: number, rebase?: string[]) => Promise<Form>;
+  /** A CRM admin: Update, Discard and "Go back" show (WF-3c). */
+  canUpdate?: boolean;
+  /** History opens. A message that is over the page goes away. */
+  onHistory?: () => void;
+  onUpdate?: (version: number) => Promise<Form>;
+  onDiscardDraft?: (version: number) => Promise<Form>;
+  onRestore?: (number: number, version: number) => Promise<Form & { missing_pictures: string[]; left_out: string[] }>;
   /** `version` is the one that the member saw, for a publish. */
   onStatus: (action: StatusAction, version: number) => Promise<Form>;
   /** Read the form again, after a version conflict. */
@@ -191,12 +232,19 @@ export default function FormEditor({
   memberEmail?: string | null;
   /** A new form was saved by Publish, so this editor is gone. The section shows the question of the publish. */
   onAskPublish?: (form: Form) => void;
+  /** The Results step shows the failed answers only (task 5568). `onAllAnswers` shows each answer. */
+  failedAnswers?: boolean;
+  onAllAnswers?: () => void;
+  /** A banner was pressed: show that part. `n` counts the presses (task 5567). */
+  fixPart?: { part: "target" | "fields" | "owner"; n: number } | null;
+  /** The part is on screen, so the press is done. */
+  onFixed?: () => void;
 }) {
   const uid = useId();
   const branding = useOrgBranding();
   const initial = useMemo(
-    () => (form ? modelOf(form) : studio ? ownedBy(withContact(blankModel(lists), memberEmail), lists, memberEmail) : blankModel(lists)),
-    [form, lists, studio, memberEmail],
+    () => (form ? modelOf(shownForm(form, drafts)) : studio ? ownedBy(withContact(blankModel(lists), memberEmail), lists, memberEmail) : blankModel(lists)),
+    [form, lists, studio, memberEmail, drafts],
   );
   const [baseline, setBaseline] = useState<FormModel>(initial);
   const [model, setModel] = useState<FormModel>(initial);
@@ -209,8 +257,12 @@ export default function FormEditor({
   const [mobilePreview, setMobilePreview] = useState(startOn === "preview");
   const [leaving, setLeaving] = useState(false);
   // A publish holds the form that its question shows, so a newer save of the chat does not go live unseen (WF-6a).
-  const [asking, setAsking] = useState<"close" | "move" | { publish: Form } | null>(null);
+  const [asking, setAsking] = useState<"close" | "move" | "discard" | { publish: Form } | { update: Form } | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
+  // WF-3c: the keys that an Update refused because the live form changed, what a "Go back" did, and History.
+  const [clash, setClash] = useState<string[]>([]);
+  const [restored, setRestored] = useState<string[]>([]);
+  const [history, setHistory] = useState(false);
   const [changing, setChanging] = useState(false);
   const [saved, setSaved] = useState<Form | null>(form);
   // The server answered 409 `mail_off`: the thank-you mail is off for the org (S13d).
@@ -231,10 +283,31 @@ export default function FormEditor({
   const issues = useMemo(() => [...validate(model, lists), ...ruleIssues, ...(past ? [past] : [])], [model, lists, ruleIssues, past]);
   // WF-3a: what a publish needs and a save does not. A publish without it gets 422 `required_unmapped`.
   const [gate, setGate] = useState<Issue[]>([]);
-  useEffect(() => setGate([]), [model]);
+  useEffect(() => setGate((g) => (g.length > 0 ? [] : g)), [model]);
+  // WF-3b: the part that the member picked on the page or in the list of the questions. Null shows the list.
+  const [pick, setPick] = useState<PagePick | null>(null);
   // The scroll box of Design and Answers. A new step starts at the top.
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(() => scroller.current?.scrollTo?.({ top: 0 }), [tab]);
+  // Another step ends the pick, so a return to Design shows the list and takes no focus (WF-3b).
+  useEffect(() => setPick(null), [step]);
+  // A banner of the form points at one part. Go to its step and end the pick, then bring the part into view ONCE.
+  useEffect(() => {
+    if (!fixPart) return;
+    setMobilePreview(false);
+    setPick(null);
+    const home = studio ? STEP_OF[fixPart.part] : "edit";
+    if (step !== home) onTab(home);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fixPart]);
+  useEffect(() => {
+    if (!fixPart || mobilePreview || pick || step !== (studio ? STEP_OF[fixPart.part] : "edit")) return;
+    const part = scroller.current?.querySelector(`[data-forms-part="${fixPart.part}"]`);
+    if (!part) return;
+    part.scrollIntoView({ block: "start" });
+    onFixed?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fixPart, step, mobilePreview, pick]);
   // A publish that the CRM would refuse shows its words. Bring them into view.
   useEffect(() => {
     if (gate.length > 0) scroller.current?.querySelector("[data-forms-gate]")?.scrollIntoView({ block: "center" });
@@ -243,9 +316,55 @@ export default function FormEditor({
   const fieldIssues = (key: string) => (tried ? issues.filter((i) => i.fieldKey === key).map((i) => i.message) : []);
   const looseFieldIssues = bySection("fields").filter((i) => !i.fieldKey);
 
+  const at = studio && step === "edit" ? livePick(landingOn || pick?.kind !== "page" ? pick : null, model) : null;
+  const root = useRef<HTMLDivElement>(null);
+  function pickPart(next: PagePick) {
+    setPick(next);
+    setMobilePreview(false);
+    scroller.current?.scrollTo?.({ top: 0 });
+  }
+  // The question that was open, for the focus after Escape. Empty: the first one.
+  const backTo = useRef<string | null>(null);
+  /** Show the list again, with the focus on the question that was open. */
+  const unpick = useCallback(() => {
+    if (pick) backTo.current = pick.kind === "question" ? pick.key : "";
+    setPick(null);
+  }, [pick]);
+  useEffect(() => {
+    if (pick || backTo.current === null) return;
+    const rows = [...(root.current?.querySelectorAll<HTMLElement>("[data-forms-question]") ?? [])];
+    const row = rows.find((r) => r.dataset.formsQuestion === backTo.current) ?? rows[0];
+    backTo.current = null;
+    row?.querySelector("button")?.focus();
+  }, [pick]);
+  // A picked question that is gone ends the pick, so a new question with its key does not open by itself.
+  const dead = pick !== null && step === "edit" && at === null;
+  useEffect(() => {
+    if (!dead) return;
+    // The chat can take a question away while the member types there. Then the focus stays where it is.
+    const el = document.activeElement;
+    if (!el || el === document.body || root.current?.contains(el)) unpick();
+    else setPick(null);
+  }, [dead, unpick]);
+  const picked = at !== null;
+  useEffect(() => {
+    if (!picked) return;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      // Not for a dialog, an open list or the chat: they take Escape for themselves.
+      const mine = el === document.body ? !document.querySelector('[aria-modal="true"]') : !!el && !!root.current?.contains(el);
+      if (e.key !== "Escape" || e.isComposing || !mine || el?.closest('[aria-expanded="true"]')) return;
+      unpick();
+    };
+    // In the capture phase, so a list that closes on this key still reads as open.
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [picked, unpick]);
+
   /** Show the Edit settings, then the effect below moves to the field. */
   function pointToContact(e: unknown) {
-    if (codeOfError(e) !== PRIVACY_CODE) return;
+    // The member may have pressed Back while the call ran. Then nothing pulls the member back.
+    if (codeOfError(e) !== PRIVACY_CODE || !here.current) return;
     setContactAsk((n) => n + 1);
     setMobilePreview(false);
     const at = studio ? PRIVACY_STEP : "edit";
@@ -255,9 +374,17 @@ export default function FormEditor({
   const privacyStep = studio ? PRIVACY_STEP : "edit";
   useEffect(() => {
     if (!contactAsk || step !== privacyStep) return;
-    const input = document.getElementById(`${uid}-privacy`);
-    input?.scrollIntoView({ block: "center" });
-    input?.focus({ preventScroll: true });
+    // The question of the publish may still be closing. WebKit gives its focus back late, so wait until it is gone.
+    let frame = requestAnimationFrame(function point() {
+      if (document.querySelector('[aria-modal="true"]')) {
+        frame = requestAnimationFrame(point);
+        return;
+      }
+      const input = document.getElementById(`${uid}-privacy`);
+      input?.scrollIntoView({ block: "center" });
+      input?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [contactAsk, step, privacyStep, uid]);
   // A publish from the list opens the editor on Design. The field is on another step, so go there once.
   useEffect(() => {
@@ -293,7 +420,7 @@ export default function FormEditor({
 
   /** Take the answer of a call that began with `started`. Words typed since then stay, and show as unsaved. */
   function land(started: FormModel, out: Form): Form {
-    const held = landAnswer(started, latest.current, out);
+    const held = landAnswer(started, latest.current, out, drafts);
     hold(held);
     if (!isDirty(held.model, held.baseline)) setGeneration((n) => n + 1);
     setTried(false);
@@ -310,7 +437,7 @@ export default function FormEditor({
 
   /** Take the form of the server as the new saved state. */
   function replace(out: Form) {
-    hold(takeRead(out));
+    hold(takeRead(out, drafts));
     setGeneration((n) => n + 1);
     setTried(false);
     setError(null);
@@ -319,10 +446,10 @@ export default function FormEditor({
 
   // WF-6a: the chat saved a newer version of this form. With no edits it shows at once, in the same
   // tab and place. A save or a status change of this editor answers with its own version.
-  const follow = saving || changing ? "none" : followRead({ saved, baseline, model }, form);
+  const follow = saving || changing ? "none" : followRead({ saved, baseline, model }, form, drafts);
   if (form && follow === "take") replace(form);
   else if (form && follow !== "none" && form.version === madeVersion) replace(form);
-  else if (form && follow === "keep") hold(keepEdits({ saved, baseline, model }, form));
+  else if (form && follow === "keep") hold(keepEdits({ saved, baseline, model }, form, drafts));
 
   const set = (patch: Partial<FormModel>) => setModel((m) => patchModel(m, patch));
 
@@ -339,17 +466,25 @@ export default function FormEditor({
       if (studio) {
         // The preview may cover the settings in a narrow pane. Show the step that holds the problem.
         setMobilePreview(false);
+        setPick(null);
         onTab(stepToShow(found, step));
       }
       return null;
     }
-    if (!moveAgreed && asksBeforeMove(saved, base, baseline)) {
+    // WF-3c: a change of a live form moves nothing before Update, and Update says where answers go.
+    const draft = keepsDraft(saved, drafts) && onSaveDraft ? saved : null;
+    if (!moveAgreed && !draft && asksBeforeMove(saved, base, baseline)) {
       setAsking("move");
       return null;
     }
     setSaving(true);
     try {
       const started = base;
+      if (draft && onSaveDraft) {
+        const out = await onSaveDraft(draftBody(draft, baseline, base), draft.version);
+        setRestored([]);
+        return land(started, out);
+      }
       return land(started, await onSave(toInput(base), saved?.version ?? null));
     } catch (e) {
       if (codeOfError(e) === "version_conflict") setConflict(true);
@@ -368,6 +503,7 @@ export default function FormEditor({
 
   /** "New module": the dialog opens when nothing in the form stops the save of it (WF-2d). */
   function newModule() {
+    if (keepsDraft(saved, drafts) && (dirty || saved?.pending)) return setStatusError(MODULE_WAITS);
     const stop = moduleIssues(model, lists, !saved);
     if (stop.length > 0) {
       setTried(true);
@@ -375,6 +511,7 @@ export default function FormEditor({
       // The marked question may be on another step (WF-3a).
       if (studio) {
         setMobilePreview(false);
+        setPick(null);
         onTab(stepToShow(stop, step));
       }
       return;
@@ -409,8 +546,9 @@ export default function FormEditor({
       const started = model;
       land(started, await run());
       // A form that went live opens on Share, where its link and its code are (WF-3a).
-      if (live && studio) {
+      if (live && studio && here.current) {
         setMobilePreview(false);
+        scroller.current?.scrollTo?.({ top: 0 });
         onTab("embed");
       }
       if (ask === "publish") {
@@ -422,6 +560,8 @@ export default function FormEditor({
       }
     } catch (e) {
       if (codeOfError(e) === "version_conflict") setConflict(true);
+      // A key that this editor cannot show as a choice has its own words.
+      else if (codeOfError(e) === "live_changed" && saved && clashesOf(saved, clashKeys(e), lists).length > 0) setClash(clashKeys(e));
       else setStatusError(formsErrorMessage(e, "The status did not change."));
       pointToContact(e);
     } finally {
@@ -447,6 +587,7 @@ export default function FormEditor({
       setTried(true);
       setGate(need);
       setMobilePreview(false);
+      setPick(null);
       return onTab(stepToShow(need, step));
     }
     let ready = saved;
@@ -468,7 +609,70 @@ export default function FormEditor({
     else void act(() => onStatus("publish", ready.version), null, true);
   }
 
-  const asked = asking !== null && typeof asking === "object" ? asking.publish : null;
+  /** Make the draft of a live form live (WF-3c): save what changed, check what a publish needs, then ask. */
+  async function updateNow() {
+    setStatusError(null);
+    const need = requiredIssues(model, lists);
+    if (need.length > 0) {
+      setTried(true);
+      setGate(need);
+      setMobilePreview(false);
+      setPick(null);
+      return onTab(stepToShow(need, step));
+    }
+    const ready = dirty ? await save() : saved;
+    // Edits that end where the live form is leave nothing to update.
+    if (ready?.pending) setAsking({ update: ready });
+  }
+
+  /** Take parts out of the draft, or keep them over what is live now, after the live form changed. */
+  async function settle(keys: string[], mine: boolean) {
+    if (!saved || !onSaveDraft) return;
+    const held = saved.pending ?? {};
+    await act(async () => {
+      // One request, so a request that fails loses no change.
+      const out = mine ? await onSaveDraft(held, saved.version, keys) : await onSaveDraft(withoutKeys(held, keys), saved.version);
+      setClash((all) => all.filter((k) => !keys.includes(k)));
+      return out;
+    });
+  }
+
+  async function goBack(number: number) {
+    if (!saved || !onRestore) return;
+    // The answer of the call is the form on screen, so the read of the section waits.
+    setChanging(true);
+    try {
+      const { missing_pictures, left_out, ...out } = await onRestore(number, saved.version);
+      replace(out as Form);
+      setClash([]);
+      setPick(null);
+      setRestored(restoredWords(out as Form, missing_pictures, left_out));
+      setHistory(false);
+      onTab("edit");
+      setMobilePreview(true);
+    } catch (e) {
+      if (codeOfError(e) !== "version_conflict") throw e;
+      setHistory(false);
+      setConflict(true);
+    } finally {
+      setChanging(false);
+    }
+  }
+
+  const asked = asking !== null && typeof asking === "object" && "publish" in asking ? asking.publish : null;
+  const updating = asking !== null && typeof asking === "object" && "update" in asking ? asking.update : null;
+  const keeps = keepsDraft(saved, drafts);
+  const waiting = keeps && (dirty || !!saved?.pending);
+  const clashes = saved && clash.length > 0 ? clashesOf(saved, clash, lists) : [];
+  // The last choice is made, so Update is next. It takes the focus when it is on again.
+  const chose = useRef(false);
+  useEffect(() => {
+    if (clashes.length > 0) chose.current = true;
+    else if (chose.current && !changing) {
+      chose.current = false;
+      root.current?.querySelector<HTMLElement>("[data-forms-update]")?.focus();
+    }
+  }, [clashes.length, changing]);
   const note = saveNote(!!saved, dirty);
   const title = saved?.name || model.name.trim() || "New form";
   const pipelines = [...lists.pipelines].sort((a, b) => a.position - b.position);
@@ -484,6 +688,7 @@ export default function FormEditor({
 
   const lookCard = (
     <LookCard noLogo={branding !== null && !branding.logo}
+      only={at?.kind === "words" ? "words" : at?.kind === "look" ? "look" : undefined}
       design={model.design ?? {}}
       formName={model.name}
       onChange={(patch) => setModel((m) => patchModel(m, { design: { ...m.design, ...patch } }))}
@@ -596,30 +801,69 @@ export default function FormEditor({
     </Card>
   );
 
+  const fieldRow = (key: string, as?: "div") => {
+    const i = model.fields.findIndex((x) => x.key === key);
+    const f = model.fields[i];
+    if (!f) return null;
+    return (
+      <FieldRow
+        key={`${generation}:${f.key}`}
+        as={as}
+        field={f}
+        index={i}
+        count={model.fields.length}
+        target={model.target}
+        lists={lists}
+        issues={fieldIssues(f.key)}
+        kit={kit}
+        sources={model.routing?.field_key === f.key ? [] : sourcesFor(model.fields, f.key)}
+        onPatch={(patch) =>
+          setModel((m) => {
+            const next = patchField(m, f.key, patch);
+            return followRules(m, followChoices(m, next));
+          })
+        }
+        onType={(type) => setModel((m) => setType(m, f.key, type, lists))}
+        onMap={(mapping) => setModel((m) => setMapping(m, f.key, mapping))}
+        onMove={(dir) => setModel((m) => moveField(m, f.key, dir))}
+        onRemove={() => setModel((m) => removeField(m, f.key))}
+      />
+    );
+  };
+
   const fieldsCard = (
-    <Card title="Fields" note="What the visitor fills in. Saves to says where each answer goes in your CRM.">
+    <Card
+      title={studio ? "Questions" : "Fields"}
+      note={studio ? QUESTIONS_NOTE : "What the visitor fills in. Saves to says where each answer goes in your CRM."}
+    >
       <div className="space-y-3 p-4">
-        <ul className="space-y-3">
-          {model.fields.map((f, i) => (
-            <FieldRow
-              key={`${generation}:${f.key}`}
-              field={f}
-              index={i}
-              count={model.fields.length}
-              target={model.target}
-              lists={lists}
-              issues={fieldIssues(f.key)}
-              onPatch={(patch) => setModel((m) => followChoices(m, patchField(m, f.key, patch)))}
-              onType={(type) => setModel((m) => setType(m, f.key, type, lists))}
-              onMap={(mapping) => setModel((m) => setMapping(m, f.key, mapping))}
-              onMove={(dir) => setModel((m) => moveField(m, f.key, dir))}
-              onRemove={() => setModel((m) => removeField(m, f.key))}
+        {studio ? (
+          model.fields.length > 0 ? (
+            <QuestionList
+              fields={model.fields}
+              issuesOf={fieldIssues}
+              onPick={(key) => pickPart({ kind: "question", key })}
+              onMove={(key, dir) => setModel((m) => moveField(m, key, dir))}
+              onRemove={(key) => setModel((m) => removeField(m, key))}
             />
-          ))}
-        </ul>
+          ) : null
+        ) : (
+          <ul className="space-y-3">{model.fields.map((f) => fieldRow(f.key))}</ul>
+        )}
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" size="sm" icon="Plus" onClick={() => setModel((m) => addField(m, newField(m.fields)))}>
-            Add field
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="Plus"
+            onClick={() => {
+              if (!studio) return setModel((m) => addField(m, newField(m.fields)));
+              // The new question has no words yet, so its settings open at once.
+              const made = newField(latest.current.fields);
+              setModel((m) => addField(m, made));
+              pickPart({ kind: "question", key: made.key });
+            }}
+          >
+            {studio ? "Add question" : "Add field"}
           </Button>
           <span className="text-xs text-muted-foreground">Or add:</span>
           {COMMON_FIELDS.map((c) => (
@@ -793,6 +1037,7 @@ export default function FormEditor({
       fields={model.fields}
       formName={model.name}
       dirty={dirty}
+      waits={keeps && !!saved?.pending && "confirmation_mail" in saved.pending}
       unavailable={mailOff}
       issues={bySection("mail").map((i) => i.message)}
       onChange={(confirmation_mail) => set({ confirmation_mail })}
@@ -875,11 +1120,12 @@ export default function FormEditor({
         ) : note === "dirty" ? (
           <UnsavedMark label />
         ) : (
-          <span className="text-muted-foreground">{note === "not_saved" ? "Not saved yet" : "All changes saved."}</span>
+          <span className="text-muted-foreground">{note === "not_saved" ? "Not saved yet" : keeps && saved?.pending ? "Saved, and not live yet." : "All changes saved."}</span>
         )}
       </div>
       <Button variant="ghost" size="md" onClick={discard} disabled={!dirty || saving}>
-        Discard
+        {/* The bar of a live form has "Discard changes", for what is saved. */}
+        {keeps ? "Undo edits" : "Discard"}
       </Button>
       {/* With the steps on, Publish is the one main button, so Save is the quiet one. */}
       <Button variant={studio ? "secondary" : "primary"} size="md" onClick={() => void save()} loading={saving} disabled={!canSave(!!saved, dirty)}>
@@ -913,6 +1159,9 @@ export default function FormEditor({
     </Card>
   );
 
+  // Design with the steps on: a click on the page picks a part (WF-3b).
+  const design = studio && step === "edit";
+
   // With the flag off: one long column, as before. With it on: the steps of WF-3a.
   const settings = (
     <div className="space-y-4">
@@ -921,9 +1170,9 @@ export default function FormEditor({
           {lookCard}
           {landingCard}
           {nameCard}
-          {placeCard}
-          {fieldsCard}
-          {ownerCard}
+          <div data-forms-part="target">{placeCard}</div>
+          <div data-forms-part="fields">{fieldsCard}</div>
+          <div data-forms-part="owner">{ownerCard}</div>
           {originsCard}
           {tagsCard}
           {afterCard}
@@ -932,16 +1181,24 @@ export default function FormEditor({
         </>
       ) : step === "answers" ? (
         <>
-          {placeCard}
-          {ownerCard}
+          <div data-forms-part="target">{placeCard}</div>
+          <div data-forms-part="owner">{ownerCard}</div>
           {afterCard}
           {mailCard}
           {consentCard}
         </>
+      ) : at ? (
+        <PartSettings pick={at} title={pickTitle(at, model.fields)} onBack={unpick}>
+          {at.kind === "question" ? fieldRow(at.key, "div") : null}
+          {at.kind === "words" || at.kind === "look" ? lookCard : null}
+          {at.kind === "words" ? nameCard : null}
+          {at.kind === "page" ? landingCard : null}
+          {at.kind === "consent" ? consentCard : null}
+        </PartSettings>
       ) : (
         <>
           {nameCard}
-          {fieldsCard}
+          <div data-forms-part="fields">{fieldsCard}</div>
           {lookCard}
           {landingCard}
         </>
@@ -950,7 +1207,7 @@ export default function FormEditor({
   );
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-forms-editor="">
+    <div ref={root} className="flex min-h-0 flex-1 flex-col" data-forms-editor="">
       <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-4 py-2.5">
         <Button
           variant="ghost"
@@ -965,13 +1222,25 @@ export default function FormEditor({
         <h2 className="min-w-0 flex-1 basis-40 truncate text-sm font-semibold text-foreground" title={title}>{title}</h2>
         {dirty ? <UnsavedMark /> : null}
         <span className="inline-flex flex-wrap items-center gap-2" data-forms-status="">
-          <StatusChip accent={statusAccentOf(saved?.status ?? "draft")} label={STATUS_WORDS[saved?.status ?? "draft"]} />
-          {studio && (!saved || saved.status === "draft" || saved.status === "paused") ? (
+          {/* The bar below says the state in full. */}
+          {waiting ? null : <StatusChip accent={statusAccentOf(saved?.status ?? "draft")} label={STATUS_WORDS[saved?.status ?? "draft"]} />}
+          {waiting && canUpdate ? (
+            <Button variant="primary" data-forms-update="" size="sm" icon="Radio" disabled={changing || saving} onClick={() => void updateNow()}>
+              Update
+            </Button>
+          ) : null}
+          {keeps && saved?.status === "paused" ? (
+            // The draft stays a draft: this makes the form that was live take answers again.
+            <Button variant={waiting ? "secondary" : "primary"} size="sm" icon="Radio" disabled={dirty || changing} onClick={publish}>
+              Resume
+            </Button>
+          ) : null}
+          {studio && !keeps && (!saved || saved.status === "draft" || saved.status === "paused") ? (
             <Button variant="primary" size="sm" icon="Radio" disabled={changing || saving} onClick={() => void publishNow()}>
               {saved?.status === "paused" ? "Resume" : "Publish"}
             </Button>
           ) : null}
-          {!studio && saved && (saved.status === "draft" || saved.status === "paused") ? (
+          {!studio && !keeps && saved && (saved.status === "draft" || saved.status === "paused") ? (
             <Button variant="primary" size="sm" icon="Radio" disabled={dirty || changing} onClick={publish}>
               {saved.status === "paused" ? "Resume" : "Publish"}
             </Button>
@@ -986,21 +1255,37 @@ export default function FormEditor({
               Close
             </Button>
           ) : null}
+          {drafts && saved && saved.status !== "draft" ? (
+            <Button variant="ghost" size="sm" icon="History" onClick={() => {
+              onHistory?.();
+              setHistory(true);
+            }}>
+              History
+            </Button>
+          ) : null}
         </span>
       </header>
       {!saved && !studio ? <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">Save the form to publish it.</p> : null}
       {saved?.status === "closed" ? <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">{CLOSED_NOTE}</p> : null}
-      {saved && dirty && saved.status !== "closed" && (!studio || saved.status === "live") ? (
+      {waiting && saved ? (
+        <DraftBar form={saved} lists={lists} dirty={dirty} busy={changing || saving} notice={saved.pending ? restored : []} canUpdate={canUpdate} onDiscard={() => setAsking("discard")} />
+      ) : restored.length > 0 ? (
+        <p role="status" className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">{restored.join(" ")}</p>
+      ) : null}
+      {clashes.length > 0 && canUpdate ? (
+        <ClashList changes={clashes} busy={changing || dirty} onKeepLive={(keys) => void settle(keys, false)} onUseMine={(keys) => void settle(keys, true)} />
+      ) : null}
+      {saved && dirty && !keeps && saved.status !== "closed" && (!studio || saved.status === "live") ? (
         <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">
           {SAVE_FIRST} {studio ? "Then you can pause or close the form." : "Then you can change the status."}
         </p>
       ) : null}
       {form && follow === "ask" ? (
-        <NewerVersionNotice onShow={() => replace(form)} onKeep={() => hold(keepEdits({ saved, baseline, model }, form))} />
+        <NewerVersionNotice onShow={() => replace(form)} onKeep={() => hold(keepEdits({ saved, baseline, model }, form, drafts))} />
       ) : null}
       {statusError ? <p className="border-b border-border px-4 py-1.5 text-xs text-destructive" role="alert">{statusError}</p> : null}
       {/* Results has no save bar, so a Publish that fails there says why here. */}
-      {step === "results" && error ? <p className="border-b border-border px-4 py-1.5 text-xs text-destructive" role="alert">{error} Your edits are kept.</p> : null}
+      {studio && step === "results" && error ? <p className="border-b border-border px-4 py-1.5 text-xs text-destructive" role="alert">{error} Your edits are kept.</p> : null}
       <div className="border-b border-border px-4">
         <Tabs
           tabs={
@@ -1034,11 +1319,13 @@ export default function FormEditor({
 
       {studio && step === "embed" && saved ? (
         <>
-          <div className="@container min-h-0 flex-1 overflow-y-auto p-4">
+          <div ref={scroller} className="@container min-h-0 flex-1 overflow-y-auto p-4">
             <div className="mx-auto max-w-3xl space-y-4">
               {/* The link and the code come first: after "Go live" they are what the member came for. */}
               <EmbedTab
                 form={saved}
+                drafts={drafts}
+                linkFirst
                 dirty={dirty}
                 onRotate={() => act(onRotate)}
                 lists={lists}
@@ -1059,6 +1346,7 @@ export default function FormEditor({
           <div className="mx-auto max-w-3xl">
             <EmbedTab
               form={saved}
+              drafts={drafts}
               dirty={dirty}
               onRotate={() => act(onRotate)}
               lists={lists}
@@ -1073,14 +1361,14 @@ export default function FormEditor({
       ) : step === "results" && saved ? (
         <div className="@container min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-3xl">
-            <ResultsTab form={saved} onShare={() => onTab("embed")} />
+            <ResultsTab form={saved} range={range} onRange={onRange} onShare={() => onTab("embed")} failedOnly={failedAnswers} onAll={onAllAnswers} />
           </div>
         </div>
       ) : (
         <>
           {/* The pane decides, not the window: the docked chat can leave the editor 500 px wide on a 1440 px screen. */}
           <div data-forms-pane="" className="@container flex min-h-0 flex-1 flex-col">
-            <div className="flex items-center gap-2 border-b border-border px-4 py-2 @4xl:hidden">
+            <div className={`flex items-center gap-2 border-b border-border px-4 py-2 ${design ? "@3xl:hidden" : "@4xl:hidden"}`}>
               <Tabs
                 tabs={[
                   { id: "settings", label: "Settings" },
@@ -1093,10 +1381,10 @@ export default function FormEditor({
               />
             </div>
             <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto p-4">
-              <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] items-start gap-6 @4xl:grid-cols-[minmax(22rem,1fr)_minmax(0,28rem)]">
-                <div className={`@container ${mobilePreview ? "hidden @4xl:block" : ""}`}>{settings}</div>
-                <div className={`min-w-0 ${mobilePreview ? "" : "hidden @4xl:block"} @4xl:sticky @4xl:top-0`}>
-                  <FormPreview form={model} wording={previewWording} landing={landingOn} />
+              <div className={`mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] items-start gap-6 ${design ? "@3xl:grid-cols-[minmax(18rem,1fr)_minmax(0,24rem)] " : ""}@4xl:grid-cols-[minmax(22rem,1fr)_minmax(0,28rem)]`}>
+                <div className={`@container ${mobilePreview ? (design ? "hidden @3xl:block" : "hidden @4xl:block") : ""}`}>{settings}</div>
+                <div className={`min-w-0 ${mobilePreview ? "" : design ? "hidden @3xl:block" : "hidden @4xl:block"} ${design ? "@3xl:sticky @3xl:top-0" : "@4xl:sticky @4xl:top-0"}`}>
+                  <FormPreview form={model} wording={previewWording} landing={landingOn} pick={design ? { picked: at, onPick: pickPart } : undefined} />
                 </div>
               </div>
             </div>
@@ -1131,6 +1419,60 @@ export default function FormEditor({
         }}
         onCancel={() => setAsking(null)}
       />
+      <ConfirmDialog
+        open={updating !== null}
+        title={updating ? updateTitle(updating) : "Update the live form?"}
+        body={updating ? updateBody(updating) : ""}
+        confirmLabel="Update"
+        confirmVariant="primary"
+        icon="Radio"
+        onConfirm={() => {
+          setAsking(null);
+          if (updating && onUpdate) {
+            void act(async () => {
+              const out = await onUpdate(updating.version);
+              setClash([]);
+              setRestored([]);
+              return out;
+            });
+          }
+        }}
+        onCancel={() => setAsking(null)}
+      >
+        {updating ? (
+          <>
+            <div className="max-h-64 overflow-y-auto">
+              <ChangeList changes={draftChanges(updating, lists)} label="What Update changes" />
+            </div>
+            {updateNotes(updating, lists).map((line) => (
+              <p key={line} className="text-xs text-foreground">{line}</p>
+            ))}
+            <p className="text-xs text-muted-foreground">{savedWords(updating, lists)}</p>
+          </>
+        ) : null}
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={asking === "discard"}
+        title="Discard your changes?"
+        body={[saved ? savedWords(saved, lists) : "", dirty ? DISCARD_BOTH : "", DISCARD_WORDS].filter(Boolean).join(" ")}
+        confirmLabel="Discard changes"
+        cancelLabel="Keep them"
+        icon="Undo2"
+        onConfirm={() => {
+          setAsking(null);
+          if (!saved || !onDiscardDraft) return;
+          void act(async () => {
+            const out = await onDiscardDraft(saved.version);
+            setClash([]);
+            setRestored([]);
+            return out;
+          });
+        }}
+        onCancel={() => setAsking(null)}
+      />
+      {history && saved ? (
+        <HistoryPanel form={saved} lists={lists} unpublished={waiting} canGoBack={keeps && canUpdate} onClose={() => setHistory(false)} onRestore={goBack} />
+      ) : null}
       <ConfirmDialog
         open={asking === "move"}
         title={MOVE_TITLE}

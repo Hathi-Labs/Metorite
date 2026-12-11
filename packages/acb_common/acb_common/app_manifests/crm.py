@@ -137,6 +137,23 @@ _FORM_DRAFT = (
     "The chat has no unsaved form. Its card shows each value before the write."
 )
 
+#: CRM-M10-UX-1b2 (task 5568): the try of an admin on one failed answer.
+_FORM_AGAIN = (
+    "A CRM admin runs one failed answer again, on that answer in the Results tab. "
+    "The chat reads no answer of a visitor, so it cannot show which one it would run."
+)
+
+#: The discard of the draft of a live form (WF-3c, task 6092).
+_FORM_VERSION = (
+    "The History panel of the editor draws one old version of a form. The chat names "
+    "the versions with crm_get_form, and crm_restore_form puts one in the draft."
+)
+_FORM_DISCARD = (
+    "The editor button that drops the changes of a live form that nobody published. "
+    "It loses work, so the person presses it. The chat changes a value back with "
+    "crm_update_form."
+)
+
 #: The exempt kind ``download`` of the chat parity table.
 _DOWNLOAD = (
     "The ZIP file of every CRM record is a download for the browser. The chat "
@@ -481,14 +498,16 @@ CRM = App(
         # (CRM-M4b). The RENAME has no chat tool yet. A row holds a tool or a
         # planned slice, never both, so the CRM-M2j row of the spec tracks it.
         Route("PATCH", "/crm/pipelines/{pipeline_id}", "crm_create_pipeline", "B", off_door=_SETUP),
-        Route("POST", "/crm/pipelines/{pipeline_id}/stages", "", "B",
-              planned="CRM-M2j", off_door=_SETUP),
-        Route("DELETE", "/crm/pipelines/{pipeline_id}/stages/{status_id}", "", "C",
-              planned="CRM-M2j", off_door=_SETUP),
-        # CRM-M3b: the win chance and the warning days of a stage in one
-        # pipeline. It ships dark with no UI, and CRM-M2j gives the chat its tool.
-        Route("PATCH", "/crm/pipelines/{pipeline_id}/stages/{status_id}", "", "B",
-              planned="CRM-M2j", off_door=_SETUP),
+        # CRM-M3c (task 2042): the stages of one pipeline. The three stage
+        # tools take a `pipeline`, so the chat gets no new tool.
+        Route("POST", "/crm/pipelines/{pipeline_id}/stages", "crm_edit_status", "B",
+              off_door=_SETUP),
+        Route("PUT", "/crm/pipelines/{pipeline_id}/stages/order", "crm_order_statuses", "B",
+              off_door=_SETUP),
+        Route("DELETE", "/crm/pipelines/{pipeline_id}/stages/{status_id}",
+              "crm_delete_status", "C", off_door=_SETUP),
+        Route("PATCH", "/crm/pipelines/{pipeline_id}/stages/{status_id}", "crm_edit_status", "B",
+              off_door=_SETUP),
         # ── forms ──
         # CRM-FORMS S2 (task 4936, crm_conversational.md CRM-M10): the web forms
         # ship dark behind CRM_FORMS_ORGS. S10 (task 4943) gives each route its
@@ -533,9 +552,25 @@ CRM = App(
         # the questions of a form, on one card.
         Route("POST", "/crm/forms/{form_id}/module", "crm_module_from_form", "B",
               off_door=_DOOR_WRITE),
+        # CRM-FORMS WF-3c (task 6092, dark behind CRM_FORM_DRAFT_ORGS): the draft of a
+        # live form, its Update and its old versions. The PUT is the write of
+        # crm_update_form on a live form, and crm_get_form names the versions.
+        Route("PUT", "/crm/forms/{form_id}/pending", "crm_update_form", "B",
+              off_door=_DOOR_WRITE),
+        Route("DELETE", "/crm/forms/{form_id}/pending", "", "X", reason=_FORM_DISCARD),
+        Route("POST", "/crm/forms/{form_id}/update", "crm_publish_form_changes", "C",
+              off_door=_DOOR_WRITE),
+        Route("GET", "/crm/forms/{form_id}/versions", "crm_get_form", "A",
+              off_door=_DOOR_READ),
+        Route("GET", "/crm/forms/{form_id}/versions/{number}", "", "X", reason=_FORM_VERSION),
+        Route("POST", "/crm/forms/{form_id}/versions/{number}/restore", "crm_restore_form", "B",
+              off_door=_DOOR_WRITE),
         # CRM-M10-UX-4 (task 5014): the test submit of a CRM admin. It writes
         # nothing: the route rolls its savepoint back, so a held chat keeps it.
         Route("POST", "/crm/forms/{form_id}/test", "crm_test_form", "A", off_door=_DOOR_READ),
+        # CRM-M10-UX-1b2 (task 5568, dark behind CRM_FORM_RETRY_ORGS).
+        Route("POST", "/crm/forms/{form_id}/submissions/{submission_id}/retry", "", "X",
+              reason=_FORM_AGAIN),
         # CRM-FORMS S13b (task 5349): the approval of the thank-you mail.
         Route("POST", "/crm/forms/{form_id}/confirmation-mail/approve", "", "X",
               reason=_MAIL_APPROVAL),

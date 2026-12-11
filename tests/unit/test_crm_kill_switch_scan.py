@@ -32,6 +32,8 @@ _SWITCHES = frozenset({
     "crm_modules_orgs",
     # CRX rung 4a: the list of the journey log.
     "crm_journey_log_orgs",
+    # CRM-M3c: the list of the stage editor of each pipeline.
+    "crm_stage_edit_orgs",
     # CRX rung 4c: the list of the funnel of drop-offs.
     "crm_funnel_orgs",
     # CRX rung 5a: the list of the journey strip.
@@ -40,6 +42,11 @@ _SWITCHES = frozenset({
     "crm_stage_time_orgs",
     # CRX rung 2b: the list of the value groups.
     "crm_value_groups_orgs",
+    # CRX rung 2a: the list of the touch.
+    "crm_touch_orgs",
+    # CRM-FORMS WF-3c: the list of the draft of a live form.
+    "crm_form_draft_orgs",
+    "crm_form_kit_orgs",
 })
 
 

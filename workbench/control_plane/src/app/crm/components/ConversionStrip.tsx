@@ -69,7 +69,7 @@ export default function ConversionStrip({
             {stripCells(report, entity).map((cell) => (
               <li key={cell.key} className="flex min-w-0 items-center gap-2">
                 {cell.gap && (
-                  <span className="w-16 text-center text-[11px] leading-tight text-muted-foreground">
+                  <span className="w-16 text-center text-xs leading-tight text-muted-foreground">
                     <span className="block text-xs font-semibold text-foreground">{cell.gap.percent}</span>
                     {cell.gap.words}
                   </span>
@@ -79,13 +79,13 @@ export default function ConversionStrip({
                     {cell.label} · <span className="tabular-nums">{cell.reached}</span>
                   </span>
                   {cell.median && (
-                    <span className="block text-[11px] text-muted-foreground">{cell.median}</span>
+                    <span className="block text-xs text-muted-foreground">{cell.median}</span>
                   )}
                 </span>
               </li>
             ))}
           </ol>
-          <p className="mt-2 text-[11px] text-muted-foreground">
+          <p className="mt-2 text-xs text-muted-foreground">
             {stripScope(entity, owner, report.zone)}
           </p>
         </>
