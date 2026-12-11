@@ -8,7 +8,7 @@
  * for a person who cannot see it are required.
  */
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -17,7 +17,7 @@ import { formsErrorMessage } from "../../lib/forms/formsErrors";
 import { ALT_MAX, CAPTION_MAX, pictureIssue } from "../../lib/forms/landing";
 
 export const PICTURE_HINT = "or drop one here. A PNG or a JPEG, 5 MB at most.";
-export const PICTURE_ON = "The picture is on the page. See it in the preview.";
+export const pictureOn = (file: string | null | undefined): string => `${file ? file : "The picture"} is on the page. See it in the preview.`;
 export const PICTURE_BUSY = "Adding the picture…";
 export const ALT_NAME = "What it shows, for people who cannot see it";
 export const ALT_NEEDED = "Write this before you save.";
@@ -41,14 +41,23 @@ export default function PictureFields({
   part,
   uid,
   first,
+  file,
   onPatch,
+  onMade,
+  onSay,
   onFirst,
 }: {
   part: Record<string, unknown>;
   uid: string;
   /** The picture is the first part, so it shows beside the headline. */
   first: boolean;
+  /** The name of the file, when it is known. */
+  file?: string | null;
   onPatch: (patch: Record<string, unknown>) => void;
+  /** A picture arrived. `was` is the picture of this part when its upload began. */
+  onMade: (made: { id: string; name: string | null }, was: string) => void;
+  /** Words for the member when these boxes are gone before the answer came. */
+  onSay: (words: string) => void;
   onFirst: () => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -56,18 +65,28 @@ export default function PictureFields({
   const [over, setOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const has = str(part.id) !== "";
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
 
-  const take = async (file: File | undefined) => {
-    if (!file || busy) return;
-    const issue = pictureIssue(file);
+  const take = async (chosen: File | undefined) => {
+    if (!chosen || busy) return;
+    const issue = pictureIssue(chosen);
     setError(issue);
     if (issue) return;
     setBusy(true);
+    const was = str(part.id);
     try {
-      const made = await getFormsApi().picture(await base64Of(file));
-      onPatch({ id: made.id });
+      onMade(await getFormsApi().picture(await base64Of(chosen), chosen.name), was);
     } catch (e) {
-      setError(formsErrorMessage(e, "The picture was not added. Check your connection, then try again."));
+      const words = formsErrorMessage(e, "The picture was not added. Check your connection, then try again.");
+      // A save, another tab or the chat can close these boxes while the file goes up.
+      if (here.current) setError(words);
+      else onSay(words);
     } finally {
       setBusy(false);
     }
@@ -93,7 +112,7 @@ export default function PictureFields({
           <Button variant="secondary" size="sm" icon="Image" disabled={busy} onClick={() => input.current?.click()}>
             {has ? "Choose another picture" : "Choose a picture"}
           </Button>
-          <span className="text-xs text-muted-foreground" role="status">{busy ? PICTURE_BUSY : has ? PICTURE_ON : PICTURE_HINT}</span>
+          <span className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]" role="status">{busy ? PICTURE_BUSY : has ? pictureOn(file) : PICTURE_HINT}</span>
         </div>
         <Input
           ref={input}
@@ -102,10 +121,10 @@ export default function PictureFields({
           className="hidden"
           aria-label="Choose a picture"
           onChange={(e) => {
-            const file = e.target.files?.[0];
+            const chosen = e.target.files?.[0];
             // The same file twice in a row is a change too.
             e.target.value = "";
-            void take(file);
+            void take(chosen);
           }}
         />
         {error ? <p className="text-xs text-destructive" role="alert">{error}</p> : null}

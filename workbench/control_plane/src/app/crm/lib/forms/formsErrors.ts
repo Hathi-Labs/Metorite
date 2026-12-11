@@ -37,7 +37,7 @@ export const FORM_ERROR_WORDS: Record<string, string> = {
   picture_too_large: "This picture is larger than 5 MB. Make it smaller, then add it again.",
   picture_invalid: "This file is not a picture that a page can show. Use another one, as a PNG or a JPEG.",
   picture_busy: "Other pictures are being read now. Try again in a moment.",
-  pictures_full: "Your company holds 100 pictures, and each one is on a page. Take a picture out of a page that you no longer use. It leaves a day later, and then there is room.",
+  pictures_full: "Your company holds 100 pictures, the most that it can. Take a picture out of a form that you no longer use, and save that form. A picture that no form uses makes room one hour after it was added.",
   unknown_picture: "A picture of this page is gone. Choose it again.",
   mail_off: "Thank-you mail is off for your company. Ask the owner to turn it on.",
   mailbox_required: "Pick the mailbox that sends the thank-you mail, then save.",

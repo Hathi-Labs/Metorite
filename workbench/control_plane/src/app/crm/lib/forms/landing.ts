@@ -117,6 +117,19 @@ export function firstPart(landing: Landing, index: number): Landing {
   return { parts: [part, ...landing.parts.filter((_, i) => i !== index)] };
 }
 
+/**
+ * Put the picture `id` into the picture part that held `was` when its upload began ("" for a blank part).
+ * A save or a change of the chat can make the page a new object while a file goes up, so this looks at the
+ * page as it is now. Null: no part holds `was`, so there is no place for it.
+ */
+export function placePicture(landing: Landing | null | undefined, was: string, id: string): Landing | null {
+  const at = landing?.parts.findIndex((p) => p.kind === "picture" && str(p.id) === was) ?? -1;
+  return landing && at >= 0 ? patchPart(landing, at, { id }) : null;
+}
+
+/** What the editor says when a picture has no place on the page any more. */
+export const LATE_PICTURE = "The picture was not added, because the page changed while it was read. Add it again.";
+
 /** Take a part out. The form stays: the page needs it. */
 export function removePart(landing: Landing, index: number): Landing {
   if (landing.parts[index]?.kind === "form") return landing;

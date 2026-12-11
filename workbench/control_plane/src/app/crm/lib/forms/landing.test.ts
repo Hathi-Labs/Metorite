@@ -9,6 +9,7 @@ import {
   firstPart,
   KIND_NAMES,
   landingProblems,
+  LATE_PICTURE,
   movePart,
   nearLimit,
   NO_WORDS_YET,
@@ -17,6 +18,7 @@ import {
   patchPart,
   PICTURE_BYTES,
   pictureIssue,
+  placePicture,
   readyLanding,
   removePart,
   restorePart,
@@ -129,6 +131,17 @@ describe("a picture of a landing page (LP-3)", () => {
     const gone = removePart(l, 0);
     expect(undoAfterRemove(null, l, ["a", "b"], gone, l.parts[0]).before).toBe(l);
     expect(patchPart(l, 0, { id: "p-2" }).parts[0]).toEqual(picture({ id: "p-2" }));
+  });
+  it("lands a late picture where its part is now, or says that it has no place", () => {
+    // A save makes the page a new object, with a new order too when the member moved a part.
+    const saved = page(blankPart("text"), picture({ id: "old" }), picture({ id: "two" }));
+    expect(placePicture(saved, "old", "new")?.parts.map((p) => p.id ?? p.kind)).toEqual(["text", "new", "two", "form"]);
+    expect(placePicture(page(picture({ id: "two" }), picture({ id: "old" })), "old", "new")?.parts[1].id).toBe("new");
+    expect(placePicture(page(blankPart("picture")), "", "new")?.parts[0].id).toBe("new");
+    expect(saved.parts[1].id).toBe("old");
+    for (const gone of [page(picture({ id: "two" })), page(), null, undefined]) expect(placePicture(gone, "old", "new")).toBeNull();
+    expect(placePicture(page({ kind: "text", id: "old" }), "old", "new")).toBeNull();
+    expect(LATE_PICTURE).toContain("Add it again.");
   });
   it("refuses a file in words before it is sent", () => {
     const file = (over = {}) => ({ name: "a.jpg", type: "image/jpeg", size: 10, ...over });
