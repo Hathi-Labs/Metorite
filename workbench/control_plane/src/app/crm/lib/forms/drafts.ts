@@ -14,9 +14,9 @@ import type { Form, FormField, FormIn, FormsLists } from "./types";
 export const keepsDraft = (form: Pick<Form, "status"> | null, drafts: boolean): boolean =>
   drafts && (form?.status === "live" || form?.status === "paused");
 
-/** The form as the editor shows it: the draft over the live values. A form with no draft is itself. */
-export function shownForm<T extends Form>(form: T): T {
-  return form.pending && (form.status === "live" || form.status === "paused") ? { ...form, ...form.pending } : form;
+/** The form as the editor shows it: the draft over the live values. A form with no draft, or with the flag off, is itself. */
+export function shownForm<T extends Form>(form: T, drafts = true): T {
+  return drafts && form.pending && (form.status === "live" || form.status === "paused") ? { ...form, ...form.pending } : form;
 }
 
 /** The same JSON, whatever the order of the keys. The database orders the keys of a draft in its own way. */
@@ -115,12 +115,43 @@ function fieldLines(a: readonly FormField[], b: readonly FormField[]): string[] 
   return out;
 }
 
+/** The most changed words of a page that the list shows. */
+const WORDS_MAX = 8;
+
+/** Each text of a part, by its place in the part. The id of a picture is no text. */
+function textsOf(v: unknown, at = ""): [string, string][] {
+  if (typeof v === "string") return at === ".kind" || at === ".id" ? [] : [[at, v]];
+  if (!v || typeof v !== "object") return [];
+  return Object.entries(v).flatMap(([k, x]) => textsOf(x, `${at}.${k}`));
+}
+
+/** The words of each part that both pages hold, old and new. The second part of a kind meets the second one. */
+function pageWords(a: FormModel, b: FormModel): string[] {
+  const named = (m: FormModel) => {
+    const seen: Record<string, number> = {};
+    return new Map(partsOf(m.landing).map((p) => [`${p.kind}${(seen[p.kind] = (seen[p.kind] ?? 0) + 1)}`, p]));
+  };
+  const [was, now] = [named(a), named(b)];
+  return [...now].flatMap(([key, part]) => {
+    const old = was.get(key);
+    if (!old) return [];
+    const [x, y] = [new Map(textsOf(old)), new Map(textsOf(part))];
+    const at = [...new Set([...y.keys(), ...x.keys()])].filter((k) => (x.get(k) ?? "") !== (y.get(k) ?? ""));
+    const picture = old.id !== part.id ? [`${nameOf(part)}: the picture changes.`] : [];
+    return [...picture, ...at.map((k) => `${nameOf(part)}: ${turns(x.get(k), y.get(k))}`)];
+  });
+}
+
 function landingLines(a: FormModel, b: FormModel): string[] {
   if (!b.landing) return ["The page becomes a plain form."];
   const names = (m: FormModel) => partsOf(m.landing).map(nameOf);
   const [was, now] = [names(a), names(b)];
   if (!a.landing) return [`The form becomes a landing page: ${now.join(", ")}.`];
-  return sameValue(was, now) ? ["The words of the page change."] : [`The parts of the page become: ${now.join(", ")}.`];
+  const out = sameValue(was, now) ? [] : [`The parts of the page become: ${now.join(", ")}.`];
+  const words = pageWords(a, b);
+  out.push(...words.slice(0, WORDS_MAX));
+  if (words.length > WORDS_MAX) out.push(`${words.length - WORDS_MAX} more changes of the words.`);
+  return out.length ? out : ["The words of the page change."];
 }
 
 const list = (all: readonly string[] | undefined, none: string) => (all?.length ? all.map(plain).join(", ") : none);

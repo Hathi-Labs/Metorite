@@ -387,6 +387,19 @@ export function createPipeline(body: Record<string, unknown>): Promise<DealPipel
 }
 
 /**
+ * Set the deal pipeline that a lead pipeline feeds, or null for the default one
+ * (WS-CRM CRM-M4b). Native mode and an admin only.
+ */
+export function setPipelineFeed(id: string, feeds: string | null): Promise<DealPipeline> {
+  return writeAndWake(() =>
+    call<DealPipeline>(`/pipelines/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ feeds_pipeline_id: feeds }),
+    }),
+  );
+}
+
+/**
  * The one place a deal changes lane. `board.moveRequest` decides the shape and
  * this issues it — the drag and the status pill therefore send the same
  * request by construction rather than by two functions agreeing.

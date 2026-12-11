@@ -57,6 +57,7 @@ from gateway.routes.crm.core import (
     checked_uuid,
     from_jsonb,
     require_deal_pipeline,
+    require_lead_pipeline,
     router,
 )
 from gateway.routes.crm.field_sql import (
@@ -370,12 +371,21 @@ def _check_shape(
             raise HTTPException(status_code=422, detail="A view has at most 50 columns.")
         _check_json("columns", columns)
     if pipeline_id:
-        if entity != "deals":
+        if entity not in ("deals", "leads"):
             raise HTTPException(
-                status_code=422, detail="Only a deals view names a pipeline.",
+                status_code=422, detail="Only a deals view or a leads view names a pipeline.",
             )
         return checked_uuid(pipeline_id, "pipeline_id")
     return None
+
+
+async def _check_pipeline(db: Any, entity: str, pipeline_id: str) -> None:
+    """A deals view names a deal pipeline, and a leads view names a lead
+    pipeline (CRM-M4b). The other kind is a 404, as on the list itself."""
+    if entity == "leads":
+        await require_lead_pipeline(db, pipeline_id)
+    else:
+        await require_deal_pipeline(db, pipeline_id)
 
 
 def _is_admin(user: UserContext) -> bool:
@@ -512,9 +522,9 @@ async def create_view(
         await _check_words_now(db, user, payload.entity, payload.filters)
         filters = await _pinned(db, payload.entity, payload.filters)
         if pipeline:
-            # CRM-M4a repair 1: a deals view names a deal pipeline only. The
-            # board of a lead pipeline answers 404, so the save refuses it.
-            await require_deal_pipeline(db, pipeline)
+            # CRM-M4a repair 1: the board of a wrong kind answers 404, so the
+            # save refuses it.
+            await _check_pipeline(db, payload.entity, pipeline)
         nxt = (await db.execute(
             text("SELECT coalesce(max(position), -1) + 1 FROM crm_views "
                  "WHERE entity = :entity"),
@@ -646,7 +656,7 @@ async def patch_view_in(
         payload.pipeline_id if "pipeline_id" in given else None,
     )
     if pipeline:
-        await require_deal_pipeline(db, pipeline)  # CRM-M4a repair 1, as the create
+        await _check_pipeline(db, row.entity, pipeline)  # as the create
     if "layout" in given and payload.layout is not None:
         sets.append("layout = :layout")
         bound["layout"] = payload.layout

@@ -62,6 +62,12 @@ OA-9c is BUILT, dark behind `SPAWN_SUBAGENTS_ORGS` (2026-10-29, "As built, OA-9c
 
 OA-9f is BUILT, dark behind `SPAWN_SUBAGENTS_ORGS` (2026-10-30, "As built, OA-9f" in §4.5). It changes the rule of §6.3 from a count to a kind of job. A child reads long material or runs a chain of steps. The main assistant makes light reads itself, in parallel. The flag flip stays OWNER-GATE.
 
+Task 6072 is BUILT (2026-12-11, §4.1.3). Each text reader of an attachment runs in
+a confined child process, and no reader runs in the gateway. It has no flag.
+
+Old Office files, Outlook mails and more kinds of image are BUILT (2026-12-11,
+task 6040, §4.1.4). They have no flag.
+
 OA-3 is built and ON by default (`ATTACHMENT_OCR`, task 6040, 2026-12-11). The
 three conditions of §4.1 are built too (C1, C2 and C3). The probe of §4.1.2
 ended in PASS on the production box. OA-6 is DECIDED (D117,
@@ -1326,6 +1332,94 @@ fails when an OCR refusal has no next step. `test_unit_hardening.py` holds the
 
 **Verify.** `timeout 900 uv run pytest tests/unit/test_attachment_ocr_allow_list.py tests/unit/test_attachment_ocr.py tests/unit/test_web_reader_confine.py -n 2 -q`
 
+#### 4.1.3 · Task 6072 as built: each text reader runs in a confined child
+
+**Why.** The gateway is one process for all organizations. Until 2026-12-11 it
+parsed each PDF, Office file and attached mail itself, with a time limit and no
+memory limit. A hostile PDF of 25 KB took 695 MB, and one of 1.2 MB took 975 MB.
+
+**What it does.** `attachment_child.extract_text`, `extract_table` and
+`extract_slides` start one child for one file. The child
+(`attachment_text_worker.py`) runs the same readers, so the answers are the
+same. It ends with its file, so it holds nothing of an earlier read. There is no
+warm child, because a start costs 0.08 s, and 0.43 s for a PDF.
+
+**The limits of a child.**
+
+| Limit | Value | What the member reads |
+|---|---|---|
+| Address space | 512 MB | "Reading this file needs too much memory, so I stopped. Attach a shorter file, or a copy of it as plain text." With OCR on, a PDF then goes to OCR. |
+| Deadline | 20 s in the reader, a kill 1.5 s later, and 30 s of CPU time | "Reading this file took too long, so I stopped." |
+| A crash, a kill by the kernel, or a child that a release ends | The kernel picks the child first (`oom_first`). | "The reader stopped before the end of this file." Then it says to try again, or to attach a copy. |
+| The answer | 16 MB, 1 MB for a line and 200,000 cells. Each line is checked when it arrives. | "This file is too large to show here." |
+| Children at one time | 3 in the process, and 2 of one organization. The Knowledge index has 1 more. | "Another file is being read now. Try again in a moment." |
+| Confinement | Landlock, the seccomp deny list, no fork and no file growth (`child_confine.py`) | "I cannot read files just now, because the file reader did not start." It is an error in the log. |
+
+**Fail closed.** On Linux with no Landlock the child reads nothing, as the OCR
+child does. On Windows and macOS, a dev box, it runs with no confinement, and
+the log says so. A reader that does not start is a fault of the server. So the
+viewer answers 503, the mail text route answers `busy`, and the Knowledge index
+stores no refusal.
+
+**A child that ends with no answer** (`ReaderEnded`). The cause is the server or
+the file, so no caller stores a refusal. The Knowledge index skips the file in
+that run and reads the next one. That run closes `stopped` (`files_skipped`), so
+the next one waits 15 minutes. After 3 tries, at least 10 minutes apart, the file
+is refused. Mail insights waits, and it counts the wait, so
+a poison file stops after its busy limit. Out of memory is not in this class. The
+child says it with an exit code, because a line of text needs memory too.
+
+**No words of the child reach the model unchecked.** A refusal must be a sentence
+of `refusal_sentences()`, and a unit must be one of six words. The text itself is
+the content of the file.
+
+**A cancel kills the child.** When the member stops the request, the child ends
+and its slot comes back.
+
+**The check of a release.** `vps_apply.sh` reads two tiny files through the new
+code before it restarts the gateway. It tries three times. When no read works, the
+release stops and the old gateway serves on. `ATTACHMENT_CHECK=warn` in the `.env`
+of the box lets a hotfix ship without a reader. Remove that line after it. The step also prints whether
+`ATTACHMENT_OCR` is on, and a WARN when it is off. The gateway does the same read
+once at its start, and only logs.
+
+**The memory of the box.** Four text children at their cap take 2 GB, and two
+OCR children at their cap take 3 GB. The box has about 5.7 GB free. The largest
+legitimate file that was measured, a CSV of 25 MB, took 392 MB.
+
+**The seccomp filter is the deny list**, and not the allow list of §4.1.2. pypdf
+loads modules while it parses, and the allow list opens no file.
+
+Fence (R7): `tests/unit/test_attachment_child.py`. It fails when a module of
+`apps/` or `packages/` calls a reader of `attachment_text` or `attachment_mail`,
+or imports `pypdf`. It also breaks the readers of the test process and reads a
+file through each door.
+
+#### 4.1.4 · Old Office files and more kinds, as built (2026-12-11, task 6040)
+
+**What it does.** No flag and no migration. `attachment_old_office.py` reads in
+the child of §4.1.3. `attachment_text.READ_SUFFIXES` is the one list, and the
+chat, the mail route, the viewer and the Knowledge index all ask it.
+
+| Kind | What the member gets |
+|---|---|
+| `.xls` | The rows of each sheet, through `xlrd` (BSD). A date shows as a date. The viewer shows the grid. |
+| `.doc` | The text, the tables, the notes and the text boxes of Word 97 to 2003. Word 6 and 95 give plain text. |
+| `.ppt` | The text of each slide and its notes, from the newest save. |
+| `.msg` | The headers, the file names and the body, in the frame of a mail. |
+| `.docm`, `.xlsm`, `.pptm` | The same as the kind with no macro. Nothing runs a macro. |
+| `.ics`, `.vcf` | The lines of the file. |
+| `.zip` | The names of its files. Nothing is unpacked. |
+| `.tif`, `.tiff`, `.gif`, `.bmp`, `.webp` | OCR, in the child of §4.1.2 with the same allow list. A `.tif` gives each page. A `.gif` gives its first frame. |
+
+A file with a password, a damaged file and each kind with no reader (`.xlsb`,
+`.rar`, `.p7m`, `winmail.dat` and more) get a sentence with a next step.
+
+**Not read.** A macro, a picture inside a file, a header of a page, a chart, a
+mail of Outlook with RTF only, and `.heic`.
+
+Fence (R7): `tests/unit/test_attachment_old_office.py`.
+
 #### 4.1a · The three conditions: slices, done-whens and the trace (2026-12-11, task 6040)
 
 **Status, 2026-12-11.** C1 (the share, §4.1.1), C2 (the texts) and C3 (the allow list, §4.1.2) are built. The probe on kernel 6.8 (§4.1.2) ended in PASS. Vijay ordered the flip, and `ATTACHMENT_OCR` is ON by default.
@@ -1340,7 +1434,7 @@ fails when an OCR refusal has no next step. `test_unit_hardening.py` holds the
 | 3b | C3: an allow list in `child_confine.py` (HIGH, dark). **Built: §4.1.2, PR 4350.** | OCR reads a PDF, a .png and a .jpg inside the allow list. A locked child gets EPERM for `keyctl`, `bpf`, `userfaultfd`, `perf_event_open` and `unshare`. `seccomp_program()` is byte-identical to before. | `tests/unit/test_attachment_ocr_allow_list.py`, `test_attachment_ocr.py`, `test_web_reader_confine.py` | AGENT-SAFE, dark |
 | 4 | A PDF with too many fonts reads through OCR (HIGH, dark, after C1 to C3) | The PDF that `attachment_text.py` refuses for fonts returns text through OCR. | A new test, named in its own audit | AGENT-SAFE, dark |
 | 5 | An attached .eml and the inline files of IMAP mail | Each reads as text. Build it after PR 4303 (task 6029) merges. | Named in its own audit | AGENT-SAFE |
-| 6 | Old Office files (.doc, .xls, .ppt) | Needs a design decision first. `attachment_text.py` refuses them today. | None yet | Decision, then AGENT-SAFE |
+| 6 | Old Office files (.doc, .xls, .ppt). **Built: §4.1.4.** | Each reads as text in the confined child. | `tests/unit/test_attachment_old_office.py` | AGENT-SAFE |
 | Flip | `ATTACHMENT_OCR` on by default. **Built on 2026-12-11, by order of Vijay.** | Every customer gets it. `ATTACHMENT_OCR=false` in the `.env` and a restart turn it off. | A real scan read on production | **OWNER-GATE**, opened by Vijay. It is one global flag, and it reaches every customer. |
 
 **Capacity note for the flip.** The box has 2 cores and no swap. After slice 1, two children may run at once. Each can take a core for up to 28 seconds. Each peaks near 874 MB, and a cap holds each at 1.5 GB.

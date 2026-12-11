@@ -78,10 +78,12 @@ FILE_CAP = 20_000
 #: The three levels of §13.5 item 7. The model gives no confidence.
 CONF_FULL, CONF_PART, CONF_CUT = 0.9, 0.6, 0.3
 #: D-EM-40: the job reads no figure from a spreadsheet. The job sends the text
-#: of each other kind that the shared reader reads. ``.ods`` and ``.tsv`` are
-#: spreadsheets too (attachment formats). An attached mail costs a model call
-#: for a mail that the mailbox often holds too, so it stays out (task 6040).
-EXTRACT_SUFFIXES = SUPPORTED_SUFFIXES - frozenset({".xlsx", ".csv", ".ods", ".tsv", ".eml"})
+#: of each other kind that the shared reader reads. ``.xls``, ``.ods`` and
+#: ``.tsv`` are spreadsheets too (attachment formats). An attached mail costs a
+#: model call for a mail that the mailbox often holds too, so it stays out. An
+#: invitation and a contact card hold no bill (task 6040).
+EXTRACT_SUFFIXES = SUPPORTED_SUFFIXES - frozenset({
+    ".xlsx", ".xls", ".csv", ".ods", ".tsv", ".eml", ".msg", ".ics", ".vcf"})
 
 #: The meaning of each finance type, as §13.4 gives it. A type of a later
 #: domain gets its meaning in its own slice (EM-T14e, EM-T14f).

@@ -312,7 +312,7 @@ describe("the page wires the toggle through the shared Button", () => {
       /const dealLanes = shownLanes\(\s*orderLanes\(store\.lanes, ctx\.mode, places\),\s*showEmpty,/,
     );
     expect(page).toContain("const places = useMemo(() => placesOf(pipelines, pipelineId), [pipelines, pipelineId]);");
-    expect(page).toContain('lanes={view.tab === "leads" ? store.leadLanes : dealLanes}');
+    expect(page).toContain('lanes={view.tab === "leads" ? leadLanes : dealLanes}');
   });
 });
 

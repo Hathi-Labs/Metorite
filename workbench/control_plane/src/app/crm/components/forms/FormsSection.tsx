@@ -528,8 +528,10 @@ export default function FormsSection({
           }}
           drafts={drafts}
           kit={kit}
-          onSaveDraft={async (keys, version) => {
-            const out = adopt(await getFormsApi().savePending(view.form as string, keys, version));
+          canUpdate={admin}
+          onHistory={() => toast.dismiss("crm:forms")}
+          onSaveDraft={async (keys, version, rebase) => {
+            const out = adopt(await getFormsApi().savePending(view.form as string, keys, version, rebase));
             setContactFor(null);
             say(out.pending ? "Saved. Visitors do not see it yet." : "Saved. The form is the same as the live one.");
             return out;
@@ -548,6 +550,7 @@ export default function FormsSection({
             const out = await getFormsApi().restore(view.form as string, number, version);
             const { missing_pictures: _m, left_out: _l, ...form } = out;
             adopt(form as Form);
+            say("You went back. Visitors do not see it yet.");
             return out;
           }}
           onStatus={(action, version) =>

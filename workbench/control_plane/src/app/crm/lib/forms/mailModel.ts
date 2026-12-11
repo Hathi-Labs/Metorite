@@ -37,6 +37,8 @@ export const NO_MAILBOX_NOTE = "You have no mailbox connected. Connect one in Em
 export const MAILBOX_LOADING = "Loading your mailboxes";
 export const MAILBOX_FAILED = "Your mailboxes did not load. Reload the page.";
 export const OTHER_MAILBOX_NOTE = "This mail goes from the mailbox of another member. Only that member can approve it.";
+/** The approval is of the mail that is live, so a mail that waits for Update has none yet (WF-3c). */
+export const UPDATE_FIRST_NOTE = "Update first, then approve.";
 export const SAVE_FIRST_NOTE = "Save first";
 export const APPROVE_LABEL = "Approve this mail";
 export const FOOTER_NOTE = "The mail ends with a line that says why the visitor got it, and a link to get no more mail. The server adds it.";
@@ -140,9 +142,11 @@ export function mailView(args: {
   fields: readonly Pick<FormField, "type">[];
   /** True while the form has unsaved edits of any kind. */
   dirty: boolean;
+  /** The mail waits for Update (WF-3c). */
+  waits?: boolean;
   unavailable: boolean;
 }): MailView {
-  const { mail, saved, mailboxes, fields, dirty, unavailable } = args;
+  const { mail, saved, mailboxes, fields, dirty, waits, unavailable } = args;
   const list = Array.isArray(mailboxes) ? (mailboxes as readonly Mailbox[]) : [];
   const id = mail?.mailbox_account_id ?? null;
   const mine = !!id && list.some((m) => m.id === id);
@@ -150,7 +154,7 @@ export function mailView(args: {
   const approval = approvalState(mail, saved?.confirmation_mail, saved?.confirmation_mail_approval);
   const on = !!mail?.enabled;
   const canApprove = on && mine && approval !== "approved";
-  const approveOff = !canApprove ? null : !saved ? SAVE_FIRST_NOTE : dirty ? SAVE_FIRST_NOTE : null;
+  const approveOff = !canApprove ? null : !saved ? SAVE_FIRST_NOTE : dirty ? SAVE_FIRST_NOTE : waits ? UPDATE_FIRST_NOTE : null;
   return {
     kind: unavailable ? "unavailable" : on ? "on" : "off",
     hasEmail: hasEmailQuestion(fields),

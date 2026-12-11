@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { LEAD_PIPELINES, OWNERS, PIPELINES, seedForms, TARGETS } from "../../lib/forms/__fixtures__/formsStub";
 import { draftChanges } from "../../lib/forms/drafts";
 import type { Form, FormsLists, FormSummary } from "../../lib/forms/types";
-import DraftBar, { ChangeList, ClashList, stateWords, WAITING } from "./DraftBar";
+import DraftBar, { ASK_TO_UPDATE, ChangeList, ClashList, stateWords, WAITING } from "./DraftBar";
 import FormEditor from "./FormEditor";
 import FormsList, { PENDING_LINE } from "./FormsList";
 
@@ -41,6 +41,18 @@ describe("a live form with changes that are not published", () => {
       expect([has(out, "Update"), header(out).match(/>Resume</g)?.length]).toEqual([true, 1]);
       expect(out).toContain(stateWords("paused"));
     }
+  });
+  it("shows no Update and no Discard to a member who may not, and says who can", () => {
+    const out = draw(waits(), { canUpdate: false });
+    expect([has(out, "Update"), out.includes("Discard changes"), out.includes(ASK_TO_UPDATE), has(out, "History")]).toEqual([false, false, true, true]);
+    expect(draw(waits())).not.toContain(ASK_TO_UPDATE);
+  });
+  it("calls the footer button Undo edits, beside Discard changes", () => {
+    expect(draw(waits())).toMatch(/>Undo edits</);
+    expect(draw(waits(), { drafts: false })).toMatch(/>Discard</);
+  });
+  it("shows the live values of a form whose draft stays while the flag is off", () => {
+    expect(draw(waits(), { drafts: false })).not.toContain('value="Talk to us"');
   });
   it("leaves a draft form and a closed form as they are", () => {
     for (const status of ["draft", "closed"] as const) {

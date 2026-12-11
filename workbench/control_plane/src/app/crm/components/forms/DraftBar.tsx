@@ -34,7 +34,10 @@ export function ChangeList({ changes, label }: { changes: Change[]; label: strin
   );
 }
 
-export default function DraftBar({ form, lists, dirty, busy, notice, onDiscard }: { form: Form; lists: FormsLists; /** The member has edits that are not saved. */ dirty: boolean; busy: boolean; /** What a "Go back" did. */ notice: readonly string[]; onDiscard: () => void }) {
+export const EDITS_FIRST = "Save or undo your edits before you pause, resume or close the form.";
+export const ASK_TO_UPDATE = "Ask a CRM admin to update the form.";
+
+export default function DraftBar({ form, lists, dirty, busy, notice, onDiscard, canUpdate = true }: { form: Form; lists: FormsLists; /** The member has edits that are not saved. */ dirty: boolean; busy: boolean; /** What a "Go back" did. */ notice: readonly string[]; onDiscard: () => void; /** A CRM admin. Each other member reads who to ask. */ canUpdate?: boolean }) {
   const [open, setOpen] = useState(false);
   const changes = form.pending ? draftChanges(form, lists) : [];
   const saved = form.pending ? savedWords(form, lists) : "";
@@ -47,7 +50,8 @@ export default function DraftBar({ form, lists, dirty, busy, notice, onDiscard }
             {stateWords(form.status)}
           </span>
           <span className="block">
-            {WAITING} {saved}
+            {WAITING} {canUpdate ? "" : `${ASK_TO_UPDATE} `}
+            {saved} {dirty && canUpdate ? EDITS_FIRST : ""}
           </span>
         </p>
         {form.pending ? (
@@ -55,9 +59,11 @@ export default function DraftBar({ form, lists, dirty, busy, notice, onDiscard }
             <Button variant="ghost" size="sm" icon={open ? "ChevronUp" : "ChevronDown"} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
               What changes
             </Button>
-            <Button variant="ghost" size="sm" icon="Undo2" disabled={busy} onClick={onDiscard}>
-              Discard changes
-            </Button>
+            {canUpdate ? (
+              <Button variant="ghost" size="sm" icon="Undo2" disabled={busy} onClick={onDiscard}>
+                Discard changes
+              </Button>
+            ) : null}
           </span>
         ) : null}
       </div>
@@ -81,8 +87,8 @@ export default function DraftBar({ form, lists, dirty, busy, notice, onDiscard }
 /** The live form changed after the draft began. The member picks for each part. Nothing is lost until then. */
 export function ClashList({ changes, busy, onKeepLive, onUseMine }: { changes: Clash[]; busy: boolean; onKeepLive: (keys: string[]) => void; onUseMine: (keys: string[]) => void }) {
   return (
-    <section aria-label="Parts that changed on the live form" role="alert" className="space-y-2 border-b border-border bg-card px-4 py-2.5" data-forms-clash="">
-      <p className="text-xs font-medium text-foreground">
+    <section aria-label="Parts that changed on the live form" className="space-y-2 border-b border-border bg-card px-4 py-2.5" data-forms-clash="">
+      <p role="alert" className="text-xs font-medium text-foreground">
         Someone changed the live form after you began. Choose what to keep, then press Update.
       </p>
       <ul className="space-y-2">

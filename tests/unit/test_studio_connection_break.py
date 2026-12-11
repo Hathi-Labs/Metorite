@@ -16,7 +16,7 @@ The checks here:
 3. ``attention.on_break``. It takes the lock first. A provider that is still
    met, or that no live org install names, writes no row. A session with no
    bound tenant raises.
-4. The source. Each of the seven writers calls the hook once, and no other
+4. The source. Each of the eight writers calls the hook once, and no other
    function does. The hook reads the gate before the savepoint. The conflict
    target equals the index of the migration. The clear and the break take
    one lock.
@@ -62,8 +62,8 @@ OTHER = str(uuid.uuid4())
 STORE = ROOT / "apps/services/gateway/gateway/connections/store.py"
 MCP = ROOT / "apps/services/gateway/gateway/connections/mcp.py"
 TABLE = "integration_attention"
-#: The seven writers of the registry that can leave an org row not ``connected``.
-WRITERS = {"set_status", "mark_needs_reconnect", "mark_needs_reset", "disconnect", "delete",
+#: The eight writers of the registry that can leave an org row not ``connected``.
+WRITERS = {"set_status", "mark_needs_reconnect", "mark_needs_reset", "disconnect", "delete", "delete_by_id",
            "save_headers", "update_oauth_public"}
 
 
@@ -310,7 +310,7 @@ def _calls(fn: ast.AST) -> list[str]:
     return [ast.unparse(n.func) for n in ast.walk(fn) if isinstance(n, ast.Call)]
 
 
-def test_each_of_the_seven_writers_calls_the_hook_and_no_other_function_does() -> None:
+def test_each_of_the_eight_writers_calls_the_hook_and_no_other_function_does() -> None:
     funcs = _functions(STORE)
     callers = {name for name, fn in funcs.items() if "_on_break" in _calls(fn)}
     assert callers == WRITERS

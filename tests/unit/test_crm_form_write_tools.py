@@ -791,7 +791,7 @@ def test_the_ledger_is_paid() -> None:
 
     ledger = (REPO / "tests/unit/test_crm_ui_actions.py").read_text(encoding="utf-8")
     assert cp.DEBT_CEILING["crm"] == 0
-    assert re.search(r"^PLANNED_CEILING = 13$", ledger, re.M)
+    assert re.search(r"^PLANNED_CEILING = 12$", ledger, re.M)
 
 
 def test_the_instructions_name_each_tool() -> None:

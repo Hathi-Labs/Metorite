@@ -645,7 +645,7 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-67 OA-3: OCR of a scanned file. It starts a child process for each
     # scan that any member reads, so only the operator writes it
     # (one_assistant_context.md §4).
-    "ATTACHMENT_OCR",
+    "ATTACHMENT_CHECK", "ATTACHMENT_OCR",
     # WS-58 MD-5a: My Day's read cache. It changes what every member's feed
     # serves, so only the operator writes it (my_day_feed.md §8.4 item 7).
     "MY_DAY_CACHE",
@@ -674,6 +674,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # capture run sets them. They choose the look and the size of a capture.
     "HELLO_ACCENT", "HELLO_DENSITY", "HELLO_HEIGHT", "HELLO_NAME",
     "HELLO_SHOTS", "HELLO_THEME", "HELLO_WIDTH",
+    # WF-6b (task 5906): the capture rig of e2e/crm-form-chat.spec.ts. Only a local
+    # capture run sets them. They choose the page, the look and the size of a capture.
+    "FORMCHAT_ACCENT", "FORMCHAT_DENSITY", "FORMCHAT_DOCK", "FORMCHAT_HEIGHT",
+    "FORMCHAT_NAME", "FORMCHAT_PAGE", "FORMCHAT_SHOTS", "FORMCHAT_THEME",
+    "FORMCHAT_WIDTH",
     # STU-L1a (task 4785): the capture rig of e2e/studio-custom-screen.spec.ts.
     # Only a local capture run sets it. It names the folder for the captures.
     "CUSTOM_SCREEN_SHOTS",
@@ -689,10 +694,6 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-CF-R1 (task 5554): the rig of e2e/studio-kit-mount.visual.ts. Only a local capture run
     # sets them. They name the screen, the rows, the width, the name and the folder of a capture.
     "KIT_NAME", "KIT_ROWS", "KIT_SCREEN", "KIT_SHOTS", "KIT_WIDTH",
-    # CRM-FORMS WF-6b: the rig of e2e/crm-form-chat.spec.ts. Only a local capture run sets them.
-    # They name the look, the size, the page and the folder of a capture.
-    "FORMCHAT_ACCENT", "FORMCHAT_DENSITY", "FORMCHAT_DOCK", "FORMCHAT_HEIGHT", "FORMCHAT_NAME",
-    "FORMCHAT_PAGE", "FORMCHAT_SHOTS", "FORMCHAT_THEME", "FORMCHAT_WIDTH",
     # Server: uvicorn reads these from the env of acb-gateway.service.
     "FORWARDED_ALLOW_IPS", "WEB_CONCURRENCY",
     # CIV-14f: the answer watcher of the home box (scripts/home_server). The
@@ -928,6 +929,9 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # MEET-1: a send makes Google or Microsoft mail each guest, a real
     # person. A tenant that set it could send invites for every org.
     "CALENDAR_SEND_INVITES_ORGS",
+    # CE-10i-2 (D267): several calendar accounts for one member. A tenant that
+    # set it could turn it on for every org.
+    "CALENDAR_MULTI_ACCOUNT_ORGS",
     # WS-BRIEF BR-1a: the shared job queue. JOB_QUEUE is the switch of the job
     # worker, so a tenant that set it could start the worker for every org.
     "JOB_QUEUE",

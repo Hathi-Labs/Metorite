@@ -113,6 +113,7 @@ from sqlalchemy import text
 from tests.unit.test_agent_ask_for_r8 import (  # noqa: F401 — fixtures
     ANSWER_REFUSED,
     ANSWER_REFUSED_FOR,
+    B_ADMIN,
     BLIND_ADMIN,
     CREATOR,
     LEAD,
@@ -123,6 +124,7 @@ from tests.unit.test_agent_ask_for_r8 import (  # noqa: F401 — fixtures
     _ask_for,
     _bells,
     _mine,
+    _person,
     watch,
     world,
 )
@@ -1285,3 +1287,124 @@ async def test_gone_a_poll_read_with_no_new_activity_still_reads_gone(gone) -> N
     for body in polls:
         assert body["activities"] == [], body["activities"]
         assert _gone_of(body["run"]) == ("addressee_gone", True)
+
+
+# ── SW-121e3 (task 6002): the gone question of the Questions list ─────────────
+#
+# ``GET /projects/agent-questions`` (``agent_questions.py``) gives each row
+# ``addressee_gone`` with ``AGENT_ANSWER_ADDRESSEE_ORGS`` on for the bound org,
+# by the ONE text of ``agent_runs._gone_runs_sql`` (``gone_run_ids``). With the
+# flag off the key is absent, as the key of ``open_elicitation`` is. The mutations:
+#
+# * M-e3-a. ``Q`` ``question_rows`` drops ``addressee_gone``.
+#   ``test_gone_list_an_addressee_with_no_active_user``.
+# * M-e3-b. ``Q`` ``question_row`` sends the key with the flag off.
+#   ``test_gone_list_with_the_flag_off_the_row_is_as_on_main``.
+# * M-e3-c. ``R`` ``gone_run_ids`` reads the flag of another org, so a flag that
+#   holds org B only gives org A a key.
+#   ``test_gone_list_the_flag_of_another_org_adds_no_key``.
+# * M-e3-e. ``R`` ``gone_run_ids`` reads the flag for no org, so a flag that holds
+#   org A alone gives org A no key.
+#   ``test_gone_list_the_flag_of_this_org_alone_gives_the_key``.
+# * M-e3-d. ``R`` ``gone_run_ids`` drops the stand-in bind.
+#   ``test_gone_list_a_departed_giver_with_a_live_stand_in_is_not_gone``.
+
+
+async def _everyone_row(w: Any, call: Any, run: str) -> dict[str, Any]:
+    """The row of *run* in "Everyone", as an admin reads it. An admin sees each
+    question, so a removed addressee does not hide the row."""
+    got = await call(w.named_admin, "GET", "/projects/agent-questions?scope=everyone")
+    assert got.status_code == 200, got.text
+    rows = [r for r in got.json()["rows"] if r["run_id"] == run]
+    assert len(rows) == 1, got.json()["rows"]
+    return rows[0]
+
+
+@_DB_GATE
+async def test_gone_list_an_addressee_with_no_active_user(gone) -> None:
+    """Done when. A live addressee reads ``addressee_gone`` false. With no
+    active ``app_user`` it reads true, and the list reads what the run read
+    says. Mutation M-e3-a turns it red."""
+    w = gone
+    async with _session(w.p) as call:
+        run, _q = await _asked(w, call, LEAD)
+        before = await _everyone_row(w, call, run)
+        with _suspended(w, LEAD):
+            after = await _everyone_row(w, call, run)
+            single = (await _run(w, call, run))["run"]
+    assert before[GONE] is False
+    assert after[GONE] is True
+    assert _gone_of(single)[1] is after[GONE]
+
+
+@_DB_GATE
+async def test_gone_list_with_the_flag_off_the_row_is_as_on_main(loose, monkeypatch) -> None:
+    """Done when, the flag off. The row has no ``addressee_gone`` key. With the
+    flag on it has the key, and no other key moves. Mutation M-e3-b."""
+    w = loose
+    async with _session(w.p) as call:
+        run, _q = await _asked(w, call, LEAD)
+        with _suspended(w, LEAD):
+            off = await _everyone_row(w, call, run)
+            monkeypatch.setattr(get_settings(), "agent_answer_addressee_orgs", "*")
+            on_row = await _everyone_row(w, call, run)
+    assert GONE not in off, off
+    assert on_row[GONE] is True
+    assert set(on_row) - {GONE} == set(off)
+
+
+@_DB_GATE
+async def test_gone_list_the_flag_of_another_org_adds_no_key(gone, monkeypatch) -> None:
+    """R5. The flag holds org B only. The reader of org A, who sees a removed
+    addressee, gets no key: the org comes from the session, not from ``*``.
+    The reader of org A sees no row of org B. Mutation M-e3-c."""
+    w = gone
+    monkeypatch.setattr(get_settings(), "agent_answer_addressee_orgs", w.org_b)
+    async with _session(w.p) as call:
+        run, _q = await _asked(w, call, LEAD)
+        with _suspended(w, LEAD):
+            row = await _everyone_row(w, call, run)
+        with _suspended(w, LEAD):
+            got = await call(_person(B_ADMIN, w.org_b, roles=("admin",)), "GET",
+                             "/projects/agent-questions?scope=everyone")
+    assert GONE not in row, row
+    assert got.status_code == 200, got.text
+    assert [r for r in got.json()["rows"] if r["run_id"] == run] == []
+
+
+@_DB_GATE
+async def test_gone_list_the_flag_of_this_org_alone_gives_the_key(gone, monkeypatch) -> None:
+    """P3-1. The flag holds org A ALONE, not ``*``. Org A's gone row has the key
+    true, and a live row has it false. Mutation M-e3-e (a read of the flag for
+    no org) turns it red."""
+    w = gone
+    monkeypatch.setattr(get_settings(), "agent_answer_addressee_orgs", w.org)
+    async with _session(w.p) as call:
+        run, _q = await _asked(w, call, LEAD)
+        live = await _everyone_row(w, call, run)
+        with _suspended(w, LEAD):
+            row = await _everyone_row(w, call, run)
+    assert live[GONE] is False
+    assert row[GONE] is True
+
+
+@_DB_GATE
+async def test_gone_list_a_departed_giver_with_a_live_stand_in_is_not_gone(gone) -> None:
+    """Done when, the rule of task 5834. The giver has no active ``app_user``.
+    A live stand-in keeps the question not gone in the list. With no record it
+    is gone. Mutation M-e3-d."""
+    w = gone
+    _stand_in(w, LEAD, NAMED_ADMIN)
+    try:
+        async with _session(w.p) as call:
+            run, _q = await _asked(w, call, LEAD)
+            with _suspended(w, LEAD):
+                kept = await _everyone_row(w, call, run)
+                with w.p.admin_engine.begin() as c:
+                    c.execute(text("DELETE FROM pm_answer_stand_ins"))
+                alone = await _everyone_row(w, call, run)
+    finally:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM pm_answer_stand_ins"))
+    assert kept[GONE] is False
+    assert alone[GONE] is True
