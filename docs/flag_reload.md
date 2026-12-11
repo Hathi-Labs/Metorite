@@ -1015,6 +1015,10 @@ empty. Empty means both routes answer 404 before any read. Its one reader is
 reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`), and FORGE-11 is the flip task.
 
+`GET /agent-access/connections` asks `forge_allowed` too, and gives the answer
+as `quick_start` (FORGE-9a). With it on, "Ask an agent" on one card needs no
+text.
+
 `FORGE_PLAYBOOK_ORGS` is the second flag of the topic `foreman` and of its text
 in the prompt `set_up_agent_team` (`metorite_forge.md` §14.1, FORGE-2). It needs
 `PLAYBOOK_ORGS` too. `*` lists every org, and the default is empty. Its one

@@ -6277,10 +6277,11 @@ function ProjectsWorkspace() {
       <AskAgentDialog
         key={`ask:${askingTasks?.join(",") ?? "none"}`}
         open={askingTasks !== null}
-        tasks={(askingTasks ?? []).map((id) => ({
-          id,
-          title: tasks.find((t) => t.id === id)?.title,
-        }))}
+        tasks={(askingTasks ?? []).map((id) => {
+          const row = tasks.find((t) => t.id === id);
+          return { id, title: row?.title, projectId: row?.project_id };
+        })}
+        email={me}
         onClose={() => setAskingTasks(null)}
         onFinished={() => {
           // Each started run is a pill on its card: read the project again.

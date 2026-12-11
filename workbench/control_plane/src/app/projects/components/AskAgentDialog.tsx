@@ -8,8 +8,8 @@
  * panel then shows "Queued for <client>". The rules are in
  * `lib/askAgent.ts`. This file only draws them.
  *
- * The member's connections come from the Integrations client (`listMine`,
- * EA-4b). There is one reader of that list, not a second one here.
+ * The member's connections come from the Integrations client
+ * (`listMyAgents`, EA-4b). There is one reader of that list, not a second one here.
  *
  * **One task or many (WS-55 EA-13e, EA3-43).** The run panel gives one
  * `taskId` and reads `onStarted`, as before. The board's menu and its bulk bar
@@ -17,12 +17,17 @@
  * each with its own idempotency key, and the dialog shows the result of each
  * task on its own row. A 409 shows the server's text on that row, and the
  * other tasks still go. No new route: it is the one start of EA-12d.
+ *
+ * **The short dialog (FORGE-9a, `metorite_forge.md` §11.1).** For ONE task,
+ * while the gateway says `quick_start` (`FORGE_ORGS`), the text is optional
+ * and the button says Start. `lib/quickAsk.ts` holds those rules. Off, or with
+ * two tasks, this dialog does what it did before.
  */
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import { listMine, type AgentConnection } from "@/app/integrations/lib/agents";
+import { listMyAgents, type AgentConnection } from "@/app/integrations/lib/agents";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { Textarea } from "@/components/ui/Input";
@@ -31,6 +36,8 @@ import SelectButton from "@/components/ui/SelectButton";
 
 import { ProjectsApiError, agentRunsApi } from "../lib/api";
 import type { AgentStartResult } from "../lib/agentRuns";
+import { placesOf, readLastPlace, writeLastPlace } from "../lib/agentBlock";
+import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { placeLine, placeOf } from "../lib/agentPlaces";
 import {
   ASK_COPY,
@@ -47,6 +54,8 @@ import {
   startMany,
   startPayload,
 } from "../lib/askAgent";
+import { type StartAttempt, canSend, isQuickAsk, quickPlace, startQuick } from "../lib/quickAsk";
+import { QuickAskFields } from "./QuickAskFields";
 
 interface Props {
   open: boolean;
@@ -54,6 +63,8 @@ interface Props {
   taskId?: string;
   /** One or more tasks, from the board (EA-13e). At most `MAX_BULK_ASK`. */
   tasks?: readonly AskTarget[];
+  /** The member, for the key of the last machine (FORGE-9a). */
+  email?: string;
   onClose: () => void;
   /** The run started, for `taskId`. The panel shows it. */
   onStarted?: (result: AgentStartResult) => void;
@@ -61,7 +72,7 @@ interface Props {
   onFinished?: (outcomes: AskOutcome[]) => void;
 }
 
-export function AskAgentDialog({ open, taskId, tasks, onClose, onStarted, onFinished }: Props) {
+export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onStarted, onFinished }: Props) {
   const targets: readonly AskTarget[] = tasks ?? (taskId ? [{ id: taskId }] : []);
   const overLimit = targets.length > MAX_BULK_ASK;
   /** The result of each task after a bulk Send. */
@@ -73,6 +84,12 @@ export function AskAgentDialog({ open, taskId, tasks, onClose, onStarted, onFini
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The gateway's word on the short dialog (FORGE-9a). Off until it answers. */
+  const [quickStart, setQuickStart] = useState(false);
+  /** The machine that the member picked in the short dialog. */
+  const [picked, setPicked] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+  const attempt = useRef<StartAttempt | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -84,10 +101,11 @@ export function AskAgentDialog({ open, taskId, tasks, onClose, onStarted, onFini
     setListFailed(false);
     setError(null);
     setOutcomes(null);
-    void listMine()
+    void listMyAgents()
       .then((found) => {
         if (!live) return;
-        const usable = askableConnections(found);
+        const usable = askableConnections(found?.connections);
+        setQuickStart(found?.quickStart === true);
         setRows(usable);
         setConnectionId((current) =>
           usable.some((row) => row.id === current) ? current : (usable[0]?.id ?? ""),
@@ -105,11 +123,44 @@ export function AskAgentDialog({ open, taskId, tasks, onClose, onStarted, onFini
   }, [open]);
 
   const payload = startPayload(connectionId, text);
+  const quick = isQuickAsk(quickStart, targets.length);
+  const places = quick ? placesOf(rows) : [];
+  const projectId = targets[0]?.projectId ?? "";
+  const place = quick ? quickPlace(places, picked, () => readLastPlace(email, projectId)) : null;
+  const ready = canSend({ quick, place, payload, overLimit });
 
   async function send() {
-    if (!payload || busy || overLimit) return;
+    if (!ready || busy) return;
     setBusy(true);
     setError(null);
+    if (place) {
+      const target = targets[0];
+      const done = await startQuick({
+        taskId: target.id,
+        placeId: place.id,
+        text,
+        attempt: attempt.current,
+        start: agentRunsApi.start,
+        remember: (id) => writeLastPlace(email, projectId, id),
+      });
+      attempt.current = done.attempt;
+      setBusy(false);
+      if (!done.ok) {
+        // The dialog keeps the text and the button, for a retry with the same key.
+        setError(done.error);
+        return;
+      }
+      setText("");
+      if (tasks) {
+        const sent: AskOutcome[] = [{ taskId: target.id, ok: true, result: done.result }];
+        setOutcomes(sent);
+        onFinished?.(sent);
+      } else {
+        onStarted?.(done.result);
+      }
+      return;
+    }
+    if (!payload) return;
     if (tasks) {
       try {
         const done = await startMany(tasks, connectionId, text, agentRunsApi.start);
@@ -143,7 +194,7 @@ export function AskAgentDialog({ open, taskId, tasks, onClose, onStarted, onFini
       title={ASK_COPY.title}
       icon="Bot"
       size="md"
-      description={tasks ? bulkDescription(targets.length) : ASK_COPY.description}
+      description={quick ? undefined : tasks ? bulkDescription(targets.length) : ASK_COPY.description}
     >
       <div className="space-y-3 p-3 text-xs" data-ask-agent-dialog="">
         {loading ? (
@@ -162,6 +213,19 @@ export function AskAgentDialog({ open, taskId, tasks, onClose, onStarted, onFini
               </Link>
             </p>
           </div>
+        ) : place ? (
+          outcomes ? null : (
+            <QuickAskFields
+              places={places}
+              place={place}
+              text={text}
+              onText={setText}
+              picking={picking}
+              onPicking={setPicking}
+              onPick={setPicked}
+              busy={busy}
+            />
+          )
         ) : (
           <>
             <div className="space-y-1">
@@ -249,11 +313,17 @@ export function AskAgentDialog({ open, taskId, tasks, onClose, onStarted, onFini
           {none || listFailed || outcomes ? null : (
             <Button
               size="sm"
-              icon="Send"
-              disabled={!payload || busy || overLimit}
+              icon={quick ? "Play" : "Send"}
+              disabled={!ready || busy}
               onClick={() => void send()}
             >
-              {busy ? ASK_COPY.sending : ASK_COPY.send}
+              {quick
+                ? busy
+                  ? BLOCK_COPY.starting
+                  : BLOCK_COPY.start
+                : busy
+                  ? ASK_COPY.sending
+                  : ASK_COPY.send}
             </Button>
           )}
         </div>
