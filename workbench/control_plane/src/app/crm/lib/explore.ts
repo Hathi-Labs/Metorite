@@ -17,7 +17,9 @@
 import { exportQuery } from "./filters";
 import { money } from "./format";
 import { pickable, type FieldDef } from "./fields";
-import type { ExploreBucket, ExploreChoice, ExploreGroup } from "./exploreUrl";
+import { groupFits, type ExploreBucket, type ExploreChoice, type ExploreGroup } from "./exploreUrl";
+import { defaultDeal } from "./pipelines";
+import type { DealPipeline } from "./types";
 import { DEFAULT_VIEW, type CrmView } from "./urlState";
 import type { EntitySlug } from "./types";
 
@@ -70,14 +72,14 @@ export const ENTITY_WORDS: Record<EntitySlug, string> = {
 };
 
 /** The fixed groups of the route, with the kinds of record that have each one (`aggregate._check`). */
-const GROUP_WORDS: Record<ExploreGroup, { label: string; only?: readonly EntitySlug[] }> = {
-  status: { label: "Stage", only: ["leads", "deals"] },
+const GROUP_WORDS: Record<ExploreGroup, { label: string }> = {
+  status: { label: "Stage" },
   owner: { label: "Owner" },
-  pipeline: { label: "Pipeline", only: ["deals"] },
+  pipeline: { label: "Pipeline" },
   source: { label: "Source" },
   created_month: { label: "Month created" },
   updated_month: { label: "Month changed" },
-  close_month: { label: "Month to close", only: ["deals"] },
+  close_month: { label: "Month to close" },
 };
 
 export type Option = { value: string; label: string };
@@ -107,7 +109,7 @@ export type Fields = {
   numbers: FieldDef[];
   /** The fields that group by value, and the dates that group by a bucket. */
   groups: FieldDef[];
-  /** Each field that no choice offers, with the reason in plain words. */
+  /** Each field that cannot be a group, with the reason in plain words. A number is still a measure. */
   left: { key: string; label: string; why: string }[];
 };
 
@@ -142,7 +144,9 @@ export function exploreFields(defs: FieldDef[] | null | undefined): Fields {
   for (const def of pickable(defs)) {
     if (isNumber(def)) numbers.push(def);
     if (isValue(def) || isDate(def)) groups.push(def);
-    if (!isNumber(def) && !isValue(def) && !isDate(def)) {
+    // A number is added up or averaged, never grouped. A field of another kind is neither.
+    if (isNumber(def)) left.push({ key: def.key, label: def.label, why: whyNotGrouped(def) });
+    else if (!isValue(def) && !isDate(def)) {
       left.push({ key: def.key, label: def.label, why: `${whyNotGrouped(def)} ${whyNotNumber(def)}` });
     }
   }
@@ -152,7 +156,7 @@ export function exploreFields(defs: FieldDef[] | null | undefined): Fields {
 /** The fixed groups that a kind of record has, in the order of the route. */
 export function groupOptions(entity: EntitySlug): Option[] {
   return (Object.keys(GROUP_WORDS) as ExploreGroup[])
-    .filter((g) => !GROUP_WORDS[g].only || GROUP_WORDS[g].only!.includes(entity))
+    .filter((g) => groupFits(entity, g))
     .map((g) => ({ value: g, label: g === "status" ? stageWord(entity) : GROUP_WORDS[g].label }));
 }
 
@@ -217,6 +221,46 @@ export function startFor(entity: EntitySlug, from: ExploreChoice): ExploreChoice
   };
 }
 
+/**
+ * The view with none of the filters that a record list holds, and no pipeline. Explore starts
+ * from it, goes back to Reports through it, and "Start again" uses it. A filter of one kind
+ * of record means nothing to another kind, and the Reports tab has no field definitions to
+ * check a `cf.` filter, so it would wait for them and read nothing.
+ */
+export function clearRecordFilters(view: CrmView): CrmView {
+  return {
+    ...view,
+    q: "",
+    statusId: null,
+    includeConverted: false,
+    owner: null,
+    sort: null,
+    dir: "desc",
+    source: null,
+    ranges: {},
+    custom: {},
+    linked: {},
+    state: null,
+    closed: {},
+    pipelineId: null,
+  };
+}
+
+/** The view that a member sees on Back: the Reports tab, with no Explore and no record filter. */
+export function backToReports(view: CrmView): CrmView {
+  return { ...clearRecordFilters(view), explore: null };
+}
+
+/** The view that Explore opens on: the start choice, with no record filter. */
+export function openExplore(view: CrmView, start: ExploreChoice): CrmView {
+  return { ...clearRecordFilters(view), explore: start };
+}
+
+/** True while the Explore screen holds the Reports tab: the Reports tab reads nothing then. */
+export function exploreHoldsReports(view: Pick<CrmView, "tab" | "explore">, flag: boolean): boolean {
+  return view.tab === "reports" && flag && Boolean(view.explore);
+}
+
 /** The view after a new kind of record: the choice, and no filter that names a field of the old kind. */
 export function withEntity(view: CrmView, entity: EntitySlug): CrmView {
   const old = view.explore;
@@ -230,6 +274,7 @@ export function withEntity(view: CrmView, entity: EntitySlug): CrmView {
     custom: {},
     sort: null,
     includeConverted: false,
+    pipelineId: null,
   };
 }
 
@@ -302,12 +347,25 @@ export function latestOnly(): { next: () => number; isNewest: (ticket: number) =
 }
 
 /** What a member reads when a read fails. The words of the route when it sends some. */
-export function exploreError(status: number | undefined, message: string): string {
+export function exploreError(status: number | undefined, _message = ""): string {
   if (status === 503) return "The CRM took too long to work this out. Narrow the filters, or group by something with fewer values, and try again.";
   if (status === 403) return "You cannot read these records.";
-  if (status === 422 && message) return message;
+  if (status === 422) return "The CRM cannot work this report out with these choices or filters.";
   if (status === 404) return "The CRM could not find this kind of record.";
   return "The CRM did not answer. Try again.";
+}
+
+/**
+ * True when the route refused the request itself (422). The same request would be refused
+ * again, so the screen offers "Start again" and never "Try again".
+ */
+export function isRefusal(status: number | undefined): boolean {
+  return status === 422;
+}
+
+/** The choice that "Start again" opens: a count by owner of the same kind of record, with no filter. */
+export function startAgain(view: CrmView, choice: ExploreChoice): CrmView {
+  return openExplore(view, { entity: choice.entity, measure: "count", field: null, group: "owner", groupField: null, bucket: null });
 }
 
 // ── The answer, in rows and charts ─────────────────────────────────────────
@@ -318,6 +376,12 @@ export function measureWords(choice: ExploreChoice, body: AggregateBody | null, 
   if (choice.measure === "count") return "Number of records";
   const label = body?.field_label || defs?.find((d) => d.key === choice.field)?.label || choice.field || "a field";
   return `${choice.measure === "avg" ? "Average" : "Total"} of ${label}`;
+}
+
+/** The head of the number column of an answer with no money: the measure, short ("Count", "Total amount"). */
+export function columnWord(choice: ExploreChoice, body: AggregateBody | null, defs?: FieldDef[] | null): string {
+  if (choice.measure === "count") return "Count";
+  return measureWords(choice, body, defs);
 }
 
 /** The group, in words: "owner", "Region by month". */
@@ -495,22 +559,68 @@ function carry(view: CrmView, entity: EntitySlug): CrmView {
   };
 }
 
+/** What the screen knows about the pipelines of the company, for the rows that name one. */
+export type DrillScope = {
+  /** True for a deal report over two pipelines or more with none picked. */
+  many: boolean;
+  /** The default pipeline, when deals with no pipeline exist in the answer and the list adds them to it. Else null. */
+  unsetIn: string | null;
+};
+
+export const NO_SCOPE: DrillScope = { many: false, unsetIn: null };
+
+export const NO_LINK_UNSET =
+  "The list of this pipeline also holds the deals that have no pipeline, so it holds more records than this bar. Pick this pipeline above to open them.";
+
+/** The scope of a deal report: the pipelines of the company and the answer. */
+export function drillScope(
+  choice: ExploreChoice,
+  view: Pick<CrmView, "pipelineId">,
+  pipelines: readonly DealPipeline[] | null | undefined,
+  body: AggregateBody | null,
+): DrillScope {
+  const many = choice.entity === "deals" && !!pipelines && pipelines.length >= 2 && !view.pipelineId;
+  // The default pipeline takes the deals with no pipeline (`core.pipeline_takes_unset`), and the group by pipeline keeps them apart.
+  const hasNone = body?.groups.some((g) => g.key === null || g.key === "") ?? false;
+  const unsetIn = many && choice.group === "pipeline" && hasNone && pipelines ? (defaultDeal(pipelines)?.id ?? null) : null;
+  return { many, unsetIn };
+}
+
+/** A range of days, narrowed by another: the later start and the earlier end. */
+function narrow(
+  ranges: CrmView["ranges"],
+  fromKey: "created_from" | "updated_from" | "close_from",
+  toKey: "created_to" | "updated_to" | "close_to",
+  from: string,
+  to: string,
+): CrmView["ranges"] {
+  const has = ranges[fromKey];
+  const hasTo = ranges[toKey];
+  // ISO days sort as text. The bar counts the records in BOTH the filter and the group.
+  return {
+    ...ranges,
+    [fromKey]: has && has > from ? has : from,
+    [toKey]: hasTo && hasTo < to ? hasTo : to,
+  };
+}
+
 /**
- * The list behind one group: the same filters, and the group as one more filter.
- * Null (with the reason in `why`) for a group that the list cannot filter by.
- * `key` null is the group of records with no value. `many` is true for a deal
- * report over two pipelines or more with none picked.
+ * The list behind one group: the same filters, and the group as one more filter. A date
+ * group NARROWS the date filter of the same kind, never replaces it.
+ * Null (with the reason in `why`) for a row that the list cannot show as the bar counts it.
+ * `key` null is the group of records with no value, and `undefined` is the "All" row.
  */
 export function drill(
   choice: ExploreChoice,
   view: CrmView,
   key: string | null | undefined,
   fields?: Fields | null,
-  many = false,
+  scope: DrillScope = NO_SCOPE,
 ): { view: CrmView | null; why: string | null } {
   const base = carry(view, choice.entity);
-  // The deals list of a company with two pipelines or more shows one pipeline. A report over all of them has no one list, unless the group is the pipeline.
-  if (many && !view.pipelineId && choice.group !== "pipeline") return { view: null, why: NO_LINK_PIPELINES };
+  // The deals list of a company with two pipelines or more shows one pipeline. Only a row that names one pipeline has a list.
+  const namesOne = choice.group === "pipeline" && typeof key === "string" && key !== "";
+  if (scope.many && !view.pipelineId && !namesOne) return { view: null, why: NO_LINK_PIPELINES };
   if (key === undefined) return { view: base, why: null };
   if (key === null || key === "") return { view: null, why: NO_LINK_NONE };
   const done = (next: CrmView) => ({ view: next, why: null });
@@ -529,6 +639,7 @@ export function drill(
     case "source":
       return done({ ...base, source: key });
     case "pipeline":
+      if (scope.unsetIn !== null && key === scope.unsetIn) return { view: null, why: NO_LINK_UNSET };
       return done({ ...base, pipelineId: key });
     case "created_month":
     case "updated_month":
@@ -536,11 +647,11 @@ export function drill(
       if (!MONTH.test(key)) return { view: null, why: NO_LINK_FIELD };
       const from = `${key}-01`;
       const to = monthEnd(key);
-      const pair =
-        choice.group === "created_month" ? { created_from: from, created_to: to }
-        : choice.group === "updated_month" ? { updated_from: from, updated_to: to }
-        : { close_from: from, close_to: to };
-      return done({ ...base, ranges: { ...base.ranges, ...pair } });
+      const ranges =
+        choice.group === "created_month" ? narrow(base.ranges, "created_from", "created_to", from, to)
+        : choice.group === "updated_month" ? narrow(base.ranges, "updated_from", "updated_to", from, to)
+        : narrow(base.ranges, "close_from", "close_to", from, to);
+      return done({ ...base, ranges });
     }
     default:
       return { view: null, why: NO_LINK_FIELD };
@@ -551,7 +662,7 @@ export function drill(
 
 /** True when a view holds a filter that a report reads. For the "Clear" line and the empty answer. */
 export function hasFilters(view: CrmView): boolean {
-  return Boolean(view.q.trim() || view.owner || view.statusId || view.source || Object.keys(view.ranges).length || Object.keys(view.custom).length);
+  return Boolean(view.q.trim() || view.owner || view.statusId || view.source || view.pipelineId || Object.keys(view.ranges).length || Object.keys(view.custom).length);
 }
 
 export type { EntitySlug, ExploreBucket as Bucket };

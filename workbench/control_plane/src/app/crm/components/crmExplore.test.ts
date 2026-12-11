@@ -7,6 +7,17 @@ import { describe, expect, it } from "vitest";
 import fixture from "./__fixtures__/explore-params.json";
 import {
   CHART_BARS,
+  NO_SCOPE,
+  backToReports,
+  columnWord,
+  drillScope,
+  exploreHoldsReports,
+  isRefusal,
+  openExplore,
+  startAgain,
+  NO_LINK_PIPELINES,
+  NO_LINK_UNSET,
+  type DrillScope,
   chartNote,
   currencies,
   drill,
@@ -32,6 +43,8 @@ import {
 } from "../lib/explore";
 import { EXPLORE_BUCKETS, EXPLORE_GROUPS, EXPLORE_MEASURES, EXPLORE_START, parseExplore } from "../lib/exploreUrl";
 import type { FieldDef } from "../lib/fields";
+import { exportQuery } from "../lib/filters";
+import { pruneFilters } from "../lib/filterBar";
 import { DEFAULT_VIEW, parseView, selectTab, serializeView, viewHref, type CrmView } from "../lib/urlState";
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf-8");
@@ -43,6 +56,7 @@ const DEFS = [
   def("Region", "select"), def("Budget", "currency"), def("Score", "number"), def("Signed_On", "date"),
   def("Notes", "textarea"), def("Tags", "multiselect"), def("Old", "select", { retired: true }),
 ];
+const MANY: DrillScope = { many: true, unsetIn: null };
 const viewOf = (over: Partial<CrmView> = {}): CrmView => ({ ...DEFAULT_VIEW, tab: "reports", ...over });
 
 // ── Point 3: each choice is a parameter that the route takes ───────────────
@@ -137,9 +151,11 @@ describe("the choices", () => {
   });
 
   it("leaves a field out, with the reason in plain words, and never a retired one", () => {
-    expect(fields.left.map((f) => f.key)).toEqual(["Notes", "Tags"]);
-    expect(fields.left[0].why).toMatch(/different value on nearly every record/);
-    expect(fields.left[1].why).toMatch(/several values/);
+    // A number is a measure and never a group, and it says why. Text and several values are neither.
+    expect(fields.left.map((f) => f.key)).toEqual(["Budget", "Score", "Notes", "Tags"]);
+    expect(fields.left[0].why).toMatch(/Add it up or average it/);
+    expect(fields.left[2].why).toMatch(/different value on nearly every record/);
+    expect(fields.left[3].why).toMatch(/several values/);
     expect(whyNotGrouped(def("Amount2", "number"))).toMatch(/Add it up or average it/);
   });
 
@@ -280,17 +296,17 @@ describe("the records behind a number", () => {
 
   it("opens no list for a deal report over two pipelines, because the list shows one", () => {
     const deals = { ...EXPLORE_START, entity: "deals" as const, group: "owner" as const };
-    const none = drill(deals, base, "a@x.test", fields, true);
+    const none = drill(deals, base, "a@x.test", fields, MANY);
     expect(none.view).toBeNull();
     expect(none.why).toMatch(/more than one deal pipeline/);
-    expect(drill(deals, base, undefined, fields, true).view).toBeNull();
+    expect(drill(deals, base, undefined, fields, MANY).view).toBeNull();
     // One pipeline picked: the report and the list read the same one.
-    const picked = drill(deals, { ...base, pipelineId: "p1" }, "a@x.test", fields, true).view;
+    const picked = drill(deals, { ...base, pipelineId: "p1" }, "a@x.test", fields, MANY).view;
     expect(picked).toMatchObject({ tab: "deals", pipelineId: "p1", owner: "a@x.test" });
     // The group is the pipeline: the key names it.
-    expect(drill({ ...deals, group: "pipeline" }, base, "p2", fields, true).view?.pipelineId).toBe("p2");
+    expect(drill({ ...deals, group: "pipeline" }, base, "p2", fields, MANY).view?.pipelineId).toBe("p2");
     // Leads and the rest have no such rule.
-    expect(drill(EXPLORE_START, base, "s1", fields, false).view?.pipelineId).toBeNull();
+    expect(drill(EXPLORE_START, base, "s1", fields, NO_SCOPE).view?.pipelineId).toBeNull();
   });
 
   it("keeps the date range of the report beside the month of a group of another date", () => {
@@ -335,7 +351,10 @@ describe("the states", () => {
   it("says each failure in plain words", () => {
     expect(exploreError(503, "")).toMatch(/took too long/);
     expect(exploreError(403, "")).toMatch(/cannot read/);
-    expect(exploreError(422, "Unknown group_by 'x'.")).toBe("Unknown group_by 'x'.");
+    expect(exploreError(422, "Unknown group_by 'x'.")).toMatch(/cannot work this report out/);
+    // A refusal is the same on each try, so it offers a new start and never the same request again.
+    expect(isRefusal(422)).toBe(true);
+    expect(isRefusal(503)).toBe(false);
     expect(exploreError(undefined, "")).toMatch(/did not answer/);
   });
 
@@ -360,13 +379,205 @@ describe("the states", () => {
   });
 
   it("shows only for an org on the flag", () => {
+    const on = viewOf({ explore: EXPLORE_START });
+    expect(exploreHoldsReports(on, true)).toBe(true);
+    expect(exploreHoldsReports(on, false)).toBe(false);
+    expect(exploreHoldsReports(viewOf(), true)).toBe(false);
+    expect(exploreHoldsReports({ ...on, tab: "leads" }, true)).toBe(false);
+    // The page draws Explore from the same answer, and its Reports load stops on it.
     const page = read("../page.tsx");
-    expect(page).toContain("view.tab === \"reports\" && exploreFlag && view.explore");
-    expect(page).toContain("exploreFlag ? (");
+    expect(page).toContain("exploring && view.explore ? (");
+    expect(page).toContain("if (exploring) return;");
     expect(read("../lib/useCrmMode.ts")).toContain("useModeBody(enabled)?.explore === true");
   });
 
   it("reads a bare kind as the whole set of that kind", () => {
     expect(parseExplore(new URLSearchParams("x=leads"))).toEqual({ ...EXPLORE_START, group: null });
+  });
+});
+
+// ── The bar and its list hold the same records ─────────────────────────────
+
+const NOT_FILTERS = ["entity", "measure", "field", "group_by", "group_field", "bucket", "page", "page_size", "sort", "dir"];
+const filtersOf = (q: Record<string, unknown>) =>
+  Object.fromEntries(Object.entries(q).filter(([k, v]) => !NOT_FILTERS.includes(k) && v !== undefined && v !== ""));
+
+const FIELDS = exploreFields(DEFS);
+const KEYS: Record<string, string> = {
+  status: "s1", owner: "a@x.test", pipeline: "p1", source: "form",
+  created_month: "2026-03", updated_month: "2026-03", close_month: "2026-03",
+};
+const VIEWS: Partial<CrmView>[] = [
+  {},
+  { q: "Acme", owner: "me" },
+  { ranges: { created_from: "2026-03-15" } },
+  { ranges: { created_to: "2026-03-20" } },
+  { ranges: { created_from: "2026-03-15", created_to: "2026-03-20", updated_from: "2026-03-10", updated_to: "2026-04-10" } },
+  { ranges: { created_from: "2026-01-01", created_to: "2026-12-31", close_from: "2026-03-05", close_to: "2026-03-09" } },
+  { ranges: { created_from: "2026-05-01" }, custom: { Region: ["North", "South"] }, source: "form" },
+  { statusId: "s9" },
+];
+/** The filters that the route holds for one group value, worked out here by plain rules and not by the code. */
+function expectedFor(group: string, key: string, f: Record<string, unknown>): Record<string, unknown> {
+  if (group === "status") return { status_id: key };
+  if (group === "owner") return { owner: key };
+  if (group === "source") return { source: key };
+  if (group === "pipeline") return { pipeline_id: key };
+  const kind = group.replace("_month", "");
+  const lo = `${key}-01`;
+  const hi = key === "2026-03" ? "2026-03-31" : "";
+  const had = (n: string) => f[`${kind}_${n}`] as string | undefined;
+  const from = had("from") && (had("from") as string) > lo ? had("from") : lo;
+  const to = had("to") && (had("to") as string) < hi ? had("to") : hi;
+  return { [`${kind}_from`]: from, [`${kind}_to`]: to };
+}
+
+describe("a bar and its list hold the same records", () => {
+  for (const entity of ["leads", "deals", "contacts", "organizations"] as const) {
+    for (const group of groupOptions(entity).map((o) => o.value)) {
+      for (const [n, partial] of VIEWS.entries()) {
+        it(`${entity} by ${group}, view ${n}`, () => {
+          const choice: ExploreChoice = { ...EXPLORE_START, entity, group: group as ExploreChoice["group"] };
+          const view = viewOf({ ...partial, explore: choice, pipelineId: entity === "deals" ? "p1" : null });
+          const key = KEYS[group];
+          const asked = filtersOf(exploreQuery(choice, view));
+          const { view: listed } = drill(choice, view, key, FIELDS, NO_SCOPE);
+          expect(listed).not.toBeNull();
+          const want = { ...asked, ...expectedFor(group, key, asked) };
+          // A filter that this kind never sends (a stage on a contact) is not in either.
+          for (const k of Object.keys(want)) if (want[k] === undefined) delete want[k];
+          expect(filtersOf(exportQuery(entity, listed!))).toEqual(want);
+        });
+      }
+    }
+  }
+
+  it("narrows a date filter of the same kind, and never widens it (created from the 15th)", () => {
+    const choice: ExploreChoice = { ...EXPLORE_START, group: "created_month" };
+    const view = viewOf({ explore: choice, ranges: { created_from: "2026-03-15" } });
+    const ranges = drill(choice, view, "2026-03", FIELDS).view!.ranges;
+    expect(ranges).toEqual({ created_from: "2026-03-15", created_to: "2026-03-31" });
+    const late = viewOf({ explore: choice, ranges: { created_to: "2026-03-20" } });
+    expect(drill(choice, late, "2026-03", FIELDS).view!.ranges).toEqual({ created_from: "2026-03-01", created_to: "2026-03-20" });
+    // The same for the date of the change and the date to close.
+    const upd = viewOf({ ranges: { updated_from: "2026-03-15" } });
+    expect(drill({ ...choice, group: "updated_month" }, upd, "2026-03", FIELDS).view!.ranges.updated_from).toBe("2026-03-15");
+    const close = viewOf({ ranges: { close_to: "2026-03-09" } });
+    expect(drill({ ...choice, entity: "deals", group: "close_month" }, close, "2026-03", FIELDS).view!.ranges.close_to).toBe("2026-03-09");
+  });
+
+  it("opens no list from the All row of a pipeline group over two pipelines, nor from a row with no pipeline", () => {
+    const choice: ExploreChoice = { ...EXPLORE_START, entity: "deals", group: "pipeline" };
+    const view = viewOf({ explore: choice });
+    const all = drill(choice, view, undefined, FIELDS, MANY);
+    expect(all.view).toBeNull();
+    expect(all.why).toBe(NO_LINK_PIPELINES);
+    expect(drill(choice, view, null, FIELDS, MANY).view).toBeNull();
+    // A row that names one pipeline opens that pipeline.
+    expect(drill(choice, view, "p2", FIELDS, MANY).view?.pipelineId).toBe("p2");
+    // Every other group has no link at all, whatever its row.
+    for (const key of [undefined, "a@x.test"]) {
+      expect(drill({ ...choice, group: "owner" }, view, key, FIELDS, MANY).view).toBeNull();
+    }
+  });
+
+  it("opens no list from the default pipeline when deals with no pipeline are in the answer", () => {
+    const pipes = [
+      { id: "p1", name: "A", is_default: true, position: 0, stages: [] },
+      { id: "p2", name: "B", is_default: false, position: 1, stages: [] },
+    ];
+    const choice: ExploreChoice = { ...EXPLORE_START, entity: "deals", group: "pipeline" };
+    const body = (keys: (string | null)[]): AggregateBody => ({
+      entity: "deals", measure: "count", group_by: "pipeline", total: 9, groups: keys.map((k) => ({ key: k, label: String(k), value: 3 })),
+    });
+    const withNone = drillScope(choice, viewOf(), pipes, body(["p1", "p2", null]));
+    expect(withNone).toEqual({ many: true, unsetIn: "p1" });
+    const view = viewOf({ explore: choice });
+    const def = drill(choice, view, "p1", FIELDS, withNone);
+    expect(def.view).toBeNull();
+    expect(def.why).toBe(NO_LINK_UNSET);
+    expect(drill(choice, view, "p2", FIELDS, withNone).view?.pipelineId).toBe("p2");
+    // No deal without a pipeline: the default pipeline opens as the bar counts it.
+    const clean = drillScope(choice, viewOf(), pipes, body(["p1", "p2"]));
+    expect(drill(choice, view, "p1", FIELDS, clean).view?.pipelineId).toBe("p1");
+    // One pipeline: no scope at all.
+    expect(drillScope(choice, viewOf(), [pipes[0]], body(["p1", null]))).toEqual({ many: false, unsetIn: null });
+  });
+});
+
+// ── Back, a new kind, and a link from somebody else ────────────────────────
+
+describe("the filters of Explore never reach the Reports tab", () => {
+  const filtered = viewOf({
+    explore: { ...EXPLORE_START, entity: "deals" }, custom: { Region: ["North"] }, q: "Acme", owner: "a@x.test",
+    statusId: "s1", source: "form", ranges: { created_from: "2026-03-15" }, pipelineId: "p1",
+  });
+
+  it("leaves an address on Back where the Reports load runs, with no filter in it", () => {
+    // With the filters kept, the Reports tab has no field definitions to check a cf. filter, so its load waits for ever.
+    expect(pruneFilters(filtered, null, false).unchecked).toBe(true);
+    const back = backToReports(filtered);
+    expect(pruneFilters(back, null, false).unchecked).toBe(false);
+    const parsed = parseView(serializeView(back));
+    expect(parsed).toMatchObject({ tab: "reports", explore: null, q: "", owner: null, statusId: null, source: null, ranges: {}, custom: {}, pipelineId: null });
+    expect(exploreHoldsReports(parsed, true)).toBe(false);
+    expect(serializeView(back)).toBe("tab=reports");
+  });
+
+  it("opens Explore with no filter of the Reports tab, and gives it the start choice", () => {
+    const open = openExplore(viewOf({ pipelineId: "p1", custom: { Region: ["North"] } }), EXPLORE_START);
+    expect(open).toMatchObject({ explore: EXPLORE_START, pipelineId: null, custom: {} });
+    expect(serializeView(open)).toBe("tab=reports&x=leads&xg=status");
+  });
+
+  it("clears the filters of the old kind when the kind changes", () => {
+    const next = withEntity(filtered, "leads");
+    expect(next).toMatchObject({ statusId: null, source: null, ranges: {}, custom: {}, pipelineId: null });
+    expect(next.explore).toMatchObject({ entity: "leads" });
+    // The search and the owner are not fields of a kind, so they stay.
+    expect(next).toMatchObject({ q: "Acme", owner: "a@x.test" });
+  });
+
+  it("starts again on the same kind with a count by owner, and no filter", () => {
+    const again = startAgain(filtered, { ...EXPLORE_START, entity: "deals", measure: "sum", field: "Gone", group: null, groupField: "Region" });
+    expect(again.explore).toEqual({ entity: "deals", measure: "count", field: null, group: "owner", groupField: null, bucket: null });
+    expect(again).toMatchObject({ custom: {}, q: "", pipelineId: null });
+  });
+
+  it("names the number column after the measure", () => {
+    const c = { ...EXPLORE_START, entity: "deals" as const };
+    expect(columnWord(c, null)).toBe("Count");
+    expect(columnWord({ ...c, measure: "sum_amount" }, null)).toBe("Total amount");
+    expect(columnWord({ ...c, measure: "avg", field: "Score" }, null, DEFS)).toBe("Average of Score");
+  });
+});
+
+// ── A hand-edited address ──────────────────────────────────────────────────
+
+describe("an address that the route would refuse", () => {
+  const read = (q: string) => parseView(`tab=reports&${q}`).explore;
+  it("reads a group that the kind has not as the owner", () => {
+    expect(read("x=contacts&xg=status")).toMatchObject({ entity: "contacts", group: "owner" });
+    expect(read("x=leads&xg=pipeline")).toMatchObject({ entity: "leads", group: "owner" });
+    expect(read("x=organizations&xg=close_month")).toMatchObject({ group: "owner" });
+  });
+  it("reads an amount of a kind with none as a count", () => {
+    expect(read("x=leads&xm=sum_amount&xg=owner")).toMatchObject({ measure: "count" });
+    expect(read("x=contacts&xm=sum_amount")).toMatchObject({ measure: "count" });
+  });
+  it("keeps a choice that the kind has", () => {
+    expect(read("x=deals&xm=sum_amount&xg=pipeline")).toMatchObject({ measure: "sum_amount", group: "pipeline" });
+    expect(read("x=leads&xg=status")).toMatchObject({ group: "status" });
+  });
+  it("sends no request that the route refuses, for each choice that parse gives", () => {
+    for (const x of ["leads", "deals", "contacts", "organizations"]) {
+      for (const g of ["status", "owner", "pipeline", "source", "close_month", "created_month"]) {
+        for (const m of ["count", "sum_amount"]) {
+          const c = read(`x=${x}&xg=${g}&xm=${m}`)!;
+          expect(c.group === null || groupOptions(c.entity).some((o) => o.value === c.group)).toBe(true);
+          expect(c.measure === "sum_amount" ? c.entity === "deals" : true).toBe(true);
+        }
+      }
+    }
   });
 });

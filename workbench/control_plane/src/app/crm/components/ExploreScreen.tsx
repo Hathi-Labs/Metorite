@@ -28,6 +28,13 @@ import {
   BUCKET_OPTIONS,
   CHART_SCALE,
   chartNote,
+  clearRecordFilters,
+  columnWord,
+  backToReports,
+  drillScope,
+  isRefusal,
+  startAgain,
+  NO_LINK_OTHER,
   currencyNote,
   drill,
   emptyFieldNote,
@@ -57,21 +64,20 @@ import {
 import type { CrmOwner } from "../lib/filterBar";
 import { chipsFor } from "../lib/filters";
 import { showPicker } from "../lib/pipelines";
-import { reportPipelineOptions } from "../lib/reportPipeline";
+import { reportPipelineId, reportPipelineOptions } from "../lib/reportPipeline";
 import type { DealPipeline, Status } from "../lib/types";
 import { pushOnPlainClick, pushView } from "../lib/history";
-import { clearFilters } from "../lib/savedViews";
 import { useFieldDefs, useSourceLabels } from "../lib/useCrmMode";
 import { viewHref, type CrmView } from "../lib/urlState";
 import FilterBar from "./FilterBar";
 
 type Read =
   | { state: "loading" }
-  | { state: "ready"; body: AggregateBody; key: string; failed?: string }
-  | { state: "error"; message: string; key: string };
+  | { state: "ready"; body: AggregateBody; key: string; failed?: string; refused?: boolean }
+  | { state: "error"; message: string; key: string; refused: boolean };
 
 export default function ExploreScreen({
-  view,
+  view: shown,
   choice,
   onChange,
   owners = null,
@@ -93,6 +99,8 @@ export default function ExploreScreen({
   /** The stages of the leads and of the deals, for the Stage control of the filter bar. */
   statuses: { leads: Status[]; deals: Status[] };
 }) {
+  // A pipeline that this company does not have, or a lone pipeline, narrows nothing (as on the Reports tab).
+  const view: CrmView = { ...shown, pipelineId: reportPipelineId(pipelines, shown.pipelineId) };
   const { defs } = useFieldDefs(choice.entity);
   // The names that the source gives each kind of record: the filter bar says "Filter existing sites".
   const labels = useSourceLabels(true);
@@ -117,8 +125,9 @@ export default function ExploreScreen({
         if (ctl.signal.aborted || !gate.current.isNewest(ticket)) return;
         const err = e instanceof CrmError ? e : null;
         const message = exploreError(err?.status, err?.message ?? "");
+        const refused = isRefusal(err?.status);
         // The same question again keeps its numbers, with a line that says so.
-        setRead((r) => (r.state === "ready" && r.key === key ? { ...r, failed: message } : { state: "error", message, key }));
+        setRead((r) => (r.state === "ready" && r.key === key ? { ...r, failed: message, refused } : { state: "error", message, key, refused }));
       });
     return () => ctl.abort();
     // `key` stands for `query`, `attempt` is the retry, and `reloadToken` is Refresh.
@@ -137,8 +146,8 @@ export default function ExploreScreen({
   ];
   const dated = choice.groupField !== null && choice.bucket !== null;
   // The list of deals shows one pipeline at a time. A report over all of them opens no one list.
-  const many = choice.entity === "deals" && showPicker(pipelines) && !view.pipelineId;
-  const opener = (key: string | null | undefined) => drill(choice, view, key, fields, many);
+  const scope = drillScope(choice, view, pipelines, body);
+  const opener = (key: string | null | undefined) => drill(choice, view, key, fields, scope);
   // The Stage control narrows the report as it narrows the list. The Converted chip does not: a report never counts a converted lead.
   const stages = chipsFor(choice.entity, statuses[choice.entity === "leads" ? "leads" : "deals"], view, mirror ? "mirror" : "native").filter((c) => c.id !== "converted");
 
@@ -151,7 +160,7 @@ export default function ExploreScreen({
             Pick what to count, how to measure it and how to group it. Press a bar to open its records.
           </p>
         </div>
-        <Button variant="secondary" size="sm" icon="ArrowLeft" onClick={() => onChange({ ...view, explore: null })}>
+        <Button variant="secondary" size="sm" icon="ArrowLeft" onClick={() => onChange(backToReports(view))}>
           Back to reports
         </Button>
       </div>
@@ -215,8 +224,8 @@ export default function ExploreScreen({
         ) : null}
         {fields.left.length > 0 ? (
           <span className="flex items-center gap-1 text-xs text-muted-foreground">
-            {fields.left.length} {fields.left.length === 1 ? "field is" : "fields are"} not offered
-            <InfoTip label="Why some fields are not offered">
+            {fields.left.length} {fields.left.length === 1 ? "field cannot" : "fields cannot"} be grouped
+            <InfoTip label="Why some fields cannot be grouped">
               <ul className="space-y-1">
                 {fields.left.map((f) => (
                   <li key={f.key}>
@@ -251,7 +260,7 @@ export default function ExploreScreen({
         {problem ? (
           <p role="alert" className="mt-3 text-xs text-foreground">
             {problem}{" "}
-            <Button variant="text" size="none" onClick={() => set({ ...choice, measure: "count", field: null, group: "owner", groupField: null, bucket: null })}>
+            <Button variant="text" size="none" onClick={() => onChange(startAgain(view, choice))}>
               Start again
             </Button>
           </p>
@@ -262,18 +271,30 @@ export default function ExploreScreen({
         ) : read.state === "error" ? (
           <div role="alert" className="mt-3 flex flex-wrap items-center gap-3 text-xs text-foreground">
             <p className="min-w-0 flex-1">{read.message}</p>
-            <Button variant="secondary" size="sm" onClick={() => setAttempt((n) => n + 1)}>
-              Try again
-            </Button>
+            {read.refused ? (
+              <Button variant="secondary" size="sm" onClick={() => onChange(startAgain(view, choice))}>
+                Start again
+              </Button>
+            ) : (
+              <Button variant="secondary" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+                Try again
+              </Button>
+            )}
           </div>
         ) : (
           <div className={`mt-3 space-y-4 ${busy ? "pointer-events-none opacity-60" : ""}`}>
             {read.failed && !busy ? (
               <div role="alert" className="flex flex-wrap items-center gap-3 text-xs text-foreground">
                 <p className="min-w-0 flex-1">{read.failed} These are the numbers from before.</p>
-                <Button variant="secondary" size="sm" onClick={() => setAttempt((n) => n + 1)}>
-                  Try again
-                </Button>
+                {read.refused ? (
+                  <Button variant="secondary" size="sm" onClick={() => onChange(startAgain(view, choice))}>
+                    Start again
+                  </Button>
+                ) : (
+                  <Button variant="secondary" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+                    Try again
+                  </Button>
+                )}
               </div>
             ) : null}
             <Result
@@ -281,7 +302,8 @@ export default function ExploreScreen({
               title={title}
               open={opener}
               filtered={hasFilters(view)}
-              onClear={() => onChange({ ...clearFilters(view), explore: choice })}
+              onClear={() => onChange({ ...clearRecordFilters(view), explore: choice })}
+              column={columnWord(choice, body, defs)}
             />
           </div>
         )}
@@ -296,12 +318,15 @@ function Result({
   open,
   filtered,
   onClear,
+  column,
 }: {
   body: AggregateBody;
   title: string;
   open: (key: string | null | undefined) => ReturnType<typeof drill>;
   filtered: boolean;
   onClear: () => void;
+  /** The head of the number column when the answer holds no money. */
+  column: string;
 }) {
   if (isEmpty(body)) {
     return (
@@ -357,7 +382,7 @@ function Result({
               </th>
               {heads.map((h) => (
                 <th key={h ?? "n"} scope="col" className="px-2 py-1.5 text-right font-normal">
-                  {h ?? "Number"}
+                  {h ?? column}
                 </th>
               ))}
             </tr>
@@ -366,7 +391,7 @@ function Result({
             {grouped
               ? rows.map((r, i) => <Line key={`${r.key ?? "none"}-${i}`} row={r} target={open(r.key)} />)
               : null}
-            {grouped && other ? <Line row={other} target={{ view: null, why: "The Other row holds many groups, so it has no one list. Add a filter to see them." }} /> : null}
+            {grouped && other ? <Line row={other} target={{ view: null, why: NO_LINK_OTHER }} /> : null}
             <Line row={total} target={open(undefined)} total />
           </tbody>
         </table>

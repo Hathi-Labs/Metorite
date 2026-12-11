@@ -142,6 +142,7 @@ import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
 import { chipsFor, exportQuery, queryString } from "./lib/filters";
 import { EXPLORE_START } from "./lib/exploreUrl";
+import { exploreHoldsReports, openExplore } from "./lib/explore";
 import { pickable, readColumns } from "./lib/fields";
 import { pruneFilters } from "./lib/filterBar";
 import {
@@ -407,6 +408,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   );
   const cardSort: CardSort =
     pickedSort && pickedSort.scope === memberScope ? pickedSort.sort : savedSort;
+  const exploring = exploreHoldsReports(view, exploreFlag);
   const loadView = useMemo(
     () => ({ ...pruned.view, pipelineId: listPipelineId, cardSort }),
     [pruned.view, listPipelineId, cardSort],
@@ -574,6 +576,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // Reports waits too, so a link with `?pipeline=` reads once (CRM-M3f).
     if (view.tab === "reports" && pipelinesLoading) return;
     if (waitingForDefs || unchecked) return;
+    // CRX 9a: Explore holds the Reports tab, and its filters are not the filters of the reports. Reading them would waste reads and could put a banner over Explore.
+    if (exploring) return;
     if (boardOn) {
       if (view.tab === "leads") store.loadLeadBoard(loadView);
       else store.loadBoard(loadView);
@@ -595,6 +599,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   }, [
     view.tab,
     view.layout,
+    exploring,
     listPipelineId,
     reportPipeline,
     pipelinesLoading,
@@ -1553,7 +1558,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               own={ownModule}
               onNew={ownModule && mayCreate ? () => setMakingRecord(true) : undefined}
             />
-          ) : view.tab === "reports" && exploreFlag && view.explore ? (
+          ) : exploring && view.explore ? (
             <ExploreScreen
               view={view}
               choice={view.explore}
@@ -1581,7 +1586,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               leadReports={leadReportsFlag ? <LeadReports reloadToken={funnelReload} /> : null}
               exploreEntry={
                 exploreFlag ? (
-                  <Button variant="secondary" size="sm" icon="ChartColumn" onClick={() => go({ ...view, explore: EXPLORE_START })}>
+                  <Button variant="secondary" size="sm" icon="ChartColumn" onClick={() => go(openExplore(view, EXPLORE_START))}>
                     Explore
                   </Button>
                 ) : null

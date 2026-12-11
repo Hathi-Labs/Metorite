@@ -32,6 +32,31 @@ export const EXPLORE_GROUPS = [
 ] as const;
 export type ExploreGroup = (typeof EXPLORE_GROUPS)[number];
 
+/**
+ * The kinds of record that have each fixed group (`aggregate._check`): a status needs a
+ * pipeline of statuses, and a pipeline or a close month needs a deal. Null means every kind.
+ */
+export const GROUP_KINDS: Record<ExploreGroup, readonly EntitySlug[] | null> = {
+  status: ["leads", "deals"],
+  owner: null,
+  pipeline: ["deals"],
+  source: null,
+  created_month: null,
+  updated_month: null,
+  close_month: ["deals"],
+};
+
+/** True when the route takes this fixed group for this kind of record. */
+export function groupFits(entity: EntitySlug, group: ExploreGroup): boolean {
+  const kinds = GROUP_KINDS[group];
+  return kinds === null || kinds.includes(entity);
+}
+
+/** True when the route takes this measure for this kind of record. Only a deal has an amount. */
+export function measureFits(entity: EntitySlug, measure: ExploreMeasure): boolean {
+  return measure !== "sum_amount" || entity === "deals";
+}
+
 export type ExploreChoice = {
   entity: EntitySlug;
   measure: ExploreMeasure;
@@ -71,11 +96,15 @@ export function parseExplore(params: URLSearchParams): ExploreChoice | null {
   const entity = oneOf(ENTITIES, params.get("x"));
   if (!entity) return null;
   let measure = oneOf(EXPLORE_MEASURES, params.get("xm")) ?? "count";
+  // The route refuses an amount on a kind with none (422), so it reads as a count.
+  if (!measureFits(entity, measure)) measure = "count";
   const field = params.get("xf") || null;
   // A `sum` or an `avg` of nothing is a 422 of the route, so it reads as a count.
   if ((measure === "sum" || measure === "avg") && !field) measure = "count";
   const groupField = params.get("xgf") || null;
-  const group = groupField ? null : oneOf(EXPLORE_GROUPS, params.get("xg"));
+  const wanted = groupField ? null : oneOf(EXPLORE_GROUPS, params.get("xg"));
+  // A group that this kind has not (a status of a contact) is a 422 too. It reads as the owner.
+  const group = wanted !== null && !groupFits(entity, wanted) ? "owner" : wanted;
   return {
     entity,
     measure,
