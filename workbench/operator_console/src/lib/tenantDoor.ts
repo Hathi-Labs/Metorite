@@ -169,9 +169,10 @@ export async function renameTenantOrg(
   return { status: res.status, body: await res.text() };
 }
 
-// POST to the gateway's operator door with a JSON body. The two tokens of the
+// One call of the gateway's operator door for a form. The two tokens of the
 // acts above. Fails CLOSED when unconfigured, before any request.
-async function postDoor(
+async function formDoor(
+  method: "GET" | "POST",
   path: string,
   body: unknown,
   deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike },
@@ -185,33 +186,41 @@ async function postDoor(
   }
   const fetchImpl = deps.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
   const res = await fetchImpl(`${env.url}/internal/operator${path}`, {
-    method: "POST",
+    method,
     headers: {
       Authorization: `Bearer ${env.internalToken}`,
       "X-Operator-Token": env.operatorToken,
-      "Content-Type": "application/json",
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
-    body: JSON.stringify(body),
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   return { status: res.status, body: await res.text() };
 }
+
+const formPath = (slug: string, formId: string) =>
+  `/organizations/${encodeURIComponent(slug)}/forms/${encodeURIComponent(formId)}`;
 
 /** Whose form a public link opens (task 5900). It changes nothing. */
 export const findTenantForm = (
   link: string,
   deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
-): Promise<ConsoleResult> => postDoor("/forms/find", { link }, deps);
+): Promise<ConsoleResult> => formDoor("POST", "/forms/find", { link }, deps);
 
-/** Take one form off the public host for good (task 5900). A repeat changes
+/** One form as it is now, with `up`: its link opens it (task 5900). */
+export const readTenantForm = (
+  slug: string,
+  formId: string,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+): Promise<ConsoleResult> => formDoor("GET", formPath(slug, formId), undefined, deps);
+
+/** Take one form off the public host for good (task 5900). `staff` is the
+ *  person, for our own records: the company never reads it. A repeat changes
  *  nothing, so a retry is safe. */
 export const closeTenantForm = (
   slug: string,
   formId: string,
   reason: string,
+  staff: string,
   deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
 ): Promise<ConsoleResult> =>
-  postDoor(
-    `/organizations/${encodeURIComponent(slug)}/forms/${encodeURIComponent(formId)}/close`,
-    { reason },
-    deps,
-  );
+  formDoor("POST", `${formPath(slug, formId)}/close`, { reason, staff }, deps);

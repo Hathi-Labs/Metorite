@@ -633,8 +633,9 @@ def form_world(monkeypatch):
     from gateway.routes.crm import forms
 
     world = {"slugs": [], "bound": [], "closed": [], "audit": [], "resolved": [],
-             "kind": forms.DOOR_KIND, "done": {"form_id": FORM, "form": "Launch",
-                                               "already_closed": False}}
+             "kind": forms.DOOR_KIND, "form": {"form_id": FORM, "form": "Launch",
+                                               "status": "live", "up": True},
+             "done": {"form_id": FORM, "form": "Launch", "already_closed": False}}
 
     async def _org_for(slug):
         world["slugs"].append(slug)
@@ -655,12 +656,13 @@ def form_world(monkeypatch):
         return SimpleNamespace(organization_id=ORG, kind=world["kind"], ref_id=FORM) if token == TOKEN else None
 
     async def _form(_db, form_id):
-        return {"form_id": form_id, "form": "Launch", "status": "live"}
+        assert form_id == FORM
+        return world["form"]
 
-    async def _take_down(_db, form_id, reason):
+    async def _take_down(_db, form_id, reason, staff):
         from acb_common.db import current_tenant
 
-        world["closed"].append((form_id, reason, str(current_tenant())))
+        world["closed"].append((form_id, reason, staff, str(current_tenant())))
         return world["done"]
 
     monkeypatch.setattr(offboard, "organization_id_for_slug", _org_for)
@@ -687,11 +689,21 @@ def _close(client, slug="acme", reason="a fake bank page", form=FORM, **keys):
                       keys.pop("body", {"reason": reason}), **keys)
 
 
+def _form_get(client, slug="acme", form=FORM, *, bearer=INTERNAL, operator=OPERATOR):
+    headers = {}
+    if bearer is not None:
+        headers["Authorization"] = f"Bearer {bearer}"
+    if operator is not None:
+        headers["X-Operator-Token"] = operator
+    return client.get(f"/internal/operator/organizations/{slug}/forms/{form}", headers=headers)
+
+
 class TestTheFormTakedown:
     @pytest.mark.parametrize(("bearer", "operator"), [
         (None, OPERATOR), (INTERNAL, None), (INTERNAL, "not-it")])
     def test_both_tokens_come_first(self, client, form_world, bearer, operator):
         for r in (_close(client, bearer=bearer, operator=operator),
+                  _form_get(client, bearer=bearer, operator=operator),
                   _form_post(client, "/forms/find", {"link": TOKEN}, bearer=bearer, operator=operator)):
             assert r.status_code == 401, r.text
         assert form_world["slugs"] == form_world["resolved"] == form_world["closed"] == []
@@ -708,14 +720,32 @@ class TestTheFormTakedown:
         assert r.json() == {"slug": "acme", "organization_id": ORG, "form_id": FORM,
                             "form": "Launch", "already_closed": False}
         assert form_world["bound"] == [ORG]
-        assert form_world["closed"] == [(FORM, "a fake bank page", ORG)]
+        assert form_world["closed"] == [(FORM, "a fake bank page", "", ORG)]
         assert form_world["audit"] == [(
             "operator", "crm.form_taken_down", f"form:{FORM}",
-            {"organization_id": ORG, "reason": "a fake bank page", "via": "operator"})]
+            {"organization_id": ORG, "reason": "a fake bank page", "staff": "", "via": "operator"})]
+
+    def test_the_person_reaches_our_own_records_only(self, client, form_world):
+        """The console names the person. No answer of the door says it back."""
+        r = _close(client, body={"reason": "phishing", "staff": " op@hathilabs.com "})
+        assert r.status_code == 200 and "op@hathilabs" not in r.text
+        assert form_world["closed"] == [(FORM, "phishing", "op@hathilabs.com", ORG)]
+        assert form_world["audit"][0][3]["staff"] == "op@hathilabs.com"
+
+    def test_the_state_of_a_form(self, client, form_world):
+        r = _form_get(client)
+        assert (r.status_code, r.json()) == (200, {
+            "slug": "acme", "form_id": FORM, "form": "Launch", "status": "live", "up": True})
+        assert form_world["bound"] == [ORG] and form_world["closed"] == []
+        assert _form_get(client, slug="nowhere").status_code == 404
+        assert _form_get(client, form="x").status_code == 422
+        form_world["form"] = None
+        assert _form_get(client).status_code == 404
 
     @pytest.mark.parametrize("body", [
         {}, {"reason": ""}, {"reason": " \n "}, {"reason": "ab"}, {"reason": 3},
-        {"reason": "phishing", "organization_id": ORG}, {"reason": "x" * 1001}])
+        {"reason": "phishing", "organization_id": ORG}, {"reason": "x" * 1001},
+        {"reason": "phishing", "staff": "x" * 321}])
     def test_a_bad_body_closes_nothing(self, client, form_world, body):
         assert _close(client, body=body).status_code == 422
         assert form_world["closed"] == []
@@ -741,7 +771,7 @@ class TestTheFormTakedown:
         r = _form_post(client, "/forms/find", {"link": link})
         assert (r.status_code, r.json()) == (200, {
             "slug": "acme", "organization": "Acme", "form_id": FORM, "form": "Launch",
-            "status": "live"})
+            "status": "live", "up": True})
         assert form_world["resolved"] == [TOKEN] and TOKEN not in r.text
         assert form_world["closed"] == []
 

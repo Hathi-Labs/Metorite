@@ -177,6 +177,7 @@ from urllib.parse import urlsplit
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
+from acb_common.brand import branded
 from acb_common.studio_fields import validate_field_spec
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -1124,8 +1125,7 @@ async def my_form_notices(user: UserContext, *, limit: int) -> list[dict[str, An
 
     Each row is ``{form_id, name, day, failed, failed_at, full_today,
     last_at}``. ``name`` is the text of a member, never of a visitor.
-    ``limit`` bounds the count of forms. The forms that our own staff closed
-    come first, with the ``taken_down`` reason (:func:`take_down`).
+    ``limit`` bounds the count of forms.
     """
     if not user.has_permission(ADMIN_PERMISSION):
         return []
@@ -1136,17 +1136,31 @@ async def my_form_notices(user: UserContext, *, limit: int) -> list[dict[str, An
         rows = (await db.execute(text(_NOTICES_SQL), {
             "org": str(org), "days": FAILED_NOTICE_DAYS, "limit": max(1, int(limit)),
         })).fetchall()
-        taken = (await db.execute(text(_TAKEN_SQL), {
-            "org": str(org), "actor": STAFF_ACTOR, "days": TAKEN_NOTICE_DAYS,
-            "limit": max(1, int(limit)),
-        })).fetchall()
     return [{
-        "form_id": str(t.id), "name": t.name, "day": None, "failed": 0, "failed_at": None,
-        "full_today": False, "last_at": t.at, TAKEN_DOWN: t.reason,
-    } for t in taken] + [{
         "form_id": str(r.id), "name": r.name, "day": r.day, "failed": int(r.failed),
         "failed_at": r.failed_at, "full_today": bool(r.full_today), "last_at": r.last_at,
     } for r in rows]
+
+
+async def my_taken_down(user: UserContext, *, limit: int) -> list[dict[str, Any]]:
+    """The forms that our own staff closed lately (:func:`take_down`), the newest
+    first, for a CRM admin. The needs source ``crm_forms`` calls it, also in an
+    org that is off the forms flag: the company must read it in each state. It
+    opens ONE tenant session, and the tenant is the bound one.
+
+    Each row is ``{form_id, name, reason, at}``. ``name`` is None for a form
+    that is gone."""
+    if not user.has_permission(ADMIN_PERMISSION):
+        return []
+    async with _tenant_session() as db:
+        org = current_tenant()
+        if not org:
+            return []
+        rows = (await db.execute(text(_TAKEN_SQL), {
+            "org": str(org), "actor": change_log.STAFF_ACTOR, "days": TAKEN_NOTICE_DAYS,
+            "limit": max(1, int(limit)),
+        })).fetchall()
+    return [{"form_id": str(r.id), "name": r.name, "reason": r.reason, "at": r.at} for r in rows]
 
 
 # ── The cursor ──────────────────────────────────────────────────────────────
@@ -1440,8 +1454,6 @@ async def close_form(form_id: str, request: Request,
 
 # ── Taking a form off the public host (our own staff) ───────────────────────
 
-#: The actor of a Change history row for an act of our staff. It is no address.
-STAFF_ACTOR = "operator"
 #: The key of ``after`` that holds why our staff closed a form (``_TAKEN_SQL``).
 TAKEN_DOWN = "taken_down"
 #: The most letters of the reason, and the days that it stays in the bell.
@@ -1456,14 +1468,20 @@ def clean_reason(value: str) -> str | None:
 
 
 async def public_form(db: Any, form_id: str) -> dict[str, Any] | None:
-    """What our staff reads of a form before they close it. No answer, no field
-    and no token. *db* is the session of its org."""
+    """What our staff reads of a form, before and after they close it. No
+    answer, no field and no token. ``up`` is True while its link opens it. *db*
+    is the session of its org."""
     row = (await db.execute(text(_LOAD_SQL), {"id": form_id})).first()
     return None if row is None else {
-        "form_id": str(row.id), "form": row.name, "status": row.status}
+        "form_id": str(row.id), "form": row.name, "status": row.status,
+        "up": await _door_up(db, row)}
 
 
-async def take_down(db: Any, form_id: str, reason: str) -> dict[str, Any] | None:
+async def _door_up(db: Any, row: Any) -> bool:
+    return row.door_id is not None and await public_door.door_open(db, str(row.door_id))
+
+
+async def take_down(db: Any, form_id: str, reason: str, staff: str = "") -> dict[str, Any] | None:
     """Close a form for good and close its public door, for our own staff
     (``routes/operator.py``). None when the org of *db* has no such form.
 
@@ -1471,15 +1489,16 @@ async def take_down(db: Any, form_id: str, reason: str) -> dict[str, Any] | None
     host. The "This form is closed" page is not enough here, because it shows
     the headline that the company wrote. Nothing opens a closed form again. A
     draft stays a draft with no door. The Change history row is the record, and
-    the bell of the CRM admins reads it (:func:`my_form_notices`). A repeat
-    writes nothing.
+    the bell of the CRM admins reads it (:func:`my_taken_down`). It names the
+    person, *staff*, for us only (``change_log.STAFF_KEY``). A repeat writes
+    nothing.
 
     It has no CRM flag and no Mirror refusal, because a bad page must go down in
     each state of the company."""
     row = (await db.execute(text(_LOAD_SQL + " FOR UPDATE"), {"id": form_id})).first()
     if row is None:
         return None
-    door = row.door_id is not None and await public_door.door_open(db, str(row.door_id))
+    door = await _door_up(db, row)
     done = row.status in ("closed", "draft") and not door
     if not done:
         if row.status in ("live", "paused"):
@@ -1488,16 +1507,20 @@ async def take_down(db: Any, form_id: str, reason: str) -> dict[str, Any] | None
             await public_door.close_door(db, str(row.door_id))
         await change_log.log_change(db, _Staff(), change_log.Change(
             area=HISTORY_AREA, action=change_log.CHANGE, ladder=change_log.ALWAYS_ASK,
-            summary=f"Support closed the form {change_log.quoted(row.name)}: {reason}",
+            # ``branded`` takes a literal only, never the words of a person.
+            summary=(branded("Metorite closed the form")
+                     + f" {change_log.quoted(row.name)}: {reason}"),
             entity_id=form_id, before={"status": row.status},
-            after={"status": "closed", TAKEN_DOWN: reason}, reversible=False), via="system")
+            after={"status": "closed", TAKEN_DOWN: reason,
+                   **({change_log.STAFF_KEY: staff} if staff else {})},
+            reversible=False), via="system")
     return {"form_id": form_id, "form": row.name, "already_closed": done}
 
 
 class _Staff:
     """Our own staff, as the actor of a Change history row."""
 
-    email = STAFF_ACTOR
+    email = change_log.STAFF_ACTOR
 
 
 @router.post("/forms/{form_id}/rotate-token", dependencies=_GATE)

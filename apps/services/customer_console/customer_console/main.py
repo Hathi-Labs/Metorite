@@ -6193,8 +6193,18 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
     return body
 
 
-class FormClosedRequest(BaseModel):
-    """The body of ``POST /orgs/forms/closed`` (task 5900)."""
+#: The steps of taking a public form down (task 5900), and their audit actions.
+#: ``asked`` is written BEFORE the act, so a fault after it still leaves a name.
+_FORM_TAKEDOWN_ACTIONS = {
+    "asked": "org.form_close_asked",
+    "closed": "org.form_closed",
+    "not_closed": "org.form_close_failed",
+    "unconfirmed": "org.form_close_unconfirmed",
+}
+
+
+class FormTakedownRequest(BaseModel):
+    """The body of ``POST /orgs/forms/takedown`` (task 5900)."""
 
     model_config = {"extra": "forbid"}
 
@@ -6202,21 +6212,22 @@ class FormClosedRequest(BaseModel):
     form_id: str = Field(min_length=1, max_length=64)
     form: str = Field(default="", max_length=200)
     reason: str = Field(min_length=3, max_length=300)
+    step: Literal["asked", "closed", "not_closed", "unconfirmed"]
 
 
-@app.post("/orgs/forms/closed")
-def record_form_closed(req: FormClosedRequest, staff: Operator) -> dict[str, Any]:
-    """Record that an operator took ONE public form of a customer off the host.
+@app.post("/orgs/forms/takedown")
+def record_form_takedown(req: FormTakedownRequest, staff: Operator) -> dict[str, Any]:
+    """Record one step of taking ONE public form of a customer off the host.
 
-    The gateway's operator door closes the form, and it knows no person. So the
-    operator BFF calls this after it, and the ``control_audit`` row names the
-    operator and the reason. It writes the row and nothing else, so a retry
-    adds a second row and changes no customer."""
+    The gateway's operator door does the act. The operator BFF calls this first
+    with ``asked``, then runs the act, then calls it with what came of it. So
+    the ``control_audit`` rows name the operator and the reason, also when the
+    act or the answer of it is lost. It writes the row and nothing else."""
     with get_engine().begin() as conn:
         _audit(
             conn,
             _org_id(conn, req.org_slug),
-            "org.form_closed",
+            _FORM_TAKEDOWN_ACTIONS[req.step],
             {"form_id": req.form_id, "form": req.form, "reason": req.reason},
             actor=staff.actor,
         )

@@ -21,11 +21,11 @@ export function own(status: number, error: string): Response {
   return json(status, { error, refused_by: OWN_REFUSAL });
 }
 
-/** The caller's session for the Console, or the refusal. The route calls
- *  `gate()` first and passes the session that it admitted. */
+/** The caller's session for the Console and the person, or the refusal. The
+ *  route calls `gate()` first and passes the session that it admitted. */
 export async function formCaller(
   authToken: string | undefined,
-): Promise<{ ok: true; deps: Deps } | { ok: false; refusal: Response }> {
+): Promise<{ ok: true; deps: Deps; staff: string } | { ok: false; refusal: Response }> {
   if (!tenantDoorConfigured()) return { ok: false, refusal: own(503, DOOR_UNCONFIGURED) };
   const deps: Deps = { authToken };
   const session = await readOperatorSession(deps);
@@ -38,5 +38,7 @@ export async function formCaller(
     };
   }
   const refusal = mayCloseForm(who);
-  return refusal === null ? { ok: true, deps } : { ok: false, refusal: own(403, refusal) };
+  return refusal === null
+    ? { ok: true, deps, staff: who.actor ?? "break-glass" }
+    : { ok: false, refusal: own(403, refusal) };
 }

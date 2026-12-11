@@ -151,16 +151,16 @@ def test_the_member_remove_door_is_an_editor_act_with_no_window():
         release.min_role, release.elevated)
 
 
-def test_the_closed_form_record_is_an_editor_act_with_no_window():
-    """Task 5900. The BFF pre-checks EDITOR, closes the form on the tenant plane
-    and then calls this door. A higher rank here would leave a closed form with
-    no name of a person on it."""
+def test_the_takedown_of_a_form_is_an_admin_act_with_no_window():
+    """Task 5900. Nothing opens the form again, so it takes the role of the
+    suspend. The BFF pre-checks ADMIN and no window, so a row that needs a window
+    would close a form and then refuse its record."""
     from customer_console import operator_roles
-    from customer_console.operators import EDITOR
+    from customer_console.operators import ADMIN
 
-    rule = operator_roles.rule_for("POST", "/orgs/forms/closed")
-    assert rule is not None, "the closed-form record has no matrix row"
-    assert rule.min_role == EDITOR
+    rule = operator_roles.rule_for("POST", "/orgs/forms/takedown")
+    assert rule is not None, "the takedown has no matrix row"
+    assert rule.min_role == ADMIN == operator_roles.rule_for("POST", "/orgs/lifecycle").min_role
     assert not rule.elevated
 
 

@@ -350,7 +350,8 @@ async def test_each_org_has_its_turn(monkeypatch) -> None:
     """One child of the gateway stays free for the other images, and the orgs
     take turns at the rest. So five uploads of one org never hold up the one of
     the next org for longer than one picture. Mutations: all children for
-    pictures -> red. First come, first served -> red."""
+    pictures -> red. First come, first served -> red. An org goes to the end of
+    the line when its turn STARTS -> "aabcaba" -> red."""
     assert 1 <= form_pictures.AT_ONCE < signature_image.MAX_CHILDREN
     assert form_pictures.WAIT_S > signature_image.TIMEOUT_S, "one slow picture never costs a turn"
     ran: list[str] = []
@@ -372,8 +373,8 @@ async def test_each_org_has_its_turn(monkeypatch) -> None:
 
     monkeypatch.setattr(signature_image, "run_worker", run_worker)
     await asyncio.gather(*(form_pictures.make(PNG + org.encode(), f"org-{org}") for org in "aaaabbc"))
-    # The first runs at once. Then each org in the line has one, again and again.
-    assert "".join(ran) == "aabcaba", "in turn, and not in the order of arrival"
+    # The first runs at once. Each org that came while it ran goes before it.
+    assert "".join(ran) == "abcabaa", "in turn, and not in the order of arrival"
     assert most == form_pictures.AT_ONCE
     assert (form_pictures._TURNS.running, dict(form_pictures._TURNS.line)) == (set(), {})
     # Two at a time, in a gateway with more children: an org still has one.

@@ -1988,7 +1988,7 @@ class TestTheFormBell:
     @staticmethod
     def _on(monkeypatch, rows: list, *, crm: str = "*", forms: str = "*",
             refuse: int | None = None, notices: list | None = None,
-            mail: str = "", waits: list | None = None) -> dict:
+            mail: str = "", waits: list | None = None, taken: list | None = None) -> dict:
         """The settings, the access rule and the read as fakes. The answer
         records each call of the access rule and of the read."""
         from acb_common import get_settings
@@ -2017,6 +2017,12 @@ class TestTheFormBell:
             return list(notices or [])
 
         monkeypatch.setattr(crm_forms, "my_form_notices", my_form_notices)
+
+        async def my_taken_down(user, *, limit):
+            calls.setdefault("taken", []).append((user.organization_id, user.email, limit))
+            return list(taken or [])
+
+        monkeypatch.setattr(crm_forms, "my_taken_down", my_taken_down)
         settings = get_settings()
         monkeypatch.setattr(settings, "crm_enabled", bool(crm), raising=False)
         monkeypatch.setattr(settings, "crm_orgs", crm, raising=False)
@@ -2063,6 +2069,45 @@ class TestTheFormBell:
         assert rows["crm_forms:failed:f-2"]["title"] == "3 form answers did not reach the CRM"
         assert rows["crm_forms:full:f-2:2026-12-07"]["title"] == "A form is full for today"
         assert answer["totals"]["crm_forms"] == 4
+
+    # ── A form that our own staff closed (task 5900) ────────────────────────
+
+    TAKEN = {"form_id": "f-9", "name": "Launch", "reason": "It copies a bank", "at": NOW}
+
+    @pytest.mark.parametrize("state", [
+        {}, {"forms": ""}, {"crm": ""}, {"refuse": 403}])
+    def test_a_form_that_we_closed_shows_in_each_state(self, monkeypatch, state: dict):
+        """The company must read it, also when it is off the forms flag. Mutation:
+        read it after the flag -> red."""
+        self._on(monkeypatch, [], taken=[self.TAKEN], **state)
+        answer = run(self._crm_admin())
+        [row] = self._mine(answer)
+        assert (row["id"], row["title"], row["detail"], row["href"]) == (
+            "crm_forms:taken:f-9", "Metorite closed a web form", "Launch: It copies a bank",
+            "/crm?tab=forms&form=f-9")
+        assert answer["sources"]["crm_forms"] == "ok"
+
+    def test_only_a_crm_admin_reads_it(self, monkeypatch):
+        calls = self._on(monkeypatch, [], taken=[self.TAKEN])
+        assert self._mine(run(self._member())) == [] and "taken" not in calls
+
+    def test_it_never_hides_behind_the_other_notices(self, monkeypatch):
+        self._on(monkeypatch, [], taken=[self.TAKEN], notices=[
+            self._notice(form_id=f"f-{n}", failed=1, failed_at=NOW) for n in range(shell.PER_APP)])
+        assert "crm_forms:taken:f-9" in [r["id"] for r in self._mine(run(self._crm_admin()))]
+
+    def test_a_fault_of_it_keeps_the_other_rows(self, monkeypatch, caplog):
+        from gateway.routes.crm import forms as crm_forms
+
+        self._on(monkeypatch, [self._row("lead", "l-1", NOW)])
+
+        async def broken(user, *, limit):
+            raise RuntimeError("asha@shop.test")
+
+        monkeypatch.setattr(crm_forms, "my_taken_down", broken)
+        assert [r["id"] for r in self._mine(run(self._crm_admin()))] == ["crm_forms:lead:l-1"]
+        (line,) = [r for r in caplog.records if r.message == "shell.needs form takedowns failed"]
+        assert line.error == "RuntimeError" and "asha" not in str(line.__dict__).lower()
 
     def test_a_member_who_is_no_crm_admin_reads_no_notice(self, monkeypatch):
         calls = self._on(monkeypatch, [], notices=[self._notice(failed=1, failed_at=NOW)])

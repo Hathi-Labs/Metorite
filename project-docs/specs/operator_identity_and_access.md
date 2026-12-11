@@ -713,7 +713,7 @@ both ways — a route with no row, and a row with no route.
 | Activate a subscription | `POST /billing/subscriptions/activate` | no | yes | yes |
 | Assign a seat | `POST /billing/seats` | no | yes | yes |
 | Release a seat | `POST /billing/seats/release` | no | yes | yes |
-| Record a public form that an operator closed | `POST /orgs/forms/closed` | no | yes | yes |
+| Take a public form down | `POST /orgs/forms/takedown` | no | no | yes |
 | Grant credits at or below the threshold | `POST /credits/grant` | no | yes | yes |
 | **Grant credits above the threshold** | `POST /credits/grant` | no | no | **elevated** |
 | **Suspend or resume a company** | `POST /orgs/lifecycle` | no | no | **elevated** |

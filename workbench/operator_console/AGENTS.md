@@ -84,12 +84,13 @@ its routes* (D35.2), enforced by the deployment boundary, not a guard.
   `orgs/rename/route.test.ts`.
   Task 5900 added a fourth act (2026-12-11). `findTenantForm` and
   `closeTenantForm` take ONE public form off the shared forms host
-  (`crm_conversational.md` CRM-M10 "The takedown"). `api/operator/forms/find`
-  and `api/operator/forms/close` call them, and the page is `/forms`. Both
-  routes read the caller's rank BEFORE the tenant act, and need `editor`. The
-  form closes first, because it is public. Then the Console writes the audit
-  row. `src/lib/formClose.ts` holds the rules. Fence:
-  `forms/close/route.test.ts`.
+  (`crm_conversational.md` CRM-M10 "The takedown"). The routes
+  `api/operator/forms/find`, `state` and `close` call them, and the page is
+  `/forms`. Each route reads the caller's rank BEFORE the tenant door, and
+  needs `admin`. The Console writes who and why BEFORE the act, and then what
+  came of it. A lost answer is never a "no": the route reads the state again.
+  `src/lib/formClose.ts` holds the rules. Fences: `forms/close/route.test.ts`
+  and `formClose.test.ts`.
   A fifth gateway act added here is a defect until a spec says otherwise.
 - `src/lib/staff.ts` — the **INTERIM** staff-secret gate
   (`OPERATOR_CONSOLE_STAFF_SECRET`), marked for replacement by staff Entra.

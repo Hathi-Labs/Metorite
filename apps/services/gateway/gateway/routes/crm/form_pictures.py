@@ -179,9 +179,10 @@ class Made:
 
 class _Turns:
     """Whose picture runs now, and whose is next. An org has one at a time, and
-    the process :data:`AT_ONCE`. After its turn an org goes to the end of the
-    line. So an org that sends many pictures waits for itself, and the next org
-    waits for one picture of each org before it, and not for all of them."""
+    the process :data:`AT_ONCE`. When its picture is DONE, an org goes to the
+    end of the line, behind each org that came while it ran. So an org that
+    sends many pictures waits for itself, and the next org waits for one picture
+    of each org before it."""
 
     def __init__(self) -> None:
         self.running: set[str] = set()
@@ -206,12 +207,13 @@ class _Turns:
             if next((o for o in self.line if o not in self.running), None) != org:
                 return False
             self.running.add(org)
-            self.line.move_to_end(org)
             return True
 
     def give(self, org: str) -> None:
         with self.lock:
             self.running.discard(org)
+            if org in self.line:
+                self.line.move_to_end(org)
 
 
 _TURNS = _Turns()

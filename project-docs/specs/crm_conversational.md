@@ -2629,13 +2629,16 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/crm
 **The takedown (built 2026-12-11, in review).** Our staff take ONE public form off the host, and the other forms stay up.
 
 1. An operator opens the page "Public forms" of the operator console. They paste the public link, and they see the company and the form.
-2. They write why, and they close the form. An editor or an admin may do it.
+2. They write why, and they close the form. It needs an admin, as the suspend of a company does, because nothing opens the form again.
 3. The link, the frame and a post answer the flat "This page is not available" of the host at once. The page "This form is closed" is not enough, because it shows the headline that the company wrote.
 4. Nothing opens the form again. The company can make a new form.
-5. The CRM admins of the company read "Support closed a web form", with the reason, in their bell for 30 days. The Change history of the form keeps it.
-6. The Activity page of the operator console holds who, when and why.
+5. The CRM admins of the company read "Metorite closed a web form", with the reason, in their bell for 30 days. They read it also when the company is off `CRM_FORMS_ORGS`. The Change history of the form keeps it.
+6. The Activity page of the operator console holds who, when and why. The console writes who asks for it BEFORE the act, and then what came of it. A repeat that changes nothing writes no row.
+7. The company reads the name of the product, and never the name of the person. Our own records hold the person.
+8. A thank-you mail of the form that waits in the queue does not go.
+9. When the answer of the gateway is lost, the page reads the form again. It says "We could not confirm it" when nobody can read it, and never "not done".
 
-The gateway half is `POST /internal/operator/forms/find` and `POST /internal/operator/organizations/{slug}/forms/{form_id}/close` (`routes/operator.py`). The one writer of `crm_forms` closes the form and the door (`forms.take_down`). The Console half is `POST /orgs/forms/closed`. A repeat changes nothing, so a retry is safe. It reads no flag, so it also works on a company that is off `CRM_FORMS_ORGS`. Fences: `test_operator_form_takedown_r8.py` (R8), `test_operator_door.py`, `test_operator_roles.py` and `forms/close/route.test.ts`.
+The gateway half is in `routes/operator.py`: `POST /internal/operator/forms/find`, and the read and the `close` of `/internal/operator/organizations/{slug}/forms/{form_id}`. The one writer of `crm_forms` closes the form and the door (`forms.take_down`). The Console half is `POST /orgs/forms/takedown`. A repeat changes nothing, so a retry is safe. It reads no flag, so it also works on a company that is off `CRM_FORMS_ORGS`. Fences: `test_operator_form_takedown_r8.py` (R8), `test_crm_thank_you_send_r8.py` (R8), `test_operator_door.py`, `test_operator_roles.py`, `test_shell_needs.py`, `forms/close/route.test.ts` and `formClose.test.ts`.
 
 **Not built.** A link "Report this page" for a visitor, and a scan that finds a bad page. A company that does it again needs a suspension, or its name off `CRM_FORMS_ORGS`.
 

@@ -148,6 +148,9 @@ class FormClose(BaseModel):
     model_config = {"extra": "forbid"}
 
     reason: str = Field(max_length=1000)
+    #: The person at the operator console, for our own records. Empty for the
+    #: break-glass token, which names nobody. The company never reads it.
+    staff: str = Field(default="", max_length=320)
 
 
 #: The token of a public link (``public_door.TOKEN_RE``), alone or after ``/f/``.
@@ -363,6 +366,39 @@ async def find_public_form(
     return {"slug": org.slug, "organization": org.display_name, **form}
 
 
+async def _form_org(slug: str) -> str:
+    """The org of the PATH slug, or a 404. Whitespace-trim ONLY, never
+    case-fold: the org purge's rule."""
+    from acb_auth.offboard import organization_id_for_slug
+
+    org_id = await organization_id_for_slug((slug or "").strip())
+    if org_id is None:
+        raise HTTPException(status_code=404, detail=f"no organization {slug!r}")
+    return org_id
+
+
+@router.get("/organizations/{slug}/forms/{form_id}")
+async def read_public_form(
+    slug: str,
+    form_id: uuid.UUID,
+    x_operator_token: Annotated[
+        str | None, Header(alias="X-Operator-Token")
+    ] = None,
+) -> dict[str, Any]:
+    """One form as it is now: its name, its status, and ``up``, which says if
+    its link opens it (task 5900). The console reads it before a close, and
+    after a close whose answer it lost. It changes nothing."""
+    _require_operator_token(x_operator_token)
+    from gateway.routes.crm import forms
+
+    org_id = await _form_org(slug)
+    async with _tenant_session(org_id) as db:
+        form = await forms.public_form(db, str(form_id))
+    if form is None:
+        raise HTTPException(status_code=404, detail="no such form in this organization")
+    return {"slug": slug.strip(), **form}
+
+
 @router.post("/organizations/{slug}/forms/{form_id}/close")
 async def close_public_form(
     slug: str,
@@ -382,31 +418,28 @@ async def close_public_form(
     answers ``already_closed``, so a retry is safe."""
     _require_operator_token(x_operator_token)
 
-    from acb_auth.offboard import organization_id_for_slug
     from acb_common.db import bind_tenant, release_tenant
     from gateway.routes.crm import forms
 
     reason = forms.clean_reason(body.reason)
     if reason is None:
         raise HTTPException(status_code=422, detail="Say why, in a few words. The company reads it.")
-    # Whitespace-trim ONLY, never case-fold: the org purge's rule.
-    org_id = await organization_id_for_slug((slug or "").strip())
-    if org_id is None:
-        raise HTTPException(status_code=404, detail=f"no organization {slug!r}")
+    staff = " ".join(body.staff.split())
+    org_id = await _form_org(slug)
     # The Change history reads the bound tenant, and this door binds none.
     bound = bind_tenant(org_id)
     try:
         async with _tenant_session(org_id) as db:
-            done = await forms.take_down(db, str(form_id), reason)
+            done = await forms.take_down(db, str(form_id), reason, staff)
     finally:
         release_tenant(bound)
     if done is None:
         raise HTTPException(status_code=404, detail="no such form in this organization")
     if not done["already_closed"]:
         _log.warning("operator_form_closed", slug=slug, organization_id=org_id,
-                     form_id=str(form_id), reason=reason)
+                     form_id=str(form_id), reason=reason, staff=staff)
         record_admin_change(_OPERATOR_ACTOR, "crm.form_taken_down", f"form:{form_id}",
-                            organization_id=org_id, reason=reason, via="operator")
+                            organization_id=org_id, reason=reason, staff=staff, via="operator")
     return {"slug": slug.strip(), "organization_id": org_id, **done}
 
 

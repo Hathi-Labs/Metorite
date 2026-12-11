@@ -47,6 +47,8 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401 — fixtu
 )
 
 WHY = "It copies the sign-in page of a bank"
+#: The person at the operator console. The company must never read it.
+STAFF = "op.person@hathilabs.test"
 
 
 @pytest.fixture
@@ -71,6 +73,8 @@ async def _op(p: Any, path: str, body: Any) -> Any:
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://gw.test",
                                          headers={"X-Operator-Token": "op-token"}) as client:
+                if body is None:
+                    return await client.get(f"/internal/operator{path}")
                 return await client.post(f"/internal/operator{path}", json=body)
     finally:
         release_tenant(scope)
@@ -81,7 +85,8 @@ def _slug(p: Any, org: str) -> str:
 
 
 async def _close(p: Any, org: str, form: dict[str, Any], why: str = WHY) -> Any:
-    return await _op(p, f"/organizations/{_slug(p, org)}/forms/{form['id']}/close", {"reason": why})
+    return await _op(p, f"/organizations/{_slug(p, org)}/forms/{form['id']}/close",
+                     {"reason": why, "staff": STAFF})
 
 
 async def _notices(p: Any, user: Any) -> list[dict[str, Any]]:
@@ -91,7 +96,7 @@ async def _notices(p: Any, user: Any) -> list[dict[str, Any]]:
     bound = bind_tenant(user.organization_id)
     try:
         async with tenant_engine_scope(_app_dsn(p)):
-            return [n for n in await forms.my_form_notices(user, limit=10) if n.get("taken_down")]
+            return await forms.my_taken_down(user, limit=10)
     finally:
         release_tenant(bound)
 
@@ -151,19 +156,69 @@ class TestTheTakedown:
                           "before, after, reversible FROM crm_change_log WHERE entity_id = :f "
                           "AND actor_email = 'operator'", f=form["id"])
         assert (row.org, row.via, row.reversible) == (str(staff.org_a), "system", False)
-        assert "Support closed the form" in row.summary and WHY in row.summary
+        assert "Metorite closed the form" in row.summary and WHY in row.summary
         assert row.before == {"status": "live"}
-        assert row.after == {"status": "closed", "taken_down": WHY}
+        # For us, the row names the person.
+        assert row.after == {"status": "closed", "taken_down": WHY, "staff": STAFF}
+        assert STAFF not in row.summary
         [notice] = await _notices(staff, _admin(staff.org_a))
-        assert (notice["form_id"], notice["name"], notice["taken_down"]) == (form["id"], "Launch", WHY)
+        assert (notice["form_id"], notice["name"], notice["reason"]) == (form["id"], "Launch", WHY)
         assert await _notices(staff, _rep(staff.org_a)) == []
         assert await _notices(staff, _admin(staff.org_b)) == []
+        # The company reads "Metorite", and never the person.
+        admin = _admin(staff.org_a)
+        res = await _call(staff, admin, "GET", f"/change-history?area=form&entity={form['id']}")
+        assert res.status_code == 200 and STAFF not in res.text and "hathilabs" not in res.text
+        [seen] = [r for r in res.json()["rows"] if r["via"] == "system"]
+        assert (seen["actor_email"], seen["actor_name"], seen["approved_by"]) == ("Metorite",) * 3
+        assert seen["after"] == {"status": "closed", "taken_down": WHY}
+        for other in (f"/forms/{form['id']}", "/forms"):
+            assert STAFF not in (await _call(staff, admin, "GET", other)).text
         # A form that the member deletes later still says why.
         await _call(staff, _admin(staff.org_a), "DELETE", f"/forms/{form['id']}")
-        assert [n["taken_down"] for n in await _notices(staff, _admin(staff.org_a))] == [WHY]
+        assert [n["reason"] for n in await _notices(staff, _admin(staff.org_a))] == [WHY]
         # A row of the history never changes, so the window moves and not the row.
         monkeypatch.setattr(crm_forms, "TAKEN_NOTICE_DAYS", 0)
         assert await _notices(staff, _admin(staff.org_a)) == []
+
+    async def test_the_bell_shows_it_in_each_state_of_the_company(self, staff, monkeypatch) -> None:
+        """Also with the forms flag off, where the source has nothing else."""
+        from acb_common import get_settings
+        from acb_common.db import bind_tenant, release_tenant
+        from gateway.routes.shell import needs
+
+        form = await _form(staff, staff.org_a, name="Launch")
+        await _close(staff, staff.org_a, form)
+
+        async def bell(user: Any) -> Any:
+            bound = bind_tenant(user.organization_id)
+            try:
+                async with tenant_engine_scope(_app_dsn(staff)):
+                    return await needs._crm_forms(user)
+            finally:
+                release_tenant(bound)
+
+        for flag in ("*", "", str(staff.org_b)):
+            monkeypatch.setattr(get_settings(), "crm_forms_orgs", flag, raising=False)
+            got = await bell(_admin(staff.org_a))
+            [item] = [i for i in got.rows if i["id"].startswith("crm_forms:taken:")]
+            assert item["title"] == "Metorite closed a web form"
+            assert item["detail"] == f"Launch: {WHY}" and form["id"] in item["href"]
+        monkeypatch.setattr(get_settings(), "crm_forms_orgs", "", raising=False)
+        for other in (_rep(staff.org_a), _admin(staff.org_b)):
+            with pytest.raises(needs.SourceAbsent):
+                await bell(other)
+
+    async def test_the_state_before_and_after(self, staff) -> None:
+        form = await _form(staff, staff.org_a, name="Launch")
+        path = f"/organizations/{_slug(staff, staff.org_a)}/forms/{form['id']}"
+        res = await _op(staff, path, None)
+        assert (res.status_code, res.json()["up"], res.json()["form"]) == (200, True, "Launch")
+        await _close(staff, staff.org_a, form)
+        res = await _op(staff, path, None)
+        assert (res.json()["up"], res.json()["status"]) == (False, "closed")
+        theirs = f"/organizations/{_slug(staff, staff.org_b)}/forms/{form['id']}"
+        assert (await _op(staff, theirs, None)).status_code == 404
 
     async def test_the_org_is_the_one_of_the_path(self, staff) -> None:
         """Mutation: read the form with no tenant -> a form of org A goes down
