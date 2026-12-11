@@ -47,7 +47,7 @@ const draft: ImportRun = {
 };
 const none = vi.fn();
 const handlers: ImportHandlers = {
-  onEntity: none, onFile: none, onSheet: none, onPatch: none, onStart: none, onStop: none,
+  onEntity: none, onFile: none, onTag: none, onSheet: none, onPatch: none, onStart: none, onStop: none,
   onUndo: none, onRemove: none, onDownload: none, onOpen: none,
 };
 const html = (run: ImportRun | null, more: Partial<Parameters<typeof ImportView>[0]> = {}) =>

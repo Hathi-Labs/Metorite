@@ -199,6 +199,9 @@ or an Excel file, with Undo (migration 716, ``crm_import_runs`` and
 records, with Undo. It uses the runs, the job and the Undo of ``imports.py``. An
 org outside ``CRM_BULK_EDIT_ORGS`` gets 404.
 
+``tags.py`` is CRX rung 6e (task 6132) — ``/crm/tags``, the tags of the records
+(migration 721). An org outside ``CRM_TAGS_ORGS`` gets 404.
+
 ``recycle.py`` is CRX rung 6d (task 6114) — ``/crm/recycle``, the Recycle bin: each
 deleted record for 30 days (migration 722, ``crm_deleted_records``). An org outside
 ``CRM_RECYCLE_BIN_ORGS`` gets 404, and its deletes keep nothing.
@@ -318,6 +321,7 @@ from gateway.routes.crm import stage_metadata as _stage_metadata  # noqa: F401
 from gateway.routes.crm import suggestions as _suggestions  # noqa: F401
 from gateway.routes.crm import sync as _sync  # noqa: F401
 from gateway.routes.crm import sync_zoho as _sync_zoho  # noqa: F401
+from gateway.routes.crm import tags as _tags  # noqa: F401
 from gateway.routes.crm import terms as _terms  # noqa: F401
 from gateway.routes.crm import value_groups as _value_groups  # noqa: F401
 from gateway.routes.crm import verified_queries as _verified_queries  # noqa: F401

@@ -83,11 +83,15 @@ import Reports from "./components/Reports";
 import RecordSheet from "./components/RecordSheet";
 import ModuleList from "./components/ModuleList";
 import ModuleRecordSheet from "./components/ModuleRecordSheet";
-import BulkDialog, { BulkBar } from "./components/BulkEdit";
+import BulkDialog, { BulkBar, type BulkWhat } from "./components/BulkEdit";
+import RecordTags from "./components/RecordTags";
+import TagsCard from "./components/TagsCard";
 import DeleteRecord, { type DeleteAsk } from "./components/DeleteRecord";
 import ImportCard from "./components/ImportCard";
 import RecycleBinCard from "./components/RecycleBinCard";
 import ValueGroupsCard from "./components/ValueGroupsCard";
+import { TAG, tagFilters, withTags } from "./lib/tags";
+import { useTags } from "./lib/useTags";
 import { LEAD_SOURCE, leadSourceFilters, withLeadSource } from "./lib/valueGroups";
 import { isImportEntity, type ImportEntity } from "./lib/importData";
 import { useValueGroups } from "./lib/useValueGroups";
@@ -98,7 +102,7 @@ import type { FieldDef } from "./lib/fields";
 import { isOwn, makeModuleOffered } from "./lib/ownModules";
 import { moduleLabel, type ModuleLink } from "./lib/modules";
 import { openModuleRecord, selectModule } from "./lib/urlState";
-import { NO_PICK, isPicked, pickScreen, togglePick, type Picked } from "./lib/bulkEdit";
+import { NO_PICK, filterWords, isPicked, pickScreen, togglePick, type Picked } from "./lib/bulkEdit";
 import { useCoreStates, useModules, useOverlays, useSourceLabels } from "./lib/useCrmMode";
 import { SlotSuggestionArea, useSuggestions } from "./components/Suggestions";
 import OpenQuestionsCard, { useQuestions } from "./components/OpenQuestions";
@@ -141,7 +145,8 @@ import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
 import { chipsFor, exportQuery, queryString } from "./lib/filters";
 import { pickable, readColumns } from "./lib/fields";
-import { pruneFilters } from "./lib/filterBar";
+import { customFilters, pruneFilters } from "./lib/filterBar";
+import { filterFields } from "./lib/filterFields";
 import {
   clearFilters,
   isFiltered,
@@ -305,7 +310,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // CRX 6c (task 6130): the ticks of a list, for an admin of a Native CRM.
   const bulkFlag = useBulkFlag(ctx.mode === "native") && ctx.isAdmin;
   const [bulkPick, setBulkPick] = useState<{ on: string; picked: Picked }>({ on: "", picked: NO_PICK });
-  const [bulkEdit, setBulkEdit] = useState<"owner" | "field" | null>(null);
+  const [bulkEditing, setBulkEdit] = useState<{ on: string; what: BulkWhat } | null>(null);
   // CRX 6d (task 6114): a delete with an Undo, and the Recycle bin of an admin.
   const recycleFlag = useRecycleFlag();
   // The bin is off and it still holds records: an admin can delete one for good.
@@ -377,9 +382,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const { defs: filterDefs, loading: defsLoading } = useFieldDefs(filterEntity);
   // CRX 2b (task 6056): the groups of the lead sources. Off the flag there is none.
   const valueGroups = useValueGroups(filterEntity === "leads");
+  // CRX 6e (task 6132): the tags of the company. Off the flag there is none.
+  const tags = useTags();
   const checkDefs = useMemo(
-    () => withLeadSource(filterEntity, filterDefs, valueGroups.on),
-    [filterEntity, filterDefs, valueGroups.on],
+    () => withTags(withLeadSource(filterEntity, filterDefs, valueGroups.on), tags.on),
+    [filterEntity, filterDefs, valueGroups.on, tags.on],
   );
   /** The owner filter's choices: every member and record owner (CRM-X1). */
   // Always read: every surface names an owner by the name of this list.
@@ -409,7 +416,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   /** Custom filters wait for the definitions that check them. */
   const hasCustom = Object.keys(view.custom).length > 0;
   const waitingForDefs =
-    (defsLoading && hasCustom) || (valueGroups.unknown && LEAD_SOURCE in view.custom);
+    (defsLoading && hasCustom) || (valueGroups.unknown && LEAD_SOURCE in view.custom) ||
+    (tags.unknown && TAG in view.custom);
   /** The definitions failed: the custom filters cannot be checked, so nothing is fetched. */
   const unchecked = !defsLoading && pruned.unchecked;
   const boardOn = isBoardView(view);
@@ -630,6 +638,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const picked = bulkFlag && bulkPick.on === bulkOn ? bulkPick.picked : NO_PICK;
   const setPicked = (next: Picked) => setBulkPick({ on: bulkOn, picked: next });
   const anyPicked = picked.all || picked.ids.length > 0;
+  // The dialog belongs to that list too, so another list never opens it again.
+  const bulkEdit = bulkEditing?.on === bulkOn ? bulkEditing.what : null;
   // How many fields the Columns dialog would offer. The button hides at 0.
   const { layout: columnLayout } = useFieldLayout(filterEntity);
   const columnChoices = pickable(
@@ -998,9 +1008,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       rules: rules.gate,
       valueGroups: valueGroups.on,
       imports: importFlag,
+      tags: tags.on,
       recycle: recycleFlag || binLeft,
     }),
-    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, recycleFlag, binLeft],
+    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, tags.on, recycleFlag, binLeft],
   );
   const settingsSection = shownSection(view.section, sectionCtx);
   // CRM-U17b-2a and U17b-3: the ONE undo scope of the CRM. It follows the tab
@@ -1417,7 +1428,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 search={!boardOn || view.tab === "deals" || view.tab === "leads"}
                 stages={boardOn ? [] : chips}
                 fieldDefs={barDefs}
-                extra={leadSourceFilters(filterEntity, valueGroups, view, filterDefs)}
+                extra={[
+                  ...leadSourceFilters(filterEntity, valueGroups, view, filterDefs),
+                  ...tagFilters(tags.on, tags.tags, view),
+                ]}
                 mirror={ctx.mode === "mirror"}
                 removed={waitingForDefs ? [] : pruned.removed}
                 unchecked={unchecked}
@@ -1587,6 +1601,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           ) : view.tab === "settings" && settingsSection === "value-groups" ? (
             // CRX 2b: an admin section of its own, as the Change history is.
             <ValueGroupsCard />
+          ) : view.tab === "settings" && settingsSection === "tags" ? (
+            // CRX 6e: an admin section of its own, as the value groups are.
+            <TagsCard />
           ) : view.tab === "settings" && settingsSection === "import" ? (
             // CRX 6a: an admin section of its own, as the value groups are.
             <ImportCard startWith={importEntity} />
@@ -1668,7 +1685,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   filtered={isFiltered(view)}
                   onAll={() => setPicked({ all: true, ids: [] })}
                   onClear={() => setPicked(NO_PICK)}
-                  onEdit={setBulkEdit}
+                  tags={(tags.tags ?? []).length > 0}
+                  onEdit={(what) => setBulkEdit({ on: bulkOn, what })}
                 />
               )}
               {anyPicked && bulkEdit && (
@@ -1678,6 +1696,15 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   picked={picked}
                   total={store.total}
                   query={bulkQuery}
+                  filters={filterWords(
+                    view,
+                    filterFields(listEntity, [
+                      ...leadSourceFilters(listEntity, valueGroups, view, filterDefs),
+                      ...tagFilters(tags.on, tags.tags, view),
+                      ...customFilters(columnLayout?.studio === true ? columnLayout.fields : barDefs, true),
+                    ]),
+                    { statuses: statusesFor(listEntity), owners },
+                  )}
                   owners={owners}
                   onClose={(changed) => {
                     setBulkEdit(null);
@@ -1747,6 +1774,17 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             statuses={statusesFor(view.record.entity)}
             places={recordPlaces}
             journey={journeyFlag}
+            tags={
+              tags.on ? (
+                <RecordTags
+                  key={`${view.record.entity}:${view.record.id}`}
+                  entity={view.record.entity}
+                  id={view.record.id}
+                  all={tags.tags ?? []}
+                  onChanged={() => TAG in view.custom && reload()}
+                />
+              ) : null
+            }
             timeline={store.timeline}
             dealContacts={store.dealContacts}
             saving={store.saving}

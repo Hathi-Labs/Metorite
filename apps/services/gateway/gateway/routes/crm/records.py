@@ -709,6 +709,12 @@ async def delete_record(
             text(f"DELETE FROM {entity.table} WHERE id = CAST(:id AS uuid)"),
             {"id": record_id},
         )
+        if recycle_id is None:
+            # CRX 6e: the bin holds no copy, so no restore needs the tags. `tags`
+            # imports this module, so the import is here.
+            from gateway.routes.crm import tags
+
+            await tags.forget(db, entity.slug, [record_id])
         return DeleteResponse(
             deleted=record_id, entity=entity.slug, cascaded=cascaded,
             zoho_delete_queued=queued, recycle_id=recycle_id,

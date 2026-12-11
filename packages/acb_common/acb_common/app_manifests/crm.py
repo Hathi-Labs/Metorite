@@ -224,6 +224,12 @@ _BULK = (
     "CRX 6c: a CRM admin ticks the rows of a list and changes one field of all of them. One "
     "run changes up to 10,000 records, so the chat has no tool for it, and no door reaches it."
 )
+#: CRX 6e (task 6132): the tags of the records, behind CRM_TAGS_ORGS.
+_TAGS = (
+    "CRX 6e: a member tags a record on its page, and an admin renames a tag on the Settings "
+    "screen. The chat filters a list and a total by a tag, with the custom filter `~tag` of "
+    "the field list, and it writes none. No door reaches this route."
+)
 #: CRX 6d (task 6114): the Recycle bin, behind CRM_RECYCLE_BIN_ORGS. The chat deletes a
 #: record on a card. A person puts one back, or removes it for good, on the screen.
 _RECYCLE = (
@@ -467,6 +473,14 @@ CRM = App(
         Route("POST", "/crm/bulk/{run_id}/start", "", "X", reason=_BULK),
         Route("POST", "/crm/bulk/{run_id}/stop", "", "X", reason=_BULK),
         Route("POST", "/crm/bulk/{run_id}/undo", "", "X", reason=_BULK),
+        # ── tags.py (CRX 6e, dark behind CRM_TAGS_ORGS) ──
+        Route("GET", "/crm/tags", "", "X", reason=_TAGS),
+        Route("POST", "/crm/tags", "", "X", reason=_TAGS),
+        Route("PATCH", "/crm/tags/{tag_id}", "", "X", reason=_TAGS),
+        Route("DELETE", "/crm/tags/{tag_id}", "", "X", reason=_TAGS),
+        Route("GET", "/crm/tags/on/{entity}/{record_id}", "", "X", reason=_TAGS),
+        Route("POST", "/crm/tags/on/{entity}/{record_id}", "", "X", reason=_TAGS),
+        Route("DELETE", "/crm/tags/on/{entity}/{record_id}/{tag_id}", "", "X", reason=_TAGS),
         # ── imports.py (CRX 6a, dark behind CRM_IMPORT_ORGS) ──
         Route("POST", "/crm/imports", "", "X", reason=_IMPORTS),
         Route("GET", "/crm/imports", "", "X", reason=_IMPORTS),

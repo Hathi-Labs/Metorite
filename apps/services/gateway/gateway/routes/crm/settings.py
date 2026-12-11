@@ -151,6 +151,7 @@ from gateway.routes.crm.flags import (
     saved_funnels_allowed,
     stage_edit_allowed,
     stage_time_allowed,
+    tags_allowed,
     value_groups_allowed,
 )
 from gateway.routes.crm.records import refuse_nul
@@ -219,6 +220,8 @@ _RESET_DELETES: tuple[str, ...] = (
     "crm_digests",
     # CRX 2b (task 6056): the value groups hold the values of the old records.
     "crm_value_group_members", "crm_value_groups",
+    # CRX 6e (task 6132): the tags of the old records.
+    "crm_record_tags", "crm_tags",
 )
 
 #: MIR-1b (``crm_connectors.md`` §4.8): the setup check and the setup change
@@ -542,6 +545,12 @@ class CrmModeModel(BaseModel):
     bulk: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 6e (task 6132): ``true`` when ``CRM_TAGS_ORGS`` lets the members of this
+    #: Native CRM tag records. Each other CRM leaves it OUT. Each tag route checks
+    #: the flag again.
+    tags: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 6d (task 6114): ``true`` when ``CRM_RECYCLE_BIN_ORGS`` gives this Native
     #: CRM a Recycle bin. Each other CRM leaves it OUT. The routes check it again.
     recycle: bool | None = Field(
@@ -627,6 +636,7 @@ async def get_crm_mode(
         value_groups=True if mode and value_groups_allowed(org) else None,
         imports=True if mode == "native" and import_allowed(org) else None,
         bulk=True if mode == "native" and bulk_edit_allowed(org) else None,
+        tags=True if mode == "native" and tags_allowed(org) else None,
         recycle=True if mode == "native" and recycle_bin_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
         form_retry=True if mode == "native" and form_retry_allowed(org) else None,

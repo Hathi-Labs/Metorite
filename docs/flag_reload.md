@@ -771,7 +771,9 @@ then pauses, and the records that it changed stay.
 
 Its one reader is `gateway.routes.crm.flags.bulk_edit_allowed`. Each route and
 each batch asks it. A reload applies a change. A name in the list spends
-nothing, so the flip is `enforcement-flip`.
+nothing, so the flip is `enforcement-flip`. Flip it only after the release of
+the bulk edit is final. An older gateway knows no bulk run, so after a roll back
+it goes on with one as if it were the import of a file.
 
 `CRM_COHORTS_ORGS` turns on "Leads by month" and "Which source pays" in the CRM
 (`crm_complete.md` §7a, slice 5d). For each listed org, `GET /crm/reports/cohorts`
@@ -1043,6 +1045,15 @@ can say them. `*` lists every org, and the default is empty.
 Its one reader is `gateway.routes.crm.flags.stage_time_allowed`. Each request asks
 it, so a reload applies a change. It only reads, so the flip is `enforcement-flip`.
 The strip needs `CRM_JOURNEY_STRIP_ORGS` too.
+
+`CRM_TAGS_ORGS` turns on the tags of the CRM records (`crm_complete.md` §12,
+slice 6e). For each listed org, a member of a Native CRM tags a record and
+filters a list by a tag. `*` lists every org, and the default is empty. Empty
+answers 404 on the tag paths, no screen shows a tag, and a list refuses a tag
+filter by name. The stored tags stay.
+
+Its one reader is `gateway.routes.crm.flags.tags_allowed`. A reload applies a
+change. A name in the list spends nothing, so the flip is `enforcement-flip`.
 
 `CRM_TAX_ID_TERM_ORGS` turns on the tax id term of the CRM (`semantic_model.md`
 §10.2, SEM-22). For each listed org, the open questions ask a CRM admin which

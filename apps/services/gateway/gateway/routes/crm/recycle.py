@@ -39,6 +39,9 @@ It sends no event, so no automation and no bell hears it.
 newest first, and :data:`MAX_LINKS` links. The answer and the list say how many rows
 were left out. A record of more than :data:`MAX_RECORD` is deleted as it is today.
 
+**The tags** (CRX 6e). They stay while the record is in the bin, so a restore has them.
+The delete for good and the daily clean-up remove them.
+
 **Not kept.** The labels and the vectors of the notes (they are made again), and the
 values that an added app holds for a record. The delete of today drops both.
 
@@ -268,9 +271,29 @@ async def clean_up(org: str) -> None:
     """Remove each row that is too old. ``import_job.py`` calls it each day for each
     company, dark ones too, because the rows are personal data."""
     async with _tenant_session(org) as db:
-        await db.execute(text(
+        gone = (await db.execute(text(
             "DELETE FROM crm_deleted_records WHERE organization_id = CAST(:org AS uuid) "
-            f"AND NOT ({_FRESH})"), {"org": org})
+            f"AND NOT ({_FRESH}) RETURNING entity, record_id"), {"org": org})).fetchall()
+        ids: dict[str, list[str]] = defaultdict(list)
+        for row in gone:
+            ids[row.entity].append(str(row.record_id))
+        for slug, some in ids.items():
+            await _forget_tags(db, org, slug, some)
+
+
+async def _forget_tags(db: Any, org: str | None, slug: str, record_ids: list[str]) -> None:
+    """Remove the tags (CRX 6e) of records that left the bin for good. A record that is
+    there again, or that has another row in the bin, keeps them."""
+    # ``tags`` imports ``records``, and that imports this module.
+    from gateway.routes.crm import tags
+
+    dead = (await db.execute(text(
+        "SELECT x.id FROM unnest(CAST(:ids AS uuid[])) AS x(id) WHERE NOT EXISTS "
+        f"(SELECT 1 FROM {ENTITIES[slug].table} r WHERE r.id = x.id) AND NOT EXISTS "
+        "(SELECT 1 FROM crm_deleted_records d WHERE d.organization_id = CAST(:org AS uuid) "
+        "AND d.entity = :entity AND d.record_id = x.id)"),
+        {"ids": record_ids, "org": org, "entity": slug})).fetchall()
+    await tags.forget(db, slug, [str(r.id) for r in dead], org=org)
 
 
 # ── The restore ─────────────────────────────────────────────────────────────
@@ -711,9 +734,10 @@ async def erase_record(
 ) -> Response:
     """Remove one record from the bin for good."""
     async with _tenant_session() as db:
-        await _entry(db, entry_id)
+        entry = await _entry(db, entry_id)
         await db.execute(text(f"DELETE FROM crm_deleted_records WHERE {_MINE}"),
                          {"org": _org(), "id": entry_id})
+        await _forget_tags(db, _org(), entry.entity, [str(entry.record_id)])
     _log.info("crm.recycle.erased", entry_id=entry_id)
     return Response(status_code=204)
 
