@@ -575,6 +575,22 @@ async def test_an_update_refuses_a_key_that_changed_live_while_the_flag_was_off(
 
 
 @_DB_GATE
+async def test_a_restore_takes_the_live_values_of_now_as_its_base(on, monkeypatch) -> None:
+    """Going back is a choice over the form of now, so it clears the refusal."""
+    form = await _update(on, await _save(on, await _form(on, on.org_a), name="New"))
+    form = await _save(on, form, name="Contact us")
+    monkeypatch.setattr(get_settings(), "crm_form_draft_orgs", "", raising=False)
+    res = await _do(on, form, "PATCH", "", {"version": form["version"], "name": "Patched"})
+    assert res.status_code == 200, res.text
+    monkeypatch.setattr(get_settings(), "crm_form_draft_orgs", "*", raising=False)
+    form = await _get(on, form)
+    res = await _do(on, form, "POST", "/update", {"version": form["version"]})
+    assert _code(res) == "live_changed"
+    res = await _do(on, form, "POST", "/versions/1/restore", {"version": form["version"]})
+    assert (await _update(on, res.json()))["name"] == "Contact us"
+
+
+@_DB_GATE
 @pytest.mark.parametrize("key", ["fields", "thank_you", "source_tags", "closes_at", "design",
                                  "owner_rule", "allowed_origins"])
 async def test_a_draft_of_each_shape_goes_live_with_no_false_refusal(on, key: str) -> None:
@@ -681,7 +697,8 @@ async def test_a_test_of_the_draft_reads_the_draft_and_keeps_nothing(on, monkeyp
     assert (await _do(on, form, "POST", "/test", {**path, "draft": "x"})).status_code == 422
     assert (await _do(on, form, "POST", "/test", {**path, "draft": False})).status_code == 200
     monkeypatch.setattr(get_settings(), "crm_form_draft_orgs", "", raising=False)
-    assert (await _do(on, form, "POST", "/test", path)).status_code == 422
+    res = await _do(on, form, "POST", "/test", path)
+    assert (res.status_code, res.json()["detail"][0]["type"]) == (422, "extra_forbidden"), res.text
 
 
 # ── 5. The most versions ────────────────────────────────────────────────────
