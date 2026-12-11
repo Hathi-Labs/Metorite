@@ -74,6 +74,7 @@ import PipelineSettings from "./components/PipelineSettings";
 import QuickCreateModal from "./components/QuickCreateModal";
 import RecordList from "./components/RecordList";
 import ConversionStrip from "./components/ConversionStrip";
+import { stripDealPipeline } from "./lib/funnelStrip";
 import FunnelScreen from "./components/FunnelScreen";
 import Reports from "./components/Reports";
 import RecordSheet from "./components/RecordSheet";
@@ -1369,7 +1370,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             {funnelFlag && boardShape.shape.conversionStrip && (
               <ConversionStrip
                 entity={view.tab === "leads" ? "leads" : "deals"}
-                dealPipelineId={pipelineId}
+                dealPipelineId={stripDealPipeline(pipelineId, pipelines)}
+                owner={view.owner ?? ""}
               />
             )}
             <KanbanBoard

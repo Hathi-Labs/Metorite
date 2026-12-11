@@ -8091,7 +8091,8 @@ def _funnel_text(got: dict[str, Any], source: str) -> str:
     if int(got.get("estimates_left_out") or 0):
         lines.append(f"{got['estimates_left_out']} estimated records are left out.")
     if int(got.get("undated") or 0):
-        lines.append(f"{got['undated']} records have no entry date.")
+        lines.append(f"{got['undated']} record{'s' if got['undated'] != 1 else ''} "
+                     f"ha{'ve' if got['undated'] != 1 else 's'} no entry date.")
     if int(got.get("deals_elsewhere") or 0):
         lines.append(f"{got['deals_elsewhere']} leads have a deal in another pipeline, and count as Deal created only.")
     unmatched = got.get("unmatched") or {}

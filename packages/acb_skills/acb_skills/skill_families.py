@@ -1825,7 +1825,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "dynamic": False,
     },
     # CRX 4f (task 6059): the one tool of the funnel of drop-offs. A dark pack, as
-    # ``crm-modules`` is: no surface, not in FOLLOWS. ``tool_packs.packs_on`` adds it only for an org
+    # ``crm-modules`` is: no surface, and it follows ``crm-records`` (FOLLOWS). ``tool_packs.packs_on`` adds it only for an org
     # on CRM_FUNNEL_ORGS that already has ``crm-records``.
     "crm-funnel": {
         "label": "CRM funnel",

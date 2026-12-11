@@ -355,8 +355,9 @@ CRM = App(
         # CRM-M3f (task 2046): the leads and conversions of each lead pipeline.
         # The chat reads it through the `lead-pipelines` kind of crm_report.
         Route("GET", "/crm/reports/lead-pipelines", "crm_report", "A", off_door=_DOOR_READ),
-        # CRX 4c (task 6059), dark behind CRM_FUNNEL_ORGS. 4f gives both a tool.
-        Route("GET", "/crm/reports/funnel/v2", "crm_funnel", "A", off_door=_DOOR_READ, sandbox=True),
+        # CRX 4c (task 6059), dark behind CRM_FUNNEL_ORGS. 4f gives the first row a tool.
+        # It is not on the sandbox door: that list is pinned by hand (agent_sandbox.md §12.2).
+        Route("GET", "/crm/reports/funnel/v2", "crm_funnel", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/reports/funnel/v2/dropped", "", "X", reason=_FUNNEL),
         # AH-4 (task 5135, navigation_shell.md §4.6.9a rule 10): the CRM Home
         # read. The chat reads it through the `home` kind of crm_report.

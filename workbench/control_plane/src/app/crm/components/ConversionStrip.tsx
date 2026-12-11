@@ -11,6 +11,7 @@
  */
 
 import Icon from "@/components/Icon";
+import Button from "@/components/ui/Button";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { getFunnelV2 } from "../lib/api";
@@ -21,17 +22,21 @@ import {
   stripCells,
   stripEmpty,
   stripQuery,
+  stripScope,
   type StripEntity,
 } from "../lib/funnelStrip";
 
 export default function ConversionStrip({
   entity,
   dealPipelineId,
+  owner = "",
 }: {
   entity: StripEntity;
   dealPipelineId: string | null;
+  /** The owner filter of the board: an email address or `me`. */
+  owner?: string;
 }) {
-  const query = stripQuery(entity, dealPipelineId, rangeDays(String(STRIP_DAYS) as "90"));
+  const query = stripQuery(entity, dealPipelineId, rangeDays(String(STRIP_DAYS) as "90"), owner);
   const res = useCachedResource(query ? stripCacheKey(query) : null, () => getFunnelV2(query!));
   if (!query) return null;
   const report = res.data;
@@ -43,9 +48,12 @@ export default function ConversionStrip({
     >
       {!report ? (
         res.error ? (
-          <p role="alert" className="flex items-center gap-2 text-xs text-muted-foreground">
+          <p role="alert" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <Icon name="AlertTriangle" className="h-3.5 w-3.5 text-warning" />
-            The conversion did not load.
+            The conversion did not load. A Leads strip needs a deal pipeline to run into.
+            <Button variant="secondary" size="sm" onClick={res.refresh}>
+              Try again
+            </Button>
           </p>
         ) : (
           <SkeletonRows count={1} label="Reading the conversion" />
@@ -77,7 +85,7 @@ export default function ConversionStrip({
             ))}
           </ol>
           <p className="mt-2 text-[11px] text-muted-foreground">
-            Last {STRIP_DAYS} days, a day in {report.zone}.
+            {stripScope(entity, owner, report.zone)}
           </p>
         </>
       )}

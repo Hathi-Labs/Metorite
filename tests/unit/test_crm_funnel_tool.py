@@ -119,7 +119,7 @@ async def test_the_answer_gives_each_number_of_the_route(monkeypatch) -> None:
     assert "median 1.5 days from the step before (8 records)" in out
     assert "stopped here 2: 1 lost, 1 still open, 1 of them idle over 14 days" in out
     assert "lost reasons: «No budget» 1" in out
-    assert "2 records are estimates" in out and "1 records have no entry date" in out
+    assert "2 records are estimates" in out and "1 record has no entry date" in out
     assert "A day is a day in Asia/Kolkata." in out
     assert "into «Machines»" in out
 
@@ -290,3 +290,21 @@ def test_the_manifest_row_is_the_tool() -> None:
     assert row.tool == "crm_funnel" and row.cls == "A"
     drop = rows[("GET", "/crm/reports/funnel/v2/dropped")]
     assert drop.tool == "" and drop.cls == "X" and drop.reason
+
+
+def test_the_cap_of_110_holds_with_both_dark_packs_on(box, monkeypatch) -> None:
+    """Both dark packs are on and every pack is allowed. A turn that names both loads
+    what fits, and the tools of the base and of the loaded packs stay at 110 or fewer."""
+    from acb_skills.skill_families import SKILL_FAMILIES
+
+    monkeypatch.setattr(box, "crm_funnel_orgs", ORG)
+    monkeypatch.setattr(box, "crm_modules_orgs", ORG)
+    allowed = tp.packs_on(ORG)
+    assert {tp.FUNNEL_PACK, tp.MODULES_PACK} <= allowed
+    member = tp._member_part("sales@fracktal.in")
+    words = "where do website leads drop off? and make a module for event sign-ups"
+    for base in (56, 90, 105):
+        turn = tp.PackTurn(ORG, "chat-1", member, 1, (), words, True)
+        got = tp.choose(turn, allowed=allowed, base_tools=base)
+        total = base + sum(len(SKILL_FAMILIES[s]["tools"]) for s in got.slugs)
+        assert total <= 110, (base, got.slugs, total)

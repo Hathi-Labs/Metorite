@@ -29,6 +29,7 @@ export function stripQuery(
   entity: StripEntity,
   dealPipelineId: string | null,
   days: { from: string; to: string },
+  owner = "",
 ): FunnelQuery | null {
   if (entity === "deals" && !dealPipelineId) return null;
   return {
@@ -37,7 +38,7 @@ export function stripQuery(
     from: days.from,
     to: days.to,
     source: "",
-    owner: "",
+    owner,
     recordedOnly: false,
   };
 }
@@ -73,6 +74,26 @@ export function stripCells(report: FunnelReportV2, entity: StripEntity): StripCe
       gap: pct ? { percent: pct, words: words(s) } : null,
     };
   });
+}
+
+/**
+ * The deal pipeline that the Deals strip reads: the one on screen, else the default,
+ * else the first. An org with one pipeline has no id on screen, and still has a strip.
+ */
+export function stripDealPipeline(
+  onScreen: string | null,
+  pipelines: readonly { id: string; is_default?: boolean }[] | null | undefined,
+): string | null {
+  if (onScreen) return onScreen;
+  const list = pipelines ?? [];
+  return (list.find((p) => p.is_default) ?? list[0])?.id ?? null;
+}
+
+/** What the strip counts, in words. The board under it may show more. */
+export function stripScope(entity: StripEntity, owner: string, zone: string): string {
+  const what = entity === "leads" ? "Leads of the default list" : "Deals of this pipeline";
+  const who = owner ? (owner === "me" ? "owner: me" : `owner: ${owner}`) : "all owners";
+  return `${what}, ${who}, last ${STRIP_DAYS} days, a day in ${zone}.`;
 }
 
 /** True when the strip has nothing to say: no record entered in the window. */

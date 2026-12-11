@@ -144,10 +144,11 @@ MODES: tuple[str, ...] = (OFF, SHADOW, ON)
 #: The one reader of ``CRM_ANSWER_CHECK`` lives in ``acb_common.settings``.
 answer_check_mode = crm_answer_check_mode
 
-#: The four reads of ``crm-assistant`` (``apps/agents/agent-crm``). They are
+#: The reads of ``crm-assistant`` (``apps/agents/agent-crm``). They are
 #: CRM tools too, so their results arm the check.
 CRM_ASSISTANT_READS: frozenset[str] = frozenset({
     "search_crm", "get_pipeline", "get_record", "get_timeline",
+    "crm_funnel",  # CRX 4f (task 6059): the dark funnel read
 })
 
 #: A result of one of these tools arms the check (item 5).

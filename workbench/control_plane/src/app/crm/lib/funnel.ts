@@ -178,16 +178,36 @@ export const RANGE_OPTIONS: ReadonlyArray<{ value: RangeKey; label: string }> = 
   { value: "365", label: "Last 12 months" },
 ];
 
-function isoDay(at: Date): string {
-  return `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;
+/** The day of `at` on the clock of `zone` (a browser zone with none), as YYYY-MM-DD. */
+function isoDay(at: Date, zone?: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: zone || undefined, year: "numeric", month: "2-digit", day: "2-digit",
+    }).format(at);
+  } catch {
+    return isoDay(at);
+  }
 }
 
-/** The two days of a range, inclusive, or empty strings for all time. */
-export function rangeDays(key: RangeKey, now: Date = new Date()): { from: string; to: string } {
+/**
+ * The two days of a range, inclusive, or empty strings for all time. The days are
+ * of `zone`, the zone that the route answered with (contract of 4c), so a member
+ * west of it does not miss the records of today. Before the first answer, the browser's.
+ */
+export function rangeDays(key: RangeKey, now: Date = new Date(), zone?: string): { from: string; to: string } {
   if (key === "all") return { from: "", to: "" };
-  const start = new Date(now);
-  start.setDate(start.getDate() - (Number(key) - 1));
-  return { from: isoDay(start), to: isoDay(now) };
+  const start = new Date(now.getTime() - (Number(key) - 1) * 86_400_000);
+  return { from: isoDay(start, zone), to: isoDay(now, zone) };
+}
+
+/** "12 Sep 2026 to 10 Dec 2026, Asia/Kolkata", or "All dates, ...". */
+export function dateLine(report: Pick<FunnelReportV2, "date_from" | "date_to" | "zone">): string {
+  const say = (d: string) => {
+    const [y, m, day] = d.split("-").map(Number);
+    return new Date(Date.UTC(y, m - 1, day)).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  };
+  const span = report.date_from && report.date_to ? `${say(report.date_from)} to ${say(report.date_to)}` : "All dates";
+  return `${span} · ${report.zone}`;
 }
 
 // ── The owner ──────────────────────────────────────────────────────────────
@@ -208,7 +228,15 @@ export function funnelRows(steps: readonly FunnelStep[]): FunnelStep[] {
   const entryStops = entry.drop?.records ?? 0;
   if (entryStops !== 0 || entry.reached !== first.reached) return [...steps];
   return [
-    { ...first, percent_of_previous: null, percent_of_start: entry.percent_of_start, estimated: entry.estimated },
+    {
+      ...first,
+      percent_of_previous: null,
+      percent_of_start: entry.percent_of_start,
+      estimated: entry.estimated,
+      // The step before is hidden, so "before this step" would name nothing.
+      median_days: null,
+      median_samples: 0,
+    },
     ...rest,
   ];
 }
@@ -244,8 +272,10 @@ export function dropLine(step: FunnelStep, idleAfterDays: number): string | null
     const top = d.reasons.find((r) => r.attributed);
     parts.push(top ? `${d.lost} lost (${top.label.toLowerCase()} ${top.records})` : `${d.lost} lost`);
   }
-  if (d.open > 0) parts.push(`${d.open} still open`);
-  if (d.idle > 0) parts.push(`${d.idle} idle over ${idleAfterDays} d`);
+  // `idle` is a part of `open`, so it stands inside the open count.
+  if (d.open > 0) {
+    parts.push(d.idle > 0 ? `${d.open} still open (${d.idle} idle over ${idleAfterDays} d)` : `${d.open} still open`);
+  }
   return parts.join(" · ");
 }
 
@@ -275,13 +305,14 @@ export function noSourceNotice(report: FunnelReportV2): string | null {
 export function footnoteLines(report: FunnelReportV2): string[] {
   const out: string[] = [];
   if (report.estimated > 0) {
-    out.push(`${plural(report.estimated, "record is", "records are")} an estimate, because no move was recorded for ${report.estimated === 1 ? "it" : "them"}.`);
+    const one = report.estimated === 1;
+    out.push(`${plural(report.estimated, "record is", "records are")} estimated, because no move was recorded for ${one ? "it" : "them"}.`);
   }
   if (report.estimates_left_out > 0) {
     out.push(`${plural(report.estimates_left_out, "estimated record is", "estimated records are")} left out.`);
   }
   if (report.undated > 0) {
-    out.push(`${plural(report.undated, "record has", "records have")} no entry date${report.date_from || report.date_to ? ", so the dates leave it out" : ""}.`);
+    out.push(`${plural(report.undated, "record has", "records have")} no entry date${report.date_from || report.date_to ? `, so the dates leave ${report.undated === 1 ? "it" : "them"} out` : ""}.`);
   }
   if (report.deals_elsewhere > 0) {
     out.push(`${plural(report.deals_elsewhere, "lead has", "leads have")} a deal in another pipeline. It counts as Deal created only.`);

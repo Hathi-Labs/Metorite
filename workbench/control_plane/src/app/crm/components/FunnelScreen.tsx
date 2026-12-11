@@ -32,6 +32,7 @@ import {
   footnoteLines,
   funnelChoices,
   funnelError,
+  dateLine,
   funnelRows,
   funnelTotals,
   idleText,
@@ -49,17 +50,18 @@ import {
   type RangeKey,
 } from "../lib/funnel";
 import { ME } from "../lib/filterBar";
-import { useLeadPipelines, useOwners } from "../lib/useCrmMode";
+import { useLeadPipelines, useLeadSources, useOwners } from "../lib/useCrmMode";
 import type { DealPipeline } from "../lib/types";
 
 type Read =
   | { state: "loading" }
-  | { state: "error"; message: string; mirror: boolean }
-  | { state: "ready"; report: FunnelReportV2 };
+  | { state: "error"; message: string; mirror: boolean; key: string }
+  | { state: "ready"; report: FunnelReportV2; key: string; query: FunnelQuery };
 
 export default function FunnelScreen({ pipelines }: { pipelines: DealPipeline[] | null }) {
-  const { pipelines: leadPipelines } = useLeadPipelines(true);
+  const { pipelines: leadPipelines, loading: leadsLoading } = useLeadPipelines(true);
   const owners = useOwners(true);
+  const { values: sourceValues } = useLeadSources(true);
   const choices = useMemo(() => funnelChoices(pipelines, leadPipelines), [pipelines, leadPipelines]);
   const [picked, setPicked] = useState<string | null>(null);
   const choice = choices.find((c) => c.value === picked) ?? choices[0] ?? null;
@@ -71,6 +73,8 @@ export default function FunnelScreen({ pipelines }: { pipelines: DealPipeline[] 
   const [basis, setBasis] = useState<FunnelBasis>("previous");
   const [read, setRead] = useState<Read>({ state: "loading" });
   const [attempt, setAttempt] = useState(0);
+  // The zone of the last answer. The days of a range are days of that zone (contract of 4c).
+  const [zone, setZone] = useState<string | undefined>(undefined);
 
   // The source is free text, so it reads after the member stops typing.
   useEffect(() => {
@@ -80,20 +84,24 @@ export default function FunnelScreen({ pipelines }: { pipelines: DealPipeline[] 
 
   const query: FunnelQuery | null = useMemo(() => {
     if (!choice) return null;
-    const days = rangeDays(range);
+    const days = rangeDays(range, new Date(), zone);
     return {
       pipeline: choice.pipeline, chain: choice.chain, from: days.from, to: days.to,
       source, owner, recordedOnly,
     };
-  }, [choice, range, source, owner, recordedOnly]);
+  }, [choice, range, source, owner, recordedOnly, zone]);
   const queryKey = query ? JSON.stringify(query) : "";
 
   useEffect(() => {
-    if (!query) return;
+    // Wait for the lead pipelines, so the first read is the one of the funnel on show.
+    if (!query || leadsLoading) return;
     const ctl = new AbortController();
     setRead((r) => (r.state === "ready" ? r : { state: "loading" }));
     getFunnelV2(query, ctl.signal)
-      .then((report) => setRead({ state: "ready", report }))
+      .then((report) => {
+        setZone(report.zone);
+        setRead({ state: "ready", report, key: queryKey, query });
+      })
       .catch((e: unknown) => {
         if (ctl.signal.aborted) return;
         const err = e instanceof CrmError ? e : null;
@@ -101,12 +109,13 @@ export default function FunnelScreen({ pipelines }: { pipelines: DealPipeline[] 
           state: "error",
           message: funnelError(err?.status, err?.code, err?.message ?? ""),
           mirror: err?.status === 409,
+          key: queryKey,
         });
       });
     return () => ctl.abort();
     // `queryKey` stands for `query`, and `attempt` is the retry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queryKey, attempt]);
+  }, [queryKey, attempt, leadsLoading]);
 
   const ownerOptions = useMemo(
     () => [
@@ -142,14 +151,28 @@ export default function FunnelScreen({ pipelines }: { pipelines: DealPipeline[] 
       </label>
       <label className="flex items-center gap-2 text-xs text-muted-foreground">
         Source
-        <Input
-          inputSize="sm"
-          value={sourceText}
-          placeholder="All sources"
-          aria-label="Lead source"
-          onChange={(e) => setSourceText(e.target.value)}
-          className="w-36"
-        />
+        {sourceValues && sourceValues.length > 0 ? (
+          <SelectButton
+            label="Source"
+            value={sourceText}
+            options={[{ value: "", label: "All sources" }, ...sourceValues.map((v) => ({ value: v, label: v }))]}
+            defaultValue=""
+            onChange={(v) => {
+              setSourceText(v);
+              setSource(v);
+            }}
+            widthClass="w-40"
+          />
+        ) : (
+          <Input
+            inputSize="sm"
+            value={sourceText}
+            placeholder="All sources"
+            aria-label="Lead source"
+            onChange={(e) => setSourceText(e.target.value)}
+            className="w-36"
+          />
+        )}
       </label>
       <label className="flex items-center gap-2 text-xs text-muted-foreground">
         Owner
@@ -193,9 +216,9 @@ export default function FunnelScreen({ pipelines }: { pipelines: DealPipeline[] 
         {controls}
         {!choice ? (
           <Empty>No pipeline to read yet.</Empty>
-        ) : read.state === "loading" ? (
+        ) : read.state === "loading" || leadsLoading ? (
           <SkeletonRows count={5} label="Reading the funnel" />
-        ) : read.state === "error" ? (
+        ) : read.state === "error" && read.key === queryKey ? (
           <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-warning/40 bg-warning/10 p-3">
             <Icon name="AlertTriangle" className="h-3.5 w-3.5 text-warning" />
             <p className="min-w-0 flex-1 text-xs text-foreground">{read.message}</p>
@@ -205,10 +228,13 @@ export default function FunnelScreen({ pipelines }: { pipelines: DealPipeline[] 
               </Button>
             )}
           </div>
+        ) : read.state === "error" ? (
+          <SkeletonRows count={5} label="Reading the funnel" />
         ) : (
           <FunnelBody
             report={read.report}
-            query={query!}
+            query={read.query}
+            busy={read.key !== queryKey}
             basis={basis}
             recordedOnly={recordedOnly}
             onRecordedOnly={setRecordedOnly}
@@ -226,12 +252,15 @@ function Empty({ children }: { children: React.ReactNode }) {
 function FunnelBody({
   report,
   query,
+  busy,
   basis,
   recordedOnly,
   onRecordedOnly,
 }: {
   report: FunnelReportV2;
   query: FunnelQuery;
+  /** The controls name another funnel than this answer. The numbers stay, faded, until the new ones come. */
+  busy: boolean;
   basis: FunnelBasis;
   recordedOnly: boolean;
   onRecordedOnly: (next: boolean) => void;
@@ -241,7 +270,10 @@ function FunnelBody({
   const noSource = noSourceNotice(report);
   const totals = funnelTotals(report);
   return (
-    <>
+    <div className={`space-y-4 ${busy ? "pointer-events-none opacity-60" : ""}`} aria-busy={busy || undefined}>
+      <p className="text-[11px] text-muted-foreground" data-funnel-dates="">
+        {dateLine(report)}
+      </p>
       {noSource ? (
         <Empty>{noSource}</Empty>
       ) : report.entered === 0 ? (
@@ -277,7 +309,7 @@ function FunnelBody({
           <li key={line}>{line}</li>
         ))}
       </ul>
-    </>
+    </div>
   );
 }
 
@@ -358,9 +390,10 @@ function Dropped({ step, query }: { step: FunnelStep; query: FunnelQuery }) {
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
   const [message, setMessage] = useState("");
   const [more, setMore] = useState(1);
+  const [attempt, setAttempt] = useState(0);
   const asked = useRef("");
   useEffect(() => {
-    const key = JSON.stringify([query, step.key, more]);
+    const key = JSON.stringify([query, step.key, more, attempt]);
     if (asked.current === key) return;
     asked.current = key;
     setState("loading");
@@ -374,7 +407,7 @@ function Dropped({ step, query }: { step: FunnelStep; query: FunnelQuery }) {
         setMessage(funnelError(err?.status, err?.code, err?.message ?? ""));
         setState("error");
       });
-  }, [query, step.key, more]);
+  }, [query, step.key, more, attempt]);
   const rows = pages.flatMap((p) => p.rows);
   const total = pages[0]?.total ?? 0;
   return (
@@ -382,8 +415,13 @@ function Dropped({ step, query }: { step: FunnelStep; query: FunnelQuery }) {
       className="mt-2 rounded-lg border border-border bg-background p-2 sm:ml-[9.75rem]"
       data-funnel-dropped={step.key}
     >
-      {state === "error" ? (
-        <p role="alert" className="p-2 text-xs text-foreground">{message}</p>
+      {state === "error" && rows.length === 0 ? (
+        <div role="alert" className="flex flex-wrap items-center gap-3 p-2">
+          <p className="min-w-0 flex-1 text-xs text-foreground">{message}</p>
+          <Button variant="secondary" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+            Try again
+          </Button>
+        </div>
       ) : rows.length === 0 ? (
         state === "loading" ? (
           <SkeletonRows count={3} label="Reading the records" />
@@ -419,14 +457,17 @@ function Dropped({ step, query }: { step: FunnelStep; query: FunnelQuery }) {
             <span>
               {rows.length} of {total}
             </span>
+            {state === "error" && (
+              <span role="alert" className="text-foreground">{message}</span>
+            )}
             {rows.length < total && (
               <Button
                 variant="secondary"
                 size="sm"
                 loading={state === "loading"}
-                onClick={() => setMore((n) => n + 1)}
+                onClick={() => (state === "error" ? setAttempt((n) => n + 1) : setMore((n) => n + 1))}
               >
-                Show more
+                {state === "error" ? "Try again" : "Show more"}
               </Button>
             )}
           </div>

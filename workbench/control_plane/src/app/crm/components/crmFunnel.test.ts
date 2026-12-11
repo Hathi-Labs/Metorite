@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   barPercent,
+  dateLine,
   dropLine,
   firstChoice,
   footnoteLines,
@@ -94,7 +95,7 @@ describe("the rows", () => {
 describe("the words", () => {
   it("writes the drop line with the top lost reason and the idle days", () => {
     const s = step({ drop: drop({ records: 54, lost: 38, open: 16, idle: 16, reasons: [{ label: "No budget", records: 21, attributed: true }] }) });
-    expect(dropLine(s, 14)).toBe("54 dropped · 38 lost (no budget 21) · 16 still open · 16 idle over 14 d");
+    expect(dropLine(s, 14)).toBe("54 dropped · 38 lost (no budget 21) · 16 still open (16 idle over 14 d)");
     expect(dropLine(step({ drop: drop() }), 14)).toBeNull();
     expect(dropLine(step({ drop: null }), 14)).toBeNull();
   });
@@ -109,7 +110,7 @@ describe("the words", () => {
   });
   it("lists the estimate, the undated count and the zone in the footnote", () => {
     const lines = footnoteLines(report({ estimated: 3, undated: 1, date_from: "2026-01-01", estimates_left_out: 2, deals_elsewhere: 1 }));
-    expect(lines.join(" ")).toMatch(/3 records are an estimate/);
+    expect(lines.join(" ")).toMatch(/3 records are estimated/);
     expect(lines.join(" ")).toMatch(/1 record has no entry date/);
     expect(lines.join(" ")).toMatch(/2 estimated records are left out/);
     expect(lines.at(-1)).toBe("A day is a day in Asia/Kolkata.");
@@ -119,6 +120,27 @@ describe("the words", () => {
     expect(funnelError(409, "mirror_mode_funnel", "x")).toMatch(/Native CRM/);
     expect(funnelError(500, undefined, "")).toMatch(/did not load/);
     expect(recordHref({ id: "a b", kind: "lead" } as never)).toBe("/crm?lead=a%20b");
+  });
+});
+
+describe("the review fixes", () => {
+  it("clears the median of a folded first row, because the step before is hidden", () => {
+    const entry = step({ key: "entry", kind: "entry", reached: 8, percent_of_previous: null });
+    const rows = funnelRows([entry, step({ key: "a", reached: 8, median_days: 1, median_samples: 8 })]);
+    expect(rows[0].median_days).toBeNull();
+  });
+  it("counts the days on the clock of the zone, and says them with the zone", () => {
+    const at = new Date("2026-12-10T22:00:00Z"); // 11 Dec in Kolkata, 10 Dec in Los Angeles
+    expect(rangeDays("30", at, "Asia/Kolkata").to).toBe("2026-12-11");
+    expect(rangeDays("30", at, "America/Los_Angeles").to).toBe("2026-12-10");
+    expect(dateLine({ date_from: "2026-09-12", date_to: "2026-12-10", zone: "Asia/Kolkata" })).toMatch(/^12 Sep\w* 2026 to 10 Dec 2026 · Asia\/Kolkata$/);
+    expect(dateLine({ date_from: null, date_to: null, zone: "UTC" })).toBe("All dates · UTC");
+  });
+  it("keeps the old answer faded with its own query, and waits for the lead pipelines", () => {
+    const src = read("./FunnelScreen.tsx");
+    expect(src).toContain("busy={read.key !== queryKey}");
+    expect(src).toContain("if (!query || leadsLoading) return;");
+    expect(src).toContain("Try again");
   });
 });
 

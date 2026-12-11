@@ -81,7 +81,7 @@ describe("a Leads lane past 50 rows", () => {
 
 // ── The conversion strip (CRX 4e, task 6059) ───────────────────────────────
 import { DEFAULT_SHAPE, readBoardShape, writeBoardShape } from "../lib/boardShape";
-import { stripCacheKey, stripCells, stripEmpty, stripQuery } from "../lib/funnelStrip";
+import { stripCacheKey, stripCells, stripDealPipeline, stripEmpty, stripQuery, stripScope } from "../lib/funnelStrip";
 import type { FunnelReportV2, FunnelStep } from "../lib/funnel";
 
 describe("the conversion strip", () => {
@@ -129,6 +129,16 @@ describe("the conversion strip", () => {
     expect(cells[0].gap).toBeNull();
     expect(cells[1]).toMatchObject({ gap: { percent: "77.8%", words: "moved on" }, median: "median 5 d to get here" });
     expect(cells[2].gap).toEqual({ percent: "45.2%", words: "became deals" });
+  });
+
+  it("reads the default pipeline for an org with one pipeline, and takes the owner of the board", () => {
+    expect(stripDealPipeline(null, [{ id: "d1", is_default: true }])).toBe("d1");
+    expect(stripDealPipeline(null, [{ id: "d1" }, { id: "d2", is_default: true }])).toBe("d2");
+    expect(stripDealPipeline("d3", [{ id: "d1" }])).toBe("d3");
+    expect(stripDealPipeline(null, null)).toBeNull();
+    expect(stripQuery("deals", "d1", days, "me")).toMatchObject({ owner: "me" });
+    expect(stripScope("leads", "", "UTC")).toBe("Leads of the default list, all owners, last 90 days, a day in UTC.");
+    expect(stripScope("deals", "me", "UTC")).toContain("owner: me");
   });
 
   it("says empty when no record entered, and the page shows it only when on", () => {
