@@ -876,7 +876,7 @@ def test_the_words_of_a_log_line_are_no_oom_alert(box: Box) -> None:
     sentence of systemd counts, and not words that a log line holds."""
     unit = "acb-gateway.service"
     env = _mem_box(box, avail_pct=40, mem={unit: 900 * MIB}, results={unit: "success"},
-                   journal=["attachment.read text='it was killed by the OOM killer'"])
+                   journal=[f"{unit}: attachment.read text='it was killed by the OOM killer'"])
     r, lines = _watchdog(box, **env)
     assert r.returncode == 0, r.stdout + r.stderr
     assert _alerts(lines) == [], lines
