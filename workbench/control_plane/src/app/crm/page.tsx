@@ -111,6 +111,7 @@ import {
 } from "./lib/connect";
 import {
   boardTotals,
+  leadLanesOf,
   orderLanes,
   missingRequiredFields,
   needsLostReason,
@@ -137,10 +138,13 @@ import { useAllSavedViews } from "./lib/useSavedViews";
 import { useViewActions } from "./lib/useViewActions";
 import { useCrmViewCounts } from "./lib/useCrmViewCounts";
 import {
+  convertTarget,
+  leadPipelineOptions,
   orderedPipelines,
   placesOf,
   readRemembered,
   remember,
+  resolveLeadPipeline,
   resolvePipeline,
   showPicker,
 } from "./lib/pipelines";
@@ -288,14 +292,20 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const [formsReload, setFormsReload] = useState(0);
   // The rail row that a member clicked while the editor held edits (asks through ConfirmDialog).
   const [leaveTab, setLeaveTab] = useState<CrmView["tab"] | null>(null);
-  // CRM-M4a: the lead pipelines of a Native CRM, for the Lead statuses card
-  // of CRM settings. No other tab reads them yet.
-  const { pipelines: leadPipelines } = useLeadPipelines(
-    ctx.mode === "native" && view.tab === "settings",
+  // CRM-M4a: the lead pipelines of a Native CRM, for CRM settings. CRM-M4b: for
+  // the Leads picker, a new lead and the convert dialog too.
+  const { pipelines: leadPipelines, loading: leadPipelinesLoading } = useLeadPipelines(
+    ctx.mode === "native",
   );
   const [remembered, setRemembered] = useState<string | null>(() => readRemembered());
   /** The pipeline a request filters by, or null for "no filter". */
   const pipelineId = resolvePipeline(pipelines, view.pipelineId, remembered);
+  /** CRM-M4b: the lead pipeline on the Leads tab, `none` for the default list, or null for all. */
+  const leadPipelineId =
+    view.tab === "leads" ? resolveLeadPipeline(leadPipelines, view.pipelineId) : null;
+  const shownLeadPipeline = leadPipelines?.find((p) => p.id === leadPipelineId) ?? null;
+  /** The pipeline of the list on screen: of the deals, or of the leads. */
+  const listPipelineId = view.tab === "leads" ? leadPipelineId : pipelineId;
   /** The view the loaders read: the URL's view plus the pipeline in effect. */
   /** The collection whose records the filters narrow: a list or a board. */
   const filterEntity: EntitySlug | null = isEntity(view.tab) ? view.tab : null;
@@ -322,8 +332,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const cardSort: CardSort =
     pickedSort && pickedSort.scope === memberScope ? pickedSort.sort : savedSort;
   const loadView = useMemo(
-    () => ({ ...pruned.view, pipelineId, cardSort }),
-    [pruned.view, pipelineId, cardSort],
+    () => ({ ...pruned.view, pipelineId: listPipelineId, cardSort }),
+    [pruned.view, listPipelineId, cardSort],
   );
   /** Custom filters wait for the definitions that check them. */
   const hasCustom = Object.keys(view.custom).length > 0;
@@ -463,6 +473,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     if (showHome) return;
     // Deals waits for the pipeline list, so the board loads once and not twice.
     if (view.tab === "deals" && pipelinesLoading) return;
+    // Leads waits only when the link names a lead pipeline (CRM-M4b).
+    if (view.tab === "leads" && view.pipelineId && leadPipelinesLoading) return;
     if (waitingForDefs || unchecked) return;
     if (boardOn) {
       if (view.tab === "leads") store.loadLeadBoard(loadView);
@@ -481,8 +493,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   }, [
     view.tab,
     view.layout,
-    pipelineId,
+    listPipelineId,
     pipelinesLoading,
+    leadPipelinesLoading,
     view.q,
     view.statusId,
     view.includeConverted,
@@ -670,7 +683,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     isEntity(view.tab) && !linked ? suggestionFor(suggestionList, view.tab) : null;
 
   const totals = boardTotals(store.lanes);
-  const leadCount = store.leadLanes.reduce((n, lane) => n + lane.count, 0);
+  // CRM-M4b: the lanes of the lead pipeline on screen.
+  const leadLanes = leadLanesOf(store.leadLanes, shownLeadPipeline);
+  const leadCount = leadLanes.reduce((n, lane) => n + lane.count, 0);
   /** Every deal on the board, won and lost too, under the filters on screen. */
   const dealCount = store.lanes.reduce((n, lane) => n + lane.count, 0);
 
@@ -765,7 +780,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     const onBoard: Array<Record<string, unknown>> =
       entity === "deals"
         ? store.lanes.flatMap((l) => l.rows)
-        : store.leadLanes.flatMap((l) => l.rows);
+        : leadLanes.flatMap((l) => l.rows);
     const deal =
       onBoard.find((d) => d.id === move.dealId) ??
       (shownRecord && shownRecord.id === move.dealId ? (shownRecord as Record<string, unknown>) : null);
@@ -802,7 +817,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     const rows: Array<Record<string, unknown>> =
       cameFrom.lane === null
         ? store.rows
-        : ((view.tab === "leads" ? store.leadLanes : dealLanes).find(
+        : ((view.tab === "leads" ? leadLanes : dealLanes).find(
             (lane) => lane.status.id === cameFrom.lane,
           )?.rows ?? []);
     const ids = rows.map((row) => String(row.id));
@@ -815,12 +830,16 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     go(next);
   }
 
+  /** CRM-M4b: where the deal of the lead in the convert dialog opens. */
+  const convertsTo = convertTarget(converting ?? {}, leadPipelines, pipelines, pipelineId);
+
   async function convert(body: Record<string, unknown>) {
     if (!converting) return;
     const result = await store.convertLead(
       converting.id,
-      // The deal joins the pipeline on screen (CRM-M3). None: the default one.
-      pipelineId ? { ...body, pipeline_id: pipelineId } : body,
+      // The deal joins the pipeline on screen (CRM-M3). None: the one that the
+      // lead's pipeline feeds (CRM-M4b), else the default one.
+      convertsTo.send ? { ...body, pipeline_id: convertsTo.send } : body,
     );
     const dealId = result?.deal.id ?? null;
     setConverting(null);
@@ -1080,6 +1099,16 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
         }}
         widthClass="w-40"
       />
+    ) : view.tab === "leads" && leadPipelines?.length ? (
+      // CRM-M4b: one lead pipeline, the default list, or all leads.
+      <SelectButton
+        label="Lead pipeline"
+        value={leadPipelineId ?? ""}
+        options={leadPipelineOptions(leadPipelines)}
+        defaultValue=""
+        onChange={(id) => go(selectPipeline(view, id || null))}
+        widthClass="w-40"
+      />
     ) : null;
 
   // Since CRM-U8 the app bar keeps Refresh only. The layout switch, the
@@ -1308,7 +1337,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           {/* One boundary around the view. A throw ends on a sentence and a
               Reload button, and the rail stays. The key clears it when the
               member picks another view (CRM-Q3, spec section 18.6). */}
-          <CrmBoundary key={boundaryKey(withShownSection(view, sectionCtx), pipelineId)}>
+          <CrmBoundary key={boundaryKey(withShownSection(view, sectionCtx), listPipelineId)}>
           {showHome ? (
             // AH-6: the CRM dashboard, in the canvas, beside the rail.
             <AppHomeCanvas>
@@ -1328,7 +1357,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           ) : boardOn ? (
             <KanbanBoard
               entity={view.tab === "leads" ? "leads" : "deals"}
-              lanes={view.tab === "leads" ? store.leadLanes : dealLanes}
+              lanes={view.tab === "leads" ? leadLanes : dealLanes}
               hiddenEmpty={view.tab === "leads" ? 0 : store.lanes.length - dealLanes.length}
               loading={store.loading}
               // CRM-Q17b item 4: a board with no record says why.
@@ -1349,7 +1378,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               }
               onOpen={(id) => {
                 // `j` and `k` walk the cards of this lane (CRM-X4 item 5).
-                const lanes = view.tab === "leads" ? store.leadLanes : dealLanes;
+                const lanes = view.tab === "leads" ? leadLanes : dealLanes;
                 const lane = lanes.find((l) => l.rows.some((row) => row.id === id));
                 const param = view.tab === "leads" ? "lead" : "deal";
                 setCameFrom({ param, lane: lane?.status.id ?? null });
@@ -1635,6 +1664,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           entity={creating}
           saving={store.saving}
           refusal={store.refusal}
+          leadPipelines={leadPipelines}
+          leadPipelineId={leadPipelineId}
           onClose={() => setCreating(null)}
           onCreate={async (body) => {
             const entity = creating;
@@ -1710,6 +1741,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
 
       {converting && (
         <ConvertModal
+          dealPipeline={convertsTo.name}
           lead={converting}
           contacts={store.contacts}
           organizations={store.organizations}

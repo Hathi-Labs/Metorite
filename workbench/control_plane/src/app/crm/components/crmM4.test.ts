@@ -11,7 +11,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { listLeadPipelines } from "../lib/api";
+import { listLeadPipelines, setPipelineFeed } from "../lib/api";
+import { leadLanesOf, type LeadLane } from "../lib/board";
+import { valueText } from "../lib/changeHistory";
+import { exportQuery, listQuery } from "../lib/filters";
 import {
   blankRow,
   closingType,
@@ -28,10 +31,13 @@ import {
   type NewPipelineDraft,
   type PipelinePlan,
 } from "../lib/newPipeline";
+import { convertTarget, leadPipelineOptions, resolveLeadPipeline } from "../lib/pipelines";
 import { useCrmStore } from "../lib/store";
 import type { DealPipeline, Status } from "../lib/types";
+import { DEFAULT_VIEW, parseView, selectTab, serializeView } from "../lib/urlState";
 import { PlanPreview } from "./NewPipelineDialog";
-import { defaultLeadList, feedsLine, LEAD_PIPELINES_NOTE } from "./PipelineSettings";
+import { defaultLeadList, FeedPicker, feedsLine, LEAD_PIPELINES_NOTE } from "./PipelineSettings";
+import { QuickCreateForm } from "./QuickCreateModal";
 import { PipelineSections } from "./SettingsCards";
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
@@ -260,5 +266,123 @@ describe("the wiring in lead mode", () => {
     // Repair 1: the lead sections say "Loading statuses…" while the list loads.
     expect(settings).toContain('emptyLine={vocabularyState === "loading" ? "Loading statuses…" : "No statuses yet."}');
     expect(dialog).not.toMatch(/<(input|select|textarea)\b/);
+  });
+});
+
+// ── CRM-M4b: the feed, the Leads picker, a new lead and the convert ────────
+
+describe("where the deal of a converted lead opens (CRM-M4b)", () => {
+  const deals = [SALES, AMC];
+  it("follows the feed of the lead's pipeline, and names no pipeline in the request", () => {
+    expect(convertTarget({ pipeline_id: WEB.id }, [WEB], deals, SALES.id)).toEqual({ send: null, name: "AMC contracts" });
+  });
+  it("gives the default for an unfed pipeline and for a feed that is gone", () => {
+    for (const feeds of [null, undefined, "gone"]) {
+      const lead = convertTarget({ pipeline_id: WEB.id }, [{ ...WEB, feeds_pipeline_id: feeds }], deals, AMC.id);
+      expect(lead).toEqual({ send: null, name: "Sales pipeline" });
+    }
+  });
+  it("keeps the pipeline on screen for a lead with no pipeline, as before", () => {
+    expect(convertTarget({}, [WEB], deals, AMC.id)).toEqual({ send: AMC.id, name: "AMC contracts" });
+    expect(convertTarget({}, null, [SALES], null)).toEqual({ send: null, name: "Sales pipeline" });
+    expect(convertTarget({}, null, null, null)).toEqual({ send: null, name: null });
+  });
+  it("names no pipeline while the lead pipelines are not read", () => {
+    expect(convertTarget({ pipeline_id: WEB.id }, null, deals, null).name).toBeNull();
+  });
+});
+
+describe("the Leads board of one lead pipeline (CRM-M4b)", () => {
+  const view = { ...DEFAULT_VIEW, tab: "leads" as const };
+  it("picks all leads, the default list or one pipeline, and drops a stale id", () => {
+    expect(leadPipelineOptions([WEB]).map((o) => o.label)).toEqual(["All leads", "Default list", "Web"]);
+    expect(resolveLeadPipeline([WEB], null)).toBeNull();
+    expect(resolveLeadPipeline([WEB], WEB.id)).toBe(WEB.id);
+    expect(resolveLeadPipeline([WEB], "none")).toBe("none");
+    expect(resolveLeadPipeline([WEB], SALES.id)).toBeNull();
+    expect(resolveLeadPipeline([], "none")).toBeNull();
+  });
+  it("sends the pick on the list, the board and the export, and keeps it in the link", () => {
+    const picked = { ...view, pipelineId: WEB.id };
+    expect(listQuery("leads", picked).pipeline_id).toBe(WEB.id);
+    expect(exportQuery("leads", picked).pipeline_id).toBe(WEB.id);
+    expect(listQuery("leads", view)).not.toHaveProperty("pipeline_id");
+    expect(listQuery("leads", { ...picked, linked: { company_id: "c1" } })).not.toHaveProperty("pipeline_id");
+    expect(parseView(serializeView(picked)).pipelineId).toBe(WEB.id);
+    expect(selectTab(picked, "deals").pipelineId).toBeNull();
+    expect(selectTab({ ...DEFAULT_VIEW, pipelineId: AMC.id }, "leads").pipelineId).toBeNull();
+  });
+  it("draws the statuses of the pipeline in its order, then one that holds a lead", () => {
+    const lane = (status: Status, count = 0): LeadLane => ({ status, rows: [], count, amount: 0, weighted: 0 });
+    const form: Status = { ...STATUSES[0], id: "s-form", name: "Form filled", position: 1 };
+    const lanes = [lane(form), lane(STATUSES[1]), lane(STATUSES[0]), lane(STATUSES[2], 1)];
+    expect(leadLanesOf(lanes, WEB).map((l) => l.status.id)).toEqual(["s-new", "s-form", "s-qualified"]);
+    expect(leadLanesOf(lanes, null)).toEqual(lanes);
+  });
+});
+
+describe("the feed on the Lead statuses card (CRM-M4b)", () => {
+  it("sends one PATCH, and null for the default", async () => {
+    const seen: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        seen.push([init?.method, url, init?.body]);
+        return new Response(JSON.stringify(WEB), { status: 200 });
+      }),
+    );
+    await setPipelineFeed(WEB.id, AMC.id);
+    await setPipelineFeed(WEB.id, null);
+    expect(seen).toEqual([
+      ["PATCH", `/api/crm/pipelines/${WEB.id}`, JSON.stringify({ feeds_pipeline_id: AMC.id })],
+      ["PATCH", `/api/crm/pipelines/${WEB.id}`, JSON.stringify({ feeds_pipeline_id: null })],
+    ]);
+  });
+  it("shows the deal pipeline it feeds now", () => {
+    const out = (feeds: string | null) =>
+      renderToStaticMarkup(
+        createElement(FeedPicker, {
+          pipeline: { ...WEB, feeds_pipeline_id: feeds },
+          dealPipelines: [SALES, AMC],
+          saving: false,
+          onPick: () => undefined,
+        }),
+      );
+    expect(out(AMC.id)).toContain("AMC contracts");
+    expect(out(null)).toContain("The default deal pipeline");
+    expect(out("gone")).toContain("The default deal pipeline");
+  });
+  it("draws it for an admin with the flag, and not on the default list", () => {
+    const settings = read("./PipelineSettings.tsx");
+    expect(settings).toContain("newPipeline && pipelines && p.id !== DEFAULT_LEAD_LIST_ID ?");
+  });
+  it("reads in the change history by name", () => {
+    expect(valueText("feeds", { id: AMC.id, name: "AMC contracts" })).toBe("AMC contracts");
+    expect(valueText("feeds", null)).toBe("The default deal pipeline");
+  });
+});
+
+describe("the dialogs (CRM-M4b)", () => {
+  const form = (leadPipelines: DealPipeline[] | null, entity: "leads" | "deals" = "leads") =>
+    renderToStaticMarkup(
+      createElement(QuickCreateForm, {
+        entity,
+        saving: false,
+        leadPipelines,
+        leadPipelineId: leadPipelines ? WEB.id : null,
+        onClose: () => undefined,
+        onCreate: () => undefined,
+      }),
+    );
+  it("offers the lead pipeline of a new lead, started on the one on screen", () => {
+    expect(form([WEB])).toContain("Lead pipeline");
+    expect(form([WEB])).toContain("Web");
+    expect(form([])).not.toContain("Lead pipeline");
+    expect(form(null)).not.toContain("Lead pipeline");
+    expect(form([WEB], "deals")).not.toContain("Lead pipeline");
+  });
+  it("says in the convert dialog where the deal opens", () => {
+    expect(read("./ConvertModal.tsx")).toContain("`The deal opens in the pipeline ${dealPipeline}.`");
+    expect(read("../page.tsx")).toContain("dealPipeline={convertsTo.name}");
   });
 });

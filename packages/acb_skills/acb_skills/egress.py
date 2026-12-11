@@ -2721,7 +2721,7 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     # open_world=True as each CRM write does, so a covered run holds it off.
     # CRM-M4a adds `kind` and `feeds`: a lead pipeline, and the deal pipeline
     # that it feeds. The card names both, so the pin takes them.
-    "crm_create_pipeline": _pin("name stages copy_from kind feeds"),
+    "crm_create_pipeline": _pin("name stages copy_from kind feeds change_feed"),
     "crm_update_record": _pin("entity record_id fields"),
     "crm_update_task": _pin("activity_id completed due_at"),
     # CRM-M2e (task 3951): a stage, a lead status or a lost reason. Each card

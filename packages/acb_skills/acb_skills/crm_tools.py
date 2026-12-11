@@ -2026,7 +2026,12 @@ async def crm_list_pipelines() -> str:
     if leads:
         lines.append(
             "Lead pipelines (a lead with no pipeline is on the default lead list):")
-        lines += _pipeline_lines(leads, "Lead pipeline")
+        # CRM-M4b: what each lead pipeline feeds. No feed: the default one.
+        names = {str(p.get("id")): p.get("name") for p in pipelines or []}
+        for lead in leads:
+            lines += _pipeline_lines([lead], "Lead pipeline")
+            fed = names.get(str(lead.get("feeds_pipeline_id"))) or "the default deal pipeline"
+            lines.append(f"- Feeds deals into {fed}")
     return "\n".join(lines)
 
 

@@ -34,6 +34,7 @@ export default function ConvertModal({
   lead,
   contacts,
   organizations,
+  dealPipeline = null,
   saving,
   onClose,
   onConvert,
@@ -41,6 +42,8 @@ export default function ConvertModal({
   lead: Lead;
   contacts: Contact[];
   organizations: Organization[];
+  /** CRM-M4b: the name of the deal pipeline where the deal opens, when known. */
+  dealPipeline?: string | null;
   saving: boolean;
   onClose: () => void;
   onConvert: (body: Record<string, unknown>) => void;
@@ -218,7 +221,10 @@ export default function ConvertModal({
             />
           </div>
           <p className="text-[10px] text-muted-foreground">
-            The deal starts in the default stage. It keeps the notes and calls of this lead.
+            {dealPipeline
+              ? `The deal opens in the pipeline ${dealPipeline}.`
+              : "The deal starts in the default stage."}{" "}
+            It keeps the notes and calls of this lead.
           </p>
         </section>
       </div>

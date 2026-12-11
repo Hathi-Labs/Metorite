@@ -63,9 +63,11 @@ from gateway.routes.crm.core import (
     default_pipeline_id,
     entry_probability,
     extra_filters,
+    fed_pipeline_id,
     has_column,
     insert_row,
     is_mirror_mode,
+    lead_closing_status,
     link_deal_contact,
     load_pipeline_start_status,
     load_row,
@@ -862,7 +864,7 @@ class ConvertRequest(BaseModel):
     company_id: str | None = None
     deal: ConvertDeal | None = None
     #: The pipeline of the board the convert started from (CRM-M3). None: the
-    #: default pipeline.
+    #: deal pipeline that the lead's pipeline feeds (CRM-M4b), else the default.
     pipeline_id: str | None = None
 
 
@@ -1066,7 +1068,12 @@ async def _create_deal(
     if stated:
         # CRM-M4a: the deal of a convert joins a deal pipeline only.
         await require_deal_pipeline(db, checked_uuid(stated, "pipeline_id"))
-    pipeline_id = stated or await default_pipeline_id(db)
+    # CRM-M4b: with no pipeline named, the deal opens where the lead's own lead
+    # pipeline feeds, else in the default.
+    pipeline_id = (
+        stated or await fed_pipeline_id(db, getattr(lead, "pipeline_id", None))
+        or await default_pipeline_id(db)
+    )
     status = await load_pipeline_start_status(
         db, DEALS.status_table or "crm_deal_statuses", pipeline_id,
     )
@@ -1129,13 +1136,9 @@ async def _stamp_converted(
         ),
         "converted_deal_id": str(deal.id),
     }
-    won = (await db.execute(
-        text(
-            "SELECT * FROM crm_lead_statuses WHERE type = 'won' "
-            "ORDER BY position, name LIMIT 1"
-        ),
-        {},
-    )).fetchone()
+    won = await lead_closing_status(
+        db, "won", pipeline_id=getattr(lead, "pipeline_id", None),
+    )
     if won is not None and str(getattr(lead, "status_id", "")) != str(won.id):
         updates.update(await apply_status_transition(
             db, LEADS, lead,

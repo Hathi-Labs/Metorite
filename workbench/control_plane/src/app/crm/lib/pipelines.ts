@@ -85,6 +85,68 @@ export function stagesInPlaces<T extends { id: string }>(
   return stages.filter((s) => places.has(s.id) || s.id === currentId);
 }
 
+// ── The lead pipelines (CRM-M4b) ──────────────────────────────────────────
+
+/** The leads with no lead pipeline, as `GET /crm/leads?pipeline_id=` names them. */
+export const DEFAULT_LEAD_LIST = "none";
+
+/** The words of that list, in the picker of the Leads board and of a new lead. */
+export const DEFAULT_LEAD_LIST_LABEL = "Default list";
+
+/**
+ * The lead pipeline that the Leads board shows: an id, `none` for the default
+ * list, or null for all leads. Null too for an id that names no lead pipeline,
+ * so a stale link never empties the board.
+ */
+export function resolveLeadPipeline(
+  leadPipelines: readonly DealPipeline[] | null | undefined,
+  urlId: string | null,
+): string | null {
+  if (!leadPipelines?.length || !urlId) return null;
+  if (urlId === DEFAULT_LEAD_LIST) return urlId;
+  return leadPipelines.some((p) => p.id === urlId) ? urlId : null;
+}
+
+/** The choices of the Leads picker: all leads, the default list, each lead pipeline. */
+export function leadPipelineOptions(
+  leadPipelines: readonly DealPipeline[],
+): { value: string; label: string }[] {
+  return [
+    { value: "", label: "All leads" },
+    { value: DEFAULT_LEAD_LIST, label: DEFAULT_LEAD_LIST_LABEL },
+    ...orderedPipelines(leadPipelines).map((p) => ({ value: p.id, label: p.name })),
+  ];
+}
+
+/** The default deal pipeline: the flagged one, else the first in order. */
+function defaultDeal(pipelines: readonly DealPipeline[]): DealPipeline | undefined {
+  return pipelines.find((p) => p.is_default) ?? orderedPipelines(pipelines)[0];
+}
+
+/**
+ * Where the deal of a converted lead opens (CRM-M4b). `send` is the pipeline
+ * that the request names, and `name` is the one that the dialog shows.
+ *
+ * A lead in a lead pipeline sends none: the gateway opens the deal where that
+ * pipeline feeds, else in the default. Each other lead goes to the pipeline on
+ * screen, as before.
+ */
+export function convertTarget(
+  lead: { pipeline_id?: string | null },
+  leadPipelines: readonly DealPipeline[] | null | undefined,
+  dealPipelines: readonly DealPipeline[] | null | undefined,
+  onScreen: string | null,
+): { send: string | null; name: string | null } {
+  const deals = dealPipelines ?? [];
+  const send = lead.pipeline_id ? null : onScreen;
+  const from = lead.pipeline_id ? leadPipelines?.find((p) => p.id === lead.pipeline_id) : null;
+  // The lead pipelines are not read yet: the dialog names no pipeline.
+  if (lead.pipeline_id && !from) return { send, name: null };
+  const wanted = from ? from.feeds_pipeline_id : onScreen;
+  const target = deals.find((p) => p.id === wanted) ?? defaultDeal(deals);
+  return { send, name: target?.name ?? null };
+}
+
 type Store = Pick<Storage, "getItem" | "setItem">;
 
 /** The browser's local store, or null where reading it throws. */
