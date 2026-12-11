@@ -334,7 +334,7 @@ in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` fi
   So 1b and 4a-b write through that module. `record_entry` writes nothing while the flag is
   off for the org.
 
-### 4a-b. H1b, entry rows for the records that exist. HIGH, OWNER-GATE for a live org
+### 4a-b. H1b, entry rows for the records that exist. HIGH, OWNER-GATE for a live org. BUILT 2026-12-11 (task 6058, branch `crm-journey-backfill`, awaiting merge)
 - **Why:** Without an entry row, a record that never moved is invisible to a cohort.
 - **Rule (exact).** For each lead or deal with no `entered` row, insert one row.
   `from_status` is NULL. `to_status` is the current stage name. The ids and the kind come
@@ -350,6 +350,11 @@ in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` fi
 - **Run order.** 1b first. Then H1b. The job is idempotent (the partial unique index). It runs per org, in batches, and it reports counts.
 - **Migration:** no. **Flag:** `CRM_JOURNEY_LOG_ORGS`. **Tier:** HIGH. **Fence:** the R8 test above plus `test_crm_journey_backfill_r8.py` (new): a record with `ext_source` never gets the import day, a second run adds zero.
 - **Owner says:** "Run the journey backfill for the Fracktal org." It writes a live org. Dry run counts first.
+- **As built:** `scripts/crm_journey_backfill.py`, with the job in `routes/crm/journey_backfill.py` and its statements in `pipeline.py`. The owner's steps are in `docs/crm_journey_backfill.md`. Nobody ran it on a live org. Build notes:
+  - A record with `source = 'import'` and no id of its source gets no row. Rule 1 would give it the day of the import.
+  - A `Created_Time` with no time zone, before 1990 or after today counts as undated.
+  - The date of a deal is the first `zoho-history` move. 1b is not built yet, so an imported deal is undated until it runs. Then this job runs again.
+  - The undo is `--undo`. It removes the rows of `system:backfill` only.
 
 ### 4b. H2, CRM events. Task 6060. STANDARD. BUILT 2026-12-11 (branch `crm-events`, awaiting merge)
 - **Why:** Workflows hear one CRM event today, `crm.form.submitted`.

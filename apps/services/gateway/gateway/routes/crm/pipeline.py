@@ -19,7 +19,8 @@ non-negotiable — a transition that writes only the new ``status_id`` silently
 empties the funnel report the whole model exists to make free.
 
 :func:`record_entry` writes the birth of a lead or a deal in the same log (CRX
-4a). These two functions are the only writers of ``crm_status_changes``.
+4a). The backfill statements below it write the births that the log did not see
+(CRX 4a-b). This module is the only writer of ``crm_status_changes``.
 """
 
 from __future__ import annotations
@@ -234,6 +235,98 @@ def _move_ids(
         "to_kind": getattr(status, "type", None),
         "origin": ORIGIN_LIVE,
     }
+
+
+# ── The backfill of the journey log (CRX rung 4a-b, task 6058) ──────────────
+#
+# Spec: ``project-docs/specs/crm_complete.md`` §7, "4a-b. H1b". The job is
+# ``journey_backfill.py``, and these are its statements, because this module
+# is the one writer of the log. The job holds the rules: the flag, the mode of
+# the org and the dates. Each statement names the organization too, so a
+# session with row level security off still writes one organization.
+
+#: ``changed_by`` of a row that the backfill wrote. The undo matches it.
+BACKFILL_ACTOR = "system:backfill"
+#: ``changed_by`` of a move that task 5884 read from Zoho.
+ZOHO_HISTORY_ACTOR = "zoho-history"
+
+
+async def write_backfill_entries(
+    db: Any, entity: Entity, organization_id: str, births: dict[str, Any],
+) -> list[Any]:
+    """Write the ``entered`` row of each record of *births* (id to instant).
+
+    One statement, so the stage of each record is the stage at the moment of
+    the write, also when a member moves the record during the run. A record
+    that has an entry keeps it, and a record that went gets none. Returns the
+    rows that it wrote.
+    """
+    return list((await db.execute(text(
+        "INSERT INTO crm_status_changes (organization_id, entity_type, entity_id, "
+        "from_status, to_status, changed_by, changed_at, dwell_seconds, event, "
+        "pipeline_id, from_status_id, to_status_id, to_kind, origin) "
+        "SELECT r.organization_id, :entity_type, r.id, NULL, s.name, :actor, b.at, NULL, "
+        ":event, r.pipeline_id, NULL, s.id, s.type, :origin "
+        "FROM unnest(CAST(:ids AS uuid[]), CAST(:ats AS timestamptz[])) AS b(id, at) "
+        f"JOIN {entity.table} r ON r.id = b.id "
+        f"JOIN {entity.status_table} s ON s.id = r.status_id "
+        "WHERE r.organization_id = CAST(:org AS uuid) "
+        "ON CONFLICT DO NOTHING "
+        "RETURNING entity_id, pipeline_id, to_status_id, to_status, changed_at"
+    ), {
+        "entity_type": ENTITY_TYPES[entity.slug],
+        "actor": BACKFILL_ACTOR,
+        "event": EVENT_ENTERED,
+        "origin": ORIGIN_BACKFILL,
+        "ids": list(births),
+        "ats": list(births.values()),
+        "org": organization_id,
+    })).fetchall())
+
+
+async def stamp_zoho_history(
+    db: Any, entity: Entity, organization_id: str, row_ids: list[str],
+) -> int:
+    """Give the Zoho history moves of *row_ids* their origin and their ids.
+
+    A stage name that the org does not have keeps its id NULL, and a reader
+    falls back to the name. A row that has its origin does not change.
+    """
+    stage = (f"SELECT s.id FROM {entity.status_table} s "
+             "WHERE s.organization_id = c.organization_id AND s.name = ")
+    return len((await db.execute(text(
+        "UPDATE crm_status_changes c SET origin = :origin, "
+        "pipeline_id = COALESCE(c.pipeline_id, r.pipeline_id), "
+        f"from_status_id = COALESCE(c.from_status_id, ({stage}c.from_status)), "
+        f"to_status_id = COALESCE(c.to_status_id, ({stage}c.to_status)), "
+        "to_kind = COALESCE(c.to_kind, "
+        f"({stage.replace('s.id', 's.type', 1)}c.to_status)) "
+        f"FROM {entity.table} r "
+        "WHERE r.id = c.entity_id AND r.organization_id = c.organization_id "
+        "AND c.organization_id = CAST(:org AS uuid) AND c.entity_type = :entity_type "
+        "AND c.changed_by = :actor AND c.event = 'move' AND c.origin IS NULL "
+        "AND c.id = ANY(CAST(:ids AS uuid[])) RETURNING c.id"
+    ), {
+        "origin": ORIGIN_ZOHO,
+        "org": organization_id,
+        "entity_type": ENTITY_TYPES[entity.slug],
+        "actor": ZOHO_HISTORY_ACTOR,
+        "ids": row_ids,
+    })).fetchall())
+
+
+async def delete_backfill_entries(db: Any, organization_id: str) -> int:
+    """Delete each entry row that the backfill wrote for the org. A move, and
+    an entry that a person or a form made, stay."""
+    return len((await db.execute(text(
+        "DELETE FROM crm_status_changes WHERE organization_id = CAST(:org AS uuid) "
+        "AND event = :event AND origin = :origin AND changed_by = :actor RETURNING id"
+    ), {
+        "org": organization_id,
+        "event": EVENT_ENTERED,
+        "origin": ORIGIN_BACKFILL,
+        "actor": BACKFILL_ACTOR,
+    })).fetchall())
 
 
 # ── Status transitions ──────────────────────────────────────────────────────
