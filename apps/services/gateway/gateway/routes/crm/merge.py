@@ -722,6 +722,7 @@ async def undo_merge(
     """The Undo of the screen: the Undo of the Change history, for a merge only. Its
     gate is the one of the Recycle bin, so a merge can go back after the flag is off."""
     async with _tenant_session() as db:
+        await _gate(db)
         area = (await db.execute(text(
             "SELECT area FROM crm_change_log WHERE id = CAST(:id AS uuid) "
             "AND organization_id = CAST(:o AS uuid)"),

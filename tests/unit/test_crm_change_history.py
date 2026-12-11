@@ -92,7 +92,6 @@ LOGGED: dict[str, str] = {
     # CRX 6a (task 2735): one row at the end of an import (company). Undo takes it back.
     "POST /crm/imports/{import_id}/start": "an import of a file (company); Undo takes it back",
     "POST /crm/{entity}/{record_id}/merge": "a merge of two records (company); Undo",
-    "POST /crm/merges/{change_id}/undo": "the Undo of a merge (company)",
     "POST /crm/imports/{import_id}/stop": "an import that an admin ended (company)",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
     "PUT /crm/pipelines/{pipeline_id}/stages/order":
@@ -139,6 +138,7 @@ LOGGED: dict[str, str] = {
 #: and the R8 part below proves it: a registry hides the call from the scan.
 HISTORY: dict[str, str] = {
     "POST /crm/change-history/{change_id}/undo": "the Undo of one change",
+    "POST /crm/merges/{change_id}/undo": "the Undo of one merge, through the Undo of one change",
     "POST /crm/imports/{import_id}/undo": "the Undo of one import, through the one above",
     # CRX 6c (task 6130): the job of the import ends a bulk edit, and ``imports._finish``
     # logs the one row. `test_crm_bulk_edit_r8.py` proves it.

@@ -63,7 +63,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 DUP = "/crm/duplicates"
 UNDO = "/crm/merges/{}/undo"
 TABLE = {"leads": "crm_leads", "contacts": "crm_contacts", "organizations": "crm_companies"}
-_EXTRA = ("crm_consents", "crm_form_submissions", "crm_change_log")
+_EXTRA = ("crm_consents", "crm_form_submissions", "crm_forms", "crm_change_log")
 
 
 @pytest.fixture
@@ -240,16 +240,19 @@ def test_the_matcher_is_the_one_of_the_import() -> None:
 def _submission(p: Any, org: str, kind: str, record: str) -> None:
     sub = str(uuid.uuid4())
     with p.admin_engine.begin() as c:
-        c.execute(text("SET LOCAL session_replication_role = replica"))
+        form = str(c.execute(text(
+            "INSERT INTO crm_forms (organization_id, name, owner_rule, thank_you, created_by) "
+            "VALUES (CAST(:o AS uuid), 'F', '{\"kind\": \"member\"}', '{\"kind\": \"message\"}', "
+            "'a@x.test') RETURNING id"), {"o": org}).scalar())
         c.execute(text("INSERT INTO crm_form_submissions (id, organization_id, form_id, outcome, "
                        "record_kind, record_id) VALUES (CAST(:s AS uuid), CAST(:o AS uuid), "
-                       "gen_random_uuid(), 'created', :k, CAST(:r AS uuid))"),
-                  {"s": sub, "o": org, "k": kind, "r": record})
+                       "CAST(:f AS uuid), 'created', :k, CAST(:r AS uuid))"),
+                  {"f": form, "s": sub, "o": org, "k": kind, "r": record})
         c.execute(text("INSERT INTO crm_consents (organization_id, form_id, submission_id, "
                        "purpose, wording_version, wording_text, record_kind, record_id) VALUES "
-                       "(CAST(:o AS uuid), gen_random_uuid(), CAST(:s AS uuid), "
+                       "(CAST(:o AS uuid), CAST(:f AS uuid), CAST(:s AS uuid), "
                        "'enquiry_notice', 'v1', 'x', :k, CAST(:r AS uuid))"),
-                  {"s": sub, "o": org, "k": kind, "r": record})
+                  {"f": form, "s": sub, "o": org, "k": kind, "r": record})
 
 
 def _whole(p: Any, org: str) -> dict[str, list[Any]]:
