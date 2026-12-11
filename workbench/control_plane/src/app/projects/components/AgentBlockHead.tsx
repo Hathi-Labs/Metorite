@@ -17,6 +17,7 @@ export function AgentBlockHead({
   time,
   sub,
   end,
+  wrap = false,
 }: {
   icon: string;
   iconClass?: string;
@@ -25,12 +26,17 @@ export function AgentBlockHead({
   /** The second line, under the title. */
   sub?: ReactNode;
   end?: ReactNode;
+  /** SW-121e3. Let the title wrap, so a longer line is not cut. Default: one line, cut. */
+  wrap?: boolean;
 }) {
   return (
     <div className="min-w-0" data-agent-head="">
       <div className="flex min-w-0 items-center gap-2">
         <Icon name={icon} size={14} className={`shrink-0 ${iconClass}`} aria-hidden />
-        <span className="min-w-0 truncate text-sm font-medium text-foreground" title={title}>
+        <span
+          className={`min-w-0 text-sm font-medium text-foreground ${wrap ? "break-words" : "truncate"}`}
+          title={title}
+        >
           {title}
         </span>
         {time ? <span className="shrink-0 text-xs text-muted-foreground">{time}</span> : null}

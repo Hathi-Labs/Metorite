@@ -16,16 +16,20 @@ import { Checkbox } from "@/components/ui/Checkbox";
 import { Input, Textarea } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 import SelectButton from "@/components/ui/SelectButton";
+import { shownForm } from "../../lib/forms/drafts";
 import { getFormsApi } from "../../lib/forms/formsApi";
 import { FORM_ERROR_WORDS, formsErrorMessage } from "../../lib/forms/formsErrors";
 import { CrmError } from "../../lib/api";
+import { choicesOf, hiddenKeys, RATING_HINT, SCALE } from "../../lib/forms/kit";
 import { testWords } from "../../lib/forms/resultsModel";
 import type { Form, FormField, FormTestResult, FormsLists } from "../../lib/forms/types";
 
 export const TEST_NOTE = "The test uses the saved form. It makes no record, no task and no mail. Nothing is kept.";
+export const TEST_DRAFT_NOTE = "The test uses your changes that are not published. It makes no record, no task and no mail. Nothing is kept.";
 export const TEST_BUSY = "A test of a form of your company runs now. Try again in a moment.";
 
-type Values = Record<string, string | boolean>;
+type Value = string | boolean | string[];
+type Values = Record<string, Value>;
 
 /** The words of one refusal of the test route. */
 export function testErrorWords(e: unknown): { line: string; fields: Record<string, string> } {
@@ -39,7 +43,7 @@ export function testErrorWords(e: unknown): { line: string; fields: Record<strin
   return { line: formsErrorMessage(e, "The test did not run. Nothing was kept. Try again."), fields: {} };
 }
 
-function Question({ field, id, value, error, onChange }: { field: FormField; id: string; value: string | boolean; error?: string; onChange: (v: string | boolean) => void }) {
+function Question({ field, id, value, error, onChange }: { field: FormField; id: string; value: Value; error?: string; onChange: (v: Value) => void }) {
   const label = (
     <label htmlFor={id} className="block text-xs font-medium text-foreground">
       {field.label}
@@ -58,13 +62,32 @@ function Question({ field, id, value, error, onChange }: { field: FormField; id:
       </div>
     );
   }
+  if (field.type === "multiselect") {
+    const picked = Array.isArray(value) ? value : [];
+    return (
+      <fieldset className="space-y-1" aria-invalid={invalid}>
+        <legend className="text-xs font-medium text-foreground">
+          {field.label}
+          {field.required ? <span className="text-destructive"> *</span> : null}
+        </legend>
+        {choicesOf(field).map((o) => (
+          <label key={o} className="flex items-center gap-2 text-sm text-foreground">
+            <Checkbox checked={picked.includes(o)} onChange={(e) => onChange(e.target.checked ? [...picked, o] : picked.filter((x) => x !== o))} />
+            {o}
+          </label>
+        ))}
+        {error ? <p className="text-xs text-destructive">{error}</p> : null}
+      </fieldset>
+    );
+  }
+  const options = field.type === "rating" ? [...SCALE] : field.type === "select" ? (field.options ?? []) : null;
   return (
     <div className="space-y-1">
       {label}
       {field.type === "textarea" ? (
         <Textarea id={id} rows={3} value={String(value)} aria-invalid={invalid} onChange={(e) => onChange(e.target.value)} />
-      ) : field.type === "select" ? (
-        <SelectButton id={id} label={field.label} value={String(value)} options={(field.options ?? []).map((o) => ({ value: o, label: o }))} onChange={onChange} prompt="Choose one" widthClass="w-full" />
+      ) : options ? (
+        <SelectButton id={id} label={field.label} value={String(value)} options={options.map((o) => ({ value: o, label: o }))} onChange={onChange} prompt={field.type === "rating" ? RATING_HINT : "Choose one"} widthClass="w-full" />
       ) : (
         <Input id={id} type={field.type === "phone" ? "tel" : field.type} value={String(value)} aria-invalid={invalid} onChange={(e) => onChange(e.target.value)} />
       )}
@@ -73,19 +96,23 @@ function Question({ field, id, value, error, onChange }: { field: FormField; id:
   );
 }
 
-/** The answer body: only the questions that have a value. A ticked box is `true`, and an empty one is left out. */
+/** The answer body: only the questions that show and have a value (WF-3d). A ticked box is `true`, and an empty one is left out. */
 export function bodyOf(fields: readonly FormField[], values: Values, marketing: boolean) {
   const out: Record<string, unknown> = {};
+  const hidden = hiddenKeys(fields, values);
   for (const f of fields) {
+    if (hidden.has(f.key)) continue;
     const v = values[f.key];
-    if (v === true) out[f.key] = true;
+    if (v === true || (Array.isArray(v) && v.length > 0)) out[f.key] = v;
     else if (typeof v === "string" && v.trim() !== "") out[f.key] = v;
   }
   return { fields: out, ...(marketing ? { marketing: true as const } : {}) };
 }
 
-export default function TestDialog({ open, onClose, form, lists }: { open: boolean; onClose: () => void; form: Form; lists?: FormsLists }) {
+export default function TestDialog({ open, onClose, form: saved, lists, drafts = false }: { open: boolean; onClose: () => void; form: Form; lists?: FormsLists; drafts?: boolean }) {
   const uid = useId();
+  // WF-3c: the test of a live form with changes is the test of those changes.
+  const form = shownForm(saved, drafts);
   const [values, setValues] = useState<Values>({});
   const [marketing, setMarketing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -97,7 +124,7 @@ export default function TestDialog({ open, onClose, form, lists }: { open: boole
     setError(null);
     setResult(null);
     try {
-      setResult(await getFormsApi().test(form.id, bodyOf(form.fields, values, marketing)));
+      setResult(await getFormsApi().test(form.id, { ...bodyOf(form.fields, values, marketing), ...(form !== saved ? { draft: true as const } : {}) }));
     } catch (e) {
       setError(testErrorWords(e));
     } finally {
@@ -106,10 +133,10 @@ export default function TestDialog({ open, onClose, form, lists }: { open: boole
   }
 
   return (
-    <Modal open={open} onClose={onClose} title="Send a test" description={TEST_NOTE} icon="FlaskConical" size="lg">
+    <Modal open={open} onClose={onClose} title="Send a test" description={form !== saved ? TEST_DRAFT_NOTE : TEST_NOTE} icon="FlaskConical" size="lg">
       <div className="space-y-4 p-4" data-forms-test="">
         <div className="space-y-3">
-          {form.fields.map((f) => (
+          {form.fields.filter((f) => !hiddenKeys(form.fields, values).has(f.key)).map((f) => (
             <Question key={f.key} field={f} id={`${uid}-${f.key}`} value={values[f.key] ?? (f.type === "checkbox" ? false : "")} error={error?.fields[f.key]} onChange={(v) => setValues((s) => ({ ...s, [f.key]: v }))} />
           ))}
           {form.show_marketing_box ? (

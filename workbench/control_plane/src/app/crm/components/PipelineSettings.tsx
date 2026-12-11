@@ -37,8 +37,7 @@
  * courtesy half.
  *
  * Native mode with several pipelines (CRM-Q2) shows one read-only section for
- * each. A second pipeline has its own stage routes (`/crm/pipelines/{id}/stages`),
- * which the sections do not use yet. Mirror mode takes any count of pipelines,
+ * each, or `PipelineStages` (CRM-M3c) behind `CRM_STAGE_EDIT_ORGS`. Mirror mode takes any count of pipelines,
  * with a picker over the list.
  *
  * **Mirror mode** (WS-53 CRM-C3, crm_platform.md §20.6 item 14). Zoho owns the
@@ -73,7 +72,7 @@ import {
 import * as api from "../lib/api";
 import { TRY_AGAIN } from "../lib/api";
 import { colorOptions } from "../lib/colorOptions";
-import { defaultDealName, defaultFeedWords, type PipelineKind } from "../lib/newPipeline";
+import { defaultDealName, defaultFeedOption, defaultFeedWords, type PipelineKind } from "../lib/newPipeline";
 import { orderedPipelines, placesOf, showPicker } from "../lib/pipelines";
 import {
   hideSave,
@@ -190,7 +189,7 @@ function MoveButtons({
 }
 
 /** Why a won or a lost stage has a fixed win chance (D-CRM-10). */
-function pinnedReason(type: StatusType): string | undefined {
+export function pinnedReason(type: StatusType): string | undefined {
   const pinned = CLAMPED_PROBABILITY[type];
   if (pinned === undefined) return undefined;
   return `A ${STATUS_TYPE_LABELS[type].toLowerCase()} stage always forecasts ${pinned}%. The type decides this.`;
@@ -226,6 +225,7 @@ export default function PipelineSettings({
   readOnly = false,
   studioAdmin = false,
   pipelineCreate = false,
+  stageEditor,
   section,
   questions,
   rules,
@@ -263,6 +263,12 @@ export default function PipelineSettings({
    * Then the Deal stages card shows "New pipeline". The route checks again.
    */
   pipelineCreate?: boolean;
+  /**
+   * CRM-M3c: the stage editor of each pipeline, for a Native CRM with two or
+   * more. The page passes it only on `CRM_STAGE_EDIT_ORGS` and for an admin.
+   * It takes the "New pipeline" button for its header.
+   */
+  stageEditor?: (action: React.ReactNode) => React.ReactNode;
   /** The Setup hub (it holds the connection, CRM-X0) and the Access card of an admin, in this order. */
   setup?: React.ReactNode;
   access?: React.ReactNode;
@@ -306,6 +312,7 @@ export default function PipelineSettings({
   const newPipelineKind: PipelineKind = useCrmStore((state) => state.newPipeline.kind) ?? "deal";
   const setNewPipeline = useCrmStore((state) => state.setNewPipeline);
   const createPipeline = useCrmStore((state) => state.createPipeline);
+  const setFeed = useCrmStore((state) => state.setPipelineFeed);
   // One dialog makes both kinds (CRM-M4a). A button of the other kind starts
   // a fresh draft, so a deal draft never becomes a lead pipeline.
   const openNew = (kind: PipelineKind) =>
@@ -424,7 +431,9 @@ export default function PipelineSettings({
             held(
               "Deal stages",
               dealStatuses.length,
-              several ? (
+              several && stageEditor && showAdminCards ? (
+                stageEditor(newPipeline)
+              ) : several ? (
                 <PipelineSections
                   pipelines={pipelines}
                   fallback={dealStatuses}
@@ -476,6 +485,11 @@ export default function PipelineSettings({
                   note={LEAD_PIPELINES_NOTE}
                   action={newLeadPipeline}
                   lineOf={(p) => feedsLine(p, pipelines)}
+                  controlOf={(p) =>
+                    newPipeline && pipelines && p.id !== DEFAULT_LEAD_LIST_ID ? (
+                      <FeedPicker pipeline={p} dealPipelines={pipelines} saving={saving} onPick={setFeed} />
+                    ) : null
+                  }
                   emptyLine={vocabularyState === "loading" ? "Loading statuses…" : "No statuses yet."}
                 />
               ) : (
@@ -558,7 +572,7 @@ const LIST_WORDS: Record<
 
 /**
  * The Native Deal stages card with two or more pipelines (CRM-M3a). It reads
- * only until the stage editor of each pipeline (CRM-M3c), so it says what is
+ * only while `CRM_STAGE_EDIT_ORGS` is off (CRM-M3c), so it says what is
  * coming. The words hold for any count of pipelines.
  */
 export const SEVERAL_PIPELINES_NOTE =
@@ -602,6 +616,45 @@ export function feedsLine(
     ? dealPipelines?.find((p) => p.id === pipeline.feeds_pipeline_id)?.name
     : null;
   return `Feeds deals into ${fed ?? defaultFeedWords(defaultDealName(dealPipelines))}.`;
+}
+
+/**
+ * CRM-M4b: what one lead pipeline feeds, for an admin of a Native CRM on the
+ * flag. A pick saves at once. A refusal shows in the banner of the page, and
+ * the picker keeps the stored feed.
+ */
+export function FeedPicker({
+  pipeline,
+  dealPipelines,
+  saving,
+  onPick,
+}: {
+  pipeline: DealPipeline;
+  dealPipelines: readonly DealPipeline[];
+  saving: boolean;
+  onPick: (id: string, feeds: string | null) => void;
+}) {
+  const known = dealPipelines.some((p) => p.id === pipeline.feeds_pipeline_id);
+  const value = known ? (pipeline.feeds_pipeline_id ?? "") : "";
+  return (
+    <div className="px-4 pt-1.5">
+      <SelectButton
+        label={`${pipeline.name}: feeds deals into`}
+        prefix="Feeds deals into:"
+        value={value}
+        options={[
+          defaultFeedOption(defaultDealName(dealPipelines)),
+          ...orderedPipelines(dealPipelines).map((p) => ({ value: p.id, label: p.name })),
+        ]}
+        defaultValue=""
+        disabled={saving}
+        onChange={(next) => {
+          if (next !== value) onPick(pipeline.id, next || null);
+        }}
+        widthClass="w-full sm:w-96"
+      />
+    </div>
+  );
 }
 
 /** The two choices of "Column order" (Mirror mode). */
@@ -903,7 +956,7 @@ export function StageList({
 }
 
 /** One row: one line. No input, Save, Cancel or Reset sits on a row. */
-function StageRow({
+export function StageRow({
   mode,
   status,
   index,
@@ -1053,7 +1106,7 @@ export const DELETE_STAGE_BODY =
   "The stage leaves the settings and the board. You cannot delete it while a record is still in it.";
 
 /** One field of the Edit dialog: a label, the control, and a help line. */
-function Field({
+export function Field({
   label,
   htmlFor,
   help,
@@ -1070,7 +1123,7 @@ function Field({
         {label}
       </label>
       {children}
-      {help && <p className="text-[11px] text-muted-foreground">{help}</p>}
+      {help && <p className="text-xs text-muted-foreground">{help}</p>}
     </div>
   );
 }
@@ -1091,7 +1144,7 @@ function ShowOnBoardField({
         <Checkbox size="sm" checked={hidden} onChange={(e) => onChange(e.target.checked)} />
         Hide on the board
       </label>
-      <p className="pl-5 text-[11px] text-muted-foreground">
+      <p className="pl-5 text-xs text-muted-foreground">
         {kind === "deal"
           ? "A hidden stage still shows while it holds a deal."
           : "A hidden status still shows while it holds a lead."}
@@ -1101,7 +1154,7 @@ function ShowOnBoardField({
 }
 
 /** "Warn when a deal stays more than N days" (WS-26h). Empty: never warn. */
-function DwellField({
+export function DwellField({
   id,
   days,
   onChange,
@@ -1127,7 +1180,7 @@ function DwellField({
         />
         days
       </label>
-      <p className="text-[11px] text-muted-foreground">Leave it empty to never warn.</p>
+      <p className="text-xs text-muted-foreground">Leave it empty to never warn.</p>
     </div>
   );
 }
@@ -1171,7 +1224,7 @@ function RequiredFieldsField({
 }
 
 /** The error of the dialog: the client rule, or the refusal of the server. */
-function FormError({ text }: { text: string | null }) {
+export function FormError({ text }: { text: string | null }) {
   if (!text) return null;
   return (
     <p role="alert" className="px-4 pb-2 text-xs text-destructive">
@@ -1181,7 +1234,7 @@ function FormError({ text }: { text: string | null }) {
 }
 
 /** One line of help for each stage type (CRM-U11 item 6). */
-const TYPE_HELP: Record<StatusKind, Record<StatusType, string>> = {
+export const TYPE_HELP: Record<StatusKind, Record<StatusType, string>> = {
   deal: {
     open: "Work in progress. Its deals count in the forecast.",
     ongoing: "Work in progress, as Open.",
@@ -1202,7 +1255,7 @@ const TYPE_HELP: Record<StatusKind, Record<StatusType, string>> = {
  * The type choices: Open, On hold, Won and Lost. "In progress" shows only for
  * a stage that has it already, so an old stage keeps its type.
  */
-function typeOptions(kind: StatusKind, current: StatusType): SelectOption[] {
+export function typeOptions(kind: StatusKind, current: StatusType): SelectOption[] {
   const types: StatusType[] = ["open", "on_hold", "won", "lost"];
   if (current === "ongoing") types.splice(1, 0, "ongoing");
   return types.map((type) => ({

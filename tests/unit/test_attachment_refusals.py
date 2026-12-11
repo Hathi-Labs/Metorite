@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 from acb_skills import attachment_mail as am
 from acb_skills import attachment_ocr
+from acb_skills import attachment_old_office as ao
 from acb_skills import attachment_text as at
 from acb_skills import attachment_tools as tools
 from gateway.routes.email.transport import attachments as route
@@ -195,7 +196,7 @@ class TestAnOlderOfficeName:
         at._OLE_MAGIC + bytes(100), b"", b"MZ\x90\x00\x03", b"\x09\x08\x10\x00\x00\x06",
         b"words and then\x00a byte", b"\x89PNG\r\n\x1a\n" + bytes(50),
     ], ids=["ole", "empty", "exe", "biff", "nul", "png"])
-    def test_a_binary_file_says_how_to_save_it(self, suffix, data) -> None:
+    def test_a_file_that_is_no_office_file_says_how_to_save_it(self, suffix, data) -> None:
         with pytest.raises(at.AttachmentRefused) as err:
             at.extract_text(data, suffix)
         assert str(err.value) == at.unsupported_sentence(suffix)
@@ -218,7 +219,9 @@ SENTENCES = {
     **{f"{f.__name__} {fmt}": f(fmt) for fmt in (at._WORD, at._EXCEL)
        for f in (at._not_readable, at._not_utf8, at._too_complex, at._too_large)},
     **{f"kind {k}": at.unsupported_sentence(k) for k in (
-        "", ".exe", ".zip", ".msg", ".doc", ".xls", ".ppt", ".heic")},
+        "", ".exe", ".heic", *at._NEXT_STEPS, *at.LEGACY_OFFICE)},
+    "password": at._password(".doc"),
+    "damaged": ao._damaged(".docx"),
     "route image": route._IMAGE_REASON,
     "route empty": route._EMPTY_REASON,
     "route no text": route._NO_TEXT_REASON,
@@ -238,14 +241,16 @@ class TestEachRefusalSaysWhatToDo:
         assert NEXT.search(text), text
         assert ";" not in text and text.endswith(".")
 
-    @pytest.mark.parametrize("module", [at, am], ids=["attachment_text", "attachment_mail"])
+    @pytest.mark.parametrize("module", [at, am, ao],
+                             ids=["attachment_text", "attachment_mail", "attachment_old_office"])
     def test_no_refusal_of_the_reader_is_missing_here(self, module) -> None:
         """A refusal that a new reader adds must be in the table above, or it
         must hold its next step in the ``raise``."""
         known = {"unsupported_sentence", "too_large_sentence", "_wrong_content",
-                 "_not_readable", "_not_utf8", "_too_complex", "_too_large"}
+                 "_not_readable", "_not_utf8", "_too_complex", "_too_large", "_locked",
+                 "_password", "_damaged", "_secret"}
         names = {"_TOO_SLOW", "_NOT_HTML", "_NOT_PDF", "_TOO_MANY_FONTS", "_NOT_WORD",
-                 "_NOT_MAIL", "_TOO_COMPLEX"}
+                 "_NOT_MAIL", "_TOO_COMPLEX", "_NOT_TABLE", "_BINARY_DATA", "_PDF_PASSWORD"}
         bad = []
         for node in ast.walk(ast.parse(inspect.getsource(module))):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)

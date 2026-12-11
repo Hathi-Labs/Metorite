@@ -571,7 +571,8 @@ class TestTheTeamChannelPolicyPurge:
 
 
 _CHAT_TABLES = ("team_channels", "team_channel_messages", "team_channel_readers",
-                "team_channel_imports")
+                "team_channel_imports", "team_channel_insights",
+                "team_channel_insight_marks")
 
 
 def _seed_team_chat(conn, org: str) -> None:
@@ -596,6 +597,16 @@ def _seed_team_chat(conn, org: str) -> None:
         "INSERT INTO team_channel_imports (organization_id, channel_id, imported_by, "
         "tz) VALUES (CAST(:o AS uuid), CAST(:c AS uuid), 'a@x.test', 'UTC')"),
         {"o": org, "c": cid})
+    # TC-5a (task 6077): one insight of the message, and one mark of the owner.
+    conn.execute(text(
+        "INSERT INTO team_channel_insights (organization_id, channel_id, message_id, kind, "
+        "label) SELECT organization_id, channel_id, id, 'promise', 'x' "
+        "FROM team_channel_messages WHERE channel_id = CAST(:c AS uuid)"), {"c": cid})
+    conn.execute(text(
+        "INSERT INTO team_channel_insight_marks (organization_id, insight_id, user_id, state) "
+        "SELECT i.organization_id, i.id, r.user_id, 'not_needed' FROM team_channel_insights i "
+        "JOIN team_channel_readers r ON r.channel_id = i.channel_id "
+        "WHERE i.channel_id = CAST(:c AS uuid)"), {"c": cid})
 
 
 def _chat_counts(conn, org: str) -> dict[str, int]:
@@ -631,6 +642,53 @@ class TestTheTeamChatPurge:
                 kept = _chat_counts(conn, b_org)
             assert gone == {t: 0 for t in _CHAT_TABLES}, gone
             assert kept == {t: 1 for t in _CHAT_TABLES}, kept
+        finally:
+            with eng.begin() as conn:
+                _cleanup(conn, slug=victim, org=v_org)
+                _cleanup(conn, slug=bystander, org=b_org)
+
+
+_GROUP_TABLES = ("crm_value_groups", "crm_value_group_members")
+
+
+def _seed_value_group(conn, org: str) -> None:
+    """One value group with one value (CRX 2b)."""
+    conn.execute(text(
+        "WITH g AS (INSERT INTO crm_value_groups (organization_id, entity, field_key, "
+        "label, label_norm, created_by) VALUES (CAST(:o AS uuid), 'leads', 'lead_source', "
+        "'Online', 'online', 'a@x.test') RETURNING id) "
+        "INSERT INTO crm_value_group_members (organization_id, entity, field_key, "
+        "value_norm, group_id, value) SELECT CAST(:o AS uuid), 'leads', 'lead_source', "
+        "'webform', id, 'Web form' FROM g"), {"o": org})
+
+
+class TestTheValueGroupPurge:
+    async def test_an_org_with_a_value_group_purges_whole(self, eng):
+        """CRX 2b (task 6056). A value group cascades from the tenant, and its
+        values from the tenant and from the group. The purge of one org takes
+        both, and the neighbour keeps its own."""
+        from acb_auth.offboard import purge_tenant_organization
+
+        victim = f"purge-{uuid.uuid4().hex[:8]}"
+        bystander = f"stays-{uuid.uuid4().hex[:8]}"
+        with eng.begin() as conn:
+            v_org = _seed_org(conn, slug=victim)
+            b_org = _seed_org(conn, slug=bystander)
+            _seed_value_group(conn, v_org)
+            _seed_value_group(conn, b_org)
+        try:
+            async with tenant_engine_scope(_URL):
+                receipt = await purge_tenant_organization(slug=victim)
+            assert receipt["already_absent"] is False
+            with eng.begin() as conn:
+                left = {
+                    (t, name): conn.execute(
+                        text(f"SELECT count(*) FROM {t} WHERE organization_id = "
+                             "CAST(:o AS uuid)"), {"o": org}).scalar_one()
+                    for t in _GROUP_TABLES for name, org in (("gone", v_org), ("kept", b_org))
+                }
+            assert left == {(t, name): n for t in _GROUP_TABLES
+                            for name, n in (("gone", 0), ("kept", 1))}, left
         finally:
             with eng.begin() as conn:
                 _cleanup(conn, slug=victim, org=v_org)
@@ -711,6 +769,8 @@ class TestTheExclusionCannotGoStale:
             "crm_form_submissions", "crm_forms",
             # CRM-FORMS WF-4 LP-3 (task 5900, migration 702): the pictures.
             "crm_form_pictures",
+            # CRM-FORMS WF-3c (task 6092, migration 715): the old versions of a form.
+            "crm_form_versions",
             # CRM-FORMS S4 (task 1439, migration 622): the consent records.
             "crm_consents",
             # CRM-FORMS S13b (task 5349, migration 644): the thank-you mail queue.
@@ -722,5 +782,8 @@ class TestTheExclusionCannotGoStale:
             "crm_note_labels", "crm_note_vectors", "crm_pipeline_stages",
             "crm_pipelines",
             "crm_settings", "crm_source_profiles", "crm_status_changes",
-            "crm_sync_cursors", "crm_sync_runs", "crm_views", "crm_zoho_tombstones",
+            "crm_sync_cursors", "crm_sync_runs",
+            # CRX 2b (task 6056): the value groups of a field.
+            "crm_value_group_members", "crm_value_groups",
+            "crm_views", "crm_zoho_tombstones",
         }

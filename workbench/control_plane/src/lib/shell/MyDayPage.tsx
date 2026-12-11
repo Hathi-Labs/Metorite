@@ -81,6 +81,7 @@ import GetStartedCard from "./GetStartedCard";
 import { getStartedCardOn, getStartedCardOnServer } from "./getStartedFlag";
 import { pinSuggestOn, pinSuggestOnServer } from "./pinSuggestFlag";
 import TodayBand from "./TodayBand";
+import TeamChatsCard from "./TeamChatsCard";
 import { showTodayBand, todayBandOn, todayBandOnServer } from "./todayBandFlag";
 import { useMyDayPeek } from "./useMyDayPeek";
 import { rereadFeed } from "./feedState";
@@ -324,6 +325,12 @@ export default function MyDay() {
 
       {/* The Now card (CC-4): the running focus session, or one offer to start. */}
       {!accessLoading ? <NowCard today={today} now={now} className="mt-6 -mb-2" /> : null}
+
+      {/* "From your team chats" (TC-6, `team_chats.md` §6.3), in both layouts.
+          It draws nothing with no item, and it is no part of `pageCount`. */}
+      {!accessLoading && (access.is_admin || access.features.includes("chat")) ? (
+        <TeamChatsCard now={now} className="mt-6 -mb-2" />
+      ) : null}
 
       {/* The AI runs that wait on the member (owner, 2026-11-01: Needs you
           folds into My Day). The feed holds it in its column. The cards

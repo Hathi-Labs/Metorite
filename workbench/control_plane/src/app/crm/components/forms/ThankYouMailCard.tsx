@@ -69,6 +69,8 @@ export type ThankYouMailCardProps = {
   formName: string;
   /** True while the form has unsaved edits of any kind. */
   dirty: boolean;
+  /** The mail waits for Update (WF-3c). */
+  waits?: boolean;
   /** The server answered 409 `mail_off`. */
   unavailable: boolean;
   issues?: string[];
@@ -86,6 +88,7 @@ export default function ThankYouMailCard({
   fields,
   formName,
   dirty,
+  waits,
   unavailable,
   issues = [],
   approving = false,
@@ -95,7 +98,7 @@ export default function ThankYouMailCard({
 }: ThankYouMailCardProps) {
   const uid = useId();
   const [asking, setAsking] = useState(false);
-  const view = mailView({ mail, saved, mailboxes, fields, dirty, unavailable });
+  const view = mailView({ mail, saved, mailboxes, fields, dirty, waits, unavailable });
   const list: readonly Mailbox[] = Array.isArray(mailboxes) ? (mailboxes as readonly Mailbox[]) : [];
   const labelOf = (id: string | null) => list.find((m) => m.id === id)?.label ?? "your mailbox";
 
@@ -243,6 +246,7 @@ export function ThankYouMailSection({
   fields,
   formName,
   dirty,
+  waits,
   unavailable,
   issues,
   onChange,
@@ -265,6 +269,7 @@ export function ThankYouMailSection({
       fields={fields}
       formName={formName}
       dirty={dirty}
+      waits={waits}
       unavailable={unavailable}
       issues={issues}
       approving={approving}

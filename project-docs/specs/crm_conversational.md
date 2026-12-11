@@ -1,8 +1,20 @@
 # CRM-M — The CRM you talk to: say it, see it, keep it
 
-**Status: ACTIVE, 2026-11-02. CRM-M1 PR 1 is merged (2026-11-04, migration 341). CRM-M2a is built (2026-11-08, in review): the CRM route manifest and its ratchet. CRM-M2b is built (2026-11-07, in review): the chat edits a record field, completes a task and sets a due date. CRM-M3a is built and ships dark behind `CRM_PIPELINES_ORGS` (2026-11-07, no migration). CRM-M4a is built and ships dark behind the same flag (2026-11-08, migration 386). Task 1570 is built (2026-11-21, in review, no migration, no flag). A member purge deletes the member's private CRM saved views, and a shared view stays (D175.5). CRM-M2e is partly built (2026-11-25, task 3951, in review, no migration, no flag): the chat adds and changes a stage, a lead status and a lost reason, and resets the Zoho order. Task 3994 builds the rest of CRM-M2e (2026-11-27, in review, no migration, no flag). The chat deletes a stage, a lead status and a lost reason, and sets the stage order. Each shows one card first. The owner allowed a DELETE and a PUT on a fixed list of paths only (answer 47891971, 2026-11-26). These three routes log no Change history row. Task 3952 is built (2026-11-29, in review, no migration, no flag). In a CRM in Native mode, the chat adds, changes and retires a field. It adds, renames and deletes a section, and sets the order of a form. It reads the lead conversion map and changes one cell of it. Each write shows one card first. These routes log no Change history row. Task 3956 (P-3f) is built (2026-11-30, in review, no migration, no flag). The chat reads, adds, changes and removes a business rule. It reads, saves, changes and deletes a saved view, and reads the weekly digests. Each write shows one card first, and a held chat drops the four writes. A rule comes only from the member's own words (the CRM-Q33 guard). Task 3957 (P-3g) is built (2026-11-30, in review, no migration, no flag). The chat deletes a record, reads and changes a record of a custom module, and adds and removes a contact of a deal. Each write shows one card first, and a held chat drops the four writes. The delete card names the activities and links that go. It says that a Zoho twin stays in Zoho, because no engine sends a delete to Zoho now. These routes log no Change history row. Task 3958 (P-3h) is built (2026-12-01, in review, no migration, no flag). The chat reads the Zoho connection, the sync status and the sync health. It starts a sync and holds one module of the sync, each on one card. A held chat drops both writes. By the owner answer e060acd8, the org-admin tool `disconnect_integration` disconnects Zoho, and the Zoho stage import is class X. Task 3959 (P-3i) is built (2026-12-01, in review, no migration, no flag). The chat reads the cutover preview, the cutover status, the settings and the record counts. It renames one record type of a Native CRM on one card, and a held chat drops the rename. The cutover start, the switch, the reset and the settings change are class X: an admin does them in CRM settings, and the CRM chat debt is 0. Task 3954 (P-3) is built (2026-11-25, in review, no migration, no flag): the chat reads, previews, uses, dismisses and undoes a field map suggestion, and reads and starts the AI analysis. That pays the suggestion rows of CRM-M2i, the re-run of CRM-M2k and the analysis read of CRM-M2l. CRM-M3b is built and ships dark behind `CRM_PIPELINES_ORGS` (2026-11-09, migration 513, task 2041, repair round 3 in review). Task 3971 is built (2026-11-29, in review, no migration, no flag): those four writes log a Change history row.**
+**Status: ACTIVE, 2026-11-02. CRM-M1 PR 1 is merged (2026-11-04, migration 341). CRM-M2a is built (2026-11-08, in review): the CRM route manifest and its ratchet. CRM-M2b is built (2026-11-07, in review): the chat edits a record field, completes a task and sets a due date. CRM-M3a is built and ships dark behind `CRM_PIPELINES_ORGS` (2026-11-07, no migration). CRM-M4a is built and ships dark behind the same flag (2026-11-08, migration 386). Task 1570 is built (2026-11-21, in review, no migration, no flag). A member purge deletes the member's private CRM saved views, and a shared view stays (D175.5). CRM-M2e is partly built (2026-11-25, task 3951, in review, no migration, no flag): the chat adds and changes a stage, a lead status and a lost reason, and resets the Zoho order. Task 3994 builds the rest of CRM-M2e (2026-11-27, in review, no migration, no flag). The chat deletes a stage, a lead status and a lost reason, and sets the stage order. Each shows one card first. The owner allowed a DELETE and a PUT on a fixed list of paths only (answer 47891971, 2026-11-26). These three routes log no Change history row. Task 3952 is built (2026-11-29, in review, no migration, no flag). In a CRM in Native mode, the chat adds, changes and retires a field. It adds, renames and deletes a section, and sets the order of a form. It reads the lead conversion map and changes one cell of it. Each write shows one card first. These routes log no Change history row. Task 3956 (P-3f) is built (2026-11-30, in review, no migration, no flag). The chat reads, adds, changes and removes a business rule. It reads, saves, changes and deletes a saved view, and reads the weekly digests. Each write shows one card first, and a held chat drops the four writes. A rule comes only from the member's own words (the CRM-Q33 guard). Task 3957 (P-3g) is built (2026-11-30, in review, no migration, no flag). The chat deletes a record, reads and changes a record of a custom module, and adds and removes a contact of a deal. Each write shows one card first, and a held chat drops the four writes. The delete card names the activities and links that go. It says that a Zoho twin stays in Zoho, because no engine sends a delete to Zoho now. These routes log no Change history row. Task 3958 (P-3h) is built (2026-12-01, in review, no migration, no flag). The chat reads the Zoho connection, the sync status and the sync health. It starts a sync and holds one module of the sync, each on one card. A held chat drops both writes. By the owner answer e060acd8, the org-admin tool `disconnect_integration` disconnects Zoho, and the Zoho stage import is class X. Task 3959 (P-3i) is built (2026-12-01, in review, no migration, no flag). The chat reads the cutover preview, the cutover status, the settings and the record counts. It renames one record type of a Native CRM on one card, and a held chat drops the rename. The cutover start, the switch, the reset and the settings change are class X: an admin does them in CRM settings, and the CRM chat debt is 0. Task 3954 (P-3) is built (2026-11-25, in review, no migration, no flag): the chat reads, previews, uses, dismisses and undoes a field map suggestion, and reads and starts the AI analysis. That pays the suggestion rows of CRM-M2i, the re-run of CRM-M2k and the analysis read of CRM-M2l. CRM-M4b is built (2026-12-11, task 2045, in review, no migration). CRM-M3b is built and ships dark behind `CRM_PIPELINES_ORGS` (2026-11-09, migration 513, task 2041, repair round 3 in review). Task 3971 is built (2026-11-29, in review, no migration, no flag): those four writes log a Change history row. CRM-M3c (task 2042) is built and ships dark behind `CRM_STAGE_EDIT_ORGS` (2026-12-11, in review, no migration). An admin edits the stages of each pipeline in Settings and in the chat. Task 4102 is built with it (no flag).**
+
+**Task 5568 (CRM-M10-UX-1b2, built 2026-12-11, in review, no migration, dark behind `CRM_FORM_RETRY_ORGS`).** A CRM admin runs a failed form answer again from the Results tab. The same flag holds task 5567 (the words of the bell and the banners of FX-7 to FX-11) and part 1 of task 6096 (the public page sends a post again after a 503). **OWNER-GATE:** the owner flips the flag after a preview. See "UX-1b2" under CRM-M10.
 
 **Task 5900 (CRM-M10 WF-4, slice LP-1, built 2026-12-10, in review, migration 690, dark behind `CRM_FORM_LANDING_ORGS`).** A form can be a landing page, and a person makes one by talking to Mira. The draft saves with no card, and the open editor shows it. **LP-2 is built (2026-12-11, client only, no migration):** the Page card of the editor adds, edits, moves and removes the parts of a page. **LP-3 is built (2026-12-11, migration 702, dark behind the same flag):** a page shows up to three pictures, from the Page card or from a photo in the chat. See "WF-4 build notes".
+
+**Task 6090 (CRM-M10 WF-3b, built 2026-12-11, in review, HIGH, no migration, dark behind `CRM_FORM_STUDIO_ORGS`).** A click on the page of the form editor opens the settings of that part. The frame of the editor gets `allow-same-origin` and no other right. With the flag off, the frame has no right, as before. See "WF-3b build notes" under CRM-M10.
+
+**Task 5906 (CRM-M10 WF-6b, built 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`).** A form that Mira makes shows in the chat as a picture of its page, with Open. The card `formPreview` holds the form id only. It draws the preview page in the `PageFrame` of the editor, with `sandbox=""`. With the flag off, the tool draws no card and answers the same bytes. See "WF-6b build notes" under CRM-M10.
+
+**Task 6092 (CRM-M10 WF-3c, the server, the chat and the screen built 2026-12-11, in review, migration 715, dark behind `CRM_FORM_DRAFT_ORGS`).** A live form keeps a draft that no visitor sees. Update makes it live, and "Go back" brings an old version back as a draft. **OWNER-GATE:** the merge adds the eighteenth listed write of the CRM agent, and the owner flips the flag. See "WF-3c build notes" under CRM-M10.
+
+**Task 6093 (CRM-M10 WF-3d, built 2026-12-11, in review, HIGH, no migration, dark behind `CRM_FORM_KIT_ORGS`).** A form can ask a choose-many question and a rating, and it can show a question only for one earlier answer. The server decides which question shows. **OWNER-GATE:** the owner flips the flag, after the release is final. See "WF-3d build notes" under CRM-M10.
+
+**Task 6089 (CRM-M10 WF-3a, built 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`).** The Forms tab has a start box: one sentence for Mira, six templates and a copy of a form. The editor has four steps, Design, Answers, Publish and Results, and one Publish button. With the flag off, the tab draws as before. **OWNER-GATE:** the owner flips the flag after a preview. See "WF-3, WF-5 and WF-6b: the slices" and "WF-3a build notes" under CRM-M10.
 
 **Task 5905 (CRM-M10 WF-6a, built 2026-12-10, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A person builds a web form by talking to Mira. The `crm-forms` tool pack gives the normal chat the 13 form tools. The chat makes and changes a DRAFT form with no card, except for five things that can steer the public. The publish card shows all that goes live. The open editor follows the chat, and the chat knows which form is open. **OWNER-GATE:** the merge turns the pack on in production. See "WF-6a build notes" under CRM-M10.
 
@@ -392,7 +404,7 @@ MCP-P2a (`external_agent_access.md` §19.13, task 866) later sets the door op of
 | CRM-M2g | Saved views, record names, labels, access and the settings. The saved views are built (task 3956): `crm_list_views`, `crm_edit_view` and `crm_delete_view`. The delete is on the fixed list `_LISTED_WRITES` (`apps/AGENTS.md`). The rename of a record type is built (task 3959): `crm_rename_records`, on the fixed list `_LISTED_WRITES`. The change of the mode and the access rule (`PATCH /crm/settings`) is class X: an admin does it in CRM settings (question 61a5bd20, task 3959) |
 | CRM-M2h | Business rules and the open questions of the AI. The questions are built (task 3955): `crm_list_questions`, `crm_my_question_picks`, `crm_check_question_sum`, `crm_answer_setup_question`, `crm_dismiss_question` and `crm_accept_best_guesses`. P-3e (task 3955) builds the Undo of a dismissal, the clear of a member's own pick and the PUT of the catalogue: `crm_undo_dismissal`, `crm_clear_my_question_pick` and `crm_change_setup_answer`, on the fixed list `_LISTED_WRITES` (`apps/AGENTS.md`). The business rules are built (task 3956): `crm_list_rules`, `crm_edit_rule` and `crm_delete_rule`. The delete is on the fixed list `_LISTED_WRITES` |
 | CRM-M2i | Mapping plans, field suggestions and the conversion mapping. The suggestions and the preview are built (task 3954): `crm_mapping_suggestions`, `crm_preview_suggestion` and `crm_decide_suggestion`. The approve, dismiss and undo each log one `mapping_suggestion` row (task 3971). The mapping plans are built (task 3953): `crm_list_mapping_plans`, `crm_draft_mapping_plan`, `crm_approve_mapping_plan` and `crm_restore_mapping_plan`. A held chat drops the approve of a plan. The conversion mapping is built (task 3952): `crm_conversion_mapping` and `crm_map_conversion_field` |
-| CRM-M2j | Rename a pipeline, add a stage and remove a stage. Set the win chance and the warning days of a stage in one pipeline (CRM-M3b) |
+| CRM-M2j | Rename a pipeline. CRM-M3c built the rest (2026-12-11, in review): add a stage and remove a stage. Set the win chance and the warning days of a stage in one pipeline (CRM-M3b). ⚠️ `PLANNED_CEILING` no longer counts the rename: CRM-M4b gave that route a tool for the feed only |
 | CRM-M2k | Connect, sync, import, cut over, reset and run the analysis again. The re-run is built (task 3954): `crm_rerun_analysis`. A re-run that starts an analysis logs one `analysis` row (task 3971). A held chat drops the re-run, because it spends AI credits (task 4001). Sync now and the hold of a module are built (task 3958): `crm_sync_now` and `crm_set_module_sync`. The hold is on the fixed list `_LISTED_WRITES`. The disconnect is paid by the org-admin tool `disconnect_integration`, and the stage import is class X (owner answer e060acd8, task 3958). The cutover start, the switch and the reset are class X: an admin does them in CRM settings (question 61a5bd20, task 3959) |
 | CRM-M2l | The reads of the setup screens, the digests and the exports. The analysis read is built (task 3954): `crm_analysis_status`. It is a read, so it logs no Change history row. The digests read is built (task 3956): `crm_list_digests`. The timeline of a module record is built (task 3957): `crm_module_timeline`. The CSV export is class X (task 3957): the chat makes the file with `make_document` (DOC-6). The reads of the Zoho connection and the sync are built (task 3958): `crm_zoho_connection`, `crm_sync_status` and `crm_sync_health`. The reads of the cutover, the settings and the counts are built (task 3959): `crm_cutover_preview`, `crm_cutover_status`, `crm_settings` and `crm_record_counts` |
 
@@ -427,7 +439,7 @@ MCP-P2a (`external_agent_access.md` §19.13, task 866) later sets the door op of
 
 **Fence.** `tests/unit/test_crm_pipelines_native.py` (R8) and `workbench/control_plane/src/app/crm/components/crmM3.test.ts`.
 
-**The order of the slices.** CRM-M3a (create) ships dark behind `CRM_PIPELINES_ORGS`. D166 (CRM-M3b, win chance and warn limit on the membership) lands before the stage editor of each pipeline (CRM-M3c). ⚠️ CRM-M3c must not ship before the CRM-M2j chat tool of `PATCH /crm/pipelines/{id}/stages/{status_id}`. CRM-M3b raised `PLANNED_CEILING` from 78 to 79 for that dark route, and no fence lowers it again. A Settings editor with no chat tool breaks the chat-parity rule. The flag flips for an org only after CRM-M3b AND CRM-M3c land. With two or more pipelines, the Native Deal stages card reads only, the default pipeline too, until CRM-M3c. The card says so: stage editing for each pipeline comes in a later release, and until then the stages stay as they are.
+**The order of the slices.** CRM-M3a (create) ships dark behind `CRM_PIPELINES_ORGS`. D166 (CRM-M3b, win chance and warn limit on the membership) lands before the stage editor of each pipeline (CRM-M3c). ⚠️ CRM-M3c must not ship before the CRM-M2j chat tool of `PATCH /crm/pipelines/{id}/stages/{status_id}`. CRM-M3b raised `PLANNED_CEILING` from 78 to 79 for that dark route, and no fence lowers it again. A Settings editor with no chat tool breaks the chat-parity rule. The flag flips for an org only after CRM-M3b AND CRM-M3c land. CRM-M3c paid that: its three stage tools take a `pipeline`, and the ceiling went from 12 to 9. While `CRM_STAGE_EDIT_ORGS` is off, the Native Deal stages card reads only with two or more pipelines, the default pipeline too.
 
 #### Built as (CRM-M3a)
 
@@ -466,10 +478,25 @@ Task 2041. Backend only. It closes done-when 3 and 7. The Settings UI is CRM-M3c
 - **One lock order.** The pipeline create lock, then the change-log row, then a stage row, then its memberships. The route takes the create lock and then the membership. A deadlock, a serialization failure or a lock timeout gives 409 `try_again` (`test_the_value_route_answers_try_again_on_a_lock_failure`).
 - **The status PATCH takes the create lock first (round 3).** A deal stage PATCH locks the memberships after the stage row. A pipeline copy locks them in the other order. So `admin.patch_status_in` takes the create lock first, and the copy waits. The route maps 40P01, 40001 and 55P03 to 409 `try_again`. `test_a_status_patch_and_a_pipeline_copy_at_one_moment_never_deadlock` runs the two at one moment. The status DELETE took the lock first already, and no status DELETE has an Undo.
 - **The stage repair takes the create lock first (merge of 2026-11-27).** The stage repair of the Zoho import (`stage_metadata.apply_repair`) locks the stage row and then its memberships, as the status PATCH does. So it takes the create lock before its first row write. `test_a_stage_repair_and_a_pipeline_copy_at_one_moment_never_deadlock` runs the repair and a copy at one moment.
-- **The chat.** The route is a planned CRM-M2j row of the CRM manifest. The ceiling of planned rows in `test_crm_ui_actions.py` went up by one for this one dark route (78 to 79 at the merge of 2026-11-27). The chat tool `crm_edit_status` (CRM-M2e) sends `PATCH /crm/statuses/deal/{id}`, so its win chance goes to each pipeline. It reads the stage row, and it leaves out a win chance that the stage row holds already. So a pipeline that holds another value keeps it. CRM-M2j fixes that with the tool of one pipeline. CRM-M2j lowers it again when the chat gets its tool. No fence makes it go down, so CRM-M3c waits for CRM-M2j.
+- **The chat.** The route is a planned CRM-M2j row of the CRM manifest. The ceiling of planned rows in `test_crm_ui_actions.py` went up by one for this one dark route (78 to 79 at the merge of 2026-11-27). The chat tool `crm_edit_status` (CRM-M2e) sends `PATCH /crm/statuses/deal/{id}`, so its win chance goes to each pipeline. Task 4102 (2026-12-11): it reads the pipelines too, and sends the win chance when a pipeline holds another value than the stage row. The card names each pipeline that it overwrites. CRM-M3c lowered the ceiling again.
 - **A known note, not fixed here.** `stage_metadata.apply_repair` writes the repaired value into every membership (`core.fan_out_stage_values`) and logs no change row, as it logs none for the stage row. The Zoho sync changes a type too (`_STAGE_TYPE_SQL`), with no sweep. Mirror keeps one value for each stage, because the sync writes the Zoho value into each membership.
 - **Lead statuses.** A lead win chance stays on the status row (`crm_lead_statuses.probability`). Lead pipelines get no value of their own in CRM-M3b.
 - **Fence.** `tests/unit/test_crm_pipelines_native.py` (static and R8) and `tests/unit/test_crm_lead_pipelines.py`. Round 2 adds an R8 test for each order of the second review, with the flag on and off.
+
+#### Built as (CRM-M3c)
+
+Task 2042. No migration. Dark behind `CRM_STAGE_EDIT_ORGS`, which needs `CRM_PIPELINES_ORGS` too. Off, each screen, route and tool answers as before. `GET /crm/mode` says `stage_edit` in Native mode only.
+
+- **Add.** `POST /crm/pipelines/{id}/stages` takes a `status_id` or a `name`, and the win chance and the warning days. A name of the CRM is that same stage, and a new name makes a stage of this pipeline only. With no stated place it goes before the first won or lost stage (D137 rule 4).
+- **Remove.** The stage leaves one pipeline, and no deal ever moves. 409 `stage_in_use` names the count, and a deal with no pipeline counts on the default pipeline. 409 `last_stage` keeps the last open, won or lost stage that a picker offers. 409 `stage_in_form` names the live or paused web form that starts a deal there. Each write that puts a deal in a stage holds the membership row (`core.hold_deal_place`), and the removal locks it before the count. So no deal lands on a stage that leaves.
+- **The order.** `PUT /crm/pipelines/{id}/stages/order` takes each stage once (`ids`), and the order that the admin saw (`seen`). Another order or another set now is 409 `stages_changed`, so two admins never overwrite each other.
+- **The default pipeline keeps the lane order.** Its own places were never kept, so its order IS the lane order of the CRM. So the flip of the flag changes no default board. An order of it writes the lanes too, and each stage outside it keeps its slot.
+- **The board.** `placesOf(..., own)` marks the places of a pipeline that has its own order. `orderLanes` then sorts a Native board by them. The stage menu and the chips follow. With one pipeline, nothing changes. The funnel of a pipeline that is not the default follows its own order. The other reports keep the lane order.
+- **Change history.** Each change has an Undo. An add logs one `pipeline_stage` row with the places, so one Undo takes out the stage, puts the order back and deletes a stage that the add made. A stage that something needs stays. An order row keeps the names in `order`, which the screen shows, and the places.
+- **Settings.** `PipelineStages.tsx` replaces the read-only sections: a picker, the rows, "Add stage", and an Edit dialog. A move and a removal offer Undo beside "Saved". A refusal that stays offers no "Try again". The name, the type and the colour stay the same in every pipeline, so the dialog does not edit them.
+- **The chat.** No new tool. `crm_edit_status`, `crm_delete_status` and `crm_order_statuses` take a `pipeline`, and the first takes `warn_days`. Each shows its one card. `_LISTED_WRITES` holds two more entries.
+- **Later.** The status editor of a lead pipeline.
+- **Fence.** `tests/unit/test_crm_stage_edit.py` (R8), `tests/unit/test_crm_stage_edit_chat.py` and `crmM3c.test.ts`.
 
 ### CRM-M4. Lead pipelines (#1098) — Wave 2
 
@@ -506,6 +533,17 @@ Task 2041. Backend only. It closes done-when 3 and 7. The Settings UI is CRM-M3c
 **The order of the slices.** CRM-M4a (create) ships dark behind `CRM_PIPELINES_ORGS`, the flag of CRM-M3a. It closes done-when 1, 4 and 5. CRM-M4b (task 2045) adds the Leads board picker, a new lead that picks its pipeline, and a convert that reads the feed. It closes done-when 2, 3 and 6. Done-when 7 and 8 have no slice yet.
 
 CRM-M4b must give convert and the create one rule for the `won` status. Today convert takes the first `won` status in lane order, a hidden one too. The create adds the first visible one.
+
+#### Built as (CRM-M4b)
+
+Task 2045, 2026-12-11, in review, no migration. It closes done-when 2, 3 and 6.
+
+- **The feed.** `PATCH /crm/pipelines/{id}` with `feeds_pipeline_id` sets what a lead pipeline feeds, and NULL clears it. It is for an admin of a Native CRM, behind `CRM_PIPELINES_ORGS`. It logs one `pipeline` change with an Undo. The Undo of the create of that lead pipeline waits for the Undo of the feed.
+- **Convert.** A convert that names no pipeline opens the deal in the fed pipeline, in its first open stage. With no feed, or a feed that is gone, it takes the default. The app names no pipeline for a lead in a lead pipeline. For each other lead it names the pipeline on screen, as before.
+- **One won rule.** `core.lead_closing_status` serves the convert and the create. It takes a visible status before a hidden one, then one of the lead's own pipeline, then the lane order. A convert takes a hidden status only when the org has no visible one.
+- **A new lead.** The body takes `pipeline_id`, and the lead starts in the first open status of that pipeline. A PATCH that changes it gives 422 `lead_pipeline_fixed`, because no rule says which status the lead takes there.
+- **The Leads tab.** With a lead pipeline, a picker shows all pipelines, the default list or one pipeline. The board, the list, the export and a saved view follow it. A view cannot hold the default list, so it offers no save there. `GET /crm/leads?pipeline_id=` takes the id, or `none` for the default list.
+- **Chat.** `crm_create_pipeline` takes `change_feed`. The convert card names where the deal opens, and `crm_list_pipelines` says what each lead pipeline feeds.
 
 #### Built as (CRM-M4a)
 
@@ -1315,7 +1353,7 @@ The owner said yes to the S10b proposal (answer a235d46f on task 4943). Point 3 
 
 - One read of `GET /crm/mode` refuses Mirror mode and the flag off before the card (`_forms_write_gate`). It reads the mode as `_is_mirror()` does, and the route leaves out `forms` when the flag is off. So `crm_create_form` also refuses the flag off before its card.
 - `crm_delete_form` is the second `_request("DELETE", ...)` site beside `_delete`. The structural fence of `test_crm_agent.py` names both, and the card-order fence of `test_crm_agent_write.py` counts `_request` as a write.
-- The listed-writes fence is `test_the_listed_writes_are_exactly_the_seventeen_entries` now.
+- The listed-writes fence is `test_the_listed_writes_are_exactly_the_nineteen_entries` now.
 - The update drops a `version` key of the model, and sends the `version` of its own read.
 
 **Demo (rung 3).** On the local stack, an admin says "make a demo request form" in chat and approves the card. Then the admin asks to publish it and approves that card. The form shows as live in the Forms tab.
@@ -1527,7 +1565,7 @@ Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fail
 | 3.5 | Counts for each source tag | BUILT 2026-12-10, dark, in review | CRM-M10-UX-2. `GET /crm/forms/{id}/submissions?detail=1` gives `counts` for the whole form |
 | 3.6 | "Show today's form leads" in chat | BUILT, dark | S10a, task 4943. `crm_form_submissions` with `since` |
 
-**Submission statuses** (Flow 3.2). Each row shows one: **Created**, **Linked to existing**, **Duplicate**, **Blocked as spam**, **Failed, retrying**, **Needs a fix** (the mapping broke). A test makes no submission row, so no row shows **Test** (UX-4). The `outcome` field of the route must carry these values (CRM-M10-UX-1).
+**Submission statuses** (Flow 3.2). Each row shows one: **Created**, **Linked to existing**, **Duplicate**, **Blocked as spam**, **Retrying**, **Needs a fix** (the mapping broke). A test makes no submission row, so no row shows **Test** (UX-4). The `outcome` field of the route must carry these values (CRM-M10-UX-1).
 
 ##### Edge-case catalogue
 
@@ -1543,23 +1581,23 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 | FX-4 | The type does not fit the CRM field (a phone into a date) | The mapping list shows only fields that fit | Clears a mapping when the type changes. The server re-checks | `forms/editorState.test.ts` | BUILT (UI). Server BUILT (S2) |
 | FX-5 | A visitor types a bad phone, date or number | Under the field: "Enter a phone number with 10 digits." | Checks on the page and again on the server. 400 `invalid` with the field | `test_crm_public_form.py` | BUILT (S3) |
 | FX-6 | A dropdown value is not a CRM picklist value | "Choice 'Gold' is not in the CRM list. Add it or remove it." | Refuses the save. Never writes a value the CRM lacks | `test_crm_forms_r8.py` | BUILT (UX-1d): 422 `choice_not_in_list`, and the editor shows the server message |
-| FX-7 | A CRM field is deleted or renamed after publish | Banner on the form: "A field this form saves to changed. Fix the mapping." Row status "Needs a fix" | Keeps the form live. Stores the submission. Puts the answer on the submission only. Tells the owner | `test_crm_public_form_r8.py` (server half) | Server half BUILT (S3): the post stores, the answer stays on the submission, and the outcome is `needs_fix`. The banner and the owner notice are a GAP (CRM-M10-UX-1c) |
-| FX-8 | A CRM field becomes required after publish | The same banner as FX-7 | Makes the lead with no value when the CRM allows it. Else stores and flags it | same file | GAP (CRM-M10-UX-1) |
-| FX-9 | The Deal stage or pipeline is deleted (for a rule of a form, see the WF-2b build notes) | Banner: "The stage for new deals is gone. Pick one." | Stores the submission. Makes a lead in its place. Tells the owner | `test_crm_public_form_deal.py` | Server half BUILT (S7, B4): the post stores, the deal starts in the start stage of the pipeline or of the default pipeline, and the outcome is `needs_fix`. S7 makes a deal, not a lead. The banner and the owner notice are a GAP (CRM-M10-UX-1c) |
+| FX-7 | A CRM field is deleted or renamed after publish | Banner on the form: "The question <name> saves to a CRM field that is gone. Pick another field for it." Row status "Needs a fix" | Keeps the form live. Stores the submission. Puts the answer on the submission only. Tells the owner | `test_crm_public_form_r8.py` (server half) | Server half BUILT (S3): the post stores, the answer stays on the submission, and the outcome is `needs_fix`. The banner is BUILT (task 5567, dark behind `CRM_FORM_RETRY_ORGS`, `forms/again.test.tsx`). The owner notice is a GAP |
+| FX-8 | A CRM field becomes required after publish | Banner: "The CRM now needs <field>, and no required question asks for it. Add one." | Makes the lead with no value when the CRM allows it. Else stores and flags it | same file | The banner is BUILT (task 5567, dark behind `CRM_FORM_RETRY_ORGS`). The server half is a GAP (CRM-M10-UX-1) |
+| FX-9 | The Deal stage or pipeline is deleted (for a rule of a form, see the WF-2b build notes) | Banner: "The stage for new deals is gone. Pick one." | Stores the submission. Makes a lead in its place. Tells the owner | `test_crm_public_form_deal.py` | Server half BUILT (S7, B4): the post stores, the deal starts in the start stage of the pipeline or of the default pipeline, and the outcome is `needs_fix`. S7 makes a deal, not a lead. The banner is BUILT (task 5567, dark behind `CRM_FORM_RETRY_ORGS`). The owner notice is a GAP |
 
 **Owner rule**
 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
-| FX-10 | The owner member is deactivated | Banner: "The owner of this form left. New leads go to {fallback}." | Uses the fallback owner. Writes no lead with no owner | `test_crm_public_form_r8.py` | Server half BUILT (UX-1c). With no active admin, the lead has no owner. The banner is a UI GAP |
-| FX-11 | Round robin has no member available (all away or removed) | Same banner | Uses the fallback owner, derived at the post. The cursor does not move | same file | Server half BUILT (UX-1c). The banner is a UI GAP |
+| FX-10 | The owner member is deactivated | Banner: "The owner of this form left. New leads go to {fallback}." | Uses the fallback owner. Writes no lead with no owner | `test_crm_public_form_r8.py` | Server half BUILT (UX-1c). With no active admin, the lead has no owner. The banner is BUILT (task 5567, dark behind `CRM_FORM_RETRY_ORGS`) |
+| FX-11 | Round robin has no member available (all away or removed) | Same banner | Uses the fallback owner, derived at the post. The cursor does not move | same file | Server half BUILT (UX-1c). The banner is BUILT (task 5567, dark behind `CRM_FORM_RETRY_ORGS`) |
 | FX-12 | Round robin with two posts at the same time | Nothing | Takes the cursor under `FOR UPDATE`. The two leads get two owners | `test_crm_public_form_r8.py` | BUILT (S3) |
 
 **Editing a live form**
 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
-| FX-13 | An admin saves a live form | "Changes go live at once. Visitors see them on the next load." | Saves with `version`. The live embed keeps working. A second editor gets 409 `version_conflict`. A member who is not a CRM admin gets 403 `not_crm_admin`. A change that publish refuses gets the publish code | `test_crm_forms.py`, `test_crm_forms_r8.py` | BUILT (S2). The warning is a GAP (CRM-M10-UX-3) |
+| FX-13 | An admin saves a live form | "Changes go live at once. Visitors see them on the next load." With `CRM_FORM_DRAFT_ORGS` (WF-3c), the screen saves to the draft, and "Update" makes it live | Saves with `version`. An Update uses `version` too, and it runs the same checks. The live embed keeps working. A second editor gets 409 `version_conflict`. A member who is not a CRM admin gets 403 `not_crm_admin`. A change that publish refuses gets the publish code | `test_crm_forms.py`, `test_crm_forms_r8.py`, `test_crm_form_versions_r8.py` | BUILT (S2). The warning is a GAP (CRM-M10-UX-3). The draft is built on the server (WF-3c) |
 | FX-14 | An admin removes a field from a live form | "Old submissions keep this answer." | Keeps the stored answers on old submissions. Shows the field as "Removed" in the Submissions tab | `test_crm_forms_r8.py` | BUILT 2026-12-10 (CRM-M10-UX-2): the Results tab shows the answer as "Removed" |
 | FX-15 | An admin changes the target, the pipeline, the stage or the rules of a form that is in use | "New answers go to {place}. The {n} answers you have stay where they are." The editor asks once before the save | A CRM admin saves it, in each state but closed. The token and each record stay. A closed form gives 409 `form_closed` | `test_crm_form_routing_r8.py` | BUILT (WF-2a). It replaces the rule of S2 |
 | FX-16 | A page still serves an older version of the form from a cache | Nothing | The hosted page is `no-store`. A post for a removed field is kept on the submission only | `test_crm_public_form.py` | BUILT (S3) |
@@ -1634,7 +1672,7 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
-| FX-57 | The lead or deal write fails (database, lock, a rule) | Visitor sees the thank-you. Owner sees row "Failed, retrying" and a notice | Stores the submission first. Retries 5 times with back-off. Then marks "Failed" with a "Retry" button. Nothing is lost | `test_crm_public_form_retry_r8.py` | The bell row for a CRM admin is BUILT (UX-1c). Store first is BUILT (S3: the submission and its consent rows go in when the write fails). The retry is BUILT (UX-1b: 5 tries on the job queue, about 8.5 minutes). The admin Retry is UX-1b2. The row status is a UI GAP (UX-2) |
+| FX-57 | The lead or deal write fails (database, lock, a rule) | Visitor sees the thank-you. Owner sees row "Retrying" and a notice | Stores the submission first. Retries 5 times with back-off. Then marks "Failed" with a "Retry" button. Nothing is lost | `test_crm_public_form_retry_r8.py` | The bell row for a CRM admin is BUILT (UX-1c). Store first is BUILT (S3: the submission and its consent rows go in when the write fails). The retry is BUILT (UX-1b: 5 tries on the job queue, about 8.5 minutes). The admin Retry is BUILT (UX-1b2, `test_crm_form_again_r8.py`, dark behind `CRM_FORM_RETRY_ORGS`) |
 | FX-58 | The Deal write makes the contact but fails on the deal | Row "Needs a fix" with the contact link | Runs the three writes in one transaction. A failure rolls all back and stores the submission | `test_crm_public_form_deal.py` | BUILT (S7, B10: a failed full write makes a minimal contact and deal) |
 | FX-59 | The same person sends the form twice | One person, two submissions. Row 2 shows "Linked to existing" | Dedupes by email and phone. Adds a note and a task. Makes no second lead | `test_crm_public_form_r8.py` | BUILT (S3). The row text is a GAP |
 | FX-60 | A bot burst of 500 posts | Owner notice once: "Spam burst blocked on {form}." | The limiter counts by form and by address. The daily cap stops the rest | `test_public_door_r8.py` | PLANNED (S1). The notice is a GAP |
@@ -1682,7 +1720,7 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 | CRM-M10-UX-1 (task 5011) | Server rules that keep a lead safe: submission-first write, retry with back-off, idempotency key, broken-mapping check, fallback owner, "closed" and "not available" page text, owner notices | HIGH (public door, tenancy, migration for `outcome` values) | FX-6 to FX-11, FX-17, FX-19 to FX-21, FX-26, FX-27, FX-37, FX-38, FX-57 | Gateway, with a small UI banner |
 | CRM-M10-UX-1a (task 5011) | The retry key: one key for each page load, and a replay that writes nothing (see UX-1a build notes) | HIGH (public door, migration 650) | FX-26, FX-27 | Gateway. BUILT 2026-12-07, in review, migration 650 |
 | CRM-M10-UX-1b (task 5557) | Retry only: a job on the shared queue tries a failed lead or deal write again, 5 times. The submission already goes in first (S3). See UX-1b build notes | HIGH (public door, a job, a migration for the outcome `retrying`) | FX-57 | Gateway. BUILT 2026-12-08, in review, migration 651 |
-| CRM-M10-UX-1b2 (task 5568) | The admin Retry route of a failed submission (see "UX-1b2" under the UX-1b build notes). It ships with UX-2 | HIGH (an admin write, a job) | FX-57 | Gateway |
+| CRM-M10-UX-1b2 (task 5568) | The admin Retry route of a failed submission (see "UX-1b2" under the UX-1b build notes). It also holds task 5567 and part 1 of task 6096 | HIGH (an admin write, the public page) | FX-7 to FX-11 (banners), FX-57 | Both. BUILT 2026-12-11, in review, no migration, dark behind `CRM_FORM_RETRY_ORGS` |
 | CRM-M10-UX-1c (task 5558) | The fallback owner and the bell rows for a failed submission and a full form (see UX-1c build notes). The banners of FX-7 to FX-11 are not in it | HIGH (public door owner pick, grants) | FX-10, FX-11 server half, FX-17 notice, FX-57 notice | Gateway. BUILT 2026-12-07, in review, no migration |
 | CRM-M10-UX-1d (task 5559) | The picklist check at save: a dropdown value that the CRM list does not hold refuses the save (see UX-1d build notes) | STANDARD | FX-6 | Gateway. BUILT 2026-12-07, in review, no migration |
 | CRM-M10-UX-2 (task 5012) | Submissions tab, status for each row, counts for each source tag, removed-field display, who may see | STANDARD (UI over the route of S2) | FX-14, FX-52, Flow 3.2, 3.5 | UI |
@@ -1763,12 +1801,11 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 
 **The cache.** As in S8, the public door bumps no feed version, so `MY_DAY_CACHE` can show a new row late. The admin grant is part of the cache key (`hash_permission`).
 
-**Not built.** The banners of FX-7 to FX-11 are a UI gap. The rows have no dismiss and no Retry.
+**Not built.** The rows have no dismiss. UX-1b2 builds the Retry and the banners.
 
 **Before the `CRM_FORMS_ORGS` flip.** These gaps block it.
 
-- The bell labels these rows "New from a form". `lib/shell/myDay.ts` and `lib/shell/feed.ts` need a new label (task 5567). The waiting-mail row of UX-8 (`crm_forms:mail_wait:<mailbox id>`) gets the same wrong label, so task 5567 covers it too.
-- The failed row opens an editor that shows no failed answer. UX-2 (the Submissions tab) and UX-1b2 (the admin Retry) close that. UX-1b (the automatic retry) is built.
+- `CRM_FORM_RETRY_ORGS` must be on for the same org. Without it, the bell labels these rows "New from a form", and the failed row opens an editor that shows no failed answer (UX-1b2).
 - `JOB_QUEUE` must be on, or a failed write never tries again (UX-1b).
 
 **Fence.** `tests/unit/test_crm_public_form_r8.py` and `test_crm_public_form_deal.py` (the fallback, two orgs), `tests/unit/test_crm_form_bell_r8.py` (the rows, two orgs) and `TestTheFormBell` in `tests/unit/test_shell_needs.py`.
@@ -1866,21 +1903,60 @@ Fence: `TestTheMinimalTwin` and `TestTheMinimalTwinOfALead` in `tests/unit/test_
 
 **Retention.** The answers stay on the submission, as before. UX-7 owns their erasure. The job row holds only the submission id, and `jobs.prune` deletes it after 30 days. When UX-7 deletes a submission, its job finds no row and writes nothing. No log line holds an answer or a retry key.
 
-**Not built.** The admin Retry is UX-1b2. The status words "Failed, retrying" and "Failed" are UX-2.
+**Built later.** UX-1b2 is the admin Retry. UX-2 is the status words "Retrying" and "Failed".
 
 **Before the `CRM_FORMS_ORGS` flip.** `JOB_QUEUE` must be on, or a failed write never tries again.
 
 **Fence.** `tests/unit/test_crm_public_form_retry_r8.py` is the R8 suite. It runs with two orgs, as the app role with no BYPASSRLS, through the real `worker.run_one` under `no_person_scope`. `tests/unit/test_crm_public_form.py` holds the queue off. `tests/unit/test_crm_form_bell_r8.py` holds the stuck row. `tests/unit/test_job_effects_fence.py` holds the effect and the policy.
 
-#### UX-1b2 (split, ships with UX-2): the admin Retry
+#### UX-1b2 build notes: a failed answer runs again (tasks 5568, 5567 and 6096, 2026-12-11)
 
-`POST /crm/forms/{form_id}/submissions/{submission_id}/retry`.
-- Only a CRM admin may call it. Anyone else gets 403 `not_crm_admin`. A Mirror org gets the refusal of `_refuse_mirror`. A deleted form gets 404.
-- The row must be `failed` or a stuck `retrying` row. Else the answer is 409 `not_failed`. With `JOB_QUEUE` off, the answer is 409 `retry_unavailable`.
-- The route locks the form, then the submission. It queues the same job with the same dedupe key and the same 5 tries, due now. A live job answers `created=False`, so no second job starts. It sets `retrying` and answers 202.
-- UX-1b2 must add its own retry timestamp to the row, for example `retried_at`, in a migration. UX-1b counts both rules from `created_at`: the stuck rule of the bell and the 1-hour age of a try. An admin retry of an old row must run, so the age of a try must count from the retry timestamp. The row must not read as `failed` while its job waits, so the stuck rule must count from the retry timestamp too.
-- An admin retry queues no thank-you mail for a submission older than 24 hours.
-- The route ledger in `test_crm_ui_actions.py` gets one planned row.
+**Status: BUILT 2026-12-11, in review, no migration, dark behind `CRM_FORM_RETRY_ORGS`.** The flag is empty by default and is in `OWNER_ONLY_FLAGS`. It acts only where `CRM_FORMS_ORGS` names the org too. `GET /crm/mode` gives `form_retry`.
+
+**The route.** `POST /crm/forms/{form_id}/submissions/{submission_id}/retry` in `form_again.py`. It has no body. The answer is `{id, outcome, record}`.
+
+| Case | Answer |
+|---|---|
+| A CRM admin, and the answer reads as failed | 200. `outcome` is the new outcome, or `failed` when the write failed again |
+| Anyone else | 403 `not_crm_admin` |
+| An org off the flag, another org, another form, a deleted form | 404 |
+| A Mirror org | 409 `mirror_mode_create` |
+| A paused form, a closed form, or one that our staff took down | 200. The answer came in while the form was live |
+| The answer worked, or a job tries it now | 409 `not_failed` |
+
+"Reads as failed" is the rule of the list: a `failed` row, or a `retrying` row older than `RETRY_STUCK`.
+
+**Decision: the route does the write, and it queues no job.** The first text of this section queued `crm.form_retry`. That plan needed `JOB_QUEUE` on, and a column for the time of the press. The route calls `public_form.retry_one` in the session of the request. So it works with `JOB_QUEUE` off, it needs no migration, and the admin reads the result at once. The tries of the queue are for an answer that no person waits for.
+
+**One lead.** The route takes the locks of the door and of the job, in their order: the mode of the org, the form, the submission. It reads the outcome under those locks.
+- Two presses at one time: the second waits, reads the outcome of the first, and answers 409.
+- A job that still tries: the row is `retrying`, so the route answers 409.
+- A job that comes late: it finds no `retrying` row and writes nothing.
+
+**Age.** A person asked, so the try has no age limit. The twin window counts from the post of the row, as in UX-1b. A row older than 24 hours queues no thank-you mail and sends no event, so no automation calls it new. On a Deal form, the tab asks first for such a row: "This makes a new deal. Check that nobody made one by hand." For a newer row the event goes out once, after the commit.
+
+**The Results tab.** A failed answer shows "Try again", for a member with `can_retry` in the answer of `?detail=1`. The row takes its new status in place. A refusal shows under the button.
+
+**The failed answers only.** `GET .../submissions?failed=1` gives the failed answers. With the flag off, the route ignores the key. The tab says how many of the answers they are. The address `/crm?tab=forms&form=<id>&ftab=results&answers=failed` opens them, and the newest one is open.
+
+**The bell and My Day (task 5567).** The server adds `group` to a form row that is no new record (`_FORM_GROUPS` in `needs.py`). The client gives each group its words (`FORM_GROUP_LABELS`). The kind stays `form_record`, so no other list changes.
+
+| Row | Group | Words |
+|---|---|---|
+| A failed answer | `form_failed` | Failed form answers. It opens the failed answers |
+| A full form | `form_full` | Form full today |
+| A waiting thank-you mail | `form_mail_wait` | Thank-you mail waiting |
+| A form that our staff closed | `form_taken` | Form taken down |
+
+`lib/shell/feed.ts` keeps its label. The source gives no feed signal, so no card draws a form row.
+
+**The banners (FX-7 to FX-11).** `lib/forms/formBanners.ts` reads the saved form and the lists of the editor. A live or a paused form shows them. Each one names the question or the choice. A CRM admin gets a link to the part of the editor that fixes it. In a narrow pane only the first one shows, with a link to the others. Each other member reads "Ask a CRM admin.", because only an admin changes a form in use. A won or lost stage and a rule of WF-2b that does not work have a banner too. FX-10 and FX-11 name the maker of the form, when that member is active. Else they say "a CRM admin", because the client does not know which admin is first.
+
+**The page sends again (task 6096, part 1).** The page sends a post again after a 503 `unavailable`, twice at most. It waits 1 to 3 seconds before the first and 3 to 8 before the second, at random. A 429 to one of these posts says "We could not send this. Try again.", unless the form is full. The body and the retry key are the same, so an answer that was stored after all makes no second lead. The button says "Sending" for the whole time. A page with no key, a network fault and each other answer send nothing again. For each other org the page keeps its bytes, so the golden `crm_form_plain_pages.json` does not change.
+
+**Not built.** The chat has no tool for the retry. The route is class X of the manifest, with the reason. The owner notice of FX-7 and FX-9 is not in it. Nor are the other parts of task 6096.
+
+**Fence.** `tests/unit/test_crm_form_again_r8.py` (R8, two orgs), `tests/unit/test_crm_form_again.py` (the flag, the gates and the page in node), `forms/again.test.tsx` and `lib/shell/myDay.test.ts`.
 
 #### WF-1a and UX-6 build notes (tasks 5891 and 5016, 2026-12-10)
 
@@ -2299,6 +2375,7 @@ active." No forms notice names an amount.
 - D3. An erasure lists the matching CRM records first. A record that a form made is ticked for delete. It never deletes a deal.
 - D4. Before the `CRM_FORMS_MAIL_ORGS` flip, the do-not-mail hash takes a secret key.
 - D5. The chat can delete one submission, with a card each time. An erasure is on screen only.
+- CRX 2a (task 6055) adds to UX-7c: an erasure also sets `crm_deals.first_touch` to NULL on each deal of the person, because D3 keeps the deal. The delete of a lead already clears it on the deals of that lead.
 
 Only a CRM admin does either act. A lawyer still reads D2, D4, the identity check of a request and the backup rule. The build notes of each part land with its pull request.
 
@@ -2580,6 +2657,8 @@ Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4
 | WF-4 | 5900 | 4 | HIGH | Landing pages, in the slices LP-1 to LP-3 (see "WF-4 build notes"). The page draws the logo of the org and up to three pictures. A readable address needs an owner decision |
 | WF-5 | 5901 | 5 | HIGH | The results of each form |
 
+WF-5a BUILT 2026-12-11. Its range of dates (task 6103) BUILT 2026-12-11, branch `crm-form-range`, behind the same `CRM_FORM_RESULTS_ORGS`
+
 The demo tasks are 5893 (rung 1) and 5898 (rung 2).
 
 **The flags on production (2026-12-10).** `PUBLIC_DOOR_ORGS`, `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS` are `*` (D266). A form can be published, and its public link works, because S5 B is merged. The thank-you mail has no screen until S13d ships.
@@ -2711,6 +2790,214 @@ The gateway half is in `routes/operator.py`: `POST /internal/operator/forms/find
 
 **Not built.** A link "Report this page" for a visitor, and a scan that finds a bad page. A company that does it again needs a suspension, or its name off `CRM_FORMS_ORGS`.
 
+#### WF-3, WF-5 and WF-6b: the slices (cut 2026-12-11)
+
+The slices below finish the screens of the intent page `project-docs/research/web_forms_2026-12/index.html`, "The screens, as a story". Each slice has a task. WF-3a is built (see "WF-3a build notes").
+
+**Built already. Do not plan it again.**
+
+- Five looks, corners, colour, logo and two columns (WF-1a).
+- The server preview of unsaved edits, `POST /crm/forms/preview`.
+- The chat draft, the editor that follows it, and `crm.open_form` (WF-6a).
+- The tabs Edit, Share and Results, the test and "Connected".
+- Landing parts and pictures (WF-4).
+- The history rows in the area `form` (UX-7a).
+- The total and the count for each source tag (UX-2).
+
+**Three facts that bind the cut.**
+
+1. `CRM_FORMS_ORGS` is `*` on production. A slice behind that flag alone is live when it ships. So each screen slice has a new flag, default off.
+2. Publish needs `privacy_contact`, and a new form has none. This breaks the two minutes. WF-3a fills it with the address of the member. The publish confirm already names it.
+3. `FormEditor.tsx` (about 1,000 lines) is the point where slices collide. WF-3a, 3b, 3c, 3d and 3e go one after the other there.
+
+**Short paths.** `G` is `apps/services/gateway/gateway/routes/crm`. `W` is `workbench/control_plane/src/app/crm`. `A` is `apps/agents/agent-crm/agents.py`.
+
+| Order | Slice | Task | Tier | Migration | Flag | Depends on |
+|---|---|---|---|---|---|---|
+| 1 | WF-3a Start box and four steps | 6089 | STANDARD | No | New `CRM_FORM_STUDIO_ORGS` | PR 4365 merged |
+| 2 | WF-3b Click the page | 6090 | HIGH (frame rights) | No | The same | 3a |
+| 3 | WF-5a Answers to deals | 6091 | STANDARD, R8 | No | New `CRM_FORM_RESULTS_ORGS` | None |
+| 4 | WF-3c A live form keeps a draft. SERVER, CHAT AND SCREEN BUILT 2026-12-11, in review, migration 715 | 6092 | HIGH | Yes | New `CRM_FORM_DRAFT_ORGS` | 3a |
+| 5 | WF-6b The form in the chat (built, in review) | 5906 | STANDARD | No | `CRM_FORM_STUDIO_ORGS` | None |
+| 6 | WF-3d Choose many, rating, "show only if". BUILT 2026-12-11, in review | 6093 | HIGH (public page) | No | New `CRM_FORM_KIT_ORGS` | 3b |
+| 7 | WF-3e The sixth look and the layouts | 6094 | HIGH (public page) | No | `CRM_FORM_KIT_ORGS` | 3d |
+| 8 | WF-5b Saw and started | 6095 | HIGH (public door) | Yes | New `CRM_FORM_STATS_ORGS` | 5a. OWNER |
+| 9 | WF-3f The file question | 6095 | HIGH (public upload) | Yes | New `CRM_FORM_FILES_ORGS` | 3d. OWNER |
+
+Each new flag needs these places: `flag_registry.py`, `flags.py`, `docs/flag_reload.md` and `tests/fences.json`. It also needs one key of `GET /crm/mode`, which `W/lib/forms/formsFlag.ts` reads. Take each migration number when you build the slice (R1).
+
+##### WF-3a. Start box and four steps (task 6089)
+
+- **Value.** A person types one sentence, or picks a template, and gets a draft to publish.
+- **Files.** New: `W/lib/forms/templates.ts` and `W/components/forms/StartBox.tsx`. Changed: `FormsSection.tsx`, `FormsList.tsx` (empty state, "New form" and the row action "Duplicate"), `FormEditor.tsx`, `W/lib/urlState.ts`, `lib/forms/listModel.ts` and `lib/forms/editorState.ts`. Server: the flag and its `GET /crm/mode` key only.
+- **The sentence.** It takes the existing chat path, with no new model call: `openAssistant({ text, fresh: true })` of `src/lib/shell/assistant.ts`, as "Build it" of Studio does. The Forms surface `crm-forms` loads the pack. Mira calls `crm_create_form`, and `crm.open_form` opens the draft. The ask is "Make a web form: " and the words. It has no `typed` mark, because the member did not type all of them.
+- **A template or a copy.** No model runs. The code calls `getFormsApi().create()`. A template is pure data on `commonField` and the targets route. The six are contact, quote, event, brochure, service and dealer. A copy takes `toInput(modelOf(form))`, adds "(copy)" and drops `confirmation_mail`. The chat can copy today with `crm_get_form` and `crm_create_form`.
+- **The steps.** The URL keys `edit`, `embed` and `results` stay, and `answers` is new. Answers takes "Where do submissions go", the owner, "After the visitor sends it", the mail and the limits. Publish takes the sites, the tags, Share and a closes-on date (`closes_at`). With the flag off, the three tabs stay.
+- **One Publish button.** It saves, then shows the present confirm. `PRIVACY_CODE` and each `IssueLines` section must open the step that holds the field.
+- **Fences.** New: `templates.test.ts` and `startBox.test.tsx`. Cases in `forms.test.tsx`, `editorState.test.ts`, `place.test.tsx`, `routing.test.tsx` and the `urlState` tests. `test_crm_forms.py` holds the mode key.
+- **Done when.** Each template saves and publishes with two changes. A stub test sees one `openAssistant` call with the sentence. A refused publish lands on the right step. With the flag off, the editor draws as before. Captures: light, compact, 320 px and the docked chat at 400 px. A timed walk takes under two minutes.
+- **Not in parallel with** any change of `FormEditor.tsx` or `FormsSection.tsx`.
+
+##### WF-3b. Click the page (task 6090)
+
+- **Value.** A person clicks a question on the real page, and only its settings show.
+- **Seam.** The frame is `srcDoc` with `sandbox=""`, so no click comes out today. Use `sandbox="allow-same-origin"` with no `allow-scripts`. The page still runs no script, and its CSP tag stays. The editor then listens on `contentDocument`. No server byte changes.
+- **The map.** The page already has `f_<key>`, `e_<key>`, `#form`, `h1`, `.intro` and `.logo`. A click on a landing part opens the Page card. The preview drops unfinished parts, so a part number would be wrong.
+- **Files.** `FormPreview.tsx` (`PageFrame`), new `W/lib/forms/pagePick.ts` and `W/components/forms/PartSettings.tsx`, `FormEditor.tsx`, `FieldRow.tsx`, `LookCard.tsx` and `LandingCard.tsx`.
+- **Watch.** A disabled send button may give no click, so read the point of the pointer. Stop each link. Keep the scroll and the pick when the frame loads again. Keep a list of the questions, because a keyboard user cannot pick in the frame.
+- **Fences.** New `pagePick.test.ts`. `forms.test.tsx:210` asserts `sandbox=""` now. It must assert `allow-same-origin` alone, and fail on `allow-scripts`. The golden `crm_form_plain_pages.json` must not change.
+- **Done when.** A click on each kind of part opens its settings, and Escape shows the list. A hostile label runs nothing in a real browser. Captures as for 3a.
+- **Not in parallel with** 3a or 3d.
+
+##### WF-5a. Answers to deals (task 6091)
+
+- **Value.** Each form and each source shows how many answers became deals.
+- **Files.** `G/forms.py`: the submissions route with `detail=1`, beside `_SUBMISSION_COUNTS_SQL`, adds `deals` and `won` for each tag and a date range. `W/components/forms/ResultsTab.tsx`, `W/lib/forms/resultsModel.ts` and `types.ts`. `A`: `crm_form_submissions` says the counts in one line, and no answer text.
+- **The count.** It counts distinct deals: `record_kind = 'deal'`, or the `converted_deal_id` of the lead. A module record and a linked contact are no deal.
+- **Fences.** `test_crm_forms_r8.py` (two orgs, a converted lead, a deleted deal, two answers with one deal), `test_crm_form_tools.py` and `results.test.tsx`.
+- **Done when.** Sent, deals and won show for each source, and the chat gives the same numbers. No path is new, so the route ledger does not change.
+- **The range (task 6103).** The submissions route takes `since`: a date, or a time with its offset. The list, the total, each source and the deals then take the answers from that instant on. The Results tab offers 7, 30 and 90 days and all time, and `?fdays=` keeps the choice in the link. `crm_form_submissions` takes "7 days" in its `since`. A range of 7 days is today and the 6 days before it. A day is a day in UTC, as for the daily cap and the bell. One cohort: a deal counts by its answer, whenever it was won.
+- **Parallel with** 3a. Not with PR 4259, which deletes a submission. `crm-funnel-screen` also edits `A`.
+
+##### WF-3c. A live form keeps a draft (task 6092)
+
+- **Value.** A person edits a live form in safety, presses Update, and can go back.
+- **Data.** `crm_forms.pending` is JSONB NULL. A new table `crm_form_versions` holds organization, form, number, values, actor and time. It has FORCE RLS and keeps the newest 50 for each form. No backfill: the first Update also stores the version before it.
+- **Routes.** `PUT` and `DELETE /crm/forms/{id}/pending`, `POST .../update`, `GET .../versions` and `POST .../versions/{n}/restore`. Update calls the one write, `forms.save_change`, with the stored keys and the version. So `check_publish` and `_check_move` still run. Restore fills `pending` only, and it never changes the live page.
+- **Safe by shape.** The door reads live columns only. `_FORM_COLUMNS` of `public_form.py` does not change. `PATCH` stays as it is.
+- **Files.** New `G/form_versions.py`. `G/forms.py`, `G/__init__.py`, `change_log.py` and the manifest `acb_common/app_manifests/crm.py`. `FormEditor.tsx`, new `HistoryPanel.tsx`, `formsApi.ts`, `followServer.ts` and `publishWords.ts`. `A`: one tool to update and one to go back, each with its card.
+- **Watch.** `form_new_module.py` also calls `save_change`, so it refuses with 409 while `pending` holds a value. A version holds no token. A restore of a page with a deleted picture says so. A bump of `version` by a pending save must keep the 409 of a second editor. Update the text of FX-13.
+- **Fences.** New `test_crm_form_versions_r8.py`. Also `test_crm_change_history_scan.py`, `test_tenant_coverage.py`, `test_org_purge_tenant.py`, `test_crm_forms_audit_r8.py` and `followServer.test.ts`. A door test: a pending save leaves the public bytes equal.
+- **Done when.** The public page does not move before Update. "Go back" then Update brings the old page back. A second org reads no version.
+- **OWNER (one answer, not a block).** May the chat save to `pending` with no card, as it does for a draft? Default: yes for the free keys. The five asks of WF-6a stay. Update always shows its card.
+
+##### WF-6b. The form in the chat (task 5906)
+
+- **Value.** A form that Mira makes shows in the chat as a picture of itself, with Open.
+- **Files.** A generative UI template `formPreview` whose data is the form id only: `src/components/genUITemplates.tsx` and `GENUI_TEMPLATE_SHAPES` in `acb_skills/write_artifact.py`, with the docstring. `A`: `_show_form_in_page` also emits it after a create, and never fails the write. The template reads `GET /crm/forms/{id}/preview` and draws it with a shared `PageFrame`. The BFF must pass HTML for this GET. Open goes to `?tab=forms&form=<id>`.
+- **Fences.** `test_genui_catalog_lockstep.py`, `test_crm_form_write_tools.py` and `serverParity.test.ts`. The card never holds a token or a visitor answer.
+- **Done when.** One card shows for a new form, with no second one when the Forms tab is open. A deleted form shows "This form is not here.". The frame has no right.
+- **Parallel with** 3a and 5a, after the lead names one owner for `A`.
+
+##### WF-3d. Choose many, rating, "show only if" (task 6093)
+
+- **Value.** A form asks better questions, and hides the ones that do not apply.
+- **Files.** `gateway/form_targets.py` (`FORM_TYPES`), `G/forms.py` (`FormFieldIn`, `check_mappings`, `HISTORY_FIELD_KEYS`), `G/form_page.py` (`_input`, `_field`, `_SCRIPT`), `G/public_form.py` (`check_values`, `summary`, the view config), `G/form_test.py`, and `G/form_new_module.py` with `form_module_plan.py`. `W`: `FieldRow.tsx`, `editorState.ts`, `previewModel.ts` and `ResultsTab.tsx`. `A`: the field schema.
+- **Rules.** `show_if` is `{key, is}` on one earlier dropdown or choose-many question. The server decides. The server drops a hidden answer. It is never required and never stored. The switch question of `routing` may not be hidden. Choose many saves as the text of its choices. A rating saves as a number from 1 to 5.
+- **Watch.** An old gateway refuses a stored new type. So the flag flips only after the release is final, as in WF-2d point 10.
+- **Fences.** `test_crm_public_form.py`, `test_crm_public_form_r8.py`, `test_crm_form_test.py`, `test_crm_form_routing.py`, `test_form_module_plan.py` and `editorState.test.ts`. The golden plain pages stay equal for a form with no new key.
+- **Built 2026-12-11.** See "WF-3d build notes".
+- **Done when.** A hidden required question does not block a post. A post that forces a hidden key stores nothing for it. Keyboard and 320 px pass. With no script, each question shows.
+- **Not in parallel with** 3e, 5b, or `crm-events`, which edits `public_form.py`.
+
+##### WF-3e. The sixth look and the layouts (task 6094)
+
+- **Value.** A form fits the place where it goes.
+- **Cut.** Two PRs. First: the look `picture`, one line, one question at a time. Then: popup and side tab.
+- **Files.** `G/form_design.py` (`LOOKS`, a new key `layout`) and `G/form_page.py`. Then `public/embed/form.js` and `G/form_embed.py`. `W`: `LookCard.tsx`, `lib/forms/design.ts` and `EmbedTab.tsx`. `A`: the `design` schema.
+- **Watch.** The embed script stays under 3,072 bytes. An old pasted line keeps its result. The picture is a `form_pictures` id, and it goes into the page as `data:`.
+- **Fences.** `test_crm_form_design.py`, `test_crm_form_pictures.py`, `test_crm_form_embed.py`, `embedScript.test.ts` and `design.test.ts`.
+- **Done when.** Each layout passes at 320 px, by keyboard and in an iframe. Focus goes into the popup and back out.
+
+##### WF-5b. Saw and started (task 6095). OWNER first
+
+- **Value.** A person sees where visitors stop.
+- **Data.** `crm_form_daily` holds organization, form, day, tag, event and count. It has FORCE RLS. It holds no address, no page and no visitor.
+- **Saw.** `FormSurface.view` adds one, in its own savepoint, beside `form_seen.record`. A failure never hurts the page.
+- **Started.** Caddy passes three requests only. One way needs no new path: a post to `/f/<token>/submit` with `{"event": "started"}`. But it takes one of the 10 posts a minute of an address, so a stall tablet would lose half. It needs its own limiter action in `gateway/public_door.py`.
+- **Files.** `G/public_form.py`, `G/form_page.py`, `gateway/public_door.py`, new `G/form_stats.py`, `G/forms.py`, `ResultsTab.tsx` and `A`.
+- **Fences.** New `test_crm_form_stats_r8.py`. Also `test_crm_public_form_r8.py`, `test_tenant_coverage.py` and `test_org_purge_tenant.py`. A start makes no submission, event, lead or daily-cap count.
+- **Done when.** Saw, started, sent and deals show for each source. A closed form and a preview add nothing.
+- **OWNER.** (1) `crm_complete.md` says "No visitor tracking before a form". Is a count with no person allowed? (2) May the page send "started"? If not, ship Saw only.
+
+##### WF-3f. The file question (task 6095). OWNER first
+
+- **Value.** A visitor sends a photo or a drawing with the answer.
+- **OWNER.** An open upload for the internet needs answers first. Which types, which size, how long, and who reads it? The door stops at 16 KiB, so it needs a new limit and perhaps a new Caddy path. Reuse the confined child of `form_pictures.py`. Do not build before the answers.
+
+##### Order of work
+
+- **Wave 1, in parallel:** WF-3a and WF-5a. WF-6b joins when the funnel screen frees `A`.
+- **Wave 2:** WF-3b, then WF-3c. **Wave 3:** WF-3d, then WF-3e. The owner's slices go last.
+- **WF-3 is done when** a person types one sentence, changes two things and publishes in under two minutes. No test calls a real model: a stub answers `crm_create_form`. The one real timed run needs a yes of the owner, because it costs money.
+- **OWNER also:** flip each flag after a preview.
+
+#### WF-6b build notes (task 5906, 2026-12-11)
+
+**Status: BUILT 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`.**
+
+- **The card.** `formPreview` is a template of `genUITemplates.tsx`, and its file is `src/components/FormPreviewCard.tsx`. Its data is `{ form_id }`, so it never holds a token or an answer of a visitor. `GENUI_TEMPLATE_SHAPES` and `GENUI_TEMPLATES` in `write_artifact.py` name it, and the docstring lists one more name.
+- **The emit.** `_show_form_card` in `agent-crm/agents.py` runs after `_show_form_in_page` in `crm_create_form`. It reads `form_studio` of `GET /crm/mode`. With the flag off it draws nothing. It never fails the write.
+- **One card.** `FormsSection` tells `setShownForm` (`lib/forms/formCard.ts`) which form it shows. The card of that form draws nothing while the tab shows it.
+- **The frame.** It is `PageFrame`, with `sandbox=""` and no script. A phone frame that is wider than its room takes a left offset. It then centres in a 400 px dock. The picture is `inert`, and the card reads when it comes into view. A failed read keeps Open and offers Try again.
+- **Fences.** `formCard.test.ts`, `crm-form-chat.spec.ts` (browser, with a stub), and the tests at the end of `test_crm_form_write_tools.py`. `test_genui_catalog_lockstep.py` and the golden `specialists_retired_off.json` took the new name.
+
+#### WF-3a build notes (task 6089, 2026-12-11)
+
+**Status: BUILT 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`.** With the flag on, the Forms tab shows a start box and the editor has four steps. With the flag off, the tab draws as before.
+
+- **The flag.** `CRM_FORM_STUDIO_ORGS`, empty, in `OWNER_ONLY_FLAGS`. `GET /crm/mode` gives `form_studio`. It acts only where `CRM_FORMS_ORGS` names the org too. It changes the screen only, so it gives no new route and no new right. OWNER-GATE: the owner flips it after a preview.
+- **The start box.** It sits over the list, or in place of the empty state. The member types one sentence and presses "Make it", or picks a template. "Blank" opens an empty form.
+- **The sentence** goes to the chat with `openAssistant({ text: "Make a web form: …", fresh: true })`. It makes one call and no model call of its own. The `crm-forms` pack and `crm.open_form` do the rest.
+- **A template** saves a draft with `getFormsApi().create()`. The six are Contact us, Request a quote, Event sign-up, Brochure download, Service request and Dealer application. Each one is pure data in `lib/forms/templates.ts`.
+- **A copy** is the row action "Duplicate". It adds "(copy)" and drops the thank-you mail. It saves a draft.
+- **The privacy contact.** A new form, a template and a copy take the address of the member when they have no contact. The Publish button fills it for a draft that has none, and the publish confirm names it.
+- **The steps.** Design (`edit`), Answers (`answers`), Share (`embed`) and Results (`results`). Only the button says Publish. After "Go live" the editor opens Share, with the link and the code first. Design shows the questions before the look. `STEP_OF` in `editorState.ts` says the step of each section. A refused save opens the step of its first problem. A publish that the server refuses for the privacy contact opens Answers.
+- **One Publish button.** It saves what changed and then shows the publish confirm. For a new form, the section shows the confirm, because the first save opens another editor.
+- **A closing day.** Publish has "Close on a day". It writes `closes_at` as the end of that day in UTC.
+- **A new form** has no Share and no Results step until the first save.
+- **The fences.** `templates.test.ts`, `startBox.test.tsx`, and the new cases in `forms.test.tsx`, `forms.test.ts`, `editorState.test.ts`, `place.test.tsx` and `routing.test.tsx`. `test_crm_forms.py` holds the mode key. A one-off check showed the editor and the list as the same bytes with the flag off.
+- **Not built here.** The timed walk of under two minutes with a real model needs a yes of the owner.
+
+#### WF-3b build notes (task 6090, 2026-12-11)
+
+**Status: BUILT 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`.** A person clicks a part of the page on Design, and only the settings of that part show. Escape shows the list of the questions again.
+
+- **The right of the frame.** `PageFrame` takes `sandbox=""`, and the editor alone gives it the prop `pick`. Then the value is `allow-same-origin` (`PICK_SANDBOX`). Nobody may add `allow-scripts`: with both, the page could act as the member.
+- **What the app does with it.** The frame is `inert`, so no pointer and no key reaches the page and no link can be followed. A layer of the app over it takes the pointer. `elementFromPoint` on the document of the frame finds the part. The app puts no listener on that document, because WebKit runs none in a frame with no script (bug 218086). The layer scrolls, and the page follows it. The app reads ids and class names. It writes the scroll place and the open state of a question, and nothing else.
+- **The map.** `lib/forms/pagePick.ts` holds it. A question opens its settings. The headline, the line under it and the button open the words. The logo and the ground open the look. The notice and the marketing box open the consent. A part of a landing page opens the Page card.
+- **The list.** With the steps on, Design shows one short row for each question. A click on a row opens that question. The list is the way of the keyboard.
+- **Room.** From 768 px of pane, the Phone page shows at true size beside the settings. With the flag off the rule stays 896 px.
+- **Share** shows the link and Copy first, above "Send a test".
+- **The fences.** `pagePick.test.ts`, `forms.test.tsx`, and in a real browser `e2e/crm-form-pick.spec.ts`. That spec draws a page of hostile markup with no CSP tag, and it proves that nothing runs.
+
+#### WF-3c build notes (task 6092, 2026-12-11)
+
+**Status: the server, the chat and the screen are BUILT 2026-12-11, in review, migration 715, dark behind `CRM_FORM_DRAFT_ORGS`.** Do not flip the flag before the screen is on production. The chat would keep drafts that the editor does not show.
+
+- **The flag.** `CRM_FORM_DRAFT_ORGS`, empty, in `OWNER_ONLY_FLAGS`. It acts only where `CRM_FORMS_ORGS` names the org too. `GET /crm/mode` gives `form_draft`. With the flag off, each new route is 404, no new SQL runs, and the answers are the answers of before.
+- **The data.** Migration 715 adds `crm_forms.pending` and the table `crm_form_versions`. `pending` holds only the keys that differ from the live form. `pending_base` holds the live value of each of those keys, from when it went in. `pending_by` and `pending_at` name the last save of the draft.
+- **The routes** are in `form_versions.py`. Each write needs a CRM admin, names the `version` of the form and bumps it. A stale version is 409 `version_conflict`.
+
+| Route | Body | Answer |
+|---|---|---|
+| `PUT /crm/forms/{id}/pending` | `version` and each key that changes. It replaces the whole draft. `rebase` names the keys that stay after `live_changed` | The form, with `pending` |
+| `DELETE /crm/forms/{id}/pending?version=` | None | The form, with `pending` null |
+| `POST /crm/forms/{id}/update` | `version` | The form. 409 `nothing_pending` |
+| `GET /crm/forms/{id}/versions` | None | `items`, each with `number`, `by`, `at`, `live` and `changed` |
+| `GET /crm/forms/{id}/versions/{number}` | None | One of those rows, with `content` and `missing_pictures` |
+| `POST /crm/forms/{id}/versions/{number}/restore` | `version` | The form, `missing_pictures` and `left_out`. 409 `version_gone` |
+| `POST /crm/forms/{id}/test` | `draft: true` beside the keys of today | The test of the draft. It keeps nothing. 409 `nothing_pending` |
+| `GET /crm/forms` | None | Each row gains `has_pending` |
+
+- **The states.** Only a live or a paused form keeps a draft. Else the answer is 409 `form_not_live` or `form_closed`. A discard works in each state.
+- **The checks.** A PUT runs the checks of a save. Update calls `forms.save_change`. So it runs the checks of a publish, of a move and of a mailbox.
+- **The versions.** An Update keeps the version that it made. It also keeps the one that was live before it, when no version holds it. The newest 50 stay. A version holds no token, no approval and no answer of a visitor.
+- **Go back** fills `pending` only, and it replaces the draft of before. A picture that is gone comes back in `missing_pictures`, and the Update is then 422 `unknown_picture`. The sweep of the shelf keeps a picture that a draft names. It does not keep a picture that only an old version names. A closing time that is past does not come back, and `left_out` names it.
+- **A draft never takes a newer live change back.** While the flag is on, a PATCH of a key that waits is 409 `draft_pending`. A PATCH of another key changes the live form at once. When a live value changed with the flag off, and the draft holds another value, Update is 409 `live_changed` and names the keys. The person discards the draft or takes the key out of it.
+- **The module.** The module of WF-2d is 409 `draft_pending` while a draft waits.
+- **The privacy notice.** A draft moves no notice. After an Update, a post that holds the old notice gets 422 `reload`, as after a PATCH.
+- **The chat.** `crm_update_form` saves a change of a live form to the draft. A free key needs no card, and the five asks of WF-6a stay. The owner has not answered this point, so the default of the slice stands. `crm_publish_form_changes` always shows its card. `crm_restore_form` shows one too. Both are in the dark pack `crm-form-drafts`, and the Forms tab loads it. The owner's "no" is one constant, `_FORM_WAITS_ACTS_AT_ONCE`. `crm_get_form` shows the form with its draft on top. `crm_publish_form` refuses a live form with a draft and names the other tool.
+- **The thank-you mail.** The chat does not publish a draft that holds it, because the card has no words for it. The editor does.
+- **The screen.** `form_draft` of the mode turns it on. With the flag off, the editor and the list draw what they drew before. The editor of a live or a paused form shows the draft over the live values, and each save is a PUT.
+  - `DraftBar.tsx` says "Live, with changes not published", who saved and when, what changes, and Discard. The list says "With changes not published".
+  - Update saves the edits first. Then its question lists each change in plain words. It says that a new mail text needs a new approval.
+  - `HistoryPanel.tsx` shows the versions. A member sees the page of one before "Go back to this".
+  - After `live_changed`, each part offers "Keep the live value" and "Use my change". Each choice is one PUT.
+  - A member who is not a CRM admin sees the state, and no Update, Discard or "Go back".
+  - The card of WF-6b reads `GET /crm/forms/{id}/preview`, which shows the draft.
+- **The fences.** `test_crm_form_versions_r8.py` (R8) and `test_crm_form_draft_tools.py`. For the screen, `drafts.test.ts`, `draft.test.tsx` and `e2e/crm-form-draft.spec.ts`.
+
 ### CRM-M11. Consent and suppression (#1439) — Wave 5
 
 **Gate.** **HIGH tier.** Wording v1 is below (D175.4). A lawyer reads it before the first real event. **Build this with CRM-M10, never after it.**
@@ -2774,6 +3061,21 @@ Before each send, the queue checks the org switch, the suppression list and a na
 4. No mail goes out while the org's switch is off.
 
 **Fence.** `tests/unit/test_crm_thank_you_queue.py` (S13b, R8). `tests/unit/test_crm_thank_you_send.py` and `tests/unit/test_crm_thank_you_send_r8.py` (S13c, R8).
+
+#### WF-3d build notes (task 6093, 2026-12-11)
+
+1. **The types.** `multiselect` is stored as the Studio type `multiSelect`, and `rating` as `rating`. `G/form_kit.py` holds each rule, with no SQL and no flag.
+2. **The rule.** `show_if` is `{key, is}` on the stored question, and only when there is one. So a form with no rule keeps its stored bytes. A save refuses a rule that cannot work with 422 `show_if_invalid`. A stored rule that cannot work hides nothing.
+3. **The server decides.** `public_form.check_values` drops the answer of a hidden question, and never asks for it. A question whose source is hidden is hidden too. The page reads the same list as `C.rules`. A retry of a failed answer follows the rules too.
+4. **What a publish counts.** A question with a rule can hide. So it fills no required CRM field and it names no person.
+5. **Where an answer goes.** Choose many fits long text only: a description, a custom `textarea` and a module `longText`. A custom `text` holds 255 letters, so it does not fit. A rating fits a custom `number` or `decimal`, and a module `number` or `rating`. The submission keeps the choices as a list, because a choice may hold a comma.
+6. **The flag.** `CRM_FORM_KIT_ORGS` gates a save (409 `kit_off`), the types of `GET /crm/forms/targets` and the editor. A form that holds the kit keeps its page and its saves after a flip back. ⚠️ A waiting change of a live form is different: the check reads the live form. So a change that adds a kit question gets 409 `kit_off` on a save and on Update. The way out is Discard, or the flag on again.
+7. **The page.** Only a form of the kit gets the CSS and the script of the kit. `form_page.kit_script` makes that script from the plain one, and an import fails when the plain one moves. Each choice is a native tick box or radio button in a `fieldset`. A rating draws as five numbered boxes, with the radio button over each box. When a page is older than its form, the server can mark a question that the page hides. The page then shows it and drops its rule, so the visitor can answer.
+8. **⚠️ No script.** Each question shows with no script. But no visitor can SEND a form with no script, and that was so before this slice. The CSP has `form-action 'none'`, and the door takes JSON only. The script also adds the fill-time token and the consent version. To change that is a change of the public door, so it needs a decision of the owner.
+9. **The chat.** `crm_create_form` and `crm_update_form` take the new keys. Each card and `crm_get_form` say the rule in words, with the words of the question and not its key.
+10. **Not built.** A CRM field of the type `multiselect` is not a place for an answer yet. An optional rating cannot be cleared after a pick.
+
+Fences: `test_crm_form_kit.py`, `test_crm_form_kit_r8.py` (R8), `kit.test.ts`, `kit.test.tsx` and `e2e/crm-form-kit.spec.ts`. The browser test draws `tests/fixtures/crm_form_kit_page.html`, and `test_crm_form_kit.py` fails when the page differs.
 
 #### S13 build notes (tasks 5348 to 5351, 2026-12-05, after the Opus audit)
 

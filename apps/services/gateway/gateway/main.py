@@ -115,6 +115,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Fence: tests/unit/test_secret_startup_check.py.
     check_startup_secrets("gateway", settings)
 
+    # Task 6072: one read of two tiny files, in a thread. It only logs the error
+    # ``attachment.reader_unavailable`` when no attachment can be read here.
+    try:
+        import threading
+
+        from acb_skills.attachment_child import check as _check_reader
+        threading.Thread(target=_check_reader, name="attachment-check", daemon=True).start()
+    except Exception:  # a missing log line only
+        pass
+
     # A flag flip is a SIGHUP, not a restart (gateway/flag_reload.py). After
     # the logging set-up, so its lines are formatted. `/version` reports it.
     try:
@@ -667,6 +677,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         from gateway import chat_summary_job  # noqa: F401
     except Exception as exc:
         _log.warning("gateway.chat_summary_jobs_skipped", error=str(exc))
+    try:
+        # What happened in a team chat (TC-5a, gateway/team_chat_insights_job.py):
+        # the kind and its seed hook register at import. Dark: the seed needs
+        # TEAM_CHATS_ORGS and the Router on. Its own try, as above.
+        from gateway import team_chat_insights_job as _team_chat_insights  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.team_chat_insights_jobs_skipped", error=type(exc).__name__)
     try:
         # The retention of the waiting chat cards registers its prune hook at
         # import (task 3435, orchestrator/pending_ask.py). A route imports the

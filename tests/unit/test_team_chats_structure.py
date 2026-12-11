@@ -31,11 +31,104 @@ def _sources() -> Iterator[tuple[Path, str]]:
 
 @pytest.mark.parametrize(("table", "writer"), [
     ("team_channels", "store.py"), ("team_channel_readers", "store.py"),
-    ("team_channel_messages", "ingest.py"), ("team_channel_imports", "ingest.py")])
+    ("team_channel_messages", "ingest.py"), ("team_channel_imports", "ingest.py"),
+    ("team_channel_insights", "insights.py"), ("team_channel_insight_marks", "my_day.py")])
 def test_each_table_has_one_writer(table: str, writer: str) -> None:
     """One module adds a row. A second one is a second seam."""
     pattern = re.compile(rf"INSERT\s+INTO\s+{table}\b", re.I)
     assert {p for p, src in _sources() if pattern.search(src)} == {_PACKAGE / writer}
+
+
+def test_one_module_changes_a_mark() -> None:
+    """TC-6 (§6.3). A mark of one member must never move by another door."""
+    pattern = re.compile(r"(INSERT\s+INTO|UPDATE)\s+team_channel_insight_marks\b", re.I)
+    assert {p for p, src in _sources() if pattern.search(src)} == {_PACKAGE / "my_day.py"}
+
+
+def _imports(path: Path) -> set[str]:
+    out: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
+        if isinstance(node, ast.ImportFrom):
+            out |= {f"{node.module}.{a.name}" for a in node.names} | {str(node.module)}
+        elif isinstance(node, ast.Import):
+            out |= {a.name for a in node.names}
+    return out
+
+
+#: The modules that read an insight. A second reader is a second place where a
+#: person whom no admin named can see one.
+_READS = ("insights", "insight_batch", "my_day")
+
+
+def test_no_module_of_the_shell_the_reach_or_the_brief_reads_an_insight() -> None:
+    """D-TCH-10 (§7.8 item 7). A card of the feed also reaches WhatsApp, the
+    stored brief, a second model and a copy in Redis."""
+    gateway = _PACKAGE.parent
+    files = [f for tree in ("routes/shell", "reach", "brief")
+             for f in sorted((gateway / tree).rglob("*.py"))]
+    files += [gateway / "routes" / f"{name}.py" for name in ("brief_today", "chat_brief")]
+    assert len(files) > 20, "the scan finds the modules"
+    for path in files:
+        named = {n for n in _imports(path) if "team_channels" in n or "team_chats" in n}
+        assert not {n for n in named if n.rsplit(".", 1)[-1] in _READS}, path
+        # And no SQL of their own on the two tables.
+        assert "team_channel_insight" not in path.read_text(encoding="utf-8-sig"), path
+    # And of the whole platform, two routes and the job read one.
+    users = {p for p, src in _sources() if p.parent != _PACKAGE and "team_channels" in src and any(
+        n in ("gateway.team_channels.insights", "gateway.team_channels.my_day")
+        for n in _imports(p))}
+    assert users == {gateway / "routes" / "team_chats" / "reads.py",
+                     gateway / "routes" / "team_chats" / "my_day.py",
+                     gateway / "team_chat_insights_job.py"}
+
+
+def test_no_kind_of_the_feed_is_a_team_chat() -> None:
+    from gateway.routes.shell import feed_rank
+
+    assert len(feed_rank.BASE) > 10
+    assert not [k for k in feed_rank.BASE if "team" in str(k).lower() and "chat" in str(k).lower()]
+
+
+def test_only_the_job_imports_the_read_of_the_job() -> None:
+    """TC-5a (§6.2). ``insight_batch`` reads a group with no member, so a route
+    that imports it shows a group to a person whom no admin named. The prompt
+    takes its ``Batch`` type."""
+    users = set()
+    for path, src in _sources():
+        if "insight_batch" not in src or path.name == "insight_batch.py":
+            continue
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, ast.ImportFrom):
+                names = {f"{node.module}.{a.name}" for a in node.names} | {str(node.module)}
+            elif isinstance(node, ast.Import):
+                names = {a.name for a in node.names}
+            else:
+                continue
+            if any(n.endswith("team_channels.insight_batch") for n in names):
+                users.add(path)
+    assert users == {_PACKAGE.parent / "team_chat_insights_job.py", _PACKAGE / "insight_prompt.py"}
+    # The prompt runs nothing of it.
+    prompt = (_PACKAGE / "insight_prompt.py").read_text(encoding="utf-8")
+    assert "from gateway.team_channels.insight_batch import Batch\n" in prompt
+
+
+def test_only_the_chat_tool_looks_in_the_groups() -> None:
+    """TC-7 (§7.9, item 6). The search route, the MCP door and the palette read
+    no name of the look in the groups."""
+    from acb_skills import company_search_tools as cs
+    from agent_edge import tools as edge
+    from gateway.retrieval import sources
+    from gateway.routes.shell import search
+
+    assert "team_chat_rows" in Path(cs.__file__).read_text("utf-8")
+    read = [Path(edge.__file__), *Path(sources.__file__).parent.glob("*.py"),
+            *Path(search.__file__).parent.glob("*.py")]
+    assert len(read) > 10, "non-vacuity"
+    for path in read:
+        text = path.read_text("utf-8")
+        assert "team_chat_rows" not in text, path
+        # The command bar may open the page of the groups, so it may hold the link.
+        assert path.name == "intent.py" or "team-chats" not in text, path
 
 
 #: A status write that can leave a member not active. ``'active'`` is the one
