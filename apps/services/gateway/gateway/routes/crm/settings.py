@@ -136,8 +136,10 @@ from gateway.routes.crm.flags import (
     form_landing_allowed,
     form_studio_allowed,
     forms_allowed,
+    funnel_allowed,
     modules_allowed,
     pipelines_allowed,
+    value_groups_allowed,
 )
 from gateway.routes.crm.records import refuse_nul
 from gateway.routes.crm.seed import seed_native_pipeline
@@ -203,6 +205,8 @@ _RESET_DELETES: tuple[str, ...] = (
     "crm_convert_mappings",
     # CRM-Q28: the weekly digests count the records of the old setup.
     "crm_digests",
+    # CRX 2b (task 6056): the value groups hold the values of the old records.
+    "crm_value_group_members", "crm_value_groups",
 )
 
 #: MIR-1b (``crm_connectors.md`` §4.8): the setup check and the setup change
@@ -465,6 +469,18 @@ class CrmModeModel(BaseModel):
     form_landing: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 4c (task 6059): ``true`` when ``CRM_FUNNEL_ORGS`` gives this Native CRM
+    #: the funnel of drop-offs. Each other CRM leaves it OUT. Each funnel route
+    #: checks the flag again (404).
+    funnel: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 2b (task 6056): ``true`` when ``CRM_VALUE_GROUPS_ORGS`` holds the org.
+    #: The settings of an admin then show "Group values", and the filter bar of
+    #: the leads shows the lead source. Each other CRM leaves it OUT.
+    value_groups: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRM-FORMS WF-3a (task 6089): ``true`` when ``CRM_FORM_STUDIO_ORGS`` lets
     #: the Forms tab of this Native CRM show the start box and the four steps.
     #: Each other CRM leaves it OUT. It changes the screen only.
@@ -517,6 +533,8 @@ async def get_crm_mode(
         forms=True if mode == "native" and forms_allowed(org) else None,
         modules=True if mode == "native" and modules_allowed(org) else None,
         form_landing=True if mode == "native" and form_landing_allowed(org) else None,
+        funnel=True if mode == "native" and funnel_allowed(org) else None,
+        value_groups=True if mode and value_groups_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
     )
 

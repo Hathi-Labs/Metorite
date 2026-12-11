@@ -28,6 +28,18 @@ function draw(over: Partial<AlsoSyncViewProps> = {}): string {
   );
 }
 
+describe("AlsoSyncView, quiet (the settings window)", () => {
+  it("names the section for what it does, draws the mark and the address in the text colour, and a real Add button", () => {
+    const html = draw({ quiet: true });
+    expect(html).toContain("Add the calendars of your mailboxes");
+    expect(html).not.toContain("Mailboxes whose calendar is not synced");
+    expect(html).toContain("ada@example.com");
+    expect(html).not.toMatch(/text-muted-foreground">ada@example.com/);
+    expect(html).toMatch(/aria-hidden="true"[^>]*>G<\/span>/);
+    expect(html).toContain('data-variant="secondary"');
+  });
+});
+
 describe("AlsoSyncView", () => {
   it("draws nothing while loading, when not enabled, or with no offer", () => {
     expect(draw({ list: undefined })).toBe("");

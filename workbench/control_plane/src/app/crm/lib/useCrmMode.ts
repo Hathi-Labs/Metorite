@@ -253,6 +253,15 @@ export function useModulesFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.modules === true;
 }
 
+/**
+ * CRX 4c (task 6059): true when this Native CRM gets the funnel of drop-offs
+ * (`funnel` of `GET /crm/mode`, behind `CRM_FUNNEL_ORGS`). The same one read as
+ * the labels. The route checks the flag again, so a stale true gets a 404.
+ */
+export function useFunnelFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.funnel === true;
+}
+
 export type CoreStatesState = {
   /** `null` with no `entities` block: the rail and `/crm` draw as before. */
   states: CoreStates | null;

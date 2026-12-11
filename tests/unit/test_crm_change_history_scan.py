@@ -152,8 +152,9 @@ def test_one_writer_of_the_table() -> None:
     assert "_INSERT_SQL" in ast.unparse(fn)
     assert "_tenant_session" not in ast.unparse(fn)
 #: What locks the thing of an Undo: a read ``FOR UPDATE``, the lock seam of
-#: ``core.load_row``, the lock of the settings row, or ``admin._current``.
-_LOCKS = ("FOR UPDATE", "lock=True", "_LOCK_SETTINGS_SQL", "_current(")
+#: ``core.load_row``, the lock of the settings row, ``admin._current``, or the
+#: one lock that each write of a value group takes first (CRX 2b).
+_LOCKS = ("FOR UPDATE", "lock=True", "_LOCK_SETTINGS_SQL", "_current(", "await _lock(db)")
 def _undo_functions(root: Path = _CRM) -> dict[str, tuple[str, dict[str, ast.AST]]]:
     """``file::function`` → (its source, the functions of its module), for
     each function that ``@change_log.undoes(...)`` registers."""
@@ -180,7 +181,7 @@ def test_each_undo_function_locks_its_thing_before_the_check() -> None:
     checks the values, so a write between the check and the Undo waits.
     Mutation: drop the lock of one Undo function → red by name."""
     found = _undo_functions()
-    assert len(found) == 8, sorted(found)
+    assert len(found) == 9, sorted(found)
     late = []
     for name, (source, funcs) in sorted(found.items()):
         first_lock = min((source.find(m) for m in _LOCKS if m in source), default=-1)

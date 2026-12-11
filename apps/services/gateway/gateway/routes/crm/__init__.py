@@ -83,6 +83,11 @@ the Field map.
 migration; the weighted-₹ expression it shares with ``pipeline`` lives in
 ``core.WEIGHTED_SQL`` so there is exactly one copy of the formula.
 
+``funnel.py`` is CRX rung 4c (task 6059, ``crm_complete.md`` §7) — ``GET
+/crm/reports/funnel/v2`` and its ``/dropped``: how far the records of one
+pipeline came, and where they dropped off. Read only. Its module docstring
+holds the rules of the numbers. An org outside ``CRM_FUNNEL_ORGS`` gets 404.
+
 ``settings.py`` is WS-53 CRM-T5 — ``GET`` and ``PATCH /crm/settings``, the
 organization's CRM mode and its access rule, admin only. Its two helpers
 register no routes: ``access.py`` holds the router dependency that ``core``
@@ -161,6 +166,11 @@ catalog product. The product is a Studio object of the system package
 a Studio object of the system package ``crm``. ``modules.py`` asks it first for
 a name that starts with ``m_``. An org outside ``CRM_MODULES_ORGS`` gets 404.
 
+``value_groups.py`` is CRX rung 2b (task 6056) — ``/crm/value-groups``, the
+groups of the values of a field, and the readers that count them (tables
+``crm_value_groups`` and ``crm_value_group_members``). An org outside
+``CRM_VALUE_GROUPS_ORGS`` gets 404.
+
 ``form_module.py`` is WF-2c (task 5896): a module of the company as the place
 of a form's answers. It adds no route. It is one ``TargetSource`` of
 ``gateway/form_targets.py``.
@@ -238,6 +248,7 @@ from gateway.routes.crm import form_pictures as _form_pictures  # noqa: F401
 from gateway.routes.crm import form_preview as _form_preview  # noqa: F401
 from gateway.routes.crm import form_test as _form_test  # noqa: F401
 from gateway.routes.crm import forms as _forms  # noqa: F401
+from gateway.routes.crm import funnel as _funnel  # noqa: F401
 from gateway.routes.crm import home as _home  # noqa: F401
 from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401
 from gateway.routes.crm import mapping_plans as _mapping_plans  # noqa: F401
@@ -260,6 +271,7 @@ from gateway.routes.crm import suggestions as _suggestions  # noqa: F401
 from gateway.routes.crm import sync as _sync  # noqa: F401
 from gateway.routes.crm import sync_zoho as _sync_zoho  # noqa: F401
 from gateway.routes.crm import terms as _terms  # noqa: F401
+from gateway.routes.crm import value_groups as _value_groups  # noqa: F401
 from gateway.routes.crm import verified_queries as _verified_queries  # noqa: F401
 from gateway.routes.crm import views as _views  # noqa: F401
 from gateway.routes.crm.core import router

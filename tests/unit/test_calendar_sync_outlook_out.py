@@ -59,7 +59,7 @@ async def test_the_graph_code_alone_is_not_found_too() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_conflict_is_exists_and_another_failure_keeps_its_graph_code() -> None:
+async def test_a_conflict_is_exists_and_a_403_is_forbidden() -> None:
     http = FakeHttp().on("POST", "/calendars/CAL/events",
                          answer({"error": {"code": "ErrorDuplicate"}}, 409))
     with pytest.raises(ProviderError) as info:
@@ -69,7 +69,14 @@ async def test_a_conflict_is_exists_and_another_failure_keeps_its_graph_code() -
                          answer({"error": {"code": "ErrorAccessDenied"}}, 403))
     with pytest.raises(ProviderError) as info:
         await prov(http).upsert_event(cred(), "CAL", block(), None)
-    assert info.value.code == "ErrorAccessDenied"
+    # Task 5844: one word for both providers, so the sync skips a shared
+    # calendar and the settings explain it. The Graph word goes to the log.
+    assert info.value.code == "forbidden"
+    http = FakeHttp().on("POST", "/calendars/CAL/events",
+                         answer({"error": {"code": "ErrorQuota"}}, 400))
+    with pytest.raises(ProviderError) as info:
+        await prov(http).upsert_event(cred(), "CAL", block(), None)
+    assert info.value.code == "ErrorQuota"  # another failure keeps its word
 
 
 @pytest.mark.asyncio

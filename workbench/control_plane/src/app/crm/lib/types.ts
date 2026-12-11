@@ -291,7 +291,20 @@ export type CrmReports = {
   funnel: FunnelReport;
   winLoss: WinLossReport;
   owners: OwnerLeaderboard;
+  /** The leads and conversions of each lead pipeline (CRM-M3f). Null when the read failed. */
+  leadPipelines?: LeadPipelineReport | null;
 };
+
+/** One row of `GET /crm/reports/lead-pipelines`. `id` is null for the default list. */
+export type LeadPipelineRow = {
+  id: string | null;
+  name: string;
+  leads: number;
+  converted: number;
+  percent: number;
+};
+
+export type LeadPipelineReport = { pipelines: LeadPipelineRow[] };
 
 type Provenance = {
   source?: string;

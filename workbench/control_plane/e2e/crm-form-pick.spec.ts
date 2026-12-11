@@ -20,7 +20,7 @@ const WORST = `<!doctype html><html><head><meta http-equiv="refresh" content="1;
 <h1>Hello ${BAD}<svg onload="parent.__ran=1"></svg></h1>
 <p class="intro" onpointerdown="parent.__ran=1">Intro ${BAD}</p>
 <p><a id="js" href="javascript:parent.__ran=1">A script link</a></p>
-<p><a id="away" href="/evil-link" target="_top">A link</a> <a id="here" href="/evil-here" target="_self">A link in the frame</a></p>
+<p><a id="away" href="/evil-link" target="_top">A link</a> <a id="here" autofocus href="/evil-here" target="_self">A link in the frame</a></p>
 <iframe srcdoc="<script>top.__ran=1;parent.parent.__ran=1</script>" width="10" height="10"></iframe>
 <form id="form" action="/evil-post" method="post">
 <div class="f"><label for="f_FIELD">Name <b onclick="parent.__ran=1">bold</b></label><input id="f_FIELD" autofocus onfocus="parent.__ran=1"></div>
@@ -70,26 +70,42 @@ const wide = async (page: Page) => page.setViewportSize({ width: 1600, height: 9
 test("a hostile page runs nothing, and it can send the member nowhere", async ({ page }) => {
   test.setTimeout(120_000);
   await wide(page);
+  // A slow picture: the page shows long before it has loaded.
+  let seenSlow = 0;
+  await page.route("**/x", async (route) => {
+    seenSlow += 1;
+    await new Promise((done) => setTimeout(done, 6000));
+    await route.abort().catch(() => {});
+  });
   const { asked } = await open(page, worst());
   await expect(page.locator('iframe[title="Form preview"]')).toHaveAttribute("sandbox", "allow-same-origin");
   const f = frame(page);
   await expect(f.locator("h1")).toBeVisible();
+  // At once, before the load of the page ends: a click and Enter on a link of the frame itself.
+  const early = (await f.locator("#here").boundingBox())!;
+  await page.mouse.click(early.x + 5, early.y + 5);
+  // The link asks for the focus itself, and Tab walks past the page. Enter finds no link either way.
+  const inFrame = () => page.evaluate(() => document.activeElement?.tagName === "IFRAME");
+  expect(await inFrame()).toBe(false);
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Preview the thank-you" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(page.locator("[data-forms-layer]")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  expect(await inFrame()).toBe(false);
+  expect(seenSlow).toBeGreaterThan(0);
+  await page.keyboard.press("Escape");
   // Every part of it, with a real pointer.
   for (const at of ["h1", ".intro", "#js", "#away", "#here", "b", `#f_${key}`, "#post", ".logo"]) {
     const box = (await f.locator(at).boundingBox())!;
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     await page.waitForTimeout(100);
   }
-  // The keyboard too: a link and a button inside the page.
-  await f.locator("#away").focus();
-  await page.keyboard.press("Enter");
-  await f.locator("#here").focus();
-  await page.keyboard.press("Enter");
-  await f.locator("#post").focus();
-  await page.keyboard.press("Enter");
   await page.waitForTimeout(2500);
   expect(await ran(page)).toBeNull();
   expect(asked).toEqual([]);
+  expect(page.frames().map((x) => x.url()).filter((u) => u.startsWith("http"))).toHaveLength(1);
   expect(new URL(page.url()).pathname).toBe("/crm");
   await expect(f.locator("h1")).toBeVisible();
   // No part of the hostile markup is in the document of the app.
@@ -153,7 +169,19 @@ test("the page keeps its scroll and its pick when it loads again", async ({ page
   const tall = worst().replace("<main>", '<main><div style="height:1500px">Tall</div>');
   await open(page, tall.replace("</main>", '<div style="height:1500px">Tall</div></main>').replace(/<meta[^>]*refresh[^>]*>/, ""));
   const f = frame(page);
-  const top = () => f.locator("html").evaluate((el) => el.ownerDocument.defaultView!.scrollY);
+  const top = () => page.evaluate(() => (document.querySelector('iframe[title="Form preview"]') as HTMLIFrameElement).contentWindow!.scrollY);
+  await expect(f.locator("h1")).toBeAttached();
+  // The wheel scrolls the page through the layer, and a click on the page moves nothing.
+  await page.locator("[data-forms-layer]").hover();
+  await page.mouse.wheel(0, 300);
+  await expect.poll(top).toBeGreaterThan(100);
+  // WebKit ends a wheel slowly.
+  await page.waitForTimeout(1500);
+  const still = await top();
+  await page.locator("[data-forms-layer]").click();
+  await page.waitForTimeout(300);
+  expect(await top()).toBe(still);
+  await page.keyboard.press("Escape");
   await page.locator(`[data-forms-question="${key}"] button`).first().click();
   // A pick from the list brings the part into view.
   await expect.poll(top).toBeGreaterThan(900);
@@ -166,6 +194,72 @@ test("the page keeps its scroll and its pick when it loads again", async ({ page
   await expect(page.locator("[data-forms-pick]")).toHaveAttribute("data-forms-pick", "question");
   await expect(page.locator('[data-pick-focus="label"]')).toBeFocused();
   await expect(page.locator("[data-forms-picked]")).toBeVisible();
+});
+
+test("a part of a landing page: its outline, its answer, and the Undo of a plain form", async ({ page }) => {
+  test.setTimeout(120_000);
+  await wide(page);
+  await open(page, worst().replace("<form", '<section class="l-p"><details><summary>How long?</summary>Ten days.</details></section><form').replace(/<meta[^>]*refresh[^>]*>/, ""));
+  await page.getByRole("button", { name: "Make a landing page" }).click();
+  await expect(page.getByRole("button", { name: "Make it a plain form" })).toBeVisible();
+  await page.waitForTimeout(1500);
+  const box = (await frame(page).locator("summary").boundingBox())!;
+  await page.mouse.click(box.x + 20, box.y + 5);
+  await expect(page.locator("[data-forms-pick]")).toHaveAttribute("data-forms-pick", "page");
+  await expect(page.locator("[data-forms-picked]")).toBeVisible();
+  expect(await page.evaluate(() => (document.querySelector('iframe[title="Form preview"]') as HTMLIFrameElement).contentDocument!.querySelector("details")!.open)).toBe(true);
+  await page.getByRole("button", { name: "Make it a plain form" }).click();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByRole("button", { name: "Make it a plain form" })).toBeVisible();
+});
+
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  test("a finger scrolls the page and picks nothing, and a tap picks", async ({ page, browserName }) => {
+    test.skip(browserName !== "chromium", "only Chromium lets a test drag a finger");
+    test.setTimeout(120_000);
+    await open(page, worst().replace("<main>", '<main><div style="height:1200px">x</div>').replace(/<meta[^>]*refresh[^>]*>/, ""));
+    await page.getByRole("tab", { name: "Preview", exact: true }).tap();
+    const layer = page.locator("[data-forms-layer]");
+    await expect(layer).toBeVisible();
+    await page.waitForTimeout(1000);
+    const finger = await page.context().newCDPSession(page);
+    let y = 640;
+    await finger.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 190, y }] });
+    for (let i = 0; i < 12; i++) {
+      y -= 15;
+      await finger.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 190, y }] });
+      await page.waitForTimeout(16);
+    }
+    await finger.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    const at = () => page.evaluate(() => Math.round((document.querySelector('iframe[title="Form preview"]') as HTMLIFrameElement).contentWindow!.scrollY));
+    await expect.poll(at).toBeGreaterThan(80);
+    await expect(page.locator("[data-forms-pick]")).toHaveCount(0);
+    // A tap while the page still moves only stops it, as on a phone.
+    await page.waitForTimeout(1200);
+    await page.touchscreen.tap(190, 600);
+    await expect(page.locator("[data-forms-pick]")).toHaveCount(1);
+  });
+});
+
+test("a question that is gone, and another step, end the pick", async ({ page }) => {
+  test.setTimeout(120_000);
+  await wide(page);
+  await open(page, worst());
+  const open_ = page.locator("[data-forms-pick]");
+  await page.getByRole("button", { name: "Add question" }).click();
+  await expect(open_).toHaveCount(1);
+  await page.getByRole("button", { name: "Discard" }).click();
+  await expect(open_).toHaveCount(0);
+  await expect(page.locator("[data-forms-question] button").first()).toBeFocused();
+  // The same key comes back with a ready question, and it does not open.
+  await page.getByRole("button", { name: "Phone", exact: true }).first().click();
+  await expect(open_).toHaveCount(0);
+  await page.locator(`[data-forms-question="${key}"] button`).first().click();
+  await expect(open_).toHaveCount(1);
+  await page.getByRole("tab", { name: "Answers" }).click();
+  await page.getByRole("tab", { name: "Design" }).click();
+  await expect(open_).toHaveCount(0);
 });
 
 for (const width of [1600, 390]) {

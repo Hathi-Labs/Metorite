@@ -214,13 +214,18 @@ describe("FormPreview", () => {
     expect(out).toContain("width:360px");
   });
   it("gives the frame of the editor one right, to be read, and never a script (WF-3b)", () => {
-    const pick = { picked: null, onPick: noop, onEscape: noop };
+    const pick = { picked: null, onPick: noop };
     const out = html(createElement(PageFrame, { html: "<p>x</p>", kind: "phone", pick }));
     expect(/sandbox="([^"]*)"/.exec(out)?.[1]).toBe("allow-same-origin");
+    // It takes no pointer, no focus and no key, so no link of the page can be followed.
+    expect(/<iframe[^>]*>/.exec(out)?.[0]).toMatch(/ inert=""/);
+    expect(html(createElement(PageFrame, { html: "<p>x</p>", kind: "phone" }))).not.toContain("inert");
     // Each frame in the source takes its rights from one name, and no line of the source adds a right.
     const src = readFileSync(new URL("./FormPreview.tsx", import.meta.url), "utf8");
     expect([...src.matchAll(/^\s+sandbox=.*$/gm)].map((m) => m[0].trim())).toEqual(['sandbox={pick ? PICK_SANDBOX : ""}']);
     expect(src).not.toContain("dangerouslySetInnerHTML");
+    // WebKit runs no listener on a page with no script, so the app puts none there.
+    expect(src).not.toMatch(/(doc|contentDocument!?|contentWindow!?|win)\??\.addEventListener/);
     expect(src).not.toMatch(/allow-(scripts|forms|popups|top|modals|downloads)/);
   });
   it("loads first, with the two widths and the thank-you switch", () => {

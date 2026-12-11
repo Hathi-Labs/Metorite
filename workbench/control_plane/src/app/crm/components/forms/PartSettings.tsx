@@ -13,7 +13,7 @@ import { TYPE_LABELS } from "../../lib/forms/editorState";
 import type { PagePick } from "../../lib/forms/pagePick";
 import type { FormField } from "../../lib/forms/types";
 
-export const ALL_PARTS = "All questions";
+export const ALL_PARTS = "All settings";
 export const QUESTIONS_NOTE = "What the visitor fills in. Click one to change it.";
 
 /** The words over the settings of a part. */

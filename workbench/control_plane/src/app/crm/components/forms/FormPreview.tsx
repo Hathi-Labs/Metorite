@@ -20,8 +20,8 @@ import { Input, Textarea } from "@/components/ui/Input";
 import { SelectButton } from "@/components/ui/SelectButton";
 import type { FormModel } from "../../lib/forms/editorState";
 import { getFormsApi } from "../../lib/forms/formsApi";
-import { defaultKind, frameScale, frameWidth, NARROW_PANE, PREVIEW_DELAY_MS, previewInput, SIDE_PANE, startPreview, type FrameKind, WIDE_PANE } from "../../lib/forms/livePreview";
-import { listenPage, partOf, PICK_SANDBOX, type PagePick } from "../../lib/forms/pagePick";
+import { defaultKind, frameOffset, frameScale, frameWidth, NARROW_PANE, PREVIEW_DELAY_MS, previewInput, SIDE_PANE, startPreview, type FrameKind, WIDE_PANE } from "../../lib/forms/livePreview";
+import { partOf, PICK_SANDBOX, pickAt, type PagePick } from "../../lib/forms/pagePick";
 import { previewModel, type PreviewField } from "../../lib/forms/previewModel";
 import type { ConsentWording, FormIn, FormPreviewIn } from "../../lib/forms/types";
 
@@ -134,10 +134,22 @@ export function PageFrame({ html, kind, narrow = false, wide = false, pick }: { 
         ref={frame}
         title="Form preview"
         srcDoc={html}
+        // A new right needs a new frame: it counts from the load of a document.
+        key={pick ? "pick" : "still"}
         sandbox={pick ? PICK_SANDBOX : ""}
         referrerPolicy="no-referrer"
+        // The page takes no input at all, from its first byte: no pointer, no focus, no key. The layer does.
+        inert={pick ? true : undefined}
+        tabIndex={pick ? -1 : undefined}
         className="mx-auto block border-0 bg-white"
-        style={{ width, height: FRAME_HEIGHT / scale, colorScheme: "light", ...(scale < 1 ? { transform: `scale(${scale})`, transformOrigin: kind === "phone" ? "top center" : "top left" } : {}) }}
+        style={{ width, height: FRAME_HEIGHT / scale, colorScheme: "light", ...(scale < 1
+            ? {
+                transform: `scale(${scale})`,
+                transformOrigin: "top left",
+                // A frame wider than its room cannot centre with auto margins, so the offset is written (WF-6b).
+                ...(kind === "phone" ? { marginLeft: frameOffset(room, kind, scale, wide) } : {}),
+              }
+            : {}) }}
       />
       {pick ? <PickMarks frame={frame} box={box} room={room} scale={scale} pick={pick} /> : null}
     </div>
@@ -145,109 +157,141 @@ export function PageFrame({ html, kind, narrow = false, wide = false, pick }: { 
 }
 
 /** What a click on the page does, and the part that is open now. */
-export type PickOnPage = { picked: PagePick | null; onPick: (pick: PagePick) => void; onEscape: () => void };
+export type PickOnPage = { picked: PagePick | null; onPick: (pick: PagePick) => void };
 
 /** The room between a part and its outline. */
 const MARK_GAP = 5;
 type Mark = { left: number; top: number; width: number; height: number };
+/** Where the frame stands in its box, and how tall its page is, in pixels of the app. */
+type Place = { left: number; width: number; tall: number };
 
 /**
- * The listeners of the page, and the outlines over it (WF-3b). The outlines are elements of the APP on top of
- * the frame, so nothing is written into the page. Its scroll place is kept when the page loads again.
+ * The layer over the page, and the outlines (WF-3b). The frame is `inert`, so no pointer and no key reaches
+ * the page, and no link of it can be followed. The layer takes the pointer, and the document of the frame only
+ * says which element is at that point. The app puts no listener on that document: WebKit runs none on a page
+ * with no script, and a page shows before it has loaded. The layer scrolls, and the page
+ * follows it, so a wheel, a finger and the keys work as on any box, and the place stays when the page loads again.
  */
 function PickMarks({ frame, box, room, scale, pick }: { frame: React.RefObject<HTMLIFrameElement | null>; box: React.RefObject<HTMLDivElement | null>; room: number; scale: number; pick: PickOnPage }) {
+  const layer = useRef<HTMLDivElement>(null);
   const hovered = useRef<Element | null>(null);
-  const scrolled = useRef(0);
+  const [place, setPlace] = useState<Place | null>(null);
   const [marks, setMarks] = useState<{ over: Mark | null; picked: Mark | null }>({ over: null, picked: null });
 
-  const place = (el: Element | null): Mark | null => {
+  /** The page and its measures, or null while it loads or does not show. */
+  const look = () => {
     const f = frame.current;
+    const doc = f?.contentDocument;
+    const win = f?.contentWindow;
     const b = box.current;
-    if (!el || !f || !b || !f.offsetWidth) return null;
+    if (!f || !doc?.documentElement || !win || !b || !f.offsetWidth) return null;
     const outer = f.getBoundingClientRect();
     const base = b.getBoundingClientRect();
-    const r = el.getBoundingClientRect();
-    const by = outer.width / f.offsetWidth;
-    return { left: outer.left - base.left + b.scrollLeft + r.left * by - MARK_GAP, top: outer.top - base.top + b.scrollTop + r.top * by - MARK_GAP, width: r.width * by + 2 * MARK_GAP, height: r.height * by + 2 * MARK_GAP };
+    return { doc, win, outer, by: outer.width / f.offsetWidth, left: outer.left - base.left + b.scrollLeft, top: outer.top - base.top + b.scrollTop };
   };
 
-  const onPick = useEffectEvent((p: PagePick) => pick.onPick(p));
-  const onEscape = useEffectEvent(() => pick.onEscape());
-  const draw = useEffectEvent(() => {
-    const doc = frame.current?.contentDocument;
-    const picked = doc ? partOf(doc, pick.picked) : null;
-    const over = hovered.current === picked ? null : hovered.current;
-    setMarks({ over: place(over), picked: place(picked) });
-  });
+  const drawNow = () => {
+    const at = look();
+    if (!at) return;
+    const { doc, outer, by, left, top } = at;
+    const mark = (el: Element | null): Mark | null => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      // The outline of the whole page stands inside its edge, so it shows.
+      const gap = el === doc.documentElement ? -2 : MARK_GAP;
+      return { left: left + r.left * by - gap, top: top + r.top * by - gap, width: r.width * by + 2 * gap, height: r.height * by + 2 * gap };
+    };
+    const tall = doc.documentElement.scrollHeight * by;
+    setPlace((p) => (p && p.left === left && p.width === outer.width && p.tall === tall ? p : { left, width: outer.width, tall }));
+    const picked = partOf(doc, pick.picked);
+    setMarks({ over: hovered.current === picked ? null : mark(hovered.current), picked: mark(picked) });
+  };
 
-  // A pick from the list brings its part into view in the page. Only the page scrolls. A page that is still
-  // loading, or that a narrow pane hides, shows the part when it can.
+  /** Put the page at the place of the layer. */
+  const followNow = () => {
+    const at = look();
+    if (!at || !layer.current) return;
+    at.win.scrollTo({ top: layer.current.scrollTop / at.by, behavior: "instant" });
+    drawNow();
+  };
+  const draw = useEffectEvent(drawNow);
+  const follow = useEffectEvent(followNow);
+
+  // A pick from the list brings its part into view in the page. A click on the page moves nothing. A page that
+  // is still loading, or that a narrow pane hides, shows the part when it can.
   const wanted = useRef(false);
+  const clicked = useRef(false);
   const reveal = useEffectEvent(() => {
-    const doc = frame.current?.contentDocument;
-    const win = frame.current?.contentWindow;
-    const r = doc && frame.current?.offsetWidth ? partOf(doc, pick.picked)?.getBoundingClientRect() : null;
-    if (!wanted.current || !r || !win) return;
+    const at = look();
+    const r = at ? partOf(at.doc, pick.picked)?.getBoundingClientRect() : null;
+    if (!wanted.current || !at || !r || !layer.current) return;
     wanted.current = false;
-    if (r.top < 0 || r.bottom > win.innerHeight) win.scrollTo({ top: win.scrollY + r.top - 80, behavior: "instant" });
-    // The scroll event comes a frame later, and the page may load again before it.
-    scrolled.current = win.scrollY;
+    if (r.top >= 0 && r.bottom <= at.win.innerHeight) return;
+    layer.current.scrollTop = (at.win.scrollY + r.top - 80) * at.by;
+    follow();
   });
 
   // The page of the server loads again after each edit. Each load is a new document.
   useEffect(() => {
     const f = frame.current;
     if (!f) return;
-    let off = () => {};
     const start = () => {
-      off();
-      const doc = f.contentDocument;
-      const win = f.contentWindow;
-      if (!doc || !win) return;
       hovered.current = null;
-      win.scrollTo({ top: scrolled.current, behavior: "instant" });
-      const onScroll = () => {
-        scrolled.current = win.scrollY;
-        draw();
-      };
-      doc.addEventListener("scroll", onScroll);
-      const quiet = listenPage(doc, {
-        pick: (p) => onPick(p),
-        over: (el) => {
-          if (el === hovered.current) return;
-          hovered.current = el;
-          draw();
-        },
-        escape: () => onEscape(),
-      });
-      off = () => {
-        quiet();
-        doc.removeEventListener("scroll", onScroll);
-      };
-      reveal();
-      draw();
+      follow();
     };
     f.addEventListener("load", start);
     // The load may be over before this effect runs.
     if (f.contentDocument?.readyState === "complete" && f.contentDocument.body?.childElementCount) start();
-    return () => {
-      off();
-      f.removeEventListener("load", start);
-    };
+    return () => f.removeEventListener("load", start);
   }, [frame]);
 
-  useLayoutEffect(() => draw(), [pick.picked, room, scale]);
-
   useEffect(() => {
-    wanted.current = pick.picked !== null;
+    wanted.current = pick.picked !== null && !clicked.current;
+    clicked.current = false;
   }, [pick.picked]);
-  const seen = room > 0;
-  useEffect(() => {
-    if (seen) reveal();
-  }, [pick.picked, seen]);
+  useLayoutEffect(() => draw(), [pick.picked, room, scale]);
+  // After the layer has its height: the page stands where the layer stands, and then the picked part shows.
+  useLayoutEffect(() => follow(), [place]);
+  useEffect(() => reveal(), [pick.picked, place]);
 
+  const foundAt = (e: { clientX: number; clientY: number }) => {
+    const at = look();
+    return at ? pickAt(at.doc, (e.clientX - at.outer.left) / at.by, (e.clientY - at.outer.top) / at.by) : null;
+  };
+  const over = (el: Element | null) => {
+    if (el === hovered.current) return;
+    hovered.current = el;
+    drawNow();
+  };
   return (
     <>
+      {place ? (
+        <div
+          ref={layer}
+          role="group"
+          aria-label={PICK_HINT}
+          tabIndex={0}
+          data-forms-layer=""
+          className="absolute top-0 cursor-pointer overflow-x-hidden overflow-y-auto"
+          style={{ left: place.left, width: place.width, height: FRAME_HEIGHT }}
+          onScroll={followNow}
+          onPointerMove={(e) => over(e.pointerType === "mouse" ? (foundAt(e)?.box ?? null) : null)}
+          onPointerLeave={() => over(null)}
+          onClick={(e) => {
+            const found = foundAt(e);
+            if (!found) return;
+            // A question and its answer on a landing page: the answer opens and closes, as for a visitor.
+            if (found.details) {
+              found.details.open = !found.details.open;
+              drawNow();
+            }
+            clicked.current = true;
+            pick.onPick(found.pick);
+          }}
+        >
+          <div style={{ height: place.tall }} />
+        </div>
+      ) : null}
       {marks.over ? <span aria-hidden="true" data-forms-over="" className="pointer-events-none absolute rounded-md border border-dashed border-primary" style={marks.over} /> : null}
       {marks.picked ? <span aria-hidden="true" data-forms-picked="" className="pointer-events-none absolute rounded-md border-2 border-primary ring-2 ring-background/60" style={marks.picked} /> : null}
     </>
@@ -288,7 +332,8 @@ export default function FormPreview({ form, wording, landing = false, pick }: { 
   }, []);
   const narrow = pane > 0 && pane < NARROW_PANE;
   // Beside the settings in a small pane, the Phone page shows at true size, so a member can read and click it (WF-3b).
-  const beside = !!pick && pane >= SIDE_PANE && pane < WIDE_PANE;
+  // A landing page on a desktop is 1,040 px, and the column beside the settings is too small for it.
+  const beside = !!pick && pane >= SIDE_PANE && (pane < WIDE_PANE || (landing && !!form.landing));
   const kind = picked ?? (beside ? "phone" : defaultKind(pane));
   const page = usePreviewPage(previewInput(form));
   const model = previewModel(form, wording);

@@ -6,6 +6,8 @@
 
 **Task 6090 (CRM-M10 WF-3b, built 2026-12-11, in review, HIGH, no migration, dark behind `CRM_FORM_STUDIO_ORGS`).** A click on the page of the form editor opens the settings of that part. The frame of the editor gets `allow-same-origin` and no other right. With the flag off, the frame has no right, as before. See "WF-3b build notes" under CRM-M10.
 
+**Task 5906 (CRM-M10 WF-6b, built 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`).** A form that Mira makes shows in the chat as a picture of its page, with Open. The card `formPreview` holds the form id only. It draws the preview page in the `PageFrame` of the editor, with `sandbox=""`. With the flag off, the tool draws no card and answers the same bytes. See "WF-6b build notes" under CRM-M10.
+
 **Task 6089 (CRM-M10 WF-3a, built 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`).** The Forms tab has a start box: one sentence for Mira, six templates and a copy of a form. The editor has four steps, Design, Answers, Publish and Results, and one Publish button. With the flag off, the tab draws as before. **OWNER-GATE:** the owner flips the flag after a preview. See "WF-3, WF-5 and WF-6b: the slices" and "WF-3a build notes" under CRM-M10.
 
 **Task 5905 (CRM-M10 WF-6a, built 2026-12-10, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A person builds a web form by talking to Mira. The `crm-forms` tool pack gives the normal chat the 13 form tools. The chat makes and changes a DRAFT form with no card, except for five things that can steer the public. The publish card shows all that goes live. The open editor follows the chat, and the chat knows which form is open. **OWNER-GATE:** the merge turns the pack on in production. See "WF-6a build notes" under CRM-M10.
@@ -2584,6 +2586,8 @@ Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4
 | WF-4 | 5900 | 4 | HIGH | Landing pages, in the slices LP-1 to LP-3 (see "WF-4 build notes"). The page draws the logo of the org and up to three pictures. A readable address needs an owner decision |
 | WF-5 | 5901 | 5 | HIGH | The results of each form |
 
+WF-5a BUILT 2026-12-11
+
 The demo tasks are 5893 (rung 1) and 5898 (rung 2).
 
 **The flags on production (2026-12-10).** `PUBLIC_DOOR_ORGS`, `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS` are `*` (D266). A form can be published, and its public link works, because S5 B is merged. The thank-you mail has no screen until S13d ships.
@@ -2743,7 +2747,7 @@ The slices below finish the screens of the intent page `project-docs/research/we
 | 2 | WF-3b Click the page | 6090 | HIGH (frame rights) | No | The same | 3a |
 | 3 | WF-5a Answers to deals | 6091 | STANDARD, R8 | No | New `CRM_FORM_RESULTS_ORGS` | None |
 | 4 | WF-3c A live form keeps a draft | 6092 | HIGH | Yes | New `CRM_FORM_DRAFT_ORGS` | 3a |
-| 5 | WF-6b The form in the chat | 5906 | STANDARD | No | `CRM_FORM_STUDIO_ORGS` | None |
+| 5 | WF-6b The form in the chat (built, in review) | 5906 | STANDARD | No | `CRM_FORM_STUDIO_ORGS` | None |
 | 6 | WF-3d Choose many, rating, "show only if" | 6093 | HIGH (public page) | No | New `CRM_FORM_KIT_ORGS` | 3b |
 | 7 | WF-3e The sixth look and the layouts | 6094 | HIGH (public page) | No | `CRM_FORM_KIT_ORGS` | 3d |
 | 8 | WF-5b Saw and started | 6095 | HIGH (public door) | Yes | New `CRM_FORM_STATS_ORGS` | 5a. OWNER |
@@ -2800,7 +2804,7 @@ Each new flag needs these places: `flag_registry.py`, `flags.py`, `docs/flag_rel
 - **Value.** A form that Mira makes shows in the chat as a picture of itself, with Open.
 - **Files.** A generative UI template `formPreview` whose data is the form id only: `src/components/genUITemplates.tsx` and `GENUI_TEMPLATE_SHAPES` in `acb_skills/write_artifact.py`, with the docstring. `A`: `_show_form_in_page` also emits it after a create, and never fails the write. The template reads `GET /crm/forms/{id}/preview` and draws it with a shared `PageFrame`. The BFF must pass HTML for this GET. Open goes to `?tab=forms&form=<id>`.
 - **Fences.** `test_genui_catalog_lockstep.py`, `test_crm_form_write_tools.py` and `serverParity.test.ts`. The card never holds a token or a visitor answer.
-- **Done when.** One card shows for a new form, with no second one when the Forms tab is open. A deleted form shows "This form is gone". The frame has no right.
+- **Done when.** One card shows for a new form, with no second one when the Forms tab is open. A deleted form shows "This form is not here.". The frame has no right.
 - **Parallel with** 3a and 5a, after the lead names one owner for `A`.
 
 ##### WF-3d. Choose many, rating, "show only if" (task 6093)
@@ -2845,6 +2849,16 @@ Each new flag needs these places: `flag_registry.py`, `flags.py`, `docs/flag_rel
 - **WF-3 is done when** a person types one sentence, changes two things and publishes in under two minutes. No test calls a real model: a stub answers `crm_create_form`. The one real timed run needs a yes of the owner, because it costs money.
 - **OWNER also:** flip each flag after a preview.
 
+#### WF-6b build notes (task 5906, 2026-12-11)
+
+**Status: BUILT 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`.**
+
+- **The card.** `formPreview` is a template of `genUITemplates.tsx`, and its file is `src/components/FormPreviewCard.tsx`. Its data is `{ form_id }`, so it never holds a token or an answer of a visitor. `GENUI_TEMPLATE_SHAPES` and `GENUI_TEMPLATES` in `write_artifact.py` name it, and the docstring lists one more name.
+- **The emit.** `_show_form_card` in `agent-crm/agents.py` runs after `_show_form_in_page` in `crm_create_form`. It reads `form_studio` of `GET /crm/mode`. With the flag off it draws nothing. It never fails the write.
+- **One card.** `FormsSection` tells `setShownForm` (`lib/forms/formCard.ts`) which form it shows. The card of that form draws nothing while the tab shows it.
+- **The frame.** It is `PageFrame`, with `sandbox=""` and no script. A phone frame that is wider than its room takes a left offset. It then centres in a 400 px dock. The picture is `inert`, and the card reads when it comes into view. A failed read keeps Open and offers Try again.
+- **Fences.** `formCard.test.ts`, `crm-form-chat.spec.ts` (browser, with a stub), and the tests at the end of `test_crm_form_write_tools.py`. `test_genui_catalog_lockstep.py` and the golden `specialists_retired_off.json` took the new name.
+
 #### WF-3a build notes (task 6089, 2026-12-11)
 
 **Status: BUILT 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`.** With the flag on, the Forms tab shows a start box and the editor has four steps. With the flag off, the tab draws as before.
@@ -2867,9 +2881,8 @@ Each new flag needs these places: `flag_registry.py`, `flags.py`, `docs/flag_rel
 **Status: BUILT 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`.** A person clicks a part of the page on Design, and only the settings of that part show. Escape shows the list of the questions again.
 
 - **The right of the frame.** `PageFrame` takes `sandbox=""`, and the editor alone gives it the prop `pick`. Then the value is `allow-same-origin` (`PICK_SANDBOX`). Nobody may add `allow-scripts`: with both, the page could act as the member.
-- **What the app does with it.** It listens on the document of the frame and reads ids and class names. It stops each click, post and drag of the page. It writes nothing there but the scroll place. The outlines are elements of the app over the frame.
+- **What the app does with it.** The frame is `inert`, so no pointer and no key reaches the page and no link can be followed. A layer of the app over it takes the pointer. `elementFromPoint` on the document of the frame finds the part. The app puts no listener on that document, because WebKit runs none in a frame with no script (bug 218086). The layer scrolls, and the page follows it. The app reads ids and class names. It writes the scroll place and the open state of a question, and nothing else.
 - **The map.** `lib/forms/pagePick.ts` holds it. A question opens its settings. The headline, the line under it and the button open the words. The logo and the ground open the look. The notice and the marketing box open the consent. A part of a landing page opens the Page card.
-- **The press.** A disabled button gives no click, so the rule reads the point of the pointer. A press that moves more than 8 px is no pick.
 - **The list.** With the steps on, Design shows one short row for each question. A click on a row opens that question. The list is the way of the keyboard.
 - **Room.** From 768 px of pane, the Phone page shows at true size beside the settings. With the flag off the rule stays 896 px.
 - **Share** shows the link and Copy first, above "Send a test".

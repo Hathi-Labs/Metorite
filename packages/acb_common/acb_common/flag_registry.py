@@ -1126,6 +1126,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_form_landing.py, tests/unit/test_flag_reload.py.
     crm_form_landing_orgs: str = ""
 
+    # `crm_form_results_orgs` (CRM-FORMS WF-5a, task 6091, 2026-12-11) lists
+    # the organization ids whose Results tab of a web form counts the answers
+    # that became deals and won deals (`crm_conversational.md` CRM-M10), in the
+    # grammar of `crm_orgs`, or `*`. Default empty means NO organization: the
+    # submissions route runs no new query, and its body is as before. It acts only while
+    # `crm_forms_orgs` holds the org too. The one reader is
+    # `gateway.routes.crm.flags.form_results_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). Fences:
+    # tests/unit/test_crm_forms.py, tests/unit/test_crm_forms_r8.py,
+    # tests/unit/test_flag_reload.py.
+    crm_form_results_orgs: str = ""
+
     # `crm_form_studio_orgs` (CRM-FORMS WF-3a, task 6089, 2026-12-11) lists the
     # organization ids whose Forms tab shows the start box and the four steps
     # (`crm_conversational.md` CRM-M10), in the grammar of `crm_orgs`, or `*`.
@@ -1163,6 +1175,18 @@ class FlagRegistry(BaseSettings):
     # (CRM-M10 "Gate"). Fences: tests/unit/test_crm_forms.py,
     # tests/unit/test_flag_reload.py.
     crm_forms_orgs: str = ""
+
+    # `crm_funnel_orgs` (CRX rung 4c, task 6059, 2026-12-11) lists the
+    # organization ids whose CRM gets the funnel of drop-offs
+    # (`crm_complete.md` §7, 4c), in the grammar of `crm_orgs`. Default empty
+    # means NO organization: `GET /crm/reports/funnel/v2` and its `/dropped`
+    # answer 404, and `GET /crm/mode` leaves out `funnel`. The old funnel
+    # report needs no flag. The one reader is
+    # `gateway.routes.crm.flags.funnel_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). The routes read only, so a
+    # flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_funnel_v2_r8.py.
+    crm_funnel_orgs: str = ""
 
     # `CRM_HEALTH_ORGS` (DIG-6, task 5257, email_app_master_plan.md §24.2a)
     # lists the organization ids whose CRM store the hourly health check
@@ -1313,6 +1337,17 @@ class FlagRegistry(BaseSettings):
     # spends nothing, so a flip on a box is gate `enforcement-flip`. Fences:
     # tests/unit/test_crm_tax_id_term.py, tests/unit/test_crm_tax_id_term_r8.py.
     crm_tax_id_term_orgs: str = ""
+
+    # `crm_value_groups_orgs` (CRX rung 2b, task 6056, 2026-12-11) lists the
+    # organization ids that group the values of a CRM field, the lead source
+    # first (`crm_complete.md` §5 2b), in the grammar of `crm_orgs`. Default
+    # empty means NO organization (fail closed): each `/crm/value-groups`
+    # path answers 404, and no list, total or chat reads a group. The stored
+    # groups stay. The one reader is
+    # `gateway.routes.crm.flags.value_groups_allowed`. A name in the list
+    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_value_groups_r8.py.
+    crm_value_groups_orgs: str = ""
 
     # ── The dataset store (WS-DATA DATA-2a, task 5408, datasets.md §5) ──────
     #

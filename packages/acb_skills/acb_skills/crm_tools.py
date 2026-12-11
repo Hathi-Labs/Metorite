@@ -114,7 +114,7 @@ from uuid import UUID
 
 import httpx
 from acb_common.brand import product_name
-from acb_common.paging import Page, page_line, paged, prefix_page
+from acb_common.paging import Page, first_names, page_line, paged, prefix_page
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
     REFUSED,
@@ -196,7 +196,12 @@ _STATUS_KIND: dict[str, str] = {"leads": "lead", "deals": "deal"}
 #: ``GET /crm/reports/{kind}``. The kind is a key here, never caller text.
 #: ``home`` reads ``GET /crm/home`` (AH-4, ``navigation_shell.md`` §4.6.9a
 #: rule 10), the read of the CRM Home page.
-REPORT_KINDS: tuple[str, ...] = ("pipeline", "funnel", "win-loss", "owners", "home")
+REPORT_KINDS: tuple[str, ...] = (
+    "pipeline", "funnel", "win-loss", "owners", "home", "lead-pipelines",
+)
+
+#: The kinds that take a deal pipeline (CRM-M3f): the route reads ``pipeline_id``.
+PIPELINE_REPORT_KINDS: frozenset[str] = frozenset({"pipeline", "funnel", "win-loss"})
 
 #: The gateway's own module-name rule (``core._MODULE_NAME``).
 _MODULE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,99}$")
@@ -1525,10 +1530,14 @@ async def crm_list_records(
                 return _no_filter(slug, mod)
             return await _overlay_list(slug, mod, q, number, size)
     note = await _short_note(frozenset({slug}))
+    # CRX 2b: the stored values that a filter on a value group counted.
+    counted = filters_line(params, data)
     if not rows:
-        return f"No {slug} match these filters.{note}"
-    head = f"{ENTITY_LABELS[slug]}s: {total} match, page {number}."
-    return "\n".join([head, *(_line(slug, r) for r in rows)]) + _more(
+        said = f"\n{counted}" if counted else ""
+        return f"No {slug} match these filters.{said}{note}"
+    head = [f"{ENTITY_LABELS[slug]}s: {total} match, page {number}."]
+    head.extend([counted] if counted else [])
+    return "\n".join([*head, *(_line(slug, r) for r in rows)]) + _more(
         total, number, size,
     ) + note
 
@@ -1764,8 +1773,11 @@ async def crm_list_fields(entity: str = "", page: int = 1, query: str | None = N
     # never offered as a custom key (crm_platform.md §20.7 item 11). The
     # primary filter is the route's: `GET /crm/fields/{entity}` reads
     # `AND NOT is_system` (`fields._FIELDS_SQL`). This one is a second guard.
+    # CRX 2b (task 6056): the lead source is a fixed column with value groups.
+    # The route lists it only for an org on `CRM_VALUE_GROUPS_ORGS`.
+    asked = {"groups": "1"} if slug == "leads" else None
     defs = [
-        d for d in (await _get(f"/crm/fields/{slug}") or [])
+        d for d in (await _get(f"/crm/fields/{slug}", asked) or [])
         if isinstance(d, dict) and not d.get("is_system")
     ]
     if not defs:
@@ -1781,6 +1793,9 @@ async def crm_list_fields(entity: str = "", page: int = 1, query: str | None = N
             str(o.get("label")) for o in d.get("options") or []
             if isinstance(o, dict) and o.get("label") and not o.get("retired")
         ]
+        if asked and d.get("key") == LEAD_SOURCE_KEY:
+            # A suggestion takes the name of a group from a stranger's words.
+            options = [_fenced(o) for o in options]
         use = _field_use(str(d.get("type")), slug.startswith(MODULE_PREFIX))
         lines.append(
             f"- {d.get('label')} (key {d.get('key')}, {d.get('type')})"
@@ -1794,6 +1809,9 @@ async def crm_list_fields(entity: str = "", page: int = 1, query: str | None = N
         lines.append(shown.line)
     return "\n".join(lines)
 
+
+#: CRX 2b: the field of a lead that takes value groups.
+LEAD_SOURCE_KEY = "lead_source"
 
 #: Task 3864: the hit lines of one page of a field scan.
 SCAN_LINES = 40
@@ -2408,30 +2426,105 @@ def _crm_report_spec(report: str, data: dict[str, Any],
             "sources": [f"CRM {report}, {day}"]}
 
 
+#: The line of an overlaid CRM that was asked for one pipeline (CRM-M3f). The
+#: receipt (``answer_check.read_line``) reads it, and then names no pipeline.
+NO_PIPELINE_APPLIES = (
+    "No pipeline applies: these deals come from a module, so the answer holds all of them.")
+
+#: What a member says for "no pipeline filter".
+_ALL_PIPELINES_WORDS = frozenset({"", "all", "all pipelines", "every pipeline", "any", "everything"})
+
+
+async def _report_pipeline(wanted: str) -> tuple[str | None, str]:
+    """The id and the name of the deal pipeline that the member named.
+
+    The model gives a NAME (CRM-M3f). Code resolves it from ``GET /crm/pipelines``,
+    so no id passes through the model. A whole name matches first, without
+    regard to case. Else a part of a name matches, as whole words, only when
+    exactly one pipeline holds it. No match, or two, refuses with the names.
+
+    The id is ``None`` when the org has one deal pipeline: a deal with no
+    pipeline belongs to it, and the route would drop those deals.
+    """
+    key = wanted.strip().lower()
+    pipelines = [p for p in await _get("/crm/pipelines") or [] if isinstance(p, dict)]
+    exact = [p for p in pipelines
+             if str(p.get("name") or "").strip().lower() == key
+             or str(p.get("id")) == wanted.strip()]
+    word = re.compile(rf"\b{re.escape(key)}\b") if key else None
+    found = exact or [p for p in pipelines
+                      if word and word.search(str(p.get("name") or "").lower())]
+    if len(found) == 1:
+        name = str(found[0].get("name") or wanted)
+        return (str(found[0]["id"]) if len(pipelines) >= 2 else None), name
+    names = ", ".join(str(p.get("name")) for p in pipelines) or "none"
+    raise GatewayRefusal(
+        (f"More than one pipeline matches {wanted!r}." if found
+         else f"No deal pipeline is named {wanted!r}.")
+        + f" The deal pipelines are: {names}. Ask the member which one.")
+
+
 # read_only=False, idempotent=False in TOOL_ANNOTATIONS (§14.10.9): with
 # make_report=true it writes two files and draws a card, so an edited turn
 # must not run it again unseen. It still sends only GET.
 @_read_tool
-async def crm_report(kind: str, page: int = 1, make_report: bool = False) -> str:
-    """A CRM report: kind 'pipeline' (forecast by open stage), 'funnel'
-    (entered, conversion and median dwell by stage), 'win-loss' (the last 90
-    days), 'owners' (each owner's open deals, weighted and won) or 'home'
-    (the CRM Home: how the CRM is doing and what needs me). For a
-    report the member keeps, pass make_report=true, only when you hold
-    make_report: code then makes the report card and its PDF from the same
-    numbers, with no number from you."""
+async def crm_report(kind: str, page: int = 1, make_report: bool = False,
+                     pipeline: str = "") -> str:
+    """A CRM report. kind: 'pipeline' (forecast by open stage), 'funnel',
+    'win-loss' (last 90 days), 'owners', 'home' (the CRM Home) or
+    'lead-pipelines'. pipeline: a deal pipeline's name, for the first three.
+    make_report=true, only when you hold make_report, makes a kept card and
+    PDF from the same numbers."""
     report = _report_kind(kind)
+    scope: dict[str, Any] | None = None
+    pipeline_line: list[str] = []
+    if pipeline is not None and str(pipeline).strip().lower() not in _ALL_PIPELINES_WORDS:
+        if report not in PIPELINE_REPORT_KINDS:
+            raise GatewayRefusal(
+                "The pipeline choice works for the pipeline, funnel and win-loss "
+                f"reports only. The {report} report reads every pipeline.")
+        wanted_id, wanted_name = await _report_pipeline(str(pipeline))
+        if wanted_id is None:
+            # One deal pipeline only: a deal with no pipeline belongs to it, and
+            # a filter by its id would drop those deals. Send no id.
+            pipeline_line = [f"Pipeline: {wanted_name} (the only pipeline, so the "
+                             "report reads every deal)."]
+        else:
+            if make_report:
+                # A kept report carries no pipeline name, so it would show one
+                # pipeline's numbers under a title for all of them.
+                raise GatewayRefusal(
+                    "A kept report reads every pipeline. Ask again with no pipeline, "
+                    "or read the pipeline here and keep no report.")
+            scope = {"pipeline_id": wanted_id}
+            pipeline_line = [f"Pipeline: {wanted_name}."]
+    if report == "lead-pipelines":
+        rows = (await _get("/crm/reports/lead-pipelines") or {}).get("pipelines") or []
+        lines = [
+            f"- {r.get('name')}: {int(r.get('leads') or 0)} leads · "
+            f"{int(r.get('converted') or 0)} converted ({r.get('percent', 0)}%)"
+            for r in rows
+        ] or ["The CRM has no lead pipeline and no lead with no pipeline."]
+        shown = _page_of(lines, page, "lines")
+        return "CRM report lead-pipelines:\n" + "\n".join(
+            [*shown.items, *([shown.line] if shown.line else [])])
     if report == "home":
         # AH-4: the same read as the CRM Home page. No kept report.
         home = _page_of(_home_lines(await _get("/crm/home") or {}), page, "lines")
         return "CRM report home:\n" + "\n".join(
             [*home.items, *([home.line] if home.line else [])])
-    data = await _get(f"/crm/reports/{report}") or {}
+    data = await (_get(f"/crm/reports/{report}", scope) if scope
+                  else _get(f"/crm/reports/{report}")) or {}
     if _no_deals(report, data):
         # CRM-Q20-3a: a report with no deal may be an overlaid slot.
         mod = await _overlay_module("deals")
         if mod is not None:
-            return await _overlay_report(report, mod)
+            out = await _overlay_report(report, mod)
+            if not pipeline_line:
+                return out
+            # The module has no pipelines, so the choice cannot narrow it.
+            head, _, rest = out.partition("\n")
+            return f"{head}\n{NO_PIPELINE_APPLIES}\n{rest}" if rest else f"{out}\n{NO_PIPELINE_APPLIES}"
     if report == "pipeline":
         lines = [
             f"- {s['status']['name']}: {s['count']} deals · {_code(s)} {s['amount']:,.0f}"
@@ -2480,17 +2573,22 @@ async def crm_report(kind: str, page: int = 1, make_report: bool = False) -> str
     # days"), so the result says it, and the number check finds it.
     head = ([f"The window is the last {int(data['window_days'])} days."]
             if report in ("win-loss", "owners") and data.get("window_days") else [])
+    head = [*pipeline_line, *head]
     tail = [shown.line] if shown.line else []
     if report == "owners" and int(data.get("omitted") or 0):
         # The route keeps the biggest owners and counts the rest.
         tail.append(f"{int(data['omitted'])} more owners are not in the report.")
     from acb_skills.reports import by_code
 
-    outcome = await by_code(lambda: _crm_report_spec(report, data), make_report,
-                            tool="crm_report",
-                            say="Say in one or two lines what the report shows.")
+    # A report of one pipeline offers no kept report: it would carry no pipeline name.
+    outcome_lines: tuple[str, ...] = ()
+    if not scope:
+        outcome = await by_code(lambda: _crm_report_spec(report, data), make_report,
+                                tool="crm_report",
+                                say="Say in one or two lines what the report shows.")
+        outcome_lines = tuple(outcome.lines)
     return f"CRM report {report}:\n" + "\n".join(
-        [*head, *shown.items, *tail, *outcome.lines])
+        [*head, *shown.items, *tail, *outcome_lines])
 
 
 def _amount_line(row: dict[str, Any]) -> str:
@@ -3021,7 +3119,7 @@ async def _aggregate_text(slug: str, params: dict[str, Any], page: int | None,
                                      handled | {question}, box)
             return f"{chosen}\n{asked}" if chosen else asked
         return f"{refusal}\n{chosen}" if chosen else refusal
-    groups = data.get("groups") or []
+    groups = _fenced_groups(data, slug, group_field)
     module = slug.startswith(MODULE_PREFIX)
     # On a module the amount is a field, so only a currency field is rupees.
     money = (measure in _MONEY_MEASURES and not module) or data.get("field_type") == "currency"
@@ -3049,7 +3147,8 @@ async def _aggregate_text(slug: str, params: dict[str, Any], page: int | None,
     note = _served_note(slug, data) + note
     # §18.16 part 7: each filter, and the values that it counted.
     filters = [line for line in (filters_line(params, data), find_line(data),
-                                 no_number_line(params, data)) if line]
+                                 no_number_line(params, data), value_groups_line(data),
+                                 _source_line(data)) if line]
     overlay = data.get("overlay") if isinstance(data.get("overlay"), dict) else None
     mine = [chosen] if chosen else []
     # CRM-Q25e part 4: a finding goes first, and the total gets its display.
@@ -4346,8 +4445,85 @@ def filters_line(params: dict[str, Any], data: dict[str, Any] | None) -> str:
     # rules on the token budget (follow-up row SEM-1b-2b). Until then this
     # read is dead code in the chat. test_crm_agent.py calls it with params.
     extra = _query_words(params.get("query"), matched, plain, ranges, pair_eq)
+    plain.extend(_value_filter_words(params, matched))
     parts = plain + [_range_words(k, ends) for k, ends in ranges.items()] + extra
     return f"Filters: {'; '.join(parts)}." if parts else ""
+
+
+# ── The value groups of a core field (CRX 2b, task 6056) ────────────────────
+
+
+#: The most stored values, and the most groups, that one line names.
+COUNTED_SHOWN = 12
+GROUPS_SHOWN = 10
+#: The start of a token of a saved filter (``crm_sync/value_groups.py``): the
+#: id of a group, or the mark of one value. The name follows it.
+_SOURCE_TOKEN = re.compile(r"(^|,)\s*(?:group:[0-9a-f-]{36}:|value:)")
+
+
+def source_words(value: Any) -> str:
+    """The value of a lead source filter as a person reads it: no id."""
+    return _SOURCE_TOKEN.sub(r"\1", _query_text_value(value))
+
+
+def _counted_names(values: Any) -> str:
+    """Stored values for an answer, :data:`COUNTED_SHOWN` at most. A stranger
+    can type one on a web form, so each sits in the one fence of
+    ``tool_refusals.data``: it is data."""
+    fenced = [_fenced(v) for v in values] if isinstance(values, list) else []
+    names, more = first_names(fenced, COUNTED_SHOWN)
+    return f"{', '.join(names)} and {more} more" if more else _names(names)
+
+
+def _value_filter_words(params: dict[str, Any], matched: dict[str, Any]) -> list[str]:
+    """"lead_source is Online (counted «web form» and «Website»)" for each
+    ``custom.<key>`` filter that the route read as a value group or a value.
+    The route gives ``matched`` for a core entity only then."""
+    out: list[str] = []
+    for name, value in params.items():
+        key = name[len("custom."):] if name.startswith("custom.") else ""
+        word = "is one of" if key.endswith(".in") else "is"
+        key = key.removesuffix(".in")
+        if value is None or key not in matched:
+            continue
+        counted = _counted_names(matched[key])
+        out.append(f"{key} {word} {source_words(value)} "
+                   f"({f'counted {counted}' if counted else 'no stored value matches'})")
+    return out
+
+
+def value_groups_line(data: dict[str, Any] | None) -> str:
+    """The line that names the values of each approved group of a grouped
+    total, :data:`GROUPS_SHOWN` groups at most, or empty."""
+    found = data.get("value_groups") if isinstance(data, dict) else None
+    if not isinstance(found, dict) or not found:
+        return ""
+    groups, more = first_names(list(found.items()), GROUPS_SHOWN)
+    parts = [f"{_fenced(name)} counts {_counted_names(values)}" for name, values in groups]
+    parts.extend([f"and {more} more"] if more else [])
+    return f"Groups that a CRM admin approved: {'; '.join(parts)}."
+
+
+def _source_line(data: dict[str, Any]) -> str:
+    """A group by ``source`` is how each record was made. The line names the
+    field of where the lead came from, when the route serves one."""
+    key = data.get("source_field")
+    return (f"Source here is how each record was made. For where a lead came from, use "
+            f"group_field '{key}', or custom {{'{key}': value}} for one." if key else "")
+
+
+def _fenced_groups(data: dict[str, Any], slug: str = "", group_field: Any = None) -> list[Any]:
+    """The groups of a total. A group of the lead source is text that a
+    stranger can type, so its label sits in the fence. So does the name of a
+    value group, because a suggestion takes it from a value. A total by any
+    other text field keeps its text as before."""
+    groups = data.get("groups") or []
+    if data.get("group_field_type") != "text":
+        return groups
+    if not (data.get("value_groups") or (slug == "leads" and group_field == "lead_source")):
+        return groups
+    return [g if g.get("key") is None else {**g, "label": _fenced(g.get("label"))}
+            for g in groups]
 
 
 #: CRM-Q34-5: each filter word of a module filter (``field_sql.FILTER_WORDS``)
@@ -5589,11 +5765,19 @@ def _change_lines(row: dict[str, Any]) -> list[str]:
     for key in keys:
         if key not in seen:
             seen.append(key)
-    return [
-        f"    {_humanize(key)}: {_change_value(before.get(key))} → "
-        f"{_change_value(after.get(key))}"
-        for key in seen
-    ]
+    # CRX 2b: a value group holds words that a stranger can type on a web form.
+    show = _fenced_value if row.get("area") == VALUE_GROUP_AREA else _change_value
+    return [f"    {_humanize(key)}: {show(before.get(key))} → {show(after.get(key))}"
+            for key in seen]
+
+
+#: The area of the value groups in the Change history (``change_log.AREAS``).
+VALUE_GROUP_AREA = "value_group"
+
+
+def _fenced_value(value: Any) -> str:
+    """:func:`_change_value` inside the fence, so the words are data."""
+    return _fenced(_change_value(", ".join(value) if isinstance(value, list) else value))
 
 
 @_read_tool
@@ -5630,7 +5814,7 @@ async def crm_change_history(
     for r in rows:
         when = str(r.get("at") or "")[:16].replace("T", " ")
         who = r.get("actor_name") or r.get("actor_email") or "a member"
-        marks = []
+        marks, summary = [], r.get("summary")
         if r.get("undone_by"):
             marks.append("undone later")
         if r.get("undoes_id"):
@@ -5639,7 +5823,8 @@ async def crm_change_history(
             marks.append("cannot be undone")
         lines.append(
             f"- {when} UTC · {who} · via {r.get('via')} · {r.get('area_label') or r.get('area')}: "
-            f"{r.get('summary')}" + (f" ({'; '.join(marks)})" if marks else "")
+            f"{_fenced(summary) if r.get('area') == VALUE_GROUP_AREA else summary}"
+            + (f" ({'; '.join(marks)})" if marks else "")
         )
         lines.extend(_change_lines(r))
     lines.append(_more(total, number, LIST_PAGE).strip())

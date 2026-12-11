@@ -36,20 +36,37 @@ export const RESULTS_EMPTY = "No answers yet.";
 export const RESULTS_EMPTY_HINT = "Answers show here when a visitor sends the form. Share the form to start.";
 export const NO_ANSWERS_LINE = "This answer has no stored text.";
 
+/** "3 deals, 1 won" when the route sent the deal counts (WF-5a), else "". */
+function dealsText(deals: number | undefined, won: number | undefined): string {
+  if (deals === undefined) return "";
+  const fmt = (n: number) => new Intl.NumberFormat("en-US").format(n);
+  return `${fmt(deals)} ${deals === 1 ? "deal" : "deals"}, ${fmt(won ?? 0)} won`;
+}
+
 function Counts({ counts }: { counts: SubmissionCounts }) {
   const fmt = (n: number) => new Intl.NumberFormat("en-US").format(n);
+  const all = dealsText(counts.deals, counts.won);
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm" data-forms-counts="">
       <span className="font-medium text-foreground">
         {fmt(counts.total)} {counts.total === 1 ? "answer" : "answers"}
       </span>
+      {all ? (
+        <span className="font-medium text-foreground" data-forms-deals="">
+          {all}
+        </span>
+      ) : null}
       {counts.by_tag.length > 1 || counts.by_tag.some((c) => c.tag) ? (
-        <ul className="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground" aria-label="Answers for each source tag">
-          {counts.by_tag.map((c) => (
-            <li key={c.tag ?? ""} className="min-w-0 break-words">
-              {c.tag || "No tag"}: <span className="text-foreground">{fmt(c.count)}</span>
-            </li>
-          ))}
+        <ul className="flex w-full min-w-0 flex-col gap-y-1 text-muted-foreground @md:w-auto @md:flex-row @md:flex-wrap @md:gap-x-3" aria-label={all ? "Answers and deals for each source tag" : "Answers for each source tag"}>
+          {counts.by_tag.map((c) => {
+            const line = dealsText(c.deals, c.won);
+            return (
+              <li key={c.tag ?? ""} className="min-w-0 break-words">
+                {c.tag || "No tag"}: <span className="text-foreground">{fmt(c.count)}</span>{" "}{c.count === 1 ? "answer" : "answers"}
+                {line ? <span>{`, ${line}`}</span> : null}
+              </li>
+            );
+          })}
         </ul>
       ) : null}
     </div>
@@ -129,7 +146,7 @@ export function ResultsView({ fields, items, counts, error, hasMore, loadingMore
   if (!items) {
     return (
       <div className="space-y-2" role="status" aria-label="Loading the answers">
-        <Skeleton className="h-6 w-48" />
+        <Skeleton className="h-12 w-64" />
         <Skeleton className="h-16 w-full" />
         <Skeleton className="h-16 w-full" />
       </div>

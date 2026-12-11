@@ -235,9 +235,13 @@ export default function FormEditor({
   // WF-3a: what a publish needs and a save does not. A publish without it gets 422 `required_unmapped`.
   const [gate, setGate] = useState<Issue[]>([]);
   useEffect(() => setGate((g) => (g.length > 0 ? [] : g)), [model]);
+  // WF-3b: the part that the member picked on the page or in the list of the questions. Null shows the list.
+  const [pick, setPick] = useState<PagePick | null>(null);
   // The scroll box of Design and Answers. A new step starts at the top.
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(() => scroller.current?.scrollTo?.({ top: 0 }), [tab]);
+  // Another step ends the pick, so a return to Design shows the list and takes no focus (WF-3b).
+  useEffect(() => setPick(null), [step]);
   // A publish that the CRM would refuse shows its words. Bring them into view.
   useEffect(() => {
     if (gate.length > 0) scroller.current?.querySelector("[data-forms-gate]")?.scrollIntoView({ block: "center" });
@@ -246,8 +250,6 @@ export default function FormEditor({
   const fieldIssues = (key: string) => (tried ? issues.filter((i) => i.fieldKey === key).map((i) => i.message) : []);
   const looseFieldIssues = bySection("fields").filter((i) => !i.fieldKey);
 
-  // WF-3b: the part that the member picked on the page or in the list of the questions. Null shows the list.
-  const [pick, setPick] = useState<PagePick | null>(null);
   const at = studio && step === "edit" ? livePick(landingOn || pick?.kind !== "page" ? pick : null, model) : null;
   const root = useRef<HTMLDivElement>(null);
   function pickPart(next: PagePick) {
@@ -269,6 +271,11 @@ export default function FormEditor({
     backTo.current = null;
     row?.querySelector("button")?.focus();
   }, [pick]);
+  // A picked question that is gone ends the pick, so a new question with its key does not open by itself.
+  const dead = pick !== null && step === "edit" && at === null;
+  useEffect(() => {
+    if (dead) unpick();
+  }, [dead, unpick]);
   const picked = at !== null;
   useEffect(() => {
     if (!picked) return;
@@ -1187,7 +1194,7 @@ export default function FormEditor({
               <div className={`mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] items-start gap-6 ${design ? "@3xl:grid-cols-[minmax(18rem,1fr)_minmax(0,24rem)] " : ""}@4xl:grid-cols-[minmax(22rem,1fr)_minmax(0,28rem)]`}>
                 <div className={`@container ${mobilePreview ? (design ? "hidden @3xl:block" : "hidden @4xl:block") : ""}`}>{settings}</div>
                 <div className={`min-w-0 ${mobilePreview ? "" : design ? "hidden @3xl:block" : "hidden @4xl:block"} ${design ? "@3xl:sticky @3xl:top-0" : "@4xl:sticky @4xl:top-0"}`}>
-                  <FormPreview form={model} wording={previewWording} landing={landingOn} pick={design ? { picked: at, onPick: pickPart, onEscape: unpick } : undefined} />
+                  <FormPreview form={model} wording={previewWording} landing={landingOn} pick={design ? { picked: at, onPick: pickPart } : undefined} />
                 </div>
               </div>
             </div>

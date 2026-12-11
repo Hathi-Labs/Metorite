@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { seedForms } from "./__fixtures__/formsStub";
 import { modelOf } from "./editorState";
 import { mayOpenLate } from "./leaveGuard";
-import { listenPage, livePick, partOf, PICK_SANDBOX, pickOf, type PagePick } from "./pagePick";
+import { livePick, partOf, pickAt, PICK_SANDBOX, pickOf, type PagePick } from "./pagePick";
 
 // Click the page (CRM-M10 WF-3b, task 6090). The tests run with no DOM, so a page is a small tree of the
 // elements of `form_page.py` and `form_landing.py`. `e2e/crm-form-pick.spec.ts` runs it in a browser.
@@ -32,8 +32,13 @@ const below = (n: Fake, selector: string): Fake | null => {
   }
   return null;
 };
-const el = (n: Fake | null): Element | null =>
-  n &&
+const made = new Map<Fake, Element>();
+const el = (n: Fake | null): Element | null => {
+  if (!n) return null;
+  if (!made.has(n)) made.set(n, build(n));
+  return made.get(n)!;
+};
+const build = (n: Fake): Element =>
   ({
     of: n,
     closest: (s: string) => {
@@ -41,8 +46,13 @@ const el = (n: Fake | null): Element | null =>
       return null;
     },
     querySelector: (s: string) => el(below(n, s)),
+    // `indexOf` compares elements, so each node keeps one.
+    get ownerDocument() {
+      return { querySelectorAll: (q: string) => all(body, q) };
+    },
     getAttribute: (name: string) => (name === "id" ? (n.id ?? null) : null),
   } as unknown as Element);
+const all = (n: Fake, q: string): Element[] => n.kids.flatMap((k) => [...(any(k, q) ? [el(k)!] : []), ...all(k, q)]);
 const of = (e: Element | null) => (e as unknown as { of: Fake } | null)?.of ?? null;
 
 const input = node("input", { id: "f_name" });
@@ -86,13 +96,13 @@ describe("a click on the page", () => {
     ["the line under it", intro, { kind: "words", part: "intro" }, intro],
     ["the send button", send, { kind: "words", part: "button" }, send],
     ["the button of a landing page", cta, { kind: "words", part: "button" }, cta],
-    ["the logo", logo, { kind: "look" }, logo],
+    ["the logo", logo, { kind: "look", on: "logo" }, logo],
     ["the ground", body, { kind: "look" }, null],
     ["the notice", notice, { kind: "consent" }, notice],
     ["the marketing box", tick.kids[0].kids[1], { kind: "consent" }, tick],
-    ["a part of a landing page", points, { kind: "page" }, body.kids[0].kids[4]],
-    ["the title over the form", formTitle, { kind: "page" }, formTitle],
-    ["the foot", foot, { kind: "page" }, body.kids[1]],
+    ["a part of a landing page", points, { kind: "page", part: 0 }, body.kids[0].kids[4]],
+    ["the title over the form", formTitle, { kind: "page", part: 1 }, formTitle],
+    ["the foot", foot, { kind: "page", part: 2 }, body.kids[1]],
   ])("on %s opens its settings", (_, from, pick, box) => {
     const found = pickOf(el(from));
     expect(found?.pick).toEqual(pick);
@@ -106,78 +116,33 @@ describe("a click on the page", () => {
 describe("the pick and the form", () => {
   const model = modelOf(seedForms()[0]);
   const key = model.fields[0].key;
-  it("shows the list for a question that is gone, and for a page part of a plain form", () => {
+  it("shows the list for a question that is gone, and keeps the Page card of a plain form for its Undo", () => {
     expect(livePick({ kind: "question", key }, model)).toEqual({ kind: "question", key });
     expect(livePick({ kind: "question", key: "gone" }, model)).toBeNull();
-    expect(livePick({ kind: "page" }, { ...model, landing: null })).toBeNull();
-    expect(livePick({ kind: "page" }, { ...model, landing: { parts: [{ kind: "form" }] } })).toEqual({ kind: "page" });
+    expect(livePick({ kind: "page" }, model)).toEqual({ kind: "page" });
     expect(livePick({ kind: "look" }, model)).toEqual({ kind: "look" });
   });
   it("finds the part again after the page loads again", () => {
-    const doc = { getElementById: (id: string) => el(below(body, `#${id}`)), querySelector: (s: string) => el(below(body, s)) } as unknown as Document;
+    const doc = { getElementById: (id: string) => el(below(body, `#${id}`)), querySelector: (s: string) => el(below(body, s)), querySelectorAll: (s: string) => all(body, s), documentElement: el(body) } as unknown as Document;
     expect(of(partOf(doc, { kind: "question", key: "name" }))).toBe(row);
     expect(partOf(doc, { kind: "question", key: "gone" })).toBeNull();
     expect(of(partOf(doc, { kind: "words", part: "headline" }))).toBe(h1);
     expect(of(partOf(doc, { kind: "words", part: "button" }))).toBe(send);
     expect(of(partOf(doc, { kind: "consent" }))).toBe(notice);
-    expect(partOf(doc, { kind: "look" })).toBeNull();
+    expect(of(partOf(doc, { kind: "look" }))).toBe(body);
+    expect(of(partOf(doc, { kind: "look", on: "logo" }))).toBe(logo);
+    expect(of(partOf(doc, { kind: "page", part: 1 }))).toBe(formTitle);
+    expect(partOf(doc, { kind: "page", part: 9 })).toBeNull();
     expect(partOf(doc, null)).toBeNull();
   });
 });
 
-describe("the listeners of the page", () => {
-  const start = (target: Fake | null = input) => {
-    const on = { pick: vi.fn(), over: vi.fn(), escape: vi.fn() };
-    const doc = Object.assign(new EventTarget(), { documentElement: { clientWidth: 360 }, elementFromPoint: () => el(target) });
-    const off = listenPage(doc as unknown as Document, on);
-    const fire = (name: string, at: object = {}) => {
-      const e = Object.assign(new Event(name, { cancelable: true }), { button: 0, isPrimary: true, clientX: 10, clientY: 10, pointerType: "mouse", ...at });
-      doc.dispatchEvent(e);
-      return e;
-    };
-    return { on, off, fire };
-  };
-  it("reads the point of the press, so a disabled button is picked too", () => {
-    const { on, fire } = start(send);
-    fire("pointerdown");
-    fire("pointerup");
-    expect(on.pick).toHaveBeenCalledWith({ kind: "words", part: "button" });
-    expect(on.pick).toHaveBeenCalledOnce();
-  });
-  it("is no pick after a drag, a right click, a press on the scroll bar or a lift with no press", () => {
-    const { on, fire } = start();
-    fire("pointerdown");
-    fire("pointerup", { clientY: 60 });
-    fire("pointerdown", { button: 2 });
-    fire("pointerup", { button: 2 });
-    fire("pointerdown", { clientX: 365 });
-    fire("pointerup", { clientX: 365 });
-    fire("pointerup");
-    expect(on.pick).not.toHaveBeenCalled();
-  });
-  it.each(["click", "auxclick", "submit", "mousedown", "dragstart"])("stops the %s of the page", (name) => {
-    expect(start().fire(name).defaultPrevented).toBe(true);
-  });
-  it("tells the part under a mouse, and none under a finger", () => {
-    const { on, fire } = start();
-    fire("pointermove");
-    expect(of(on.over.mock.calls[0][0] as Element)).toBe(row);
-    fire("pointermove", { pointerType: "touch" });
-    expect(on.over).toHaveBeenLastCalledWith(null);
-  });
-  it("hears Escape, and nothing after it is taken off", () => {
-    const { on, off, fire } = start();
-    fire("keydown", { key: "a" });
-    expect(on.escape).not.toHaveBeenCalled();
-    fire("keydown", { key: "Escape" });
-    expect(on.escape).toHaveBeenCalledOnce();
-    off();
-    fire("keydown", { key: "Escape" });
-    fire("pointerdown");
-    fire("pointerup");
-    expect(on.escape).toHaveBeenCalledOnce();
-    expect(on.pick).not.toHaveBeenCalled();
-    expect(fire("click").defaultPrevented).toBe(false);
+describe("the point of the page", () => {
+  it("reads the point of the page, so a disabled button is picked too", () => {
+    const at = vi.fn(() => el(send));
+    expect(pickAt({ elementFromPoint: at } as unknown as Document, 3, 4)?.pick).toEqual({ kind: "words", part: "button" });
+    expect(at).toHaveBeenCalledWith(3, 4);
+    expect(pickAt({ elementFromPoint: () => null } as unknown as Document, 3, 4)).toBeNull();
   });
 });
 

@@ -48,6 +48,11 @@ export function frameScale(room: number, kind: FrameKind, narrow = false, wide =
   return Math.min(most, room > 0 && room < width ? room / width : 1);
 }
 
+/** The left offset of a phone page that is scaled from its top left corner, so that it centres in `room` (WF-6b). */
+export function frameOffset(room: number, kind: FrameKind, scale: number, wide = false): number {
+  return kind === "phone" ? Math.max(0, (room - frameWidth(kind, wide) * scale) / 2) : 0;
+}
+
 /**
  * Load the page after `delay`. The function that it returns stops the wait and
  * the request, so the answer of an old edit never lands over a newer one.

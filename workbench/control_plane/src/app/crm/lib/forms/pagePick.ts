@@ -5,8 +5,8 @@
 //
 // Security. The frame gets `allow-same-origin` and NOTHING else, so the app can read which element is
 // under the pointer. With no `allow-scripts`, no script and no inline handler of the page runs, and the
-// CSP tag of the page stays. The app only listens: it writes nothing into the page but the scroll
-// place, and it reads ids and class names only. A text of the form never becomes HTML of the app.
+// CSP tag of the page stays. The app reads ids and class names only. It writes the scroll place and the open
+// state of a question into the page, and nothing else. A text of the form never becomes HTML of the app.
 // Never add `allow-scripts` here: with `allow-same-origin` it would give the page the whole app.
 
 import type { FormModel } from "./editorState";
@@ -20,14 +20,17 @@ export type WordsPart = "headline" | "intro" | "button";
 export type PagePick =
   | { kind: "question"; key: string }
   | { kind: "words"; part: WordsPart }
-  | { kind: "look" }
-  | { kind: "page" }
+  | { kind: "look"; on?: "logo" }
+  /** `part` is the place in the page, for the outline only. */
+  | { kind: "page"; part?: number }
   | { kind: "consent" };
 
 /** What a click on the page found: the settings to open, and the element to outline. */
-export type Found = { pick: PagePick; box: Element | null };
+export type Found = { pick: PagePick; box: Element | null; details?: HTMLDetailsElement };
 
 const QUESTION = "f_";
+/** The parts of a landing page. */
+const PARTS = ".l-p, .l-form h2, .l-shot, .l-org, .l-foot";
 
 /**
  * The part that holds `el`. The ids and the classes are the ones of `form_page.py` and `form_landing.py`.
@@ -51,82 +54,32 @@ export function pickOf(el: Element | null): Found | null {
   const notice = el.closest(".notice");
   if (notice) return { pick: { kind: "consent" }, box: notice };
   const logo = el.closest(".logo");
-  if (logo) return { pick: { kind: "look" }, box: logo };
-  const part = el.closest(".l-p, .l-form h2, .l-shot, .l-org, .l-foot");
-  if (part) return { pick: { kind: "page" }, box: part };
+  if (logo) return { pick: { kind: "look", on: "logo" }, box: logo };
+  const part = el.closest(PARTS);
+  if (part) {
+    const place = [...el.ownerDocument.querySelectorAll(PARTS)].indexOf(part);
+    const details = el.closest("summary")?.closest("details") ?? undefined;
+    return { pick: { kind: "page", part: place }, box: part, details };
+  }
   return { pick: { kind: "look" }, box: null };
 }
 
-/** The element of `pick` in the page, to outline it. The look and the parts of the page have none. */
+/** The element of `pick` in the page, to outline it. */
 export function partOf(doc: Document, pick: PagePick | null): Element | null {
   if (!pick) return null;
   if (pick.kind === "question") return doc.getElementById(`${QUESTION}${pick.key}`)?.closest(".f") ?? null;
   if (pick.kind === "words") return pick.part === "button" ? doc.getElementById("send") : doc.querySelector(pick.part === "headline" ? "h1" : ".intro");
   if (pick.kind === "consent") return doc.getElementById("notice");
-  return null;
+  if (pick.kind === "look") return pick.on === "logo" ? doc.querySelector(".logo") : doc.documentElement;
+  return doc.querySelectorAll(PARTS)[pick.part ?? -1] ?? null;
 }
 
-/** The pick that still has something to show. A question that is gone, or a page part of a plain form, shows the list. */
-export function livePick(pick: PagePick | null, model: Pick<FormModel, "fields" | "landing">): PagePick | null {
+/** What is at a point of the page, in its own pixels. */
+export const pickAt = (doc: Document, x: number, y: number): Found | null => pickOf(doc.elementFromPoint(x, y));
+
+/** The pick that still has something to show. A question that is gone shows the list.
+ * The Page card stays after "Make it a plain form", because it holds the Undo of that. */
+export function livePick(pick: PagePick | null, model: Pick<FormModel, "fields">): PagePick | null {
   if (pick?.kind === "question" && !model.fields.some((f) => f.key === pick.key)) return null;
-  if (pick?.kind === "page" && !model.landing) return null;
   return pick;
-}
-
-/** A press that moves further than this is a drag or a scroll. */
-const DRAG = 8;
-
-type PageEvents = {
-  pick: (pick: PagePick) => void;
-  /** The part under the pointer, or null. */
-  over: (box: Element | null) => void;
-  /** Escape inside the page. */
-  escape: () => void;
-};
-
-/**
- * Listen to a page. It reads the point of the pointer, because a disabled button gives no click. Each default
- * act of the page stops: a link, a post, a list that opens, a box that ticks. The function that it returns
- * takes the listeners off.
- */
-export function listenPage(doc: Document, on: PageEvents): () => void {
-  let down: { x: number; y: number } | null = null;
-  const at = (e: PointerEvent): Element | null =>
-    // The bar that scrolls the page is no part of it.
-    e.clientX >= doc.documentElement.clientWidth ? null : doc.elementFromPoint(e.clientX, e.clientY);
-  const press = (e: Event) => {
-    const p = e as PointerEvent;
-    down = p.button === 0 && p.isPrimary ? { x: p.clientX, y: p.clientY } : null;
-  };
-  const lift = (e: Event) => {
-    const p = e as PointerEvent;
-    const from = down;
-    down = null;
-    if (!from || Math.hypot(p.clientX - from.x, p.clientY - from.y) > DRAG) return;
-    const found = pickOf(at(p));
-    if (found) on.pick(found.pick);
-  };
-  const move = (e: Event) => {
-    const p = e as PointerEvent;
-    on.over(p.pointerType === "mouse" ? (pickOf(at(p))?.box ?? null) : null);
-  };
-  const out = (e: Event) => {
-    if (!(e as PointerEvent).relatedTarget) on.over(null);
-  };
-  const key = (e: Event) => {
-    if ((e as KeyboardEvent).key === "Escape") on.escape();
-  };
-  const stop = (e: Event) => e.preventDefault();
-  const all: [string, (e: Event) => void][] = [
-    ["pointerdown", press],
-    ["pointerup", lift],
-    ["pointermove", move],
-    ["pointerout", out],
-    ["keydown", key],
-    ...["mousedown", "click", "auxclick", "submit", "dragstart"].map((name): [string, (e: Event) => void] => [name, stop]),
-  ];
-  for (const [name, fn] of all) doc.addEventListener(name, fn, { capture: true });
-  return () => {
-    for (const [name, fn] of all) doc.removeEventListener(name, fn, { capture: true });
-  };
 }

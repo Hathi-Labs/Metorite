@@ -782,6 +782,24 @@ preview and each save ask it on each call. A reload applies a change. The flip i
 the owner's act, and for named organizations only (`crm_conversational.md` "WF-4
 build notes").
 
+`CRM_FUNNEL_ORGS` turns on the funnel of drop-offs of the CRM (`crm_complete.md`
+§7, slice 4c). For each listed org, `GET /crm/reports/funnel/v2` and its
+`/dropped` answer, and `GET /crm/mode` says `funnel`. `*` lists every org, and
+the default is empty. Empty gives 404 on both routes.
+
+Its one reader is `gateway.routes.crm.flags.funnel_allowed`. Each request asks
+it, so a reload applies a change. The routes only read, so the flip is
+`enforcement-flip`.
+
+`CRM_FORM_RESULTS_ORGS` lets the Results tab of a web form count the answers that
+became deals (`crm_conversational.md` CRM-M10, WF-5a, task 6091). For each listed
+org, `GET /crm/forms/{id}/submissions?detail=1` adds `deals` and `won` to the
+total and to each source tag. `*` lists every org, and the default is empty.
+Empty runs no new query and keeps the body as before. It acts only where `CRM_FORMS_ORGS` names the org too.
+
+Its one reader is `gateway.routes.crm.flags.form_results_allowed`. The route
+asks it on each call. A reload applies a change.
+
 `CRM_FORM_STUDIO_ORGS` shows the start box and the four steps on the Forms tab
 (`crm_conversational.md` CRM-M10, WF-3a, task 6089). For each listed org, the tab
 offers a sentence box, six templates and a copy of a form. `*` lists every org,
@@ -886,6 +904,20 @@ Its one reader is `gateway.routes.crm.flags.tax_id_term_allowed`. The questions
 read and `routes/crm/questions.certified_tax_id_field` ask it on each call. A
 reload applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`.
+
+`CRM_VALUE_GROUPS_ORGS` turns on the value groups of the CRM
+(`crm_complete.md` §5, slice 2b). For each listed org, a CRM admin puts the
+lead sources that mean the same into a group. The Leads list, the board, the
+totals and the chat then count each approved group as one source. `*` lists
+every org, and the default is empty. Empty answers 404 on the group paths, and
+the stored groups stay. A saved view that filters by a lead source opens with
+no such filter then, and it says so. The view keeps the filter for later.
+
+Its one reader is `gateway.routes.crm.flags.value_groups_allowed`. Each route
+and each read asks it. A reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`. The button "Suggest groups" also
+needs `crm.value_groups` in `DECIDE_FEATURE_MODES`, and the org in the list of
+`CRM_DECIDE_ORGS`.
 
 `EMAIL_DEFAULT_RULES_ORGS` makes the default email rules run by default
 (`email_app_master_plan.md` §12.3.13.7, task 5636, owner 2026-12-08). For

@@ -30,6 +30,7 @@ import { useToast } from "@/components/ui/Toast";
 import { useFrontendTool } from "@/hooks/useFrontendTool";
 import { useAssistantFacts } from "@/lib/shell/assistant";
 import { formsAssistantFacts } from "../../lib/forms/assistantFacts";
+import { setShownForm } from "../../lib/forms/formCard";
 import { newerDetail, OPEN_FORM_TOOL, openFormPlan, startSide } from "../../lib/forms/followServer";
 import type { FormsGate } from "../../lib/forms/formsFlag";
 import { getFormsApi } from "../../lib/forms/formsApi";
@@ -178,6 +179,11 @@ export default function FormsSection({
 
   const openId = view.form && view.form !== NEW_FORM ? view.form : null;
   const held = openId !== null && detail?.id === openId;
+  // WF-6b: a card of the chat for this form draws nothing while the tab shows the form.
+  useEffect(() => {
+    setShownForm(on ? openId : null);
+    return () => setShownForm(null);
+  }, [on, openId]);
   useEffect(() => {
     if (!on || !openId || held) return;
     let live = true;
