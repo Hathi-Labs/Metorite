@@ -94,12 +94,11 @@ export default function PictureFields({
           </Button>
           <span className="text-xs text-muted-foreground" role="status">{busy ? PICTURE_BUSY : has ? PICTURE_ON : PICTURE_HINT}</span>
         </div>
-        <input
+        <Input
           ref={input}
           type="file"
           accept="image/png,image/jpeg"
-          className="sr-only"
-          tabIndex={-1}
+          className="hidden"
           aria-label="Choose a picture"
           onChange={(e) => {
             const file = e.target.files?.[0];

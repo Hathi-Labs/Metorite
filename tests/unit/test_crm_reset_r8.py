@@ -401,6 +401,10 @@ def _seed(p: Any, org: str, *, tag: str, deals: int, status: str = "disconnected
             "INSERT INTO crm_form_mails (organization_id, form_id, submission_id, status, "
             "skip_reason) VALUES (CAST(:o AS uuid), :f, :s, 'skipped', 'no_email')"),
             {**o, "f": form, "s": sub})
+        # CRM-FORMS WF-4 LP-3: a picture of a landing page. The start over keeps it.
+        c.execute(text(
+            "INSERT INTO crm_form_pictures (organization_id, sha256, data, width, height) "
+            "VALUES (CAST(:o AS uuid), repeat('a', 64), decode('ffd8ff', 'hex'), 1, 1)"), o)
         c.execute(text(
             "INSERT INTO crm_field_rules (organization_id, ext_source, entity, "
             "field_api_name, field_type, profile_version, target_column, status, "
