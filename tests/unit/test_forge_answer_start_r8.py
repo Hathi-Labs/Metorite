@@ -51,6 +51,13 @@ not a pass.
   ``test_an_answer_of_the_member_makes_one_answer_order``.
 * K8. ``S`` :func:`write_order` changes its default kind, or ``_INSERT_SQL``
   hard-codes a kind again. ``test_write_order_keeps_the_kind_work``.
+* K9. ``S`` :func:`after_member_prompt` drops the stale cancel
+  (:data:`_STALE_WAITING_SQL`).
+  ``test_a_stale_waiting_order_does_not_block_the_answer_order``.
+* K10. ``S`` :data:`_STALE_WAITING_SQL` drops the test of the derived state.
+  ``test_a_fresh_waiting_order_stays_and_blocks``.
+* K11. ``S`` :func:`after_member_prompt` reads the flag with no org.
+  ``test_the_flag_of_another_org_makes_no_order``.
 """
 
 from __future__ import annotations
@@ -324,6 +331,45 @@ class TestAnAnswerMakesAnOrder:
                            " WHERE run_id = CAST(:r AS uuid) AND in_reply_to = CAST(:q AS uuid)",
                       r=run, q=question)
         assert saved[0].n == 1
+
+    async def test_a_stale_waiting_order_does_not_block_the_answer_order(self, f) -> None:
+        """K9. The ``work`` order is stored ``waiting`` and is 25 hours old,
+        so a read shows ``cancelled``. The answer stores ``cancelled`` on it
+        and makes one new order."""
+        async with _session(f.p) as call:
+            run, order, _ = await _asked(f, call, work="made_at = now() - interval '25 hours'")
+            got = await _answer(call, f.alice, run)
+        assert got.status_code == 201, got.text
+        assert [o.state for o in _answer_orders(f, run)] == ["waiting"]
+        stored = _rows(f.p, "SELECT state FROM pm_agent_run_starts WHERE id = CAST(:i AS uuid)",
+                       i=order)
+        assert stored[0].state == "cancelled"
+
+    async def test_a_fresh_waiting_order_stays_and_blocks(self, f, monkeypatch) -> None:
+        """K10. A ``waiting`` order that a read still shows as ``waiting``
+        stays. The answer makes no order, and a log line says why."""
+        said: list[tuple[str, dict[str, Any]]] = []
+        monkeypatch.setattr(starts, "_log", SimpleNamespace(
+            info=lambda event, **kw: said.append((event, kw))))
+        async with _session(f.p) as call:
+            run, order, _ = await _asked(f, call, work="state = 'waiting'")
+            got = await _answer(call, f.alice, run)
+        assert got.status_code == 201, got.text
+        assert _answer_orders(f, run) == []
+        stored = _rows(f.p, "SELECT state FROM pm_agent_run_starts WHERE id = CAST(:i AS uuid)",
+                       i=order)
+        assert stored[0].state == "waiting"
+        assert ("forge.answer_order_skipped", {"run_id": run, "reason": "open_order"}) in said
+
+    async def test_the_flag_of_another_org_makes_no_order(self, f, monkeypatch) -> None:
+        """K11. ``FORGE_ORGS`` holds org B only. An answer on a run of org A
+        makes no order: the flag reads the org of the run."""
+        async with _session(f.p) as call:
+            run, _, _ = await _asked(f, call)
+            monkeypatch.setattr(get_settings(), "forge_orgs", str(f.p.org_b))
+            got = await _answer(call, f.alice, run)
+        assert got.status_code == 201, got.text
+        assert _answer_orders(f, run) == []
 
     async def test_with_the_flag_off_an_answer_makes_no_order(self, f, monkeypatch) -> None:
         """K2. ``FORGE_ORGS`` off: no order, and the answer is as before."""

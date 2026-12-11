@@ -479,6 +479,17 @@ _ANSWER_INSERT_SQL = (
     " RETURNING s.id"
 )
 
+#: A ``waiting`` order of the run that a read shows as ``cancelled``
+#: (:data:`_STATE_SQL`: too old, or its run is closed) gets the stored
+#: ``cancelled``. The unique index reads the STORED state, so else a stale
+#: order blocks each later answer order. It never touches ``taken``,
+#: ``running`` or ``stopping``: that is FORGE-4c.
+_STALE_WAITING_SQL = (
+    "UPDATE pm_agent_run_starts AS s SET state = 'cancelled', ended_at = clock_timestamp()"
+    " WHERE s.run_id = CAST(:rid AS uuid) AND s.state = 'waiting'"
+    f" AND ({_STATE_SQL}) = 'cancelled'"
+)
+
 #: The writer of one answer of the run. A withdraw reads it.
 _ANSWER_WRITER_SQL = (
     "SELECT a.actor, a.actor_via FROM pm_agent_run_activities a"
@@ -513,8 +524,10 @@ async def after_member_prompt(db: Any, run: Any, user: UserContext, *,
       ``waiting`` becomes ``cancelled``. A started order stays.
     * *answered* is true for a prompt that answers a question. When the
       run's member wrote it and the newest order of the run names a seat,
-      one order of kind ``answer`` goes to the same seat and CLI. An open
-      order of the run (by the stored state) makes the insert do nothing.
+      one order of kind ``answer`` goes to the same seat and CLI. First, a
+      ``waiting`` order that a read shows as ``cancelled`` gets the stored
+      ``cancelled``. An open order of the run (by the stored state) makes
+      the insert do nothing.
 
     A replace is a withdraw and a new answer, so it cancels and then writes.
     The member, the seat and the org come from the session and the rows,
@@ -542,7 +555,9 @@ async def after_member_prompt(db: Any, run: Any, user: UserContext, *,
     last = (await db.execute(text(_LAST_ORDER_SQL), {"rid": rid})).fetchone()
     if last is None or last.seat_connection_id is None:
         return
-    made = (await db.execute(text(_ANSWER_INSERT_SQL), {
+    # P2-1: a stale `waiting` order must not block the new order.
+    await db.execute(text(_STALE_WAITING_SQL), {"rid": rid})
+    made =(await db.execute(text(_ANSWER_INSERT_SQL), {
         "rid": rid, "tid": str(run.task_id), "me": _member(user),
         "by": ORDERED_BY_MEMBER, "seat": str(last.seat_connection_id),
         "agent": last.agent, "kind": KIND_ANSWER,
