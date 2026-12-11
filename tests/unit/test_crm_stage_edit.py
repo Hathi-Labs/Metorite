@@ -259,6 +259,21 @@ async def test_one_undo_of_an_add_takes_back_all_of_it(se, board: str) -> None:
     assert made.undone_by is not None, "the row of the new stage offers no second Undo"
 
 
+async def test_the_undo_of_an_add_leaves_the_undo_of_an_older_order_open(se) -> None:
+    """The Undo of an order needs the places that it wrote. Mutation: drop the
+    places of ``_undo_add`` -> the older Undo answers 409 -> red."""
+    _, second = await _second(se)
+    admin = _admin(se.org_a)
+    await _order(se, second["id"], _ids(second, "Qualify", "Proposal", "Signed off", "Gone"))
+    await _call(se, admin, "POST", _path(second["id"]), {"name": "Visit"})
+    rows = [r for r in _rows(se, se.org_a) if r.area == "pipeline_stage"]
+    assert [r.action for r in rows] == ["change", "create"]
+    for row in reversed(rows):
+        undo = await _undo_of(se, admin, row)
+        assert undo.status_code == 200, undo.text
+    assert await _names(se, "Renewals") == ["Proposal", "Qualify", "Signed off", "Gone"]
+
+
 async def test_the_undo_of_an_add_keeps_a_known_stage_and_a_new_one_in_use(se) -> None:
     """A known stage with its own win chance is one row too. A new stage that
     a second pipeline took since stays. Mutation: remove each stage -> red."""
