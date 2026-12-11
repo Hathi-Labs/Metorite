@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 import time
 from collections import Counter
 from email.feedparser import FeedParser
@@ -62,6 +63,9 @@ _FEED_CHARS = 8 * 1024
 #: The two headers that the library reads for each part, some 20 times.
 _READ_OFTEN = frozenset({"content-type", "content-transfer-encoding"})
 
+#: One whole encoded word. No part of it holds a ``?``, so it reads in linear time.
+_ENCODED_WORD = re.compile(r"=\?[^?]+\?[bBqQ]\?[^?]*\?=")
+
 
 def _cut(name: str, value: str) -> str:
     """*value* of the header *name* (lower case), not over its limits.
@@ -79,10 +83,10 @@ def _cut(name: str, value: str) -> str:
         return head.rpartition(";")[0] or head
     if name == "subject":
         # A word that is cut goes, if it is encoded. It holds no white space.
-        rest, last = ["", *head.rsplit(None, 1)][-2:]
-        if not value[HEADER_MAX_CHARS].isspace() and (
-                last.startswith("=") or "=?" in last):
-            head = rest
+        words = head.rsplit(None, 1)
+        if words and not value[HEADER_MAX_CHARS].isspace() and (
+                words[-1].startswith("=") or "=?" in words[-1]):
+            head = words[0] if len(words) > 1 else ""
         return head + TRUNCATION_MARKER
     return head
 
@@ -106,9 +110,14 @@ class _Mail(EmailMessage):
     """One mail or one part, with at most :data:`MAX_HEADERS` headers."""
 
     def get_filename(self, failobj: Any = None) -> Any:
-        """The file name, also when :func:`_as_text` left its encoded words."""
+        """The file name, also when :func:`_as_text` left its encoded words.
+
+        ``decode_header`` takes quadratic time on a word that does not end, and
+        a mail can hold such a name in each of 1,000 parts. So it reads only a
+        name whose encoded words are all whole."""
         name = super().get_filename(failobj)
-        if isinstance(name, str) and "=?" in name:
+        if isinstance(name, str) and "=?" in name and all(
+                _ENCODED_WORD.fullmatch(w) for w in name.split() if "=?" in w):
             with contextlib.suppress(Exception):  # a broken word stays as it came
                 return "".join(
                     piece if isinstance(piece, str)

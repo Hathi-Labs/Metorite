@@ -928,6 +928,23 @@ class TestTheLimits:
         assert mail is not None
         assert [f.filename for f in mail.attachments] == [name] * 12
 
+    @pytest.mark.parametrize("head", [
+        "Content-Type: image/png; name=", "Content-Disposition: attachment; x={i}; filename="])
+    @pytest.mark.parametrize("piece", ["=?a?q?x", "=??q?x", "=?", "=?a", "=?a?q?x=?= "])
+    def test_a_broken_name_in_each_part_takes_no_long_time(self, head: str, piece: str) -> None:
+        """One mail with such a name in 1,000 parts took 25 s."""
+        one = head + '"' + piece * (4_800 // len(piece)) + '"'
+        raw = _with_parts(*[one.replace("{i}", str(i)) for i in range(998)])
+        start = time.process_time()
+        assert imap._parse_one_imap_message(raw, "1", [], "") is not None
+        assert time.process_time() - start < 8
+
+    @pytest.mark.parametrize("space", ["\u00a0", "\x0b", "\x0c"])
+    def test_a_long_empty_subject_keeps_the_mail(self, space: str) -> None:
+        raw = f"Subject: {space * 6_000}\r\n\r\nbody"
+        mail = imap._parse_one_imap_message(raw, "1", [], "")
+        assert mail is not None and mail.body_text.strip() == "body"
+
     def test_a_very_long_name_stays_as_it_came(self) -> None:
         name = "=?utf-8?q?Ana?= " * 10
         assert addresses.decode_display_name(name) == "Ana" * 10
