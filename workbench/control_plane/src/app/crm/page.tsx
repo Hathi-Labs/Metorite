@@ -283,7 +283,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // CRM-M3a: "New pipeline" for an admin of a Native CRM on the flag.
   const pipelineCreate = usePipelineCreate(ctx.isAdmin && ctx.mode === "native");
   // CRM-FORMS-UI (task 4934): the Forms tab. Native and `CRM_FORMS_ORGS` on.
-  const { gate: formsGate, flagOn: formsFlag, landing: formsLanding } = useFormsGate(ctx.mode);
+  const { gate: formsGate, flagOn: formsFlag, landing: formsLanding, studio: formsStudio } = useFormsGate(ctx.mode);
   const formsRow = showFormsRow(ctx.mode, formsFlag);
   const [formsReload, setFormsReload] = useState(0);
   // The rail row that a member clicked while the editor held edits (asks through ConfirmDialog).
@@ -1390,6 +1390,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             <FormsSection
               gate={formsGate}
               landing={formsLanding}
+              studio={formsStudio}
+              memberEmail={access.email || null}
               canMakeModule={canMakeModule}
               view={view}
               reloadToken={formsReload}

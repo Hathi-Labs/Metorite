@@ -1126,6 +1126,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_form_landing.py, tests/unit/test_flag_reload.py.
     crm_form_landing_orgs: str = ""
 
+    # `crm_form_studio_orgs` (CRM-FORMS WF-3a, task 6089, 2026-12-11) lists the
+    # organization ids whose Forms tab shows the start box and the four steps
+    # (`crm_conversational.md` CRM-M10), in the grammar of `crm_orgs`, or `*`.
+    # Default empty means NO organization: the Forms tab draws as before, and
+    # `GET /crm/mode` leaves out `form_studio`. It changes the screen only, and
+    # it acts only while `crm_forms_orgs` holds the org too. The one reader is
+    # `gateway.routes.crm.flags.form_studio_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). The flip is the owner's
+    # act, after a preview. Fences: tests/unit/test_crm_forms.py,
+    # tests/unit/test_flag_reload.py.
+    crm_form_studio_orgs: str = ""
+
     # `crm_forms_mail_orgs` (CRM-FORMS S13, tasks 5348 to 5351, 2026-12-05)
     # lists the organization ids whose web forms may queue and send the
     # thank-you mail (`crm_conversational.md` CRM-M12, "S13 build notes"),
@@ -2922,6 +2934,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     crm_decide_orgs
     crm_digest_orgs
     crm_form_landing_orgs
+    crm_form_studio_orgs
     crm_forms_mail_orgs
     crm_forms_orgs
     crm_module_reread_orgs

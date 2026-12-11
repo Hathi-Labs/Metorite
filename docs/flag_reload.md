@@ -778,6 +778,17 @@ preview and each save ask it on each call. A reload applies a change. The flip i
 the owner's act, and for named organizations only (`crm_conversational.md` "WF-4
 build notes").
 
+`CRM_FORM_STUDIO_ORGS` shows the start box and the four steps on the Forms tab
+(`crm_conversational.md` CRM-M10, WF-3a, task 6089). For each listed org, the tab
+offers a sentence box, six templates and a copy of a form. `*` lists every org,
+and the default is empty. Empty keeps the Forms tab as it was, and `GET /crm/mode`
+leaves out `form_studio`. The flag changes the screen only. It acts only where
+`CRM_FORMS_ORGS` names the org too.
+
+Its one reader is `gateway.routes.crm.flags.form_studio_allowed`. `GET /crm/mode`
+asks it on each call. A reload applies a change. The flip is the owner's act,
+after a preview.
+
 `CRM_HEALTH_ORGS` turns on the hourly health check of the CRM store
 (`email_app_master_plan.md` §24.2a, DIG-6, task 5257). For each listed org,
 the one job of `MAIL_HEALTH_ORGS` also reads the rows of the Zoho CRM sync for

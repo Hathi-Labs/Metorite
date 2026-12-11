@@ -11,6 +11,9 @@
  * write of the chat, a form that the chat made opens here, and the assistant
  * knows which form is open (`followServer.ts`, `assistantFacts.ts`).
  *
+ * WF-3a (task 6089): with `CRM_FORM_STUDIO_ORGS` on (`studio`), the list has a start box, each row can be
+ * copied, and the editor has four steps. A sentence goes to the chat. A template and a copy save a draft here.
+ *
  * A Mirror org and an org with the flag off get one honest line, never a
  * broken editor (`lib/forms/formsFlag.ts`).
  */
@@ -32,6 +35,8 @@ import { codeOfError, FORM_GONE, formsErrorMessage, PRIVACY_CODE } from "../../l
 import { formsDirty } from "../../lib/forms/leaveGuard";
 import type { RowAction } from "../../lib/forms/listModel";
 import { makeModuleOf, withTarget, type NewModuleAsk } from "../../lib/forms/moduleFromForm";
+import { copyInput, sendSentence, templateModel, type TemplateId } from "../../lib/forms/templates";
+import { toInput } from "../../lib/forms/editorState";
 import { type moduleBody } from "../../lib/ownModules";
 import { publishWords } from "../../lib/forms/publishWords";
 import type { Form, FormIn, FormSummary, FormsLists } from "../../lib/forms/types";
@@ -73,6 +78,8 @@ export default function FormsSection({
   gate,
   landing = false,
   canMakeModule = false,
+  studio = false,
+  memberEmail = null,
   view,
   onNavigate,
   reloadToken = 0,
@@ -82,6 +89,10 @@ export default function FormsSection({
   landing?: boolean;
   /** The member may make a module (`makeModuleOffered`), so "Where do submissions go?" offers one (WF-2d). */
   canMakeModule?: boolean;
+  /** `form_studio` of `GET /crm/mode`: the start box and the four steps (WF-3a). */
+  studio?: boolean;
+  /** The address of the member. A template and a copy use it as the privacy contact (WF-3a). */
+  memberEmail?: string | null;
   view: CrmView;
   /** Push a view, or replace the address when `replace` is true. */
   onNavigate: (next: CrmView, replace?: boolean) => void;
@@ -118,6 +129,9 @@ export default function FormsSection({
       return view.form === (was.form ? was.form.id : NEW_FORM) ? was : null;
     });
   }, [view.form]);
+
+  // WF-3a: the template that a save is making now.
+  const [starting, setStarting] = useState<TemplateId | null>(null);
 
   const [attempt, setAttempt] = useState(0);
   const retry = () => {
@@ -275,6 +289,35 @@ export default function FormsSection({
     }
   }
 
+  /** A draft from a template: no model call. It opens in the editor. */
+  async function startFrom(id: TemplateId) {
+    if (!lists || starting) return;
+    setStarting(id);
+    try {
+      const made = adopt(await getFormsApi().create(toInput(templateModel(id, lists, memberEmail))));
+      say("Draft made. Change what you need, then publish it.");
+      setChatOpened(null);
+      onNavigate(openForm(view, made.id));
+    } catch (e) {
+      say(formsErrorMessage(e, "The form was not made."), "error");
+    } finally {
+      setStarting(null);
+    }
+  }
+
+  /** A copy of a form, as a draft: it takes the editable part of the form, and no thank-you mail. */
+  async function duplicate(row: FormSummary) {
+    try {
+      const api = getFormsApi();
+      const made = adopt(await api.create(copyInput(await api.get(row.id), memberEmail)));
+      say("Copy made as a draft.");
+      setChatOpened(null);
+      onNavigate(openForm(view, made.id));
+    } catch (e) {
+      say(formsErrorMessage(e, "The copy was not made."), "error");
+    }
+  }
+
   function onRowAction(id: string, action: RowAction) {
     const row = rows?.find((r) => r.id === id);
     if (!row) return;
@@ -289,6 +332,7 @@ export default function FormsSection({
       return;
     }
     if (action === "publish") return void askPublish(row);
+    if (action === "duplicate") return void duplicate(row);
     setAsking({ kind: action, row });
   }
 
@@ -432,6 +476,9 @@ export default function FormsSection({
           }
           onReload={async () => adopt(await getFormsApi().get(view.form as string))}
           onApproveMail={async (version) => adopt(await getFormsApi().approveMail(view.form as string, version))}
+          studio={studio}
+          memberEmail={memberEmail}
+          onAskPublish={(made) => setAsking({ kind: "publish", row: rowOf(made), form: made })}
           onNewModule={canMakeModule ? setMaking : undefined}
           madeVersion={madeForm?.id === view.form ? madeForm.version : null}
           onRotate={async () => {
@@ -460,6 +507,15 @@ export default function FormsSection({
         onRetry={retry}
         onNew={() => onNavigate(openForm(view, NEW_FORM))}
         onAction={onRowAction}
+        start={
+          studio
+            ? {
+                onSentence: (words) => void sendSentence(words),
+                onTemplate: (id) => void startFrom(id),
+                busy: starting,
+              }
+            : undefined
+        }
       />
       {dialogs}
     </>

@@ -3,7 +3,9 @@
 /**
  * The editor of one form (CRM-M10, tasks 4934 and 4942).
  *
- * Three tabs, Edit, Share (the url key is `embed`) and Results. Edit has the settings on the left and the preview
+ * Three tabs, Edit, Share (the url key is `embed`) and Results. With the start box on (`studio`, WF-3a, task 6089)
+ * they are four steps: Design (`edit`), Answers, Publish (`embed`) and Results, and one Publish button saves
+ * and then asks. Edit has the settings on the left and the preview
  * on the right (a Settings and Preview switch on a phone). A Save bar pins to
  * the bottom with Save and Discard and a mark for edits not saved.
  *
@@ -37,6 +39,8 @@ import {
   openStages,
   DEFAULT_THANKS,
   canSave,
+  closesAtOf,
+  closesDay,
   isDirty,
   isModuleTarget,
   saveNote,
@@ -47,10 +51,12 @@ import {
   newField,
   patchField,
   patchModel,
+  PRIVACY_STEP,
   removeField,
   setMapping,
   setTarget,
   setType,
+  stepToShow,
   targetSentence,
   toInput,
   URL_MAX,
@@ -104,6 +110,11 @@ function liveAcked(): boolean {
   }
 }
 
+/** A form with no privacy contact gets the address of the member. The publish question names it. */
+function withContact(model: FormModel, email: string | null): FormModel {
+  return email && !model.privacy_contact?.trim() ? { ...model, privacy_contact: email } : model;
+}
+
 function IssueLines({ issues }: { issues: Issue[] }) {
   return (
     <>
@@ -134,6 +145,9 @@ export default function FormEditor({
   startOn = "settings",
   onNewModule,
   madeVersion = null,
+  studio = false,
+  memberEmail = null,
+  onAskPublish,
 }: {
   /** Null makes a new form. A newer version of the open form follows `lib/forms/followServer.ts`. */
   form: Form | null;
@@ -168,10 +182,19 @@ export default function FormEditor({
    * of this screen are in it.
    */
   madeVersion?: number | null;
+  /** `form_studio` of `GET /crm/mode` (WF-3a): the four steps and the one Publish button. Off: the three tabs, as before. */
+  studio?: boolean;
+  /** The address of the member. Publish needs a privacy contact, and a form with none gets this one (WF-3a). */
+  memberEmail?: string | null;
+  /** A new form was saved by Publish, so this editor is gone. The section shows the question of the publish. */
+  onAskPublish?: (form: Form) => void;
 }) {
   const uid = useId();
   const branding = useOrgBranding();
-  const initial = useMemo(() => (form ? modelOf(form) : blankModel(lists)), [form, lists]);
+  const initial = useMemo(
+    () => (form ? modelOf(form) : studio ? withContact(blankModel(lists), memberEmail) : blankModel(lists)),
+    [form, lists, studio, memberEmail],
+  );
   const [baseline, setBaseline] = useState<FormModel>(initial);
   const [model, setModel] = useState<FormModel>(initial);
   // Bumps when the model is replaced, so a field row drops its typed text.
@@ -194,6 +217,11 @@ export default function FormEditor({
   // Counts the refusals that name the privacy contact. 0: none. Each new one moves the focus again.
   const [contactAsk, setContactAsk] = useState(contactRefused ? 1 : 0);
 
+  // The step on screen. Without the flag, Answers is Edit. A form that is not saved has no Results, and with no flag no Share.
+  const step: FormTab = studio
+    ? !saved && (tab === "results" || tab === "embed") ? "edit" : tab
+    : tab === "answers" || (!saved && tab !== "edit") ? "edit" : tab;
+
   const dirty = isDirty(model, baseline);
   const ruleIssues = useMemo(() => routingIssues(model, lists), [model, lists]);
   const issues = useMemo(() => [...validate(model, lists), ...ruleIssues], [model, lists, ruleIssues]);
@@ -206,14 +234,22 @@ export default function FormEditor({
     if (codeOfError(e) !== PRIVACY_CODE) return;
     setContactAsk((n) => n + 1);
     setMobilePreview(false);
-    if (tab !== "edit") onTab("edit");
+    const at = studio ? PRIVACY_STEP : "edit";
+    if (step !== at) onTab(at);
   }
+  // A step that the privacy field is on: Answers with the flag on, else Edit.
+  const privacyStep = studio ? PRIVACY_STEP : "edit";
   useEffect(() => {
-    if (!contactAsk || tab !== "edit") return;
+    if (!contactAsk || step !== privacyStep) return;
     const input = document.getElementById(`${uid}-privacy`);
     input?.scrollIntoView({ block: "center" });
     input?.focus({ preventScroll: true });
-  }, [contactAsk, tab, uid]);
+  }, [contactAsk, step, privacyStep, uid]);
+  // A publish from the list opens the editor on Design. The field is on another step, so go there once.
+  useEffect(() => {
+    if (studio && contactRefused && step !== privacyStep) onTab(privacyStep);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     setFormsDirty(dirty);
@@ -242,13 +278,14 @@ export default function FormEditor({
   const sayLate = (words: string) => (here.current ? setError(words) : onSayGone?.(words));
 
   /** Take the answer of a call that began with `started`. Words typed since then stay, and show as unsaved. */
-  function land(started: FormModel, out: Form) {
+  function land(started: FormModel, out: Form): Form {
     const held = landAnswer(started, latest.current, out);
     hold(held);
     if (!isDirty(held.model, held.baseline)) setGeneration((n) => n + 1);
     setTried(false);
     setError(null);
     setContactAsk(0);
+    return out;
   }
 
   function hold(next: Held) {
@@ -275,17 +312,27 @@ export default function FormEditor({
 
   const set = (patch: Partial<FormModel>) => setModel((m) => patchModel(m, patch));
 
-  /** Save the edits. A save that moves a form in use asks first (WF-2a). */
-  async function save(moveAgreed = false) {
+  /**
+   * Save the edits. A save that moves a form in use asks first (WF-2a). It answers the saved form, or null
+   * when nothing was saved. With the steps on, a problem opens the step that holds it (WF-3a).
+   */
+  async function save(moveAgreed = false, base: FormModel = model): Promise<Form | null> {
     setTried(true);
     setError(null);
     setStatusError(null);
-    if (issues.length > 0) return;
-    if (!moveAgreed && asksBeforeMove(saved, model, baseline)) return setAsking("move");
+    const found = base === model ? issues : [...validate(base, lists), ...routingIssues(base, lists)];
+    if (found.length > 0) {
+      if (studio) onTab(stepToShow(found, step));
+      return null;
+    }
+    if (!moveAgreed && asksBeforeMove(saved, base, baseline)) {
+      setAsking("move");
+      return null;
+    }
     setSaving(true);
     try {
-      const started = model;
-      land(started, await onSave(toInput(model), saved?.version ?? null));
+      const started = base;
+      return land(started, await onSave(toInput(base), saved?.version ?? null));
     } catch (e) {
       if (codeOfError(e) === "version_conflict") setConflict(true);
       else setError(formsErrorMessage(e, "The form was not saved."));
@@ -295,6 +342,7 @@ export default function FormEditor({
         setModel((m) => patchModel(m, { confirmation_mail: baseline.confirmation_mail }));
       }
       pointToContact(e);
+      return null;
     } finally {
       setSaving(false);
     }
@@ -358,6 +406,32 @@ export default function FormEditor({
     else void act(() => onStatus("publish", saved.version));
   }
 
+  /**
+   * The one Publish button (WF-3a): it saves what changed, then shows the question of a publish. A form with
+   * no privacy contact takes the address of the member first, and the question names it.
+   */
+  async function publishNow() {
+    setStatusError(null);
+    const base = withContact(model, memberEmail);
+    let ready = saved;
+    if (!saved || dirty || base !== model) {
+      if (base !== model) {
+        // The edits that the member makes from now on go on top of this model.
+        latest.current = base;
+        setModel(base);
+      }
+      const isNew = !saved;
+      const out = await save(false, base);
+      if (!out) return;
+      // A new form opens a second editor after its first save, and this one is gone. The section asks.
+      if (isNew) return onAskPublish?.(out);
+      ready = out;
+    }
+    if (!ready) return;
+    if (publishAsks(ready, liveAcked())) setAsking({ publish: ready });
+    else void act(() => onStatus("publish", ready.version));
+  }
+
   const asked = asking !== null && typeof asking === "object" ? asking.publish : null;
   const note = saveNote(!!saved, dirty);
   const title = saved?.name || model.name.trim() || "New form";
@@ -372,364 +446,467 @@ export default function FormEditor({
   const wording = saved?.consent_wording;
   const previewWording = wording && staleContact ? { ...wording, notice: null } : wording;
 
+  const lookCard = (
+    <LookCard noLogo={branding !== null && !branding.logo}
+      design={model.design ?? {}}
+      formName={model.name}
+      onChange={(patch) => setModel((m) => patchModel(m, { design: { ...m.design, ...patch } }))}
+    >
+      <IssueLines issues={bySection("look")} />
+    </LookCard>
+  );
+
+  const landingCard =
+    landingOn ? (
+      <LandingCard
+        landing={model.landing ?? null}
+        onChange={(landing) => setModel((m) => patchModel(m, { landing }))}
+        onLate={(was, id) => {
+          const landing = here.current ? placePicture(latest.current.landing, was, id) : null;
+          if (landing) set({ landing });
+          else sayLate(LATE_PICTURE);
+        }}
+        onSay={sayLate}
+      >
+        <IssueLines issues={bySection("landing")} />
+      </LandingCard>
+    ) : null;
+
+  const nameCard = (
+    <Card title="Name" note={model.design?.headline?.trim() ? NAME_HIDDEN : NAME_SHOWS}>
+      <div className="space-y-1 p-4">
+        <label htmlFor={`${uid}-name`} className="block text-xs font-medium text-foreground">Form name</label>
+        <Input
+          id={`${uid}-name`}
+          value={model.name}
+          maxLength={NAME_MAX}
+          placeholder="Website contact form"
+          aria-required
+          aria-invalid={bySection("name").length > 0 ? true : undefined}
+          onChange={(e) => set({ name: e.target.value })}
+        />
+        <IssueLines issues={bySection("name")} />
+      </div>
+    </Card>
+  );
+
+  const placeCard = (
+    <Card title="Where do submissions go?">
+      <div className="space-y-3 p-4">
+        <PlacePicker
+          id={`${uid}-place`}
+          target={model.target}
+          targets={lists.targets}
+          locked={placeLocked}
+          onPick={(id) => setModel((m) => retarget(setTarget(m, id, lists), lists))}
+          onNew={onNewModule && !placeLocked ? newModule : undefined}
+        />
+        {fixFirst && moduleIssues(model, lists, !saved).length > 0 ? (
+          <p className="text-xs text-destructive" role="alert">{FIX_FIRST}</p>
+        ) : null}
+        {isModuleTarget(model.target) ? null : (
+          <RoutingRules
+            key={generation}
+            model={model}
+            lists={lists}
+            locked={placeLocked}
+            issues={ruleIssues}
+            onStart={setModel}
+            onChange={(routing) => set({ routing })}
+            onAddQuestion={() => setModel((m) => addSwitchQuestion(m, lists))}
+          >
+            {model.target === "lead" ? (
+              <LeadPipelinePicker
+                id={`${uid}-leadpipe`}
+                pipelines={lists.leadPipelines ?? []}
+                value={model.lead_pipeline_id}
+                locked={placeLocked}
+                onChange={(v) => set({ lead_pipeline_id: v })}
+              />
+            ) : null}
+            {model.target === "deal" ? (
+              <div className="grid gap-3 @md:grid-cols-2">
+                <div className="space-y-1">
+                  <label htmlFor={`${uid}-pipe`} className="block text-xs font-medium text-foreground">Pipeline</label>
+                  <SelectButton
+                    id={`${uid}-pipe`}
+                    label="Pipeline"
+                    value={model.deal_pipeline_id ?? ""}
+                    options={pipelines.map((p) => ({ value: p.id, label: p.name }))}
+                    onChange={(v) => set(dealPlace(lists, v))}
+                    disabled={placeLocked}
+                    widthClass="w-full"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor={`${uid}-stage`} className="block text-xs font-medium text-foreground">Stage</label>
+                  <SelectButton
+                    id={`${uid}-stage`}
+                    label="Stage"
+                    value={model.deal_stage_id ?? ""}
+                    options={stages.map((s) => ({ value: s.id, label: s.name }))}
+                    onChange={(v) => set({ deal_stage_id: v })}
+                    disabled={placeLocked}
+                    widthClass="w-full"
+                  />
+                </div>
+              </div>
+            ) : null}
+          </RoutingRules>
+        )}
+        <p className="break-words text-sm text-muted-foreground">{model.routing ? rulesSentence(model, lists) : targetSentence(model, lists)}</p>
+        <IssueLines issues={bySection("target")} />
+      </div>
+    </Card>
+  );
+
+  const fieldsCard = (
+    <Card title="Fields" note="What the visitor fills in. Saves to says where each answer goes in your CRM.">
+      <div className="space-y-3 p-4">
+        <ul className="space-y-3">
+          {model.fields.map((f, i) => (
+            <FieldRow
+              key={`${generation}:${f.key}`}
+              field={f}
+              index={i}
+              count={model.fields.length}
+              target={model.target}
+              lists={lists}
+              issues={fieldIssues(f.key)}
+              onPatch={(patch) => setModel((m) => followChoices(m, patchField(m, f.key, patch)))}
+              onType={(type) => setModel((m) => setType(m, f.key, type, lists))}
+              onMap={(mapping) => setModel((m) => setMapping(m, f.key, mapping))}
+              onMove={(dir) => setModel((m) => moveField(m, f.key, dir))}
+              onRemove={() => setModel((m) => removeField(m, f.key))}
+            />
+          ))}
+        </ul>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" size="sm" icon="Plus" onClick={() => setModel((m) => addField(m, newField(m.fields)))}>
+            Add field
+          </Button>
+          <span className="text-xs text-muted-foreground">Or add:</span>
+          {COMMON_FIELDS.map((c) => (
+            <Button
+              key={c.id}
+              variant="ghost"
+              size="sm"
+              onClick={() => setModel((m) => addField(m, commonField(c.id, m.target, m.fields)))}
+            >
+              {c.label}
+            </Button>
+          ))}
+        </div>
+        <IssueLines issues={looseFieldIssues} />
+      </div>
+    </Card>
+  );
+
+  const ownerCard = (
+    <Card title="Owner of new submissions">
+      <div className="space-y-3 p-4">
+        <Tabs
+          tabs={[
+            { id: "member", label: "One member" },
+            { id: "round_robin", label: "Take turns" },
+          ]}
+          activeTab={model.owner_rule.kind}
+          onTabChange={(id) =>
+            set({
+              owner_rule:
+                id === "member"
+                  ? { kind: "member", email: lists.owners[0]?.email ?? "" }
+                  : { kind: "round_robin", emails: lists.owners.slice(0, 2).map((o) => o.email) },
+            })
+          }
+          variant="segmented"
+          chrome="inline"
+        />
+        {model.owner_rule.kind === "member" ? (
+          <div className="space-y-1">
+            <label htmlFor={`${uid}-owner`} className="block text-xs font-medium text-foreground">Owner</label>
+            <SelectButton
+              id={`${uid}-owner`}
+              label="Owner"
+              value={model.owner_rule.email}
+              options={lists.owners.map((o) => ({ value: o.email, label: o.name ?? o.email }))}
+              onChange={(email) => set({ owner_rule: { kind: "member", email } })}
+              widthClass="w-full @md:w-72"
+            />
+          </div>
+        ) : (
+          <fieldset className="space-y-1.5">
+            <legend className="text-xs font-medium text-foreground">Members who take turns (pick two or more)</legend>
+            <p className="text-xs text-muted-foreground">Each new lead goes to the next member in turn.</p>
+            {lists.owners.map((o) => {
+              const rule = model.owner_rule;
+              const emails = rule.kind === "round_robin" ? rule.emails : [];
+              return (
+                <label key={o.email} className="flex items-center gap-2 text-sm text-foreground">
+                  <Checkbox
+                    checked={emails.includes(o.email)}
+                    onChange={(e) =>
+                      set({
+                        owner_rule: {
+                          kind: "round_robin",
+                          emails: e.target.checked ? [...emails, o.email] : emails.filter((x) => x !== o.email),
+                        },
+                      })
+                    }
+                  />
+                  {o.name ?? o.email}
+                </label>
+              );
+            })}
+          </fieldset>
+        )}
+        <IssueLines issues={bySection("owner")} />
+      </div>
+    </Card>
+  );
+
+  const originsCard = (
+    <Card title="Where may the form show up?" note="Leave this empty to allow any website.">
+      <div className="space-y-2 p-4">
+        <ChipsInput
+          label="Websites that may show the form"
+          listLabel="Allowed websites"
+          values={model.allowed_origins}
+          onChange={(allowed_origins) => set({ allowed_origins })}
+          take={takeOrigins}
+          placeholder="www.example.com"
+          hint="Press Enter or type a comma to add one. www and the bare name are two different websites."
+          emptyWarning={ANY_SITE_WARNING}
+        />
+        <IssueLines issues={bySection("origins")} />
+      </div>
+    </Card>
+  );
+
+  const tagsCard = (
+    <Card title="Source tags" note="Optional. A tag tells you which link brought a lead, such as poster or newsletter.">
+      <div className="space-y-2 p-4">
+        <ChipsInput
+          label="Tags"
+          listLabel="Source tags"
+          values={model.source_tags}
+          onChange={(source_tags) => set({ source_tags })}
+          take={takeTags}
+          placeholder="poster"
+          hint={studio ? "The Publish step gives a link and a QR code for each tag." : "The Share tab gives a link and a QR code for each tag."}
+        />
+        <IssueLines issues={bySection("tags")} />
+      </div>
+    </Card>
+  );
+
+  const afterCard = (
+    <Card title="After the visitor sends it">
+      <div className="space-y-3 p-4">
+        <Tabs
+          tabs={[
+            { id: "message", label: "Show a message" },
+            { id: "redirect", label: "Go to a web page" },
+          ]}
+          activeTab={model.thank_you.kind}
+          onTabChange={(id) =>
+            set({ thank_you: id === "message" ? { kind: "message", text: DEFAULT_THANKS } : { kind: "redirect", url: "https://" } })
+          }
+          variant="segmented"
+          chrome="inline"
+        />
+        {model.thank_you.kind === "message" ? (
+          <div className="space-y-1">
+            <label htmlFor={`${uid}-thanks`} className="block text-xs font-medium text-foreground">Message</label>
+            <Textarea
+              id={`${uid}-thanks`}
+              rows={3}
+              maxLength={MESSAGE_MAX}
+              value={model.thank_you.text}
+              onChange={(e) => set({ thank_you: { kind: "message", text: e.target.value } })}
+            />
+            <p className="text-xs text-muted-foreground">{model.thank_you.text.length} of {MESSAGE_MAX} letters</p>
+          </div>
+        ) : (
+          <div className="space-y-1">
+            <label htmlFor={`${uid}-url`} className="block text-xs font-medium text-foreground">Web page address</label>
+            <Input
+              id={`${uid}-url`}
+              type="url"
+              inputMode="url"
+              value={model.thank_you.url}
+              maxLength={URL_MAX}
+              placeholder="https://example.com/thanks"
+              onChange={(e) => set({ thank_you: { kind: "redirect", url: e.target.value } })}
+            />
+            <p className="text-xs text-muted-foreground">Use https:// only.</p>
+          </div>
+        )}
+        <IssueLines issues={bySection("thanks")} />
+      </div>
+    </Card>
+  );
+
+  const mailCard = (
+    <ThankYouMailSection
+      mail={model.confirmation_mail ?? null}
+      saved={saved}
+      fields={model.fields}
+      formName={model.name}
+      dirty={dirty}
+      unavailable={mailOff}
+      issues={bySection("mail").map((i) => i.message)}
+      onChange={(confirmation_mail) => set({ confirmation_mail })}
+      onApprove={async (version) => {
+        if (!onApproveMail) return;
+        const started = model;
+        land(started, await onApproveMail(version));
+      }}
+      onUnavailable={() => setMailOff(true)}
+    />
+  );
+
+  const consentCard = (
+    <Card title="Consent and limits">
+      <div className="space-y-3 p-4">
+        <div className="flex items-center justify-between gap-3">
+          <span id={`${uid}-mk`} className="text-sm text-foreground">Show the marketing opt-in box</span>
+          <Switch
+            checked={model.show_marketing_box}
+            onChange={(show_marketing_box) => set({ show_marketing_box })}
+            label="Show the marketing opt-in box"
+          />
+        </div>
+        <p className="text-xs text-muted-foreground">
+          The box starts unticked for the visitor. It shows only when the form has an Email field.
+        </p>
+        <div className="space-y-1">
+          <label htmlFor={`${uid}-cap`} className="block text-xs font-medium text-foreground">Daily cap</label>
+          <Input
+            id={`${uid}-cap`}
+            type="number"
+            min={CAP_MIN}
+            max={CAP_MAX}
+            value={model.daily_cap ?? ""}
+            placeholder={String(CAP_DEFAULT)}
+            onChange={(e) => set({ daily_cap: e.target.value === "" ? null : Number(e.target.value) })}
+            className="w-40"
+          />
+          <p className="text-xs text-muted-foreground">The most submissions that this form takes in one day. {CAP_MIN} to {CAP_MAX}. Empty uses {CAP_DEFAULT}.</p>
+        </div>
+        <div className="space-y-1">
+          <label htmlFor={`${uid}-privacy`} className="block text-xs font-medium text-foreground">Privacy contact email</label>
+          <Input
+            id={`${uid}-privacy`}
+            type="email"
+            value={model.privacy_contact ?? ""}
+            placeholder="privacy@example.com"
+            aria-invalid={contactAsk ? true : undefined}
+            aria-describedby={contactAsk ? `${uid}-privacy-refused ${uid}-privacy-hint` : `${uid}-privacy-hint`}
+            onChange={(e) => {
+              setContactAsk(0);
+              set({ privacy_contact: e.target.value || null });
+            }}
+            className="w-full @md:w-72"
+          />
+          {contactAsk ? (
+            <p id={`${uid}-privacy-refused`} className="text-xs text-destructive" role="alert">
+              {FORM_ERROR_WORDS[PRIVACY_CODE]}
+            </p>
+          ) : null}
+          <p id={`${uid}-privacy-hint`} className="text-xs text-muted-foreground">{PRIVACY_HINT}</p>
+        </div>
+        <IssueLines issues={bySection("consent")} />
+        {saved?.consent_wording ? (
+          <ConsentWordingView wording={saved.consent_wording} form={model} stale={staleContact} />
+        ) : null}
+      </div>
+    </Card>
+  );
+
+  const saveBar = (
+    <footer className="pb-askbar flex flex-wrap items-center gap-3 border-t border-border bg-card px-4 py-2.5">
+      <div className="min-w-0 flex-1 text-xs">
+        {error ? (
+          <span className="text-destructive" role="alert">{error} Your edits are kept.</span>
+        ) : tried && issues.length > 0 ? (
+          <span className="text-destructive" role="alert">
+            {issues.length === 1 ? "1 thing to fix before you save." : `${issues.length} things to fix before you save.`}
+          </span>
+        ) : note === "dirty" ? (
+          <UnsavedMark label />
+        ) : (
+          <span className="text-muted-foreground">{note === "not_saved" ? "Not saved yet" : "All changes saved."}</span>
+        )}
+      </div>
+      <Button variant="ghost" size="md" onClick={discard} disabled={!dirty || saving}>
+        Discard
+      </Button>
+      {/* With the steps on, Publish is the one main button, so Save is the quiet one. */}
+      <Button variant={studio ? "secondary" : "primary"} size="md" onClick={() => void save()} loading={saving} disabled={!canSave(!!saved, dirty)}>
+        {saved ? "Save" : "Save form"}
+      </Button>
+    </footer>
+  );
+
+  // The day that the form stops taking answers (WF-3a, Publish). The server keeps the time, in UTC.
+  const closesCard = (
+    <Card title="Close on a day" note="Optional. The form takes no answers after this day.">
+      <div className="space-y-1 p-4">
+        <label htmlFor={`${uid}-closes`} className="block text-xs font-medium text-foreground">Last day</label>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            id={`${uid}-closes`}
+            type="date"
+            value={closesDay(model.closes_at)}
+            onChange={(e) => set({ closes_at: closesAtOf(e.target.value) })}
+            className="w-44"
+          />
+          {model.closes_at ? (
+            <Button variant="ghost" size="sm" onClick={() => set({ closes_at: null })}>
+              Clear
+            </Button>
+          ) : null}
+        </div>
+        <p className="text-xs text-muted-foreground">The form closes at the end of this day, in UTC time.</p>
+        <IssueLines issues={bySection("closes")} />
+      </div>
+    </Card>
+  );
+
+  // With the flag off: one long column, as before. With it on: the steps of WF-3a.
   const settings = (
     <div className="space-y-4">
-      <LookCard noLogo={branding !== null && !branding.logo}
-        design={model.design ?? {}}
-        formName={model.name}
-        onChange={(patch) => setModel((m) => patchModel(m, { design: { ...m.design, ...patch } }))}
-      >
-        <IssueLines issues={bySection("look")} />
-      </LookCard>
-
-      {landingOn ? (
-        <LandingCard
-          landing={model.landing ?? null}
-          onChange={(landing) => setModel((m) => patchModel(m, { landing }))}
-          onLate={(was, id) => {
-            const landing = here.current ? placePicture(latest.current.landing, was, id) : null;
-            if (landing) set({ landing });
-            else sayLate(LATE_PICTURE);
-          }}
-          onSay={sayLate}
-        >
-          <IssueLines issues={bySection("landing")} />
-        </LandingCard>
-      ) : null}
-
-      <Card title="Name" note={model.design?.headline?.trim() ? NAME_HIDDEN : NAME_SHOWS}>
-        <div className="space-y-1 p-4">
-          <label htmlFor={`${uid}-name`} className="block text-xs font-medium text-foreground">Form name</label>
-          <Input
-            id={`${uid}-name`}
-            value={model.name}
-            maxLength={NAME_MAX}
-            placeholder="Website contact form"
-            aria-required
-            aria-invalid={bySection("name").length > 0 ? true : undefined}
-            onChange={(e) => set({ name: e.target.value })}
-          />
-          <IssueLines issues={bySection("name")} />
-        </div>
-      </Card>
-
-      <Card title="Where do submissions go?">
-        <div className="space-y-3 p-4">
-          <PlacePicker
-            id={`${uid}-place`}
-            target={model.target}
-            targets={lists.targets}
-            locked={placeLocked}
-            onPick={(id) => setModel((m) => retarget(setTarget(m, id, lists), lists))}
-            onNew={onNewModule && !placeLocked ? newModule : undefined}
-          />
-          {fixFirst && moduleIssues(model, lists, !saved).length > 0 ? (
-            <p className="text-xs text-destructive" role="alert">{FIX_FIRST}</p>
-          ) : null}
-          {isModuleTarget(model.target) ? null : (
-            <RoutingRules
-              key={generation}
-              model={model}
-              lists={lists}
-              locked={placeLocked}
-              issues={ruleIssues}
-              onStart={setModel}
-              onChange={(routing) => set({ routing })}
-              onAddQuestion={() => setModel((m) => addSwitchQuestion(m, lists))}
-            >
-              {model.target === "lead" ? (
-                <LeadPipelinePicker
-                  id={`${uid}-leadpipe`}
-                  pipelines={lists.leadPipelines ?? []}
-                  value={model.lead_pipeline_id}
-                  locked={placeLocked}
-                  onChange={(v) => set({ lead_pipeline_id: v })}
-                />
-              ) : null}
-              {model.target === "deal" ? (
-                <div className="grid gap-3 @md:grid-cols-2">
-                  <div className="space-y-1">
-                    <label htmlFor={`${uid}-pipe`} className="block text-xs font-medium text-foreground">Pipeline</label>
-                    <SelectButton
-                      id={`${uid}-pipe`}
-                      label="Pipeline"
-                      value={model.deal_pipeline_id ?? ""}
-                      options={pipelines.map((p) => ({ value: p.id, label: p.name }))}
-                      onChange={(v) => set(dealPlace(lists, v))}
-                      disabled={placeLocked}
-                      widthClass="w-full"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label htmlFor={`${uid}-stage`} className="block text-xs font-medium text-foreground">Stage</label>
-                    <SelectButton
-                      id={`${uid}-stage`}
-                      label="Stage"
-                      value={model.deal_stage_id ?? ""}
-                      options={stages.map((s) => ({ value: s.id, label: s.name }))}
-                      onChange={(v) => set({ deal_stage_id: v })}
-                      disabled={placeLocked}
-                      widthClass="w-full"
-                    />
-                  </div>
-                </div>
-              ) : null}
-            </RoutingRules>
-          )}
-          <p className="break-words text-sm text-muted-foreground">{model.routing ? rulesSentence(model, lists) : targetSentence(model, lists)}</p>
-          <IssueLines issues={bySection("target")} />
-        </div>
-      </Card>
-
-      <Card title="Fields" note="What the visitor fills in. Saves to says where each answer goes in your CRM.">
-        <div className="space-y-3 p-4">
-          <ul className="space-y-3">
-            {model.fields.map((f, i) => (
-              <FieldRow
-                key={`${generation}:${f.key}`}
-                field={f}
-                index={i}
-                count={model.fields.length}
-                target={model.target}
-                lists={lists}
-                issues={fieldIssues(f.key)}
-                onPatch={(patch) => setModel((m) => followChoices(m, patchField(m, f.key, patch)))}
-                onType={(type) => setModel((m) => setType(m, f.key, type, lists))}
-                onMap={(mapping) => setModel((m) => setMapping(m, f.key, mapping))}
-                onMove={(dir) => setModel((m) => moveField(m, f.key, dir))}
-                onRemove={() => setModel((m) => removeField(m, f.key))}
-              />
-            ))}
-          </ul>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="secondary" size="sm" icon="Plus" onClick={() => setModel((m) => addField(m, newField(m.fields)))}>
-              Add field
-            </Button>
-            <span className="text-xs text-muted-foreground">Or add:</span>
-            {COMMON_FIELDS.map((c) => (
-              <Button
-                key={c.id}
-                variant="ghost"
-                size="sm"
-                onClick={() => setModel((m) => addField(m, commonField(c.id, m.target, m.fields)))}
-              >
-                {c.label}
-              </Button>
-            ))}
-          </div>
-          <IssueLines issues={looseFieldIssues} />
-        </div>
-      </Card>
-
-      <Card title="Owner of new submissions">
-        <div className="space-y-3 p-4">
-          <Tabs
-            tabs={[
-              { id: "member", label: "One member" },
-              { id: "round_robin", label: "Take turns" },
-            ]}
-            activeTab={model.owner_rule.kind}
-            onTabChange={(id) =>
-              set({
-                owner_rule:
-                  id === "member"
-                    ? { kind: "member", email: lists.owners[0]?.email ?? "" }
-                    : { kind: "round_robin", emails: lists.owners.slice(0, 2).map((o) => o.email) },
-              })
-            }
-            variant="segmented"
-            chrome="inline"
-          />
-          {model.owner_rule.kind === "member" ? (
-            <div className="space-y-1">
-              <label htmlFor={`${uid}-owner`} className="block text-xs font-medium text-foreground">Owner</label>
-              <SelectButton
-                id={`${uid}-owner`}
-                label="Owner"
-                value={model.owner_rule.email}
-                options={lists.owners.map((o) => ({ value: o.email, label: o.name ?? o.email }))}
-                onChange={(email) => set({ owner_rule: { kind: "member", email } })}
-                widthClass="w-full @md:w-72"
-              />
-            </div>
-          ) : (
-            <fieldset className="space-y-1.5">
-              <legend className="text-xs font-medium text-foreground">Members who take turns (pick two or more)</legend>
-              <p className="text-xs text-muted-foreground">Each new lead goes to the next member in turn.</p>
-              {lists.owners.map((o) => {
-                const rule = model.owner_rule;
-                const emails = rule.kind === "round_robin" ? rule.emails : [];
-                return (
-                  <label key={o.email} className="flex items-center gap-2 text-sm text-foreground">
-                    <Checkbox
-                      checked={emails.includes(o.email)}
-                      onChange={(e) =>
-                        set({
-                          owner_rule: {
-                            kind: "round_robin",
-                            emails: e.target.checked ? [...emails, o.email] : emails.filter((x) => x !== o.email),
-                          },
-                        })
-                      }
-                    />
-                    {o.name ?? o.email}
-                  </label>
-                );
-              })}
-            </fieldset>
-          )}
-          <IssueLines issues={bySection("owner")} />
-        </div>
-      </Card>
-
-      <Card title="Where may the form show up?" note="Leave this empty to allow any website.">
-        <div className="space-y-2 p-4">
-          <ChipsInput
-            label="Websites that may show the form"
-            listLabel="Allowed websites"
-            values={model.allowed_origins}
-            onChange={(allowed_origins) => set({ allowed_origins })}
-            take={takeOrigins}
-            placeholder="www.example.com"
-            hint="Press Enter or type a comma to add one. www and the bare name are two different websites."
-            emptyWarning={ANY_SITE_WARNING}
-          />
-          <IssueLines issues={bySection("origins")} />
-        </div>
-      </Card>
-
-      <Card title="Source tags" note="Optional. A tag tells you which link brought a lead, such as poster or newsletter.">
-        <div className="space-y-2 p-4">
-          <ChipsInput
-            label="Tags"
-            listLabel="Source tags"
-            values={model.source_tags}
-            onChange={(source_tags) => set({ source_tags })}
-            take={takeTags}
-            placeholder="poster"
-            hint="The Share tab gives a link and a QR code for each tag."
-          />
-          <IssueLines issues={bySection("tags")} />
-        </div>
-      </Card>
-
-      <Card title="After the visitor sends it">
-        <div className="space-y-3 p-4">
-          <Tabs
-            tabs={[
-              { id: "message", label: "Show a message" },
-              { id: "redirect", label: "Go to a web page" },
-            ]}
-            activeTab={model.thank_you.kind}
-            onTabChange={(id) =>
-              set({ thank_you: id === "message" ? { kind: "message", text: DEFAULT_THANKS } : { kind: "redirect", url: "https://" } })
-            }
-            variant="segmented"
-            chrome="inline"
-          />
-          {model.thank_you.kind === "message" ? (
-            <div className="space-y-1">
-              <label htmlFor={`${uid}-thanks`} className="block text-xs font-medium text-foreground">Message</label>
-              <Textarea
-                id={`${uid}-thanks`}
-                rows={3}
-                maxLength={MESSAGE_MAX}
-                value={model.thank_you.text}
-                onChange={(e) => set({ thank_you: { kind: "message", text: e.target.value } })}
-              />
-              <p className="text-xs text-muted-foreground">{model.thank_you.text.length} of {MESSAGE_MAX} letters</p>
-            </div>
-          ) : (
-            <div className="space-y-1">
-              <label htmlFor={`${uid}-url`} className="block text-xs font-medium text-foreground">Web page address</label>
-              <Input
-                id={`${uid}-url`}
-                type="url"
-                inputMode="url"
-                value={model.thank_you.url}
-                maxLength={URL_MAX}
-                placeholder="https://example.com/thanks"
-                onChange={(e) => set({ thank_you: { kind: "redirect", url: e.target.value } })}
-              />
-              <p className="text-xs text-muted-foreground">Use https:// only.</p>
-            </div>
-          )}
-          <IssueLines issues={bySection("thanks")} />
-        </div>
-      </Card>
-
-      <ThankYouMailSection
-        mail={model.confirmation_mail ?? null}
-        saved={saved}
-        fields={model.fields}
-        formName={model.name}
-        dirty={dirty}
-        unavailable={mailOff}
-        issues={bySection("mail").map((i) => i.message)}
-        onChange={(confirmation_mail) => set({ confirmation_mail })}
-        onApprove={async (version) => {
-          if (!onApproveMail) return;
-          const started = model;
-          land(started, await onApproveMail(version));
-        }}
-        onUnavailable={() => setMailOff(true)}
-      />
-
-      <Card title="Consent and limits">
-        <div className="space-y-3 p-4">
-          <div className="flex items-center justify-between gap-3">
-            <span id={`${uid}-mk`} className="text-sm text-foreground">Show the marketing opt-in box</span>
-            <Switch
-              checked={model.show_marketing_box}
-              onChange={(show_marketing_box) => set({ show_marketing_box })}
-              label="Show the marketing opt-in box"
-            />
-          </div>
-          <p className="text-xs text-muted-foreground">
-            The box starts unticked for the visitor. It shows only when the form has an Email field.
-          </p>
-          <div className="space-y-1">
-            <label htmlFor={`${uid}-cap`} className="block text-xs font-medium text-foreground">Daily cap</label>
-            <Input
-              id={`${uid}-cap`}
-              type="number"
-              min={CAP_MIN}
-              max={CAP_MAX}
-              value={model.daily_cap ?? ""}
-              placeholder={String(CAP_DEFAULT)}
-              onChange={(e) => set({ daily_cap: e.target.value === "" ? null : Number(e.target.value) })}
-              className="w-40"
-            />
-            <p className="text-xs text-muted-foreground">The most submissions that this form takes in one day. {CAP_MIN} to {CAP_MAX}. Empty uses {CAP_DEFAULT}.</p>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor={`${uid}-privacy`} className="block text-xs font-medium text-foreground">Privacy contact email</label>
-            <Input
-              id={`${uid}-privacy`}
-              type="email"
-              value={model.privacy_contact ?? ""}
-              placeholder="privacy@example.com"
-              aria-invalid={contactAsk ? true : undefined}
-              aria-describedby={contactAsk ? `${uid}-privacy-refused ${uid}-privacy-hint` : `${uid}-privacy-hint`}
-              onChange={(e) => {
-                setContactAsk(0);
-                set({ privacy_contact: e.target.value || null });
-              }}
-              className="w-full @md:w-72"
-            />
-            {contactAsk ? (
-              <p id={`${uid}-privacy-refused`} className="text-xs text-destructive" role="alert">
-                {FORM_ERROR_WORDS[PRIVACY_CODE]}
-              </p>
-            ) : null}
-            <p id={`${uid}-privacy-hint`} className="text-xs text-muted-foreground">{PRIVACY_HINT}</p>
-          </div>
-          <IssueLines issues={bySection("consent")} />
-          {saved?.consent_wording ? (
-            <ConsentWordingView wording={saved.consent_wording} form={model} stale={staleContact} />
-          ) : null}
-        </div>
-      </Card>
+      {!studio ? (
+        <>
+          {lookCard}
+          {landingCard}
+          {nameCard}
+          {placeCard}
+          {fieldsCard}
+          {ownerCard}
+          {originsCard}
+          {tagsCard}
+          {afterCard}
+          {mailCard}
+          {consentCard}
+        </>
+      ) : step === "answers" ? (
+        <>
+          {placeCard}
+          {ownerCard}
+          {afterCard}
+          {mailCard}
+          {consentCard}
+        </>
+      ) : (
+        <>
+          {lookCard}
+          {landingCard}
+          {nameCard}
+          {fieldsCard}
+        </>
+      )}
     </div>
   );
 
@@ -750,7 +927,12 @@ export default function FormEditor({
         {dirty ? <UnsavedMark /> : null}
         <span className="inline-flex flex-wrap items-center gap-2" data-forms-status="">
           <StatusChip accent={statusAccentOf(saved?.status ?? "draft")} label={STATUS_WORDS[saved?.status ?? "draft"]} />
-          {saved && (saved.status === "draft" || saved.status === "paused") ? (
+          {studio && (!saved || saved.status === "draft" || saved.status === "paused") ? (
+            <Button variant="primary" size="sm" icon="Radio" disabled={changing || saving} onClick={() => void publishNow()}>
+              {saved?.status === "paused" ? "Resume" : "Publish"}
+            </Button>
+          ) : null}
+          {!studio && saved && (saved.status === "draft" || saved.status === "paused") ? (
             <Button variant="primary" size="sm" icon="Radio" disabled={dirty || changing} onClick={publish}>
               {saved.status === "paused" ? "Resume" : "Publish"}
             </Button>
@@ -767,10 +949,12 @@ export default function FormEditor({
           ) : null}
         </span>
       </header>
-      {!saved ? <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">Save the form to publish it.</p> : null}
+      {!saved && !studio ? <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">Save the form to publish it.</p> : null}
       {saved?.status === "closed" ? <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">{CLOSED_NOTE}</p> : null}
-      {saved && dirty && saved.status !== "closed" ? (
-        <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">{SAVE_FIRST} Then you can change the status.</p>
+      {saved && dirty && saved.status !== "closed" && (!studio || saved.status === "live") ? (
+        <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">
+          {SAVE_FIRST} {studio ? "Then you can pause or close the form." : "Then you can change the status."}
+        </p>
       ) : null}
       {form && follow === "ask" ? (
         <NewerVersionNotice onShow={() => replace(form)} onKeep={() => hold(keepEdits({ saved, baseline, model }, form))} />
@@ -778,23 +962,57 @@ export default function FormEditor({
       {statusError ? <p className="border-b border-border px-4 py-1.5 text-xs text-destructive" role="alert">{statusError}</p> : null}
       <div className="border-b border-border px-4">
         <Tabs
-          tabs={[
-            { id: "edit", label: "Edit" },
-            { id: "embed", label: "Share", disabled: !saved, note: saved ? undefined : "Save the form first" },
-            { id: "results", label: "Results", disabled: !saved, note: saved ? undefined : "Save the form first" },
-          ]}
-          activeTab={tab}
+          tabs={
+            studio
+              ? [
+                  { id: "edit", label: "Design" },
+                  { id: "answers", label: "Answers" },
+                  { id: "embed", label: "Publish", disabled: !saved, note: saved ? undefined : "Save the form first" },
+                  { id: "results", label: "Results", disabled: !saved, note: saved ? undefined : "Save the form first" },
+                ]
+              : [
+                  { id: "edit", label: "Edit" },
+                  { id: "embed", label: "Share", disabled: !saved, note: saved ? undefined : "Save the form first" },
+                  { id: "results", label: "Results", disabled: !saved, note: saved ? undefined : "Save the form first" },
+                ]
+          }
+          activeTab={step}
           onTabChange={(id) => {
-            if ((id === "embed" || id === "results") && !saved) return;
+            if ((id === "results" || id === "embed") && !saved) return;
             onTab(id as FormTab);
           }}
           variant="underline"
           chrome="inline"
         />
-        {!saved ? <p className="pb-2 text-xs text-muted-foreground">Save the form first. Then the Share and Results tabs open.</p> : null}
+        {!saved ? (
+          <p className="pb-2 text-xs text-muted-foreground">
+            {studio ? "Save the form first. Then the Publish and Results tabs open." : "Save the form first. Then the Share and Results tabs open."}
+          </p>
+        ) : null}
       </div>
 
-      {tab === "embed" && saved ? (
+      {studio && step === "embed" && saved ? (
+        <>
+          <div className="@container min-h-0 flex-1 overflow-y-auto p-4">
+            <div className="mx-auto max-w-3xl space-y-4">
+              {originsCard}
+              {tagsCard}
+              {closesCard}
+              <EmbedTab
+                form={saved}
+                dirty={dirty}
+                onRotate={() => act(onRotate)}
+                lists={lists}
+                onSeen={(seen_on) => {
+                  setSaved((f) => (f ? { ...f, seen_on } : f));
+                  onSeen?.(saved.id, seen_on);
+                }}
+              />
+            </div>
+          </div>
+          {saveBar}
+        </>
+      ) : step === "embed" && saved ? (
         <div className="@container min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-3xl">
             <EmbedTab
@@ -810,7 +1028,7 @@ export default function FormEditor({
             />
           </div>
         </div>
-      ) : tab === "results" && saved ? (
+      ) : step === "results" && saved ? (
         <div className="@container min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-3xl">
             <ResultsTab form={saved} onShare={() => onTab("embed")} />
@@ -841,27 +1059,7 @@ export default function FormEditor({
               </div>
             </div>
           </div>
-          <footer className="pb-askbar flex flex-wrap items-center gap-3 border-t border-border bg-card px-4 py-2.5">
-            <div className="min-w-0 flex-1 text-xs">
-              {error ? (
-                <span className="text-destructive" role="alert">{error} Your edits are kept.</span>
-              ) : tried && issues.length > 0 ? (
-                <span className="text-destructive" role="alert">
-                  {issues.length === 1 ? "1 thing to fix before you save." : `${issues.length} things to fix before you save.`}
-                </span>
-              ) : note === "dirty" ? (
-                <UnsavedMark label />
-              ) : (
-                <span className="text-muted-foreground">{note === "not_saved" ? "Not saved yet" : "All changes saved."}</span>
-              )}
-            </div>
-            <Button variant="ghost" size="md" onClick={discard} disabled={!dirty || saving}>
-              Discard
-            </Button>
-            <Button variant="primary" size="md" onClick={() => void save()} loading={saving} disabled={!canSave(!!saved, dirty)}>
-              {saved ? "Save" : "Save form"}
-            </Button>
-          </footer>
+          {saveBar}
         </>
       )}
 

@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   addField,
   blankModel,
+  closesAtOf,
+  closesDay,
   commonField,
   dealPlace,
   openStages,
@@ -16,10 +18,13 @@ import {
   nextFieldKey,
   optionsOfText,
   patchField,
+  PRIVACY_STEP,
   removeField,
   setMapping,
   setTarget,
   setType,
+  STEP_OF,
+  stepToShow,
   targetSentence,
   toInput,
   validate,
@@ -290,5 +295,41 @@ describe("the second place of an answer (also)", () => {
     expect(isSamePick(current, "")).toBe(false);
     expect(isSamePick(null, "")).toBe(true);
     expect(isSamePick(current, "module.other")).toBe(false);
+  });
+});
+
+describe("the four steps (WF-3a, task 6089)", () => {
+  const issue = (section: keyof typeof STEP_OF) => ({ section, message: "x" });
+  it("puts each section of the editor on one step: Design, Answers or Publish", () => {
+    expect(STEP_OF.look).toBe("edit");
+    expect(STEP_OF.fields).toBe("edit");
+    expect(STEP_OF.target).toBe("answers");
+    expect(STEP_OF.owner).toBe("answers");
+    expect(STEP_OF.thanks).toBe("answers");
+    expect(STEP_OF.mail).toBe("answers");
+    expect(STEP_OF.consent).toBe("answers");
+    expect(STEP_OF.origins).toBe("embed");
+    expect(STEP_OF.tags).toBe("embed");
+    expect(STEP_OF.closes).toBe("embed");
+    expect(PRIVACY_STEP).toBe("answers");
+  });
+  it("stays on the step that holds a problem, else opens the step of the first problem", () => {
+    expect(stepToShow([issue("owner"), issue("look")], "edit")).toBe("edit");
+    expect(stepToShow([issue("owner"), issue("tags")], "edit")).toBe("answers");
+    expect(stepToShow([issue("tags")], "answers")).toBe("embed");
+    expect(stepToShow([], "answers")).toBe("answers");
+  });
+  it("takes the last day of the form as a date, and saves the end of that day", () => {
+    expect(closesAtOf("2026-12-31")).toBe("2026-12-31T23:59:00Z");
+    expect(closesAtOf("")).toBeNull();
+    expect(closesAtOf("soon")).toBeNull();
+    expect(closesDay("2026-12-31T23:59:00+00:00")).toBe("2026-12-31");
+    expect(closesDay(null)).toBe("");
+    expect(closesDay("soon")).toBe("");
+  });
+  it("refuses a closes-on value that is no day, on the Publish step", () => {
+    const m = { ...blankModel({ owners: OWNERS }), name: "F" };
+    expect(validate({ ...m, closes_at: "soon" }, lists).filter((i) => i.section === "closes")).toHaveLength(1);
+    expect(validate({ ...m, closes_at: "2026-12-31T23:59:00Z" }, lists).filter((i) => i.section === "closes")).toHaveLength(0);
   });
 });

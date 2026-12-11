@@ -134,6 +134,7 @@ from gateway.routes.crm.fill_rank import (
 from gateway.routes.crm.flags import (
     crm_mirror_allowed,
     form_landing_allowed,
+    form_studio_allowed,
     forms_allowed,
     modules_allowed,
     pipelines_allowed,
@@ -464,6 +465,12 @@ class CrmModeModel(BaseModel):
     form_landing: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRM-FORMS WF-3a (task 6089): ``true`` when ``CRM_FORM_STUDIO_ORGS`` lets
+    #: the Forms tab of this Native CRM show the start box and the four steps.
+    #: Each other CRM leaves it OUT. It changes the screen only.
+    form_studio: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 #: CRM-Z10b: a Native CRM that the switch made. Read in Native mode only.
@@ -510,6 +517,7 @@ async def get_crm_mode(
         forms=True if mode == "native" and forms_allowed(org) else None,
         modules=True if mode == "native" and modules_allowed(org) else None,
         form_landing=True if mode == "native" and form_landing_allowed(org) else None,
+        form_studio=True if mode == "native" and form_studio_allowed(org) else None,
     )
 
 

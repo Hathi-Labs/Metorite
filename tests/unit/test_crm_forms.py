@@ -187,6 +187,27 @@ def test_the_flag_is_owner_only_and_the_mode_names_forms() -> None:
     assert 'forms=True if mode == "native" and forms_allowed(org) else None' in src
 
 
+def test_the_studio_flag_needs_the_forms_flag_and_the_mode_names_it(monkeypatch) -> None:
+    """WF-3a (task 6089): `form_studio` is dark, owner only, and it needs the forms flag."""
+    from acb_common import flag_registry, get_settings
+    from gateway.routes.crm import settings as crm_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "crm_enabled", True, raising=False)
+    monkeypatch.setattr(settings, "crm_orgs", "acme,globex", raising=False)
+    monkeypatch.setattr(settings, "crm_forms_orgs", "acme", raising=False)
+    monkeypatch.setattr(settings, "crm_form_studio_orgs", "", raising=False)
+    assert not flags.form_studio_allowed("acme"), "empty lets no org in"
+    monkeypatch.setattr(settings, "crm_form_studio_orgs", "acme,globex", raising=False)
+    assert flags.form_studio_allowed("acme")
+    assert not flags.form_studio_allowed("globex"), "globex has no forms"
+    assert not flags.form_studio_allowed(None)
+    assert "crm_form_studio_orgs" in flag_registry.OWNER_ONLY_FLAGS
+    assert "form_studio" in crm_settings.CrmModeModel.model_fields
+    src = inspect.getsource(crm_settings.get_crm_mode)
+    assert 'form_studio=True if mode == "native" and form_studio_allowed(org) else None' in src
+
+
 # ── The checks of a save ────────────────────────────────────────────────────
 
 
