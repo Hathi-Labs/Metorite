@@ -28,7 +28,7 @@ from acb_skills import tool_packs as tp
 
 ORG = "0f0f0f0f-0000-4000-8000-0000000000a1"
 GOLDEN = Path(__file__).parent / "golden"
-TOOLS = ("crm_create_module", "crm_add_module_record")
+TOOLS = ("crm_create_module", "crm_add_module_record", "crm_module_from_form")
 
 
 @pytest.fixture
