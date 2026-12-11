@@ -48,6 +48,10 @@ They follow ``funnel.py``. Each one has a test in
 5. **The end.** A deal in a Won stage is won. A lead or a deal in a Lost stage is
    lost, with its reason. Each other record is ``now``, and its time still runs.
    A lead in a Won stage that is no deal yet is ``now`` too.
+6. **The usual time** (CRX 5b, task 6112). For an org on ``CRM_STAGE_TIME_ORGS``,
+   the item that is ``now`` holds the median of the recorded stays in that stage
+   and pipeline (``stage_time.py``), and the warning days that it passed. A time
+   that is not known passes no limit. Fence: ``test_crm_stage_time_r8.py``.
 
 Fences: ``tests/unit/test_crm_journey_strip_r8.py`` (R8).
 """
@@ -66,6 +70,7 @@ from gateway.routes.crm.core import (
     LEADS,
     Entity,
     _tenant_session,
+    current_tenant,
     load_row,
     now,
     read_statuses,
@@ -74,14 +79,14 @@ from gateway.routes.crm.core import (
     router,
     wire,
 )
-from gateway.routes.crm.flags import require_journey_strip
+from gateway.routes.crm.flags import require_journey_strip, stage_time_allowed
 from gateway.routes.crm.pipeline import (
     ENTITY_TYPES,
     ORIGIN_BACKFILL,
     STAGE_LOG_MOST,
     stage_log,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 RECORDED, ESTIMATED, UNKNOWN = "recorded", "estimated", "unknown"
 
@@ -113,6 +118,14 @@ class JourneyRecord(BaseModel):
     name: str
 
 
+class JourneyUsual(BaseModel):
+    """How long records stay in a stage, from the stays that ended (CRX 5b)."""
+
+    median_days: float
+    #: The recorded stays that the median is over. Show it with the median.
+    samples: int
+
+
 class JourneyItem(BaseModel):
     """One visit to a stage, or the moment that the lead became a deal."""
 
@@ -140,6 +153,12 @@ class JourneyItem(BaseModel):
     lost_reason: str | None = None
     #: The record was won or lost before this visit.
     reopened: bool = False
+    #: CRX 5b: on the ``now`` item of an org on ``CRM_STAGE_TIME_ORGS``, when the
+    #: stage has enough recorded stays. Else it is left out.
+    usual: JourneyUsual | None = Field(default=None, exclude_if=lambda v: v is None)
+    #: CRX 5b: the warning days of the stage, when this deal is past them. Else
+    #: it is left out.
+    past_limit_days: int | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Journey(BaseModel):
@@ -293,6 +312,19 @@ def _half(visits: list[_Visit], stages: _Stages, *, until: datetime | None,
 # ── The read ────────────────────────────────────────────────────────────────
 
 
+async def _usual(db: Any, item: JourneyItem, entity: Entity, record: Any) -> None:
+    """Rule 6: the usual time of the stage that *record* is in."""
+    from gateway.routes.crm import stage_time
+
+    found = await stage_time.here(db, entity, record)
+    if found.time is not None and found.time.p50 is not None:
+        item.usual = JourneyUsual(
+            median_days=round(found.time.p50 / 86_400, 1), samples=found.time.samples)
+    if found.limit_days and item.seconds is not None \
+            and item.seconds > found.limit_days * 86_400:
+        item.past_limit_days = found.limit_days
+
+
 async def _walked(db: Any, entity: Entity, record: Any) -> tuple[list[_Visit], _Stages]:
     stages = _Stages(await read_statuses(db, entity.status_table or ""),
                      ENTITY_TYPES[entity.slug])
@@ -382,6 +414,9 @@ async def journey_of(db: Any, entity: Entity, record_id: str) -> Journey:
     if deal is not None and deal_stages is not None:
         items += _half(deal_visits, deal_stages, until=moment, passed=False,
                        reason=await _reason(db, deal))
+    if items and items[-1].now and stage_time_allowed(current_tenant()):
+        # Only the record of the last half can be in a stage now.
+        await _usual(db, items[-1], *((DEALS, deal) if deal is not None else (LEADS, lead)))
     return Journey(
         lead=JourneyRecord(id=str(lead.id), name=lead.lead_name or "") if lead else None,
         deal=JourneyRecord(id=str(deal.id), name=deal.name or "") if deal else None,

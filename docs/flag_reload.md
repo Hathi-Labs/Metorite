@@ -911,6 +911,15 @@ Its one reader is `gateway.routes.crm.flags.products_allowed`. Each route asks
 it on each call. A reload applies a change. A name in the list spends nothing,
 so the flip is `enforcement-flip`.
 
+`CRM_STAGE_TIME_ORGS` turns on the time in a stage of the CRM
+(`crm_complete.md` §7a, slice 5b). For each listed org, the stage of now on the
+journey strip shows the usual time, the Reports tab lists each stage, and the chat
+can say them. `*` lists every org, and the default is empty.
+
+Its one reader is `gateway.routes.crm.flags.stage_time_allowed`. Each request asks
+it, so a reload applies a change. It only reads, so the flip is `enforcement-flip`.
+The strip needs `CRM_JOURNEY_STRIP_ORGS` too.
+
 `CRM_TAX_ID_TERM_ORGS` turns on the tax id term of the CRM (`semantic_model.md`
 §10.2, SEM-22). For each listed org, the open questions ask a CRM admin which
 text field of the companies holds the tax id. The answer goes in the store of

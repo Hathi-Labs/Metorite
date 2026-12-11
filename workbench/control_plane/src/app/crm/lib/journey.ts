@@ -7,6 +7,7 @@
 // Pure, so the rules have tests without a browser.
 
 import { dwellLabel, shortDate } from "./format";
+import { medianLabel } from "./stageTime";
 
 export type JourneyItem = {
   kind: "stage" | "converted";
@@ -21,6 +22,10 @@ export type JourneyItem = {
   outcome: "won" | "lost" | null;
   lost_reason: string | null;
   reopened: boolean;
+  /** CRX 5b: the median of the recorded stays in the stage of now. Absent: none. */
+  usual?: { median_days: number; samples: number };
+  /** CRX 5b: the warning days of the stage, when this deal is past them. */
+  past_limit_days?: number;
 };
 
 export type JourneyRecord = { id: string; name: string };
@@ -69,14 +74,21 @@ export function cellLine(item: JourneyItem): string {
   return [day, cellTime(item), from].filter(Boolean).join(" · ");
 }
 
+/** The usual time of the stage of now (CRX 5b), or "" with too few recorded stays. */
+export function cellUsual(item: JourneyItem): string {
+  if (!item.now || !item.usual) return "";
+  return `Median ${medianLabel(item.usual.median_days)} · ${item.usual.samples} recorded stays`;
+}
+
 /** The marks of one cell: what it ended as, and what is odd about it. */
-export function cellMarks(item: JourneyItem): { text: string; tone: "neutral" | "success" | "destructive" }[] {
+export function cellMarks(item: JourneyItem): { text: string; tone: "neutral" | "warning" | "success" | "destructive" }[] {
   const marks: ReturnType<typeof cellMarks> = [];
   if (item.outcome === "won") marks.push({ text: "Won", tone: "success" });
   if (item.outcome === "lost") {
     marks.push({ text: item.lost_reason ? `Lost: ${item.lost_reason}` : "Lost", tone: "destructive" });
   }
   if (item.reopened) marks.push({ text: "Opened again", tone: "neutral" });
+  if (item.past_limit_days) marks.push({ text: `Past the limit of ${medianLabel(item.past_limit_days)}`, tone: "warning" });
   if (item.gone) marks.push({ text: "Deleted stage", tone: "neutral" });
   return marks;
 }

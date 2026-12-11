@@ -26,6 +26,7 @@ import {
   cellLine,
   cellMarks,
   cellTitle,
+  cellUsual,
   emptyLine,
   journeyNotes,
   journeyHidden,
@@ -139,7 +140,7 @@ export function JourneyView({
             aria-label="Stages, the oldest first"
             // The row scrolls on a wide page, so the arrow keys have to reach it.
             tabIndex={items.length > WIDE_FIT ? 0 : undefined}
-            className="grid grid-cols-1 gap-x-2 gap-y-1.5 @xs:grid-cols-2 @lg:flex @lg:overflow-x-auto @lg:pb-1.5"
+            className="grid grid-cols-1 gap-x-2 gap-y-1.5 @xs:grid-cols-2 @lg:flex @lg:snap-x @lg:overflow-x-auto @lg:pb-1.5"
           >
             {items.map((item, i) => (
               <Cell key={`${item.kind}-${i}`} item={item} folded={i < hidden} />
@@ -160,20 +161,22 @@ export function JourneyView({
 /** The look of one mark. The icon carries the colour, and the words stay readable. */
 const MARK = {
   neutral: { icon: "RotateCcw", tint: "text-muted-foreground" },
+  warning: { icon: "AlertTriangle", tint: "text-warning" },
   success: { icon: "CheckCircle2", tint: "text-success" },
   destructive: { icon: "XCircle", tint: "text-destructive" },
 } as const;
 
-/** The cells that fit in the row of a wide page with no scroll. */
-const WIDE_FIT = 4;
+/** The fewest cells that can need a scroll. The row holds 3, 4 or 6 whole cells. */
+const WIDE_FIT = 3;
 
 /** *folded*: the cell shows on a wide page only. */
 function Cell({ item, folded }: { item: JourneyItem; folded: boolean }) {
   const line = cellLine(item);
+  const usual = cellUsual(item);
   return (
     <li
       aria-current={item.now ? "step" : undefined}
-      className={`${folded ? "hidden @lg:block " : ""}min-w-0 rounded-md border-l-2 px-2.5 py-1 @lg:min-w-36 @lg:flex-1 ${
+      className={`${folded ? "hidden @lg:block " : ""}min-w-0 rounded-md border-l-2 px-2.5 py-1 @lg:min-w-[calc((100%-1rem)/3)] @lg:flex-1 @lg:snap-start @2xl:min-w-[calc((100%-1.5rem)/4)] @4xl:min-w-[calc((100%-2.5rem)/6)] ${
         item.now
           ? "border-primary bg-primary/10"
           : item.kind === "converted"
@@ -198,6 +201,7 @@ function Cell({ item, folded }: { item: JourneyItem; folded: boolean }) {
         </p>
       ))}
       {line && <p className="text-xs text-muted-foreground">{line}</p>}
+      {usual && <p className="text-xs text-muted-foreground">{usual}</p>}
     </li>
   );
 }

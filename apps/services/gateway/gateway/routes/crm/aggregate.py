@@ -157,7 +157,7 @@ from dataclasses import dataclass
 from dataclasses import field as dc_field
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user
@@ -177,7 +177,9 @@ from gateway.crm_sync.value_groups import shown as one_line
 from gateway.routes.crm.core import (
     CLOSING_TYPES,
     DEAL_PIPELINE_SQL,
+    DEALS,
     ENTITIES,
+    LEADS,
     MAX_PAGE_SIZE,
     WEIGHTED_SQL,
     WEIGHTED_TYPES,
@@ -2678,14 +2680,15 @@ _OVERDUE_FROM = (
     f"COALESCE(CAST(:days AS int), CAST({_STAGE_LIMIT} AS int)))"
 )
 
-_OVERDUE_SQL = (
+_OVERDUE_SELECT = (
     "SELECT d.id, d.name, d.owner_email, d.amount, d.currency, "
     "s.name AS stage, "
     "EXTRACT(EPOCH FROM (now() - d.status_changed_at)) / 86400.0 AS days_in, "
     f"COALESCE(CAST(:days AS int), CAST({_STAGE_LIMIT} AS int)) AS limit_days "
-    f"{_OVERDUE_FROM} "
-    "ORDER BY d.status_changed_at ASC, d.id LIMIT :limit OFFSET :offset"
+    f"{_OVERDUE_FROM}"
 )
+_OVERDUE_PAGE = "ORDER BY d.status_changed_at ASC, d.id LIMIT :limit OFFSET :offset"
+_OVERDUE_SQL = f"{_OVERDUE_SELECT} {_OVERDUE_PAGE}"
 
 _SECONDS_PER_DAY = 86_400.0
 
@@ -2822,18 +2825,95 @@ def _days(seconds: Any) -> float | None:
     return None if seconds is None else round(float(seconds) / _SECONDS_PER_DAY, 1)
 
 
+def _overdue(rows: Any) -> list[OverdueDeal]:
+    return [
+        OverdueDeal(
+            id=str(r.id), name=str(r.name), stage=str(r.stage),
+            owner_email=r.owner_email,
+            amount=None if r.amount is None else float(r.amount),
+            currency=r.currency,
+            days_in_stage=round(float(r.days_in or 0), 1),
+            limit_days=int(r.limit_days),
+        )
+        for r in rows
+    ]
+
+
+async def _stage_time(
+    slug: str, pipeline: str | None, days: int | None, page: int, page_size: int,
+    user: UserContext,
+) -> StageDwellResponse:
+    """The stage dwell of CRX 5b: recorded stays only, for leads or deals, and
+    for one pipeline when the caller names it."""
+    from gateway.routes.crm import stage_time
+    from gateway.routes.crm.flags import stage_time_allowed
+
+    if not stage_time_allowed(user.organization_id):
+        # A code, because the chat reads a bare 404 as "the CRM is off".
+        raise HTTPException(status_code=404, detail={
+            "code": stage_time.OFF, "message": "The time in stage is not on here."})
+    entity = DEALS if slug == DEALS.slug else LEADS
+    overdue_rows: list[Any] = []
+    total = 0
+    async with _tenant_session() as db:
+        if await is_mirror_mode(db, current_tenant()):
+            return StageDwellResponse(
+                stages=[], overdue=[], overdue_total=0, reason=MIRROR_DWELL_REASON)
+        if pipeline is not None and not await stage_time.known_pipeline(db, entity, pipeline):
+            raise HTTPException(status_code=404, detail="Pipeline not found")
+        stages = await stage_time.lanes(db, entity, pipeline)
+        times = await stage_time.stage_times(db, entity, pipeline)
+        if entity is DEALS:
+            bound: dict[str, Any] = {"days": days, "closing": list(CLOSING_TYPES)}
+            in_it = ""
+            if pipeline is not None:
+                in_it = (" AND COALESCE(d.pipeline_id, "
+                         f"{default_deal_pipeline_sql('d.organization_id')}) "
+                         "= CAST(:pipeline AS uuid)")
+                bound["pipeline"] = pipeline
+            total = (await db.execute(
+                text(f"SELECT count(*) {_OVERDUE_FROM}{in_it}"), bound)).scalar() or 0
+            overdue_rows = (await db.execute(
+                text(f"{_OVERDUE_SELECT}{in_it} {_OVERDUE_PAGE}"),
+                {**bound, "limit": page_size, "offset": (page - 1) * page_size},
+            )).fetchall()
+    out = []
+    for lane in stages:
+        seen = times.get(str(lane.id))
+        if lane.hidden and seen is None:
+            continue
+        out.append(StageDwell(
+            status_id=str(lane.id), name=str(lane.name), type=str(lane.type),
+            max_dwell_days=lane.max_dwell_days,
+            samples=seen.samples if seen else 0,
+            median_days=_days(seen.p50) if seen else None,
+            p90_days=_days(seen.p90) if seen else None,
+        ))
+    return StageDwellResponse(
+        stages=out, overdue=_overdue(overdue_rows), overdue_total=int(total))
+
+
 @router.get("/aggregate/stage-dwell", response_model=StageDwellResponse)
 async def stage_dwell(
     days: int | None = Query(None, ge=1, le=32767),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
+    entity: Literal["deals", "leads"] | None = Query(None),
+    pipeline_id: str | None = Query(None),
     user: UserContext = Depends(get_current_user),
 ) -> StageDwellResponse:
     """Days in each deal stage, and the open deals past their limit.
 
     ``days`` replaces the limit of each stage (``max_dwell_days``). With no
     ``days``, a stage with no limit lists no deal.
+
+    ``entity`` or ``pipeline_id`` (a pipeline id, or ``none`` for the leads in
+    no pipeline) gives the time from recorded stays only (CRX 5b, task 6112,
+    ``stage_time.py``). An org off ``CRM_STAGE_TIME_ORGS`` gets 404 for them.
     """
+    if entity is not None or pipeline_id is not None:
+        return await _stage_time(
+            entity or "deals", pipeline_id, days, page, page_size, user)
     async with _tenant_session() as db:
         if await is_mirror_mode(db, current_tenant()):
             return StageDwellResponse(
@@ -2877,16 +2957,6 @@ async def stage_dwell(
         ))
     return StageDwellResponse(
         stages=stages,
-        overdue=[
-            OverdueDeal(
-                id=str(r.id), name=str(r.name), stage=str(r.stage),
-                owner_email=r.owner_email,
-                amount=None if r.amount is None else float(r.amount),
-                currency=r.currency,
-                days_in_stage=round(float(r.days_in or 0), 1),
-                limit_days=int(r.limit_days),
-            )
-            for r in rows
-        ],
+        overdue=_overdue(rows),
         overdue_total=int(total),
     )

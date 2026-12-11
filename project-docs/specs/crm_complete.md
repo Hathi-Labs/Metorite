@@ -589,7 +589,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 | Slice | Tier | Flag (new, default OFF) | Starts after |
 |---|---|---|---|
 | 5a. The journey strip. Task 6105 | HIGH | `CRM_JOURNEY_STRIP_ORGS` | 4c |
-| 5b. Time in stage | STANDARD | `CRM_STAGE_TIME_ORGS` | 5a |
+| 5b. Time in stage. Task 6112 | STANDARD | `CRM_STAGE_TIME_ORGS` | 5a |
 | 5c. The flow chart and the cumulative flow | HIGH | `CRM_FLOW_ORGS` | 4d |
 | 5d. Cohorts and source to revenue | HIGH | `CRM_FLOW_ORGS` | 5c, 2a, 2b |
 | 5e. Saved funnels on the CRM Home | STANDARD | `CRM_SAVED_FUNNELS_ORGS` | 4d |
@@ -608,12 +608,13 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Not built:** the first touch and the mail counts of the picture (5d reads the touch), and the median (5b).
 - **Owner question, with the default:** show one visit for each time that a deal goes back to a stage? Default: yes.
 
-### 5b. Time in stage. STANDARD
+### 5b. Time in stage. Task 6112. STANDARD. BUILT 2026-12-11 (branch `crm-stage-time`, awaiting merge)
 - **Why:** "12 days" means nothing with no measure beside it.
 - **A member can then:** see "median here is 9 days" on the stage of now, and a mark when a deal stays too long.
 - **Today:** `aggregate.py` `GET /crm/aggregate/stage-dwell` gives the median of each deal stage, with samples. It gives none for leads, and it counts moves of all pipelines. The warning days are `max_dwell_days`, for each pipeline (CRM-M3b).
-- **Change:** the read takes `entity` and `pipeline_id`. It drops a dwell that starts at a backfill or an import row. The strip draws the median from 5 samples up. The time-in-stage card in Reports lists each stage.
-- **Files:** `aggregate.py`, `JourneyStrip.tsx`, `Reports.tsx`. **Fence:** extend `test_crm_journey_strip_r8.py`.
+- **Change:** the read takes `entity` and `pipeline_id`. `routes/crm/stage_time.py` owns the rules: a stay counts when it ended and both days are recorded. The item of now in the journey holds the median from 5 stays up, and the warning days that the deal passed. The time-in-stage card in Reports lists each stage.
+- **Chat:** no new tool. `get_timeline` says the median of the stage of now. `crm_stage_dwell` takes `entity` and `pipeline`.
+- **Files:** `stage_time.py`, `aggregate.py`, `journey.py`, `JourneyStrip.tsx`, `StageTime.tsx`. **Fences:** `test_crm_stage_time_r8.py` (R8), `test_crm_stage_time_tool.py`, `crmStageTime.test.ts`.
 - **Must not:** change the answer for a caller that sends no new input.
 - **Done when:** the median on the strip equals the one of `stage-dwell` for the same stage and pipeline. The median of 4c is another number: the days from the step before.
 - **Owner question, with the default:** the mark when there are no warning days? Default: no mark.
@@ -653,7 +654,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 ### 5f. The CRM reads for the chat's scripts. HIGH (the door)
 - **Why:** A question that no report answers needs a script. The script can read records now, and not these reports.
 - **A member can then:** ask "which of our lost deals stayed over 30 days in Proposal?", and the chat writes a script that answers it.
-- **Today:** 30 CRM reads are on the sandbox door (`sandbox=True` in `app_manifests/crm.py`, SBX-2). The funnel of 4c, the lead pipelines, the journey of 5a and the aggregate route are not. The list is pinned by hand (`agent_sandbox.md` §12.2).
+- **Today:** 30 CRM reads are on the sandbox door (`sandbox=True` in `app_manifests/crm.py`, SBX-2). The funnel of 4c, the lead pipelines, the journey routes of 5a and the aggregate route are not. The two timelines are on it (SBX-2b-1), and their first page holds the journey of 5a. So a script reads that journey now, and the numbers of 5b in it. The list is pinned by hand (`agent_sandbox.md` §12.2).
 - **Change:** add those four reads to the list. The journey row of 5a is class X now, and it becomes A. The `off_door` reasons of the MCP door stay: MCP-P2a owns them.
 - **Must not:** open a write, a setup read or a mail body. Each read keeps the access rule of the member who asks.
 - **Fence:** the pinned list of SBX-2, and `test_crm_ui_actions.py`.
