@@ -306,7 +306,6 @@ def _out(row: Any, me: str) -> dict[str, Any]:
         data["invite_error"] = getattr(row, "provider_sync_error", None)
         data["call"] = getattr(row, "call_kind", None)
         data["guests"] = list(getattr(row, "guest_emails", None) or [])
-        data["send_from"] = getattr(row, "send_from", None)
         data["at_provider"] = getattr(row, "external_id", None) is not None
     return EntryModel(**data).model_dump()
 
@@ -541,10 +540,28 @@ _MEETING_FACTS = (
     f"CASE WHEN {_MY_MEETING} THEN (SELECT array_agg(g.email ORDER BY g.created_at, g.id) "
     "FROM calendar_entry_attendees g WHERE g.organization_id = e.organization_id "
     "AND g.entry_id = e.id AND g.role = 'attendee' AND g.member_email IS NULL "
-    "AND g.email IS NOT NULL) END AS guest_emails, "
-    f"CASE WHEN {_MY_MEETING} THEN (SELECT c.provider_meta->>'account_email' "
-    "FROM integration_connections c WHERE c.organization_id = e.organization_id "
-    "AND c.id = e.push_connection_id) END AS send_from")
+    "AND g.email IS NOT NULL) END AS guest_emails")
+
+
+async def _fill_send_from(db: Any, me: str, found: list[dict[str, Any]], rows: Any) -> None:
+    """``send_from`` of my own meetings: the address of the account that sends
+    each one. It reads the account through the calendar connections seam, the
+    one reader of the connections table (``test_crm_connection_scan.py``), and
+    only an account of *me*."""
+    from gateway.calendar_sync import connections
+
+    seen: dict[str, str | None] = {}
+    for data, row in zip(found, rows, strict=True):
+        cid = getattr(row, "push_connection_id", None)
+        if not data.get("is_mine") or cid is None:
+            continue
+        key = str(cid)
+        if key not in seen:
+            conn = await connections.get_connection(db, str(row.organization_id), key)
+            mine = conn is not None and (conn.member_email or "").strip().lower() == me
+            meta = (conn.provider_meta or {}) if mine else {}
+            seen[key] = meta.get("account_email") if isinstance(meta, dict) else None
+        data["send_from"] = seen[key]
 
 
 def _select_sql(conditions: tuple[str, ...]) -> str:
@@ -804,6 +821,7 @@ async def read_my_entries(
     if invites and mail_rsvp:
         for data, row in zip(found, rows, strict=True):
             _offer_mail_reply(data, row, me)
+    await _fill_send_from(db, me, found, rows)
     return found
 
 
@@ -887,7 +905,9 @@ async def _read_one(db: Any, entry_id: Any, me: str) -> dict[str, Any]:
     )).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Entry not found")
-    return _out(row, me)
+    found = [_out(row, me)]
+    await _fill_send_from(db, me, found, [row])
+    return found[0]
 
 
 async def _load_mine(db: Any, entry_id: UUID, me: str) -> Any:
