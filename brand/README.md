@@ -100,6 +100,15 @@ Rules for the slots:
   reads the `AROH_LOOK` mirror. The same test fails on both.
 - The classes of the look (`aroh-banner`, `aroh-card` and the others) sit in
   the `components` cascade layer. A Tailwind utility on the same element wins.
+- The edge of a control reads `--input`, which is the control edge of the
+  look. It has a contrast of 3 : 1 or more on its ground. A card edge reads
+  `--border`. The same test holds both.
+- The icon tile is neutral, and it is never a tint of the accent. The glyph
+  reads `--aroh-tile-ink`. The active row reads `--aroh-active-ink` and
+  `--aroh-active-weight`.
+- Under forced colours, the focus ring, the active bar and each selected
+  state use `Highlight` and `HighlightText`. That block has no layer, and it
+  names a state, never a class.
 - The operator console hosts Geist itself, as a static file
   (`workbench/operator_console/public/fonts/`). Its layout loads no font, and
   no font file sits under `src`. So a Metorite console page has the markup of
