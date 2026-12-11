@@ -64,6 +64,10 @@ describe("what the dialog opens with", () => {
     expect(new Set(draft.fields.map((f) => f.key)).size).toBe(2);
     expect(moduleProblem(draft)).toBeNull();
   });
+  it("says so when a form has more questions than a module has room for", () => {
+    const many = model({ fields: Array.from({ length: 60 }, (_, n) => q(`f${n}`, `Question ${n}`, "text")) });
+    expect(moduleProblem(moduleDraftOf(many))).toEqual({ where: "fields", message: "A module takes at most 54 fields of your own." });
+  });
   it("says only what this form has", () => {
     expect(fieldNotes(model())).toEqual(['"Name" gives each record its name.', PERSON_NOTE, BOX_NOTE]);
     expect(fieldNotes(model({ show_marketing_box: false }))).not.toContain(BOX_NOTE);
