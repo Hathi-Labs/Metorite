@@ -35,7 +35,7 @@ describe("the sidebar holds places to work, by team", () => {
     expect(shape(shellSidebar(visibleSections(ALL, true)))).toEqual([
       ["personal", ["/calendar", "/email", "/artifacts"]],
       // Knowledge since 2026-10-18 (WS-61 KB-12), when its pane went live.
-      ["across", ["/projects", "/crm", "/people", "/knowledge"]],
+      ["across", ["/projects", "/crm", "/people", "/knowledge", "/team-chats"]],
       ["studio", ["/chat", "/studio"]],
       ["admin", ["/approvals", "/settings/organization", "/settings/appearance", "/integrations"]],
     ]);
@@ -336,7 +336,7 @@ describe("All apps lists every app the member holds, never a preference", () => 
     expect(shape(launcherGroups(visibleSections(ALL, true)))).toEqual([
       ["personal", ["/calendar", "/email", "/artifacts"]],
       // Knowledge since 2026-10-18 (WS-61 KB-12), when its pane went live.
-      ["across", ["/projects", "/crm", "/people", "/knowledge"]],
+      ["across", ["/projects", "/crm", "/people", "/knowledge", "/team-chats"]],
       ["studio", ["/chat", "/studio"]],
       ["admin", ["/approvals", "/settings/organization", "/settings/appearance", "/integrations"]],
     ]);
@@ -457,7 +457,7 @@ describe("the Aroh sidebar groups and orders what the member holds", () => {
   it("for a fully granted admin: Personal, Apps and AI Studio, in the order of the spec, and no Admin group", () => {
     expect(shape(arohSidebar(visibleSections(ALL, true), home))).toEqual([
       ["personal", ["/", "/email", "/calendar", "/artifacts"]],
-      ["apps", ["/projects", "/crm", "/people", "/knowledge"]],
+      ["apps", ["/projects", "/crm", "/people", "/knowledge", "/team-chats"]],
       ["ai-studio", ["/chat", "/studio"]],
     ]);
   });

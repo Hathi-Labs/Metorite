@@ -865,13 +865,21 @@ One job for the history of a Native org (`routes/crm/zoho_history.py`). The Sale
 
 | Slice | Tier | Flag (new ones default OFF) | OWNER? |
 |---|---|---|---|
-| 7a. The mirror keeps the moves | HIGH, migration, R8 | `CRM_MIRROR_JOURNEY_ORGS` | The flip and the first real run |
+| 7a. The mirror keeps the moves. **BUILT, dark** | HIGH, R8 | `CRM_MIRROR_JOURNEY_ORGS`, `CRM_MIRROR_HISTORY_ORGS` | The flip and the first real run |
 | 7b. Funnel and journey for a Mirror org | HIGH, R8 | `CRM_MIRROR_JOURNEY_ORGS` | No |
 | 7c. Form leads go to their CRM | HIGH, migration, R8 | `CRM_MIRROR_LEADS_ORGS` | The consent and the first real write |
 | 7d. Salesforce on the CRM boards (MIR-3) | HIGH | owned by `crm_connectors.md` | The flip |
 | 7e. The sales team sees the Salesforce copy | HIGH | `SALESFORCE_MIRROR_ORGS` (exists) | **Yes.** The rule |
 
-### 7a. The mirror keeps the moves. HIGH, migration, R8
+### 7a. The mirror keeps the moves. HIGH, R8
+
+**Status: BUILT, dark** (2026-12-11, task 6145, branch `crm-mirror-journey`). The owner flips the flag, then starts the history job.
+It needed no migration: `origin` has no CHECK, and the basis comes from it (`mirror` is `estimated`, `zoho_history` is `recorded`).
+
+- **The sync:** a first sight is no move. Only a newer `Modified_Time` of Zoho makes one, so a full read or our own repair makes none. A rename of a stage takes its false moves back.
+- **The history:** `scripts/crm_zoho_history.py --mirror` (`docs/crm_zoho_history.md` §6). It opens with `CRM_MIRROR_HISTORY_ORGS` too, for one customer. The recorded moves of a deal take the place of what the sync saw.
+- **No screen changes:** the two reads of the log that a Mirror org has leave these rows out (`core.SHOWN_MOVES_SQL`). 7b removes that.
+
 - **Why:** A Zoho customer has stage history, and our funnel cannot read it.
 - **A member can then:** nothing new yet. 7b shows it. The done-when is a count.
 - **What exists:** `crm_status_changes` with `origin` (migration 701). `pipeline.py:212` writes no entry row in Mirror mode, and the sync writes no move.
@@ -931,13 +939,21 @@ A workflow can call a web address (`http.request`, `routes/workflows/tools.py:25
 | 8f. Tabs of a Studio app on a deal | HIGH | owned by `package_host.md` | No |
 | 8g. "Send it to a web address", a ready workflow | LOW | `CORE_EVENTS_ORGS` (exists) | A stored key waits on task 4403 |
 
-### 8a. A task names its customer. HIGH, migration, R8
-- **Why:** A task about a deal does not know the deal. CRM-SIG-1 and the customer card wait on this link (`crm_conversational.md` §14.3).
-- **A member can then:** link a task to a deal, and see it on the deal as "Tasks".
-- **What exists:** `pm_task_refs`, whose CHECK allows seven kinds (`infra/postgres/255_pm_task_refs.sql:47`). `task_references.md` owns it. No kind names a CRM record.
-- **Change:** one kind, `crm_record`, with the record kinds of `HOST_RECORD_KINDS` (`package_host/field_values.py:97`). The record reads its tasks through the read rule of Projects.
-- **Acceptance (R8):** a member who cannot see the task sees no row and no count of hidden tasks. A record of another org gives 404. A deleted record leaves the task whole. The chat does both acts.
-- **Files:** `routes/projects/` (the reference route), `routes/crm/activities.py`, `RecordSheet.tsx`. **Fence:** `test_crm_task_links_r8.py` (new).
+### 8a. A task names its customer. Task 6141. HIGH, migration, R8. BUILT 2026-12-11 (branch `crm-task-links`, awaiting merge)
+- **Why:** A task about a deal did not know the deal. CRM-SIG-1 and the customer card wait on this link (`crm_conversational.md` §14.3).
+- **A member can then:** link a task to a lead, a deal, a contact or a company, from the task or from the record. The record shows the task under "Tasks", on its Overview.
+- **What existed:** `pm_task_refs`, whose CHECK allowed seven kinds. `task_references.md` owns it. No kind named a CRM record.
+- **Change:** migration 730 gives the CHECK one more kind, `crm_record`, for the four CRM kinds of `HOST_RECORD_KINDS`. The code is `routes/crm/task_links.py`. `routes/projects/refs.py` stays the one writer.
+- **Rules.**
+  - **R1. No name is stored.** A link holds a kind and an id. The timeline line of the task holds no id of the record. The name is read when a member looks. So an erased person leaves no name on a task or in its timeline.
+  - **R2. The name is for a member with the CRM.** Any other member sees "CRM deal". That member adds no link, and the refusal does not say if the record exists.
+  - **R3. Only a person links.** An outside agent, a dispatched run and a script get the answer of an org off the flag. The chat of a member is that member.
+  - **R4. The tasks are the tasks of Projects.** The list uses the read rule of Projects, and its bound comes after that rule. So no row and no count says that a hidden task exists. A member with no Projects sees no section.
+  - **R4a. The unlink follows the list.** A caller to whom the list hides the link gets 404. A member with no CRM gets 403.
+  - **R5. A deleted record leaves the task whole.** The task says "Deleted CRM deal". A record that comes back from the Recycle bin has its link again. There is no foreign key.
+- **The chat.** `add_task_ref` takes `/crm?deal=<id>`, and `get_timeline` lists the tasks of the record. There is no new tool.
+- **Acceptance (R8):** a member who cannot see the task sees no row and no count of hidden tasks. A record of another org gives 404. A deleted record leaves the task whole. The chat does both acts. Fences: `test_crm_task_links_r8.py`, `test_crm_task_links_tool.py` and `crmTaskLinks.test.ts`.
+- **Flag:** `CRM_TASK_LINKS_ORGS`. Both a Native and a Mirror CRM can have it, because a link writes nothing in the CRM.
 
 ### 8b. A follow-up is a task. Task 663. HIGH, R8. After 8a
 - **Why:** A member has two to-do lists. A CRM follow-up is not in Tasks.
