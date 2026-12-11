@@ -1574,13 +1574,17 @@ def test_mutation_the_heading_rule_removed_lets_the_bare_bullet_pass(
 CAP_TURN4_MARGIN = 400
 
 
+@pytest.mark.parametrize("ocr", [False, True], ids=["ocr-off", "ocr-on"])
 def test_the_cap_turn_4_find_keeps_a_margin_under_the_budget(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, ocr: bool,
 ) -> None:
-    """Task 5510. Turn 4 of ``stu_cap`` still finds ``studio_skill_list`` when the
+    """Task 5510. With ``ATTACHMENT_OCR`` on, two texts are longer (task 6040). Turn 4 of ``stu_cap`` still finds ``studio_skill_list`` when the
     budget is :data:`CAP_TURN4_MARGIN` tokens smaller. CI runs Python 3.12, so
     this is the run that counts. Mutation: ``clean_descriptions`` returns its
     input untouched -> 3.12 needs about 29,710 tokens -> past 29,600 -> red."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "attachment_ocr", ocr, raising=False)
     small = tool_packs.FIND_SCHEMA_TOKENS - CAP_TURN4_MARGIN
     monkeypatch.setattr(tool_packs, "FIND_SCHEMA_TOKENS", small)
     rows, problems = _cap_run((SEARCH,))

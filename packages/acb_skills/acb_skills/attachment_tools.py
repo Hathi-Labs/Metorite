@@ -112,6 +112,7 @@ __all__ = [
     "MAX_OUTPUT_CHARS",
     "MAX_PARSES",
     "analyze_image",
+    "chat_file_tools",
     "parse_bounded",
     "read_attachment",
     "read_attachment_bytes",
@@ -517,6 +518,32 @@ async def read_attachment(name: str, offset: int = 0) -> str:
         legacy=found.legacy, stopped=got.stopped,
     )
     return _render(where.name, got, offset)
+
+
+#: The sentence of ``read_attachment`` that names what it reads, and the form
+#: of it with ``ATTACHMENT_OCR`` on (task 6040, ``attachment_ocr.ocr_form``).
+_READS = "It returns plain text from common document, sheet and text files."
+_READS_OCR = (
+    f"{_READS} It also reads a scan and a .png, .jpg or .jpeg image by OCR, "
+    "which costs no credits."
+)
+
+
+def chat_file_tools() -> list[Any]:
+    """The two tools for the files of a chat, as the model gets them.
+
+    With ``ATTACHMENT_OCR`` on (task 6040), ``read_attachment`` says that it
+    reads a scan and an image, and ``analyze_image`` sends the TEXT of an image
+    there first: that read is free, and a model call is not. With the flag off
+    each tool is the function itself. Fence:
+    ``tests/unit/test_attachment_ocr_texts.py``.
+    """
+    from acb_skills.addendum import IMAGE_CALL_RULE, IMAGE_CALL_RULE_OCR
+
+    return [
+        attachment_ocr.ocr_form(read_attachment, _READS, _READS_OCR),
+        attachment_ocr.ocr_form(analyze_image, IMAGE_CALL_RULE, IMAGE_CALL_RULE_OCR),
+    ]
 
 
 async def read_attachment_bytes(name: str) -> tuple[str, bytes] | str:
