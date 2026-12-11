@@ -21,6 +21,7 @@ import type {
   FormTestResult,
   FormsApi,
   FormsLists,
+  PictureMade,
   SubmissionPage,
 } from "./types";
 
@@ -74,6 +75,8 @@ export function createFormsApi(): FormsApi {
       if (!res.ok || res.redirected || !html) throw new Error("The preview did not load.");
       return res.text();
     },
+    picture: (data, name) => call<PictureMade>("/forms/pictures", { method: "POST", body: JSON.stringify({ data, name }) }),
+    pictureNames: (ids) => call(`/forms/pictures?ids=${ids.map(encodeURIComponent).join(",")}`),
     submissions: (id, cursor) =>
       call<SubmissionPage>(`${at(id)}/submissions?detail=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
     test: (id, body) => call<FormTestResult>(`${at(id)}/test`, { method: "POST", body: JSON.stringify(body) }),

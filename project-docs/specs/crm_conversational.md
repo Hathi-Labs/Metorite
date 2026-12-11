@@ -2,7 +2,7 @@
 
 **Status: ACTIVE, 2026-11-02. CRM-M1 PR 1 is merged (2026-11-04, migration 341). CRM-M2a is built (2026-11-08, in review): the CRM route manifest and its ratchet. CRM-M2b is built (2026-11-07, in review): the chat edits a record field, completes a task and sets a due date. CRM-M3a is built and ships dark behind `CRM_PIPELINES_ORGS` (2026-11-07, no migration). CRM-M4a is built and ships dark behind the same flag (2026-11-08, migration 386). Task 1570 is built (2026-11-21, in review, no migration, no flag). A member purge deletes the member's private CRM saved views, and a shared view stays (D175.5). CRM-M2e is partly built (2026-11-25, task 3951, in review, no migration, no flag): the chat adds and changes a stage, a lead status and a lost reason, and resets the Zoho order. Task 3994 builds the rest of CRM-M2e (2026-11-27, in review, no migration, no flag). The chat deletes a stage, a lead status and a lost reason, and sets the stage order. Each shows one card first. The owner allowed a DELETE and a PUT on a fixed list of paths only (answer 47891971, 2026-11-26). These three routes log no Change history row. Task 3952 is built (2026-11-29, in review, no migration, no flag). In a CRM in Native mode, the chat adds, changes and retires a field. It adds, renames and deletes a section, and sets the order of a form. It reads the lead conversion map and changes one cell of it. Each write shows one card first. These routes log no Change history row. Task 3956 (P-3f) is built (2026-11-30, in review, no migration, no flag). The chat reads, adds, changes and removes a business rule. It reads, saves, changes and deletes a saved view, and reads the weekly digests. Each write shows one card first, and a held chat drops the four writes. A rule comes only from the member's own words (the CRM-Q33 guard). Task 3957 (P-3g) is built (2026-11-30, in review, no migration, no flag). The chat deletes a record, reads and changes a record of a custom module, and adds and removes a contact of a deal. Each write shows one card first, and a held chat drops the four writes. The delete card names the activities and links that go. It says that a Zoho twin stays in Zoho, because no engine sends a delete to Zoho now. These routes log no Change history row. Task 3958 (P-3h) is built (2026-12-01, in review, no migration, no flag). The chat reads the Zoho connection, the sync status and the sync health. It starts a sync and holds one module of the sync, each on one card. A held chat drops both writes. By the owner answer e060acd8, the org-admin tool `disconnect_integration` disconnects Zoho, and the Zoho stage import is class X. Task 3959 (P-3i) is built (2026-12-01, in review, no migration, no flag). The chat reads the cutover preview, the cutover status, the settings and the record counts. It renames one record type of a Native CRM on one card, and a held chat drops the rename. The cutover start, the switch, the reset and the settings change are class X: an admin does them in CRM settings, and the CRM chat debt is 0. Task 3954 (P-3) is built (2026-11-25, in review, no migration, no flag): the chat reads, previews, uses, dismisses and undoes a field map suggestion, and reads and starts the AI analysis. That pays the suggestion rows of CRM-M2i, the re-run of CRM-M2k and the analysis read of CRM-M2l. CRM-M3b is built and ships dark behind `CRM_PIPELINES_ORGS` (2026-11-09, migration 513, task 2041, repair round 3 in review). Task 3971 is built (2026-11-29, in review, no migration, no flag): those four writes log a Change history row.**
 
-**Task 5900 (CRM-M10 WF-4, slice LP-1, built 2026-12-10, in review, migration 690, dark behind `CRM_FORM_LANDING_ORGS`).** A form can be a landing page, and a person makes one by talking to Mira. The draft saves with no card, and the open editor shows it. **LP-2 is built (2026-12-11, client only, no migration):** the Page card of the editor adds, edits, moves and removes the parts of a page. LP-3 (pictures) is not built. See "WF-4 build notes".
+**Task 5900 (CRM-M10 WF-4, slice LP-1, built 2026-12-10, in review, migration 690, dark behind `CRM_FORM_LANDING_ORGS`).** A form can be a landing page, and a person makes one by talking to Mira. The draft saves with no card, and the open editor shows it. **LP-2 is built (2026-12-11, client only, no migration):** the Page card of the editor adds, edits, moves and removes the parts of a page. **LP-3 is built (2026-12-11, migration 702, dark behind the same flag):** a page shows up to three pictures, from the Page card or from a photo in the chat. See "WF-4 build notes".
 
 **Task 5905 (CRM-M10 WF-6a, built 2026-12-10, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A person builds a web form by talking to Mira. The `crm-forms` tool pack gives the normal chat the 13 form tools. The chat makes and changes a DRAFT form with no card, except for five things that can steer the public. The publish card shows all that goes live. The open editor follows the chat, and the chat knows which form is open. **OWNER-GATE:** the merge turns the pack on in production. See "WF-6a build notes" under CRM-M10.
 
@@ -2072,8 +2072,9 @@ Fences: `crmModules.test.ts`, `test_crm_own_module_tools.py`, `test_crm_modules_
 7. **A question that the person takes out** gets no field. An email, a phone or a name still finds the person. Each other answer stays in "Answers".
 8. **A form that nobody saved.** The editor saves the draft first, in the same click. A form with no name takes the name of the module. When the module is refused, the draft stays, and the dialog keeps what the person typed.
 9. **No Undo.** No route removes a module. So the dialog and the card say: "The module, its stages and its fields cannot be taken away later." The person can send the answers to another place.
-10. **The chat.** "Make a module from this form" calls `crm_module_from_form`. One card names the module, its stages, its fields and the form. The tool is in the dark pack `crm-modules`. A held chat drops it.
-11. **The keyboard.** The open list holds the focus when it ends with "New module" (`SelectButton` `containFocus`). Before, Tab left the list for the page behind it.
+10. **No way back.** A release from before WF-2d refuses a save of a form whose `maps_to` has `also`. So do not flip the flag before that release is final.
+11. **The chat.** "Make a module from this form" calls `crm_module_from_form`. One card names the module, its stages, its fields and the form. The tool is in the dark pack `crm-modules`. A held chat drops it.
+12. **The keyboard.** The open list holds the focus when it ends with "New module" (`SelectButton` `containFocus`). Before, Tab left the list for the page behind it.
 
 Fences: `test_crm_module_from_form.py`, `test_crm_module_from_form_r8.py` (R8), `test_form_module_plan.py`, `lib/forms/moduleFromForm.test.ts` and `components/forms/moduleDialog.test.tsx`. Both sides read the cases of `tests/fixtures/form_module_plan.json`.
 
@@ -2576,7 +2577,7 @@ Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4
 | WF-2d | 5897 | 2 | HIGH | A new module from a form. BUILT 2026-12-11, in review. See "WF-2d build notes" |
 | WF-3 | 5899 | 3 | HIGH | The start box, the editor on the page, the looks, the draft. To be cut after the Rung 1 demo |
 | WF-6b | 5906 | 3 | STANDARD | A form that the chat makes draws in the chat, and opens beside it |
-| WF-4 | 5900 | 4 | HIGH | Landing pages, in the slices LP-1 to LP-3 (see "WF-4 build notes"). The page draws the logo of the org today. LP-3 adds the pictures. A readable address needs an owner decision |
+| WF-4 | 5900 | 4 | HIGH | Landing pages, in the slices LP-1 to LP-3 (see "WF-4 build notes"). The page draws the logo of the org and up to three pictures. A readable address needs an owner decision |
 | WF-5 | 5901 | 5 | HIGH | The results of each form |
 
 The demo tasks are 5893 (rung 1) and 5898 (rung 2).
@@ -2593,7 +2594,7 @@ The audit of 2026-12-10 cut landing pages into three slices. A landing page is a
 |---|---|---|
 | LP-1 | HIGH | BUILT 2026-12-10, in review. The column `crm_forms.landing`, the renderer, the flag and the chat. "Make me a landing page for the launch" saves a draft, and the preview of the editor shows it. One migration |
 | LP-2 | STANDARD, client only | BUILT 2026-12-11, in review. The Page card of the editor: add, edit, move and remove a part. The desktop frame grows to 1,040 px for a page. The publish confirm names the parts |
-| LP-3 | HIGH | Pictures: the table `crm_form_pictures`, the upload route and the part `picture` |
+| LP-3 | HIGH | BUILT 2026-12-11, in review. Pictures: the table `crm_form_pictures` (migration 702), the upload route, the part `picture`, the boxes in the Page card, and a photo of the chat |
 
 **The data shape.** `crm_forms.landing` is a JSONB object, or NULL. NULL is a plain form. It is not a key of `design`: that CHECK stops at 4,096 characters, and a save of old code deletes a key that it does not know. The CHECK of `landing` stops at 16,384 characters.
 
@@ -2606,15 +2607,15 @@ The audit of 2026-12-10 cut landing pages into three slices. A landing page is a
 | `text` | `title` 80, and `text` 1,200. A blank line makes a paragraph |
 | `quote` | `text` 300, `name` 80, `role` 80 |
 | `questions` | `title` 80, and `items`: 1 to 8 of `question` 120 and `answer` 600 |
-| `picture` | LP-3 only: an id, a required `alt` 160 and a `caption` 160. LP-1 refuses it |
+| `picture` | LP-3: the `id` of a picture, a required `alt` 160 and a `caption` 160. A page holds 3 at most |
 
 A `title`, a `role` and the `text` of a point may be empty. Each other text is required.
 
-The top of the page takes `design.headline`, `design.intro` and `design.button`. Its button goes to `#form`. A page that starts with the part `form` shows it beside the headline on a wide screen.
+The top of the page takes `design.headline`, `design.intro` and `design.button`. Its button goes to `#form`. A page that starts with the part `form` shows it beside the headline on a wide screen. A page that starts with a `picture` shows the picture there.
 
 **The rules.**
 
-1. **No part takes an address.** No part takes HTML, CSS or a script. So the five asks of WF-6a stay five, and the CSP does not change.
+1. **No part takes an address.** No part takes HTML, CSS or a script. So the five asks of WF-6a stay five. The CSP changes in one way: a page with a picture gains `img-src data:` (LP-3).
 2. **Each text is escaped,** and the marks U+202A to U+202E and U+2066 to U+2069 go out of it, so no text reads in another order. `form_landing.py` is the one reader, writer and renderer of `landing`. `landing_of` never raises, because a public page calls it.
 3. **The foot is fixed.** The server writes the name of the organization, and "Never type a password or a card number here."
 4. **The plain page stays.** With the flag off, with `embed=1`, or with a closed or paused form, the page and its CSP are the bytes of before.
@@ -2643,7 +2644,7 @@ SELECT o.display_name, f.name, f.status, f.landing FROM crm_forms f
 
 **LP-2 is done when:** `serverParity.test.ts` holds the limits equal, the flag off hides the card, and a browser walk passes at 360 px.
 
-**LP-3.** The table has the tenant `organization_id`, FORCE RLS, a unique SHA-256 and at most 100 rows for each organization. `POST /crm/forms/pictures` takes base64 JSON of at most 5 MiB. The confined child draws each picture again, so EXIF and GPS data leave. A page holds at most 3 pictures and 540 KB. The picture goes into the page as a `data:` value, as the logo does. Two ways are refused: a new public path needs an owner decision, and the signature-image route goes around the gate. **LP-3 is done when:** R8 proves that an id of org B is 422, a missing picture never breaks the page, and the CSP gains `img-src data:` only with a picture.
+**LP-3.** The table has the tenant `organization_id`, FORCE RLS, a unique SHA-256 and at most 100 rows for each organization. `POST /crm/forms/pictures` takes base64 JSON of at most 5 MiB. The confined child draws each picture again, so EXIF and GPS data leave. A page holds at most 3 pictures, and it stays under 750 KB. The picture goes into the page as a `data:` value, as the logo does. Two ways are refused: a new public path needs an owner decision, and the signature-image route goes around the gate. **LP-3 is done when:** R8 proves that an id of org B is 422, a missing picture never breaks the page, and the CSP gains `img-src data:` only with a picture.
 
 **LP-1 as built.**
 
@@ -2661,18 +2662,38 @@ SELECT o.display_name, f.name, f.status, f.landing FROM crm_forms f
 - **The fences.** `test_crm_form_landing.py` (safety) and `test_crm_form_landing_r8.py` (R8), section 15 of `test_crm_form_write_tools.py`, and the landing cases of `test_crm_forms_pack.py`, `followServer.test.ts` and `livePreview.test.ts`. The golden `tests/unit/golden/crm_form_plain_pages.json` holds the page of each other form.
 - **No real model** ran the chat. The tests use the fake paths.
 
+**LP-3 as built (2026-12-11).** `form_pictures.py` is the one reader and writer of `crm_form_pictures`.
+
+- **In the editor.** A member adds the part "A picture", and chooses a file or drops one. The preview shows it at once. The words for a person who cannot see it are required before a save. "Put it beside the headline" moves the picture to the top. A remove has Undo, as each other part does.
+- **In the chat.** "Add this photo to the landing page", with a file attached to the chat. The model names the file, and `attachment_tools.read_attachment_bytes` reads it with the rights of the member. The file goes to the server only after the gate of the write. So a no on the card of a live form sends nothing. A draft shows no card.
+- **The card of a public picture.** A publish, and a change of a form that is not a draft, name each new picture. The card says the file name, what the page says of it, and whether the company holds it already. A card cannot show a picture, so it also says how to look first. A draft stays instant. Its answer names each file that went on the draft.
+- **The file name.** The picture keeps the name of the file that the member uploaded, in a nullable column. It is outside data: one line, 120 characters at most, with no path and no unseen character. Members read it in the cards, the chat and the Page card. The public page never holds it. `GET /crm/forms/pictures?ids=` reads it.
+- **The upload.** `POST /crm/forms/pictures` takes `{"data": base64, "name": file name}`. Only a PNG or a JPEG passes, and the bytes decide that. The confined child reads the size from the header first, and refuses more than 40 million pixels. It writes a new picture of at most 1,280 pixels and 180 KB, with no EXIF and no GPS. No database session is open while it runs. Each organization has one picture at a time, and the process has two. So the uploads of one company never stop another company.
+- **The refusals.** `picture_too_large` (413), `picture_invalid` (422), `picture_busy` (503), `pictures_full` (409) and `unknown_picture` (422). Each one has words in the chat and in the editor.
+- **What cleans up a picture that no form uses.** A remove of a part never deletes the row, because Undo brings the part back. An upload into a full shelf of 100 deletes each picture that no form names and that nobody uploaded for an hour. A purge of the organization deletes the rest. The CRM start over keeps the table, as it keeps the forms. There is no timer.
+- **A full shelf** says so: each of the 100 pictures is on a form, or is younger than an hour. Nothing is deleted.
+- **A late picture.** A member can save, or open another tab, while a picture goes up. The picture then lands in the part where it belongs. With no such part any more, the editor says that the picture was not added.
+- **A view** reads the hash of each picture under RLS, in a savepoint. The bytes of a hash come from a cache of the process, of at most 24 MiB. The key holds the organization. So a deleted row draws nothing at the next view, and no organization reads the bytes of another.
+- **The size of a page.** It stays under 750 KB. The logo leaves first, and the name of the organization stands for it. Then the last picture leaves.
+- **A missing picture** never breaks a page. The save checks only a picture that is new on the page. So a row that is gone never stops another change of the form.
+- **A part of a later release.** A read now gives a member each stored part, also one of a kind that the release does not know. A save keeps that part when the client sends it back unchanged. So an old browser never deletes a part that it cannot show. LP-1 dropped such a part.
+- **The fences.** `test_crm_form_pictures.py` (safety), `test_crm_form_pictures_r8.py` (R8), section 16 of `test_crm_form_write_tools.py`, `landing.test.ts`, `landingCard.test.tsx` and `serverParity.test.ts`.
+
+**The cost of a view (measured 2026-12-11, three pictures of 180 KB, a local Postgres).** The read takes 1.0 ms with the cache and 5.6 ms without it. The draw takes 1.4 ms. A whole view on a new connection takes 48 ms with the cache, 51 ms without it, and 37 ms with no picture. The page is 753,352 bytes, and 15,600 bytes with no picture. The edge compresses it. The door lets one address see one form 60 times in a minute.
+
 **Not in version one.** No `og:image`, no search index, and no dark mode of the visitor. The look `night` is the dark look.
 
 **Verify.**
 
 ```bash
 uv run pytest tests/unit/test_crm_form_landing.py tests/unit/test_crm_form_landing_r8.py \
+  tests/unit/test_crm_form_pictures.py tests/unit/test_crm_form_pictures_r8.py \
   tests/unit/test_crm_form_design.py tests/unit/test_crm_forms.py tests/unit/test_crm_forms_r8.py \
   tests/unit/test_crm_form_write_tools.py tests/unit/test_crm_forms_pack.py
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/crm
 ```
 
-**For the owner, before the flip.** A CRM admin publishes, each text is escaped, and no password input exists. Nothing stops a label that says "Password" on a plain form, or a copied logo. All organizations share one public host, so one bad page can block each QR code. `PUBLIC_DOOR_ORGS` is `*`, so staff cannot stop one organization alone. So flip the flag for named organizations only, until a takedown exists.
+**For the owner, before the flip.** A CRM admin publishes, each text is escaped, and no password input exists. Nothing stops a label that says "Password" on a plain form, or a copied logo. A picture can show any words, and no check reads them. All organizations share one public host, so one bad page can block each QR code. `PUBLIC_DOOR_ORGS` is `*`, so staff cannot stop one organization alone. So flip the flag for named organizations only, until a takedown exists.
 
 ### CRM-M11. Consent and suppression (#1439) — Wave 5
 

@@ -80,6 +80,8 @@ S13B_ROUTES = {("POST", "/crm/forms/{form_id}/confirmation-mail/approve")}
 UX4_ROUTES = {("POST", "/crm/forms/{form_id}/test")}
 #: WF-1a (task 5891): the preview of edits that are not saved.
 WF1A_ROUTES = {("POST", "/crm/forms/preview")}
+#: WF-4 LP-3 (task 5900): the picture of a landing page, in ``form_pictures.py``.
+LP3_ROUTES = {("POST", "/crm/forms/pictures"), ("GET", "/crm/forms/pictures")}
 
 
 #: WF-2d (task 5897): a module from the questions of a form.
@@ -89,13 +91,15 @@ WF2D_ROUTES = {("POST", "/crm/forms/{form_id}/module")}
 def test_the_router_serves_the_routes_of_each_slice_and_no_other() -> None:
     served = {(m, r.path) for r in _form_routes() for m in r.methods if m not in ("HEAD",)}
     assert served == (S2_ROUTES | S3_ROUTES | S6_ROUTES | S13B_ROUTES | UX4_ROUTES
-                      | WF1A_ROUTES | WF2D_ROUTES)
+                      | WF1A_ROUTES | LP3_ROUTES | WF2D_ROUTES)
 
 
 def test_the_targets_route_comes_before_the_form_id_route() -> None:
     """``/crm/forms/targets`` must not read as a form id."""
     paths = [r.path for r in _form_routes()]
     assert paths.index("/crm/forms/targets") < paths.index("/crm/forms/{form_id}")
+    assert max(n for n, p in enumerate(paths) if p == "/crm/forms/pictures") < paths.index(
+        "/crm/forms/{form_id}")
 
 
 def test_each_route_carries_the_flag_dependency() -> None:

@@ -33,6 +33,7 @@ is not a pass.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
@@ -58,6 +59,7 @@ from tests.unit.test_crm_forms_r8 import (
     _app_dsn,
     _call,
     _code,
+    _exec,
     _q,
     _rep,
     _rep_email,
@@ -500,6 +502,29 @@ async def test_r8_the_edits_go_in_with_the_module(mods) -> None:
     assert made["fields"][-1]["maps_to"]["field_key"] == "module.seats"
     assert made["version"] == form["version"] + 1, "one save"
     bad = await _make(mods, a, made, name="Another", changes={"status": "live"})
+    assert bad.status_code == 422 and len(_objects(mods, a)) == 1
+
+
+async def test_r8_an_edit_of_a_landing_page_keeps_a_part_of_a_later_release(
+        mods, monkeypatch) -> None:
+    """The edits of the editor hold the page (WF-4). A part that this release does not
+    know goes back as it is, as a PATCH puts it back (LP-3). Mutation: read the page with
+    the model before ``save_change`` -> 422 -> red."""
+    monkeypatch.setattr(get_settings(), "crm_form_landing_orgs", "*", raising=False)
+    a, odd = mods.org_a, {"kind": "hologram", "beam": "blue"}
+    form = await _draft(mods, a, landing={"parts": [{"kind": "form"}]})
+    _exec(mods, "UPDATE crm_forms SET landing = CAST(:l AS jsonb) WHERE id = CAST(:i AS uuid)",
+          l=json.dumps({"parts": [odd, {"kind": "form"}]}), i=form["id"])
+    page = (await _call(mods, _rep(a), "GET", f"/forms/{form['id']}")).json()["landing"]
+    assert odd in page["parts"], "non-vacuity: the editor holds the part"
+    res = await _make(mods, a, form, changes={"landing": {"parts": [
+        *page["parts"], {"kind": "text", "title": "Where", "text": "Pune"}]}})
+    assert res.status_code == 201, res.text
+    kinds = [p["kind"] for p in res.json()["form"]["landing"]["parts"]]
+    assert kinds == ["hologram", "form", "text"]
+    # A part that nobody stored is refused, and no module is made.
+    bad = await _make(mods, a, res.json()["form"], name="Another", changes={
+        "landing": {"parts": [{"kind": "form"}, {"kind": "teleport"}]}})
     assert bad.status_code == 422 and len(_objects(mods, a)) == 1
 
 

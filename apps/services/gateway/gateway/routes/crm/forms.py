@@ -128,6 +128,8 @@ org is off ``CRM_FORM_LANDING_ORGS``, a form reads as a plain form: no answer
 holds the key, and no check reads the page. :func:`landing_value` keeps the
 stored page then, and a new page is 409 ``landing_off``. A publish of a landing
 page whose label asks for a password or a card number is 422 ``asks_for_secret``.
+A save that names a picture that the org does not hold is 422
+``unknown_picture`` (LP-3, ``form_pictures``).
 
 **The look** (WF-1a and UX-6, tasks 5891 and 5016, migration 679). ``design`` is
 a key of ``FormIn`` (``form_design.FormDesign``). ``form_design`` is its one
@@ -168,6 +170,7 @@ import binascii
 import json
 import re
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
@@ -186,6 +189,7 @@ from gateway.routes.crm import (
     form_landing,
     form_mail,
     form_module,
+    form_pictures,
     form_routing,
     form_seen,
 )
@@ -498,7 +502,7 @@ def form_out(row: Any, org_name: str | None = None) -> dict[str, Any]:
     if flags.form_landing_allowed(current_tenant()):
         # With the flag off, the form reads as a plain form. The key is absent
         # and not null, so an editor sends none, and the stored page stays.
-        out["landing"] = form_landing.landing_of(getattr(row, "landing", None))
+        out["landing"] = form_landing.landing_out(getattr(row, "landing", None))
     if org_name is not None:
         out["consent_wording"] = form_consent.wording_out(org_name, row.privacy_contact)
     return out
@@ -534,7 +538,7 @@ def history_values(row: Any) -> dict[str, Any]:
     values = {key: out[key] for key in HISTORY_KEYS
               if key not in ("fields", "confirmation_mail", "landing")}
     # A record of what the row holds, so it names a page with the flag off too.
-    values["landing"] = form_landing.landing_of(getattr(row, "landing", None))
+    values["landing"] = form_landing.landing_out(getattr(row, "landing", None))
     values["fields"] = [{key: f.get(key) for key in HISTORY_FIELD_KEYS} for f in out["fields"]]
     mail = form_mail.stored_block(getattr(row, "confirmation_mail", None))
     values["confirmation_mail"] = None if mail is None else {
@@ -570,6 +574,8 @@ def _form_in_of(row: Any) -> dict[str, Any]:
     """The :class:`FormIn` keys of a stored form, for a PATCH merge and the
     checks of a publish."""
     out = form_out(row)
+    if "landing" in out:  # the model knows no part of a later release
+        out["landing"] = form_landing.landing_of(getattr(row, "landing", None))
     return {key: out[key] for key in FORM_KEYS if key in out}
 
 
@@ -856,20 +862,31 @@ async def check_form(db: Any, body: FormIn, member: str) -> dict[str, Any]:
     }
 
 
-def landing_value(body: FormIn, row: Any = None, *, sent: bool = True) -> str | None:
+async def landing_value(db: Any, body: FormIn, row: Any = None, *, sent: bool = True,
+                        later: Sequence[tuple[int, dict[str, Any]]] = ()) -> str | None:
     """The ``landing`` that a save stores, as JSON text, or None. *row* is the
-    stored form of a PATCH, and *sent* is True when the body names the key.
+    stored form of a PATCH, *sent* is True when the body names the key, and
+    *later* holds the parts that ``form_landing.set_aside`` took out of it.
 
-    While the org is off ``CRM_FORM_LANDING_ORGS``, a form reads as plain. So a
-    save that does not name the key keeps the stored page. Null removes it, the
-    same page stays, and any other page is 409 ``landing_off``."""
-    if flags.form_landing_allowed(current_tenant()):
-        return form_landing.stored_json(body.landing)
+    A save that does not name the key writes the stored value back as it is, so
+    it never drops a part. While the org is off ``CRM_FORM_LANDING_ORGS``, null
+    removes the page, the same page stays, and any other is 409 ``landing_off``."""
     kept = _json(getattr(row, "landing", None))
-    given = form_landing.stored(body.landing)
-    if given is not None and given != form_landing.landing_of(kept):
-        raise _refused("landing_off", "Landing pages are off for your company.", status=409)
-    return None if kept is None or (sent and given is None) else json.dumps(kept)
+    if not sent:
+        return None if kept is None else json.dumps(kept)
+    page = form_landing.stored(body.landing)
+    if not flags.form_landing_allowed(current_tenant()):
+        if page is not None and page != form_landing.landing_of(kept):
+            raise _refused("landing_off", "Landing pages are off for your company.", status=409)
+        return None if page is None or kept is None else json.dumps(kept)
+    if page is None:
+        return None
+    await form_pictures.check(db, page, kept)
+    whole = json.dumps(form_landing.put_back(page, later))
+    if later and len(whole) > form_landing.LANDING_MAX:
+        raise RequestValidationError([{"type": "value_error", "loc": ("body", "landing"),
+                                       "msg": "This page is too long. Make its texts shorter."}])
+    return whole
 
 
 def _privacy_contact_required() -> HTTPException:
@@ -1220,7 +1237,7 @@ async def create_form(request: Request, user: UserContext = Depends(get_current_
     async with _tenant_session() as db:
         await _refuse_mirror(db)
         values = await check_form(db, body, member)
-        values["landing"] = landing_value(body)
+        values["landing"] = await landing_value(db, body)
         values["confirmation_mail"] = await check_mail(db, user, body.confirmation_mail, None)
         row = (await db.execute(text(_INSERT_SQL), {**values, "created_by": member})).first()
         await _log_form(db, user, via, str(row.id), action=change_log.CREATE,
@@ -1299,6 +1316,10 @@ async def save_change(db: Any, user: UserContext, via: str, row: Any,
     a publish for a live or paused form. Then it writes the form, the sites of
     its door, and one Change history row."""
     fid, member = str(row.id), _member(user)
+    # LP-3: the parts of a page that this release does not know go back as they are.
+    sent, later = dict(sent), []
+    if "landing" in sent:
+        sent["landing"], later = form_landing.set_aside(sent["landing"], row.landing)
     try:
         body = FormIn.model_validate({**_form_in_of(row), **sent})
     except ValidationError as exc:
@@ -1310,7 +1331,7 @@ async def save_change(db: Any, user: UserContext, via: str, row: Any,
         values = await check_publish(db, body, member)
     else:
         values = await check_form(db, body, member)
-    values["landing"] = landing_value(body, row, sent="landing" in sent)
+    values["landing"] = await landing_value(db, body, row, sent="landing" in sent, later=later)
     values["confirmation_mail"] = await check_mail(
         db, user, body.confirmation_mail, form_mail.stored_block(row.confirmation_mail))
     updated = (await db.execute(text(_UPDATE_SQL), {**values, "id": fid})).first()

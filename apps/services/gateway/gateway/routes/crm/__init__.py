@@ -204,6 +204,9 @@ savepoint, answers what it did, and rolls the savepoint back.
 /crm/forms/{id}/module``. It makes a module from the questions of a form and
 sends the answers of the form to it, in one transaction.
 
+``form_pictures.py`` is CRM-FORMS WF-4 LP-3 (task 5900): ``POST
+/crm/forms/pictures``, and the one reader and writer of ``crm_form_pictures``.
+
 ``form_consent.py`` is CRM-FORMS S4 (task 1439): the one home of the consent
 wording, each version word for word. ``public_form.py`` is the one writer of
 ``crm_consents``, and it only inserts.
@@ -231,6 +234,7 @@ from gateway.routes.crm import field_studio as _field_studio  # noqa: F401
 from gateway.routes.crm import fields as _fields  # noqa: F401
 from gateway.routes.crm import form_embed as _form_embed  # noqa: F401
 from gateway.routes.crm import form_new_module as _form_new_module  # noqa: F401
+from gateway.routes.crm import form_pictures as _form_pictures  # noqa: F401
 from gateway.routes.crm import form_preview as _form_preview  # noqa: F401
 from gateway.routes.crm import form_test as _form_test  # noqa: F401
 from gateway.routes.crm import forms as _forms  # noqa: F401

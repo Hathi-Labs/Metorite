@@ -48,6 +48,7 @@ agent-whatsapp-assistant.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import os
@@ -9568,7 +9569,10 @@ async def crm_get_form(form: str) -> str:
     if refusal:
         return refusal
     got = got if isinstance(got, dict) else {}
-    return "\n".join(_form_lines(got, await _form_modules(got.get("target"))))
+    lines = _form_lines(got, await _form_modules(got.get("target")))
+    files = await _picture_lines(None, got.get("landing"), words=False)
+    lines += [f"The picture in part {n} of the page is {file}." for n, file in files.items()]
+    return "\n".join(lines)
 
 
 def _since_instant(since: str) -> tuple[datetime | None, str]:
@@ -9811,6 +9815,15 @@ _FORM_CODE_WORDS: dict[str, str] = {
     "asks_for_secret": (
         "A landing page must not ask for a password, a one-time code, a PIN or a "
         "card number. Change the words of that question or remove it. Then publish."),
+    "picture_too_large": "The picture is larger than 5 MB. Ask for a smaller one.",
+    "picture_invalid": (
+        "The file is not a picture that a page can show. Use another one, as a PNG or a JPEG."),
+    "picture_busy": "Other pictures are being read now. Try again in a moment.",
+    "pictures_full": (
+        "The company holds 100 pictures, the most that it can. Take a picture out of a form "
+        "that nobody uses, and save that form. A picture that no form uses makes room one hour "
+        "after it was added."),
+    "unknown_picture": "A picture of this page is gone. Ask the member to attach it again.",
     "mail_off": "The thank-you mail is off for this company. Ask the owner of the company.",
     "not_mailbox_owner": (
         "Only a CRM admin who owns that private mailbox can pick it for the "
@@ -9955,8 +9968,13 @@ def _form_required_refusal(fields: Any) -> str:
 #: What a member calls each kind of a part of a landing page (WF-4, task 5900).
 _LANDING_WORDS: dict[str, str] = {
     "form": "the form", "points": "key points", "text": "text", "quote": "a quote",
-    "questions": "common questions",
+    "questions": "common questions", "picture": "a picture",
 }
+
+#: The most bytes of a picture that the route takes (``form_pictures.UPLOAD_MAX``),
+#: and the first bytes of a PNG and of a JPEG. The route checks both again.
+_PICTURE_BYTES = 5 * 1024 * 1024
+_PICTURE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")
 
 #: What the answer of a write says of a landing page. The model wrote the words
 #: of the page, so a person reads them before visitors do.
@@ -10000,16 +10018,136 @@ def _landing_leaves(part: dict[str, Any]) -> dict[str, Any]:
 
 def _landing_known(leaf: str) -> bool:
     """True for a text that a part of a page has, such as ``item 2 text``."""
-    return str(leaf).rsplit(" ", 1)[-1] in ("title", "text", "name", "role", "question", "answer")
+    return str(leaf).rsplit(" ", 1)[-1] in ("title", "text", "name", "role", "question", "answer",
+                                            "alt", "caption", "file")
 
 
 def _landing_part_words(part: dict[str, Any]) -> str:
     """One part of a page in words: its kind, then each text, whole and fenced.
     The name of a text that nobody knows shows too, so a card hides nothing."""
     kind = str(part.get("kind") or "")
+    leaves = _landing_leaves(part)
+    if kind == "picture" and _is_uuid(leaves.get("id")):
+        del leaves["id"]  # the id of a picture tells a person nothing
     texts = [data(v) if _landing_known(k) else f"other key {data(k)} {_form_value(v)}"
-             for k, v in _landing_leaves(part).items() if v not in (None, "", [])]
+             for k, v in leaves.items() if v not in (None, "", [])]
     return f"{_LANDING_WORDS.get(kind) or 'a part ' + data(kind)} {' '.join(texts)}".rstrip()
+
+
+def _is_uuid(value: Any) -> bool:
+    try:
+        return str(UUID(str(value))) == str(value).lower()
+    except ValueError:
+        return False
+
+
+async def _landing_files(landing: Any) -> tuple[dict[str, bytes], str]:
+    """The bytes of each file that a picture of *landing* names, or the words
+    that refuse it (WF-4 LP-3). The files are the ones that the member attached
+    to this chat, read with the member's own rights
+    (``attachment_tools.read_attachment_bytes``). It reads before the card, so
+    no card shows for a file that is not there. Nothing is sent yet."""
+    names = [str(p["file"]) for p in _landing_parts(landing)
+             if p.get("kind") == "picture" and p.get("file")]
+    if not names:
+        return {}, ""
+    from acb_skills.attachment_tools import read_attachment_bytes
+
+    out: dict[str, bytes] = {}
+    for name in dict.fromkeys(names):
+        got = await read_attachment_bytes(name)
+        if isinstance(got, str):
+            return {}, f"Nothing was changed. {got}"
+        content = got[1]
+        if len(content) > _PICTURE_BYTES:
+            return {}, f"Nothing was changed. {_FORM_CODE_WORDS['picture_too_large']}"
+        if not content.startswith(_PICTURE_MAGIC):
+            return {}, f"Nothing was changed. {_FORM_CODE_WORDS['picture_invalid']}"
+        out[name] = content
+    return out, ""
+
+
+async def _landing_upload(landing: Any, files: dict[str, bytes]) -> Any:
+    """*landing* with the id of each picture in place of its file. It sends the
+    files, so a caller calls it only after the gate of the write."""
+    if not files:
+        return landing
+    ids = {}
+    for name, content in files.items():
+        made = await _post("/crm/forms/pictures", {
+            "data": base64.b64encode(content).decode("ascii"), "name": name})
+        ids[name] = _record_uuid(str((made if isinstance(made, dict) else {}).get("id") or ""))
+    parts = []
+    for part in landing["parts"]:
+        if isinstance(part, dict) and part.get("kind") == "picture" and part.get("file"):
+            part = {**{k: v for k, v in part.items() if k != "file"}, "id": ids[str(part["file"])]}
+        parts.append(part)
+    return {**landing, "parts": parts}
+
+
+async def _picture_rows(parts: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The file name of each stored picture of *parts* that the company holds,
+    by the id of the picture. None when the chat cannot read them."""
+    ids = list(dict.fromkeys(str(p["id"]).lower() for p in parts if _is_uuid(p.get("id"))))
+    if not ids:
+        return {}
+    try:
+        got = await _get("/crm/forms/pictures", {"ids": ",".join(ids)})
+    except Exception:  # an answer that says less, and never a write that looks failed
+        return None
+    return {str(r.get("id")): r.get("name")
+            for r in _rows_of(got.get("items") if isinstance(got, dict) else None)}
+
+
+def _picture_file(part: dict[str, Any], held: dict[str, Any] | None) -> str:
+    """One picture in words: the name of its file, and where it comes from. The
+    name comes from the server or from this chat, and never from the model."""
+    if part.get("file"):
+        return f"the file {data(part['file'])} from this chat"
+    if held is None:
+        return "a picture whose file name the chat cannot read now"
+    key = str(part.get("id") or "").lower()
+    if key not in held:
+        return "a picture that your company does not hold"
+    what = f"the file {data(held[key])}" if held[key] else "a picture with no file name"
+    return f"{what}, which your company holds already"
+
+
+async def _picture_lines(before: Any, after: Any, *, words: bool = True) -> dict[int, str]:
+    """Each picture of the page *after* that the page *before* does not have, in
+    words, by the place of its part (WF-4 LP-3). *words* adds what the page says
+    of it."""
+    old = {str(p.get("id")) for p in _landing_parts(before) if p.get("kind") == "picture"}
+    new = {n: p for n, p in enumerate(_landing_parts(after), start=1)
+           if p.get("kind") == "picture" and (p.get("file") or str(p.get("id")) not in old)}
+    held = await _picture_rows(list(new.values())) if new else {}
+    out = {}
+    for n, part in new.items():
+        said = " ".join(data(part[k]) for k in ("alt", "caption") if part.get(k))
+        out[n] = _picture_file(part, held) + (
+            f". The page says of it: {said or 'nothing'}" if words else "")
+    return out
+
+
+async def _picture_card(before: Any, after: Any, look: str) -> dict[str, Any]:
+    """The lines of a card that puts pictures in public: the publish, and a
+    change of a form that is not a draft. A card draws no picture, so it names
+    each one and says how to see it (*look*). Empty with no new picture."""
+    lines = await _picture_lines(before, after)
+    if not lines:
+        return {}
+    return {"field Pictures": f"This card cannot show a picture. {look}",
+            **{f"field Picture in part {n}": words for n, words in lines.items()}}
+
+
+async def _picture_said(before: Any, after: Any) -> str:
+    """What the answer of a draft write says of its new pictures, so the member
+    knows which file went on the draft. "" with none."""
+    lines = await _picture_lines(before, after, words=False)
+    if not lines:
+        return ""
+    return (" New on the draft: " + "; ".join(lines.values())
+            + ". Tell the member the name of each file that is on the draft now.")
 
 
 def _landing_words(landing: Any) -> str:
@@ -10035,9 +10173,15 @@ def _landing_changes(before: Any, after: Any, *, whole: bool) -> list[str]:
         out = []
         for n, (was, now) in enumerate(zip(old, new, strict=True), start=1):
             a, b = _landing_leaves(was), _landing_leaves(now)
-            out += [f"landing part {n} {data(was.get('kind'))} {key if _landing_known(key) else data(key)}: "
-                    f"{_form_value(a.get(key))} → {_form_value(b.get(key))}"
-                    for key in dict.fromkeys([*a, *b]) if a.get(key) != b.get(key)]
+            for key in dict.fromkeys([*a, *b]):
+                if a.get(key) == b.get(key):
+                    continue
+                head = f"landing part {n} {data(was.get('kind'))}"
+                if whole and key == "id" and all(_is_uuid(v) for v in (a.get(key), b.get(key)) if v):
+                    out.append(f"{head}: another picture")  # ``_picture_card`` names it
+                else:
+                    out.append(f"{head} {key if _landing_known(key) else data(key)}: "
+                               f"{_form_value(a.get(key))} → {_form_value(b.get(key))}")
         return out or ["landing page: no change"]
     out = []
     flat = [[json.dumps(p, sort_keys=True) for p in parts] for parts in (old, new)]
@@ -10343,6 +10487,10 @@ async def _form_change_card(row: dict[str, Any], sent: dict[str, Any], title: st
         saves = ", ".join(_FORM_KEY_WORDS[k].lower() for k in sent)
         card["what changes"] = f"The draft saves: {saves}."
     else:
+        if "landing" in sent:
+            card.update(await _picture_card(row.get("landing"), sent["landing"], (
+                "To see each one first, say no here and add it in the editor: "
+                f"{_form_link(str(row.get('id') or ''))}")))
         for key, value in sent.items():
             if key == "thank_you":
                 card.update(_form_redirect_card(value))
@@ -10517,6 +10665,9 @@ def _form_question(field: dict[str, Any], label: int, choice: int, hint: int = 0
         bits.append(f"choices {shown}{more}" if first else f"{more} choices")
     if saves and not _form_saves_plainly(field):
         bits.append(f"saves to {_form_cut(data(field['maps_to'].get('field_key')), saves)}")
+    maps = field.get("maps_to")
+    if saves and isinstance(maps, dict) and maps.get("also"):  # WF-2d
+        bits.append(f"also {_form_cut(data(maps.get('also')), saves)}")
     return f"{_form_cut(data(field.get('label')), label)}: {', '.join(bits)}"
 
 
@@ -10599,6 +10750,8 @@ async def _form_live_card(row: dict[str, Any], form: str) -> dict[str, Any]:
     look = _form_card_key("design")
     if page and look in rest:
         page = {look: rest.pop(look), **page}
+    page = {**await _picture_card(None, row.get("landing"), (
+        f"Look at the page in the editor first: {_form_link(str(row.get('id') or ''))}")), **page}
     fields = _rows_of(row.get("fields"))
     loose = [str(n) for n, f in enumerate(fields, start=1) if not isinstance(f.get("maps_to"), dict)]
     if loose:
@@ -10675,8 +10828,12 @@ async def crm_create_form(
     ``{"kind": "form", "title"}``. Put it first to show it beside the headline.
     The others are ``{"kind": "points", "title", "items": [{"title", "text"}]}``
     with 2 to 6 points, ``{"kind": "text", "title", "text"}``, ``{"kind":
-    "questions", "title", "items": [{"question", "answer"}]}`` and ``{"kind":
-    "quote", "text", "name", "role"}``. Give a ``design`` too: a headline of what
+    "questions", "title", "items": [{"question", "answer"}]}``, ``{"kind":
+    "quote", "text", "name", "role"}`` and ``{"kind": "picture", "file", "alt",
+    "caption"}``. ``file`` is the name of a PNG or a JPEG that the member
+    attached to this chat. ``alt`` says what it shows, in the member's words, for
+    people who cannot see it. Ask when you do not know. A picture that comes
+    first shows beside the headline. A page holds 3. Give a ``design`` too: a headline of what
     the visitor gets, one line of intro and a button such as "Book a demo". Keep
     each text short. A part holds plain words, and never a web address.
 
@@ -10693,6 +10850,9 @@ async def crm_create_form(
     and names what it refuses."""
     landing = _landing_sent(landing)
     refusal = await _forms_write_gate(landing) or _form_required_refusal(fields)
+    if refusal:
+        return refusal
+    files, refusal = await _landing_files(landing)
     if refusal:
         return refusal
     body: dict[str, Any] = {"name": name, "target": target, "fields": fields,
@@ -10735,6 +10895,8 @@ async def crm_create_form(
     if not answer:
         return _not_written(answer, unchanged="No form was made.")
     try:
+        if files:
+            body["landing"] = await _landing_upload(landing, files)
         made = await _post("/crm/forms", body)
     except GatewayRefusal as refused:
         return _form_write_refusal(refused)
@@ -10742,6 +10904,7 @@ async def crm_create_form(
     record = _record_uuid(str(made.get("id") or ""))
     await _show_form_in_page(record)
     page = " " + _LANDING_NOTE.format(count=len(_landing_parts(landing))) if landing else ""
+    page += await _picture_said(None, landing)
     return _form_done(made, record, f"Made the draft form {data(made.get('name') or name)} "
                                     f"(id={record}). {_FORM_DRAFT_NOTE}{page}")
 
@@ -10764,7 +10927,8 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     campaign_id, closes_at, design, landing or routing. ``fields`` is the whole new
     list of fields. It needs ``version``, the newest one that a tool gave, so read
     crm_get_form first. Then a change of another person is not lost. ``landing`` is
-    the whole new landing page, so keep each part that stays. It needs ``version``
+    the whole new landing page, so keep each part that stays, with the ``id`` of
+    each picture. It needs ``version``
     too, and null makes the form a plain form. The rule of crm_create_form holds:
     never make up a fact, a price, a customer name or a quote.
     ``design`` holds only the look keys that change. Null clears one, and {}
@@ -10804,7 +10968,11 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     refusal = _form_required_refusal(sent.get("fields"))
     if refusal:
         return refusal
+    files, refusal = await _landing_files(sent.get("landing"))
+    if refusal:
+        return refusal
     changed = ", ".join(_FORM_KEY_WORDS[k].lower() for k in sent)
+    page_given = sent.get("landing")
     before = _form_draft_change(row, sent)
     # WF-6a: a draft in a clear chat needs no card, except for the lines of
     # *asks*. Then the card shows those lines only, and it names each key that
@@ -10821,6 +10989,8 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     if not answer:
         return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
     try:
+        if files:
+            sent["landing"] = await _landing_upload(sent["landing"], files)
         done = await _patch(f"/crm/forms/{record}", {**sent, "version": row.get("version")})
     except GatewayRefusal as refused:
         return _form_write_refusal(refused)
@@ -10828,6 +10998,7 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
         said = before or f"{changed}. The values before are too long to show, so it has no undo."
         page = (" " + _LANDING_NOTE.format(count=len(_landing_parts(sent["landing"])))
                 if sent.get("landing") else "")
+        page += await _picture_said(row.get("landing"), page_given)
         return _form_done(done, record, f"Changed the draft form {data(title)}: {said} "
                                         f"{_FORM_DRAFT_NOTE}{page}")
     return _form_done(done, record, f"Changed the form {data(title)}: {changed}.")

@@ -62,6 +62,7 @@ import {
 import { addSwitchQuestion, asksBeforeMove, followChoices, moveWords, retarget, routingIssues, rulesSentence } from "../../lib/forms/routing";
 import { codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
 import { followRead, keepEdits, landAnswer, takeRead, type Held } from "../../lib/forms/followServer";
+import { LATE_PICTURE, placePicture } from "../../lib/forms/landing";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
 import { FIX_FIRST, moduleIssues, type NewModuleAsk } from "../../lib/forms/moduleFromForm";
@@ -369,7 +370,16 @@ export default function FormEditor({
       </LookCard>
 
       {landingOn ? (
-        <LandingCard landing={model.landing ?? null} onChange={(landing) => setModel((m) => patchModel(m, { landing }))}>
+        <LandingCard
+          landing={model.landing ?? null}
+          onChange={(landing) => setModel((m) => patchModel(m, { landing }))}
+          onLate={(was, id) => {
+            const landing = placePicture(latest.current.landing, was, id);
+            if (landing) set({ landing });
+            else setError(LATE_PICTURE);
+          }}
+          onSay={setError}
+        >
           <IssueLines issues={bySection("landing")} />
         </LandingCard>
       ) : null}

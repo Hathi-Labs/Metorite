@@ -36,6 +36,13 @@ from tests.unit._crm_agent_fakes import (
     load_agent_module,
     writes,
 )
+from tests.unit.test_crm_forms_pack import _main_chat
+from tests.unit.test_tool_packs_choice import ORG as CHAT_ORG
+from tests.unit.test_tool_packs_choice import (  # noqa: F401 (two fixtures)
+    _names,
+    orchestrator,
+    store,
+)
 
 _M = load_agent_module("crm_assistant_module_from_form")
 _USER = "admin@fracktal.in"
@@ -344,7 +351,10 @@ def test_the_read_of_a_form_names_both_places_of_an_answer() -> None:
     both = {"key": "f1", "label": "Email", "type": "email", "maps_to": {
         "target_id": MODULE, "field_key": "module.email", "also": "contact.email"}}
     plain = {**both, "maps_to": {"target_id": "lead", "field_key": "email"}}
-    for line in (_M._form_field_line, _M._form_field_card):
+    def publish(field: dict[str, Any]) -> str:
+        return _M._form_question(field, 60, 20)
+
+    for line in (_M._form_field_line, _M._form_field_card, publish):
         assert "also «contact.email»" in line(both) and "also" not in line(plain)
 
 
@@ -390,6 +400,36 @@ def test_a_turn_with_the_flag_on_holds_the_tool_under_the_cap(
     assert tp.MODULES_PACK in choice.slugs, choice
     tools = BASE + sum(len(tp.PACKS[s].tools) for s in choice.slugs)
     assert tools <= tp.MAX_REQUEST_TOOLS == 110, (tools, choice.slugs)
+
+
+async def test_the_real_main_chat_holds_the_tool_under_the_cap(
+    orchestrator, store, monkeypatch, lit,  # noqa: F811
+) -> None:
+    """The cap in the real assembly: the orchestrator, its packs and each tool that the
+    injection adds, for an org on the flag and for one off it. The flag is the one
+    difference. Mutation: let the pack in with the flag off -> red."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "crm_modules_orgs", CHAT_ORG, raising=False)
+    applied = await _main_chat(orchestrator, monkeypatch, tp.packs_on(CHAT_ORG),
+                               words="Make a module from this form")
+    assert tp.MODULES_PACK in applied.record.slugs
+    names = _names(orchestrator)
+    assert {"crm_module_from_form", "crm_create_module", "crm_add_module_record"} <= set(names)
+    assert len(names) <= tp.MAX_REQUEST_TOOLS == 110, len(names)
+
+
+async def test_the_real_main_chat_of_an_org_off_the_flag_holds_none_of_it(
+    orchestrator, store, monkeypatch, lit,  # noqa: F811
+) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "crm_modules_orgs", "", raising=False)
+    applied = await _main_chat(orchestrator, monkeypatch, tp.packs_on(CHAT_ORG),
+                               words="Make a module from this form")
+    assert tp.MODULES_PACK not in (applied.record.slugs if applied else ())
+    assert not set(tp.PACKS[tp.MODULES_PACK].tools) & set(_names(orchestrator))
+    assert "crm_module_from_form" not in orchestrator[0].default_options["instructions"]
 
 
 @pytest.mark.parametrize("words", ["fill in this form", "what is a module?", "publish the form",

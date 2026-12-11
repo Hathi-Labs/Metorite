@@ -184,8 +184,11 @@ async def make_form_module(form_id: str, request: Request,
             row = await _load(db, fid, lock=True)
             refuse_stale(row, body.version)
             await _check_move(db, row, user)
+            # The questions alone, so a page that the edits hold is not read here.
+            # ``save_change`` checks each edit, and it knows the parts of a page.
+            edits = {k: v for k, v in body.changes.items() if k != "landing"}
             try:
-                questions = FormIn.model_validate({**_form_in_of(row), **body.changes}).fields
+                questions = FormIn.model_validate({**_form_in_of(row), **edits}).fields
             except ValidationError as exc:
                 raise _bad_body(exc) from None
             entry.update(own_modules.module_entry(module_in(body, questions)))

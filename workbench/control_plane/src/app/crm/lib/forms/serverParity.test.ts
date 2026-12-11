@@ -64,8 +64,11 @@ describe("the landing page and the server (WF-4)", () => {
       ["POINT_TEXT_MAX", landing.POINT_TEXT_MAX], ["TEXT_MAX", landing.TEXT_MAX], ["QUOTE_MAX", landing.QUOTE_MAX],
       ["NAME_MAX", landing.NAME_MAX], ["QUESTION_MAX", landing.QUESTION_MAX], ["ANSWER_MAX", landing.ANSWER_MAX],
       ["POINTS_MIN", landing.POINTS_MIN], ["POINTS_MAX", landing.POINTS_MAX], ["QUESTIONS_MAX", landing.QUESTIONS_MAX], ["LANDING_MAX", landing.LANDING_MAX],
+      ["ALT_MAX", landing.ALT_MAX], ["CAPTION_MAX", landing.CAPTION_MAX], ["PICTURES_MAX", landing.PICTURES_MAX],
     ];
     for (const [name, here] of pairs) expect(here, name).toBe(limit(name));
+    const upload = /^UPLOAD_MAX = (\d+) \* 1024 \* 1024$/m.exec(gateway("form_pictures.py"))?.[1];
+    expect(landing.PICTURE_BYTES).toBe(Number(upload) * 1024 * 1024);
   });
   it("offers the kinds of the server", () => {
     const body = /^KINDS: tuple\[str, \.\.\.\] = \((.*)\)$/m.exec(source)?.[1] ?? "";
