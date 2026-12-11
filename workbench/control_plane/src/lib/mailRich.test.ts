@@ -1,0 +1,216 @@
+/**
+ * Fence for the rich editing of a chat email card (task 5909, PR 2).
+ * Each test names the mutation that turns it red (R7).
+ */
+import { getSchema, type JSONContent } from "@tiptap/core";
+import { Node as PMNode } from "@tiptap/pm/model";
+import { describe, expect, it } from "vitest";
+
+import cases from "@/lib/mailRichCases.json";
+import {
+  baseOf, blockOk, canon, isBlank, mailExtensions, mailMarkdown, splitBlocks, survives, textOf, writeBack,
+} from "@/lib/mailRich";
+
+const schema = getSchema(mailExtensions());
+
+/** The editor's nodes for a text that survives. */
+function nodesOf(md: string): PMNode[] {
+  const doc = PMNode.fromJSON(schema, mailMarkdown().parse(md));
+  const out: PMNode[] = [];
+  doc.forEach((n) => out.push(n));
+  return out;
+}
+
+/** The nodes after the member changed the words of one paragraph. */
+function edited(md: string, from: string, to: string): PMNode[] {
+  const json = mailMarkdown().parse(md);
+  const swap = (n: JSONContent): JSONContent => ({
+    ...n,
+    text: n.text === from ? to : n.text,
+    content: n.content?.map(swap),
+  });
+  const next = swap(json);
+  const doc = PMNode.fromJSON(schema, next);
+  const out: PMNode[] = [];
+  doc.forEach((n) => out.push(n));
+  return out;
+}
+
+const MAIL =
+  "**Hi** Kim,\n\nThe plan is ready.\n\nPlease read the third line.\n\n- one\n- two\n\n1. first\n2. second\n\n" +
+  "Thanks,\nVij\n";
+
+describe("survives: the text that opens in the rich editor", () => {
+  it.each([
+    ["bold, italic, a list and a link",
+      "**Hi** Kim, see the [plan](https://x.test/plan) now.\n\n*Note:* this\n\n- a\n- b\n"],
+    ["a numbered list", "Steps:\n\n1. one\n2. two"],
+    ["a line break inside a paragraph", "**Hi**\n\nThanks,\nVij"],
+    ["the long mail", MAIL],
+  ])("%s survives", (_n, md) => {
+    // Mutation: `survives` returns false for all -> red.
+    expect(survives(md)).toBe(true);
+  });
+
+  it.each([
+    ["an underscore word", "Use **x** and __init__ here"],
+    ["a less-than sign", "**a** < b"],
+    ["an ampersand", "**a** & b"],
+    ["a raw tag", "**a** <b>x</b>"],
+    ["a star in prose", "**a** and 2 * 3"],
+    ["a star pair inside a word", "**a** and 2*3*4"],
+    ["a bold mark inside a word", "x a**b**c"],
+    ["an odd list marker", "**a**\n\n* one\n* two"],
+    ["a hard break", "**a**\n\nline  \nbreak"],
+    ["a table", "**a**\n\n| a | b |\n|---|---|\n| 1 | 2 |"],
+    ["a heading", "# Title\n\n**a**"],
+    ["a quote", "**a**\n\n> quoted"],
+    ["a code span", "**a** `code`"],
+    ["a loose list", "- a\n\n- b"],
+    ["two blank lines", "**a**\n\n\n**b**"],
+    ["a list that starts at 3", "3. a\n4. b"],
+    ["a nested list", "- a\n  - b"],
+    ["a link whose words are its address", "see [x.test](https://x.test)"],
+    ["an http link", "see [x](http://x.test)"],
+    ["a list under a paragraph with no blank line", "**a**\n- b"],
+    ["no mark: empty", ""],
+  ])("%s does not survive", (_n, md) => {
+    // Mutation: the SPECIAL set, the node whitelist or the exact compare is
+    // dropped -> the text that the converter reads another way opens -> red.
+    expect(survives(md)).toBe(false);
+  });
+
+  it("allows a trailing newline difference and no other", () => {
+    expect(survives("**a**\n")).toBe(true);
+    // Mutation: the compare trims all whitespace -> red.
+    expect(survives("**a**\n\n")).toBe(false);
+    expect(survives("\n**a**")).toBe(false);
+  });
+});
+
+describe("blockOk and isBlank", () => {
+  it("refuses a heading node and a hard break", () => {
+    expect(blockOk({ type: "heading", content: [{ type: "text", text: "x" }] })).toBe(false);
+    expect(blockOk({ type: "paragraph", content: [{ type: "text", text: "a" }, { type: "hardBreak" }] })).toBe(false);
+  });
+  it("sees an empty paragraph and a list of empty items as blank", () => {
+    expect(isBlank({ type: "paragraph" })).toBe(true);
+    expect(isBlank({ type: "bulletList", content: [{ type: "listItem", content: [{ type: "paragraph" }] }] })).toBe(true);
+    expect(isBlank({ type: "paragraph", content: [{ type: "text", text: "a" }] })).toBe(false);
+  });
+});
+
+describe("writeBack: an edit changes only what the member changed", () => {
+  it("an edit of line 3 leaves every other byte the same", () => {
+    const base = baseOf(MAIL, nodesOf(MAIL));
+    const out = writeBack(base, edited(MAIL, "Please read the third line.", "Please read the THIRD line."));
+    // Mutation: write the whole body (`serialize` of the document) -> the
+    // trailing newline goes -> red.
+    expect(out.text).toBe(MAIL.replace("the third line", "the THIRD line"));
+    expect(out.raw).toBe(false);
+    expect(survives(out.text)).toBe(true);
+  });
+
+  it("an unchanged block keeps its source bytes, even bytes that the writer would change", () => {
+    // Two spaces and a trailing mark spelled by hand. The writer would write
+    // `**Hi** Kim,`. A block that did not change must not be written again.
+    const md = "**Hi**  Kim,\n\nOne.\n\nTwo.\n";
+    const nodes = nodesOf("**Hi** Kim,\n\nOne.\n\nTwo.\n");
+    const base = baseOf(md, nodes);
+    const next = edited("**Hi** Kim,\n\nOne.\n\nTwo.\n", "Two.", "Two!");
+    const out = writeBack(base, next);
+    // Mutation: the prefix compare is dropped (each block is written) -> red.
+    expect(out.text).toBe("**Hi**  Kim,\n\nOne.\n\nTwo!\n");
+  });
+
+  it("an edit of the first block keeps the blocks after it", () => {
+    const md = "One.\n\n- a\n- b\n\n**Z**  y\n";
+    const base = baseOf(md, nodesOf("One.\n\n- a\n- b\n\n**Z** y\n"));
+    const out = writeBack(base, edited("One.\n\n- a\n- b\n\n**Z** y\n", "One.", "Uno."));
+    // Mutation: the suffix compare is dropped -> `**Z**  y` is written again -> red.
+    expect(out.text).toBe("Uno.\n\n- a\n- b\n\n**Z**  y\n");
+  });
+
+  it("a new paragraph goes between two blocks and the others stay", () => {
+    const md = "One.\n\nTwo.\n";
+    const base = baseOf(md, nodesOf(md));
+    const next = [...nodesOf("One.\n\nNew.\n\nTwo.\n")];
+    const out = writeBack(base, next);
+    expect(out.text).toBe("One.\n\nNew.\n\nTwo.\n");
+    expect(out.caret).toBe("One.\n\nNew.".length);
+  });
+
+  it("a deleted block leaves the others and the trailing newline", () => {
+    const md = "One.\n\nTwo.\n\nThree.\n";
+    const base = baseOf(md, nodesOf(md));
+    const out = writeBack(base, nodesOf("One.\n\nThree.\n"));
+    expect(out.text).toBe("One.\n\nThree.\n");
+  });
+
+  it("a block with a character that the converter reads another way is as typed, and raw", () => {
+    const md = "**a**\n\nOne.\n";
+    const base = baseOf(md, nodesOf(md));
+    // The member typed `<` and `&`. The writer would write `&lt;` and `&amp;`,
+    // and the converter keeps those as typed. The text must be as typed.
+    const out = writeBack(base, edited(md, "One.", "1 < 2 & 3"));
+    // Mutation: the writer of the editor writes it -> `&lt;` goes out -> red.
+    expect(out.text).toBe("**a**\n\n1 < 2 & 3\n");
+    expect(out.raw).toBe(true);
+    expect(survives(out.text)).toBe(false);
+  });
+
+  it("the text of the base is its blocks and its tail", () => {
+    const b = baseOf(MAIL, nodesOf(MAIL));
+    expect(textOf(b)).toBe(MAIL);
+    expect(splitBlocks(MAIL).blocks).toHaveLength(6);
+  });
+});
+
+describe("canon: what the member sees", () => {
+  it("a literal star pair that the writer would turn into italic is not the same", () => {
+    // The member typed `*x*` as words. The text `*x*` shows as italic x
+    // in the converter. So the two documents differ, and the card leaves.
+    const typed: JSONContent = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "*x*" }] }] };
+    const parsed = mailMarkdown().parse("*x*");
+    // Mutation: `canon` ignores the marks -> equal -> red.
+    expect(canon(typed)).not.toBe(canon(parsed));
+  });
+  it("merges the runs of one style", () => {
+    const a: JSONContent = { type: "doc", content: [{ type: "paragraph", content: [
+      { type: "text", text: "a", marks: [{ type: "bold" }] }, { type: "text", text: "b", marks: [{ type: "bold" }] }] }] };
+    const b = mailMarkdown().parse("**ab**");
+    expect(canon(a)).toBe(canon(b));
+  });
+});
+
+// ── The same cases as the real converter (`test_email_rich_parity.py`) ──────
+
+/** The doc as the converter draws it: a link shows its words and its address. */
+function gatewayHtml(doc: JSONContent): string {
+  const inline = (content: JSONContent[] | undefined) => (content ?? []).map((t) => {
+    let s = (t.text ?? "").replace(/\n/g, "<br>");
+    const marks = (t.marks ?? []).map((m) => m.type);
+    if (marks.includes("italic")) s = `<em>${s}</em>`;
+    if (marks.includes("bold")) s = `<strong>${s}</strong>`;
+    const href = (t.marks ?? []).find((m) => m.type === "link")?.attrs?.href;
+    return href ? `${s} (<a href="${href}">${href}</a>)` : s;
+  }).join("");
+  return (doc.content ?? []).map((n) => {
+    if (n.type === "paragraph") return `<p>${inline(n.content)}</p>`;
+    const tag = n.type === "bulletList" ? "ul" : "ol";
+    return `<${tag}>${(n.content ?? []).map((li) => `<li>${inline(li.content?.[0]?.content)}</li>`).join("")}</${tag}>`;
+  }).join("");
+}
+
+describe("the cases of the real converter", () => {
+  it.each(cases)("$md", (c: { md: string; rich: boolean; html?: string }) => {
+    // Mutation: `survives` opens a text that the converter draws another way
+    // (or refuses one that it draws the same) -> red.
+    expect(survives(c.md)).toBe(c.rich);
+    if (c.rich) {
+      // Mutation: the editor draws a mark, a list or a link by another rule
+      // than the converter -> the two HTML strings differ -> red.
+      expect(gatewayHtml(mailMarkdown().parse(c.md))).toBe(c.html);
+    }
+  });
+});
