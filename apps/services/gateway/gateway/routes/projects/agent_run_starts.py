@@ -62,6 +62,13 @@ The rules:
 :func:`claim_with_order`, which reads an order and never writes it. The
 ``needs_agent`` list of ``list_my_agent_runs`` adds :func:`one_starter_clause`.
 Fence: ``tests/unit/test_forge_claim_r8.py``.
+
+**The claim of a fix (FORGE-12, task 5965, §9 rule B4).** While
+``FORGE_FIX_ORGS`` holds the org, :func:`check_fix_claim` refuses an agent
+claim of a task with an open fix order, unless the connection is a box
+connection that reaches the one project of the task. The code is 403
+``fix_needs_pinned_connection``. No module of the Forge calls the merge of
+GitHub (rule B8). Fence: ``tests/unit/test_forge_fix_r8.py``.
 """
 
 from __future__ import annotations
@@ -97,9 +104,13 @@ from gateway.routes.projects.core import (
 from gateway.routes.projects.filters import AGENT_RUN_OPEN_STATUSES
 from gateway.routes.projects.forge_checks import (
     CLI_KEY_PATTERN,
+    FIX_NEEDS_PINNED_CONNECTION,
+    FIX_NEEDS_PINNED_CONNECTION_TEXT,
     check_person,
     check_project,
+    fix_connection_ok,
     forge_allowed,
+    forge_fix_allowed,
     is_seat,
     member_sees_project,
 )
@@ -394,6 +405,27 @@ _CLAIM_ORDER_SQL = (
     " FROM pm_agent_run_starts s WHERE s.id = CAST(:oid AS uuid) FOR SHARE OF s"
 )
 
+#: FORGE-12 (§9 rule B4). The derived states of a fix order that binds the
+#: claim of its task: the states of an order that has not ended.
+FIX_OPEN_STATES: tuple[str, ...] = ("waiting", "taken", "running", "stopping")
+
+#: FORGE-12. The project of the task when the task has an open fix order.
+#: It reads the derived state, so an order that the read derives as
+#: ``cancelled`` binds nothing.
+_OPEN_FIX_SQL = (
+    "SELECT t.project_id FROM pm_agent_run_starts s"
+    " JOIN pm_tasks t ON t.id = s.task_id"
+    " WHERE s.task_id = CAST(:tid AS uuid) AND s.kind = 'fix'"
+    f" AND ({_STATE_SQL}) IN ({', '.join(repr(x) for x in FIX_OPEN_STATES)})"
+    " LIMIT 1"
+)
+
+#: FORGE-12. The fields of the caller's connection row that rule B4 reads.
+_FIX_CONNECTION_SQL = (
+    "SELECT credential, scopes, pinned_projects, include_personal"
+    " FROM agent_connection WHERE id = CAST(:cid AS uuid)"
+)
+
 
 def one_starter_clause(user: UserContext) -> str | None:
     """FORGE-5 (§4.9). :data:`ONE_STARTER_SQL` while ``FORGE_ORGS`` holds the
@@ -412,9 +444,10 @@ async def claim_with_order(db: Any, user: UserContext, task_id: str,
                            order_id: str | None) -> None:
     """FORGE-5 (§4.6). The part of ``claim_task`` that reads ``start_order``.
 
-    It does nothing with no order, for a person, with the runs flag off, and
-    while ``FORGE_ORGS`` does not hold the org. Else, in the tenant session
-    of the claim (FORCE RLS), and before the claim locks the task row:
+    It does nothing for a person. Steps 1 to 4 run only with an order, with
+    the runs flag on, and while ``FORGE_ORGS`` holds the org. They run in the
+    tenant session of the claim (FORCE RLS), before the claim locks the task
+    row:
 
     1. It reads the run of the order, and locks that run.
     2. It reads the order again with its derived state (:data:`_STATE_SQL`).
@@ -427,24 +460,54 @@ async def claim_with_order(db: Any, user: UserContext, task_id: str,
        to the gate of the claim.
 
     It never writes the order. ``write_order`` writes it, and the Foreman
-    writes ``running`` (§4.3)."""
-    if (order_id is None or getattr(user, "agent", None) is None
-            or not agent_runs.agent_runs_enabled()
-            or not forge_allowed(getattr(user, "organization_id", None))):
+    writes ``running`` (§4.3).
+
+    5. FORGE-12 (§9 rule B4). While ``FORGE_FIX_ORGS`` holds the org, an
+       agent claim of a task with an open fix order runs
+       :func:`check_fix_claim` last, with or without *order_id*. So a claim
+       with no order cannot skip it. With the flag off, nothing changes."""
+    if getattr(user, "agent", None) is None:
         return
-    oid = _parse_uuid(order_id, "Start order")
-    found = (await db.execute(text(_ORDER_RUN_SQL), {"oid": oid})).fetchone()
-    if found is None:
-        raise _order_refused()
-    run = await _lock_run(db, str(found.run_id))
-    order = (await db.execute(text(_CLAIM_ORDER_SQL), {"oid": oid})).fetchone()
-    if (order is None or str(order.run_id) != str(found.run_id)
-            or order.member_email != _member(user) or str(order.task_id) != task_id
-            or order.state not in CLAIM_STATES):
-        raise _order_refused()
-    if order.seat_connection_id is not None:
-        await agent_runs.take_seat_run(db, user, run,
-                                       seat=str(order.seat_connection_id))
+    org = getattr(user, "organization_id", None)
+    if order_id is not None and agent_runs.agent_runs_enabled() and forge_allowed(org):
+        oid = _parse_uuid(order_id, "Start order")
+        found = (await db.execute(text(_ORDER_RUN_SQL), {"oid": oid})).fetchone()
+        if found is None:
+            raise _order_refused()
+        run = await _lock_run(db, str(found.run_id))
+        order = (await db.execute(text(_CLAIM_ORDER_SQL), {"oid": oid})).fetchone()
+        if (order is None or str(order.run_id) != str(found.run_id)
+                or order.member_email != _member(user) or str(order.task_id) != task_id
+                or order.state not in CLAIM_STATES):
+            raise _order_refused()
+        if order.seat_connection_id is not None:
+            await agent_runs.take_seat_run(db, user, run,
+                                           seat=str(order.seat_connection_id))
+    if forge_fix_allowed(org):
+        await check_fix_claim(db, user, task_id)
+
+
+async def check_fix_claim(db: Any, user: UserContext, task_id: str) -> None:
+    """FORGE-12 (§9 rule B4). 403 ``fix_needs_pinned_connection`` when *task_id*
+    has an open fix order and the connection of the AGENT caller is not
+    :func:`forge_checks.fix_connection_ok` for the project of the task.
+
+    An open order is one whose derived state (:data:`_STATE_SQL`) is in
+    :data:`FIX_OPEN_STATES`. The connection is the row of
+    ``UserContext.agent.connection_id``, which branch 0 read from the signed
+    request, never from a body (R5). Both reads run in the tenant session of
+    the claim (FORCE RLS). It raises before the claim locks the task row, so
+    the keys of the claim roll back and a refusal writes nothing."""
+    fix = (await db.execute(text(_OPEN_FIX_SQL), {"tid": task_id})).fetchone()
+    if fix is None:
+        return
+    connection = (await db.execute(text(_FIX_CONNECTION_SQL), {
+        "cid": agent_runs._agent_connection(user)})).fetchone()
+    if not fix_connection_ok(connection, str(fix.project_id)):
+        _log.info("agent_run_starts.fix_claim_refused", task_id=task_id)
+        raise HTTPException(status_code=403, detail={
+            "error": FIX_NEEDS_PINNED_CONNECTION,
+            "message": FIX_NEEDS_PINNED_CONNECTION_TEXT})
 
 
 def with_start(result: dict[str, Any], order: dict[str, Any] | None, *,

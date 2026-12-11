@@ -3480,6 +3480,9 @@ async def claim_task(
         # the stamp of its seat. It locks the run, then reads the order, all
         # before the task row. A refused order is 409 `start_order_refused`,
         # and the keys of step 2 roll back. With FORGE_ORGS off it does nothing.
+        # FORGE-12 (§9 rule B4): with FORGE_FIX_ORGS on, a claim of a task with
+        # an open fix order from a connection that reaches more than its one
+        # project is 403 `fix_needs_pinned_connection`, with or without an order.
         await forge_starts.claim_with_order(db, user, str(seen.id), payload.start_order)
         run_id = await agent_runs.open_run_for_claim(db, task_id, user, link, label,
                                                     place)

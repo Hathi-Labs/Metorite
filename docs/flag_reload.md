@@ -1179,6 +1179,19 @@ The flip is owner-only.
 `/projects/my/focus-sessions` route answers 404 before any database work. A
 reload applies it. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`FORGE_FIX_ORGS` turns on the fix of a bug for each org (`metorite_forge.md`
+§9 rule B4 and §14.3, FORGE-12). For a listed org, an agent claim of a task
+with an open start order of the kind `fix` must come from a box connection.
+That connection holds `projects:read` and `projects:write` only. Its one pin
+is the project of the task, and it has no personal tasks. Any other claim
+gets 403 `fix_needs_pinned_connection`.
+
+The default of `FORGE_FIX_ORGS` is empty, and `*` lists every org. Empty
+keeps the claim as before. Its one reader is
+`gateway.routes.projects.forge_checks.forge_fix_allowed`, and only the
+gateway reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `FORGE_ORGS` turns on the start order of Metorite Forge for each org
 (`metorite_forge.md` §4 and §14.2, FORGE-3). For a listed org, a member orders
 a start of a coding agent at one of their own seats through
