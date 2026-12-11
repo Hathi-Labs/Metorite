@@ -419,7 +419,7 @@ function Records({ pick, query, onClose }: { pick: FlowPick; query: FunnelQuery;
   return (
     <div className="rounded-lg border border-border bg-background p-2" data-flow-records="">
       <div className="flex items-start justify-between gap-2 px-2 pb-1">
-        <h3 ref={head} tabIndex={-1} className="min-w-0 break-words py-1 text-xs font-medium text-foreground outline-none">
+        <h3 ref={head} tabIndex={-1} className="min-w-0 break-words rounded py-1 text-xs font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
           {pick.label}
         </h3>
         <Button variant="ghost" size="sm" onClick={() => { onClose(); opener.current?.focus(); }}>
