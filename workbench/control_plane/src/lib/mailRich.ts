@@ -85,6 +85,11 @@ function addressKey(value: string): string {
   return v.replace(/\/+$/, "");
 }
 
+const LIST_LINE = /^\s*(?:[-+*]|\d+[.)])(?:\s|$)/;
+
+/** A line with a space, a tab or a no-break space at an end. */
+const PADDED = /^\s|\s$/;
+
 const ALNUM = /[\p{L}\p{N}]/u;
 
 type Run = { text: string; bold: boolean; italic: boolean; href: string | null };
@@ -117,6 +122,11 @@ function inlineOk(content: JSONContent[]): boolean {
   if (!runs || !runs.length) return false;
   if (runs.some((r) => SPECIAL.test(r.text))) return false;
   const flat = runs.map((r) => r.text).join("");
+  // A line that starts like a list marker is a list for the converter, and an
+  // item or a paragraph holds none (the real marker is not part of its text).
+  if (flat.split("\n").some((l) => LIST_LINE.test(l))) return false;
+  // The converter trims the space at each end of a line, and the editor shows it.
+  if (flat.split("\n").some((l) => PADDED.test(l))) return false;
   // The converter draws a mark inside a word as typed, so a mark must sit at a
   // word edge. A link must have words that differ from its address.
   let at = 0;
@@ -172,7 +182,7 @@ export function splitBlocks(md: string): { blocks: string[]; tail: string } {
  * fails is edited as PR 1 does.
  */
 export function survives(md: string): boolean {
-  if (!md.trim()) return false;
+  if (!md.trim() || md.split("\n").some((l) => PADDED.test(l))) return false;
   try {
     const m = mailMarkdown();
     const doc = m.parse(md);
@@ -255,8 +265,9 @@ function plainText(n: JSONContent): string {
     }).join("");
   if (n.type === "paragraph") return inline(n.content);
   const ordered = n.type === "orderedList";
+  const first = Number(n.attrs?.start ?? 1) || 1;
   return (n.content ?? []).map((li, i) =>
-    `${ordered ? `${i + 1}. ` : "- "}${inline(li.content?.[0]?.content)}`).join("\n");
+    `${ordered ? `${first + i}. ` : "- "}${inline(li.content?.[0]?.content)}`).join("\n");
 }
 
 /** The Markdown of one node: the writer of the editor, or as typed when the node is not mail. */

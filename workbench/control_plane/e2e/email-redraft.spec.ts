@@ -770,6 +770,28 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     await expect(body.locator("[data-mail-rich]")).toHaveCount(0);
   });
 
+  test("task 5909 PR 2: a pasted script, an onerror attribute and a javascript: link leave nothing live", async ({ page }) => {
+    await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(RICH))], []);
+    const body = page.locator("[data-mail-body]").first();
+    const editor = await richEditor(page, "Email text");
+    const at = await wordCentre(editor, "plan");
+    await page.mouse.click(at.x, at.y);
+    await editor.evaluate((el) => {
+      const w = window as unknown as { __pwned?: number };
+      const dt = new DataTransfer();
+      dt.setData("text/html",
+        '<p>ok<script>window.__pwned=1</script><img src=x onerror="window.__pwned=2">' +
+        '<a href="javascript:window.__pwned=3">bad</a> <a href="https://x.test/p">good</a></p>');
+      dt.setData("text/plain", "ok bad good");
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      w.__pwned = w.__pwned ?? 0;
+    });
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBe(0);
+    const html = await body.innerHTML();
+    expect(html).not.toMatch(/<script|onerror|javascript:/i);
+  });
+
   test("task 5909 PR 2: a change of tab keeps the edit of a formatted draft", async ({ page }) => {
     await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(RICH)), bobCard()], []);
     await page.getByRole("tab", { name: /Kim/ }).click();

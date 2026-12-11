@@ -89,5 +89,91 @@
  {
   "md": "- a\n\n- b",
   "rich": false
+ },
+ {
+  "md": "- ",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "- \nHi",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "(1) - \n\n- \n\nHi",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "1. a\n1.",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "1. a\n2. b\n3.",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "1. **b** c\n-\n",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "1. a\n2)",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "- 2024. Plan",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "- 1)",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "1. - x",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "- 1. **b** c",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "- \n\n- a",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "**a**\n\n2024. Plan",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "**a**\n\n-",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "**Hi**  ",
+  "rich": false
+ },
+ {
+  "md": " \n*it*",
+  "rich": false
+ },
+ {
+  "md": "[plan](https://x.test/plan)\n  ",
+  "rich": false
+ },
+ {
+  "md": "*a* \nb",
+  "rich": false
  }
 ]

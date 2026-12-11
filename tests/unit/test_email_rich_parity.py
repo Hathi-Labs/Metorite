@@ -39,3 +39,11 @@ def test_a_refused_text_keeps_its_marks_as_typed(case):
     for typed in ("__init__", "2*3*4", "a**b**c", "2 * 3"):
         if typed in case["md"]:
             assert typed in html
+
+
+@pytest.mark.parametrize("case", [c for c in _CASES if c.get("marker")], ids=lambda c: repr(c["md"])[:30])
+def test_a_text_with_a_list_marker_line_is_a_list_for_the_converter(case):
+    # The editor shows such a line as words, and the converter draws a list
+    # (or a nested list). The editor refuses the text, so the two cannot differ.
+    html = mail_bodies(case["md"]).html or ""
+    assert "<ul" in html or "<ol" in html

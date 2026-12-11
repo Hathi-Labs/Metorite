@@ -226,3 +226,43 @@ describe("writeBack: the caret", () => {
     expect(out.caret).toBe("**a**\n\nOne two<".length);
   });
 });
+
+describe("a line that starts like a list marker", () => {
+  it.each(["- ", "1. a\n1.", "- 2024. Plan", "1. - x", "- \n\n- a", "**a**\n\n2024. Plan"])("%j does not survive", (md) => {
+    // Mutation: LIST_LINE is dropped from `inlineOk` -> red.
+    expect(survives(md)).toBe(false);
+  });
+
+  it("typing `2024. ` at the start of a line hands over as typed, and the number stays", () => {
+    const md = "**a**\n\nOne.\n";
+    const base = baseOf(md, nodesOf(md));
+    // The input rule makes an ordered list that starts at 2024, with the words after it.
+    const list = PMNode.fromJSON(schema, { type: "orderedList", attrs: { start: 2024 }, content: [
+      { type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: "Plan" }] }] }] });
+    const out = writeBack(base, [nodesOf(md)[0], list]);
+    // Mutation: plainText counts from 1 -> "1. Plan" -> red.
+    expect(out.text).toBe("**a**\n\n2024. Plan\n");
+    expect(out.raw).toBe(true);
+    expect(survives(out.text)).toBe(false);
+  });
+
+  it("a delete that leaves an item empty in the middle of a list writes the list without it", () => {
+    const md = "**a**\n\n- one\n- two\n- three\n";
+    const base = baseOf(md, nodesOf(md));
+    const json = mailMarkdown().parse(md);
+    json.content![1].content![1].content![0] = { type: "paragraph" };
+    const doc = PMNode.fromJSON(schema, json);
+    const next: PMNode[] = [];
+    doc.forEach((n) => next.push(n));
+    const out = writeBack(base, next);
+    expect(out.text).toBe("**a**\n\n- one\n- three\n");
+    expect(survives(out.text)).toBe(true);
+  });
+});
+
+describe("space at the end of a line", () => {
+  it.each(["**Hi** \u00a0", "\u00a0\n*it*", "[plan](https://x.test/plan)\n  ", "**a**\n  \n\nb", "*a* \nb"])("%j does not survive", (md) => {
+    // Mutation: PADDED is dropped -> the converter trims what the editor shows -> red.
+    expect(survives(md)).toBe(false);
+  });
+});
