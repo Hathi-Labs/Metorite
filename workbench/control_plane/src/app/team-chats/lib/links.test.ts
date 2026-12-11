@@ -54,4 +54,12 @@ describe("splitLinks (team_chats.md §8)", () => {
     expect(splitLinks("")).toEqual([]);
     expect(splitLinks("no link here")).toEqual([{ kind: "text", text: "no link here" }]);
   });
+
+  it("stays fast on a long run of marks inside an address", () => {
+    // A regex such as /[.,)!?]+$/ takes seconds here, and it stops the page of each reader.
+    const text = `http://a.com/${".".repeat(60_000)}x`;
+    const started = performance.now();
+    expect(splitLinks(text).map((p) => p.text).join("")).toBe(text);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
 });

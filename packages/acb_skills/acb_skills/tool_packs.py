@@ -2462,8 +2462,9 @@ WhatsApp groups. Use them yourself. No team chat agent exists to hand a task to.
   "ho jayega", "pakka". If it names no customer, say so, and do not guess.
 - "What did Arun say about the boxes?": search with sender Arun and the word box. A
   part of a word counts. With no result, search with the sender alone.
-- "Is any question still open?": read the two weeks before the group's newest message. A question is open only when
-  no later message answers it. Say "I found no answer", and never that nobody answered.
+- "Is any question still open?": read the two weeks before the group's newest message. A
+  question is open only when no later message answers it. Say "I found no answer", and
+  never that nobody answered.
 - "Show me the message": search for the word, and for its other words, such as date,
   shift, postpone, kal, parso, agle hafte. Then give the message as it stands, with its
   link.

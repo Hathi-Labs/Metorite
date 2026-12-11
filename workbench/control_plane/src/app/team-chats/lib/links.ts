@@ -15,9 +15,16 @@ export type TextPart = { kind: "text"; text: string } | { kind: "link"; text: st
 /** Where a candidate starts. It ends at a space or at a character no address holds. */
 const CANDIDATE = /(?<![A-Za-z0-9])https?:\/\/[^ \t\r\n\f\v<>"'`\\]+/gi;
 /** The marks that end a sentence. They are not part of an address. */
-const TRAILING = /[.,)!?]+$/;
+const TRAILING = ".,)!?";
 /** Printable ASCII only: this leaves out bidi controls, invisible and non-ASCII characters. */
 const PRINTABLE_ASCII = /^[\x21-\x7e]+$/;
+
+/** The candidate with no mark at its end. It walks back from the end, one time. */
+function trimmed(candidate: string): string {
+  let end = candidate.length;
+  while (end > 0 && TRAILING.includes(candidate[end - 1])) end -= 1;
+  return candidate.slice(0, end);
+}
 
 /** The address, or null when the candidate is not safe to link. */
 function safeAddress(candidate: string): string | null {
@@ -44,7 +51,7 @@ export function splitLinks(text: string): TextPart[] {
   };
   for (const m of text.matchAll(CANDIDATE)) {
     const start = m.index ?? 0;
-    const candidate = m[0].replace(TRAILING, "");
+    const candidate = trimmed(m[0]);
     if (!safeAddress(candidate)) continue;
     plain(start);
     parts.push({ kind: "link", text: candidate, href: candidate });
