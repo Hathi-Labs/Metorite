@@ -88,10 +88,14 @@ LP3_ROUTES = {("POST", "/crm/forms/pictures"), ("GET", "/crm/forms/pictures")}
 WF2D_ROUTES = {("POST", "/crm/forms/{form_id}/module")}
 
 
+#: CRM-M10-UX-1b2 (task 5568): the try of a failed answer, in ``form_again.py``.
+UX1B2_ROUTES = {("POST", "/crm/forms/{form_id}/submissions/{submission_id}/retry")}
+
+
 def test_the_router_serves_the_routes_of_each_slice_and_no_other() -> None:
     served = {(m, r.path) for r in _form_routes() for m in r.methods if m not in ("HEAD",)}
     assert served == (S2_ROUTES | S3_ROUTES | S6_ROUTES | S13B_ROUTES | UX4_ROUTES
-                      | WF1A_ROUTES | LP3_ROUTES | WF2D_ROUTES)
+                      | WF1A_ROUTES | LP3_ROUTES | WF2D_ROUTES | UX1B2_ROUTES)
 
 
 def test_the_targets_route_comes_before_the_form_id_route() -> None:

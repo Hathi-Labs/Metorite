@@ -35,6 +35,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from acb_common import name_match
 from fastapi import Depends, Header, HTTPException, Query, Request
+from gateway.routes.crm import touch
 from gateway.routes.crm.core import (
     CLOSING_TYPES,
     CONTACTS,
@@ -69,6 +70,7 @@ from gateway.routes.crm.core import (
     extra_filters,
     from_jsonb,
     has_column,
+    hold_deal_place,
     insert_row,
     lead_name_is_derived,
     list_contract,
@@ -336,6 +338,8 @@ async def _get(entity: Entity, record_id: str) -> dict:
         wired = row_to_dict(row, entity.model)
         await attach_ext_urls(db, entity.table, [wired])
         await attach_lookup_names(db, entity.slug, [wired])
+        # CRX 2a: where a lead or a deal came from. No key for an org off the flag.
+        await touch.attach(db, current_tenant(), entity, row, wired)
         return wired
 
 
@@ -369,6 +373,10 @@ async def _check_stage_in_pipeline(
     """422 ``stage_not_in_pipeline`` when a pipeline lists stages and the deal's
     stage is not one of them. A pipeline with no listed stage allows any.
     *lead*: the status of a new lead in its lead pipeline (CRM-M4b)."""
+    if not lead:
+        # CRM-M3c: hold the place before the read, so no removal lands between
+        # this check and the write.
+        await hold_deal_place(db, pipeline_id, status_id)
     if not pipeline_id or not status_id:
         return
     row = (await db.execute(
@@ -674,6 +682,9 @@ async def delete_record(
         queued = await record_zoho_tombstone(
             db, entity, record, deleted_by=actor(user),
         )
+        if entity is LEADS:
+            # CRX 2a (DPDP): the touch that the deals of this lead copied.
+            await touch.clear_copies(db, record)
         await db.execute(
             text(f"DELETE FROM {entity.table} WHERE id = CAST(:id AS uuid)"),
             {"id": record_id},

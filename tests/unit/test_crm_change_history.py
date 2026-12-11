@@ -93,6 +93,8 @@ LOGGED: dict[str, str] = {
     "POST /crm/imports/{import_id}/start": "an import of a file (company); Undo takes it back",
     "POST /crm/imports/{import_id}/stop": "an import that an admin ended (company)",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
+    "PUT /crm/pipelines/{pipeline_id}/stages/order":
+        "the stage order of one pipeline (team)",
     "DELETE /crm/pipelines/{pipeline_id}/stages/{status_id}":
         "a stage out of a pipeline (team); Undo puts it back",
     # WS-CRM CRM-M3b: the win chance or the warning days of a stage in one
@@ -183,6 +185,8 @@ OUT: dict[str, str] = {
     "POST /crm/mapping/preview": "a READ ONLY preview; it writes nothing",
     "POST /crm/forms/preview": "a READ that uses POST for its size (task 5891): it draws a page and writes nothing",
     "POST /crm/forms/pictures": "a picture that no page names yet (task 5900): the save of the page logs it",
+    "POST /crm/forms/{form_id}/submissions/{submission_id}/retry": (
+        "one failed answer of a form runs again (task 5568): it makes a record and changes no set-up"),
     "POST /crm/forms/{form_id}/test": "the test submit of a form (task 5014): it rolls its savepoint back and keeps nothing",
     "POST /crm/verified-queries/match": "a READ that uses POST so the member's words stay out of URLs; it writes nothing (SEM-8)",
     "POST /crm/rules/propose": "holds a rule in Redis; it saves nothing",

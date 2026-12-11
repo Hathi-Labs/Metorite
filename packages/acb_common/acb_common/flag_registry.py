@@ -1149,6 +1149,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     crm_form_results_orgs: str = ""
 
+    # `crm_form_retry_orgs` (CRM-FORMS UX-1b2, tasks 5568, 5567 and 6096,
+    # 2026-12-11) lists the organization ids whose CRM admin may run a failed
+    # form answer again (`crm_conversational.md` "UX-1b2"), in the grammar of
+    # `crm_orgs`, or `*`. For those orgs the bell names a failed answer and a
+    # full form, the editor shows the banners of FX-7 to FX-11, and the public
+    # page sends a post again after a 503. Default empty means NO
+    # organization: the retry route answers 404 and the page keeps its bytes.
+    # It acts only while `crm_forms_orgs` holds the org too. The one reader is
+    # `gateway.routes.crm.flags.form_retry_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). The flip is the owner's
+    # act, after a preview. Fences: tests/unit/test_crm_form_again.py,
+    # tests/unit/test_flag_reload.py.
+    crm_form_retry_orgs: str = ""
+
     # `crm_form_studio_orgs` (CRM-FORMS WF-3a, task 6089, 2026-12-11) lists the
     # organization ids whose Forms tab shows the start box and the four steps
     # (`crm_conversational.md` CRM-M10), in the grammar of `crm_orgs`, or `*`.
@@ -1233,6 +1247,17 @@ class FlagRegistry(BaseSettings):
     # flip on a box is gate `enforcement-flip`. Fence:
     # tests/unit/test_crm_journey_log_r8.py.
     crm_journey_log_orgs: str = ""
+
+    # `crm_journey_strip_orgs` (CRX rung 5a, task 6105, 2026-12-11) lists the
+    # organization ids whose CRM shows the journey strip of a lead and of a deal
+    # (`crm_complete.md` §7a, 5a), in the grammar of `crm_orgs`. Default empty
+    # means NO organization: `GET /crm/leads/{id}/journey` and the one of a deal
+    # answer 404, `GET /crm/mode` leaves out `journey`, and a timeline holds no
+    # journey. The one reader is `gateway.routes.crm.flags.journey_strip_allowed`.
+    # A `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). The
+    # routes read only, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_journey_strip_r8.py.
+    crm_journey_strip_orgs: str = ""
 
     # `crm_long_read_orgs` (WS-53 CRM-Q25e part 5, task 2985 HRD-6,
     # 2026-11-13) lists the organization ids whose CRM totals may take a
@@ -1348,6 +1373,19 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_questions.py.
     crm_questions_orgs: str = ""
 
+    # `crm_stage_edit_orgs` (CRM-M3c, task 2042, 2026-12-11) lists the
+    # organization ids whose admins edit the stages of each deal pipeline
+    # (`crm_conversational.md` §8 "Built as (CRM-M3c)"), in the grammar of
+    # `crm_orgs`. Default empty means NO organization: the Deal stages card of
+    # two pipelines reads only, the board keeps the org-wide stage order, and
+    # the order route answers 404. It acts only while `crm_pipelines_orgs`
+    # holds the org too. The one reader is
+    # `gateway.routes.crm.flags.stage_edit_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). A name in the list
+    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_stage_edit.py.
+    crm_stage_edit_orgs: str = ""
+
     # `crm_tax_id_term_orgs` (WS-SEM SEM-22, task 4247, 2026-11-29) lists the
     # organization ids whose CRM admin may certify one text field of the
     # companies as the identifier term `tax_id` (`semantic_model.md` §10.2).
@@ -1359,6 +1397,17 @@ class FlagRegistry(BaseSettings):
     # spends nothing, so a flip on a box is gate `enforcement-flip`. Fences:
     # tests/unit/test_crm_tax_id_term.py, tests/unit/test_crm_tax_id_term_r8.py.
     crm_tax_id_term_orgs: str = ""
+
+    # `crm_touch_orgs` (CRX rung 2a, task 6055, 2026-12-11) lists the
+    # organization ids whose CRM keeps where a lead came from
+    # (`crm_complete.md` §5, 2a), in the grammar of `crm_orgs`. Default empty
+    # means NO organization: a form lead, a form deal and a conversion write
+    # the columns of before, and no record read holds `touch`. The one reader
+    # is `gateway.routes.crm.flags.touch_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_touch_r8.py.
+    crm_touch_orgs: str = ""
 
     # `crm_value_groups_orgs` (CRX rung 2b, task 6056, 2026-12-11) lists the
     # organization ids that group the values of a CRM field, the lead source
@@ -3007,6 +3056,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     crm_decide_orgs
     crm_digest_orgs
     crm_form_landing_orgs
+    crm_form_retry_orgs
     crm_form_studio_orgs
     crm_forms_mail_orgs
     crm_forms_orgs

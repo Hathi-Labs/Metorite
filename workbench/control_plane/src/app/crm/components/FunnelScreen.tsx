@@ -60,15 +60,18 @@ import type { DealPipeline } from "../lib/types";
 type Read =
   | { state: "loading" }
   | { state: "error"; message: string; mirror: boolean; key: string }
-  | { state: "ready"; report: FunnelReportV2; key: string; query: FunnelQuery };
+  | { state: "ready"; report: FunnelReportV2; key: string; query: FunnelQuery; failed?: string };
 
 export default function FunnelScreen({
   pipelines,
   pipelineId,
+  reloadToken = 0,
 }: {
   pipelines: DealPipeline[] | null;
   /** The pipeline at the top of the Reports tab, or null for all of them. */
   pipelineId: string | null;
+  /** One more for each press of Refresh. It reads the funnel again. */
+  reloadToken?: number;
 }) {
   const { pipelines: leadPipelines, loading: leadsLoading } = useLeadPipelines(true);
   const owners = useOwners(true);
@@ -81,6 +84,10 @@ export default function FunnelScreen({
   // CRX 2b: the known sources, the groups first. With no list, the source is free text.
   const groups = useValueGroups(true);
   const sources = sourceChoices(groups.body, sourceText);
+  const { refresh: refreshSources } = groups;
+  useEffect(() => {
+    if (reloadToken > 0) refreshSources();
+  }, [reloadToken, refreshSources]);
   const [owner, setOwner] = useState(ANYONE);
   const [recordedOnly, setRecordedOnly] = useState(false);
   const [basis, setBasis] = useState<FunnelBasis>("previous");
@@ -103,7 +110,8 @@ export default function FunnelScreen({
       source, owner, recordedOnly,
     };
   }, [choice, range, source, owner, recordedOnly, zone]);
-  const queryKey = query ? JSON.stringify(query) : "";
+  // A Refresh is a new read of the same question, so it fades the old numbers too.
+  const queryKey = query ? `${JSON.stringify(query)}#${reloadToken}` : "";
 
   useEffect(() => {
     // Wait for the lead pipelines, so the first read is the one of the funnel on show.
@@ -118,12 +126,14 @@ export default function FunnelScreen({
       .catch((e: unknown) => {
         if (ctl.signal.aborted) return;
         const err = e instanceof CrmError ? e : null;
-        setRead({
-          state: "error",
-          message: funnelError(err?.status, err?.code, err?.message ?? ""),
-          mirror: err?.status === 409,
-          key: queryKey,
-        });
+        const message = funnelError(err?.status, err?.code, err?.message ?? "");
+        const mirror = err?.status === 409;
+        // A Refresh that failed keeps the numbers of the same question, with a line that says so.
+        setRead((r) =>
+          r.state === "ready" && !mirror && JSON.stringify(r.query) === JSON.stringify(query)
+            ? { ...r, key: queryKey, failed: message }
+            : { state: "error", message, mirror, key: queryKey },
+        );
       });
     return () => ctl.abort();
     // `queryKey` stands for `query`, and `attempt` is the retry.
@@ -245,14 +255,25 @@ export default function FunnelScreen({
         ) : read.state === "error" ? (
           <SkeletonRows count={5} label="Reading the funnel" />
         ) : (
+          <>
+          {read.failed && read.key === queryKey ? (
+            <div role="alert" className="flex flex-wrap items-center gap-3 text-xs text-foreground" data-funnel-stale="">
+              <p className="min-w-0 flex-1">{read.failed} These are the numbers from before.</p>
+              <Button variant="secondary" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+                Try again
+              </Button>
+            </div>
+          ) : null}
           <FunnelBody
             report={read.report}
             query={read.query}
             busy={read.key !== queryKey}
+            readKey={read.key}
             basis={basis}
             recordedOnly={recordedOnly}
             onRecordedOnly={setRecordedOnly}
           />
+          </>
         )}
       </div>
     </section>
@@ -267,6 +288,7 @@ function FunnelBody({
   report,
   query,
   busy,
+  readKey,
   basis,
   recordedOnly,
   onRecordedOnly,
@@ -275,6 +297,8 @@ function FunnelBody({
   query: FunnelQuery;
   /** The controls name another funnel than this answer. The numbers stay, faded, until the new ones come. */
   busy: boolean;
+  /** The read of this answer. A new one reads an open list of records again. */
+  readKey: string;
   basis: FunnelBasis;
   recordedOnly: boolean;
   onRecordedOnly: (next: boolean) => void;
@@ -285,7 +309,7 @@ function FunnelBody({
   const totals = funnelTotals(report);
   return (
     <div className={`space-y-4 ${busy ? "pointer-events-none opacity-60" : ""}`} aria-busy={busy || undefined}>
-      <p className="text-[11px] text-muted-foreground" data-funnel-dates="">
+      <p className="text-xs text-muted-foreground" data-funnel-dates="">
         {dateLine(report)}
       </p>
       {noSource ? (
@@ -305,6 +329,7 @@ function FunnelBody({
                 open={openKey === step.key}
                 onToggle={() => setOpenKey(openKey === step.key ? null : step.key)}
                 query={query}
+                readKey={readKey}
               />
             ))}
           </ul>
@@ -314,11 +339,11 @@ function FunnelBody({
           </p>
         </>
       )}
-      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3 text-[11px] text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
         <Switch checked={recordedOnly} onChange={onRecordedOnly} label="Recorded moves only" />
         <span>Recorded moves only</span>
       </div>
-      <ul className="space-y-1 text-[11px] text-muted-foreground" data-funnel-footnote="">
+      <ul className="space-y-1 text-xs text-muted-foreground" data-funnel-footnote="">
         {footnoteLines(report).map((line) => (
           <li key={line}>{line}</li>
         ))}
@@ -335,6 +360,7 @@ function StepRow({
   open,
   onToggle,
   query,
+  readKey,
 }: {
   step: FunnelStep;
   rows: readonly FunnelStep[];
@@ -343,6 +369,7 @@ function StepRow({
   open: boolean;
   onToggle: () => void;
   query: FunnelQuery;
+  readKey: string;
 }) {
   const pct = percentText(basis === "previous" ? step.percent_of_previous : step.percent_of_start);
   const median = medianLine(step);
@@ -362,7 +389,7 @@ function StepRow({
             </span>
           )}
           {median && (
-            <span className="hidden text-[11px] text-muted-foreground sm:block">{median}</span>
+            <span className="hidden text-xs text-muted-foreground sm:block">{median}</span>
           )}
         </span>
         <span className="order-3 col-span-2 mt-1 h-2.5 overflow-hidden rounded-full bg-secondary sm:order-2 sm:col-span-1">
@@ -372,7 +399,7 @@ function StepRow({
           />
         </span>
         {median && (
-          <span className="order-4 col-span-2 text-[11px] text-muted-foreground sm:hidden">
+          <span className="order-4 col-span-2 text-xs text-muted-foreground sm:hidden">
             {median}
           </span>
         )}
@@ -385,16 +412,16 @@ function StepRow({
             aria-expanded={open}
             title="Open the records that stopped here"
             onClick={onToggle}
-            className="!h-auto !min-h-0 max-w-full !whitespace-normal !px-0 text-left text-[11px]"
+            className="!h-auto !min-h-0 max-w-full !whitespace-normal !px-0 text-left"
           >
-            <span className="text-muted-foreground">
+            <span className="text-xs text-muted-foreground">
               <span className="text-primary">{line.split(" · ")[0]}</span>
               {line.includes(" · ") && ` · ${line.split(" · ").slice(1).join(" · ")}`}
             </span>
           </Button>
         </div>
       )}
-      {open && <Dropped key={JSON.stringify(query)} step={step} query={query} />}
+      {open && <Dropped key={readKey} step={step} query={query} />}
     </li>
   );
 }
@@ -467,7 +494,7 @@ function Dropped({ step, query }: { step: FunnelStep; query: FunnelQuery }) {
               </li>
             ))}
           </ul>
-          <div className="flex items-center justify-between gap-2 px-2 pt-2 text-[11px] text-muted-foreground">
+          <div className="flex items-center justify-between gap-2 px-2 pt-2 text-xs text-muted-foreground">
             <span>
               {rows.length} of {total}
             </span>

@@ -1081,6 +1081,7 @@ _SUBMISSIONS_SQL = (
     "FROM crm_form_submissions s WHERE s.form_id = CAST(:id AS uuid) "
     "AND (CAST(:after_at AS timestamptz) IS NULL "
     "     OR (s.created_at, s.id) < (CAST(:after_at AS timestamptz), CAST(:after_id AS uuid))) "
+    f"AND (NOT CAST(:failed AS boolean) OR {STUCK_FAILED_SQL} = 'failed') "
     "ORDER BY s.created_at DESC, s.id DESC LIMIT :limit"
 )
 
@@ -1711,6 +1712,7 @@ async def list_submissions(
     cursor: str | None = Query(default=None, max_length=200),
     detail: bool = Query(default=False),
     counts_only: bool = Query(default=False, alias="counts"),
+    failed: bool = Query(default=False),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """One page of the submissions of one form, newest first. The answers are
@@ -1721,7 +1723,11 @@ async def list_submissions(
     page. While the org is on ``CRM_FORM_RESULTS_ORGS`` (WF-5a), ``counts``
     also holds ``deals`` and ``won``, in all and for each tag. The chat tool
     sends ``counts=1`` for the counts with no answer text. While the org is off
-    the flag, ``counts=1`` changes nothing, and the body is as before."""
+    the flag, ``counts=1`` changes nothing, and the body is as before.
+
+    While the org is on ``CRM_FORM_RETRY_ORGS``, ``failed=1`` gives the failed
+    answers only, as the bell counts them, and ``detail=1`` adds ``can_retry``:
+    True for a CRM admin (UX-1b2, ``form_again.py``)."""
     fid = _form_id(form_id)
     after_at, after_id = decode_cursor(cursor)
     counts: list[Any] = []
@@ -1733,6 +1739,7 @@ async def list_submissions(
         await _load(db, fid)
         rows = (await db.execute(text(_SUBMISSIONS_SQL), {
             "id": fid, "after_at": after_at, "after_id": after_id, "limit": PAGE_SIZE + 1,
+            "failed": failed and flags.form_retry_allowed(current_tenant()),
         })).fetchall()
         if want:
             counts = list((await db.execute(text(_SUBMISSION_COUNTS_SQL), {"id": fid})).fetchall())
@@ -1758,6 +1765,8 @@ async def list_submissions(
         }
         if results:
             _put_deals(out["counts"], deals)
+    if detail and flags.form_retry_allowed(current_tenant()):
+        out["can_retry"] = user.has_permission(ADMIN_PERMISSION)
     return out
 
 

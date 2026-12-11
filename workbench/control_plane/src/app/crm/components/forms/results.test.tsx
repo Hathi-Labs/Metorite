@@ -41,7 +41,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("the Results model", () => {
   it("says each real outcome in plain words", () => {
     expect(["created", "linked", "duplicate", "retrying", "failed", "needs_fix", "spam", "new_thing"].map(outcomeLabel)).toEqual([
-      "Created", "Linked to existing", "Duplicate", "Failed, retrying", "Failed", "Needs a fix", "Blocked as spam", "Other",
+      "Created", "Linked to existing", "Duplicate", "Retrying", "Failed", "Needs a fix", "Blocked as spam", "Other",
     ]);
   });
   it("names the sender from the mapped name, then the email, then a plain line", () => {

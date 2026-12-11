@@ -137,6 +137,12 @@ _FORM_DRAFT = (
     "The chat has no unsaved form. Its card shows each value before the write."
 )
 
+#: CRM-M10-UX-1b2 (task 5568): the try of an admin on one failed answer.
+_FORM_AGAIN = (
+    "A CRM admin runs one failed answer again, on that answer in the Results tab. "
+    "The chat reads no answer of a visitor, so it cannot show which one it would run."
+)
+
 #: The exempt kind ``download`` of the chat parity table.
 _DOWNLOAD = (
     "The ZIP file of every CRM record is a download for the browser. The chat "
@@ -179,6 +185,11 @@ _FUNNEL = (
     "The screen opens it. The chat tool crm_funnel says the numbers of the funnel and "
     "reads no record of a drop."
 )
+#: CRX 5a (task 6105): the dark journey strip, behind CRM_JOURNEY_STRIP_ORGS.
+_JOURNEY = (
+    "CRX 5a: the dark journey of one record, for the strip on its page (crm_complete.md "
+    "§7a). The chat says it through get_timeline, whose first page holds the same journey."
+)
 #: CRX 2b (task 6056): the value groups of a field, behind CRM_VALUE_GROUPS_ORGS.
 #: An approved group changes each count of the company, so an admin sets it up
 #: on the screen. The chat reads the approved groups in ``crm_aggregate``,
@@ -210,6 +221,7 @@ CRM = App(
         # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/leads/{record_id}/timeline", "get_timeline", "A",
               off_door=_DOOR_READ, sandbox=True),
+        Route("GET", "/crm/leads/{record_id}/journey", "", "X", reason=_JOURNEY),
         Route("POST", "/crm/leads/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/leads/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
@@ -227,6 +239,7 @@ CRM = App(
         # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/deals/{record_id}/timeline", "get_timeline", "A",
               off_door=_DOOR_READ, sandbox=True),
+        Route("GET", "/crm/deals/{record_id}/journey", "", "X", reason=_JOURNEY),
         Route("POST", "/crm/deals/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/deals/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
@@ -489,14 +502,16 @@ CRM = App(
         # (CRM-M4b). The RENAME has no chat tool yet. A row holds a tool or a
         # planned slice, never both, so the CRM-M2j row of the spec tracks it.
         Route("PATCH", "/crm/pipelines/{pipeline_id}", "crm_create_pipeline", "B", off_door=_SETUP),
-        Route("POST", "/crm/pipelines/{pipeline_id}/stages", "", "B",
-              planned="CRM-M2j", off_door=_SETUP),
-        Route("DELETE", "/crm/pipelines/{pipeline_id}/stages/{status_id}", "", "C",
-              planned="CRM-M2j", off_door=_SETUP),
-        # CRM-M3b: the win chance and the warning days of a stage in one
-        # pipeline. It ships dark with no UI, and CRM-M2j gives the chat its tool.
-        Route("PATCH", "/crm/pipelines/{pipeline_id}/stages/{status_id}", "", "B",
-              planned="CRM-M2j", off_door=_SETUP),
+        # CRM-M3c (task 2042): the stages of one pipeline. The three stage
+        # tools take a `pipeline`, so the chat gets no new tool.
+        Route("POST", "/crm/pipelines/{pipeline_id}/stages", "crm_edit_status", "B",
+              off_door=_SETUP),
+        Route("PUT", "/crm/pipelines/{pipeline_id}/stages/order", "crm_order_statuses", "B",
+              off_door=_SETUP),
+        Route("DELETE", "/crm/pipelines/{pipeline_id}/stages/{status_id}",
+              "crm_delete_status", "C", off_door=_SETUP),
+        Route("PATCH", "/crm/pipelines/{pipeline_id}/stages/{status_id}", "crm_edit_status", "B",
+              off_door=_SETUP),
         # ── forms ──
         # CRM-FORMS S2 (task 4936, crm_conversational.md CRM-M10): the web forms
         # ship dark behind CRM_FORMS_ORGS. S10 (task 4943) gives each route its
@@ -544,6 +559,9 @@ CRM = App(
         # CRM-M10-UX-4 (task 5014): the test submit of a CRM admin. It writes
         # nothing: the route rolls its savepoint back, so a held chat keeps it.
         Route("POST", "/crm/forms/{form_id}/test", "crm_test_form", "A", off_door=_DOOR_READ),
+        # CRM-M10-UX-1b2 (task 5568, dark behind CRM_FORM_RETRY_ORGS).
+        Route("POST", "/crm/forms/{form_id}/submissions/{submission_id}/retry", "", "X",
+              reason=_FORM_AGAIN),
         # CRM-FORMS S13b (task 5349): the approval of the thank-you mail.
         Route("POST", "/crm/forms/{form_id}/confirmation-mail/approve", "", "X",
               reason=_MAIL_APPROVAL),

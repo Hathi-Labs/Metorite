@@ -715,12 +715,14 @@ def crm_module_href(module: str, record_id: Any) -> str:
             + "&mrec=" + quote(str(module) + ":" + str(record_id)))
 
 
-def crm_form_href(form_id: Any) -> str:
+def crm_form_href(form_id: Any, *, failed: bool = False) -> str:
     """The link that opens one web form in the CRM (CRM-M10-UX-1c, task
     5558): the ``forms`` tab with ``form=<id>``, the view state of
-    ``app/crm/lib/urlState.ts``. The form notices of the bell call it."""
+    ``app/crm/lib/urlState.ts``. The form notices of the bell call it. With
+    *failed*, it opens the failed answers in the Results tab (task 5567)."""
     # Not an f-string, for the reason in ``crm_module_href``.
-    return "/crm?tab=forms&form=" + quote(str(form_id))
+    return ("/crm?tab=forms&form=" + quote(str(form_id))
+            + ("&ftab=results&answers=failed" if failed else ""))
 
 
 def crm_reports_href() -> str:

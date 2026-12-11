@@ -205,6 +205,9 @@ class SubmitContext:
     #: The line for the first task when the place that the form names for this
     #: answer is gone (WF-2b). ``broken`` is True then too.
     place_note: str | None = None
+    #: What the post says of where the person came from (CRX 2a,
+    #: ``routes/crm/touch.py``), or None for an org off ``CRM_TOUCH_ORGS``.
+    touch: Mapping[str, Any] | None = None
 
 
 _TARGETS: dict[str, FormTarget] = {}

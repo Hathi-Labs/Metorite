@@ -1098,7 +1098,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | admin | 36 | 36 | P-8 | 3102, 3107 |
 | integrations | 19 | 22 | P-8 | 3109 |
 | studio | 0 | 3 | P-9 | 3115 |
-| team_chats | 0 | 3 | P-10 | 6037 covers the three reads of the page Team chats (TC-4). The change and the remove of a group stay. So does the read of "What happened" (TC-5b) |
+| team_chats | 0 | 6 | P-10 | 6037 covers the three reads of the page Team chats (TC-4). The change and the remove of a group stay. So do the read of "What happened" (TC-5b) and the three calls of My Day (TC-6) |
 
 **P-4a (task 3960) is BUILT, 2026-11-25, with no flag.** Twelve read tools of the
 WhatsApp agent pay the 12 WhatsApp GET rows of the debt (25 to 13). They are

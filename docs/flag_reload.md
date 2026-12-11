@@ -799,6 +799,18 @@ Empty runs no new query and keeps the body as before. It acts only where `CRM_FO
 Its one reader is `gateway.routes.crm.flags.form_results_allowed`. The route
 asks it on each call. A reload applies a change.
 
+`CRM_FORM_RETRY_ORGS` lets a CRM admin run a failed form answer again
+(`crm_conversational.md` "UX-1b2", tasks 5568, 5567 and 6096). For each listed
+org, the Results tab shows "Try again" on a failed answer. The bell names a failed
+answer and a full form, the form editor shows its banners, and the public page
+sends a post again after a 503. `*` lists every org, and the default is empty.
+Empty gives 404 on the retry route, and no screen or page changes. It acts only
+where `CRM_FORMS_ORGS` names the org too.
+
+Its one reader is `gateway.routes.crm.flags.form_retry_allowed`. Each route, the
+bell and the public page ask it on each call. A reload applies a change. The flip
+is the owner's act, after a preview.
+
 `CRM_FORM_STUDIO_ORGS` shows the start box and the four steps on the Forms tab
 (`crm_conversational.md` CRM-M10, WF-3a, task 6089). For each listed org, the tab
 offers a sentence box, six templates and a copy of a form. `*` lists every org,
@@ -850,6 +862,16 @@ Its one reader is `gateway.routes.crm.flags.journey_log_allowed`. Each write ask
 it. A reload applies a change. ⚠️ Flip it only after the release serves on every
 box, because an older release shows an `entered` row as a stage move. A name in
 the list spends nothing, so the flip is `enforcement-flip`.
+
+`CRM_JOURNEY_STRIP_ORGS` turns on the journey strip of the CRM
+(`crm_complete.md` §7a, slice 5a). For each listed org, the page of a lead or a
+deal shows the stages that it went through, and the chat can say them. `*` lists
+every org, and the default is empty. Empty gives 404 on both journey routes, and
+`GET /crm/mode` leaves out `journey`.
+
+Its one reader is `gateway.routes.crm.flags.journey_strip_allowed`. Each request
+asks it, so a reload applies a change. The routes only read, so the flip is
+`enforcement-flip`. It shows more when `CRM_JOURNEY_LOG_ORGS` is on too.
 
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
@@ -911,6 +933,17 @@ Its one reader is `gateway.routes.crm.flags.products_allowed`. Each route asks
 it on each call. A reload applies a change. A name in the list spends nothing,
 so the flip is `enforcement-flip`.
 
+`CRM_STAGE_EDIT_ORGS` lets a CRM admin edit the stages of each deal pipeline
+(`crm_conversational.md` §8, CRM-M3c, task 2042). For each listed org, the board
+of a pipeline shows the order of that pipeline. CRM settings adds, removes and
+orders its stages. `*` lists every org, and the default is empty. Empty keeps the
+Deal stages card, the board and each answer as before. It acts only where
+`CRM_PIPELINES_ORGS` names the org too. A flip back deletes nothing.
+
+Its one reader is `gateway.routes.crm.flags.stage_edit_allowed`. Each route asks
+it on each call. A reload applies a change. A name in the list spends nothing, so
+the flip is `enforcement-flip`.
+
 `CRM_TAX_ID_TERM_ORGS` turns on the tax id term of the CRM (`semantic_model.md`
 §10.2, SEM-22). For each listed org, the open questions ask a CRM admin which
 text field of the companies holds the tax id. The answer goes in the store of
@@ -922,6 +955,16 @@ Its one reader is `gateway.routes.crm.flags.tax_id_term_allowed`. The questions
 read and `routes/crm/questions.certified_tax_id_field` ask it on each call. A
 reload applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`.
+
+`CRM_TOUCH_ORGS` turns on the touch of a lead and a deal (`crm_complete.md` §5,
+slice 2a). For each listed org, a web form keeps its tag, its utm keys, its page
+and its referrer on the lead or the deal. A conversion copies them to the deal.
+The card and the chat read show where the record came from. `*` lists every org,
+and the default is empty. Empty writes the columns of before and shows no touch.
+
+Its one reader is `gateway.routes.crm.flags.touch_allowed`. Each write and each
+read of one record ask it. A reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`.
 
 `CRM_VALUE_GROUPS_ORGS` turns on the value groups of the CRM
 (`crm_complete.md` §5, slice 2b). For each listed org, a CRM admin puts the

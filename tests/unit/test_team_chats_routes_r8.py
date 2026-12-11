@@ -107,7 +107,7 @@ from acb_auth.access import invalidate as invalidate_access
 from acb_common import get_settings
 from gateway.routes.team_chats import core, imports, sweep, upload
 from gateway.routes.team_chats import router as team_chats_router
-from gateway.team_channels import chat_admin, chat_messages, ingest, insights
+from gateway.team_channels import chat_admin, chat_messages, ingest, insights, my_day
 from gateway.team_channels.chat_read import readable_channels
 from gateway.team_channels.ingest import IngestError, SourceMessage, ingest_messages
 from gateway.team_channels.store import add_readers, create_channel
@@ -138,13 +138,17 @@ SECRET_TITLE = "Quartz buyers"
 PAIRS = {
     ("GET", "/team-chats"), ("POST", "/team-chats"),
     ("POST", "/team-chats/search"), ("GET", "/team-chats/{chat_id}/messages"),
-    ("GET", "/team-chats/{chat_id}/insights"),
+    ("GET", "/team-chats/{chat_id}/insights"), ("GET", "/team-chats/my-day"),
+    ("POST", "/team-chats/insights/{insight_id}/not-needed"),
+    ("POST", "/team-chats/insights/{insight_id}/task"),
     ("POST", "/team-chats/{chat_id}/import"),
     ("PATCH", "/team-chats/{chat_id}"), ("DELETE", "/team-chats/{chat_id}"),
 }
 #: Each route with a body. The search is one of them, and it is a read.
 BODIES = [p for p in sorted(PAIRS) if p[0] != "GET"]
-WRITES = [p for p in BODIES if p != ("POST", "/team-chats/search")]
+#: TC-6 (task 6078): a reader writes rows of their own, with no right of an admin.
+OWN = {("POST", f"/team-chats/insights/{{insight_id}}/{act}") for act in ("not-needed", "task")}
+WRITES = [p for p in BODIES if p not in OWN | {("POST", "/team-chats/search")}]
 
 
 # ── Hermetic ────────────────────────────────────────────────────────────────
@@ -155,7 +159,7 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_team_chats_routes_r8.py" in r8_lists.must_run()
 
 
-def test_the_gateway_serves_the_eight_routes() -> None:
+def test_the_gateway_serves_the_eleven_routes() -> None:
     """``main.py`` swallows a failed import, and a lost mount answers 404 as a
     dark flag does. So this is the check that tells the two apart."""
     from fastapi.routing import APIRoute, iter_route_contexts
@@ -221,9 +225,12 @@ def test_each_message_read_takes_a_readable_channel() -> None:
     assert inspect.signature(chat_messages.search).parameters["channels"].annotation == (
         "Sequence[ReadableChannel]")
     assert inspect.signature(insights.read).parameters["channel"].annotation == "ReadableChannel"
+    for read in (my_day.items, my_day.mark):
+        assert inspect.signature(read).parameters["channels"].annotation == (
+            "Sequence[ReadableChannel]")
     # And no other module of the app makes one, or reads a message's text.
     for path in (_GATEWAY / "routes" / "team_chats" / f"{n}.py"
-                 for n in ("core", "imports", "reads", "changes", "upload")):
+                 for n in ("core", "imports", "reads", "changes", "upload", "my_day")):
         src = path.read_text(encoding="utf-8")
         assert "ReadableChannel(" not in src, path.name
         assert "team_channel_messages" not in src, path.name
@@ -256,7 +263,7 @@ def test_the_new_modules_of_the_package_open_no_connection() -> None:
     banned = {"get_db", "tenant_session", "get_engine", "create_engine", "connect",
               "commit", "rollback", "begin", "begin_nested"}
     for name in ("chat_messages.py", "chat_admin.py", "insights.py", "insight_batch.py",
-                 "insight_prompt.py"):
+                 "insight_prompt.py", "my_day.py"):
         assert not _called(_GATEWAY / "team_channels" / name) & banned, name
     # The sweep binds one org at a time, and it opens no unbound session.
     assert "get_db" not in _called(_GATEWAY / "routes" / "team_chats" / "sweep.py")
@@ -606,7 +613,8 @@ async def test_dw1_each_route_is_404_while_the_flag_leaves_the_org_out(ns, monke
         # is a member with no right.
         for who in ("admin", "asha"):
             for method, path in BODIES:
-                r = await _http(ns, who, method, path.replace("{chat_id}", chat),
+                r = await _http(ns, who, method, path.replace("{chat_id}", chat)
+                                .replace("{insight_id}", MISSING),
                                 content=b"\x00 not a body", headers={"content-type": "x/y"})
                 assert (r.status_code, _code(r)) == (404, "not_found"), (who, method, path)
     assert _all(ns) == (1, 0, 1, 0)

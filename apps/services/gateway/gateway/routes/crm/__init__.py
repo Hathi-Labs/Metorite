@@ -88,6 +88,11 @@ migration; the weighted-₹ expression it shares with ``pipeline`` lives in
 pipeline came, and where they dropped off. Read only. Its module docstring
 holds the rules of the numbers. An org outside ``CRM_FUNNEL_ORGS`` gets 404.
 
+``journey.py`` is CRX rung 5a (task 6105, ``crm_complete.md`` §7a) — ``GET
+/crm/leads/{id}/journey`` and the one of a deal: the stages that one record went
+through, with the time in each. Read only. Its module docstring holds the rules.
+An org outside ``CRM_JOURNEY_STRIP_ORGS`` gets 404.
+
 ``settings.py`` is WS-53 CRM-T5 — ``GET`` and ``PATCH /crm/settings``, the
 organization's CRM mode and its access rule, admin only. Its two helpers
 register no routes: ``access.py`` holds the router dependency that ``core``
@@ -215,6 +220,10 @@ pipeline, the stage and the owner of an answer. It has no route.
 the test submit of a CRM admin. It runs the one write of a post in a
 savepoint, answers what it did, and rolls the savepoint back.
 
+``form_again.py`` is CRM-M10-UX-1b2 (task 5568): ``POST
+/crm/forms/{id}/submissions/{submission_id}/retry``, the try of a CRM admin on a
+failed form answer.
+
 ``form_new_module.py`` is CRM-FORMS WF-2d (task 5897): ``POST
 /crm/forms/{id}/module``. It makes a module from the questions of a form and
 sends the answers of the form to it, in one transaction.
@@ -247,6 +256,7 @@ from gateway.routes.crm import export as _export  # noqa: F401
 from gateway.routes.crm import field_rules as _field_rules  # noqa: F401
 from gateway.routes.crm import field_studio as _field_studio  # noqa: F401
 from gateway.routes.crm import fields as _fields  # noqa: F401
+from gateway.routes.crm import form_again as _form_again  # noqa: F401
 from gateway.routes.crm import form_embed as _form_embed  # noqa: F401
 from gateway.routes.crm import form_new_module as _form_new_module  # noqa: F401
 from gateway.routes.crm import form_pictures as _form_pictures  # noqa: F401
@@ -257,6 +267,7 @@ from gateway.routes.crm import funnel as _funnel  # noqa: F401
 from gateway.routes.crm import home as _home  # noqa: F401
 from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401
 from gateway.routes.crm import imports as _imports  # noqa: F401
+from gateway.routes.crm import journey as _journey  # noqa: F401
 from gateway.routes.crm import mapping_plans as _mapping_plans  # noqa: F401
 from gateway.routes.crm import modules as _modules  # noqa: F401
 from gateway.routes.crm import note_search as _note_search  # noqa: F401

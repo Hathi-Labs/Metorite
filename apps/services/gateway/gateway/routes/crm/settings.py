@@ -134,12 +134,15 @@ from gateway.routes.crm.fill_rank import (
 from gateway.routes.crm.flags import (
     crm_mirror_allowed,
     form_landing_allowed,
+    form_retry_allowed,
     form_studio_allowed,
     forms_allowed,
     funnel_allowed,
     import_allowed,
+    journey_strip_allowed,
     modules_allowed,
     pipelines_allowed,
+    stage_edit_allowed,
     value_groups_allowed,
 )
 from gateway.routes.crm.records import refuse_nul
@@ -452,6 +455,13 @@ class CrmModeModel(BaseModel):
     pipeline_create: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRM-M3c (task 2042): ``true`` when ``CRM_STAGE_EDIT_ORGS`` holds this
+    #: Native CRM. Each deal pipeline then keeps its own column order, for
+    #: each member, and CRM settings edits its stages, for an admin. Each
+    #: other CRM leaves it OUT. Each route checks the flag again.
+    stage_edit: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRM-FORMS S2 (task 4936): ``true`` when ``CRM_FORMS_ORGS`` gives this
     #: Native CRM the web forms of CRM-M10. The rail shows Forms only then.
     #: Each other CRM leaves it OUT. Each form route checks the flag again (404).
@@ -476,6 +486,12 @@ class CrmModeModel(BaseModel):
     funnel: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 5a (task 6105): ``true`` when ``CRM_JOURNEY_STRIP_ORGS`` gives this
+    #: Native CRM the journey strip of a record. Each other CRM leaves it OUT. Each
+    #: journey route checks the flag again (404).
+    journey: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 2b (task 6056): ``true`` when ``CRM_VALUE_GROUPS_ORGS`` holds the org.
     #: The settings of an admin then show "Group values", and the filter bar of
     #: the leads shows the lead source. Each other CRM leaves it OUT.
@@ -492,6 +508,12 @@ class CrmModeModel(BaseModel):
     #: the Forms tab of this Native CRM show the start box and the four steps.
     #: Each other CRM leaves it OUT. It changes the screen only.
     form_studio: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRM-FORMS UX-1b2 (task 5568): ``true`` when ``CRM_FORM_RETRY_ORGS`` holds
+    #: the org of this Native CRM. The form editor then shows the banners of FX-7
+    #: to FX-11. Each other CRM leaves it OUT.
+    form_retry: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
 
@@ -537,13 +559,16 @@ async def get_crm_mode(
         mode=mode, labels=labels, overlays=overlays or None, entities=entities,
         cutover_done=True if switched else None,
         pipeline_create=True if mode == "native" and pipelines_allowed(org) else None,
+        stage_edit=True if mode == "native" and stage_edit_allowed(org) else None,
         forms=True if mode == "native" and forms_allowed(org) else None,
         modules=True if mode == "native" and modules_allowed(org) else None,
         form_landing=True if mode == "native" and form_landing_allowed(org) else None,
         funnel=True if mode == "native" and funnel_allowed(org) else None,
+        journey=True if mode == "native" and journey_strip_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
         imports=True if mode == "native" and import_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
+        form_retry=True if mode == "native" and form_retry_allowed(org) else None,
     )
 
 
