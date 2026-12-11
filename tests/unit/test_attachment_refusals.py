@@ -41,10 +41,13 @@ SLOW_S = 15.0
 # ── 1. A PDF with too many fonts ────────────────────────────────────────────
 
 
-def _pdf(*pages: tuple[int, str], cmap: bytes = b"", cid_w: bytes = b"") -> bytes:
+def _pdf(
+    *pages: tuple[int, str], cmap: bytes = b"", cid_w: bytes = b"",
+    font: bytes = b"/Subtype /Type1 /BaseFont /Helvetica",
+) -> bytes:
     """A PDF with a page for each ``(font entries, text)``. Each entry names
-    one font, which has the CMap *cmap* and the CID widths *cid_w*."""
-    font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica"
+    one font, *font* with the CMap *cmap* and the CID widths *cid_w*."""
+    font = b"<< /Type /Font " + font
     if cid_w:
         font = (b"<< /Type /Font /Subtype /Type0 /BaseFont /F /Encoding /Identity-H "
                 b"/DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /W [" + cid_w + b"] >>]")
@@ -112,6 +115,37 @@ class TestTooManyFonts:
     def test_the_widths_of_a_font_count(self, cid_w: bytes) -> None:
         with pytest.raises(at.FontsRefused):
             at.extract_text(_pdf((60, "x"), cid_w=cid_w), ".pdf", seconds=5.0)
+
+    @pytest.mark.parametrize("font", [
+        b"/Subtype /Type0 /DescendantFonts [" + b"5 0 R " * 500 + b"]",
+        b"/Subtype /Type3 /FontBBox [" + b"0 " * 60_000 + b"]",
+    ], ids=["many-cid-fonts", "a-long-box"])
+    def test_each_list_that_a_font_holds_counts(self, font: bytes) -> None:
+        with pytest.raises(at.FontsRefused):
+            at.extract_text(_pdf((60, "x"), font=font), ".pdf", seconds=5.0)
+
+    def test_fifteen_fonts_with_an_identity_cmap_read(self) -> None:
+        """A real file has them, and each maps 65,536 characters."""
+        got = at.extract_text(_pdf((15, "x"), cmap=RANGE), ".pdf")
+        assert at.PAGE_UNREADABLE not in got.text
+
+    def test_a_long_pdf_that_shares_one_large_cmap_is_refused_at_once(
+        self, monkeypatch,
+    ) -> None:
+        """The cost of a font is read once for the file. Read for each page, 300
+        pages met the deadline first, and the answer lost its next step."""
+        cmap = b"1 beginbfchar\n" + b"<0041> <0041>\n" * 30_000 + b"endbfchar"
+        reads: list[int] = []
+        real = at._range_mappings
+        monkeypatch.setattr(at, "_range_mappings", lambda s: reads.append(1) or real(s))
+        data = _pdf(*[(10, "x")] * 300, cmap=cmap)
+        with pytest.raises(at.FontsRefused):
+            at.extract_text(data, ".pdf", seconds=10.0)
+        assert len(reads) == 1
+
+    def test_a_few_such_pages_and_then_words_read(self) -> None:
+        pages = [(HEAVY, "x")] * (at._MAX_FONT_PAGES - 1) + [(2, "the words")]
+        assert "the words" in at.extract_text(_pdf(*pages), ".pdf").text
 
     def test_normal_fonts_are_under_the_cap(self) -> None:
         """256 fonts of a subset of 200 letters, each with its CMap."""

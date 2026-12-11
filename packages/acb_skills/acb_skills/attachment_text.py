@@ -179,9 +179,15 @@ PDF_MAX_FONTS = 256
 #: ToUnicode CMap, which pypdf parses at about 3 MB/s for each entry, with no
 #: cache. So 2 MB bounds the setup to under 1 s. A character that a CMap range
 #: maps costs :data:`_MAPPING_COST` bytes: a range of 40 bytes maps 65,536 of
-#: them, so before task 6040 a page of 64 such fonts took 10 s.
+#: them, so before task 6040 a page of 64 such fonts took 10 s. A font with the
+#: whole range is real (an identity CMap), so the cost is low, and 15 of them
+#: pass. That bounds the setup to about 2 s.
 PDF_MAX_FONT_COST = 2 * 1024 * 1024
-_MAPPING_COST = 5
+_MAPPING_COST = 2
+#: The pages with too many fonts after which a PDF with no text is refused.
+_MAX_FONT_PAGES = 5
+#: The CID fonts of one font entry. A real one has exactly one.
+_MAX_CID_FONTS = 8
 #: pypdf refuses a font that maps more characters, or sets more widths.
 _PYPDF_FONT_LIMIT = 100_000
 #: The XObject entries that the font walk of one page looks at.
@@ -2398,13 +2404,15 @@ def _width_entries(array: Any) -> int:
     return min(total, _PYPDF_FONT_LIMIT)
 
 
-def _font_cost(font: Any, sizes: dict[int, int]) -> int:
+def _font_cost(font: Any, sizes: dict[int, tuple[int, Any]]) -> int:
     """What pypdf pays for the setup of one font entry, in bytes of a CMap.
 
     That is the entry's ToUnicode CMap with the characters of its ranges, or
     for a Type1 font with none, its font file. The widths of a CID font and
-    the differences of an encoding count one each. *sizes* keeps the cost of
-    each object, so an object that many entries share is read once here.
+    the differences of an encoding count one each, and the numbers of a font
+    box. *sizes* keeps the cost of each object, so an object that many entries
+    or pages of one file share is read once here. It keeps the object too, so
+    no other object takes its ``id``.
     """
     from pypdf.generic import ArrayObject, DictionaryObject, StreamObject
 
@@ -2417,10 +2425,10 @@ def _font_cost(font: Any, sizes: dict[int, int]) -> int:
         key = id(obj)
         if key not in sizes:
             try:
-                sizes[key] = cost(obj)
+                sizes[key] = (cost(obj), obj)
             except Exception:  # pypdf fails this font at once, so it costs nothing
-                sizes[key] = 0
-        return sizes[key]
+                sizes[key] = (0, obj)
+        return sizes[key][0]
 
     def _cmap(stream: Any) -> int:
         size = len(stream.get_data())
@@ -2428,25 +2436,35 @@ def _font_cost(font: Any, sizes: dict[int, int]) -> int:
             return size
         return size + _MAPPING_COST * _range_mappings(stream)
 
+    def _box(owner: Any) -> int:
+        box = owner.get("/FontBBox") if isinstance(owner, DictionaryObject) else None
+        return _once(_resolve(box), ArrayObject, len)
+
     target = _resolve(font.get("/ToUnicode"))
-    total = _once(target, StreamObject, _cmap)
-    if target is None and font.get("/Subtype") == "/Type1":
-        descriptor = _resolve(font.get("/FontDescriptor"))
-        if isinstance(descriptor, DictionaryObject):
-            total += _once(_resolve(descriptor.get("/FontFile")), StreamObject,
-                           lambda stream: len(stream.get_data()))
+    descriptor = _resolve(font.get("/FontDescriptor"))
+    total = _once(target, StreamObject, _cmap) + _box(font) + _box(descriptor)
+    if (target is None and font.get("/Subtype") == "/Type1"
+            and isinstance(descriptor, DictionaryObject)):
+        total += _once(_resolve(descriptor.get("/FontFile")), StreamObject,
+                       lambda stream: len(stream.get_data()))
     kids = _resolve(font.get("/DescendantFonts"))
-    for kid in kids[:4] if isinstance(kids, ArrayObject) else []:
-        cid = _resolve(kid)
-        if isinstance(cid, DictionaryObject):
-            total += _once(_resolve(cid.get("/W")), ArrayObject, _width_entries)
+    if isinstance(kids, ArrayObject):
+        if len(kids) > _MAX_CID_FONTS:
+            return PDF_MAX_FONT_COST + 1
+        for kid in kids:
+            cid = _resolve(kid)
+            if isinstance(cid, DictionaryObject):
+                total += _once(_resolve(cid.get("/W")), ArrayObject, _width_entries)
+                total += _box(_resolve(cid.get("/FontDescriptor")))
     encoding = _resolve(font.get("/Encoding"))
     if isinstance(encoding, DictionaryObject):
         total += _once(_resolve(encoding.get("/Differences")), ArrayObject, len)
     return total
 
 
-def _check_fonts(page: Any, deadline: _Deadline) -> None:
+def _check_fonts(
+    page: Any, deadline: _Deadline, sizes: dict[int, tuple[int, Any]],
+) -> None:
     """Refuse a page whose font setup the deadline could not stop in time,
     with :class:`FontsRefused`.
 
@@ -2455,11 +2473,10 @@ def _check_fonts(page: Any, deadline: _Deadline) -> None:
     operators (PR #609 fix round 2). So this walks the page's resources and
     the resources of every form it can reach, and refuses a dictionary with
     more than :data:`PDF_MAX_FONTS` entries or :data:`PDF_MAX_FONT_COST` of
-    font data.
+    font data. *sizes* is the memo of :func:`_font_cost`, one for a file.
     """
     from pypdf.generic import DictionaryObject, StreamObject
 
-    sizes: dict[int, int] = {}
     seen: set[int] = set()
     stack = [_resolve(page.get_inherited("/Resources", None))]
     walked = 0
@@ -2491,7 +2508,9 @@ def _check_fonts(page: Any, deadline: _Deadline) -> None:
                 stack.append(_resolve(form.get("/Resources")))
 
 
-def _page_text(pages: Any, index: int, deadline: _Deadline) -> tuple[str, int]:
+def _page_text(
+    pages: Any, index: int, deadline: _Deadline, sizes: dict[int, tuple[int, Any]],
+) -> tuple[str, int]:
     """One page's text and its count of characters.
 
     A page that does not parse says so, and the rest go on. pypdf calls the
@@ -2507,7 +2526,7 @@ def _page_text(pages: Any, index: int, deadline: _Deadline) -> tuple[str, int]:
         deadline.check()
 
     try:
-        _check_fonts(pages[index], deadline)
+        _check_fonts(pages[index], deadline, sizes)
         text = (pages[index].extract_text(visitor_operand_before=_visit) or "").strip()
     except AttachmentRefused:
         raise
@@ -2524,6 +2543,8 @@ def _pdf_text(data: bytes, deadline: _Deadline) -> Extracted:
     chars = 0
     words = 0
     fonts: FontsRefused | None = None
+    heavy = 0
+    sizes: dict[int, tuple[int, Any]] = {}
     try:
         with pypdf.apply_configuration(**_PDF_CONFIG):
             pages = _open_pdf(data).pages
@@ -2531,9 +2552,11 @@ def _pdf_text(data: bytes, deadline: _Deadline) -> Extracted:
             for index in range(min(total, MAX_PDF_PAGES)):
                 deadline.check()
                 try:
-                    part, count = _page_text(pages, index, deadline)
+                    part, count = _page_text(pages, index, deadline, sizes)
                 except FontsRefused as exc:  # this page only (task 6040)
-                    fonts = exc
+                    fonts, heavy = exc, heavy + 1
+                    if heavy >= _MAX_FONT_PAGES and not words:
+                        raise
                     part, count = f"[Page {index + 1}]\n{PAGE_UNREADABLE}", 0
                 parts.append(part)
                 words += count

@@ -448,10 +448,16 @@ class TestTheTextRoute:
         h = _Harness(monkeypatch, filename=filename, payload=at._OLE_MAGIC, mime=mime)
         got = await _text()
         suffix = {"Excel": ".xls", "Word": ".doc", "PowerPoint": ".ppt"}[app]
-        assert got.kind == "unreadable"
+        assert got.kind == "unsupported"
         assert got.reason == at.unsupported_sentence(suffix)
         assert f"older {app} file" in got.reason
         assert h.provider_calls == 1
+        # The refusal is cached, and the drafter (no OCR) never fetches it.
+        h.redis.store.clear()
+        assert await _text() == got and h.provider_calls == 1
+        h.text_redis.store.clear()
+        quick = await m.attachment_text(ATT_ID, _user(), ocr=False)
+        assert quick == got and h.provider_calls == 1
 
     @pytest.mark.parametrize(("payload", "kind", "want"), [
         (b"<html><table><tr><td>Total</td><td>50</td></tr></table></html>", "html", "Total\t50"),

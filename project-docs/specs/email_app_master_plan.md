@@ -5367,7 +5367,7 @@ summarise a PDF that came in a mail. Each chat must quote the file.
 **A file that the reader refuses (task 6040, 2026-12-11).** Fence: `tests/unit/test_attachment_refusals.py`.
 
 1. **A PDF with too many fonts.** The guard stays, because pypdf builds each font of a page before the first check of the deadline. A page past the guard is now a page that did not parse, and the other pages read. When no page gives text and OCR is on, OCR draws the pages in its confined child. With OCR off, the sentence says what to do.
-2. **The limit of the guard.** It is 256 fonts, and it was 64. 256 normal fonts cost 0.36 s. The guard now counts what a font holds: the characters that its CMap maps, and its widths. Before this, a CMap of 40 bytes passed the guard and cost 0.16 s, so 64 of them took 10 s (measured on `aroh-dev-1`).
+2. **The limit of the guard.** It is 256 fonts, and it was 64. 256 normal fonts cost 0.36 s. The guard now counts what a font holds: the characters that its CMap maps, its widths and its lists. A page with 16 or more identity CMaps read before, and it is now past the guard. Before this, a CMap of 40 bytes passed the guard and cost 0.16 s, so 64 of them took 10 s (measured on `aroh-dev-1`).
 3. **An older Office name.** The reader looks at the bytes of a `.doc`, `.xls` or `.ppt` file. A web page, rows of text, an RTF file or a new Office file with such a name reads. A real binary file gets the sentence "Open it in Excel, save it as .xlsx, and attach that file". `uv.lock` holds no reader of these kinds, and none is added.
 4. **The next step.** Each refusal sentence says what the member can do.
 

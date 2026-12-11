@@ -507,4 +507,4 @@ def test_the_accessor_refuses_a_file_over_the_read_cap(ws, monkeypatch) -> None:
     monkeypatch.setattr(_real_tools, "MAX_FILE_BYTES", 8)
     _put(ws, SID_A, "big.bin", b"123456789")
     got = _bytes_of(ws, SID_A, "big.bin")
-    assert isinstance(got, str) and "at most 8 bytes" in got
+    assert isinstance(got, str) and "Attach a smaller file" in got

@@ -611,8 +611,9 @@ def _no_fetch(row: Any, *, ocr: bool = True) -> tuple[str, str] | None:
             return "no_text", attachment_ocr.OTHER_IMAGE_SENTENCE
         return "no_text", _IMAGE_REASON
     # An older Office name can be on a file of another kind, such as a web page
-    # that a bank calls ``.xls``. The reader looks at the bytes (task 6040).
-    if suffix not in SUPPORTED_SUFFIXES and suffix not in LEGACY_OFFICE:
+    # that a bank calls ``.xls``. The reader looks at the bytes (task 6040). The
+    # drafter (*ocr* ``False``) has no time for a fetch that mostly refuses.
+    if suffix not in SUPPORTED_SUFFIXES and not (ocr and suffix in LEGACY_OFFICE):
         return "unsupported", unsupported_sentence(suffix)
     return None
 
@@ -1140,6 +1141,11 @@ async def attachment_text(  # noqa: C901 - one branch over the limit: the hold w
             # Not cached: a busy pool and a deadline pass with time.
             _log.info("attachment_text.refused", aid=aid, kind=suffix, size=len(got.content))
             kind = "busy" if isinstance(parsed, ReaderBusy) else "unreadable"
+            if suffix in LEGACY_OFFICE and parsed == unsupported_sentence(suffix):
+                # A real binary file stays one, so this refusal is cached.
+                refused = AttachmentTextModel(**base, kind="unsupported", reason=parsed)
+                await _remember_text(org_id, row, refused, namespace)
+                return refused
             return AttachmentTextModel(**base, kind=kind, reason=str(parsed))
         answer = _parsed_answer(base, parsed, aid, len(got.content))
         await _remember_text(org_id, row, answer, namespace)
