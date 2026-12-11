@@ -42,6 +42,11 @@ export type BoardShape = {
   closedAtEnd: boolean;
   /** The stages of that lane that show their deals. */
   openClosed: string[];
+  /**
+   * Draw the conversion strip above the board (CRX 4e). Off by default. Only an
+   * org on `CRM_FUNNEL_ORGS` is offered the choice.
+   */
+  conversionStrip: boolean;
 };
 
 export const DEFAULT_SHAPE: BoardShape = {
@@ -49,6 +54,7 @@ export const DEFAULT_SHAPE: BoardShape = {
   folded: [],
   closedAtEnd: false,
   openClosed: [],
+  conversionStrip: false,
 };
 
 /** The key prefix. `<entity>:<email>|<organizationId>` follows it. */
@@ -88,6 +94,7 @@ export function readBoardShape(
       // `mergeClosed` of CRM-X8b is the same choice, so it still counts.
       closedAtEnd: saved.closedAtEnd === true || saved.mergeClosed === true,
       openClosed: ids(saved.openClosed),
+      conversionStrip: saved.conversionStrip === true,
     };
   } catch {
     return DEFAULT_SHAPE;

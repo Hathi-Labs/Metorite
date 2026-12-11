@@ -358,6 +358,24 @@ def test_the_read_of_a_form_names_both_places_of_an_answer() -> None:
         assert "also «contact.email»" in line(both) and "also" not in line(plain)
 
 
+def test_a_card_names_the_question_of_a_rule_by_its_words() -> None:
+    """WF-3d: a member reads the question, and the model reads its key too.
+    Mutation: give no list of fields -> the card shows the key."""
+    need = {"key": "f1", "label": "What do you need?", "type": "select", "options": ["Help"]}
+    late = {"key": "f2", "label": "How many?", "type": "number",
+            "show_if": {"key": "f1", "is": "Help"}}
+    fields = [need, late]
+    said = [_M._form_key_card("fields", fields), _M._form_question(late, 60, 20, fields=fields),
+            *_M._form_field_changes([need, late], [need])]
+    for words in said:
+        assert "only if" in words and "«What do you need?»" in words and "field «f1»" not in words
+    assert "«What do you need?» (key «f1»)" in _M._form_field_line(late, fields)
+    # A question that is gone, or that has new words alone, changes no card but its own.
+    assert "only if «f1»" in _M._form_question(late, 60, 20, fields=[late])
+    renamed = _M._form_field_changes(fields, [{**need, "label": "Why?"}, late])
+    assert len(renamed) == 1 and "only if" not in renamed[0]
+
+
 # ── 5. The pack and the cap ─────────────────────────────────────────────────
 
 ORG = "0f0f0f0f-0000-4000-8000-0000000000a1"

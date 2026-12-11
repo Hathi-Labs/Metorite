@@ -45,7 +45,7 @@ from acb_auth import UserContext, get_current_user
 from acb_common import brand
 from fastapi import Depends, HTTPException, Query
 from gateway import form_targets
-from gateway.routes.crm import flags, form_design, form_page
+from gateway.routes.crm import flags, form_design, form_kit, form_page
 from gateway.routes.crm.core import _tenant_session, router
 from gateway.routes.crm.forms import TAG_RE, _form_id, _json, _load, _refused
 from starlette.responses import Response
@@ -55,7 +55,9 @@ from starlette.responses import Response
 #: the button, and too high leaves a little space under it.
 IFRAME_HEIGHT = 400
 _FIELD_HEIGHT = 104
-_FIELD_HEIGHTS: dict[str, int] = {"textarea": 184, "checkbox": 72}
+_FIELD_HEIGHTS: dict[str, int] = {"textarea": 184, "checkbox": 72, "rating": 152}
+#: A choose-many question with no choice, and each of its choices (WF-3d).
+_MANY_HEIGHT, _CHOICE_HEIGHT = 64, 46
 
 #: The headers of a QR image.
 QR_HEADERS: dict[str, str] = {
@@ -107,6 +109,9 @@ def iframe_height(row: Any, design: dict[str, Any]) -> int:
     out = IFRAME_HEIGHT
     for field in _json(getattr(row, "fields", None)) or []:
         kind = form_targets.form_type(str(field.get("type") or "text"))
+        if kind == form_kit.CHOOSE_MANY:
+            out += _MANY_HEIGHT + _CHOICE_HEIGHT * len(field.get("options") or [])
+            continue
         out += _FIELD_HEIGHTS.get(kind, _FIELD_HEIGHT)
     out += 72 if getattr(row, "show_marketing_box", False) else 0
     out += 64 if design.get("intro") else 0
