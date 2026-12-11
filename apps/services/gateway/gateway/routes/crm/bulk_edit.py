@@ -464,7 +464,9 @@ async def _no_mirror(db: Any) -> None:
 
 
 @router.get("/bulk/fields/{entity}", response_model=BulkFields, dependencies=_ADMIN)
-async def bulk_fields(entity: str) -> BulkFields:
+async def bulk_fields(
+    entity: str, _user: UserContext = Depends(get_current_user),
+) -> BulkFields:
     slug = _entity(entity).slug
     async with _tenant_session() as db:
         await _no_mirror(db)
