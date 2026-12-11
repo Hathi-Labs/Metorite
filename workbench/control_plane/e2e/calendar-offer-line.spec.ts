@@ -119,27 +119,39 @@ test.describe("the calendar offer line in the mail sidebar (CE-10h)", () => {
     await expect(line(page)).toContainText("Sync your calendar");
   });
 
-  test("Later keeps the Later of another tab, and a failed read wipes nothing", async ({ page }) => {
-    const server: Server = { offers: THREE, prefs: {}, puts: [] };
+  test("Later keeps a stored key that this tab did not read, and a failed read wipes nothing", async ({ page }) => {
+    // Mutation: `putOff` writes with no read first -> both parts go red.
+    const stored = "google:ada@example.com";
+    const server: Server = { offers: THREE, prefs: { calendar_offer_later: [stored] }, puts: [] };
     await install(page, server);
+    // Google cannot connect now, so this tab's line does not stand for the stored mailbox.
+    await page.route("**/api/calendar/connections", (r) => r.fulfill({
+      status: 200, contentType: "application/json",
+      body: JSON.stringify({
+        enabled: true, providers: { google: { available: false }, outlook: { available: true } },
+        connections: [], mailbox_offers: server.offers,
+      }),
+    }));
+    // Only the read fails. A save with no read first reaches the server.
     let down = true;
     await page.route("**/api/shell/feed/prefs", (r) =>
-      down ? r.fulfill({ status: 503, contentType: "application/json", body: "{}" }) : r.fallback());
+      down && r.request().method() === "GET"
+        ? r.fulfill({ status: 503, contentType: "application/json", body: "{}" })
+        : r.fallback());
     await page.goto("/email");
-    await expect(line(page)).toHaveCount(1, { timeout: 60_000 });
+    await expect(line(page)).toHaveAttribute("data-calendar-offer-line", "2", { timeout: 60_000 });
     // The read fails: nothing is saved, the member reads why, and the line comes back.
     await line(page).getByRole("button", { name: /^Later/ }).click();
     await expect(page.getByText("That was not saved. Try again.").first()).toBeVisible();
     await expect(line(page)).toHaveCount(1);
     expect(server.puts).toEqual([]);
-    // Another tab put one mailbox off. This tab has not read it.
-    server.offers = [THREE[0], THREE[1]];
-    server.prefs = { calendar_offer_later: ["google:ada@example.com"] };
+    // The read works again: the save keeps the key that this tab never saw.
     down = false;
     await line(page).getByRole("button", { name: /^Later/ }).click();
-    await expect(line(page)).toHaveCount(0);
     await expect.poll(() => server.puts.length).toBe(1);
-    expect((server.puts[0] as { value: string[] }).value).toContain("google:ada@example.com");
+    expect((server.puts[0] as { value: string[] }).value)
+      .toEqual([stored, "outlook:bo@contoso.com", "outlook:cy@contoso.com"]);
+    await expect(line(page)).toHaveCount(0);
   });
 
   test("a connect that fails from the mailbox menu says so", async ({ page }) => {
