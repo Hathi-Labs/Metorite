@@ -1,23 +1,26 @@
-"""The body of an upload, read by hand under a cap (TC-2b, task 6043).
+"""The body of a request, read by hand under a cap (TC-2b, task 6043).
 
 Spec: ``project-docs/specs/team_chats.md`` §5 and §7.2 item 5.
 
-FastAPI parses a declared file before any dependency runs. So the routes
-declare none, and they call :func:`read_form` after the flag and the right.
+FastAPI parses a declared file or body before any dependency runs. So the
+routes declare none. They call :func:`read_form` for an upload and
+:func:`read_json` for the rest, after the flag and the right.
 It reads at most :data:`MAX_BODY_BYTES`. The multipart parser sees a body only
 when the whole body is under the cap. Nothing goes to disk, because a group
 chat is private: the parser spools in memory only.
 
 The fields come in the body and never in the URL. A URL reaches the access
-log, and a title and an email must not.
+log, and a title, an email and the words of a search must not.
 
 The shape is the one of ``routes/chat_transcribe.py``.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from typing import Any
 
 from fastapi import HTTPException, Request
 from gateway.routes.team_chats.core import refuse
@@ -71,17 +74,27 @@ def _bad_form() -> HTTPException:
     return refuse(400, "bad_form", "The upload did not arrive. Try again.")
 
 
-async def read_capped(request: Request, limit: int) -> bytearray:
-    """The raw body, or 413 past *limit*. It stops the read at the limit."""
+async def read_capped(request: Request, limit: int, refusal: HTTPException) -> bytearray:
+    """The raw body, or *refusal* past *limit*. It stops the read there."""
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > limit:
-        raise too_large()
+        raise refusal
     buf = bytearray()
     async for chunk in request.stream():
         buf.extend(chunk)
         if len(buf) > limit:
-            raise too_large()
+            raise refusal
     return buf
+
+
+async def read_json(request: Request, limit: int) -> Any:
+    """The JSON body, or None for a body that is no JSON. 413 past *limit*."""
+    raw = await read_capped(
+        request, limit, refuse(413, "too_large", "The request is too large."))
+    try:
+        return json.loads(bytes(raw))
+    except (ValueError, RecursionError):
+        return None
 
 
 async def read_form(request: Request) -> UploadForm:
@@ -90,7 +103,7 @@ async def read_form(request: Request) -> UploadForm:
     content_type = request.headers.get("content-type") or ""
     if not content_type.lower().startswith("multipart/form-data"):
         raise _bad_form()
-    raw = await read_capped(request, MAX_BODY_BYTES)
+    raw = await read_capped(request, MAX_BODY_BYTES, too_large())
 
     async def chunks() -> AsyncIterator[bytes]:
         for start in range(0, len(raw), _CHUNK):

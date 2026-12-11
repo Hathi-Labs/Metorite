@@ -235,7 +235,7 @@ Fence: `tests/unit/test_team_chats_routes_r8.py`, R8.
 | `POST /team-chats` | Admin | Multipart: `file`, `title`, `readers`, `tz`, `keep_days`, `date_order` | 201, `{"chat": chat, "counts": counts}` |
 | `POST /team-chats/{id}/import` | Admin | Multipart: `file`, `tz`, `date_order` | `{"counts": counts}` |
 | `GET /team-chats/{id}/messages` | A reader | One of `around`, `before` and `after` (a message id) and `at` (a time), or none. `limit` is 50, and 100 at most | `{"chat": {"id", "title", "kind"}, "messages": [message], "has_older": bool, "has_newer": bool}` |
-| `GET /team-chats/search` | A reader | `q`, `chat`, `sender`, `after`, `before` | `{"messages": [message], "read_back_to": time or null, "more": bool}` |
+| `POST /team-chats/search` | A reader | JSON: `q`, `chat`, `sender`, `after`, `before` | `{"messages": [message], "read_back_to": time or null, "more": bool}` |
 | `PATCH /team-chats/{id}` | Admin | JSON: `title`, `readers`, `keep_days` | `{"chat": chat}` |
 | `DELETE /team-chats/{id}` | Admin | | `{"status": "removed", "id": id}` |
 
@@ -251,7 +251,8 @@ Fence: `tests/unit/test_team_chats_routes_r8.py`, R8.
 - `readers` is one form field for each email. A PATCH takes the whole list, as a JSON list of emails.
 - In a form, `keep_days` is `30`, `90`, `365` or `none`, and no field gives 365. In a PATCH, null is "no end", and a key that is absent changes nothing.
 - `date_order` is `dmy` or `mdy`. A form with no field lets the file decide.
-- The fields of an upload are in the body. A URL reaches the access log, and a title and an email must not.
+- The fields of an upload and of a search are in the body. A URL stands in the access log and in the history of the browser. A title, an email, the words of a search and the name of a person must not.
+- The search is a POST for that reason only. It is a read: it needs no right of a write, and it leaves no audit row.
 - A page of messages is oldest first, and with no place it is the newest page. `around` puts the message in the middle.
 - No answer and no cursor holds `seq`, because it counts over every company. A page starts at a message id.
 - A search needs `q` or `sender`. Each word of `q` must be in the message. `after` is the first time that counts, and `before` is the first that does not.
@@ -261,7 +262,7 @@ Fence: `tests/unit/test_team_chats_routes_r8.py`, R8.
 - `read_back_to` is null when the search read every message that its dates let in. Else it read every message after that time.
 - 409: `busy` (try again), `title_taken`, `date_order_unknown`.
 - 404: `no_chat`, `no_message`. 413: `too_large`, `too_many_messages`.
-- 422: `bad_title`, `bad_keep_days`, `bad_timezone`, `bad_date_order`, `no_readers`, `unknown_reader`, `inactive_reader`, `no_file`, `no_messages`, `bad_change`, `bad_page`, `no_words`, and a `zip_` code of the parser. The two reader codes add `emails`.
+- 422: `bad_title`, `bad_keep_days`, `bad_timezone`, `bad_date_order`, `no_readers`, `unknown_reader`, `inactive_reader`, `no_file`, `no_messages`, `bad_change`, `bad_page`, `bad_search`, `no_words`, and a `zip_` code of the parser. The two reader codes add `emails`.
 - 400: `bad_form`. 500: `import_failed`. 503: `search_timeout`, `db_busy`, `store_failed`.
 
 **The browser.** The proxy is `/api/team-chats`, with the same paths. It adds 411 `bad_form`, 502 `no_answer` and 504 `timeout`. After a 504 the import can still finish.
@@ -303,7 +304,7 @@ Fence: `tests/unit/test_team_chats_pack_r8.py` (planned).
 4. A member with no group sees one sentence that says what Team chats is, and who to ask.
 5. The pane is `preview`, with the feature `chat`.
 6. Captures in dark and light, at a phone width, stand beside the Email app. `npx tsc --noEmit` and `npx vitest run` pass.
-7. Each call of the page has its row in `acb_skills/chat_parity.py`. The two uploads are EXEMPT, the GETs are DEBT until TC-3b, and the PATCH and the DELETE have a reason. The fence refuses a row that no page sends, so TC-2b adds none.
+7. Each call of the page has its row in `acb_skills/chat_parity.py`. The two uploads are EXEMPT, the GETs and the search are DEBT until TC-3b, and the PATCH and the DELETE have a reason. The fence refuses a row that no page sends, so TC-2b adds none.
 
 ---
 

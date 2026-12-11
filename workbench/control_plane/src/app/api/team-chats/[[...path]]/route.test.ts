@@ -4,7 +4,7 @@ import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const gateway = vi.hoisted(() => ({
-  calls: [] as { url: string; init: RequestInit }[],
+  calls: [] as { url: string; init: RequestInit; opts?: { retry?: boolean } }[],
   answer: () => new Response("{}", { status: 200 }) as Response | Promise<Response>,
   signedIn: true,
 }));
@@ -19,8 +19,8 @@ vi.mock("@/lib/gateway", async () => {
       ...extra,
       "X-User-Email": "a@x.test",
     }),
-    gatewayFetch: async (url: string, init: RequestInit) => {
-      gateway.calls.push({ url, init });
+    gatewayFetch: async (url: string, init: RequestInit, opts?: { retry?: boolean }) => {
+      gateway.calls.push({ url, init, opts });
       return gateway.answer();
     },
   };
@@ -50,7 +50,6 @@ beforeEach(() => {
 describe("/api/team-chats", () => {
   it.each([
     ["GET", [], "", "/team-chats"],
-    ["GET", ["search"], "?q=a%20b&after=2026-01-01", "/team-chats/search?q=a+b&after=2026-01-01"],
     ["GET", [ID, "messages"], "?limit=5", `/team-chats/${ID}/messages?limit=5`],
     ["PATCH", [ID], "", `/team-chats/${ID}`],
     ["DELETE", [ID], "", `/team-chats/${ID}`],
@@ -74,13 +73,44 @@ describe("/api/team-chats", () => {
     if (method === "PATCH") expect(sent.body).toBe('{"keep_days":null}');
   });
 
-  it("waits 180 seconds for an upload and 30 for the rest", async () => {
+  it("sends a search as JSON in the body, and no word of it in the URL", async () => {
+    const body = JSON.stringify({ q: "secret order", sender: "Arun" });
+    const res = await call("POST", ["search"], "", { body });
+    expect([res.status, await res.json()]).toEqual([200, { ok: 1 }]);
+    const [sent] = gateway.calls;
+    expect(sent.url).toBe("http://gw.test/team-chats/search");
+    expect(sent.init.method).toBe("POST");
+    expect(sent.init.body).toBe(body);
+    const headers = sent.init.headers as Record<string, string>;
+    expect(headers["Content-Type"]).toBe("application/json");
+    expect(headers["X-User-Email"]).toBe("a@x.test");
+  });
+
+  it("treats a search as a read: it waits 30 seconds and tries a refused connection again", async () => {
     const wait = vi.spyOn(AbortSignal, "timeout");
-    await call("POST", [], "", { body: "a", headers: { ...BOUNDARY, "content-length": "1" } });
+    const form = { body: "a", headers: { ...BOUNDARY, "content-length": "1" } };
+    await call("POST", [], "", form);
+    await call("POST", [ID, "import"], "", form);
+    await call("POST", ["search"], "", { body: "{}" });
+    await call("PATCH", [ID], "", { body: "{}" });
     await call("GET", []);
     await call("DELETE", [ID]);
-    expect(wait.mock.calls.map((c) => c[0])).toEqual([180_000, 30_000, 30_000]);
+    expect(wait.mock.calls.map((c) => c[0])).toEqual([
+      180_000, 180_000, 30_000, 30_000, 30_000, 30_000,
+    ]);
+    expect(gateway.calls.map((c) => c.opts?.retry ?? false)).toEqual([
+      false, false, true, false, false, false,
+    ]);
     wait.mockRestore();
+  });
+
+  it("refuses a big JSON body before it reads it", async () => {
+    const big = { body: "{}", headers: { "content-length": String(128 * 1024 + 1) } };
+    for (const [method, path] of [["POST", ["search"]], ["PATCH", [ID]]] as const) {
+      const res = await call(method, [...path], "", big);
+      expect([res.status, (await res.json()).detail.code]).toEqual([413, "too_large"]);
+    }
+    expect(gateway.calls).toEqual([]);
   });
 
   it("passes the status and the words of a refusal", async () => {
@@ -104,7 +134,7 @@ describe("/api/team-chats", () => {
 
   it("gives an error that holds no URL and no word of the search", async () => {
     gateway.answer = () => Promise.reject(new Error("connect http://gw.test/?q=secret"));
-    const res = await call("GET", ["search"], "?q=secret");
+    const res = await call("POST", ["search"], "", { body: '{"q":"secret"}' });
     expect(res.status).toBe(502);
     const text = await res.text();
     expect(text).not.toContain("secret");
@@ -121,5 +151,6 @@ describe("/api/team-chats", () => {
     });
     expect([res.status, (await res.json()).detail.code]).toEqual([504, "timeout"]);
     expect((await call("GET", [])).status).toBe(502);
+    expect((await call("POST", ["search"], "", { body: "{}" })).status).toBe(502);
   });
 });

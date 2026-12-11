@@ -3,8 +3,12 @@
 Spec: ``project-docs/specs/team_chats.md`` §4 and §7.2.
 
 * ``GET /team-chats``: the groups that the caller sees.
-* ``GET /team-chats/search``: the messages that hold some words.
+* ``POST /team-chats/search``: the messages that hold some words.
 * ``GET /team-chats/{id}/messages``: one page of one group.
+
+The search is a POST, and it changes nothing. A URL stands in the access log
+and in the history of the browser, and the words and the name must not. So it
+needs no right of a write, and it leaves no audit row.
 
 Each message read asks ``readable_channels`` first. No right widens it, so an
 admin who is not named for a group gets the 404 of an unknown id.
@@ -16,7 +20,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
-from fastapi import Depends, Query
+from fastapi import Depends, Query, Request
 from gateway.db import tenant_session
 from gateway.routes.team_chats.core import (
     answered,
@@ -26,12 +30,28 @@ from gateway.routes.team_chats.core import (
     refuse,
     router,
 )
+from gateway.routes.team_chats.upload import read_json
 from gateway.team_channels import chat_messages
 from gateway.team_channels.chat_messages import ChatMessage
 from gateway.team_channels.chat_read import readable_channels
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 #: The longest id of a query.
 _MAX_ID = 64
+#: The largest body of a search: two texts of 200 characters, an id and two times.
+MAX_SEARCH_BYTES = 8 * 1024
+
+
+class Search(BaseModel):
+    """The body of a search. An unknown key, such as an org, is a 422."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    q: str | None = Field(None, max_length=chat_messages.MAX_QUERY)
+    sender: str | None = Field(None, max_length=chat_messages.MAX_QUERY)
+    chat: str | None = Field(None, max_length=_MAX_ID)
+    after: datetime | None = None
+    before: datetime | None = None
 
 
 def _utc(at: datetime | None) -> datetime | None:
@@ -53,34 +73,39 @@ async def list_team_chats(user: UserContext = Depends(get_current_user)) -> dict
     return await answered(work())
 
 
-@router.get("/search", summary="Search the team chats that you read")
-async def search_team_chats(
-    q: str = Query("", max_length=chat_messages.MAX_QUERY),
-    chat: str = Query("", max_length=_MAX_ID),
-    sender: str = Query("", max_length=chat_messages.MAX_QUERY),
-    after: datetime | None = None,
-    before: datetime | None = None,
-    user: UserContext = Depends(get_current_user),
-) -> dict[str, Any]:
-    """The newest messages that hold each word of ``q``."""
-    if not q.strip() and not sender.strip():
+async def _search(request: Request, user: UserContext) -> dict[str, Any]:
+    body = await read_json(request, MAX_SEARCH_BYTES)
+    try:
+        asked = Search.model_validate(body)
+    except ValidationError:
+        asked = None
+    if asked is None:
+        # Outside the `except`: the text of that error holds the words.
+        raise refuse(422, "bad_search", "A search holds q, sender, chat, after and before.")
+    q, sender, chat = ((v or "").strip() for v in (asked.q, asked.sender, asked.chat))
+    if not q and not sender:
         raise refuse(422, "no_words", "Type a word or the name of a person.")
+    async with tenant_session() as db:
+        channels = ((await readable(db, user, chat),) if chat
+                    else await readable_channels(db, user.email or ""))
+        found = await chat_messages.search(
+            db, channels, q=q, sender=sender, after=_utc(asked.after),
+            before=_utc(asked.before))
+    titles = {c.id: c.title for c in channels}
+    return {
+        "messages": [{**_row(m), "chat_id": m.channel_id, "chat_title": titles[m.channel_id]}
+                     for m in found.messages],
+        "read_back_to": found.read_back_to,
+        "more": found.more,
+    }
 
-    async def work() -> dict[str, Any]:
-        async with tenant_session() as db:
-            channels = ((await readable(db, user, chat),) if chat.strip()
-                        else await readable_channels(db, user.email or ""))
-            found = await chat_messages.search(
-                db, channels, q=q, sender=sender, after=_utc(after), before=_utc(before))
-        titles = {c.id: c.title for c in channels}
-        return {
-            "messages": [{**_row(m), "chat_id": m.channel_id,
-                          "chat_title": titles[m.channel_id]} for m in found.messages],
-            "read_back_to": found.read_back_to,
-            "more": found.more,
-        }
 
-    return await answered(work())
+@router.post("/search", summary="Search the team chats that you read")
+async def search_team_chats(
+    request: Request, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The newest messages that hold each word of ``q``. It changes nothing."""
+    return await answered(_search(request, user))
 
 
 @router.get("/{chat_id}/messages", summary="The messages of one team chat")
