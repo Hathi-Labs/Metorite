@@ -14,6 +14,7 @@ import {
   nudgeOffers,
   offerFor,
   offerKey,
+  parseList,
   readLater,
   type ConnectionsList,
   type MailboxOffer,
@@ -156,8 +157,10 @@ describe("the one line (CE-10h)", () => {
     expect(needsOutlookNote(list([G]))).toBe(false);
     expect(needsOutlookNote(list([O]))).toBe(false);
     expect(needsOutlookNote(list([O, O2]))).toBe(true);
-    const linked = list([O], { connections: [{ provider: "outlook" } as ConnectionsList["connections"][number]] });
-    expect(needsOutlookNote(linked)).toBe(true);
+    // CE-10i: several accounts of one provider sync, so the note would be false.
+    expect(needsOutlookNote(list([O, O2], { multi_account: true }))).toBe(false);
+    expect(parseList({ enabled: true, multi_account: true })?.multi_account).toBe(true);
+    expect(parseList({ enabled: true })?.multi_account).toBeUndefined();
     const html = draw({ list: list([O, O2]), outlookNote: true });
     expect(html.indexOf("One Outlook calendar can sync at a time.")).toBeLessThan(html.indexOf("bo@contoso.com"));
     expect(draw({ list: list([O, O2]) })).not.toContain("One Outlook");
@@ -166,8 +169,8 @@ describe("the one line (CE-10h)", () => {
 
 describe("the connect notice of the Calendar page (CE-10h)", () => {
   it("names the mailboxes that can sync", () => {
-    expect(connectNoticeWords(list([G, O]), [G, O])).toBe("Sync your calendars with Calendar.");
-    expect(connectNoticeWords(list([G, O]), [O])).toBe("Sync your calendar with Calendar.");
+    expect(connectNoticeWords(list([G, O]), [G, O])).toBe("Sync your calendars.");
+    expect(connectNoticeWords(list([G, O]), [O])).toBe("Sync your calendar.");
   });
   it("goes after a Later on each offer, and keeps a provider with no mailbox", () => {
     expect(connectNoticeWords(list([G, O]), [])).toBeNull();

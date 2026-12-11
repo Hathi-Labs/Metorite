@@ -64,12 +64,11 @@ export interface AlsoSyncViewProps {
 
 /**
  * Say "One Outlook calendar can sync at a time" when a press on one Outlook offer would remove
- * another Outlook calendar: two Outlook offers, or an Outlook offer beside a connected one.
+ * another: two Outlook offers, and no several accounts of one provider (CE-10i).
  */
 export function needsOutlookNote(list: ConnectionsList | null | undefined): boolean {
-  const offers = visibleOffers(list).filter((o) => o.provider === "outlook").length;
-  const linked = (list?.connections ?? []).some((c) => c.provider === "outlook");
-  return offers >= 2 || (offers >= 1 && linked);
+  if (list?.multi_account) return false;
+  return visibleOffers(list).filter((o) => o.provider === "outlook").length >= 2;
 }
 
 /** The pure face. Null when there is nothing to offer. */

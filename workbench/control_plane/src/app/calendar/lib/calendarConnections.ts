@@ -77,6 +77,8 @@ export interface ConnectionsList {
   connections: CalendarConnection[];
   /** Absent from an old server: read it as an empty list. */
   mailbox_offers?: MailboxOffer[];
+  /** True when the member may hold several accounts of one provider (CE-10i). Absent means no. */
+  multi_account?: boolean;
 }
 
 export const MAX_OFFERS = 10;
@@ -484,7 +486,7 @@ export function showsPrompt(list: ConnectionsList | null | undefined): boolean {
  * a provider with no mailbox offer still shows.
  */
 export function connectNoticeWords(list: ConnectionsList | null | undefined, offers: readonly MailboxOffer[]): string | null {
-  if (offers.length > 0) return `${nudgeLine(offers.length)} with Calendar.`;
+  if (offers.length > 0) return `${nudgeLine(offers.length)}.`;
   const offered = new Set(visibleOffers(list).map((o) => o.provider));
   const rest = connectable(list).filter((p) => !offered.has(p));
   if (rest.length === 0) return null;
@@ -525,6 +527,7 @@ export function parseList(body: unknown): ConnectionsList | null {
     providers: { google: { available: avail("google") }, outlook: { available: avail("outlook") } },
     connections: rows.map(parseRow).filter((r): r is CalendarConnection => !!r && r.status !== "disconnected"),
     mailbox_offers: parseOffers(body.mailbox_offers),
+    ...(body.multi_account === true ? { multi_account: true } : {}),
   };
 }
 

@@ -168,7 +168,7 @@ test.describe("the calendar offer line in the mail sidebar (CE-10h)", () => {
     const server: Server = { offers: THREE, prefs: {}, puts: [] };
     await install(page, server);
     await page.goto("/calendar");
-    const notice = page.getByText("Sync your calendars with Calendar.");
+    const notice = page.getByText("Sync your calendars.");
     const more = page.getByRole("button", { name: /^[0-9] more$/ });
     await expect(notice.or(more).first()).toBeVisible({ timeout: 90_000 });
     if (await more.isVisible()) await more.click();
