@@ -56,6 +56,7 @@ from gateway.routes.crm.core import (
     actor,
     assert_writable,
     attach_ext_urls,
+    checked_uuid,
     clean_payload,
     clip_query,
     compute_lead_name,
@@ -78,6 +79,7 @@ from gateway.routes.crm.core import (
     related_filters,
     related_hits,
     require_deal_pipeline,
+    require_lead_pipeline,
     require_row,
     resolve_owner,
     router,
@@ -92,10 +94,14 @@ from gateway.routes.crm.field_studio import (
     custom_for_patch,
 )
 from gateway.routes.crm.pipeline import (
+    ENTITY_TYPES,
     NO_EXISTING_RECORD,
+    ORIGIN_LIVE,
     _require_entry_fields,
     apply_status_transition,
+    record_entry,
 )
+from gateway.routes.crm.record_events import Staged
 from gateway.routes.projects.core import require_precondition
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -209,7 +215,8 @@ class ListParams:
         self.owner = owner
         self.source = source
         self.include_converted = include_converted
-        #: Deals only (WS-53 CRM-Q2). With none, a list behaves as it always did.
+        #: Deals (WS-53 CRM-Q2), and leads (CRM-M4b: a lead pipeline, or ``none``).
+        #: With none, a list behaves as it always did.
         self.pipeline_id = pipeline_id
         self.company_id = company_id
         self.contact_id = contact_id
@@ -331,13 +338,18 @@ async def _get(entity: Entity, record_id: str) -> dict:
 async def _resolve_pipeline(db: Any, entity: Entity, values: dict[str, Any]) -> None:
     """A deal names an existing pipeline, or joins the default one (CRM-Q2).
 
+    A lead may name a lead pipeline (CRM-M4b). With none, it stays on the
+    default lead list.
+
     A stated ``pipeline_id`` must be a pipeline of this organization, else 404.
     With none stated on a create, the deal joins the default pipeline when the
     organization has one. An organization with no pipeline leaves it ``None``.
     """
+    stated = values.get("pipeline_id")
+    if entity is LEADS and stated:
+        await require_lead_pipeline(db, checked_uuid(str(stated), "pipeline_id"))
     if entity is not DEALS:
         return
-    stated = values.get("pipeline_id")
     if stated:
         # CRM-M4a: a lead pipeline is never the pipeline of a deal.
         await require_deal_pipeline(db, str(stated))
@@ -348,24 +360,29 @@ async def _resolve_pipeline(db: Any, entity: Entity, values: dict[str, Any]) -> 
 
 
 async def _check_stage_in_pipeline(
-    db: Any, pipeline_id: Any, status_id: Any,
+    db: Any, pipeline_id: Any, status_id: Any, *, lead: bool = False,
 ) -> None:
     """422 ``stage_not_in_pipeline`` when a pipeline lists stages and the deal's
-    stage is not one of them. A pipeline with no listed stage allows any."""
+    stage is not one of them. A pipeline with no listed stage allows any.
+    *lead*: the status of a new lead in its lead pipeline (CRM-M4b)."""
     if not pipeline_id or not status_id:
         return
     row = (await db.execute(
         text(
             "SELECT count(*) AS total, "
             "count(*) FILTER (WHERE status_id = CAST(:s AS uuid)) AS hit "
-            "FROM crm_pipeline_stages WHERE pipeline_id = CAST(:p AS uuid)"
+            f"FROM {'crm_lead_pipeline_stages' if lead else 'crm_pipeline_stages'} "
+            "WHERE pipeline_id = CAST(:p AS uuid)"
         ),
         {"p": str(pipeline_id), "s": str(status_id)},
     )).first()
     if row is not None and int(row.total or 0) and not int(row.hit or 0):
         raise HTTPException(status_code=422, detail={
             "code": "stage_not_in_pipeline",
-            "message": "This stage is not in the deal's pipeline.",
+            "message": (
+                "This status is not in the lead's pipeline." if lead
+                else "This stage is not in the deal's pipeline."
+            ),
         })
 
 
@@ -468,6 +485,7 @@ async def create_record(
     # an unassigned record is nobody's follow-up and the `owner` filter would
     # have nothing to match.
     values.setdefault("owner_email", actor(user))
+    staged = Staged("system" if system else "member")
 
     async with _tenant_session() as db:
         await assert_writable(
@@ -477,6 +495,9 @@ async def create_record(
         await _resolve_pipeline(db, entity, values)
         if entity is DEALS and chosen_stage:
             await _check_stage_in_pipeline(db, values.get("pipeline_id"), chosen_stage)
+        if entity is LEADS and chosen_stage:
+            await _check_stage_in_pipeline(
+                db, values.get("pipeline_id"), chosen_stage, lead=True)
         await _resolve_status(db, entity, values)
         # CRM-C4a (§20.7 item 5): each value checked against its field, the
         # defaults filled, and each required field present, or 422.
@@ -484,7 +505,17 @@ async def create_record(
         if custom:
             values["custom"] = custom
         row = await insert_row(db, entity.table, values)
-        return row_to_dict(row, entity.model)
+        if entity.slug in ENTITY_TYPES:
+            # CRX 4a: the entry row of a new lead or deal, in this transaction.
+            await record_entry(db, entity, row, actor=actor(user), origin=ORIGIN_LIVE)
+            # CRX 4b: the event is noted here and sent after the commit.
+            if entity is LEADS:
+                await staged.lead(db, row)
+            else:
+                await staged.deal(db, row)
+        out = row_to_dict(row, entity.model)
+    await staged.send()
+    return out
 
 
 async def patch_record(
@@ -512,6 +543,8 @@ async def patch_record(
     # An endpoint called DIRECTLY gets FastAPI's sentinel, not a string. Only a
     # string is a header (see `require_precondition`).
     guarded = isinstance(if_match, str)
+    staged = Staged()
+    moved: list[dict[str, Any]] = []
     async with _tenant_session() as db:
         record = await require_row(db, entity.table, record_id, entity.label, lock=guarded)
         if guarded:
@@ -519,6 +552,8 @@ async def patch_record(
         await assert_writable(
             db, current_tenant(), entity, values, row=record,
         )
+        if entity is LEADS and "pipeline_id" in values:
+            _keep_lead_pipeline(record, values)
         merge: CustomMerge | None = None
         if given_custom:
             # CRM-C4a (§20.7 item 5): checked before any other write, so a bad
@@ -548,15 +583,33 @@ async def patch_record(
             values.update(await apply_status_transition(
                 db, entity, record,
                 new_status_id=str(wanted), patch=values, actor_email=actor(user),
+                moved=moved,
             ))
+            await staged.moves(db, record_id, moved)  # CRX 4b: sent after the commit
         if entity is LEADS:
             _recompute_lead_name(record, values)
         if merge is not None and (merge.put or merge.drop):
             values["custom"] = merge
         if not values:
-            return row_to_dict(record, entity.model)
-        row = await update_row(db, entity.table, record_id, values)
-        return row_to_dict(row, entity.model)
+            out = row_to_dict(record, entity.model)
+        else:
+            row = await update_row(db, entity.table, record_id, values)
+            out = row_to_dict(row, entity.model)
+    await staged.send()
+    return out
+
+
+def _keep_lead_pipeline(record: Any, values: dict[str, Any]) -> None:
+    """A lead keeps the lead pipeline it was made in (CRM-M4b). The same value
+    is no change. Another one is a 422, because no rule says which status the
+    lead would take there."""
+    asked = str(values.pop("pipeline_id") or "").strip().lower()
+    held = str(getattr(record, "pipeline_id", None) or "").lower()
+    if asked != held:
+        raise HTTPException(status_code=422, detail={
+            "code": "lead_pipeline_fixed",
+            "message": "A lead keeps the lead pipeline it was made in.",
+        })
 
 
 #: The lead fields the display name is derived from. Touching any of them may

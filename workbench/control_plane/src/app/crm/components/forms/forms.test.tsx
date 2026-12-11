@@ -52,6 +52,19 @@ describe("FormsList", () => {
   });
 });
 
+describe("FormEditor start side (narrow pane)", () => {
+  const side = (startOn?: "settings" | "preview") =>
+    html(createElement(FormEditor, { ...editor, form: of("draft"), startOn }));
+  const settingsHidden = (out: string) => out.includes('class="@container hidden @4xl:block"');
+  const active = (out: string) => /aria-selected="true"[^>]*>[^<]*<\/button>/.exec(out.slice(out.indexOf("Settings</button>") - 400))?.[0] ?? "";
+  it("opens on the Settings by default and on the Preview when asked", () => {
+    expect(settingsHidden(side())).toBe(false);
+    expect(active(side())).toContain(">Settings<");
+    expect(settingsHidden(side("preview"))).toBe(true);
+    expect(active(side("preview"))).toContain(">Preview<");
+  });
+});
+
 const editor = { lists, tab: "edit" as const, onTab: noop, onSave: vi.fn(), onStatus: vi.fn(), onReload: vi.fn(), onRotate: vi.fn(), onBack: noop };
 /** The words of the status buttons in the header. */
 const moves = (out: string) => {

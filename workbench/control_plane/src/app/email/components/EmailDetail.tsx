@@ -1704,17 +1704,20 @@ export function EmailDetail({ email }: EmailDetailProps) {
           <div className="select-text text-sm text-foreground/85 leading-relaxed whitespace-pre-wrap max-w-2xl">
             {fullBodyText}
           </div>
+        ) : !view.bodyHtml && !view.bodyText && view.bodyNotice && !view.bodyRetry ? (
+          <p className="text-sm text-muted-foreground py-4">{view.bodyNotice}</p>
         ) : !view.bodyHtml && !view.bodyText ? (
           <div className="text-sm text-muted-foreground italic py-4">
-            This message has no preview text.{" "}
+            {view.bodyNotice || "This message has no preview text."}{" "}
             <button
               onClick={async () => {
                 setLoadingFullBody(true);
                 try {
                   const fb = await fetchFullBody(view.id);
                   setFullBodyText(fb.body_text || "(empty message)");
-                } catch {
-                  setFullBodyText("(failed to load message)");
+                } catch (err) {
+                  // The gateway says why, such as a mail it cannot prove (task 6066).
+                  setFullBodyText((err as Error)?.message || "(failed to load message)");
                 } finally {
                   setLoadingFullBody(false);
                 }

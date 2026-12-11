@@ -1902,6 +1902,8 @@ workbench can reach a cross-org read.
 > `OPERATOR_CONSOLE_DEFAULT_DEPLOYMENT_LABEL` on the box · provision a REAL
 > customer through the finished UI.
 
+**CP-8 · Take a public form down (task 5900, 2026-12-11).** The fourth gateway act of the operator console, and it needs ADMIN. `crm_conversational.md` CRM-M10 "The takedown" owns it.
+
 **CP-8 · Rename an organization (owner request, 2026-10-27).**
 
 **Status: BUILT 2026-10-27 on branch `org-rename`, not merged.** The two

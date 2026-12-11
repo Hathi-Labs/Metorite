@@ -95,6 +95,16 @@ NOT_FOUND = "Dataset not found."
 MAIL_REFUSED = branded(
     "The data fetch did not run. This chat holds text from email, and Metorite "
     "keeps no copy of email in a dataset. Answer with what you have.")
+
+
+def mail_refused() -> str:
+    """:data:`MAIL_REFUSED`, in the words of a team chat when the chat of this
+    run read one (TC-3a, ``egress.in_words_of_mark``)."""
+    from acb_skills.egress import in_words_of_mark
+
+    return in_words_of_mark(MAIL_REFUSED)
+
+
 #: The refusal while ``DATASETS_ORGS`` does not hold the org.
 OFF_TEXT = "Datasets are off for this organization."
 #: The refusal of a set over the bytes of the org.
@@ -551,7 +561,7 @@ async def create_data_set(
     args_json = _dumps(dict(args or {}))
     columns_json = _dumps(list(columns))
     if await _holds_mail(org, member, run):
-        raise DataSetRefused("mail", MAIL_REFUSED)
+        raise DataSetRefused("mail", mail_refused())
 
     handle = HANDLE_PREFIX + secrets.token_hex(16)
     async with tenant_session(org) as db:

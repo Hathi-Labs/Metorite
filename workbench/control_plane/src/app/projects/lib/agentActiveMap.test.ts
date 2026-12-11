@@ -269,9 +269,11 @@ describe("AMR-23: one routing for every line", () => {
         for (const e of trunk) expect(e.route!.to).toBe("left");
       });
 
-      it("draws the one head on every line but a baton into a trunk node, a tree line too", () => {
+      // AMR-27: a head means that work or a question moves, so a tree line has none.
+      it("draws the one head on a dispatch line and a baton, and no head on a tree line or into a trunk node", () => {
+        const kind = new Map(g.edges.map((e) => [e.id, e.kind]));
         for (const e of flowEdges(g, null)) {
-          if (e.target.startsWith("tk:")) expect(e.markerEnd, e.id).toBeUndefined();
+          if (e.target.startsWith("tk:") || kind.get(e.id) === "tree") expect(e.markerEnd, e.id).toBeUndefined();
           else expect(e.markerEnd, e.id).toBeDefined();
         }
       });

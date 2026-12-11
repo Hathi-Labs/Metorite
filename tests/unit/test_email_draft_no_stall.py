@@ -1069,7 +1069,7 @@ async def test_an_expiry_inside_the_provider_load_keeps_a_whole_context(
 def _capture_write(monkeypatch) -> dict[str, Any]:
     wrote: dict[str, Any] = {}
 
-    async def write(_db, message_id, body_text, body_html, *, stored_bytes):
+    async def write(_db, message_id, body_text, body_html, *, stored_bytes, **_kw):
         wrote.update(message_id=message_id, body_text=body_text,
                      body_html=body_html)
 

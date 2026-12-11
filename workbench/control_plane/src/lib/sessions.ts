@@ -176,8 +176,8 @@ let lastIdentity: { email: string; orgId: string } | null = null;
 /**
  * The last member scope seen in THIS page (fix round 2). Module state, so it
  * lives exactly as long as the page: a real sign-out is a full navigation,
- * and it resets. A deploy restart does not navigate, and it answers
- * `GET /api/auth/me` with a 200 that names nobody.
+ * and it resets. A deploy restart does not navigate, and a page that first
+ * loads in one reads an access that names nobody.
  */
 let lastMemberScope: string | null = null;
 
@@ -521,9 +521,9 @@ export const SIGN_OUT_CONFIRM_MS = 5_000;
  * timeout is "not confirmed", and a caller then clears nothing.
  *
  * Why: NextAuth's client turns a FAILED session fetch into "unauthenticated"
- * and keeps it for the life of the page, and `/api/auth/me` answers 200 with
- * nobody while the gateway restarts. A deploy that restarts both close
- * together looks exactly like a sign-out. Clearing on that would wipe a
+ * and keeps it for the life of the page, and the access of a page that first
+ * loads while the gateway restarts names nobody. A deploy that restarts both
+ * close together looks exactly like a sign-out. Clearing on that would wipe a
  * member who is still signed in.
  */
 export async function confirmSignedOut(
@@ -1705,7 +1705,8 @@ export async function queueSave(
         // (task 5635). The line stops, and the chat says so. A 403 that
         // shows no row (the member's role) does not stop it: no row means
         // no Retry, and the line must open again when the role changes.
-        if (status === 403 && !syncRefusalHidesRow(status, answer.text)) {
+        // A 410 stops it too: the chat was deleted (task 6075).
+        if ((status === 403 || status === 410) && !syncRefusalHidesRow(status, answer.text)) {
           line.blocked = true;
           line.next = undefined;
           line.told = true;

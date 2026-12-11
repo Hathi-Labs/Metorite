@@ -127,6 +127,19 @@ interface ChatRequest {
    *  record of the card, and keeps it only for a steer. It never reaches the
    *  model as an instruction, and no act reads it. */
   cardDraft?: unknown;
+  /** ASK-1 (task 5887): the picks of a waiting question card that the member
+   *  made before writing, on a steer (`lib/typedAnswer.ts` `cardPicksOf`).
+   *  The gateway keeps them only from the run's own member. */
+  cardPicks?: unknown;
+}
+
+/** ASK-1: the card picks of a steer, cut to the shape the gateway reads. */
+function cardPicksField(raw: unknown): { request_id: string; answer: string } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const rid = typeof r.request_id === "string" ? r.request_id : "";
+  const answer = typeof r.answer === "string" ? r.answer.slice(0, 4000) : "";
+  return /^[0-9a-f]{32}$/.test(rid) && answer.trim() ? { request_id: rid, answer } : null;
 }
 
 const LITELLM_BASE_URL =
@@ -759,6 +772,8 @@ export async function POST(req: NextRequest): Promise<Response> {
   const cardDraft = Array.isArray(body.cardDraft)
     ? (body.cardDraft.length > 0 ? body.cardDraft.slice(0, MAX_CARD_DRAFTS) : null)
     : body.cardDraft && typeof body.cardDraft === "object" ? body.cardDraft : null;
+  // ASK-1: one object with a request id and the picks text, or nothing.
+  const cardPicks = cardPicksField(body.cardPicks);
   // A steer follow-up has no words of its own: the gateway's ENGAGE seam
   // makes the stored steers its message. It runs on the gateway path only.
   const followUp = steerFollowUp === true && mode === "copilot" && !!threadId;
@@ -940,6 +955,8 @@ export async function POST(req: NextRequest): Promise<Response> {
             // §18.11: the gateway pops it before the executor, and keeps it
             // only for a steer, after its own checks.
             ...(cardDraft ? { card_draft: cardDraft } : {}),
+            // ASK-1: the gateway pops it, and only a steer carries it.
+            ...(cardPicks ? { card_picks: cardPicks } : {}),
             // WS-63 D-PZ-37: the typed mark, as the chat sent it. Only `true`
             // passes, and the gateway pops it before the executor.
             ...typedField(typed),

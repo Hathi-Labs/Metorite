@@ -88,6 +88,12 @@ interface Props {
    * new panel for the same task (side to full) does not open the form again.
    */
   onWaitTaken?: (n: number) => void;
+  /**
+   * FORGE-W5: "Wait on someone" is a button of the Add row, so the panel draws
+   * none of its own and no empty box. It gives the host the way to open the
+   * form while the form is on (`canAsk`), and `null` while it is not.
+   */
+  onAskReady?: (open: ((from: Element | null) => void) | null) => void;
 }
 
 export function DecisionPanel({
@@ -98,6 +104,7 @@ export function DecisionPanel({
   onMoveToProject,
   waitRequest,
   onWaitTaken,
+  onAskReady,
 }: Props) {
   /** `null` until the first read, and when the routes are off. */
   const [data, setData] = useState<TaskDecisions | null>(null);
@@ -152,10 +159,17 @@ export function DecisionPanel({
     if (giveBack === 0) return;
     // At 390 px and in the full card the panel covers the opener. Then the
     // button of this panel gets the focus, never an element behind it.
-    focusAfterClose(opener.current, waitBox.current?.querySelector("button") ?? null, (el) =>
+    focusAfterClose(opener.current, waitBox.current?.querySelector("button") ?? document.querySelector<HTMLElement>("[data-wait-open]"), (el) =>
       openerReachable(el as unknown as Placed, (x, y) => document.elementFromPoint(x, y)),
     );
   }, [giveBack]);
+
+  // FORGE-W5: the Add row opens the form through this.
+  const canOpen = canOfferAsk(data?.asks ?? null, waitRequest);
+  useEffect(() => {
+    onAskReady?.(canOpen ? openForm : null);
+    return () => onAskReady?.(null);
+  }, [canOpen, openForm, onAskReady]);
 
   // `W` and the menu entry raise `waitRequest`. The form opens once the read
   // shows that the person ask is on for the org. The shell's command seam
@@ -196,6 +210,18 @@ export function DecisionPanel({
     unmatched.splice(at, 1);
     return false;
   });
+
+  // FORGE-W5: with its button in the Add row, a panel that has nothing to say
+  // draws no box at all.
+  const bare =
+    !chip &&
+    shown.length === 0 &&
+    (data.asks ?? []).length === 0 &&
+    others.length === 0 &&
+    !error &&
+    !(canAsk && asking) &&
+    (Boolean(onAskReady) || !canAsk);
+  if (bare) return null;
 
   async function withdraw(askId: string) {
     setWithdrawing(askId);
@@ -310,7 +336,7 @@ export function DecisionPanel({
           }}
         />
       ) : null}
-      {canAsk && !asking ? (
+      {canAsk && !asking && !onAskReady ? (
         <div ref={waitBox}>
           <Button
             variant="ghost"

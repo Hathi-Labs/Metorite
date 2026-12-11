@@ -298,6 +298,48 @@ export interface AgentRun {
    * step is the agent's own: draw it as text and nothing else.
    */
   plan?: AgentPlanStep[] | null;
+  /** The connection that the run was asked on. Display data only. */
+  connection_id?: string | null;
+  /** The box that the run runs on, from the server's record. Display data only. */
+  box?: string | null;
+  /**
+   * FORGE-W5. The files and links that were added to the task while the run
+   * lived. Only the read of ONE run carries it (`GET /agent-runs/{id}`).
+   */
+  results?: AgentResults | null;
+}
+
+/** One file result: the descriptor of `attachments.py`. */
+export interface AgentResultFile {
+  attachment_id: string;
+  kind: "image" | "file";
+  name: string;
+  mime: string;
+  size: number;
+  added_by?: string | null;
+  created_at?: string | null;
+  url: string;
+}
+
+/** One link result: a row of `pm_task_refs`, with the facts of the GitHub App. */
+export interface AgentResultLink {
+  id: string;
+  kind: string;
+  provider: string;
+  ref: string;
+  repo: string | null;
+  number: number | null;
+  url: string | null;
+  title: string | null;
+  state: string | null;
+  checks_state: string | null;
+  merged_at?: string | null;
+  created_at?: string | null;
+}
+
+export interface AgentResults {
+  files: AgentResultFile[];
+  links: AgentResultLink[];
 }
 
 /** The four statuses of a plan step (`agent_runs.PLAN_STATUSES`). */
@@ -805,6 +847,12 @@ export interface AgentPillFacts {
    * else. Without it, the pill reads as it did before EA-13d.
    */
   viewerEmail?: string | null;
+  /**
+   * SW-121e3. The server says nobody can answer the open question
+   * (`open_elicitation.addressee_gone`). An `awaiting` pill then reads
+   * `ASK_AGAIN_TEXT`, neither "Needs you" nor "Waiting for <name>".
+   */
+  gone?: boolean;
   labels?: ReadonlyMap<string, string>;
   /** Task 1045a. The wait of a `waiting` run: `agent_waiting` of the row. */
   waiting?: Pick<AgentWaiting, "on" | "until"> | null;
@@ -815,6 +863,42 @@ export interface AgentPillFacts {
   /** The clock for the minutes of a wait. Tests pass it. */
   nowMs?: number;
 }
+
+/**
+ * SW-121e3. True when the run of the task *taskId* waits on a question that
+ * nobody can answer: the server's key `open_elicitation.addressee_gone`, on a
+ * run that is still open. The task panel holds this fact in its own state, not
+ * in the task row, so a save of the row cannot drop it. False for no run, a run
+ * of another task, an ended or answered run, and a live question.
+ */
+export function runIsGone(
+  run: Pick<AgentRun, "task_id" | "status" | "open_elicitation"> | null | undefined,
+  taskId: string,
+): boolean {
+  if (!run || run.task_id !== taskId) return false;
+  if (run.status !== "awaiting" && run.status !== "in_progress") return false;
+  return run.open_elicitation?.addressee_gone === true;
+}
+
+/**
+ * SW-121e3. The body of the reporting effect of `useRunGone`. It reports
+ * (*taskId*, true) when *gone*, and gives back the cleanup that reports
+ * (*taskId*, false). *callback* is read when it reports, so the newest
+ * callback answers. Nothing reports for a run that is not gone.
+ */
+export function goneReport(
+  callback: () => ((taskId: string, gone: boolean) => void) | undefined,
+  taskId: string,
+  gone: boolean,
+): (() => void) | undefined {
+  if (!gone) return undefined;
+  callback()?.(taskId, true);
+  return () => callback()?.(taskId, false);
+}
+
+/** SW-121e3. The pill of a question that nobody can answer. The agent must ask again. */
+export const ASK_AGAIN_TEXT = "Ask again";
+export const ASK_AGAIN_TITLE = "Nobody can answer this question. The agent must ask again.";
 
 export interface AgentPillText {
   text: string;
@@ -854,6 +938,7 @@ function pillText(
 ): AgentPillText {
   switch (state) {
     case "awaiting":
+      if (facts.gone === true) return { text: ASK_AGAIN_TEXT, title: ASK_AGAIN_TITLE };
       if (isViewer(facts.memberEmail, facts.viewerEmail)) {
         // EA3-50: the question is the viewer's to answer.
         return {
@@ -884,7 +969,7 @@ function pillText(
     case "queued":
       return {
         text: `Queued for ${client}`,
-        title: `${client} starts this run at its next session`,
+        title: `${client} starts this session at its next start`,
       };
     case "stale":
       return {
@@ -899,7 +984,7 @@ function pillText(
     case "failed":
       return {
         text: "Agent failed",
-        title: `The run of ${client} failed`,
+        title: `The session of ${client} failed`,
       };
   }
 }
@@ -1242,7 +1327,7 @@ export function writeFailure(
 ): { text: string; reload: boolean } {
   const why = message?.trim() ?? "";
   if (status === 409) {
-    return { text: why || "This run changed. It now shows the newest state.", reload: true };
+    return { text: why || "This session changed. It now shows the newest state.", reload: true };
   }
   return { text: `${failure}${why ? ` ${why}` : ""} Try again.`, reload: false };
 }
@@ -1593,7 +1678,7 @@ export const RELEASE_COPY = {
 
 /** The confirm text. It names the client, and says what stays. */
 export function releaseBody(clientLabel: string): string {
-  return `${clientLabel} gives this task up. The assignees stay. The task moves to its lane: To Do, or In progress while a pull request is open. Another AI session can then claim it.`;
+  return `${clientLabel} gives this task up. The assignees stay. The task moves back to To Do, or to In progress while a pull request is open. Another agent can then take it.`;
 }
 
 /**
