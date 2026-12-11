@@ -54,7 +54,7 @@ import { accountLinks } from "@/lib/shell/shellNav";
 
 import CardTile from "@/components/ui/CardTile";
 
-import { roveStep, roveStop } from "./rovingFocus";
+import { roveKey, roveMoved, roveStep, roveStop } from "./rovingFocus";
 import { settingsAreaLinks } from "./useSettingsArea";
 import SettingsAreaFrame from "./SettingsAreaFrame";
 import SettingsAreaHome from "./SettingsAreaHome";
@@ -477,6 +477,34 @@ describe("one roving-tabindex list (aroh_look.md §6a, decision 23)", () => {
     expect(roveStop(4, 9, null)).toBe(0);
     expect(roveStop(2, 1, 5)).toBe(1);
     expect(roveStop(0, null, null)).toBe(-1);
+  });
+
+  it("a key with a modifier, and a key from an element that is not a row, do nothing", () => {
+    expect(roveKey({ key: "ArrowDown" }, 0, 4)).toBe(1);
+    for (const mod of ["altKey", "ctrlKey", "metaKey", "shiftKey"] as const) {
+      expect(roveKey({ key: "ArrowDown", [mod]: true }, 0, 4), mod).toBeNull();
+      expect(roveKey({ key: "Home", [mod]: true }, 2, 4), mod).toBeNull();
+    }
+    expect(roveKey({ key: "ArrowDown" }, -1, 4)).toBeNull();
+    expect(roveKey({ key: "End" }, -1, 4)).toBeNull();
+  });
+
+  it("the row with the focus last counts only while the open row is the same", () => {
+    expect(roveMoved(null, 1)).toBeNull();
+    expect(roveMoved({ at: 3, preferred: 1 }, 1)).toBe(3);
+    expect(roveMoved({ at: 3, preferred: 1 }, 2)).toBeNull();
+    expect(roveMoved({ at: 3, preferred: null }, null)).toBe(3);
+    expect(roveMoved({ at: 3, preferred: null }, 0)).toBeNull();
+  });
+
+  it("with two groups the list is still one Tab stop, on the open row of the second group", () => {
+    aroh();
+    as(member(ALL, true), "/settings/agents");
+    view.assistant = true;
+    view.agents = true;
+    const rows = stops(frame());
+    expect(rows.map((r) => r.tab)).toEqual(["-1", "-1", "-1", "-1", "-1", "0"]);
+    expect(rows[5].open).toBe(true);
   });
 
   it("the list is one Tab stop, and it is the open row", () => {
