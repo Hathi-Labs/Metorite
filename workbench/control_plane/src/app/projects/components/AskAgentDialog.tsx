@@ -143,7 +143,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
           quickStart: on,
           taskIds: taskIds.split(","),
           me: me.current,
-          list: agentRunsApi.listForProof,
+          list: (id) => agentRunsApi.list(id, true),
         });
         if (!live) return;
         const usable = askableConnections(found?.connections);
@@ -184,7 +184,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
         text,
         attempt: attempt.current,
         me: email,
-        list: agentRunsApi.listForProof,
+        list: (id) => agentRunsApi.list(id, true),
         stillOpen: () => shown.current,
         start: agentRunsApi.start,
         remember: (id) => keepPlaceOf(email, projectId, id),

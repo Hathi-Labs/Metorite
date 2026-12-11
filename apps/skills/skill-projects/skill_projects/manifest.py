@@ -1715,7 +1715,6 @@ UI_ACTIONS: dict[str, str] = {
     # ── agentRunsApi (WS-55 EA-12c): agent runs on a task ────────────────
     # The tools are PLANNED for EA-12e, the in-product chat (EA12-9).
     "agentRunsApi.list": "agent_runs",
-    "agentRunsApi.listForProof": "agent_runs",
     "agentRunsApi.get": "agent_runs",
     "agentRunsApi.post": "post_agent_activity",
     # EA-12d: "Ask an agent", a member starts a run for their own agent.

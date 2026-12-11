@@ -274,7 +274,7 @@ describe("an open run of the member", () => {
   it("an answer with no list is no proof, and an empty list is", async () => {
     const read = async (body: unknown) => {
       vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body))));
-      return opens(() => agentRunsApi.listForProof("t1"));
+      return opens(() => agentRunsApi.list("t1", true));
     };
     expect(await read({ rows: [] })).toBe(true);
     for (const body of [{}, null, { rows: null }, { detail: "x" }]) expect(await read(body)).toBe(false);
@@ -361,7 +361,7 @@ describe("the wiring of the dialog", () => {
   it("starts in the last known shape, and asks the gateway and the runs for the short one", () => {
     expect(src).toContain("const [quickStart, setQuickStart] = useState(knownQuickStart);");
     expect(src).toContain("keepQuickStart(on);");
-    expect(src).toMatch(/await opensShort\(\{[\s\S]{0,200}list: agentRunsApi\.listForProof,[\s\S]{0,60}if \(!live\) return;/);
+    expect(src).toMatch(/await opensShort\(\{[\s\S]{0,200}list: \(id\) => agentRunsApi\.list\(id, true\),[\s\S]{0,60}if \(!live\) return;/);
     expect(src).toContain("setQuickStart(short);");
     expect(src).toMatch(/setRows\(\[\]\);\s+setQuickStart\(false\);\s+setListFailed\(true\);/);
     // No list yet means no place, so the button stays disabled.
@@ -381,7 +381,7 @@ describe("the wiring of the dialog", () => {
     expect(ASK_COPY.maybeWorking).toMatch(/^Nothing is sent yet/);
     expect(ASK_COPY.maybeArrived).not.toMatch(/nothing is sent/i);
     expect(turn).not.toContain("setText");
-    expect(src).toMatch(/me: email,\s+list: agentRunsApi\.listForProof,\s+stillOpen: \(\) => shown\.current,\s+start: agentRunsApi\.start,/);
+    expect(src).toMatch(/me: email,\s+list: \(id\) => agentRunsApi\.list\(id, true\),\s+stillOpen: \(\) => shown\.current,\s+start: agentRunsApi\.start,/);
   });
 
   it("knows that it closed, also when the page takes it away", () => {
