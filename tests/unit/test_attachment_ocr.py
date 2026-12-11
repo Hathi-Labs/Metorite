@@ -23,7 +23,7 @@ R7 fences, each a test class:
    run two children, and a read that cannot get the slot answers busy.
 6. **The scrubbed env** (:class:`TestTheScrubbedEnv`). No secret of the
    gateway env reaches the child.
-7. **Dark** (:class:`TestTheFlagOff`). With ``ATTACHMENT_OCR`` off, no child
+7. **The flag** (:class:`TestTheFlagOff`). It is on by default (task 6040). Off, no child
    starts and both read paths answer as before, word for word.
 8. **The child file** (:class:`TestTheWorker`). It imports nothing from the
    platform, it names model files that the wheel holds, it never downloads,
@@ -468,7 +468,7 @@ class TestCleanRefusals:
     @needs_real_ocr
     async def test_a_broken_image_gives_one_sentence(self, ocr_on) -> None:
         got = await tools.parse_bounded(b"\x89PNG\r\n\x1a\n" + b"junk" * 50, ".png")
-        assert got == "I could not read this file. It can be damaged."
+        assert got == ocr._REASONS["broken"]
 
     @needs_real_ocr
     async def test_a_decompression_bomb_is_refused(self, ocr_on) -> None:
@@ -916,6 +916,15 @@ class TestTheFlagOff:
         row = SimpleNamespace(filename="clip.gif", mime_type="image/gif", provider="microsoft")
         assert route._no_fetch(row) == ("no_text", ocr.OTHER_IMAGE_SENTENCE)
 
+    def test_the_flag_is_on_by_default_and_false_turns_it_off(self, monkeypatch) -> None:
+        """Task 6040: every customer gets OCR, and one line in the `.env` stops it."""
+        from acb_common.settings import Settings
+
+        monkeypatch.delenv("ATTACHMENT_OCR", raising=False)
+        assert Settings(_env_file=None).attachment_ocr is True
+        monkeypatch.setenv("ATTACHMENT_OCR", "false")
+        assert Settings(_env_file=None).attachment_ocr is False
+
     def test_the_flag_reader_fails_closed(self, monkeypatch) -> None:
         import acb_common
 
@@ -1026,16 +1035,16 @@ class TestTheWorker:
 
     def test_the_child_confines_itself_before_it_reads_the_bytes(self) -> None:
         """The order of main() is the control (fix round 3): check, confine
-        while the child has one thread, preload, close the limits, then
-        stdin. A refactor that preloads first, or reads stdin earlier, fails
-        here."""
+        while the child has one thread, preload, close the limits, put the
+        allow list on (task 6040, C3), then stdin. A refactor that preloads
+        first, or reads stdin earlier, fails here."""
         tree = ast.parse(WORKER.read_text(encoding="utf-8"))
         main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
         calls = [
             ast.unparse(n.func) for n in ast.walk(main) if isinstance(n, ast.Call)
         ]
         steps = ["_limit_self", "_check_landlock", "_confine", "_preload", "_close_limits",
-                 "sys.stdin.buffer.read", "_read"]
+                 "_allow_only", "sys.stdin.buffer.read", "_read"]
         order = [c for c in calls if c in set(steps)]
         assert order == steps, order
 
@@ -1043,7 +1052,7 @@ class TestTheWorker:
 def _run_bpf(
     program: list[tuple[int, int, int, int]], nr: int, arch: int, args: tuple[int, ...] = (),
 ) -> int:
-    """Run a seccomp filter of the worker's four opcodes, for one call.
+    """Run a seccomp filter of the six opcodes of ``child_confine``, for one call.
 
     *args* are the call's arguments, as 64-bit values. The filter reads the
     low and high 32-bit words of each, as the kernel lays them out.
@@ -1063,6 +1072,11 @@ def _run_bpf(
             pc += 1 + (jt if acc == k else jf)
         elif code == 0x35:  # BPF_JMP | BPF_JGE | BPF_K
             pc += 1 + (jt if acc >= k else jf)
+        elif code == 0x45:  # BPF_JMP | BPF_JSET | BPF_K
+            pc += 1 + (jt if acc & k else jf)
+        elif code == 0x54:  # BPF_ALU | BPF_AND | BPF_K
+            acc &= k
+            pc += 1
         elif code == 0x06:  # BPF_RET | BPF_K
             return k
         else:
@@ -1746,7 +1760,8 @@ class TestNoFalseNoWords:
         got = ocr._pdf_answer(["", ""], 200, "pages", layer)
         assert isinstance(got, at.Extracted) and got.ocr and (got.read, got.total) == (2, 200)
         assert ocr.no_words_sentence(got) == (
-            "I read the first 2 of 200 pages of this file by OCR, and OCR found no words in them."
+            "I read the first 2 of 200 pages of this file by OCR, and OCR found no words in them. "
+            + ocr._IF_WORDS
         )
         whole = ocr._pdf_answer([""], 1, None, layer)
         assert ocr.no_words_sentence(whole) == ocr.NO_WORDS_SENTENCE
@@ -1758,7 +1773,8 @@ class TestNoFalseNoWords:
         got = await _text()
         assert got.kind == "no_text", got
         assert got.reason == (
-            "I read the first 15 of 200 pages of this file by OCR, and OCR found no words in them."
+            "I read the first 15 of 200 pages of this file by OCR, and OCR found no words in them. "
+            + ocr._IF_WORDS
         )
 
 
@@ -1877,7 +1893,7 @@ class TestFixRoundThree:
         _attach(ws, SID_A, "blank.pdf", _scan([[]]))
         assert _read(ws, SID_A, "blank.pdf") == (
             "I could not read blank.pdf. I read the first 15 of 200 pages of this file by OCR, "
-            "and OCR found no words in them."
+            "and OCR found no words in them. " + ocr._IF_WORDS
         )
 
 
@@ -1938,7 +1954,7 @@ class TestTheSessionFaultsWithOcr:
         h.on_provider = httpx.ConnectError("the provider is down")
         res = _get(handlers_client, "text")
         assert res.status_code == 502, res.text
-        assert res.json()["detail"] == "The mail provider did not give the file."
+        assert res.json()["detail"] == route._FAILED_FETCH
 
 
 def _slow_provider(monkeypatch: pytest.MonkeyPatch, payload: bytes, seconds: float) -> list[int]:

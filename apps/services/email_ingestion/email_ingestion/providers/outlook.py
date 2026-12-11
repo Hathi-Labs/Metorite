@@ -25,7 +25,9 @@ from typing import Any
 
 import httpx
 from acb_common.invite import SIZE_MAX as INVITE_SIZE_MAX
+from acb_common.linear_text import decode
 
+from ..mail_policy import MAIL_COMPAT32
 from ..sender_auth import first_header
 from .app_credentials import MICROSOFT_OAUTH_BASE, OAuthApp, token_fields
 from .base import (
@@ -50,6 +52,7 @@ from .base import (
     canonical_folder,
     find_unsubscribe_link_in_html,
     guard_client,
+    inline_document,
     normalize_content_id,
     probe_answer,
     received_key,
@@ -182,7 +185,8 @@ def _mail_invite(raw: bytes) -> MailInvite | None:
     if data is None:
         return None
     try:
-        found = message_from_bytes(raw).get_all("Authentication-Results") or []
+        mail = message_from_bytes(raw, policy=MAIL_COMPAT32)
+        found = mail.get_all("Authentication-Results") or []
     except (RecursionError, ValueError, TypeError, LookupError):
         found = []
     return MailInvite(data, first_header([str(v) for v in found]))
@@ -196,7 +200,7 @@ def _calendar_text(raw: bytes) -> str | None:
     belongs to that mail. A stranger writes *raw*, so the count of parts and
     the size of the part are bound."""
     try:
-        todo: deque[Message] = deque([message_from_bytes(raw)])
+        todo: deque[Message] = deque([message_from_bytes(raw, policy=MAIL_COMPAT32)])
         parts: list[Message] = []
         for _ in range(_INVITE_PARTS_MAX):
             if not todo:
@@ -215,11 +219,7 @@ def _calendar_text(raw: bytes) -> str | None:
         data = found.get_payload(decode=True) if found is not None else None
         if not isinstance(data, bytes) or not data or len(data) > INVITE_SIZE_MAX:
             return None
-        charset = found.get_content_charset() or "utf-8"
-        try:
-            return data.decode(charset, "replace")
-        except (LookupError, ValueError):  # a charset that Python does not know
-            return data.decode("utf-8", "replace")
+        return decode(data, found.get_content_charset())
     except (RecursionError, ValueError, TypeError, LookupError):
         return None  # a mail that does not parse holds no invite
 
@@ -2747,14 +2747,19 @@ class OutlookProvider(BaseEmailProvider):
         self, provider_message_id: str, provider_attachment_id: str
     ) -> bytes:
         client = await self._get_client()
-        resp = await client.get(
-            f"/me/messages/{provider_message_id}/attachments/{provider_attachment_id}"
-        )
+        path = f"/me/messages/{provider_message_id}/attachments/{provider_attachment_id}"
+        resp = await client.get(path)
         resp.raise_for_status()
         data = resp.json()
+        if data.get("@odata.type") == _ITEM_ATTACHMENT:
+            # Task 6040: an attached mail has no ``contentBytes``. ``$value``
+            # gives its MIME text, the bytes of an ``.eml`` file.
+            raw = await client.get(f"{path}/$value")
+            raw.raise_for_status()
+            return raw.content
         # Graph API returns content as base64 in contentBytes
         import base64
-        return base64.b64decode(data.get("contentBytes", ""))
+        return base64.b64decode(data.get("contentBytes") or "")
 
     async def get_calendar_text(self, provider_message_id: str) -> str | None:
         """The text of the calendar part of one mail, or None (CE-16c)."""
@@ -3117,10 +3122,12 @@ def _id_form(pid: str) -> str:
     return "plain"
 
 
+#: The Graph type of an attached Outlook item: a mail, an event or a contact.
+_ITEM_ATTACHMENT = "#microsoft.graph.itemAttachment"
 #: The Graph types of a part that holds no bytes of its own: an attached
 #: Outlook item and a link to a cloud file.
 _NO_BYTES_TYPES = frozenset({
-    "#microsoft.graph.itemAttachment", "#microsoft.graph.referenceAttachment",
+    _ITEM_ATTACHMENT, "#microsoft.graph.referenceAttachment",
 })
 #: The room for the metadata that Graph counts in the ``size`` of a part.
 _SIZE_SLACK = 64 * 1024
@@ -3156,19 +3163,25 @@ def _outlook_attachments(raw: dict) -> list[Attachment]:
     screenshots referenced from the HTML via ``cid:``) in the same
     ``attachments`` collection as real files, flagged with ``isInline: true``.
     Skip those — they belong in the body, not the attachment list — otherwise a
-    signature with three logos shows as "3 attachments".
+    signature with three logos shows as "3 attachments". An inline part that is
+    no picture is a file (``base.inline_document``, task 6040).
+
+    Graph gives an attached mail no type, so its row gets ``message/rfc822``.
     """
     out: list[Attachment] = []
     for att in raw.get("attachments", []) or []:
-        if att.get("isInline"):
+        if att.get("isInline") and not inline_document(att.get("name"), att.get("contentType")):
             continue
         out.append(Attachment(
             id=att["id"],
-            filename=att.get("name", "attachment"),
-            mime_type=att.get("contentType", "application/octet-stream"),
+            filename=att.get("name") or "attachment",
+            mime_type=att.get("contentType") or (
+                "message/rfc822" if att.get("@odata.type") == _ITEM_ATTACHMENT
+                else "application/octet-stream"),
             size_bytes=att.get("size", 0),
             provider_attachment_id=att["id"],
             provider_part_id=att["id"],
+            inline=bool(att.get("isInline")),
         ))
     return out
 

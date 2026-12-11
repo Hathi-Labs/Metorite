@@ -571,7 +571,8 @@ class TestTheTeamChannelPolicyPurge:
 
 
 _CHAT_TABLES = ("team_channels", "team_channel_messages", "team_channel_readers",
-                "team_channel_imports")
+                "team_channel_imports", "team_channel_insights",
+                "team_channel_insight_marks")
 
 
 def _seed_team_chat(conn, org: str) -> None:
@@ -596,6 +597,16 @@ def _seed_team_chat(conn, org: str) -> None:
         "INSERT INTO team_channel_imports (organization_id, channel_id, imported_by, "
         "tz) VALUES (CAST(:o AS uuid), CAST(:c AS uuid), 'a@x.test', 'UTC')"),
         {"o": org, "c": cid})
+    # TC-5a (task 6077): one insight of the message, and one mark of the owner.
+    conn.execute(text(
+        "INSERT INTO team_channel_insights (organization_id, channel_id, message_id, kind, "
+        "label) SELECT organization_id, channel_id, id, 'promise', 'x' "
+        "FROM team_channel_messages WHERE channel_id = CAST(:c AS uuid)"), {"c": cid})
+    conn.execute(text(
+        "INSERT INTO team_channel_insight_marks (organization_id, insight_id, user_id, state) "
+        "SELECT i.organization_id, i.id, r.user_id, 'not_needed' FROM team_channel_insights i "
+        "JOIN team_channel_readers r ON r.channel_id = i.channel_id "
+        "WHERE i.channel_id = CAST(:c AS uuid)"), {"c": cid})
 
 
 def _chat_counts(conn, org: str) -> dict[str, int]:
@@ -709,6 +720,8 @@ class TestTheExclusionCannotGoStale:
             # CRM-FORMS S2 (task 4936, migration 612): the web forms and their
             # submissions.
             "crm_form_submissions", "crm_forms",
+            # CRM-FORMS WF-4 LP-3 (task 5900, migration 702): the pictures.
+            "crm_form_pictures",
             # CRM-FORMS S4 (task 1439, migration 622): the consent records.
             "crm_consents",
             # CRM-FORMS S13b (task 5349, migration 644): the thank-you mail queue.

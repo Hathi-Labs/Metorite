@@ -28,3 +28,13 @@ describe("a mail with no date", () => {
     expect(fullDateLabel(iso)).toContain("2020");
   });
 });
+
+// Task 6066: a mail that nothing proves has no body, and the pane says why.
+describe("a mail whose text cannot be read", () => {
+  it("carries the words of the gateway beside the body, never in it", () => {
+    const moved = mapEmail({ id: "m1", body_text: "", body_notice: "This mail moved." });
+    expect(moved.bodyNotice).toBe("This mail moved.");
+    expect(moved.bodyText).toBe("");
+    expect(mapEmail({ id: "m2", body_notice: null }).bodyNotice).toBeUndefined();
+  });
+});

@@ -258,7 +258,9 @@ async def _status_entries(
 ) -> list[TimelineEntry]:
     """Status changes are merged in from their own log, not re-read from the
     activity that mirrors them: the log carries ``dwell_seconds``, which is the
-    part a human actually reads off a timeline ("sat in Proposal for 11 days")."""
+    part a human actually reads off a timeline ("sat in Proposal for 11 days").
+
+    Moves only: the ``entered`` row of a record (CRX 4a) is no change."""
     from gateway.routes.crm.pipeline import ENTITY_TYPES
 
     entity_type = ENTITY_TYPES.get(entity.slug)
@@ -268,7 +270,7 @@ async def _status_entries(
         text(
             "SELECT * FROM crm_status_changes "
             "WHERE entity_type = :entity_type "
-            "AND entity_id = CAST(:record_id AS uuid) "
+            "AND entity_id = CAST(:record_id AS uuid) AND event = 'move' "
             + ("ORDER BY changed_at DESC NULLS LAST, id DESC LIMIT :limit" if strict
                else "ORDER BY changed_at DESC LIMIT :limit")
         ),

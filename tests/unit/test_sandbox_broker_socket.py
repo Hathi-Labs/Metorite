@@ -549,6 +549,27 @@ async def test_a_server_that_is_down_gives_unavailable_and_no_fallback(
     assert local_docker.calls == [] and gateway._compute_live == {}
 
 
+async def test_t6028_a_lost_reply_is_not_a_failed_connect(sock_path: str) -> None:
+    """Task 6028: a broker that took the request and closed gives
+    ``SandboxLost``, because the work may have run. No socket at all gives
+    plain ``SandboxUnavailable``. Mutation: one class for both -> red."""
+    async def drop(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.read(4)
+        writer.close()
+
+    path = sock_path
+    with pytest.raises(sb.SandboxUnavailable) as none:
+        await client.call(path, {"verb": "status"}, wait_s=5)
+    assert not isinstance(none.value, sb.SandboxLost)
+    server = await asyncio.start_unix_server(drop, path)
+    try:
+        with pytest.raises(sb.SandboxLost) as lost:
+            await client.call(path, {"verb": "status"}, wait_s=5)
+        assert "nothing ran" not in str(lost.value)
+    finally:
+        server.close()
+
+
 async def test_a_closed_server_gives_unavailable(
     env: dict[str, Any], docker: ComputeDocker, sock_path: str,
 ) -> None:
@@ -997,6 +1018,21 @@ async def test_a_tools_error_that_is_not_a_sandbox_error_is_failed(
                 await gateway.exec(handle, TOOL_COMMAND, 10)
         assert not isinstance(caught.value, sb.SandboxError)
         await gateway.release_tool(handle)
+
+
+async def test_t6028_a_lease_that_faults_is_a_sandbox_that_did_not_start(
+    gateway: sb.SandboxBroker, tools_served: BrokerServer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 6028: a lease runs no user code, so a fault of the broker unit in
+    it is ``SandboxUnavailable``, which run_tool and run_module answer.
+    Mutation: drop the catch of ``lease_tool`` -> red."""
+    async def fail(*_a: Any, **_k: Any) -> Any:
+        raise KeyError("boom")
+
+    monkeypatch.setattr(tools_served.broker, "acquire_tool_bound", fail)
+    with bound_run(ORG), pytest.raises(sb.SandboxUnavailable) as caught:
+        await gateway.acquire_tool()
+    assert not isinstance(caught.value, sb.SandboxLost) and "boom" not in str(caught.value)
 
 
 async def test_a_full_server_answers_busy_at_once(

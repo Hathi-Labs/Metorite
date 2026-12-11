@@ -10,6 +10,7 @@
 
 import type { CrmOwner } from "../filterBar";
 import type { DealPipeline } from "../types";
+import type { FormModuleIn } from "./moduleFromForm";
 
 /** What a visitor types into one input. */
 export type FormFieldType = "text" | "email" | "phone" | "textarea" | "select" | "checkbox" | "number" | "date";
@@ -19,6 +20,8 @@ export type FieldMapping = {
   target_id: string;
   /** A lead column or `custom.<key>`. For a deal: `contact.email`, `deal.custom.<key>`. */
   field_key: string;
+  /** WF-2d: a column of the person that the same answer fills too, such as `contact.email`. Beside a module field only. */
+  also?: string | null;
 };
 
 export type FormField = {
@@ -239,6 +242,9 @@ export type FormTestResult = {
   door: string;
 };
 
+/** The answer of `POST /crm/forms/{id}/module` (WF-2d): the form, and the module that it feeds now. */
+export type FormModuleMade = { form: Form; target: FormTargetDef };
+
 export type FormsLists = {
   pipelines: DealPipeline[];
   /** The lead pipelines of the org. Absent in an older fixture. */
@@ -246,6 +252,9 @@ export type FormsLists = {
   owners: CrmOwner[];
   targets: FormTargetDef[];
 };
+
+/** A picture of a landing page, from `POST /crm/forms/pictures` (WF-4 LP-3). The page shows it, and it has no address. `name` is the file that a member chose. */
+export type PictureMade = { id: string; width: number; height: number; bytes: number; name: string | null };
 
 /** The API the UI uses. The gateway client implements it. */
 export interface FormsApi {
@@ -261,9 +270,15 @@ export interface FormsApi {
   /** The owner of the mailbox approves the saved text of the thank-you mail (S13b). */
   approveMail(id: string, version: number): Promise<Form>;
   remove(id: string): Promise<void>;
+  /** Make a module from the questions, and send the answers there. One transaction. A CRM admin only. */
+  makeModule(id: string, body: FormModuleIn): Promise<FormModuleMade>;
   embed(id: string): Promise<FormEmbed>;
   /** The page of unsaved edits, as HTML. Show it in a sandboxed frame only. */
   preview(input: FormPreviewIn, signal?: AbortSignal): Promise<string>;
+  /** Keep one picture for a landing page. `data` is the file as base64, and `name` its file name. */
+  picture(data: string, name: string): Promise<PictureMade>;
+  /** The file name of each picture that the company holds. One that is gone is absent. */
+  pictureNames(ids: string[]): Promise<{ items: { id: string; name: string | null }[] }>;
   /** One page of the answers, newest first, with the counts of the whole form. */
   submissions(id: string, cursor?: string | null): Promise<SubmissionPage>;
   /** Run the write of a real answer and keep nothing. A CRM admin only. */

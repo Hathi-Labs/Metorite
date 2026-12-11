@@ -62,6 +62,7 @@ from typing import Any
 from acb_common import get_logger
 from gateway.form_targets import Made, SubmitContext
 from gateway.routes.crm.core import (
+    LEADS,
     assert_writable,
     bump_last_activity,
     compute_lead_name,
@@ -69,6 +70,8 @@ from gateway.routes.crm.core import (
     load_default_status,
 )
 from gateway.routes.crm.field_studio import custom_for_create
+from gateway.routes.crm.pipeline import ORIGIN_LIVE, record_entry
+from gateway.studio import objects_store
 from sqlalchemy import text
 
 _log = get_logger("gateway.crm.form_lead")
@@ -79,6 +82,9 @@ LEAD_COLUMN_KEYS: frozenset[str] = frozenset({
     "website", "industry", "no_of_employees", "annual_revenue", "lead_source",
     "description",
 })
+
+#: The writer of what a form made with no member behind it.
+FORM_ACTOR = "system:form"
 
 #: The longest ``description`` of a minimal lead.
 DESCRIPTION_MAX = 8000
@@ -147,11 +153,19 @@ def today_utc() -> datetime:
     return now.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
+#: The longest wait of a post for a lock, in milliseconds (the form row and a
+#: person). A visitor holds a connection of the gateway for the whole wait.
+ROW_WAIT_MS = 1_000
+
+
 async def lock_key(db: Any, org: str, kind: str, key: str) -> None:
     """``pg_advisory_xact_lock`` on the org, a kind and a key. The lead target
     and the deal target take the same ``email`` and ``phone`` keys, so a lead
-    post and a deal post of one person run one after the other (S7, B6)."""
-    await db.execute(text(_LOCK_SQL), {"k": f"crm-form:{org}:{kind}:{key}"})
+    post and a deal post of one person run one after the other (S7, B6).
+    The wait has a bound (:data:`ROW_WAIT_MS`). Past it, ``StoreBusy``, and the
+    ``create`` of the post fails, so the retry job runs it again."""
+    async with objects_store.bounded_wait(db, ROW_WAIT_MS):
+        await db.execute(text(_LOCK_SQL), {"k": f"crm-form:{org}:{kind}:{key}"})
 
 
 async def find_match(db: Any, email: str | None, phone: str | None) -> tuple[str, str, str | None] | None:
@@ -238,6 +252,8 @@ async def _insert_lead(ctx: SubmitContext, values: dict[str, Any], custom: dict[
     if checked:
         row_values["custom"] = checked
     row = await insert_row(ctx.db, "crm_leads", row_values)
+    # CRX 4a: the entry row. A failed one keeps the lead, and a twin makes none.
+    await record_entry(ctx.db, LEADS, row, actor=FORM_ACTOR, origin=ORIGIN_LIVE)
     return str(row.id)
 
 
@@ -282,7 +298,7 @@ async def _full(ctx: SubmitContext) -> Made:
         if await ctx.recent(kind, record_id):
             return Made("duplicate", kind, record_id)
         owner = match_owner if await ctx.active(match_owner) else await ctx.owner(False)
-        note_by = owner or "system:form"
+        note_by = owner or FORM_ACTOR
         await add_activity(ctx.db, ctx.org, kind="note", record_kind=kind, record_id=record_id,
                            subject=note_subject(ctx.form_name), body=ctx.summary,
                            created_by=note_by, due_at=None, form_id=ctx.form_id)
@@ -291,7 +307,7 @@ async def _full(ctx: SubmitContext) -> Made:
     owner = await ctx.owner(True)
     lead_id = await _insert_lead(ctx, columns, custom, owner)
     await _first_task(ctx, "lead", lead_id, owner, ctx.place_note)
-    return Made("needs_fix" if ctx.broken else "created", "lead", lead_id)
+    return Made("needs_fix" if ctx.broken else "created", "lead", lead_id, new=True)
 
 
 async def minimal_twin(ctx: SubmitContext, live: dict[str, str],
@@ -332,7 +348,7 @@ async def _minimal(ctx: SubmitContext) -> Made:
     owner = await ctx.owner(True)
     lead_id = await _insert_lead(ctx, keep, None, owner)
     await _first_task(ctx, "lead", lead_id, owner, ctx.place_note)
-    return Made("needs_fix", "lead", lead_id)
+    return Made("needs_fix", "lead", lead_id, new=True)
 
 
 async def create_lead(ctx: SubmitContext) -> Made:
@@ -340,6 +356,8 @@ async def create_lead(ctx: SubmitContext) -> Made:
     try:
         async with ctx.db.begin_nested():
             return await _full(ctx)
+    except objects_store.StoreBusy:
+        raise  # a lock that stays busy: a minimal lead would skip the lock and race
     except Exception as exc:  # the minimal lead keeps the answers
         _log.warning("crm.form_lead.full_write_failed", form_id=ctx.form_id,
                      error_class=type(exc).__name__)
@@ -348,6 +366,7 @@ async def create_lead(ctx: SubmitContext) -> Made:
 
 
 __all__ = [
+    "FORM_ACTOR",
     "LEAD_COLUMN_KEYS",
     "add_activity",
     "create_lead",
