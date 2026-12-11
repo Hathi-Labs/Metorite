@@ -1888,7 +1888,7 @@ async def _seed_aliases(db: Any, module: str, pairs: list[tuple[str, str]],
     """Keep each alias set of two or more values as the org's value-alias
     fact (WS-53 §18.16 part 6), in ``zoho:questions`` under ``aliases``, so
     ``org_facts`` names it. Only for an org on ``CRM_QUESTIONS_ORGS``, and
-    never for a call of the sandbox door, which writes nothing (CRX 5f). A
+    never for a call of the sandbox door, which writes no row (CRX 5f). A
     savepoint holds the write, so a fault never fails the total."""
     from gateway.crm_sync import runs
     from gateway.crm_sync.questions import QUESTIONS_ROW
@@ -2161,7 +2161,9 @@ async def compute(
         entity, measure=measure, group_by=group_by, field=field, group_field=group_field,
         bucket=bucket, pairs=pairs, params=params, user=user, fields=fields,
         timeout_ms=None,
-        timed_out={**TIMEOUT_DETAIL, "long_read": True} if allowed else TIMEOUT_DETAIL,
+        # A script takes no long read (CRX 5f), so its answer offers none.
+        timed_out=({**TIMEOUT_DETAIL, "long_read": True}
+                   if allowed and not _AT_THE_DOOR.get() else TIMEOUT_DETAIL),
         group_field2=group_field2, group_page=group_page, group_page_size=group_page_size,
         query=query, link=link,
     )
@@ -2173,7 +2175,7 @@ _SEEN_ENTITY: contextvars.ContextVar[str] = contextvars.ContextVar(
     "crm_aggregate_entity", default="")
 
 #: CRX 5f: True in a call of the sandbox door, where :func:`_seed_aliases`
-#: writes nothing. Fence: ``tests/unit/test_crm_door_reads_r8.py``.
+#: writes no row. Fence: ``tests/unit/test_crm_door_reads_r8.py``.
 _AT_THE_DOOR: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "crm_aggregate_at_the_door", default=False)
 

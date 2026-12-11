@@ -157,6 +157,16 @@ _EXEMPT = {
     # the start, each batch and the Undo refuse a Mirror CRM too, and
     # `test_crm_imports_r8.py` proves it.
     "imports.py",
+    # CRX 6c (task 6130): the bulk edit. It writes the runs of the import, and
+    # records through `records.patch_record`, which holds the guard. The count,
+    # the start, each batch and the Undo refuse a Mirror CRM too, and
+    # `test_crm_bulk_edit_r8.py` proves it.
+    "bulk_edit.py",
+    # CRX 6d (task 6114): the Recycle bin. The delete for good, and the daily
+    # clean-up, write `crm_deleted_records` only, in each mode: they erase personal
+    # data. The restore calls `refuse_in_mirror_mode` and `assert_writable` first,
+    # and `test_crm_recycle_r8.py` proves it.
+    "recycle.py",
 }
 
 
@@ -540,6 +550,9 @@ _RAW_WRITE = re.compile(
 #: a reason. A bookkeeping write on a row that a guarded function already loaded
 #: is fine. A new entry needs a reason a reviewer accepts.
 _RAW_ALLOW = {
+    # CRX 6d: the writes of a restore. Only `recycle.restore_in` calls them, and it
+    # runs `refuse_in_mirror_mode` and `assert_writable` before any of them.
+    "recycle.py::_put_record", "recycle.py::_put_timeline", "recycle.py::_put_links",
     # Bump `last_activity_at` after a guarded activity write.
     "core.py::bump_last_activity",
     # The mirror's own bypass and the legacy upsert helpers (not routes).

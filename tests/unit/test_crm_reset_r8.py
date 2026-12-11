@@ -94,6 +94,8 @@ EMPTIED = (
     "crm_value_group_members", "crm_value_groups",
     # CRX 6a: an import holds the rows of a file of the old account.
     "crm_import_rows", "crm_import_runs",
+    # CRX 6d: the bin holds deleted records of the old account.
+    "crm_deleted_records",
 )
 #: What the start over keeps. The same set as ``core.RESET_KEEPS``.
 KEPT = ("crm_settings", "crm_views", "crm_sync_runs", "crm_auto_lead_cursors",
@@ -329,6 +331,10 @@ def _seed(p: Any, org: str, *, tag: str, deals: int, status: str = "disconnected
             "'[]'::jsonb, '[]'::jsonb, 1, 'a@x.test') RETURNING id) "
             "INSERT INTO crm_import_rows (organization_id, run_id, n, cells) "
             "SELECT CAST(:o AS uuid), id, 1, '[]'::jsonb FROM r"), o)
+        c.execute(text(
+            "INSERT INTO crm_deleted_records (organization_id, entity, record_id, title, "
+            "deleted_by, record) VALUES (CAST(:o AS uuid), 'leads', gen_random_uuid(), 'A', "
+            "'a@x.test', '{}'::jsonb)"), o)
         c.execute(text(
             "INSERT INTO crm_module_records (organization_id, module, ext_source, "
             "ext_id, name, fields) VALUES (CAST(:o AS uuid), 'Products', 'zoho', "

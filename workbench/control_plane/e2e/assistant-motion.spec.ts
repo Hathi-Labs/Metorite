@@ -609,7 +609,11 @@ test.describe("the phone opens on the chat, and one nudge (WS-62 CF-2)", () => {
     await expectNoLanding(page);
 
     // A new session that lands on a deep link: the page shows, the chat waits.
-    await page.evaluate(() => sessionStorage.removeItem("cc-shell-chat-landed"));
+    // The key goes at the start of the next document, not on this page (task
+    // 6140). This page can still make its landing decision late, when the
+    // chat list arrives. It then finds no key and sets it again before the
+    // navigation, and the last line fails for a reason that is not the link.
+    await page.addInitScript(() => sessionStorage.removeItem("cc-shell-chat-landed"));
     await page.goto("/?from=link");
     await expectNoLanding(page);
     expect(await page.evaluate(() => sessionStorage.getItem("cc-shell-chat-landed"))).toBeNull();

@@ -1075,6 +1075,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_answer_first.py.
     crm_answer_first_orgs: str = ""
 
+    # `crm_bulk_edit_orgs` (CRX rung 6c, task 6130, 2026-12-11) lists the
+    # organization ids whose CRM admins may change the owner or one field of
+    # many records at once (`crm_complete.md` §12 6c), in the grammar of
+    # `crm_orgs`. Default empty means NO organization (fail closed): each
+    # `/crm/bulk` path answers 404, and no list shows a checkbox. The one reader
+    # is `gateway.routes.crm.flags.bulk_edit_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_bulk_edit_r8.py.
+    crm_bulk_edit_orgs: str = ""
+
     # `crm_catalogue_orgs` (WS-53 CRM-Q31-1, 2026-10-17) lists the
     # organization ids that get the CRM catalogue for the AI
     # (`crm_platform.md` §18.13.4), in the grammar of `crm_orgs`. Default
@@ -1448,6 +1459,17 @@ class FlagRegistry(BaseSettings):
     # flip on a box is gate `enforcement-flip`. Fence:
     # tests/unit/test_crm_questions.py.
     crm_questions_orgs: str = ""
+
+    # `crm_recycle_bin_orgs` (CRX rung 6d, task 6114, 2026-12-11) lists the
+    # organization ids with a Recycle bin of the CRM (`crm_complete.md` §12 6d),
+    # in the grammar of `crm_orgs`. Default empty means NO organization (fail
+    # closed): a delete keeps nothing, each `/crm/recycle` path answers 404, and
+    # `GET /crm/mode` leaves out `recycle`. The one reader is
+    # `gateway.routes.crm.flags.recycle_bin_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_recycle_r8.py.
+    crm_recycle_bin_orgs: str = ""
 
     # `crm_saved_funnels_orgs` (CRX rung 5e, 2026-12-11) lists the organization
     # ids whose members save a funnel and pin it to the CRM Home

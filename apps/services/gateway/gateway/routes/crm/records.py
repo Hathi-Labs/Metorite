@@ -28,6 +28,7 @@ functions below, so there is exactly one implementation of each rule.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
@@ -35,7 +36,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from acb_common import name_match
 from fastapi import Depends, Header, HTTPException, Query, Request
-from gateway.routes.crm import touch
+from gateway.routes.crm import flags, recycle, touch
 from gateway.routes.crm.core import (
     CLOSING_TYPES,
     CONTACTS,
@@ -105,7 +106,7 @@ from gateway.routes.crm.pipeline import (
 )
 from gateway.routes.crm.record_events import Staged
 from gateway.routes.projects.core import require_precondition
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 #: What a caller reads when a query name or value holds a NUL (CRM-Q25c).
@@ -251,6 +252,9 @@ class DeleteResponse(BaseModel):
     #: ``crm_zoho_tombstones`` row was written, so the next sync cycle will
     #: delete it there too. The caller is told the deletion leaves this app.
     zoho_delete_queued: bool = False
+    #: CRX 6d (task 6114): the row of the Recycle bin, for the Undo. Absent when
+    #: nothing was kept, so an org off the flag gets the answer of before.
+    recycle_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 # ── Shared behaviour ────────────────────────────────────────────────────────
@@ -373,6 +377,8 @@ async def _check_stage_in_pipeline(
     """422 ``stage_not_in_pipeline`` when a pipeline lists stages and the deal's
     stage is not one of them. A pipeline with no listed stage allows any.
     *lead*: the status of a new lead in its lead pipeline (CRM-M4b)."""
+    words = ("This status is not in the lead's pipeline." if lead
+             else "This stage is not in the deal's pipeline.")
     if not lead:
         # CRM-M3c: hold the place before the read, so no removal lands between
         # this check and the write.
@@ -380,6 +386,7 @@ async def _check_stage_in_pipeline(
         if not held and not pipeline_id:
             # The default board shows a deal with no pipeline, so its stages count.
             pipeline_id = await default_pipeline_id(db)
+            words = "This stage is not on the board of the default pipeline."
     if not pipeline_id or not status_id:
         return
     row = (await db.execute(
@@ -394,10 +401,7 @@ async def _check_stage_in_pipeline(
     if row is not None and int(row.total or 0) and not int(row.hit or 0):
         raise HTTPException(status_code=422, detail={
             "code": "stage_not_in_pipeline",
-            "message": (
-                "This status is not in the lead's pipeline." if lead
-                else "This stage is not in the deal's pipeline."
-            ),
+            "message": words,
         })
 
 
@@ -535,7 +539,7 @@ async def create_record(
 
 async def patch_record(
     entity: Entity, record_id: str, payload: BaseModel, user: UserContext,
-    *, if_match: str | None = None,
+    *, if_match: str | None = None, within: Any = None,
 ) -> dict:
     """Update a record. A body that moves ``status_id`` is a status TRANSITION.
 
@@ -551,8 +555,14 @@ async def patch_record(
     ``detail.current``, before any write. With a header, the row is read
     ``FOR UPDATE``, so no other write lands between the check and this write.
     With no header, the statements are the statements of before.
+
+    CRX 6c: *within* is the session of a caller that changes many records in one
+    transaction (``bulk_edit.py``). Such a caller moves no stage, because the
+    events of a move leave after the commit, and this function does not see it.
     """
     values = clean_payload(payload)
+    if within is not None and "status_id" in values:
+        raise ValueError("a write in the caller's session moves no stage")
     given_custom = values.pop("custom", None)
     validate_source(values)
     # An endpoint called DIRECTLY gets FastAPI's sentinel, not a string. Only a
@@ -560,7 +570,8 @@ async def patch_record(
     guarded = isinstance(if_match, str)
     staged = Staged()
     moved: list[dict[str, Any]] = []
-    async with _tenant_session() as db:
+    own = contextlib.nullcontext(within) if within is not None else _tenant_session()
+    async with own as db:
         record = await require_row(db, entity.table, record_id, entity.label, lock=guarded)
         if guarded:
             require_precondition(record, if_match, row_to_dict(record, entity.model))
@@ -587,7 +598,9 @@ async def patch_record(
             values.get("status_id") is not None
             and str(values["status_id"]) != str(getattr(record, "status_id", "") or "")
         )
-        if entity is DEALS and ("pipeline_id" in values or stage_changes):
+        pipeline_changes = "pipeline_id" in values and (
+            str(values["pipeline_id"] or "") != str(getattr(record, "pipeline_id", "") or ""))
+        if entity is DEALS and (pipeline_changes or stage_changes):
             await _check_stage_in_pipeline(
                 db,
                 values.get("pipeline_id", getattr(record, "pipeline_id", None)),
@@ -677,7 +690,9 @@ async def delete_record(
     must not leave a tombstone that would delete a live Zoho record.
     """
     async with _tenant_session() as db:
-        record = await require_row(db, entity.table, record_id, entity.label)
+        # CRX 6d: the bin copies the record, so it holds the row to the commit.
+        binned = flags.recycle_bin_allowed(current_tenant())
+        record = await require_row(db, entity.table, record_id, entity.label, lock=binned)
         await assert_writable(db, current_tenant(), entity, None, row=record)
         cascaded: dict[str, int] = {}
         for table, column in entity.cascades:
@@ -685,6 +700,8 @@ async def delete_record(
         queued = await record_zoho_tombstone(
             db, entity, record, deleted_by=actor(user),
         )
+        # Before the line below, so the bin holds the touches that it clears.
+        recycle_id = await recycle.keep(db, entity, record, who=actor(user))
         if entity is LEADS:
             # CRX 2a (DPDP): the touch that the deals of this lead copied.
             await touch.clear_copies(db, record)
@@ -694,7 +711,7 @@ async def delete_record(
         )
         return DeleteResponse(
             deleted=record_id, entity=entity.slug, cascaded=cascaded,
-            zoho_delete_queued=queued,
+            zoho_delete_queued=queued, recycle_id=recycle_id,
         )
 
 
