@@ -97,10 +97,13 @@ export default function MailRichEditor({
   const wasFocused = useRef(false);
   const wrap = useRef<HTMLDivElement>(null);
   const [link, setLink] = useState<{ from: number; to: number } | null>(null);
+  // The editor calls back later, so it reads the newest props from refs.
   const emit = useRef(onChange);
-  emit.current = onChange;
   const limit = useRef(maxLength);
-  limit.current = maxLength;
+  useEffect(() => {
+    emit.current = onChange;
+    limit.current = maxLength;
+  });
 
   const editor = useEditor({
     extensions: mailExtensions(),
@@ -189,7 +192,9 @@ export default function MailRichEditor({
     },
   });
   const ed = useRef<Editor | null>(null);
-  ed.current = editor;
+  useEffect(() => {
+    ed.current = editor;
+  }, [editor]);
 
   // A text that the card changed (a redraft, a toolbar of the text box) goes in.
   useEffect(() => {
