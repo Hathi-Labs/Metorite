@@ -1,305 +1,1179 @@
-/**
- * The pure half of `/studio/mcp-tools` (WS-STU B1b-4).
- *
- * An admin reads the MCP tools of the connected servers and approves the text
- * of each one. This file reads the catalog rows, makes their text visible,
- * builds the path-safe URLs and holds the words. It draws nothing.
- *
- * ⚠️ The rule of this screen: the admin sees ALL of the text that the hash
- * covers, or cannot approve. The hash covers the tool name, the description
- * and the four hints. So the description that the dialog shows is never cut
- * here. The gateway already cuts it at 1,000 code points. A description that
- * is longer than that bound shows cut, and then Approve is off.
- *
- * ⚠️ The description comes from a server that the org does not own. It is
- * untrusted text. Each character that a reader cannot see, and each space
- * other than U+0020, shows as a visible mark such as `[U+200B]`
- * (`visibleText`). The page draws the result as plain text. It is never HTML
- * and never markdown.
- *
- * ⚠️ `textHash` is the hash that the catalog row SHOWED. The browser never
- * computes a hash. The server compares it with the hash of the current text.
- *
- * Fences: `mcpToolsModel.test.ts`.
- */
+"use client";
 
-/**
- * The most code points of one description. The gateway cuts at this bound
- * (`mcp_actions.DESCRIPTION_CHARS`), and it counts code points, not UTF-16 units.
- */
-export const MAX_DESCRIPTION_CHARS = 1_000;
-/** The most code points of the short text of a list row. The dialog shows the whole text. */
-export const PREVIEW_CHARS = 280;
-/** The most characters of one name. */
-export const MAX_NAME_CHARS = 120;
-/** The grammar of a server key (`MCP_SERVER_NAME` of the gateway). */
-export const SERVER_RE = /^[a-z0-9][a-z0-9-]{0,48}[a-z0-9]$/;
-/** The grammar of a tool name (`MCP_TOOL_NAME` of the gateway). */
-export const TOOL_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
-/** A hash that the server sends and takes: 64 lowercase hex characters. */
-export const HASH_RE = /^[0-9a-f]{64}$/;
+// ── The CRM's client store ────────────────────────────────────────────────
+//
+// zustand, like the tasks and email apps. Deliberately thin: the view state
+// lives in the URL (urlState.ts) and the board's geometry is pure
+// (board.ts) — what is left here is the server data, the in-flight flags, and
+// the one refusal banner.
+//
+// Rule this store keeps: a refusal must SURFACE and the list must re-read
+// (workbench/AGENTS.md — "a control that silently no-ops reads as broken, and
+// a stale row after a 409 reads as success"). So every write path sets
+// `error` on failure and re-fetches on every response, refusals included.
 
-/** The four hints, in the order of `MCP_HINT_NAMES`, with the words of the page. */
-export const HINTS = [
-  { key: "readOnlyHint", label: "Read only" },
-  { key: "destructiveHint", label: "Destructive" },
-  { key: "idempotentHint", label: "Idempotent" },
-  { key: "openWorldHint", label: "Open world" },
-] as const;
+import type { ExportFormat } from "@/lib/export";
+import { create } from "zustand";
+import * as api from "./api";
+import { CrmError, TRY_AGAIN } from "./api";
+import {
+  applyLeadMove,
+  applyMove,
+  toBoardLanes,
+  toLeadLanes,
+  type BoardLane,
+  type DealMove,
+  type LeadLane,
+} from "./board";
+import { recountAfterListRead } from "@/lib/savedViews/counts";
+import { MIRROR_REFUSALS } from "./connect";
+import { VIEW_COUNT_PREFIX } from "./viewCountPrefix";
+import { NO_RELATED, RELATED_PAGE, type RelatedLists } from "./related";
+import {
+  LIST_PAGE_SIZE,
+  MAX_PAGE_SIZE,
+  appendLaneRows,
+  appendPage,
+  boardSearchQuery,
+  exportQuery,
+  extraQuery,
+  listQuery,
+  queryString,
+} from "./filters";
+import type { NewPipelineDraft, PipelineKind } from "./newPipeline";
+import type { SettingsDraft, VocabularyState } from "./settings";
 
-export const WAITS = "Waits for approval";
-export const APPROVED = "Approved";
-export const NO_SERVERS =
-  "No MCP server with tools shows here. Connect a server in Integrations, or ask for the right to use one. Then refresh it.";
-export const STALE_NOTE =
-  "This list may be out of date. Refresh a server to read its tools again.";
-export const NO_MANAGE =
-  "Only a member with the right to manage integrations approves a tool. Ask the owner of your organization.";
-export const CHANGED_AFTER_LOOK =
-  "This tool changed after you looked at it. The page read it again. Read the new text, then approve it.";
-export const CHANGED_READ_FAILED =
-  "This tool changed after you looked at it. The page could not read the list again. Try again, then read the new text.";
-export const LIST_STALE_SENTENCE =
-  "The list of this server is out of date. Refresh the server, then approve the tool.";
-export const NOT_AN_ACTION = "This tool has a name that the page cannot send. It cannot be approved here.";
-/** Always on the page and in the dialog: what the approval does NOT cover. */
-export const SCHEMA_NOTE =
-  "The page does not show the input schema or the parameter descriptions. The approval does not cover them.";
-/** A description at the bound of the server. */
-export const AT_LIMIT_NOTE =
-  "This text has 1,000 characters, the limit of the server. The server may have cut the text.";
-/** A description over the bound of the server. Approve is off. */
-export const OVER_LIMIT_NOTE =
-  "This text is longer than the server sends. The page cannot show all of it, so you cannot approve it here.";
-/** A description with a visible mark. */
-export const MARK_NOTE =
-  "A mark such as [U+200B] is a character that you cannot see, or a space that is not a plain space.";
+/** The New pipeline dialog of CRM settings (CRM-M3a), and its kind (CRM-M4a). */
+export type NewPipelineState = {
+  open: boolean;
+  draft: NewPipelineDraft | null;
+  /** `lead` for a lead pipeline. Absent or `deal`: a deal pipeline. */
+  kind?: PipelineKind;
+};
+import { cardSortQuery, type CardSort } from "./nextActivity";
+import {
+  applyPatches,
+  orderWithNewStage,
+  reorderFailureMessage,
+  type PositionPatch,
+} from "./settings";
+import { isBoardView, isEntity, type CrmView } from "./urlState";
+import type {
+  Contact,
+  CrmReports,
+  Deal,
+  DealContact,
+  DealPipeline,
+  EntitySlug,
+  Lead,
+  LostReason,
+  Organization,
+  StageMetadataReport,
+  Status,
+  StatusKind,
+  TimelineEntry,
+} from "./types";
+import type { ConvertResult } from "./types";
 
-/** One MCP row of `GET /studio/actions`, as the page keeps it. */
-export interface McpTool {
-  id: string;
-  server: string;
-  tool: string;
-  klass: "A" | "B";
-  changed: boolean;
-  textHash: string;
-  /** The whole description, with each hidden character as a visible mark. Never cut, unless `whole` is false. */
-  description: string;
-  /** The short text of the list row. It is cut, and the dialog never shows it. */
-  preview: string;
-  /** The code points of the description that the server sent. */
-  chars: number;
-  /** True when the description has `MAX_DESCRIPTION_CHARS` code points or more: the server may have cut it. */
-  atLimit: boolean;
-  /** False when the description is longer than the bound, so the page shows it cut. Approve is then off. */
-  whole: boolean;
-  /** The count of visible marks in the description. */
-  marks: number;
-  hints: Record<string, boolean | null>;
-}
+type Rows = Record<string, unknown>[];
 
-/**
- * The characters that show as a mark (`visibleText`). They are decided by
- * Unicode property, over code points (the `u` flag): each default ignorable
- * code point, each control except the newline, each format, surrogate,
- * private use and unassigned code point, the line and paragraph separators,
- * each space other than U+0020, U+2800 and U+FFFC.
- */
-const MARKED = new RegExp(
-  "^[\\p{Default_Ignorable_Code_Point}\\p{Cc}\\p{Cf}\\p{Cs}\\p{Co}\\p{Cn}\\p{Zl}\\p{Zp}\\p{Zs}\\u2800\\uFFFC]$",
-  "u",
-);
+/** The record whose related lists were asked for last. */
+let latestRelated = "";
+// The record the card asked for last. With a docked card the member can click
+// A and then B, and A's slow answer must not draw over B: an edit would then go
+// to the record on screen, not the one in the URL (ORC-1).
+let latestRecord = "";
 
-/** True when the code point *ch* shows as a mark. U+0020 and the newline never do. */
-export function isMarked(ch: string): boolean {
-  return ch !== " " && ch !== "\n" && MARKED.test(ch);
-}
+/** How many saves of each record began. A re-read that began before the newest save is old. */
+const saveCount = new Map<string, number>();
+const savesOf = (key: string) => saveCount.get(key) ?? 0;
 
-/** The mark of one code point: `[U+200B]`, `[U+1F600]`. */
-export function markOf(ch: string): string {
-  const cp = ch.codePointAt(0) ?? 0;
-  return `[U+${cp.toString(16).toUpperCase().padStart(4, "0")}]`;
-}
-
-/**
- * *raw* with each marked code point as its mark. It walks code points, so a
- * lone surrogate is one code point, and it is marked. Nothing is cut, and no
- * character becomes a space.
- */
-export function visibleText(raw: string): { text: string; marks: number } {
-  let text = "";
-  let marks = 0;
-  for (const ch of raw) {
-    if (isMarked(ch)) {
-      text += markOf(ch);
-      marks += 1;
-    } else {
-      text += ch;
+/** The name of a record, when the store holds it: the open one, or a row of the list. */
+function recordName(state: { record: Record<string, unknown> | null; rows: Rows }, entity: string, id: string): string | null {
+  const read = (row: Record<string, unknown> | null | undefined) => {
+    if (!row) return null;
+    for (const k of ["name", "lead_name", "full_name", "title"]) {
+      if (typeof row[k] === "string" && row[k]) return row[k] as string;
     }
-  }
-  return { text, marks };
+    return null;
+  };
+  if (state.record && sameId(state.record.id, id)) return read(state.record);
+  return read(Array.isArray(state.rows) ? state.rows.find((r) => sameId(r.id, id)) : null);
 }
 
-/** A text cut to *limit* code points. Control, bidi and zero-width marks become spaces. A cut ends with `...`. For names and sentences only, never for a text that is approved. */
-export function clip(value: unknown, limit: number = MAX_NAME_CHARS): string {
-  const raw = typeof value === "string" ? value : value == null ? "" : String(value);
-  const points = Array.from(raw, (ch) => (isMarked(ch) ? " " : ch));
-  return points.length > limit ? `${points.slice(0, Math.max(0, limit - 3)).join("")}...` : points.join("");
+/**
+ * The one guard of a late answer (CRM record race, task 6070). A write or a
+ * re-read that finishes after the member moved to another record must not
+ * touch the record on screen. Each such step asks this first. Only
+ * `loadRecord` changes `latestRecord`, and only a move of the member calls it.
+ */
+function isCurrentRecord(entity: string, id: string): boolean {
+  return latestRecord === recordKey(entity, id);
 }
 
-/** The description of a row as the page keeps it. */
-export function readDescription(value: unknown): Pick<McpTool, "description" | "preview" | "chars" | "atLimit" | "whole" | "marks"> {
-  const raw = typeof value === "string" ? value : "";
-  const points = Array.from(raw);
-  const chars = points.length;
-  const whole = chars <= MAX_DESCRIPTION_CHARS;
-  const shown = visibleText(whole ? raw : points.slice(0, MAX_DESCRIPTION_CHARS).join(""));
-  const short = visibleText(points.slice(0, PREVIEW_CHARS).join("")).text;
+/** One form of a record id: an address in capitals or with no dashes names the same record. */
+export function sameId(a: unknown, b: unknown): boolean {
+  const form = (v: unknown) => String(v ?? "").toLowerCase().replace(/-/g, "");
+  return form(a) !== "" && form(a) === form(b);
+}
+
+export function recordKey(entity: string, id: string): string {
+  return `${entity}:${String(id).toLowerCase().replace(/-/g, "")}`;
+}
+
+/**
+ * The list read asked for last (CRM-X1). `loadList` counts up, and an answer
+ * for an older count is dropped, so a slow page of an old view never lands
+ * on the new one. The same latest-wins rule as `latestRelated`.
+ */
+let latestList = 0;
+
+/** One list view as a key: the entity and its request, page included. */
+function listKey(entity: EntitySlug, view: CrmView): string {
+  return `${entity}${queryString(listQuery(entity, view))}`;
+}
+
+/** The number of the last board read. A slower, older read never wins. */
+let latestBoard = 0;
+
+/** The deals board's query: its filters, the search and the card sort. */
+function boardQuery(view: CrmView & { cardSort?: CardSort }) {
   return {
-    description: shown.text,
-    preview: chars > PREVIEW_CHARS ? `${short}...` : short,
-    chars,
-    atLimit: chars >= MAX_DESCRIPTION_CHARS,
-    whole,
-    marks: shown.marks,
+    ...extraQuery("deals", view),
+    ...boardSearchQuery(view),
+    ...cardSortQuery(view.cardSort),
   };
 }
 
-/** The notes of a description, in the order that the page draws them. The schema note is always there. */
-export function descriptionNotes(t: Pick<McpTool, "atLimit" | "whole" | "marks">): string[] {
-  const out: string[] = [];
-  if (!t.whole) out.push(OVER_LIMIT_NOTE);
-  else if (t.atLimit) out.push(AT_LIMIT_NOTE);
-  if (t.marks > 0) out.push(MARK_NOTE);
-  out.push(SCHEMA_NOTE);
-  return out;
+/**
+ * One page of one Leads lane. `listQuery` is the list's own builder, so the
+ * board and the export send the same `q`, owner, filters and Converted flag.
+ */
+function leadLaneQuery(view: CrmView, statusId: string, page: number) {
+  return { ...listQuery("leads", view, page, LEAD_LANE_PAGE), status_id: statusId };
 }
-
-export const validServer = (s: unknown): s is string => typeof s === "string" && SERVER_RE.test(s);
-export const validTool = (t: unknown): t is string => typeof t === "string" && TOOL_RE.test(t);
-export const validHash = (h: unknown): h is string => typeof h === "string" && HASH_RE.test(h);
-
-/** `/api/studio/mcp/<server>/refresh`, or null when the key breaks the grammar. */
-export function refreshPath(server: string): string | null {
-  return validServer(server) ? `/api/studio/mcp/${encodeURIComponent(server)}/refresh` : null;
-}
-
-/** `/api/studio/mcp/<server>/tools/<tool>/approve`, or null when a name breaks the grammar. */
-export function approvePath(server: string, tool: string): string | null {
-  if (!validServer(server) || !validTool(tool)) return null;
-  return `/api/studio/mcp/${encodeURIComponent(server)}/tools/${encodeURIComponent(tool)}/approve`;
-}
-
-const asRec = (v: unknown): Record<string, unknown> =>
-  v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+const LEAD_LANE_PAGE = 50;
 
 /**
- * The MCP rows of the catalog answer. A row of another source, and a row
- * whose server, tool or hash the grammar refuses, give nothing. The text is
- * read here, once, so no caller draws a raw one.
+ * What makes two Deals board reads the same view: the owner, the pipeline,
+ * the filters, the search and the card sort. A re-read of the same view that
+ * fails keeps the lanes on screen (CRM-U15).
  */
-export function mcpTools(actions: unknown): McpTool[] {
-  if (!Array.isArray(actions)) return [];
-  const out: McpTool[] = [];
-  for (const a of actions) {
-    const r = asRec(a);
-    if (r.source !== "mcp") continue;
-    const server = r.server;
-    const tool = r.mcp_tool;
-    if (!validServer(server) || !validTool(tool)) continue;
-    const h = asRec(r.hints);
-    const hints: Record<string, boolean | null> = {};
-    for (const { key } of HINTS) hints[key] = typeof h[key] === "boolean" ? (h[key] as boolean) : null;
-    out.push({
-      id: `mcp:${server}.${tool}`,
-      server,
-      tool,
-      klass: r.class === "A" ? "A" : "B",
-      // Anything but a plain `false` is "waits": fail closed.
-      changed: r.changed !== false,
-      textHash: validHash(r.text_hash) ? r.text_hash : "",
-      ...readDescription(r.description),
-      hints,
-    });
+function boardKey(view: (CrmView & { cardSort?: CardSort }) | null): string | null {
+  if (!view || view.tab !== "deals" || view.layout !== "board") return null;
+  return JSON.stringify([view.owner ?? null, view.pipelineId ?? null, boardQuery(view)]);
+}
+
+type CrmState = {
+  lanes: BoardLane[];
+  /** The Leads board: one lane per Lead Status (CRM-Q3). */
+  leadLanes: LeadLane[];
+  related: RelatedLists;
+  rows: Rows;
+  total: number;
+  /** The last page of the list on screen (CRM-X1). `loadList` sets it to 1. */
+  page: number;
+  /** True while "Load more" reads the next page. The rows stay on screen. */
+  loadingMore: boolean;
+  /**
+   * The last read came back full, so another page can exist (CRM-X1 review).
+   * A short or empty page ends the list, even when `rows.length < total`:
+   * a sync can move a row between two reads, and `appendPage` drops it.
+   */
+  hasMore: boolean;
+  dealStatuses: Status[];
+  leadStatuses: Status[];
+  lostReasons: LostReason[];
+  /**
+   * CRM-U17a: whether the vocabulary above has been read. The three lists
+   * start empty, and an empty list before the first read is not an empty
+   * answer. "failed" keeps the reason in `vocabularyError`.
+   */
+  vocabularyState: VocabularyState;
+  vocabularyError: string | null;
+  /** Loaded lazily for the convert modal's match resolution. */
+  contacts: Contact[];
+  organizations: Organization[];
+  record: Record<string, unknown> | null;
+  /** The read of the open record failed. The card says so, with a Retry. */
+  recordFailed: boolean;
+  timeline: TimelineEntry[];
+  dealContacts: DealContact[];
+  /** The four WS-26g report blocks, or null before the tab has been opened. */
+  reports: CrmReports | null;
+  loading: boolean;
+  saving: boolean;
+  error: string | null;
+  /**
+   * CRM-C4b: the last refusal of `createRecord` or `patchRecord`, with the
+   * field that it names. A form stays open after a refusal, and it shows the
+   * message beside that field. `null` at the start of each of the two writes.
+   */
+  refusal: CrmRefusal | null;
+  /**
+   * The words of the last refused `patchRecord`, kept WITH the key of its
+   * record (`recordKey`). The card of that record draws them, and no other card
+   * does. The page banner does not show them, so they are not said twice. The
+   * next good save of that record clears them.
+   */
+  recordRefusal: { key: string; text: string } | null;
+  /** Dismiss the words of `recordRefusal`. */
+  dismissRecordRefusal: () => void;
+  /**
+   * CRM-C1: the unsaved edits of the settings rows, by row key. A section
+   * change unmounts the rows, and this keeps the edits (`draftOf`).
+   */
+  settingsDrafts: Record<string, SettingsDraft>;
+  /** Keep a draft, or drop it with `null`. */
+  setSettingsDraft: (key: string, draft: SettingsDraft | null) => void;
+  /**
+   * WS-CRM CRM-M3a: the New pipeline dialog, open or shut, and its draft. In
+   * the store, because the page mounts another tree at the phone width, and
+   * the dialog must stay open with what the member typed. CRM-M4a: `kind`
+   * says which pipeline the one dialog makes. Absent: a deal pipeline.
+   */
+  newPipeline: NewPipelineState;
+  setNewPipeline: (next: Partial<NewPipelineState>) => void;
+  /**
+   * The view the visible collection was loaded for.
+   *
+   * Kept so a write can re-read WHAT IS ON SCREEN without every caller
+   * threading the view back in. A created record that is invisible until
+   * somebody hits refresh, or a renamed one whose row still shows the old
+   * name, is the same lie as a stale row after a 409 — the store's rule at
+   * the top of this file is one rule, and it applies to the successes too.
+   */
+  lastView: CrmView | null;
+
+  setError: (message: string | null) => void;
+  /** Re-read whichever collection is showing (board or list). */
+  refreshCollection: () => Promise<void>;
+  loadVocabulary: () => Promise<void>;
+  /** `cardSort` orders the cards of each deal lane (CRM-X3). */
+  loadBoard: (view: CrmView & { cardSort?: CardSort }) => Promise<void>;
+  loadLeadBoard: (view: CrmView) => Promise<void>;
+  /** The next page of one Leads lane (CRM-UX-1). */
+  loadLeadLaneMore: (statusId: string) => Promise<void>;
+  /** A lead dropped on a Lead Status lane. `move.dealId` holds the lead id. */
+  moveLead: (move: DealMove, extra?: Record<string, unknown>) => Promise<void>;
+  /** WS-26g — the reports tab's read. All four blocks, in one pass. */
+  loadReports: (view: CrmView) => Promise<void>;
+  /**
+   * Page 1 of a view. With `keepDepth`, and the same view as on screen, it
+   * re-reads as many rows as the member loaded, up to `MAX_PAGE_SIZE`, so a
+   * write does not take the member back to the top (CRM-X1 review).
+   */
+  loadList: (entity: EntitySlug, view: CrmView, keepDepth?: boolean) => Promise<void>;
+  /** CRM-X1: the next page of the list on screen, added under its rows. */
+  loadMore: () => Promise<void>;
+  /**
+   * The next page of ONE deal lane, added under its cards ("Show more"). The
+   * board's filters, search and card sort ride along. The lane totals stay.
+   */
+  loadLaneMore: (statusId: string) => Promise<void>;
+  /** The lane whose next page is being read, or null. */
+  moreLane: string | null;
+  /**
+   * WS-26i-export — the visible list, as a CSV.
+   *
+   * A read, so it does not touch `saving`; but it DOES surface its refusal
+   * through the same banner every write uses, because the useful answer here
+   * is a refusal: the gateway answers 422 naming the matched count when the
+   * filter is wider than the export cap, and a download button that silently
+   * did nothing would read as broken.
+   */
+  exportList: (entity: EntitySlug, view: CrmView, format?: ExportFormat) => Promise<void>;
+  loadRecord: (entity: EntitySlug, id: string) => Promise<void>;
+  /**
+   * Re-read the record on screen after a write, with no blank in between, so
+   * the page stays mounted. It does nothing when the sheet names another
+   * record by now (`isCurrentRecord`).
+   */
+  refreshRecord: (entity: EntitySlug, id: string) => Promise<void>;
+  loadRelated: (entity: EntitySlug, id: string) => Promise<void>;
+  loadDirectories: () => Promise<void>;
+  moveDeal: (move: DealMove, extra?: Record<string, unknown>) => Promise<void>;
+  patchRecord: (
+    entity: EntitySlug,
+    id: string,
+    body: Record<string, unknown>
+  ) => Promise<boolean>;
+  createRecord: (
+    entity: EntitySlug,
+    body: Record<string, unknown>
+  ) => Promise<string | null>;
+  logActivity: (
+    entity: EntitySlug,
+    id: string,
+    body: Parameters<typeof api.logActivity>[2]
+  ) => Promise<void>;
+  toggleTask: (
+    activityId: string,
+    completed: boolean,
+    entity: EntitySlug,
+    id: string
+  ) => Promise<void>;
+  /** The conversion, or null on a refusal. CRM-C6a reads its `skipped`. */
+  convertLead: (
+    leadId: string,
+    body: Record<string, unknown>
+  ) => Promise<ConvertResult | null>;
+  setPrimaryContact: (dealId: string, contactId: string) => Promise<void>;
+  /** CRM-U16: attach a contact to a deal (not primary unless it is the first). */
+  attachContact: (dealId: string, contactId: string) => Promise<void>;
+  detachContact: (dealId: string, contactId: string) => Promise<void>;
+
+  // ── Pipeline settings (WS-26f f2) ───────────────────────────────────────
+  //
+  // The settings tab's collection IS the vocabulary, so `loadVocabulary()` is
+  // its re-read — and the store's one rule applies here identically: every
+  // write re-reads on EVERY response, refusals included. A lane that stays on
+  // screen after a 409 ("this status still holds 4 deals") reads as deleted.
+  saveStatus: (
+    kind: StatusKind,
+    statusId: string | null,
+    body: Record<string, unknown>
+  ) => Promise<boolean>;
+  removeStatus: (kind: StatusKind, statusId: string) => Promise<boolean>;
+  reorderStatuses: (
+    kind: StatusKind,
+    patches: PositionPatch[]
+  ) => Promise<void>;
+  /**
+   * CRM-U17b-2b: one write of a settings control, then the re-read. It throws
+   * on a failed write, and the SaveMark of the control shows the reason. A
+   * failed write sets no page banner, even when the re-read fails too.
+   */
+  settingsWrite: (work: () => Promise<unknown>) => Promise<void>;
+  /**
+   * CRM-U11, Native mode: "Add stage". One create, then one order call that
+   * puts the stage before the first won or lost stage (D137 rule 4). The id
+   * of the new stage, or null when the create failed. When only the order
+   * failed, the stage stays at the end and the error says so.
+   */
+  addStageBeforeClosed: (kind: StatusKind, body: Record<string, unknown>) => Promise<string | null>;
+  /**
+   * WS-CRM CRM-M3a: create a deal pipeline. Null when it is made, else the
+   * words of the refusal. The dialog shows them, so the page banner does not.
+   * The stages re-read, because a create can make new ones, and
+   * `usePipelines` wakes through the api call.
+   */
+  createPipeline: (body: Record<string, unknown>) => Promise<string | null>;
+  /** CRM-M4b: the deal pipeline that a lead pipeline feeds. Null: the default one. */
+  setPipelineFeed: (id: string, feeds: string | null) => Promise<void>;
+  saveLostReason: (
+    reasonId: string | null,
+    body: Record<string, unknown>
+  ) => Promise<boolean>;
+  removeLostReason: (reasonId: string) => Promise<boolean>;
+  /** `apply` is the owner gate — see api.importZohoStages. */
+  pullZohoStages: (apply: boolean) => Promise<StageMetadataReport | null>;
+};
+
+/**
+ * Where a mirror-guard refusal goes (WS-53 CRM-Z7). The page registers a
+ * toast here. With no sink the refusal reads in the banner, as every other
+ * refusal does.
+ */
+let refusalSink: ((text: string) => void) | null = null;
+export function setRefusalSink(sink: ((text: string) => void) | null): void {
+  refusalSink = sink;
+}
+
+/**
+ * The words for a failure, or `null` when the toast said them already.
+ * A 409 `mirrored_record` is a rule of the mirror and not a fault, so it
+ * leaves no red banner behind.
+ */
+function message(err: unknown): string | null {
+  if (err instanceof CrmError) {
+    if (refusalSink && err.code && MIRROR_REFUSALS.has(err.code)) {
+      refusalSink(err.message);
+      return null;
+    }
+    return err.message;
   }
-  return out;
-}
-
-export interface ServerGroup {
-  server: string;
-  tools: McpTool[];
-}
-
-/** The tools grouped by server. The servers sort by name. The tools keep the order of the list. */
-export function groupByServer(tools: readonly McpTool[]): ServerGroup[] {
-  const by = new Map<string, McpTool[]>();
-  for (const t of tools) by.set(t.server, [...(by.get(t.server) ?? []), t]);
-  return [...by.keys()].sort().map((server) => ({ server, tools: by.get(server) ?? [] }));
-}
-
-/** The plain state of a tool. */
-export const stateWords = (t: Pick<McpTool, "changed">): string => (t.changed ? WAITS : APPROVED);
-
-/** The words of one hint: `Read only: yes`, `no`, or `not said`. */
-export function hintWords(hints: Record<string, boolean | null>): string[] {
-  return HINTS.map(({ key, label }) => {
-    const v = hints[key];
-    return `${label}: ${v === true ? "yes" : v === false ? "no" : "not said"}`;
-  });
+  return err instanceof Error ? err.message : String(err);
 }
 
 /**
- * Who sees the Approve button. A tool that is approved, a tool with no shown
- * hash, a tool whose text shows cut and a member without
- * `integrations:manage` get none. The server
- * refuses the rest, so this is a courtesy and not the boundary.
+ * A refused create or edit (CRM-C4b, the 422 rule). `field` is the key that
+ * `detail.field` names, or null. A form shows the message beside that field,
+ * or at its top when the field is null or not in the form.
  */
-export function canApprove(
-  tool: Pick<McpTool, "changed" | "textHash" | "server" | "tool" | "whole">,
-  capabilities: readonly string[] | null | undefined,
-): boolean {
-  return (
-    tool.changed &&
-    // The admin sees all of the text that the hash covers, or cannot approve.
-    tool.whole === true &&
-    validHash(tool.textHash) &&
-    validServer(tool.server) &&
-    validTool(tool.tool) &&
-    Array.isArray(capabilities) &&
-    capabilities.includes("integrations:manage")
-  );
+export type CrmRefusal = { message: string; field: string | null };
+
+/** The refusal of a create or an edit, or null when the toast said it already. */
+function refusalOf(err: unknown, text: string | null): CrmRefusal | null {
+  if (text === null) return null;
+  return { message: text, field: err instanceof CrmError ? (err.field ?? null) : null };
 }
 
-/**
- * The words of the confirm dialog. The server key, the tool name, the four
- * hints, the whole description and its notes are in them. The names are
- * never cut: the grammar bounds them, and the page wraps them.
- */
-export function confirmCopy(tool: McpTool) {
-  return {
-    title: "Approve this tool?",
-    body: "This approves the name, the hints and the text below. An app or a workflow may then run the tool.",
-    server: `Server: ${tool.server}`,
-    tool: `Tool: ${tool.tool}`,
-    hints: `${hintWords(tool.hints).join(". ")}.`,
-    notes: descriptionNotes(tool),
-    description: tool.description || "The tool has no description.",
-    confirmLabel: "Approve",
-  };
-}
+export const useCrmStore = create<CrmState>((set, get) => ({
+  lanes: [],
+  leadLanes: [],
+  related: NO_RELATED,
+  rows: [],
+  total: 0,
+  page: 1,
+  loadingMore: false,
+  moreLane: null,
+  hasMore: false,
+  dealStatuses: [],
+  leadStatuses: [],
+  lostReasons: [],
+  vocabularyState: "loading",
+  vocabularyError: null,
+  contacts: [],
+  organizations: [],
+  record: null,
+  recordFailed: false,
+  timeline: [],
+  dealContacts: [],
+  reports: null,
+  loading: false,
+  saving: false,
+  error: null,
+  refusal: null,
+  recordRefusal: null,
+  dismissRecordRefusal: () => set({ recordRefusal: null }),
+  lastView: null,
+  settingsDrafts: {},
+  newPipeline: { open: false, draft: null },
 
-/** What the page does with a failed approve. */
-export type ApproveOutcome =
-  | { kind: "reread"; message: string }
-  | { kind: "refresh"; message: string }
-  | { kind: "show"; message: string };
+  setError: (error) => set({ error }),
+  setNewPipeline: (next) => set((state) => ({ newPipeline: { ...state.newPipeline, ...next } })),
+  setSettingsDraft: (key, draft) =>
+    set((state) => {
+      const next = { ...state.settingsDrafts };
+      if (draft) next[key] = draft;
+      else delete next[key];
+      return { settingsDrafts: next };
+    }),
 
-/** The 409 codes decide the next step. Any other refusal shows the server's own sentence. */
-export function approveOutcome(status: number, code: string | undefined, detail: string): ApproveOutcome {
-  if (status === 409 && code === "mcp_tool_text_changed") return { kind: "reread", message: CHANGED_AFTER_LOOK };
-  if (status === 409 && code === "mcp_list_stale") return { kind: "refresh", message: LIST_STALE_SENTENCE };
-  return { kind: "show", message: clip(detail, 400) };
-}
+  async refreshCollection() {
+    const view = get().lastView;
+    if (!view) return;
+    if (isBoardView(view)) {
+      if (view.tab === "leads") await get().loadLeadBoard(view);
+      else await get().loadBoard(view);
+    }
+    // The reports tab has no writes of its own, but the record sheet opens
+    // OVER it (`?tab=reports&deal=<id>`) and moving a deal from there changes
+    // every number behind the sheet. The store's one rule — a write re-reads
+    // what is on screen — does not stop applying because the surface is a
+    // chart.
+    else if (view.tab === "reports") await get().loadReports(view);
+    // `settings` is a tab with no collection behind it — its own writes
+    // re-read the vocabulary directly. Falling through to `loadList` would
+    // request `/crm/settings`.
+    else if (isEntity(view.tab)) await get().loadList(view.tab, view, true);
+  },
 
-/** The sentence after a 409 `mcp_tool_text_changed`, from the result of the read again. */
-export const afterReread = (readOk: boolean): string => (readOk ? CHANGED_AFTER_LOOK : CHANGED_READ_FAILED);
+  async loadVocabulary() {
+    // A re-read after a write keeps "loaded": the rows stay on screen.
+    if (get().vocabularyState !== "loaded") set({ vocabularyState: "loading", vocabularyError: null });
+    try {
+      const [dealStatuses, leadStatuses, lostReasons] = await Promise.all([
+        api.listStatuses("deal"),
+        api.listStatuses("lead"),
+        api.listLostReasons(),
+      ]);
+      set({ dealStatuses, leadStatuses, lostReasons, vocabularyState: "loaded", vocabularyError: null });
+    } catch (err) {
+      set({ error: message(err), vocabularyState: "failed", vocabularyError: message(err) });
+    }
+  },
+
+  async loadBoard(view) {
+    // `lastView` keeps `cardSort` too, so a re-read after a write keeps the
+    // member's lane order (CRM-X3).
+    const mine = ++latestBoard;
+    const sameView = boardKey(get().lastView) === boardKey(view);
+    set({ loading: true, lastView: view });
+    try {
+      const extra = boardQuery(view);
+      const pipeline =
+        Object.keys(extra).length > 0
+          ? await api.getPipeline(view.owner, view.pipelineId, extra)
+          : await api.getPipeline(view.owner, view.pipelineId);
+      if (mine !== latestBoard) return;
+      set({ lanes: toBoardLanes(pipeline), error: null });
+    } catch (err) {
+      if (mine !== latestBoard) return;
+      // CRM-U15: a failed read of ANOTHER view clears the old lanes, because they
+      // would be wrong under the banner. A failed re-read of the same view keeps them.
+      set(sameView ? { error: message(err) } : { lanes: [], error: message(err) });
+    } finally {
+      if (mine === latestBoard) {
+        set({ loading: false });
+        // CRM-UI-3: the chips count again after each read of the board.
+        recountAfterListRead(VIEW_COUNT_PREFIX);
+      }
+    }
+  },
+
+  async loadLaneMore(statusId) {
+    const { lastView: view, lanes, moreLane } = get();
+    if (view?.tab === "leads") return get().loadLeadLaneMore(statusId);
+    const lane = lanes.find((l) => l.status.id === statusId);
+    if (!view || !lane || moreLane || lane.rows.length >= lane.count) return;
+    const asked = latestBoard;
+    set({ moreLane: statusId });
+    try {
+      const page = await api.getPipeline(view.owner, view.pipelineId, {
+        ...boardQuery(view),
+        lane_status_id: statusId,
+        lane_offset: lane.rows.length,
+      });
+      // A reload of the board, or a newer view, ended this read.
+      if (asked !== latestBoard) return;
+      const next = page.lanes.find((l) => l.status.id === statusId)?.rows ?? [];
+      set({
+        lanes: get().lanes.map((l) => (l.status.id === statusId ? appendLaneRows(l, next) : l)),
+        error: null,
+      });
+    } catch (err) {
+      if (asked === latestBoard) set({ error: message(err) });
+    } finally {
+      set({ moreLane: null });
+    }
+  },
+
+  async loadLeadLaneMore(statusId) {
+    const { lastView: view, leadLanes, moreLane } = get();
+    const lane = leadLanes.find((l) => l.status.id === statusId);
+    if (!view || !lane || moreLane || lane.rows.length >= lane.count) return;
+    const asked = latestBoard;
+    set({ moreLane: statusId });
+    try {
+      const page = Math.floor(lane.rows.length / LEAD_LANE_PAGE) + 1;
+      const res = await api.listRecords<Lead>("leads", leadLaneQuery(view, statusId, page));
+      if (asked !== latestBoard || get().lastView !== view) return;
+      set({
+        leadLanes: get().leadLanes.map((l) =>
+          l.status.id === statusId ? appendLaneRows(l, res.rows) : l,
+        ),
+        error: null,
+      });
+    } catch (err) {
+      if (asked === latestBoard) set({ error: message(err) });
+    } finally {
+      set({ moreLane: null });
+    }
+  },
+
+  async loadLeadBoard(view) {
+    // As `loadBoard`: an old answer never replaces a newer pick (CRM-M4b).
+    const mine = ++latestBoard;
+    set({ loading: true, lastView: view });
+    try {
+      // The statuses come from the vocabulary when it is loaded, and from the
+      // gateway when it is not. One page of leads for each status: the lane
+      // count is the status total, as on the deals board.
+      const statuses =
+        get().leadStatuses.length > 0 ? get().leadStatuses : await api.listStatuses("lead");
+      const pages = await Promise.all(
+        statuses.map((status) =>
+          api.listRecords<Lead>("leads", leadLaneQuery(view, status.id, 1)),
+        ),
+      );
+      const byStatus: Record<string, { rows: Lead[]; total: number }> = {};
+      statuses.forEach((status, i) => {
+        byStatus[status.id] = pages[i];
+      });
+      if (mine !== latestBoard) return;
+      set({ leadLanes: toLeadLanes(statuses, byStatus), error: null });
+    } catch (err) {
+      if (mine !== latestBoard) return;
+      set({ error: message(err), leadLanes: [] });
+    } finally {
+      if (mine === latestBoard) {
+        set({ loading: false });
+        // CRM-UI-3: one round for the board, after the read of each lane.
+        recountAfterListRead(VIEW_COUNT_PREFIX);
+      }
+    }
+  },
+
+  async moveLead(move, extra = {}) {
+    // Optimistic, like the deals board. A refusal puts the card back.
+    const previous = get().leadLanes;
+    set({ leadLanes: applyLeadMove(previous, move), saving: true, error: null });
+    try {
+      await api.patchRecord("leads", move.dealId, { status_id: move.toStatusId, ...extra });
+      await get().refreshCollection();
+    } catch (err) {
+      set({ leadLanes: previous, error: message(err) });
+    } finally {
+      set({ saving: false });
+    }
+  },
+
+  async loadReports(view) {
+    // `lastView` like every other loader: `refreshCollection()` reads it to
+    // decide what is on screen, and a tab that does not record itself there
+    // is one a write silently fails to refresh.
+    set({ loading: true, lastView: view });
+    try {
+      // All four together: they are four independent GETs and the tab shows
+      // them on one screen, so serialising them would make the page assemble
+      // itself in front of the reader. `Promise.all` also means a single
+      // refusal surfaces once, with its own status, rather than four times.
+      const [pipeline, funnel, winLoss, owners] = await Promise.all([
+        api.getPipelineReport(),
+        api.getFunnelReport(),
+        api.getWinLossReport(),
+        api.getOwnerLeaderboard(),
+      ]);
+      set({ reports: { pipeline, funnel, winLoss, owners }, error: null });
+    } catch (err) {
+      // The stale payload is dropped rather than left on screen: a report that
+      // keeps rendering last week's numbers under a failed refresh is the same
+      // lie as a stale row after a 409, and it is worse here because nothing
+      // about a chart says how old it is.
+      set({ error: message(err), reports: null });
+    } finally {
+      set({ loading: false });
+    }
+  },
+
+  async loadList(entity, view, keepDepth = false) {
+    // A new view starts again at page 1 (CRM-X1). The same view after a
+    // write keeps the rows the member loaded, up to the largest page.
+    const asked = ++latestList;
+    const shown = get();
+    const same =
+      keepDepth &&
+      shown.lastView !== null &&
+      isEntity(shown.lastView.tab) &&
+      listKey(shown.lastView.tab, shown.lastView) === listKey(entity, view);
+    const size = same
+      ? Math.min(shown.page * LIST_PAGE_SIZE, MAX_PAGE_SIZE)
+      : LIST_PAGE_SIZE;
+    set({ loading: true, lastView: view, loadingMore: false });
+    if (!same) set({ page: 1 });
+    try {
+      const page = await api.listRecords(entity, listQuery(entity, view, 1, size));
+      if (asked !== latestList) return;
+      set({
+        rows: page.rows,
+        total: page.total,
+        // The next "Load more" asks for the page after these rows.
+        page: Math.max(1, Math.floor(size / LIST_PAGE_SIZE)),
+        hasMore: page.rows.length >= size,
+        error: null,
+      });
+    } catch (err) {
+      if (asked !== latestList) return;
+      set({ error: message(err), rows: [], total: 0, page: 1, hasMore: false });
+    } finally {
+      if (asked === latestList) {
+        set({ loading: false });
+        // CRM-UI-3: the chips count again after each read of the list.
+        recountAfterListRead(VIEW_COUNT_PREFIX);
+      }
+    }
+  },
+
+  async loadMore() {
+    const { lastView: view, page, loadingMore, hasMore } = get();
+    if (!view || loadingMore || !hasMore || !isEntity(view.tab) || isBoardView(view)) return;
+    const entity = view.tab;
+    const asked = latestList;
+    set({ loadingMore: true });
+    try {
+      // The same `listQuery` as page 1, so the next page is of the same view.
+      const next = await api.listRecords(entity, listQuery(entity, view, page + 1));
+      if (asked !== latestList) return;
+      set({
+        rows: appendPage(get().rows, next.rows),
+        total: next.total,
+        page: page + 1,
+        // A short page, or an empty one, is the end of the list.
+        hasMore: next.rows.length >= LIST_PAGE_SIZE,
+      });
+    } catch (err) {
+      if (asked !== latestList) return;
+      set({ error: message(err) });
+    } finally {
+      if (asked === latestList) {
+        set({ loadingMore: false });
+        // CRM-UI-3: Load more shows the total of its own read, so the chips follow it.
+        recountAfterListRead(VIEW_COUNT_PREFIX);
+      }
+    }
+  },
+
+  async exportList(entity, view, format = "csv") {
+    set({ error: null });
+    try {
+      await api.exportRecords(entity, exportQuery(entity, view), format);
+    } catch (err) {
+      set({ error: message(err) });
+    }
+  },
+
+  async loadRecord(entity, id) {
+    const asked = recordKey(entity, id);
+    latestRecord = asked;
+    set({ record: null, recordFailed: false, timeline: [], dealContacts: [], related: NO_RELATED });
+    // The words of a refusal belong to their own record. Another record starts clean.
+    if (get().recordRefusal?.key !== asked) set({ recordRefusal: null });
+    try {
+      const [record, timeline] = await Promise.all([
+        api.getRecord<Record<string, unknown>>(entity, id),
+        api.getTimeline(entity, id),
+      ]);
+      if (latestRecord !== asked) return;
+      set({ record, timeline: timeline.entries, error: null });
+      if (entity === "deals") {
+        const people = await api.listDealContacts(id);
+        if (latestRecord !== asked) return;
+        set({ dealContacts: people.rows });
+      }
+    } catch (err) {
+      if (latestRecord !== asked) return;
+      // With no record on screen the card says so. At the full stop a banner
+      // on the page behind it would stay out of sight, and the card would say
+      // "Loading…" for ever. A later read that failed keeps the banner.
+      if (get().record === null) set({ recordFailed: true });
+      else set({ error: message(err) });
+    }
+    if (latestRecord === asked) await get().loadRelated(entity, id);
+  },
+
+  async refreshRecord(entity, id) {
+    if (!isCurrentRecord(entity, id)) return;
+    const began = savesOf(recordKey(entity, id));
+    try {
+      const [record, timeline] = await Promise.all([
+        api.getRecord<Record<string, unknown>>(entity, id),
+        api.getTimeline(entity, id),
+      ]);
+      // A save that began after this read began makes the answer old.
+      if (!isCurrentRecord(entity, id) || savesOf(recordKey(entity, id)) !== began) return;
+      set({ record, timeline: timeline.entries });
+      if (entity === "deals") {
+        const people = await api.listDealContacts(id);
+        if (!isCurrentRecord(entity, id)) return;
+        set({ dealContacts: people.rows });
+      }
+    } catch {
+      // The write already landed, or its refusal is on screen. A failed re-read
+      // keeps what the sheet shows, and the next open reads it again.
+      return;
+    }
+    if (isCurrentRecord(entity, id)) await get().loadRelated(entity, id);
+  },
+
+  async loadRelated(entity, id) {
+    // A company shows its contacts and deals. A contact shows its deals. Both
+    // are the existing list routes with a filter, so a related row is the same
+    // row the list shows.
+    //
+    // The latest request wins. Open company A and then B fast, and A's slow
+    // answer must not overwrite B's lists.
+    const asked = `${entity}:${id}`;
+    latestRelated = asked;
+    const page = (target: EntitySlug, query: Parameters<typeof api.listRecords>[1]) =>
+      api.listRecords(target, { page_size: RELATED_PAGE, ...query });
+    try {
+      let next: RelatedLists | null = null;
+      if (entity === "organizations") {
+        const [contacts, deals] = await Promise.all([
+          page("contacts", { company_id: id }),
+          page("deals", { company_id: id }),
+        ]);
+        next = {
+          ...NO_RELATED,
+          contacts: contacts.rows,
+          contactsTotal: contacts.total,
+          deals: deals.rows,
+          dealsTotal: deals.total,
+        };
+      } else if (entity === "contacts") {
+        const deals = await page("deals", { contact_id: id });
+        next = { ...NO_RELATED, deals: deals.rows, dealsTotal: deals.total };
+      }
+      if (next && latestRelated === asked) set({ related: next });
+    } catch {
+      // A failed read says so, with a Retry. An empty section would read as
+      // "no contacts".
+      if (latestRelated === asked) set({ related: { ...NO_RELATED, failed: true } });
+    }
+  },
+
+  async loadDirectories() {
+    // The convert modal needs enough of the directory to show the match the
+    // server would make. Capped at a page: this is a picker, not a mirror.
+    try {
+      const [contacts, organizations] = await Promise.all([
+        api.listRecords<Contact>("contacts", { page_size: 100 }),
+        api.listRecords<Organization>("organizations", { page_size: 100 }),
+      ]);
+      set({ contacts: contacts.rows, organizations: organizations.rows });
+    } catch (err) {
+      set({ error: message(err) });
+    }
+  },
+
+  async moveDeal(move, extra = {}) {
+    // Optimistic: a card that snaps back for 300ms while a request flies
+    // reads as a bug. The previous lanes are kept so a refusal can undo it.
+    const previous = get().lanes;
+    set({ lanes: applyMove(previous, move), saving: true, error: null });
+    try {
+      await api.moveDeal(move, extra);
+      // Re-read through the SAME seam every other write uses, rather than a
+      // hard-coded pipeline fetch.
+      //
+      // A moved deal changes whatever surface is showing, and only
+      // `refreshCollection()` knows which that is. The hard-coded
+      // `api.getPipeline` here re-read the board *whatever* the active tab
+      // was, which meant: from `?tab=reports&deal=<id>` the status pill moved
+      // the deal to Closed Won and all four report blocks kept their old
+      // numbers indefinitely, while the fetched pipeline landed in `lanes` —
+      // state that tab does not render. Board and reports then disagreed on
+      // one screen. (A lead's status change went through `patchRecord` and
+      // DID refresh, so the two entities behaved differently for no reason a
+      // reader could see.)
+      //
+      // `loadBoard` issues exactly the request this used to — `getPipeline`
+      // under `view.owner` — so the board keeps its owner scope and does not
+      // silently widen to the whole pipeline. It also swallows its own error,
+      // which is why a failed RE-READ no longer reverts a move that the
+      // server accepted; only a failed PATCH reaches the catch below.
+      await get().refreshCollection();
+    } catch (err) {
+      // Put the card back where it was AND say why. Either alone is a lie.
+      set({ lanes: previous, error: message(err) });
+    } finally {
+      set({ saving: false });
+    }
+  },
+
+  async patchRecord(entity, id, body) {
+    const key = recordKey(entity, id);
+    saveCount.set(key, savesOf(key) + 1);
+    set({ saving: true, error: null, refusal: null });
+    try {
+      const record = await api.patchRecord<Record<string, unknown>>(
+        entity,
+        id,
+        body
+      );
+      // A late answer for another record never replaces the one on screen.
+      if (isCurrentRecord(entity, id)) set({ record });
+      // A good save clears the words of an earlier refusal of this record.
+      if (get().recordRefusal?.key === key) set({ recordRefusal: null });
+      // The sheet is open OVER a list, and the list is showing the row that
+      // was just edited: renaming a deal and watching the card behind the
+      // sheet keep the old name is the same class of lie as a stale row
+      // after a 409. Re-read on success too, not only on refusal.
+      await get().refreshCollection();
+      return true;
+    } catch (err) {
+      const text = message(err);
+      // Re-read on EVERY response, refusals included: a stale row after a 409
+      // reads as success. It reads only while the sheet still names this record.
+      await get().refreshRecord(entity, id);
+      // The words come AFTER the re-read, so nothing clears them. They go with the
+      // key of their record. The card of that record draws them. When the member
+      // moved on, the page banner says them, with the name of the record.
+      if (isCurrentRecord(entity, id)) {
+        set({ recordRefusal: { key, text: text ?? "That did not work. Try again." }, refusal: refusalOf(err, text) });
+      } else {
+        const name = recordName(get(), entity, id);
+        set({ error: name ? `${name}: ${text}` : text, refusal: refusalOf(err, text) });
+      }
+      return false;
+    } finally {
+      set({ saving: false });
+    }
+  },
+
+  async createRecord(entity, body) {
+    set({ saving: true, error: null, refusal: null });
+    // CRM-U16: a new deal may name a contact. It is no column of the deal, so
+    // it leaves the body and is attached as the primary contact afterwards.
+    const { contact_id: pickedContact, ...rest } = body;
+    const contactId =
+      entity === "deals" && typeof pickedContact === "string" && pickedContact ? pickedContact : null;
+    const sent = entity === "deals" ? rest : body;
+    try {
+      const created = await api.createRecord<{ id: string }>(entity, sent);
+      if (contactId) {
+        try {
+          await api.addDealContact(created.id, { contact_id: contactId, is_primary: true });
+        } catch (err) {
+          // The deal exists, so the form still closes on it. The Related tab adds the contact.
+          set({ error: `The deal was saved, but its contact was not added. ${message(err)}` });
+        }
+      }
+      // Nothing else re-fetches the collection: opening the new record's
+      // sheet changes `view.record`, and the load effect keys on the tab and
+      // the filters. Without this the record exists on the server and is
+      // absent from the list behind the sheet until somebody hits refresh.
+      await get().refreshCollection();
+      return created.id;
+    } catch (err) {
+      const text = message(err);
+      set({ error: text, refusal: refusalOf(err, text) });
+      return null;
+    } finally {
+      set({ saving: false });
+    }
+  },
+
+  async logActivity(entity, id, body) {
+    set({ saving: true, error: null });
+    try {
+      await api.logActivity(entity, id, body);
+    } catch (err) {
+      set({ error: message(err) });
+    } finally {
+      set({ saving: false });
+      const timeline = await api.getTimeline(entity, id).catch(() => null);
+      if (timeline && isCurrentRecord(entity, id)) set({ timeline: timeline.entries });
+    }
+  },
+
+  async toggleTask(activityId, completed, entity, id) {
+    try {
+      await api.completeTask(activityId, completed);
+    } catch (err) {
+      set({ error: message(err) });
+    }
+    const timeline = await api.getTimeline(entity, id).catch(() => null);
+    if (timeline && isCurrentRecord(entity, id)) set({ timeline: timeline.entries });
+  },
+
+  async convertLead(leadId, body) {
+    set({ saving: true, error: null });
+    try {
+      return await api.convertLead(leadId, body);
+    } catch (err) {
+      set({ error: message(err) });
+      return null;
+    } finally {
+      set({ saving: false });
+    }
+  },
+
+  async setPrimaryContact(dealId, contactId) {
+    set({ saving: true, error: null });
+    try {
+      await api.addDealContact(dealId, {
+        contact_id: contactId,
+        is_primary: true,
+      });
+    } catch (err) {
+      set({ error: message(err) });
+    } finally {
+      set({ saving: false });
+      const people = await api.listDealContacts(dealId).catch(() => null);
+      if (people && isCurrentRecord("deals", dealId)) set({ dealContacts: people.rows });
+    }
+  },
+
+  async attachContact(dealId, contactId) {
+    set({ saving: true, error: null });
+    try {
+      // The first contact of a deal is its primary one. Later ones are not.
+      const current = await api.listDealContacts(dealId).catch(() => null);
+      const rows = current?.rows ?? [];
+      // A contact that is on the deal already keeps its role and its star.
+      if (!rows.some((row) => row.contact.id === contactId)) {
+        await api.addDealContact(dealId, { contact_id: contactId, is_primary: rows.length === 0 });
+      }
+    } catch (err) {
+      set({ error: message(err) });
+    } finally {
+      set({ saving: false });
+      const people = await api.listDealContacts(dealId).catch(() => null);
+      if (people && isCurrentRecord("deals", dealId)) set({ dealContacts: people.rows });
+    }
+  },
+
+  async detachContact(dealId, contactId) {
+    set({ saving: true, error: null });
+    try {
+      await api.removeDealContact(dealId, contactId);
+    } catch (err) {
+      set({ error: message(err) });
+    } finally {
+      set({ saving: false });
+      const people = await api.listDealContacts(dealId).catch(() => null);
+      if (people && isCurrentRecord("deals", dealId)) set({ dealContacts: people.rows });
+    }
+  },
+
+  // ── Pipeline settings ───────────────────────────────────────────────────
+
+  async saveStatus(kind, statusId, body) {
+    set({ saving: true, error: null });
+    try {
+      if (statusId) await api.patchStatus(kind, statusId, body);
+      else await api.createStatus(kind, body);
+      return true;
+    } catch (err) {
+      set({ error: message(err) });
+      return false;
+    } finally {
+      set({ saving: false });
+      await get().loadVocabulary();
+    }
+  },
+
+  async removeStatus(kind, statusId) {
+    set({ saving: true, error: null });
+    try {
+      await api.deleteStatus(kind, statusId);
+      return true;
+    } catch (err) {
+      // The 409 here is the useful one — "this status still holds 4 deals" —
+      // and it is only useful if the lane is still on screen to read it next
+      // to, which is what the re-read below guarantees.
+      set({ error: message(err) });
+      return false;
+    } finally {
+      set({ saving: false });
+      await get().loadVocabulary();
+    }
+  },
+
+  async reorderStatuses(kind, patches) {
+    set({ saving: true, error: null });
+    try {
+      // Every patch is issued even after one fails (`applyPatches`): stopping
+      // at the first refusal leaves the rows already written holding their new
+      // numbers and the rest their old ones, i.e. duplicate positions.
+      const failures = await applyPatches(patches, (patch) =>
+        api.patchStatus(kind, patch.id, { position: patch.position })
+      );
+      if (failures.length) {
+        set({ error: reorderFailureMessage(failures, patches.length) });
+      }
+    } finally {
+      set({ saving: false });
+      await get().loadVocabulary();
+    }
+  },
+
+  async settingsWrite(work) {
+    set({ saving: true });
+    let failed = true;
+    try {
+      await work();
+      failed = false;
+    } finally {
+      const banner = get().error;
+      await get().loadVocabulary();
+      if (failed) set({ error: banner });
+      // After the re-read, so no second click reads the old rows.
+      set({ saving: false });
+    }
+  },
+
+  async addStageBeforeClosed(kind, body) {
+    set({ saving: true, error: null });
+    // The list before the create: every id of the kind but the new one.
+    const before = kind === "deal" ? get().dealStatuses : get().leadStatuses;
+    let created: Status;
+    try {
+      created = await api.createStatus(kind, body);
+    } catch (err) {
+      set({ saving: false, error: message(err) });
+      await get().loadVocabulary();
+      return null;
+    }
+    try {
+      const ids = orderWithNewStage(before, created.id);
+      if (ids) await api.orderStatuses(kind, ids);
+    } catch (err) {
+      const why = message(err);
+      set({
+        error:
+          `"${created.name}" was added at the end, because its place before Won and Lost did not save.` +
+          (why ? ` ${why}` : "") +
+          " Move it with its arrows.",
+      });
+    } finally {
+      set({ saving: false });
+      await get().loadVocabulary();
+    }
+    return created.id;
+  },
+
+  async createPipeline(body) {
+    set({ saving: true });
+    try {
+      await api.createPipeline(body);
+      return null;
+    } catch (err) {
+      return message(err) || TRY_AGAIN;
+    } finally {
+      set({ saving: false });
+      await get().loadVocabulary();
+    }
+  },
+
+  async setPipelineFeed(id, feeds) {
+    set({ saving: true, error: null });
+    try {
+      await api.setPipelineFeed(id, feeds);
+    } catch (err) {
+      set({ error: message(err) });
+    } finally {
+      set({ saving: false });
+    }
+  },
+
+  async saveLostReason(reasonId, body) {
+    set({ saving: true, error: null });
+    try {
+      if (reasonId) await api.patchLostReason(reasonId, body);
+      else await api.createLostReason(body as { label: string });
+      return true;
+    } catch (err) {
+      set({ error: message(err) });
+      return false;
+    } finally {
+      set({ saving: false });
+      await get().loadVocabulary();
+    }
+  },
+
+  async removeLostReason(reasonId) {
+    set({ saving: true, error: null });
+    try {
+      await api.deleteLostReason(reasonId);
+      return true;
+    } catch (err) {
+      set({ error: message(err) });
+      return false;
+    } finally {
+      set({ saving: false });
+      await get().loadVocabulary();
+    }
+  },
+
+  async pullZohoStages(apply) {
+    set({ saving: true, error: null });
+    try {
+      const report = await api.importZohoStages(apply);
+      return report;
+    } catch (err) {
+      set({ error: message(err) });
+      return null;
+    } finally {
+      set({ saving: false });
+      // An applied repair rewrites the lanes the rest of the app renders from;
+      // a dry run changes nothing and re-reading it costs three GETs.
+      if (apply) await get().loadVocabulary();
+    }
+  },
+}));
+
+export type { BoardLane, Deal, Lead };
