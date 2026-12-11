@@ -792,6 +792,44 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     expect(html).not.toMatch(/<script|onerror|javascript:/i);
   });
 
+  test("task 5909 PR 2: Tab in a list moves the focus and no item nests, and Send keeps both items", async ({ page }) => {
+    await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(RICH))], []);
+    const body = page.locator("[data-mail-body]").first();
+    const editor = await richEditor(page, "Email text");
+    const at = await wordCentre(editor, "dates");
+    await page.mouse.click(at.x, at.y);
+    await page.keyboard.press("Tab");
+    await expect(editor.locator("li li")).toHaveCount(0);
+    await expect(editor).not.toBeFocused();
+    await expect(body.locator("textarea")).toHaveCount(0);
+    await page.waitForTimeout(600);
+    await page.locator("[data-reply-send]").click();
+    await expect.poll(() => answersOf(page).then((a) => a.length)).toBe(1);
+    const [answer] = await answersOf(page);
+    expect(carries(answer, RICH)).toBe(true);
+  });
+
+  test("task 5909 PR 2: a pasted nested list goes to the text box with every item", async ({ page }) => {
+    await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(RICH))], []);
+    const editor = await richEditor(page, "Email text");
+    const at = await wordCentre(editor, "dates");
+    await page.mouse.click(at.x, at.y);
+    await editor.evaluate((el) => {
+      const dt = new DataTransfer();
+      dt.setData("text/html", "<ul><li>alpha<ul><li>beta</li><li>gamma</li></ul></li><li>delta</li></ul>");
+      dt.setData("text/plain", "alpha beta gamma delta");
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    const box = page.locator('textarea[aria-label="Email text"]');
+    await expect(box).toBeVisible();
+    for (const w of ["alpha", "beta", "gamma", "delta"]) await expect(box).toHaveValue(new RegExp(w));
+    await page.waitForTimeout(600);
+    await page.locator("[data-reply-send]").click();
+    await expect.poll(() => answersOf(page).then((a) => a.length)).toBe(1);
+    const [answer] = await answersOf(page);
+    for (const w of ["alpha", "beta", "gamma", "delta"]) expect(JSON.stringify(answer)).toContain(w);
+  });
+
   test("task 5909 PR 2: a change of tab keeps the edit of a formatted draft", async ({ page }) => {
     await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(RICH)), bobCard()], []);
     await page.getByRole("tab", { name: /Kim/ }).click();

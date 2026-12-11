@@ -82,6 +82,7 @@ export default function MailRichEditor({
   maxLength,
   label,
   active,
+  holdHeight,
 }: {
   value: string;
   onChange: (text: string, edit: RichEdit) => void;
@@ -91,12 +92,21 @@ export default function MailRichEditor({
   label: string;
   /** True while the focus is in the field: the toolbar shows. */
   active: boolean;
+  /** The height of the view that this editor replaces, kept until the editor draws. */
+  holdHeight?: number;
 }) {
   const base = useRef<Base | null>(null);
   const lastText = useRef(value);
   const wasFocused = useRef(false);
   const wrap = useRef<HTMLDivElement>(null);
   const [link, setLink] = useState<{ from: number; to: number } | null>(null);
+  // While the link field is open, the editor loses the focus and the saved
+  // range must not move, so no reset of the document runs then (Safari gives
+  // no relatedTarget for a press on a button).
+  const linkOpen = useRef(false);
+  // Where the cursor was after the last key that the card took.
+  const lastSel = useRef<{ from: number; to: number } | null>(null);
+  const [tooLong, setTooLong] = useState(false);
   // The editor calls back later, so it reads the newest props from refs.
   const emit = useRef(onChange);
   const limit = useRef(maxLength);
@@ -170,8 +180,15 @@ export default function MailRichEditor({
       if (w.text.length > limit.current && w.text.length > textOf(b).length) {
         // The text limit holds: the key that would pass it does not count.
         e.commands.setContent(mailMarkdown().parse(textOf(b)), { emitUpdate: false });
+        const was = lastSel.current;
+        if (was) {
+          const max = e.state.doc.content.size;
+          e.commands.setTextSelection({ from: Math.min(was.from, max), to: Math.min(was.to, max) });
+        }
+        setTooLong(true);
         return;
       }
+      setTooLong(false);
       // What the member sees must be what the converter draws. A text that
       // does not survive, or that reads another way, goes to the text box.
       const leave = w.raw || !survives(w.text) || canon(docOf(next)) !== canon(mailMarkdown().parse(w.text));
@@ -183,7 +200,7 @@ export default function MailRichEditor({
     onBlur: ({ editor: e, event }) => {
       const to = (event as FocusEvent).relatedTarget as Node | null;
       const b = base.current;
-      if (!b || (to && wrap.current?.contains(to))) return;
+      if (!b || linkOpen.current || (to && wrap.current?.contains(to))) return;
       const shown = mailMarkdown().parse(textOf(b));
       if (canon(e.getJSON()) !== canon(shown)) {
         e.commands.setContent(shown, { emitUpdate: false });
@@ -203,6 +220,16 @@ export default function MailRichEditor({
     editor.commands.setContent(mailMarkdown().parse(value), { emitUpdate: false });
     base.current = baseOf(value, keptNodes(editor));
   }, [value, editor]);
+
+  // The cursor before an edit, so a key or a paste that does not fit leaves it in place.
+  useEffect(() => {
+    if (!editor) return;
+    const keep = ({ transaction }: { transaction: { docChanged: boolean } }) => {
+      if (transaction.docChanged) lastSel.current = { from: editor.state.selection.from, to: editor.state.selection.to };
+    };
+    editor.on("beforeTransaction", keep);
+    return () => { editor.off("beforeTransaction", keep); };
+  }, [editor]);
 
   useEffect(() => {
     editor?.setEditable(!disabled);
@@ -230,11 +257,13 @@ export default function MailRichEditor({
   const addLink = (href: string): string | null => {
     if (!editor || !link) return null;
     if (link.from === link.to) return "Select the words of the link first.";
+    linkOpen.current = false;
     editor.chain().focus().setTextSelection({ from: link.from, to: link.to }).setLink({ href }).run();
     setLink(null);
     return null;
   };
   const closeLink = () => {
+    linkOpen.current = false;
     setLink(null);
     editor?.commands.focus();
   };
@@ -242,7 +271,14 @@ export default function MailRichEditor({
   const off = disabled || link !== null;
   return (
     <div ref={wrap} className="space-y-1.5">
-      <EditorContent editor={editor} />
+      <div style={{ minHeight: editor ? undefined : holdHeight }}>
+        <EditorContent editor={editor} />
+      </div>
+      {tooLong && (
+        <p className="text-[11px] text-muted-foreground" role="status" data-mail-too-long="">
+          This email can hold {maxLength.toLocaleString("en-US")} characters of text. The last key or paste did not fit.
+        </p>
+      )}
       {/* The toolbar shows while the text has the focus. Its place stays, so
           the card does not move under the next click, and a press on it keeps
           the focus in the text. */}
@@ -267,7 +303,10 @@ export default function MailRichEditor({
           onClick={() => {
             if (!editor) return;
             if (st?.link) run((c) => c.extendMarkRange("link").unsetLink());
-            else setLink({ from: editor.state.selection.from, to: editor.state.selection.to });
+            else {
+              linkOpen.current = true;
+              setLink({ from: editor.state.selection.from, to: editor.state.selection.to });
+            }
           }}
         />
         {st?.link && (

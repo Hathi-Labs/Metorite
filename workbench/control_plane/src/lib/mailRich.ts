@@ -20,6 +20,7 @@
 
 import type { JSONContent } from "@tiptap/core";
 import Link from "@tiptap/extension-link";
+import { ListItem } from "@tiptap/extension-list";
 import { MarkdownManager } from "@tiptap/markdown";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import StarterKit from "@tiptap/starter-kit";
@@ -43,7 +44,17 @@ export function mailExtensions() {
       underline: false,
       hardBreak: false,
       link: false,
+      listItem: false,
       trailingNode: false,
+    }),
+    // Tab moves the focus. A list item never nests, so no item can leave the text.
+    ListItem.extend({
+      addKeyboardShortcuts() {
+        const keys = { ...(this.parent?.() ?? {}) };
+        delete keys.Tab;
+        delete keys["Shift-Tab"];
+        return keys;
+      },
     }),
     Link.configure({
       openOnClick: false,
@@ -247,34 +258,55 @@ export function textOf(b: Base): string {
   return b.blocks.join("\n\n") + b.tail;
 }
 
+/** True when a node, or any node under it, holds text. */
+function hasText(n: JSONContent): boolean {
+  return !!n.text || (n.content ?? []).some(hasText);
+}
+
 /** True when a node has no text: an empty paragraph, or a list of empty items. */
 export function isBlank(n: JSONContent): boolean {
-  if (n.type === "paragraph") return !n.content?.length;
-  return (n.content ?? []).every((li) => !li.content?.some((p) => p.content?.length));
+  return !hasText(n);
 }
 
 /** A node less its empty items. A new empty line has no Markdown yet. */
 function withoutBlank(n: JSONContent): JSONContent {
   if (n.type === "paragraph") return n;
-  return { ...n, content: (n.content ?? []).filter((li) => !isBlank({ type: "paragraph", content: li.content?.[0]?.content })) };
+  return { ...n, content: (n.content ?? []).filter(hasText) };
 }
 
-/** The Markdown of one node as typed, with no escape. Used for a text that does not survive. */
+/** The runs of an inline list as Markdown typed by hand, with no escape. */
+function inlineText(content: JSONContent[] | undefined): string {
+  return (content ?? []).map((t) => {
+    let s = t.text ?? "";
+    const marks = t.marks ?? [];
+    const link = marks.find((m) => m.type === "link");
+    if (marks.some((m) => m.type === "italic")) s = `*${s}*`;
+    if (marks.some((m) => m.type === "bold")) s = `**${s}**`;
+    return link ? `[${s}](${String(link.attrs?.href ?? "")})` : s;
+  }).join("");
+}
+
+/**
+ * The Markdown of one node as typed, with no escape. Used for a text that does
+ * not survive. It writes EVERY text of the node, whatever its shape: nested
+ * lists, items with several paragraphs and any other node. Nothing is dropped.
+ */
 function plainText(n: JSONContent): string {
-  const inline = (content: JSONContent[] | undefined) =>
-    (content ?? []).map((t) => {
-      let s = t.text ?? "";
-      const marks = t.marks ?? [];
-      const link = marks.find((m) => m.type === "link");
-      if (marks.some((m) => m.type === "italic")) s = `*${s}*`;
-      if (marks.some((m) => m.type === "bold")) s = `**${s}**`;
-      return link ? `[${s}](${String(link.attrs?.href ?? "")})` : s;
-    }).join("");
-  if (n.type === "paragraph") return inline(n.content);
-  const ordered = n.type === "orderedList";
-  const first = Number(n.attrs?.start ?? 1) || 1;
-  return (n.content ?? []).map((li, i) =>
-    `${ordered ? `${first + i}. ` : "- "}${inline(li.content?.[0]?.content)}`).join("\n");
+  if (n.type === "text") return inlineText([n]);
+  if (n.type === "paragraph") return inlineText(n.content);
+  if (n.type === "bulletList" || n.type === "orderedList") {
+    const ordered = n.type === "orderedList";
+    const first = Number(n.attrs?.start ?? 1) || 1;
+    return (n.content ?? []).map((li, i) => {
+      const marker = ordered ? `${first + i}. ` : "- ";
+      const pad = " ".repeat(marker.length);
+      const parts = (li.content ?? []).map(plainText).filter((x) => x !== "");
+      const [head = "", ...rest] = parts;
+      return marker + [head, ...rest.map((r) => r.split("\n").map((l) => pad + l).join("\n"))].join("\n");
+    }).join("\n");
+  }
+  // Any other node: its children, one block each. A node with no child is its text.
+  return (n.content ?? []).map(plainText).filter((x) => x !== "").join("\n\n");
 }
 
 /** The Markdown of one node: the writer of the editor, or as typed when the node is not mail. */

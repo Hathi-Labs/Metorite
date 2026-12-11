@@ -168,14 +168,21 @@ export default function MailBodyField({
   const [focusIn, setFocusIn] = useState<null | "box" | "rich">(null);
   const [rich, setRich] = useState<RichModule | null>(null);
   useEffect(() => {
-    if (held || rich || (!marks && focusIn !== "box")) return;
+    if (held || disabled || rich || (!marks && focusIn !== "box")) return;
     let live = true;
     void import("./MailRichEditor").then((m) => { if (live) setRich(m); });
     return () => { live = false; };
-  }, [held, rich, marks, focusIn]);
-  const richOK = useMemo(() => !held && rich !== null && rich.survives(value), [held, rich, value]);
+  }, [held, disabled, rich, marks, focusIn]);
+  const richOK = useMemo(() => !held && !disabled && rich !== null && rich.survives(value), [held, disabled, rich, value]);
   // The editor takes the text unless the member types in the text box. It also
   // stays while the member removes the last mark, so the cursor does not move.
+  // The height of the view that the editor replaces, so the card does not jump.
+  const view = useRef<HTMLDivElement>(null);
+  const [viewHeight, setViewHeight] = useState<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    const h = view.current?.offsetHeight;
+    if (h && h !== viewHeight) setViewHeight(h);
+  });
   const useRich = richOK && focusIn !== "box" && (marks || focusIn === "rich");
   const plain = held || (!marks && !useRich);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -314,6 +321,7 @@ export default function MailBodyField({
           maxLength={maxLength}
           label={label}
           active={focusIn !== null}
+          holdHeight={viewHeight}
         />
       ) : showBox ? (
         <Textarea
@@ -335,6 +343,7 @@ export default function MailBodyField({
         // box for a keyboard and a screen reader, and a click on a link
         // still opens the link.
         <div
+          ref={view}
           role="textbox"
           aria-label={label}
           aria-multiline="true"

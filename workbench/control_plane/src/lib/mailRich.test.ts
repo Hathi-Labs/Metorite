@@ -282,3 +282,72 @@ describe("a text that only one of the two parsers reads in another way", () => {
     expect(survives("Dear Mr. Roy, **hi**")).toBe(true);
   });
 });
+
+describe("writeBack never drops a word", () => {
+  // A document of the schema, from a seed: paragraphs and lists, items with
+  // several paragraphs, nested lists and blank items. Each word is unique.
+  function randomDoc(seed: number): { json: JSONContent; words: string[] } {
+    let s = seed;
+    const rnd = (n: number) => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s % n; };
+    let w = 0;
+    const words: string[] = [];
+    const runs = (): JSONContent[] => Array.from({ length: 1 + rnd(3) }, () => {
+      const t = `w${seed}x${w++}`;
+      words.push(t);
+      const marks: JSONContent[] = [];
+      if (rnd(3) === 0) marks.push({ type: "bold" });
+      if (rnd(4) === 0) marks.push({ type: "italic" });
+      if (rnd(5) === 0) marks.push({ type: "link", attrs: { href: "https://x.test/a" } });
+      return { type: "text", text: t, ...(marks.length ? { marks } : {}) } as JSONContent;
+    });
+    const para = (): JSONContent => ({ type: "paragraph", content: runs() });
+    const list = (depth: number): JSONContent => ({
+      type: rnd(2) ? "bulletList" : "orderedList",
+      content: Array.from({ length: 1 + rnd(3) }, () => ({
+        type: "listItem",
+        content: rnd(5) === 0 ? [{ type: "paragraph" }] : [
+          rnd(6) === 0 ? { type: "paragraph" } : para(),
+          ...Array.from({ length: rnd(3) }, () => (depth < 2 && rnd(2) ? list(depth + 1) : para())),
+        ],
+      })),
+    });
+    const content = Array.from({ length: 1 + rnd(4) }, () => (rnd(2) ? para() : list(0)));
+    // The words come in document order only for the nodes with text, so rebuild them from the JSON.
+    const order: string[] = [];
+    const walk = (n: JSONContent) => { if (n.text) order.push(n.text); n.content?.forEach(walk); };
+    content.forEach(walk);
+    return { json: { type: "doc", content }, words: order };
+  }
+
+  it("holds every word of each changed node, in order, for 300 random documents", () => {
+    for (let seed = 1; seed <= 300; seed++) {
+      const { json, words } = randomDoc(seed);
+      const doc = PMNode.fromJSON(schema, json);
+      const next: PMNode[] = [];
+      doc.forEach((n) => { if (!isBlank(n.toJSON())) next.push(n); });
+      const out = writeBack(baseOf("", []), next);
+      // Mutation: `plainText` reads only the first paragraph of an item -> a
+      // nested item is gone -> red.
+      let at = 0;
+      for (const word of words) {
+        const i = out.text.indexOf(word, at);
+        expect(i, `seed ${seed}: ${word} in ${JSON.stringify(out.text)}`).toBeGreaterThanOrEqual(at);
+        at = i + word.length;
+      }
+    }
+  });
+
+  it("a nested item written by hand keeps both items", () => {
+    const md = "- a\n- b\n";
+    const base = baseOf(md, nodesOf(md));
+    const json = mailMarkdown().parse(md);
+    const [a, b] = json.content![0].content!;
+    json.content![0].content = [{ type: "listItem", content: [a.content![0], { type: "bulletList", content: [b] }] }];
+    const next: PMNode[] = [];
+    PMNode.fromJSON(schema, json).forEach((n) => next.push(n));
+    const out = writeBack(base, next);
+    // Mutation: the old `plainText` wrote only "- a" -> red.
+    expect(out.text).toBe("- a\n  - b\n");
+    expect(survives(out.text)).toBe(false);
+  });
+});
