@@ -58,6 +58,7 @@ from gateway.routes.email.automation.identity import (
 from gateway.routes.email.core import (
     BODY_FETCH_TIMEOUT_S,
     BodyFetch,
+    mail_refused,
     _account_scope,
     _assert_account_owner,
     _attachment_summaries,
@@ -2958,6 +2959,13 @@ async def _compose_assist_run(
                 await fetch.store(db)
         except Exception as exc:  # a draft goes on without it
             _log.warning("email.draft_body_store_failed", error=str(exc)[:160])
+
+    # Task 6066: nothing proves which mail the mailbox holds, so a new reply has
+    # no text to answer. The member reads why. An improve works on own words.
+    refused = getattr(step.phased.fetch, "refused", None) if step.phased else None
+    if (refused is not None and req.mode == "reply"
+            and not strip_signature_text(step.signature or "", req.body or "").strip()):
+        raise mail_refused(refused)
 
     # Block 2b: the reads that need the body, in what is left of the bound.
     if step.needs_side() and step.phased is not None:

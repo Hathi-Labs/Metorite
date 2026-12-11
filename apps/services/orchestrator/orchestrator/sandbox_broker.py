@@ -425,6 +425,11 @@ class SandboxUnavailable(SandboxError):
     """Docker cannot start or reach the container. There is no host fallback."""
 
 
+class SandboxLost(SandboxUnavailable):
+    """The broker took the request, and its reply is lost or bad (task 6028).
+    The work may have run, so a caller does not send it again at once."""
+
+
 # ── The scope (MAF_CODING_SCOPE) ─────────────────────────────────────────────
 
 

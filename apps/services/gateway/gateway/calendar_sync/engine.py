@@ -248,7 +248,8 @@ async def _write(
                 keep.append(ev)
             stats: WriteStats = await apply_changes(
                 db, org, locked, provider.source, replace(result, changes=keep),
-                calendar_id=cal_id, primary=is_primary)
+                calendar_id=cal_id, primary=is_primary,
+                window=Window.around(now), read_at=now)
             added, updated, removed = (added + stats.added, updated + stats.updated,
                                        removed + stats.removed)
             if result.next_cursor:

@@ -144,6 +144,19 @@ describe("the words of a refusal", () => {
     expect(text).not.toMatch(/switch to it|\bRetry\b/);
   });
 
+  // Task 6075: another tab or device still shows a chat that the member
+  // deleted. Mutation: drop the 410 branch, and the error card returns.
+  it("draws one plain sentence for a deleted chat, not an error", () => {
+    const body = JSON.stringify({ detail: { error: "chat_deleted", message: "x" } });
+    const v = view(410, `data: ${JSON.stringify({ type: "error", content: body, code: "unknown" })}`);
+    expect(refusalWordsFor(v)).toBe(CHAT_REFUSAL_WORDS.deleted);
+    const html = renderToStaticMarkup(createElement(ErrorCardView, { error: v, onRetry: () => {} }));
+    const text = textOf(html);
+    expect(text).toContain("This chat was deleted");
+    expect(html).not.toContain('role="alert"');
+    expect(text).not.toMatch(/\bRetry\b|error|wrong/i);
+  });
+
   it("leaks nothing about another organization in the 403 words", () => {
     const text = `${CHAT_REFUSAL_WORDS.forbidden.title} ${CHAT_REFUSAL_WORDS.forbidden.body}`;
     expect(text).not.toMatch(/@|participant|owner|member|spending/i);
@@ -393,6 +406,26 @@ describe("the 403 save loop (the seven saves in one second)", () => {
     for (let i = 6; i < 12; i += 1) await queueSave("row-1", `[${i}]`, [0, 0, 0], 0);
     expect(after).toHaveLength(6);
     expect(isSaveBlocked("row-1")).toBe(false);
+  });
+
+  // Task 6075. Mutation: drop the 410 from the save line, and the tab stays silent.
+  it("stops at the 410 of a deleted chat, and tells the chat once", async () => {
+    const calls = stubFetch(410, "{}");
+    const heard: number[] = [];
+    const stop = onSaveRefused((r) => heard.push(r.status));
+    try {
+      for (let i = 0; i < 4; i += 1) await queueSave("gone-1", `[${i}]`, [0, 0, 0], 0);
+    } finally {
+      stop();
+    }
+    expect(calls).toHaveLength(1);
+    expect(heard).toEqual([410]);
+    // The poll and the load of the thread show the same row.
+    expect(refusalShowsRow(410, null)).toBe(true);
+    const tid = "gone-1";
+    setSessionState(tid, (prev) => ({ ...prev, messages: [] }));
+    showSyncRefusal(tid, { status: 410, text: "" });
+    expect(refusalWordsFor(refusalViewOf(getSessionState(tid).messages[0])!)).toBe(CHAT_REFUSAL_WORDS.deleted);
   });
 
   it("tells the chat about a 5xx after every retry, and never loops", async () => {

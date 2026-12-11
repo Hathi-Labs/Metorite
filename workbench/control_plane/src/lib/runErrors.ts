@@ -384,6 +384,14 @@ export const CHAT_REFUSAL_WORDS = {
     body: "Sign in with another address, or ask an admin to invite this one.",
     retry: false,
   },
+  /** The gateway's 410 `chat_deleted` (task 6075): another tab or device
+   *  still shows the chat. Nothing failed, so it draws as a slim notice. */
+  deleted: {
+    title: "This chat was deleted",
+    body: "Start a new chat to go on.",
+    retry: false,
+    tone: "notice",
+  },
   unavailable: {
     title: "Could not reach this chat",
     body: "We could not reach this chat just now. Try again in a moment.",
@@ -413,6 +421,7 @@ export function isRoomRoleRefusal(raw: string): boolean {
 export function refusalWordsFor(view: RunErrorView): RunErrorWords | null {
   const status = view.status;
   if (typeof status !== "number") return null;
+  if (status === 410) return CHAT_REFUSAL_WORDS.deleted;
   if (status === 403) {
     if (/\bno_membership\b/.test(view.raw)) return CHAT_REFUSAL_WORDS.noMembership;
     return view.code === "permission" && !isRoomRoleRefusal(view.raw) ? CHAT_REFUSAL_WORDS.forbidden : null;
@@ -488,7 +497,8 @@ export function syncRefusalHidesRow(status: number | null, text: string): boolea
  * the chat goes on as before.
  */
 export function refusalShowsRow(status: number, retryAfter: string | null | undefined): boolean {
-  if (status === 403) return true;
+  // 410: the member deleted the chat on another tab or device (task 6075).
+  if (status === 403 || status === 410) return true;
   if (status === 503) return retryAfterMs(retryAfter) !== null;
   return status >= 500 && status !== 502 && status !== 504;
 }
