@@ -797,10 +797,6 @@ async def search_timeline(entity_name: str, query: str) -> str:
     Args:
         entity_name: Name of the entity to search (deal name, person, project, company).
         query:       What aspect of the entity's timeline to focus on.
-
-    Returns:
-        Formatted string with timestamped facts, or empty string if Graphiti
-        is not enabled or no facts found.
     """
     # WS-63 PZ-6a fix round 2: the answer holds text of other people, so
     # the run's profile writes close for the rest of the run.

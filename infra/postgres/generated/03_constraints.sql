@@ -3302,6 +3302,18 @@ ALTER TABLE pm_agent_run_notices ADD CONSTRAINT pm_agent_run_notices_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS pm_agent_run_notices_org_idx ON pm_agent_run_notices (organization_id);
 
+-- pm_agent_run_starts
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_agent_run_starts WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_agent_run_starts still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_agent_run_starts ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_agent_run_starts ADD CONSTRAINT pm_agent_run_starts_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_agent_run_starts_org_idx ON pm_agent_run_starts (organization_id);
+
 -- studio_draft_revisions
 DO $$
 BEGIN
