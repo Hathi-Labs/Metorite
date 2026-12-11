@@ -102,7 +102,8 @@ def _run(answers: list[Any], *, again: bool = True, key: bool = True) -> dict[st
     if node is None:
         pytest.skip("node is not on PATH")
     config: dict[str, Any] = {"fields": [], "ft": "1.x", "tag": None, "context": {}, "pm": None,
-                              "t": form_page.TEXTS, "nv": "v1:x", "codes": {}}
+                              "t": form_page.TEXTS, "nv": "v1:x",
+                              "codes": {"too_many": "Too many posts.", "form_full": "Full today."}}
     if again:
         config["again"] = True
     page = form_page.render_form("Contact", [], "n0nce", config).decode("utf-8")
@@ -123,8 +124,16 @@ def test_a_503_sends_the_same_body_again_and_shows_sending() -> None:
 
 
 def test_the_wait_is_random() -> None:
-    waits = {w for _ in range(4) for w in _run([BUSY, BUSY, DONE])["waits"]}
-    assert len(waits) > 1 and all(1000 <= w <= 3000 for w in waits)
+    pairs = [_run([BUSY, BUSY, DONE])["waits"] for _ in range(4)]
+    assert len({w for p in pairs for w in p}) > 2
+    assert all(1000 <= a <= 3000 <= b <= 8000 for a, b in pairs)
+
+
+def test_a_429_to_a_second_post_says_try_again_and_a_full_form_says_so() -> None:
+    out = _run([BUSY, [429, {"error": "too_many"}]])
+    assert (out["status"], len(out["bodies"])) == (form_page.TEXTS["error"], 2)
+    assert _run([[429, {"error": "too_many"}]])["status"] == "Too many posts."
+    assert _run([BUSY, [429, {"error": "form_full"}]])["status"] == "Full today."
 
 
 def test_it_stops_after_two_more_posts_and_then_says_so() -> None:

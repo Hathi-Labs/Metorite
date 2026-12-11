@@ -60,7 +60,7 @@ import type { DealPipeline } from "../lib/types";
 type Read =
   | { state: "loading" }
   | { state: "error"; message: string; mirror: boolean; key: string }
-  | { state: "ready"; report: FunnelReportV2; key: string; query: FunnelQuery };
+  | { state: "ready"; report: FunnelReportV2; key: string; query: FunnelQuery; failed?: string };
 
 export default function FunnelScreen({
   pipelines,
@@ -126,12 +126,14 @@ export default function FunnelScreen({
       .catch((e: unknown) => {
         if (ctl.signal.aborted) return;
         const err = e instanceof CrmError ? e : null;
-        setRead({
-          state: "error",
-          message: funnelError(err?.status, err?.code, err?.message ?? ""),
-          mirror: err?.status === 409,
-          key: queryKey,
-        });
+        const message = funnelError(err?.status, err?.code, err?.message ?? "");
+        const mirror = err?.status === 409;
+        // A Refresh that failed keeps the numbers of the same question, with a line that says so.
+        setRead((r) =>
+          r.state === "ready" && !mirror && JSON.stringify(r.query) === JSON.stringify(query)
+            ? { ...r, key: queryKey, failed: message }
+            : { state: "error", message, mirror, key: queryKey },
+        );
       });
     return () => ctl.abort();
     // `queryKey` stands for `query`, and `attempt` is the retry.
@@ -253,6 +255,15 @@ export default function FunnelScreen({
         ) : read.state === "error" ? (
           <SkeletonRows count={5} label="Reading the funnel" />
         ) : (
+          <>
+          {read.failed && read.key === queryKey ? (
+            <div role="alert" className="flex flex-wrap items-center gap-3 text-xs text-foreground" data-funnel-stale="">
+              <p className="min-w-0 flex-1">{read.failed} These are the numbers from before.</p>
+              <Button variant="secondary" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+                Try again
+              </Button>
+            </div>
+          ) : null}
           <FunnelBody
             report={read.report}
             query={read.query}
@@ -262,6 +273,7 @@ export default function FunnelScreen({
             recordedOnly={recordedOnly}
             onRecordedOnly={setRecordedOnly}
           />
+          </>
         )}
       </div>
     </section>

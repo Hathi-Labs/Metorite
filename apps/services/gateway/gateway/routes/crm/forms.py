@@ -1725,8 +1725,8 @@ async def list_submissions(
     sends ``counts=1`` for the counts with no answer text. While the org is off
     the flag, ``counts=1`` changes nothing, and the body is as before.
 
-    ``failed=1`` gives the failed answers only, as the bell counts them. While
-    the org is on ``CRM_FORM_RETRY_ORGS``, ``detail=1`` adds ``can_retry``:
+    While the org is on ``CRM_FORM_RETRY_ORGS``, ``failed=1`` gives the failed
+    answers only, as the bell counts them, and ``detail=1`` adds ``can_retry``:
     True for a CRM admin (UX-1b2, ``form_again.py``)."""
     fid = _form_id(form_id)
     after_at, after_id = decode_cursor(cursor)
@@ -1739,7 +1739,7 @@ async def list_submissions(
         await _load(db, fid)
         rows = (await db.execute(text(_SUBMISSIONS_SQL), {
             "id": fid, "after_at": after_at, "after_id": after_id, "limit": PAGE_SIZE + 1,
-            "failed": failed,
+            "failed": failed and flags.form_retry_allowed(current_tenant()),
         })).fetchall()
         if want:
             counts = list((await db.execute(text(_SUBMISSION_COUNTS_SQL), {"id": fid})).fetchall())

@@ -378,6 +378,13 @@ worker.register("email.send_later", send, mode="detached", idempotent=True)
   of §24.2b, `SALESFORCE_HEALTH_ORGS` for the Salesforce invariants of
   §24.2c, and `ZOHO_BOOKS_HEALTH_ORGS` for the Zoho Books invariants of
   §24.2d. A store adds an entry there, never a second kind or seed hook.
+- **The ninth consumer (TC-5a, built dark).** `team_chat_insights_job.seed`
+  seeds the detached kind `team_chats.insights` for each group that has new
+  messages. The dedupe key is the id of the group, so a group has one live job.
+  An import of a group queues the same kind after it commits. It runs only for
+  an org that `TEAM_CHATS_ORGS` names, with the Router on. The payload is the
+  id of the group. Its effect is `own_rows`. `team_chats.md` §6.2 holds the
+  rules.
 - **Fence.** `test_r8_run_org_runs_each_seed_hook_once_for_each_org_and_bucket`
   in `test_job_queue.py`.
 

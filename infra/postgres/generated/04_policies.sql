@@ -2115,6 +2115,20 @@ CREATE POLICY team_channel_imports_tenant_isolation ON team_channel_imports
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE team_channel_insights ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channel_insights FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channel_insights_tenant_isolation ON team_channel_insights;
+CREATE POLICY team_channel_insights_tenant_isolation ON team_channel_insights
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_channel_insight_marks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channel_insight_marks FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channel_insight_marks_tenant_isolation ON team_channel_insight_marks;
+CREATE POLICY team_channel_insight_marks_tenant_isolation ON team_channel_insight_marks
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE crm_form_pictures ENABLE ROW LEVEL SECURITY;
 ALTER TABLE crm_form_pictures FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS crm_form_pictures_tenant_isolation ON crm_form_pictures;

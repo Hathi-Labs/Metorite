@@ -398,17 +398,16 @@ export function pastCloseIssue(m: Pick<FormModel, "closes_at">, baseline: Pick<F
  * A publish without it gets 422 `required_unmapped`, so the editor says it first.
  */
 export function requiredIssues(m: Pick<FormModel, "target" | "fields">, lists: Pick<FormsLists, "targets">): Issue[] {
+  return missingFields(m, lists).map((crm) => ({ section: "fields", message: `The CRM needs ${crm}. Add a required question that saves to it, then publish.` }));
+}
+
+/** The names of those CRM fields, such as "the Lead's phone". */
+export function missingFields(m: Pick<FormModel, "target" | "fields">, lists: Pick<FormsLists, "targets">): string[] {
   const target = targetOf(lists, m.target);
   if (!target) return [];
-  const out: Issue[] = [];
-  for (const need of target.fields.filter((f) => f.required)) {
-    const has = m.fields.some((f) => f.required && f.maps_to && placesOf(f.maps_to).includes(need.field_key));
-    if (!has) {
-      const crm = `${groupOf(m.target, need.field_key, target.label)} ${need.label.toLowerCase()}`;
-      out.push({ section: "fields", message: `The CRM needs ${crm}. Add a required question that saves to it, then publish.` });
-    }
-  }
-  return out;
+  return target.fields
+    .filter((need) => need.required && !m.fields.some((f) => f.required && f.maps_to && placesOf(f.maps_to).includes(need.field_key)))
+    .map((need) => `${groupOf(m.target, need.field_key, target.label)} ${need.label.toLowerCase()}`);
 }
 
 /** The date of a `closes_at` for an input of type date. */

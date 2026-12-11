@@ -1533,7 +1533,7 @@ Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fail
 | 3.5 | Counts for each source tag | BUILT 2026-12-10, dark, in review | CRM-M10-UX-2. `GET /crm/forms/{id}/submissions?detail=1` gives `counts` for the whole form |
 | 3.6 | "Show today's form leads" in chat | BUILT, dark | S10a, task 4943. `crm_form_submissions` with `since` |
 
-**Submission statuses** (Flow 3.2). Each row shows one: **Created**, **Linked to existing**, **Duplicate**, **Blocked as spam**, **Failed, retrying**, **Needs a fix** (the mapping broke). A test makes no submission row, so no row shows **Test** (UX-4). The `outcome` field of the route must carry these values (CRM-M10-UX-1).
+**Submission statuses** (Flow 3.2). Each row shows one: **Created**, **Linked to existing**, **Duplicate**, **Blocked as spam**, **Retrying**, **Needs a fix** (the mapping broke). A test makes no submission row, so no row shows **Test** (UX-4). The `outcome` field of the route must carry these values (CRM-M10-UX-1).
 
 ##### Edge-case catalogue
 
@@ -1549,8 +1549,8 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 | FX-4 | The type does not fit the CRM field (a phone into a date) | The mapping list shows only fields that fit | Clears a mapping when the type changes. The server re-checks | `forms/editorState.test.ts` | BUILT (UI). Server BUILT (S2) |
 | FX-5 | A visitor types a bad phone, date or number | Under the field: "Enter a phone number with 10 digits." | Checks on the page and again on the server. 400 `invalid` with the field | `test_crm_public_form.py` | BUILT (S3) |
 | FX-6 | A dropdown value is not a CRM picklist value | "Choice 'Gold' is not in the CRM list. Add it or remove it." | Refuses the save. Never writes a value the CRM lacks | `test_crm_forms_r8.py` | BUILT (UX-1d): 422 `choice_not_in_list`, and the editor shows the server message |
-| FX-7 | A CRM field is deleted or renamed after publish | Banner on the form: "A field this form saves to changed. Fix the mapping." Row status "Needs a fix" | Keeps the form live. Stores the submission. Puts the answer on the submission only. Tells the owner | `test_crm_public_form_r8.py` (server half) | Server half BUILT (S3): the post stores, the answer stays on the submission, and the outcome is `needs_fix`. The banner is BUILT (task 5567, dark behind `CRM_FORM_RETRY_ORGS`, `forms/again.test.tsx`). The owner notice is a GAP |
-| FX-8 | A CRM field becomes required after publish | The same banner as FX-7 | Makes the lead with no value when the CRM allows it. Else stores and flags it | same file | The banner is BUILT (task 5567, dark behind `CRM_FORM_RETRY_ORGS`). The server half is a GAP (CRM-M10-UX-1) |
+| FX-7 | A CRM field is deleted or renamed after publish | Banner on the form: "The question <name> saves to a CRM field that is gone. Pick another field for it." Row status "Needs a fix" | Keeps the form live. Stores the submission. Puts the answer on the submission only. Tells the owner | `test_crm_public_form_r8.py` (server half) | Server half BUILT (S3): the post stores, the answer stays on the submission, and the outcome is `needs_fix`. The banner is BUILT (task 5567, dark behind `CRM_FORM_RETRY_ORGS`, `forms/again.test.tsx`). The owner notice is a GAP |
+| FX-8 | A CRM field becomes required after publish | Banner: "The CRM now needs <field>, and no required question asks for it. Add one." | Makes the lead with no value when the CRM allows it. Else stores and flags it | same file | The banner is BUILT (task 5567, dark behind `CRM_FORM_RETRY_ORGS`). The server half is a GAP (CRM-M10-UX-1) |
 | FX-9 | The Deal stage or pipeline is deleted (for a rule of a form, see the WF-2b build notes) | Banner: "The stage for new deals is gone. Pick one." | Stores the submission. Makes a lead in its place. Tells the owner | `test_crm_public_form_deal.py` | Server half BUILT (S7, B4): the post stores, the deal starts in the start stage of the pipeline or of the default pipeline, and the outcome is `needs_fix`. S7 makes a deal, not a lead. The banner is BUILT (task 5567, dark behind `CRM_FORM_RETRY_ORGS`). The owner notice is a GAP |
 
 **Owner rule**
@@ -1640,7 +1640,7 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
-| FX-57 | The lead or deal write fails (database, lock, a rule) | Visitor sees the thank-you. Owner sees row "Failed, retrying" and a notice | Stores the submission first. Retries 5 times with back-off. Then marks "Failed" with a "Retry" button. Nothing is lost | `test_crm_public_form_retry_r8.py` | The bell row for a CRM admin is BUILT (UX-1c). Store first is BUILT (S3: the submission and its consent rows go in when the write fails). The retry is BUILT (UX-1b: 5 tries on the job queue, about 8.5 minutes). The admin Retry is BUILT (UX-1b2, `test_crm_form_again_r8.py`, dark behind `CRM_FORM_RETRY_ORGS`) |
+| FX-57 | The lead or deal write fails (database, lock, a rule) | Visitor sees the thank-you. Owner sees row "Retrying" and a notice | Stores the submission first. Retries 5 times with back-off. Then marks "Failed" with a "Retry" button. Nothing is lost | `test_crm_public_form_retry_r8.py` | The bell row for a CRM admin is BUILT (UX-1c). Store first is BUILT (S3: the submission and its consent rows go in when the write fails). The retry is BUILT (UX-1b: 5 tries on the job queue, about 8.5 minutes). The admin Retry is BUILT (UX-1b2, `test_crm_form_again_r8.py`, dark behind `CRM_FORM_RETRY_ORGS`) |
 | FX-58 | The Deal write makes the contact but fails on the deal | Row "Needs a fix" with the contact link | Runs the three writes in one transaction. A failure rolls all back and stores the submission | `test_crm_public_form_deal.py` | BUILT (S7, B10: a failed full write makes a minimal contact and deal) |
 | FX-59 | The same person sends the form twice | One person, two submissions. Row 2 shows "Linked to existing" | Dedupes by email and phone. Adds a note and a task. Makes no second lead | `test_crm_public_form_r8.py` | BUILT (S3). The row text is a GAP |
 | FX-60 | A bot burst of 500 posts | Owner notice once: "Spam burst blocked on {form}." | The limiter counts by form and by address. The daily cap stops the rest | `test_public_door_r8.py` | PLANNED (S1). The notice is a GAP |
@@ -1871,7 +1871,7 @@ Fence: `TestTheMinimalTwin` and `TestTheMinimalTwinOfALead` in `tests/unit/test_
 
 **Retention.** The answers stay on the submission, as before. UX-7 owns their erasure. The job row holds only the submission id, and `jobs.prune` deletes it after 30 days. When UX-7 deletes a submission, its job finds no row and writes nothing. No log line holds an answer or a retry key.
 
-**Built later.** UX-1b2 is the admin Retry. UX-2 is the status words "Failed, retrying" and "Failed".
+**Built later.** UX-1b2 is the admin Retry. UX-2 is the status words "Retrying" and "Failed".
 
 **Before the `CRM_FORMS_ORGS` flip.** `JOB_QUEUE` must be on, or a failed write never tries again.
 
@@ -1889,6 +1889,7 @@ Fence: `TestTheMinimalTwin` and `TestTheMinimalTwinOfALead` in `tests/unit/test_
 | Anyone else | 403 `not_crm_admin` |
 | An org off the flag, another org, another form, a deleted form | 404 |
 | A Mirror org | 409 `mirror_mode_create` |
+| A paused form, a closed form, or one that our staff took down | 200. The answer came in while the form was live |
 | The answer worked, or a job tries it now | 409 `not_failed` |
 
 "Reads as failed" is the rule of the list: a `failed` row, or a `retrying` row older than `RETRY_STUCK`.
@@ -1900,11 +1901,11 @@ Fence: `TestTheMinimalTwin` and `TestTheMinimalTwinOfALead` in `tests/unit/test_
 - A job that still tries: the row is `retrying`, so the route answers 409.
 - A job that comes late: it finds no `retrying` row and writes nothing.
 
-**Age.** A person asked, so the try has no age limit. The twin window counts from the post of the row, as in UX-1b. A row older than 24 hours queues no thank-you mail. The event goes out once, after the commit.
+**Age.** A person asked, so the try has no age limit. The twin window counts from the post of the row, as in UX-1b. A row older than 24 hours queues no thank-you mail and sends no event, so no automation calls it new. On a Deal form, the tab asks first for such a row: "This makes a new deal. Check that nobody made one by hand." For a newer row the event goes out once, after the commit.
 
 **The Results tab.** A failed answer shows "Try again", for a member with `can_retry` in the answer of `?detail=1`. The row takes its new status in place. A refusal shows under the button.
 
-**The failed answers only.** `GET .../submissions?failed=1` gives the failed answers. The address `/crm?tab=forms&form=<id>&ftab=results&answers=failed` opens them, and the newest one is open.
+**The failed answers only.** `GET .../submissions?failed=1` gives the failed answers. With the flag off, the route ignores the key. The tab says how many of the answers they are. The address `/crm?tab=forms&form=<id>&ftab=results&answers=failed` opens them, and the newest one is open.
 
 **The bell and My Day (task 5567).** The server adds `group` to a form row that is no new record (`_FORM_GROUPS` in `needs.py`). The client gives each group its words (`FORM_GROUP_LABELS`). The kind stays `form_record`, so no other list changes.
 
@@ -1917,9 +1918,9 @@ Fence: `TestTheMinimalTwin` and `TestTheMinimalTwinOfALead` in `tests/unit/test_
 
 `lib/shell/feed.ts` keeps its label. The source gives no feed signal, so no card draws a form row.
 
-**The banners (FX-7 to FX-11).** `lib/forms/formBanners.ts` reads the saved form and the lists of the editor. A live or a paused form shows them. FX-10 and FX-11 name the maker of the form, when that member is active. Else they say "a CRM admin", because the client does not know which admin is first.
+**The banners (FX-7 to FX-11).** `lib/forms/formBanners.ts` reads the saved form and the lists of the editor. A live or a paused form shows them. Each one names the question or the choice. A CRM admin gets a link to the part of the editor that fixes it. Each other member reads "Ask a CRM admin.", because only an admin changes a form in use. A won or lost stage and a rule of WF-2b that does not work have a banner too. FX-10 and FX-11 name the maker of the form, when that member is active. Else they say "a CRM admin", because the client does not know which admin is first.
 
-**The page sends again (task 6096, part 1).** The page sends a post again after a 503 `unavailable`, twice at most. It waits 1 to 3 seconds, at random, before each one. The body and the retry key are the same, so an answer that was stored after all makes no second lead. The button says "Sending" for the whole time. A page with no key, a network fault and each other answer send nothing again. For each other org the page keeps its bytes, so the golden `crm_form_plain_pages.json` does not change.
+**The page sends again (task 6096, part 1).** The page sends a post again after a 503 `unavailable`, twice at most. It waits 1 to 3 seconds before the first and 3 to 8 before the second, at random. A 429 to one of these posts says "We could not send this. Try again.", unless the form is full. The body and the retry key are the same, so an answer that was stored after all makes no second lead. The button says "Sending" for the whole time. A page with no key, a network fault and each other answer send nothing again. For each other org the page keeps its bytes, so the golden `crm_form_plain_pages.json` does not change.
 
 **Not built.** The chat has no tool for the retry. The route is class X of the manifest, with the reason. The owner notice of FX-7 and FX-9 is not in it. Nor are the other parts of task 6096.
 

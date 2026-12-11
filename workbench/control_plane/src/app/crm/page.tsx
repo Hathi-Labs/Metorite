@@ -1468,6 +1468,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               landing={formsLanding}
               studio={formsStudio}
               banners={formsRetry}
+              admin={ctx.isAdmin}
               memberEmail={access.email || null}
               canMakeModule={canMakeModule}
               view={view}

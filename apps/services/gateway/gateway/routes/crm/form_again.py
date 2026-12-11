@@ -75,9 +75,10 @@ async def retry_submission(form_id: str, submission_id: str,
         _log.info("crm.forms.tried_again", form_id=fid, outcome="failed")
         return {"id": sid, "outcome": "failed", "record": None}
     _log.info("crm.forms.tried_again", form_id=fid, outcome=made.outcome)
-    await core_events.emit_form_submitted(
-        org, fid, str(form.target), made.record_kind, made.record_id, made.outcome, tried.tag,
-        made.new)
+    if not tried.day_old:  # an event says "now", and an old answer is not now
+        await core_events.emit_form_submitted(
+            org, fid, str(form.target), made.record_kind, made.record_id, made.outcome, tried.tag,
+            made.new)
     return {"id": sid, "outcome": made.outcome,
             "record": ({"kind": made.record_kind, "id": str(made.record_id)}
                        if made.record_id else None)}

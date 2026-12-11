@@ -6,15 +6,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi, afterEach } from "vitest";
 
 import { createFormsStub, OWNERS, seedForms, TARGETS, PIPELINES, LEAD_PIPELINES } from "../../lib/forms/__fixtures__/formsStub";
-import { formBanners } from "../../lib/forms/formBanners";
+import { bannerText, formBanners } from "../../lib/forms/formBanners";
 import { getFormsApi } from "../../lib/forms/formsApi";
 import { codeOfError, formsErrorMessage } from "../../lib/forms/formsErrors";
 import { retryOn } from "../../lib/forms/formsFlag";
-import { retryWords } from "../../lib/forms/resultsModel";
+import { isDayOld, retryWords } from "../../lib/forms/resultsModel";
 import type { Form, FormsLists, Submission } from "../../lib/forms/types";
 import { closeForm, openForm, parseView, selectFormTab, serializeView } from "../../lib/urlState";
 import FormBanners from "./FormBanners";
-import { FAILED_LINE, FAILED_ONLY, NO_FAILED, ResultsView, RESULTS_EMPTY } from "./ResultsTab";
+import { FAILED_LINE, FAILED_ONLY, NO_FAILED, OLD_DEAL_WORDS, ResultsView, RESULTS_EMPTY } from "./ResultsTab";
 
 const html = (el: React.ReactElement) => renderToStaticMarkup(el);
 const noop = () => {};
@@ -26,7 +26,7 @@ const answer = (id: string, outcome: string): Submission => ({
 });
 const view = (items: Submission[], over = {}) =>
   html(createElement(ResultsView, { fields: live.fields, items, counts: null, error: null, hasMore: false, loadingMore: false, onMore: noop, onRetry: noop, onShare: noop, ...over }));
-const texts = (form: Partial<Form>, over: Partial<FormsLists> = {}) => formBanners({ ...live, ...form }, { ...lists, ...over }).map((b) => b.text);
+const texts = (form: Partial<Form>, over: Partial<FormsLists> = {}) => formBanners({ ...live, ...form }, { ...lists, ...over }).map((b) => bannerText(b, true));
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -62,6 +62,17 @@ describe("Try again", () => {
   });
 });
 
+describe("an old answer of a Deal form", () => {
+  it("asks first, after 24 hours and for a Deal form alone", () => {
+    const now = Date.parse("2026-12-12T09:00:01Z");
+    expect([isDayOld("2026-12-11T09:00:00Z", now), isDayOld("2026-12-11T10:00:00Z", now)]).toEqual([true, false]);
+    const src = readFileSync(join(__dirname, "ResultsTab.tsx"), "utf8");
+    expect(src).toContain("makesDeal && isDayOld(item.created_at) ? setAsking(true) : run()");
+    expect(src).toContain('makesDeal={form.target === "deal"}');
+    expect(OLD_DEAL_WORDS).toBe("This makes a new deal. Check that nobody made one by hand.");
+  });
+});
+
 describe("the failed answers only", () => {
   // The suite draws no effects, so these two wires are read in the source.
   it("gives the button to a member who may, and asks the server for the failed answers", () => {
@@ -73,6 +84,9 @@ describe("the failed answers only", () => {
     const out = view([answer("s1", "failed"), answer("s2", "failed")], { failedOnly: true, onAll: noop });
     expect(out).toContain(FAILED_ONLY);
     expect(out).toContain("Show all answers");
+    const counts = { total: 4, by_tag: [] };
+    expect(view([answer("s1", "failed"), answer("s2", "failed")], { failedOnly: true, counts })).toContain("2 of 4 answers");
+    expect(view([answer("s1", "failed")], { failedOnly: true, counts, hasMore: true })).not.toContain("of 4");
     expect(out.split("Forty chairs").length - 1).toBe(1);
   });
   it("says so when none failed", () => {
@@ -98,29 +112,47 @@ describe("the banners of a form in use", () => {
     const gone = { fields: [{ ...live.fields[0], maps_to: map("custom.gone") }] };
     expect(texts({ ...gone, status: "draft" })).toEqual([]);
     expect(texts({ ...gone, status: "closed" })).toEqual([]);
-    expect(html(createElement(FormBanners, { form: live, lists }))).toBe("");
+    expect(html(createElement(FormBanners, { form: live, lists, canFix: true, onFix: noop }))).toBe("");
   });
   it("FX-7: a CRM field that is gone, on a live and on a paused form", () => {
     const fields = [...live.fields, { ...live.fields[0], key: "x", maps_to: map("custom.gone") }];
-    for (const status of ["live", "paused"] as const) expect(texts({ fields, status })).toEqual(["A field this form saves to changed. Fix the mapping."]);
+    for (const status of ["live", "paused"] as const) expect(texts({ fields, status })).toEqual([`The question "${live.fields[0].label}" saves to a CRM field that is gone. Pick another field for it.`]);
+    const two = [...fields, { ...live.fields[0], key: "y", label: "Budget", maps_to: map("custom.gone2") }];
+    expect(texts({ fields: two })).toEqual([`The questions "${live.fields[0].label}" and "Budget" save to CRM fields that are gone. Pick another field for each.`]);
+  });
+  it("links an admin to the part, and sends each other member to an admin", () => {
+    const form = { ...live, lead_pipeline_id: "old" };
+    const draw = (canFix: boolean) => html(createElement(FormBanners, { form, lists, canFix, onFix: noop }));
+    expect(draw(true)).toContain("Go to where answers go");
+    expect(draw(false)).toContain("The pipeline for new leads is gone. Ask a CRM admin.");
+    expect(draw(false)).not.toContain("<button");
+    expect(draw(true) + draw(false)).not.toMatch(/mapping/i);
+  });
+  it("a rule whose pipeline is gone (WF-2b)", () => {
+    const pick = { ...live.fields[0], key: "pick", label: "Product", type: "select" as const, options: ["Chairs", "Tables"], maps_to: null };
+    const routing = { field_key: "pick", rules: [{ choice: "Chairs", pipeline_id: "old", stage_id: null, owner_rule: null }] };
+    expect(texts({ fields: [...live.fields, pick], routing })).toEqual(['The rule for "Chairs" does not work any more. Pick again.']);
+    expect(texts({ routing })).toEqual(["The question that picks the pipeline does not work any more. Pick again."]);
   });
   it("FX-8: a CRM field that became required", () => {
     const targets = TARGETS.map((t) => (t.target_id === "lead" ? { ...t, fields: t.fields.map((x) => (x.field_key === "phone" ? { ...x, required: true } : x)) } : t));
-    expect(texts({}, { targets })).toEqual(["A field this form saves to changed. Fix the mapping."]);
+    expect(texts({}, { targets })).toEqual(["The CRM now needs \"Lead phone\", and no required question asks for it. Add one."]);
   });
   it("FX-9: a stage or a pipeline that is gone", () => {
     const deal = { target: "deal", fields: [], deal_pipeline_id: "pl-sales", deal_stage_id: "st-new" };
     const targets = TARGETS.map((t) => ({ ...t, fields: t.fields.map((x) => ({ ...x, required: false })) }));
     expect(texts(deal, { targets })).toEqual([]);
+    const won = [{ ...PIPELINES[0], id: "pl-sales", stages: [{ ...PIPELINES[0].stages[0], id: "st-new", type: "won" as const }] }];
+    expect(texts(deal, { targets, pipelines: won })).toEqual(["New deals start in a won or lost stage. Pick an open stage."]);
     expect(texts({ ...deal, deal_stage_id: "old" }, { targets })).toEqual(["The stage for new deals is gone. Pick one."]);
     expect(texts({ ...deal, deal_pipeline_id: "old" }, { targets })).toEqual(["The pipeline for new deals is gone. Pick one."]);
     expect(texts({ lead_pipeline_id: "old" })).toEqual(["The pipeline for new leads is gone. Pick one."]);
   });
   it("FX-10 and FX-11: an owner who left, and who gets the leads now", () => {
     const left = { kind: "member" as const, email: "gone@example.com" };
-    expect(texts({ owner_rule: left })).toEqual(["The owner of this form left. New leads go to Asha Rao."]);
-    expect(texts({ owner_rule: left, created_by: "GONE@example.com" })).toEqual(["The owner of this form left. New leads go to a CRM admin."]);
-    expect(texts({ owner_rule: { kind: "round_robin", emails: ["gone@example.com", "x@example.com"] } })).toEqual(["Each owner of this form left. New leads go to Asha Rao."]);
+    expect(texts({ owner_rule: left })).toEqual(["The owner of this form left. New leads go to Asha Rao. Pick another owner."]);
+    expect(texts({ owner_rule: left, created_by: "GONE@example.com" })).toEqual(["The owner of this form left. New leads go to a CRM admin. Pick another owner."]);
+    expect(texts({ owner_rule: { kind: "round_robin", emails: ["gone@example.com", "x@example.com"] } })).toEqual(["Each owner of this form left. New leads go to Asha Rao. Pick another owner."]);
     expect(texts({ owner_rule: { kind: "round_robin", emails: ["gone@example.com", "DEV@example.com"] } })).toEqual([]);
   });
   it("a module that is gone", () => {

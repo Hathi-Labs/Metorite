@@ -119,7 +119,9 @@ of the job row, and each statement names it too. In this order:
 1. The mode of the org ``FOR SHARE``, as the door reads it, then the form
    row ``FOR UPDATE`` (a deleted form too), then the submission row ``FOR
    UPDATE``. A row that is gone, or not ``retrying``, gives ``gone`` and no
-   write. So the lock order is that of the door.
+   write. So the lock order is that of the door. A try of a CRM admin
+   (``form_again.py``) takes a row that reads as ``failed`` instead, and a row
+   of any other outcome gives ``not_failed``.
 2. A deleted form, an org off ``CRM_FORMS_ORGS``, a Mirror org and a row older
    than :data:`RETRY_STUCK` give ``failed`` with no record. That is the one
    age of the retry: the bell shows such a row as failed, so a try never
@@ -1255,12 +1257,14 @@ class Retried:
     failed, and a later try may work), ``stopped`` (the row is ``failed`` for
     good), ``gone`` (no ``retrying`` row, so nothing was written) or, for a
     try of an admin, ``not_failed`` (the row worked, or a job has it). ``made``,
-    ``form`` and ``tag`` are set for ``done``, for the event."""
+    ``form`` and ``tag`` are set for ``done``, for the event. ``day_old`` is True
+    for a row older than 24 hours: it sends no mail and no event."""
 
     state: str
     made: form_targets.Made | None = None
     form: Any = None
     tag: str | None = None
+    day_old: bool = False
 
 
 async def _stop(db: Any, org: str, submission_id: str, reason: str,
@@ -1282,7 +1286,8 @@ async def retry_one(db: Any, org: str, submission_id: str, *, last: bool,
     ``form_again.py``). Such a try takes a row of that form that reads as
     ``failed``: a ``failed`` row, or a ``retrying`` row older than
     :data:`RETRY_STUCK`. It has no age limit, because a person asked. A row
-    older than 24 hours queues no thank-you mail. Each other step is the same,
+    older than 24 hours queues no thank-you mail, and the route sends no event
+    for it (``day_old``). Each other step is the same,
     and so are the locks and their order: the form, then the submission. So of
     two tries at one time, the second sees the outcome of the first."""
     org = str(org)
@@ -1336,7 +1341,7 @@ async def retry_one(db: Any, org: str, submission_id: str, *, last: bool,
         await form_mail.enqueue(db, org, form, submission_id, made.outcome, fields, answers)
     _log.info("crm.public_form.retried", form_id=str(form.id), outcome=made.outcome,
               kind=made.record_kind)
-    return Retried("done", made, form, row.tag)
+    return Retried("done", made, form, row.tag, bool(row.day_old))
 
 
 def with_event(resp: Response, org: str, form: Any, made: form_targets.Made,

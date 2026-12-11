@@ -22,6 +22,7 @@ import { EmptyState } from "@/components/EmptyState";
 import { StatusChip } from "@/components/StatusChip";
 import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { useToast } from "@/components/ui/Toast";
 import { getFormsApi } from "../../lib/forms/formsApi";
 import { codeOfError, formsErrorMessage } from "../../lib/forms/formsErrors";
@@ -31,6 +32,7 @@ import {
   outcomeLabel,
   pageText,
   recordLink,
+  isDayOld,
   retryWords,
   whenText,
   whoOf,
@@ -40,6 +42,7 @@ import type { Form, FormField, Retried, Submission, SubmissionCounts } from "../
 export const RESULTS_EMPTY = "No answers yet.";
 export const RESULTS_EMPTY_HINT = "Answers show here when a visitor sends the form. Share the form to start.";
 export const FAILED_LINE = "This answer did not reach your CRM. Nothing is lost.";
+export const OLD_DEAL_WORDS = "This makes a new deal. Check that nobody made one by hand.";
 export const FAILED_ONLY = "Showing the failed answers only.";
 export const NO_FAILED = "No failed answers.";
 export const NO_FAILED_HINT = "Each answer of this form reached your CRM, or is being tried now.";
@@ -88,16 +91,30 @@ export function ResultRow({
   fields,
   defaultOpen = false,
   onTryAgain,
+  makesDeal = false,
 }: {
   item: Submission;
   fields: readonly FormField[];
   defaultOpen?: boolean;
   /** Run the failed answer again. Absent: the member may not. It answers the words of a refusal, or null. */
   onTryAgain?: (id: string) => Promise<string | null>;
+  /** The form makes a deal, so an old answer asks first: somebody may have made the deal by hand. */
+  makesDeal?: boolean;
 }) {
   const [trying, setTrying] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
   const retry = item.outcome === "failed" ? onTryAgain : undefined;
+  function run() {
+    setAsking(false);
+    if (!retry) return;
+    setTrying(true);
+    setSaid(null);
+    void retry(item.id).then((words) => {
+      setSaid(words);
+      setTrying(false);
+    });
+  }
   const [open, setOpen] = useState(defaultOpen);
   const link = recordLink(item.record);
   const rows = answerRows(fields, item.answers);
@@ -135,20 +152,23 @@ export function ResultRow({
             icon="RotateCw"
             loading={trying}
             aria-label={`Try again: ${whoOf(fields, item.answers)}`}
-            onClick={() => {
-              setTrying(true);
-              setSaid(null);
-              void retry(item.id).then((words) => {
-                setSaid(words);
-                setTrying(false);
-              });
-            }}
+            onClick={() => (makesDeal && isDayOld(item.created_at) ? setAsking(true) : run())}
           >
             Try again
           </Button>
           <p className={`min-w-0 text-xs ${said ? "text-destructive" : "text-muted-foreground"}`} role={said ? "alert" : undefined}>
             {said ?? FAILED_LINE}
           </p>
+          <ConfirmDialog
+            open={asking}
+            title="Try this old answer again?"
+            body={OLD_DEAL_WORDS}
+            confirmLabel="Try again"
+            confirmVariant="primary"
+            icon="RotateCw"
+            onConfirm={run}
+            onCancel={() => setAsking(false)}
+          />
         </div>
       ) : null}
       {open ? (
@@ -180,10 +200,11 @@ export type ResultsViewProps = {
   failedOnly?: boolean;
   onAll?: () => void;
   onTryAgain?: (id: string) => Promise<string | null>;
+  makesDeal?: boolean;
 };
 
 /** The tab with no state of its own, so a test can draw each state. */
-export function ResultsView({ fields, items, counts, error, hasMore, loadingMore, onMore, onRetry, onShare, failedOnly = false, onAll, onTryAgain }: ResultsViewProps) {
+export function ResultsView({ fields, items, counts, error, hasMore, loadingMore, onMore, onRetry, onShare, failedOnly = false, onAll, onTryAgain, makesDeal }: ResultsViewProps) {
   if (error && !items) {
     return (
       <div className="space-y-2" role="alert">
@@ -213,7 +234,12 @@ export function ResultsView({ fields, items, counts, error, hasMore, loadingMore
   }
   return (
     <div className="space-y-3" data-forms-results="">
-      {counts ? <Counts counts={counts} /> : null}
+      {counts && !failedOnly ? <Counts counts={counts} /> : null}
+      {counts && failedOnly && !hasMore ? (
+        <p className="text-sm font-medium text-foreground">
+          {items.length} of {new Intl.NumberFormat("en-US").format(counts.total)} {counts.total === 1 ? "answer" : "answers"}
+        </p>
+      ) : null}
       {failedOnly ? (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm text-muted-foreground" data-forms-failed-only="">
           <p>{FAILED_ONLY}</p>
@@ -226,7 +252,7 @@ export function ResultsView({ fields, items, counts, error, hasMore, loadingMore
       ) : null}
       <ul className="divide-y divide-border rounded-xl border border-border bg-card" aria-label={failedOnly ? "Failed answers, newest first" : "Answers, newest first"}>
         {items.map((item, n) => (
-          <ResultRow key={item.id} item={item} fields={fields} defaultOpen={failedOnly && n === 0} onTryAgain={onTryAgain} />
+          <ResultRow key={item.id} item={item} fields={fields} defaultOpen={failedOnly && n === 0} onTryAgain={onTryAgain} makesDeal={makesDeal} />
         ))}
       </ul>
       {error ? <p className="text-xs text-destructive" role="alert">{error}</p> : null}
@@ -311,6 +337,7 @@ export default function ResultsTab({
       failedOnly={failedOnly}
       onAll={onAll}
       onTryAgain={current?.canRetry ? tryAgain : undefined}
+      makesDeal={form.target === "deal"}
       fields={form.fields}
       items={current?.items ?? null}
       counts={current?.counts ?? null}

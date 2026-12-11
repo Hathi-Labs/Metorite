@@ -221,7 +221,8 @@ body:JSON.stringify(body),credentials:'omit',cache:'no-store',redirect:'error'})
 
 #: The script of an org on ``CRM_FORM_RETRY_ORGS`` (task 6096): a post that the
 #: server answers with 503 ``unavailable`` goes again, twice at most, after 1 to
-#: 3 seconds. The body is the same, so the retry key is the same, and a post
+#: 3 seconds and then after 3 to 8. A 429 to such a post is our own traffic, so
+#: the visitor reads the plain error. The body is the same, so the retry key is the same, and a post
 #: that was stored after all adds nothing (UX-1a). A page with no key never
 #: sends twice. The button says "Sending" for the whole time. The script of each
 #: other org keeps its bytes, so :data:`_SCRIPT` stays word for word.
@@ -231,7 +232,8 @@ fetch(location.pathname.replace(/\/+$/,'')+'/submit',{method:'POST',headers:{'Co
 body:sent,credentials:'omit',cache:'no-store',redirect:'error'})
 .then(function(r){return r.json().catch(function(){return {};})
 .then(function(j){if(left>0&&ID&&r.status===503&&j&&j.error==='unavailable'){var w=new Uint16Array(1);
-W.crypto.getRandomValues(w);setTimeout(function(){post(left-1);},1000+w[0]%2001);return;}
+W.crypto.getRandomValues(w);setTimeout(function(){post(left-1);},left>1?1000+w[0]%2001:3000+w[0]%5001);return;}
+if(left<2&&r.status===429&&j&&j.error!=='form_full')return fail(C.t.error);
 done(r.status,j);});},function(){fail(C.t.network);});})(2);});
 })();""")
 

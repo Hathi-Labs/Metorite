@@ -138,13 +138,14 @@ class TestTheTry:
         res = await _call(again, _admin(a), "POST", _path(form, sub))
         assert res.json()["outcome"] == "created"
 
-    async def test_an_old_answer_runs_and_queues_no_mail(self, again, mail) -> None:  # noqa: F811
+    async def test_an_old_answer_runs_with_no_mail_and_no_event(self, again, mail, events) -> None:  # noqa: F811
         a = again.org_a
         form, sub = await _failed(again, a, await _mail_form(mail, a))
         _age(again, sub, 72)
+        events.clear()
         res = await _call(again, _admin(a), "POST", _path(form, sub))
         assert res.json()["outcome"] == "created", "no age limit for a person"
-        assert _n(again, "crm_form_mails", a) == 0
+        assert _n(again, "crm_form_mails", a) == 0 and events == []
 
     async def test_a_new_answer_queues_one_mail(self, again, mail) -> None:  # noqa: F811
         a = again.org_a
@@ -274,7 +275,8 @@ class TestTheGates:
         _age(again, sub, 2)
         assert len((await _call(again, _admin(a), "GET", path + "&failed=1")).json()["items"]) == 1
         monkeypatch.setattr(get_settings(), "crm_form_retry_orgs", "", raising=False)
-        assert "can_retry" not in (await _call(again, _admin(a), "GET", path)).json()
+        dark = (await _call(again, _admin(a), "GET", path + "&failed=1")).json()
+        assert "can_retry" not in dark and len(dark["items"]) == 2, "failed=1 is ignored"
 
 
 class TestTheBell:

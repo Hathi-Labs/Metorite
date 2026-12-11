@@ -53,6 +53,7 @@ import {
   pastCloseIssue,
   patchModel,
   PRIVACY_STEP,
+  STEP_OF,
   removeField,
   requiredIssues,
   setMapping,
@@ -153,6 +154,7 @@ export default function FormEditor({
   onAskPublish,
   failedAnswers = false,
   onAllAnswers,
+  fixPart = null,
 }: {
   /** Null makes a new form. A newer version of the open form follows `lib/forms/followServer.ts`. */
   form: Form | null;
@@ -196,6 +198,8 @@ export default function FormEditor({
   /** The Results step shows the failed answers only (task 5568). `onAllAnswers` shows each answer. */
   failedAnswers?: boolean;
   onAllAnswers?: () => void;
+  /** A banner was pressed: show that part. `n` counts the presses (task 5567). */
+  fixPart?: { part: "target" | "fields" | "owner"; n: number } | null;
 }) {
   const uid = useId();
   const branding = useOrgBranding();
@@ -240,6 +244,18 @@ export default function FormEditor({
   // The scroll box of Design and Answers. A new step starts at the top.
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(() => scroller.current?.scrollTo?.({ top: 0 }), [tab]);
+  // A banner of the form points at one part. Go to its step, then bring it into view.
+  useEffect(() => {
+    if (!fixPart) return;
+    setMobilePreview(false);
+    const at = studio ? STEP_OF[fixPart.part] : "edit";
+    if (step !== at) onTab(at);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fixPart]);
+  useEffect(() => {
+    if (fixPart && !mobilePreview) scroller.current?.querySelector(`[data-forms-part="${fixPart.part}"]`)?.scrollIntoView({ block: "start" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fixPart, step, mobilePreview]);
   // A publish that the CRM would refuse shows its words. Bring them into view.
   useEffect(() => {
     if (gate.length > 0) scroller.current?.querySelector("[data-forms-gate]")?.scrollIntoView({ block: "center" });
@@ -926,9 +942,9 @@ export default function FormEditor({
           {lookCard}
           {landingCard}
           {nameCard}
-          {placeCard}
-          {fieldsCard}
-          {ownerCard}
+          <div data-forms-part="target">{placeCard}</div>
+          <div data-forms-part="fields">{fieldsCard}</div>
+          <div data-forms-part="owner">{ownerCard}</div>
           {originsCard}
           {tagsCard}
           {afterCard}
@@ -937,8 +953,8 @@ export default function FormEditor({
         </>
       ) : step === "answers" ? (
         <>
-          {placeCard}
-          {ownerCard}
+          <div data-forms-part="target">{placeCard}</div>
+          <div data-forms-part="owner">{ownerCard}</div>
           {afterCard}
           {mailCard}
           {consentCard}
@@ -946,7 +962,7 @@ export default function FormEditor({
       ) : (
         <>
           {nameCard}
-          {fieldsCard}
+          <div data-forms-part="fields">{fieldsCard}</div>
           {lookCard}
           {landingCard}
         </>
