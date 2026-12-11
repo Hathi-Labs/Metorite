@@ -165,7 +165,7 @@ export function RecordTasksView({
             <li key={task.id} className="flex min-w-0 items-center gap-1">
               <Link
                 href={taskHref(task.id)}
-                className="min-w-0 flex-1 rounded-md px-1 py-1 tech-transition hover:bg-secondary/50"
+                className="-ml-1 min-w-0 flex-1 rounded-md px-1 py-1 tech-transition hover:bg-secondary/50"
               >
                 <span
                   className={`block truncate text-xs ${
