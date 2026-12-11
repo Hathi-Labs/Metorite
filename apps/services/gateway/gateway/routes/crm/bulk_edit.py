@@ -279,9 +279,8 @@ async def _freeze(db: Any, entity: Entity, body: BulkIn, params: records.ListPar
         query = await records.list_query(db, entity, params, user)
         where = query.where
         args.update(query.params)
-    held = key
-    if key.startswith(CUSTOM):
-        held, args["bulk_key"] = "custom -> CAST(:bulk_key AS text)", key.removeprefix(CUSTOM)
+    custom = key.removeprefix(CUSTOM) if key.startswith(CUSTOM) else None
+    held = "custom" if custom else key
     found = (await db.execute(text(
         f"SELECT id, {_NAMES[entity.slug]} AS bulk_name, {held} AS bulk_held "
         f"FROM {entity.table}{where} ORDER BY id LIMIT :bulk_limit"), args)).fetchall()
@@ -291,7 +290,7 @@ async def _freeze(db: Any, entity: Entity, body: BulkIn, params: records.ListPar
     counts = {"change": 0, "same": 0, "gone": 0}
     rows = []
     for r in found:
-        stored = from_jsonb(r.bulk_held) if key.startswith(CUSTOM) else r.bulk_held
+        stored = (from_jsonb(r.bulk_held) or {}).get(custom) if custom else r.bulk_held
         counts["same" if _holds(key, stored, change["value"]) else "change"] += 1
         rows.append({"id": str(r.id), "name": str(r.bulk_name or "")[:200]})
     # A ticked record that is gone, or that this company never had, stays in the

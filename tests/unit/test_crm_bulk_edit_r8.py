@@ -389,6 +389,9 @@ async def test_r8_each_list_changes_and_undoes(
         assert done["can_undo"] is True
         from gateway.routes.crm.core import wire
         assert [wire(v) for v in _by(bk, bk.org_a, column, table).values()] == [want] * 3
+        # A second one of the same value has nothing to do, for each type of field.
+        again = await _draft(bk, bk.org_a, entity, {"field": field, "value": value})
+        assert again["counts"] == {"change": 0, "same": 3, "gone": 0}
         undone = await _ok(bk, bk.org_a, "POST", f"{PATH}/{done['id']}/undo")
         assert undone["state"] == "undone"
         assert undone["counts"]["back"] == 3 and undone["counts"]["kept"] == 0
