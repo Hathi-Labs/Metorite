@@ -349,7 +349,7 @@ class TestTheTake:
         assert await _in_scope(fw, read) == (1, 0)
 
     @pytest.mark.parametrize("claim", [
-        "status = 'in_progress'", "session_key = 's-1'", "last_agent_activity_at = now()",
+        "status = 'in_progress'", "session_key = 'abcdefghijklmnopqrstuv'", "last_agent_activity_at = now()",
         "connection_id = CAST(:other AS uuid)"])
     async def test_a_claimed_run_is_skipped(self, fw, claim) -> None:
         await sync(fw)
@@ -460,7 +460,7 @@ class TestTheTake:
         with fw.admin.connect() as c:
             assert c.execute(text("SELECT count(*) FROM pm_agent_run_starts")).scalar() == 0
         listed = await person(fw, "GET", "/projects/agent-runs?needs_agent=true")
-        assert made.json()["run"]["id"] in [x["id"] for x in listed.json()["runs"]]
+        assert made.json()["run"]["id"] in [x["id"] for x in listed.json()["rows"]]
         # The seat of another member is still 403, before the 409.
         other = await person(fw, "POST", f"/projects/tasks/{task}/starts",
                              {"connection_id": fw.c["seat_a2"]})
