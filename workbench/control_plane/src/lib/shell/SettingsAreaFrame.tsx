@@ -98,7 +98,7 @@ function SettingsArea({ children }: { children: ReactNode }) {
                 key={row.href}
                 label={row.label}
                 selected={here?.href === row.href}
-                icon={<Icon name={row.icon} weight={here?.href === row.href ? "fill" : undefined} className="h-4 w-4 shrink-0" />}
+                icon={<Icon name={row.icon} className="h-4 w-4 shrink-0" />}
                 buttonProps={{
                   "aria-current": here?.href === row.href ? "page" : undefined,
                   tabIndex: rove.tabIndexOf(rows.indexOf(row)),
