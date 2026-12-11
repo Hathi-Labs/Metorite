@@ -69,6 +69,7 @@ first_sent_at
 fix_live_at
 fix_merged_at
 follow_up_reminded_at
+foreman_seen_at
 health_since
 heartbeat_at
 hidden_at
