@@ -125,6 +125,23 @@ async def forget_member_profile(db: Any, email: str) -> None:
     mark_changed(email)
 
 
+async def drop_team_chat_reads(db: Any, user_id: str) -> None:
+    """Take the member off the reader list of each team chat (TC-2a, D271).
+
+    "Only people I name can read." So a member who stops being active loses
+    each naming, and a member who comes back must be named again. ONE helper
+    for every door that changes the status: the removal body and the
+    lifecycle PATCH. A purge deletes the same rows (``team_chat_readers``).
+
+    It runs AFTER the status write, in its transaction, because
+    ``store._people`` locks the member row while an admin names the member.
+    Fence: ``tests/unit/test_team_chats_r8.py``.
+    """
+    from gateway.team_channels.store import drop_reader
+
+    await drop_reader(db, user_id)
+
+
 # ── Models ──────────────────────────────────────────────────────────────────
 
 class MemberEntry(BaseModel):
@@ -400,6 +417,10 @@ async def update_member(
                 ),
                 {"status": patch.status, "uid": member["id"]},
             )
+            # D271: a suspension, a removal and the way back each end the
+            # naming for a team chat. An active member who stays active keeps it.
+            if patch.status != "active" or member["status"] != "active":
+                await drop_team_chat_reads(db, member["id"])
             # WS-63 PZ-9: a removal by PATCH forgets the profile, as the
             # DELETE door does. A suspension keeps it (§7 point 6).
             if patch.status == "removed":
@@ -558,6 +579,9 @@ async def remove_member_rows(
         ),
         {"uid": member["id"]},
     )
+    # D271: the member reads no team chat any more, and a new invitation gives
+    # none back.
+    await drop_team_chat_reads(db, member["id"])
     # H-375: a send that they scheduled would go out in their name after they
     # left. The job also refuses a member who is not active, so this is the
     # second of two locks (review of #1209, P1).
@@ -767,6 +791,11 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     _PersonRows("permission_overrides", "user_permission_override",
                 "user_id = CAST(:uid AS uuid)"),
     _PersonRows("group_memberships", "org_group_member",
+                "user_id = CAST(:uid AS uuid)"),
+    # TC-2a (team_chats.md §3): the team chats that an admin named the member
+    # for. The table cascades from `app_user` too. The messages stay, because
+    # the history of a group belongs to the org.
+    _PersonRows("team_chat_readers", "team_channel_readers",
                 "user_id = CAST(:uid AS uuid)"),
     # Access grants keyed by address. `chat_session_participant.subject` and
     # `app_grants.subject` share one vocabulary (email | group:<slug> | org),
@@ -1481,6 +1510,11 @@ async def purge_member_rows(
     # writer of the dataset store. It reads no flag.
     from gateway.datasets import store as datasets_store
     await datasets_store.purge_member(db, org_id, addr)
+    # TC-2a (team_chats.md §3): each import of a team chat that the member made
+    # stays, with its messages, and it names the member no more. The readers
+    # went above (`team_chat_readers`).
+    from gateway.team_channels import ingest as team_chats
+    await team_chats.forget_importer(db, addr)
     if knowledge_revokes is not None:
         knowledge_revokes.extend(revokes)
     # WS-63 PZ-9: the settings row went above, so the executor must read the

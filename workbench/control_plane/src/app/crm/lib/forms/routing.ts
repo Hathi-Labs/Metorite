@@ -7,7 +7,7 @@
 // this file only builds and explains the rules.
 
 import type { DealPipeline } from "../types";
-import { isDirty, newField, openStages, type FormModel, type Issue } from "./editorState";
+import { GONE_PLACE, isDirty, isModuleTarget, newField, openStages, type FormModel, type Issue } from "./editorState";
 import type { Form, FormField, FormsLists, Routing, RoutingRule } from "./types";
 
 /** `form_routing.RULES_MAX`. */
@@ -16,7 +16,7 @@ export const ANYTHING_ELSE = "Anything else";
 /** The question that "Add a dropdown question" makes. */
 export const SWITCH_LABEL = "What do you need?";
 
-type Pipelines = Pick<FormsLists, "pipelines" | "leadPipelines">;
+type Pipelines = Pick<FormsLists, "pipelines" | "leadPipelines"> & Partial<Pick<FormsLists, "targets">>;
 
 const tidy = (options: readonly string[] | null | undefined): string[] => [
   ...new Set((options ?? []).map((o) => o.trim()).filter(Boolean)),
@@ -32,8 +32,9 @@ export function switchQuestion(m: Pick<FormModel, "fields" | "routing">): FormFi
 
 const questionName = (f: FormField | undefined): string => f?.label.trim() || "the question";
 
-/** The pipelines that a form of this target can use, in order. */
+/** The pipelines that a form of this target can use, in order. A module has none. */
 export function pipelinesFor(target: string, lists: Pipelines): DealPipeline[] {
+  if (isModuleTarget(target)) return [];
   return [...(target === "deal" ? lists.pipelines : (lists.leadPipelines ?? []))].sort((a, b) => a.position - b.position);
 }
 
@@ -169,6 +170,7 @@ export function routingIssues(m: FormModel, lists: FormsLists): RoutingIssue[] {
 // ── The words ──────────────────────────────────────────────────────────────
 
 function spotWords(target: string, pipelineId: string | null, stageId: string | null, lists: Pipelines): string {
+  if (isModuleTarget(target)) return lists.targets?.find((t) => t.target_id === target)?.label ?? GONE_PLACE.toLowerCase();
   const pipeline = pipelinesFor(target, lists).find((p) => p.id === pipelineId);
   if (target !== "deal") return pipeline?.name ?? "your leads, with no pipeline";
   const stage = pipeline?.stages.find((s) => s.id === stageId);

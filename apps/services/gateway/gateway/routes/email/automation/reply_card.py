@@ -228,6 +228,8 @@ class ReplyCardRequest(BaseModel):
     #: With no ``draft``: the member's steer for the drafter ("say yes to
     #: Friday"). The card still shows the result in full.
     instruction: str = Field(default="", max_length=2000)
+    #: TC-3a: False writes no memory of the draft (``DraftReplyRequest``).
+    remember: bool = True
     #: The Reply all choice that the card opens with. The draft in Drafts
     #: takes the recipients of that choice. The server still derives them.
     #: ``None`` lets the server choose (§22.6): Reply all when anyone besides
@@ -577,7 +579,8 @@ async def reply_card(
     if not agreed.strip():
         drafted = await draft_reply_smart(
             DraftReplyRequest(account_id=mail.account_id, message_id=req.message_id,
-                              create_draft=False, instruction=req.instruction),
+                              create_draft=False, instruction=req.instruction,
+                              remember=req.remember),
             user,
         )
     # Review of #1191, P1: no hidden character and no long blank run reaches

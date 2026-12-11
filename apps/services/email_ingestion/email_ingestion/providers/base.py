@@ -485,10 +485,11 @@ def canonical_folder(name: str | None) -> str:
 
 
 # Anchor tags + the words that signal an unsubscribe / opt-out link in a body.
-_UNSUB_ANCHOR_RE = re.compile(
-    r'<a\b[^>]*\bhref\s*=\s*["\']([^"\']+)["\'][^>]*>(.*?)</a>',
-    re.IGNORECASE | re.DOTALL,
-)
+# 🔴 In linear time (task 6029). One pattern for the anchor and its text tried
+# each ``<a`` to the end of the mail. Any sender could hold the process with it.
+_ANCHOR_OPEN = re.compile(r"<a\b([^<>]*)>", re.IGNORECASE)
+_ANCHOR_CLOSE = re.compile(r"</a>", re.IGNORECASE)
+_ANCHOR_HREF = re.compile(r"""\bhref\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
 _UNSUB_WORDS = (
     "unsubscribe", "opt out", "opt-out", "optout", "manage preferences",
     "manage your subscription", "manage subscription", "email preferences",
@@ -508,11 +509,22 @@ def find_unsubscribe_link_in_html(html: str | None) -> str | None:
     """
     if not html:
         return None
-    for m in _UNSUB_ANCHOR_RE.finditer(html):
-        href = (m.group(1) or "").strip()
+    pos = 0
+    while (tag := _ANCHOR_OPEN.search(html, pos)) is not None:
+        pos = tag.end()
+        hrefs = _ANCHOR_HREF.findall(tag.group(1))
+        if not hrefs:
+            continue
+        close = _ANCHOR_CLOSE.search(html, pos)
+        if close is None:
+            return None  # no later anchor closes either
+        inner, pos = html[pos:close.start()], close.end()
+        href = hrefs[-1].strip()
         if not href.lower().startswith("http"):
             continue
-        text = re.sub(r"<[^>]+>", " ", m.group(2) or "").lower()
+        # No `<` after the last `>` is a tag, and the pattern would look for one.
+        cut = inner.rfind(">") + 1
+        text = (re.sub(r"<[^>]+>", " ", inner[:cut]) + inner[cut:]).lower()
         haystack = f"{href.lower()} {text}"
         if any(word in haystack for word in _UNSUB_WORDS):
             # Decode the entity-escaped ampersands mailers put in href query
@@ -571,6 +583,10 @@ class Attachment:
     #: Outlook: the attachment id. ``provider_attachment_id`` is only the
     #: download handle, and Gmail changes it on each fetch.
     provider_part_id: str | None = None
+    #: True for a file with no ``attachment`` disposition (task 6040). The
+    #: import listed none before, so no row from before migration 660 is its
+    #: own, and ``persist`` never gives it one by its name and size.
+    inline: bool = False
 
 
 @dataclass(frozen=True)
@@ -614,6 +630,64 @@ class InlineRead:
 
     images: list[InlineImage] = field(default_factory=list)
     complete: bool = True
+
+
+#: The types of an inline part that are the mail itself, its proof or what its
+#: mail app put there, and never a file of the member.
+_INLINE_NO_FILE_TYPES = frozenset({
+    "text/plain", "text/html", "text/enriched", "text/x-amp-html",
+    "text/calendar", "application/ics", "application/pgp-signature",
+    "application/pgp-encrypted", "application/pkcs7-signature",
+    "application/x-pkcs7-signature", "application/pkcs7-mime",
+    "application/x-pkcs7-mime", "text/rfc822-headers", "text/vcard",
+    "text/x-vcard", "text/directory", "application/ms-tnef", "application/x-mso",
+    "application/vnd.ms-officetheme", "application/applefile",
+})
+#: The same, by the name: the parts that Word and Outlook put in a mail, and
+#: the card of a signature.
+_INLINE_NO_FILE_SUFFIXES = (
+    ".mso", ".wmz", ".emz", ".wmf", ".emf", ".thmx", ".vcf", ".ics", ".asc", ".p7s",
+    ".p7m",
+)
+_INLINE_NO_FILE_NAMES = frozenset({
+    "winmail.dat", "filelist.xml", "colorschememapping.xml", "header.htm", "header.html",
+})
+
+#: The image types that hold a drawing or a scan, and never a logo.
+_DRAWING_TYPES = frozenset({
+    "image/tiff", "image/vnd.dwg", "image/vnd.dxf", "image/x-dwg", "image/x-dxf",
+})
+
+#: The type of a part that names none. ``mimetypes`` reads a table of the
+#: system, and the read of an IMAP file must find what the import found.
+_TYPE_OF_SUFFIX = {
+    **dict.fromkeys((".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".heic",
+                     ".ico"), "image/x-picture"),
+    **dict.fromkeys((".txt", ".htm", ".html"), "text/plain"),
+}
+
+
+def inline_document(filename: str | None, mime_type: str | None) -> bool:
+    """True when an inline part is a file that a member wants, and no picture
+    and no text of the mail. The ONE rule of the three providers (task 6040).
+
+    Apple Mail and many scanners send a PDF or an Office file with
+    ``Content-Disposition: inline``, or with a name and no disposition. The
+    part must have a name. A picture is not here: Gmail and Outlook show it
+    in the body, and IMAP has its own rule (``imap._inline_file``).
+    """
+    name = str(filename or "").strip().lower()
+    kind = str(mime_type or "").split(";", 1)[0].strip().lower()
+    if kind in ("", "application/octet-stream"):
+        kind = _TYPE_OF_SUFFIX.get(
+            "." + name.rpartition(".")[2], "application/octet-stream")
+    main = kind.partition("/")[0]
+    if (not name or kind in _INLINE_NO_FILE_TYPES or name in _INLINE_NO_FILE_NAMES
+            or name.endswith(_INLINE_NO_FILE_SUFFIXES)):
+        return False
+    if main == "multipart" or (main == "image" and kind not in _DRAWING_TYPES):
+        return False
+    return main != "message" or kind == "message/rfc822"
 
 
 def normalize_content_id(value: str | None) -> str:
@@ -692,6 +766,11 @@ class EmailMessage:
     # item with no ``receivedDateTime`` that is not a draft with a
     # ``lastModifiedDateTime``. The upsert then keeps a stored date.
     received_at_estimated: bool = False
+    # True when the server can give ``provider_message_id`` to ANOTHER mail
+    # later (task 6029). Only the IMAP parse sets it: an IMAP UID names another
+    # mail after the server builds the folder again. Gmail and Outlook never
+    # use an id twice. ``persist.upsert_message`` then empties the row first.
+    provider_id_reusable: bool = False
 
 
 @dataclass

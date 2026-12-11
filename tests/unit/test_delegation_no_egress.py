@@ -176,8 +176,15 @@ EXPECTED_OPEN_WORLD = frozenset({
     # say open_world as each CRM write does. A publish opens a public door.
     "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
     "crm_close_form", "crm_new_form_link", "crm_delete_form",
+    # crm-assistant, CRX-1b (task 2734): a new module and a record of one say
+    # open_world as each CRM write does.
+    "crm_create_module", "crm_add_module_record",
     # task-manager (skill_my_tasks)
     "my_tasks_delegate",
+    # projects-assistant, FORGE-W4 (metorite_forge.md §11.5): the instruction of
+    # a start leaves Metorite for a machine that holds a shell. A covered run
+    # never holds it.
+    "start_agent",
 })
 
 #: Registry entries that live in another repo. CI cannot read their tools,
@@ -998,6 +1005,30 @@ def test_the_covered_run_itself_holds_only_its_pinned_tools(sandbox, monkeypatch
     )
     assert any(_blocked(r) for r in _results(pa.bodies[1]))
     assert sent == []
+
+
+@pytest.mark.parametrize(("org", "covered"), [(ORG_A, True), (ORG_B, False)])
+def test_a_covered_run_holds_no_coding_agent_tool_on_the_flag(
+    sandbox, monkeypatch, org: str, covered: bool,  # noqa: F811
+) -> None:
+    """FORGE-W4 (metorite_forge.md section 11.5). A covered run reads member data
+    in a sandbox, and an agent on a machine of the member is a way out of it. So
+    with AGENT_CHAT_START_ORGS on, a covered chat run holds none of the four
+    tools, the two reads too. A run of an org that the sandbox does not cover
+    holds them. Mutation: drop the cover from ``_member_chat_tools_open`` -> red."""
+    from acb_common.settings import get_settings
+
+    four = {"agent_places", "agent_sessions", "start_agent", "stop_agent"}
+    _register_every_annotation()
+    monkeypatch.setattr(get_settings(), "agent_chat_start_orgs", "*")
+    pa = _Model([_say("ok")])
+    _harness(monkeypatch, sandbox, {PA: pa})
+    _run_parent(org)
+    offered = _offered(pa.bodies[0])
+    assert ("run_command" in offered) is covered, "non-vacuity: the cover of the run"
+    assert offered & four == (set() if covered else four)
+    if covered:
+        assert offered == COVERED_PROJECTS_TOOLS, sorted(offered - COVERED_PROJECTS_TOOLS)
 
 
 def test_a_no_egress_run_never_reaches_request_network_access(

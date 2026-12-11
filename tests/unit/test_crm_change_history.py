@@ -77,6 +77,9 @@ LOGGED: dict[str, str] = {
     "PATCH /crm/statuses/{kind}/{status_id}": "a stage or status edit (team)",
     "POST /crm/lost-reasons": "a new lost reason (team); Undo removes it",
     "PATCH /crm/lost-reasons/{reason_id}": "a lost reason edit (team)",
+    # CRX-1a (task 2734): nothing deletes a module, so no Undo reverses it.
+    "POST /crm/modules": "a new module of the company (company)",
+    "PATCH /crm/modules/{module}": "the stages of a module of the company (company)",
     "PATCH /crm/pipelines/{pipeline_id}": "a pipeline rename (company)",
     # WS-CRM CRM-M3a: a new pipeline (company). Undo deletes it, and refuses
     # while a deal names it. Each new stage logs its own deal_stage row.
@@ -163,6 +166,7 @@ OUT: dict[str, str] = {
     "POST /crm/sync/zoho": "starts a sync run; it changes no set-up value",
     "POST /crm/mapping/preview": "a READ ONLY preview; it writes nothing",
     "POST /crm/forms/preview": "a READ that uses POST for its size (task 5891): it draws a page and writes nothing",
+    "POST /crm/forms/pictures": "a picture that no page names yet (task 5900): the save of the page logs it",
     "POST /crm/forms/{form_id}/test": "the test submit of a form (task 5014): it rolls its savepoint back and keeps nothing",
     "POST /crm/verified-queries/match": "a READ that uses POST so the member's words stay out of URLs; it writes nothing (SEM-8)",
     "POST /crm/rules/propose": "holds a rule in Redis; it saves nothing",
@@ -187,6 +191,9 @@ OUT: dict[str, str] = {
     "POST /crm/deals/{deal_id}/contacts": "a record write",
     "DELETE /crm/deals/{deal_id}/contacts/{contact_id}": "a record write",
     "PATCH /crm/modules/{module}/records/{record_id}": "a record write",
+    # CRX-1a: a Studio record; the object store writes its own history row.
+    "POST /crm/modules/{module}/records": "a record write (a Studio record)",
+    "DELETE /crm/modules/{module}/records/{record_id}": "a record write (a Studio record)",
     "POST /crm/leads/{lead_id}/convert": "a record write",
     # WS-OPS OPM-1b: a Studio record; the object store writes its own history row.
     "POST /crm/products": "a record write (a Studio record of the system package crm)",
@@ -206,7 +213,7 @@ def test_the_start_over_keeps_the_history() -> None:
 
 #: The areas that no Undo of the history reverses. Each row of them says
 #: ``reversible: false`` (task 3971 adds two, and CRM-M10-UX-7a adds ``form``).
-NO_UNDO_AREAS = frozenset({"setup", "mapping_suggestion", "analysis", "form"})
+NO_UNDO_AREAS = frozenset({"setup", "mapping_suggestion", "analysis", "form", "module"})
 
 
 def test_each_area_has_an_undo_except_the_setup() -> None:

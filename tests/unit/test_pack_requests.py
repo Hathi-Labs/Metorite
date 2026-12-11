@@ -109,10 +109,12 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "log_activity": ("log a call with Acme",),
     "search_crm": ("search the crm for Acme",),
     # -- crm-forms (WF-6a, task 5905) --
+    "crm_add_module_record": ("add Asha to the Event sign-ups module",),
     "crm_close_form": ("close the contact form for good",),
     "crm_create_form": ("make a quote form with name, work email and what do you need to print",
                         "make a form", "I need a landing page form for the Bengaluru launch",
                         "set up a lead capture form", "create an event sign-up form"),
+    "crm_create_module": ("make a module for event sign-ups with company size and city",),
     "crm_delete_form": ("delete the old demo form",),
     "crm_form_embed": ("embed a form on our pricing page", "how do I embed the form"),
     "crm_form_submissions": ("show today's form submissions",),
@@ -306,6 +308,13 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # SW-18c: the review of agent work. The authority pack is full after SW-121c.
     "approve_agent_work": ("approve the agent's work on the extruder task",
                            "send the work back to the agent: add the unit tests"),
+    # FORGE-W4: the member's own coding agents.
+    "agent_places": ("where can an agent work for me?",),
+    "start_agent": ("start an agent on the extruder task",
+                    "ask an agent to fix the login bug",
+                    "have an agent write the price page"),
+    "agent_sessions": ("what are my agents doing?", "show the agent sessions"),
+    "stop_agent": ("stop the agent on the extruder task",),
     # -- studio (STU-G1) --
     "studio_describe": ("which field types can a studio app manifest use?",),
     "studio_draft": ("draft an app manifest in AI Studio",),
@@ -708,7 +717,8 @@ def _all_tools() -> list[tuple[str, str]]:
 
 def _chosen(words: str) -> tuple[str, ...]:
     turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (), words, True, surface="")
-    return tp.choose(turn, allowed=EVERY, base_tools=BASE).slugs
+    # FORGE-W4: with the pack that AGENT_CHAT_START_ORGS hides, as an org on it has.
+    return tp.choose(turn, allowed=EVERY | {tp.AGENTS_PACK}, base_tools=BASE).slugs
 
 
 def holders(tool: str) -> set[str]:

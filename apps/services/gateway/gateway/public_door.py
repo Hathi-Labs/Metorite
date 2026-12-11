@@ -237,6 +237,7 @@ _ROTATE_SQL = (
     "WHERE id = CAST(:id AS uuid) AND status = 'live' AND kind <> 'mail_optout' RETURNING id"
 )
 
+_OPEN_SQL = "SELECT 1 FROM public_doors WHERE id = CAST(:id AS uuid) AND status = 'live'"
 _CLOSE_SQL = (
     "UPDATE public_doors SET status = 'closed', closed_at = COALESCE(closed_at, now()) "
     "WHERE id = CAST(:id AS uuid) AND kind <> 'mail_optout' RETURNING id"
@@ -311,6 +312,12 @@ async def close_door(db: Any, door_id: str) -> None:
     row = (await db.execute(text(_CLOSE_SQL), {"id": str(uuid.UUID(str(door_id)))})).first()
     if row is None:
         raise DoorMissing("no door")
+
+
+async def door_open(db: Any, door_id: str) -> bool:
+    """True while a door of the bound org is live. It changes nothing."""
+    row = (await db.execute(text(_OPEN_SQL), {"id": str(uuid.UUID(str(door_id)))})).first()
+    return row is not None
 
 
 async def set_door_origins(db: Any, door_id: str, allowed_origins: Sequence[str]) -> None:
@@ -667,6 +674,7 @@ __all__ = [
     "close_door",
     "create_door",
     "door_allowed",
+    "door_open",
     "finish",
     "hash_token",
     "mint_token",
