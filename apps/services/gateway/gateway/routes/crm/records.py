@@ -101,6 +101,7 @@ from gateway.routes.crm.pipeline import (
     apply_status_transition,
     record_entry,
 )
+from gateway.routes.crm.record_events import Staged
 from gateway.routes.projects.core import require_precondition
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -484,6 +485,7 @@ async def create_record(
     # an unassigned record is nobody's follow-up and the `owner` filter would
     # have nothing to match.
     values.setdefault("owner_email", actor(user))
+    staged = Staged("system" if system else "member")
 
     async with _tenant_session() as db:
         await assert_writable(
@@ -506,7 +508,14 @@ async def create_record(
         if entity.slug in ENTITY_TYPES:
             # CRX 4a: the entry row of a new lead or deal, in this transaction.
             await record_entry(db, entity, row, actor=actor(user), origin=ORIGIN_LIVE)
-        return row_to_dict(row, entity.model)
+            # CRX 4b: the event is noted here and sent after the commit.
+            if entity is LEADS:
+                await staged.lead(db, row)
+            else:
+                await staged.deal(db, row)
+        out = row_to_dict(row, entity.model)
+    await staged.send()
+    return out
 
 
 async def patch_record(
@@ -534,6 +543,8 @@ async def patch_record(
     # An endpoint called DIRECTLY gets FastAPI's sentinel, not a string. Only a
     # string is a header (see `require_precondition`).
     guarded = isinstance(if_match, str)
+    staged = Staged()
+    moved: list[dict[str, Any]] = []
     async with _tenant_session() as db:
         record = await require_row(db, entity.table, record_id, entity.label, lock=guarded)
         if guarded:
@@ -572,15 +583,20 @@ async def patch_record(
             values.update(await apply_status_transition(
                 db, entity, record,
                 new_status_id=str(wanted), patch=values, actor_email=actor(user),
+                moved=moved,
             ))
+            await staged.moves(db, record_id, moved)  # CRX 4b: sent after the commit
         if entity is LEADS:
             _recompute_lead_name(record, values)
         if merge is not None and (merge.put or merge.drop):
             values["custom"] = merge
         if not values:
-            return row_to_dict(record, entity.model)
-        row = await update_row(db, entity.table, record_id, values)
-        return row_to_dict(row, entity.model)
+            out = row_to_dict(record, entity.model)
+        else:
+            row = await update_row(db, entity.table, record_id, values)
+            out = row_to_dict(row, entity.model)
+    await staged.send()
+    return out
 
 
 def _keep_lead_pipeline(record: Any, values: dict[str, Any]) -> None:
