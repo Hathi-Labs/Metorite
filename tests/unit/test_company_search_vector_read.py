@@ -1,26 +1,39 @@
-"""Task 6027 — the SQL of the vector read, with no database.
+"""Task 6027 — the vector read of company search, with no database.
 
 The R8 file ``test_company_search_vector_read_r8.py`` proves the plan and the
-answers on Postgres. This file pins the text that the plan depends on:
+answers on Postgres. This file pins the text and the choices that the plan
+depends on:
 
 * (a) The INDEX path orders by the same expression as the index of migration
   733. A different expression gets no index, and the read sorts the whole
   scope.
-* (b) Both paths keep the mailbox scope inside the CTE, and the full scope
-  of the search outside it.
+* (b) Both paths keep the mailbox scope AND the full scope of the search
+  (folders, date) inside the CTE, and the outer query applies it again.
 * (c) The EXACT path has no ORDER BY inside the CTE, so no index can serve it.
 * (d) The settings of the read are LOCAL (``set_config(..., true)``).
+* (e) ``MAIL_SEARCH_VECTOR_ORGS`` off: the read sends the SQL of before, and
+  no setting.
+* (f) A dated search on a large mailbox counts its full scope, so a narrow
+  range takes the EXACT path.
+* (g) An INDEX scan that gives no row raises ``VectorScanShort``.
 """
 
 from __future__ import annotations
 
 import pathlib
 import re
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from gateway.routes.email.transport import search as email_search
+
+from tests.unit._email_fakes import bind_db
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 INDEX = "idx_email_embeddings_quantized_hnsw"
+ORG = "00000000-0000-4000-8000-000000006027"
 
 
 def _migration() -> str:
@@ -33,7 +46,7 @@ def _migration() -> str:
 
 
 def _cte(sql: str) -> str:
-    return sql[sql.index("WITH near AS MATERIALIZED (") : sql.index(") SELECT ")]
+    return sql[sql.index("WITH near AS MATERIALIZED (") : sql.index(") SELECT em.id")]
 
 
 def test_the_index_path_orders_by_the_expression_of_the_index() -> None:
@@ -48,13 +61,16 @@ def test_the_index_path_orders_by_the_expression_of_the_index() -> None:
             + " <~> ") in _cte(read)
 
 
-def test_both_paths_keep_the_mailbox_scope_inside_and_the_full_scope_outside() -> None:
+def test_both_paths_keep_the_whole_scope_inside_the_cte() -> None:
     for indexed in (True, False):
         sql = email_search.vector_read_sql("em.full_scope = 1", "SELECT owned", indexed=indexed)
         cte = _cte(sql)
-        assert "WHERE ee.account_id IN (SELECT owned)" in cte
-        assert "em.full_scope = 1" not in cte
-        assert "WHERE em.full_scope = 1 ORDER BY near.dist LIMIT :limit" in sql
+        assert "JOIN email_messages em ON em.id = ee.message_id" in cte
+        assert "WHERE ee.account_id IN (SELECT owned) AND em.full_scope = 1" in cte
+        # The outer query reads the mail of the :limit nearest only, and
+        # applies the scope again.
+        assert "ORDER BY near.dist LIMIT :limit) AS top" in sql
+        assert sql.endswith("WHERE em.full_scope = 1 ORDER BY top.dist")
 
 
 def test_the_exact_path_has_no_order_inside_its_cte() -> None:
@@ -69,3 +85,97 @@ def test_the_settings_of_the_read_are_local() -> None:
         assert calls and "statement_timeout" in calls
         assert sql.count(", true)") == len(calls)
     assert email_search.VECTOR_EF_SEARCH >= email_search.VECTOR_CANDIDATES
+
+
+@pytest.mark.parametrize(("raw", "org", "on"), [
+    ("", ORG, False), ("*", ORG, True), (f"other, {ORG.upper()}", ORG, True),
+    ("other", ORG, False), ("*", None, False)])
+def test_the_flag_names_the_org(monkeypatch, raw, org, on) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "mail_search_vector_orgs", raw, raising=False)
+    assert email_search.vector_read_allowed(org) is on
+
+
+def test_the_flag_is_off_by_default() -> None:
+    from acb_common.settings import Settings
+
+    assert Settings.model_fields["mail_search_vector_orgs"].default == ""
+
+
+class _Db:
+    """A session double: each count gives the next of *counts*, and the read
+    gives *rows*. It keeps the text of each statement."""
+
+    def __init__(self, counts: list[int], rows: list[Any]) -> None:
+        self.counts, self.rows, self.sql = list(counts), rows, []
+        self.embeds = 0
+        self.execute = AsyncMock(side_effect=self._execute)
+
+    async def _execute(self, stmt: Any, params: dict | None = None) -> Any:
+        self.sql.append(str(stmt))
+        result = MagicMock()
+        result.scalar.return_value = self.counts.pop(0) if "count(*)" in str(stmt) else None
+        result.first.return_value = (1,)  # the read of before: a vector is present
+        result.fetchall.return_value = self.rows
+        return result
+
+
+async def _read(monkeypatch, db: _Db, *, flag: str, after: str | None = None) -> list[dict]:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "mail_search_vector_orgs", flag, raising=False)
+
+    async def embed(_words: str) -> list[float]:
+        db.embeds += 1
+        return [1.0] + [0.0] * (email_search.VECTOR_DIM - 1)
+
+    user = SimpleNamespace(email="member@vr6027.test", organization_id=ORG)
+    with patch.object(email_search, "_tenant_session", bind_db(db)):
+        return await email_search.semantic_messages(
+            user=user, words="the bill", k=5, received_after=after, embed=embed)
+
+
+async def test_with_the_flag_off_the_read_sends_the_sql_of_before(monkeypatch) -> None:
+    db = _Db([], [])
+    await _read(monkeypatch, db, flag="")
+    assert len(db.sql) == 2, db.sql
+    assert db.sql[0].startswith("SELECT 1 FROM email_messages em JOIN email_embeddings ee")
+    assert db.sql[0].endswith(" LIMIT 1")
+    assert "ORDER BY ee.embedding <=> CAST(:qvec AS vector)\n                 LIMIT :limit" in db.sql[1]
+    joined = " ".join(db.sql)
+    assert "set_config" not in joined and "MATERIALIZED" not in joined
+
+
+async def test_a_dated_search_on_a_large_mailbox_counts_its_full_scope(monkeypatch) -> None:
+    big = email_search.VECTOR_EXACT_MAX + 1
+    db = _Db([big, 3], [])
+    await _read(monkeypatch, db, flag="*", after="2026-12-01T00:00:00+00:00")
+    counts = [s for s in db.sql if "count(*)" in s]
+    assert len(counts) == 2
+    assert "JOIN email_messages em" not in counts[0]
+    assert "JOIN email_messages em" in counts[1] and "em.received_at >= :received_after" in counts[1]
+    read = db.sql[-1]
+    assert "<~>" not in read, "a scope of 3 takes the EXACT path"
+    assert "em.received_at >= :received_after" in _cte(read)
+
+
+async def test_an_undated_search_on_a_large_mailbox_takes_the_index(monkeypatch) -> None:
+    db = _Db([email_search.VECTOR_EXACT_MAX + 1], [SimpleNamespace(sim=0.1)])
+    await _read(monkeypatch, db, flag="*")
+    assert len([s for s in db.sql if "count(*)" in s]) == 1
+    assert any("hnsw.iterative_scan" in s for s in db.sql)
+    assert "<~>" in db.sql[-1]
+
+
+async def test_an_index_scan_with_no_row_raises_scan_short(monkeypatch) -> None:
+    db = _Db([email_search.VECTOR_EXACT_MAX + 1], [])
+    with pytest.raises(email_search.VectorScanShort):
+        await _read(monkeypatch, db, flag="*")
+
+
+async def test_a_scope_with_no_vector_calls_no_embed_and_reads_nothing(monkeypatch) -> None:
+    db = _Db([email_search.VECTOR_EXACT_MAX + 1, 0], [])
+    assert await _read(monkeypatch, db, flag="*", after="2026-12-01T00:00:00+00:00") == []
+    assert not any("MATERIALIZED" in s for s in db.sql)
+    assert db.embeds == 0

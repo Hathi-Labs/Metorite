@@ -198,8 +198,9 @@ proves the behaviour on a real Postgres.
 
 **Rule.** A vector index gives its ORDER to the app role. It gives no index
 condition, and the read does not need one. The tenant policy filters the rows
-that the index gives. So read the nearest rows from the vector table first,
-in a MATERIALIZED CTE with `LIMIT`, and join the other tables after it.
+that the index gives. So read the nearest rows in a MATERIALIZED CTE with
+`LIMIT`, and put EVERY filter of the read inside that CTE. A filter that runs
+after the `LIMIT` can drop all the candidates.
 
 **Measured (production, 2026-12-12).** The vector read of company search
 joined the mail to its vectors and ordered by distance. The planner expected
@@ -210,16 +211,19 @@ The ivfflat index of migration 73 does not help. Migration 73 built it on an
 empty table, so its lists were never trained. One probe read 21,948 pages
 (11.3 s).
 
-**The pattern.** `semantic_messages` (`routes/email/transport/search.py`):
+**The pattern.** `semantic_messages` (`routes/email/transport/search.py`),
+behind `MAIL_SEARCH_VECTOR_ORGS`:
 
+- The CTE joins the mail, and holds the mailboxes, the folders and the date.
 - A small scope: the CTE computes each distance. No index can serve a CTE
-  scan, so the answer is exact.
+  scan, so the answer is exact. A count of the scope picks the path, and with
+  a date it counts the dated scope.
 - A large scope: the CTE orders by the HNSW index of migration 733, over
-  `binary_quantize(embedding)::bit(1536)`, with the mailbox scope inside it.
-  The outer query re-ranks the candidates by the exact distance.
-- The read sets `enable_sort = off` and `hnsw.iterative_scan` LOCAL. The
-  planner cannot price a sort of large vectors, and the iterative scan goes
-  on until enough rows pass the filters.
+  `binary_quantize(embedding)::bit(1536)`. The outer query re-ranks the
+  candidates by the exact distance.
+- The read sets `enable_sort = off`, `jit = off` and `hnsw.iterative_scan`
+  LOCAL. The planner cannot price a sort of large vectors. The iterative scan
+  goes on until enough rows pass the filters, up to `hnsw.max_scan_tuples`.
 
 **Build an ivfflat index on data.** An ivfflat index trains its lists when it
 is built. An index built with its table has untrained lists.
