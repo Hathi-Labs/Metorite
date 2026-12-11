@@ -49,6 +49,10 @@ They follow ``funnel.py``. Each one has a test in
    lost, with its reason. Each other record is ``now``, and its time still runs.
    A lead in a Won stage that is no deal yet is ``now`` too.
 
+6. **The first touch** (rung 5d). ``first_touch`` says where the lead came from,
+   or the deal that a form made, in the words of ``touch.py``. It shows for an
+   org on ``CRM_TOUCH_ORGS`` only. It is no stage, so it has no time.
+
 Fences: ``tests/unit/test_crm_journey_strip_r8.py`` (R8).
 """
 
@@ -66,6 +70,7 @@ from gateway.routes.crm.core import (
     LEADS,
     Entity,
     _tenant_session,
+    current_tenant,
     load_row,
     now,
     read_statuses,
@@ -81,7 +86,8 @@ from gateway.routes.crm.pipeline import (
     STAGE_LOG_MOST,
     stage_log,
 )
-from pydantic import BaseModel
+from gateway.routes.crm.touch import first_of
+from pydantic import BaseModel, Field
 
 RECORDED, ESTIMATED, UNKNOWN = "recorded", "estimated", "unknown"
 
@@ -142,6 +148,15 @@ class JourneyItem(BaseModel):
     reopened: bool = False
 
 
+class JourneyTouch(BaseModel):
+    """The first touch of the journey (``touch.py``). It is outside text."""
+
+    #: The touch in plain words, such as "Contact us form, google-ads".
+    words: str
+    #: When it was, or null.
+    at: str | None
+
+
 class Journey(BaseModel):
     """``GET /crm/leads/{id}/journey`` and ``GET /crm/deals/{id}/journey``."""
 
@@ -151,6 +166,11 @@ class Journey(BaseModel):
     deal: JourneyRecord | None
     #: In order, the oldest first.
     items: list[JourneyItem]
+    #: Where the lead, or the deal of a form, came from (rung 5d). An org off
+    #: ``CRM_TOUCH_ORGS`` and a record with no touch leave it OUT.
+    first_touch: JourneyTouch | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 # ── The stages that one record visited ──────────────────────────────────────
@@ -383,10 +403,12 @@ async def journey_of(db: Any, entity: Entity, record_id: str) -> Journey:
     if deal is not None and deal_stages is not None:
         items += _half(deal_visits, deal_stages, until=moment, passed=False,
                        reason=await _reason(db, deal))
+    touched = await first_of(db, current_tenant(), lead if lead is not None else deal)
     return Journey(
         lead=JourneyRecord(id=str(lead.id), name=lead.lead_name or "") if lead else None,
         deal=JourneyRecord(id=str(deal.id), name=deal.name or "") if deal else None,
         items=items,
+        first_touch=JourneyTouch(words=touched[0], at=touched[1]) if touched else None,
     )
 
 

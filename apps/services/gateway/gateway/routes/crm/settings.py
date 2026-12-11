@@ -132,6 +132,7 @@ from gateway.routes.crm.fill_rank import (
     source_labels,
 )
 from gateway.routes.crm.flags import (
+    cohorts_allowed,
     crm_mirror_allowed,
     form_draft_allowed,
     form_kit_allowed,
@@ -487,6 +488,12 @@ class CrmModeModel(BaseModel):
     funnel: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 5d (task 6105): ``true`` when ``CRM_COHORTS_ORGS`` gives this Native
+    #: CRM "Leads by month" and "Which source pays". Each other CRM leaves it
+    #: OUT. Each route checks the flag again (404).
+    cohorts: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 5a (task 6105): ``true`` when ``CRM_JOURNEY_STRIP_ORGS`` gives this
     #: Native CRM the journey strip of a record. Each other CRM leaves it OUT. Each
     #: journey route checks the flag again (404).
@@ -571,6 +578,7 @@ async def get_crm_mode(
         modules=True if mode == "native" and modules_allowed(org) else None,
         form_landing=True if mode == "native" and form_landing_allowed(org) else None,
         funnel=True if mode == "native" and funnel_allowed(org) else None,
+        cohorts=True if mode == "native" and cohorts_allowed(org) else None,
         journey=True if mode == "native" and journey_strip_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
