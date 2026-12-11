@@ -1,0 +1,400 @@
+// @ts-check
+/**
+ * The loop of the Foreman with Metorite (FORGE-7, metorite_forge.md §4 and
+ * §14.2). One call, `POST /foreman/sync`: the report goes up, and the start
+ * and stop orders come down in the answer.
+ *
+ * This file uses no network. `metorite.mjs` holds the one network call.
+ *
+ * - The journal: one file for each start id, made with the flag `wx`. So one
+ *   order gives one process, and the same order again gives none (§4.5, lock 4).
+ * - Adoption: a job lives when its supervisor pid lives AND has the start time
+ *   that the journal saved. Any other job reads `lost` (§4.10).
+ * - Stop: the supervisor asks the child to end, and ends the whole tree after
+ *   20 seconds (§4.7).
+ * - Two `revoked` answers in a row stop each job of the loop. A 500, a 403 or
+ *   another 401 stops nothing (§4.10).
+ * - A result stays in the journal for 7 days, and then it goes (§4.10).
+ *
+ * The loop is NOT wired into a command yet. The owner has three questions to
+ * answer on task 5960 first: the second runner token, `watch` or `sync`, and
+ * where the folder label, its project and the machine number come from.
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { getAdapter } from './adapters.mjs';
+import { loadToken, mcpConfig, redact } from './connection.mjs';
+import { FINAL, agentsReport, loadJob, requestStop, runningCount, startJob } from './jobs.mjs';
+import { createSyncer, MetoriteError } from './metorite.mjs';
+import { findProgram } from './resolve.mjs';
+import { homeDir, jobDir, jobFolder, politeStopMs, readJson, settings, writeFileAtomic } from './store.mjs';
+import { isAdmin, procStart, sameProcess } from './tree.mjs';
+import { floorMb, freeMb, placeFor, promptFor, uuid } from './watch.mjs';
+
+// ---- The wire of FORGE-4a (pull request 4436). Pinned by test/forge-wire.test.mjs. ----
+
+// apps/services/gateway/gateway/routes/projects/agent_run_starts.py:557 and :559
+export const START_KEYS = Object.freeze(['start_id', 'run_id', 'task_id', 'project_id', 'agent', 'folder', 'kind']);
+export const STOP_KEYS = Object.freeze(['start_id']);
+// agent_run_starts.py:541, :543 and :546
+export const JOB_STATES = Object.freeze(['running', 'stopping', 'ended', 'refused']);
+export const JOB_RESULTS = Object.freeze(['done', 'failed', 'stopped', 'limit', 'signed_out', 'lost']);
+export const JOB_REFUSALS = Object.freeze(['not_your_machine', 'machine_not_for_project', 'no_folder', 'agent_missing', 'signed_out', 'account', 'room', 'bad_order']);
+// packages/acb_auth/acb_auth/agent_oauth.py:990 to :999
+export const WIRE = Object.freeze({
+  INSTANCE_PATTERN: '[0-9a-f]{16}', MACHINE_PATTERN: '[0-9a-f]{32}', VERSION_MAX: 20, AGENTS_MAX: 8,
+  FOLDERS_MAX: 32, FOLDER_LABEL_MAX: 80, JOBS_MAX: 64, ORDERS_MAX: 16, WAIT_S: 60,
+});
+// apps/services/gateway/gateway/routes/projects/forge_checks.py:38 CLI_KEY_PATTERN
+export const CLI_KEY = /^[a-z0-9][a-z0-9:_.-]{0,63}$/;
+
+// ---- The rules of the Foreman (§4.2, §4.10) ----
+
+/** The kinds of order that rung 2 starts. `fix` and `verify` wait for the clean room of FORGE-13. */
+const KINDS = new Set(['work', 'answer']);
+/** The wait after an outage: random, from 5 seconds, and its limit doubles up to 5 minutes. */
+export const MIN_WAIT_S = 5;
+export const MAX_WAIT_S = 300;
+/** At most one sync in 2 seconds, also when a job changes. */
+export const MIN_GAP_MS = 2000;
+/** Two `revoked` answers in a row stop each job. */
+export const REVOKED_IN_A_ROW = 2;
+/** A result stays on disk this long. */
+export const KEEP_MS = 7 * 24 * 3600 * 1000;
+/** A journal file that never got past its checks after this long is a start that a crash cut. */
+const CUT_MS = 120 * 1000;
+const MAX_LOG = 256 * 1024;
+
+const LABEL_OK = (v) => typeof v === 'string' && v.length >= 1 && v.length <= WIRE.FOLDER_LABEL_MAX && !/[/\\]/.test(v) && !/[\p{C}]/u.test(v);
+const FOREMAN_VERSION = (() => {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8')).version;
+    return typeof v === 'string' && /^[0-9A-Za-z.+-]{1,20}$/.test(v) ? v : '0';
+  } catch { return '0'; }
+})();
+
+// ---- The files ----
+
+const forgeDir = () => { const d = path.join(homeDir(), 'forge'); fs.mkdirSync(d, { recursive: true, mode: 0o700 }); return d; };
+export const journalDir = () => { const d = path.join(forgeDir(), 'journal'); fs.mkdirSync(d, { recursive: true, mode: 0o700 }); return d; };
+/** The journal file of one start id. The id is a checked UUID, so it is a plain file name. @param {string} sid */
+export const journalFile = (sid) => path.join(journalDir(), `${sid}.json`);
+
+/** Add one line to the log of the loop. It holds no token and no text of a run. */
+export function log(text) {
+  const line = `${new Date().toISOString()} ${redact(text).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, ' ').slice(0, 400)}`;
+  try {
+    const file = path.join(forgeDir(), 'forge.log');
+    try { if (fs.statSync(file).size > MAX_LOG) fs.renameSync(file, `${file}.1`); } catch { /* no log yet */ }
+    fs.appendFileSync(file, `${line}\n`, { mode: 0o600 });
+  } catch { /* the disk is full: the loop goes on */ }
+  return line;
+}
+
+/**
+ * @typedef {{v:1,startId:string,state:'checking'|'running'|'ended'|'refused',result?:string|null,
+ *   runId?:string,taskId?:string,projectId?:string,agent?:string,folder?:string,kind?:string,
+ *   jobId?:string,pid?:number,procStart?:string|null,takenAt:string,endedAt?:string,stopAskedAt?:string,sentAt?:string|null}} Entry
+ */
+
+/** Every entry of the journal. A file that does not read is left alone. @returns {Entry[]} */
+export function readJournal() {
+  const out = [];
+  for (const name of fs.readdirSync(journalDir())) {
+    const sid = uuid(name.replace(/\.json$/, ''));
+    if (!sid || name !== `${sid}.json`) continue;
+    const e = readJson(path.join(journalDir(), name), null);
+    if (e && e.startId === sid) out.push(e);
+  }
+  return out.sort((a, b) => String(a.takenAt).localeCompare(String(b.takenAt)));
+}
+
+/** Save an entry that exists. The `wx` make is the lock, so a later save may replace the file. @param {Entry} e */
+const save = (e) => writeFileAtomic(journalFile(e.startId), JSON.stringify(e));
+
+/**
+ * Make the journal file of a start id, only if it does not exist (§4.5, lock 4).
+ * Returns false when it exists: another order with this id came first.
+ * @param {Entry} e
+ */
+export function claimStart(e) {
+  try {
+    fs.writeFileSync(journalFile(e.startId), JSON.stringify(e), { flag: 'wx', mode: 0o600 });
+    return true;
+  } catch (err) {
+    if (/** @type {any} */ (err).code === 'EEXIST') return false;
+    throw err;
+  }
+}
+
+/** Remove each result that is older than 7 days. A live job stays. @param {number} now */
+export function prune(now) {
+  for (const name of fs.readdirSync(journalDir())) {
+    const file = path.join(journalDir(), name);
+    try {
+      const e = readJson(file, null);
+      const ended = e && (e.state === 'ended' || e.state === 'refused') ? Date.parse(e.endedAt) : NaN;
+      const age = Number.isFinite(ended) ? now - ended : (e ? -1 : now - fs.statSync(file).mtimeMs);
+      if (age > KEEP_MS) fs.unlinkSync(file);
+    } catch { /* gone */ }
+  }
+}
+
+// ---- The Foreman ----
+
+/**
+ * @typedef {{label:string,projectId:string,path:string}} Folder
+ * @typedef {{agent:string,version:string|null,signed_in:'yes'|'no'|'unknown',proof:string}} AgentRow
+ * @typedef {{instance:string,machine:string,folders:Folder[],agents:AgentRow[],
+ *   syncer:(token:string)=>{sync:(body:any)=>Promise<any>},token:()=>string,now:()=>number,random:()=>number,
+ *   sleep:(ms:number,signal?:AbortSignal,changed?:()=>boolean)=>Promise<void>,say:(t:string)=>void,sys:any,
+ *   fails:number,revoked:number}} Foreman
+ */
+
+/** The CLIs of this machine, as the report names them (§7). @returns {AgentRow[]} */
+export function agentRows() {
+  return agentsReport().agents.filter((a) => a.found && CLI_KEY.test(a.id)).slice(0, WIRE.AGENTS_MAX).map((a) => {
+    const v = typeof a.version === 'string' ? a.version.replace(/[\p{C}]/gu, ' ').trim().slice(0, WIRE.VERSION_MAX).trim() : '';
+    return { agent: a.id, version: v || null, signed_in: a.signedIn, proof: a.proof.start };
+  });
+}
+
+/** Wait, and wake early when a job of the loop ends. Never less than 2 seconds. */
+async function pause(ms, signal, changed) {
+  const end = Date.now() + Math.max(MIN_GAP_MS, ms);
+  while (!signal?.aborted && Date.now() < end) {
+    await new Promise((r) => { const t = setTimeout(r, Math.min(MIN_GAP_MS, end - Date.now())); signal?.addEventListener('abort', () => { clearTimeout(t); r(undefined); }, { once: true }); });
+    if (changed && changed()) return;
+  }
+}
+
+/**
+ * A Foreman for this machine.
+ * @param {{machine:string,folders:Folder[],agents?:AgentRow[],instance?:string,syncer?:Foreman['syncer'],token?:()=>string,
+ *   now?:()=>number,random?:()=>number,sleep?:Foreman['sleep'],say?:(t:string)=>void,sys?:any}} o
+ * @returns {Foreman}
+ */
+export function newForeman(o) {
+  if (typeof o.machine !== 'string' || !new RegExp(`^${WIRE.MACHINE_PATTERN}$`).test(o.machine)) throw new Error('The machine number is not 32 hex characters.');
+  const folders = (o.folders || []).filter((x) => LABEL_OK(x.label) && uuid(x.projectId) && typeof x.path === 'string').slice(0, WIRE.FOLDERS_MAX);
+  const instance = o.instance ?? crypto.randomBytes(8).toString('hex');
+  if (!new RegExp(`^${WIRE.INSTANCE_PATTERN}$`).test(instance)) throw new Error('The instance is not 16 hex characters.');
+  return {
+    instance, machine: o.machine, folders, agents: o.agents ?? agentRows(),
+    syncer: o.syncer ?? createSyncer, token: o.token ?? (() => loadToken()), now: o.now ?? Date.now, random: o.random ?? Math.random,
+    sleep: o.sleep ?? pause, say: o.say ?? ((t) => { log(t); }), sys: o.sys ?? {}, fails: 0, revoked: 0,
+  };
+}
+
+/** The result word of a job that ended. @param {string} id */
+function resultOf(id) {
+  let job;
+  try { job = loadJob(id); } catch { return 'lost'; }
+  if (!FINAL.has(job.status)) return null;
+  if (job.status === 'done') return 'done';
+  if (job.status === 'stopped') return 'stopped';
+  const r = readJson(path.join(jobDir(id), 'result.json'), null);
+  return r && r.limit ? 'limit' : 'failed';
+}
+
+/**
+ * Read the state of each job of the journal again, and save each change. A job
+ * lives only while its supervisor has the pid AND the start time of the journal.
+ * @param {Foreman} f @param {Entry[]} entries @returns {Entry[]}
+ */
+export function refresh(f, entries) {
+  const now = f.now();
+  return entries.map((e) => {
+    let next = e;
+    if (e.state === 'running') {
+      let result = e.jobId ? resultOf(e.jobId) : 'lost';
+      if (result === null && !sameProcess(/** @type {number} */ (e.pid), e.procStart, f.sys)) result = (e.jobId && resultOf(e.jobId)) || 'lost';
+      if (result !== null) next = { ...e, state: 'ended', result, endedAt: new Date(now).toISOString(), sentAt: null };
+    } else if (e.state === 'checking' && now - Date.parse(e.takenAt) > CUT_MS) {
+      next = { ...e, state: 'ended', result: 'lost', endedAt: new Date(now).toISOString(), sentAt: null };
+    }
+    if (next !== e) { save(next); f.say(`Job of start ${e.startId} ended: ${next.result}.`); }
+    return next;
+  });
+}
+
+/** The jobs of the report: each live job first, then each result that Metorite has not had. @param {Entry[]} entries */
+export function jobsOf(entries) {
+  const live = entries.filter((e) => e.state === 'running').map((e) => ({ start_id: e.startId, state: e.stopAskedAt ? 'stopping' : 'running' }));
+  const done = entries.filter((e) => (e.state === 'ended' || e.state === 'refused') && !e.sentAt).map((e) => ({ start_id: e.startId, state: e.state, result: e.result }));
+  return [...live, ...done].slice(0, WIRE.JOBS_MAX);
+}
+
+/** The body of one sync (§4.2). It holds no token, no path and no text of a run. @param {Foreman} f @param {Entry[]} entries */
+export function bodyOf(f, entries) {
+  return {
+    instance: f.instance, machine: f.machine, foreman_version: FOREMAN_VERSION,
+    agents: f.agents.slice(0, WIRE.AGENTS_MAX),
+    folders: f.folders.map((x) => ({ label: x.label, project_id: uuid(x.projectId) })),
+    jobs: jobsOf(entries),
+  };
+}
+
+const sameKeys = (o, keys) => o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k));
+
+/**
+ * The own checks of the Foreman before a start (§5). Returns `why`, a word of
+ * JOB_REFUSALS, or the folder when the start may go on.
+ * @param {Foreman} f @param {any} order @returns {{why:string}|{folder:string,real:string}}
+ */
+export function checkStart(f, order) {
+  if (!sameKeys(order, START_KEYS)) return { why: 'bad_order' };
+  if (!uuid(order.run_id) || !uuid(order.task_id) || !uuid(order.project_id) || !KINDS.has(order.kind)) return { why: 'bad_order' };
+  if (typeof order.agent !== 'string' || !CLI_KEY.test(order.agent) || !LABEL_OK(order.folder)) return { why: 'bad_order' };
+  if (isAdmin(f.sys)) return { why: 'not_your_machine' };
+  const folder = f.folders.find((x) => x.label === order.folder && uuid(x.projectId) === uuid(order.project_id));
+  if (!folder) return { why: 'no_folder' };
+  let real;
+  try { real = jobFolder(folder.path); } catch { return { why: 'no_folder' }; }
+  const row = f.agents.find((a) => a.agent === order.agent);
+  let adapter = null;
+  try { adapter = getAdapter(order.agent); } catch { /* not known */ }
+  if (!row || !adapter || !adapter.start || !adapter.mcp || !adapter.programs.some((p) => findProgram(p))) return { why: 'agent_missing' };
+  if (row.signed_in === 'no') return { why: 'signed_out' };
+  if (runningCount() >= settings().maxRunning || freeMb() < floorMb()) return { why: 'room' };
+  return { folder: folder.label, real };
+}
+
+/**
+ * One start order. Returns what happened: `known` (the journal had it), `refused`, `failed` or `started`.
+ * @param {Foreman} f @param {any} order
+ */
+export async function handleStart(f, order) {
+  const sid = uuid(order && order.start_id);
+  if (!sid || typeof order.start_id !== 'string' || order.start_id !== sid) { f.say('A start order with no valid id started nothing.'); return 'dropped'; }
+  const at = new Date(f.now()).toISOString();
+  /** @type {Entry} */
+  const entry = { v: 1, startId: sid, state: 'checking', takenAt: at, sentAt: null };
+  if (!claimStart(entry)) return 'known';
+  // From here, this Foreman alone acts on this order.
+  const check = checkStart(f, order);
+  if ('why' in check) {
+    save({ ...entry, state: 'refused', result: check.why, endedAt: at });
+    f.say(`Start ${sid} refused: ${check.why}.`);
+    return 'refused';
+  }
+  const facts = { runId: uuid(order.run_id), taskId: uuid(order.task_id), projectId: uuid(order.project_id), agent: order.agent, folder: check.folder, kind: order.kind };
+  let job;
+  try {
+    const place = await placeFor({ folder: check.real, say: f.say }, { taskId: /** @type {string} */ (facts.taskId) });
+    const prompt = promptFor({ id: /** @type {string} */ (facts.runId), taskId: /** @type {string} */ (facts.taskId), kind: order.kind === 'answer' ? 'answered' : 'queued', startOrder: sid }, place);
+    job = startJob({ agent: order.agent, folder: place.folder, job: prompt, name: `forge-${sid.slice(0, 8)}`, task: facts.taskId ?? undefined, mcp: mcpConfig(), politeMs: politeStopMs() });
+  } catch (e) {
+    save({ ...entry, ...facts, state: 'ended', result: 'failed', endedAt: new Date(f.now()).toISOString() });
+    f.say(`Start ${sid} did not start. ${String(e && /** @type {any} */ (e).message).split('\n')[0]}`);
+    return 'failed';
+  }
+  save({ ...entry, ...facts, state: 'running', jobId: job.id, pid: job.supervisorPid, procStart: procStart(job.supervisorPid, f.sys) });
+  f.say(`Start ${sid} runs as job ${job.id}.`);
+  return 'started';
+}
+
+/** Ask one job of the journal to stop. @param {Entry} e @param {Foreman} f */
+function askStop(f, e) {
+  try { if (e.jobId) requestStop(e.jobId); } catch { /* the job folder is gone: the next refresh reads it */ }
+  save({ ...e, stopAskedAt: e.stopAskedAt ?? new Date(f.now()).toISOString() });
+}
+
+/**
+ * One stop order. A Foreman answers each stop with `ended`, also for a job that
+ * it does not know (FORGE-4a). An unknown id gets a journal file, so it never starts.
+ * @param {Foreman} f @param {any} order
+ */
+export function handleStop(f, order) {
+  const sid = sameKeys(order, STOP_KEYS) ? uuid(order.start_id) : null;
+  if (!sid || order.start_id !== sid) { f.say('A stop order that Foreman cannot read stopped nothing.'); return 'dropped'; }
+  const at = new Date(f.now()).toISOString();
+  if (claimStart({ v: 1, startId: sid, state: 'ended', result: 'stopped', takenAt: at, endedAt: at, sentAt: null })) return 'unknown';
+  const e = readJson(journalFile(sid), null);
+  if (!e || e.startId !== sid) return 'dropped';
+  if (e.state === 'running') { askStop(f, e); return 'stopping'; }
+  if (e.state === 'ended' || e.state === 'refused') { save({ ...e, sentAt: null }); return 'ended'; }
+  return 'dropped';
+}
+
+/** The wait after a failure, in milliseconds. @param {Foreman} f @param {any} e */
+export function backoffMs(f, e) {
+  const limit = Math.min(MAX_WAIT_S, MIN_WAIT_S * 2 ** Math.min(Math.max(0, f.fails - 1), 10));
+  let s = MIN_WAIT_S + f.random() * (limit - MIN_WAIT_S);
+  if (e instanceof MetoriteError && e.retryAfterS) s = Math.max(s, e.retryAfterS);
+  if (e instanceof MetoriteError && e.kind === 'revoked') s = Math.max(s, WIRE.WAIT_S); // the two answers are a minute apart
+  return Math.round(Math.min(900, s) * 1000);
+}
+
+/**
+ * One sync: read the journal, send the report, act on the orders. Returns the
+ * wait until the next one, in milliseconds.
+ * @param {Foreman} f
+ * `acted` counts the start orders that were new to the journal.
+ * @returns {Promise<{waitMs:number,error?:string,acted:number,stopped:number}>}
+ */
+export async function cycle(f) {
+  prune(f.now());
+  const entries = refresh(f, readJournal()); // the jobs load before the first sync
+  const body = bodyOf(f, entries);
+  let answer;
+  try {
+    answer = await f.syncer(f.token()).sync(body);
+  } catch (e) {
+    f.fails += 1;
+    if (e instanceof MetoriteError && e.kind === 'revoked') {
+      f.revoked += 1;
+      if (f.revoked >= REVOKED_IN_A_ROW) {
+        const live = entries.filter((x) => x.state === 'running');
+        for (const x of live) askStop(f, x);
+        f.say(`Metorite said two times that the token is revoked. Foreman stopped ${live.length} jobs.`);
+        return { waitMs: backoffMs(f, e), error: 'revoked', acted: 0, stopped: live.length };
+      }
+    } else f.revoked = 0;
+    f.say(e instanceof MetoriteError ? e.message : `Foreman could not sync. ${String(e && /** @type {any} */ (e).message).split('\n')[0]}`);
+    return { waitMs: backoffMs(f, e), error: e instanceof MetoriteError ? e.kind : 'local', acted: 0, stopped: 0 };
+  }
+  f.fails = 0;
+  f.revoked = 0;
+  // Metorite has each result of this report now.
+  const sentAt = new Date(f.now()).toISOString();
+  for (const j of body.jobs) {
+    if (j.state !== 'ended' && j.state !== 'refused') continue;
+    const e = readJson(journalFile(j.start_id), null);
+    if (e && e.state === j.state && !e.sentAt) save({ ...e, sentAt });
+  }
+  const list = (v) => (Array.isArray(v) ? v.slice(0, WIRE.ORDERS_MAX) : []);
+  let stopped = 0;
+  let acted = 0;
+  for (const o of list(answer.stop)) if (handleStop(f, o) === 'stopping') stopped += 1;
+  for (const o of list(answer.start)) if ((await handleStart(f, o)) !== 'known') acted += 1;
+  const waitS = Number.isInteger(answer.wait_s) ? Math.min(MAX_WAIT_S, Math.max(MIN_WAIT_S, answer.wait_s)) : WIRE.WAIT_S;
+  return { waitMs: acted || stopped ? MIN_GAP_MS : waitS * 1000, acted, stopped };
+}
+
+/** True when a live job of the journal has ended, so the next sync may come early. */
+function jobsChanged() {
+  try {
+    return readJournal().some((e) => e.state === 'running' && e.jobId && resultOf(e.jobId) !== null);
+  } catch { return false; }
+}
+
+/**
+ * The loop. It ends only when `signal` aborts. Each wait is at least 2 seconds.
+ * @param {Foreman} f @param {{signal?:AbortSignal}} [o]
+ */
+export async function runForeman(f, o = {}) {
+  while (!o.signal?.aborted) {
+    let waitMs;
+    try {
+      waitMs = (await cycle(f)).waitMs;
+    } catch (e) {
+      f.fails += 1;
+      f.say(`Foreman could not use a file of its home folder. ${String(e && /** @type {any} */ (e).code || '')}`);
+      waitMs = backoffMs(f, e);
+    }
+    await f.sleep(Math.max(MIN_GAP_MS, waitMs), o.signal, jobsChanged);
+  }
+}

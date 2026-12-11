@@ -137,9 +137,22 @@ test('rule 6: only src/metorite.mjs uses the network, and only through fetch', (
   }
 });
 
-test('rule 6: the one call goes to the fixed address, with no redirect and with a time limit', () => {
+test('rule 6: the one call goes to a fixed address, with no redirect and with a time limit', () => {
   const text = fs.readFileSync(path.join(src, 'src', NETWORK_FILE), 'utf8');
-  assert.match(text, /fetch\(metoriteUrl\(\), \{ method: 'POST', redirect: 'manual', .*signal: AbortSignal\.timeout\(TIMEOUT_MS\) \}\)/);
+  assert.match(text, /fetch\(metoriteUrl\(route\), \{ method: 'POST', redirect: 'manual', .*signal: AbortSignal\.timeout\(TIMEOUT_MS\) \}\)/);
+  // The route is one of two fixed words (FORGE-7): never an address from input.
+  assert.deepEqual([...text.matchAll(/send\('([a-z]+)'/g)].map((m) => m[1]).sort(), ['mcp', 'sync']);
+  const conn = fs.readFileSync(path.join(src, 'src', 'connection.mjs'), 'utf8');
+  assert.match(conn, /export const ROUTES = Object\.freeze\(\{ mcp: '\/mcp', sync: '\/foreman\/sync' \}\);/);
+});
+
+test('rule 6: the sync loop and the process facts (FORGE-7) import no network module', () => {
+  for (const f of ['forge.mjs', 'tree.mjs']) {
+    const text = fs.readFileSync(path.join(src, 'src', f), 'utf8');
+    assert.deepEqual(findNetwork(text), [], f);
+    const imports = [...text.matchAll(/from\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);
+    for (const i of imports) assert.match(i, /^(?:node:(?:crypto|fs|path|url|child_process)|\.\/[a-z]+\.mjs)$/, `${f} imports ${i}`);
+  }
 });
 
 /** Return the shell uses found in a source text. */

@@ -1,0 +1,341 @@
+// The sync loop of the Foreman (FORGE-7, metorite_forge.md §4 and §14.2), against
+// a fake Metorite and a fake CLI. The loop runs in this process, and each job
+// runs in its own supervisor, as a real one does.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { forge, filesWith } from './forge-helpers.mjs';
+import { WIN, alive, installFake, sleep, until } from './helpers.mjs';
+
+const T = { timeout: 120000 };
+const MACHINE = 'a'.repeat(32);
+const PROJECT = crypto.randomUUID();
+const AGENTS = [{ agent: 'claude', version: '9.9.9', signed_in: 'yes', proof: 'live' }];
+
+/** A start order of the wire. */
+const order = (over = {}) => ({ start_id: crypto.randomUUID(), run_id: crypto.randomUUID(), task_id: crypto.randomUUID(), project_id: PROJECT, agent: 'claude', folder: 'work', kind: 'work', ...over });
+
+/**
+ * One fake world for the loop: a fake Metorite, a sandbox with the fake CLI,
+ * and the modules of the Foreman, loaded with the environment of the sandbox.
+ */
+async function world(body, { mode = '', politeMs = '1500' } = {}) {
+  const f = await forge();
+  installFake(f.bin, 'claude', 'fake-claude-forge.cjs');
+  const pids = path.join(f.root, 'pids');
+  fs.mkdirSync(pids);
+  const saved = { ...process.env };
+  Object.assign(process.env, {
+    PATH: f.env.PATH, ...(WIN ? { Path: f.env.PATH } : {}), FAKE_RECORD: f.env.FAKE_RECORD, FAKE_PIDS: pids, FAKE_FORGE_MODE: mode,
+    FOREMAN_TEST_FREE_MB: '999999', FOREMAN_POLITE_MS: politeMs, FOREMAN_STALE_MS: '4000',
+  });
+  const m = await import('../src/forge.mjs');
+  const jobs = await import('../src/jobs.mjs');
+  const make = (o = {}) => m.newForeman({ machine: MACHINE, folders: [{ label: 'work', projectId: PROJECT, path: f.work }], agents: AGENTS, ...o });
+  const w = {
+    f, m, jobs, make, pids,
+    answer: (a) => f.set({ sync: { answer: { start: [], stop: [], wait_s: 60, ...a } } }),
+    refuse: (status, b) => f.set({ sync: { status, body: b } }),
+    syncs: () => f.calls().filter((c) => c.path === '/foreman/sync'),
+    forgeJobs: () => jobs.listJobs({ all: true }).filter((j) => /^forge-/.test(j.name || '')),
+    entry: (sid) => JSON.parse(fs.readFileSync(m.journalFile(sid), 'utf8')),
+    /** The pids of each fake CLI that wrote its file. */
+    procs: () => fs.readdirSync(pids).map((n) => JSON.parse(fs.readFileSync(path.join(pids, n), 'utf8'))),
+  };
+  try {
+    await body(w);
+  } finally {
+    // Only the pids that this test started: the fake CLIs and their grandchildren.
+    for (const p of w.procs()) for (const pid of [p.child, p.grandchild]) if (pid && alive(pid)) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+    await f.cleanup();
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+}
+
+/** Wait until the fake CLI of each live job wrote its pid file. */
+const started = (w, n) => until(() => w.procs().length >= n && w.procs().slice(0, n), 30000);
+
+test('one order gives one process, and the same order again gives none, also after a restart', T, () => world(async (w) => {
+  const o = order();
+  w.answer({ start: [o] });
+  const a = w.make();
+  const r1 = await w.m.cycle(a);
+  assert.equal(r1.acted, 1);
+  assert.equal(r1.waitMs, w.m.MIN_GAP_MS, 'a sync after a start comes after 2 seconds');
+  await started(w, 1);
+  assert.equal(w.forgeJobs().length, 1);
+  await w.m.cycle(a); // the same order again
+  await w.m.cycle(w.make()); // a Foreman that restarted gets it again
+  assert.equal(w.forgeJobs().length, 1, 'one order, one process');
+  await sleep(300);
+  assert.equal(w.procs().length, 1);
+  // The report names the job as running, and holds no token, no path and no text of a run.
+  const last = w.syncs().at(-1).body;
+  assert.deepEqual(last.jobs, [{ start_id: o.start_id, state: 'running' }]);
+  assert.deepEqual(Object.keys(last).sort(), ['agents', 'folders', 'foreman_version', 'instance', 'jobs', 'machine']);
+  assert.deepEqual(last.folders, [{ label: 'work', project_id: PROJECT }]);
+  assert.match(last.instance, /^[0-9a-f]{16}$/);
+  assert.equal(last.machine, MACHINE);
+  // The prompt names the ids and the start order, and the agent connects with the helper.
+  const rec = w.f.records().at(-1);
+  assert.ok(rec.prompt.includes(`run ${o.run_id} on task ${o.task_id}.`));
+  assert.ok(rec.prompt.includes(`claim_task on the task with start_order ${o.start_id}`));
+  assert.ok(rec.argv.includes('--mcp-config'));
+  // The token is in the saved connection and nowhere else: no journal, result, log, argument or environment.
+  assert.deepEqual(filesWith(w.f.home, w.f.token), ['connection.json']);
+  assert.ok(!JSON.stringify(w.f.records()).includes(w.f.token));
+  assert.match(fs.readFileSync(path.join(w.f.home, 'forge', 'forge.log'), 'utf8'), /runs as job/);
+}));
+
+test('an order with an unknown key, folder, project, kind or CLI starts nothing, and says why', T, () => world(async (w) => {
+  const bad = {
+    bad_order: [order({ command: 'rm -rf /' }), order({ kind: 'fix' }), order({ run_id: '../x' }), (() => { const o = order(); delete o.kind; return o; })(), order({ folder: '/home/x' })],
+    no_folder: [order({ folder: 'other' }), order({ project_id: crypto.randomUUID() })],
+    agent_missing: [order({ agent: 'nosuch' }), order({ agent: 'codex' })],
+  };
+  w.answer({ start: Object.values(bad).flat() });
+  const a = w.make();
+  await w.m.cycle(a);
+  await sleep(500);
+  assert.equal(w.forgeJobs().length, 0, 'nothing starts');
+  assert.equal(w.procs().length, 0);
+  for (const [why, list] of Object.entries(bad)) for (const o of list) assert.equal(w.entry(o.start_id).result, why, JSON.stringify(o));
+  // The next report names each refusal once, with its word from the wire.
+  w.answer({});
+  await w.m.cycle(a);
+  const jobs = w.syncs().at(-1).body.jobs;
+  assert.equal(jobs.length, 9);
+  for (const j of jobs) { assert.equal(j.state, 'refused'); assert.ok(w.m.JOB_REFUSALS.includes(j.result)); }
+  await w.m.cycle(a);
+  assert.deepEqual(w.syncs().at(-1).body.jobs, [], 'Metorite had them, so they are not sent again');
+  // An order with no valid id gets no journal file at all.
+  w.answer({ start: [order({ start_id: 'x/../../evil' }), order({ start_id: 7 })] });
+  const before = fs.readdirSync(w.m.journalDir()).length;
+  await w.m.cycle(a);
+  assert.equal(fs.readdirSync(w.m.journalDir()).length, before);
+}));
+
+test('an order as root, or with no memory, or with no room, starts nothing', T, () => world(async (w) => {
+  const root = w.make({ sys: { uid: 0 } });
+  const o1 = order();
+  w.answer({ start: [o1] });
+  await w.m.cycle(root);
+  assert.equal(w.entry(o1.start_id).result, 'not_your_machine');
+  process.env.FOREMAN_TEST_FREE_MB = '1';
+  const o2 = order();
+  w.answer({ start: [o2] });
+  await w.m.cycle(w.make());
+  assert.equal(w.entry(o2.start_id).result, 'room');
+  process.env.FOREMAN_TEST_FREE_MB = '999999';
+  const o3 = order();
+  w.answer({ start: [o3] });
+  await w.m.cycle(w.make({ agents: [{ ...AGENTS[0], signed_in: 'no' }] }));
+  assert.equal(w.entry(o3.start_id).result, 'signed_out');
+  assert.equal(w.forgeJobs().length, 0);
+}));
+
+test('a stop asks politely, then ends the whole tree, inside 30 seconds', T, () => world(async (w) => {
+  const o = order();
+  w.answer({ start: [o] });
+  const a = w.make();
+  await w.m.cycle(a);
+  const [p] = await started(w, 1);
+  assert.ok(alive(p.child) && alive(p.grandchild));
+  w.answer({ stop: [{ start_id: o.start_id }] });
+  const t0 = Date.now();
+  const r = await w.m.cycle(a);
+  assert.equal(r.stopped, 1);
+  assert.deepEqual(w.m.jobsOf(w.m.readJournal()), [{ start_id: o.start_id, state: 'stopping' }]);
+  await sleep(800);
+  assert.ok(alive(p.child), 'the child ignores the polite end, so it still runs inside the polite time');
+  await until(() => !alive(p.child) && !alive(p.grandchild), 30000, 100);
+  assert.ok(Date.now() - t0 < 30000);
+  // The report says stopping, then ended with the result stopped.
+  w.answer({});
+  await until(() => w.forgeJobs()[0].status === 'stopped', 15000);
+  await w.m.cycle(a);
+  assert.deepEqual(w.syncs().at(-1).body.jobs, [{ start_id: o.start_id, state: 'ended', result: 'stopped' }]);
+}, { mode: 'stubborn' }));
+
+test('a polite child ends at once, and its stubborn grandchild still ends', T, () => world(async (w) => {
+  const o = order();
+  w.answer({ start: [o] });
+  const a = w.make();
+  await w.m.cycle(a);
+  const [p] = await started(w, 1);
+  w.answer({ stop: [{ start_id: o.start_id }] });
+  await w.m.cycle(a);
+  await until(() => !alive(p.child) && !alive(p.grandchild), 20000, 100);
+}, { mode: 'polite', politeMs: '20000' }));
+
+test('a stop of a job that this Foreman does not know is answered with ended, and the order never starts', T, () => world(async (w) => {
+  const o = order();
+  w.answer({ stop: [{ start_id: o.start_id }, { start_id: o.start_id, extra: 1 }] });
+  const a = w.make();
+  await w.m.cycle(a);
+  w.answer({ start: [o] });
+  await w.m.cycle(a);
+  assert.equal(w.forgeJobs().length, 0);
+  assert.deepEqual(w.syncs().at(-1).body.jobs, [{ start_id: o.start_id, state: 'ended', result: 'stopped' }]);
+}));
+
+test('a restart adopts a live process and reports a dead one as lost', T, () => world(async (w) => {
+  const live = order();
+  const dead = order();
+  w.answer({ start: [live, dead] });
+  await w.m.cycle(w.make());
+  await started(w, 2);
+  // The supervisor of one job dies with its child, as at a crash of the machine.
+  const e = w.entry(dead.start_id);
+  process.kill(e.pid, 'SIGKILL'); // the supervisor that this test started through the loop
+  const childOfDead = w.jobs.loadJob(e.jobId).childPid;
+  if (childOfDead && alive(childOfDead)) process.kill(childOfDead, 'SIGKILL');
+  await until(() => !alive(e.pid), 5000);
+  // A new Foreman reads the journal before its first sync.
+  w.answer({});
+  const b = w.make();
+  const n = w.syncs().length;
+  await w.m.cycle(b);
+  const first = w.syncs()[n].body;
+  assert.notEqual(first.instance, w.syncs()[0].body.instance, 'a new instance');
+  assert.deepEqual(first.jobs, [
+    { start_id: live.start_id, state: 'running' },
+    { start_id: dead.start_id, state: 'ended', result: 'lost' },
+  ]);
+}));
+
+test('a pid that lives with another start time is not the job', T, () => world(async (w) => {
+  const tree = await import('../src/tree.mjs');
+  const mine = tree.procStart(process.pid);
+  if (process.platform === 'linux') assert.match(mine, /^linux:\d+$/);
+  assert.equal(tree.sameProcess(process.pid, mine), true);
+  assert.equal(tree.sameProcess(process.pid, 'linux:1'), false, 'a reused pid');
+  assert.equal(tree.sameProcess(process.pid, null), false);
+  const gone = (await import('node:child_process')).spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+  assert.equal(tree.sameProcess(Number(gone.stdout), mine), false, 'a dead pid');
+  // A journal entry whose pid lives, but with another start time, reads lost.
+  const o = order();
+  w.answer({ start: [o] });
+  const a = w.make();
+  await w.m.cycle(a);
+  await started(w, 1);
+  const e = w.entry(o.start_id);
+  fs.writeFileSync(w.m.journalFile(o.start_id), JSON.stringify({ ...e, procStart: 'linux:1' }));
+  w.answer({});
+  await w.m.cycle(a);
+  assert.deepEqual(w.syncs().at(-1).body.jobs, [{ start_id: o.start_id, state: 'ended', result: 'lost' }]);
+}));
+
+test('a 500, a 403 and a plain 401 stop no process, and one revoked answer stops none', T, () => world(async (w) => {
+  const o = order();
+  w.answer({ start: [o] });
+  const a = w.make();
+  await w.m.cycle(a);
+  const [p] = await started(w, 1);
+  const refusals = [[500], [503], [403], [401, { error: 'invalid_token' }], [401, { error: 'revoked', more: 1 }], [401, 'revoked'], [401, { error: 'Revoked' }]];
+  for (const [status, b] of refusals) {
+    w.refuse(status, b);
+    const r1 = await w.m.cycle(a);
+    const r2 = await w.m.cycle(a);
+    assert.notEqual(r1.error, 'revoked'); assert.notEqual(r2.error, 'revoked');
+    assert.equal(r2.stopped, 0);
+  }
+  // One revoked answer, then a 500, then one revoked answer: never two in a row.
+  w.refuse(401, { error: 'revoked' });
+  assert.equal((await w.m.cycle(a)).error, 'revoked');
+  w.refuse(500);
+  await w.m.cycle(a);
+  w.refuse(401, { error: 'revoked' });
+  assert.equal((await w.m.cycle(a)).stopped, 0);
+  await sleep(1000);
+  assert.ok(alive(p.child), 'the job still runs');
+  assert.ok(!fs.readdirSync(path.join(w.f.home, 'jobs', w.entry(o.start_id).jobId)).some((n) => /^stop\./.test(n)), 'no stop request was written');
+}));
+
+test('two revoked answers in a row stop each process of the loop', T, () => world(async (w) => {
+  const orders = [order(), order()];
+  w.answer({ start: orders });
+  const a = w.make();
+  await w.m.cycle(a);
+  const ps = await started(w, 2);
+  w.refuse(401, { error: 'revoked' });
+  const r1 = await w.m.cycle(a);
+  assert.equal(r1.stopped, 0);
+  assert.ok(r1.waitMs >= 60000, 'the two answers are a minute apart');
+  const r2 = await w.m.cycle(a);
+  assert.equal(r2.stopped, 2);
+  await until(() => ps.every((p) => !alive(p.child)), 30000);
+}));
+
+test('the journal file is made with wx: a file that exists stops the start', T, () => world(async (w) => {
+  const o = order();
+  fs.writeFileSync(w.m.journalFile(o.start_id), 'left by an older Foreman');
+  w.answer({ start: [o] });
+  const r = await w.m.cycle(w.make());
+  assert.equal(r.acted, 0);
+  assert.equal(w.forgeJobs().length, 0);
+  const e = { v: 1, startId: crypto.randomUUID(), state: 'checking', takenAt: new Date().toISOString() };
+  assert.equal(w.m.claimStart(e), true);
+  assert.equal(w.m.claimStart(e), false);
+  if (!WIN) assert.equal(fs.statSync(w.m.journalFile(e.startId)).mode & 0o777, 0o600);
+}));
+
+test('a result stays 7 days, then it goes. A live job stays', T, () => world(async (w) => {
+  const now = Date.now();
+  const day = 24 * 3600 * 1000;
+  const put = (state, endedDaysAgo, takenDaysAgo = endedDaysAgo) => {
+    const e = { v: 1, startId: crypto.randomUUID(), state, result: state === 'running' ? null : 'done', takenAt: new Date(now - takenDaysAgo * day).toISOString(), ...(state === 'running' ? {} : { endedAt: new Date(now - endedDaysAgo * day).toISOString() }) };
+    fs.writeFileSync(w.m.journalFile(e.startId), JSON.stringify(e));
+    return e.startId;
+  };
+  const old = [put('ended', 8), put('refused', 7.5)];
+  const young = [put('ended', 6), put('refused', 1)];
+  const live = put('running', 0, 30);
+  w.m.prune(now);
+  for (const sid of old) assert.ok(!fs.existsSync(w.m.journalFile(sid)), sid);
+  for (const sid of [...young, live]) assert.ok(fs.existsSync(w.m.journalFile(sid)), sid);
+}));
+
+test('the loop never spins: each wait is at least 2 seconds, and a failure waits 5 seconds up to 5 minutes', T, () => world(async (w) => {
+  const fakes = [
+    () => { throw new (class extends Error {})('x'); },
+    async () => ({ start: [], stop: [], wait_s: 0 }),
+    async () => ({ start: [], stop: [], wait_s: 99999 }),
+  ];
+  for (const fake of fakes) {
+    const waits = [];
+    const ctl = new AbortController();
+    const f = w.make({ syncer: () => ({ sync: fake }), random: () => 0, sleep: async (ms) => { waits.push(ms); if (waits.length >= 10) ctl.abort(); } });
+    await w.m.runForeman(f, { signal: ctl.signal });
+    assert.equal(waits.length, 10);
+    for (const ms of waits) { assert.ok(ms >= w.m.MIN_GAP_MS, String(ms)); assert.ok(ms <= 900000, String(ms)); }
+  }
+  // The limit doubles from 5 seconds up to 5 minutes.
+  const { MetoriteError } = await import('../src/metorite.mjs');
+  const f = w.make({ random: () => 1 });
+  const seen = [];
+  for (let i = 1; i <= 9; i++) { f.fails = i; seen.push(w.m.backoffMs(f, new MetoriteError('down')) / 1000); }
+  assert.deepEqual(seen, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
+  f.fails = 1;
+  assert.equal(w.m.backoffMs({ ...f, random: () => 0 }, new MetoriteError('busy', 120)), 120000, 'a wait that the server names');
+  // With real timers and a server that fails, one second holds one sync.
+  w.refuse(500);
+  const real = w.make();
+  const stop = new AbortController();
+  const n = w.syncs().length;
+  const loop = w.m.runForeman(real, { signal: stop.signal });
+  await sleep(1500);
+  stop.abort();
+  await loop;
+  assert.equal(w.syncs().length - n, 1);
+}));
+
+test('the CLIs of the report come from the adapters, short and plain', T, () => world(async (w) => {
+  const rows = w.m.agentRows();
+  const claude = rows.find((r) => r.agent === 'claude');
+  assert.deepEqual(claude, { agent: 'claude', version: '9.9.9 (Fake Claude)', signed_in: 'yes', proof: 'live' });
+  for (const r of rows) { assert.match(r.agent, w.m.CLI_KEY); assert.ok(r.version === null || r.version.length <= 20); }
+}));

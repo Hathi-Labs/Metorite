@@ -9,11 +9,12 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { readJson, writeJson, testOn } from './store.mjs';
 import { getAdapter } from './adapters.mjs';
 import { MODE_ERROR, scrubEnv, validSessionId } from './safety.mjs';
+import { endTree, politeEnd } from './tree.mjs';
 
 const dir = process.argv[2];
 const spec = readJson(path.join(dir, 'spec.json'), null);
@@ -139,6 +140,8 @@ function finish(code, spawnError) {
   ended = true;
   if (lineBuf && !dropping) onLine(lineBuf);
   const stopped = fs.existsSync(stopFile);
+  // A polite stop: what is left of the tree of the child ends now (FORGE-7).
+  if (stopSeenAt && child) endTree(child.pid);
   let status = 'done';
   let error = res.error;
   if (spawnError) { status = 'failed'; error = spawnError; }
@@ -158,12 +161,29 @@ function finish(code, spawnError) {
 /** End the child and everything below it. The child is ours, so its pid is safe to use. */
 function killChildTree() {
   if (!child || child.exitCode !== null) return;
-  try {
-    if (process.platform === 'win32') {
-      const root = process.env.SystemRoot || 'C:\\Windows';
-      spawnSync(path.join(root, 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, shell: false, timeout: 15000, stdio: 'ignore' });
-    } else process.kill(-child.pid, 'SIGKILL');
-  } catch { /* gone */ }
+  endTree(child.pid);
+}
+
+/**
+ * A stop request. A job of the sync loop (FORGE-7) names `politeMs`: the
+ * child gets a polite end first, and the whole tree ends after that time
+ * (metorite_forge.md §4.7). Any other job ends at once, as before.
+ */
+let stopSeenAt = 0;
+let hardEnded = false;
+function onStop() {
+  const polite = Number.isInteger(spec.politeMs) && spec.politeMs > 0;
+  if (!polite) { killChildTree(); setTimeout(() => finish(-1), 2000).unref(); return; }
+  if (!stopSeenAt) {
+    stopSeenAt = Date.now();
+    if (child && child.exitCode === null) politeEnd(child.pid);
+    return;
+  }
+  if (!hardEnded && Date.now() - stopSeenAt >= spec.politeMs) {
+    hardEnded = true;
+    if (child) endTree(child.pid);
+    setTimeout(() => finish(-1), 2000).unref();
+  }
 }
 
 // The heartbeat tells `foreman` that this supervisor lives. The stop request is a file.
@@ -182,7 +202,7 @@ setInterval(() => {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   }
   beat(); // first thing on waking: show that we live
-  if (fs.existsSync(stopFile)) { killChildTree(); setTimeout(() => finish(-1), 2000).unref(); }
+  if (fs.existsSync(stopFile)) onStop();
 }, 250);
 
 let child;

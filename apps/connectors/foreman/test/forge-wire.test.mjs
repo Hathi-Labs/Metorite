@@ -1,0 +1,121 @@
+// The wire of the sync loop (FORGE-7) against its Python source (FORGE-4a,
+// pull request 4436). The Foreman ships alone, so it holds a copy of each
+// constant. This test reads the Python in the repository and compares. While
+// FORGE-4a is not on the base, `agent_oauth.py` has no FOREMAN_SYNC_ROUTE, and
+// the test skips with a clear message. After the merge it binds.
+// The process tests and the Windows and macOS branches by injection are here too.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CLI_KEY, JOB_REFUSALS, JOB_RESULTS, JOB_STATES, START_KEYS, STOP_KEYS, WIRE } from '../src/forge.mjs';
+import { ROUTES } from '../src/connection.mjs';
+import { endTree, isAdmin, politeEnd, procStart } from '../src/tree.mjs';
+
+const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
+const OAUTH = path.join(repo, 'packages', 'acb_auth', 'acb_auth', 'agent_oauth.py');
+const STARTS = path.join(repo, 'apps', 'services', 'gateway', 'gateway', 'routes', 'projects', 'agent_run_starts.py');
+const CHECKS = path.join(repo, 'apps', 'services', 'gateway', 'gateway', 'routes', 'projects', 'forge_checks.py');
+
+const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
+const oauth = read(OAUTH);
+const ON_BASE = oauth !== null && /^FOREMAN_SYNC_ROUTE = /m.test(oauth);
+const SKIP = ON_BASE ? false : 'FORGE-4a (pull request 4436) is not on this base: agent_oauth.py has no FOREMAN_SYNC_ROUTE. This pin binds after the merge.';
+
+/** The words of a Python tuple of strings. */
+function tuple(text, name) {
+  const m = new RegExp(`^${name}: tuple\\[str, \\.\\.\\.\\] = \\(([^)]*)\\)`, 'm').exec(text);
+  assert.ok(m, `${name} is in the Python source`);
+  return [...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]);
+}
+/** The value of a plain Python assignment. */
+function value(text, name) {
+  const m = new RegExp(`^${name} = (r?"[^"]*"|[0-9_]+)\\s*$`, 'm').exec(text);
+  assert.ok(m, `${name} is in the Python source`);
+  const v = m[1];
+  return v.startsWith('r"') ? v.slice(2, -1) : v.startsWith('"') ? v.slice(1, -1) : Number(v.replace(/_/g, ''));
+}
+
+test('the wire of the Foreman is the wire of FORGE-4a', { skip: SKIP }, () => {
+  const starts = read(STARTS);
+  assert.ok(starts, STARTS);
+  assert.deepEqual(tuple(starts, 'START_KEYS'), [...START_KEYS]);
+  assert.deepEqual(tuple(starts, 'STOP_KEYS'), [...STOP_KEYS]);
+  assert.deepEqual(tuple(starts, 'JOB_STATES'), [...JOB_STATES]);
+  assert.deepEqual(tuple(starts, 'JOB_RESULTS'), [...JOB_RESULTS]);
+  assert.deepEqual(tuple(starts, 'JOB_REFUSALS'), [...JOB_REFUSALS]);
+  assert.equal(value(oauth, 'FOREMAN_SYNC_ROUTE'), ROUTES.sync);
+  for (const [py, js] of [['INSTANCE_PATTERN', 'INSTANCE_PATTERN'], ['MACHINE_PATTERN', 'MACHINE_PATTERN'], ['VERSION_MAX', 'VERSION_MAX'], ['AGENTS_MAX', 'AGENTS_MAX'],
+    ['FOLDERS_MAX', 'FOLDERS_MAX'], ['FOLDER_LABEL_MAX', 'FOLDER_LABEL_MAX'], ['JOBS_MAX', 'JOBS_MAX'], ['ORDERS_MAX', 'ORDERS_MAX'], ['WAIT_S', 'WAIT_S']]) {
+    assert.equal(value(oauth, `FOREMAN_${py}`), WIRE[js], py);
+  }
+  assert.equal(`/${value(read(CHECKS), 'CLI_KEY_PATTERN')}/`, String(CLI_KEY));
+});
+
+test('the copied wire has the shape of section 4.2', () => {
+  assert.deepEqual([...START_KEYS], ['start_id', 'run_id', 'task_id', 'project_id', 'agent', 'folder', 'kind']);
+  assert.deepEqual([...STOP_KEYS], ['start_id']);
+  assert.equal(WIRE.ORDERS_MAX, 16);
+  assert.equal(WIRE.JOBS_MAX, 64);
+  assert.equal(ROUTES.sync, '/foreman/sync');
+});
+
+// ---- The process facts on each system, by injection ----
+
+/** A runner that records each call and answers with `answer`. */
+function recorder(answer = { status: 0, stdout: '' }) {
+  const calls = [];
+  return { calls, run: (cmd, args, opts) => { calls.push({ cmd, args, opts }); return answer; } };
+}
+
+test('Windows: the start time comes from PowerShell, with the pid on stdin and no shell', () => {
+  const r = recorder({ status: 0, stdout: '133000000000000000' });
+  assert.equal(procStart(4242, { platform: 'win32', run: r.run, env: { SystemRoot: 'C:\\Windows' } }), 'win32:133000000000000000');
+  assert.equal(r.calls[0].cmd, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+  assert.equal(r.calls[0].opts.input, '4242\n');
+  assert.equal(r.calls[0].opts.shell, false);
+  assert.ok(!r.calls[0].args.join(' ').includes('4242'), 'the pid is not in the script');
+  assert.equal(procStart(4242, { platform: 'win32', run: recorder({ status: 1, stdout: '' }).run, env: {} }), null);
+});
+
+test('Windows: a polite end is taskkill /T, and the end of the tree is taskkill /T /F', () => {
+  const r = recorder();
+  politeEnd(77, { platform: 'win32', run: r.run, env: { SystemRoot: 'D:\\Win' } });
+  endTree(77, { platform: 'win32', run: r.run, env: { SystemRoot: 'D:\\Win' } });
+  assert.deepEqual(r.calls.map((c) => [c.cmd, c.args]), [
+    ['D:\\Win\\System32\\taskkill.exe', ['/PID', '77', '/T']],
+    ['D:\\Win\\System32\\taskkill.exe', ['/PID', '77', '/T', '/F']],
+  ]);
+  assert.ok(r.calls.every((c) => c.opts.shell === false));
+});
+
+test('Windows: an elevated process is an administrator, by fltmc', () => {
+  assert.equal(isAdmin({ platform: 'win32', run: recorder({ status: 0 }).run, env: {} }), true);
+  assert.equal(isAdmin({ platform: 'win32', run: recorder({ status: 1 }).run, env: {} }), false);
+});
+
+test('POSIX: a polite end is SIGTERM to the group, the end of the tree is SIGKILL to the group', () => {
+  const sent = [];
+  const kill = (pid, sig) => { sent.push([pid, sig]); return true; };
+  politeEnd(55, { platform: 'linux', kill });
+  endTree(55, { platform: 'darwin', kill });
+  assert.deepEqual(sent, [[-55, 'SIGTERM'], [-55, 'SIGKILL']]);
+  politeEnd(0, { platform: 'linux', kill });
+  endTree(-1, { platform: 'linux', kill });
+  assert.equal(sent.length, 2, 'no signal to pid 0 or a negative pid, which name a whole group');
+});
+
+test('macOS: the start time comes from ps, and root is an administrator', () => {
+  const r = recorder({ status: 0, stdout: 'Thu Dec 11 10:00:00 2026\n' });
+  assert.equal(procStart(9, { platform: 'darwin', run: r.run }), 'darwin:Thu Dec 11 10:00:00 2026');
+  assert.deepEqual([r.calls[0].cmd, r.calls[0].args], ['/bin/ps', ['-o', 'lstart=', '-p', '9']]);
+  assert.equal(isAdmin({ platform: 'darwin', uid: 0 }), true);
+  assert.equal(isAdmin({ platform: 'linux', uid: 1000 }), false);
+});
+
+test('Linux: the start time is field 22 of /proc/<pid>/stat, also when the name holds spaces and brackets', () => {
+  const fields = Array.from({ length: 50 }, (_, i) => String(i + 3));
+  const stat = `123 (a (b) c) ${fields.join(' ')}`;
+  assert.equal(procStart(123, { platform: 'linux', readFile: () => stat }), 'linux:22');
+});

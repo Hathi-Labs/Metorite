@@ -28,11 +28,22 @@ export const REFUSED_BEARER = 'box-token-helper-refused';
 export const redact = (text) => String(text).replace(/mbt_[A-Za-z0-9_-]+/gi, 'mbt_[redacted]');
 
 const METORITE_URL = 'https://mcp.metorite.com/mcp';
-/** The one address of Metorite. A test never gets it: it can name an address on this computer only, or none. */
-export function metoriteUrl() {
-  if (!testOn()) return METORITE_URL;
+/**
+ * The fixed paths of Metorite. `sync` is `agent_oauth.FOREMAN_SYNC_ROUTE` of
+ * FORGE-4a (metorite_forge.md §4.2). No path comes from input.
+ */
+export const ROUTES = Object.freeze({ mcp: '/mcp', sync: '/foreman/sync' });
+/**
+ * The one address of Metorite, for one fixed route. A test never gets it: it
+ * can name an address on this computer only, or none.
+ * @param {'mcp'|'sync'} [route]
+ */
+export function metoriteUrl(route = 'mcp') {
+  if (!Object.hasOwn(ROUTES, route)) throw new Error('Foreman knows no such address of Metorite.');
+  if (!testOn()) return route === 'mcp' ? METORITE_URL : new URL(ROUTES[route], METORITE_URL).href;
   const other = process.env.FOREMAN_METORITE_URL || '';
-  return /^http:\/\/127\.0\.0\.1:\d{1,5}\/[a-z]*$/.test(other) ? other : 'http://127.0.0.1:9/none';
+  const base = /^http:\/\/127\.0\.0\.1:\d{1,5}\/[a-z]*$/.test(other) ? other : 'http://127.0.0.1:9/none';
+  return route === 'mcp' ? base : new URL(ROUTES[route], base).href;
 }
 
 export const NOT_CONNECTED = 'This machine is not connected to Metorite. Run: foreman connect';
