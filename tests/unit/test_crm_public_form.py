@@ -716,6 +716,9 @@ class _Result:
     def scalar_one(self) -> Any:
         return self._scalar
 
+    def one(self) -> Any:
+        return ("0",)  # the old ``lock_timeout`` of ``objects_store.bounded_wait``
+
 
 class _StoreDb:
     """A session for ``_store`` that records each statement in order."""
@@ -731,6 +734,8 @@ class _StoreDb:
 
     async def execute(self, stmt: Any, params: Any = None) -> _Result:
         sql = str(stmt)
+        if "lock_timeout" in sql:
+            return _Result()  # the bound of the form row: no step of the post
         name = {public_form._IDEM_SQL: "idem", public_form._COUNTS_SQL: "counts",
                 public_form._INSERT_SQL: "insert", public_form._TOTAL_SQL: "total"}.get(sql, sql)
         self.log.append(name)

@@ -13,10 +13,12 @@ import Button from "@/components/ui/Button";
 import { Input, Textarea } from "@/components/ui/Input";
 import { SelectButton, type SelectOption } from "@/components/ui/SelectButton";
 import Switch from "@/components/ui/Switch";
-import { groupedMappable, LABEL_MAX, optionsOfText, TYPE_LABELS, TYPES } from "../../lib/forms/editorState";
+import { groupedMappable, isSamePick, LABEL_MAX, optionsOfText, TYPE_LABELS, TYPES } from "../../lib/forms/editorState";
 import type { FieldMapping, FormField, FormFieldType, FormsLists } from "../../lib/forms/types";
 
 export const NO_MAPPING = "No CRM field (keep on the submission only)";
+/** An answer that fills a field of a module and a column of the person (WF-2d). */
+export const ALSO_PERSON = "This answer also goes to the person in your contacts.";
 
 export default function FieldRow({
   field,
@@ -85,9 +87,14 @@ export default function FieldRow({
             label="Saves to (CRM field)"
             value={field.maps_to?.field_key ?? ""}
             options={mapOptions}
-            onChange={(v) => onMap(v ? { target_id: target, field_key: v } : null)}
+            onChange={(v) => {
+              // The same pick again changes nothing, so it keeps the second place too.
+              if (isSamePick(field.maps_to, v)) return;
+              onMap(v ? { target_id: target, field_key: v } : null);
+            }}
             widthClass="w-full"
           />
+          {field.maps_to?.also ? <p className="text-xs text-muted-foreground">{ALSO_PERSON}</p> : null}
         </div>
         {field.type !== "checkbox" ? (
           <div className="space-y-1">

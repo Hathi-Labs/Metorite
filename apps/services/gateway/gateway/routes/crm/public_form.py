@@ -1179,8 +1179,8 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
     idem = idem_key(body.get("idem"))
     outer = await db.begin_nested()
     try:
-        # WF-2c: a form that feeds a module waits for its row with a bound.
-        async with form_module.form_wait(db, str(form.target)):
+        # WF-2c: a post waits for the form row with a bound, whatever the target.
+        async with form_module.form_wait(db):
             locked = await load_form(db, req.door, lock=True)
         if locked is None or locked.status != "live" or _past(locked):
             await outer.rollback()
@@ -1339,7 +1339,7 @@ def with_event(resp: Response, org: str, form: Any, made: form_targets.Made,
     if made.outcome in core_events.FORM_EMIT_OUTCOMES:
         resp.background = BackgroundTask(
             core_events.emit_form_submitted, str(org), str(form.id), str(form.target),
-            made.record_kind, made.record_id, made.outcome, tag)
+            made.record_kind, made.record_id, made.outcome, tag, made.new)
     return resp
 
 
@@ -1375,17 +1375,20 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
             key = str(field.get("key") or "")
             if not maps or key not in answers:
                 continue
-            if maps.get("target_id") != target.target_id or maps.get("field_key") not in by_key:
-                broken = True
-                continue
-            # FX-6: a choice may name a picklist option by its label. A choice
-            # that now names two options stays on the submission only.
-            target_field = by_key[maps["field_key"]]
-            if (target_field.ambiguous(answers[key])
-                    or form_routing.unknown_choice(switch, field, answers[key])):
-                broken = True
-                continue
-            values[str(maps["field_key"])] = target_field.stored(answers[key])
+            # WF-2d: an answer may fill a field of the person too (``also``). Each
+            # place stands alone, so a field that is gone never takes the other.
+            for place_key in [maps.get("field_key"), *([maps["also"]] if maps.get("also") else [])]:
+                if maps.get("target_id") != target.target_id or place_key not in by_key:
+                    broken = True
+                    continue
+                # FX-6: a choice may name a picklist option by its label. A choice
+                # that now names two options stays on the submission only.
+                target_field = by_key[place_key]
+                if (target_field.ambiguous(answers[key])
+                        or form_routing.unknown_choice(switch, field, answers[key])):
+                    broken = True
+                    continue
+                values[str(place_key)] = target_field.stored(answers[key])
 
         async def recent(kind: str, record_id: str) -> bool:
             params = {"f": str(form.id), "k": kind, "r": record_id, "a": _answers_json(answers)}

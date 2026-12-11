@@ -306,6 +306,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const shownLeadPipeline = leadPipelines?.find((p) => p.id === leadPipelineId) ?? null;
   /** The pipeline of the list on screen: of the deals, or of the leads. */
   const listPipelineId = view.tab === "leads" ? leadPipelineId : pipelineId;
+  /** The Leads tab waits only when the link names a lead pipeline (CRM-M4b). */
+  const leadsWait = view.tab === "leads" && Boolean(view.pipelineId) && leadPipelinesLoading;
   /** The view the loaders read: the URL's view plus the pipeline in effect. */
   /** The collection whose records the filters narrow: a list or a board. */
   const filterEntity: EntitySlug | null = isEntity(view.tab) ? view.tab : null;
@@ -473,8 +475,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     if (showHome) return;
     // Deals waits for the pipeline list, so the board loads once and not twice.
     if (view.tab === "deals" && pipelinesLoading) return;
-    // Leads waits only when the link names a lead pipeline (CRM-M4b).
-    if (view.tab === "leads" && view.pipelineId && leadPipelinesLoading) return;
+    if (leadsWait) return;
     if (waitingForDefs || unchecked) return;
     if (boardOn) {
       if (view.tab === "leads") store.loadLeadBoard(loadView);
@@ -495,7 +496,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     view.layout,
     listPipelineId,
     pipelinesLoading,
-    leadPipelinesLoading,
+    leadsWait,
     view.q,
     view.statusId,
     view.includeConverted,
@@ -607,7 +608,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const viewActions = useViewActions({
     scope: viewScope,
     view,
-    pipelineId,
+    // A link that names a lead pipeline keeps it while the list loads (CRM-M4b).
+    pipelineId: leadsWait ? view.pipelineId : listPipelineId,
     defaultColumns: viewScope ? readColumns(viewScope) : null,
     go,
     onError: store.setError,
@@ -636,6 +638,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       pipelines,
       pipelinesLoading,
       remembered,
+      leadPipelines,
+      leadPipelinesLoading,
     },
   });
 
@@ -1419,6 +1423,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             <FormsSection
               gate={formsGate}
               landing={formsLanding}
+              canMakeModule={canMakeModule}
               view={view}
               reloadToken={formsReload}
               onNavigate={(next, replace) => (replace ? replaceView(viewHref(next)) : go(next))}

@@ -1520,6 +1520,33 @@ async def test_a_deals_view_refuses_a_lead_pipeline(pns) -> None:  # noqa: F811
     assert changed.status_code == 404, changed.text
 
 
+async def test_a_leads_view_keeps_its_lead_pipeline(pns) -> None:  # noqa: F811
+    """CRM-M4b: the view of a picked lead pipeline opens that pipeline. A deal
+    pipeline and another org's pipeline refuse, and the Undo brings it back."""
+    deal = _seed(pns, pns.org_a)
+    _leads(pns, pns.org_a)
+    _seed(pns, pns.org_b)
+    _leads(pns, pns.org_b)
+    admin = _admin(pns.org_a)
+    trade = (await _call(pns, admin, "POST", "/crm/pipelines", TRADE_SHOW)).json()
+    other = (await _call(pns, _admin(pns.org_b), "POST", "/crm/pipelines", TRADE_SHOW)).json()
+    body = {"entity": "leads", "name": "Trade leads", "layout": "board"}
+    for bad in (deal["pipeline"], other["id"]):
+        r = await _call(pns, admin, "POST", "/crm/views", {**body, "pipeline_id": bad})
+        assert r.status_code == 404, r.text
+    made = await _call(pns, admin, "POST", "/crm/views", {**body, "pipeline_id": trade["id"]})
+    assert made.status_code == 201 and made.json()["pipeline_id"] == trade["id"], made.text
+    path = f"/crm/views/{made.json()['id']}"
+    r = await _call(pns, admin, "PATCH", path, {"pipeline_id": deal["pipeline"]})
+    assert r.status_code == 404, r.text
+    assert (await _call(pns, admin, "PATCH", path, {"pipeline_id": None})).status_code == 200
+    (row,) = [x for x in _rows(pns, pns.org_a) if x.area == "view" and x.action == "change"]
+    undo = await _call(pns, admin, "POST", f"/crm/change-history/{row.id}/undo")
+    assert undo.status_code == 200, undo.text
+    (view,) = (await _call(pns, admin, "GET", "/crm/views", params={"entity": "leads"})).json()
+    assert view["pipeline_id"] == trade["id"]
+
+
 # ── CRM-M4b: the feed, the convert, and a new lead in a lead pipeline ───────
 
 

@@ -565,6 +565,8 @@ export const useCrmStore = create<CrmState>((set, get) => ({
   },
 
   async loadLeadBoard(view) {
+    // As `loadBoard`: an old answer never replaces a newer pick (CRM-M4b).
+    const mine = ++latestBoard;
     set({ loading: true, lastView: view });
     try {
       // The statuses come from the vocabulary when it is loaded, and from the
@@ -581,13 +583,17 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       statuses.forEach((status, i) => {
         byStatus[status.id] = pages[i];
       });
+      if (mine !== latestBoard) return;
       set({ leadLanes: toLeadLanes(statuses, byStatus), error: null });
     } catch (err) {
+      if (mine !== latestBoard) return;
       set({ error: message(err), leadLanes: [] });
     } finally {
-      set({ loading: false });
-      // CRM-UI-3: one round for the board, after the read of each lane.
-      recountAfterListRead(VIEW_COUNT_PREFIX);
+      if (mine === latestBoard) {
+        set({ loading: false });
+        // CRM-UI-3: one round for the board, after the read of each lane.
+        recountAfterListRead(VIEW_COUNT_PREFIX);
+      }
     }
   },
 

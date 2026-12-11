@@ -97,6 +97,7 @@ from gateway.routes.crm.currency import (
 )
 from gateway.routes.crm.field_studio import custom_for_create
 from gateway.routes.crm.flags import journey_log_allowed
+from gateway.routes.crm.record_events import Staged
 from gateway.routes.crm.reports import MoneyTotals
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -274,6 +275,7 @@ async def apply_status_transition(
     new_status_id: str,
     patch: dict[str, Any],
     actor_email: str,
+    moved: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Move a lead or deal into a new status. Returns the column updates to apply.
 
@@ -296,6 +298,12 @@ async def apply_status_transition(
 
     The caller merges the returned dict into its own single UPDATE, so a PATCH
     that changes status *and* other fields stays one statement.
+
+    **CRX 4b (task 6060).** *moved* is a list that the caller owns. For a DEAL,
+    the move adds one entry of ids (``pipeline_id``, ``from_stage_id``,
+    ``to_stage_id``, ``to_kind``), whatever the journey-log flag says. The
+    caller gives it to ``record_events.Staged.moves`` and sends after the
+    commit. This function sends nothing. A lead move adds nothing.
     """
     if not entity.status_table:
         raise HTTPException(
@@ -340,6 +348,14 @@ async def apply_status_transition(
         subject=f"{getattr(previous, 'name', None) or '—'} → {status.name}",
     )
 
+    if moved is not None and entity.slug == "deals":
+        moved.append({
+            "pipeline_id": _id_or_none(
+                patch.get("pipeline_id", getattr(record, "pipeline_id", None))),
+            "from_stage_id": _id_or_none(previous_id),
+            "to_stage_id": str(status.id),
+            "to_kind": getattr(status, "type", None),
+        })
     updates: dict[str, Any] = {"status_id": new_status_id}
     if has_column(entity, "status_changed_at"):
         updates["status_changed_at"] = changed_at
@@ -907,6 +923,7 @@ async def convert_lead(
     """
     body = body or ConvertRequest()
     who = actor(user)
+    staged = Staged()
     async with _tenant_session() as db:
         lead = await require_row(db, LEADS.table, lead_id, "Lead")
         await assert_writable(db, current_tenant(), LEADS, None, row=lead)
@@ -925,6 +942,7 @@ async def convert_lead(
         contact = await _resolve_contact(db, lead, body, plan, skipped)
         organization = await _resolve_organization(db, lead, body, plan, skipped)
         deal = await _create_deal(db, lead, body, contact, organization, who, plan)
+        await staged.deal(db, deal)  # CRX 4b: sent after the commit
         # A value is skipped only for a record that the conversion has. A
         # lead with no company makes no company, and its company mapping does
         # nothing.
@@ -935,7 +953,7 @@ async def convert_lead(
                 skipped.extend(plan.skipped.get(entity, []))
         lead = await _stamp_converted(db, lead, contact, organization, deal, who)
 
-        return ConvertResponse(
+        out = ConvertResponse(
             lead=row_to_dict(lead, LEADS.model),
             contact=(
                 row_to_dict(contact, CONTACTS.model)
@@ -948,6 +966,8 @@ async def convert_lead(
             deal=row_to_dict(deal, DealModel),
             skipped=[SkippedValue(**s) for s in skipped],
         )
+    await staged.send()  # after the commit, never before
+    return out
 
 
 async def _reuse(

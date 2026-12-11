@@ -94,6 +94,7 @@ from gateway.routes.crm.form_lead import (
     today_utc,
 )
 from gateway.routes.crm.pipeline import ORIGIN_LIVE, record_entry
+from gateway.studio import objects_store
 from sqlalchemy import text
 
 _log = get_logger("gateway.crm.form_deal")
@@ -398,7 +399,7 @@ async def _full(ctx: SubmitContext) -> Made:
         outcome = "needs_fix"
     else:
         outcome = "linked" if match is not None else "created"
-    return Made(outcome, "deal", deal_id)
+    return Made(outcome, "deal", deal_id, new=True)
 
 
 async def _minimal(ctx: SubmitContext) -> Made:
@@ -423,7 +424,7 @@ async def _minimal(ctx: SubmitContext) -> Made:
     deal_id = await _new_deal(ctx, place, values, None, owner)
     await link_deal_contact(ctx.db, deal_id, contact_id, is_primary=True)
     await _task(ctx, deal_id, owner, ctx.place_note, place.fix)
-    return Made("needs_fix", "deal", deal_id)
+    return Made("needs_fix", "deal", deal_id, new=True)
 
 
 async def create_deal_from_form(ctx: SubmitContext) -> Made:
@@ -432,6 +433,8 @@ async def create_deal_from_form(ctx: SubmitContext) -> Made:
     try:
         async with ctx.db.begin_nested():
             return await _full(ctx)
+    except objects_store.StoreBusy:
+        raise  # a lock that stays busy: the post is ``failed`` and the retry runs it again
     except Exception as exc:  # the minimal deal keeps the answers
         _log.warning("crm.form_deal.full_write_failed", form_id=ctx.form_id,
                      error_class=type(exc).__name__)

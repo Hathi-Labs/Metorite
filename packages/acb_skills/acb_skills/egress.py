@@ -706,15 +706,44 @@ async def mark_team_chat_read(ctx: Mapping[str, Any] | None = None) -> TeamChatM
 
 #: The most seconds that a run waits for the column. A full pool waits longer.
 TEAM_CHAT_READ_S = 2.0
+#: The most seconds that a write of an org off the flag waits for Redis
+#: (:func:`_marked_before`). The Redis client has no limit of its own.
+TEAM_CHAT_MARK_S = 0.5
+
+
+async def _marked_before(org: str, threads: Iterable[str]) -> bool:
+    """True when one of the chats *threads* holds the mark of a team chat, for
+    an org that ``TEAM_CHATS_ORGS`` does not hold. Such a chat read a team chat
+    before its org left the flag.
+
+    It asks this process, then Redis with one read for each chat, and never
+    the database. A fault, a wait of more than :data:`TEAM_CHAT_MARK_S` and a
+    mark of mail say no, so an org with no team chats is never held."""
+    try:
+        from acb_common.tenant_redis import key, organization_scope
+
+        async with asyncio.timeout(TEAM_CHAT_MARK_S):
+            for thread in dict.fromkeys(threads):
+                if mark_source({"session_id": thread}) == MARK_SOURCE_TEAM_CHAT:
+                    return True
+                with organization_scope(org):
+                    value = await get_tenant_redis().get(key(MARK_NAMESPACE, thread))
+                if _source_of_value(value) == MARK_SOURCE_TEAM_CHAT:
+                    return True
+    except Exception as exc:  # the class only
+        _log.warning("egress.team_chat_mark_unread", error=type(exc).__name__)
+    return False
 
 
 async def team_chat_state(ctx: Mapping[str, Any] | None = None) -> TeamChatState:
     """Whether the chat of the run on this frame read a team chat (TC-3a).
 
-    An org that ``TEAM_CHATS_ORGS`` does not hold is CLEAR with NO read, so a
+    For an org that ``TEAM_CHATS_ORGS`` does not hold it reads NO column, so a
     slow database holds no run of it. A chat that was marked before the org
-    left the flag stays closed for a share, for the save on close and for the
-    search: each of them reads the column in its own SQL, and asks no flag.
+    left the flag stays READ while its mark in Redis lives
+    (:func:`_marked_before`). It also stays closed for a share, for the save on
+    close and for the search: each of them reads the column in its own SQL,
+    and asks no flag. A fault of the flag read counts as off.
 
     It reads the column of :func:`mark_team_chat_read`, and never the mark in
     Redis, so a chat that read mail is CLEAR. It reads the run's own session,
@@ -724,13 +753,16 @@ async def team_chat_state(ctx: Mapping[str, Any] | None = None) -> TeamChatState
     from acb_skills.write_artifact import DELIVER_TO
 
     session = _session_of(ctx)
-    if session is None or not _team_chats_on(session[0]):
+    if session is None:
         return TeamChatState.CLEAR
     bound = (ctx if ctx is not None else _bound_context()) or {}
     target = bound.get(DELIVER_TO)
     threads = [] if _minted_session(bound) else [session[1]]
     if isinstance(target, Mapping) and str(target.get("session_id") or ""):
         threads.append(str(target["session_id"]))
+    if not _team_chats_on(session[0]):
+        held = await _marked_before(session[0], threads)
+        return TeamChatState.READ if held else TeamChatState.CLEAR
     try:
         from gateway.team_chat_mark import UNKNOWN, USED, chat_state
 
@@ -760,9 +792,10 @@ async def _run_holds_team_chat(ctx: Mapping[str, Any] | None) -> bool:
     """:func:`chat_read_team_chat` for a hold of a run, with one read of the
     column for each run. The run id comes from the run binding. With none, it
     reads each time. A chat whose mark Redis lost gets it back, so the readers
-    of that mark hold again too."""
+    of that mark hold again too. For an org off the flag it reads nothing: its
+    caller read the mark just now, and that mark was clear."""
     session = _session_of(ctx)
-    if session is None:
+    if session is None or not _team_chats_on(session[0]):
         return False
     run = str(((ctx if ctx is not None else _bound_context()) or {}).get("run_id") or "")
     key = (*session, run)

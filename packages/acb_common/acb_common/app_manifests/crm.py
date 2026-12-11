@@ -432,8 +432,9 @@ CRM = App(
               sandbox=True),
         Route("GET", "/crm/pipelines/preview", "crm_create_pipeline", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/pipelines", "crm_create_pipeline", "B", off_door=_SETUP),
-        # CRM-M4b: the same tool sets what a lead pipeline feeds. The rename of a
-        # deal pipeline has no chat yet (CRM-M2j).
+        # ⚠️ HALF PAID: crm_create_pipeline sets what a lead pipeline feeds
+        # (CRM-M4b). The RENAME has no chat tool yet. A row holds a tool or a
+        # planned slice, never both, so the CRM-M2j row of the spec tracks it.
         Route("PATCH", "/crm/pipelines/{pipeline_id}", "crm_create_pipeline", "B", off_door=_SETUP),
         Route("POST", "/crm/pipelines/{pipeline_id}/stages", "", "B",
               planned="CRM-M2j", off_door=_SETUP),
@@ -483,6 +484,10 @@ CRM = App(
         # gives its address.
         Route("GET", "/crm/forms/{form_id}/embed", "crm_form_embed", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/forms/{form_id}/qr.svg", "", "X", reason=_FORM_PAGE),
+        # CRM-FORMS WF-2d (task 5897, dark behind CRM_MODULES_ORGS): a module from
+        # the questions of a form, on one card.
+        Route("POST", "/crm/forms/{form_id}/module", "crm_module_from_form", "B",
+              off_door=_DOOR_WRITE),
         # CRM-M10-UX-4 (task 5014): the test submit of a CRM admin. It writes
         # nothing: the route rolls its savepoint back, so a held chat keeps it.
         Route("POST", "/crm/forms/{form_id}/test", "crm_test_form", "A", off_door=_DOOR_READ),

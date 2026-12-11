@@ -762,6 +762,13 @@ async def test_7_a_chat_that_was_marked_stays_closed(db, mem0, monkeypatch) -> N
 
         await _refused(_share(db, sid))
         assert (await _close(db, sid))["reason"] == "team_chat"
-        assert await search_own_chats(_user(_ALICE, db.org_a), word, 5, current="") == []
+        mine = _user(_ALICE, db.org_a)
+        assert await search_own_chats(mine, word, 5, current="other") == []
+        # Non-vacuity: the same words find the same chat when it read no team chat.
+        with db.admin_engine.begin() as c:
+            c.execute(text("UPDATE chat_session SET team_chat_read_at = NULL WHERE id = :s"),
+                      {"s": sid})
+        assert len(await search_own_chats(mine, word, 5, current="other")) == 1
+        _used(db, sid)
         assert await asyncio.to_thread(_history, db.org_a, _ALICE, thread_id=sid) == "[]"
     assert mem0.seen == []

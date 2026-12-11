@@ -735,9 +735,13 @@ gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 (`ai_studio.md` §14 E12a). For each listed org, a person edit emits one
 `people.person.updated` event after the commit. `*` lists every org, and the
 default is empty. Its one reader is `gateway.core_events.core_events_allowed`,
-and each emit asks it. A
-workflow that listens still needs its org on `WORKFLOW_UNATTENDED_ORGS`. A
+and each emit asks it. A workflow that listens still needs its org on `WORKFLOW_UNATTENDED_ORGS`. A
 reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+The CRM sends five more events through the same flag, after the commit.
+They are `crm.lead.created`, `crm.deal.created`, `crm.deal.stage_changed`,
+`crm.deal.won` and `crm.deal.lost` (`crm_complete.md` §7 4b). The journey-log
+flag does not matter for them.
 
 `CRM_CORE_FILTER_WORDS_ORGS` turns on the filter words of the core CRM lists
 (`crm_platform.md` §21, CRM-UI-1g, task 4622). For each listed org, the lists
@@ -1002,6 +1006,16 @@ The flip is owner-only.
 (`my_day_command_centre.md` §9.3). With the org off the list, each
 `/projects/my/focus-sessions` route answers 404 before any database work. A
 reload applies it. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`FORGE_ORGS` turns on the start order of Metorite Forge for each org
+(`metorite_forge.md` §4 and §14.2, FORGE-3). For a listed org, a member orders
+a start of a coding agent at one of their own seats through
+`POST /projects/tasks/{task_id}/starts`, and reads the orders of a task
+through the GET of the same path. `*` lists every org, and the default is
+empty. Empty means both routes answer 404 before any read. Its one reader is
+`gateway.routes.projects.forge_checks.forge_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`), and FORGE-11 is the flip task.
 
 `FORGE_PLAYBOOK_ORGS` is the second flag of the topic `foreman` and of its text
 in the prompt `set_up_agent_team` (`metorite_forge.md` §14.1, FORGE-2). It needs
@@ -1920,7 +1934,8 @@ D271). On, the org keeps the messages of a work group, and a named person
 reads them. `*` lists every org, and the default is empty. Off, each route of
 `/team-chats` answers 404 before any other check. The sweep of the old
 messages reads no flag. TC-3a: a run of a listed org reads whether its chat
-read a team chat.
+read a team chat. TC-3b: only a listed org has the chat pack `team-chats`, also
+where `TOOL_PACKS` is `*`.
 
 Its one reader is `gateway.team_channels.flags.team_chats_allowed`. A reload
 applies a change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6

@@ -156,6 +156,9 @@ class Made:
     outcome: str
     record_kind: str | None = None
     record_id: str | None = None
+    #: True when the post made a NEW lead or deal (CRX 4b). ``linked`` alone
+    #: does not say so: a deal target links a contact and still makes a deal.
+    new: bool = False
 
 
 @dataclass(frozen=True, slots=True)

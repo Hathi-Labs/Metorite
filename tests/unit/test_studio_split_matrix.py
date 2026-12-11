@@ -289,9 +289,10 @@ def _allowed(workflows: bool) -> frozenset[str]:
     G16a, task 4787, two tools, no surface, not in FOLLOWS) is out for the same
     reason. The dark ``studio-look`` (WS-STU LOOK-4c-1, task 5074, one tool, no
     surface, not in FOLLOWS) is out for the same reason. ``projects-agents``
-    (FORGE-W4) is out because ``AGENT_CHAT_START_ORGS`` is empty, which hides it."""
+    (FORGE-W4) is out because ``AGENT_CHAT_START_ORGS`` is empty, which hides it.
+    ``team-chats`` (TC-3b) is out because ``TEAM_CHATS_ORGS`` is empty."""
     every = frozenset(sf.pack_slugs()) - {"studio-share", "studio-repair", "org-admin",
-                                          tp.AGENTS_PACK,
+                                          tp.AGENTS_PACK, tp.TEAM_CHATS_PACK,
                                           "people", "studio-apps", "calendar-connections",
                                           "notes", "chat-threads", "chat-files",
                                           "studio-approvals", "studio-views", "studio-code",

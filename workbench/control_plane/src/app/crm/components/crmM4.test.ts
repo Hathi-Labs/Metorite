@@ -12,6 +12,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { listLeadPipelines, setPipelineFeed } from "../lib/api";
+import { applyView, captureView, cannotSave, screenDirtyState, type SavedView } from "../lib/savedViews";
+import { defaultCountRequest, savedCountRequest, type CountContext } from "../lib/viewCounts";
 import { leadLanesOf, type LeadLane } from "../lib/board";
 import { valueText } from "../lib/changeHistory";
 import { exportQuery, listQuery } from "../lib/filters";
@@ -284,7 +286,9 @@ describe("where the deal of a converted lead opens (CRM-M4b)", () => {
   });
   it("keeps the pipeline on screen for a lead with no pipeline, as before", () => {
     expect(convertTarget({}, [WEB], deals, AMC.id)).toEqual({ send: AMC.id, name: "AMC contracts" });
-    expect(convertTarget({}, null, [SALES], null)).toEqual({ send: null, name: "Sales pipeline" });
+    // One deal pipeline: its name is no news, so the dialog keeps its old words.
+    expect(convertTarget({}, null, [SALES], null)).toEqual({ send: null, name: null });
+    expect(convertTarget({ pipeline_id: WEB.id }, [WEB], [AMC], null).name).toBe("AMC contracts");
     expect(convertTarget({}, null, null, null)).toEqual({ send: null, name: null });
   });
   it("names no pipeline while the lead pipelines are not read", () => {
@@ -384,5 +388,79 @@ describe("the dialogs (CRM-M4b)", () => {
   it("says in the convert dialog where the deal opens", () => {
     expect(read("./ConvertModal.tsx")).toContain("`The deal opens in the pipeline ${dealPipeline}.`");
     expect(read("../page.tsx")).toContain("dealPipeline={convertsTo.name}");
+  });
+});
+
+describe("a saved view of Leads keeps its lead pipeline (CRM-M4b)", () => {
+  const picked = { ...DEFAULT_VIEW, tab: "leads" as const, layout: "list" as const, pipelineId: WEB.id, q: "acme" };
+  const saved = (over: Partial<SavedView> = {}): SavedView => ({
+    id: "v1",
+    name: "Web",
+    shared: false,
+    owner_email: "a@kite.example",
+    entity: "leads",
+    ...captureView(picked, null, WEB.id),
+    ...over,
+  }) as SavedView;
+  const ctx = (over: Partial<CountContext> = {}): CountContext => ({
+    mirror: false, defs: [], defsLoading: false, pipelines: [SALES], pipelinesLoading: false,
+    remembered: null, leadPipelines: [WEB], leadPipelinesLoading: false, ...over,
+  });
+
+  it("saves the pick, and opens on it again", () => {
+    expect(captureView(picked, null, WEB.id).pipeline_id).toBe(WEB.id);
+    expect(applyView(saved()).pipelineId).toBe(WEB.id);
+    expect(captureView({ ...picked, tab: "contacts" }, null, WEB.id).pipeline_id).toBeNull();
+  });
+  it("reads a pick as a change, alone and on a view", () => {
+    const bare = { ...picked, q: "" };
+    expect(screenDirtyState(null, bare, null, WEB.id)).not.toBe("blank");
+    expect(screenDirtyState(null, { ...bare, pipelineId: null }, null, null)).toBe("blank");
+    const onView = applyView(saved());
+    const clean = screenDirtyState(saved(), onView, null, WEB.id);
+    expect(screenDirtyState(saved(), { ...onView, pipelineId: null }, null, null)).not.toBe(clean);
+  });
+  it("offers no save on the default list, which a view cannot hold", () => {
+    const none = { ...picked, pipelineId: "none" };
+    expect(cannotSave(none)).toBe(true);
+    expect(screenDirtyState(null, none, null, "none")).toBe("blank");
+    expect(cannotSave(picked)).toBe(false);
+    expect(read("../lib/useViewActions.ts").match(/cannotSave\(view\)\) return;/g)).toHaveLength(2);
+  });
+  it("counts each chip in the pipeline that it shows", () => {
+    expect(savedCountRequest(saved(), ctx())?.query.pipeline_id).toBe(WEB.id);
+    expect(defaultCountRequest(picked, ctx())?.query.pipeline_id).toBe(WEB.id);
+    expect(savedCountRequest(saved(), ctx({ leadPipelinesLoading: true }))).toBeNull();
+    expect(savedCountRequest(saved(), ctx({ leadPipelines: [] }))).toBeNull();
+    expect(defaultCountRequest({ ...picked, pipelineId: null }, ctx())?.query).not.toHaveProperty("pipeline_id");
+  });
+  it("passes the pipeline on screen to the save, and waits for no lead read on other tabs", () => {
+    const page = read("../page.tsx");
+    expect(page).toContain("pipelineId: leadsWait ? view.pipelineId : listPipelineId,");
+    expect(page).toContain('const leadsWait = view.tab === "leads" && Boolean(view.pipelineId) && leadPipelinesLoading;');
+    expect(page).not.toMatch(/^    leadPipelinesLoading,$/m);
+  });
+});
+
+describe("the Leads board reads (CRM-M4b)", () => {
+  it("an old answer never replaces a newer pick", async () => {
+    const waiting: Array<() => void> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        const web = url.includes(WEB.id);
+        const body = JSON.stringify({ rows: [{ id: web ? "l-web" : "l-old" }], total: 1, page: 1, page_size: 50 });
+        const answer = () => new Response(body, { status: 200 });
+        return web ? Promise.resolve(answer()) : new Promise((done) => waiting.push(() => done(answer())));
+      }),
+    );
+    useCrmStore.setState({ leadStatuses: [STATUSES[0]], leadLanes: [] });
+    const view = { ...DEFAULT_VIEW, tab: "leads" as const };
+    const old = useCrmStore.getState().loadLeadBoard(view);
+    await useCrmStore.getState().loadLeadBoard({ ...view, pipelineId: WEB.id });
+    waiting.forEach((go) => go());
+    await old;
+    expect(useCrmStore.getState().leadLanes[0].rows.map((r) => r.id)).toEqual(["l-web"]);
+    expect(useCrmStore.getState().loading).toBe(false);
   });
 });
