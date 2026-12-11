@@ -166,7 +166,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         assert app_id == PID
         return w.live
 
+    async def _runs(db: Any, owned: Any) -> Any:
+        # STU-RUN-2: the published version of this package equals its draft.
+        return owned
+
     monkeypatch.setattr(files, "_tenant_session", _session)
+    monkeypatch.setattr(files, "live_package", _runs)
     monkeypatch.setattr(files, "reach_package", _reach)
     monkeypatch.setattr(files.objects_store, "get_object_by_name", _get_object)
     monkeypatch.setattr(files.objects_store, "get_record", _get_record)

@@ -61,7 +61,7 @@ class World:
         self.fail: dict[str, BaseException] = {}
         self.refuse: set[str] = set()
 
-    async def list_packages(self, db: Any, who: str) -> list[Any]:
+    async def list_live_packages(self, db: Any, who: str) -> list[Any]:
         return self.packages
 
     async def get_object_by_name(self, db: Any, name: str, *, package_id: str) -> Any:
@@ -93,7 +93,7 @@ def world(monkeypatch) -> World:
         yield SimpleNamespace(begin_nested=lambda: _Nested())
 
     monkeypatch.setattr(search, "_tenant_session", session)
-    monkeypatch.setattr(packages_store, "list_packages", w.list_packages)
+    monkeypatch.setattr(packages_store, "list_live_packages", w.list_live_packages)
     monkeypatch.setattr(objects_store, "get_object_by_name", w.get_object_by_name)
     monkeypatch.setattr(objects_store, "query_records", w.query_records)
     settings = get_settings()

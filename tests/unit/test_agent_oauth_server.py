@@ -416,6 +416,7 @@ class TestTheFlag:
          ("GET", "/.well-known/oauth-protected-resource/mcp"),
          ("POST", "/oauth/token"),
          ("POST", "/oauth/revoke"),
+         ("POST", "/foreman/sync"),
          # Fix round 1: a wrong method, OPTIONS and HEAD must not leak a 405
          # with an Allow header, and an unknown path is 404 too.
          ("GET", "/oauth/token"),

@@ -310,7 +310,8 @@ describe("the source of the form", () => {
 
   it("reads the package through the studio client, and asks the owner only", () => {
     expect(src).toContain("listPackages");
-    expect(src).toContain("getPackage");
+    // STU-RUN-2: the step runs on the published version, so the form reads that version.
+    expect(src).toContain("getLivePackage(packageId)");
     expect(src).toContain("isOwner ? PACKAGES_KEY : null");
     expect(src).not.toMatch(/fetch\(\s*["'`]/);
     expect(src).not.toContain("/studio/actions");

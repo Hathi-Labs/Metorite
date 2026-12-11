@@ -815,7 +815,7 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
   - **R6. One Undo.** It keeps a value that somebody changed since, and it counts that record. It works for 30 days.
 - **Limits:** 10,000 records for a filter, and 1,000 ticked rows. One value is necessary: a bulk edit clears no field.
 - **Measured:** 1,000 records in 4.3 seconds, and the Undo in 1.7 seconds (a scratch database).
-- **Migration:** `719_crm_bulk_edit.sql`, expand only (`kind`, and `deals` in the CHECK of `entity`). **Flag:** `CRM_BULK_EDIT_ORGS` (default OFF). With it off, each path is 404 and no list shows a checkbox. A Mirror org gets 409.
+- **Migration:** `726_crm_bulk_edit.sql`, expand only (`kind`, and `deals` in the CHECK of `entity`). **Flag:** `CRM_BULK_EDIT_ORGS` (default OFF). With it off, each path is 404 and no list shows a checkbox. A Mirror org gets 409.
 - **Fence:** `tests/unit/test_crm_bulk_edit_r8.py`, `crmBulk.test.ts`.
 - **Owner question:** may each member edit in bulk? Built with the safe default: a CRM admin only. The cap follows 6a.
 - **Not built:** a bulk edit of the company of a deal or a person, a bulk clear, a bulk stage move, and the bulk edit of a module of the company.
@@ -824,7 +824,7 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
 - **Why:** A delete was final. Its activities and links went with it (`records.delete_record`).
 - **A member can then:** delete a record on its page, and press Undo. **A CRM admin can then:** open Recycle bin in CRM settings, and put a record back within 30 days.
 - **What existed:** a hard delete that counts what it took. The Undo of the Change history covers settings, and no record. `crm_zoho_tombstones` is for the sync, and it holds no values.
-- **Change:** `crm_deleted_records` (migration 722) holds the record, its timeline and its links as JSON, with who and when. `delete_record` writes it in the same transaction. A restore inserts the rows again with their ids. The code is `routes/crm/recycle.py`.
+- **Change:** `crm_deleted_records` (migration 727) holds the record, its timeline and its links as JSON, with who and when. `delete_record` writes it in the same transaction. A restore inserts the rows again with their ids. The code is `routes/crm/recycle.py`.
 - **Rules.**
   - **R1. One transaction.** The copy is in the transaction of the delete. With the flag off, a delete runs no new SQL.
   - **R2. The same again.** The database copies each value (`to_jsonb`) and puts it back (`jsonb_populate_record`). So an amount or a time is exact. A column that came later takes its default, and one that went is ignored.

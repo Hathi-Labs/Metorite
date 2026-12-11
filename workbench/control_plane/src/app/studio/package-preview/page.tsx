@@ -19,6 +19,10 @@
  * and the get, the Table and the Board do not edit, and the page draws no Form, no Edit, no
  * record delete, no IDE link and no app delete. One line says that the owner changes the app.
  *
+ * STU-RUN-2 (task 6019). The page draws the PUBLISHED version of the app, for its owner too (`getLivePackage`). An
+ * app that was never published draws its draft on sample rows, for an org on the code-first fact. The hidden frames
+ * of the layout probe are the one other place here that draws a draft, on sample rows too (`draftProbeOn`).
+ *
  * It builds no view-to-node mapper and reads no page of the app. With
  * `NEXT_PUBLIC_STUDIO_APP_FRAME=1` it hands the package to `AppFrame.tsx` (STU-AF1), which
  * draws the pages of the app through `StudioPage`. It is no pane, so `nav.ts` does not list it, and the access gate of
@@ -26,10 +30,10 @@
  * gets 404 from the gateway, and the page shows an empty state with no error.
  */
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useMemo, useState } from "react";
+import { Suspense, useMemo, useState, useSyncExternalStore } from "react";
 
 import { AppTopBar } from "@/components/AppTopBar";
-import AppFrame from "./AppFrame";
+import AppFrame, { framedNow } from "./AppFrame";
 import LayoutProbe from "@/components/studio/LayoutProbe";
 import GenerativeUINode from "@/components/GenerativeUINode";
 import { EmptyState } from "@/components/EmptyState";
@@ -58,10 +62,11 @@ import {
   previewControls, previewHref, recordTitle, tableFields,
 } from "@/lib/studio/packagePreview";
 import { buildHref } from "@/lib/studio/packageDraft";
-import { DRAFT_PAGE_LINE, pageDoorFor } from "@/lib/studio/draftFrame";
+import { DRAFT_PAGE_LINE, draftDoorFor, pageDoorFor } from "@/lib/studio/draftFrame";
+import { draftProbeOn } from "@/lib/studio/layoutProbe";
 import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import {
-  READ_ONLY_SENTENCE, STUDIO_OFF, createDoorKeeper, getPackage, listPackages, verbMap,
+  READ_ONLY_SENTENCE, STUDIO_OFF, createDoorKeeper, getLivePackage, getPackage, listPackages, verbMap,
 } from "@/lib/studio/realDoor";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { invalidate } from "@/lib/dataCache";
@@ -104,6 +109,8 @@ function Off() {
  * STU-B6c-3b: a consent or a withdraw changes what needs the member. Drop the needs key and the
  * feed key, and each shell reader that watches them reads again (`dataCache.invalidate`).
  */
+const noSubscribe = () => () => {};
+
 const rereadNeeds = (): void => {
   invalidate(NEEDS_CACHE);
   invalidate(FEED_CACHE);
@@ -111,7 +118,15 @@ const rereadNeeds = (): void => {
 
 function Records({ pkg, objectName, scope }: { pkg: string; objectName: string | null; scope: string }) {
   const router = useRouter();
-  const detail = useCachedResource(`${APP_PAGE_KEY_PREFIX}${pkg}`, () => getPackage(pkg));
+  // STU-RUN-2: the published version. A frame of the layout probe reads the draft of the owner instead.
+  const search = useSearchParams().toString();
+  const framed = useSyncExternalStore(noSubscribe, framedNow, () => false);
+  const look = draftProbeOn(search, framed);
+  const detail = useCachedResource(`${APP_PAGE_KEY_PREFIX}${pkg}${look ? ":draft" : ""}`, async () => {
+    if (!look) return getLivePackage(pkg);
+    const found = await getPackage(pkg);
+    return found.access === "owner" ? { ...found, draft: true } : found;
+  });
   // One door while the actions stay the same: a focus read of the package gives a new object,
   // and a new door would reset the edit store and the delete flow.
   const [keeper] = useState(() => createDoorKeeper());
@@ -124,11 +139,11 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   const codeFirst = useStudioCodeFirstOn();
   const d = detail.data;
   const door = useMemo(
-    () => (d ? (codeFirst ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions, true)) : keeper(pkg, controls.actions)) : null),
+    () => (d ? (look && d.access === "owner" ? draftDoorFor(pkg, d, codeFirst) : codeFirst ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions, true)) : keeper(pkg, controls.actions)) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [codeFirst, pkg, d?.draft, d?.draftHash, d?.manifest, keeper, controls.actions],
+    [look, codeFirst, pkg, d?.draft, d?.draftHash, d?.manifest, keeper, controls.actions],
   );
-  const draftLine = codeFirst && d?.draft ? <p role="status" className="text-xs text-muted-foreground">{DRAFT_PAGE_LINE}</p> : null;
+  const draftLine = codeFirst && d?.draft && !look ? <p role="status" className="text-xs text-muted-foreground">{DRAFT_PAGE_LINE}</p> : null;
   const object = detail.data ? pickObject(detail.data.objects, objectName) : undefined;
   const fields = useMemo(() => (object ? fieldSpecs(object) : []), [object]);
   const computed = useMemo(() => computedKeys(object?.rules), [object?.rules]);

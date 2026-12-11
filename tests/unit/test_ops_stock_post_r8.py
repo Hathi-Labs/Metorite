@@ -66,6 +66,7 @@ from ingestion import event_hooks
 from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit.test_studio_draft_live_r8 import go_live
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -404,6 +405,7 @@ def test_r8_an_org_off_the_flag_gets_source_not_open_also_on_a_copy(ops, monkeyp
     async def draft() -> str:
         async with tenant_session(w.b) as db:
             made = await packages_store.create_package(db, ZED, copy, author=packages_store.NO_HISTORY)
+            await go_live(db, ZED, made.id)
         return made.id
 
     pid = _run(w, draft)

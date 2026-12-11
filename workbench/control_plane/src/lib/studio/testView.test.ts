@@ -269,8 +269,10 @@ describe("where each door sits", () => {
   it("the stage runs on the test door, with one line and a Reset, and keeps no refusing door", () => {
     const stage = read("../../app/studio/build/components/Stage.tsx");
     expect(stage).toContain("useTestDoor(");
-    expect(stage).toContain("{TEST_LINE}");
-    expect(stage).toContain(">Reset</Button>");
+    expect(stage).toContain("onReset={test.reset}");
+    const bar = read("../../app/studio/build/components/AppViewBar.tsx");
+    expect(bar).toContain("liveViewLine(p.liveVersion as number) : TEST_LINE");
+    expect(bar).toContain(">Reset</Button>");
     expect(stage).not.toMatch(/makeRefusingDoor|createLivePreviewDoor|createRealDoor/);
     expect(TEST_LINE).toBe("Draft · test data. Try anything, nothing is saved.");
     // The live line of STU-I11b stays in the app pane.

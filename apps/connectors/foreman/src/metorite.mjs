@@ -1,7 +1,9 @@
 // @ts-check
 /**
  * The one file of the Foreman that uses the network. It reads Metorite over
- * MCP and never writes: a tool that is not in READS is refused here.
+ * MCP, and a tool that is not in READS is refused here. It also sends the one
+ * call of the Foreman, `POST /foreman/sync` (FORGE-7, metorite_forge.md §4.2).
+ * Both go through `send`, which holds the one network call of the program.
  *
  * Every error is a MetoriteError with a fixed sentence. No text of a server,
  * of a run or of the token reaches a message.
@@ -13,16 +15,20 @@ export const READS = new Set(['whoami', 'list_agent_runs', 'get_agent_run']);
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const TIMEOUT_MS = 20000;
+/** The most bytes of a 401 body that Foreman reads, to find the code `revoked`. */
+const MAX_REFUSAL_BYTES = 4096;
 
 /**
- * kind: `signin` (401), `refused` (403), `busy` (429, or a wait that the server
+ * kind: `signin` (401), `revoked` (401 with the body `{"error":"revoked"}`, on
+ * the sync only), `refused` (403), `busy` (429, or a wait that the server
  * names), `redirect`, `down` (no network, 5xx, or an answer we cannot read).
  */
 export class MetoriteError extends Error {
-  /** @param {'signin'|'refused'|'busy'|'redirect'|'down'} kind @param {number} [retryAfterS] */
+  /** @param {'signin'|'revoked'|'refused'|'busy'|'redirect'|'down'} kind @param {number} [retryAfterS] */
   constructor(kind, retryAfterS) {
     super({
       signin: 'Metorite did not accept this machine. Sign in again. Run: foreman connect',
+      revoked: 'A person revoked the token of this machine in Metorite. Run: foreman connect',
       refused: 'Metorite refused this machine. Check its token in Metorite, under Integrations, AI agents.',
       busy: 'Metorite asked this machine to wait. Foreman tries again later.',
       redirect: 'Metorite answered with another address. Foreman did not follow it.',
@@ -61,6 +67,77 @@ function message(text) {
 }
 
 /**
+ * The one network call of the program: a POST to a fixed route of Metorite,
+ * with no redirect and with a time limit. The token goes only into the header.
+ * @param {'mcp'|'sync'} route @param {string} token @param {Record<string,string>} headers @param {string} body
+ * @returns {Promise<Response>}
+ */
+async function send(route, token, headers, body) {
+  try {
+    headers = { ...headers, Authorization: `Bearer ${token}` };
+    return await fetch(metoriteUrl(route), { method: 'POST', redirect: 'manual', headers, body, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  } catch {
+    throw new MetoriteError('down');
+  }
+}
+
+/**
+ * Throw the MetoriteError of an answer that is not a success. A 401 on the sync
+ * is `revoked` only when its whole body is `{"error":"revoked"}`, the body of
+ * `REVOKED` in apps/services/agent_edge/agent_edge/connector_link.py:85. Any
+ * other 401 is `signin`. No body text reaches a message.
+ * @param {Response} res @param {'mcp'|'sync'} route
+ */
+async function refuseStatus(res, route) {
+  const s = res.status;
+  if (s === 200 || s === 202) return;
+  if (s === 401 && route === 'sync' && (await isRevoked(res))) throw new MetoriteError('revoked');
+  await res.body?.cancel().catch(() => {});
+  if (res.type === 'opaqueredirect' || (s >= 300 && s < 400)) throw new MetoriteError('redirect');
+  if (s === 401) throw new MetoriteError('signin');
+  if (s === 403) throw new MetoriteError('refused');
+  if (s === 429) throw new MetoriteError('busy', seconds(res.headers.get('retry-after')));
+  throw new MetoriteError('down', seconds(res.headers.get('retry-after')));
+}
+
+/** True when a 401 says `revoked`, and nothing else. @param {Response} res */
+async function isRevoked(res) {
+  try {
+    const parts = [];
+    let size = 0;
+    for await (const chunk of res.body ?? []) {
+      size += chunk.length;
+      if (size > MAX_REFUSAL_BYTES) return false;
+      parts.push(chunk);
+    }
+    const o = JSON.parse(Buffer.concat(parts).toString('utf8'));
+    return Boolean(o) && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === 1 && o.error === 'revoked';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The sync of the Foreman for one token (FORGE-7). `sync(body)` sends one
+ * report and returns the answer object of Metorite. The caller checks its keys.
+ * @param {string} token
+ */
+export function createSyncer(token) {
+  if (!TOKEN_RE.test(token)) throw new MetoriteError('signin');
+  return {
+    /** @param {Record<string, unknown>} body @returns {Promise<any>} */
+    async sync(body) {
+      const res = await send('sync', token, { 'Content-Type': 'application/json', Accept: 'application/json' }, JSON.stringify(body));
+      await refuseStatus(res, 'sync');
+      let answer;
+      try { answer = JSON.parse(await bodyText(res)); } catch { throw new MetoriteError('down'); }
+      if (!answer || typeof answer !== 'object' || Array.isArray(answer)) throw new MetoriteError('down');
+      return answer;
+    },
+  };
+}
+
+/**
  * A reader of Metorite for one token. It keeps one MCP session.
  * @param {string} token
  */
@@ -72,28 +149,16 @@ export function createReader(token) {
 
   /** One POST. Returns the answer object, or null for an empty body. */
   async function post(method, params, isNotice = false) {
-    let res;
-    try {
-      const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
-      if (method !== 'initialize') {
-        headers['MCP-Protocol-Version'] = '2025-06-18';
-        if (session) headers['Mcp-Session-Id'] = session;
-      }
-      const body = JSON.stringify({ jsonrpc: '2.0', ...(isNotice ? {} : { id: (id += 1) }), method, ...(params ? { params } : {}) });
-      res = await fetch(metoriteUrl(), { method: 'POST', redirect: 'manual', headers, body, signal: AbortSignal.timeout(TIMEOUT_MS) });
-    } catch {
-      throw new MetoriteError('down');
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
+    if (method !== 'initialize') {
+      headers['MCP-Protocol-Version'] = '2025-06-18';
+      if (session) headers['Mcp-Session-Id'] = session;
     }
+    const body = JSON.stringify({ jsonrpc: '2.0', ...(isNotice ? {} : { id: (id += 1) }), method, ...(params ? { params } : {}) });
+    const res = await send('mcp', token, headers, body);
     const s = res.status;
-    if (s !== 200 && s !== 202) {
-      await res.body?.cancel().catch(() => {});
-      if (res.type === 'opaqueredirect' || (s >= 300 && s < 400)) throw new MetoriteError('redirect');
-      if (s === 401) throw new MetoriteError('signin');
-      if (s === 403) throw new MetoriteError('refused');
-      if (s === 429) throw new MetoriteError('busy', seconds(res.headers.get('retry-after')));
-      if (s === 404 && session) return 'gone';
-      throw new MetoriteError('down', seconds(res.headers.get('retry-after')));
-    }
+    if (s === 404 && session) { await res.body?.cancel().catch(() => {}); return 'gone'; }
+    await refuseStatus(res, 'mcp');
     try {
       const text = await bodyText(res);
       if (method === 'initialize') {
