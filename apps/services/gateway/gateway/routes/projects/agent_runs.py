@@ -5903,6 +5903,14 @@ async def list_my_agent_runs(
             clauses[0], binds = _waiting_on_clause(user, won)
             params.update(binds)
         _state_clauses(clauses, params, status, needs_agent, sessions)
+        # FORGE-5 (§4.9): one starter for each run. With FORGE_ORGS on, the
+        # needs_agent list leaves out a run whose order a Foreman holds. A
+        # `waiting` order keeps the run on the list. Off, no clause is added.
+        from gateway.routes.projects import agent_run_starts as forge
+
+        hide = forge.one_starter_clause(user) if needs_agent else None
+        if hide is not None:
+            clauses.append(hide)
         if task_id:
             clauses.append("r.task_id = CAST(:tid AS uuid)")
             params["tid"] = _parse_uuid(task_id, "Task")
@@ -8845,6 +8853,63 @@ async def open_run_for_claim(db: Any, task_id: str, user: UserContext,
         # SW-43. The claim finds the run of the agent: that is a read.
         await _stamp_answer_read(db, await _load_run(db, run_id), user)
     return run_id
+
+
+#: FORGE-5 (``metorite_forge.md`` §4.6). The statuses of a run that a claim
+#: with a start order takes from the stamp of its seat. A ``stopping`` run
+#: stays with its seat: the agent must stop, not take it.
+SEAT_TAKE_STATUSES: tuple[str, ...] = ("created", "in_progress", "awaiting")
+
+#: FORGE-5. The run moves from the stamp of its seat to the caller's own
+#: connection, stamp and MCP session, in one guarded UPDATE. The guard is the
+#: seat stamp: the seat connection and no session key. So two sessions that
+#: race give the run to ONE of them, and the other then gets ``task_held``
+#: from the gate. The live arm of :data:`OWN_CONNECTION_LIVE_SQL` writes no
+#: row for a connection that a revoke ended (task 4996).
+_TAKE_SEAT_RUN_SQL = (
+    "UPDATE pm_agent_runs SET connection_id = CAST(:cid AS uuid),"
+    " client_via = CAST(:via AS text), session_key = CAST(:sk AS text),"
+    " status = CAST(:to AS text),"
+    " started_at = COALESCE(pm_agent_runs.started_at, CAST(:ts AS timestamptz)),"
+    " last_activity_at = CAST(:ts AS timestamptz),"
+    " last_agent_activity_at = CAST(:ts AS timestamptz)"
+    f"{OWN_CONNECTION_LIVE_SQL}"
+    "  AND pm_agent_runs.id = CAST(:rid AS uuid) AND pm_agent_runs.task_id IS NOT NULL"
+    "  AND pm_agent_runs.member_email = :me AND pm_agent_runs.status = :was"
+    "  AND pm_agent_runs.connection_id = CAST(:seat AS uuid)"
+    "  AND pm_agent_runs.session_key IS NULL"
+    " RETURNING pm_agent_runs.id"
+)
+
+
+async def take_seat_run(db: Any, user: UserContext, run: Any, *, seat: str) -> bool:
+    """FORGE-5 (§4.6). The AGENT caller takes *run* from the stamp of its
+    *seat*, and True when it did. ``agent_run_starts.claim_with_order`` calls
+    it after it checked the order. *run* is the row of :func:`_lock_run`, so
+    it was read under the lock, and this function reads it no second time.
+
+    The run must still hold the seat stamp: the connection *seat*, no session
+    key, and a status of :data:`SEAT_TAKE_STATUSES`. Then the run takes the
+    caller's connection, stamp and session, all from ``UserContext.agent``,
+    never from a body. ``created`` moves to ``in_progress`` by the status
+    machine (``agent_activity``). Any other run is left as it is, and the
+    gate of the claim decides: the caller's own run, or ``task_held``. A dead
+    own connection is the 401 of branch 0 (task 4996)."""
+    connection = _agent_connection(user)
+    await _refuse_dead_connection(db, connection)
+    if (run.status not in SEAT_TAKE_STATUSES or run.session_key is not None
+            or str(run.connection_id or "") != seat):
+        return False
+    ts = await _clock(db)
+    moved = (await db.execute(text(_TAKE_SEAT_RUN_SQL), {
+        "cid": connection, "via": _agent_via(user), "sk": _agent_session(user),
+        "to": transition(run.status, "agent_activity"), "was": run.status, "ts": ts,
+        "own": connection, "rid": str(run.id), "me": _member(user), "seat": seat,
+    })).fetchone()
+    if moved is None:
+        await _refuse_dead_connection(db, connection)
+        return False
+    return True
 
 
 def check_run_link(value: str | None) -> str | None:
