@@ -193,7 +193,7 @@ describe("a fence for every writer of a record-scoped value", () => {
       if (!writes) return;
       // The first read of a new open record resets the keys, and that is the ask itself.
       if (/record: null/.test(body)) return;
-      const near = source.slice(Math.max(0, i - 4), i + 1).join("\n");
+      const near = source.slice(Math.max(0, i - 1), i + 1).join("\n");
       if (!/isCurrentRecord\(|latestRecord !== asked|latestRelated === asked/.test(near)) loose.push(`${i + 1}: ${line.trim()}`);
     });
     expect(loose).toEqual([]);
