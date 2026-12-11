@@ -1,6 +1,6 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). No chat tool and no page exist yet.**
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-5a (task 6077) is built dark: migration 705 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. No chat tool and no page exist yet.**
 
 Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
@@ -129,7 +129,7 @@ The index is `(organization_id, channel_id, sent_at DESC, seq DESC)`.
 
 One message gives one row of each kind at most. The table holds no quote, no sender and no time of the message. Each read joins the message.
 
-**`team_channel_insight_marks`** (TC-6), what one member did with one insight: the org, the insight (`ON DELETE CASCADE`), `user_id` (`ON DELETE CASCADE`), `state` (`not_needed` or `task`) and the id of the task. "Not needed" hides the item for that member only.
+**`team_channel_insight_marks`** (TC-6), what one member did with one insight: the org, the insight (`ON DELETE CASCADE`), `user_id` (`ON DELETE CASCADE`), `state` (`not_needed` or `task`) and the id of the task. "Not needed" hides the item for that member only. TC-5a makes the table, and TC-6 adds its writer. The id of the task has no foreign key, and TC-6 decides that. A member purge takes the marks with the `app_user` row. `_PURGE_DELETES` does not list them, because the purge shows a count of each table there (§6.2).
 
 **`team_channels.insight_seq`** and **`team_channels.insight_tries`** (TC-5a): the `seq` up to which the job read the group, and the failed tries at the next batch. `store.py` writes both.
 
@@ -139,7 +139,7 @@ One message gives one row of each kind at most. The table holds no quote, no sen
 
 - **No policy row.** This spec writes no `team_channel_policies` row. A policy rebinds a group for posts, and it must never open the history.
 - **Remove a group.** One transaction deletes its messages, its imports and its readers, and archives the channel. The `provider_id` becomes `removed:<channel id>`, so an admin can add the same group again.
-- **The copy for a developer.** The nightly reduced copy of production (`infra/staging/minimise.sql`) deletes each row of the three tables.
+- **The copy for a developer.** The nightly reduced copy of production (`infra/staging/minimise.sql`) deletes each row of the three tables, and of the two tables of TC-5a.
 - **A member purge** keeps the messages, because a group's history belongs to the org. An UPDATE in the purge clears `imported_by` of that member.
 
 ---
@@ -277,13 +277,13 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 
 **Hinglish and messages with no name.** The prompt says that the messages mix Hindi, English and other languages, and that a message can name nobody. "I", "main" and "hum" mean the sender. The label is in plain English. A sender that is a phone number stays a phone number. The model must not guess a name.
 
-**The text is data.** The messages sit in an `UntrustedFrame`, with a number for each one. The answer gives numbers, and the code maps a number to a message of the batch. A number outside the batch, an unknown kind, a label that is too long and a broken answer write nothing. The job has no tool, so a message that gives an order can at most make a wrong label.
+**The text is data.** The messages sit in an `UntrustedFrame`, with a number for each one. The answer gives numbers, and the code maps a number to a message of the batch. A number outside the batch, an unknown kind, a label that is too long and a broken answer write nothing. An answer gives 8 items at most. A `due` that is no real day from 31 days before to 366 days after the job becomes null. An open insight has a number from 101, so the number of a message closes nothing. The job has no tool, so a message that gives an order can at most make a wrong label.
 
-**When it runs.** After an import commits, the import puts one job on the queue (`gateway/jobs`). The 15-minute seed of the worker finds each group that has newer messages, so the live source of rung 3 needs no new code. The queue runs only with `JOB_QUEUE` on.
+**When it runs.** After an import commits, the import puts one job on the queue (`gateway/jobs`). The 15-minute seed of the worker finds each group that has newer messages, so the live source of rung 3 needs no new code. The queue runs only with `JOB_QUEUE` on. The seed and the job also need the Router (`routed.routing_is_on`), because only that path bills the member. An import that runs holds the row of the group. The job then ends, and that import queues a new one.
 
 **What it reads.** The messages of the last 30 days that came in after `insight_seq`, 60 for each call, with the 20 before them as context. It also shows the open questions, promises and problems of the group, and the model gives back the numbers that a later message closes. A first import of a year reads 30 days only.
 
-**A bad answer.** Three bad answers move the group past that batch. A refused payment or a cap moves nothing, and a later seed tries again.
+**A bad answer.** Three bad answers in a row move the group past that batch. Each one ends the job, and a later seed tries again. A refused payment, a cap and a call with no answer move nothing, and they count no try. A job makes 10 calls at most, and it starts none after 120 seconds. The rest waits for a new job, because the worker runs one job at a time.
 
 **What it costs.** One call goes to `tier-fast` through `acb_llm`, with no thinking. A group of 200 messages a day needs about 4 calls a day. That is about 0.5 million input tokens and 40,000 output tokens a month, about 0.25 US dollars, or about 5 credits at D19.2. An org makes 100 calls a day at most (`gateway/jobs/daily_cap.py`). So a day costs about 0.20 US dollars at most.
 
@@ -322,7 +322,7 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **TC-3b** | 1 | The chat pack (§6) | HIGH | TC-2b, TC-3a, PR 4288 | 6037 |
 | **TC-4** | 1 | The page Team chats, and the Add a group dialog | STANDARD, UI | TC-2b | 6038 |
 | **Demo 1** | 1 | Add one real Hathi Labs group. Ask about it, and open the message behind the answer | | TC-1 to TC-4 | 6039 |
-| **TC-5a** | 2 | What happened: the two tables of an insight, the job and the read (§6.2) | HIGH, migration | TC-2b | 6077 |
+| **TC-5a** | 2 | What happened: the two tables of an insight, the job and the read (§6.2). **Built dark** | HIGH, migration | TC-2b | 6077 |
 | **TC-5b** | 2 | The tab "What happened" on the page of a group | STANDARD, UI | TC-4, TC-5a | 6077 |
 | **TC-6** | 2 | Three items at most in My Day, with Make a task and Not needed (§6.3). The owner approves the captures before the merge | STANDARD, UI | TC-5a, TC-4 | 6078 |
 | **TC-7** | 2 | Groups in the chat tool `search_company` (§6.4). Not in the graph, and not for an outside agent | HIGH | TC-3b | 6079 |
@@ -438,6 +438,10 @@ Fence: `tests/unit/test_team_chats_pack_r8.py` (planned).
 ### 7.6 TC-5a, done when
 
 Fence: `tests/unit/test_team_chats_insights_r8.py` (R8), and `tests/unit/test_team_chats_insights.py` where the item says "hermetic".
+
+**Built on 2026-12-11.** Each item has a test. Item 18 runs a hand-written answer through the real checks (`evals/team_chat_insights/`). It calls no model, so nothing measures yet how well `tier-fast` does it.
+
+⚠️ A known gap: the same message from two sources (an export, and the live SIM of rung 3) is two rows. So it can give two insights.
 
 1. With the org off `TEAM_CHATS_ORGS`, the seed and the job make no model call and write no row. The route answers 404.
 2. `GET /team-chats/{id}/insights` gives a reader the insights, newest first. An owner, an admin and a holder of `data:org:read` who are not named get the bytes of an unknown id.

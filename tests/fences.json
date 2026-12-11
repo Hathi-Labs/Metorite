@@ -732,6 +732,7 @@
       "tests/unit/test_team_channel_read_scope_r8.py",
       "tests/unit/test_team_channel_readback_r8.py",
       "tests/unit/test_team_chats_guards_r8.py",
+      "tests/unit/test_team_chats_insights_r8.py",
       "tests/unit/test_team_chats_r8.py",
       "tests/unit/test_team_chats_routes_r8.py",
       "tests/unit/test_team_scope_isolation_r8.py",

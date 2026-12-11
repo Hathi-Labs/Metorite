@@ -609,11 +609,12 @@ def test_the_team_channel_tables_are_tenant_scoped(table: str) -> None:
 
 
 @pytest.mark.parametrize("table", ["team_channel_messages", "team_channel_readers",
-                                   "team_channel_imports"])
+                                   "team_channel_imports", "team_channel_insights",
+                                   "team_channel_insight_marks"])
 def test_the_team_chat_tables_are_tenant_scoped(table: str) -> None:
     """TC-2a (task 6036, ``team_chats.md`` §3). A message of a work group, the
     people who may read it and the file that it came from hold the data of
-    one organization. None may be exempt, and the committed policy phase must
+    one organization. So does what happened in the group (TC-5a, task 6077). None may be exempt, and the committed policy phase must
     carry each (R5). Mutation: remove one from ``generated/04``, and this
     fails."""
     gen = _generator()
