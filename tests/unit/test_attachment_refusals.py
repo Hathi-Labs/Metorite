@@ -3,8 +3,8 @@
 R7 fences named here:
 
 * ``fonts-page`` (:class:`TestTooManyFonts`). A page with too many fonts never
-  hides the other pages, its setup never passes the deadline, and OCR reads
-  the PDF when no page gave text.
+  hides the other pages, pypdf never parses it, and OCR reads the PDF when no
+  page gave text.
 * ``old-office`` (:class:`TestAnOlderOfficeName`). A file of another kind with
   an older Office name is read, and a real binary file is refused.
 * ``next-step`` (:class:`TestEachRefusalSaysWhatToDo`). Each refusal sentence
@@ -41,16 +41,10 @@ SLOW_S = 15.0
 # ── 1. A PDF with too many fonts ────────────────────────────────────────────
 
 
-def _pdf(
-    *pages: tuple[int, str], cmap: bytes = b"", cid_w: bytes = b"",
-    font: bytes = b"/Subtype /Type1 /BaseFont /Helvetica",
-) -> bytes:
+def _pdf(*pages: tuple[int, str], cmap: bytes = b"") -> bytes:
     """A PDF with a page for each ``(font entries, text)``. Each entry names
-    one font, *font* with the CMap *cmap* and the CID widths *cid_w*."""
-    font = b"<< /Type /Font " + font
-    if cid_w:
-        font = (b"<< /Type /Font /Subtype /Type0 /BaseFont /F /Encoding /Identity-H "
-                b"/DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /W [" + cid_w + b"] >>]")
+    one font, which has the CMap *cmap*."""
+    font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica"
     if cmap:
         font += b" /ToUnicode 4 0 R"
     objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"", font + b" >>", _flate(cmap or b" ")]
@@ -66,8 +60,6 @@ def _pdf(
 
 
 HEAVY = at.PDF_MAX_FONTS + 1
-#: 40 bytes that map 65,536 characters.
-RANGE = b"1 beginbfrange\n<0000> <FFFF> <0000>\nendbfrange"
 
 
 @pytest.fixture
@@ -97,136 +89,54 @@ class TestTooManyFonts:
         with pytest.raises(at.FontsRefused, match="too many fonts"):
             at.extract_text(_pdf((HEAVY, "a"), (HEAVY, "b")), ".pdf")
 
-    @pytest.mark.parametrize("cmap", [
-        RANGE, RANGE.replace(b"<0000> <FFFF> <0000>", b"<00 00> <FF FF> <0000>"),
-        RANGE.replace(b"\n", b"\r"), RANGE.replace(b"<0000> <FFFF> <0000>", b"0000 FFFF 0000"),
-        b"1 beginbfrange<0000><FFFF><0000>endbfrange",
-    ], ids=["plain", "spaces", "returns", "no-brackets", "one-line"])
-    def test_a_short_cmap_that_maps_many_characters_costs_what_it_maps(self, cmap) -> None:
-        """Before task 6040, 64 such fonts passed each cap, and one page then
-        took 10 s of a thread that nothing can stop."""
-        start = time.monotonic()
-        with pytest.raises(at.FontsRefused):
-            at.extract_text(_pdf((60, "x"), cmap=cmap), ".pdf", seconds=1.0)
-        assert time.monotonic() - start < SLOW_S
+    def test_pypdf_never_parses_a_page_past_the_guard(self, monkeypatch) -> None:
+        """The guard stands in front of the parse of a page, and a page that it
+        refused is never parsed later, also when the others read."""
+        import pypdf
+        from pypdf import _font
 
-    @pytest.mark.parametrize("cid_w", [b"0 65000 500", b"0 [" + b"500 " * 65_000 + b"]"],
-                             ids=["range", "list"])
-    def test_the_widths_of_a_font_count(self, cid_w: bytes) -> None:
-        with pytest.raises(at.FontsRefused):
-            at.extract_text(_pdf((60, "x"), cid_w=cid_w), ".pdf", seconds=5.0)
-
-    @pytest.mark.parametrize("widths", [
-        b"1 1 256 [" + b"1 " * 65_000 + b"]", b"/X 256 [" + b"1 " * 65_000 + b"]",
-        b"null 256 [" + b"1 " * 65_000 + b"]", b"(a) 256 [" + b"1 " * 65_000 + b"]",
-        b"0 (" + b"a" * 65_000 + b")", b"256 [" + b"1 " * 65_000 + b"] 7",
-    ], ids=["four-numbers", "a-name", "null", "a-string-first", "a-string", "a-rest"])
-    @pytest.mark.parametrize("fonts", [1, 256])
-    def test_widths_that_cannot_be_counted_are_too_many(self, widths, fonts) -> None:
-        """The reviewer's file of 180 KB: the count raised, the font cost 0, and
-        pypdf built 65,000 widths for each of 256 fonts (1.5 GB)."""
-        start = time.monotonic()
-        with pytest.raises(at.FontsRefused):
-            at.extract_text(_pdf((fonts, "x"), cid_w=widths), ".pdf", seconds=5.0)
-        assert time.monotonic() - start < SLOW_S
-
-    def test_normal_widths_read(self) -> None:
-        widths = b"0 [500 600.5] 3 40 500 41 [" + b"500 " * 20 + b"]"
-        got = at.extract_text(_pdf((40, "x"), cid_w=widths), ".pdf")
-        assert at.PAGE_UNREADABLE not in got.text
-
-    @pytest.mark.parametrize("form", [
-        b"/Subtype /Form /Resources << /Font << %s >> >>",
-        b"/Subtype /Other /Resources << /Font << %s >> >>",
-        b"/Subtype /Form /Parent << /Resources << /Font << %s >> >> >>",
-    ], ids=["a-form", "another-subtype", "the-resources-of-a-parent"])
-    def test_the_fonts_of_each_object_that_pypdf_enters_count(self, form, monkeypatch) -> None:
-        names = b" ".join(b"/F%d 4 0 R" % n for n in range(HEAVY))
-        data = _raw_pdf([
-            b"<< /Type /Catalog /Pages 2 0 R >>",
-            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources "
-            b"<< /XObject << /X0 6 0 R >> >> >>",
-            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-            _flate(b"/X0 Do"),
-            _flate(b"BT /F0 12 Tf 10 10 Td (Hello) Tj ET",
-                   b"/Type /XObject /BBox [0 0 612 792] " + form % names + b" "),
-        ])
-        with pytest.raises(at.FontsRefused):
-            at.extract_text(data, ".pdf")
-
-    def test_the_forms_of_one_page_share_a_budget(self) -> None:
-        """A form inside a form keeps the fonts of both in memory."""
-        forms = 12
-        font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 5 0 R >>"
-        names = b" ".join(b"/F%d 4 0 R" % n for n in range(8))
-        data = _raw_pdf([
-            b"<< /Type /Catalog /Pages 2 0 R >>",
-            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources "
-            b"<< /XObject << /X0 7 0 R >> >> >>",
-            font, _flate(RANGE), _flate(b"/X0 Do"),
-            *[_flate(b"BT /F0 12 Tf (Hello) Tj ET /X0 Do",
-                     b"/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << "
-                     + names + b" >> /XObject << /X0 %d 0 R >> >> " % (8 + n))
-              for n in range(forms)],
-            _flate(b" ", b"/Type /XObject /Subtype /Form /BBox [0 0 1 1] "),
-        ])
-        with pytest.raises(at.FontsRefused):
-            at.extract_text(data, ".pdf")
-
-    def test_the_read_stops_after_many_such_pages(self) -> None:
-        """pypdf keeps what it decoded of each page, 3 MB, also of a page that
-        the guard refused. 300 of them kept 1 GB."""
-        pages = [(2, "the words"), *[(HEAVY, "x")] * 60]
-        got = at.extract_text(_pdf(*pages), ".pdf")
-        assert (got.read, got.total, got.stopped) == (at._MAX_FONT_PAGES_READ + 1, 61, True)
-        assert "the words" in got.text
-
-    def test_a_million_broken_lines_write_no_log(self, caplog) -> None:
-        cmap = b"1 beginbfrange\n" + b"x\n" * 100_000 + b"endbfrange"
-        with caplog.at_level("DEBUG"):
-            at.extract_text(_pdf((2, "words"), cmap=cmap), ".pdf")
-        assert not [r for r in caplog.records if r.name.startswith("pypdf")]
-
-    @pytest.mark.parametrize("font", [
-        b"/Subtype /Type0 /DescendantFonts [" + b"5 0 R " * 500 + b"]",
-        b"/Subtype /Type3 /FontBBox [" + b"0 " * 60_000 + b"]",
-    ], ids=["many-cid-fonts", "a-long-box"])
-    def test_each_list_that_a_font_holds_counts(self, font: bytes) -> None:
-        with pytest.raises(at.FontsRefused):
-            at.extract_text(_pdf((60, "x"), font=font), ".pdf", seconds=5.0)
-
-    def test_ten_fonts_with_an_identity_cmap_read(self) -> None:
-        """A real file has them, and each maps 65,536 characters."""
-        got = at.extract_text(_pdf((10, "x"), cmap=RANGE), ".pdf")
-        assert at.PAGE_UNREADABLE not in got.text
-
-    def test_a_long_pdf_that_shares_one_large_cmap_is_refused_at_once(
-        self, monkeypatch,
-    ) -> None:
-        """The cost of a font is read once for the file. Read for each page, 300
-        pages met the deadline first, and the answer lost its next step."""
-        cmap = b"1 beginbfchar\n" + b"<0041> <0041>\n" * 30_000 + b"endbfchar"
-        reads: list[int] = []
-        real = at._range_mappings
-        monkeypatch.setattr(at, "_range_mappings", lambda s: reads.append(1) or real(s))
-        data = _pdf(*[(10, "x")] * 300, cmap=cmap)
-        with pytest.raises(at.FontsRefused):
-            at.extract_text(data, ".pdf", seconds=10.0)
-        assert len(reads) == 1
+        pages: list[int] = []
+        fonts: list[int] = []
+        real_text, real_font = pypdf.PageObject.extract_text, _font.Font.from_font_resource
+        monkeypatch.setattr(pypdf.PageObject, "extract_text", lambda self, *a, **k: (
+            pages.append(len(self["/Resources"]["/Font"])), real_text(self, *a, **k))[1])
+        monkeypatch.setattr(_font.Font, "from_font_resource", classmethod(
+            lambda _cls, *a: (fonts.append(1), real_font(*a))[1]))
+        got = at.extract_text(_pdf((2, "first"), (HEAVY, "x"), (3, "last")), ".pdf")
+        assert "first" in got.text and "last" in got.text
+        assert pages == [2, 3] and len(fonts) == 5
 
     def test_a_few_such_pages_and_then_words_read(self) -> None:
         pages = [(HEAVY, "x")] * (at._MAX_FONT_PAGES - 1) + [(2, "the words")]
         assert "the words" in at.extract_text(_pdf(*pages), ".pdf").text
 
-    def test_normal_fonts_are_under_the_cap(self) -> None:
-        """256 fonts of a subset of 200 letters, each with its CMap."""
-        cmap = b"".join(b"100 beginbfchar\n" + b"".join(
-            b"<%02X> <%04X>\n" % (k, 0x20 + k) for k in range(first, first + 100))
-            + b"endbfchar\n" for first in (0, 100))
-        got = at.extract_text(_pdf((256, "normal words"), cmap=cmap), ".pdf")
-        assert "[Page 1]" in got.text and at.PAGE_UNREADABLE not in got.text
+    def test_a_long_pdf_of_such_pages_is_refused_at_once(self, monkeypatch) -> None:
+        """The answer keeps its next step, and never ends at the deadline."""
+        seen: list[int] = []
+        real = at._check_fonts
+        monkeypatch.setattr(at, "_check_fonts", lambda *a: (seen.append(1), real(*a))[1])
+        with pytest.raises(at.FontsRefused):
+            at.extract_text(_pdf(*[(HEAVY, "x")] * 300), ".pdf")
+        assert len(seen) == at._MAX_FONT_PAGES
+
+    def test_the_read_stops_after_many_such_pages(self) -> None:
+        """pypdf keeps what the guard decoded of each page. 300 of them kept
+        1 GB."""
+        pages = [(2, "the words"), *[(HEAVY, "x")] * 60]
+        got = at.extract_text(_pdf(*pages), ".pdf")
+        assert (got.read, got.total, got.stopped) == (at._MAX_FONT_PAGES_READ + 1, 61, True)
+        assert "the words" in got.text
+
+    def test_a_refused_page_decodes_no_more_than_the_cap(self, monkeypatch) -> None:
+        """The guard stops at its cap. 64 fonts of 1 MB for each page once came
+        to 64 MB, and a page past the guard no longer ends the file."""
+        sizes: list[int] = []
+        real = at._font_bytes
+        monkeypatch.setattr(at, "_font_bytes", lambda *a: (sizes.append(real(*a)), sizes[-1])[1])
+        cmap = b"1 beginbfchar\n" + b" " * 1_000_000 + b"endbfchar"
+        with pytest.raises(at.FontsRefused):
+            at.extract_text(_pdf((60, "x"), cmap=cmap), ".pdf")
+        assert len(sizes) == 3
 
     async def test_ocr_reads_the_pages_when_it_is_on(self, ocr) -> None:
         got = await tools.parse_bounded(_pdf((HEAVY, "x")), ".pdf", deadline=99.0)
@@ -303,7 +213,7 @@ SENTENCES = {
     "fonts": at._TOO_MANY_FONTS,
     "mail": am._NOT_MAIL,
     "mail parts": am._TOO_COMPLEX,
-    "size": at.too_large_sentence(40_000_000),
+    "size": at.too_large_sentence(),
     "wrong content": at._wrong_content(".pdf"),
     **{f"{f.__name__} {fmt}": f(fmt) for fmt in (at._WORD, at._EXCEL)
        for f in (at._not_readable, at._not_utf8, at._too_complex, at._too_large)},

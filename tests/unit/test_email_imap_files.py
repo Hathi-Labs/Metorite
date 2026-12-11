@@ -454,7 +454,28 @@ def test_mails_inside_each_other_have_one_budget_of_bytes(monkeypatch) -> None:
     mails = [x for x in found[:-1] if isinstance(x, bytes)]
     assert [len(x) // 1_000_000 for x in mails] == [1, 1, 1]
     refused = [x for x in found if not isinstance(x, bytes)]
-    assert len(refused) == 97 and {(x.code, x.status) for x in refused} == {("too_large", 413)}
+    assert len(refused) == 97 and {(x.code, x.status) for x in refused} == {("too_deep", 413)}
+
+
+def test_one_mail_with_many_levels_has_a_budget_too(monkeypatch) -> None:
+    """The verifier's mail of 34 MB with 100 levels took 34.6 s for ONE build,
+    because the generator copies the mail once for each level."""
+    monkeypatch.setattr(imap_mod, "FILE_BUILD_WORK", 30_000_000)
+    raw = _mails_in_mails(100, (b"y" * 76 + b"\r\n") * 13_000)
+    found = imap_mod._files_of_mail(raw, imap_mod._parse_as_import(raw), _wanted(raw))
+    built = [n for n, x in enumerate(found) if isinstance(x, bytes)]
+    # The innermost mails have few levels, so one of them reads, and the file.
+    assert built[-1] == 100 and len(built) == 2 and 60 < built[0] < 85
+    assert {x.code for x in found if not isinstance(x, bytes)} == {"too_deep"}
+
+
+def test_a_normal_mail_is_far_under_the_budget() -> None:
+    raw = _mails_in_mails(3, (b"y" * 76 + b"\r\n") * 60_000)
+    parsed = imap_mod._parse_as_import(raw)
+    costs = imap_mod._build_costs(parsed)
+    top = max(costs[id(f.part)] for f in imap_mod._file_parts(parsed))
+    assert 4 * len(raw) < top < 8 * len(raw)
+    assert all(isinstance(x, bytes) for x in imap_mod._files_of_mail(raw, parsed, _wanted(raw)))
 
 
 def test_mails_inside_each_other_have_one_budget_of_time(monkeypatch) -> None:
@@ -960,6 +981,33 @@ class TestOnARealDatabase:
             _purge(promoted.admin_engine, [acc])
 
 
+def _backfill() -> Any:
+    path = Path(__file__).parents[2] / "scripts/backfill_imap_inline_files.py"
+    spec = importlib.util.spec_from_file_location("backfill_imap_inline_files", path)
+    assert spec is not None and spec.loader is not None
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    return script
+
+
+@pytest.mark.parametrize(("stopped", "fault", "code", "said"), [
+    (True, True, 1, "Stopped after 5 faults"), (False, True, 0, "To read the mails"),
+    (False, False, 0, "next: --before 2026-12-01T10:00:00.000001+00:00"),
+])
+def test_the_backfill_exits_1_when_the_faults_stop_it(
+    monkeypatch, capsys, stopped, fault, code, said,
+) -> None:
+    script, at = _backfill(), datetime(2026, 12, 1, 10, tzinfo=UTC)
+
+    async def _run(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {"faults": 5, "next": at + timedelta(microseconds=1), "stopped": stopped,
+                "first_fault": at if fault else None}
+
+    monkeypatch.setattr(script, "run", _run)
+    assert script.main(["--org", "o", "--account", "a"]) == code
+    assert said in capsys.readouterr().out
+
+
 @_DB_GATE
 class TestTheBackfill:
     @pytest.mark.parametrize(("old", "old_handle"), [
@@ -972,12 +1020,7 @@ class TestTheBackfill:
         an *old* row has no part id (before migration 660). Then the row of an
         attachment fits an inline file by its name and size, so the attachment
         must find it first."""
-        path = Path(__file__).parents[2] / "scripts/backfill_imap_inline_files.py"
-        spec = importlib.util.spec_from_file_location("backfill_imap_inline_files", path)
-        assert spec is not None and spec.loader is not None
-        script = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(script)
-
+        script = _backfill()
         _assert_non_priv(app_engine)
         box = _Mailbox(monkeypatch, _inline_files(twin=True), _mail("B"))
         monkeypatch.undo()  # the real session, SQL and seam
@@ -1052,6 +1095,16 @@ class TestTheBackfill:
                 moved = await _run(False)
             assert (moved["moved"], moved["faults"], moved["read"]) == (
                 script.MAX_FAULTS + 2, 0, 1)
+            # A server that goes down stops the run, and the next run takes
+            # the first mail that had a fault again.
+            async def _down(_self: Any, _id: str) -> Any:
+                raise OSError("the server is down")
+
+            monkeypatch.setattr(IMAPProvider, "get_message", _down)
+            async with tenant_engine_scope(dsn):
+                down = await _run(False)
+            assert down["stopped"] is True and down["faults"] == script.MAX_FAULTS
+            assert down["next"] > received and down["next"] - received < timedelta(seconds=1)
             assert box.server.boxes["INBOX"][1][1] == set(), "the read set a flag"
             with promoted.admin_engine.begin() as c:
                 flags = [r.has_attachments for r in c.execute(text(

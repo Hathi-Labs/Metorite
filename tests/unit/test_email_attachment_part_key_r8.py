@@ -370,6 +370,39 @@ class TestUpsert:
         assert len(_rows(private_db, m)) == 3
         assert rows["inline.pdf"][1] == "i1"
 
+    @pytest.mark.parametrize("provider", ["gmail", "microsoft", "imap"])
+    @pytest.mark.parametrize("store", ["sync", "hydrate"])
+    @pytest.mark.parametrize("inline_only", [False, True])
+    def test_an_inline_file_never_takes_an_old_row(
+        self, private_db, provider, store, inline_only,
+    ):
+        """Task 6040. The row of an attachment is from before migration 660, so
+        it has no part id. An inline file of the same name and size comes
+        FIRST in the mail, and it took that row: a stored id then served other
+        bytes. *inline_only* is the backfill with a list of inline files."""
+        put = _sync_store if store == "sync" else _hydrate_store
+        m = _message(private_db, _tenant(private_db, provider))
+        old = _legacy_row(private_db, m, "old-handle", "scan.pdf", 3000)
+        inline = _att("new-inline", "1", "scan.pdf", 3000)
+        inline.inline = True
+        files = [inline] if inline_only else [inline, _att("new-real", "2", "scan.pdf", 3000)]
+        for _ in range(2):
+            for att in files:
+                put(private_db, m, att)
+        rows = {r.id: (r.provider_part_id, r.provider_attachment_id)
+                for r in _rows(private_db, m)}
+        assert rows.pop(old) == ((None, "old-handle") if inline_only else ("2", "new-real"))
+        assert list(rows.values()) == [("1", "new-inline")]
+
+    def test_an_inline_file_keeps_the_old_row_of_its_own_handle(self, private_db):
+        """Outlook gives one stable id, so the same handle is the same file."""
+        m = _message(private_db, _tenant(private_db, "microsoft"))
+        old = _legacy_row(private_db, m, "AAMk1", "scan.pdf", 3000)
+        att = _att("AAMk1", "AAMk1", "scan.pdf", 3000)
+        att.inline = True
+        _sync_store(private_db, m, att)
+        assert [(r.id, r.provider_part_id) for r in _rows(private_db, m)] == [(old, "AAMk1")]
+
     def test_two_real_files_stay_two_rows(self, private_db):
         m = _message(private_db, _tenant(private_db, "gmail"))
         for _ in range(2):

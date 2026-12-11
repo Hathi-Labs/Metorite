@@ -1608,8 +1608,10 @@ FILE_MAIL_MAX_BYTES = 36_700_160
 #: shuts the socket down, so a slow server cannot hold a worker thread.
 FILE_READ_S = 60.0
 
-#: The seconds that one read writes attached mails again (:func:`_files_of_mail`).
-#: The timer of :data:`FILE_READ_S` has ended then.
+#: The bytes that one read copies to write attached mails again, and its seconds
+#: (:func:`_files_of_mail`). A real mail has few levels, and this is 10 copies
+#: of the largest one. The timer of :data:`FILE_READ_S` has ended then.
+FILE_BUILD_WORK = 10 * FILE_MAIL_MAX_BYTES
 FILE_BUILD_S = 10.0
 
 #: The seconds that the read looks in the other folders for a moved mail.
@@ -1624,6 +1626,10 @@ _MAIL_MOVED = (
     "read here. Open it in the mail app."
 )
 _SEARCH_FAILED = "The search took too long. Try again in a few minutes."
+_FILE_TOO_DEEP = (
+    "This mail holds too many mails inside each other, so this one cannot be "
+    "read here. Open it in the mail app."
+)
 _FILE_SLOW = "The files of this mail took too long to read. Try again in a few minutes."
 _FILE_NOT_FOUND = (
     "The mail in the mailbox does not hold this file any more, so it cannot "
@@ -1737,6 +1743,28 @@ def _one_file(files: list[_FilePart], want: FileWanted) -> _FilePart | ProviderF
     return fits[0]
 
 
+def _build_costs(root: Any) -> dict[int, int]:
+    """The bytes that the generator copies to write each part of a mail, by the
+    ``id`` of the part: its size times its levels, because the generator copies
+    the whole part once for each level. One pass, with no recursion."""
+    order: list[Any] = [root]
+    for part in order:  # it grows while it runs
+        if part.is_multipart():
+            order.extend(part.get_payload())
+    weight: dict[int, tuple[int, int]] = {}
+    for part in reversed(order):  # each part comes after the one that holds it
+        size = sum(len(k) + len(str(v)) for k, v in part.raw_items())
+        levels = 0
+        if part.is_multipart():
+            for sub in part.get_payload():
+                size += weight[id(sub)][0]
+                levels = max(levels, weight[id(sub)][1])
+        else:
+            size += len(part.get_payload(decode=True) or b"") * 4 // 3
+        weight[id(part)] = (size, levels + 1)
+    return {key: size * levels for key, (size, levels) in weight.items()}
+
+
 def _is_attached_mail(part: Any) -> bool:
     return part.get_content_type() == "message/rfc822" and part.is_multipart()
 
@@ -1780,9 +1808,9 @@ def _files_of_mail(
 
     ⚠️ Attached mails inside each other hold one another, so 100 of them hold
     the mail 100 times (1 GB). So they come last, and they get
-    :data:`FILE_MAIL_MAX_BYTES` and :data:`FILE_BUILD_S` in all. The other
-    files are parts of their own, so together they are never larger than the
-    mail."""
+    :data:`FILE_MAIL_MAX_BYTES`, :data:`FILE_BUILD_WORK` and :data:`FILE_BUILD_S`
+    in all. The other files are parts of their own, so together they are never
+    larger than the mail."""
     exact: list[Any] | None = None
     if not raw.isascii():
         exact = list(email_lib.message_from_bytes(
@@ -1805,14 +1833,18 @@ def _files_of_mail(
         else:
             found.append(part.get_payload(decode=True) or b"")
     left, end = FILE_MAIL_MAX_BYTES, time.monotonic() + FILE_BUILD_S
+    work = FILE_BUILD_WORK
+    costs = _build_costs(exact[0] if exact is not None else parsed) if mails else {}
     for place, part in mails:
-        if left <= 0:
-            found[place] = ProviderFileRefused("too_large", _FILE_MAIL_TOO_LARGE, status=413)
+        cost = costs[id(part)]
+        if left <= 0 or cost > work:
+            found[place] = ProviderFileRefused("too_deep", _FILE_TOO_DEEP, status=413)
         elif time.monotonic() > end:
             found[place] = ProviderFileRefused("slow", _FILE_SLOW, status=503)
         else:
             found[place] = raw_mail = _mail_bytes(part)
             left -= len(raw_mail)
+            work -= cost
     return found
 
 
@@ -2171,7 +2203,7 @@ def _parse_imap_raw_message(
     attachments += [Attachment(
         id=f"{uid}_{f.place}", filename=f.filename,
         mime_type=f.part.get_content_type(), size_bytes=f.size,
-        provider_attachment_id=f.place, provider_part_id=f.place,
+        provider_attachment_id=f.place, provider_part_id=f.place, inline=True,
     ) for f in _inline_files(parsed)]
 
     return EmailMessage(

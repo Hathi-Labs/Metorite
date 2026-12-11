@@ -81,6 +81,12 @@ _NOT_MAIL = (
     "I could not read this file as a mail. Ask the member to open it in the "
     "mail app, and to paste the text here."
 )
+#: The body of a mail whose parts do not parse, and of one with no text.
+_NO_BODY = (
+    "(I could not read the text of this mail. It can be damaged. Ask the member "
+    "to open it in the mail app, and to paste the text here.)"
+)
+_EMPTY_BODY = "(This mail holds no text that I can read.)"
 _TOO_COMPLEX = (
     "This mail holds too many parts, so I did not read it. Ask the member to "
     "open it in the mail app, and to paste the text here."
@@ -242,11 +248,14 @@ class _Reader:
                 self.add(f"{name}: {value}")
         plain: list[Message] = []
         html: list[Message] = []
+        broken = False
         inner: list[tuple[Message, Message]] = []
         names: list[str] = []
         for part in _leaves(mail):
             self.deadline.check()
-            if _is_mail(part):
+            if part.get_content_maintype() == "multipart":
+                broken = True  # its boundary is wrong, so its parts are lost
+            elif _is_mail(part):
                 inner.append((part, _inner(part, self.deadline)))
             elif _is_file(part):
                 name = _file_name(part)
@@ -264,7 +273,9 @@ class _Reader:
             names = names[:MAX_MAIL_FILES] + ([f"and {more} more"] if more > 0 else [])
             self.add("Files in this mail: " + "; ".join(names))
         self.add("")
-        self.body(plain, html)
+        self.stopped = self.stopped or broken
+        if not self.body(plain, html):
+            self.add(_NO_BODY if broken else _EMPTY_BODY)
         for number, (_part, attached) in enumerate(inner, start=1):
             if deep or self.chars >= MAX_EXTRACT_CHARS:
                 self.stopped = True
@@ -272,9 +283,10 @@ class _Reader:
             self.add(f"\n--- Attached mail {number} ---")
             self.read(attached, depth + 1)
 
-    def body(self, plain: list[Message], html: list[Message]) -> None:
-        """The plain text of the mail. With none, the text of its HTML."""
-        words = False
+    def body(self, plain: list[Message], html: list[Message]) -> bool:
+        """The plain text of the mail. With none, the text of its HTML. True
+        when there was any."""
+        words = found = False
         for part in plain:
             self.deadline.check()
             text, cut = _decoded(part)
@@ -291,9 +303,12 @@ class _Reader:
             except AttachmentRefused:
                 raise
             except Exception:  # a broken HTML body keeps the headers of the mail
-                lines, stopped = ["(The text of this mail could not be read.)"], False
+                lines, stopped = [_NO_BODY], True
             self.stopped = self.stopped or stopped
-            self.add("\n".join(lines))
+            if lines:
+                found = True
+                self.add("\n".join(lines))
+        return words or found
 
 
 def mail_text(data: bytes, deadline: _Deadline) -> Extracted:

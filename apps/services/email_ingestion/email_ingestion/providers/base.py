@@ -571,6 +571,10 @@ class Attachment:
     #: Outlook: the attachment id. ``provider_attachment_id`` is only the
     #: download handle, and Gmail changes it on each fetch.
     provider_part_id: str | None = None
+    #: True for a file with no ``attachment`` disposition (task 6040). The
+    #: import listed none before, so no row from before migration 660 is its
+    #: own, and ``persist`` never gives it one by its name and size.
+    inline: bool = False
 
 
 @dataclass(frozen=True)
@@ -616,13 +620,25 @@ class InlineRead:
     complete: bool = True
 
 
-#: The types of an inline part that are the mail itself or its proof, and
-#: never a file of the member: its text, an invite, a signature, a report.
+#: The types of an inline part that are the mail itself, its proof or what its
+#: mail app put there, and never a file of the member.
 _INLINE_NO_FILE_TYPES = frozenset({
     "text/plain", "text/html", "text/enriched", "text/x-amp-html",
     "text/calendar", "application/ics", "application/pgp-signature",
     "application/pgp-encrypted", "application/pkcs7-signature",
-    "application/x-pkcs7-signature", "text/rfc822-headers",
+    "application/x-pkcs7-signature", "application/pkcs7-mime",
+    "application/x-pkcs7-mime", "text/rfc822-headers", "text/vcard",
+    "text/x-vcard", "text/directory", "application/ms-tnef", "application/x-mso",
+    "application/vnd.ms-officetheme",
+})
+#: The same, by the name: the parts that Word and Outlook put in a mail, and
+#: the card of a signature.
+_INLINE_NO_FILE_SUFFIXES = (
+    ".mso", ".wmz", ".emz", ".wmf", ".emf", ".thmx", ".vcf", ".ics", ".asc", ".p7s",
+    ".p7m",
+)
+_INLINE_NO_FILE_NAMES = frozenset({
+    "winmail.dat", "filelist.xml", "colorschememapping.xml", "header.htm", "header.html",
 })
 
 #: The image types that hold a drawing or a scan, and never a logo.
@@ -634,11 +650,8 @@ _DRAWING_TYPES = frozenset({
 #: system, and the read of an IMAP file must find what the import found.
 _TYPE_OF_SUFFIX = {
     **dict.fromkeys((".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".heic",
-                     ".ico", ".emf", ".wmf", ".emz", ".wmz"), "image/x-picture"),
+                     ".ico"), "image/x-picture"),
     **dict.fromkeys((".txt", ".htm", ".html"), "text/plain"),
-    ".ics": "text/calendar",
-    ".asc": "application/pgp-signature",
-    ".p7s": "application/pkcs7-signature",
 }
 
 
@@ -651,13 +664,14 @@ def inline_document(filename: str | None, mime_type: str | None) -> bool:
     part must have a name. A picture is not here: Gmail and Outlook show it
     in the body, and IMAP has its own rule (``imap._inline_file``).
     """
-    name = str(filename or "").strip()
+    name = str(filename or "").strip().lower()
     kind = str(mime_type or "").split(";", 1)[0].strip().lower()
     if kind in ("", "application/octet-stream"):
         kind = _TYPE_OF_SUFFIX.get(
-            "." + name.lower().rpartition(".")[2], "application/octet-stream")
+            "." + name.rpartition(".")[2], "application/octet-stream")
     main = kind.partition("/")[0]
-    if not name or kind in _INLINE_NO_FILE_TYPES:
+    if (not name or kind in _INLINE_NO_FILE_TYPES or name in _INLINE_NO_FILE_NAMES
+            or name.endswith(_INLINE_NO_FILE_SUFFIXES)):
         return False
     if main == "multipart" or (main == "image" and kind not in _DRAWING_TYPES):
         return False

@@ -195,10 +195,10 @@ def _read_regular(root: Path, rel: str) -> bytes | None:
     with fh:
         size = os.fstat(fh.fileno()).st_size
         if size > MAX_FILE_BYTES:
-            raise AttachmentRefused(too_large_sentence(size))
+            raise AttachmentRefused(too_large_sentence())
         data = fh.read(MAX_FILE_BYTES + 1)
     if len(data) > MAX_FILE_BYTES:
-        raise AttachmentRefused(too_large_sentence(len(data)))
+        raise AttachmentRefused(too_large_sentence())
     return data
 
 

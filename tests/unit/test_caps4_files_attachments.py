@@ -122,7 +122,7 @@ def test_the_pdf_reader_sets_the_text_limit(monkeypatch) -> None:
         writer.add_blank_page(width=200, height=200)
     buf = io.BytesIO()
     writer.write(buf)
-    monkeypatch.setattr(at, "_page_text", lambda _p, i, *_a: (f"[Page {i + 1}]\n" + "w " * 400, 400))
+    monkeypatch.setattr(at, "_page_text", lambda _p, i, _d: (f"[Page {i + 1}]\n" + "w " * 400, 400))
     monkeypatch.setattr(at, "MAX_EXTRACT_CHARS", 1_000)
     got = at._pdf_text(buf.getvalue(), at._Deadline(5))
     assert got.stopped and got.limit == "text" and got.read == 2

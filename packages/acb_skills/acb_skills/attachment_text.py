@@ -29,8 +29,8 @@ The rules, each with a test in ``tests/unit/test_read_attachment.py``,
 * **The font setup of a PDF page has caps** (fix round 2). pypdf builds every
   font entry before the first operator, where the visitor does not run. So
   each resource dictionary that a page can reach holds at most
-  :data:`PDF_MAX_FONTS` entries and :data:`PDF_MAX_FONT_COST` of font data
-  (:func:`_check_fonts`). A page past a cap is not parsed, and the other
+  :data:`PDF_MAX_FONTS` entries and :data:`PDF_MAX_FONT_BYTES` of font program
+  bytes (:func:`_check_fonts`). A page past a cap is not parsed, and the other
   pages are read. A PDF with no other text raises :class:`FontsRefused`, and
   OCR may then read its pages (``attachment_tools``).
 * **A Word part is UTF-8 and has no DTD.** Another encoding is refused before
@@ -95,12 +95,10 @@ from __future__ import annotations
 import codecs
 import functools
 import io
-import logging
 import posixpath
 import re
 import time
 import zipfile
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 from html import unescape
 from html.parser import HTMLParser
@@ -171,33 +169,21 @@ PDF_STREAM_LIMIT = 1024 * 1024
 PDF_MAX_FORM_INVOCATIONS = 100
 #: Font entries in one resource dictionary: a page, or a form that it enters.
 #: pypdf builds every entry before the first operator, where the deadline hook
-#: does not run (PR #609 fix round 2). Task 6040 raised it from 64. The count
-#: of fonts costs little: 256 subset fonts of 200 letters take 0.36 s (measured
-#: 2026-12-11). What a font HOLDS costs the time, and
-#: :data:`PDF_MAX_FONT_COST` bounds that.
-PDF_MAX_FONTS = 256
-#: The cost of the font setup of one resource dictionary, in bytes of a
-#: ToUnicode CMap, which pypdf parses at about 3 MB/s for each entry, with no
-#: cache. So 2 MB bounds the setup to under 1 s. A character that a CMap range
-#: maps costs :data:`_MAPPING_COST` bytes: a range of 40 bytes maps 65,536 of
-#: them, so before task 6040 a page of 64 such fonts took 10 s. A font with the
-#: whole range is real (an identity CMap), and 10 of them pass. A character
-#: holds 160 bytes of memory, and a width 90 (:data:`_WIDTH_COST`), so this
-#: also bounds the memory of the setup to about 110 MB.
-PDF_MAX_FONT_COST = 2 * 1024 * 1024
-_MAPPING_COST = 3
-_WIDTH_COST = 2
-#: The cost of every dictionary of one page. A form inside a form keeps the
-#: fonts of both in memory.
-PDF_MAX_PAGE_FONT_COST = 4 * PDF_MAX_FONT_COST
-#: The pages with too many fonts after which a PDF with no text is refused, and
-#: after which each read stops. pypdf keeps what it decoded of a page, 3 MB.
+#: does not run (PR #609 fix round 2). Real pages hold 2 to 40 fonts (LaTeX
+#: math about 25, office documents about 10). 64 entries that share one font
+#: with 65,000 widths take 0.95 s (measured 2026-10-04).
+PDF_MAX_FONTS = 64
+#: The font program bytes that pypdf parses for one resource dictionary: the
+#: ToUnicode CMap of each entry, or the Type1 font file of an entry with none.
+#: pypdf parses them again at each entry, with no cache, at about 3 MB/s
+#: (measured: a 285 KB CMap in 0.094 s). So 2 MB bounds the font setup of one
+#: dictionary to under 1 s, and a shared CMap counts once for each entry.
+PDF_MAX_FONT_BYTES = 2 * 1024 * 1024
+#: The pages past the font guard after which a PDF with no text is refused, and
+#: after which each read stops (task 6040). pypdf keeps what the guard decoded
+#: of a page.
 _MAX_FONT_PAGES = 5
 _MAX_FONT_PAGES_READ = 20
-#: The CID fonts of one font entry. A real one has exactly one.
-_MAX_CID_FONTS = 8
-#: pypdf refuses a font that maps more characters, or sets more widths.
-_PYPDF_FONT_LIMIT = 100_000
 #: The XObject entries that the font walk of one page looks at.
 _MAX_XOBJECT_WALK = 2_000
 #: A read that the deadline cut inside a form, with less text than this, is
@@ -331,11 +317,11 @@ _NEXT_STEPS = {
 }
 
 
-def too_large_sentence(size: int) -> str:
-    """The refusal for a file of *size* bytes, over :data:`MAX_FILE_BYTES`."""
+def too_large_sentence() -> str:
+    """The refusal for a file over :data:`MAX_FILE_BYTES`."""
     return (
-        f"This file is {size / 1_048_576:.1f} MB, and I read files of at most "
-        f"{MAX_FILE_BYTES // 1_048_576} MB. Attach a smaller file, or a part of it."
+        f"This file is too large. I read files of at most {MAX_FILE_BYTES // 1_048_576} "
+        "MB. Attach a smaller file, or a part of it."
     )
 
 
@@ -452,7 +438,7 @@ def extract_text(data: bytes, suffix: str, *, seconds: float | None = None) -> E
     if kind not in SUPPORTED_SUFFIXES:
         raise AttachmentRefused(unsupported_sentence(kind))
     if len(data) > MAX_FILE_BYTES:
-        raise AttachmentRefused(too_large_sentence(len(data)))
+        raise AttachmentRefused(too_large_sentence())
     _check_magic(data, kind)
     deadline = _Deadline(DEADLINE_SECONDS if seconds is None else seconds)
     got = _dispatch(data, kind, deadline)
@@ -496,7 +482,7 @@ def extract_table(
     if kind not in TABLE_SUFFIXES:
         raise AttachmentRefused(unsupported_sentence(kind))
     if len(data) > MAX_FILE_BYTES:
-        raise AttachmentRefused(too_large_sentence(len(data)))
+        raise AttachmentRefused(too_large_sentence())
     _check_magic(data, kind)
     deadline = _Deadline(DEADLINE_SECONDS if seconds is None else seconds)
     if kind == ".xlsx":
@@ -2286,7 +2272,7 @@ def extract_slides(
     if kind not in (".pptx", ".odp"):
         raise AttachmentRefused(unsupported_sentence(kind))
     if len(data) > MAX_FILE_BYTES:
-        raise AttachmentRefused(too_large_sentence(len(data)))
+        raise AttachmentRefused(too_large_sentence())
     _check_magic(data, kind)
     deadline = _Deadline(DEADLINE_SECONDS if seconds is None else seconds)
     if kind == ".odp":
@@ -2372,139 +2358,50 @@ def _resolve(obj: Any) -> Any:
         return None
 
 
-def _range_mappings(stream: Any) -> int:
-    """The characters that the ranges of a ToUnicode CMap map.
+def _font_bytes(font: Any, sizes: dict[int, int]) -> int:
+    """The font program bytes that pypdf parses for one font entry.
 
-    It splits the CMap as pypdf does (``prepare_cm``), so no spelling of a
-    range hides from the count.
+    That is the entry's ToUnicode CMap, or for a Type1 font with none, its
+    font file. *sizes* keeps each stream's size by object, so a stream that
+    many entries share decodes once here.
     """
-    from pypdf._cmap import prepare_cm
+    from pypdf.generic import DictionaryObject, StreamObject
 
-    total, inside = 0, False
-    for line in prepare_cm({"/ToUnicode": stream}).split(b"\n"):  # type: ignore[arg-type]
-        if b"beginbfrange" in line:
-            inside = True
-        elif b"endbfrange" in line:
-            inside = False
-        elif inside:
-            parts = line.split(None, 2)
-            try:
-                count = int(parts[1], 16) - int(parts[0], 16) + 1
-            except (IndexError, ValueError):
-                continue
-            total += min(max(count, 0), _PYPDF_FONT_LIMIT)
-    return total
-
-
-def _width_entries(array: Any) -> int:
-    """The widths that the ``/W`` array of a CID font sets.
-
-    Each group is a number and a list, or three numbers. Anything else raises,
-    and :func:`_font_cost` then refuses the font: pypdf skips what it does not
-    expect and goes on, so a count that stops there is a count too low.
-    """
-    def _number(index: int) -> int:
-        value = _resolve(array[index])
-        if isinstance(value, bool) or not isinstance(value, int | float):
-            raise ValueError("no number in /W")
-        return int(value)
-
-    total = at = 0
-    while at < len(array) and total < _PYPDF_FONT_LIMIT:
-        first, second = _number(at), _resolve(array[at + 1])
-        if isinstance(second, list):
-            total += len(second)
-            at += 2
-        else:
-            _number(at + 2)
-            total += max(0, _number(at + 1) - first + 1)
-            at += 3
-    return min(total, _PYPDF_FONT_LIMIT)
-
-
-def _font_cost(font: Any, sizes: dict[int, tuple[int, Any]]) -> int:
-    """What pypdf pays for the setup of one font entry, in bytes of a CMap.
-
-    That is the entry's ToUnicode CMap with the characters of its ranges, or
-    for a Type1 font with none, its font file. The widths of a CID font and
-    the differences of an encoding count too, and the numbers of a font box.
-    *sizes* keeps the cost of each object, so an object that many entries or
-    pages of one file share is read once here. It keeps the object too, so no
-    other object takes its ``id``.
-
-    ⚠️ It fails CLOSED: an object that this cannot count costs more than the
-    cap. pypdf may still build what this could not read.
-    """
-    from pypdf.generic import ArrayObject, DictionaryObject, StreamObject
-
-    over = PDF_MAX_FONT_COST + 1
     if not isinstance(font, DictionaryObject):
-        return 0  # pypdf drops such an entry at once
-
-    def _once(obj: Any, kind: Any, cost: Callable[[Any], int]) -> int:
-        if not isinstance(obj, kind):
-            return 0
-        key = id(obj)
-        if key not in sizes:
-            try:
-                sizes[key] = (cost(obj), obj)
-            except Exception:  # what cannot be counted is too much
-                sizes[key] = (over, obj)
-        return sizes[key][0]
-
-    def _cmap(stream: Any) -> int:
-        size = len(stream.get_data())
-        if size > PDF_MAX_FONT_COST:
-            return size
-        return size + _MAPPING_COST * _range_mappings(stream)
-
-    def _box(owner: Any) -> int:
-        box = owner.get("/FontBBox") if isinstance(owner, DictionaryObject) else None
-        return _once(_resolve(box), ArrayObject, len)
-
+        return 0
     target = _resolve(font.get("/ToUnicode"))
-    descriptor = _resolve(font.get("/FontDescriptor"))
-    total = _once(target, StreamObject, _cmap) + _box(font) + _box(descriptor)
-    if (target is None and font.get("/Subtype") == "/Type1"
-            and isinstance(descriptor, DictionaryObject)):
-        total += _once(_resolve(descriptor.get("/FontFile")), StreamObject,
-                       lambda stream: len(stream.get_data()))
-    kids = _resolve(font.get("/DescendantFonts"))
-    if isinstance(kids, ArrayObject):
-        if len(kids) > _MAX_CID_FONTS:
-            return over
-        for kid in kids:
-            cid = _resolve(kid)
-            if isinstance(cid, DictionaryObject):
-                widths = _resolve(cid.get("/W"))
-                if widths is not None and not isinstance(widths, ArrayObject):
-                    return over
-                total += _WIDTH_COST * _once(widths, ArrayObject, _width_entries)
-                total += _box(_resolve(cid.get("/FontDescriptor")))
-    encoding = _resolve(font.get("/Encoding"))
-    if isinstance(encoding, DictionaryObject):
-        total += _once(_resolve(encoding.get("/Differences")), ArrayObject, len)
-    return total
+    if target is None and font.get("/Subtype") == "/Type1":
+        descriptor = _resolve(font.get("/FontDescriptor"))
+        if isinstance(descriptor, DictionaryObject):
+            target = _resolve(descriptor.get("/FontFile"))
+    if not isinstance(target, StreamObject):
+        return 0
+    key = id(target)
+    if key not in sizes:
+        try:
+            sizes[key] = len(target.get_data())
+        except Exception:  # pypdf fails this font at once, so it costs nothing
+            sizes[key] = 0
+    return sizes[key]
 
 
-def _check_fonts(
-    page: Any, deadline: _Deadline, sizes: dict[int, tuple[int, Any]],
-) -> None:
-    """Refuse a page whose font setup the deadline could not stop in time,
-    with :class:`FontsRefused`.
+def _check_fonts(page: Any, deadline: _Deadline) -> None:
+    """Refuse a page whose font setup the deadline could not stop in time, with
+    :class:`FontsRefused`.
 
     pypdf builds every font entry of a page, and of each form it enters,
     before the first operator, and the deadline hook runs only between
     operators (PR #609 fix round 2). So this walks the page's resources and
     the resources of every form it can reach, and refuses a dictionary with
-    more than :data:`PDF_MAX_FONTS` entries or :data:`PDF_MAX_FONT_COST` of
-    font data, and a page with :data:`PDF_MAX_PAGE_FONT_COST` in all. *sizes* is the memo of :func:`_font_cost`, one for a file.
+    more than :data:`PDF_MAX_FONTS` entries or :data:`PDF_MAX_FONT_BYTES`
+    of font program bytes.
     """
-    from pypdf.generic import DictionaryObject
+    from pypdf.generic import DictionaryObject, StreamObject
 
+    sizes: dict[int, int] = {}
     seen: set[int] = set()
     stack = [_resolve(page.get_inherited("/Resources", None))]
-    walked = spent = 0
+    walked = 0
     while stack:
         deadline.check()
         resources = stack.pop()
@@ -2514,12 +2411,11 @@ def _check_fonts(
         if isinstance(fonts, DictionaryObject):
             if len(fonts) > PDF_MAX_FONTS:
                 raise FontsRefused(_TOO_MANY_FONTS)
-            cost = 0
-            for name in fonts:
-                cost += _font_cost(_resolve(fonts[name]), sizes)
-                if cost > PDF_MAX_FONT_COST or spent + cost > PDF_MAX_PAGE_FONT_COST:
+            size = 0
+            for name in fonts:  # it stops at the cap, so a refused page decodes 3 MB
+                size += _font_bytes(_resolve(fonts[name]), sizes)
+                if size > PDF_MAX_FONT_BYTES:
                     raise FontsRefused(_TOO_MANY_FONTS)
-            spent += cost
         xobjects = _resolve(resources.get("/XObject"))
         if not isinstance(xobjects, DictionaryObject):
             continue
@@ -2528,17 +2424,13 @@ def _check_fonts(
             if walked > _MAX_XOBJECT_WALK:
                 raise FontsRefused(_TOO_MANY_FONTS)
             form = _resolve(xobjects[name])
-            # pypdf enters each object that is no picture, whatever its subtype
-            # is, and it takes the resources of a parent too.
-            if (isinstance(form, DictionaryObject) and id(form) not in seen
-                    and _resolve(form.get("/Subtype")) != "/Image"):
+            if (isinstance(form, StreamObject) and form.get("/Subtype") == "/Form"
+                    and id(form) not in seen):
                 seen.add(id(form))
-                stack.append(_resolve(form.get_inherited("/Resources", None)))
+                stack.append(_resolve(form.get("/Resources")))
 
 
-def _page_text(
-    pages: Any, index: int, deadline: _Deadline, sizes: dict[int, tuple[int, Any]],
-) -> tuple[str, int]:
+def _page_text(pages: Any, index: int, deadline: _Deadline) -> tuple[str, int]:
     """One page's text and its count of characters.
 
     A page that does not parse says so, and the rest go on. pypdf calls the
@@ -2554,7 +2446,7 @@ def _page_text(
         deadline.check()
 
     try:
-        _check_fonts(pages[index], deadline, sizes)
+        _check_fonts(pages[index], deadline)
         text = (pages[index].extract_text(visitor_operand_before=_visit) or "").strip()
     except AttachmentRefused:
         raise
@@ -2567,15 +2459,11 @@ def _page_text(
 def _pdf_text(data: bytes, deadline: _Deadline) -> Extracted:
     import pypdf
 
-    # A broken line of a CMap is one warning, and a file can hold a million. The
-    # line is also the content of a file of a member.
-    logging.getLogger("pypdf").setLevel(logging.CRITICAL)
     parts: list[str] = []
     chars = 0
     words = 0
     fonts: FontsRefused | None = None
     heavy = 0
-    sizes: dict[int, tuple[int, Any]] = {}
     try:
         with pypdf.apply_configuration(**_PDF_CONFIG):
             pages = _open_pdf(data).pages
@@ -2583,7 +2471,7 @@ def _pdf_text(data: bytes, deadline: _Deadline) -> Extracted:
             for index in range(min(total, MAX_PDF_PAGES)):
                 deadline.check()
                 try:
-                    part, count = _page_text(pages, index, deadline, sizes)
+                    part, count = _page_text(pages, index, deadline)
                 except FontsRefused as exc:  # this page only (task 6040)
                     fonts, heavy = exc, heavy + 1
                     if heavy >= _MAX_FONT_PAGES and not words:

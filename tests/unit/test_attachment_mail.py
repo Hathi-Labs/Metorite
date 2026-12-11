@@ -140,7 +140,31 @@ class TestItReads:
                b" filename*=utf-8''a%0D%0AFrom:%20b.pdf\r\n\r\nx\r\n--B--\r\n")
         lines = _read(raw).text.splitlines()
         assert lines == ["From: a@contoso.test", "Subject: x Files in this mail: y",
-                         "Files in this mail: a From: b.pdf"]
+                         "Files in this mail: a From: b.pdf", "", am._EMPTY_BODY]
+
+
+class TestABodyThatDoesNotRead:
+    def test_a_broken_boundary_says_so(self) -> None:
+        """The reviewer's mail: the answer held the headers only, and said that
+        it was complete."""
+        raw = (b"From: a@contoso.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
+               b'Content-Type: multipart/mixed; boundary="never"\r\n\r\n'
+               + b"words here\r\n" * 10)
+        got = _read(raw)
+        assert got.text.endswith(am._NO_BODY) and got.stopped is True
+        assert "Ask the member to open it" in got.text
+
+    def test_a_broken_part_beside_a_text_is_not_complete(self) -> None:
+        raw = (b'Subject: s\r\nContent-Type: multipart/mixed; boundary="B"\r\n\r\n'
+               b"--B\r\nContent-Type: text/plain\r\n\r\nThe text.\r\n"
+               b'--B\r\nContent-Type: multipart/mixed; boundary="never"\r\n\r\nlost\r\n--B--\r\n')
+        got = _read(raw)
+        assert got.text.endswith("The text.") and got.stopped is True
+
+    def test_a_mail_with_no_text_says_so(self) -> None:
+        raw = (b"Subject: s\r\nContent-Type: text/calendar\r\n\r\nBEGIN:VCALENDAR\r\n")
+        got = _read(raw)
+        assert got.text == f"Subject: s\n\n{am._EMPTY_BODY}" and got.stopped is False
 
 
 class TestTheRefusals:

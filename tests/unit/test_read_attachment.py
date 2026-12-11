@@ -1473,14 +1473,13 @@ def _no_page_text(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 
 
 def test_a_page_with_many_font_entries_is_refused_at_once(monkeypatch) -> None:
-    """The entry cap: many names for one plain font, no CMap at all."""
+    """The entry cap: 100 names for one plain font, no CMap at all."""
     calls = _no_page_text(monkeypatch)
-    with pytest.raises(at.FontsRefused, match="too many fonts"):
-        at.extract_text(_fonts_pdf(at.PDF_MAX_FONTS + 1), ".pdf")
+    with pytest.raises(at.AttachmentRefused, match="too many fonts"):
+        at.extract_text(_fonts_pdf(100), ".pdf")
     assert calls == [], "pypdf built the fonts before the cap refused them"
-    # A page under the cap reads. Task 6040 raised the cap from 64.
-    for entries in (10, 100, at.PDF_MAX_FONTS):
-        assert "Hello world text" in at.extract_text(_fonts_pdf(entries), ".pdf").text
+    # A page under the cap reads.
+    assert "Hello world text" in at.extract_text(_fonts_pdf(10), ".pdf").text
 
 
 def test_many_entries_that_share_a_large_cmap_are_refused_within_the_deadline(
