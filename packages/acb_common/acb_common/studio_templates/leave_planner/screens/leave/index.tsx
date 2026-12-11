@@ -412,7 +412,16 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
                 filterable={false}
                 onRowClick={(row) => setOpenLeave(String(row.id))}
                 columns={[
-                  { key: "person", header: "Person", cell: ({ row }: { row: LeaveRow }) => name(row.person) },
+                  {
+                    key: "person", header: "Person",
+                    // The keyboard way into the row: the click of a table row reaches no key.
+                    cell: ({ row }: { row: LeaveRow }) => (
+                      <button type="button" className="rounded-sm text-left text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        onClick={(e) => { e.stopPropagation(); setOpenLeave(row.id); }}>
+                        {name(row.person)}
+                      </button>
+                    ),
+                  },
                   { key: "startsOn", header: "Dates", nowrap: true, cell: ({ row }: { row: LeaveRow }) => rangeText(row.startsOn, row.endsOn) },
                   { key: "kind", header: "Type", cell: ({ row }: { row: LeaveRow }) => kindOf(row.kind).label },
                   { key: "days", header: "Days", align: "right", cell: ({ row }: { row: LeaveRow }) => workingDays(row.startsOn, row.endsOn).length },
@@ -516,7 +525,15 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
                 key: "name", header: "Person",
                 cell: ({ row }: { row: (typeof balances)[number] }) => (
                   <span className="flex min-w-0 flex-col">
-                    <span className="truncate text-foreground">{row.name}</span>
+                    {isSample(row.id) ? (
+                      <span className="truncate text-foreground">{row.name}</span>
+                    ) : (
+                      // The keyboard way into the row: the click of a table row reaches no key.
+                      <button type="button" className="rounded-sm text-left text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label={`Edit ${row.name}`}
+                        onClick={(e) => { e.stopPropagation(); const p = allPeople.find((x) => x.id === row.id); if (p) setEditing(p); }}>
+                        {row.name}
+                      </button>
+                    )}
                     {row.team ? <span className="truncate text-xs text-muted-foreground">{row.team}</span> : null}
                   </span>
                 ),

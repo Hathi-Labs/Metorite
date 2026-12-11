@@ -477,7 +477,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
               cell: ({ row }: { row: Customer }) => (
                 <span className="flex min-w-0 flex-col">
                   <span className="inline-flex items-center gap-2 truncate text-foreground">
-                    {row.name}
+                    {/* The keyboard way into the row: the click of a table row reaches no key. */}
+                    <button type="button" className="rounded-sm text-left text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={(e) => { e.stopPropagation(); setQ(row.name); setStatus(null); setPage("quotes"); }}>
+                      {row.name}
+                    </button>
                     {row.sample ? <Badge variant="outline">Sample</Badge> : null}
                   </span>
                   {row.company ? <span className="truncate text-xs text-muted-foreground">{row.company}</span> : null}
