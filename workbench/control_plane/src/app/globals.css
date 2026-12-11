@@ -4299,13 +4299,11 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
   .ao-card .cc-button.ao-act:disabled .ao-seed {
     border-color: GrayText;
   }
-  /* The chosen tile is the system highlight (the rule of AROH-10b in the
-     layer). Its text follows, and the edge is 3 px, so the state has a shape. */
+  /* The chosen tile has a 3 px edge in the system highlight, so the state
+     has a shape. The layer (AROH-10b) adds its 2 px ring inside the tile. The
+     tile keeps the system fill and text, so its words stay readable. */
   .ao-card .cc-button[role="radio"][aria-checked="true"] {
     border: 3px solid Highlight;
-  }
-  .ao-card .cc-button[role="radio"][aria-checked="true"] * {
-    color: inherit;
   }
   .ao-seed {
     border: 1px solid ButtonText;
