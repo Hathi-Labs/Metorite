@@ -94,3 +94,16 @@ describe("the sentence", () => {
     expect(send).not.toHaveBeenCalled();
   });
 });
+
+describe("the owner and the last day (review of PR 4393)", () => {
+  const live = seedForms().find((f) => f.status === "live")!;
+  it("gives the answers to the member when the member is in the list, else to the first owner", () => {
+    expect(templateModel("quote", lists, "DEV@example.com").owner_rule).toEqual({ kind: "member", email: "dev@example.com" });
+    expect(templateModel("quote", lists, "nobody@example.com").owner_rule).toEqual({ kind: "member", email: OWNERS[0].email });
+    expect(templateModel("quote", lists, null).owner_rule).toEqual({ kind: "member", email: OWNERS[0].email });
+    expect(templateModel("blank" as never, lists, "dev@example.com").owner_rule).toEqual({ kind: "member", email: "dev@example.com" });
+  });
+  it("gives a copy no last day, so an old day cannot shut the copy at once", () => {
+    expect(copyInput({ ...live, closes_at: "2026-11-01T23:59:00+00:00" }, ME).closes_at).toBeNull();
+  });
+});

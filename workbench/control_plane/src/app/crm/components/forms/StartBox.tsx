@@ -17,6 +17,7 @@ import { SENTENCE_MAX, TEMPLATES, type TemplateId } from "../../lib/forms/templa
 export const START_TITLE = "What do you want to make?";
 export const START_PLACEHOLDER = "A quote form. Send the leads to me.";
 export const START_HINT = "Mira makes a draft in the chat. Nobody sees it until you publish.";
+export const START_FROM_TITLE = "Start a form from a template";
 export const START_OR = "Or start from:";
 
 export default function StartBox({
@@ -25,6 +26,7 @@ export default function StartBox({
   onBlank,
   busy = null,
   compact = false,
+  sentence = true,
 }: {
   /** The words of the member. The box empties after it. */
   onSentence: (words: string) => void;
@@ -34,6 +36,8 @@ export default function StartBox({
   busy?: TemplateId | null;
   /** The list has forms: the box takes less room. */
   compact?: boolean;
+  /** The chat exists in this shell. Off: only the templates show, because "Make it" would open nothing. */
+  sentence?: boolean;
 }) {
   const uid = useId();
   const [words, setWords] = useState("");
@@ -50,34 +54,43 @@ export default function StartBox({
       data-forms-start=""
     >
       <div className="max-w-2xl space-y-3">
-        <label id={`${uid}-title`} htmlFor={`${uid}-words`} className="block text-sm font-semibold text-foreground">
-          {START_TITLE}
-        </label>
-        <div className="flex flex-col gap-2 @md:flex-row @md:items-start">
-          <Textarea
-            id={`${uid}-words`}
-            rows={compact ? 1 : 2}
-            maxLength={SENTENCE_MAX}
-            value={words}
-            placeholder={START_PLACEHOLDER}
-            onChange={(e) => setWords(e.target.value)}
-            onKeyDown={(e) => {
-              // Enter sends, as in the chat. Shift and Enter makes a new line. A letter that an input method is
-              // still making is not a send.
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                send();
-              }
-            }}
-            className="w-full"
-          />
-          <Button variant="primary" size="md" icon="Sparkles" disabled={empty} onClick={send}>
-            Make it
-          </Button>
-        </div>
-        {compact ? null : <p className="text-xs text-muted-foreground">{START_HINT}</p>}
+        {sentence ? (
+          <>
+            <label id={`${uid}-title`} htmlFor={`${uid}-words`} className="block text-sm font-semibold text-foreground">
+              {START_TITLE}
+            </label>
+            <div className="flex flex-col gap-2 @md:flex-row @md:items-start">
+              <Textarea
+                id={`${uid}-words`}
+                rows={compact ? 1 : 2}
+                maxLength={SENTENCE_MAX}
+                value={words}
+                placeholder={START_PLACEHOLDER}
+                onChange={(e) => setWords(e.target.value)}
+                onKeyDown={(e) => {
+                  // Enter sends, as in the chat. Shift and Enter makes a new line. A letter that an input method is
+                  // still making is not a send.
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    send();
+                  }
+                }}
+                className="w-full"
+              />
+              <Button variant="primary" size="md" icon="Sparkles" disabled={empty} onClick={send}>
+                Make it
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {START_HINT}
+              {words.length > SENTENCE_MAX - 100 ? ` ${words.length} of ${SENTENCE_MAX} letters.` : ""}
+            </p>
+          </>
+        ) : (
+          <p id={`${uid}-title`} className="text-sm font-semibold text-foreground">{START_FROM_TITLE}</p>
+        )}
         <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Start from a template">
-          <span className="text-xs text-muted-foreground">{START_OR}</span>
+          <span className="text-xs text-muted-foreground">{sentence ? START_OR : ""}</span>
           {TEMPLATES.map((t) => (
             <Button
               key={t.id}

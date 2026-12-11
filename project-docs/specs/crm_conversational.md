@@ -2865,10 +2865,10 @@ Each new flag needs these places: `flag_registry.py`, `flags.py`, `docs/flag_rel
 - **A template** saves a draft with `getFormsApi().create()`. The six are Contact us, Request a quote, Event sign-up, Brochure download, Service request and Dealer application. Each one is pure data in `lib/forms/templates.ts`.
 - **A copy** is the row action "Duplicate". It adds "(copy)" and drops the thank-you mail. It saves a draft.
 - **The privacy contact.** A new form, a template and a copy take the address of the member when they have no contact. The Publish button fills it for a draft that has none, and the publish confirm names it.
-- **The steps.** Design (`edit`), Answers (`answers`), Publish (`embed`) and Results (`results`). `STEP_OF` in `editorState.ts` says the step of each section. A refused save opens the step of its first problem. A publish that the server refuses for the privacy contact opens Answers.
+- **The steps.** Design (`edit`), Answers (`answers`), Share (`embed`) and Results (`results`). Only the button says Publish. After "Go live" the editor opens Share, with the link and the code first. Design shows the questions before the look. `STEP_OF` in `editorState.ts` says the step of each section. A refused save opens the step of its first problem. A publish that the server refuses for the privacy contact opens Answers.
 - **One Publish button.** It saves what changed and then shows the publish confirm. For a new form, the section shows the confirm, because the first save opens another editor.
 - **A closing day.** Publish has "Close on a day". It writes `closes_at` as the end of that day in UTC.
-- **A new form** has no Publish and no Results step until the first save.
+- **A new form** has no Share and no Results step until the first save.
 - **The fences.** `templates.test.ts`, `startBox.test.tsx`, and the new cases in `forms.test.tsx`, `forms.test.ts`, `editorState.test.ts`, `place.test.tsx` and `routing.test.tsx`. `test_crm_forms.py` holds the mode key. A one-off check showed the editor and the list as the same bytes with the flag off.
 - **Not built here.** The timed walk of under two minutes with a real model needs a yes of the owner.
 

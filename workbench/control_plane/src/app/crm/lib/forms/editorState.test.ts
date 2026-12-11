@@ -17,6 +17,8 @@ import {
   newField,
   nextFieldKey,
   optionsOfText,
+  pastCloseIssue,
+  requiredIssues,
   patchField,
   PRIVACY_STEP,
   removeField,
@@ -331,5 +333,23 @@ describe("the four steps (WF-3a, task 6089)", () => {
     const m = { ...blankModel({ owners: OWNERS }), name: "F" };
     expect(validate({ ...m, closes_at: "soon" }, lists).filter((i) => i.section === "closes")).toHaveLength(1);
     expect(validate({ ...m, closes_at: "2026-12-31T23:59:00Z" }, lists).filter((i) => i.section === "closes")).toHaveLength(0);
+  });
+});
+
+describe("what a publish needs and a save does not (review of PR 4393)", () => {
+  const m = { ...blankModel({ owners: OWNERS }), name: "F" };
+  it("refuses a past day that the member picked, and lets an old saved day save", () => {
+    const now = new Date("2026-12-11T10:00:00Z");
+    expect(pastCloseIssue({ closes_at: "2026-11-01T23:59:00Z" }, { closes_at: null }, now)?.section).toBe("closes");
+    expect(pastCloseIssue({ closes_at: "2026-11-01T23:59:00Z" }, { closes_at: "2026-11-01T23:59:00Z" }, now)).toBeNull();
+    expect(pastCloseIssue({ closes_at: "2026-12-11T23:59:00Z" }, { closes_at: null }, now)).toBeNull();
+    expect(pastCloseIssue({ closes_at: null }, { closes_at: null }, now)).toBeNull();
+  });
+  it("names a required CRM field that no required question fills", () => {
+    const need = (extra: object) => ({ targets: [{ target_id: "lead", label: "Lead", fields: [{ field_key: "custom.budget", label: "Budget", types: ["number"] as never, required: true }, ...(extra as never[])] }] });
+    expect(requiredIssues(m, need([]) as never).map((i) => i.section)).toEqual(["fields"]);
+    const filled = { ...m, fields: [{ key: "f1", label: "Budget", type: "number" as const, required: true, maps_to: { target_id: "lead", field_key: "custom.budget" } }] };
+    expect(requiredIssues(filled, need([]) as never)).toEqual([]);
+    expect(requiredIssues({ ...filled, fields: [{ ...filled.fields[0], required: false }] }, need([]) as never)).toHaveLength(1);
   });
 });

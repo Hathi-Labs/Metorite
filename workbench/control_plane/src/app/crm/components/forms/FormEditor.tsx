@@ -50,9 +50,11 @@ import {
   NAME_MAX,
   newField,
   patchField,
+  pastCloseIssue,
   patchModel,
   PRIVACY_STEP,
   removeField,
+  requiredIssues,
   setMapping,
   setTarget,
   setType,
@@ -65,6 +67,7 @@ import {
   type Issue,
   type IssueSection,
 } from "../../lib/forms/editorState";
+import { ownedBy } from "../../lib/forms/templates";
 import { addSwitchQuestion, asksBeforeMove, followChoices, moveWords, retarget, routingIssues, rulesSentence } from "../../lib/forms/routing";
 import { codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
 import { followRead, keepEdits, landAnswer, takeRead, type Held } from "../../lib/forms/followServer";
@@ -192,7 +195,7 @@ export default function FormEditor({
   const uid = useId();
   const branding = useOrgBranding();
   const initial = useMemo(
-    () => (form ? modelOf(form) : studio ? withContact(blankModel(lists), memberEmail) : blankModel(lists)),
+    () => (form ? modelOf(form) : studio ? ownedBy(withContact(blankModel(lists), memberEmail), lists, memberEmail) : blankModel(lists)),
     [form, lists, studio, memberEmail],
   );
   const [baseline, setBaseline] = useState<FormModel>(initial);
@@ -224,7 +227,18 @@ export default function FormEditor({
 
   const dirty = isDirty(model, baseline);
   const ruleIssues = useMemo(() => routingIssues(model, lists), [model, lists]);
-  const issues = useMemo(() => [...validate(model, lists), ...ruleIssues], [model, lists, ruleIssues]);
+  const past = useMemo(() => pastCloseIssue(model, baseline), [model, baseline]);
+  const issues = useMemo(() => [...validate(model, lists), ...ruleIssues, ...(past ? [past] : [])], [model, lists, ruleIssues, past]);
+  // WF-3a: what a publish needs and a save does not. A publish without it gets 422 `required_unmapped`.
+  const [gate, setGate] = useState<Issue[]>([]);
+  useEffect(() => setGate([]), [model]);
+  // The scroll box of Design and Answers. A new step starts at the top.
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => scroller.current?.scrollTo?.({ top: 0 }), [tab]);
+  // A publish that the CRM would refuse shows its words. Bring them into view.
+  useEffect(() => {
+    if (gate.length > 0) scroller.current?.querySelector("[data-forms-gate]")?.scrollIntoView({ block: "center" });
+  }, [gate, tab]);
   const bySection = (s: IssueSection) => (tried ? issues.filter((i) => i.section === s) : []);
   const fieldIssues = (key: string) => (tried ? issues.filter((i) => i.fieldKey === key).map((i) => i.message) : []);
   const looseFieldIssues = bySection("fields").filter((i) => !i.fieldKey);
@@ -320,9 +334,13 @@ export default function FormEditor({
     setTried(true);
     setError(null);
     setStatusError(null);
-    const found = base === model ? issues : [...validate(base, lists), ...routingIssues(base, lists)];
+    const found = base === model ? issues : [...validate(base, lists), ...routingIssues(base, lists), ...[pastCloseIssue(base, baseline)].filter((i): i is Issue => !!i)];
     if (found.length > 0) {
-      if (studio) onTab(stepToShow(found, step));
+      if (studio) {
+        // The preview may cover the settings in a narrow pane. Show the step that holds the problem.
+        setMobilePreview(false);
+        onTab(stepToShow(found, step));
+      }
       return null;
     }
     if (!moveAgreed && asksBeforeMove(saved, base, baseline)) {
@@ -350,9 +368,15 @@ export default function FormEditor({
 
   /** "New module": the dialog opens when nothing in the form stops the save of it (WF-2d). */
   function newModule() {
-    if (moduleIssues(model, lists, !saved).length > 0) {
+    const stop = moduleIssues(model, lists, !saved);
+    if (stop.length > 0) {
       setTried(true);
       setFixFirst(true);
+      // The marked question may be on another step (WF-3a).
+      if (studio) {
+        setMobilePreview(false);
+        onTab(stepToShow(stop, step));
+      }
       return;
     }
     setFixFirst(false);
@@ -378,12 +402,17 @@ export default function FormEditor({
   }
 
   /** Run a status change or a token change, and adopt what the server answers. */
-  async function act(run: () => Promise<Form>, ask: "publish" | null = null) {
+  async function act(run: () => Promise<Form>, ask: "publish" | null = null, live = false) {
     setStatusError(null);
     setChanging(true);
     try {
       const started = model;
       land(started, await run());
+      // A form that went live opens on Share, where its link and its code are (WF-3a).
+      if (live && studio) {
+        setMobilePreview(false);
+        onTab("embed");
+      }
       if (ask === "publish") {
         try {
           window.localStorage.setItem(LIVE_ACK_KEY, "1");
@@ -403,7 +432,7 @@ export default function FormEditor({
   function publish() {
     if (!saved) return;
     if (publishAsks(saved, liveAcked())) setAsking({ publish: saved });
-    else void act(() => onStatus("publish", saved.version));
+    else void act(() => onStatus("publish", saved.version), null, true);
   }
 
   /**
@@ -413,6 +442,13 @@ export default function FormEditor({
   async function publishNow() {
     setStatusError(null);
     const base = withContact(model, memberEmail);
+    const need = requiredIssues(base, lists);
+    if (need.length > 0) {
+      setTried(true);
+      setGate(need);
+      setMobilePreview(false);
+      return onTab(stepToShow(need, step));
+    }
     let ready = saved;
     if (!saved || dirty || base !== model) {
       if (base !== model) {
@@ -429,7 +465,7 @@ export default function FormEditor({
     }
     if (!ready) return;
     if (publishAsks(ready, liveAcked())) setAsking({ publish: ready });
-    else void act(() => onStatus("publish", ready.version));
+    else void act(() => onStatus("publish", ready.version), null, true);
   }
 
   const asked = asking !== null && typeof asking === "object" ? asking.publish : null;
@@ -598,6 +634,9 @@ export default function FormEditor({
           ))}
         </div>
         <IssueLines issues={looseFieldIssues} />
+        <div data-forms-gate="">
+          <IssueLines issues={gate} />
+        </div>
       </div>
     </Card>
   );
@@ -693,7 +732,7 @@ export default function FormEditor({
           onChange={(source_tags) => set({ source_tags })}
           take={takeTags}
           placeholder="poster"
-          hint={studio ? "The Publish step gives a link and a QR code for each tag." : "The Share tab gives a link and a QR code for each tag."}
+          hint="The Share tab gives a link and a QR code for each tag."
         />
         <IssueLines issues={bySection("tags")} />
       </div>
@@ -829,9 +868,9 @@ export default function FormEditor({
       <div className="min-w-0 flex-1 text-xs">
         {error ? (
           <span className="text-destructive" role="alert">{error} Your edits are kept.</span>
-        ) : tried && issues.length > 0 ? (
+        ) : tried && issues.length + gate.length > 0 ? (
           <span className="text-destructive" role="alert">
-            {issues.length === 1 ? "1 thing to fix before you save." : `${issues.length} things to fix before you save.`}
+            {issues.length + gate.length === 1 ? `1 thing to fix before you ${gate.length ? "publish" : "save"}.` : `${issues.length + gate.length} things to fix before you ${gate.length ? "publish" : "save"}.`}
           </span>
         ) : note === "dirty" ? (
           <UnsavedMark label />
@@ -901,10 +940,10 @@ export default function FormEditor({
         </>
       ) : (
         <>
-          {lookCard}
-          {landingCard}
           {nameCard}
           {fieldsCard}
+          {lookCard}
+          {landingCard}
         </>
       )}
     </div>
@@ -960,6 +999,8 @@ export default function FormEditor({
         <NewerVersionNotice onShow={() => replace(form)} onKeep={() => hold(keepEdits({ saved, baseline, model }, form))} />
       ) : null}
       {statusError ? <p className="border-b border-border px-4 py-1.5 text-xs text-destructive" role="alert">{statusError}</p> : null}
+      {/* Results has no save bar, so a Publish that fails there says why here. */}
+      {step === "results" && error ? <p className="border-b border-border px-4 py-1.5 text-xs text-destructive" role="alert">{error} Your edits are kept.</p> : null}
       <div className="border-b border-border px-4">
         <Tabs
           tabs={
@@ -967,7 +1008,7 @@ export default function FormEditor({
               ? [
                   { id: "edit", label: "Design" },
                   { id: "answers", label: "Answers" },
-                  { id: "embed", label: "Publish", disabled: !saved, note: saved ? undefined : "Save the form first" },
+                  { id: "embed", label: "Share", disabled: !saved, note: saved ? undefined : "Save the form first" },
                   { id: "results", label: "Results", disabled: !saved, note: saved ? undefined : "Save the form first" },
                 ]
               : [
@@ -986,7 +1027,7 @@ export default function FormEditor({
         />
         {!saved ? (
           <p className="pb-2 text-xs text-muted-foreground">
-            {studio ? "Save the form first. Then the Publish and Results tabs open." : "Save the form first. Then the Share and Results tabs open."}
+            {studio ? "Publish saves the form. Then Share and Results open." : "Save the form first. Then the Share and Results tabs open."}
           </p>
         ) : null}
       </div>
@@ -995,9 +1036,7 @@ export default function FormEditor({
         <>
           <div className="@container min-h-0 flex-1 overflow-y-auto p-4">
             <div className="mx-auto max-w-3xl space-y-4">
-              {originsCard}
-              {tagsCard}
-              {closesCard}
+              {/* The link and the code come first: after "Go live" they are what the member came for. */}
               <EmbedTab
                 form={saved}
                 dirty={dirty}
@@ -1008,6 +1047,9 @@ export default function FormEditor({
                   onSeen?.(saved.id, seen_on);
                 }}
               />
+              {originsCard}
+              {tagsCard}
+              {closesCard}
             </div>
           </div>
           {saveBar}
@@ -1050,7 +1092,7 @@ export default function FormEditor({
                 chrome="inline"
               />
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto p-4">
               <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] items-start gap-6 @4xl:grid-cols-[minmax(22rem,1fr)_minmax(0,28rem)]">
                 <div className={`@container ${mobilePreview ? "hidden @4xl:block" : ""}`}>{settings}</div>
                 <div className={`min-w-0 ${mobilePreview ? "" : "hidden @4xl:block"} @4xl:sticky @4xl:top-0`}>
@@ -1085,7 +1127,7 @@ export default function FormEditor({
         icon="Radio"
         onConfirm={() => {
           setAsking(null);
-          if (asked) void act(() => onStatus("publish", asked.version), "publish");
+          if (asked) void act(() => onStatus("publish", asked.version), "publish", true);
         }}
         onCancel={() => setAsking(null)}
       />

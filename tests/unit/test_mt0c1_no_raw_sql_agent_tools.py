@@ -191,6 +191,7 @@ def captured(monkeypatch):
 
     sink: dict = {}
     monkeypatch.setattr(ht, "_acting_user", lambda: "alice@example.test")
+    monkeypatch.setattr(ht, "_own_chat", lambda: True)
     monkeypatch.setattr(executor, "_graph_session_opener_current",
                         lambda: (lambda: _FakeSession(sink)))
     return sink

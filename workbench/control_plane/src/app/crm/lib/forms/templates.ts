@@ -85,7 +85,7 @@ const ASKS: Partial<Record<TemplateId, Partial<Record<CommonField, string>>>> = 
  */
 export function templateModel(id: TemplateId, lists: Pick<FormsLists, "owners">, contact: string | null = null): FormModel {
   const want = TEMPLATES.find((t) => t.id === id);
-  if (!want) return { ...blankModel(lists), privacy_contact: contact };
+  if (!want) return { ...ownedBy(blankModel(lists), lists, contact), privacy_contact: contact };
   const fields: FormField[] = [];
   for (const which of want.common) {
     const made = commonField(which, "lead", fields);
@@ -95,7 +95,7 @@ export function templateModel(id: TemplateId, lists: Pick<FormsLists, "owners">,
     fields.push(made);
   }
   for (const each of want.extra) fields.push({ ...newField(fields), label: each.label, type: each.type, required: each.required === true });
-  const model = blankModel(lists);
+  const model = ownedBy(blankModel(lists), lists, contact);
   return {
     ...model,
     name: want.name,
@@ -103,6 +103,16 @@ export function templateModel(id: TemplateId, lists: Pick<FormsLists, "owners">,
     privacy_contact: contact,
     ...(want.thanks ? { thank_you: { kind: "message" as const, text: want.thanks } } : {}),
   };
+}
+
+/**
+ * The member owns the new answers when the member is in the list of owners. Else the first owner does, as
+ * `blankModel` says. The box says "Send the leads to me", so the first name of the list is wrong for most people.
+ */
+export function ownedBy<M extends Pick<FormModel, "owner_rule">>(model: M, lists: Pick<FormsLists, "owners">, email: string | null): M {
+  const me = email?.trim().toLowerCase();
+  const mine = me ? lists.owners.find((o) => o.email.toLowerCase() === me) : undefined;
+  return mine ? { ...model, owner_rule: { kind: "member", email: mine.email } } : model;
 }
 
 export const COPY_SUFFIX = " (copy)";
@@ -116,7 +126,8 @@ export function copyInput(form: Form, contact: string | null = null): FormIn {
   const rest = toInput(modelOf(form));
   delete rest.confirmation_mail;
   const name = `${form.name.slice(0, NAME_MAX - COPY_SUFFIX.length).trimEnd()}${COPY_SUFFIX}`;
-  return { ...rest, name, privacy_contact: rest.privacy_contact || contact };
+  // A last day of the old form may be past, and then the copy would shut at once. The member picks a new day.
+  return { ...rest, name, closes_at: null, privacy_contact: rest.privacy_contact || contact };
 }
 
 /** The words that start the chat. The member did not type all of them, so the ask has no `typed` mark. */

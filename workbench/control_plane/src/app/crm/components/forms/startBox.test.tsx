@@ -44,10 +44,6 @@ describe("StartBox", () => {
     expect(of("Contact us")).toContain("disabled");
     expect(of("Blank")).toContain("disabled");
   });
-  it("takes less room when the list has forms", () => {
-    const small = html(createElement(StartBox, { onSentence: noop, onTemplate: noop, onBlank: noop, compact: true }));
-    expect(small).not.toContain(START_HINT);
-  });
 });
 
 describe("FormsList with and without the start box", () => {
@@ -73,5 +69,18 @@ describe("FormsList with and without the start box", () => {
       expect(ids[1]).toBe("duplicate");
       expect(rowActions(status, true).filter((a) => a.id !== "duplicate")).toEqual(rowActions(status));
     }
+  });
+});
+
+describe("StartBox without the chat, and the count (review of PR 4393)", () => {
+  const draw = (over: object) => html(createElement(StartBox, { onSentence: noop, onTemplate: noop, onBlank: noop, ...over }));
+  it("hides the sentence and Make it when the shell has no chat, and keeps the templates", () => {
+    const out = draw({ sentence: false });
+    expect(out).not.toContain("Make it");
+    expect(out).not.toContain(START_TITLE);
+    for (const t of TEMPLATES) expect(out).toContain(t.name);
+  });
+  it("says the Mira line over a list too", () => {
+    expect(draw({ compact: true })).toContain(START_HINT);
   });
 });
