@@ -28,9 +28,12 @@ while it has one thread. Landlock lets it read only the Python and library
 dirs, write nowhere, and not bind or connect a TCP socket (Landlock ABI
 :data:`MIN_LANDLOCK_ABI`). A seccomp DENY list refuses the calls that reach
 another process or open a socket, as spec §4.1 lists them. It may not fork
-or grow a file. A Linux kernel below that ABI, a second thread, another
-machine than x86-64, or a filter that does not install makes the child answer
-``unavailable``, so it fails closed. The worker's docstring gives the steps.
+or grow a file. When it has loaded everything, and before the first untrusted
+byte, a second filter lets it make the twelve calls of an ALLOW list only
+(task 6040 C3, spec §4.1.2). A Linux kernel below that ABI, a second thread,
+another machine than x86-64, or a filter that does not install makes the child
+answer ``unavailable``, so it fails closed, and the parent logs
+``attachment_ocr.unavailable``. The worker's docstring gives the steps.
 
 **The child dies with its read.** It starts in a new session. The parent
 kills its process group at the timeout, on a cancel, and when its answer
@@ -739,6 +742,9 @@ def _answer_of(
         _log.warning("attachment_ocr.bad_answer", kind=kind)
         return _FAILED
     if stream.refused is not None:
+        if stream.refused == "unavailable":
+            # The confinement did not apply, so no file reads on this box.
+            _log.error("attachment_ocr.unavailable", kind=kind)
         return _REASONS.get(stream.refused, _FAILED)
     if stream.ended:
         stop = stream.end

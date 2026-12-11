@@ -129,7 +129,7 @@ export default function CrmViewBar({
             anchor={anchor}
             open={optionsOpen}
             align="end"
-            className="w-56"
+            className="w-72"
             // Eight rows and a heading. The default of 256 px cut the sort
             // choices off (CRM-X8b). The panel still stops at the window edge.
             maxHeight={360}
@@ -156,18 +156,18 @@ export default function CrmViewBar({
                   Empty stages
                 </Button>
               ) : null}
-              {shape?.entity === "deals" ? (
+              {shape ? (
                 <Button
                   variant="ghost"
                   size="sm"
                   className="w-full justify-start"
                   icon="Archive"
-                  selected={shape.shape.mergeClosed}
-                  aria-pressed={shape.shape.mergeClosed}
-                  title="Show the won and the lost stages in one lane at the end"
-                  onClick={() => shape.change({ mergeClosed: !shape.shape.mergeClosed })}
+                  selected={shape.shape.closedAtEnd}
+                  aria-pressed={shape.shape.closedAtEnd}
+                  title="Draw the Won and Lost stages apart, at the end of the board"
+                  onClick={() => shape.change({ closedAtEnd: !shape.shape.closedAtEnd })}
                 >
-                  Won and lost in one lane
+                  Won and Lost at the end
                 </Button>
               ) : null}
               {shape ? (

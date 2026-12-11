@@ -1026,16 +1026,16 @@ class TestTheWorker:
 
     def test_the_child_confines_itself_before_it_reads_the_bytes(self) -> None:
         """The order of main() is the control (fix round 3): check, confine
-        while the child has one thread, preload, close the limits, then
-        stdin. A refactor that preloads first, or reads stdin earlier, fails
-        here."""
+        while the child has one thread, preload, close the limits, put the
+        allow list on (task 6040, C3), then stdin. A refactor that preloads
+        first, or reads stdin earlier, fails here."""
         tree = ast.parse(WORKER.read_text(encoding="utf-8"))
         main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
         calls = [
             ast.unparse(n.func) for n in ast.walk(main) if isinstance(n, ast.Call)
         ]
         steps = ["_limit_self", "_check_landlock", "_confine", "_preload", "_close_limits",
-                 "sys.stdin.buffer.read", "_read"]
+                 "_allow_only", "sys.stdin.buffer.read", "_read"]
         order = [c for c in calls if c in set(steps)]
         assert order == steps, order
 
@@ -1043,7 +1043,7 @@ class TestTheWorker:
 def _run_bpf(
     program: list[tuple[int, int, int, int]], nr: int, arch: int, args: tuple[int, ...] = (),
 ) -> int:
-    """Run a seccomp filter of the worker's four opcodes, for one call.
+    """Run a seccomp filter of the six opcodes of ``child_confine``, for one call.
 
     *args* are the call's arguments, as 64-bit values. The filter reads the
     low and high 32-bit words of each, as the kernel lays them out.
@@ -1063,6 +1063,11 @@ def _run_bpf(
             pc += 1 + (jt if acc == k else jf)
         elif code == 0x35:  # BPF_JMP | BPF_JGE | BPF_K
             pc += 1 + (jt if acc >= k else jf)
+        elif code == 0x45:  # BPF_JMP | BPF_JSET | BPF_K
+            pc += 1 + (jt if acc & k else jf)
+        elif code == 0x54:  # BPF_ALU | BPF_AND | BPF_K
+            acc &= k
+            pc += 1
         elif code == 0x06:  # BPF_RET | BPF_K
             return k
         else:
