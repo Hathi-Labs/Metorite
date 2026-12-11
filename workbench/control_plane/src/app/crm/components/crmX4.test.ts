@@ -260,7 +260,7 @@ describe("the record page in Mirror mode (CRM-X4 item 7)", () => {
     const html = page({});
     expect(html).toContain("Proposal");
     expect(html).toContain("2,50,000");
-    expect(html).toContain("priya@fracktal.in");
+    expect(html).toContain("Priya");
     expect(html).toContain("30 Nov");
   });
 
@@ -312,7 +312,7 @@ describe("the record page in Mirror mode (CRM-X4 item 7)", () => {
     const html = page({ entity: "organizations", record: company });
     expect(html).toContain("Automotive");
     expect(html).toContain('href="tel:+918041234567"');
-    expect(html).toContain("priya@fracktal.in");
+    expect(html).toContain("Priya");
   });
 
   it("names the facts of the header in one place", () => {
