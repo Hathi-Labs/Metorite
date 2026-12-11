@@ -976,6 +976,67 @@ _TIMELINE_OFFSET_MAX = 5000
 _TIMELINE_RESULT_MAX = 56_000
 
 
+def _journey_time(item: dict[str, Any]) -> str:
+    """How long one visit of the journey lasted, or "" when nothing gives it."""
+    if item.get("seconds") is None:
+        return ""
+    seconds = int(item["seconds"])
+    if seconds < 86_400:
+        length = "under 1 hour" if seconds < 3600 else f"{seconds // 3600} h"
+    else:
+        days = round(seconds / 86_400)
+        length = f"{days} day{'' if days == 1 else 's'}"
+    return length + (" (estimate)" if item.get("basis") == "estimated" else "")
+
+
+#: The steps that the chat says of a long journey: the first and the last ones.
+_JOURNEY_HEAD, _JOURNEY_TAIL = 2, 10
+
+
+def _journey_text(journey: Any) -> str:
+    """The journey of a lead or a deal, in one line and its notes (CRX 5a, task 6105), or
+    "" for none. The route gives each time and each note. A stage name is fenced. Of a
+    long one it says the first 2 and the last 10 steps."""
+    items = [i for i in (journey or {}).get("items") or [] if isinstance(i, dict)] \
+        if isinstance(journey, dict) else []
+    if not items:
+        return ""
+    steps: list[str] = []
+    notes: dict[str, None] = {}
+    hidden = len(items) - _JOURNEY_HEAD - _JOURNEY_TAIL
+    shown = items if hidden <= 0 else [*items[:_JOURNEY_HEAD], None, *items[-_JOURNEY_TAIL:]]
+    for item in shown:
+        if item is None:
+            steps.append(f"... {hidden} more (the timeline pages hold each move) ...")
+            continue
+        day = str(item.get("at") or "")[:10]
+        if item.get("note"):
+            notes[str(item["note"])] = None
+        if item.get("kind") == "converted":
+            steps.append("became a deal" + (f" on {day}" if day else ""))
+            continue
+        bits = [_fenced(item.get("stage")) + (" (deleted stage)" if item.get("gone") else "")]
+        if item.get("outcome") == "won":
+            bits.append("WON")
+        elif item.get("outcome") == "lost":
+            reason = item.get("lost_reason")
+            bits.append("LOST" + (f" ({_fenced(reason)})" if reason else ""))
+        if item.get("reopened"):
+            bits.append("opened again")
+        if day:
+            bits.append(f"from {day}")
+        bits.append(_journey_time(item) if item.get("seconds") is not None
+                    else "" if item.get("outcome") else "time not known")
+        if item.get("now"):
+            bits.append("so far, NOW")
+        steps.append(" ".join(b for b in bits if b))
+    # The route gives the days in the zone of the member, or in UTC.
+    utc = any(str(i.get("at") or "").endswith(("+00:00", "Z")) for i in items)
+    line = f"Journey, the oldest first{' (days in UTC)' if utc else ''}: " \
+        + " → ".join(steps) + "."
+    return "\n".join([line, *(f"  {note}" for note in notes)])
+
+
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
 async def get_timeline(entity: str, record_id: str, limit: int = 20,
                        offset: int = 0) -> str:
@@ -1011,8 +1072,11 @@ async def get_timeline(entity: str, record_id: str, limit: int = 20,
         deep_note = (f"The timeline reads back at most {_TIMELINE_OFFSET_MAX} entries, "
                      f"so this page starts at offset={_TIMELINE_OFFSET_MAX}. ")
         line = f"{deep_note}{line}".strip()
+    # CRX 5a: the first page holds the journey, for an org on CRM_JOURNEY_STRIP_ORGS.
+    journey = _journey_text((data or {}).get("journey"))
     if not entries:
-        return line or f"No activity recorded on this {ENTITY_LABELS[slug].lower()} yet."
+        none = line or f"No activity recorded on this {ENTITY_LABELS[slug].lower()} yet."
+        return f"{journey}\n{none}" if journey else none
     out = [f"{ENTITY_LABELS[slug]} timeline ({len(entries)} entries, newest first):"]
     for entry in entries:
         inherited = " [from its lead]" if entry.get("origin") == "lead" else ""
@@ -1064,7 +1128,7 @@ async def get_timeline(entity: str, record_id: str, limit: int = 20,
         )
     # CTX-2 (task 5890): the whole read stays under the spill size. Whole
     # entries leave from the end, and the page line names where to go on.
-    size = sum(len(item) + 1 for item in out)
+    size = sum(len(item) + 1 for item in out) + len(journey)
     if size > _TIMELINE_RESULT_MAX - 400:
         while len(out) > 2 and size > _TIMELINE_RESULT_MAX - 400:
             size -= len(out.pop()) + 1
@@ -1073,6 +1137,8 @@ async def get_timeline(entity: str, record_id: str, limit: int = 20,
         line = f"{deep_note}{cut}".strip()
     if line:
         out.append(line)
+    if journey:
+        out.insert(0, journey)
     return "\n".join(out)
 
 

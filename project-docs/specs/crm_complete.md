@@ -4,6 +4,7 @@
 code on `origin/main` at `e486662823` on 2026-12-10. The owner approved the ladder
 and Q1 to Q7 (all A) on 2026-12-09, and Q8 A, Q9 A and Q10 on 2026-12-10.
 Q10: the Fracktal Works team works in Metorite. Zoho is a past record.
+Rung 5 is ACTIVE by the owner's words of 2026-12-10: "make CRM fully featured".
 
 This spec is the **single owner** of the rungs of the full CRM. Metorite holds
 the state of each slice (D118). This spec holds the scope, the order and the
@@ -15,7 +16,7 @@ is the **intent page** (D265 A). The evidence is in `evidence.md` beside it.
 | It owns | It points to, and never copies |
 |---|---|
 | The ladder of rungs 1 to 10 (§3) | Web forms, hosted page, consent, thank-you mail: `crm_conversational.md` CRM-M10 |
-| The slices of rungs 1 to 4 (§4 to §7) | Many deal pipelines (CRM-M3) and lead pipelines (CRM-M4): `crm_conversational.md` |
+| The slices of rungs 1 to 5 (§4 to §7a) | Many deal pipelines (CRM-M3) and lead pipelines (CRM-M4): `crm_conversational.md` |
 | The journey log and the funnel (§7) | CRM events and automations: `crm_conversational.md` CRM-M14 |
 | Value groups (§5) | The Native and Mirror modes, the tenant port: `crm_platform.md` |
 | The gate and flip rules (§2, §8) | Salesforce and the other mirrors: `crm_connectors.md` |
@@ -73,7 +74,7 @@ is the **intent page** (D265 A). The evidence is in `evidence.md` beside it.
 | 9 | Numbers you shape | An Explore builder over the aggregate route, tiles on the CRM Home, targets (task 2593), forecast categories, stage-exit rules, scheduled reports. |
 | 10 | Sell more | Campaigns (M8), lead score, assignment rules, stuck deals (M7), WS-CH nudges, products and quotes with an accept link, the customer card (CRM-SIG), WhatsApp on the record, scopes (M6). |
 
-Rungs 5 to 10 get their slices when the rung below them closes. Each re-plan follows
+Rung 5 has its slices in §7a (2026-12-11). Rungs 6 to 10 get theirs when the rung below them closes. Each re-plan follows
 the demo before it. Rungs 2 and 3 also run in parallel with rung 1, because they do not
 read rung 1 data (§9).
 
@@ -592,6 +593,99 @@ A chat twin on the same route as 4c in `apps/agents/agent-crm/agents.py` with a 
 **Close of rung 4.** The owner's walk from §3 in the main org. The chat gives the same
 numbers as the screen.
 
+## 7a. Rung 5: see the whole journey
+
+The six slices were cut on 2026-12-11 (task 6105), from the code of `origin/crm-funnel-screen`.
+The owner asked for them on 2026-12-10: "make CRM fully featured".
+The picture is `project-docs/research/crm_full_plan_2026-12/journey-flow-cumulative.png`.
+Match its structure, and not its numbers.
+
+**What exists already.** The journey log (4a), the funnel route with its rules (4c), the one
+money rule (`reports.MoneyTotals`), the median of a stage (`GET /crm/aggregate/stage-dwell`),
+saved views (`crm_views`), the CRM Home (`home.py`) and the chart kinds (`lib/charts/kinds.mjs`).
+**What does not.** A chart of flow or of cumulative flow, a cohort, and a saved funnel.
+
+**Rules of the rung.** Each read runs in `_tenant_session`, names `organization_id`, and gives
+409 in Mirror mode. Each number is one of 4c, or says why it differs. A time that nothing
+recorded says so in words. No slice needs a migration. A slice that finds that it needs one stops.
+
+| Slice | Tier | Flag (new, default OFF) | Starts after |
+|---|---|---|---|
+| 5a. The journey strip. Task 6105 | HIGH | `CRM_JOURNEY_STRIP_ORGS` | 4c |
+| 5b. Time in stage | STANDARD | `CRM_STAGE_TIME_ORGS` | 5a |
+| 5c. The flow chart and the cumulative flow | HIGH | `CRM_FLOW_ORGS` | 4d |
+| 5d. Cohorts and source to revenue | HIGH | `CRM_FLOW_ORGS` | 5c, 2a, 2b |
+| 5e. Saved funnels on the CRM Home | STANDARD | `CRM_SAVED_FUNNELS_ORGS` | 4d |
+| 5f. The CRM reads for the chat's scripts | HIGH | `SANDBOX_DOOR_ORGS` (exists) | 4c, 5a |
+
+### 5a. The journey strip. Task 6105. HIGH, R8. BUILT 2026-12-11 (branch `crm-journey-strip`, awaiting merge)
+- **Why:** The timeline lists moves one by one. No one sees the way of a deal from its first day as a lead.
+- **A member can then:** open a lead or a deal, and read each stage, the time in it, the conversion and the end.
+- **Today:** `activities._status_entries` lists moves. A deal inherits them from its lead, newest first.
+- **Change:** `routes/crm/journey.py` gives `GET /crm/leads/{id}/journey` and `GET /crm/deals/{id}/journey`. Its module docstring owns the rules. `pipeline.stage_log` reads the log for it, the newest 500 rows. `activities._status_entries` still reads the moves for the timeline. The strip is at the top of the Overview tab (`JourneyStrip.tsx`, `lib/journey.ts`).
+- **The time is honest.** Each item has `basis`: `recorded`, `estimated` or `unknown`, and a `note` in words. A backfill row and an import day are never a measured time.
+- **Chat:** no new tool. The first page of `get_timeline` holds the same journey, and the tool says it. With the flag off, the timeline route sends the body of before.
+- **Must not:** write to the log, compute a time in the browser, or show a record that the access rule hides.
+- **Fences:** `test_crm_journey_strip_r8.py` (R8), `test_crm_journey_tool.py`, `crmJourney.test.ts`.
+- **Done when:** a made-up deal that came from a lead shows one line of stages. The lead shows the same line.
+- **Not built:** the first touch and the mail counts of the picture (5d reads the touch), and the median (5b).
+- **Owner question, with the default:** show one visit for each time that a deal goes back to a stage? Default: yes.
+
+### 5b. Time in stage. STANDARD
+- **Why:** "12 days" means nothing with no measure beside it.
+- **A member can then:** see "median here is 9 days" on the stage of now, and a mark when a deal stays too long.
+- **Today:** `aggregate.py` `GET /crm/aggregate/stage-dwell` gives the median of each deal stage, with samples. It gives none for leads, and it counts moves of all pipelines. The warning days are `max_dwell_days`, for each pipeline (CRM-M3b).
+- **Change:** the read takes `entity` and `pipeline_id`. It drops a dwell that starts at a backfill or an import row. The strip draws the median from 5 samples up. The time-in-stage card in Reports lists each stage.
+- **Files:** `aggregate.py`, `JourneyStrip.tsx`, `Reports.tsx`. **Fence:** extend `test_crm_journey_strip_r8.py`.
+- **Must not:** change the answer for a caller that sends no new input.
+- **Done when:** the median on the strip equals the one of `stage-dwell` for the same stage and pipeline. The median of 4c is another number: the days from the step before.
+- **Owner question, with the default:** the mark when there are no warning days? Default: no mark.
+
+### 5c. The flow chart and the cumulative flow. HIGH, R8
+- **Why:** The funnel shows one way. Leads end in three ways, and a queue grows with no one seeing it.
+- **A member can then:** see source to lead outcome to deal outcome, with a count for each band. And see the records in each stage, week by week. A press on a band opens those records.
+- **Today:** `lib/charts/kinds.mjs` has no `sankey` kind and `funnel.py` `_cohort` holds the cohort, the dates, the source and the owner.
+- **Change:** `GET /crm/reports/flow` reuses the cohort of 4c, with three columns: source, lead outcome (a deal, lost, still open) and deal outcome. `GET /crm/reports/cumulative` counts the records in each stage at each week end, in the zone of the CRM. The chart gets the kind `sankey`. More than 6 sources fold into "Other".
+- **Files:** `funnel.py` (share `_cohort`), a new `flow.py`, `kinds.mjs`, a new `FlowScreen.tsx`.
+- **Fence:** `test_crm_flow_r8.py` (new): each column adds up to `entered` of 4c. The last week plus the "no date" line equals the board.
+- **Must not:** draw a record with no date in a week. A line under the chart counts them. A backfill row is a start, and never a move.
+- **Accessibility:** a table of the same numbers is one press away.
+- **Done when:** the two charts match a hand count on a seeded org, at 1280 and at 390 px.
+- **Owner question, with the default:** weeks or months? Default: weeks up to 26, then months.
+
+### 5d. Cohorts and source to revenue. HIGH, R8 (money)
+- **Why:** "Which source pays?" has no answer.
+- **A member can then:** read, for each month of entry, how many became a deal and were won, and after how long. And for each source: leads, deals, won and the won amount.
+- **Today:** 2a stores the first and the latest touch. 2b groups the sources. `reports.MoneyTotals` never adds two currencies.
+- **Change:** `GET /crm/reports/cohorts` and `GET /crm/reports/sources`, over the cohort of 4c. A switch picks the first or the latest touch (Q3 A). The strip of 5a gets its "First touch" cell.
+- **Fence:** `test_crm_cohorts_r8.py` (new): the won amount equals the Win/loss report for the same deals.
+- **Must not:** split the money of one deal over two touches, or add two currencies.
+- **Done when:** the totals of the sources equal the totals of all leads, with "No source" as one row.
+- **Owner question, with the default:** which touch opens first? Default: the first touch.
+
+### 5e. Saved funnels on the CRM Home. STANDARD
+- **Why:** The owner picks the same pipeline, dates and source each Monday.
+- **A member can then:** save a funnel with a name, share it, and pin it to the CRM Home as a tile with its numbers.
+- **Today:** `crm_views` saves a list for a core entity or a module. Its `filters` is JSON. A tile of the Home has its own read (`home.py`).
+- **Change:** a saved funnel is a saved view with `entity = 'funnel'` (Q1 A: no new object). `views.check_entity` learns the word, and `filters` holds the inputs of 4c. Check the CHECK of the column first. The tile calls 4c, and it links to the same funnel.
+- **Files:** `views.py`, `home.py`, `FunnelScreen.tsx`, `lib/crmHome.ts`.
+- **Must not:** store a number, or show a shared funnel to a member with no CRM access.
+- **Done when:** a saved funnel opens with each choice back, and its tile shows the numbers of the screen.
+- **Owner question, with the default:** how many pins? Default: 4 for each member.
+
+### 5f. The CRM reads for the chat's scripts. HIGH (the door)
+- **Why:** A question that no report answers needs a script. The script can read records now, and not these reports.
+- **A member can then:** ask "which of our lost deals stayed over 30 days in Proposal?", and the chat writes a script that answers it.
+- **Today:** 30 CRM reads are on the sandbox door (`sandbox=True` in `app_manifests/crm.py`, SBX-2). The funnel of 4c, the lead pipelines, the journey of 5a and the aggregate route are not. The list is pinned by hand (`agent_sandbox.md` §12.2).
+- **Change:** add those four reads to the list. The journey row of 5a is class X now, and it becomes A. The `off_door` reasons of the MCP door stay: MCP-P2a owns them.
+- **Must not:** open a write, a setup read or a mail body. Each read keeps the access rule of the member who asks.
+- **Fence:** the pinned list of SBX-2, and `test_crm_ui_actions.py`.
+- **Done when:** a script on the dev stack reads a journey as the member, and gets 403 as a member with no CRM access.
+- **Owner question, with the default:** open it for which organizations? Default: none until the owner flips `SANDBOX_DOOR_ORGS`.
+
+**Close of rung 5.** The owner opens a real deal and reads its way from the first day. Then the
+owner opens the flow chart, presses a band, and pins the funnel to the CRM Home.
+
 ## 8. Owner acts and dated flip tasks
 
 | Act or flip | Gate | The owner says | Rung |
@@ -614,6 +708,10 @@ for each flag, in Backlog under epic 2732:
 - `CRM_VALUE_GROUPS_ORGS` (2b). "Suggest groups" also needs `crm.value_groups=on` in `DECIDE_FEATURE_MODES`, and the org in `CRM_DECIDE_ORGS`.
 - `CRM_JOURNEY_LOG_ORGS` (4a). It flips only after the release serves everywhere.
 - `CRM_FUNNEL_ORGS` (4c to 4f).
+- `CRM_JOURNEY_STRIP_ORGS` (5a). It shows more once `CRM_JOURNEY_LOG_ORGS` is on.
+- `CRM_STAGE_TIME_ORGS` (5b).
+- `CRM_SAVED_FUNNELS_ORGS` (5e).
+- `CRM_FLOW_ORGS` (5c, 5d).
 - `CORE_EVENTS_ORGS` and `WORKFLOW_UNATTENDED_ORGS` (4b). Check them first. D266.3 lists 16 ids, and task 5902 changes the `*` rule.
 - `CRM_PIPELINES_ORGS` and `APP_HOME_ORGS`, for each org where they are off.
 

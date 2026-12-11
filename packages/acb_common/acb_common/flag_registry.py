@@ -1237,6 +1237,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_journey_log_r8.py.
     crm_journey_log_orgs: str = ""
 
+    # `crm_journey_strip_orgs` (CRX rung 5a, task 6105, 2026-12-11) lists the
+    # organization ids whose CRM shows the journey strip of a lead and of a deal
+    # (`crm_complete.md` §7a, 5a), in the grammar of `crm_orgs`. Default empty
+    # means NO organization: `GET /crm/leads/{id}/journey` and the one of a deal
+    # answer 404, `GET /crm/mode` leaves out `journey`, and a timeline holds no
+    # journey. The one reader is `gateway.routes.crm.flags.journey_strip_allowed`.
+    # A `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). The
+    # routes read only, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_journey_strip_r8.py.
+    crm_journey_strip_orgs: str = ""
+
     # `crm_long_read_orgs` (WS-53 CRM-Q25e part 5, task 2985 HRD-6,
     # 2026-11-13) lists the organization ids whose CRM totals may take a
     # long read of up to 180 s (`crm_platform.md` §18.11, CRM-Q25e), in the

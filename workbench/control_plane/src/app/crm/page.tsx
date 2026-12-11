@@ -190,6 +190,7 @@ import {
   useFieldLayout,
   useModulesFlag,
   useFunnelFlag,
+  useJourneyFlag,
   useOwners,
   useLeadPipelines,
   usePipelineCreate,
@@ -281,6 +282,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const modulesFlag = useModulesFlag(ctx.mode === "native");
   // CRX 4d (task 6059): the Funnel screen of the Reports tab. Native and `CRM_FUNNEL_ORGS` on.
   const funnelFlag = useFunnelFlag(ctx.mode === "native");
+  // CRX 5a (task 6105): the journey strip on a lead and a deal. The server says it for a
+  // Native CRM on `CRM_JOURNEY_STRIP_ORGS` only, so `ctx.mode` adds nothing (see `labels`).
+  const journeyFlag = useJourneyFlag(true);
   const canMakeModule = makeModuleOffered({ mode: ctx.mode, flag: modulesFlag, isAdmin: ctx.isAdmin });
   const [makingModule, setMakingModule] = useState(false);
   const [makingRecord, setMakingRecord] = useState(false);
@@ -1632,6 +1636,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             record={shownRecord}
             statuses={statusesFor(view.record.entity)}
             places={recordPlaces}
+            journey={journeyFlag}
             timeline={store.timeline}
             dealContacts={store.dealContacts}
             saving={store.saving}

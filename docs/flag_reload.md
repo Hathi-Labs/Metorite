@@ -853,6 +853,16 @@ it. A reload applies a change. ⚠️ Flip it only after the release serves on e
 box, because an older release shows an `entered` row as a stage move. A name in
 the list spends nothing, so the flip is `enforcement-flip`.
 
+`CRM_JOURNEY_STRIP_ORGS` turns on the journey strip of the CRM
+(`crm_complete.md` §7a, slice 5a). For each listed org, the page of a lead or a
+deal shows the stages that it went through, and the chat can say them. `*` lists
+every org, and the default is empty. Empty gives 404 on both journey routes, and
+`GET /crm/mode` leaves out `journey`.
+
+Its one reader is `gateway.routes.crm.flags.journey_strip_allowed`. Each request
+asks it, so a reload applies a change. The routes only read, so the flip is
+`enforcement-flip`. It shows more when `CRM_JOURNEY_LOG_ORGS` is on too.
+
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
 module or core entity adds one line when its Zoho mirror is held, not

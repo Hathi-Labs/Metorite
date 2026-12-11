@@ -88,6 +88,11 @@ migration; the weighted-₹ expression it shares with ``pipeline`` lives in
 pipeline came, and where they dropped off. Read only. Its module docstring
 holds the rules of the numbers. An org outside ``CRM_FUNNEL_ORGS`` gets 404.
 
+``journey.py`` is CRX rung 5a (task 6105, ``crm_complete.md`` §7a) — ``GET
+/crm/leads/{id}/journey`` and the one of a deal: the stages that one record went
+through, with the time in each. Read only. Its module docstring holds the rules.
+An org outside ``CRM_JOURNEY_STRIP_ORGS`` gets 404.
+
 ``settings.py`` is WS-53 CRM-T5 — ``GET`` and ``PATCH /crm/settings``, the
 organization's CRM mode and its access rule, admin only. Its two helpers
 register no routes: ``access.py`` holds the router dependency that ``core``
@@ -256,6 +261,7 @@ from gateway.routes.crm import forms as _forms  # noqa: F401
 from gateway.routes.crm import funnel as _funnel  # noqa: F401
 from gateway.routes.crm import home as _home  # noqa: F401
 from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401
+from gateway.routes.crm import journey as _journey  # noqa: F401
 from gateway.routes.crm import mapping_plans as _mapping_plans  # noqa: F401
 from gateway.routes.crm import modules as _modules  # noqa: F401
 from gateway.routes.crm import note_search as _note_search  # noqa: F401

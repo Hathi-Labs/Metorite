@@ -69,6 +69,14 @@ gateway reads them.
   ``GET /crm/mode`` leaves out ``funnel``. :func:`funnel_allowed` is the one
   check. A name in the list spends nothing, so its flip is gate
   ``enforcement-flip``. Fence: ``tests/unit/test_crm_funnel_v2_r8.py``.
+* ``CRM_JOURNEY_STRIP_ORGS`` — the organization ids that get the journey strip
+  of a lead and of a deal (CRX rung 5a, task 6105, ``crm_complete.md`` §7a). The
+  grammar is the one of ``CRM_ORGS``. An empty list allows no organization:
+  ``GET /crm/leads/{id}/journey`` and the one of a deal answer 404, a timeline
+  holds no journey, and ``GET /crm/mode`` leaves out ``journey``.
+  :func:`journey_strip_allowed` is the one check. A name in the list spends
+  nothing, so its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_journey_strip_r8.py``.
 * ``CRM_VALUE_GROUPS_ORGS`` — the organization ids that group the values of a
   CRM field (CRX rung 2b, task 6056, ``crm_complete.md`` §5). The grammar is
   the one of ``CRM_ORGS``. An empty list allows no organization: each
@@ -586,6 +594,26 @@ def touch_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_journey_strip_orgs() -> frozenset[str]:
+    """The organization ids that get the journey strip (CRX 5a). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_journey_strip_orgs or ""))
+
+
+def journey_strip_allowed(organization_id: str | None) -> bool:
+    """True when this org gets the journey strip (CRX 5a, task 6105).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_JOURNEY_STRIP_ORGS``, or ``*`` there. It reads the settings
+    on each call, so a SIGHUP reload applies a flip (``docs/flag_reload.md``).
+    It is not :func:`journey_log_allowed`, which turns on the WRITER of the log.
+    """
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_journey_strip_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_products_orgs() -> frozenset[str]:
     """The organization ids that get the catalog product (OPM-1b). Empty means none."""
     return _parse_orgs(str(get_settings().crm_products_orgs or ""))
@@ -989,6 +1017,18 @@ async def require_crm_funnel(
     reads ``user.organization_id`` and nothing else from the request.
     """
     if not funnel_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_journey_strip(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization gets the journey strip (CRX 5a).
+
+    It is a dependency of each route. It reads ``user.organization_id`` and
+    nothing else from the request.
+    """
+    if not journey_strip_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

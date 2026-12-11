@@ -24,13 +24,14 @@
 
 import Button from "@/components/ui/Button";
 import { useCachedResource } from "@/lib/useCachedResource";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "../lib/api";
 import { importedLine, isLocked, zohoLink } from "../lib/connect";
 import { summaryFacts, type FieldDef } from "../lib/fields";
 import { NO_RELATED, type RelatedLists } from "../lib/related";
 import { navLabel, navStep, neighbour, RECORD_PAGE_ATTR } from "../lib/recordNav";
 import { nextOpenActivities } from "../lib/timeline";
+import { hasJourney } from "../lib/journey";
 import type { FieldLayout } from "../lib/fieldLayout";
 import { recordKey, useCrmStore, type CrmRefusal } from "../lib/store";
 import { recordTabsFor, shownRecordTab, type CrmView, type RecordTab } from "../lib/urlState";
@@ -40,6 +41,7 @@ import { ENTITY_NOUN, sourceSingular, type SourceLabels } from "../lib/views";
 import { callAskNumber, offerFor, type PendingCall } from "../lib/callOffer";
 import CallOffer, { CallTap } from "./CallOffer";
 import FieldsPanel from "./FieldsPanel";
+import JourneyStrip from "./JourneyStrip";
 import { RecordCard, RecordFacts, RecordLoadFailed, RecordTabBar } from "./RecordShell";
 import RecordTouch from "./RecordTouch";
 import StatusPill from "./StatusPill";
@@ -111,6 +113,7 @@ export default function RecordSheet({
   onStep,
   related = NO_RELATED,
   labels = null,
+  journey = false,
   ...actions
 }: {
   entity: EntitySlug;
@@ -132,6 +135,8 @@ export default function RecordSheet({
    * mode a contact can read "Existing Site". `null` keeps the CRM's noun.
    */
   labels?: SourceLabels | null;
+  /** CRX 5a: show the journey strip on a lead or a deal (`useJourneyFlag`). */
+  journey?: boolean;
 } & RecordActions &
   RecordOrder) {
   const { defs } = useFieldDefs(entity);
@@ -242,6 +247,18 @@ export default function RecordSheet({
               : undefined
           }
           related={related}
+          journey={
+            journey && hasJourney(entity) ? (
+              <JourneyStrip
+                // A key, so the next record of the list starts folded.
+                key={id}
+                entity={entity}
+                id={id}
+                stageId={typeof record.status_id === "string" ? record.status_id : null}
+                onOpen={actions.onOpenRelated}
+              />
+            ) : null
+          }
           {...actions}
         />
         </>
@@ -339,6 +356,7 @@ export function RecordPage({
   onRetryRelated,
   onViewAll,
   callRequest = 0,
+  journey = null,
 }: {
   entity: EntitySlug;
   record: Row;
@@ -361,6 +379,8 @@ export function RecordPage({
   labels?: SourceLabels | null;
   /** "+ Add contact" on a deal (CRM-U16). Absent on any other record. */
   onAttach?: (contactId: string) => void;
+  /** The journey strip (CRX 5a), at the top of the Overview tab. */
+  journey?: ReactNode;
   /** Today, for the due dates and the next activities. A test passes a fixed one. */
   now?: Date;
 } & RecordActions) {
@@ -456,6 +476,7 @@ export function RecordPage({
           <FieldsPanel part="fields" {...panel} />
         ) : (
           <>
+            {journey}
             <FieldsPanel part="overview" {...panel} />
             {/* The next three open activities (CRM-X4 item 2), by the rule
                 of section 19.7. The Timeline tab holds the rest. */}

@@ -185,6 +185,11 @@ _FUNNEL = (
     "The screen opens it. The chat tool crm_funnel says the numbers of the funnel and "
     "reads no record of a drop."
 )
+#: CRX 5a (task 6105): the dark journey strip, behind CRM_JOURNEY_STRIP_ORGS.
+_JOURNEY = (
+    "CRX 5a: the dark journey of one record, for the strip on its page (crm_complete.md "
+    "§7a). The chat says it through get_timeline, whose first page holds the same journey."
+)
 #: CRX 2b (task 6056): the value groups of a field, behind CRM_VALUE_GROUPS_ORGS.
 #: An approved group changes each count of the company, so an admin sets it up
 #: on the screen. The chat reads the approved groups in ``crm_aggregate``,
@@ -210,6 +215,7 @@ CRM = App(
         # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/leads/{record_id}/timeline", "get_timeline", "A",
               off_door=_DOOR_READ, sandbox=True),
+        Route("GET", "/crm/leads/{record_id}/journey", "", "X", reason=_JOURNEY),
         Route("POST", "/crm/leads/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/leads/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
@@ -227,6 +233,7 @@ CRM = App(
         # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/deals/{record_id}/timeline", "get_timeline", "A",
               off_door=_DOOR_READ, sandbox=True),
+        Route("GET", "/crm/deals/{record_id}/journey", "", "X", reason=_JOURNEY),
         Route("POST", "/crm/deals/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/deals/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,

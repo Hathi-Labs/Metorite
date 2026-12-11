@@ -271,6 +271,15 @@ export function useFunnelFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.funnel === true;
 }
 
+/**
+ * CRX 5a (task 6105): true when this Native CRM shows the journey strip of a
+ * record (`journey` of `GET /crm/mode`, behind `CRM_JOURNEY_STRIP_ORGS`). The same
+ * one read as the labels. The route checks the flag again.
+ */
+export function useJourneyFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.journey === true;
+}
+
 export type CoreStatesState = {
   /** `null` with no `entities` block: the rail and `/crm` draw as before. */
   states: CoreStates | null;

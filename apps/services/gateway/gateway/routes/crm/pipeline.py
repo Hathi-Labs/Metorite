@@ -444,6 +444,29 @@ async def delete_zoho_history(db: Any, organization_id: str) -> int:
     ), {"org": organization_id, "actor": ZOHO_HISTORY_ACTOR})).fetchall())
 
 
+#: The most rows of the stage log that :func:`stage_log` reads for one record.
+STAGE_LOG_MOST = 500
+
+
+async def stage_log(db: Any, entity: Entity, record_id: str) -> tuple[list[Any], bool]:
+    """The newest :data:`STAGE_LOG_MOST` rows of the stage log of one record, the
+    oldest first (CRX 5a), and whether an older row exists. Of two rows at one
+    instant, the entry row comes first, as in ``funnel.py``."""
+    rows = list((await db.execute(
+        text(
+            "SELECT event, origin, changed_at, from_status, to_status, "
+            "from_status_id, to_status_id, to_kind FROM crm_status_changes "
+            "WHERE organization_id = CAST(:org AS uuid) "
+            "AND entity_type = :entity_type AND entity_id = CAST(:id AS uuid) "
+            f"ORDER BY changed_at DESC, (event <> '{EVENT_ENTERED}') DESC, id DESC "
+            "LIMIT :most"
+        ),
+        {"org": current_tenant(), "entity_type": ENTITY_TYPES[entity.slug],
+         "id": record_id, "most": STAGE_LOG_MOST + 1},
+    )).fetchall())
+    return rows[:STAGE_LOG_MOST][::-1], len(rows) > STAGE_LOG_MOST
+
+
 # ── Status transitions ──────────────────────────────────────────────────────
 
 async def _dwell_since(db: Any, entity: Entity, record: Any) -> Any:
