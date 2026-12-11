@@ -81,39 +81,35 @@ export function JourneyView({
   all?: boolean;
 }) {
   const [open, setOpen] = useState(all);
-  // The fold button goes away when it is pressed, so the other one takes the focus.
-  const box = useRef<HTMLElement>(null);
-  const pressed = useRef(false);
-  useEffect(() => {
-    if (pressed.current) box.current?.querySelector<HTMLElement>("[data-journey-fold]")?.focus();
-    pressed.current = false;
-  }, [open]);
-  const fold = (next: boolean) => {
-    pressed.current = true;
-    setOpen(next);
-  };
   const items = journey?.items ?? [];
   const hidden = journeyHidden(items, open);
-  // A wide page shows one row that scrolls. It opens at the end, at "Now".
+  const folds = journeyHidden(items, false);
+  // A wide page shows one row that scrolls. It opens at the end, at "Now", also
+  // when the panel grows into the wide page.
   const row = useRef<HTMLOListElement>(null);
   useEffect(() => {
-    if (row.current) row.current.scrollLeft = row.current.scrollWidth;
+    const el = row.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const seen = new ResizeObserver(() => {
+      el.scrollLeft = el.scrollWidth;
+    });
+    seen.observe(el);
+    return () => seen.disconnect();
   }, [items.length]);
   const other = journey ? otherRecord(journey, entity) : null;
   const notes = journeyNotes(items);
   const empty = notes.length === 0 ? emptyLine(items, entity) : null;
   return (
     <section
-      ref={box}
       aria-label="Journey"
       data-journey-strip=""
       className="@container border-b border-border px-4 py-3"
     >
       <div className="mb-2 flex min-h-6 items-center justify-between gap-2">
         <h3 className="min-w-0 flex-1 text-xs font-medium text-muted-foreground">Journey</h3>
-        {open && journeyHidden(items, false) > 0 && (
-          <Button variant="ghost" size="sm" className="@lg:hidden" data-journey-fold="" onClick={() => fold(false)}>
-            Show fewer
+        {folds > 0 && (
+          <Button variant="ghost" size="sm" className="@lg:hidden" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? "Show fewer" : `Show ${folds} earlier`}
           </Button>
         )}
         {other && onOpen && (
@@ -133,18 +129,11 @@ export function JourneyView({
       ) : !journey ? (
         <div role="status" aria-busy="true" aria-label="Reading the journey" className="grid grid-cols-1 gap-x-2 gap-y-1.5 @xs:grid-cols-2 @lg:grid-cols-5">
           {Array.from({ length: 4 }, (_, i) => (
-            <Skeleton key={i} className="h-13" />
+            <Skeleton key={i} className="h-10" />
           ))}
         </div>
       ) : (
         <>
-          {hidden > 0 && (
-            <div className="mb-1.5 @lg:hidden">
-              <Button variant="ghost" size="sm" aria-expanded={false} data-journey-fold="" onClick={() => fold(true)}>
-                {`Show ${hidden} earlier`}
-              </Button>
-            </div>
-          )}
           <ol
             ref={row}
             aria-label="Stages, the oldest first"

@@ -4,7 +4,7 @@
 code on `origin/main` at `e486662823` on 2026-12-10. The owner approved the ladder
 and Q1 to Q7 (all A) on 2026-12-09, and Q8 A, Q9 A and Q10 on 2026-12-10.
 Q10: the Fracktal Works team works in Metorite. Zoho is a past record.
-Rung 5 is ACTIVE by the owner's words of 2026-12-10: "make CRM fully featured as per the plan".
+Rung 5 is ACTIVE by the owner's words of 2026-12-10: "make CRM fully featured".
 
 This spec is the **single owner** of the rungs of the full CRM. Metorite holds
 the state of each slice (D118). This spec holds the scope, the order and the
@@ -573,7 +573,7 @@ numbers as the screen.
 ## 7a. Rung 5: see the whole journey
 
 The six slices were cut on 2026-12-11 (task 6105), from the code of `origin/crm-funnel-screen`.
-The owner asked for them on 2026-12-10: "make CRM fully featured as per the plan".
+The owner asked for them on 2026-12-10: "make CRM fully featured".
 The picture is `project-docs/research/crm_full_plan_2026-12/journey-flow-cumulative.png`.
 Match its structure, and not its numbers.
 
