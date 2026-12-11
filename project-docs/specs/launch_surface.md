@@ -178,6 +178,7 @@ answer rather than a diff:
 | Personal Center | Notes | `/notes` | WS-19 incomplete |
 | Personal Center | Memories | `/memory` | WS-9 — operator-grade surface, not customer-grade |
 | Personal Center | My WhatsApp | `/whatsapp` | **Withdrawn by D241.18 (QW-4), 2026-11-30.** No app connects the WhatsApp of a person. The numbers of the organization stay |
+| Apps | Team chats | `/team-chats` | TC-4 is built dark. `TEAM_CHATS_ORGS` is empty, and the chat cannot read a group yet (`team_chats.md` §7) |
 | Apps | Centers (six panes) | `/centers/<slug>` | **Withdrawn by D49**, not merely incomplete (§5) |
 | AI Studio | Workflows | `/workflows` | WS-11 incomplete |
 | AI Studio | App Workshop | `/build/apps` | Incomplete |

@@ -7,7 +7,9 @@ TC-2a (task 6036, ``project-docs/specs/team_chats.md`` §3) makes it the ONE
 writer of the ``team_channels`` row too, and of ``team_channel_readers``:
 :func:`create_channel`, :func:`rename_channel`, :func:`set_keep_days`,
 :func:`set_readers`, :func:`add_readers`, :func:`remove_readers` and
-:func:`archive_channel`. A reader list names people,
+:func:`archive_channel`. TC-5a (task 6077, §6.2) adds how far the job of
+the insights read a group: :func:`move_insight_cursor` and
+:func:`fail_insight_batch`. A reader list names people,
 and never a group (D-TCH-3). Nothing here writes a ``team_channel_policies``
 row: a policy rebinds a group for posts, and it must never open the history.
 The one read rule of the history is ``chat_read.readable_channels``.
@@ -461,6 +463,33 @@ DELETE FROM team_channel_readers
    AND user_id = CAST(:uid AS uuid)
 """
 
+#: The cursor moves only from the value that the run read before its call. So a
+#: stale run and a second run of one batch change nothing (team_chats.md §6.2).
+_MOVE_INSIGHTS_SQL = f"""
+UPDATE team_channels
+   SET insight_seq = CAST(:to AS bigint), insight_tries = 0
+ WHERE id = CAST(:cid AS uuid)
+   AND organization_id = {_BOUND_ORG}
+   AND state = 'active'
+   AND insight_seq IS NOT DISTINCT FROM CAST(:was AS bigint)
+RETURNING id
+"""
+
+_FAIL_INSIGHTS_SQL = f"""
+UPDATE team_channels
+   SET insight_seq = CASE WHEN insight_tries + 1 >= CAST(:limit AS integer)
+                          THEN CAST(:to AS bigint) ELSE insight_seq END,
+       insight_tries = CASE WHEN insight_tries + 1 >= CAST(:limit AS integer)
+                            THEN 0 ELSE insight_tries + 1 END
+ WHERE id = CAST(:cid AS uuid)
+   AND organization_id = {_BOUND_ORG}
+   AND state = 'active'
+   AND insight_seq IS NOT DISTINCT FROM CAST(:was AS bigint)
+"""
+
+#: The bad answers that move a group past a batch.
+INSIGHT_TRIES = 3
+
 
 def clean_text(value: str, limit: int) -> str:
     """*value* as Postgres can store it, cut to *limit* characters.
@@ -675,3 +704,20 @@ async def archive_channel(db: Any, channel_id: Any) -> RemovedChannel | None:
             "AND channel_id = CAST(:cid AS uuid)"), {"cid": cid})
         gone.append(int(result.rowcount or 0))
     return RemovedChannel(cid, *gone)
+
+
+# ── How far the job of the insights read a group (TC-5a, task 6077) ─────────
+
+async def move_insight_cursor(db: Any, channel_id: str, *, was: int | None, to: int) -> bool:
+    """Say that the job read the group up to *to*. False, and no change, when
+    the group is not active or another run moved it from *was*. The caller
+    then writes nothing."""
+    return (await db.execute(text(_MOVE_INSIGHTS_SQL), {
+        "cid": channel_id, "was": was, "to": to})).first() is not None
+
+
+async def fail_insight_batch(db: Any, channel_id: str, *, was: int | None, to: int) -> None:
+    """Count one bad answer for the batch from *was* to *to*. The one of
+    :data:`INSIGHT_TRIES` moves the group past it."""
+    await db.execute(text(_FAIL_INSIGHTS_SQL), {
+        "cid": channel_id, "was": was, "to": to, "limit": INSIGHT_TRIES})
