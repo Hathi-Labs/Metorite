@@ -41,6 +41,8 @@ export const BLOCK_COPY = {
 
   // Asks
   asks: (who: string) => `${who} asks you`,
+  // SW-121e3: nobody can answer the question, so the block asks nobody.
+  asksAgain: (who: string) => `${who} must ask again`,
 
   // Finished
   finished: (who: string) => `${who} finished`,

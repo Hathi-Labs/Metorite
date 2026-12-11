@@ -404,7 +404,7 @@ the artifact sweep (AM-5). KB-2c reads the registry behind the same flag,
 and page files stay off until `ARTIFACT_REGISTRY_ENABLED` is on for the
 org.
 
-The text of a file is indexed under its page. `attachment_text.extract_text`
+The text of a file is indexed under its page. `attachment_child.extract_text`
 reads it once at upload, and the chunks carry `source_kind = 'file'`.
 
 ### 4.4 A link on a page

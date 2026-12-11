@@ -112,6 +112,23 @@ def test_only_the_job_imports_the_read_of_the_job() -> None:
     assert "from gateway.team_channels.insight_batch import Batch\n" in prompt
 
 
+def test_only_the_chat_tool_looks_in_the_groups() -> None:
+    """TC-7 (§7.9, item 6). The search route, the MCP door and the palette read
+    no name of the look in the groups."""
+    from acb_skills import company_search_tools as cs
+    from agent_edge import tools as edge
+    from gateway.retrieval import sources
+    from gateway.routes.shell import search
+
+    assert "team_chat_rows" in Path(cs.__file__).read_text("utf-8")
+    read = [Path(edge.__file__), *Path(sources.__file__).parent.glob("*.py"),
+            *Path(search.__file__).parent.glob("*.py")]
+    assert len(read) > 10, "non-vacuity"
+    for path in read:
+        text = path.read_text("utf-8")
+        assert "team_chat_rows" not in text and "team-chats" not in text, path
+
+
 #: A status write that can leave a member not active. ``'active'`` is the one
 #: value that cannot. The column may stand anywhere in the SET list.
 _STATUS_WRITE = re.compile(
