@@ -29,6 +29,8 @@ export type Journey = {
   lead: JourneyRecord | null;
   deal: JourneyRecord | null;
   items: JourneyItem[];
+  /** Where it came from (CRX 5d). A company that keeps no touch has none. */
+  first_touch?: { words: string; at: string | null };
 };
 
 /** The two record kinds that have a journey. */

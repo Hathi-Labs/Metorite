@@ -22,6 +22,7 @@ import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { getJourney } from "../lib/api";
+import { shortDate } from "../lib/format";
 import {
   cellLine,
   cellMarks,
@@ -141,6 +142,7 @@ export function JourneyView({
             tabIndex={items.length > WIDE_FIT ? 0 : undefined}
             className="grid grid-cols-1 gap-x-2 gap-y-1.5 @xs:grid-cols-2 @lg:flex @lg:overflow-x-auto @lg:pb-1.5"
           >
+            {journey.first_touch && <TouchCell touch={journey.first_touch} folded={hidden > 0} />}
             {items.map((item, i) => (
               <Cell key={`${item.kind}-${i}`} item={item} folded={i < hidden} />
             ))}
@@ -166,6 +168,20 @@ const MARK = {
 
 /** The cells that fit in the row of a wide page with no scroll. */
 const WIDE_FIT = 4;
+
+/** Where the record came from (CRX 5d). The words are outside text, drawn as text. */
+function TouchCell({ touch, folded }: { touch: NonNullable<Journey["first_touch"]>; folded: boolean }) {
+  return (
+    <li
+      data-journey-touch=""
+      className={`${folded ? "hidden @lg:block " : ""}min-w-0 rounded-md border-l-2 border-dashed border-border px-2.5 py-1 @lg:min-w-36 @lg:flex-1`}
+    >
+      <p className="text-xs font-medium text-foreground">First touch</p>
+      <p className="break-words text-xs text-foreground">{touch.words}</p>
+      {touch.at && <p className="text-xs text-muted-foreground">{shortDate(touch.at)}</p>}
+    </li>
+  );
+}
 
 /** *folded*: the cell shows on a wide page only. */
 function Cell({ item, folded }: { item: JourneyItem; folded: boolean }) {

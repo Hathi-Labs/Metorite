@@ -77,6 +77,7 @@ import RecordList from "./components/RecordList";
 import ConversionStrip from "./components/ConversionStrip";
 import { stripDealPipeline } from "./lib/funnelStrip";
 import FunnelScreen from "./components/FunnelScreen";
+import LeadReports from "./components/LeadReports";
 import Reports from "./components/Reports";
 import RecordSheet from "./components/RecordSheet";
 import ModuleList from "./components/ModuleList";
@@ -190,6 +191,7 @@ import {
   useFieldLayout,
   useModulesFlag,
   useFunnelFlag,
+  useLeadReportsFlag,
   useJourneyFlag,
   useOwners,
   useLeadPipelines,
@@ -285,6 +287,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // CRX 5a (task 6105): the journey strip on a lead and a deal. The server says it for a
   // Native CRM on `CRM_JOURNEY_STRIP_ORGS` only, so `ctx.mode` adds nothing (see `labels`).
   const journeyFlag = useJourneyFlag(true);
+  // CRX 5d (task 6105): "Leads by month" and "Which source pays", under the Funnel.
+  const leadReportsFlag = useLeadReportsFlag(ctx.mode === "native");
   const canMakeModule = makeModuleOffered({ mode: ctx.mode, flag: modulesFlag, isAdmin: ctx.isAdmin });
   const [makingModule, setMakingModule] = useState(false);
   const [makingRecord, setMakingRecord] = useState(false);
@@ -1504,6 +1508,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               }}
               notice={reportNotice}
               funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} /> : null}
+              leadReports={leadReportsFlag ? <LeadReports reloadToken={funnelReload} /> : null}
             />
           ) : view.tab === "forms" ? (
             // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.

@@ -272,6 +272,15 @@ export function useFunnelFlag(enabled: boolean): boolean {
 }
 
 /**
+ * CRX 5d (task 6105): true when this Native CRM shows "Leads by month" and "Which
+ * source pays" (`cohorts` of `GET /crm/mode`, behind `CRM_COHORTS_ORGS`). The same
+ * one read as the labels. The routes check the flag again.
+ */
+export function useLeadReportsFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.cohorts === true;
+}
+
+/**
  * CRX 5a (task 6105): true when this Native CRM shows the journey strip of a
  * record (`journey` of `GET /crm/mode`, behind `CRM_JOURNEY_STRIP_ORGS`). The same
  * one read as the labels. The route checks the flag again.
