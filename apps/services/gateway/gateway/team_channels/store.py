@@ -6,7 +6,8 @@ This module is the ONE writer of ``team_channel_participants`` and of
 TC-2a (task 6036, ``project-docs/specs/team_chats.md`` §3) makes it the ONE
 writer of the ``team_channels`` row too, and of ``team_channel_readers``:
 :func:`create_channel`, :func:`rename_channel`, :func:`set_keep_days`,
-:func:`set_readers` and :func:`archive_channel`. A reader list names people,
+:func:`set_readers`, :func:`add_readers`, :func:`remove_readers` and
+:func:`archive_channel`. A reader list names people,
 and never a group (D-TCH-3). Nothing here writes a ``team_channel_policies``
 row: a policy rebinds a group for posts, and it must never open the history.
 The one read rule of the history is ``chat_read.readable_channels``.
@@ -410,6 +411,8 @@ SELECT id::text AS id, lower(email) AS email, status
    AND lower(email) = ANY(CAST(:emails AS text[]))
    FOR SHARE
 """
+#: The same read with no lock, for a check before a long work.
+_PEOPLE_CHECK_SQL = _PEOPLE_SQL.replace("FOR SHARE", "")
 
 _READER_ROWS_SQL = f"""
 SELECT r.user_id::text AS id, COALESCE(lower(u.email), r.user_id::text) AS email
@@ -430,6 +433,19 @@ SELECT {_BOUND_ORG}, CAST(:cid AS uuid), u.id, CAST(:by AS text)
    AND u.status = 'active'
    AND u.id = ANY(CAST(:ids AS uuid[]))
 ON CONFLICT (organization_id, channel_id, user_id) DO NOTHING
+RETURNING user_id::text AS id
+"""
+
+#: It asks for no status, so a member who is suspended comes off the list too.
+_REMOVE_READERS_SQL = f"""
+DELETE FROM team_channel_readers r
+ USING app_user u
+ WHERE r.organization_id = {_BOUND_ORG}
+   AND r.channel_id = CAST(:cid AS uuid)
+   AND u.organization_id = r.organization_id
+   AND u.id = r.user_id
+   AND lower(u.email) = ANY(CAST(:emails AS text[]))
+RETURNING lower(u.email) AS email
 """
 
 _DROP_READERS_SQL = f"""
@@ -478,16 +494,22 @@ def _actor(email: str) -> str:
     return value
 
 
-async def _people(db: Any, readers: Iterable[str]) -> dict[str, str]:
+def _addresses(emails: Iterable[str]) -> list[str]:
+    return list(dict.fromkeys(e.strip().lower() for e in emails if e and e.strip()))
+
+
+async def _people(db: Any, readers: Iterable[str], *, lock: bool = True) -> dict[str, str]:
     """The ids of the named people, ``{id: email}``. Each one is an active
-    member of the bound org, and stays so until the caller's transaction ends.
-    Raises :class:`ReaderError` for anyone else and for an empty list."""
-    wanted = list(dict.fromkeys(r.strip().lower() for r in readers if r and r.strip()))
+    member of the bound org. With *lock* each one stays so until the caller's
+    transaction ends. Raises :class:`ReaderError` for anyone else and for an
+    empty list."""
+    wanted = _addresses(readers)
     if not wanted:
         raise ReaderError("no_readers", "a group needs one reader or more")
     # `isprintable` keeps a NUL out of the statement. No address holds one.
     asked = [e for e in wanted if _EMAIL.match(e) and e.isprintable()]
-    rows = (await _execute(db, _PEOPLE_SQL, {"emails": asked})).all()
+    sql = _PEOPLE_SQL if lock else _PEOPLE_CHECK_SQL
+    rows = (await _execute(db, sql, {"emails": asked})).all()
     found = {r._mapping["email"]: r._mapping for r in rows}
     unknown = [e for e in wanted if e not in found]
     if unknown:
@@ -503,7 +525,7 @@ async def create_channel(
     *,
     title: str,
     created_by: str,
-    readers: Iterable[str],
+    readers: Iterable[str] | None,
     keep_days: int | None = DEFAULT_KEEP_DAYS,
 ) -> TeamChannel:
     """Make the record of one WhatsApp group that comes from a file.
@@ -516,14 +538,20 @@ async def create_channel(
     ``bad_actor``) and :class:`ReaderError` (``no_readers``,
     ``unknown_reader``, ``inactive_reader``). Each one comes before the first
     write.
+
+    With ``readers`` None the caller names them with :func:`set_readers` in the
+    SAME transaction. A naming locks the row of each member until the commit,
+    so an import names the readers after its messages.
     """
     name, keep, by = _title(title), _keep(keep_days), _actor(created_by)
-    people = await _people(db, readers)
+    people = {} if readers is None else await _people(db, readers)
     row = (await _execute(db, _INSERT_CHANNEL_SQL, {
         "provider": f"{IMPORT_PREFIX}{uuid.uuid4()}", "title": name, "by": by, "keep": keep,
     })).one()
     channel = _channel(row)
-    await _execute(db, _ADD_READERS_SQL, {"cid": channel.id, "ids": list(people), "by": by})
+    if people:
+        await _execute(
+            db, _ADD_READERS_SQL, {"cid": channel.id, "ids": list(people), "by": by})
     return channel
 
 
@@ -552,7 +580,10 @@ async def set_keep_days(db: Any, channel_id: Any, keep_days: int | None) -> Team
 async def set_readers(
     db: Any, channel_id: Any, readers: Iterable[str], *, changed_by: str,
 ) -> ReaderChange | None:
-    """Make *readers* the whole reader list of the channel, by email.
+    """Make *readers* the whole reader list of the channel, by email. It is
+    for a NEW channel, after its import. A list that is out of date gives a
+    removed person the read again, so a change uses :func:`add_readers` and
+    :func:`remove_readers`.
 
     A person who is not in the list loses the read at the next call. Raises
     :class:`ReaderError` as :func:`create_channel` does, and then the list
@@ -576,6 +607,42 @@ async def set_readers(
         await _execute(db, _ADD_READERS_SQL, {"cid": cid, "ids": new, "by": by})
     return ReaderChange(cid, tuple(sorted(people[u] for u in new)),
                         tuple(sorted(before[u] for u in gone)))
+
+
+async def check_readers(db: Any, readers: Iterable[str]) -> None:
+    """Raise :class:`ReaderError` as a naming of *readers* would. It takes no
+    lock, so a naming after it checks again."""
+    await _people(db, readers, lock=False)
+
+
+async def add_readers(
+    db: Any, channel_id: Any, readers: Iterable[str], *, added_by: str,
+) -> tuple[str, ...]:
+    """Name *readers* for an active channel of the bound org, by email. The
+    caller resolved the channel. Gives the people who are new on the list.
+
+    It takes no lock on the channel, so it never waits for an import. Raises
+    :class:`ReaderError`, and then nobody is new.
+    """
+    by = _actor(added_by)
+    people = await _people(db, readers)
+    rows = (await _execute(db, _ADD_READERS_SQL, {
+        "cid": str(channel_id), "ids": list(people), "by": by})).all()
+    return tuple(sorted(people[r._mapping["id"]] for r in rows))
+
+
+async def remove_readers(db: Any, channel_id: Any, readers: Iterable[str]) -> tuple[str, ...]:
+    """Take *readers* off the list of a channel of the bound org, by email.
+    Gives the people who were on it. The last one may go.
+
+    A person whom the admin takes off loses the read at once (§4). So this
+    takes no lock on the channel or on a member, and it waits for no import.
+    """
+    # `isprintable` keeps a NUL out of the statement. No address holds one.
+    emails = [e for e in _addresses(readers) if e.isprintable()]
+    rows = (await _execute(
+        db, _REMOVE_READERS_SQL, {"cid": str(channel_id), "emails": emails})).all()
+    return tuple(sorted(r._mapping["email"] for r in rows))
 
 
 async def drop_reader(db: Any, user_id: str) -> int:
