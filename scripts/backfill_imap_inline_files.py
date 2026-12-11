@@ -2,8 +2,8 @@
 """Add the inline files of IMAP mail that is stored already (task 6040).
 
 The import lists an inline file since task 6040. A mail from before has no
-row for one, and no sync reads it again. This script reads each mail of ONE
-mailbox once more, newest first, and adds the rows of its inline files.
+row for one. The sync adds them by itself (``transport/imap_inline_files``).
+This script does it at once for ONE mailbox, newest first, with the same scan.
 
 It calls no model, changes no mail, and leaves each mail unread. It is a dry
 run unless you pass ``--apply``. Spec: ``email_app_master_plan.md`` §10.4.12.
@@ -31,25 +31,9 @@ from typing import Any
 #: The faults in a row after which the run stops.
 MAX_FAULTS = 5
 
-_FLAG_SQL = (
-    "UPDATE email_messages SET has_attachments = true"
-    " WHERE id = CAST(:id AS uuid) AND has_attachments IS DISTINCT FROM true")
-
-
-def _rows_sql() -> str:
-    from gateway.routes.email.core import _STORED_MESSAGE_ID_EXPR
-
-    return (
-        f"SELECT id, provider_message_id, received_at, {_STORED_MESSAGE_ID_EXPR} AS message_id"
-        " FROM email_messages"
-        " WHERE account_id = CAST(:account AS uuid)"
-        " AND received_at > now() - make_interval(days => :days)"
-        " AND received_at < CAST(:before AS timestamptz)"
-        " AND EXISTS (SELECT 1 FROM email_accounts ea"
-        "  WHERE ea.id = email_messages.account_id AND ea.provider = 'imap')"
-        " AND NOT EXISTS (SELECT 1 FROM email_attachments a"
-        "  WHERE a.message_id = email_messages.id AND a.provider_part_id LIKE 'i%')"
-        " ORDER BY received_at DESC, id LIMIT :mails")
+#: The counts that the last line prints.
+_COUNTS = ("read", "with_files", "files", "other_mail", "moved", "no_file", "too_large",
+           "faults")
 
 
 async def run(
@@ -59,69 +43,21 @@ async def run(
     """The counts of one run. ``next`` is the date that the next run goes on
     before, or None when no mail is left. ``stopped`` is true when the faults
     stopped the run, and ``first_fault`` is the date of the newest mail that had
-    one."""
-    from email_ingestion.providers.imap import _message_id_key
-    from gateway.db import tenant_session
-    from gateway.routes.email.core import _provider_for_account_any
-    from gateway.routes.email.transport.messages import _insert_attachments
-    from sqlalchemy import text
+    one. The sync runs the same scan (``transport/imap_inline_files``)."""
+    from gateway.routes.email.transport import imap_inline_files as files
 
-    got: dict[str, Any] = {
-        "read": 0, "with_files": 0, "files": 0, "other_mail": 0, "moved": 0, "faults": 0,
-        "next": None, "stopped": False, "first_fault": None}
-    async with tenant_session(org) as db:
-        rows = (await db.execute(text(_rows_sql()), {
-            "account": account, "days": days, "before": before, "mails": mails})).fetchall()
-        if not rows:
-            return got
-        provider, _store, _owner = await _provider_for_account_any(db, account)
-    faults: list[datetime] = []  # the dates of the faults in a row
     try:
-        if not await provider.authenticate():
-            raise SystemExit("The sign-in of this mailbox failed. Nothing ran.")
-        for row in rows:
-            try:
-                mail = await provider.get_message(row.provider_message_id)
-            except ValueError:  # the provider holds no mail at this id now
-                got["moved"] += 1
-                faults.clear()
-                continue
-            except Exception as exc:
-                got["faults"] += 1
-                faults.append(row.received_at)
-                got["first_fault"] = got["first_fault"] or row.received_at
-                print(f"fault: {type(exc).__name__}", flush=True)
-                if len(faults) >= MAX_FAULTS:
-                    got["stopped"] = True
-                    break
-                continue
-            faults.clear()
-            got["read"] += 1
-            key = _message_id_key(mail.internet_message_id)
-            if not key or key != _message_id_key(row.message_id):
-                got["other_mail"] += 1
-                continue
-            files = [a for a in mail.attachments if str(a.provider_part_id).startswith("i")]
-            if files:
-                got["with_files"] += 1
-                got["files"] += len(files)
-            if files and apply:
-                async with tenant_session(org) as db:
-                    # Each file of the mail, so that an attachment finds its own
-                    # old row first. An old row has no part id, and an inline
-                    # file of the same name and size would take it.
-                    await _insert_attachments(db, str(row.id), mail.attachments)
-                    await db.execute(text(_FLAG_SQL), {"id": str(row.id)})
-            await asyncio.sleep(pause_s)
-        # The rows come newest first. A microsecond more takes each mail of the
-        # same second again, and a mail that is done costs nothing.
-        if faults:
-            got["next"] = faults[0] + timedelta(microseconds=1)
-        elif len(rows) >= mails:
-            got["next"] = rows[-1].received_at + timedelta(microseconds=1)
-    finally:
-        await provider.close_open_connection()
-    return got
+        got = await files.scan(
+            org, account, files.Place(before, files.START.id), days=days, mails=mails,
+            apply=apply, max_faults=MAX_FAULTS, pause_s=pause_s)
+    except files.SignInFailed:
+        raise SystemExit("The sign-in of this mailbox failed. Nothing ran.") from None
+    # A microsecond more takes each mail of the same second again, and a mail
+    # that is done costs little.
+    at = got.last_faults or (None if got.done else got.place.at)
+    return {**{name: got.counts[name] for name in _COUNTS},
+            "next": at and at + timedelta(microseconds=1),
+            "stopped": got.stopped, "first_fault": got.first_fault}
 
 
 def main(argv: list[str] | None = None) -> int:

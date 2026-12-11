@@ -58,6 +58,7 @@ import {
 import { STRIP_SHARE_DAY, STRIP_SHARE_WEEK, allDayRow, laneSegments, entryLabel, segmentsForDay, splitByTasks, taskInset, type ExternalView } from "../lib/externalEntries";
 import { ExternalAllDayRow } from "./ExternalAllDayRow";
 import { MeetingActions } from "./MeetingActions";
+import { MEETING_DRAG_TYPE, canChange } from "../lib/meetingChange";
 import { externalLook } from "./externalLook";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
@@ -150,6 +151,7 @@ export function TimeGrid({
   onOpenExternal,
   onMeetingCopy,
   onMeetingRetry,
+  onMoveMeeting,
   reserveAllDay = false,
 }: {
   days: Date[];
@@ -209,6 +211,8 @@ export function TimeGrid({
   onMeetingCopy?: (url: string) => void;
   /** Try the send of a failed meeting again (MEET-2). */
   onMeetingRetry?: (id: string) => void;
+  /** MEET-3: a drop moved a sent meeting. The parent asks the confirm before anything goes. */
+  onMoveMeeting?: (id: string, to: ZonedTime) => void;
   /** Flag on: keep the all-day row's height, so the body does not jump on a load. */
   reserveAllDay?: boolean;
 }) {
@@ -285,6 +289,12 @@ export function TimeGrid({
       dropReminder(e, day, pin);
       return;
     }
+    // MEET-3: a sent meeting has its own drag type too. It never reaches `reschedule`.
+    const meet = e.dataTransfer.getData(MEETING_DRAG_TYPE);
+    if (meet) {
+      dropMeeting(e, day, meet);
+      return;
+    }
     const raw = e.dataTransfer.getData(DRAG_TYPE);
     if (!raw) return;
     let p: DragPayload;
@@ -323,6 +333,26 @@ export function TimeGrid({
       dayStart * 60 + snap(((e.clientY - rect.top) / HOUR_PX) * 60 - p.grabOffsetMins);
     const to = dropTime(day, mins, reminderZone);
     if (to) onMoveReminder?.(p.id, to);
+  };
+
+  const dropMeeting = (e: React.DragEvent, day: Date, raw: string) => {
+    let p: { id: string; grabOffsetMins: number };
+    try {
+      p = JSON.parse(raw) as { id: string; grabOffsetMins: number };
+    } catch {
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const mins = dayStart * 60 + snap(((e.clientY - rect.top) / HOUR_PX) * 60 - p.grabOffsetMins);
+    const to = dropTime(day, mins, reminderZone);
+    if (to) onMoveMeeting?.(p.id, to);
+  };
+
+  const onMeetingDragStart = (e: React.DragEvent, id: string) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const grabOffsetMins = ((e.clientY - rect.top) / HOUR_PX) * 60;
+    e.dataTransfer.setData(MEETING_DRAG_TYPE, JSON.stringify({ id, grabOffsetMins }));
+    e.dataTransfer.effectAllowed = "move";
   };
 
   const onPinDragStart = (e: React.DragEvent, row: CalReminder) => {
@@ -716,11 +746,15 @@ export function TimeGrid({
                     // MEET-2: a meeting that Metorite sends. The block holds the title as a
                     // button and, under it, the send state with Join, Copy link or Try again.
                     if (x.meeting) {
+                      // MEET-3: a sent meeting moves by drag, after the confirm of the parent.
+                      const movable = !!onMoveMeeting && canChange(x);
                       return (
                         <div
                           key={`ex-${x.id}-${seg.startMin}`}
                           data-external-strip={strip ? "" : undefined}
                           data-meeting-state={x.meeting.state}
+                          draggable={movable || undefined}
+                          onDragStart={movable ? (e) => onMeetingDragStart(e, x.id) : undefined}
                           className={`absolute flex flex-col overflow-hidden rounded-md px-1.5 py-0.5 text-[11px] leading-tight ${strip ? "z-10" : ""} ${externalLook(x)}`}
                           style={{
                             top: Math.max(0, top) + 1,
