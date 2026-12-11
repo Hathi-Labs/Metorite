@@ -288,6 +288,28 @@ def words(touch: Mapping[str, Any], form_name: str | None) -> str:
     return ", ".join(said)
 
 
+def latest_source_sql(alias: str) -> str:
+    """The source that the LATEST touch of a lead gives, as SQL: the tag of its
+    last web form, or NULL when that form has no tag, or when it is the form of
+    the first touch. Then ``lead_source`` says it (rung 5d). It is the rule of
+    :func:`of_new_lead`, which fills ``lead_source`` from the tag."""
+    return (f"CASE WHEN {alias}.latest_touch IS DISTINCT FROM {alias}.first_touch "
+            f"THEN NULLIF(trim({alias}.latest_touch ->> 'tag'), '') END")
+
+
+async def first_of(db: Any, org: str | None, row: Any) -> tuple[str, str | None] | None:
+    """The first touch of ONE lead or deal as ``(words, at)``, for the journey
+    strip (rung 5d). None for an org off the flag, or for no touch. It sends no
+    SQL then."""
+    touch = _stored(getattr(row, "first_touch", None)) if flags.touch_allowed(org) else None
+    if not touch:
+        return None
+    ids = [i for i in [str(touch.get("form_id") or "")] if _UUID.match(i)]
+    found = (await db.execute(text(_FORM_NAMES_SQL), {"ids": ids})).first() if ids else None
+    said = words(touch, found.name if found is not None else None)
+    return (said, str(touch.get("at") or "")[:40] or None) if said else None
+
+
 async def attach(db: Any, org: str | None, entity: Any, row: Any, wired: dict[str, Any]) -> None:
     """Put ``touch`` on the read of ONE lead or deal: ``came_from`` and
     ``came_at``, and ``latest`` and ``latest_at`` for a later touch. Each text
@@ -321,7 +343,9 @@ __all__ = [
     "attach",
     "clear_copies",
     "copied_to_deal",
+    "first_of",
     "hidden_columns",
+    "latest_source_sql",
     "move_latest",
     "of_new_deal",
     "of_new_lead",

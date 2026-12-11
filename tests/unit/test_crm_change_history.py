@@ -89,6 +89,9 @@ LOGGED: dict[str, str] = {
     "POST /crm/value-groups/suggest": "the suggested value groups (company), one row for each",
     "PATCH /crm/value-groups/{group_id}": "a value group edit (company); Undo puts it back",
     "DELETE /crm/value-groups/{group_id}": "a value group delete (company); Undo brings it back",
+    # CRX 6a (task 2735): one row at the end of an import (company). Undo takes it back.
+    "POST /crm/imports/{import_id}/start": "an import of a file (company); Undo takes it back",
+    "POST /crm/imports/{import_id}/stop": "an import that an admin ended (company)",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
     "PUT /crm/pipelines/{pipeline_id}/stages/order":
         "the stage order of one pipeline (team)",
@@ -134,6 +137,7 @@ LOGGED: dict[str, str] = {
 #: and the R8 part below proves it: a registry hides the call from the scan.
 HISTORY: dict[str, str] = {
     "POST /crm/change-history/{change_id}/undo": "the Undo of one change",
+    "POST /crm/imports/{import_id}/undo": "the Undo of one import, through the one above",
     # CRX 2b (task 6056): it runs that same Undo for the delete of one group.
     # `test_crm_value_groups_r8.py` proves the history row.
     "POST /crm/value-groups/{group_id}/restore": "the Undo of a value group delete (company)",
@@ -177,6 +181,11 @@ PENDING: dict[str, str] = {
 
 #: Write routes that CRM-M1 never logs, each with the reason.
 OUT: dict[str, str] = {
+    "POST /crm/imports": "reads a file into a draft; it makes no record and changes no set-up value",
+    "PATCH /crm/imports/{import_id}": "an edit of that draft",
+    "DELETE /crm/imports/{import_id}": "the delete of that draft",
+    "PUT /crm/views/{view_id}/pin": "the member's own CRM Home; it changes no view (CRX 5e)",
+    "DELETE /crm/views/{view_id}/pin": "the member's own CRM Home; it changes no view (CRX 5e)",
     "POST /crm/cutover/start": "the switch to Native: one-way, its own audit line",
     "POST /crm/cutover": "the switch to Native: one-way, its own audit line",
     "POST /crm/reset": "the start over: one-way, its own acb_audit line",

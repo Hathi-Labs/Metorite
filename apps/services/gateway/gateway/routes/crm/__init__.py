@@ -88,6 +88,20 @@ migration; the weighted-₹ expression it shares with ``pipeline`` lives in
 pipeline came, and where they dropped off. Read only. Its module docstring
 holds the rules of the numbers. An org outside ``CRM_FUNNEL_ORGS`` gets 404.
 
+``flow.py`` is CRX rung 5c (task 6113, ``crm_complete.md`` §7a) — ``GET
+/crm/reports/flow`` and ``/crm/reports/cumulative``, with their ``/records``: the
+flow chart and the cumulative flow. Read only. Its module docstring holds the
+rules of the numbers. An org outside ``CRM_FLOW_ORGS`` gets 404.
+
+``cohorts.py`` is CRX rung 5d (task 6126, ``crm_complete.md`` §7a) — ``GET
+/crm/reports/cohorts`` and ``/crm/reports/sources``, each with its ``/records``:
+the leads of each month, and the won money of each source. Read only. It counts
+the records of ``funnel.py``. An org outside ``CRM_COHORTS_ORGS`` gets 404.
+
+``saved_funnels.py`` is CRX rung 5e (``crm_complete.md`` §7a) — the rules of a
+saved view of ``funnel``, for ``views.py``. It has no route. An org outside
+``CRM_SAVED_FUNNELS_ORGS`` has no saved funnel.
+
 ``journey.py`` is CRX rung 5a (task 6105, ``crm_complete.md`` §7a) — ``GET
 /crm/leads/{id}/journey`` and the one of a deal: the stages that one record went
 through, with the time in each. Read only. Its module docstring holds the rules.
@@ -176,6 +190,11 @@ groups of the values of a field, and the readers that count them (tables
 ``crm_value_groups`` and ``crm_value_group_members``). An org outside
 ``CRM_VALUE_GROUPS_ORGS`` gets 404.
 
+``imports.py`` is CRX rung 6a (task 2735) — ``/crm/imports``, the import of a CSV
+or an Excel file, with Undo (migration 716, ``crm_import_runs`` and
+``crm_import_rows``). ``import_plan.py`` is its pure half. An org outside
+``CRM_IMPORT_ORGS`` gets 404.
+
 ``form_module.py`` is WF-2c (task 5896): a module of the company as the place
 of a form's answers. It adds no route. It is one ``TargetSource`` of
 ``gateway/form_targets.py``.
@@ -246,6 +265,7 @@ from gateway.routes.crm import aggregate as _aggregate  # noqa: F401
 from gateway.routes.crm import analysis as _analysis  # noqa: F401
 from gateway.routes.crm import catalogue as _catalogue  # noqa: F401
 from gateway.routes.crm import change_log as _change_log  # noqa: F401
+from gateway.routes.crm import cohorts as _cohorts  # noqa: F401
 from gateway.routes.crm import connection as _connection  # noqa: F401
 from gateway.routes.crm import convert_mapping as _convert_mapping  # noqa: F401
 from gateway.routes.crm import cutover as _cutover  # noqa: F401
@@ -255,6 +275,7 @@ from gateway.routes.crm import export as _export  # noqa: F401
 from gateway.routes.crm import field_rules as _field_rules  # noqa: F401
 from gateway.routes.crm import field_studio as _field_studio  # noqa: F401
 from gateway.routes.crm import fields as _fields  # noqa: F401
+from gateway.routes.crm import flow as _flow  # noqa: F401
 from gateway.routes.crm import form_again as _form_again  # noqa: F401
 from gateway.routes.crm import form_embed as _form_embed  # noqa: F401
 from gateway.routes.crm import form_new_module as _form_new_module  # noqa: F401
@@ -266,6 +287,7 @@ from gateway.routes.crm import forms as _forms  # noqa: F401
 from gateway.routes.crm import funnel as _funnel  # noqa: F401
 from gateway.routes.crm import home as _home  # noqa: F401
 from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401
+from gateway.routes.crm import imports as _imports  # noqa: F401
 from gateway.routes.crm import journey as _journey  # noqa: F401
 from gateway.routes.crm import mapping_plans as _mapping_plans  # noqa: F401
 from gateway.routes.crm import modules as _modules  # noqa: F401

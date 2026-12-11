@@ -99,6 +99,7 @@ from gateway.routes.crm.core import (
     checked_uuid,
     is_mirror_mode,
     now,
+    own_stage_order,
     pipeline_scope_sql,
     pipeline_takes_unset,
     read_deal_stages,
@@ -306,6 +307,8 @@ class _Scope:
     pipeline_id: str
     where: str
     params: dict[str, Any]
+    #: The board ranks the stages by the places of this pipeline (CRM-M3c).
+    own_order: bool = False
 
 
 async def _deal_scope(db: Any, pipeline_id: str | None) -> _Scope | None:
@@ -340,6 +343,7 @@ async def _deal_scope(db: Any, pipeline_id: str | None) -> _Scope | None:
         pipeline_id=wanted,
         where=pipeline_scope_sql(await pipeline_takes_unset(db, wanted)),
         params={"pipeline_id": wanted},
+        own_order=await own_stage_order(db, wanted),
     )
 
 
@@ -485,7 +489,8 @@ async def pipeline_totals(db: Any, pipeline_id: str | None = None) -> PipelineRe
     if scope is not None:
         # One pipeline: the rows follow the board (a new stage can sit anywhere).
         every = _in_board_order(
-            every, _pipeline_ranks(every, mirror=await is_mirror_mode(db, None)),
+            every, _pipeline_ranks(
+                every, mirror=await is_mirror_mode(db, None), own_order=scope.own_order),
         )
     lanes = [lane for lane in every if getattr(lane, "type", "open") in WEIGHTED_TYPES]
     currencies = await _currencies(db, scope)
@@ -594,7 +599,8 @@ async def funnel_report(
                 text("SELECT id, status_id FROM crm_deals"), {},
             )).fetchall()
         else:
-            positions = _pipeline_ranks(lanes, mirror=await is_mirror_mode(db, None))
+            positions = _pipeline_ranks(
+                lanes, mirror=await is_mirror_mode(db, None), own_order=scope.own_order)
             known = {lane.name for lane in await read_deal_stages(db)}
             deals = (await db.execute(
                 text(f"SELECT id, status_id FROM crm_deals WHERE {scope.where}"),
@@ -638,17 +644,22 @@ async def funnel_report(
         )
 
 
-def _pipeline_ranks(lanes: list[Any], *, mirror: bool = False) -> dict[str, float]:
+def _pipeline_ranks(
+    lanes: list[Any], *, mirror: bool = False, own_order: bool = False,
+) -> dict[str, float]:
     """The place of each lane of one pipeline, for "got past this stage".
 
     Each lane gets its OWN rank (no two tie), in the order that the Deals
     board shows (``lib/board.ts`` ``orderLanes``).
 
     **Native mode:** the order of the organization, ``position``, then the name.
-    The Settings reorder writes ``crm_deal_statuses.position`` only, and a new
-    stage lands after Closed Lost in the pipeline's own list, so the list
-    index is not the board order. A won or lost stage follows every open one,
-    so reaching it counts as getting past each open stage.
+    Off ``CRM_STAGE_EDIT_ORGS`` the Settings reorder writes
+    ``crm_deal_statuses.position`` only, and a new stage lands after Closed Lost
+    in the pipeline's own list, so the list index is not the board order. With
+    *own_order* (``core.own_stage_order``, CRM-M3c) the places of the pipeline go
+    first, and a stage that it does not list follows those. In each case a won
+    or lost stage follows every open one, so reaching it counts as getting past
+    each open stage.
 
     **Mirror mode:** a listed stage takes its index in the pipeline's own order.
     A HELD stage (one that the pipeline does not list and that still holds a
@@ -662,7 +673,8 @@ def _pipeline_ranks(lanes: list[Any], *, mirror: bool = False) -> dict[str, floa
     if not mirror:
         def native_key(lane: Any) -> tuple[Any, ...]:
             closing = getattr(lane, "type", "open") in CLOSING_TYPES
-            return (closing, *own(lane))
+            place = getattr(lane, "pipeline_position", None) if own_order else None
+            return (closing, place is None, int(place or 0), *own(lane))
 
         ordered = sorted(lanes, key=native_key)
         return {lane.name: float(i) for i, lane in enumerate(ordered)}

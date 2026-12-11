@@ -258,10 +258,15 @@ export class AgentsError extends Error {
   }
 }
 
-/** The member's list: the rows, and whether Change access is on (EA-17c-2). */
+/**
+ * The member's list: the rows, whether Change access is on (EA-17c-2), and
+ * whether one press starts an agent (FORGE-9a). An older gateway sends
+ * neither, and that reads as off.
+ */
 export interface MyAgents {
   connections: AgentConnection[];
   changeAccess: boolean;
+  quickStart: boolean;
 }
 
 async function readBody(res: Response): Promise<MyAgents | null> {
@@ -271,10 +276,12 @@ async function readBody(res: Response): Promise<MyAgents | null> {
   const body = (await res.json().catch(() => ({}))) as {
     connections?: AgentConnection[];
     change_access?: unknown;
+    quick_start?: unknown;
   };
   return {
     connections: Array.isArray(body.connections) ? body.connections : [],
     changeAccess: body.change_access === true,
+    quickStart: body.quick_start === true,
   };
 }
 
