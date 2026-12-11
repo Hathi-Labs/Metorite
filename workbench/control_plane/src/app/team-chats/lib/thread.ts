@@ -61,6 +61,16 @@ export function messageView(m: ChatMessage): MessageView {
   return { quiet: `${what}, not brought in`, icon, text: caption.trim() };
 }
 
+/**
+ * The words of a message that a quote shows, on one line. It leaves out the
+ * line that a phone writes in place of a photo. A voice note gives "".
+ */
+export function quoteOf(body: string): string {
+  const [first, ...rest] = body.trim().split("\n");
+  const words = Object.hasOwn(PLACEHOLDERS, first.trim().toLowerCase()) ? rest.join(" ") : body;
+  return words.replace(/\s+/g, " ").trim();
+}
+
 // ── Runs and days ───────────────────────────────────────────────────────────
 
 export type ThreadItem =

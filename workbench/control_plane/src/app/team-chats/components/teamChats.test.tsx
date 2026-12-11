@@ -9,7 +9,9 @@ import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import type { Insight } from "../lib/api";
 import PeoplePicker, { keepEnter } from "./PeoplePicker";
+import { Item } from "./WhatHappened";
 
 const read = (file: string) =>
   readFileSync(path.join(__dirname, file), "utf-8").replace(/\r\n/g, "\n").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
@@ -58,6 +60,32 @@ describe("who can read a group", () => {
     expect(dialog.slice(dialog.indexOf("function PeopleDialog"))).not.toContain("no_readers");
     expect(picker([], true)).toContain("Nobody can read this group until you add a person.");
     expect(picker([], false)).toContain("Only these people can read it, not even other admins.");
+  });
+});
+
+describe("an item of What happened (team_chats.md §7.7)", () => {
+  const item: Insight = {
+    id: "i1", kind: "promise", label: "Will send the quote", sure: true, state: "open",
+    message_id: "m1", sent_at: "2026-12-09T12:00:00Z", sender: "Arun", body: "kal bhej dunga",
+  };
+  const html = (over: Partial<Insight> = {}) =>
+    renderToStaticMarkup(<Item item={{ ...item, ...over }} href="/team-chats/c1?message=m1" onPick={() => {}} />);
+
+  it("shows the heading, the person, the time, the words and the link", () => {
+    for (const part of ["Promised", "Arun", "9 Dec", "Will send the quote", "“kal bhej dunga”", 'href="/team-chats/c1?message=m1"']) {
+      expect(html()).toContain(part);
+    }
+  });
+
+  it("says Maybe for an item that is not sure, and for no other one", () => {
+    expect(html({ sure: false })).toContain(">Maybe<");
+    expect(html()).not.toContain("Maybe");
+  });
+
+  it("a voice note has a label and no quote", () => {
+    expect(html({ body: "" })).toContain("Will send the quote");
+    expect(html({ body: "" })).not.toContain("“");
+    expect(html({ body: "<Media omitted>" })).not.toContain("“");
   });
 });
 
