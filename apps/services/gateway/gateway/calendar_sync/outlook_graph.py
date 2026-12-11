@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from acb_common.brand import current_brand
 from acb_common.ical import norm_uid, recurrence_id_date, recurrence_id_timed
 from acb_common.invite import address
-from gateway.calendar_sync.provider import RemoteEvent, OutEvent, clean_title
+from gateway.calendar_sync.provider import OutEvent, OutMeeting, RemoteEvent, clean_title
 
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 
@@ -443,6 +443,34 @@ def event_payload(
         body["body"] = {"contentType": "text", "content": notes}
     if location:
         body["location"] = {"displayName": location}
+    return body
+
+
+def conference_url(ev: Mapping[str, Any]) -> Optional[str]:
+    """The join link of a Graph event (MEET-1 reads it from a create)."""
+    return _conference_url(ev)
+
+
+def meeting_payload(meeting: OutMeeting) -> dict[str, Any]:
+    """``OutMeeting`` of MEET-1 to a Graph body: the guests as required
+    attendees, a Teams call, and the ``transactionId``."""
+    notes = meeting.notes or ""
+    location = meeting.location
+    if meeting.call == "link" and meeting.link:
+        notes = f"{notes}\n\nJoin: {meeting.link}".strip()
+        location = location or meeting.link
+    body = event_payload(
+        title=meeting.title, starts_at=meeting.starts_at, ends_at=meeting.ends_at,
+        start_date=meeting.start_date, end_date=meeting.end_date,
+        notes=notes or None, location=location, busy=meeting.busy)
+    body["transactionId"] = meeting.client_id[:255]
+    if meeting.guests:
+        body["attendees"] = [
+            {"emailAddress": {"address": g.email, **({"name": g.name} if g.name else {})},
+             "type": "required"} for g in meeting.guests]
+    if meeting.call == "teams":
+        body["isOnlineMeeting"] = True
+        body["onlineMeetingProvider"] = "teamsForBusiness"
     return body
 
 
