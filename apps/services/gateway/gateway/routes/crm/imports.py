@@ -1044,14 +1044,14 @@ async def upload_import(
 
 
 @router.get("/imports", response_model=ImportsOut, dependencies=_ADMIN)
-async def list_imports() -> ImportsOut:
+async def list_imports(_user: UserContext = Depends(get_current_user)) -> ImportsOut:
     async with _tenant_session() as db:
         rows = (await db.execute(text(_LIST_SQL), {"org": _org()})).fetchall()
     return ImportsOut(imports=[_out(r) for r in rows])
 
 
 @router.get("/imports/{import_id}", response_model=ImportOut, dependencies=_ADMIN)
-async def get_import(import_id: str) -> ImportOut:
+async def get_import(import_id: str, _user: UserContext = Depends(get_current_user)) -> ImportOut:
     async with _tenant_session() as db:
         run = await _run(db, import_id)
         return _out(run, await _plan(db, run) if run.state == "draft" else None)
@@ -1065,7 +1065,9 @@ async def _draft(db: Any, import_id: str) -> Any:
 
 
 @router.patch("/imports/{import_id}", response_model=ImportOut, dependencies=_ADMIN)
-async def change_import(import_id: str, request: Request) -> ImportOut:
+async def change_import(
+    import_id: str, request: Request, _user: UserContext = Depends(get_current_user),
+) -> ImportOut:
     body = await _read_body(request, ImportPatch)
     async with _tenant_session() as db:
         run = await _draft(db, import_id)
@@ -1087,7 +1089,7 @@ async def change_import(import_id: str, request: Request) -> ImportOut:
 
 
 @router.delete("/imports/{import_id}", status_code=204, dependencies=_ADMIN)
-async def remove_import(import_id: str) -> Response:
+async def remove_import(import_id: str, _user: UserContext = Depends(get_current_user)) -> Response:
     """Remove a draft. An import that started stays in the list."""
     async with _tenant_session() as db:
         await _draft(db, import_id)
@@ -1098,7 +1100,7 @@ async def remove_import(import_id: str) -> Response:
 
 
 @router.post("/imports/{import_id}/start", response_model=ImportOut, dependencies=_ADMIN)
-async def start_import(import_id: str) -> ImportOut:
+async def start_import(import_id: str, _user: UserContext = Depends(get_current_user)) -> ImportOut:
     """Start a draft, or go on with one that paused. A second call changes nothing."""
     async with _tenant_session() as db:
         await refuse_in_mirror_mode(db, "mirror_mode_import", _MIRROR)
@@ -1125,7 +1127,7 @@ async def start_import(import_id: str) -> ImportOut:
 
 
 @router.post("/imports/{import_id}/stop", response_model=ImportOut, dependencies=_ADMIN)
-async def stop_import(import_id: str) -> ImportOut:
+async def stop_import(import_id: str, _user: UserContext = Depends(get_current_user)) -> ImportOut:
     """End a running import. The records that it made stay, and Undo is offered."""
     async with _tenant_session() as db:
         run = await _run(db, import_id, lock=True)
@@ -1155,7 +1157,7 @@ _LEFT_OUT = {"bad": "Not imported", "skipped": "Duplicate, left as it was",
 
 
 @router.get("/imports/{import_id}/report.csv", dependencies=_ADMIN)
-async def import_report(import_id: str) -> Response:
+async def import_report(import_id: str, _user: UserContext = Depends(get_current_user)) -> Response:
     """The rows that were left out, and the ones to check, with the reason and
     their cells. ``csv_document`` makes each cell safe for a spreadsheet."""
     async with _tenant_session() as db:
