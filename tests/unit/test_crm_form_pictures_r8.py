@@ -318,7 +318,7 @@ class TestTheShelf:
         """Mutations: no cap -> 101 rows -> red. A sweep with no look at the
         forms, or with no age -> a row that is in use, or young, is gone -> red."""
         org = pics.org_a
-        old = _fill(pics, org, 98, hours=2)
+        old = _fill(pics, org, 98, hours=13)
         young = _fill(pics, org, 1)
         theirs = _fill(pics, pics.org_b, 3, hours=99)
         draft, live, gone = old[0], old[1], old[2]
@@ -340,14 +340,14 @@ class TestTheShelf:
         assert (res.status_code, _code(res)) == (409, "pictures_full")
         assert "100 pictures" in res.json()["detail"]["message"]
         assert len(_rows(pics, pics.org_a)) == 100
-        # An hour later the uploads of one member that no form uses make room.
-        _exec(pics, "UPDATE crm_form_pictures SET uploaded_at = now() - interval '59 minutes' "
+        # A picture can be on the screen of a member, unsaved, for a day of work.
+        _exec(pics, "UPDATE crm_form_pictures SET uploaded_at = now() - interval '719 minutes' "
                     "WHERE id <> CAST(:i AS uuid)", i=first)
         assert (await _add(pics, pics.org_a, JPEG + b"new")).status_code == 409
         # A picture that the org holds is still there to use, and another org has room.
         assert await _added(pics, pics.org_a) == first
         assert (await _add(pics, pics.org_b)).status_code == 201
-        _exec(pics, "UPDATE crm_form_pictures SET uploaded_at = now() - interval '61 minutes' "
+        _exec(pics, "UPDATE crm_form_pictures SET uploaded_at = now() - interval '721 minutes' "
                     "WHERE id <> CAST(:i AS uuid)", i=first)
         new = await _added(pics, pics.org_a, JPEG + b"new")
         assert {r.id for r in _rows(pics, pics.org_a)} == {first, new}

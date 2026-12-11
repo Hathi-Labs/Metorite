@@ -50,9 +50,11 @@ from tests.unit.test_email_imap_files import (  # noqa: F401
     PDF_2,
     _add,
     _assert_non_priv,
+    _attached_mail,
     _bound,
     _BytesRedis,
     _encodings,
+    _inline_files,
     _mail,
     _Mailbox,
     _nested,
@@ -218,6 +220,27 @@ def _words(msg: Any) -> str:
 
 
 # ── The files ───────────────────────────────────────────────────────────────
+
+
+async def test_a_pasted_picture_and_an_inline_file_go_with_the_forward(monkeypatch) -> None:
+    """Task 6040: each is a file of the mail now, so a forward carries it."""
+    h = _Forward(monkeypatch, _inline_files())
+    files = await h.store()
+    out = await h.send(note="See it.")
+    names = ["quote.pdf", "last.pdf", "inline.pdf", "scan.xls", "photo.png"]
+    assert [f.filename for f in files] == names == out["attachments"]
+    assert [name for name, _data in _parts(h.mail())] == names
+    assert "The body." in _words(h.mail())
+
+
+async def test_an_attached_mail_goes_with_the_forward_as_one_mail(monkeypatch) -> None:
+    """It had no bytes before task 6040, and the forward was refused."""
+    h = _Forward(monkeypatch, _attached_mail())
+    await h.store()
+    await h.send()
+    kinds = [(p.get_content_type(), p.get_filename()) for p in h.mail().iter_attachments()]
+    assert kinds == [("message/rfc822", "attachment-0"), ("application/pdf", "inner.pdf"),
+                     ("application/pdf", "outer.pdf")]
 
 
 async def test_the_files_and_the_body_come_from_one_read(monkeypatch) -> None:
@@ -490,6 +513,16 @@ async def test_the_files_over_25_mb_are_refused_before_the_read(monkeypatch) -> 
     row.size_bytes = fwd.MAX_FORWARD_BYTES + 1
     assert (await h.refused()).status_code == 413
     assert h.box.server.log == []
+
+
+async def test_a_mail_over_the_cap_of_the_read_says_that_nothing_was_sent(monkeypatch) -> None:
+    """The 413 of the read had no word about the send (task 6040)."""
+    h = _Forward(monkeypatch, _nested())
+    await h.store()
+    monkeypatch.setattr(imap_mod, "FILE_MAIL_MAX_BYTES", 10)
+    err = await h.refused()
+    assert err.status_code == 413
+    assert err.detail.startswith(fwd.FILES_UNREAD) and "nothing was sent" in err.detail
 
 
 NO = send.MAIL_SERVER_REFUSED_PREFIX
