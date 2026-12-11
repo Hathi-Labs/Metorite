@@ -433,6 +433,11 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
+#: The form of the rule that the model reads with ``ATTACHMENT_OCR`` off and on
+#: (task 6040). On is the default.
+_RULES = {False: addendum.IMAGE_CALL_RULE, True: addendum.IMAGE_CALL_RULE_OCR}
+
+
 def test_the_docstring_carries_the_rule_in_full() -> None:
     """A native agent reads no addendum, so the docstring holds the rule."""
     doc = _flat(inspect.getdoc(tools.analyze_image) or "")
@@ -442,8 +447,10 @@ def test_the_docstring_carries_the_rule_in_full() -> None:
         assert word in doc, word
 
 
+@pytest.mark.parametrize("ocr", [False, True], ids=["ocr-off", "ocr-on"])
 @pytest.mark.parametrize("sub_agent", [False, True])
-def test_both_addendum_sections_carry_the_rule(monkeypatch, sub_agent: bool) -> None:
+def test_both_addendum_sections_carry_the_rule(monkeypatch, sub_agent: bool, ocr: bool) -> None:
+    monkeypatch.setattr(get_settings(), "attachment_ocr", ocr, raising=False)
     sections = addendum.COMPACT_SECTIONS if sub_agent else addendum.FULL_SECTIONS
     mine = [s for s in sections if "analyze_image" in s.gate]
     assert len(mine) == 1 and mine[0].family == "core"
@@ -455,12 +462,13 @@ def test_both_addendum_sections_carry_the_rule(monkeypatch, sub_agent: bool) -> 
             is_sub_agent=sub_agent, effective_scope=frozenset({"analyze_image"}))
     finally:
         release_tenant(token)
-    assert _flat(addendum.IMAGE_CALL_RULE) in _flat(held)
+    assert _flat(_RULES[ocr]) in _flat(held)
+    assert _flat(_RULES[not ocr]) not in _flat(held)
     # An agent that does not hold the tool reads none of its prose. (The risk
     # block names every platform tool, as it names read_attachment.)
     without = addendum.render_injected_tools_addendum(
         is_sub_agent=sub_agent, effective_scope=frozenset({"read_attachment"}))
-    assert _flat(addendum.IMAGE_CALL_RULE) not in _flat(without)
+    assert all(_flat(rule) not in _flat(without) for rule in _RULES.values())
     assert "analyze_image(" not in without
 
 
@@ -471,7 +479,7 @@ def _rule_in_addendum(monkeypatch, sub_agent: bool, flag: str, org: str | None) 
         text = addendum.render_injected_tools_addendum(is_sub_agent=sub_agent)
     finally:
         release_tenant(token)
-    return _flat(addendum.IMAGE_CALL_RULE) in _flat(text)
+    return any(_flat(rule) in _flat(text) for rule in _RULES.values())
 
 
 @pytest.mark.parametrize("sub_agent", [False, True])

@@ -30,7 +30,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from gateway.calendar_sync import outlook_graph as g
-from gateway.calendar_sync.http import Http
+from gateway.calendar_sync.http import Http, log_forbidden
 from gateway.calendar_sync.provider import (
     AccountIdentity,
     CalendarInfo,
@@ -276,6 +276,11 @@ class OutlookProvider:
             raise ProviderError("not_found")
         if status == 409:
             raise ProviderError("exists")
+        if status == 403:
+            # Task 5844. ``forbidden`` is the word that the sync skips a shared
+            # calendar on and that the settings explain. The Graph word is logged.
+            log_forbidden(PROVIDER, reason, url)
+            raise ProviderError("forbidden")
         raise ProviderError(reason or f"graph_{status}")
 
     # ----------------------------------------------------------- RSVP (CE-19)

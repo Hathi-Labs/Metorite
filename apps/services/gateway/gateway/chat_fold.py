@@ -687,6 +687,7 @@ async def persist_final_assistant_message(
     holds_mail: bool | None = None,
     same_reply_fallback_id: str | None = None,
     same_reply_parked_end: str | None = None,
+    chat_had_row: bool = False,
 ) -> dict[str, Any] | None:
     """Replay the run's event log and upsert the authoritative message row.
 
@@ -729,6 +730,11 @@ async def persist_final_assistant_message(
     (owned by ``user_id``) so a first-turn client-death can't lose the message
     to the chat_message → chat_session foreign key — the exact failure P0-3
     persistence exists to prevent.
+
+    ⚠️ **A deleted chat stays deleted** (task 6075, ``gateway/chat_deleted.py``).
+    When the member deleted the chat during the run, nothing is saved and the
+    trace keeps no body. ``chat_had_row`` says that the run started on a chat
+    with a row. The fold then never makes one.
 
     ``organization_id`` is the run's tenant, which the route resolved from the
     server-side identity before it detached the run (WS-27bm S15, §21). Every
@@ -815,6 +821,13 @@ async def persist_final_assistant_message(
             )
         folded = fold_run_events(events)
 
+        from gateway import chat_deleted
+
+        _gone = await chat_deleted.run_chat_is_gone(
+            thread_id, organization_id, had_row=chat_had_row)
+        # The trace below keeps no body of a deleted chat.
+        holds_mail = True if _gone else holds_mail
+
         # Durable per-run observability trace (E2): record the run row from the
         # SAME replay — status/tokens/tools/error for every run, full trace for
         # errored/flagged ones. Independent of message persistence: a run that
@@ -844,7 +857,7 @@ async def persist_final_assistant_message(
         except Exception:  # noqa: BLE001
             pass
 
-        if folded is None:
+        if _gone or folded is None:
             return None
 
         from gateway.routes.chat import (  # noqa: PLC0415
@@ -857,7 +870,7 @@ async def persist_final_assistant_message(
         # Parent session must exist before the message FK insert.
         await asyncio.to_thread(
             _ensure_session, thread_id, user_id, agent_name,
-            organization_id=organization_id,
+            organization_id=organization_id, make=not chat_had_row,
         )
 
         record = MessageRecord(
