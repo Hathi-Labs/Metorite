@@ -227,6 +227,10 @@ SPECIAL = (
     ("<a>", "<", "x"),
     ("Team:", "b@c.test,", ";"),
     ("a@b.test ", "(", ""),
+    # ``split_quoted_html`` reads the text before a quote, so each needs one.
+    ("", "<", "x<blockquote>"),
+    ("", "<hr", "x<blockquote>"),
+    ("", "<div <hr>", "x<blockquote>"),
 )
 HEADER_SPECIAL = (
     ("charset*=punycode''", "a", ""),
@@ -234,6 +238,14 @@ HEADER_SPECIAL = (
     ("name*=punycode''", "a", ""),
     ("=?punycode?q?", "a", "?="),
 )
+
+
+#: The forms of a group in an address list. A group copies itself for each
+#: entry, and the first head hides it in a quote that the library does not see.
+GROUP_FORMS = tuple(
+    (head, piece, tail)
+    for head, tail in (('x@["],g:', '"'), ("g:", ""), ('"g:" <a@b.test>,g:', ";"), ("a:b:", ""))
+    for piece in ("@", "a@", "a,", "a)", "a[", "a]", "a>", "<", "a@b.test,", '"a"@', ".@"))
 
 
 def _form(head: str, piece: str, tail: str, size: int) -> str:
@@ -288,6 +300,20 @@ class TestTheTime:
             text = _form(*form, 200_000)
             start = time.process_time()
             BOUND_READERS[name](text)
+            assert time.process_time() - start < 2, form
+
+    @pytest.mark.parametrize("size", [
+        addresses.GROUP_MAX_MARKS - 20, addresses.GROUP_MAX_MARKS * 2 - 20,
+        addresses.REPLY_MAX_CHARS, addresses.LIST_MAX_CHARS])
+    @pytest.mark.parametrize("name", ["parse_address_list", "reply_to"])
+    def test_no_address_list_takes_long(self, name: str, size: int) -> None:
+        """Each takes under 0.5 s, and a busy machine gets 2 s. A group of
+        99,000 characters took 11 s, and one of 199,000 took 48 s."""
+        over = size > addresses.GROUP_MAX_MARKS * 2  # the others are in FORMS
+        for form in (*(HEADER_FORMS if over else ()), *GROUP_FORMS):
+            text = _form(*form, size)
+            start = time.process_time()
+            READERS[name](text)
             assert time.process_time() - start < 2, form
 
     @pytest.mark.parametrize("head", [
@@ -874,24 +900,59 @@ class TestTheLimits:
             f"Subject: {'a' * 900}\r\n\r\nbody", "1", [], "")
         assert mail is not None and mail.subject == "a" * 900
 
+    def test_a_cut_subject_ends_with_no_part_of_an_encoded_word(self) -> None:
+        for pad in range(0, 40):
+            value = "x" * pad + " =?utf-8?b?4KSV4KWN4KS34KS/?=" * 400
+            mail = imap._parse_one_imap_message(f"Subject: {value}\r\n\r\nbody", "1", [], "")
+            assert mail is not None and "=?" not in mail.subject
+            assert mail.subject.endswith("\u0937\u093f" + TRUNCATION_MARKER)
+            for word in ("=?utf-8?q?=", "="):  # the cut is after the mark
+                head = "x" * (HEADER_MAX_CHARS - 1 - len(word)) + " " + word
+                assert mail_policy._cut("subject", head + "E0?=") == head[:-len(word) - 1]\
+                    + TRUNCATION_MARKER
+        one = "=?utf-8?q?" + "a" * 9_000
+        for value in (one, "Re: " + one):
+            mail = imap._parse_one_imap_message(f"Subject: {value}\r\n\r\nbody", "1", [], "")
+            assert mail is not None and mail.subject.strip() == (
+                value.replace(one, "").strip() + TRUNCATION_MARKER).strip()
+
+    @pytest.mark.parametrize("head", [
+        "Content-Type: application/pdf; name=", "Content-Disposition: attachment; filename="])
+    def test_a_long_encoded_file_name_is_decoded(self, head: str) -> None:
+        name = "\u0915" * 100 + ' "a"; x=1.pdf'
+        words = "\r\n ".join(f"=?utf-8?q?{''.join(f'={b:02X}' for b in ch.encode())}?="
+                             for ch in name)
+        mail = imap._parse_one_imap_message(
+            _with_parts(*[f'{head}"{words}"\r\nContent-Disposition: attachment'] * 12)
+            if "Type" in head else _with_parts(*[f'{head}"{words}"'] * 12), "1", [], "")
+        assert mail is not None
+        assert [f.filename for f in mail.attachments] == [name] * 12
+
     def test_a_very_long_name_stays_as_it_came(self) -> None:
         name = "=?utf-8?q?Ana?= " * 10
         assert addresses.decode_display_name(name) == "Ana" * 10
         long = "=?utf-8?q?Ana?= " * 200  # over addresses.NAME_MAX_CHARS
         assert addresses.decode_display_name(long) == long.strip()
 
-    def test_a_group_over_its_limit_gives_no_address(self) -> None:
-        few = "Team:" + "b@c.test," * 100 + ";"
-        many = "Team:" + "b@c.test," * 8_000 + ";"
-        assert len(addresses.parse_address_list(few)) == 100
-        assert len(many) > addresses.GROUP_MAX_CHARS
+    def test_a_group_over_its_limit_gives_no_address(self, caplog) -> None:
+        for count in (100, 1_900):  # :@., are 3 marks for each
+            group = "Team: " + "Ana <b@c.test>, " * count + ";"
+            assert len(addresses.parse_address_list(group)) == count
+        many = "Team:" + "b@c.test," * 5_001 + ";"
         assert addresses.parse_address_list(many) == []
-        # A colon inside quotes is no group, and a long list has no limit of it.
-        named = '"Ana: sales" <a@b.test>,' * 4_000
-        assert len(named) > addresses.GROUP_MAX_CHARS
-        assert len(addresses.parse_address_list(named)) == 4_000
-        # One quote with no end is no group either.
-        assert len(addresses.parse_address_list("a@b.test," * 8_000 + '"')) == 8_000
+        assert addresses.reply_addresses(many) == []
+        [line] = [r.message for r in caplog.records]
+        assert "too many entries" in line and "b@c" not in line
+
+    @pytest.mark.parametrize("entry", [
+        "b@c.test,", "Ana Rao <b@c.test>, ", '"Rao, Ana" <b@c.test>, ',
+        "=?utf-8?q?Ana?= <b@c.test>, ", "b@c.test (Ana Rao), "])
+    def test_a_long_list_with_no_group_gives_each_address(self, entry: str) -> None:
+        count = addresses.LIST_MAX_CHARS // len(entry)
+        assert len(addresses.parse_address_list(entry * count)) == count
+        # A colon in a name is no group, and it does not stop a real list.
+        named = entry * 1_500 + '"Sales: Asia" <b@c.test>'
+        assert len(addresses.parse_address_list(named)) == 1_501
 
     def test_a_heading_of_hash_marks_only(self) -> None:
         """The old pattern gave the title ``#``."""

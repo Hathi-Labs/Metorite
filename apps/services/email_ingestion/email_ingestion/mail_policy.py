@@ -23,13 +23,17 @@ Fence: ``tests/unit/test_mail_text_linear.py``.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from collections import Counter
 from email.feedparser import FeedParser
+from email.header import decode_header
 from email.message import EmailMessage, Message
 from email.policy import Compat32, EmailPolicy
 from typing import Any
+
+from acb_common.linear_text import decode
 
 from email_ingestion.persist import TRUNCATION_MARKER
 
@@ -73,7 +77,14 @@ def _cut(name: str, value: str) -> str:
     head = value[:HEADER_MAX_CHARS]
     if name.startswith("content-"):
         return head.rpartition(";")[0] or head
-    return head + TRUNCATION_MARKER if name == "subject" else head
+    if name == "subject":
+        # A word that is cut goes, if it is encoded. It holds no white space.
+        rest, last = ["", *head.rsplit(None, 1)][-2:]
+        if not value[HEADER_MAX_CHARS].isspace() and (
+                last.startswith("=") or "=?" in last):
+            head = rest
+        return head + TRUNCATION_MARKER
+    return head
 
 
 def _as_text(name: str, value: str) -> str:
@@ -93,6 +104,18 @@ def _as_text(name: str, value: str) -> str:
 
 class _Mail(EmailMessage):
     """One mail or one part, with at most :data:`MAX_HEADERS` headers."""
+
+    def get_filename(self, failobj: Any = None) -> Any:
+        """The file name, also when :func:`_as_text` left its encoded words."""
+        name = super().get_filename(failobj)
+        if isinstance(name, str) and "=?" in name:
+            with contextlib.suppress(Exception):  # a broken word stays as it came
+                return "".join(
+                    piece if isinstance(piece, str)
+                    else decode(piece, charset) if charset
+                    else piece.decode("raw-unicode-escape")
+                    for piece, charset in decode_header(name))
+        return name
 
     def set_raw(self, name: str, value: Any) -> None:
         if len(self) < MAX_HEADERS:
