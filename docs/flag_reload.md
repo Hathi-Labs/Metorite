@@ -735,9 +735,13 @@ gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 (`ai_studio.md` §14 E12a). For each listed org, a person edit emits one
 `people.person.updated` event after the commit. `*` lists every org, and the
 default is empty. Its one reader is `gateway.core_events.core_events_allowed`,
-and each emit asks it. A
-workflow that listens still needs its org on `WORKFLOW_UNATTENDED_ORGS`. A
+and each emit asks it. A workflow that listens still needs its org on `WORKFLOW_UNATTENDED_ORGS`. A
 reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+The CRM sends five more events through the same flag, after the commit.
+They are `crm.lead.created`, `crm.deal.created`, `crm.deal.stage_changed`,
+`crm.deal.won` and `crm.deal.lost` (`crm_complete.md` §7 4b). The journey-log
+flag does not matter for them.
 
 `CRM_CORE_FILTER_WORDS_ORGS` turns on the filter words of the core CRM lists
 (`crm_platform.md` §21, CRM-UI-1g, task 4622). For each listed org, the lists

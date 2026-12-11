@@ -351,12 +351,15 @@ in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` fi
 - **Migration:** no. **Flag:** `CRM_JOURNEY_LOG_ORGS`. **Tier:** HIGH. **Fence:** the R8 test above plus `test_crm_journey_backfill_r8.py` (new): a record with `ext_source` never gets the import day, a second run adds zero.
 - **Owner says:** "Run the journey backfill for the Fracktal org." It writes a live org. Dry run counts first.
 
-### 4b. H2, CRM events. Task 6060. STANDARD
+### 4b. H2, CRM events. Task 6060. STANDARD. BUILT 2026-12-11 (branch `crm-events`, awaiting merge)
 - **Why:** Workflows hear one CRM event today, `crm.form.submitted`.
 - **Today:** `core_events.py:47` holds it. `core_events.EMIT_SITES` and `catalog.EVENT_TOPICS` (workflows) list the topics. The bus is one in-process list (`ingestion/event_hooks.py:29-81`).
 - **Change:** emit `crm.lead.created`, `crm.deal.created`, `crm.deal.stage_changed`, `crm.deal.won` and `crm.deal.lost` on the one bus, from the same helper that writes the log (4a). Ids only in the payload. Add each as a workflow trigger (CRM-M14 part 1). No second bus.
 - **Migration:** no. **Flag:** `CORE_EVENTS_ORGS` (existing, check its value first) and `WORKFLOW_UNATTENDED_ORGS` (D266.3). **Tier:** STANDARD.
 - **Fence:** `tests/unit/test_crm_events.py` (named in CRM-M14): it lists the five topics against `EMIT_SITES`.
+- **Built:** the five topics are in `core_events.EMIT_SITES` and `catalog.EVENT_TOPICS`, with the labels "Lead made", "Deal made", "Deal changed stage", "Deal won" and "Deal lost". The payload holds ids and the actor kind (`member`, `form` or `system`). `routes/crm/record_events.py` (`Staged`) notes the event inside the transaction and sends it after the commit, from `records.create_record`, `records.patch_record` (through `apply_status_transition`), `pipeline.convert_lead` and the two form paths. A form post sends from the thank-you task, with `Made.new`. A deal that enters a Won or Lost stage sends `stage_changed` and then `won` or `lost`. A deal that is born in a Won stage sends `created` only. The events follow `CORE_EVENTS_ORGS` and not the journey-log flag. A Mirror org sends none. The editor offers the five under the source "CRM". "Form submitted" stays behind the forms flag.
+- **Loop guard:** the engine has none. `announce=False` keeps the tasks of a park and of a human step off the `pm.*` bus. The only other bound is a concurrency cap. No tool of a workflow writes a CRM record today, so no workflow can loop on these events. `test_crm_events.py` goes red when one does. CRM-M14 adds the CRM write nodes, and each needs a guard first.
+- **Not built:** a filter on pipeline or stage (`RECORD_FILTER_KEYS` refuses other keys). Fences: `test_crm_events.py`, `test_crm_events_r8.py`, `test_workflows_triggers_r8.py`.
 - **Parallel:** yes, it edits `core_events.py` and the workflow catalog, not the CRM routes. It reads the 4a helper, so it starts after 4a merges.
 
 ### 4c. H3, funnel route v2. Task 6059. HIGH, R8

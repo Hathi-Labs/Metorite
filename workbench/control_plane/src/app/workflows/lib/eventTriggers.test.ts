@@ -5,6 +5,9 @@ import TriggerPanel from "../components/TriggerPanel";
 import {
   addEvent,
   cleanTriggers,
+  CRM_EVENT_TYPES,
+  crmEventHelp,
+  crmEventOptions,
   eventIndexes,
   eventSourceOptions,
   catalogOffersWhatsapp,
@@ -112,9 +115,12 @@ describe("TriggerPanel", () => {
   });
 });
 
-describe("CRM forms source (CRM-FORMS S3b)", () => {
+describe("CRM source (CRM-FORMS S3b, CRX 4b)", () => {
   const crm: TriggerSpec = {
     kind: "event", enabled: true, config: { source: "crm", event_type: "crm.form.submitted" },
+  };
+  const won: TriggerSpec = {
+    kind: "event", enabled: true, config: { source: "crm", event_type: "crm.deal.won" },
   };
   const labels = (source: string, on: boolean) => eventSourceOptions(source, on).map((o) => o.label);
   const html = (triggers: TriggerSpec[], error: string | undefined, crmForms: boolean) =>
@@ -124,27 +130,56 @@ describe("CRM forms source (CRM-FORMS S3b)", () => {
       }),
     );
 
-  it("offers CRM forms only when the org takes forms", () => {
-    expect(labels("zoho", true)).toContain("CRM forms");
-    expect(labels("zoho", false)).not.toContain("CRM forms");
+  it("offers CRM only when the org has a CRM", () => {
+    expect(labels("zoho", true)).toContain("CRM");
+    expect(labels("zoho", false)).not.toContain("CRM");
   });
 
   it("always shows a stored CRM row, and never as retired", () => {
-    expect(labels("crm", false)).toContain("CRM forms");
+    expect(labels("crm", false)).toContain("CRM");
     expect(labels("crm", false).some((l) => l.includes("retired"))).toBe(false);
-    expect(labels("crm", true).filter((l) => l === "CRM forms")).toHaveLength(1);
+    expect(labels("crm", true).filter((l) => l === "CRM")).toHaveLength(1);
   });
 
-  it("takes the one CRM type when the source moves to CRM", () => {
+  it("lists the five record events in plain words, then the form", () => {
+    expect(CRM_EVENT_TYPES.map((t) => t.value)).toEqual([
+      "crm.lead.created", "crm.deal.created", "crm.deal.stage_changed",
+      "crm.deal.won", "crm.deal.lost", "crm.form.submitted",
+    ]);
+    expect(CRM_EVENT_TYPES.map((t) => t.label)).toEqual([
+      "Lead made", "Deal made", "Deal changed stage", "Deal won", "Deal lost", "Form submitted",
+    ]);
+  });
+
+  it("hides Form submitted from an org with no forms, unless the row holds it", () => {
+    const off = crmEventOptions(false, "crm.deal.won").map((o) => o.label);
+    expect(off).toHaveLength(5);
+    expect(off).not.toContain("Form submitted");
+    expect(crmEventOptions(true, "crm.deal.won")).toHaveLength(6);
+    expect(crmEventOptions(false, "crm.form.submitted")).toHaveLength(6);
+  });
+
+  it("takes the type that the caller gives when the source moves to CRM", () => {
     expect(setSource([zoho], 0, "crm")[0].config).toEqual({
       source: "crm", event_type: "crm.form.submitted",
+    });
+    expect(setSource([zoho], 0, "crm", "crm.lead.created")[0].config).toEqual({
+      source: "crm", event_type: "crm.lead.created",
     });
     const s = setSource([{ ...studio, config: { source: "studio", event_type: "studio.record.created", filter: { op: "create" } } }], 0, "crm");
     expect(s[0].config).toEqual({ source: "crm", event_type: "crm.form.submitted" });
   });
 
+  it("changes the type of a CRM row to each of the five", () => {
+    for (const t of CRM_EVENT_TYPES) {
+      expect(setEventType([crm], 0, t.value)[0].config).toEqual({
+        source: "crm", event_type: t.value,
+      });
+    }
+  });
+
   it("drops the CRM type when the source leaves CRM", () => {
-    expect(setSource([crm], 0, "studio")[0].config).toEqual({ source: "studio" });
+    expect(setSource([won], 0, "studio")[0].config).toEqual({ source: "studio" });
     expect(setSource([crm], 0, "zoho")[0].config).toEqual({ source: "zoho" });
   });
 
@@ -152,14 +187,30 @@ describe("CRM forms source (CRM-FORMS S3b)", () => {
     expect(setSource([zoho], 0, "gmail")[0].config).toEqual({ source: "gmail", event_type: "Contacts.edit" });
   });
 
-  it("draws the CRM row with its type and help line, with the flag off too", () => {
+  it("draws the form row with its type and help line, with the flag off too", () => {
     for (const on of [true, false]) {
       const out = html([crm], undefined, on);
-      expect(out).toContain("CRM forms");
+      expect(out).toContain("CRM");
       expect(out).toContain("Form submitted");
       expect(out).toContain("{{trigger.form_id}}");
       expect(out).not.toContain("(retired)");
     }
+  });
+
+  it("draws a deal row with its own help line and ids", () => {
+    const out = html([won], undefined, false);
+    expect(out).toContain("Deal won");
+    expect(out).toContain("moves into a Won stage");
+    expect(out).toContain("{{trigger.record_id}}");
+    expect(out).toContain("{{trigger.to_stage_id}}");
+    expect(out).not.toContain("{{trigger.form_id}}");
+  });
+
+  it("names each type in its help line", () => {
+    expect(crmEventHelp("crm.lead.created").text).toContain("new lead");
+    expect(crmEventHelp("crm.deal.created").text).toContain("new deal");
+    expect(crmEventHelp("crm.deal.lost").text).toContain("Lost stage");
+    expect(crmEventHelp("crm.deal.stage_changed").vars).toContain("from_stage_id");
   });
 
   it("draws a stored CRM row with no type as Form submitted", () => {
