@@ -118,6 +118,13 @@ _EMPTY = "This text is empty."
 # ── The value ───────────────────────────────────────────────────────────────
 
 
+def seen_text(value: Any) -> str:
+    """*value* with no character that a person cannot see, as a name or a
+    reason of one line must be."""
+    return "".join(" " if c.isspace() else c for c in unicodedata.normalize("NFC", str(value or ""))
+                   if c.isspace() or unicodedata.category(c)[0] != "C")
+
+
 def _line(value: str) -> str:
     """*value* as one line."""
     value = " ".join(_BIDI_RE.sub("", value).split())

@@ -1757,6 +1757,12 @@ def _form_notice_items(notices: list[dict[str, Any]]) -> list[Item]:
     for row in notices:
         form_id, name = row["form_id"], row.get("name")
         href = crm_form_href(form_id)
+        if row.get("taken_down"):  # our own staff closed it (task 5900)
+            out.append(_item(
+                id=f"crm_forms:taken:{form_id}", app="crm", kind="form_record",
+                title="Support closed a web form",
+                detail=f"{name or 'A form that is gone'}: {row['taken_down']}", href=href,
+                at=row.get("last_at")))
         if row["failed"]:
             many = row["failed"] > 1
             out.append(_item(

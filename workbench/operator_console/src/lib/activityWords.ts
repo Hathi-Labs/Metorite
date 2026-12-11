@@ -12,6 +12,7 @@ export const ACTION_WORDS: Record<string, string> = {
   "org.provision": "Created a customer",
   "org.lifecycle": "Changed account access",
   "org.purge": "Purged a customer's data",
+  "org.form_closed": "Closed a public web form",
   "subscription.activate_manual": "Started a paid plan",
   "credits.grant": "Added credits",
   "credits.starter": "Added starter credits",

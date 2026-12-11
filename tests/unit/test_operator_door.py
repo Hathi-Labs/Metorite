@@ -613,3 +613,142 @@ class TestTheRenameDoorOnRealPostgres:
                     text("DELETE FROM organization WHERE id = CAST(:o AS uuid)"),
                     {"o": org},
                 )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# The takedown of one public form (task 5900)
+# ──────────────────────────────────────────────────────────────────────────────
+
+FORM = "3f2b8c1e-5d4a-4b7e-9c11-0a1b2c3d4e5f"
+TOKEN = "A" * 43
+
+
+@pytest.fixture
+def form_world(monkeypatch):
+    """The two form doors, with the lookups and the one writer as fakes."""
+    from types import SimpleNamespace
+
+    from gateway import public_door
+    from gateway.routes import operator as op
+    from gateway.routes.crm import forms
+
+    world = {"slugs": [], "bound": [], "closed": [], "audit": [], "resolved": [],
+             "kind": forms.DOOR_KIND, "done": {"form_id": FORM, "form": "Launch",
+                                               "already_closed": False}}
+
+    async def _org_for(slug):
+        world["slugs"].append(slug)
+        return ORG if slug == "acme" else None
+
+    class _Db:
+        async def execute(self, _sql, params):
+            assert params == {"org": ORG}
+            return SimpleNamespace(first=lambda: SimpleNamespace(slug="acme", display_name="Acme"))
+
+    @asynccontextmanager
+    async def _bound(organization_id=None):
+        world["bound"].append(organization_id)
+        yield _Db()
+
+    async def _resolve(token):
+        world["resolved"].append(token)
+        return SimpleNamespace(organization_id=ORG, kind=world["kind"], ref_id=FORM) if token == TOKEN else None
+
+    async def _form(_db, form_id):
+        return {"form_id": form_id, "form": "Launch", "status": "live"}
+
+    async def _take_down(_db, form_id, reason):
+        from acb_common.db import current_tenant
+
+        world["closed"].append((form_id, reason, str(current_tenant())))
+        return world["done"]
+
+    monkeypatch.setattr(offboard, "organization_id_for_slug", _org_for)
+    monkeypatch.setattr(op, "_tenant_session", _bound)
+    monkeypatch.setattr(public_door, "resolve", _resolve)
+    monkeypatch.setattr(forms, "public_form", _form)
+    monkeypatch.setattr(forms, "take_down", _take_down)
+    monkeypatch.setattr(op, "record_admin_change",
+                        lambda *a, **k: world["audit"].append((*a, k)))
+    return world
+
+
+def _form_post(client, path, body, *, bearer=INTERNAL, operator=OPERATOR):
+    headers = {}
+    if bearer is not None:
+        headers["Authorization"] = f"Bearer {bearer}"
+    if operator is not None:
+        headers["X-Operator-Token"] = operator
+    return client.post(f"/internal/operator{path}", json=body, headers=headers)
+
+
+def _close(client, slug="acme", reason="a fake bank page", form=FORM, **keys):
+    return _form_post(client, f"/organizations/{slug}/forms/{form}/close",
+                      keys.pop("body", {"reason": reason}), **keys)
+
+
+class TestTheFormTakedown:
+    @pytest.mark.parametrize(("bearer", "operator"), [
+        (None, OPERATOR), (INTERNAL, None), (INTERNAL, "not-it")])
+    def test_both_tokens_come_first(self, client, form_world, bearer, operator):
+        for r in (_close(client, bearer=bearer, operator=operator),
+                  _form_post(client, "/forms/find", {"link": TOKEN}, bearer=bearer, operator=operator)):
+            assert r.status_code == 401, r.text
+        assert form_world["slugs"] == form_world["resolved"] == form_world["closed"] == []
+
+    def test_an_unset_operator_token_is_503(self, client, form_world, monkeypatch):
+        monkeypatch.delenv("GATEWAY_OPERATOR_TOKEN", raising=False)
+        assert _close(client).status_code == 503
+        assert form_world["closed"] == []
+
+    def test_a_close_acts_in_the_org_of_the_path(self, client, form_world):
+        """R11. Mutation: take the org from the body, or bind no tenant -> red."""
+        r = _close(client, reason="  a fake\n bank\u202e page ")
+        assert r.status_code == 200, r.text
+        assert r.json() == {"slug": "acme", "organization_id": ORG, "form_id": FORM,
+                            "form": "Launch", "already_closed": False}
+        assert form_world["bound"] == [ORG]
+        assert form_world["closed"] == [(FORM, "a fake bank page", ORG)]
+        assert form_world["audit"] == [(
+            "operator", "crm.form_taken_down", f"form:{FORM}",
+            {"organization_id": ORG, "reason": "a fake bank page", "via": "operator"})]
+
+    @pytest.mark.parametrize("body", [
+        {}, {"reason": ""}, {"reason": " \n "}, {"reason": "ab"}, {"reason": 3},
+        {"reason": "phishing", "organization_id": ORG}, {"reason": "x" * 1001}])
+    def test_a_bad_body_closes_nothing(self, client, form_world, body):
+        assert _close(client, body=body).status_code == 422
+        assert form_world["closed"] == []
+
+    def test_an_unknown_org_or_form_is_404(self, client, form_world):
+        assert _close(client, slug="nowhere").status_code == 404
+        assert form_world["closed"] == []
+        assert _close(client, form="not-an-id").status_code == 422
+        form_world["done"] = None
+        assert _close(client).status_code == 404
+        assert form_world["audit"] == []
+
+    def test_a_repeat_is_safe_and_writes_no_second_audit(self, client, form_world):
+        form_world["done"] = {**form_world["done"], "already_closed": True}
+        r = _close(client)
+        assert (r.status_code, r.json()["already_closed"]) == (200, True)
+        assert form_world["audit"] == []
+
+    @pytest.mark.parametrize("link", [
+        TOKEN, f" {TOKEN} ", f"https://forms.metorite.com/f/{TOKEN}", f"/f/{TOKEN}?tag=x",
+        f"https://forms.metorite.com/f/{TOKEN}/submit", f"https://x.test/f/{TOKEN}#form"])
+    def test_a_link_names_its_company(self, client, form_world, link):
+        r = _form_post(client, "/forms/find", {"link": link})
+        assert (r.status_code, r.json()) == (200, {
+            "slug": "acme", "organization": "Acme", "form_id": FORM, "form": "Launch",
+            "status": "live"})
+        assert form_world["resolved"] == [TOKEN] and TOKEN not in r.text
+        assert form_world["closed"] == []
+
+    def test_a_link_of_nothing(self, client, form_world):
+        for bad in ("", "x", "https://forms.metorite.com/f/embed.js", TOKEN + "A", "/g/" + TOKEN):
+            assert _form_post(client, "/forms/find", {"link": bad}).status_code == 400, bad
+        assert form_world["resolved"] == []
+        assert _form_post(client, "/forms/find", {"link": "B" * 43}).status_code == 404
+        form_world["kind"] = "other"
+        assert _form_post(client, "/forms/find", {"link": TOKEN}).status_code == 404

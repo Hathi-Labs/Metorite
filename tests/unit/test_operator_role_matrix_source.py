@@ -151,6 +151,19 @@ def test_the_member_remove_door_is_an_editor_act_with_no_window():
         release.min_role, release.elevated)
 
 
+def test_the_closed_form_record_is_an_editor_act_with_no_window():
+    """Task 5900. The BFF pre-checks EDITOR, closes the form on the tenant plane
+    and then calls this door. A higher rank here would leave a closed form with
+    no name of a person on it."""
+    from customer_console import operator_roles
+    from customer_console.operators import EDITOR
+
+    rule = operator_roles.rule_for("POST", "/orgs/forms/closed")
+    assert rule is not None, "the closed-form record has no matrix row"
+    assert rule.min_role == EDITOR
+    assert not rule.elevated
+
+
 def test_the_org_rename_door_is_an_editor_act_with_no_window():
     """CP-8 "Rename an organization" (2026-10-27). The BFF pre-checks EDITOR.
 

@@ -552,6 +552,7 @@
       "tests/unit/test_operator_admin.py",
       "tests/unit/test_operator_door.py",
       "tests/unit/test_operator_elevation.py",
+      "tests/unit/test_operator_form_takedown_r8.py",
       "tests/unit/test_operator_identity.py",
       "tests/unit/test_operator_roles.py",
       "tests/unit/test_operator_session.py",

@@ -56,7 +56,6 @@ import hashlib
 import json
 import re
 import threading
-import unicodedata
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -161,9 +160,7 @@ def clean_name(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
     last = re.split(r"[\\/]", value[:4096])[-1]
-    seen = "".join(" " if c.isspace() else c for c in unicodedata.normalize("NFC", last)
-                   if c.isspace() or unicodedata.category(c)[0] != "C")
-    name = " ".join(seen.split())
+    name = " ".join(form_landing.seen_text(last).split())
     if len(name) > NAME_MAX:
         tail = re.search(r"\.[A-Za-z0-9]{1,5}\Z", name)
         end = "…" + (tail.group() if tail else "")

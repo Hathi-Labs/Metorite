@@ -6193,6 +6193,36 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
     return body
 
 
+class FormClosedRequest(BaseModel):
+    """The body of ``POST /orgs/forms/closed`` (task 5900)."""
+
+    model_config = {"extra": "forbid"}
+
+    org_slug: str
+    form_id: str = Field(min_length=1, max_length=64)
+    form: str = Field(default="", max_length=200)
+    reason: str = Field(min_length=3, max_length=300)
+
+
+@app.post("/orgs/forms/closed")
+def record_form_closed(req: FormClosedRequest, staff: Operator) -> dict[str, Any]:
+    """Record that an operator took ONE public form of a customer off the host.
+
+    The gateway's operator door closes the form, and it knows no person. So the
+    operator BFF calls this after it, and the ``control_audit`` row names the
+    operator and the reason. It writes the row and nothing else, so a retry
+    adds a second row and changes no customer."""
+    with get_engine().begin() as conn:
+        _audit(
+            conn,
+            _org_id(conn, req.org_slug),
+            "org.form_closed",
+            {"form_id": req.form_id, "form": req.form, "reason": req.reason},
+            actor=staff.actor,
+        )
+    return {"slug": req.org_slug, "recorded": True}
+
+
 @app.post("/orgs/lifecycle")
 def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
     """Move an organization through the lifecycle. Transitions only, never sets.

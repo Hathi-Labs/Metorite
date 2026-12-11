@@ -141,6 +141,9 @@ _PROBES: dict[tuple[str, str], dict] = {
     # 404 past the gate, so nothing is written, and a viewer gets 403.
     ("POST", "/registry/orgs/rename"): {"json": {"org_slug": "nope",
                                                  "name": "X"}},
+    # Task 5900 — the record of a closed public form. EDITOR.
+    ("POST", "/orgs/forms/closed"): {"json": {"org_slug": "nope", "form_id": "f-1",
+                                              "reason": "phishing"}},
     ("POST", "/credits/grant"): {"json": {"org_slug": "nope", "credits": "1",
                                           "reason": "manual"}},
     ("POST", "/keys"): {"json": {"org_slug": "nope", "label": "t"}},
@@ -362,6 +365,36 @@ def test_the_shared_token_still_bypasses_the_matrix(client):
     r = client.post("/orgs/purge", headers=_auth(SHARED),
                     json={"org_slug": "nope", "confirm": "nope"})
     assert r.status_code != 403, "the shared token lost its break-glass reach"
+
+
+def test_a_closed_form_names_the_person_and_the_reason(client, eng):
+    """Task 5900. The gateway closes a public form and knows no person, so this
+    row is the record of who did it. A viewer writes none, and a body that says
+    no reason writes none. Mutation: an actor of "operator" -> red."""
+    slug = _org(eng)
+    body = {"org_slug": slug, "form_id": "f-1", "form": "Launch", "reason": "a fake bank page"}
+
+    def rows() -> list:
+        with eng.begin() as conn:
+            return list(conn.execute(text(
+                "SELECT a.actor, a.detail FROM control_audit a JOIN organization o "
+                "ON o.id = a.organization_id WHERE o.slug = :s AND a.action = 'org.form_closed'"),
+                {"s": slug}))
+
+    assert client.post("/orgs/forms/closed", headers=_auth(_token(eng, "viewer")),
+                       json=body).status_code == 403
+    token = _token(eng, "editor")
+    for bad in ({**body, "reason": ""}, {**body, "organization_id": "x"}, {**body, "form_id": ""}):
+        assert client.post("/orgs/forms/closed", headers=_auth(token), json=bad).status_code == 422
+    assert rows() == []
+    r = client.post("/orgs/forms/closed", headers=_auth(token), json=body)
+    assert (r.status_code, r.json()) == (200, {"slug": slug, "recorded": True})
+    [(actor, detail)] = rows()
+    assert actor.startswith("editor-") and actor.endswith("@fracktal.in")
+    assert detail == {"form_id": "f-1", "form": "Launch", "reason": "a fake bank page"}
+    # The team reads it in the Activity page.
+    seen = client.get("/activity", headers=_auth(token), params={"action": "org.form_closed"}).json()
+    assert any(a["actor"] == actor for a in seen["activity"])
 
 
 def test_an_unknown_role_ranks_below_viewer(client, eng):

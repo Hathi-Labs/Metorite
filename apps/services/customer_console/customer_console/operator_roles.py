@@ -197,6 +197,11 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # checks EDITOR before the tenant rename, so a higher rank here would let
     # the tenant plane change and then refuse the Console half with a 403.
     ("POST", "/registry/orgs/rename"): _R(EDITOR),
+    # The record of a public form that an operator closed (task 5900). EDITOR,
+    # with no window: one bad page harms every customer on the shared host, so
+    # the person on duty must be able to act at once. It deletes nothing. The
+    # operator BFF checks EDITOR before the tenant act.
+    ("POST", "/orgs/forms/closed"): _R(EDITOR),
     # ⚠️ Editor covers a grant AT OR BELOW the threshold only. The amount is in
     # the BODY, which a dependency cannot see, so the route body raises the bar
     # to `admin` above `credit_elevation()`. Both halves are tested.

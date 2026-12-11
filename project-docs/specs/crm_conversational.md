@@ -2624,7 +2624,20 @@ uv run pytest tests/unit/test_crm_form_landing.py tests/unit/test_crm_form_landi
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/crm
 ```
 
-**For the owner, before the flip.** A CRM admin publishes, each text is escaped, and no password input exists. Nothing stops a label that says "Password" on a plain form, or a copied logo. A picture can show any words, and no check reads them. All organizations share one public host, so one bad page can block each QR code. `PUBLIC_DOOR_ORGS` is `*`, so staff cannot stop one organization alone. So flip the flag for named organizations only, until a takedown exists.
+**For the owner, before the flip.** A CRM admin publishes, each text is escaped, and no password input exists. Nothing stops a label that says "Password" on a plain form, or a copied logo. A picture can show any words, and no check reads them. All organizations share one public host, so one bad page can block each QR code. Staff can now take one form down (see "The takedown"). Nothing finds a bad page by itself, and no visitor can report one yet. So flip the flag for named organizations first.
+
+**The takedown (built 2026-12-11, in review).** Our staff take ONE public form off the host, and the other forms stay up.
+
+1. An operator opens the page "Public forms" of the operator console. They paste the public link, and they see the company and the form.
+2. They write why, and they close the form. An editor or an admin may do it.
+3. The link, the frame and a post answer the flat "This page is not available" of the host at once. The page "This form is closed" is not enough, because it shows the headline that the company wrote.
+4. Nothing opens the form again. The company can make a new form.
+5. The CRM admins of the company read "Support closed a web form", with the reason, in their bell for 30 days. The Change history of the form keeps it.
+6. The Activity page of the operator console holds who, when and why.
+
+The gateway half is `POST /internal/operator/forms/find` and `POST /internal/operator/organizations/{slug}/forms/{form_id}/close` (`routes/operator.py`). The one writer of `crm_forms` closes the form and the door (`forms.take_down`). The Console half is `POST /orgs/forms/closed`. A repeat changes nothing, so a retry is safe. It reads no flag, so it also works on a company that is off `CRM_FORMS_ORGS`. Fences: `test_operator_form_takedown_r8.py` (R8), `test_operator_door.py`, `test_operator_roles.py` and `forms/close/route.test.ts`.
+
+**Not built.** A link "Report this page" for a visitor, and a scan that finds a bad page. A company that does it again needs a suspension, or its name off `CRM_FORMS_ORGS`.
 
 ### CRM-M11. Consent and suppression (#1439) — Wave 5
 
