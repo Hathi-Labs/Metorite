@@ -170,7 +170,7 @@ _REFUSED: dict[str, set[str]] = {}
 
 _STILL_THE_MAIL_SQL = (
     "SELECT internet_message_id AS own_id FROM email_messages"
-    " WHERE id = CAST(:id AS uuid) FOR UPDATE")
+    " WHERE id = CAST(:id AS uuid) FOR NO KEY UPDATE")
 
 
 async def still_the_mail(db: Any, message_id: str, stored: StoredMail | None) -> bool:
