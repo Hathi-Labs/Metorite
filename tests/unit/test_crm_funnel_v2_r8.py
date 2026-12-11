@@ -1055,6 +1055,9 @@ async def test_one_statement_reads_the_records_however_many_there_are(w) -> None
             res = await w.get(path, pipeline=w.website, chain=True, **ask)
         assert res.status_code == 200, res.text
         assert sum("crm_status_changes" in s for s in seen) == 1
+        # Right after an import, a join row by row took 49 s in place of 0.4 s.
+        log = next(i for i, s in enumerate(seen) if "crm_status_changes" in s)
+        assert "enable_nestloop" in seen[log - 1]
         return len(seen)
 
     async def costs() -> list[int]:
