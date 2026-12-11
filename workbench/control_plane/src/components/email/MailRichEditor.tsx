@@ -55,6 +55,19 @@ function keptNodes(editor: Editor): PMNode[] {
   return out;
 }
 
+/** The node of the text that holds the cursor, and the offset of the cursor in it. */
+function cursorAt(editor: Editor): { index: number; offset: number } | undefined {
+  const head = editor.state.selection.head;
+  let at: { index: number; offset: number } | undefined;
+  let kept = 0;
+  editor.state.doc.forEach((n, start) => {
+    if (isBlank(n.toJSON())) return;
+    if (head >= start && head <= start + n.nodeSize) at = { index: kept, offset: head - start - 1 };
+    kept += 1;
+  });
+  return at;
+}
+
 /** Opens a link in a new tab, with a safe rel, for the allowed schemes only. */
 function openApart(href: string) {
   if (LINK_SCHEMES.test(href)) window.open(href, "_blank", "noopener,noreferrer");
@@ -145,7 +158,7 @@ export default function MailRichEditor({
       const b = base.current;
       if (!b) return;
       const next = keptNodes(e);
-      const w = writeBack(b, next);
+      const w = writeBack(b, next, cursorAt(e));
       if (!w.raw && w.text === textOf(b)) {
         // Only a new empty line changed. It has no Markdown yet.
         base.current = { ...b, nodes: next };

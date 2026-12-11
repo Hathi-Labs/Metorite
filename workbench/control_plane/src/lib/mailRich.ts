@@ -282,9 +282,11 @@ export interface Written {
  * The text after an edit. `next` holds the nodes of the editor now, less the
  * blank ones. The nodes that the edit did not change keep their blocks, byte
  * for byte. The changed nodes (from the first one that differs to the last)
- * give new blocks. Nothing else is written.
+ * give new blocks. Nothing else is written. `at` is the cursor: the node that
+ * holds it, and its offset in that node. The caret of the answer is the cursor
+ * in the new text, so a text box that takes the text puts the cursor there.
  */
-export function writeBack(base: Base, next: PMNode[]): Written {
+export function writeBack(base: Base, next: PMNode[], at?: { index: number; offset: number }): Written {
   const old = base.nodes;
   let p = 0;
   while (p < old.length && p < next.length && old[p].eq(next[p])) p++;
@@ -301,7 +303,13 @@ export function writeBack(base: Base, next: PMNode[]): Written {
   const blocks = [...base.blocks.slice(0, p), ...fresh, ...base.blocks.slice(p + dropped)];
   const out: Base = { nodes: next, blocks, tail: base.tail };
   const head = base.blocks.slice(0, p).map((b) => b.length + 2).reduce((a, b) => a + b, 0);
-  const caret = blocks.length ? head + fresh.join("\n\n").length : 0;
+  let caret = blocks.length ? head + fresh.join("\n\n").length : 0;
+  if (at && at.index >= p && at.index < next.length - s) {
+    // The cursor sits in a changed node: the text of that node up to the cursor.
+    const start = blocks.slice(0, at.index).map((b) => b.length + 2).reduce((a, b) => a + b, 0);
+    const upTo = plainText(withoutBlank(next[at.index].cut(0, at.offset).toJSON() as JSONContent)).length;
+    caret = start + Math.min(upTo, blocks[at.index].length);
+  }
   return { text: textOf(out), base: out, raw, caret };
 }
 

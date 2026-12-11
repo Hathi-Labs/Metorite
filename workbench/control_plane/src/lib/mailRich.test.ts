@@ -214,3 +214,15 @@ describe("the cases of the real converter", () => {
     }
   });
 });
+
+describe("writeBack: the caret", () => {
+  it("is where the cursor is in the new text, not at the end of the block", () => {
+    const md = "**a**\n\nOne two three.\n";
+    const base = baseOf(md, nodesOf(md));
+    // The member typed `<` after "One two" (offset 7 of the paragraph).
+    const out = writeBack(base, edited(md, "One two three.", "One two< three."), { index: 1, offset: 8 });
+    // Mutation: the caret is the end of the changed blocks -> red.
+    expect(out.text).toBe("**a**\n\nOne two< three.\n");
+    expect(out.caret).toBe("**a**\n\nOne two<".length);
+  });
+});

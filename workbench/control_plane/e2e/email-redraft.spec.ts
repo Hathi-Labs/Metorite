@@ -1,5 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+import { RICH, RICH_LINE, richEditor, typeInWord, wordCentre } from "./email-rich-fixture";
+
 /**
  * A redraft through the chat keeps the member's edits (`email_app_master_plan.md`
  * §18.11, owner 2026-11-05). In a real browser: the member edits the one card
@@ -653,8 +655,9 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
   });
 
   test("task 5909: a click on a link of the formatted email opens the link, not the text box", async ({ page }) => {
-    const marked = "See the [plan](https://example.com/plan) for May.";
-    const html = '<p>See the <a href="https://example.com/plan">plan</a> for May.</p>';
+    // `__init__` keeps this text out of the rich editor, so the preview of PR 1 shows it.
+    const marked = "See the [plan](https://example.com/plan) for __init__ May.";
+    const html = '<p>See the <a href="https://example.com/plan">plan</a> for __init__ May.</p>';
     await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(marked))], [], { previewHtml: html });
     await page.evaluate(() => {
       const w = window as unknown as { __opened: string[]; open: (u?: string) => null };
@@ -675,6 +678,114 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     // A click on the words opens the box.
     await page.locator('[role="textbox"][aria-label="Email text"]').click({ position: { x: 4, y: 4 } });
     await expect(page.locator('textarea[aria-label="Email text"]')).toBeVisible();
+    await expect(page.locator("[data-mail-rich]")).toHaveCount(0);
+  });
+
+  test("task 5909 PR 2: a formatted draft shows once, a click in a word and a key change that word, Send holds the other lines", async ({ page }) => {
+    await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(RICH))], []);
+    const body = page.locator("[data-mail-body]").first();
+    const editor = await richEditor(page, "Email text");
+    const want = await typeInWord(page, body, editor, "plan", "X");
+    await page.waitForTimeout(600);
+    await page.locator("[data-reply-send]").click();
+    await expect.poll(() => answersOf(page).then((a) => a.length)).toBe(1);
+    const [answer] = await answersOf(page);
+    // The body of the answer is the mail, byte for byte, with the one key.
+    expect(carries(answer, want)).toBe(true);
+  });
+
+  test("task 5909 PR 2: a press on the toolbar keeps the focus, and Bold makes the word bold in the sent text", async ({ page }) => {
+    await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(RICH))], []);
+    const body = page.locator("[data-mail-body]").first();
+    const editor = await richEditor(page, "Email text");
+    const at = await wordCentre(editor, "plan");
+    await page.mouse.dblclick(at.x, at.y);
+    await body.getByRole("button", { name: "Bold" }).click();
+    // The text keeps the focus, so the member goes on typing.
+    await expect(editor).toBeFocused();
+    await expect(editor.locator("strong", { hasText: "plan" })).toBeVisible();
+    await page.waitForTimeout(600);
+    await page.locator("[data-reply-send]").click();
+    await expect.poll(() => answersOf(page).then((a) => a.length)).toBe(1);
+    const [answer] = await answersOf(page);
+    expect(carries(answer, RICH.replace("the plan before", "the **plan** before"))).toBe(true);
+  });
+
+  test("task 5909 PR 2: a link of a formatted draft opens on a click, and a click on the words puts the cursor there", async ({ page }) => {
+    const marked = "**Hi** Kim,\n\nSee the [plan](https://example.com/plan) for May.";
+    await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(marked))], []);
+    await page.evaluate(() => {
+      const w = window as unknown as { __opened: string[]; open: (u?: string) => null };
+      w.__opened = [];
+      w.open = (u?: string) => { w.__opened.push(String(u)); return null; };
+    });
+    const editor = page.locator("[data-mail-rich]");
+    await expect(editor).toBeVisible({ timeout: 20_000 });
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.waitForTimeout(300);
+    // The words of the link and then its address show, as the recipient reads them.
+    await expect(editor).toContainText("plan");
+    await editor.locator("a", { hasText: "plan" }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __opened: string[] }).__opened)).toEqual(["https://example.com/plan"]);
+    // A click on a word puts the cursor in the word, and no text box opens.
+    const at = await wordCentre(editor, "for May");
+    await page.mouse.click(at.x, at.y);
+    await expect(editor).toBeFocused();
+    await expect(page.locator('textarea[aria-label="Email text"]')).toHaveCount(0);
+  });
+
+  test("task 5909 PR 2: `__init__` in a formatted draft takes the text box, and the draft goes as typed", async ({ page }) => {
+    const marked = "**Hi** Kim,\n\nUse __init__ in the code.\n\n- rates";
+    await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(marked))], []);
+    // The rich editor reads `__init__` as bold, and the converter does not. So the text box takes it.
+    await page.waitForTimeout(1500);
+    await expect(page.locator("[data-mail-rich]")).toHaveCount(0);
+    const text = await cardText(page, "Email text");
+    await expect(text).toHaveValue(marked);
+    await text.click();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.type(" ok");
+    await page.waitForTimeout(600);
+    await page.locator("[data-reply-send]").click();
+    await expect.poll(() => answersOf(page).then((a) => a.length)).toBe(1);
+    const [answer] = await answersOf(page);
+    expect(carries(answer, `${marked} ok`)).toBe(true);
+  });
+
+  test("task 5909 PR 2: a typed < hands the text to the text box, and no key is lost", async ({ page }) => {
+    await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(RICH))], []);
+    const body = page.locator("[data-mail-body]").first();
+    const editor = await richEditor(page, "Email text");
+    const at = await wordCentre(editor, "plan");
+    await page.mouse.click(at.x, at.y);
+    const offset = await editor.evaluate(() => getSelection()?.anchorOffset ?? -1);
+    await page.keyboard.type("<a");
+    // The text box has it now, with the cursor after the last key.
+    const box = page.locator('textarea[aria-label="Email text"]');
+    await expect(box).toBeVisible();
+    await expect(box).toBeFocused();
+    await page.keyboard.type("b");
+    const line = RICH_LINE.slice(0, offset) + "<ab" + RICH_LINE.slice(offset);
+    await expect(box).toHaveValue(RICH.replace(RICH_LINE, line));
+    await expect(body.locator("[data-mail-rich]")).toHaveCount(0);
+  });
+
+  test("task 5909 PR 2: a change of tab keeps the edit of a formatted draft", async ({ page }) => {
+    await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(RICH)), bobCard()], []);
+    await page.getByRole("tab", { name: /Kim/ }).click();
+    const body = page.locator("[data-mail-body]").first();
+    const editor = await richEditor(page, "Email text");
+    const want = await typeInWord(page, body, editor, "plan", "X");
+    await page.getByRole("tab", { name: /Bob/ }).click();
+    await expect(page.getByRole("textbox", { name: "Email text" })).toHaveValue(BOB_TEXT);
+    await page.getByRole("tab", { name: /Kim/ }).click();
+    const back = await richEditor(page, "Email text");
+    await expect(back).toContainText(want.split("\n\n")[1]);
+    await page.waitForTimeout(600);
+    await page.locator("[data-reply-send]").click();
+    await expect.poll(() => answersOf(page).then((a) => a.length)).toBe(1);
+    const [answer] = await answersOf(page);
+    expect(carries(answer, want)).toBe(true);
   });
 
   test("a failed Send brings the card back with the edits, and the next Send does not name Geo", async ({ page }) => {
