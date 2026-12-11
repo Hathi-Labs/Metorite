@@ -29,6 +29,9 @@ const MOST: Record<FrameKind, number> = { desktop: 1, phone: 0.78 };
 
 /** A pane under this width (CSS pixels) shows the Phone page by default, at true size. */
 export const NARROW_PANE = 480;
+/** With "click the page" on, a pane from here to `WIDE_PANE` shows the settings beside a Phone page (WF-3b). Tailwind's @3xl and @4xl. */
+export const SIDE_PANE = 768;
+export const WIDE_PANE = 896;
 
 /** The page to show before the member picks one. An unmeasured pane (0) counts as wide. */
 export function defaultKind(pane: number): FrameKind {

@@ -11,7 +11,7 @@
  * It never follows the address.
  */
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 
 import Tabs from "@/components/Tabs";
 import Button from "@/components/ui/Button";
@@ -20,7 +20,8 @@ import { Input, Textarea } from "@/components/ui/Input";
 import { SelectButton } from "@/components/ui/SelectButton";
 import type { FormModel } from "../../lib/forms/editorState";
 import { getFormsApi } from "../../lib/forms/formsApi";
-import { defaultKind, frameScale, frameWidth, NARROW_PANE, PREVIEW_DELAY_MS, previewInput, startPreview, type FrameKind } from "../../lib/forms/livePreview";
+import { defaultKind, frameScale, frameWidth, NARROW_PANE, PREVIEW_DELAY_MS, previewInput, SIDE_PANE, startPreview, type FrameKind, WIDE_PANE } from "../../lib/forms/livePreview";
+import { listenPage, partOf, PICK_SANDBOX, type PagePick } from "../../lib/forms/pagePick";
 import { previewModel, type PreviewField } from "../../lib/forms/previewModel";
 import type { ConsentWording, FormIn, FormPreviewIn } from "../../lib/forms/types";
 
@@ -29,6 +30,7 @@ type PreviewSource = Pick<FormIn, "name" | "fields" | "show_marketing_box" | "th
 export const LOCAL_PREVIEW_NOTE =
   "The page did not load, so this is a simple drawing of it. It may look different. Your next change tries again.";
 export const PREVIEW_LOADING = "Loading the preview";
+export const PICK_HINT = "Click a part of the page to change it.";
 /** The height of the frame, in CSS pixels of the app. */
 const FRAME_HEIGHT = 560;
 
@@ -109,11 +111,13 @@ export function LocalFormPreview({ form, wording }: { form: PreviewSource; wordi
 
 /**
  * The page of the server, in a frame. `sandbox=""` gives it nothing: no script,
- * no form post, no link and an origin of its own. The page also says its own
+ * no form post, no link and an origin of its own. With `pick`, the editor may read it, and it still
+ * runs no script (`lib/forms/pagePick.ts`). The page also says its own
  * CSP in a tag, because a `srcDoc` frame has no response header.
  */
-export function PageFrame({ html, kind, narrow = false, wide = false }: { html: string; kind: FrameKind; narrow?: boolean; wide?: boolean }) {
+export function PageFrame({ html, kind, narrow = false, wide = false, pick }: { html: string; kind: FrameKind; narrow?: boolean; wide?: boolean; /** The editor only (WF-3b): a click picks a part. It is the one thing that gives the frame a right. */ pick?: PickOnPage }) {
   const box = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLIFrameElement>(null);
   const [room, setRoom] = useState(0);
   useEffect(() => {
     const el = box.current;
@@ -125,16 +129,112 @@ export function PageFrame({ html, kind, narrow = false, wide = false }: { html: 
   const width = frameWidth(kind, wide);
   const scale = frameScale(room, kind, narrow, wide);
   return (
-    <div ref={box} className="w-full min-w-0 overflow-hidden rounded-b-xl bg-secondary/40" style={{ height: FRAME_HEIGHT }} data-forms-page={kind}>
+    <div ref={box} className={`w-full min-w-0 overflow-hidden rounded-b-xl bg-secondary/40${pick ? " relative" : ""}`} style={{ height: FRAME_HEIGHT }} data-forms-page={kind}>
       <iframe
+        ref={frame}
         title="Form preview"
         srcDoc={html}
-        sandbox=""
+        sandbox={pick ? PICK_SANDBOX : ""}
         referrerPolicy="no-referrer"
         className="mx-auto block border-0 bg-white"
         style={{ width, height: FRAME_HEIGHT / scale, colorScheme: "light", ...(scale < 1 ? { transform: `scale(${scale})`, transformOrigin: kind === "phone" ? "top center" : "top left" } : {}) }}
       />
+      {pick ? <PickMarks frame={frame} box={box} room={room} scale={scale} pick={pick} /> : null}
     </div>
+  );
+}
+
+/** What a click on the page does, and the part that is open now. */
+export type PickOnPage = { picked: PagePick | null; onPick: (pick: PagePick) => void; onEscape: () => void };
+
+type Mark = { left: number; top: number; width: number; height: number };
+
+/**
+ * The listeners of the page, and the outlines over it (WF-3b). The outlines are elements of the APP on top of
+ * the frame, so nothing is written into the page. Its scroll place is kept when the page loads again.
+ */
+function PickMarks({ frame, box, room, scale, pick }: { frame: React.RefObject<HTMLIFrameElement | null>; box: React.RefObject<HTMLDivElement | null>; room: number; scale: number; pick: PickOnPage }) {
+  const hovered = useRef<Element | null>(null);
+  const scrolled = useRef(0);
+  const [marks, setMarks] = useState<{ over: Mark | null; picked: Mark | null }>({ over: null, picked: null });
+
+  const place = (el: Element | null): Mark | null => {
+    const f = frame.current;
+    const b = box.current;
+    if (!el || !f || !b || !f.offsetWidth) return null;
+    const outer = f.getBoundingClientRect();
+    const base = b.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    const by = outer.width / f.offsetWidth;
+    return { left: outer.left - base.left + r.left * by, top: outer.top - base.top + r.top * by, width: r.width * by, height: r.height * by };
+  };
+
+  const onPick = useEffectEvent((p: PagePick) => pick.onPick(p));
+  const onEscape = useEffectEvent(() => pick.onEscape());
+  const draw = useEffectEvent(() => {
+    const doc = frame.current?.contentDocument;
+    const picked = doc ? partOf(doc, pick.picked) : null;
+    const over = hovered.current === picked ? null : hovered.current;
+    setMarks({ over: place(over), picked: place(picked) });
+  });
+
+  // The page of the server loads again after each edit. Each load is a new document.
+  useEffect(() => {
+    const f = frame.current;
+    if (!f) return;
+    let off = () => {};
+    const start = () => {
+      off();
+      const doc = f.contentDocument;
+      const win = f.contentWindow;
+      if (!doc || !win) return;
+      hovered.current = null;
+      win.scrollTo({ top: scrolled.current, behavior: "instant" });
+      const onScroll = () => {
+        scrolled.current = win.scrollY;
+        draw();
+      };
+      doc.addEventListener("scroll", onScroll);
+      const quiet = listenPage(doc, {
+        pick: (p) => onPick(p),
+        over: (el) => {
+          if (el === hovered.current) return;
+          hovered.current = el;
+          draw();
+        },
+        escape: () => onEscape(),
+      });
+      off = () => {
+        quiet();
+        doc.removeEventListener("scroll", onScroll);
+      };
+      draw();
+    };
+    f.addEventListener("load", start);
+    // The load may be over before this effect runs.
+    if (f.contentDocument?.readyState === "complete" && f.contentDocument.body?.childElementCount) start();
+    return () => {
+      off();
+      f.removeEventListener("load", start);
+    };
+  }, [frame]);
+
+  useLayoutEffect(() => draw(), [pick.picked, room, scale]);
+
+  // A pick from the list brings its part into view in the page. Only the page scrolls.
+  const seen = room > 0;
+  useEffect(() => {
+    const doc = frame.current?.contentDocument;
+    const win = frame.current?.contentWindow;
+    const r = doc && seen ? partOf(doc, pick.picked)?.getBoundingClientRect() : null;
+    if (r && win && (r.top < 0 || r.bottom > win.innerHeight)) win.scrollTo({ top: win.scrollY + r.top - 80, behavior: "instant" });
+  }, [frame, pick.picked, seen]);
+
+  return (
+    <>
+      {marks.over ? <span aria-hidden="true" data-forms-over="" className="pointer-events-none absolute rounded-md border border-dashed border-primary" style={marks.over} /> : null}
+      {marks.picked ? <span aria-hidden="true" data-forms-picked="" className="pointer-events-none absolute rounded-md border-2 border-primary ring-2 ring-background/60" style={marks.picked} /> : null}
+    </>
   );
 }
 
@@ -157,7 +257,7 @@ function usePreviewPage(input: FormPreviewIn): Page {
   return page;
 }
 
-export default function FormPreview({ form, wording, landing = false }: { form: FormModel; wording?: ConsentWording | null; landing?: boolean }) {
+export default function FormPreview({ form, wording, landing = false, pick }: { form: FormModel; wording?: ConsentWording | null; landing?: boolean; /** The editor with the steps on (WF-3b): a click on the page picks a part. */ pick?: PickOnPage }) {
   const [thanks, setThanks] = useState(false);
   const [picked, setPicked] = useState<FrameKind | null>(null);
   // The pane decides the first page: a narrow pane shows the Phone page, at true size (no window breakpoint).
@@ -171,7 +271,9 @@ export default function FormPreview({ form, wording, landing = false }: { form: 
     return () => watch.disconnect();
   }, []);
   const narrow = pane > 0 && pane < NARROW_PANE;
-  const kind = picked ?? defaultKind(pane);
+  // Beside the settings in a small pane, the Phone page shows at true size, so a member can read and click it (WF-3b).
+  const beside = !!pick && pane >= SIDE_PANE && pane < WIDE_PANE;
+  const kind = picked ?? (beside ? "phone" : defaultKind(pane));
   const page = usePreviewPage(previewInput(form));
   const model = previewModel(form, wording);
   return (
@@ -196,6 +298,7 @@ export default function FormPreview({ form, wording, landing = false }: { form: 
           </Button>
         </div>
       </header>
+      {pick && !thanks && !page.failed ? <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">{PICK_HINT}</p> : null}
       {thanks ? (
         <div className="space-y-2 px-4 py-6" role="status" data-forms-thanks="">
           {model.thanks.kind === "message" ? (
@@ -215,7 +318,7 @@ export default function FormPreview({ form, wording, landing = false }: { form: 
       ) : page.html === null ? (
         <p className="px-4 py-6 text-sm text-muted-foreground" role="status" style={{ height: FRAME_HEIGHT }}>{PREVIEW_LOADING}</p>
       ) : (
-        <PageFrame html={page.html} kind={kind} narrow={narrow} wide={landing && !!form.landing} />
+        <PageFrame html={page.html} kind={kind} narrow={narrow || beside} wide={landing && !!form.landing} pick={pick} />
       )}
     </section>
   );
