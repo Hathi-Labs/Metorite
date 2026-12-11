@@ -32,8 +32,8 @@ interface Call {
   session?: string;
 }
 
-async function install(page: Page, moveOn = true) {
-  await page.addInitScript(({ movedId, moveOn }) => {
+async function install(page: Page, moveOn = true, offerOn = false) {
+  await page.addInitScript(({ movedId, moveOn, offerOn }) => {
     window.localStorage.clear();
     // The one assistant needs its flag and the full frame (`chatFlag.ts`).
     for (const k of ["cc-shell-chat", "cc-shell-bar", "cc-shell-nav"]) window.localStorage.setItem(k, "1");
@@ -71,7 +71,7 @@ async function install(page: Page, moveOn = true) {
         return json({
           preset: null, answered: "skipped", pins: null, known: null, cardOrder: null, newOrder: null,
           chat_first_message_at: "2026-10-20T09:00:00.000Z", tour_seen_at: null, buddy_hello_at: null,
-          openOn: null, chat_move: moveOn,
+          openOn: null, chat_move: moveOn, chat_move_offer: offerOn,
         });
       }
       if (url.includes("/api/auth/me")) {
@@ -137,7 +137,7 @@ async function install(page: Page, moveOn = true) {
       }
       return orig(input, init);
     };
-  }, { movedId: MOVED_ID, moveOn });
+  }, { movedId: MOVED_ID, moveOn, offerOn });
   await page.route("**/api/agent/list", (r) => r.fulfill({ json: [] }));
   await page.route("**/api/models/all", (r) => r.fulfill({ json: { models: [], source: "mock" } }));
   await page.route(/.*\/api\/integrations\/status.*/, (r) => r.fulfill({ json: [] }));
@@ -150,10 +150,19 @@ const calls = (page: Page) => page.evaluate(() => (window as unknown as { __call
 const flag = (page: Page, name: string) =>
   page.evaluate((n) => (window as unknown as Record<string, unknown>)[n], name);
 
-async function openDock(page: Page, opts: { holdFirst?: boolean; moveOn?: boolean } = {}) {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await install(page, opts.moveOn ?? true);
+async function openDock(
+  page: Page,
+  opts: { holdFirst?: boolean; moveOn?: boolean; offerOn?: boolean; width?: number } = {},
+) {
+  await page.setViewportSize({ width: opts.width ?? 1440, height: 900 });
+  await install(page, opts.moveOn ?? true, opts.offerOn ?? false);
   if (opts.holdFirst) await page.addInitScript(() => { (window as unknown as Record<string, unknown>).__holdFirst = true; });
+  if ((opts.width ?? 1440) < 640) {
+    // A phone has no dock toggle. The chat opens in its full view.
+    await page.goto("/chat");
+    await expect(composer(page)).toBeEnabled({ timeout: 60_000 });
+    return;
+  }
   await page.goto("/");
   const toggle = page.getByRole("button", { name: "Open the chat beside the page" });
   await expect(toggle).toBeVisible({ timeout: 60_000 });
@@ -185,11 +194,12 @@ test.describe("CO-19a: move a message to a new chat", () => {
     await composer(page).fill(MOVED);
     await composer(page).press("Control+Shift+Enter");
 
-    // The route took the move, for the old chat, with the mode and nothing else.
+    // The route took the move, for the old chat, with the mode and the code of
+    // the key (CO-19b), and nothing else.
     await expect.poll(async () => (await calls(page)).some((c) => c.kind === "continue")).toBe(true);
     const cont = (await calls(page)).find((c) => c.kind === "continue")!;
     expect(cont.session).toBe(oldId);
-    expect(cont.body).toEqual({ mode: "move" });
+    expect(cont.body).toEqual({ mode: "move", via: "key" });
 
     // The file uploads again to the new chat, and the run starts there with it.
     await expect.poll(async () => (await calls(page)).filter((c) => c.kind === "run" && c.threadId === MOVED_ID).length).toBe(1);
@@ -272,5 +282,90 @@ test.describe("CO-19a: move a message to a new chat", () => {
     const sup = all.find((c) => c.kind === "supersede")!;
     expect(sup.session).toBe(oldId);
     expect(all.find((c) => c.kind === "run" && c.threadId === MOVED_ID)!.message).toBe(FIRST);
+    expect(all.find((c) => c.kind === "continue")!.body).toEqual({ mode: "move", via: "menu" });
+  });
+});
+
+/** A new request on a subject that the first chat never named. */
+const REQUEST = "Draft a lease renewal letter to the landlord for the Pune office";
+/** A follow-up of the first chat. */
+const FOLLOW_UP = "what happens if we ship the release late on Friday";
+
+const offerLine = (page: Page) => panel(page).locator("[data-move-offer]");
+
+test.describe("CO-19b: the offer line of a new request", () => {
+  test.setTimeout(150_000);
+
+  test("a new request shows the line, and a tap moves it as Ctrl+Shift+Enter does", async ({ page }) => {
+    await openDock(page, { offerOn: true });
+    const oldId = await sendFirst(page, "Done with the plan.");
+    await composer(page).fill(REQUEST);
+    await expect(offerLine(page)).toHaveCount(1);
+    await expect(offerLine(page)).toContainText("Looks like a new request");
+    await expect(offerLine(page)).toContainText("Start it in a new chat");
+    if (process.env.CAPTURE_DIR) {
+      await panel(page).screenshot({ path: `${process.env.CAPTURE_DIR}/move-offer.png` });
+    }
+    await offerLine(page).click();
+    await expect.poll(async () => (await calls(page)).filter((c) => c.kind === "run" && c.threadId === MOVED_ID).length).toBe(1);
+    const all = await calls(page);
+    const cont = all.find((c) => c.kind === "continue")!;
+    expect(cont.session).toBe(oldId);
+    expect(cont.body).toEqual({ mode: "move", via: "offer" });
+    expect(all.find((c) => c.kind === "run" && c.threadId === MOVED_ID)!.message).toBe(REQUEST);
+    expect(all.filter((c) => c.kind === "run" && c.threadId === oldId).map((c) => c.message)).toEqual([FIRST]);
+  });
+
+  test("a follow-up shows no line, and Enter with the line shown never moves", async ({ page }) => {
+    await openDock(page, { offerOn: true });
+    const oldId = await sendFirst(page, "Done with the plan.");
+    await composer(page).fill(FOLLOW_UP);
+    await expect(offerLine(page)).toHaveCount(0);
+    await composer(page).fill(REQUEST);
+    await expect(offerLine(page)).toHaveCount(1);
+    await composer(page).press("Enter");
+    await expect.poll(async () => (await calls(page)).filter((c) => c.kind === "run").length).toBe(2);
+    const all = await calls(page);
+    expect(all.some((c) => c.kind === "continue")).toBe(false);
+    expect(all.filter((c) => c.kind === "run").map((c) => [c.threadId, c.message])).toEqual([
+      [oldId, FIRST], [oldId, REQUEST],
+    ]);
+  });
+
+  test("during a running reply the line reads 'Start it alongside', and the reply runs on", async ({ page }) => {
+    await openDock(page, { offerOn: true, holdFirst: true });
+    await sendFirst(page, "Working on the plan.");
+    await composer(page).fill(REQUEST);
+    await expect(offerLine(page)).toContainText("Start it alongside");
+    await offerLine(page).click();
+    await expect(panel(page).getByText("Moved reply.").first()).toBeVisible({ timeout: 15_000 });
+    expect((await calls(page)).some((c) => c.kind === "cancel")).toBe(false);
+    expect(await flag(page, "__firstAborted")).toBe(false);
+  });
+
+  test("with the offer flag off, no line shows", async ({ page }) => {
+    await openDock(page, { offerOn: false });
+    await sendFirst(page, "Done with the plan.");
+    await composer(page).fill(REQUEST);
+    await expect(composer(page)).toHaveValue(REQUEST);
+    await expect(offerLine(page)).toHaveCount(0);
+  });
+
+  test("the line is one line on a phone at 390 px", async ({ page }) => {
+    await openDock(page, { offerOn: true, width: 390 });
+    await sendFirst(page, "Done with the plan.");
+    await composer(page).fill(REQUEST);
+    await expect(offerLine(page)).toHaveCount(1);
+    const box = await offerLine(page).boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeLessThanOrEqual(390);
+    // One line of 11 px text sits in a 36 px tap row. Two lines would need more.
+    expect(box!.height).toBeLessThanOrEqual(40);
+    const act = offerLine(page).getByText("Start it in a new chat");
+    const actBox = await act.boundingBox();
+    expect(actBox!.x + actBox!.width).toBeLessThanOrEqual(box!.x + box!.width + 1);
+    if (process.env.CAPTURE_DIR) {
+      await panel(page).screenshot({ path: `${process.env.CAPTURE_DIR}/move-offer-390.png` });
+    }
   });
 });

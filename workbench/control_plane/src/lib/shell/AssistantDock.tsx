@@ -92,7 +92,7 @@ import {
 import { CHAT_GONE_NOTICE } from "@/lib/runActivity";
 import { IDLE_RUN, runViewText, type RunStatus } from "@/lib/runStatus";
 import { requestContinue, type ContinueOpened } from "@/lib/chatContinue";
-import { MOVE_COPY, moveCopy } from "@/lib/chatMove";
+import { MOVE_COPY, moveCopy, type MoveVia } from "@/lib/chatMove";
 import {
   boundChatScope,
   addBuildThread,
@@ -131,7 +131,15 @@ import {
   requestReminderOpen,
   useKnownReminder,
 } from "./reminderOpen";
-import { markBuddyHello, markChatFirstMessage, setHelloPending, useChatMoveOn, useChatPinOn, useChatTopicsOn } from "./shellPrefs";
+import {
+  markBuddyHello,
+  markChatFirstMessage,
+  setHelloPending,
+  useChatMoveOfferOn,
+  useChatMoveOn,
+  useChatPinOn,
+  useChatTopicsOn,
+} from "./shellPrefs";
 import TopicChip from "./TopicChip";
 import { chipLabel, topicMenuIsOpen, topicMoveFailed } from "./chatTopics";
 import {
@@ -635,9 +643,10 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
   // once through `autoSend`. The old chat is not touched, so a reply that runs
   // there runs on: its stream writes to `chatStore`, which outlives the mount.
   const moveToNewChat = useCallback(
-    async (move: { text: string; files: File[]; typed: boolean }): Promise<string | undefined> => {
+    async ({ via, ...move }: { text: string; files: File[]; typed: boolean; via?: MoveVia }): Promise<string | undefined> => {
       if (!activeId) return MOVE_COPY.retry;
-      const opened = await requestContinue(activeId, fetch, { mode: "move" });
+      // CO-19b: `via` is a code only (`MOVE_VIA`), for the `chat.moved` log line.
+      const opened = await requestContinue(activeId, fetch, { mode: "move", via });
       if (!opened.ok) return moveCopy(opened.status);
       upsertSession({ ...createSession(ASSISTANT_AGENT), id: opened.sessionId });
       setRestoredId(null);
@@ -1024,6 +1033,8 @@ function AssistantSurface({ phone }: { phone: boolean }) {
   const pinsOn = useChatPinOn();
   // CO-19a: the shell read says whether the chat may move a message to a new chat.
   const moveOn = useChatMoveOn();
+  // CO-19b: the shell read says whether the chat shows the offer line of a new request.
+  const moveOfferOn = useChatMoveOfferOn();
   // CO-2b: the shell read says whether the chats sort into topics.
   const topicsOn = useChatTopicsOn();
   // CO-2b: the phone's "…" control opens the topic menu, and the menu hangs
@@ -1647,6 +1658,8 @@ function AssistantSurface({ phone }: { phone: boolean }) {
                 }}
                 // A Studio build thread stays with its app, so its words do not move.
                 onMoveToNewChat={moveOn && !st.build ? chat.moveToNewChat : undefined}
+                // CO-19b: the offer line uses the move, so it needs the move too.
+                offerNewRequest={moveOn && moveOfferOn && !st.build}
               />
               </SidePanelFitContext.Provider>
               </PillNavigateContext.Provider>
