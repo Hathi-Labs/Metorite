@@ -62,6 +62,9 @@ NOT_A_STORE: dict[str, str] = {
         "for DIG-6. A spec decision adds it to SYNCED."),
     "orchestrator/orchestrator/mirror_tools.py": (
         "The chat tools that read the Salesforce copy. They write no row."),
+    "gateway/gateway/routes/foreman_sync.py": (
+        "The call of the Foreman (FORGE-4). A machine reports its own state and takes "
+        "its start orders. It copies no outside source."),
 }
 
 

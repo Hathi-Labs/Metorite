@@ -90,6 +90,28 @@ describe("the tap", () => {
     expect(await requestContinue("s", bad as unknown as typeof fetch)).toMatchObject({ ok: false, copy: CONTINUE_COPY.retry });
   });
 
+  it("CO-19a: the move sends the mode and nothing else, and takes an empty text", async () => {
+    const f = reply(200, { session_id: "new-2", text: "" });
+    const got = await requestContinue("src", f as unknown as typeof fetch, { mode: "move" });
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/chat/sessions/src/continue");
+    expect(JSON.parse(String(init.body))).toEqual({ mode: "move" });
+    expect(got).toEqual({ ok: true, sessionId: "new-2", text: "" });
+  });
+
+  it("CO-19a: a move never takes words from the server", async () => {
+    const f = reply(200, { session_id: "new-3", text: "words of the old chat" });
+    const got = await requestContinue("src", f as unknown as typeof fetch, { mode: "move" });
+    expect(got).toEqual({ ok: true, sessionId: "new-3", text: "" });
+  });
+
+  it("CO-19a: a move with no id, or a refusal, is not opened", async () => {
+    const bad = reply(200, { session_id: "", text: "" });
+    expect(await requestContinue("s", bad as unknown as typeof fetch, { mode: "move" })).toMatchObject({ ok: false });
+    const off = reply(404);
+    expect(await requestContinue("s", off as unknown as typeof fetch, { mode: "move" })).toMatchObject({ ok: false, status: 404 });
+  });
+
   it("uses no 'open a new chat' wording", () => {
     for (const line of Object.values(CONTINUE_COPY)) {
       expect(line).not.toMatch(/new chat/i);
