@@ -108,6 +108,7 @@ from acb_skills.crm_tools import (
     member_said,
     rule_script_unchecked,
     source_words,
+    touch_lines,
 )
 
 # H-236: the four writes carry ``open_world=True``. Per D-CRM-9 an agent write
@@ -917,12 +918,13 @@ async def get_record(entity: str, record_id: str) -> str:
     # choosing a subset here would silently hide whichever column the question
     # was about. Ids are kept — they are what the follow-up tool call needs.
     for key, value in row.items():
-        if key == "id" or value in (None, "", [], {}):
+        if key in ("id", "touch") or value in (None, "", [], {}):
             continue
         plain = key.endswith("_id") or key in ("source", "created_at", "updated_at")
         shown = data(json.dumps(value) if isinstance(value, dict | list) else value) \
             if form and not plain else value
         lines.append(f"• {key}: {shown}")
+    lines.extend(touch_lines(row.get("touch"), "•"))
     if slug == "leads" and row.get("converted_deal_id"):
         lines.append(
             "⚠ This lead is converted — its deal is "

@@ -29,6 +29,7 @@ from typing import Annotated, Any, Literal
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from fastapi import Depends, HTTPException, Query, Request
+from gateway.routes.crm import touch
 from gateway.routes.crm.convert_mapping import (
     ConversionPlan,
     conversion_plan,
@@ -1126,6 +1127,8 @@ async def _create_deal(
             wanted.owner_email or getattr(lead, "owner_email", None) or who
         ),
         "source": getattr(lead, "source", "manual"),
+        # CRX 2a: where the lead came from. No key for an org off the flag.
+        **touch.copied_to_deal(current_tenant(), lead),
     }))
     await record_entry(db, DEALS, deal, actor=who, origin=ORIGIN_LIVE)
     if contact is not None:

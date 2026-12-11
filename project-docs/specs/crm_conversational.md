@@ -2329,6 +2329,7 @@ active." No forms notice names an amount.
 - D3. An erasure lists the matching CRM records first. A record that a form made is ticked for delete. It never deletes a deal.
 - D4. Before the `CRM_FORMS_MAIL_ORGS` flip, the do-not-mail hash takes a secret key.
 - D5. The chat can delete one submission, with a card each time. An erasure is on screen only.
+- CRX 2a (task 6055) adds to UX-7c: an erasure also sets `crm_deals.first_touch` to NULL on each deal of the person, because D3 keeps the deal. The delete of a lead already clears it on the deals of that lead.
 
 Only a CRM admin does either act. A lawyer still reads D2, D4, the identity check of a request and the backup rule. The build notes of each part land with its pull request.
 

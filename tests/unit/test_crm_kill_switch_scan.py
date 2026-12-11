@@ -38,6 +38,8 @@ _SWITCHES = frozenset({
     "crm_funnel_orgs",
     # CRX rung 2b: the list of the value groups.
     "crm_value_groups_orgs",
+    # CRX rung 2a: the list of the touch.
+    "crm_touch_orgs",
 })
 
 

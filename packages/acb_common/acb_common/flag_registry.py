@@ -1373,6 +1373,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_value_groups_r8.py.
     crm_value_groups_orgs: str = ""
 
+    # `crm_touch_orgs` (CRX rung 2a, task 6055, 2026-12-11) lists the
+    # organization ids whose CRM keeps where a lead came from
+    # (`crm_complete.md` §5, 2a), in the grammar of `crm_orgs`. Default empty
+    # means NO organization: a form lead, a form deal and a conversion write
+    # the columns of before, and no record read holds `touch`. The one reader
+    # is `gateway.routes.crm.flags.touch_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_touch_r8.py.
+    crm_touch_orgs: str = ""
+
     # ── The dataset store (WS-DATA DATA-2a, task 5408, datasets.md §5) ──────
     #
     # `datasets_orgs` lists the organization ids whose runs may keep a
