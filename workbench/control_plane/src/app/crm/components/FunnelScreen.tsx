@@ -400,9 +400,9 @@ function StepRow({
             aria-expanded={open}
             title="Open the records that stopped here"
             onClick={onToggle}
-            className="!h-auto !min-h-0 max-w-full !whitespace-normal !px-0 text-left text-xs"
+            className="!h-auto !min-h-0 max-w-full !whitespace-normal !px-0 text-left"
           >
-            <span className="text-muted-foreground">
+            <span className="text-xs text-muted-foreground">
               <span className="text-primary">{line.split(" · ")[0]}</span>
               {line.includes(" · ") && ` · ${line.split(" · ").slice(1).join(" · ")}`}
             </span>
