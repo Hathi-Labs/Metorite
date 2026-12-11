@@ -64,6 +64,9 @@ copy the word from the pictures.
 | 14 | Review | **Captures on the task, and the Aroh test stack** |
 | 15 | Motion | **Calm** |
 | 16 | Phone | **A full mobile layout** |
+| 17 | Icon pack (2026-12-11, after the preview) | **Phosphor.** Bold in the sidebar and the header, Fill for the active item, Duotone on Home card tiles. Lucide looked cheap |
+| 18 | Light-mode reading (2026-12-11, after the preview) | **Grey secondary text, faint card and field edges, and pale green icons and tiles were too weak.** §3.1 now holds stronger values |
+| 19 | Logo in the preview | The preview must hold 10c. The first preview left it out |
 
 ## 3. Colour
 
@@ -76,8 +79,11 @@ copy the word from the pictures.
 | Surface (cards) | `#111B17` | `#FFFFFF` |
 | Elevated (a raised card, a menu, a hover) | `#1B2A22` | `#FFFFFF` plus a soft shadow |
 | Primary text | `#F1F5F2` | `#17211C` |
-| Secondary text | `#A3B3AA` | `#59665F` |
-| Border | `#263B30` | `#DFE7E1` |
+| Secondary text | `#A3B3AA` | `#47544D` (was `#59665F`, decision 18) |
+| Border (cards, dividers) | `#263B30` | `#C2CEC5` (was `#DFE7E1`, decision 18) |
+| Control edge (input, select, checkbox, toggle) | `#647A6F` (3.8 on `#111B17`, 3.3 on `#1B2A22`) | `#7E8C83` (3.5 on white), for WCAG 1.4.11 |
+| Icon tile | emerald at 12% on the surface | `#DCECE6` |
+| Icon on a tile, active row text and icon | `#35D68A` | `#065C3C` |
 | Primary (active state, main button) | `#35D68A` emerald | `#087A50` deep forest |
 | Text on primary | `#080E0C` | `#FFFFFF` |
 | Fresh accent (sparingly: a dot, a ring, a gradient stop) | `#35D68A` | `#20B879` |
@@ -93,7 +99,9 @@ copy the word from the pictures.
 | `#35D68A` on `#111B17` | 9.3 |
 | `#080E0C` on `#35D68A` (dark button) | 10.3 |
 | `#17211C` on `#F7F9F7` | 15.6 |
-| `#59665F` on `#FFFFFF` / `#F7F9F7` / `#F0F4F1` | 6.0 / 5.7 / 5.4 |
+| `#47544D` on `#FFFFFF` / `#F7F9F7` / `#F0F4F1` | 7.9 / 7.5 / 7.2 |
+| `#7E8C83` (control edge) on `#FFFFFF` | 3.5 |
+| `#065C3C` on `#DCECE6` (icon on tile) | 6.6 |
 | `#087A50` on `#FFFFFF` / `#F7F9F7` | 5.4 / 5.1 |
 | `#FFFFFF` on `#087A50` (light button) | 5.4 |
 
@@ -155,8 +163,19 @@ and never a glow. Use dark neutral surfaces with restrained emerald.
 - **Shadows:** dark mode uses almost none. It uses a lighter surface step for
   depth. Light mode uses very soft shadows, for example
   `0 1px 2px rgb(23 33 28 / .04), 0 8px 24px -12px rgb(23 33 28 / .10)`.
-- **Icons:** Lucide, through the app's icon seam. One stroke weight
-  everywhere (1.75). 20 px in the sidebar, 22 to 24 px on a card tile.
+- **Icons: Phosphor** (decision 17, MIT licence, `@phosphor-icons/react`),
+  through the one icon seam: `lib/icons.tsx` maps each `<Icon name>` to a
+  Phosphor glyph under `BRAND=aroh`, and keeps Lucide for Metorite. No file
+  outside `lib/icons.tsx` names Phosphor.
+  - **Bold** weight in the sidebar, the header and inline controls.
+  - **Fill** for the active sidebar item and a selected state.
+  - **Duotone** on the Home card tiles and the Settings rows: the glyph in
+    `#065C3C` (light) or `#35D68A` (dark), with the duotone layer at 20%.
+  - 20 px in the sidebar, 24 px on a card tile, 16 px inline.
+  - Every name in use must map. A test fails on a name with no Phosphor glyph.
+- **The edge of a control** (input, select, checkbox, toggle) uses the
+  control edge token: 3:1 or more against its ground (WCAG 1.4.11). A card
+  edge may be lighter, because a card is not a control.
 
 ## 7. Gradients and motion
 
@@ -295,6 +314,8 @@ the palette.
 | AROH-10e | Home: §8.2 | 10b | 6049 |
 | AROH-10f | Onboarding: §8.3 | 10b, 10c | 6050 |
 | AROH-10g | Settings area: §8.4 | 10b, 10d | 6051 |
+| AROH-10h | Phosphor icons through the icon seam (§6, decision 17) | 10b | 6080 |
+| 10b amend | The light-mode values of decision 18 | 10b | 6046 |
 
 ## Appendix A. Ishaan's brief, verbatim (2026-12-11)
 
