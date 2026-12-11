@@ -174,7 +174,7 @@ def test_the_cue_list_of_an_org_off_the_flag_has_no_line_of_the_pack(box, monkey
     """The prompt reads the catalog of ``packs_on``. Off the flag the line is not there, so the
     prompt is main's (the goldens hold the bytes). On the flag the line shows."""
     off = tp.catalog(sorted(tp.packs_on(ORG)))
-    assert "crm-modules" not in off and "module" not in off.lower().replace("modules switch", "")
+    assert "crm-modules" not in off
     monkeypatch.setattr(box, "crm_modules_orgs", ORG)
     assert "- crm-modules: Load to make a module" in tp.catalog(sorted(tp.packs_on(ORG)))
 

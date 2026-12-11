@@ -213,7 +213,15 @@ class _CatalogueOff(FakeClient):
         return await super().request(method, url, **kwargs)
 
 
-async def test_the_list_names_own_modules_as_own(monkeypatch) -> None:
+@pytest.fixture
+def _flag_on(monkeypatch) -> None:
+    """The org is on CRM_MODULES_ORGS. Off the flag the catalogue path reads nothing more."""
+    from acb_skills import tool_packs
+
+    monkeypatch.setattr(tool_packs, "modules_flag_on", lambda _org: True)
+
+
+async def test_the_list_names_own_modules_as_own(monkeypatch, _flag_on) -> None:
     # With the catalogue off, the list of main names a module of the company as made by it.
     fake_gateway(_T, monkeypatch, lambda c: [ZOHO, OWN], client_class=_CatalogueOff)
     out = await _T.crm_list_modules()
@@ -242,7 +250,7 @@ async def test_the_list_of_a_company_with_no_module_of_its_own_is_the_old_answer
     assert await _T.crm_list_modules() == "This CRM mirrors no other module."
 
 
-async def test_the_catalogue_answer_is_followed_by_the_own_modules(monkeypatch) -> None:
+async def test_the_catalogue_answer_is_followed_by_the_own_modules(monkeypatch, _flag_on) -> None:
     def responder(call: dict) -> Any:
         if call["path"] == "/crm/catalogue":
             return {"entries": [{"kind": "module", "name": "Products", "label": "Products",
