@@ -19,6 +19,7 @@ import {
   CRM_LEAD_CREATED,
   crmEventHelp,
   crmEventOptions,
+  crmRecordEventsOffered,
   STUDIO_EVENT_TYPES,
   STUDIO_OPS,
   addEvent,
@@ -65,6 +66,7 @@ export default function TriggerPanel({
   phone = false,
   crmForms,
   whatsappEvents = false,
+  crmEvents = false,
 }: {
   triggers: TriggerSpec[];
   /** Absolute gateway URL from the server; "" when the origin is unset. */
@@ -92,6 +94,12 @@ export default function TriggerPanel({
    * `WHATSAPP_CHANNEL_EVENTS_ORGS` gets. Left out, the source is not offered.
    */
   whatsappEvents?: boolean;
+  /**
+   * CRX 4b: true when the catalog serves the five CRM record events, which
+   * only an org on `CORE_EVENTS_ORGS` gets. A Mirror org never gets them, so
+   * the panel also reads the mode. A stored row always shows.
+   */
+  crmEvents?: boolean;
 }) {
   const webhook = useMemo(
     () => triggers.find((t) => t.kind === "webhook"),
@@ -104,10 +112,11 @@ export default function TriggerPanel({
   const eventRows = useMemo(() => eventIndexes(triggers), [triggers]);
   const modeRead = useModeRead(crmForms === undefined);
   const formsOnNow = crmForms ?? formsOn(modeRead.body);
-  // CRX 4b: an org with a CRM (the mode read answers) gets the CRM events,
-  // with the forms flag on or off. A failed read, as the 404 of an org with no
-  // CRM, hides the source. A test that states `crmForms` states the answer.
-  const crmOffered = crmForms ?? modeRead.body != null;
+  // CRX 4b: the five record events show only when the catalog has them and
+  // the org is not a Mirror org. A failed read, as the 404 of an org with no
+  // CRM, hides the source unless the forms flag shows it.
+  const recordEvents = crmRecordEventsOffered(crmEvents, modeRead.body?.mode);
+  const crmOffered = formsOnNow || recordEvents;
   const [copied, setCopied] = useState(false);
 
   // The gateway names its own public URL (PUBLIC_API_BASE_URL). We do NOT
@@ -352,7 +361,7 @@ export default function TriggerPanel({
                   options={eventSourceOptions(source, crmOffered, whatsappEvents)}
                   onChange={(v) =>
                     onChange(
-                      setSource(triggers, index, v, formsOnNow ? CRM_FORM_SUBMITTED : CRM_LEAD_CREATED),
+                      setSource(triggers, index, v, formsOnNow || !recordEvents ? CRM_FORM_SUBMITTED : CRM_LEAD_CREATED),
                     )
                   }
                 />
@@ -373,7 +382,7 @@ export default function TriggerPanel({
                           widthClass="w-[11rem]"
                           value={type}
                           defaultValue={CRM_FORM_SUBMITTED}
-                          options={crmEventOptions(formsOnNow, type)}
+                          options={crmEventOptions(formsOnNow, type, recordEvents)}
                           onChange={(v) => onChange(setEventType(triggers, index, v))}
                         />
                         <p className="text-[10px] text-muted-foreground">
@@ -384,7 +393,7 @@ export default function TriggerPanel({
                               <code>{`{{trigger.${v}}}`}</code>
                             </span>
                           ))}
-                          .
+                          . A rush of events can skip runs, and the run list says so.
                         </p>
                       </>
                     );

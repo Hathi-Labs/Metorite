@@ -112,7 +112,8 @@ def _move(kind: str) -> dict[str, Any]:
 def test_the_five_topics_are_in_the_sites_and_in_the_catalog_with_a_label():
     crm_sites = {t for t in core_events.EMIT_SITES if t.startswith("crm.")}
     assert crm_sites == {*TOPICS, "crm.form.submitted"}
-    listed = {t["event_type"]: t for t in catalog.EVENT_TOPICS if t["source"] == "crm"}
+    listed = {t["event_type"]: t for t in [*catalog.EVENT_TOPICS, *catalog.CRM_RECORD_TOPICS]
+              if t["source"] == "crm"}
     assert set(listed) == crm_sites
     for topic, label in TOPICS.items():
         assert listed[topic] == {"source": "crm", "event_type": topic, "label": label}
@@ -120,9 +121,24 @@ def test_the_five_topics_are_in_the_sites_and_in_the_catalog_with_a_label():
     assert core_events.CRM_SOURCE == "crm"
 
 
-def test_the_workflow_catalog_serves_the_five_to_an_org_with_no_channel_flag():
-    served = catalog.event_topics(None)
-    assert {t["event_type"] for t in served} >= set(TOPICS)
+def test_the_catalog_serves_the_five_only_to_an_org_on_the_core_events_flag(monkeypatch):
+    """An org off CORE_EVENTS_ORGS never gets the events, so the editor must not offer them."""
+    from types import SimpleNamespace
+
+    def flag(value):
+        monkeypatch.setattr(core_events, "get_settings",
+                            lambda: SimpleNamespace(core_events_orgs=value))
+
+    flag("")
+    off = {t["event_type"] for t in catalog.event_topics("org-a")}
+    assert not off & set(TOPICS)
+    assert "crm.form.submitted" in off
+    flag("org-b")
+    assert not {t["event_type"] for t in catalog.event_topics("org-a")} & set(TOPICS)
+    flag("org-a")
+    assert {t["event_type"] for t in catalog.event_topics("org-a")} >= set(TOPICS)
+    flag("*")
+    assert not {t["event_type"] for t in catalog.event_topics(None)} & set(TOPICS)
 
 
 # ── 2. The payload ──────────────────────────────────────────────────────────
@@ -350,20 +366,22 @@ def test_no_tool_of_a_workflow_writes_a_crm_record():
     assert not [n for n in names if "crm" in n or "deal" in n or "lead" in n]
 
 
-def test_a_workflow_with_a_used_crm_window_starts_no_run_and_a_fault_fails_closed(monkeypatch):
+def test_the_storm_guard_caps_the_five_by_minute_and_by_day_and_fails_closed(monkeypatch):
     """The loop guard (CRX 4b). ``http.request`` may post to a public form of
     the same org, and that makes a lead. So ``dispatch_event`` caps the CRM
-    event runs of one workflow in one window (unit, a fake count)."""
+    record events of one workflow by window and by day (unit, a fake count).
+    ``crm.form.submitted`` is never capped."""
     import asyncio
     from contextlib import asynccontextmanager
+    from types import SimpleNamespace
 
     from gateway.routes.workflows import triggers
 
-    state = {"count": 0, "boom": False}
+    state = {"recent": 0, "daily": 0, "boom": False}
 
     class _Result:
-        def scalar(self):
-            return state["count"]
+        def first(self):
+            return SimpleNamespace(recent=state["recent"], daily=state["daily"])
 
     class _Db:
         async def execute(self, *_a, **_k):
@@ -377,14 +395,27 @@ def test_a_workflow_with_a_used_crm_window_starts_no_run_and_a_fault_fails_close
 
     monkeypatch.setattr(triggers, "_tenant_session", _session)
 
-    def storm(source="crm"):
-        return asyncio.run(triggers._crm_event_storm("org", "wf", source))
+    def storm(source="crm", etype="crm.deal.won"):
+        return asyncio.run(triggers._crm_event_storm("org", "wf", source, etype))
 
-    cap = triggers.CRM_EVENT_RUNS_PER_WINDOW
-    state["count"] = cap - 1
-    assert storm() is False
-    state["count"] = cap
-    assert storm() is True
-    assert storm("studio") is False  # other sources are not capped
+    cap, day = triggers.CRM_EVENT_RUNS_PER_WINDOW, triggers.CRM_EVENT_RUNS_PER_DAY
+    state.update(recent=cap - 1, daily=day - 1)
+    assert storm() == ""
+    state.update(recent=cap)
+    assert storm() == triggers.STORM_WINDOW_REASON
+    state.update(recent=0, daily=day)
+    assert storm() == triggers.STORM_DAY_REASON  # the slow loop
+    assert storm("studio") == ""  # other sources are not capped
+    assert storm("crm", "crm.form.submitted") == ""  # the form door has its own limit
     state["boom"] = True
-    assert storm() is True  # fail closed
+    assert storm()  # fail closed
+
+
+def test_a_stored_crm_row_with_no_type_hears_the_form_event_only():
+    from gateway.routes.workflows import triggers
+
+    cfg = {"source": "crm"}
+    assert triggers.event_trigger_matches(cfg, "crm", "crm.form.submitted")
+    for topic in TOPICS:
+        assert not triggers.event_trigger_matches(cfg, "crm", topic)
+    assert triggers.event_trigger_matches({"source": "zoho"}, "zoho", "Contacts.edit")

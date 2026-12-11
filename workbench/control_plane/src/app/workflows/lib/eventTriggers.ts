@@ -54,9 +54,31 @@ export const CRM_EVENT_TYPES: { value: string; label: string }[] = [
 export function crmEventOptions(
   formsOn: boolean,
   current: string,
+  recordEvents = true,
 ): { value: string; label: string }[] {
-  return CRM_EVENT_TYPES.filter(
-    (t) => t.value !== CRM_FORM_SUBMITTED || formsOn || current === CRM_FORM_SUBMITTED,
+  return CRM_EVENT_TYPES.filter((t) => {
+    const allowed = t.value === CRM_FORM_SUBMITTED ? formsOn : recordEvents;
+    return allowed || current === t.value;
+  });
+}
+
+/**
+ * The rule of the picker: the five show only when the catalog serves them
+ * (`CORE_EVENTS_ORGS`) and the org is not a Mirror org, which never emits them.
+ */
+export function crmRecordEventsOffered(catalogHas: boolean, mode: string | null | undefined): boolean {
+  return catalogHas && mode !== "mirror";
+}
+
+/**
+ * True when the catalog topics hold the five CRM record events. The gateway
+ * serves them only to an org on `CORE_EVENTS_ORGS`, as it does for WhatsApp.
+ */
+export function catalogOffersCrmEvents(
+  topics: { source: string; event_type: string }[] | undefined,
+): boolean {
+  return Boolean(
+    topics?.some((t) => t.source === CRM_SOURCE && t.event_type === CRM_LEAD_CREATED),
   );
 }
 
@@ -80,8 +102,12 @@ export function crmEventHelp(type: string): { text: string; vars: string[] } {
     [CRM_DEAL_WON]: "moves into a Won stage",
     [CRM_DEAL_LOST]: "moves into a Lost stage",
   };
+  const born =
+    type === CRM_DEAL_STAGE_CHANGED
+      ? ""
+      : " A deal that is made in that stage, or made by a lead convert, starts only Deal made.";
   return {
-    text: `Starts the workflow when a deal ${when[type] ?? "moves to a new stage"}.`,
+    text: `Starts the workflow when a deal ${when[type] ?? "moves to a new stage"}.${born}`,
     vars: ["record_id", "pipeline_id", "from_stage_id", "to_stage_id"],
   };
 }

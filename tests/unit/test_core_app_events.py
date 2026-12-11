@@ -98,7 +98,8 @@ def _patch(door: str, **fields):
 # ── The catalog and the emit sites ──────────────────────────────────────────
 
 def test_each_catalog_event_has_an_emit_site_and_each_site_a_catalog_entry():
-    non_pm = {t["event_type"]: t["source"] for t in catalog.EVENT_TOPICS
+    non_pm = {t["event_type"]: t["source"]
+              for t in [*catalog.EVENT_TOPICS, *catalog.CRM_RECORD_TOPICS]
               if t["source"] != "projects"}
     assert set(non_pm) == set(core_events.EMIT_SITES)
     assert non_pm == {

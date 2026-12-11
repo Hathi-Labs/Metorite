@@ -1338,14 +1338,16 @@ def test_a_crm_event_with_no_listed_org_starts_no_run(promoted, monkeypatch):
     assert _runs_of(promoted, "CRM won in A") == []
 
 
-def test_a_crm_event_storm_is_cut_at_the_window_cap(promoted, monkeypatch):
+def test_a_crm_event_storm_is_cut_at_the_window_cap_with_one_skipped_row(promoted, monkeypatch):
     """CRX 4b loop guard. A workflow that a CRM event starts again and again
     (an ``http.request`` to a public form) stops at the cap. The count reads
-    ``workflow_runs`` of the bound org, so org B keeps its own window."""
+    ``workflow_runs`` of the bound org, so org B keeps its own window. One
+    ``cancelled`` row says why, and the skip row is not counted."""
     _list_orgs(monkeypatch, promoted.org_a, promoted.org_b)
     monkeypatch.setattr(triggers, "CRM_EVENT_RUNS_PER_WINDOW", 2)
-    for _ in range(4):
+    for _ in range(5):
         _crm_won(promoted, monkeypatch, promoted.org_a, "*")
-    assert len(_runs_of(promoted, "CRM won in A")) == 2
+    rows = _runs_of(promoted, "CRM won in A")
+    assert sorted(r.status for r in rows) == ["cancelled", "succeeded", "succeeded"], rows
     _crm_won(promoted, monkeypatch, promoted.org_b, "*")
     assert len(_runs_of(promoted, "CRM won in B")) == 1

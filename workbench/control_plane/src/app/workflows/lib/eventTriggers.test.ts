@@ -8,6 +8,8 @@ import {
   CRM_EVENT_TYPES,
   crmEventHelp,
   crmEventOptions,
+  crmRecordEventsOffered,
+  catalogOffersCrmEvents,
   eventIndexes,
   eventSourceOptions,
   catalogOffersWhatsapp,
@@ -157,6 +159,32 @@ describe("CRM source (CRM-FORMS S3b, CRX 4b)", () => {
     expect(off).not.toContain("Form submitted");
     expect(crmEventOptions(true, "crm.deal.won")).toHaveLength(6);
     expect(crmEventOptions(false, "crm.form.submitted")).toHaveLength(6);
+  });
+
+  it("offers the five only when the catalog serves them and the org is not a Mirror org", () => {
+    expect(catalogOffersCrmEvents([{ source: "crm", event_type: "crm.form.submitted" }])).toBe(false);
+    expect(catalogOffersCrmEvents([{ source: "crm", event_type: "crm.lead.created" }])).toBe(true);
+    expect(catalogOffersCrmEvents(undefined)).toBe(false);
+    expect(crmRecordEventsOffered(true, "native")).toBe(true);
+    expect(crmRecordEventsOffered(true, "mirror")).toBe(false);
+    expect(crmRecordEventsOffered(false, "native")).toBe(false);
+    const off = crmEventOptions(true, "crm.form.submitted", false).map((o) => o.label);
+    expect(off).toEqual(["Form submitted"]);
+    // the source stays visible when only the forms flag shows it, and not when nothing does
+    expect(eventSourceOptions("zoho", false).map((o) => o.label)).not.toContain("CRM");
+  });
+
+  it("still shows a stored record event when the org is not offered the five", () => {
+    const labels = crmEventOptions(false, "crm.deal.won", false).map((o) => o.label);
+    expect(labels).toEqual(["Deal won"]);
+    expect(eventSourceOptions("crm", false).map((o) => o.label)).toContain("CRM");
+    expect(html([won], undefined, false)).toContain("Deal won");
+  });
+
+  it("says in the help that a deal made in a Won stage starts only Deal made", () => {
+    expect(crmEventHelp("crm.deal.won").text).toContain("starts only Deal made");
+    expect(crmEventHelp("crm.deal.lost").text).toContain("lead convert");
+    expect(crmEventHelp("crm.deal.stage_changed").text).not.toContain("only Deal made");
   });
 
   it("takes the type that the caller gives when the source moves to CRM", () => {
