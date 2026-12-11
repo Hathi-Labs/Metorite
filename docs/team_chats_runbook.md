@@ -94,7 +94,7 @@ What to tell the admin for each `code` of `team_chats.import_refused`. These wor
 | `bad_timezone`, `bad_date_order` | 422 | Change the time zone or the date, and try again. |
 | `busy` | 409 | "Someone in your company is changing Team chats right now. Try again in a minute." Only one import runs for each org. |
 | `title_taken` | 409 | "You already have a group with this name. Give this one another name." |
-| `db_busy` | 503 | "We are busy right now. Try again in a minute." Two imports run on the server already, or the database is slow. |
+| `db_busy` | 503 | "We are busy with another file. Try again in a minute." Two imports run on the server already, or the database is slow. |
 | `import_timeout` | 503 | "This took too long, but it may have worked." Look at the list before a retry. |
 | `import_failed` | 500 | "We could not bring in the messages, and nothing was saved. Try again." Look for `team_chats.ingest_failed` and for an error in the log. |
 | `zip_bad`, `zip_encrypted`, `zip_no_chat`, `zip_many_chats` | 422 | The file is damaged, has a password, holds no chat, or holds more than one chat. Export the group again. |
@@ -121,7 +121,8 @@ What to tell the admin for each `code` of `team_chats.import_refused`. These wor
 
 It needs five things:
 
-- The job queue runs, and the Router is on.
+- The job queue runs.
+- The Router is on.
 - The group has a reader.
 - The newest import names an active member.
 - The company has credits.

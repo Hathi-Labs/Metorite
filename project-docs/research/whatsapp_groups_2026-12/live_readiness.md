@@ -2,7 +2,7 @@
 
 Team chats went live for every company on 2026-12-11 at 19:52 UTC (owner answer 8ecb1056 on task 6039). This list holds each use case, edge case and process, with its state on `main`. Task 6160 owns the list. The spec is `project-docs/specs/team_chats.md`.
 
-Each row was checked against the code on `origin/main` (`f9facba532`) and not against a document. **covered** means that a test or the code proves it. **gap** means that a task builds it. **owner** means that only the owner can do it.
+Each row was checked against the code on `origin/main` (`f9facba532`) and not against a document. A row that names PR 4469 has its test in that pull request. The parser read those shapes before it, except the rows marked "gap, fixed". **covered** means that a test or the code proves it. **gap** means that a task builds it. **owner** means that only the owner can do it.
 
 ## 1. Finding it and adding a group
 
@@ -10,7 +10,7 @@ Each row was checked against the code on `origin/main` (`f9facba532`) and not ag
 |---|---|---|---|---|
 | 1.1 | An admin finds Team chats in the menu | gap, fixed | The pane moves from `preview` to `live`, in Apps after Knowledge. Fence `nav.test.ts` | 6161, PR 4472 |
 | 1.2 | A member who reads no group opens the page | covered | The page shows one sentence: what Team chats is, and who to ask. It shows no title and no count. So the pane shows to each member with `feature:chat` | 6161 |
-| 1.3 | The admin exports with "Include media", and the zip is over 30 MiB | covered | The browser refuses the file before the upload (`lib/dialog.ts` `refuseFile`). The words say "Export the chat again, and choose Without media" (`lib/words.ts`). The gateway refusal says the same (`routes/team_chats/upload.py` `too_large`). Both export steps say "Choose Without media" | |
+| 1.3 | The admin exports with "Include media", and the zip is over 30 MiB | covered | The browser refuses the file before the upload (`lib/fileName.ts` `refuseFile`, called by `FileDialog.pick`). The words say "Export the chat again, and choose Without media" (`lib/words.ts`). The gateway refusal says the same (`routes/team_chats/upload.py` `too_large`). Both export steps say "Choose Without media" | |
 | 1.4 | A zip with media under 30 MiB | covered | The parser reads the one `.txt` in the zip and keeps no file (`whatsapp_export._chat_bytes_from_zip`) | |
 | 1.5 | The admin learns that "What happened" uses AI credits | gap, fixed | One line in the Add a group dialog | 6165, PR 4473 |
 | 1.6 | An admin uploads from a phone browser | covered | The file input takes `.txt` and `.zip` (`FileDialog.tsx`). Captures at 390 wide are on task 6161. Not tried on a real phone yet | |
@@ -21,16 +21,16 @@ Each row was checked against the code on `origin/main` (`f9facba532`) and not ag
 | # | Case | State | Proof | Task |
 |---|---|---|---|---|
 | 2.1 | Android 12-hour and 24-hour, two-digit and four-digit years | covered | `test_whatsapp_export.py` | 6162 |
-| 2.2 | Android in German, Spanish, Portuguese, Indonesian | covered | `test_one_header_in_each_phone_language_reads_as_16_12_ist` | 6162, PR 4469 |
-| 2.3 | Android in French (`à` between the date and the time) | gap, fixed | A closed set of connector words | 6162, PR 4469 |
-| 2.4 | Spanish "p. m." with a space | gap, fixed | `_DATE_TIME` | 6162, PR 4469 |
+| 2.2 | Android in German, Spanish, Portuguese, Indonesian | covered, test in PR 4469 | `test_one_header_in_each_phone_language_reads_as_16_12_ist` | 6162, PR 4469 |
+| 2.3 | Android in French (`à` between the date and the time) | gap, fixed in PR 4469 | A closed set of connector words | 6162, PR 4469 |
+| 2.4 | Spanish "p. m." with a space | gap, fixed in PR 4469 | `_DATE_TIME` | 6162, PR 4469 |
 | 2.5 | iPhone brackets, seconds and the invisible marks | covered | `test_whatsapp_export.py` | |
-| 2.6 | A message over several lines, polls, locations, contacts | covered | `test_a_poll_is_one_text_message`, `test_location_and_live_location_are_one_message_each` | 6162 |
-| 2.7 | System lines: encryption notice, added, left, created, icon, admin | covered | `test_android_system_lines_have_no_sender` | 6162 |
-| 2.8 | An iPhone system line whose group name holds a colon | gap, fixed | `test_ios_system_lines_with_the_mark_have_no_name_as_sender` | 6162, PR 4469 |
-| 2.9 | "This message was deleted." and "deleted by admin Name" | gap, fixed | `test_every_deleted_wording_is_kind_deleted_with_one_key` | 6162, PR 4469 |
-| 2.10 | `null`, view once, image, sticker, GIF, contact card omitted | gap, fixed | `test_placeholder_bodies_are_media` | 6162, PR 4469 |
-| 2.11 | "<This message was edited>" | covered | `test_edited_mark_with_and_without_the_hidden_mark_is_removed` | |
+| 2.6 | A message over several lines, polls, locations, contacts | covered, test in PR 4469 | `test_a_poll_is_one_text_message`, `test_location_and_live_location_are_one_message_each` | 6162, PR 4469 |
+| 2.7 | System lines: encryption notice, added, left, created, icon, admin | covered, test in PR 4469 | `test_android_system_lines_have_no_sender` | 6162, PR 4469 |
+| 2.8 | An iPhone system line whose group name holds a colon | gap, fixed in PR 4469 | `test_ios_system_lines_with_the_mark_have_no_name_as_sender` | 6162, PR 4469 |
+| 2.9 | "This message was deleted." and "deleted by admin Name" | gap, fixed in PR 4469 | `test_every_deleted_wording_is_kind_deleted_with_one_key` | 6162, PR 4469 |
+| 2.10 | `null`, view once, image, sticker, GIF, contact card omitted | gap, fixed in PR 4469 | `test_placeholder_bodies_are_media` | 6162, PR 4469 |
+| 2.11 | "<This message was edited>" | covered | `test_edited_mark_and_hidden_marks_are_not_in_the_key`. PR 4469 adds `test_edited_mark_with_and_without_the_hidden_mark_is_removed` | PR 4469 |
 | 2.12 | The file does not say if 4/5 is the 4th of May | covered | 409 `date_order_unknown`, and the page asks. `test_dw5_a_later_file_of_unknown_order_adds_nothing` | |
 
 ## 3. Size and time
