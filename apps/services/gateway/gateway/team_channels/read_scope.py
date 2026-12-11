@@ -254,18 +254,42 @@ async def reads_record(db: Any, scope: ChannelReadScope, kind: str, record_id: A
     return False
 
 
+async def _has_permission(db: Any, who: str, permission: str) -> bool:
+    """True when the active member *who* holds *permission*.
+
+    It reads the grants as ``routes/crm/access.crm_access_for`` does: the
+    one statement ``_EFFECTIVE_PERMISSIONS_SQL``, matched by the REAL
+    ``build_access``. It keeps no copy of that statement.
+    """
+    from acb_auth import build_access
+
+    from gateway.routes.projects.core import _EFFECTIVE_PERMISSIONS_SQL
+
+    rows = (await db.execute(text(_EFFECTIVE_PERMISSIONS_SQL), {"email": who})).fetchall()
+    access = build_access(
+        [r.permission for r in rows if getattr(r, "from_role", False)],
+        [(r.permission, r.effect) for r in rows if not getattr(r, "from_role", False)],
+    )
+    return bool(access.has(permission))
+
+
 async def asker_opens_record(db: Any, asker: str, kind: str, record_id: Any) -> bool:
     """True when *asker* can open the record *record_id* of *kind* alone.
 
     It is the asker check of the hand-off (``front_office_apps.md`` §2.7 rule
-    3b, D-CHT-5). It reads only the asker's own read: ``resolve_visibility_for``
-    for the project of a task, and ``crm_access_for`` for a CRM kind. It uses
-    no policy cut and no group cut. It never calls ``resolve_session_access``
-    (D-CHT-2).
+    3b, D-CHT-5). It reads only the asker's own read. A task needs
+    ``feature:projects`` (the gate of the Projects router) and a project that
+    ``resolve_visibility_for`` admits. A CRM kind needs ``crm_access_for``,
+    which checks ``feature:crm``. It uses no policy cut and no group cut. It
+    never calls ``resolve_session_access`` (D-CHT-2).
 
     The record must be in the bound org, and the asker must be an active
     member of it. A kind that it does not know fails. The caller takes
     *asker* from the bound identity of the run, never from a model (R5).
+
+    It has no assignee arm: a task that the asker can open only as its
+    assignee, in a project that the asker cannot read, fails. So the check
+    fails closed, and the asker gets "cannot share".
     """
     from gateway.routes.crm.access import crm_access_for
     from gateway.routes.projects.core import resolve_visibility_for
@@ -284,6 +308,8 @@ async def asker_opens_record(db: Any, asker: str, kind: str, record_id: Any) -> 
 
         sql = _CRM_RECORD_SQL.format(table=ENTITIES[kind].table, bound=_BOUND_ORG)
         return (await db.execute(text(sql), {"rid": rid})).first() is not None
+    if not await _has_permission(db, who, "feature:projects"):
+        return False
     mine = await resolve_visibility_for(db, who)
     if mine.organization_id != str(org):
         return False

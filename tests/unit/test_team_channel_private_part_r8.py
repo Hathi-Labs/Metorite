@@ -13,8 +13,10 @@ the hand-off, and nothing starts a 1:1 turn.
   ``test_h3_rls_promotion_rehearsal``, as its NOSUPERUSER NOBYPASSRLS role,
   through ``tenant_session`` under FORCE RLS. Org A holds Asha (``feature:crm``
   and a member of the bound group), Ben (a member of the group with no
-  ``feature:crm``) and Atlas, a deal. The policy of the channel leaves out
-  deals, so the send check removes Atlas. Org B is the second org.
+  ``feature:crm``) and Cleo (a member of the group with no feature at all).
+  Asha and Ben hold ``feature:projects``. Atlas is a deal of org A. The
+  policy of the channel leaves out deals, so the send check removes Atlas.
+  Org B is the second org.
 
 | Item | Test |
 |---|---|
@@ -31,6 +33,7 @@ Mutation table (R7). Each row names a mutation and a test that it breaks.
 |---|---|---|---|
 | P1 | ``asker_opens_record`` reads through ``channel_read_scope`` (the policy cut) | ``test_a_asha_gets_the_bare_link_of_atlas_and_no_title`` | yes, 2026-12-10 |
 | P2 | ``asker_handoff`` puts the title of a deal beside its link | ``test_a_asha_gets_the_bare_link_of_atlas_and_no_title`` | yes, 2026-12-10 |
+| P3 | ``asker_opens_record`` skips the check of ``feature:projects`` for a task | ``test_fix_p2_a_task_needs_feature_projects`` | yes, 2026-12-11 |
 
 Run (real Postgres)::
 
@@ -234,15 +237,19 @@ def world(promoted):  # noqa: F811 - a fixture
     """The two orgs of the module docstring."""
     p = promoted
     a, b = p.org_a, p.org_b
-    asha = _person(p, a, "asha", ("feature:crm",))
-    ben = _person(p, a, "ben", ())
-    _person(p, b, "bob", ("feature:crm",))
-    _group(p, a, SALES, [asha, ben])
+    asha = _person(p, a, "asha", ("feature:crm", "feature:projects"))
+    ben = _person(p, a, "ben", ("feature:projects",))
+    cleo = _person(p, a, "cleo", ())
+    _person(p, b, "bob", ("feature:crm", "feature:projects"))
+    _group(p, a, SALES, [asha, ben, cleo])
     w = SimpleNamespace(p=p, a=a, b=b, dsn=p.app_url.render_as_string(hide_password=False))
     w.p1 = _project(p, a, f"group:{SALES}")
     w.p_asha = _project(p, a, _email("asha"))
     w.t1 = _task(p, a, w.p1, "Ship the brochure")
     w.t_asha = _task(p, a, w.p_asha, "Asha alone")
+    # The group reads P2, and the policy leaves it out.
+    w.p2 = _project(p, a, f"group:{SALES}")
+    w.t2 = _task(p, a, w.p2, "Group work out of the policy")
     w.p_b = _project(p, b, "org")
     w.t_b = _task(p, b, w.p_b, "Org B work")
     w.atlas = _deal(p, a, "Atlas")
@@ -252,7 +259,7 @@ def world(promoted):  # noqa: F811 - a fixture
                "VALUES (CAST(:o AS uuid), 'groups', CAST(:g AS text[])) "
                "ON CONFLICT (organization_id) DO UPDATE SET access = EXCLUDED.access, "
                "access_groups = EXCLUDED.access_groups", g=[f"group:{SALES}"])
-    w.ch = _channel(p, a, "Sales floor", [_email("asha"), _email("ben")])
+    w.ch = _channel(p, a, "Sales floor", [_email("asha"), _email("ben"), _email("cleo")])
     # The policy leaves out deals and the project of Asha alone.
     _policy(p, a, w.ch, {"apps": ["projects", "crm"], "projects": [w.p1],
                          "crm_kinds": ["contacts"]})
@@ -426,7 +433,11 @@ async def test_fix_f1_the_asker_check_names_the_bound_org_without_rls(ns) -> Non
     """F1 (the optional gap): on a migrated ladder ``pm_tasks`` and
     ``app_user`` have no RLS. The check runs on the admin engine, which RLS
     does not filter, bound to org A. A deal and a task of org B fail. The
-    records of org A pass, as the control."""
+    records of org A pass, as the control.
+
+    The task case does not isolate the org clause of ``_TASK_PROJECT_SQL``.
+    ``_VISIBLE_PROJECTS_SQL`` names the org of the asker too, so either
+    clause stops the task of org B. No test fences that clause alone."""
     with ns.p.admin_engine.begin() as c:
         bypass = c.execute(text(
             "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"
@@ -442,3 +453,20 @@ async def test_fix_f1_the_asker_check_names_the_bound_org_without_rls(ns) -> Non
             await asker_opens_record(db, _email("bob"), TASK_KIND, ns.t_b),
         ]
     assert got == [True, True, False, False, False]
+
+
+@_DB_GATE
+async def test_fix_p2_a_task_needs_feature_projects(ns) -> None:
+    """Review P2: the Projects router needs ``feature:projects``. Cleo reads
+    P2 through the group, and she has no ``feature:projects``, so she could
+    not open the link. She gets "cannot share". Asha holds the feature and
+    gets the bare link, as the control."""
+    body = f"Group work: /projects?task={ns.t2}\nHello team"
+    asha = await _tag(ns, "asha")
+    _verdict, mine = await _handoff(ns, asha, body)
+    assert mine.lines == (f"/projects?task={ns.t2}",)
+    cleo = await _tag(ns, "cleo")
+    verdict, hers = await _handoff(ns, cleo, body)
+    assert verdict.removed == (TypedRef(TASK_KIND, ns.t2),)
+    assert hers.lines == (CANNOT_SHARE,)
+    assert ns.t2 not in hers.text

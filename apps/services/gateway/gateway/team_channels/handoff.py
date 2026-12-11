@@ -83,7 +83,11 @@ def is_known(ref: TypedRef) -> bool:
 
 
 def record_link(kind: str, record_id: Any) -> str | None:
-    """The bare link of one record, or None. It holds the id only."""
+    """The bare link of one record, or None. It holds the id only.
+
+    The link is a relative path, as the send check reads it. The slice that
+    delivers the hand-off in a 1:1 chat must make it absolute.
+    """
     rid = _channel_uuid(record_id)
     if rid is None:
         return None
