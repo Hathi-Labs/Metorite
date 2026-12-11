@@ -183,7 +183,9 @@ CRM = App(
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/leads/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True),
-        Route("GET", "/crm/leads/{record_id}/timeline", "get_timeline", "A", off_door=_DOOR_READ),
+        # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
+        Route("GET", "/crm/leads/{record_id}/timeline", "get_timeline", "A",
+              off_door=_DOOR_READ, sandbox=True),
         Route("POST", "/crm/leads/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/leads/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
@@ -198,7 +200,9 @@ CRM = App(
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/deals/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True),
-        Route("GET", "/crm/deals/{record_id}/timeline", "get_timeline", "A", off_door=_DOOR_READ),
+        # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
+        Route("GET", "/crm/deals/{record_id}/timeline", "get_timeline", "A",
+              off_door=_DOOR_READ, sandbox=True),
         Route("POST", "/crm/deals/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/deals/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
@@ -214,8 +218,9 @@ CRM = App(
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/contacts/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True),
+        # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/contacts/{record_id}/timeline", "get_timeline", "A",
-              off_door=_DOOR_READ),
+              off_door=_DOOR_READ, sandbox=True),
         Route("POST", "/crm/contacts/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/contacts/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
@@ -231,8 +236,9 @@ CRM = App(
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/organizations/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True),
+        # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/organizations/{record_id}/timeline", "get_timeline", "A",
-              off_door=_DOOR_READ),
+              off_door=_DOOR_READ, sandbox=True),
         Route("POST", "/crm/organizations/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/organizations/{record_id}", "crm_update_record", "B",
@@ -481,6 +487,10 @@ CRM = App(
         # gives its address.
         Route("GET", "/crm/forms/{form_id}/embed", "crm_form_embed", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/forms/{form_id}/qr.svg", "", "X", reason=_FORM_PAGE),
+        # CRM-FORMS WF-2d (task 5897, dark behind CRM_MODULES_ORGS): a module from
+        # the questions of a form, on one card.
+        Route("POST", "/crm/forms/{form_id}/module", "crm_module_from_form", "B",
+              off_door=_DOOR_WRITE),
         # CRM-M10-UX-4 (task 5014): the test submit of a CRM admin. It writes
         # nothing: the route rolls its savepoint back, so a held chat keeps it.
         Route("POST", "/crm/forms/{form_id}/test", "crm_test_form", "A", off_door=_DOOR_READ),

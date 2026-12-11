@@ -23,7 +23,7 @@ R7 fences, each a test class:
    run two children, and a read that cannot get the slot answers busy.
 6. **The scrubbed env** (:class:`TestTheScrubbedEnv`). No secret of the
    gateway env reaches the child.
-7. **Dark** (:class:`TestTheFlagOff`). With ``ATTACHMENT_OCR`` off, no child
+7. **The flag** (:class:`TestTheFlagOff`). It is on by default (task 6040). Off, no child
    starts and both read paths answer as before, word for word.
 8. **The child file** (:class:`TestTheWorker`). It imports nothing from the
    platform, it names model files that the wheel holds, it never downloads,
@@ -244,7 +244,14 @@ def spawn_trap(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _trap("create_subprocess_exec"))
     monkeypatch.setattr(subprocess, "run", _trap("subprocess.run"))
-    monkeypatch.setattr(subprocess, "Popen", _trap("subprocess.Popen"))
+    real, refuse = subprocess.Popen, _trap("subprocess.Popen")
+
+    def _popen(argv: Any, *a: Any, **k: Any) -> Any:
+        # The text reader has a child of its own (task 6072). It is no OCR.
+        text_reader = any(str(part).endswith("attachment_text_worker.py") for part in argv)
+        return real(argv, *a, **k) if text_reader else refuse(argv)
+
+    monkeypatch.setattr(subprocess, "Popen", _popen)
     return calls
 
 
@@ -915,6 +922,15 @@ class TestTheFlagOff:
     def test_another_image_kind_is_named_with_the_flag_on(self, ocr_on) -> None:
         row = SimpleNamespace(filename="clip.gif", mime_type="image/gif", provider="microsoft")
         assert route._no_fetch(row) == ("no_text", ocr.OTHER_IMAGE_SENTENCE)
+
+    def test_the_flag_is_on_by_default_and_false_turns_it_off(self, monkeypatch) -> None:
+        """Task 6040: every customer gets OCR, and one line in the `.env` stops it."""
+        from acb_common.settings import Settings
+
+        monkeypatch.delenv("ATTACHMENT_OCR", raising=False)
+        assert Settings(_env_file=None).attachment_ocr is True
+        monkeypatch.setenv("ATTACHMENT_OCR", "false")
+        assert Settings(_env_file=None).attachment_ocr is False
 
     def test_the_flag_reader_fails_closed(self, monkeypatch) -> None:
         import acb_common
@@ -1751,7 +1767,8 @@ class TestNoFalseNoWords:
         got = ocr._pdf_answer(["", ""], 200, "pages", layer)
         assert isinstance(got, at.Extracted) and got.ocr and (got.read, got.total) == (2, 200)
         assert ocr.no_words_sentence(got) == (
-            "I read the first 2 of 200 pages of this file by OCR, and OCR found no words in them."
+            "I read the first 2 of 200 pages of this file by OCR, and OCR found no words in them. "
+            + ocr._IF_WORDS
         )
         whole = ocr._pdf_answer([""], 1, None, layer)
         assert ocr.no_words_sentence(whole) == ocr.NO_WORDS_SENTENCE
@@ -1763,7 +1780,8 @@ class TestNoFalseNoWords:
         got = await _text()
         assert got.kind == "no_text", got
         assert got.reason == (
-            "I read the first 15 of 200 pages of this file by OCR, and OCR found no words in them."
+            "I read the first 15 of 200 pages of this file by OCR, and OCR found no words in them. "
+            + ocr._IF_WORDS
         )
 
 
@@ -1882,7 +1900,7 @@ class TestFixRoundThree:
         _attach(ws, SID_A, "blank.pdf", _scan([[]]))
         assert _read(ws, SID_A, "blank.pdf") == (
             "I could not read blank.pdf. I read the first 15 of 200 pages of this file by OCR, "
-            "and OCR found no words in them."
+            "and OCR found no words in them. " + ocr._IF_WORDS
         )
 
 

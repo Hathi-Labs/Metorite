@@ -578,6 +578,17 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_calendar_uid_match_r8.py.
     calendar_invites_orgs: str = ""
 
+    # CALENDAR_MULTI_ACCOUNT_ORGS: a comma list of organization ids, or `*`.
+    # Empty: off, the default. On, a member can connect up to 5 Google and 5
+    # Outlook calendar accounts (D267, CE-10i, calendar_events_reminders.md
+    # §8.1a point 5). Off, a second account replaces the first. It also needs
+    # CALENDAR_SYNC_READ. The one reader is
+    # `gateway.calendar_sync.flags.multi_account_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). The flip is OWNER-GATE
+    # (`enforcement-flip`). Fence:
+    # tests/unit/test_calendar_multi_account_r8.py.
+    calendar_multi_account_orgs: str = ""
+
     # CALENDAR_RSVP_ORGS: a comma list of organization ids, or `*`. Empty: off,
     # the default. On, the member can Accept, Maybe or Decline a synced Outlook
     # meeting from Metorite, and Microsoft sends the reply to the organizer, a
@@ -1456,6 +1467,21 @@ class FlagRegistry(BaseSettings):
     # on a box is gate `enforcement-flip`. Spec: my_day_command_centre.md
     # section 9.3.
     focus_log_orgs: str = ""
+
+    # ── Metorite Forge: the start order (FORGE-3, task 5956,
+    #    metorite_forge.md §4 and §14.2) ─────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, a member orders a start of a coding agent at one of
+    # their own seats through `POST /projects/tasks/{task_id}/starts`, and
+    # reads the orders of a task through the GET of the same path. Off, both
+    # routes answer 404 before any read. Later Forge slices (FORGE-4 to
+    # FORGE-10) read the same flag. The one reader is
+    # `gateway.routes.projects.forge_checks.forge_allowed`. A SIGHUP reload
+    # applies a change. On, a machine of a member starts a process, so the
+    # flip is owner-only (FORGE-11, `enforcement-flip`).
+    # Fence: tests/unit/test_forge_starts_r8.py.
+    forge_orgs: str = ""
 
     # FORGE-2 (task 5953, `metorite_forge.md` section 14.1): the second flag of
     # the topic `foreman` and of its text in the prompt `set_up_agent_team`.
@@ -2911,6 +2937,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     app_requests_orgs
     assistant_chat_summary_orgs
     bc_connector_orgs
+    calendar_multi_account_orgs
     calendar_rsvp_orgs
     calendar_send_invites_orgs
     chat_continue_orgs
@@ -2929,6 +2956,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     decide_feature_modes
     due_push_orgs
     fleet_playbook_orgs
+    forge_orgs
     forge_playbook_orgs
     github_app_orgs
     github_writeback_orgs

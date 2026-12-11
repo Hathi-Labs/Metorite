@@ -39,6 +39,11 @@ export interface MeetingView {
   /** The short code of a failure (`needs_permission`, `no_teams` ...), or null. */
   error: string | null;
   call: CallKind | null;
+  /** MEET-3. The guest addresses, and the account that sends it. */
+  guests: string[];
+  sendFrom: string | null;
+  /** MEET-3 fix round. The meeting reached the provider once, so a cancel tells the guests. */
+  atProvider?: boolean;
 }
 
 /** One external entry, as the grid draws it. */
@@ -76,6 +81,8 @@ export interface ExternalView {
   calendar?: string | null;
   /** My own meeting that Metorite sends, with the state of its send (MEET-2). Absent on any other row. */
   meeting?: MeetingView | null;
+  /** MEET-3. The notes of my own meeting, for the change window. */
+  notes?: string | null;
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
@@ -112,6 +119,9 @@ function readMeeting(v: Record<string, unknown>): MeetingView | null {
     state,
     error: typeof v.invite_error === "string" && /^[a-z0-9_]{1,64}$/.test(v.invite_error) ? v.invite_error : null,
     call: CALLS.find((c) => c === v.call) ?? null,
+    guests: Array.isArray(v.guests) ? v.guests.filter((g): g is string => typeof g === "string" && g.length > 0) : [],
+    sendFrom: cleanText(v.send_from),
+    ...(v.at_provider === true ? { atProvider: true } : {}),
   };
 }
 
@@ -126,8 +136,11 @@ export function readExternal(value: unknown): ExternalView | null {
   if (own && v.is_mine === false) return null;
   const cancelled = v.status === "cancelled";
   // A cancelled synced event is gone. A cancelled invite shows struck: the
-  // server drops it after 24 hours (§8.4 rule 4).
-  if (cancelled && !invite) return null;
+  // server drops it after 24 hours (§8.4 rule 4). MEET-3 rule 18: my own
+  // cancelled meeting shows struck too, while its cancel waits or failed.
+  const meeting = own ? readMeeting(v) : null;
+  // A meeting that the provider cancelled (state sent) has nothing left to do.
+  if (cancelled && !invite && (!meeting || meeting.state === "sent")) return null;
   const id = str(v.id);
   const source: ExternalSource | null = invite
     ? v.source === "email" ? "email" : null
@@ -154,7 +167,8 @@ export function readExternal(value: unknown): ExternalView | null {
     conferenceUrl: str(v.conference_url),
     externalUrl: str(v.external_url),
     calendar: str(v.calendar),
-    meeting: own ? readMeeting(v) : null,
+    meeting,
+    notes: meeting ? cleanText(v.notes) : null,
   };
   if (base.meeting?.state === "pending") base.pending = true;
   if (v.all_day === true) {
@@ -492,7 +506,7 @@ export function sheetFacts(v: ExternalView, zone: string): SheetFacts {
     joinUrl: v.cancelled ? null : safeHttps(v.conferenceUrl),
     joinHost: v.source === "email" && !v.cancelled ? hostOf(safeHttps(v.conferenceUrl)) : null,
     note: v.cancelled
-      ? "The organizer cancelled this."
+      ? v.source === "metorite" ? "You cancelled this." : "The organizer cancelled this."
       : v.declined
       ? "You declined this."
       : v.pending

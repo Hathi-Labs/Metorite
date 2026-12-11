@@ -1705,7 +1705,8 @@ export async function queueSave(
         // (task 5635). The line stops, and the chat says so. A 403 that
         // shows no row (the member's role) does not stop it: no row means
         // no Retry, and the line must open again when the role changes.
-        if (status === 403 && !syncRefusalHidesRow(status, answer.text)) {
+        // A 410 stops it too: the chat was deleted (task 6075).
+        if ((status === 403 || status === 410) && !syncRefusalHidesRow(status, answer.text)) {
           line.blocked = true;
           line.next = undefined;
           line.told = true;

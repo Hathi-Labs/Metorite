@@ -435,8 +435,13 @@ def idx(kc, monkeypatch):  # noqa: F811 — a fixture
     """The fixture of the other R8 suites with the index flags on, and a fake
     adapter. ``extracted`` counts each call of the extraction."""
     from acb_common import get_settings
+    from acb_skills import attachment_child, attachment_text
     from gateway.kb_sync import index, scheduler
 
+    # This suite gates a release, and it indexes 50 files in one tick. A child for
+    # each file makes it red on a loaded host. ``test_attachment_child.py`` and
+    # ``test_kb_index_pass.py`` hold the child (task 6072).
+    monkeypatch.setattr(attachment_child, "extract_text", attachment_text.extract_text)
     settings = get_settings()
     for name, value in (("knowledge_enabled", True), ("knowledge_orgs", "*"),
                         ("knowledge_sync", "*"), ("knowledge_index", "*")):

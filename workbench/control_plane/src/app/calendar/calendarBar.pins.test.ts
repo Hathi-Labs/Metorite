@@ -39,6 +39,8 @@ describe("the Calendars list on a phone", () => {
 describe("the New event window", () => {
   it("warns of a clash with an event of a hidden calendar", () => {
     const window = view.slice(view.indexOf("<NewEventModal"), view.indexOf("{sheet && ("));
-    expect(window).toMatch(/busy=\{\[\.\.\.externals, \.\.\.readAll\.filter/);
+    expect(window).toContain("busy={eventsOfMyTime}");
+    expect(view).toMatch(/const eventsOfMyTime = \[\.\.\.externals, \.\.\.readAll\.filter/);
+    expect(view).not.toContain("busy={externals}");
   });
 });

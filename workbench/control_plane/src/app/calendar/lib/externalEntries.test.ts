@@ -367,7 +367,7 @@ describe("my own events (MEET-2)", () => {
 
   it("reads the state of the send, the short code and the call", () => {
     const v = readExternal({ ...mine, invite_state: "failed", invite_error: "no_teams", call: "teams" });
-    expect(v?.meeting).toEqual({ state: "failed", error: "no_teams", call: "teams" });
+    expect(v?.meeting).toEqual({ state: "failed", error: "no_teams", call: "teams", guests: [], sendFrom: null });
     expect(readExternal({ ...mine, invite_state: "pending" })?.pending).toBe(true);
     expect(readExternal({ ...mine, invite_state: "weird" })?.meeting).toBeNull();
     expect(readExternal({ ...mine, invite_state: "failed", invite_error: "<script>" })?.meeting?.error).toBeNull();
